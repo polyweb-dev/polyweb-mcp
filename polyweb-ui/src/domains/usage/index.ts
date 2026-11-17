@@ -4,6 +4,7 @@ export {
   USAGE_COLUMN_HINTS,
   USAGE_COLUMN_LABELS,
   usageAmountText,
+  usageAmountTitle,
   usageTotalsView,
 } from "./model/usageTotalsView"
 export type { UsageAmountColumn, UsageAmounts } from "./model/usageTotalsView"
