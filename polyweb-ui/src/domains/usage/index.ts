@@ -3,7 +3,7 @@ export { usageOperationLabel } from "./model/usageFormat"
 export {
   USAGE_COLUMN_HINTS,
   USAGE_COLUMN_LABELS,
-  usageAmountText,
+  usageAmount,
   usageAmountTitle,
   usageTotalsView,
 } from "./model/usageTotalsView"
