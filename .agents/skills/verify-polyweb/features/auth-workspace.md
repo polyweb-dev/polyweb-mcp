@@ -5,7 +5,7 @@ A visitor signs in or creates an account, then lands in a protected workspace. T
 ## Sub-features
 
 - `auth-login` signs in with email and password on `/login` and returns to the requested page.
-- `auth-login-error` shows `Sign-in failed. Check your email address and password.` for wrong credentials.
+- `auth-login-error` shows `The email address or the password is not correct.` for wrong credentials (API `400 LOGIN_BAD_CREDENTIALS`, mapped in `polyweb-ui/src/domains/auth/model/authErrorText.ts`). `Sign-in failed. Check your email address and password.` is only the fallback for an unmapped failure.
 - `auth-register` shows the `Create an account` form on `/register`.
 - `auth-protected-redirect` sends an anonymous visitor on a protected path to `/login?returnTo=<path>`.
 - `workspace-entry` resolves `/` and unknown paths to the last valid project, else to `/projects`.
@@ -34,7 +34,7 @@ Preconditions:
 - No project named `Verify {run}` exists (`{run}` is unique per invocation).
 
 - **Login page.** Open `/login` signed out. Run `control-polyweb run '[{"goto":"/login"},{"expect":{"role":"heading","name":"Sign in"}},{"expect":{"label":"Email"}},{"capture":"login"}]' --auth none`. The heading `Sign in`, the `Email` and `Password` fields, and the `Sign in` button are visible. `401` responses from `/auth/jwt/refresh` are allowed for `--auth none`.
-- **Wrong credentials.** Submit an unknown account. Run `control-polyweb run '[{"goto":"/login"},{"fill":{"label":"Email","value":"nobody@example.com"}},{"fill":{"label":"Password","value":"not-the-password"}},{"click":{"role":"button","name":"Sign in"},"allowHttp":[{"status":400,"url":"/auth/jwt/login"}]},{"expect":{"role":"alert","hasText":"Sign-in failed"}},{"capture":"login-failed"}]' --auth none`. An alert reads `Sign-in failed. Check your email address and password.` and the URL stays `/login`.
+- **Wrong credentials.** Submit an unknown account. Run `control-polyweb run '[{"goto":"/login"},{"fill":{"label":"Email","value":"nobody@example.com"}},{"fill":{"label":"Password","value":"not-the-password"}},{"click":{"role":"button","name":"Sign in"},"allowHttp":[{"status":400,"url":"/auth/jwt/login"}]},{"expect":{"role":"alert","hasText":"The email address or the password is not correct."}},{"capture":"login-failed"}]' --auth none`. An alert reads `The email address or the password is not correct.` and the URL stays `/login`.
 - **Successful login.** Sign in as the admin through the form. Run `control-polyweb visit /projects --auth admin`. The report shows the `Projects` heading. A fresh session is created through the `Sign in` form and cached in `/tmp/polyweb-verify-state/<VITE_PORT>/admin.storage.json`.
 - **Register form.** Open the registration page from the login link. Run `control-polyweb run '[{"goto":"/login"},{"click":{"role":"link","name":"Create an account"}},{"expectUrl":"/register"},{"expect":{"role":"heading","name":"Create an account"}},{"expect":{"label":"Confirm password"}},{"capture":"register"}]' --auth none`. The form shows `Email`, `Username`, `First name`, `Last name`, `Password`, and `Confirm password`.
 - **Protected redirect.** Open a protected page signed out. Run `control-polyweb run '[{"goto":"/account/keys"},{"expectUrl":"^/login\\?returnTo="},{"capture":"redirected"}]' --auth none`. The URL becomes `/login?returnTo=%2Faccount%2Fkeys` and the `Sign in` heading is visible.

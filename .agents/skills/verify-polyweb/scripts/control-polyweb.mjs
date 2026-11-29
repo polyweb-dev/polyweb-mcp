@@ -7,7 +7,7 @@
 //   control-polyweb doctor   [--json] [--no-login] [--stack dev|npd]
 //   control-polyweb visit    <route-or-url> [--auth admin|member|none] [--viewport 1440x900] [--out DIR]
 //   control-polyweb run      <steps.json | inline-json> [--auth ...] [--viewport ...] [--out DIR] [--keep-going]
-//   control-polyweb journey  [--viewports 1440x900,1024x768] [--only a,b] [--no-faults] [--out DIR]
+//   control-polyweb journey  [--viewports 1440x900,1024x768] [--only a,b] [--no-faults] [--keep-going] [--out DIR]
 //   control-polyweb projects [--auth admin|member]
 //   control-polyweb cleanup  [--json]
 //
@@ -238,9 +238,11 @@ function invariantsInPage() {
         const r = a.getBoundingClientRect()
         const large = r.width * r.height > 0.05 * vw * vh
         const positioned = cs.position === "fixed" || cs.position === "absolute"
+        // An open modal backdrop (Base UI: data-open + aria-hidden + role=presentation) is active, not a stale layer.
         const inactive =
-          a.hasAttribute("inert") || a.hidden || a.hasAttribute("data-closed") || a.getAttribute("data-state") === "closed" ||
-          (positioned && large && (a.getAttribute("aria-hidden") === "true" || (parseFloat(cs.opacity) < 0.05 && cs.pointerEvents !== "none")))
+          !a.hasAttribute("data-open") &&
+          (a.hasAttribute("inert") || a.hidden || a.hasAttribute("data-closed") || a.getAttribute("data-state") === "closed" ||
+          (positioned && large && (a.getAttribute("aria-hidden") === "true" || (parseFloat(cs.opacity) < 0.05 && cs.pointerEvents !== "none"))))
         if (inactive && large) {
           const key = describe(a)
           if (!seenLayers.has(key)) {
@@ -297,8 +299,17 @@ function invariantsInPage() {
     // Occlusion at the control's center point.
     const hit = document.elementFromPoint(cx, cy)
     if (!hit) continue
-    const ok = hit === control || control.contains(hit) || hit.closest("label")?.control === control || (hit.tagName === "LABEL" && hit.control === control)
-    if (!ok && !inTransientLayer(hit)) push("occluded-control", `${name} is covered by ${describe(hit)}`)
+    // A disabled or pointer-events:none control is skipped by hit testing, so the hit is its own ancestor: not occluded.
+    const inert = control.disabled || control.getAttribute("aria-disabled") === "true" || getComputedStyle(control).pointerEvents === "none"
+    const ok = (inert && hit.contains(control)) || hit === control || control.contains(hit) || hit.closest("label")?.control === control || (hit.tagName === "LABEL" && hit.control === control)
+    if (!ok && !inTransientLayer(hit)) {
+      // A fixed overlay that does not hold the control (the bottom-right toast stack has no
+      // role to recognise it by) is transient: report it, but do not fail the step.
+      let overlay = null
+      for (let a = hit; a && a !== document.body; a = a.parentElement) if (getComputedStyle(a).position === "fixed") overlay = a
+      if (overlay && !overlay.contains(control)) push("occluded-by-overlay", `${name} is covered by fixed overlay ${describe(hit)}`, "warn")
+      else push("occluded-control", `${name} is covered by ${describe(hit)}`)
+    }
   }
 
   // 4. Unintended horizontal overflow of the document or the main landmark.
@@ -309,7 +320,12 @@ function invariantsInPage() {
       const r = el.getBoundingClientRect()
       if (r.right <= doc.clientWidth + 2 || r.width === 0) continue
       let contained = false
-      for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+      // An absolute box escapes every overflow container between it and its containing
+      // block (offsetParent), e.g. an `sr-only` header in a scrolling table whose nearest
+      // positioned ancestor is <body>. A fixed box escapes all of them.
+      const position = getComputedStyle(el).position
+      const start = position === "fixed" ? null : position === "absolute" ? el.offsetParent : el.parentElement
+      for (let a = start; a && a !== document.body; a = a.parentElement) {
         const cs = getComputedStyle(a)
         if (cs.overflowX !== "visible") {
           contained = true
@@ -318,8 +334,18 @@ function invariantsInPage() {
       }
       if (!contained) culprits.push(el)
     }
-    const leaves = culprits.filter((el) => !culprits.some((other) => other !== el && el.contains(other))).slice(0, 5)
-    push("horizontal-overflow", `document scrollWidth ${doc.scrollWidth} > clientWidth ${doc.clientWidth}; widest: ${leaves.map(describe).join("; ")}`)
+    let leaves = culprits.filter((el) => !culprits.some((other) => other !== el && el.contains(other))).slice(0, 5)
+    if (leaves.length === 0) {
+      // Content (usually unbreakable text) can spill past a box that itself fits; name the
+      // innermost visible-overflow boxes whose content runs past the viewport.
+      const spill = [...document.body.querySelectorAll("*")].filter((el) => {
+        if (getComputedStyle(el).overflowX !== "visible" || el.scrollWidth <= el.clientWidth + 2) return false
+        return el.getBoundingClientRect().left + el.scrollWidth > doc.clientWidth + 2
+      })
+      leaves = spill.filter((el) => !spill.some((other) => other !== el && el.contains(other))).slice(0, 5)
+    }
+    const where = (el) => { const r = el.getBoundingClientRect(); const pos = getComputedStyle(el).position; return `${describe(el)}${el.classList.contains("sr-only") ? " .sr-only" : ""}${pos !== "static" ? ` (${pos})` : ""} right=${Math.round(r.right)}` }
+    push("horizontal-overflow", `document scrollWidth ${doc.scrollWidth} > clientWidth ${doc.clientWidth}; widest: ${leaves.map(where).join("; ") || "(none found outside scroll containers)"}`)
   }
   const main = document.querySelector("main")
   if (main && getComputedStyle(main).overflowX === "visible" && main.scrollWidth > main.clientWidth + 2) {
@@ -372,6 +398,17 @@ function invariantsInPage() {
       if (cells[0].scrollWidth > cells[0].clientWidth + 1 && cs.textOverflow !== "ellipsis") {
         push("waterfall-overlap", `${where} "${list.getAttribute("aria-label")}" row "${label}": label overflows its cell`)
       }
+      // The label cell nests the provider name and a status badge ("Error", "Partial"); text that
+      // spills out of its own box paints under the badge ("Firecrawl requestError"), and text cut by
+      // overflow:hidden without an ellipsis reads as a different word ("Brave Search reque").
+      for (const inner of cells[0].querySelectorAll("*")) {
+        const ics = getComputedStyle(inner)
+        if (ics.position === "absolute" || inner.classList.contains("sr-only") || !visible(inner)) continue
+        if (inner.scrollWidth <= inner.clientWidth + 1 || inner.clientWidth === 0) continue
+        const text = (inner.textContent || "").trim().slice(0, 40)
+        if (ics.overflowX === "visible") push("waterfall-overlap", `${where} "${list.getAttribute("aria-label")}" row "${label}": "${text}" spills ${inner.scrollWidth - inner.clientWidth}px past its box into the next label part`)
+        else if (ics.textOverflow !== "ellipsis" && inner.children.length === 0) push("waterfall-truncation", `${where} "${list.getAttribute("aria-label")}" row "${label}": "${text}" is cut without an ellipsis`, "warn")
+      }
     }
   }
   return { findings, dialogs: dialogs.length, url: location.href, title: document.title }
@@ -411,6 +448,18 @@ class Probe {
     page.on("requestfinished", (request) => this.onDone(request, null))
     page.on("requestfailed", (request) => this.onDone(request, request.failure()?.errorText ?? "failed"))
     page.on("response", (response) => void this.onResponse(response))
+    // Chromium never emits requestfinished/requestfailed for fetches that the
+    // previous document still had open when a full navigation replaced it, so
+    // those entries would block settle forever. The last main-frame commit before
+    // domcontentloaded (which fires for cross-document loads only) is when the new
+    // document took over; API entries that started before it belong to the old one.
+    this.committedAt = 0
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) this.committedAt = Date.now()
+    })
+    page.on("domcontentloaded", () => {
+      for (const [request, entry] of this.inflight) if (entry.kind !== "document" && entry.t0 < this.committedAt) this.inflight.delete(request)
+    })
   }
 
   add(event) {
@@ -432,7 +481,8 @@ class Probe {
     // Settle tracks API calls and navigations only: Vite module requests can stay
     // open in Chromium's accounting long after the page rendered.
     if (!this.isApi(url) && request.resourceType() !== "document") return
-    this.inflight.set(request, { t0: now, url, method: request.method() })
+    const isDocument = request.resourceType() === "document"
+    this.inflight.set(request, { t0: now, url, method: request.method(), kind: isDocument ? "document" : "api" })
     if (!this.isApi(url)) return
     const key = `${request.method()} ${url} ${request.postData() ?? ""}`
     const duplicate = this.recent.find((entry) => entry.key === key && now - entry.t < 1000)
@@ -649,6 +699,7 @@ class Session {
   expand(text) {
     return String(text).replace(/\{([a-z0-9-]+)\}/g, (whole, key) => {
       if (key === "run") return this.config.runId
+      if (key === "vp") return String(this.viewport?.width ?? "")
       const id = this.projects.get(this.role)?.[key]
       if (!id) throw new Error(`placeholder {${key}} is not a project visible to auth "${this.role}" (seeded: alpha, beta, gamma; member user1 sees alpha and beta)`)
       return id
@@ -696,6 +747,9 @@ function locate(session, spec, base = null) {
   else if (spec.css) locator = scope.locator(spec.css)
   else throw new UsageError(`locator needs role, label, placeholder, testId, text or css: ${JSON.stringify(spec)}`)
   if (spec.hasText) locator = locator.filter({ hasText: toNameMatcher(session.expand(spec.hasText)) })
+  // Hidden duplicates are common (persisted inactive tab panels render their own copy of a
+  // control), so a locator matches visible elements unless the step opts in with includeHidden.
+  if (spec.includeHidden !== true) locator = locator.filter({ visible: true })
   if (spec.nth !== undefined) locator = spec.nth === -1 ? locator.last() : locator.nth(spec.nth)
   return locator
 }
@@ -747,9 +801,35 @@ async function capture(session, name, outDir, options = {}) {
     const safe = aria.replace(/fs_live_[A-Za-z0-9_-]+/g, "fs_live_<redacted>").replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "<jwt-redacted>")
     writeFileSync(`${base}.aria.yml`, `# ${page.url()}\n${safe}\n`)
     artifacts.aria = `${base}.aria.yml`
-    unnamed = unnamedControls(safe)
+    unnamed = await confirmUnnamed(page, unnamedControls(safe))
   }
   return { artifacts, unnamed }
+}
+
+/**
+ * Playwright's ARIA snapshot drops accessible names that are very long (for
+ * example a card button whose name comes from a long snippet), so a bare
+ * `- button:` line is not proof of a missing name. Confirm with Chromium's own
+ * accessibility tree: an empty computed name fails, an overlong one warns.
+ */
+async function confirmUnnamed(page, snapshotLines) {
+  if (!snapshotLines.length) return []
+  const roles = new Set(["button", "link", "tab", "menuitem", "switch", "combobox", "checkbox", "radio", "option"])
+  try {
+    const cdp = await page.context().newCDPSession(page)
+    const { nodes } = await cdp.send("Accessibility.getFullAXTree")
+    await cdp.detach().catch(() => {})
+    const out = []
+    for (const node of nodes) {
+      if (node.ignored || !roles.has(node.role?.value)) continue
+      const name = String(node.name?.value ?? "").trim()
+      if (!name) out.push({ severity: "fail", check: "empty-accessible-name", detail: `${node.role.value} has no accessible name (Chromium AX tree)` })
+      else if (name.length > 250) out.push({ severity: "warn", check: "overlong-accessible-name", detail: `${node.role.value} name is ${name.length} chars: "${name.slice(0, 80)}…"` })
+    }
+    return out
+  } catch {
+    return snapshotLines.map((line) => ({ severity: "fail", check: "empty-accessible-name", detail: line }))
+  }
 }
 
 async function runStep(session, step, ctx) {
@@ -880,7 +960,7 @@ async function runSteps(session, steps, options) {
       const dom = await session.page.evaluate(invariantsInPage).catch((error) => ({ findings: [{ check: "invariants", severity: "warn", detail: `could not evaluate: ${error.message}` }] }))
       record.findings.push(...dom.findings)
       record.url = session.page.url()
-      if (ctx.unnamed?.length) for (const line of ctx.unnamed) record.findings.push({ check: "empty-accessible-name", severity: "fail", detail: line })
+      if (ctx.unnamed?.length) for (const finding of ctx.unnamed) record.findings.push(finding)
       const allow = [...(step.allowHttp ?? []), ...(session.role === "none" ? [{ status: 401, url: "/auth/jwt/refresh" }, { status: 401, url: "/users/me" }] : [])]
       for (const event of session.probe.since(mark)) {
         const { t, ...rest } = event
@@ -970,11 +1050,14 @@ function journeySections({ faults }) {
         { capture: "register" },
         { goto: "/projects", label: "anonymous protected route redirects to login" },
         { expectUrl: "^/login\\?returnTo=" },
-        { fill: { label: "Email", value: "nobody@example.com" } },
-        { fill: { label: "Password", value: "not-the-password" } },
-        { click: r("button", "Sign in"), allowHttp: [{ status: 400, url: "/auth/jwt/login" }], label: "wrong credentials" },
-        { expect: { role: "alert", hasText: "Sign-in failed" } },
-        { capture: "login-failed" },
+        // The login throttle (src/polyweb/persistence/login_throttle.py: 5 per account+peer,
+        // 20 per peer per 15 min, every attempt counts) is shared by every drive on this
+        // host, so the failed-login state is proven once per journey, not once per viewport.
+        { fill: { label: "Email", value: "nobody@example.com" }, firstViewportOnly: true },
+        { fill: { label: "Password", value: "not-the-password" }, firstViewportOnly: true },
+        { click: r("button", "Sign in"), allowHttp: [{ status: 400, url: "/auth/jwt/login" }], label: "wrong credentials", firstViewportOnly: true },
+        { expect: { role: "alert", hasText: "The email address or the password is not correct." }, firstViewportOnly: true },
+        { capture: "login-failed", firstViewportOnly: true },
         { auth: "admin" },
         { goto: "/projects" },
         { expect: r("heading", "Projects") },
@@ -1023,6 +1106,8 @@ function journeySections({ faults }) {
         { auth: "admin" },
         { goto: "/p/{alpha}/playground" },
         { expect: r("heading", "Playground") },
+        // The Search | Fetch mode is persisted project state, so select Search explicitly.
+        { click: r("tab", "Search") },
         { expect: r("tab", "Search", { selected: true }) },
         { click: r("button", "circuit breaker resilience patterns") },
         { expect: { role: "textbox", name: "Search query", value: "circuit breaker resilience patterns" } },
@@ -1087,6 +1172,7 @@ function journeySections({ faults }) {
           ? [
               { mock: { apply: "all-providers-down" } },
               { goto: "/p/{alpha}/playground" },
+              { click: r("tab", "Search") },
               { fill: { role: "textbox", name: "Search query", value: "polyweb verify outage probe {run}" } },
               { select: { combobox: "Provider", option: "Auto" } },
               { ...searchButton, label: "search while every provider is down", allowHttp: [{ status: "5xx", url: "/search" }, { status: "4xx", url: "/search" }] },
@@ -1149,7 +1235,7 @@ function journeySections({ faults }) {
         { expect: r("button", "Pools of dev-tavily", { expanded: true }) },
         { capture: "keys-and-pools" },
         { click: r("button", "Actions for dev-tavily") },
-        { expect: r("menuitem", "Create pool") },
+        { expect: r("button", "Create pool") },
         { capture: "key-actions-menu" },
         { press: "Escape" },
         { click: r("button", "Add key", { nth: 0 }) },
@@ -1180,18 +1266,18 @@ function journeySections({ faults }) {
         { capture: "members" },
         { goto: "/p/{alpha}/api-keys" },
         { expect: r("heading", "API keys") },
-        { fill: { label: "Label", value: "verify-{run}" } },
+        { fill: { label: "Label", value: "verify-{run}-{vp}" } },
         { click: r("button", "Issue key") },
         { expect: r("dialog", "Copy your new API key"), timeout: 15_000 },
         { capture: { name: "api-key-reveal", aria: false, mask: [{ label: "API key" }] } },
         { click: r("button", "Done") },
         { expectHidden: r("dialog", "Copy your new API key") },
-        { expect: r("row", "/verify-{run}/") },
-        { click: r("button", "Actions for verify-{run}") },
-        { click: r("menuitem", "Revoke key") },
-        { expect: r("dialog", "Revoke verify-{run}") },
-        { click: r("button", "Revoke key", { within: r("dialog", "Revoke verify-{run}") }) },
-        { expect: { text: "Revoked", within: r("row", "/verify-{run}/") } },
+        { expect: r("row", "/verify-{run}-{vp}/") },
+        { click: r("button", "Actions for verify-{run}-{vp}") },
+        { click: r("button", "Revoke key") },
+        { expect: r("dialog", "Revoke verify-{run}-{vp}") },
+        { click: r("button", "Revoke key", { within: r("dialog", "Revoke verify-{run}-{vp}") }) },
+        { expect: { text: "Revoked", within: r("row", "/verify-{run}-{vp}/") } },
         { capture: "api-key-revoked" },
       ],
     },
@@ -1256,8 +1342,16 @@ async function doctor(config, flags) {
 
   if (flags["no-login"] !== true && health.status === 200) {
     const form = new URLSearchParams({ username: config.accounts.admin, password: config.password })
-    const login = await http("POST", `${config.apiUrl}/auth/jwt/login`, { headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString() })
-    add("seeded-login", login.status === 200 && !!jsonOf(login.text)?.access_token, `${config.accounts.admin} -> ${login.status || login.error}${login.status === 200 ? "" : ` ${login.text.slice(0, 80)}`}`)
+    // Node's fetch (undici) always sends `Sec-Fetch-Mode: cors`. The API counts
+    // that as browser evidence (src/polyweb/infrastructure/browser_auth.py), so a
+    // bare form login is rejected with 403 "browser request rejected". Send the
+    // same browser contract as the dashboard (polyweb-ui/src/shared/api/client.ts):
+    // the UI's exact Origin plus `X-Polyweb-Client: browser`. This also proves the
+    // UI origin is in POLYWEB_AUTH_BROWSER_ORIGINS.
+    const uiOrigin = new URL(config.uiUrl).origin
+    const login = await http("POST", `${config.apiUrl}/auth/jwt/login`, { headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: uiOrigin, "X-Polyweb-Client": "browser" }, body: form.toString() })
+    const hint = login.status === 403 ? ` (is ${uiOrigin} listed in POLYWEB_AUTH_BROWSER_ORIGINS?)` : ""
+    add("seeded-login", login.status === 200 && !!jsonOf(login.text)?.access_token, `${config.accounts.admin} via Origin ${uiOrigin} -> ${login.status || login.error}${login.status === 200 ? "" : ` ${login.text.slice(0, 80)}${hint}`}`)
   }
 
   try {
@@ -1327,11 +1421,12 @@ async function journey(config, flags) {
   const counter = { next: 1 }
   const records = await withSession(config, viewports[0], async (session) => {
     const all = []
-    for (const viewport of viewports) {
+    for (const [viewportIndex, viewport] of viewports.entries()) {
       await session.setViewport(viewport)
       for (const section of sections) {
         mkdirSync(config.outDir, { recursive: true })
-        all.push(...(await runSteps(session, section.steps, { config, outDir: config.outDir, counter, section: section.name, defaultAuth: "admin", keepGoing: false })))
+        const steps = section.steps.filter((step) => viewportIndex === 0 || !step.firstViewportOnly)
+        all.push(...(await runSteps(session, steps, { config, outDir: config.outDir, counter, section: section.name, defaultAuth: "admin", keepGoing: flags["keep-going"] === true })))
         for (const step of section.cleanup ?? []) {
           try {
             await runStep(session, step, { index: 0, outDir: config.outDir })
@@ -1393,7 +1488,7 @@ const USAGE = `control-polyweb ${VERSION} — drive the Polyweb dashboard and ca
   doctor   [--json] [--no-login] [--stack dev|npd]
   visit    <route-or-url> [--auth admin|member|none] [--viewport 1440x900] [--out DIR]
   run      <steps.json | inline-json> [--auth admin] [--viewport 1440x900] [--out DIR] [--keep-going]
-  journey  [--viewports 1440x900,1024x768] [--only auth-workspace,playground,activity,usage-quotas,providers-vault,project-admin] [--no-faults] [--out DIR]
+  journey  [--viewports 1440x900,1024x768] [--only auth-workspace,playground,activity,usage-quotas,providers-vault,project-admin] [--no-faults] [--keep-going] [--out DIR]
   projects [--auth admin|member]
   cleanup
 

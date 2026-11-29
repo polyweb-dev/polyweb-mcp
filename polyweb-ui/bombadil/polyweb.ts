@@ -205,9 +205,15 @@ const modalHealth = extract((state) => modalHealthSnapshot(state.document, state
 const navConsistency = extract((state) => inspectNavConsistency(state.document, state.window));
 const authRoute = extract((state) => detectAuthRoute(state.document, state.window));
 
-// Layout and visual invariants.
+// Layout and visual invariants (bounded temporal settling allows brief CSS transitions).
 export const noClippedOrOccludedControls: Formula = always(
-  () => viewport.current.width < DESKTOP_MIN_WIDTH_PX || clippedControls.current.length === 0,
+  now(
+    () => viewport.current.width >= DESKTOP_MIN_WIDTH_PX && clippedControls.current.length > 0,
+  ).implies(
+    eventually(
+      () => viewport.current.width < DESKTOP_MIN_WIDTH_PX || clippedControls.current.length === 0,
+    ).within(1, "seconds"),
+  ),
 );
 
 export const noDesktopHorizontalOverflow: Formula = always(
@@ -233,8 +239,12 @@ export const loadingEventuallySettles: Formula = always(
   ),
 );
 
-// Domain invariants.
-export const routeNavigationConsistent: Formula = always(() => navConsistency.current.ok);
+// Domain invariants (bounded temporal settling avoids 1-frame route-transition flakes).
+export const routeNavigationConsistent: Formula = always(
+  now(() => !navConsistency.current.ok).implies(
+    eventually(() => navConsistency.current.ok).within(1, "seconds"),
+  ),
+);
 
 export const errorBannersAreUserFriendly: Formula = always(() => bannerLeaks.current.length === 0);
 

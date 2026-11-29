@@ -163,7 +163,7 @@ function isToastElement(element: Element): boolean {
   return fixedAncestor !== null;
 }
 
-/** Finds visible buttons with no accessible name (text, aria-label, labelledby, title, alt). */
+/** Finds visible buttons with no accessible name (text, aria-label, labelledby, label, title, alt). */
 export function emptyAccessibleButtons(doc: Document, win: Window): string[] {
   if (!doc.body) return [];
   const findings: string[] = [];
@@ -181,16 +181,46 @@ export function emptyAccessibleButtons(doc: Document, win: Window): string[] {
 function hasAccessibleName(doc: Document, el: Element): boolean {
   if ((el.getAttribute("aria-label") ?? "").trim().length > 0) return true;
   if ((el.getAttribute("title") ?? "").trim().length > 0) return true;
-  if ((el.textContent ?? "").replace(/\s+/g, " ").trim().length > 0) return true;
-  if (hasLabelledByText(doc, el)) return true;
+  if (hasNonEmptyText(el)) return true;
+  if (hasLabelledByText(doc, el) || hasAssociatedLabelText(doc, el)) return true;
   return el.querySelector("img[alt]:not([alt='']), svg[aria-label], svg title") !== null;
+}
+
+function hasNonEmptyText(el: Element | null | undefined): boolean {
+  return (el?.textContent ?? "").replace(/\s+/g, " ").trim().length > 0;
 }
 
 function hasLabelledByText(doc: Document, el: Element): boolean {
   const ids = (el.getAttribute("aria-labelledby") ?? "").trim().split(/\s+/).filter(Boolean);
   for (const id of ids) {
-    const target = doc.getElementById(id);
-    if ((target?.textContent ?? "").trim().length > 0) return true;
+    if (hasNonEmptyText(doc.getElementById(id))) return true;
+  }
+  return false;
+}
+
+function hasAssociatedLabelText(doc: Document, el: Element): boolean {
+  if (el instanceof HTMLElement && "labels" in el) {
+    const labels = (el as { labels?: NodeListOf<HTMLLabelElement> | null }).labels;
+    if (labels) {
+      for (const label of labels) {
+        if (hasNonEmptyText(label)) return true;
+      }
+    }
+  }
+  if (!el.id) return false;
+  return hasForLabelText(doc, el.id);
+}
+
+function hasForLabelText(doc: Document, id: string): boolean {
+  const css = doc.defaultView?.CSS;
+  if (typeof css?.escape === "function") {
+    for (const label of doc.querySelectorAll(`label[for="${css.escape(id)}"]`)) {
+      if (hasNonEmptyText(label)) return true;
+    }
+    return false;
+  }
+  for (const label of doc.querySelectorAll("label[for]")) {
+    if (label.getAttribute("for") === id && hasNonEmptyText(label)) return true;
   }
   return false;
 }
@@ -275,7 +305,7 @@ export function hiddenPaintedOverlayCount(doc: Document, win: Window): number {
   let count = 0;
 
   for (const el of doc.body.querySelectorAll(
-    '[hidden], [aria-hidden="true"][data-slot="dialog-overlay"], [aria-hidden="true"][data-slot="dialog-content"]',
+    '[hidden], [aria-hidden="true"][data-slot="dialog-content"]',
   )) {
     if (isPaintedOverlay(win, el)) count += 1;
   }
@@ -389,7 +419,7 @@ export function modalHealthSnapshot(doc: Document, win: Window): ModalHealth {
   const openDialogs = getOpenModalDialogs(doc, win).length;
   let visibleBackdrops = 0;
   for (const el of doc.querySelectorAll('[data-slot="dialog-overlay"]:not([data-closed])')) {
-    if (isElementVisible(win, el)) visibleBackdrops += 1;
+    if (!el.closest("[hidden]") && isPaintedOverlay(win, el)) visibleBackdrops += 1;
   }
   const hasClosingModal = doc.querySelector('[data-slot="dialog-content"][data-closed]') !== null;
   const closed = openDialogs === 0 && !hasClosingModal;

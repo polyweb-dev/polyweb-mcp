@@ -69,7 +69,7 @@ The doctor only reads: it sends GET probes, plus one form login unless you pass 
 - `ui-dev-server` and `ui-is-vite-dev`: `<ui>/` serves the SPA shell (`id="root"`) and `/@vite/client` answers.
 - `ui-proxies-to-api`: `<ui>/users/me` returns the API's `401` JSON. A `502` means that Vite runs but the API is down or Vite proxies to another port.
 - `ui-owned-by-this-checkout`: the process that listens on `VITE_PORT` has its cwd in this checkout's `polyweb-ui` and no `VITE_BACKEND_URL` override.
-- `seeded-login`: `POST /auth/jwt/login` accepts `admin1@example.com`.
+- `seeded-login`: `POST /auth/jwt/login` accepts `admin1@example.com` under the dashboard's browser contract: `Origin: <ui origin>` plus `X-Polyweb-Client: browser`. Node's `fetch` always sends `Sec-Fetch-Mode`, which the API treats as browser evidence (`src/polyweb/infrastructure/browser_auth.py`), so a bare form post gets `403 browser request rejected`. A 403 here means the UI origin is missing from `POLYWEB_AUTH_BROWSER_ORIGINS`.
 - `playwright`: `@playwright/test` resolves from `polyweb-ui` and its Chromium is installed.
 - `driver-lock` and `auth-state`: no other `control-polyweb` drives this UI now. Also shows which cached sessions exist.
 
@@ -77,26 +77,27 @@ Run the doctor before the first drive, after any failed drive, and whenever some
 
 ## Drive
 
-Each `control-polyweb` invocation starts one headless Chromium and signs in through the real **Sign in** form. It reuses the cached session if one is still valid. Before it acts, it reads the user's project ids from `/projects`. After every step it waits for a semantic settle: no requests in flight for 400 ms and no visible `Loading…`, `Restoring your session`, `Wait while the keys load`, `Executing...` or `aria-busy="true"` markers, within 8000 ms. Then it runs the telemetry and DOM invariants below.
+Each `control-polyweb` invocation starts one headless Chromium and signs in through the real **Sign in** form. Logins are throttled by the API (`src/polyweb/persistence/login_throttle.py`: 5 attempts per account+peer and 20 per peer per 15 minutes, failed or not, and every host process shares one Docker peer), so rely on the cached sessions, avoid ad hoc `curl` logins, and never kill a driver mid-run: the refresh cookie rotates, and an unsaved rotation forces a fresh login. It reuses the cached session if one is still valid. Before it acts, it reads the user's project ids from `/projects`. After every step it waits for a semantic settle (API requests that started before the main frame committed a new document are dropped at its `domcontentloaded`, because Chromium never reports the old document's requests finished): no requests in flight for 400 ms and no visible `Loading…`, `Restoring your session`, `Wait while the keys load`, `Executing...` or `aria-busy="true"` markers, within 8000 ms. Then it runs the telemetry and DOM invariants below.
 
 ```bash
 control-polyweb visit '/p/{alpha}/activity' --auth admin --viewport 1440x900
 control-polyweb run '[{"goto":"/p/{alpha}/playground"},{"fill":{"role":"textbox","name":"Search query","value":"polyweb"}},{"click":{"role":"button","name":"Search","within":{"testId":"search-composer"}}},{"expect":{"role":"region","name":"Returned results"},"timeout":20000},{"capture":"results"}]'
 control-polyweb run steps.json --auth member --keep-going
 control-polyweb journey                                   # all 6 sections at 1440x900 and 1024x768
+control-polyweb journey --keep-going                      # run every step even after a product failure, so one bug cannot hide the rest of a section
 control-polyweb journey --only playground,activity --viewports 1440x900
 control-polyweb projects --auth member                    # {"alpha": "<uuid>", "beta": "<uuid>", ...}
 ```
 
-Flags: `--auth admin|member|none` (default `admin`), `--viewport WxH`, `--viewports A,B` (journey), `--out DIR`, `--keep-going` (run), `--no-faults` (journey skips the mock outage), `--headed`, `--settle-ms`, `--slow-ms`, `--base-url`, `--api-url`, `--mock-url`, `--json`. Put flags after the route or steps argument.
+Flags: `--auth admin|member|none` (default `admin`), `--viewport WxH`, `--viewports A,B` (journey), `--out DIR`, `--keep-going` (run, journey), `--no-faults` (journey skips the mock outage), `--headed`, `--settle-ms`, `--slow-ms`, `--base-url`, `--api-url`, `--mock-url`, `--json`. Put flags after the route or steps argument.
 
-Step vocabulary for `run`. Each step is one JSON object. Locators take `role` + `name` (exact by default; `"/regex/"` for a pattern), or `label`, `text`, `placeholder`, `testId`, `css`. Optional `within` (a nested locator), `nth`, `hasText`, and the ARIA states `selected`, `expanded`, `pressed`, `checked`:
+Step vocabulary for `run`. Each step is one JSON object. Locators take `role` + `name` (exact by default; `"/regex/"` for a pattern), or `label`, `text`, `placeholder`, `testId`, `css`. Optional `within` (a nested locator), `nth`, `hasText`, and the ARIA states `selected`, `expanded`, `pressed`, `checked`. Locators match visible elements only, because inactive persisted panels keep hidden copies of controls (the Playground renders its `Search | Fetch` tabs in both composers); pass `"includeHidden": true` to match hidden ones:
 
 | Step | Effect |
 | --- | --- |
 | `{"auth":"member"}` | switch to that signed-in user (one context per role) |
 | `{"viewport":"1024x768"}` | resize every open page |
-| `{"goto":"/p/{alpha}/usage"}` | navigate; `{alpha}` `{beta}` `{gamma}` `{run}` expand |
+| `{"goto":"/p/{alpha}/usage"}` | navigate; `{alpha}` `{beta}` `{gamma}` `{run}` `{vp}` (current viewport width) expand |
 | `{"click":L}` `{"hover":L}` `{"check":{...L,"value":true}}` | act on locator L |
 | `{"fill":{...L,"value":"text"}}` | replace the field's value |
 | `{"press":"Escape"}` or `{"press":{...L,"key":"Enter"}}` | keyboard |
@@ -107,7 +108,7 @@ Step vocabulary for `run`. Each step is one JSON object. Locators take `role` + 
 | `{"capture":"name"}` or `{"capture":{"name":"x","aria":false,"mask":[L]}}` | screenshot + ARIA snapshot + empty-name check |
 | `{"mock":{"apply":"all-providers-down"}}` / `{"mock":{"clear":"..."}}` | provider-mock scenario presets via `/_mock/scenarios/<name>` |
 
-Every step also accepts `label`, `timeout`, `optional` (a failure becomes a note), `always` (runs after an earlier failure), and `allowHttp` (`[{"status":503,"url":"/search"}]`, `"5xx"` and `"4xx"` work, to expect API errors during that step).
+Every step also accepts `label`, `timeout`, `optional` (a failure becomes a note), `always` (runs after an earlier failure), `firstViewportOnly` (journey: skip at later viewports, used for the throttled wrong-credentials login), and `allowHttp` (`[{"status":503,"url":"/search"}]`, `"5xx"` and `"4xx"` work, to expect API errors during that step).
 
 Stable handles used across the map (all from `polyweb-ui/src`): the landmarks `navigation "Primary"` (Providers, Quotas, Projects, Keys and pools, Account) and `navigation "Project"` (Overview, Playground, Activity, Usage, Providers, Settings, Members, API keys), and every page title as an `h2` heading (`PageHeader`). Tables are named by `aria-label`: `Projects`, `Activity`, `Usage totals`, `Search provider order`, `Members`, `API keys`. The modal is `dialog "Trace detail"`, and trace views switch through `group "Trace detail views"` → `Results` / `Timeline`.
 
@@ -123,12 +124,15 @@ Built-in checks, recorded on every step (`fail` fails the step, `warn` is report
 | API responses slower than 2000 ms | warn |
 | no settle within 8000 ms (lists in-flight URLs and loading text) | fail |
 | nested or multiple `<main>` landmarks | fail |
-| inactive (`data-closed`, `data-state=closed`, `hidden`, `aria-hidden`/transparent positioned) layers intercepting points | fail |
-| sidebar, `main`, and dialog controls cut off by a clipping ancestor or the viewport, or covered at their center (controls outside an open dialog are skipped) | fail |
-| document or `<main>` horizontal overflow (`scrollWidth > clientWidth + 2`), with the widest culprits | fail |
-| unnamed button/link/tab/menuitem/switch/combobox/checkbox in the ARIA snapshot (capture steps) | fail |
+| inactive (`data-closed`, `data-state=closed`, `hidden`, `aria-hidden`/transparent positioned, never `data-open`) layers intercepting points | fail |
+| sidebar, `main`, and dialog controls cut off by a clipping ancestor or the viewport, or covered at their center (controls outside an open dialog are skipped; a disabled or `pointer-events:none` control is not occluded by its own ancestor) | fail |
+| document or `<main>` horizontal overflow (`scrollWidth > clientWidth + 2`), with the widest culprits (an `absolute` box only counts as contained by an overflow ancestor at or above its containing block, so a stray `.sr-only` cell is named) | fail |
+| unnamed button/link/tab/menuitem/switch/combobox/checkbox (capture steps; an unnamed line in the ARIA snapshot is confirmed against Chromium's AX tree, because the snapshot drops very long names) | fail |
+| accessible name longer than 250 characters (capture steps) | warn |
 | visible `undefined`, `NaN`, `[object Object]`, `Invalid Date`, `Traceback`, `RuntimeError`, `KeyError`, `AttributeError`, `TypeError`, `ValueError`, ... outside `pre`/`code` | fail |
-| latency waterfall rows (`Provider latency waterfall`, `Trace trajectory`): label/track/value cells overlap, bars leave their track, labels overflow | fail |
+| latency waterfall rows (`Provider latency waterfall`, `Trace trajectory`): label/track/value cells overlap, bars leave their track, labels overflow, label text spills under its status badge (`Firecrawl requestError`) | fail |
+| waterfall label text cut by `overflow:hidden` without an ellipsis | warn |
+| a control covered by an unrelated `position:fixed` overlay such as the toast stack | warn |
 
 ## Evidence
 
