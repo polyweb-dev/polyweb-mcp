@@ -1,0 +1,273 @@
+labels:
+  size: standard
+  provider: gcp
+
+when:
+  - event: manual
+
+# Antithesis Bombadil property-based UI exploration against the provider mock.
+# Override duration or stop-on-first-violation via manual pipeline variables:
+#   BOMB_DURATION_SECONDS (default: 60)
+#   BOMB_EXIT_ON_VIOLATION (default: 1; set 0 to run the full duration)
+steps:
+  ui-bombadil:
+    image: mcr.microsoft.com/playwright:v1.63.0-noble
+    environment:
+      CI: "true"
+      PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
+      POLYWEB_ENVIRONMENT: development
+      POLYWEB_PROVIDER_MOCK_PORT: "8202"
+      POLYWEB_PROVIDER_MOCK_URL: http://127.0.0.1:8202
+      POLYWEB_PROVIDER_MOCK_DB: /tmp/polyweb-bombadil/mock.db
+      POLYWEB_API_HOST: 127.0.0.1
+      POLYWEB_API_PORT: "8201"
+      POLYWEB_DB: /tmp/polyweb-bombadil/polyweb.mock-dev.db
+      POLYWEB_AUTH_JWT_SECRET: ui-bombadil-ci-jwt-secret-material-0123456789abcdef
+      POLYWEB_ENCRYPTION_KEY: ui-bombadil-ci-encryption-key-material-0123456789
+      POLYWEB_AUTH_BROWSER_ORIGINS: '["http://127.0.0.1:5174"]'
+      VITE_PORT: "5174"
+      VITE_BACKEND_URL: http://127.0.0.1:8201
+    commands:
+      - |
+        echo "=========================================================="
+        echo "               GCP SPOT CI WORKER INFO                    "
+        echo "=========================================================="
+        echo "Worker Host:   ${CI_MACHINE}"
+        echo "Worker Labels: ${CI_AGENT_LABELS}"
+        echo "OS / Platform: ${CI_SYSTEM_PLATFORM}"
+        echo "CPU Cores:     $(nproc) physical/virtual cores detected"
+        echo "Total Memory:  $(free -h | awk "/Mem:/ {print \$2}")"
+        echo "Free Disk:     $(df -h / | awk "NR==2 {print \$4}")"
+        echo "=========================================================="
+      - |
+        bash scripts/ci/run-and-log.sh ui-bombadil.log bash -euo pipefail -c '
+          BOMB_DURATION_SECONDS="$${BOMB_DURATION_SECONDS:-60}"
+          BOMB_EXIT_ON_VIOLATION="$${BOMB_EXIT_ON_VIOLATION:-1}"
+          if ! [[ "$BOMB_DURATION_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
+            echo "BOMB_DURATION_SECONDS must be a positive integer, got: $BOMB_DURATION_SECONDS" >&2
+            exit 2
+          fi
+
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          npm install --global pnpm@12.15.0
+
+          BOMBADIL_VERSION="v0.8.0"
+          BOMBADIL_SHA256="d9d1d2832cb23c874744a4f20526d2064ce8571c31f8ecd01ddf8e1c44da4814"
+          BOMBADIL_BIN="$HOME/.local/bin/bombadil"
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL -o "$BOMBADIL_BIN" \
+            "https://github.com/antithesishq/bombadil/releases/download/$BOMBADIL_VERSION/bombadil-x86_64-linux"
+          echo "$BOMBADIL_SHA256  $BOMBADIL_BIN" | sha256sum -c -
+          chmod +x "$BOMBADIL_BIN"
+          bombadil --version
+
+          CHROME="$(find /ms-playwright -maxdepth 4 -type f -name chrome 2>/dev/null | sort | head -n 1 || true)"
+          if [ -z "$CHROME" ]; then
+            CHROME="$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)"
+          fi
+          test -n "$CHROME" || { echo "No Chromium/Chrome executable found for Bombadil" >&2; exit 1; }
+          export CHROME
+          echo "Using CHROME=$CHROME"
+
+          test -f .env || cp .env.example .env
+          uv sync --frozen
+          uv sync --frozen --project polyweb-provider-mock
+
+          (
+            cd polyweb-ui
+            pnpm install --frozen-lockfile
+            pnpm typecheck:bombadil
+            pnpm build
+          )
+
+          REPORT_DIR="$PWD/test_reports/ui-bombadil"
+          RUN_DIR="/tmp/polyweb-bombadil"
+          TRACE_BIN="$RUN_DIR/trace.bin"
+          rm -rf "$REPORT_DIR" "$RUN_DIR"
+          mkdir -p "$REPORT_DIR/screenshots" "$RUN_DIR"
+
+          mock_pid=""
+          api_pid=""
+          ui_pid=""
+          cleanup() {
+            for pid in "$ui_pid" "$api_pid" "$mock_pid"; do
+              if [ -n "$pid" ]; then
+                kill "$pid" 2>/dev/null || true
+              fi
+            done
+            wait 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          echo "== starting polyweb-provider-mock on 127.0.0.1:8202"
+          uv run --no-sync --project polyweb-provider-mock polyweb-provider-mock \
+            > "$REPORT_DIR/mock-server.log" 2>&1 &
+          mock_pid=$!
+          for attempt in $(seq 60); do
+            curl --fail --silent http://127.0.0.1:8202/_mock/health >/dev/null && break
+            test "$attempt" -lt 60 || { echo "provider mock did not become healthy" >&2; exit 1; }
+            sleep 1
+          done
+
+          echo "== seeding $POLYWEB_DB from provider mock"
+          uv run --no-sync python scripts/seed_dev.py \
+            --database "$POLYWEB_DB" \
+            --keys-from-mock http://127.0.0.1:8202
+
+          echo "== starting polyweb-api on 127.0.0.1:8201"
+          uv run --no-sync polyweb-api --host 127.0.0.1 --port 8201 \
+            > "$REPORT_DIR/api-server.log" 2>&1 &
+          api_pid=$!
+          for attempt in $(seq 60); do
+            curl --fail --silent http://127.0.0.1:8201/openapi.json >/dev/null && break
+            test "$attempt" -lt 60 || { echo "polyweb-api did not become healthy" >&2; exit 1; }
+            sleep 1
+          done
+
+          echo "== serving built polyweb-ui on 127.0.0.1:5174"
+          (
+            cd polyweb-ui
+            pnpm preview --host 127.0.0.1 --port 5174 --strictPort
+          ) > "$REPORT_DIR/ui-server.log" 2>&1 &
+          ui_pid=$!
+          for attempt in $(seq 60); do
+            curl --fail --silent http://127.0.0.1:5174/ >/dev/null && break
+            test "$attempt" -lt 60 || { echo "polyweb-ui did not become healthy" >&2; exit 1; }
+            sleep 1
+          done
+
+          bombadil_args=(
+            browser test
+            --headless
+            --no-sandbox
+            --width 1280
+            --height 800
+            --time-limit "$${BOMB_DURATION_SECONDS}s"
+            --output-path "$TRACE_BIN"
+            --output-path-overwrite
+          )
+          if [ "$BOMB_EXIT_ON_VIOLATION" != "0" ]; then
+            bombadil_args+=(--exit-on-violation)
+          fi
+          bombadil_args+=(http://127.0.0.1:5174 polyweb-ui/bombadil/polyweb.ts)
+
+          echo "== running bombadil ($BOMBADIL_VERSION) for $${BOMB_DURATION_SECONDS}s"
+          set +e
+          bombadil "$${bombadil_args[@]}"
+          bombadil_status=$?
+          set -e
+
+          if [ -f "$TRACE_BIN" ]; then
+            echo "== exporting trace.jsonl, summary, and bounded screenshots"
+            bombadil trace "$TRACE_BIN" --json > "$REPORT_DIR/trace.jsonl" || true
+            bombadil trace "$TRACE_BIN" > "$REPORT_DIR/summary.txt" || true
+
+            uv run --no-sync python - "$TRACE_BIN" "$REPORT_DIR" "$bombadil_status" "$BOMB_DURATION_SECONDS" "$BOMBADIL_VERSION" <<'\''PY'\''
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        trace_bin = Path(sys.argv[1])
+        report_dir = Path(sys.argv[2])
+        exit_code = int(sys.argv[3])
+        duration_seconds = int(sys.argv[4])
+        bombadil_version = sys.argv[5]
+        jsonl_path = report_dir / "trace.jsonl"
+        screenshots_dir = report_dir / "screenshots"
+
+        states = []
+        violation_indices = []
+        violated_properties = set()
+
+        if jsonl_path.is_file():
+            for raw_line in jsonl_path.read_text(encoding="utf-8").splitlines():
+                raw_line = raw_line.strip()
+                if not raw_line:
+                    continue
+                try:
+                    entry = json.loads(raw_line)
+                except json.JSONDecodeError:
+                    continue
+                idx = entry.get("index")
+                if isinstance(idx, int):
+                    states.append(idx)
+                    meta = entry.get("metadata") or {}
+                    violations = meta.get("violations") or []
+                    if violations:
+                        violation_indices.append(idx)
+                        for v in violations:
+                            if isinstance(v, dict) and v.get("name"):
+                                violated_properties.add(str(v["name"]))
+                            elif isinstance(v, str):
+                                violated_properties.add(v)
+
+        # Keep screenshot volume bounded well below the 2000-file / 256 MiB Gitea cap.
+        selected_indices = set()
+        if states:
+            last_idx = states[-1]
+            if violation_indices:
+                for v_idx in violation_indices[:5]:
+                    start = max(0, v_idx - 7)
+                    for i in range(start, min(last_idx + 1, v_idx + 2)):
+                        selected_indices.add(i)
+            else:
+                for i in states[:5]:
+                    selected_indices.add(i)
+                for i in states[-10:]:
+                    selected_indices.add(i)
+
+        bounded = sorted(selected_indices)[:40]
+        ranges = []
+        for idx in bounded:
+            if ranges and idx == ranges[-1][1]:
+                ranges[-1] = (ranges[-1][0], idx + 1)
+            else:
+                ranges.append((idx, idx + 1))
+
+        for start, end in ranges:
+            subprocess.run(
+                [
+                    "bombadil",
+                    "trace",
+                    str(trace_bin),
+                    "--state",
+                    f"{start}..{end}",
+                    "--screenshots",
+                    str(screenshots_dir),
+                ],
+                stdout=subprocess.DEVNULL,
+                check=False,
+            )
+
+        summary = {
+            "bombadil_version": bombadil_version,
+            "duration_seconds": duration_seconds,
+            "exit_code": exit_code,
+            "total_states": len(states),
+            "violation_state_count": len(violation_indices),
+            "violation_indices": violation_indices[:50],
+            "violated_properties": sorted(violated_properties),
+            "screenshots_exported": len(list(screenshots_dir.glob("*"))),
+        }
+        (report_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(summary, indent=2))
+        PY
+          else
+            echo "No trace file produced at $TRACE_BIN (exit code $bombadil_status)" >&2
+          fi
+
+          exit "$bombadil_status"
+        '
+
+  upload-artifacts:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58
+    environment:
+      GITEA_UPLOAD_TOKEN:
+        from_secret: gitea_artifact_upload_token
+    commands:
+      - python scripts/ci/upload_gitea.py ui-bombadil
+    when:
+      - event: manual
+        status: [success, failure]

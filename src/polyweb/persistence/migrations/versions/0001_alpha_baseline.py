@@ -1,6 +1,6 @@
 """Settled alpha schema baseline (TASK-000040).
 
-One revision creates the whole schema of record (Backlog doc-000007) and seeds
+One revision creates the whole schema of record and seeds
 the installation account. The alpha keeps no compatibility with databases
 written by earlier revisions: ``database_migrations.upgrade_database`` rejects
 them unmodified with a reset message instead of adopting them.

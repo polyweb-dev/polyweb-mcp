@@ -186,10 +186,14 @@ class ArtifactTests(unittest.TestCase):
                 config = yaml.safe_load((REPO / ".woodpecker" / f"{workflow}.yaml").read_text())
                 self.assertEqual(config["when"], [{"event": "manual"}])
                 steps = config["steps"]
-                test, upload = list(steps.values())
-                self.assertNotIn("GITEA_UPLOAD_TOKEN", test.get("environment", {}))
-                self.assertIn(f"run-and-log.sh {log}", "\n".join(test["commands"]))
-                self.assertNotIn("failure", test)
+                *run_steps, upload = list(steps.values())
+                self.assertTrue(run_steps)
+                all_commands = []
+                for step in run_steps:
+                    self.assertNotIn("GITEA_UPLOAD_TOKEN", step.get("environment", {}))
+                    self.assertNotIn("failure", step)
+                    all_commands.extend(step["commands"])
+                self.assertIn(f"run-and-log.sh {log}", "\n".join(all_commands))
                 self.assertEqual(
                     upload["when"],
                     [
@@ -306,8 +310,14 @@ class ArtifactTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             metrics = json.loads((Path(directory) / "metrics" / "step.json").read_text())
             self.assertEqual(metrics["machine"], "gcp-spot-mutation-123")
-            # This host has been up far longer than a worker VM's 60 minutes.
-            self.assertEqual(metrics["limit_seconds"], 60)
+            uptime = Path("/proc/uptime")
+            if uptime.is_file():
+                uptime_s = int(uptime.read_text().split(".")[0])
+                vm_left = 3600 - uptime_s - 120
+                expected = max(60, min(3300, vm_left))
+                self.assertLessEqual(abs(metrics["limit_seconds"] - expected), 2)
+            else:
+                self.assertLessEqual(metrics["limit_seconds"], 3300)
 
     def test_log_wrapper_metrics_failure_never_changes_the_exit_status(self) -> None:
         # Debian's mawk printed a large io.stat sum as 2.4761e+09, which bash

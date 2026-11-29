@@ -1,0 +1,48 @@
+---
+name: woodpecker-ci
+description: Use when triggering, monitoring, debugging, or cancelling Woodpecker CI pipelines, checking workflow quirks (api-unit, ui-quality, ui-bdd, api-latency, code-quality-crap, api-mutation, provider-mock, ui-bombadil, formal-tla), or downloading CI report archives from Gitea.
+---
+
+# Woodpecker CI & Gitea Artifacts
+
+## Triggering and monitoring
+
+- Accessed via the `woodpecker` namespace on the `executor` MCP server (`tools.search({ namespace: "woodpecker", query: "..." })` / `tools.describe.tool({ path })`).
+- Push the branch to `origin` first — local-only branches cannot be triggered.
+- **Always pass `workflow`**:
+  ```js
+  tools.woodpecker.org.agent.trigger_pipeline({ repo_id: 1, branch: "<branch>", workflow: "<name>" })
+  ```
+  `<name>` is a `.woodpecker/*.yaml` basename (e.g. `api-unit`, `api-latency`, `ui-quality`). **Omitting `workflow` runs ALL manual workflows**, including `api-live` (spends real provider credits) and `api-mutation` (long heavy run).
+- Monitor with `get_pipeline`, inspect logs with `get_step_logs`, and stop with `cancel_pipeline`.
+
+## Workflow behaviors and quirks
+
+| Workflow | What it runs & key quirks |
+| :--- | :--- |
+| `api-unit` | Backend static gates (`ruff format --check`, `ruff check`, `mypy`, `check_file_length.py`, CI script tests) + unit tests + coverage. Keeps running after a lint failure and fails at the end (`test_reports/lint/summary.txt`). |
+| `api-integration` | DB upgrade + integration suite (excludes `tests/integration/latency`). |
+| `api-bdd` | Offline Behave suite (`not @live and not @latency`). |
+| `api-latency` | Runs Behave `@latency` feature **before** `pytest tests/integration/latency` under `set -e` — pytest only runs if every Behave scenario passes. Gate: p95 added latency `< 150 ms` (reports also record mean/p90/p99; offline p50 is ~65–85 ms and varies by Spot worker). |
+| `api-mutation` | `pytest-gremlins` over `src/polyweb` on unit + integration tests (never Behave); reports land in `coverage/gremlins/`. |
+| `provider-mock` | Runs `@live` Behave scenarios against `polyweb-provider-mock` (`dev-live`, zero provider spend). |
+| `code-quality-crap` | Combines backend unit + integration LCOV and UI Vitest LCOV, gates CRAP ≤ 30 (`test_reports/crap/{backend,ui}-crap.{txt,json}`), and writes advisory `dryer` duplication reports (`test_reports/crap/dry-{backend,ui}.txt`). Local `crapper`: **never** run default coverage mode (it runs tests and may install tools) — pass `--no-coverage` or `--use-existing-coverage`. Local `dryer`: `uv run --group dryer dryer --min-lines 10 --min-nodes 40 --threshold 0.85 <dir>`. |
+| `ui-quality` | `depcruise`, `knip`, `eslint`, `tsc`, Vitest coverage, and production build. Keeps running after a lint failure and fails at the end (`test_reports/lint/ui-summary.txt`). Does **not** run `polyweb-landing/`. |
+| `ui-bdd` | Critical desktop `@smoke` Playwright-BDD scenarios (skips `@live` and `@mobile`). Runs parallel scenarios first, then `@serial` on 1 worker. Select other tags via manual variable: `variables: { PLAYWRIGHT_GREP: "@stub" }`. |
+| `ui-bombadil` | Antithesis Bombadil UI property-based testing against the mock stack. |
+| `formal-tla` | TLC model checks + mutant kills for `formal/tla/*.tla`. |
+| `api-live` | Real-provider `@live` suite (CI has no provider secrets, so `@live` skips in CI unless configured; run sparingly locally per `backend-bdd-test-skill`). |
+
+- **Time limit**: every CI job has a hard 60-minute cap (`exit 124` + `CI_TIME_LIMIT_EXCEEDED` banner).
+
+## Downloading CI artifacts (Gitea)
+
+Each workflow uploads `reports.zip` (step log + `test_reports/` + coverage/gremlins) to Gitea as generic package `polyweb-<workflow>`, versioned `pipeline-<N>-r<reruns>-<ns>`:
+
+```bash
+python3 scripts/gitea_packages.py download polyweb-<workflow> <version> reports.zip
+```
+
+- Lands in `.gitea-packages/`.
+- Always use `python3` (`python` is unavailable on this host).
+- Other subcommands (`list`, `versions`, `files`, `get`) and `--owner` are documented via `python3 scripts/gitea_packages.py --help`.

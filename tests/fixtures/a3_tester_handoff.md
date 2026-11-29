@@ -2,7 +2,7 @@
 
 Written by the FINAL tester call (3/3) on 2026-10-30, at the user-ordered safe
 point. This file is an authorized exception to the tests-code-only rule (it is
-a handoff document only; no Backlog or src edits were made). Nothing in here
+a handoff document only; no task-tracker or src edits were made). Nothing in here
 is a substitute for the task notes; the orchestrator decides who acts next.
 
 ## Where this work lives
@@ -12,7 +12,7 @@ is a substitute for the task notes; the orchestrator decides who acts next.
 - Git head: `ef6b07bcac04a0624c524a172946f3552ff01db3` (`skill updates`)
 - All test changes are working-tree only (git: none committed; the eight A3
   test/fixture files are untracked ??, latency file untouched).
-- Production (`src/`), configs, docs, and Backlog are FROZEN and untouched by
+- Production (`src/`), configs, docs, and task tracking are FROZEN and untouched by
   this call. Developer round 2 has NOT been started yet.
 - Budgets at handoff: Developer 1/3, Tester 3/3 (this call consumed), Reviewer
   2/3 (call 2 included one failed transport attempt).
@@ -306,8 +306,7 @@ Verified behavior (tests PASS, keep as locks; no fix needed):
   not convert them into unlimited waits.
 - Park handler timeouts are 10s real; the released parks live in
   `world.parks` (release() releases ALL, including dead ones - harmless).
-- `uv run backlog ...` works only when invoked as plain `backlog ...` (the
-  `uv run` spawn fails); no Backlog actions were taken this round.
+- The task tracker was not used this round.
 - PowerShell lacks `&&`; the session standard is `;` or separate calls. Avoid
   Unix-only pipe tools (`tail`, `grep` exist but behave differently).
 
@@ -338,7 +337,7 @@ tester work from this checkpoint: "continue now, let the tester start from
 where they left off"). Everything ABOVE this line is the round-3 record and
 remains valid; this section is the continuation's own record. The same rules
 held: tests-only edits (`tests/**` plus this authorized handoff file), zero
-production/Backlog edits, no latency work, no commits, no new subagents.
+production/task-tracker edits, no latency work, no commits, no new subagents.
 
 ## What this continuation did (checkpoint "Not done" items 1-4 + adjudications)
 
@@ -663,7 +662,7 @@ default), and the mixed-transport/unit suites unverified this round
 - The single throwaway diagnosis script for the takeover question lived in
   the OS temp dir (`%TEMP%/opencode/a3_takeover_debug.py` + its scratch
   pytest tmp dir) and was DELETED after use; it never touched `tests/`.
-- No commits, no PRs, no Backlog writes; production/configs/docs untouched
+- No commits, no PRs, no task-tracker writes; production/configs/docs untouched
   (dirty shared state identical to the session start).
 - This handoff file is the only non-test artifact, as before.
 
@@ -728,7 +727,7 @@ Written by the extra-loop tester call. Scope and rules held exactly: workspace
 developer handoff). Tests-only edits: `tests/unit/services/
 test_execution_authority.py` (manifest) and `tests/integration/services/
 test_a3_bounded_queues.py` (one ordered correction), plus this authorized
-checkpoint. No src/config/docs/Backlog/commit/PR/subagent actions. Latency
+checkpoint. No src/config/docs/task-tracker/commit/PR/subagent actions. Latency
 (`<80 ms` work/suite) remains DEFERRED and was not executed or claimed.
 
 ## What this call did

@@ -1,114 +1,34 @@
 ---
 name: frontend-bdd-test-skill
-description: Use when adding acceptance scenarios, generating test specs with bddgen, running browser tests, diagnosing E2E failures, or creating typed step definitions. Author, maintain, and execute end-to-end BDD tests for React web applications using Playwright-BDD, TypeScript, and Gherkin feature files.
+description: Use when you add or debug Playwright-BDD scenarios in polyweb-ui/tests, regenerate specs with bddgen, or choose scenario tags. Polyweb's bddgen workflow, stub hook, tag contract and snapshot layout.
 ---
 
-# Playwright-BDD for React & TypeScript
+# Polyweb Playwright-BDD Quirks
 
-End-to-end Behavior-Driven Development (BDD) using `playwright-bdd`, TypeScript, and Gherkin (`.feature`) files.
+`AGENTS.md` says when to write a BDD scenario; `.agents/skills/woodpecker-ci` covers running `ui-bdd` on CI (`PLAYWRIGHT_GREP`). This skill lists what is specific to `polyweb-ui/tests/`.
 
-## 1. Workflow & Commands
+## Layout and generation
 
-Run each command from `polyweb-ui/`.
+- Gherkin is in `tests/features/`, steps are in `tests/steps/*.steps.ts`, and API stubs are in `tests/steps/*Stub.ts`.
+- `bddgen` writes the specs to `tests/features-gen/`. Never edit them. `pnpm test:e2e` runs `bddgen` first, but a direct `pnpm exec playwright test` does not, so run `pnpm bddgen` before it:
 
-**Workflow**: Write `.feature` ──> Implement step definitions in `tests/steps/*.ts` ──> `pnpm bddgen` ──> `pnpm test:e2e`
-
-Run `pnpm bddgen` before each direct `npx playwright test` command. The generated specs in `tests/features-gen/` must agree with the current `.feature` files.
-
-* **Inner Loop (Active Development)**: Run only the scenario under test:
   ```bash
-  pnpm bddgen && npx playwright test --grep "@smoke"
-  ```
-* **Full Suite Execution**:
-  ```bash
-  pnpm test:e2e          # Runs bddgen and executes full test matrix
-  pnpm test:e2e:headed   # Runs bddgen and executes the matrix in headed mode
-  ```
-* **Debugging**:
-  ```bash
-  npx playwright test --debug
-  npx playwright show-report
+  pnpm bddgen && pnpm exec playwright test --project chromium --grep "@quota"
   ```
 
----
+- A "missing step definition" error usually means stale specs. If you deleted or renamed a feature, delete `tests/features-gen/` and run `pnpm bddgen` again.
+- Import `Given`, `When`, `Then`, `Before` and `After` from `./fixtures`, never from `playwright-bdd`, so that every step uses the same `test` instance.
+- `pnpm typecheck:e2e` type-checks `tests/`.
 
-## 2. Directory Structure (`polyweb-ui`)
+## Stub hook and tags
 
-```
-polyweb-ui/
-├── playwright.config.ts          # defineBddConfig & webServer config
-└── tests/
-    ├── features/                 # Declarative Gherkin (.feature) files
-    ├── features-gen/             # Generated specs from bddgen (never edit by hand)
-    └── steps/                    # Step definitions & fixtures
-        ├── fixtures.ts           # Extended Playwright test & createBdd export
-        └── *.steps.ts            # Typed Given, When, Then definitions
-```
+- The `Before` hook in `tests/steps/fixtures.ts` runs only for scenarios tagged `@stub` or `@visual`. It resets the stub state and calls `installBackendStub(page)`, which serves the API from in-memory fixtures and signs in as a system administrator. A scenario without either tag talks to the real API on `127.0.0.1:8001`.
+- Writes in a stubbed scenario stay in memory. Account steps narrow the permissions or replace the session after the hook.
+- Tags: `@stub` for stubbed scenarios, `@visual` for screenshot and keyboard scenarios, `@smoke` for the default CI gate, `@live` for real providers (not run on CI), `@mobile` (not run on CI; only desktop is supported).
+- Projects & workers: `chromium` runs everything except `@serial` in parallel (`PLAYWRIGHT_WORKERS` in CI = `min(12, cores)` in `scripts/ci/run-ui-bdd.sh`; local defaults to 1 worker because the dev host is slow). Tag a scenario `@serial` when it relies on fixed delays, held responses, or late responses — `chromium-serial` runs `@serial` on 1 worker in a second pass after the parallel pass. Pass `--project` locally so you get the set you expect. A scenario must never depend on state left by another scenario.
 
----
+## Ports and snapshots
 
-## 3. Implementation Patterns
-
-### Centralized Fixtures (`tests/steps/fixtures.ts`)
-```typescript
-import { test as base, createBdd } from "playwright-bdd";
-
-export const test = base.extend<{ /* custom Page Objects / fixtures */ }>({
-  // fixture implementations
-});
-
-export const { Given, When, Then, Step, Before, After, BeforeAll, AfterAll } =
-  createBdd(test);
-```
-
-### Declarative Gherkin (`tests/features/workspace.feature`)
-```gherkin
-Feature: Workspace Management
-  Background:
-    Given I navigate to the web application
-
-  @smoke
-  Scenario: Submitting a prompt in the active thread
-    When I type "Verify deployment pipeline status" into the composer textarea
-    Then the composer textarea should contain "Verify deployment pipeline status"
-```
-
-### TypeScript Step Definitions (`tests/steps/workspace.steps.ts`)
-```typescript
-import { expect } from "@playwright/test";
-import { Given, When, Then } from "./fixtures";
-
-Given("I navigate to the web application", async ({ page }) => {
-  await page.goto("/");
-  await expect(page.locator(".app-shell")).toBeVisible();
-});
-
-When("I type {string} into the composer textarea", async ({ page }, text: string) => {
-  await page.locator(".composer-shell textarea").fill(text);
-});
-
-Then("the composer textarea should contain {string}", async ({ page }, text: string) => {
-  await expect(page.locator(".composer-shell textarea")).toHaveValue(text);
-});
-```
-
----
-
-## 4. Troubleshoot Predictably
-
-| Symptom | Cause | Action |
-| :--- | :--- | :--- |
-| **"Missing step definition" error** | Gherkin text does not match step pattern or `bddgen` not regenerated | Run `pnpm bddgen` to regenerate `tests/features-gen/`; check parameter quotes `{string}` vs `{int}`. |
-| **Flaky or timing out element** | Using fixed `waitForTimeout` or missing auto-wait assertion | Use auto-waiting assertions: `await expect(locator).toBeVisible()` or semantic `page.getByRole(...)`. |
-| **Port busy or connection refused** | A dev server uses the port, or no dev server runs | Do the worktree port check and the server identity check in Section 5. |
-| **Stale test runner artifacts** | Cached `tests/features-gen/` specs from deleted feature files | Delete the `tests/features-gen/` directory and re-run `pnpm bddgen`. |
-
----
-
-## 5. Best Practices & Rules
-
-- **Declarative Scenarios**: Write user-intent focused scenarios (`When I submit valid credentials`), not low-level DOM keystrokes.
-- **Auto-Waiting Locators**: Rely on auto-waiting assertions (`await expect(locator).toBeVisible()`). Never use hardcoded sleeps (`page.waitForTimeout()`).
-- **Worktree Port Check**: Read `VITE_PORT` from the local `.env` before you start a server. Confirm that the port belongs to your worktree.
-- **Server Identity Check**: Confirm the identity of each running server. Run e2e tests only against the server of your own worktree.
-- **Clean Git Artifacts**: Keep `tests/features-gen/`, `test-results/`, and `playwright-report/` in `.gitignore`.
+- The web server port is `PLAYWRIGHT_PORT`, then `VITE_PORT`, then `5174`. `PLAYWRIGHT_BASE_URL` overrides the URL. Playwright reuses a dev server that is already running on that port.
+- Screenshot baselines are in `tests/snapshots/<project>/<spec path>/`. Update a baseline only when the visual change is intended, and say so in the PR.
+- Use Bombadil specs (`bombadil/`, workflow `ui-bombadil`) for invariants that must hold in every UI state, not Gherkin.

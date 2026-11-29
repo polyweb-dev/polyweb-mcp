@@ -1,0 +1,123 @@
+# CRAP scores (CRAP = CC^2 * (1 - coverage)^3 + CC) and advisory structural
+# duplication reports for the backend and the UI.
+# Backend coverage is unit + integration combined; UI coverage is Vitest LCOV.
+# Crapper (group `crapper`) and Dryer (group `dryer`) both handle Python and
+# TypeScript/TSX. Dryer is advisory and never fails the workflow.
+# See scripts/ci/README.md (CRAP scores).
+labels:
+  size: standard
+  provider: gcp
+
+when:
+  - event: manual
+
+steps:
+  ui-coverage:
+    image: node:24-bookworm-slim
+    environment:
+      CI: "true"
+    commands:
+      - |
+        echo "=========================================================="
+        echo "               GCP SPOT CI WORKER INFO                    "
+        echo "=========================================================="
+        echo "Worker Host:   ${CI_MACHINE}"
+        echo "Worker Labels: ${CI_AGENT_LABELS}"
+        echo "OS / Platform: ${CI_SYSTEM_PLATFORM}"
+        echo "CPU Cores:     $(nproc) physical/virtual cores detected"
+        echo "Total Memory:  $(free -h | awk "/Mem:/ {print \$2}")"
+        echo "Free Disk:     $(df -h / | awk "NR==2 {print \$4}")"
+        echo "=========================================================="
+      - mkdir -p test_reports/crap
+      - |
+        bash scripts/ci/run-and-log.sh test_reports/crap/ui-coverage.log bash -euo pipefail -c '
+          npm install --global pnpm@12.15.0
+          export POLYWEB_JUNIT_DIR="$$PWD/test_reports/junit"
+          cd polyweb-ui
+          pnpm install --frozen-lockfile
+          # Writes polyweb-ui/coverage/lcov.info, also when a test fails.
+          pnpm test:coverage --coverage.reportOnFailure=true
+        '
+
+  crap-report:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+    environment:
+      PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
+    commands:
+      - |
+        bash scripts/ci/run-and-log.sh code-quality-crap.log bash -euo pipefail -c '
+          # uv needs git to fetch crapper and dryer, which uv.lock pins to commits.
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends git ca-certificates > /dev/null
+          test -f .env || cp .env.example .env
+          uv sync --frozen --group crapper --group dryer
+          mkdir -p test_reports/crap
+          # Every stage runs, also after an earlier one fails: a failed test still
+          # leaves coverage, so the scores are still written. The step fails at the
+          # end if any stage failed or any function scores above 30.
+          failed=""
+          stage() {
+            local name=$$1 status
+            shift
+            echo "== $$name: $$*"
+            set +e
+            "$$@"
+            status=$$?
+            set -e
+            if [ "$$status" -ne 0 ]; then
+              failed="$$failed $$name"
+              echo "== $$name failed (exit status $$status)"
+            fi
+          }
+          command -v timeout >/dev/null || { echo "GNU timeout is required"; exit 127; }
+          export PYTHONFAULTHANDLER=1
+          # Same commands and bounds as api-unit and api-integration.
+          stage unit-tests uv run --no-sync python scripts/ci/backend_coverage.py run unit -- \
+            uv run --no-sync pytest tests/unit -n auto -q --junitxml=test_reports/junit/crap-unit.xml
+          stage db-upgrade timeout -s ABRT -k 30 180 uv run --no-sync polyweb-db upgrade
+          stage integration-tests uv run --no-sync python scripts/ci/backend_coverage.py run integration -- \
+            timeout -s ABRT -k 60 1200 uv run --no-sync pytest tests/integration --ignore=tests/integration/latency \
+            -n auto -q --junitxml=test_reports/junit/crap-integration.xml
+          # coverage/backend/lcov.info is the one LCOV file crapper reads at the root.
+          stage combine-coverage uv run --no-sync python scripts/ci/backend_coverage.py combine combined \
+            coverage/backend/unit coverage/backend/integration
+          stage backend-crapper bash -c "uv run --no-sync crapper --use-existing-coverage src/polyweb > test_reports/crap/crapper-backend.txt"
+          stage backend-crap bash -o pipefail -c "uv run --script scripts/crap_report.py .metrics/crap.edn --threshold 30 --check --json-out test_reports/crap/backend-crap.json | tee test_reports/crap/backend-crap.txt"
+          if [ -f polyweb-ui/coverage/lcov.info ]; then
+            # --root polyweb-ui: crapper reads polyweb-ui/coverage/lcov.info and writes
+            # polyweb-ui/.metrics/crap.edn. It skips test dirs and *.test.* / *.spec.* files.
+            stage ui-crapper bash -c "uv run --no-sync crapper --root polyweb-ui --use-existing-coverage src > test_reports/crap/crapper-ui.txt"
+            stage ui-crap bash -o pipefail -c "uv run --script scripts/crap_report.py polyweb-ui/.metrics/crap.edn --threshold 30 --check --json-out test_reports/crap/ui-crap.json | tee test_reports/crap/ui-crap.txt"
+          else
+            # Without LCOV every UI function would score 0% coverage; skip instead.
+            failed="$$failed ui-crap(no polyweb-ui/coverage/lcov.info)"
+          fi
+          # Advisory structural duplication reports (never fail the workflow).
+          echo "== advisory backend-dryer"
+          uv run --no-sync dryer --min-lines 10 --min-nodes 40 --threshold 0.85 src/polyweb \
+            > test_reports/crap/dry-backend.txt \
+            || echo "== advisory backend-dryer exited non-zero (ignored)"
+          echo "== advisory ui-dryer"
+          uv run --no-sync dryer --min-lines 10 --min-nodes 40 --threshold 0.85 polyweb-ui/src \
+            > test_reports/crap/dry-ui.txt \
+            || echo "== advisory ui-dryer exited non-zero (ignored)"
+          if [ -n "$$failed" ]; then
+            echo "Failed stages:$$failed" | tee test_reports/crap/summary.txt
+            exit 1
+          fi
+          echo "All stages passed; no function scores above 30" | tee test_reports/crap/summary.txt
+        '
+    when:
+      - event: manual
+        status: [success, failure]
+
+  upload-artifacts:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58
+    environment:
+      GITEA_UPLOAD_TOKEN:
+        from_secret: gitea_artifact_upload_token
+    commands:
+      - python scripts/ci/upload_gitea.py code-quality-crap
+    when:
+      - event: manual
+        status: [success, failure]

@@ -17,6 +17,17 @@ export default tseslint.config(
     },
     rules: {
       ...reactHooks.configs.recommended.rules,
+      // Same budgets as polyweb-ui: cyclomatic complexity per function and
+      // physical lines per file (blank lines and comments count).
+      complexity: ["error", { max: 10 }],
+      "max-lines": ["error", { max: 500, skipBlankLines: false, skipComments: false }],
     },
-  }
+  },
+  {
+    files: ["**/*.test.{ts,tsx}", "**/*.spec.{ts,tsx}", "**/tests/**/*.{ts,tsx}"],
+    rules: {
+      complexity: "off",
+      "max-lines": "off",
+    },
+  },
 )

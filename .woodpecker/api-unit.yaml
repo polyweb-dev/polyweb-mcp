@@ -29,8 +29,49 @@ steps:
           # On unless a manual pipeline sets POLYWEB_TEST_METRICS=0.
           export POLYWEB_TEST_METRICS="$${POLYWEB_TEST_METRICS:-1}"
           uv sync --frozen
+          # Every check runs, also after an earlier check fails, so unit test results
+          # and coverage reports are always written. Each lint check writes its full
+          # output to test_reports/lint/. The step fails at the end if any check failed.
+          mkdir -p test_reports/lint
+          failed=""
+          check() {
+            local name=$$1 out=$$2 status
+            shift 2
+            echo "== $$name: $$*"
+            set +e
+            "$$@" 2>&1 | tee "$$out"
+            status=$${PIPESTATUS[0]}
+            set -e
+            if [ "$$status" -ne 0 ]; then
+              failed="$$failed $$name"
+              echo "== $$name failed (exit status $$status); output in $$out"
+            fi
+          }
+          check ruff-format test_reports/lint/ruff-format.txt \
+            uv run --no-sync ruff format --check src tests scripts/ci scripts/crap_report.py
+          check ruff-check test_reports/lint/ruff-check.txt \
+            uv run --no-sync ruff check --output-format=concise src tests scripts/ci scripts/crap_report.py
+          # The same Ruff findings as JSON (rule code, file, line) for counts and triage.
+          uv run --no-sync ruff check --exit-zero --output-format=json \
+            --output-file test_reports/lint/ruff-check.json src tests scripts/ci scripts/crap_report.py
+          check mypy test_reports/lint/mypy.txt uv run --no-sync mypy
+          check mypy-ci-scripts test_reports/lint/mypy-ci-scripts.txt \
+            uv run --no-sync mypy --strict --follow-imports=silent \
+            scripts/ci/upload_gitea.py scripts/ci/backend_coverage.py scripts/ci/check_file_length.py
+          # 1000-line cap on production modules; Alembic revisions and tests are excluded.
+          check file-length test_reports/lint/python-file-lengths.txt \
+            uv run --no-sync python scripts/ci/check_file_length.py \
+            --json-out test_reports/lint/python-file-lengths.json
+          check ci-script-tests test_reports/lint/ci-script-tests.txt \
+            uv run --no-sync python -m unittest discover -s scripts/ci -p "test_*.py"
           # Coverage reports go to coverage/backend/unit, also after test failures.
-          uv run python scripts/ci/backend_coverage.py run unit -- uv run pytest tests/unit -n auto -q --junitxml=test_reports/junit/api-unit.xml
+          check pytest /dev/null \
+            uv run python scripts/ci/backend_coverage.py run unit -- uv run pytest tests/unit -n auto -q --junitxml=test_reports/junit/api-unit.xml
+          if [ -n "$$failed" ]; then
+            echo "Failed checks:$$failed" | tee test_reports/lint/summary.txt
+            exit 1
+          fi
+          echo "All checks passed" | tee test_reports/lint/summary.txt
         '
 
   upload-artifacts:

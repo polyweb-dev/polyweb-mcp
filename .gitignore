@@ -33,6 +33,7 @@ FEEDBACK/
 .agents/communication/
 .archive/
 test_reports/
+bug-reports/
 
 # Vitest cache
 /polyweb-ui/.vitest/

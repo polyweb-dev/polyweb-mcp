@@ -62,3 +62,18 @@ The application dependency audit does not clear an unspecified base image.
 Bundled skills and their resources have separate terms. See
 [LICENSING.md](LICENSING.md). Their license inventory remains separate from the
 application dependency audit.
+
+### Cursor pstack skills
+
+These skills come from the `pstack` plugin in
+[cursor/plugins](https://github.com/cursor/plugins/tree/main/pstack), reviewed
+at commit `4d5593ed7f5d978ab643800443aad3d8c131d289`:
+
+- `.agents/skills/create-verification-skill/`
+- `.agents/skills/maintain-verification-skill/`
+- `.agents/skills/create-formal-verification-skill/`
+- `.agents/skills/maintain-formal-verification-skill/`
+
+They use the MIT License, Copyright (c) 2026 Lauren Tan. Each skill directory
+contains a verbatim copy of the upstream `pstack/LICENSE` file. Keep that file
+with the skill when you distribute it.

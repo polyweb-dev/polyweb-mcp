@@ -5,6 +5,19 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import reactRefresh from 'eslint-plugin-react-refresh';
 import tseslint from 'typescript-eslint';
 
+// Quality findings fail `pnpm lint`: every recommended react-hooks rule that
+// ships as a warning becomes an error, like the budgets below.
+const asErrors = (rules) =>
+  Object.fromEntries(
+    Object.entries(rules).map(([name, setting]) => {
+      if (setting === 'warn' || setting === 1) return [name, 'error'];
+      if (Array.isArray(setting) && (setting[0] === 'warn' || setting[0] === 1)) {
+        return [name, ['error', ...setting.slice(1)]];
+      }
+      return [name, setting];
+    }),
+  );
+
 export default tseslint.config(
   {
     ignores: [
@@ -20,6 +33,8 @@ export default tseslint.config(
       '**/.stryker-tmp/**',
       '**/reports/**',
       '**/.reports/**',
+      // Bombadil specs have their own typecheck and CI workflow (ui-bombadil).
+      '**/bombadil/**',
       '.dependency-cruiser.cjs',
       '**/*.cjs',
     ],
@@ -52,41 +67,42 @@ export default tseslint.config(
       },
     },
     rules: {
-      ...reactHooks.configs.recommended.rules,
+      ...asErrors(reactHooks.configs.recommended.rules),
       'react-refresh/only-export-components': [
-        'warn',
+        'error',
         { allowConstantExport: true },
       ],
 
       // React Architectural & Component Rules
       // 1. Prevents putting multiple components in a single file
-      'react/no-multi-comp': ['warn', { ignoreStateless: false }],
+      'react/no-multi-comp': ['error', { ignoreStateless: false }],
 
-      // 2. Caps the total file size to stop monolith files
+      // 2. Caps the total file size to stop monolith files. Every physical
+      //    line counts, so the limit matches `wc -l`.
       'max-lines': [
-        'warn',
+        'error',
         {
-          max: 300,
-          skipBlankLines: true,
-          skipComments: true,
+          max: 500,
+          skipBlankLines: false,
+          skipComments: false,
         },
       ],
 
       // Cyclomatic Complexity: Max number of independent execution paths in a function
-      'complexity': ['warn', { max: 12 }],
+      'complexity': ['error', { max: 10 }],
 
       // Max Nesting Depth: Prevents deeply nested control structures (if, for, etc.)
-      'max-depth': ['warn', 4],
+      'max-depth': ['error', 4],
 
       // Max Nested Callbacks: Limits callback hell
-      'max-nested-callbacks': ['warn', 3],
+      'max-nested-callbacks': ['error', 3],
 
       // Max Parameters: Encourages options/props objects instead of many positional arguments
-      'max-params': ['warn', 4],
+      'max-params': ['error', 4],
 
       // Max Lines Per Function: Encourages decomposition of oversized monolithic functions
       'max-lines-per-function': [
-        'warn',
+        'error',
         {
           max: 100,
           skipBlankLines: true,
@@ -97,13 +113,13 @@ export default tseslint.config(
 
       // TypeScript Quality Defaults
       '@typescript-eslint/no-unused-vars': [
-        'warn',
+        'error',
         {
           argsIgnorePattern: '^_',
           varsIgnorePattern: '^_',
         },
       ],
-      '@typescript-eslint/no-explicit-any': 'warn',
+      '@typescript-eslint/no-explicit-any': 'error',
     },
   },
   {
@@ -135,6 +151,8 @@ export default tseslint.config(
       '**/*.spec.{ts,tsx,js,jsx}',
       '**/tests/**/*.{ts,tsx,js,jsx}',
       '**/*.steps.ts',
+      // Shared test fixtures, stubs and render harnesses for the unit tests.
+      'src/test/**/*.{ts,tsx,js,jsx}',
     ],
     rules: {
       // Tests naturally group many assertions in describe blocks and use empty fixture patterns
@@ -148,7 +166,7 @@ export default tseslint.config(
       'react/no-multi-comp': 'off',
       '@typescript-eslint/no-explicit-any': 'off',
       '@typescript-eslint/no-unused-vars': [
-        'warn',
+        'error',
         {
           argsIgnorePattern: '^_',
           varsIgnorePattern: '^(_|Given|When|Then|Step|Before|After|BeforeAll|AfterAll)$',

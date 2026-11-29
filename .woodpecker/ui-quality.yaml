@@ -26,18 +26,43 @@ steps:
         bash scripts/ci/run-and-log.sh ui-quality.log bash -euo pipefail -c '
           npm install --global pnpm@12.15.0
           # Vitest JUnit report and per-test thread CPU and heap metrics.
-          export POLYWEB_JUNIT_DIR="$PWD/test_reports/junit"
+          export POLYWEB_JUNIT_DIR="$$PWD/test_reports/junit"
           # On unless a manual pipeline sets POLYWEB_TEST_METRICS=0.
           export POLYWEB_TEST_METRICS="$${POLYWEB_TEST_METRICS:-1}"
+          lint_dir="$$PWD/test_reports/lint"
+          mkdir -p "$$lint_dir"
           cd polyweb-ui
           pnpm install --frozen-lockfile
-          pnpm depcruise
-          pnpm knip
-          pnpm lint
-          pnpm typecheck
-          pnpm typecheck:e2e
-          pnpm test:coverage
-          pnpm build
+          # Every check runs, also after an earlier check fails, so coverage and the
+          # build still run and their artifacts are uploaded. Static check output goes
+          # to test_reports/lint/. The step fails at the end if any check failed.
+          failed=""
+          check() {
+            local name=$$1 out=$$2 status
+            shift 2
+            echo "== $$name: $$*"
+            set +e
+            "$$@" 2>&1 | tee "$$out"
+            status=$${PIPESTATUS[0]}
+            set -e
+            if [ "$$status" -ne 0 ]; then
+              failed="$$failed $$name"
+              echo "== $$name failed (exit status $$status); output in $$out"
+            fi
+          }
+          check depcruise "$$lint_dir/ui-depcruise.txt" pnpm depcruise
+          check knip "$$lint_dir/ui-knip.txt" pnpm knip
+          # complexity <= 10, max-lines <= 500 and the other quality rules are errors.
+          check lint "$$lint_dir/ui-eslint.txt" pnpm lint
+          check typecheck "$$lint_dir/ui-typecheck.txt" pnpm typecheck
+          check typecheck-e2e "$$lint_dir/ui-typecheck-e2e.txt" pnpm typecheck:e2e
+          check test-coverage /dev/null pnpm test:coverage
+          check build /dev/null pnpm build
+          if [ -n "$$failed" ]; then
+            echo "Failed checks:$$failed" | tee "$$lint_dir/ui-summary.txt"
+            exit 1
+          fi
+          echo "All checks passed" | tee "$$lint_dir/ui-summary.txt"
         '
 
   upload-artifacts:
