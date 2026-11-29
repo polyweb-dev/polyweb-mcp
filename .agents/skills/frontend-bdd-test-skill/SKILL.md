@@ -5,7 +5,7 @@ description: Use when you add or debug Playwright-BDD scenarios in polyweb-ui/te
 
 # Polyweb Playwright-BDD Quirks
 
-`AGENTS.md` says when to write a BDD scenario, how to run `ui-bdd` on CI, and what `@serial` means. This skill lists only what is specific to `polyweb-ui/tests/`.
+`AGENTS.md` says when to write a BDD scenario; `.agents/skills/woodpecker-ci` covers running `ui-bdd` on CI (`PLAYWRIGHT_GREP`). This skill lists what is specific to `polyweb-ui/tests/`.
 
 ## Layout and generation
 
@@ -25,7 +25,7 @@ description: Use when you add or debug Playwright-BDD scenarios in polyweb-ui/te
 - The `Before` hook in `tests/steps/fixtures.ts` runs only for scenarios tagged `@stub` or `@visual`. It resets the stub state and calls `installBackendStub(page)`, which serves the API from in-memory fixtures and signs in as a system administrator. A scenario without either tag talks to the real API on `127.0.0.1:8001`.
 - Writes in a stubbed scenario stay in memory. Account steps narrow the permissions or replace the session after the hook.
 - Tags: `@stub` for stubbed scenarios, `@visual` for screenshot and keyboard scenarios, `@smoke` for the default CI gate, `@live` for real providers (not run on CI), `@mobile` (not run on CI; only desktop is supported).
-- Projects: `chromium` runs everything except `@serial`; `chromium-serial` runs only `@serial`. Pass `--project` when you run locally so that you get the set you expect.
+- Projects & workers: `chromium` runs everything except `@serial` in parallel (`PLAYWRIGHT_WORKERS` in CI = `min(12, cores)` in `scripts/ci/run-ui-bdd.sh`; local defaults to 1 worker because the dev host is slow). Tag a scenario `@serial` when it relies on fixed delays, held responses, or late responses — `chromium-serial` runs `@serial` on 1 worker in a second pass after the parallel pass. Pass `--project` locally so you get the set you expect. A scenario must never depend on state left by another scenario.
 
 ## Ports and snapshots
 

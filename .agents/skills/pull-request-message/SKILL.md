@@ -11,7 +11,7 @@ The reviewer blocks on missing or wrong *evidence and description*, not only on 
 
 1. Push the final commit. Get the SHAs: `git rev-parse HEAD` and `git merge-base HEAD origin/main`.
 2. Scope numbers: `git diff --stat origin/main...HEAD`. Group the files by area.
-3. Pipeline numbers: trigger each suite that applies (`api-unit`, `api-integration`, `api-bdd`, `api-latency`, `ui-quality`, `ui-bdd`, and for the areas they cover `ui-bombadil`, `formal-tla`, `code-quality-crap`, `provider-mock`) for this branch (AGENTS.md, "Cloud test runs"). `api-unit` and `ui-quality` also carry the lint gates (Ruff, MyPy, file length, ESLint); a failed lint check fails the suite even when every test passes. Always pass `workflow`: a trigger without it runs every manual workflow, including `api-live` (spends API credits) and `api-mutation`. Runs must be on the head SHA. If you push again, run the suites again.
+3. Pipeline numbers: trigger each suite that applies (`api-unit`, `api-integration`, `api-bdd`, `api-latency`, `ui-quality`, `ui-bdd`, and for the areas they cover `ui-bombadil`, `formal-tla`, `code-quality-crap`, `provider-mock`) for this branch per `.agents/skills/woodpecker-ci` (always pass `workflow`). Runs must be on the head SHA; if you push again, re-run the suites.
 4. Acceptance criteria: read the linked work item in Plane through the Executor MCP (`plane` integration, `tools.plane.*` in `execute`). Copy the ACs. Do not add or change criteria.
 5. Write the body to a file. Set it with `gh pr create --body-file <file>` or `gh pr edit <n> --body-file <file>`.
 

@@ -5,19 +5,25 @@ description: Use when adding or changing Behave scenarios or step definitions un
 
 # Backend BDD (Behave)
 
-When to write BDD, which suites run where, and the `--tags` rules are in `AGENTS.md` ("Testing Strategy", "Cloud test runs"). Step modules are under `ruff`/`mypy` like other tests. This skill covers only the harness quirks.
+When to write BDD is in `AGENTS.md`; running `api-bdd` / `api-latency` / `provider-mock` on CI is in `.agents/skills/woodpecker-ci`. Step modules are under `ruff`/`mypy` like other tests. This skill covers the Behave harness quirks.
 
 ## Layout
 
 `[tool.behave] paths = ["tests/bdd/features"]`: features and `environment.py` sit there, steps in `tests/bdd/features/steps/`. Live-only features are in `features/live/`. Tests of the harness itself go in `tests/unit/bdd/`.
 
-## Commands
+## Commands & tags
 
 ```bash
 uv run --no-sync behave tests/bdd/features/quota.feature --tags="not @live and not @latency"
 uv run --no-sync behave --dry-run tests/bdd/features/quota.feature   # prints snippets for undefined steps
 uv run --no-sync behave --no-capture ...                              # show print/log output
 ```
+
+- Passing `--tags` **replaces** `pyproject.toml`'s default `not @live`, so always keep `not @live` in offline expressions (`--tags="not @live and not @latency"`). Run `@latency` only when the request path changes or at the latency gate.
+- **Live suite (spends API credits — run sparingly locally; CI has no provider secrets)**:
+  `POLYWEB_RUN_LIVE=1 uv run --no-sync --env-file .env behave --tags="@live"`.
+  The harness reads keys from the process env only. Tinyfish reads `POLYWEB_TINYFISH_API_KEY` (legacy `TINYFISH_API_KEY` also accepted; blank counts as absent). Keyless Keenable scenarios run without a key; keyed ones need `POLYWEB_KEENABLE_API_KEY`.
+- **Against the provider mock (`dev-live`)**: `scripts/linux/stack.sh dev live [behave args]` (or manually export `polyweb-mock export-keys`, `POLYWEB_PROVIDER_MOCK_URL`, `POLYWEB_TEST_PROVIDER_MOCK=1`, `POLYWEB_RUN_LIVE=1` and run `--tags="@live and not @latency"`).
 
 ## `environment.py` lifecycle
 
