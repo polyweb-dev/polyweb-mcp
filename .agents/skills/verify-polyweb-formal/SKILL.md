@@ -7,10 +7,21 @@ description: "Run and maintain Polyweb's TLA+ formal verification suite covering
 
 This project-local skill formally model-checks Polyweb's three highest-risk concurrent and stateful control paths using TLA+ and TLC (`tla2tools.jar` `v1.7.4`, SHA256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`).
 
-Read every TLC result (passing state graphs and failing shortest counterexample traces) with the pstack `/statechart` skill so operators and reviewers can act on findings without learning TLA+. To bring these models back into sync after merges or edits that skipped this skill, run `/maintain-formal-verification-skill`.
+Read every TLC result (passing state graphs and failing shortest counterexample traces) alongside the plain-English Mermaid diagrams in `formal/tla/*.statechart.md` so operators and reviewers can act on findings without learning TLA+. (Upstream `pstack/skills/statechart` is not vendored in this repo to avoid ~10.6k lines of vendored TypeScript/Lean scripts; install it from `github.com/cursor/plugins` if you want automated `.tla` → Mermaid generation.) To bring these models back into sync after merges or edits that skipped this skill, run `/maintain-formal-verification-skill`.
 
 - **Sync commit:** `47be2ef`
 - **Rule:** Advance the sync commit above **only** after inspecting every diff to the covered files since `47be2ef`, confirming that every model action still matches one indivisible step in the real Python code, and re-running the verification suite.
+
+## When to Use TLA+ vs. Lean 4 vs. Property-Based / Runtime Verification
+
+- **TLA+ (active now):** Use for concurrent or asynchronous event orderings — locks, leases, retries, CAS transitions, timeouts, circuit breakers, OAuth polling/refresh races, and multi-actor shared state.
+- **Lean 4 (intentionally deferred):** Use only when building a reusable, math-heavy core where unbounded input/size proofs matter (e.g., billing/credit conservation & rounding ledgers, `reciprocal_rank_fusion` monotonicity/determinism, or RBAC policy non-escalation algebra).
+- **Hypothesis / fast-check (middle ground):** Reach for code-level PBT on pure Python/TS functions (pricing, RRF, URL dedup, RBAC, quota formatting) before investing in Lean 4 proofs.
+- **Runtime & UI PBT (`verify-polyweb` + Bombadil):** Use for layout/overflow, accessibility, API error shapes, adapter field normalization, and end-to-end user journeys.
+
+## Branch Integration Note (`feature/bug-fixes`)
+
+The verification systems (strict lint gates, CRAP CI, `verify-polyweb`, Bombadil, and TLA+) live on the `feature/bug-fixes` integration branch. Land individual bug-fix PRs (Plane `POLYWEBMCP-73`–`POLYWEBMCP-93` and `#64`) **into `feature/bug-fixes`** first so every fix is verified against these gates before merging `feature/bug-fixes` into `main`.
 
 ## When a Change Touches Verified Code
 
