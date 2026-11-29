@@ -5,7 +5,7 @@ description: Use when creating or moving backend modules, splitting a large modu
 
 # Backend code structure
 
-Lint, type, complexity, and file-length limits are CI gates (`api-unit`, see `scripts/ci/README.md`). This skill covers only the conventions no tool checks.
+Lint, type, complexity, and file-length limits are CI gates (`api-unit`, see `AGENTS.md`). This skill covers only the conventions no tool checks.
 
 ## Package layering (`src/polyweb/`)
 
