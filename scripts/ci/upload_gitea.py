@@ -33,6 +33,9 @@ WORKFLOWS = {
     "provider-mock": "provider-mock-tests.log",
     "ui-quality": "ui-quality.log",
     "ui-bdd": "ui-bdd-tests.log",
+    "code-quality-crap": "code-quality-crap.log",
+    "ui-bombadil": "ui-bombadil.log",
+    "formal-tla": "formal-tla.log",
 }
 REPORT_DIRECTORIES = (
     "coverage/backend",

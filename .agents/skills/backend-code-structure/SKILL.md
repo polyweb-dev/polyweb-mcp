@@ -69,6 +69,9 @@ tests/
     infrastructure/               # Mirrors src/<app>/infrastructure/
     models/                       # Mirrors src/<app>/models/
     services/                     # Mirrors src/<app>/services/
+    persistence/                  # Mirrors src/<app>/persistence/ (no real database)
+    routers/                      # Mirrors src/<app>/routers/ (handlers with stubbed services)
+    cli/                          # Mirrors src/<app>/cli/
     mcp/                          # Fast MCP surface/schema tests
     bdd/                          # Pytest tests of BDD harness hooks and steps
   integration/                    # Tests touching real SQLite, migrations, or multi-module transport
@@ -76,7 +79,10 @@ tests/
     persistence/                  # SQLite storage repositories and Alembic migrations
     services/                     # Services exercising real persistence or OAuth flows
     mcp/                          # Full MCP server runtime lifecycle tests
+    cli/                          # CLI entry points against a real database
     adversarial/                  # Security, leakage, and adversarial lifecycle test suites
+    latency/                      # Latency gates; run only by the api-latency workflow
+    scripts/                      # Repository scripts (for example scripts/seed_dev.py)
   bdd/
     features/
       *.feature                   # Gherkin scenario files
@@ -95,13 +101,23 @@ tests/
 ## 4. Mocking & Path Seams
 
 - **Mock at the Consumer Lookup Site**: Always patch symbols where they are *imported and used*, not where they are defined.
-  - *Correct*: `patch("polyweb.routers.api.build_adapters")`
-  - *Incorrect*: `patch("polyweb.mcp.server.build_adapters")`
+  - *Correct*: `monkeypatch.setattr("polyweb.services.execution.adapter_factory", fake)` (`services/execution.py` does `from polyweb.adapters.registry import adapter_factory`)
+  - *Incorrect*: `monkeypatch.setattr("polyweb.adapters.registry.adapter_factory", fake)` (the consumer keeps its own reference)
 - **Stable Path Resolution**: Never calculate file paths using brittle relative levels. Always anchor using `Path(__file__).resolve().parents[N]` matched to directory depth, or use `Path.cwd()` when resolving workspace paths.
 
 ---
 
-## 5. Pre-Commit Verification Checklist
+## 5. Size & Complexity Budgets
+
+These budgets are enforced in CI (`api-unit` lint gate); see the `backend-code-quality` skill for commands.
+
+- **Module size**: at most 1000 physical lines per production module (`scripts/ci/check_file_length.py`). Alembic revisions and tests are exempt. When a module nears the cap, split it along the package responsibilities in section 1, not into `_part2.py` files.
+- **Function complexity**: McCabe ≤ 10 (`C901`) in `src/polyweb` and `polyweb-provider-mock/src`. Only `tests/**` and `src/polyweb/persistence/migrations/**` are exempt.
+- **CRAP**: functions above 30 in the `code-quality-crap` report are refactor candidates; add tests before you restructure them.
+
+---
+
+## 6. Pre-Commit Verification Checklist
 
 When adding new modules, moving code, or updating package boundaries, run:
 
@@ -111,10 +127,11 @@ When adding new modules, moving code, or updating package boundaries, run:
 - [ ] Unit tests placed in `tests/unit/<package>/` mirroring source layout.
 - [ ] Tests touching DB/migrations or app lifecycles placed in `tests/integration/<package>/`.
 - [ ] Mock patches target consumer lookup sites.
-- [ ] Verification suite passes:
-  ```powershell
+- [ ] No module over 1000 lines and no new `C901` finding.
+- [ ] Static checks pass locally:
+  ```bash
   uv run ruff check src tests
   uv run mypy
-  uv run pytest tests/unit
-  uv run pytest tests/integration
+  uv run python scripts/ci/check_file_length.py
   ```
+- [ ] The `api-unit` and `api-integration` Woodpecker workflows pass at the head SHA (run the suites in CI, not on the shared host).

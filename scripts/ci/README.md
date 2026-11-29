@@ -58,6 +58,80 @@ An upload failure fails its step. It does not hide an earlier test failure.
 The upload step runs after success or failure. It can publish metadata after an early setup failure.
 A forced worker shutdown or Spot preemption can prevent the upload step from completion.
 
+## Lint gates
+
+`api-unit` and `ui-quality` run every static check before and beside the tests. Each check
+runs even when an earlier one fails, so unit test results, coverage, and (for the UI) the
+build are always produced and uploaded. The step fails at the end when any check failed and
+lists them in `test_reports/lint/summary.txt` (`ui-summary.txt` for the UI). The thresholds
+flag existing code too; fix violations in their own PRs, do not raise a threshold.
+
+| Workflow | Check | Output in `test_reports/lint/` |
+| :--- | :--- | :--- |
+| `api-unit` | `ruff format --check src tests scripts/ci scripts/crap_report.py` | `ruff-format.txt` |
+| `api-unit` | `ruff check` (same paths; McCabe `C901` max 10, only `tests/**` and Alembic migrations exempt) | `ruff-check.txt`, `ruff-check.json` |
+| `api-unit` | `mypy` (strict, package `polyweb`) and strict MyPy of the CI scripts | `mypy.txt`, `mypy-ci-scripts.txt` |
+| `api-unit` | `check_file_length.py` (1000 lines per production module) | `python-file-lengths.txt`, `python-file-lengths.json` |
+| `api-unit` | `unittest` of `scripts/ci/test_*.py` | `ci-script-tests.txt` |
+| `ui-quality` | `pnpm depcruise`, `pnpm knip` | `ui-depcruise.txt`, `ui-knip.txt` |
+| `ui-quality` | `pnpm lint` (all quality rules `error`; `complexity` max 10, `max-lines` max 500) | `ui-eslint.txt` |
+| `ui-quality` | `pnpm typecheck`, `pnpm typecheck:e2e` | `ui-typecheck.txt`, `ui-typecheck-e2e.txt` |
+
+`provider-mock` runs Ruff (McCabe max 10) and MyPy for `polyweb-provider-mock` in its own
+step. `polyweb-landing` has the same ESLint `complexity` and `max-lines` budgets
+(`pnpm lint` in `polyweb-landing/`); no CI workflow runs it yet.
+
+### File length
+
+`check_file_length.py` counts physical lines (blank lines and comments included, a last
+line without a newline counts) in every `*.py` file under `src/polyweb` and
+`polyweb-provider-mock/src`. It skips `src/polyweb/persistence/migrations/**` and test
+trees, uses only the standard library, visits files in sorted order, and sorts violations
+by line count (descending), then path.
+
+```bash
+uv run --no-sync python scripts/ci/check_file_length.py
+uv run --no-sync python scripts/ci/check_file_length.py --max-lines 800 src/polyweb/services
+uv run --no-sync python scripts/ci/check_file_length.py --exclude 'src/polyweb/adapters/*' \
+  --json-out test_reports/lint/python-file-lengths.json
+```
+
+`--root` sets the repository root that paths and `--exclude` patterns are relative to;
+`--exclude` takes an `fnmatch` pattern on the repository-relative POSIX path and may repeat.
+The JSON report has `max_lines`, `files_checked`, `violation_count`, and `violations`
+(`path`, `lines`, `excess`). Exit status: 0 clean, 1 at least one violation, 2 usage error.
+
+## CRAP scores
+
+`code-quality-crap` is a manual workflow (`size: standard`, GCP) that scores every function
+with CRAP = CC² × (1 − coverage)³ + CC through [crapper](https://github.com/unclebob/crapper),
+pinned in the `crapper` dependency group. Crapper scores Python and TypeScript/TSX/JavaScript,
+so the workflow reports both trees:
+
+1. `ui-coverage` (Node 24) runs `pnpm test:coverage --coverage.reportOnFailure=true`, which
+   writes `polyweb-ui/coverage/lcov.info`. Its log is `test_reports/crap/ui-coverage.log`.
+2. `crap-report` installs git (uv needs it to fetch crapper), runs `uv sync --frozen --group crapper`,
+   the unit and the integration suites through `backend_coverage.py run unit|integration`
+   (same bounds as `api-unit` and `api-integration`), then `backend_coverage.py combine combined`.
+   It runs `crapper --use-existing-coverage src/polyweb` and
+   `crapper --root polyweb-ui --use-existing-coverage src`, and summarizes each snapshot with
+   `scripts/crap_report.py --threshold 30 --check --json-out ...`. Its log is `code-quality-crap.log`.
+
+Every stage runs even if an earlier one failed. The step fails when a stage failed or any
+function scores above 30. If the UI LCOV file is missing, the UI report is skipped (every
+function would otherwise score 0% coverage) and the step fails.
+
+| File in `test_reports/crap/` | Contents |
+| :--- | :--- |
+| `crapper-backend.txt`, `crapper-ui.txt` | Crapper's full table, worst first |
+| `backend-crap.txt`, `ui-crap.txt` | Functions above 30, then functions without a score |
+| `backend-crap.json`, `ui-crap.json` | The same as JSON: `threshold`, `functions`, `above_threshold`, `unscored` |
+| `summary.txt` | Failed stages, if any |
+
+`scripts/crap_report.py` reads `.metrics/crap.edn` by default. It is a PEP 723 script
+(`uv run scripts/crap_report.py`), so uv installs `edn-format` for it. `--check` makes it exit 1
+when any function is above the threshold.
+
 ## Access
 
 Open <https://gitea.thiocyanate.dev/polyweb/-/packages> through the private network.
@@ -133,7 +207,7 @@ The upload image uses a digest pin.
 ## Manual verification
 
 1. Start a new manual pipeline after the configuration commit.
-2. Select a test workflow. `ui-quality` gives a compact UI gate. `ui-bdd` runs the stubbed and visual browser suite.
+2. Select a test workflow. `ui-quality` gives a compact UI gate. `ui-bdd` runs the stubbed and visual browser suite. `code-quality-crap` writes the CRAP reports.
 3. Confirm that its `upload-artifacts` step succeeds.
 4. Open the package URL from that step.
 5. Download the ZIP and inspect `ci-metadata.json` and the test log.
@@ -149,8 +223,10 @@ These commands do not start CI jobs or contact Gitea:
 
 ```bash
 uv run --no-sync --with pyyaml python -m unittest discover -s scripts/ci -p 'test_*.py' -v
-uv run --no-sync ruff check scripts/ci
-uv run --no-sync mypy --follow-imports=silent scripts/ci/upload_gitea.py scripts/ci/backend_coverage.py
+uv run --no-sync ruff check scripts/ci scripts/crap_report.py
+uv run --no-sync mypy --strict --follow-imports=silent scripts/ci/upload_gitea.py \
+  scripts/ci/backend_coverage.py scripts/ci/check_file_length.py scripts/crap_report.py
+uv run --no-sync python scripts/ci/check_file_length.py
 ```
 
 The UI jobs use Node 24 for static checks and unit tests, and the official

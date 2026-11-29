@@ -1,0 +1,310 @@
+/**
+ * Antithesis Bombadil property-based UI specification for Polyweb.
+ *
+ * Top-level exports are strictly Bombadil `Formula` properties and
+ * `ActionGenerator` instances, as required by Bombadil's specification loader.
+ */
+
+import { always, eventually, now, type ActionGenerator, type Formula } from "@antithesishq/bombadil";
+import {
+  actions,
+  extract,
+  registerCustomAction,
+  weighted,
+  type ActionTemplate,
+} from "@antithesishq/bombadil/browser";
+import {
+  clicks,
+  inputs,
+  navigation,
+  scroll,
+  waitOnce,
+} from "@antithesishq/bombadil/browser/defaults/actions";
+import {
+  DESKTOP_MIN_WIDTH_PX,
+  OVERFLOW_TOLERANCE_PX,
+  isElementVisible,
+} from "./domGeometry.ts";
+import {
+  activeLoadingIndicator,
+  alertBannerLeaks,
+  clippedOrOccludedControls,
+  emptyAccessibleButtons,
+  hiddenPaintedOverlayCount,
+  horizontalOverflowPx,
+  modalHealthSnapshot,
+  nestedMainCount,
+  overlapInWaterfall,
+  rawChromeArtifacts,
+} from "./domProbes.ts";
+
+// Built-in browser correctness properties.
+export {
+  noConsoleErrors,
+  noHttpErrorCodes,
+  noUncaughtExceptions,
+  noUnhandledPromiseRejections,
+} from "@antithesishq/bombadil/browser/defaults/properties";
+
+// Disposable credentials seeded by `scripts/seed_dev.py` (never real secrets).
+const SEEDED_ADMIN_EMAIL = "admin1@example.com";
+const SEEDED_ADMIN_PASSWORD = "PolywebDev123!";
+
+const DESKTOP_VIEWPORTS: ReadonlyArray<{ width: number; height: number }> = [
+  { width: 1024, height: 768 },
+  { width: 1280, height: 800 },
+  { width: 1440, height: 900 },
+  { width: 1600, height: 900 },
+];
+
+const GLOBAL_NAV_PATHS = new Set([
+  "/projects",
+  "/account",
+  "/account/keys",
+  "/system/providers",
+  "/system/quotas",
+]);
+
+type AuthRouteState = "login-ready" | "login-pending" | "register" | "authenticated";
+
+type NavConsistency = {
+  ok: boolean;
+  reason: string | null;
+};
+
+function normalizePath(path: string): string {
+  const trimmed = path.replace(/\/+$/, "");
+  return trimmed === "" ? "/" : trimmed;
+}
+
+function linkPathname(anchor: HTMLAnchorElement, origin: string): string | null {
+  try {
+    return normalizePath(new URL(anchor.href, origin).pathname);
+  } catch {
+    return null;
+  }
+}
+
+function shouldSkipNavCheck(doc: Document, win: Window, pathname: string): boolean {
+  if (win.innerWidth < DESKTOP_MIN_WIDTH_PX) return true;
+  if (pathname === "/login" || pathname === "/register") return true;
+  return activeLoadingIndicator(doc, win);
+}
+
+function findActiveLinkMismatch(sidebar: Element, pathname: string, origin: string): string | null {
+  for (const active of sidebar.querySelectorAll<HTMLAnchorElement>('a[aria-current="page"]')) {
+    const target = linkPathname(active, origin);
+    if (target !== null && target !== pathname) {
+      return `active-link-mismatch(${target}!=${pathname})`;
+    }
+  }
+  return null;
+}
+
+function inspectNavConsistency(doc: Document, win: Window): NavConsistency {
+  const pathname = normalizePath(win.location.pathname);
+  if (shouldSkipNavCheck(doc, win, pathname)) return { ok: true, reason: null };
+
+  const sidebar = doc.getElementById("primary-sidebar");
+  if (!sidebar || !isElementVisible(win, sidebar)) return { ok: true, reason: null };
+
+  const primaryNav = sidebar.querySelector('nav[aria-label="Primary"]');
+  if (!primaryNav || primaryNav.querySelectorAll("a[href]").length === 0) {
+    return { ok: false, reason: "primary-nav-missing-links" };
+  }
+
+  const mismatch = findActiveLinkMismatch(sidebar, pathname, win.location.origin);
+  if (mismatch !== null) return { ok: false, reason: mismatch };
+
+  return checkRouteActiveLink(doc, sidebar, pathname, win.location.origin);
+}
+
+function checkRouteActiveLink(
+  doc: Document,
+  sidebar: Element,
+  pathname: string,
+  origin: string,
+): NavConsistency {
+  if (doc.querySelector('[role="alert"]') !== null) return { ok: true, reason: null };
+
+  if (GLOBAL_NAV_PATHS.has(pathname)) {
+    const matched = hasMatchingActiveLink(sidebar, 'nav[aria-label="Primary"]', pathname, origin);
+    return matched ? { ok: true, reason: null } : { ok: false, reason: `no-active-global-nav(${pathname})` };
+  }
+
+  if (pathname.startsWith("/p/")) {
+    const projectNav = sidebar.querySelector('nav[aria-label="Project"]');
+    if (projectNav && projectNav.querySelectorAll("a[href]").length > 0) {
+      const matched = hasMatchingActiveLink(sidebar, 'nav[aria-label="Project"]', pathname, origin);
+      if (!matched) {
+        return { ok: false, reason: `no-active-project-nav(${pathname})` };
+      }
+    }
+  }
+
+  return { ok: true, reason: null };
+}
+
+function hasMatchingActiveLink(
+  sidebar: Element,
+  navSelector: string,
+  pathname: string,
+  origin: string,
+): boolean {
+  const activeLinks = sidebar.querySelectorAll<HTMLAnchorElement>(
+    `${navSelector} a[aria-current="page"]`,
+  );
+  for (const link of activeLinks) {
+    if (linkPathname(link, origin) === pathname) return true;
+  }
+  return false;
+}
+
+function detectAuthRoute(doc: Document, win: Window): AuthRouteState {
+  const pathname = normalizePath(win.location.pathname);
+  if (pathname === "/register") return "register";
+  if (pathname !== "/login") return "authenticated";
+
+  const submit = doc.querySelector<HTMLButtonElement>('form button[type="submit"]');
+  const emailInput = doc.querySelector<HTMLInputElement>("#login-email");
+  const passwordInput = doc.querySelector<HTMLInputElement>("#login-password");
+  if (!submit || !emailInput || !passwordInput) return "login-pending";
+  if (submit.disabled || submit.getAttribute("aria-busy") === "true") return "login-pending";
+  return "login-ready";
+}
+
+function setReactInputValue(input: HTMLInputElement, value: string): void {
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  if (descriptor?.set) {
+    descriptor.set.call(input, value);
+  } else {
+    input.value = value;
+  }
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+// State extractors evaluated on every captured browser state.
+const viewport = extract((state) => ({
+  width: state.window.innerWidth,
+  height: state.window.innerHeight,
+}));
+
+const nestedMains = extract((state) => nestedMainCount(state.document));
+const clippedControls = extract((state) =>
+  clippedOrOccludedControls(state.document, state.window),
+);
+const overflowPx = extract((state) => horizontalOverflowPx(state.document));
+const emptyButtons = extract((state) => emptyAccessibleButtons(state.document, state.window));
+const chromeArtifacts = extract((state) => rawChromeArtifacts(state.document, state.window));
+const loadingActive = extract((state) => activeLoadingIndicator(state.document, state.window));
+const hiddenOverlays = extract((state) => hiddenPaintedOverlayCount(state.document, state.window));
+const waterfallOverlaps = extract((state) => overlapInWaterfall(state.document, state.window));
+const bannerLeaks = extract((state) => alertBannerLeaks(state.document, state.window));
+const modalHealth = extract((state) => modalHealthSnapshot(state.document, state.window));
+const navConsistency = extract((state) => inspectNavConsistency(state.document, state.window));
+const authRoute = extract((state) => detectAuthRoute(state.document, state.window));
+
+// Layout and visual invariants.
+export const noClippedOrOccludedControls: Formula = always(
+  () => viewport.current.width < DESKTOP_MIN_WIDTH_PX || clippedControls.current.length === 0,
+);
+
+export const noDesktopHorizontalOverflow: Formula = always(
+  () =>
+    viewport.current.width < DESKTOP_MIN_WIDTH_PX ||
+    overflowPx.current <= OVERFLOW_TOLERANCE_PX,
+);
+
+export const noNestedMainLandmarks: Formula = always(() => nestedMains.current === 0);
+
+export const noEmptyAccessibleButtons: Formula = always(() => emptyButtons.current.length === 0);
+
+export const noRawChromeArtifacts: Formula = always(() => chromeArtifacts.current.length === 0);
+
+export const noHiddenPaintedOverlays: Formula = always(() => hiddenOverlays.current === 0);
+
+export const noWaterfallOverlap: Formula = always(() => waterfallOverlaps.current.length === 0);
+
+// Temporal liveness invariant: loading indicators must settle within 8 seconds.
+export const loadingEventuallySettles: Formula = always(
+  now(() => loadingActive.current).implies(
+    eventually(() => !loadingActive.current).within(8, "seconds"),
+  ),
+);
+
+// Domain invariants.
+export const routeNavigationConsistent: Formula = always(() => navConsistency.current.ok);
+
+export const errorBannersAreUserFriendly: Formula = always(() => bannerLeaks.current.length === 0);
+
+export const modalsCleanUpCleanly: Formula = always(() => {
+  const health = modalHealth.current;
+  return (
+    health.visibleBackdrops <= health.openDialogs &&
+    !health.bodyBlockedWhenClosed &&
+    !health.mainInertWhenClosed
+  );
+});
+
+// Custom authentication helper actions so exploration immediately enters the dashboard.
+const loginAsSeededAdmin = registerCustomAction(
+  "loginAsSeededAdmin",
+  async (document) => {
+    const emailInput = document.querySelector<HTMLInputElement>("#login-email");
+    const passwordInput = document.querySelector<HTMLInputElement>("#login-password");
+    const submitButton = document.querySelector<HTMLButtonElement>('form button[type="submit"]');
+    if (!emailInput || !passwordInput || !submitButton) {
+      throw new Error("Login form controls not found on /login");
+    }
+    emailInput.focus();
+    setReactInputValue(emailInput, SEEDED_ADMIN_EMAIL);
+    passwordInput.focus();
+    setReactInputValue(passwordInput, SEEDED_ADMIN_PASSWORD);
+    submitButton.click();
+  },
+);
+
+const navigateRegisterToLogin = registerCustomAction(
+  "navigateRegisterToLogin",
+  async (document, window) => {
+    const loginLink = document.querySelector<HTMLAnchorElement>('a[href="/login"]');
+    if (loginLink) {
+      loginLink.click();
+    } else {
+      window.location.assign("/login");
+    }
+  },
+);
+
+const authenticateBootstrap: ActionGenerator<ActionTemplate> = actions(() => {
+  const state = authRoute.current;
+  if (state === "login-ready") return [loginAsSeededAdmin()];
+  if (state === "login-pending") return ["Wait"];
+  if (state === "register") return [navigateRegisterToLogin()];
+  return [];
+});
+
+const desktopResizes: ActionGenerator<ActionTemplate> = actions(() => {
+  const { width, height } = viewport.current;
+  return DESKTOP_VIEWPORTS.filter((size) => size.width !== width || size.height !== height).map(
+    (size) => ({ SetViewport: { width: size.width, height: size.height } }),
+  );
+});
+
+const dismissOpenModal: ActionGenerator<ActionTemplate> = actions(() =>
+  modalHealth.current.openDialogs > 0 ? [{ PressKey: { code: 27 } }] : [],
+);
+
+const isAuthenticated = () => authRoute.current === "authenticated";
+
+export const polywebActions: ActionGenerator<ActionTemplate> = weighted([
+  [100, authenticateBootstrap],
+  [55, clicks.when(isAuthenticated)],
+  [20, inputs.when(isAuthenticated)],
+  [12, scroll.when(isAuthenticated)],
+  [6, dismissOpenModal.when(isAuthenticated)],
+  [5, desktopResizes.when(isAuthenticated)],
+  [4, navigation.when(isAuthenticated)],
+  [3, waitOnce.when(isAuthenticated)],
+]);

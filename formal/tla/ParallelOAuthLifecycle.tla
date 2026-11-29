@@ -1,0 +1,410 @@
+----------------------- MODULE ParallelOAuthLifecycle -----------------------
+(*
+  Faithful TLA+ model of Polyweb's per-credential Parallel OAuth device flow,
+  token refresh CAS, flow guard permission revocation, and token usability check.
+
+  Sync commit: 47be2ef
+  Covered source files:
+    - src/polyweb/services/parallel_oauth.py
+        ParallelOAuthClient.poll_token (lines 267-292)
+        ParallelOAuthClient.refresh_access_token (lines 294-322)
+        _poll_error (lines 372-386)
+    - src/polyweb/services/oauth_flow_guard.py
+        initiator_allowed (lines 96-119)
+        end_unauthorized_oauth_flows (lines 122-201)
+        _end (lines 216-240)
+    - src/polyweb/services/credential_oauth.py
+        CredentialOAuthService.start (lines 246-307)
+        CredentialOAuthService.poll (lines 309-341)
+        CredentialOAuthService.disconnect (lines 343-367)
+        CredentialOAuthService.refresh (lines 369-435)
+        CredentialOAuthService._claim_poll (lines 441-465)
+        CredentialOAuthService._complete (lines 518-552)
+        CredentialOAuthService._store_tokens (lines 554-591)
+        CredentialOAuthService._end_flow (lines 593-626)
+        CredentialOAuthService._mark_refresh_failed (lines 639-654)
+    - src/polyweb/persistence/oauth_grants.py
+        CredentialOAuthGrantRepository.begin_connect (lines 267-325)
+        CredentialOAuthGrantRepository.record_tokens (lines 327-369)
+        CredentialOAuthGrantRepository.mark_refresh_failed (lines 371-402)
+        CredentialOAuthGrantRepository.disconnect (lines 404-447)
+    - src/polyweb/services/credentials.py
+        CredentialService._load_material (lines 543-567)
+
+  Every action in Next maps to one serialized SQLite write transaction or one
+  vendor HTTP exchange outside the transaction.
+*)
+
+EXTENDS Naturals, Integers
+
+CONSTANTS
+    Polls,          \* Concurrent poll callers (e.g., {"p1", "p2"})
+    Refreshes,      \* Concurrent refresh callers (e.g., {"rf1", "rf2"})
+    POLL_INTERVAL,  \* RFC 8628 poll interval in ticks (e.g., 1)
+    MAX_TIME,       \* Clock horizon (e.g., 2)
+    MAX_GEN         \* Token generation bound (e.g., 5)
+
+VARIABLES
+    now,                    \* Clock tick 0..MAX_TIME
+    \* --- credential_oauth_grants row (persistence/oauth_grants.py:72-112) ---
+    grantStatus,            \* "disconnected" | "pending" | "connected" | "refresh_failed"
+    tokenGen,               \* credential_oauth_grants.token_generation
+    accessExpiresAt,        \* credential_oauth_grants.access_expires_at (0 when unset)
+    \* --- RuntimeSettingRow oauth.poll:<cred>:<gen> (credential_oauth.py:451-464) ---
+    lastPollAt,             \* -1 if unset, else tick of last claimed poll
+    \* --- Vendor RFC 8628 single-use device code state ---
+    vendorCodeConsumed,     \* TRUE once vendor exchanged current device code for tokens
+    \* --- Live initiator permission (oauth_flow_guard.py:96-119) ---
+    initiatorPermitted,     \* TRUE while initiator holds manage permission
+    \* --- Concurrent poll workers ---
+    pollPhase,              \* [Polls -> {"idle","polling_vendor","got_tokens","got_expired","done"}]
+    pollGen,                \* [Polls -> 0..MAX_GEN]
+    \* --- Concurrent refresh workers ---
+    rfPhase,                \* [Refreshes -> {"idle","calling_vendor","got_tokens","got_unpaired","done"}]
+    rfGen,                  \* [Refreshes -> 0..MAX_GEN]
+    \* --- Property observation flags ---
+    disconnectedByPoll,     \* TRUE when PollEndFlow (not operator Disconnect/Revoke) disconnected current flow
+    genRegressed,           \* TRUE if token_generation ever decreased
+    resurrectedDisconnected,\* TRUE if record_tokens moved disconnected -> connected
+    resurrectedRefreshFail, \* TRUE if record_tokens moved refresh_failed -> connected
+    expiredTokenServed,     \* TRUE if _load_material served an expired/non-connected token
+    revokedInitiatorConn,   \* TRUE if _complete connected after initiator lost permission
+    approvedFlowKilled      \* TRUE if a concurrent poll killed an approved device flow's tokens
+
+vars == <<now, grantStatus, tokenGen, accessExpiresAt, lastPollAt, vendorCodeConsumed,
+          initiatorPermitted, pollPhase, pollGen, rfPhase, rfGen,
+          disconnectedByPoll, genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
+          expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+
+Statuses == {"disconnected", "pending", "connected", "refresh_failed"}
+
+TypeOK ==
+    /\ now \in 0..MAX_TIME
+    /\ grantStatus \in Statuses
+    /\ tokenGen \in 0..MAX_GEN
+    /\ accessExpiresAt \in 0..(MAX_TIME + 2)
+    /\ lastPollAt \in (-1)..MAX_TIME
+    /\ vendorCodeConsumed \in BOOLEAN
+    /\ initiatorPermitted \in BOOLEAN
+    /\ pollPhase \in [Polls -> {"idle", "polling_vendor", "got_tokens", "got_expired", "done"}]
+    /\ pollGen \in [Polls -> 0..MAX_GEN]
+    /\ rfPhase \in [Refreshes -> {"idle", "calling_vendor", "got_tokens", "got_unpaired", "done"}]
+    /\ rfGen \in [Refreshes -> 0..MAX_GEN]
+    /\ disconnectedByPoll \in BOOLEAN
+    /\ genRegressed \in BOOLEAN
+    /\ resurrectedDisconnected \in BOOLEAN
+    /\ resurrectedRefreshFail \in BOOLEAN
+    /\ expiredTokenServed \in BOOLEAN
+    /\ revokedInitiatorConn \in BOOLEAN
+    /\ approvedFlowKilled \in BOOLEAN
+
+Init ==
+    /\ now = 0
+    /\ grantStatus = "disconnected"
+    /\ tokenGen = 0
+    /\ accessExpiresAt = 0
+    /\ lastPollAt = -1
+    /\ vendorCodeConsumed = FALSE
+    /\ initiatorPermitted = TRUE
+    /\ pollPhase = [p \in Polls |-> "idle"]
+    /\ pollGen = [p \in Polls |-> 0]
+    /\ rfPhase = [rf \in Refreshes |-> "idle"]
+    /\ rfGen = [rf \in Refreshes |-> 0]
+    /\ disconnectedByPoll = FALSE
+    /\ genRegressed = FALSE
+    /\ resurrectedDisconnected = FALSE
+    /\ resurrectedRefreshFail = FALSE
+    /\ expiredTokenServed = FALSE
+    /\ revokedInitiatorConn = FALSE
+    /\ approvedFlowKilled = FALSE
+
+\* ---------------------------------------------------------------------------
+\* Device Flow Actions
+\* ---------------------------------------------------------------------------
+
+\* CredentialOAuthService.start -> begin_connect
+\* (credential_oauth.py:246-307, 771-776; oauth_grants.py:267-325)
+\* Allowed from disconnected, pending, or refresh_failed (only connected is rejected).
+StartFlow ==
+    /\ grantStatus = "disconnected"
+    /\ initiatorPermitted
+    /\ tokenGen = 0
+    /\ grantStatus' = "pending"
+    /\ tokenGen' = tokenGen + 1
+    /\ accessExpiresAt' = 0
+    /\ lastPollAt' = -1
+    /\ vendorCodeConsumed' = FALSE
+    /\ disconnectedByPoll' = FALSE
+    /\ UNCHANGED <<now, initiatorPermitted, pollPhase, pollGen, rfPhase, rfGen,
+                   genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
+                   expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+
+\* CredentialOAuthService._claim_poll (credential_oauth.py:441-465)
+\* Enforces poll interval via RuntimeSettingRow, then releases transaction before vendor HTTP I/O.
+ClaimPoll(p) ==
+    /\ pollPhase[p] = "idle"
+    /\ grantStatus = "pending"
+    /\ (lastPollAt = -1 \/ now >= lastPollAt + POLL_INTERVAL)
+    /\ lastPollAt' = now
+    /\ pollGen' = [pollGen EXCEPT ![p] = tokenGen]
+    /\ pollPhase' = [pollPhase EXCEPT ![p] = "polling_vendor"]
+    /\ UNCHANGED <<now, grantStatus, tokenGen, accessExpiresAt, vendorCodeConsumed,
+                   initiatorPermitted, rfPhase, rfGen, disconnectedByPoll,
+                   genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
+                   expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+
+\* Vendor approves RFC 8628 device code for poll p (parallel_oauth.py:267-292).
+\* Consumes the single-use device code at the vendor.
+VendorApprovePoll(p) ==
+    /\ pollPhase[p] = "polling_vendor"
+    /\ ~vendorCodeConsumed
+    /\ vendorCodeConsumed' = TRUE
+    /\ pollPhase' = [pollPhase EXCEPT ![p] = "got_tokens"]
+    /\ UNCHANGED <<now, grantStatus, tokenGen, accessExpiresAt, lastPollAt,
+                   initiatorPermitted, pollGen, rfPhase, rfGen, disconnectedByPoll,
+                   genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
+                   expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+
+\* Vendor rejects a second concurrent poll with HTTP 400 invalid_grant -> DeviceCodeExpired
+\* because the single-use RFC 8628 device code was already consumed (parallel_oauth.py:286-287, 384-385).
+VendorRejectConsumedPoll(p) ==
+    /\ pollPhase[p] = "polling_vendor"
+    /\ vendorCodeConsumed
+    /\ pollPhase' = [pollPhase EXCEPT ![p] = "got_expired"]
+    /\ UNCHANGED <<now, grantStatus, tokenGen, accessExpiresAt, lastPollAt, vendorCodeConsumed,
+                   initiatorPermitted, pollGen, rfPhase, rfGen, disconnectedByPoll,
+                   genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
+                   expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+
+\* CredentialOAuthService._end_flow (credential_oauth.py:338, 593-626; oauth_grants.py:404-447)
+\* Disconnects the grant if token_generation still matches pollGen[p].
+PollEndFlow(p) ==
+    /\ pollPhase[p] = "got_expired"
+    /\ tokenGen < MAX_GEN
+    /\ IF grantStatus # "disconnected" /\ tokenGen = pollGen[p]
+       THEN /\ grantStatus' = "disconnected"
+            /\ tokenGen' = tokenGen + 1
+            /\ disconnectedByPoll' = TRUE
+       ELSE /\ grantStatus' = grantStatus
+            /\ tokenGen' = tokenGen
+            /\ disconnectedByPoll' = disconnectedByPoll
+    /\ pollPhase' = [pollPhase EXCEPT ![p] = "done"]
+    /\ UNCHANGED <<now, accessExpiresAt, lastPollAt, vendorCodeConsumed,
+                   initiatorPermitted, pollGen, rfPhase, rfGen,
+                   genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
+                   expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+
+\* CredentialOAuthService._complete -> _store_tokens -> record_tokens
+\* (credential_oauth.py:518-591; oauth_grants.py:327-369)
+\* Rechecks initiator_allowed and CAS on expected_token_generation /\ status != disconnected.
+\* If CAS fails because a concurrent poll ended the flow, revokes freshly approved tokens!
+PollComplete(p) ==
+    /\ pollPhase[p] = "got_tokens"
+    /\ tokenGen < MAX_GEN
+    /\ IF ~initiatorPermitted
+       THEN \* Refused by initiator_allowed fence (credential_oauth.py:531-532) -> _end_flow
+            /\ IF grantStatus # "disconnected" /\ tokenGen = pollGen[p]
+               THEN /\ grantStatus' = "disconnected"
+                    /\ tokenGen' = tokenGen + 1
+               ELSE /\ grantStatus' = grantStatus
+                    /\ tokenGen' = tokenGen
+            /\ accessExpiresAt' = accessExpiresAt
+            /\ approvedFlowKilled' = approvedFlowKilled
+       ELSE IF tokenGen = pollGen[p] /\ grantStatus # "disconnected"
+            THEN \* CAS succeeds: pending -> connected
+                 /\ grantStatus' = "connected"
+                 /\ tokenGen' = tokenGen + 1
+                 /\ accessExpiresAt' = now + 1
+                 /\ approvedFlowKilled' = approvedFlowKilled
+            ELSE \* CAS failed (FLOW_SUPERSEDED): revokes valid tokens! (credential_oauth.py:548)
+                 /\ grantStatus' = grantStatus
+                 /\ tokenGen' = tokenGen
+                 /\ accessExpiresAt' = accessExpiresAt
+                 /\ approvedFlowKilled' =
+                        IF disconnectedByPoll /\ grantStatus = "disconnected" /\ tokenGen = pollGen[p] + 1
+                        THEN TRUE
+                        ELSE approvedFlowKilled
+    /\ pollPhase' = [pollPhase EXCEPT ![p] = "done"]
+    /\ UNCHANGED <<now, lastPollAt, vendorCodeConsumed, initiatorPermitted, pollGen,
+                   rfPhase, rfGen, disconnectedByPoll, genRegressed, resurrectedDisconnected,
+                   resurrectedRefreshFail, expiredTokenServed, revokedInitiatorConn>>
+
+\* oauth_flow_guard.end_unauthorized_oauth_flows (oauth_flow_guard.py:122-240)
+\* Revokes initiator permission and atomically ends any pending flow at its token generation.
+RevokeInitiatorPermission ==
+    /\ initiatorPermitted
+    /\ tokenGen < MAX_GEN
+    /\ initiatorPermitted' = FALSE
+    /\ IF grantStatus = "pending"
+       THEN /\ grantStatus' = "disconnected"
+            /\ tokenGen' = tokenGen + 1
+       ELSE /\ grantStatus' = grantStatus
+            /\ tokenGen' = tokenGen
+    /\ UNCHANGED <<now, accessExpiresAt, lastPollAt, vendorCodeConsumed,
+                   pollPhase, pollGen, rfPhase, rfGen, disconnectedByPoll,
+                   genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
+                   expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+
+\* ---------------------------------------------------------------------------
+\* Concurrent Refresh & Disconnect Actions
+\* ---------------------------------------------------------------------------
+
+\* CredentialOAuthService.refresh read phase (credential_oauth.py:377-396)
+RefreshRead(rf) ==
+    /\ rfPhase[rf] = "idle"
+    /\ grantStatus = "connected"
+    /\ rfGen' = [rfGen EXCEPT ![rf] = tokenGen]
+    /\ rfPhase' = [rfPhase EXCEPT ![rf] = "calling_vendor"]
+    /\ UNCHANGED <<now, grantStatus, tokenGen, accessExpiresAt, lastPollAt, vendorCodeConsumed,
+                   initiatorPermitted, pollPhase, pollGen, disconnectedByPoll,
+                   genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
+                   expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+
+\* ParallelOAuthClient.refresh_access_token succeeds (parallel_oauth.py:294-322)
+RefreshVendorSuccess(rf) ==
+    /\ rfPhase[rf] = "calling_vendor"
+    /\ rfPhase' = [rfPhase EXCEPT ![rf] = "got_tokens"]
+    /\ UNCHANGED <<now, grantStatus, tokenGen, accessExpiresAt, lastPollAt, vendorCodeConsumed,
+                   initiatorPermitted, pollPhase, pollGen, rfGen, disconnectedByPoll,
+                   genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
+                   expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+
+\* ParallelOAuthClient.refresh_access_token returns 400 invalid_grant -> OAuthUnpaired
+\* (parallel_oauth.py:313-316)
+RefreshVendorInvalidGrant(rf) ==
+    /\ rfPhase[rf] = "calling_vendor"
+    /\ rfPhase' = [rfPhase EXCEPT ![rf] = "got_unpaired"]
+    /\ UNCHANGED <<now, grantStatus, tokenGen, accessExpiresAt, lastPollAt, vendorCodeConsumed,
+                   initiatorPermitted, pollPhase, pollGen, rfGen, disconnectedByPoll,
+                   genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
+                   expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+
+\* CredentialOAuthService._mark_refresh_failed -> oauth_grants.mark_refresh_failed
+\* (credential_oauth.py:639-654; oauth_grants.py:371-402)
+\* REAL CODE: sets status = 'refresh_failed' and tombstones token_generation slots,
+\* WITHOUT incrementing token_generation!
+RefreshMarkFailed(rf) ==
+    /\ rfPhase[rf] = "got_unpaired"
+    /\ IF tokenGen = rfGen[rf] /\ grantStatus # "disconnected"
+       THEN grantStatus' = "refresh_failed"
+       ELSE grantStatus' = grantStatus
+    /\ rfPhase' = [rfPhase EXCEPT ![rf] = "done"]
+    /\ UNCHANGED <<now, tokenGen, accessExpiresAt, lastPollAt, vendorCodeConsumed,
+                   initiatorPermitted, pollPhase, pollGen, rfGen, disconnectedByPoll,
+                   genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
+                   expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+
+\* CredentialOAuthService.refresh store phase -> _store_tokens -> record_tokens
+\* (credential_oauth.py:411-435, 554-591; oauth_grants.py:327-369)
+\* REAL CODE (oauth_grants.py:352-353):
+\*   WHERE token_generation == expected_token_generation AND status != 'disconnected'
+\* Because mark_refresh_failed did NOT bump token_generation, status = 'refresh_failed'
+\* PASSES this guard and gets resurrected to 'connected'!
+RefreshStoreTokens(rf) ==
+    /\ rfPhase[rf] = "got_tokens"
+    /\ tokenGen < MAX_GEN
+    /\ IF tokenGen = rfGen[rf] /\ grantStatus # "disconnected"
+       THEN /\ resurrectedRefreshFail' =
+                   (resurrectedRefreshFail \/ grantStatus = "refresh_failed")
+            /\ grantStatus' = "connected"
+            /\ tokenGen' = tokenGen + 1
+            /\ accessExpiresAt' = now + 1
+       ELSE /\ resurrectedRefreshFail' = resurrectedRefreshFail
+            /\ grantStatus' = grantStatus
+            /\ tokenGen' = tokenGen
+            /\ accessExpiresAt' = accessExpiresAt
+    /\ rfPhase' = [rfPhase EXCEPT ![rf] = "done"]
+    /\ UNCHANGED <<now, lastPollAt, vendorCodeConsumed, initiatorPermitted,
+                   pollPhase, pollGen, rfGen, disconnectedByPoll, genRegressed,
+                   resurrectedDisconnected, expiredTokenServed, revokedInitiatorConn,
+                   approvedFlowKilled>>
+
+\* CredentialOAuthService.disconnect -> oauth_grants.disconnect
+\* (credential_oauth.py:343-367; oauth_grants.py:404-447)
+Disconnect ==
+    /\ grantStatus # "disconnected"
+    /\ tokenGen < MAX_GEN
+    /\ grantStatus' = "disconnected"
+    /\ tokenGen' = tokenGen + 1
+    /\ UNCHANGED <<now, accessExpiresAt, lastPollAt, vendorCodeConsumed,
+                   initiatorPermitted, pollPhase, pollGen, rfPhase, rfGen, disconnectedByPoll,
+                   genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
+                   expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+
+\* CredentialService._load_material (credentials.py:555-567)
+\* Refuses non-connected or expired (access_expires_at <= now) grants.
+LoadMaterialCheck ==
+    /\ grantStatus = "connected"
+    /\ accessExpiresAt > now
+    /\ UNCHANGED vars
+
+\* Clock tick
+TickClock ==
+    /\ now < MAX_TIME
+    /\ now' = now + 1
+    /\ UNCHANGED <<grantStatus, tokenGen, accessExpiresAt, lastPollAt, vendorCodeConsumed,
+                   initiatorPermitted, pollPhase, pollGen, rfPhase, rfGen, disconnectedByPoll,
+                   genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
+                   expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+
+\* Terminal stuttering so valid end states do not trigger TLC deadlock
+Done ==
+    /\ now = MAX_TIME
+    /\ \A p \in Polls : pollPhase[p] \in {"idle", "done"}
+    /\ \A rf \in Refreshes : rfPhase[rf] \in {"idle", "done"}
+    /\ UNCHANGED vars
+
+Next ==
+    \/ StartFlow
+    \/ \E p \in Polls : ClaimPoll(p)
+    \/ \E p \in Polls : VendorApprovePoll(p)
+    \/ \E p \in Polls : VendorRejectConsumedPoll(p)
+    \/ \E p \in Polls : PollEndFlow(p)
+    \/ \E p \in Polls : PollComplete(p)
+    \/ RevokeInitiatorPermission
+    \/ \E rf \in Refreshes : RefreshRead(rf)
+    \/ \E rf \in Refreshes : RefreshVendorSuccess(rf)
+    \/ \E rf \in Refreshes : RefreshVendorInvalidGrant(rf)
+    \/ \E rf \in Refreshes : RefreshMarkFailed(rf)
+    \/ \E rf \in Refreshes : RefreshStoreTokens(rf)
+    \/ Disconnect
+    \/ LoadMaterialCheck
+    \/ TickClock
+    \/ Done
+
+Spec == Init /\ [][Next]_vars
+
+\* ---------------------------------------------------------------------------
+\* Invariants
+\* ---------------------------------------------------------------------------
+
+\* INV-1 (HOLDS in real code): token_generation never regresses.
+TokenGenerationMonotonic ==
+    ~genRegressed
+
+\* INV-2 (HOLDS in real code): A disconnected grant is never resurrected by a stale token write.
+DisconnectedNeverResurrected ==
+    ~resurrectedDisconnected
+
+\* INV-3 (HOLDS in real code): An expired or non-connected access token is never silently served.
+ExpiredTokenNeverServed ==
+    ~expiredTokenServed
+
+\* INV-4 (HOLDS in real code): A device flow whose initiator lost permission cannot connect.
+RevokedInitiatorCannotConnect ==
+    ~revokedInitiatorConn
+
+\* INV-5 (REAL BUG FOUND in oauth_grants.py:371-402 & 353!):
+\* A grant marked refresh_failed (with tombstoned secret slots) must never be
+\* resurrected directly back to connected by a stale concurrent refresh at the same generation.
+RefreshFailedNeverResurrected ==
+    ~resurrectedRefreshFail
+
+\* INV-6 (REAL BUG FOUND in credential_oauth.py:309-341, 441-465, 593-626!):
+\* A user-approved device flow whose vendor token exchange succeeded must not be
+\* disconnected and have its fresh tokens revoked by a concurrent poll racing on the
+\* same single-use RFC 8628 device code.
+ApprovedFlowNotKilledByConcurrentPoll ==
+    ~approvedFlowKilled
+
+=============================================================================

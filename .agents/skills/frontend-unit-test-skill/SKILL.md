@@ -19,11 +19,13 @@ Run each command from `polyweb-ui/`.
   ```bash
   pnpm test:watch
   ```
-* **Full Suite & Coverage**:
+* **Full Suite & Coverage** (run these in CI, not on the shared host):
   ```bash
   pnpm test               # Run the full src/ suite once
-  pnpm test:coverage      # Generate v8 code coverage report
+  pnpm test:coverage      # Generate v8 code coverage report (polyweb-ui/coverage/, including lcov.info)
   ```
+  The `ui-quality` Woodpecker workflow runs `pnpm test:coverage` (JUnit in `test_reports/junit/`). The `code-quality-crap` workflow reuses its LCOV for UI CRAP scores (`test_reports/crap/ui-crap.txt`).
+* **Lint scope**: test files and shared fixtures in `src/test/**` are exempt from the ESLint size and complexity budgets, but `no-unused-vars` still fails `pnpm lint`.
 
 ---
 

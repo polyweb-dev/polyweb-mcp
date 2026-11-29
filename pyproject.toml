@@ -97,11 +97,11 @@ select = [
 ]
 
 [tool.ruff.lint.mccabe]
-max-complexity = 15
+max-complexity = 10
 
 [tool.ruff.lint.per-file-ignores]
-"src/polyweb/infrastructure/resilience.py" = ["C901"]  # _self_check smoke test contains complex state verification
-"tests/**" = ["C901"]                     # Tests have lengthy setups, parameter matrices, and extensive assertions
+"tests/**" = ["C901"]                                # Tests have lengthy setups, parameter matrices, and extensive assertions
+"src/polyweb/persistence/migrations/**" = ["C901"]  # Alembic revisions are generated, append-only history
 
 [tool.behave]
 paths = ["tests/bdd/features"]

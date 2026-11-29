@@ -13,32 +13,32 @@ A modular, feature-and-domain driven React architecture designed to prevent mono
 
 ```text
 src/
-  app/                 # Application bootstrap, routing table, shell layout, provider composition
-    layout/            # Shell components (DashboardShell, Sidebar, StatusBar)
+  app/                 # Bootstrap, route gates, workspace shell, provider composition
+    layout/            # Sidebar and its parts (Sidebar, SidebarNavList, SidebarAccountMenu)
+    selectors/         # App-level composition selectors that join several domains
     AppProviders.tsx   # Composition of domain-level providers
+    DashboardShell.tsx # Shell layout
     routes.ts          # Route definitions and navigation paths
-  domains/             # Core business models, data ownership, and domain APIs
-    providers/         # Provider catalog, credentials, statuses, priorities, commands
-    routing/           # Routing configuration, policies, and simulation algorithms
-    dashboard/         # Usage statistics, telemetry snapshots, and quota ledgers
-    execution/         # Search & fetch commands, result mapping, error states
+  domains/             # Business models, data ownership, and domain APIs (each has index.ts)
+    activity/ auth/ dashboard/ execution/ projects/
+    providers/ routing/ settings/ usage/ vault/
+                       # Each splits into api/, model/, and where needed state/ and ui/
   features/            # User-facing feature modules (screen sections and workflows)
-    playground/        # Search execution playground, request options, waterfall viewer
-    routing/           # Routing rule management, strategy toggles, route visualizer
-    quota/             # Quota analytics dashboard, limit alerts, manual quota modal
-    activity/          # Execution log stream, event inspection, activity filters
-    settings/          # Provider configuration, API key vault, environment status
-    oauth/             # OAuth pairing dialogs, lifecycle polling, balance monitors
+    activity/ auth/ playground/ projects/ providers/
+    quota/ settings/ system-providers/ usage/ vault/
+                       # Each splits into ui/ and model/
   shared/              # Business-agnostic, reusable primitives and infrastructure
     ui/                # Reusable dumb UI components (Button, Dialog, Input, PillTabs)
     api/               # HTTP client abstraction, fetch error normalization
     notifications/     # Toast system and status alerts
+    clipboard/         # Clipboard helpers
     lib/               # Generic utility helpers (date formatting, math)
-  test/                # Shared test fixtures, MSW/fetch mock handlers, test renderers
+  test/                # Shared test fixtures, fetch stubs, test renderers (lint-exempt like tests)
 tests/                 # Cross-feature browser BDD scenarios (Gherkin, Playwright steps, snapshots)
+bombadil/              # Bombadil property specs (own tsconfig; not linted by ESLint)
 ```
 
-This layout is the target architecture. Parts of it are not in place yet. Treat each path in this section as the goal for new code.
+This is the current layout. Put new code in the matching layer; add a new domain or feature folder only for a new business area.
 
 ### Layer Ownership Matrix
 
@@ -90,11 +90,13 @@ Avoid multi-hundred-line monolithic files. Within a feature or domain:
 ## 4. Code Budgets & Type Safety
 
 ### Lint & Complexity Budgets
-- **Max File Length**: 300 physical lines (excluding comments).
-- **Max Function Length**: 100 lines.
-- **Max Cyclomatic Complexity**: $\le 12$ branches.
-- **Max Nesting Depth**: $\le 4$ levels.
+All of these are ESLint `error`s in `eslint.config.js`; `pnpm lint` fails on any of them.
+- **Max File Length**: 500 physical lines, blank lines and comments included (`max-lines`; the same limit applies in `polyweb-landing`).
+- **Max Function Length**: 100 lines (blank lines and comments skipped).
+- **Max Cyclomatic Complexity**: $\le 10$ (`complexity`; also in `polyweb-landing`).
+- **Max Nesting Depth**: $\le 4$ levels; **max nested callbacks** $\le 3$.
 - **Max Function Parameters**: $\le 4$ parameters (use option objects for more).
+- Test files and `src/test/**` are exempt from these budgets.
 
 ### Strict Typing Guidelines
 - **External Data is Unknown**: Treat incoming API payloads as `unknown`; decode/validate through domain mappers before consuming in view models.
@@ -112,7 +114,8 @@ Avoid multi-hundred-line monolithic files. Within a feature or domain:
    - Query by user-facing roles and accessibility labels (`getByRole("button", { name: /save/i })`, `getByLabelText`).
    - Avoid brittle DOM structure queries (e.g., `container.querySelector("div.grid > div.border")`).
 3. **Cross-Feature BDD / E2E**:
-   - Full user journeys and visual regression checks live in `tests/features/` and `tests/steps/`.
+   - Full user journeys and visual regression checks live in `tests/features/` and `tests/steps/` (`frontend-bdd-test-skill`).
+   - UI invariants that must hold in every reachable state are Bombadil specs in `bombadil/` (`pnpm typecheck:bombadil`, CI `ui-bombadil`).
 4. **Characterization Before Refactoring**:
    - Before extracting or refactoring complex flows (e.g., OAuth polling, priority rollback, optimistic telemetry), write a characterization test locking in current behavior.
 
@@ -125,12 +128,13 @@ Before you open a PR or complete a frontend refactoring slice, run these command
 - [ ] New components placed in the appropriate `features/`, `domains/`, or `shared/` layer.
 - [ ] No direct feature-to-feature or illegal upward imports.
 - [ ] Reusable UI components in `shared/ui` contain zero business logic or domain types.
-- [ ] File and function lengths meet ESLint budgets ($\le 300$ file lines, $\le 12$ complexity).
+- [ ] File and function lengths meet ESLint budgets ($\le 500$ file lines, $\le 10$ complexity).
 - [ ] Audit pipeline passes completely:
-  ```powershell
+  ```bash
   pnpm depcruise
   pnpm knip
   pnpm lint
   pnpm typecheck
-  pnpm test
+  pnpm exec vitest run --configLoader native <changed test files>
   ```
+- [ ] The `ui-quality` workflow passes at the head SHA (it runs the full `test:coverage` suite and the build; run the full suite in CI, not on the shared host).

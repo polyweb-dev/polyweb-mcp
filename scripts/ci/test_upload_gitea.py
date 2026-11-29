@@ -186,10 +186,14 @@ class ArtifactTests(unittest.TestCase):
                 config = yaml.safe_load((REPO / ".woodpecker" / f"{workflow}.yaml").read_text())
                 self.assertEqual(config["when"], [{"event": "manual"}])
                 steps = config["steps"]
-                test, upload = list(steps.values())
-                self.assertNotIn("GITEA_UPLOAD_TOKEN", test.get("environment", {}))
-                self.assertIn(f"run-and-log.sh {log}", "\n".join(test["commands"]))
-                self.assertNotIn("failure", test)
+                *run_steps, upload = list(steps.values())
+                self.assertTrue(run_steps)
+                all_commands = []
+                for step in run_steps:
+                    self.assertNotIn("GITEA_UPLOAD_TOKEN", step.get("environment", {}))
+                    self.assertNotIn("failure", step)
+                    all_commands.extend(step["commands"])
+                self.assertIn(f"run-and-log.sh {log}", "\n".join(all_commands))
                 self.assertEqual(
                     upload["when"],
                     [

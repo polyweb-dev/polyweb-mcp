@@ -25,10 +25,11 @@ Systematic Behavior-Driven Development (BDD) testing in Python using **Behave** 
   ```bash
   uv run behave --no-capture                     # Disables stdout/stderr capture during execution
   ```
-* **Outer Loop (Full Suite & CI Reporting)**:
+* **Outer Loop (Full Suite & CI Reporting)** — run in CI (`api-bdd` workflow), not on the shared host:
   ```bash
-  uv run behave --junit --junit-directory=coverage/behave/
+  uv run behave tests/bdd/features --junit --junit-directory test_reports/junit/api-bdd
   ```
+  `[tool.behave] default_tags = ["not @live"]` skips `@live` scenarios unless `--tags` selects them. `@live` runs in `api-live` (real providers, spends credits) or against the provider mock in `provider-mock` / `scripts/linux/stack.sh dev live`.
 
 ---
 
@@ -197,5 +198,5 @@ def before_tag(context: Any, tag: str) -> None:
 - **Declarative over Imperative**: Express user value and business behavior (`When I route search request`), not UI click sequences or low-level variable assignments.
 - **Tagging Strategy**: Tag scenarios by area (`@search`, `@routing`, `@storage`, `@mcp`) and test speed (`@unit`, `@live`, `@smoke`) for flexible CI execution.
 - **Isolate Scenarios**: Scenarios must never depend on the execution order or side-effects of preceding scenarios.
-- **Exempt from Complexity Rules**: `pyproject.toml` contains `per-file-ignores` for `tests/**` (`C901`) to support multi-step validation flows.
+- **Exempt from Complexity Rules**: `pyproject.toml` contains `per-file-ignores` for `tests/**` (`C901`) to support multi-step validation flows. Step modules still pass `ruff format --check` and `ruff check` in the `api-unit` lint gate, and the 1000-line module cap does not apply to `tests/`.
 - **Never Run Mutation Tests on BDD**: Mutation testing targets pure, fast unit tests (`tests/`), never end-to-end BDD suites.

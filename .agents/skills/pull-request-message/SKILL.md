@@ -11,15 +11,15 @@ The reviewer blocks on missing or wrong *evidence and description*, not only on 
 
 1. Push the final commit. Get the SHAs: `git rev-parse HEAD` and `git merge-base HEAD origin/main`.
 2. Scope numbers: `git diff --stat origin/main...HEAD`. Group the files by area.
-3. Pipeline numbers: trigger each suite that applies (`api-unit`, `api-integration`, `api-bdd`, `api-latency`, `ui-quality`) for this branch (AGENTS.md, "Cloud test runs"). Always pass `workflow`: a trigger without it runs every manual workflow, including `api-live` (spends API credits) and `api-mutation`. Runs must be on the head SHA. If you push again, run the suites again.
-4. Acceptance criteria: `backlog task view TASK-<id> --plain`. Copy the ACs. Do not add or change criteria.
+3. Pipeline numbers: trigger each suite that applies (`api-unit`, `api-integration`, `api-bdd`, `api-latency`, `ui-quality`, `ui-bdd`, and for the areas they cover `ui-bombadil`, `formal-tla`, `code-quality-crap`, `provider-mock`) for this branch (AGENTS.md, "Cloud test runs"). `api-unit` and `ui-quality` also carry the lint gates (Ruff, MyPy, file length, ESLint); a failed lint check fails the suite even when every test passes. Always pass `workflow`: a trigger without it runs every manual workflow, including `api-live` (spends API credits) and `api-mutation`. Runs must be on the head SHA. If you push again, run the suites again.
+4. Acceptance criteria: read the linked work item in Plane through the Executor MCP (`plane` integration, `tools.plane.*` in `execute`). Older tasks still live in Backlog.md (`backlog task view TASK-<id> --plain`). Copy the ACs. Do not add or change criteria.
 5. Write the body to a file. Set it with `gh pr create --body-file <file>` or `gh pr edit <n> --body-file <file>`.
 
 ## Header block (first lines of the body)
 
 ```
 Head SHA: <40-char sha>    Base: <sha> (<branch>)
-Linked task: TASK-0000NN   (or "none — <reason>")
+Linked task: <Plane work item ID> or TASK-0000NN   (or "none — <reason>")
 Suites at head SHA: api-unit #N, api-integration #N, api-bdd #N, api-latency #N, ui-quality #N
 ```
 
@@ -36,7 +36,7 @@ Suites at head SHA: api-unit #N, api-integration #N, api-bdd #N, api-latency #N,
 6. **Acceptance criteria** — link the task; map each AC to evidence (test name, pipeline #, or `file:line`). No task: say why and list the intended behavior. Never invent criteria.
 7. **Test evidence** — failing-before test and its failure; passing-after run; pipeline numbers. For every deleted test, name the surviving test `file::test_name` ("duplicates removed" without a survivor = coverage loss). For contract changes, assert removed fields are **absent**.
 8. **Manual / visual** — UI changes: desktop screenshots, or "not visually verified — needs owner check". For a claimed visual fix (baseline, spacing, truncation), show before/after or mark it unverified. Never claim manual testing that did not happen.
-9. **Deferrals** — every known gap with `TASK-0000NN` and one line of scope. No silent TODOs, no "tracked later" without an ID.
+9. **Deferrals** — every known gap with its Plane work item ID (or legacy `TASK-0000NN`) and one line of scope. No silent TODOs, no "tracked later" without an ID.
 10. **Out of scope** — what you deliberately did not do.
 
 ## Split rule
@@ -49,6 +49,7 @@ Do not submit while any of these is true:
 
 - "Behaviour is unchanged" when behavior changed.
 - CI numbers from a different SHA.
+- New lint, file-length, or CRAP violations introduced by the PR (existing ones are listed in the CI reports; do not add to them).
 - Deleted tests without a named survivor.
 - Added/removed public fields without a contract table.
 - New required config without an upgrade note.

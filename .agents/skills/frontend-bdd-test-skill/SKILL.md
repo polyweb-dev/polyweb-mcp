@@ -13,11 +13,11 @@ Run each command from `polyweb-ui/`.
 
 **Workflow**: Write `.feature` ──> Implement step definitions in `tests/steps/*.ts` ──> `pnpm bddgen` ──> `pnpm test:e2e`
 
-Run `pnpm bddgen` before each direct `npx playwright test` command. The generated specs in `tests/features-gen/` must agree with the current `.feature` files.
+Run `pnpm bddgen` before each direct `pnpm exec playwright test` command. The generated specs in `tests/features-gen/` must agree with the current `.feature` files.
 
 * **Inner Loop (Active Development)**: Run only the scenario under test:
   ```bash
-  pnpm bddgen && npx playwright test --grep "@smoke"
+  pnpm bddgen && pnpm exec playwright test --grep "@smoke"
   ```
 * **Full Suite Execution**:
   ```bash
@@ -26,8 +26,8 @@ Run `pnpm bddgen` before each direct `npx playwright test` command. The generate
   ```
 * **Debugging**:
   ```bash
-  npx playwright test --debug
-  npx playwright show-report
+  pnpm exec playwright test --debug
+  pnpm exec playwright show-report
   ```
 
 ---
@@ -42,6 +42,7 @@ polyweb-ui/
     ├── features-gen/             # Generated specs from bddgen (never edit by hand)
     └── steps/                    # Step definitions & fixtures
         ├── fixtures.ts           # Extended Playwright test & createBdd export
+        ├── *Stub.ts              # Backend, account, project and vault API stubs
         └── *.steps.ts            # Typed Given, When, Then definitions
 ```
 
@@ -112,3 +113,6 @@ Then("the composer textarea should contain {string}", async ({ page }, text: str
 - **Worktree Port Check**: Read `VITE_PORT` from the local `.env` before you start a server. Confirm that the port belongs to your worktree.
 - **Server Identity Check**: Confirm the identity of each running server. Run e2e tests only against the server of your own worktree.
 - **Clean Git Artifacts**: Keep `tests/features-gen/`, `test-results/`, and `playwright-report/` in `.gitignore`.
+- **Typecheck and Lint**: `pnpm typecheck:e2e` checks `tests/`. Step files are exempt from the ESLint size and complexity budgets.
+- **Run Suites in CI**: the `ui-bdd` Woodpecker workflow runs `scripts/ci/run-ui-bdd.sh` (critical desktop `@smoke`, no `@live` or `@mobile`); pass the manual variable `PLAYWRIGHT_GREP` to select other scenarios. Do not run the full matrix on the shared host.
+- **Property Checks**: invariants that must hold in every reachable UI state belong in Bombadil specs (`bombadil/`, CI `ui-bombadil`), not in Gherkin. See the `verify-polyweb` skill for end-to-end verification of a change.
