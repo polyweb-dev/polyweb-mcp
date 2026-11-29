@@ -19,10 +19,6 @@ Read every TLC result (passing state graphs and failing shortest counterexample 
 - **Hypothesis / fast-check (middle ground):** Reach for code-level PBT on pure Python/TS functions (pricing, RRF, URL dedup, RBAC, quota formatting) before investing in Lean 4 proofs.
 - **Runtime & UI PBT (`verify-polyweb` + Bombadil):** Use for layout/overflow, accessibility, API error shapes, adapter field normalization, and end-to-end user journeys.
 
-## Branch Integration Note (`feature/bug-fixes`)
-
-The verification systems (strict lint gates, CRAP CI, `verify-polyweb`, Bombadil, and TLA+) live on the `feature/bug-fixes` integration branch. Land individual bug-fix PRs (Plane `POLYWEBMCP-73`–`POLYWEBMCP-93` and `#64`) **into `feature/bug-fixes`** first so every fix is verified against these gates before merging `feature/bug-fixes` into `main`.
-
 ## When a Change Touches Verified Code
 
 Check whether your change modifies any of the covered files or functions below (or adds a new writer to the same tables/locks):
