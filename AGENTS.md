@@ -52,16 +52,17 @@ These rules for the orchestrator that are distilled from prior agent runs. Follo
 - **Batch feedback.** Review a whole agent round, then send all defects and rulings in one handoff. Ask agents for exact failing test IDs so the next round can run only those tests first.
 
 ### Subagent model choice
-The orchestrator picks the model and reasoning effort for each subagent by the kind of work. Always set the effort explicitly: the Codex models below default to a lower effort.
+The orchestrator picks the model and reasoning effort for each subagent by the kind of work. Always set the effort option explicitly (`codex`: `reasoningEffort`, `claudeAgent`: `effort`, `antigravity`: `thought_level`): the Codex models below default to a lower effort.
 
-| Model (effort) | Model ID | Use it for |
+| Model (effort) | Provider / Model ID | Use it for |
 | :--- | :--- | :--- |
-| **Codex GPT 6 Luna** (high) | `gpt-6-luna` | Exploring the codebase and simple research: tracing code paths, looking things up on the web, and small tasks that mean reading a lot and summarizing. |
-| **Claude Haiku 5.5** (medium) | `claude-haiku-5-5` | Fallback for GPT 6 Luna only, when Luna is unavailable because of quota limits. |
-| **Claude Opus 5.5** (medium) | `claude-opus-5-5` | **The workhorse.** Well-planned, scoped implementation; code change review; UI review; most medium-difficulty bugs. |
-| **Claude Opus 5.5** (high) | `claude-opus-5-5` | Planning and orchestration; identifying and fixing hard bugs. |
-| **Codex GPT 6.1 Sol** (high) | `gpt-6.1-sol` | The nitpicker for hard bugs Opus cannot find. Not needed for most bugs. It identifies and explains the bug; Opus fixes it. It can flag minor issues that do not affect the actual feature, so weigh its findings before acting on them. |
-| **Codex GPT 6.1 Terra** (high) | `gpt-6.1-terra` | Triggering many CI runs and gathering their results. Use it only when there are many CI runs to coordinate; otherwise the agent that is developing or testing runs its own CI. |
+| **Codex GPT 6 Luna** (high) | `codex` / `gpt-6-luna` | Exploring the codebase and simple research: tracing code paths, looking things up on the web, and small tasks that mean reading a lot and summarizing. Also for tracking bulk CI runs. |
+| **Claude Haiku 5.5** (high) | `claudeAgent` / `claude-haiku-5-5` | Fallback for GPT 6 Luna only, when Luna is unavailable because of quota limits. |
+| **Claude Opus 5.5** (medium) | `claudeAgent` / `claude-opus-5-5` | **The workhorse.** Well-planned, scoped implementation; code change review; UI review; most medium-difficulty bugs. |
+| **Claude Opus 5.5** (high) | `claudeAgent` / `claude-opus-5-5` | Planning and orchestration; identifying and fixing hard bugs. |
+| **Codex GPT 6.2 Sol** (high) | `codex` / `gpt-6.2-sol` | The nitpicker for hard bugs Opus cannot find. Not needed for most bugs. It identifies and explains the bug; Opus fixes it. It can flag minor issues that do not affect the actual feature, so weigh its findings before acting on them. |
+| **Codex GPT 6.1 Terra** (high) | `codex` / `gpt-6.1-terra` | Use it for computer use. Ask it to use the app like a real user, giving descriptions from the feature map and it will test like a real user. |
+| **Antigravity Gemini 4 Neon** (high) | `antigravity` / `gemini-4-neon` | Use it for the hardest bugs and all ML & AI related tasks as it's better than Opus. Use it also for reviews when you are unsure of another model's code. |
 
 ## Cloud test runs (Woodpecker CI)
 
@@ -71,12 +72,15 @@ The orchestrator picks the model and reasoning effort for each subagent by the k
 - **UI workflows**: `ui-quality` runs dependency checks, lint, type checks, unit tests, and the production build. `ui-bdd` runs the critical desktop smoke Playwright-BDD scenarios; it does not run `@live` or `@mobile`. To select other scenarios, pass the manual variable `PLAYWRIGHT_GREP`: `trigger_pipeline({ repo_id: 1, branch: "<branch>", workflow: "ui-bdd", variables: { PLAYWRIGHT_GREP: "@stub" } })`.
 - **UI BDD workers**: stubbed scenarios run fully parallel. CI sets `PLAYWRIGHT_WORKERS` (default: the smaller of 12 and the core count, in `scripts/ci/run-ui-bdd.sh`). Local runs default to 1 worker because the dev host is slow. Tag a scenario `@serial` when it relies on fixed delays, held responses or late responses. CI runs `@serial` scenarios in a second Playwright invocation on one worker, after the parallel pass, so they run with no other worker. A new scenario must not depend on state left by another scenario.
 - The branch must be **pushed to origin**; local-only branches cannot be triggered. Monitor with `get_pipeline`, debug with `get_step_logs`, stop with `cancel_pipeline`.
-- **Artifacts**: each workflow uploads `reports.zip` (log + `test_reports/`) to Gitea as generic package `polyweb-<workflow>` versioned `pipeline-<N>-r<reruns>-<ns>`. Download with `python3 scripts/gitea_packages.py download <pkg> <version> reports.zip` (lands in `.gitea-packages/`; `python` is unavailable — use `python3`).
+- **Backend static gates (CI `api-unit`)**: `ruff format --check`, `ruff check` (McCabe `C901` ≤ 10), strict `mypy`, and `scripts/ci/check_file_length.py` (≤ 1000 lines per production module); `code-quality-crap` gates CRAP ≤ 30 and writes advisory `dryer` duplication reports (`test_reports/crap/dry-{backend,ui}.txt`; local: `uv run --group dryer dryer --min-lines 10 --min-nodes 40 --threshold 0.85 <dir>`). Run static checks locally; commands and report paths live in `scripts/ci/README.md`. Fix violations — never raise a threshold or add a per-file ignore. Unlinted package boundaries live in `.agents/skills/backend-code-structure`.
+- **Mutation (CI `api-mutation`)**: `pytest-gremlins` over `src/polyweb` on unit/integration tests (never Behave); reports land in `coverage/gremlins/`.
+- **Artifacts**: each workflow uploads `reports.zip` (log + `test_reports/`) to Gitea as generic package `polyweb-<workflow>` versioned `pipeline-<N>-r<reruns>-<ns>`. Download with `python3 scripts/gitea_packages.py download <pkg> <version> reports.zip` (`list`/`versions`/`files`/`get` via `--help`; lands in `.gitea-packages/`; `python` is unavailable — use `python3`).
 - **Live suite**: CI has no provider secrets, so `@live` scenarios skip there. Run them locally and sparingly (they spend API credits): `POLYWEB_RUN_LIVE=1 uv run --no-sync --env-file .env behave --tags="@live"`. The harness reads keys from the process env only. Tinyfish reads `POLYWEB_TINYFISH_API_KEY` (legacy `TINYFISH_API_KEY` also accepted); blank values count as absent. Keyless Keenable scenarios always run without a key; keyed ones need `POLYWEB_KEENABLE_API_KEY`.
 - **api-latency step order**: the workflow runs the Behave latency feature before `pytest tests/integration/latency` under `set -e`, so the pytest gate only runs when every Behave scenario passes. The gate is p95 added latency under 150 ms; reports also record mean, p90, and p99. Offline added latency on CI is about 65–85 ms p50 and varies by spot agent.
 
-## UI unit tests
+## UI unit tests & static gates
 - We only support desktop view, not the mobile view.
+- Lint budgets (`complexity` ≤ 10, `max-lines` 500, `max-depth` 4, `max-params` 4, `react-hooks`) are ESLint errors in `polyweb-ui` and `polyweb-landing`; fix the code, never raise a budget or add `eslint-disable`. Dependency Cruiser (cycles, unresolved imports), Knip (dead code), and `tsc` are gated in `ui-quality` (reports in `test_reports/lint/`). Non-linted layer boundaries live in `.agents/skills/frontend-code-structure`.
 - In `polyweb-ui/src`, colocate each unit/component test with its source as `<basename>.test.ts` or `<basename>.test.tsx`; keep one canonical test file per source and never add suffix variants.
 - When consolidating historical suites, keep each origin traceable as `describe("<old filename>", ...)` and preserve test titles, bodies, and assertions.
 - Keep shared fixtures/helpers shared; deduplicate imports and change paths only when relocation requires it.
@@ -129,26 +133,10 @@ Test runs: **live** is the `@live` Behave scenarios against the real providers (
 - Remove worktrees with `scripts\windows\delete_worktree.bat <branch>` or `scripts/linux/delete_worktree.sh <branch>`.
 
 
-<!-- BACKLOG.MD GUIDELINES START -->
-<!-- backlog.md-instructions-version: 1.53.0 -->
-<CRITICAL_INSTRUCTION>
+## Task Tracking (Plane MCP)
 
-## Backlog.md Workflow
+This project uses **Plane** for task and issue tracking, accessed via the `plane` integration on the `executor` MCP server.
 
-This project uses Backlog.md for task and project management.
-
-**At the beginning of each conversation in this project, run `backlog instructions overview` before answering or taking action. Re-read it only if you have not read it yet in the current conversation.**
-
-Use the overview to decide whether to search, read, create, or update Backlog tasks.
-
-Before task lifecycle actions, read the matching detailed guide:
-- `backlog instructions task-creation` before creating or splitting tasks
-- `backlog instructions task-execution` before planning, changing status or assignee, adding a plan or implementation notes, or implementing task work
-- `backlog instructions task-finalization` before checking acceptance criteria, writing final summaries, or moving tasks to terminal statuses
-
-Use `backlog <command> --help` before running unfamiliar commands. Help shows options, fields, and examples.
-
-Do not edit Backlog task, draft, document, decision, or milestone markdown files directly. Use the `backlog` CLI so metadata, relationships, and history stay consistent.
-
-</CRITICAL_INSTRUCTION>
-<!-- BACKLOG.MD GUIDELINES END -->
+- Discover tools inside `execute` with `tools.search({ namespace: "plane", query: "..." })` and inspect input shapes via `tools.describe.tool({ path })` before calling.
+- Workspace: `polyweb-mcp` · Project: `Polyweb MCP` (work items are identified as `POLYWEBMCP-<N>`).
+- Keep task state, bug reports, acceptance notes, and PR links in Plane; do not add local markdown task trackers.
