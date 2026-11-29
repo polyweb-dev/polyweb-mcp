@@ -45,6 +45,7 @@ dev = [
     "ruff>=0.5,<1.0",
 ]
 crapper = ["crapper"]
+dryer = ["dryer"]
 
 [build-system]
 requires = ["hatchling>=1.27,<2.0"]
@@ -117,3 +118,4 @@ mypy_path = ["src"]
 
 [tool.uv.sources]
 crapper = { git = "https://github.com/unclebob/crapper.git", rev = "c757ec79a6c15dc815238bbd9c2f4601eb54d3cc" }
+dryer = { git = "https://github.com/unclebob/dryer.git", rev = "ad371d460854b937039410d2c3889a4da94a753a" }

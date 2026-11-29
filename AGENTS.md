@@ -9,6 +9,15 @@ In repositories indexed by CodeGraph (a `.codegraph/` directory exists at the re
 If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is the user's decision.
 <!-- CODEGRAPH_END -->
 
+## Engineering Principles
+- **Attack the premise**: if two fixes sharing the same premise fail the same gate, stop, state the premise in one sentence, and challenge it before trying a third patch.
+- **Fix root causes, not guards**: reproduce the failure and fix the underlying cause; a defensive guard that only hides a crash is not a fix.
+- **Subtract before you add**: remove complexity before adding new code; do not bolt a new requirement onto an old shape when reshaping it cleanly is smaller.
+- **Boundary discipline & pure core**: validate and parse untrusted data once at the boundary, trust typed values inside, and keep business logic in pure functions.
+- **Idempotency & single-writer state**: design operations so retries and partial failures converge on the same state; do not share mutable state unnecessarily, and enforce one writer structurally when you must.
+- **Pin before refactoring**: lock current behavior with a characterization test, change structure, then prove behavior did not change.
+- **Test behavior, not implementation**: tests should call code the way its caller does and assert caller-visible outcomes; if a test would still pass when every function returned nothing, throw it out.
+
 ## Testing Strategy
 - **Pick the narrowest level that catches the behavior**: unit, then integration, then BDD. Use the closest existing test file for that code path before you create a new one.
 - **Unit Tests**: Use unit tests to lock down code behavior. They should be fast, isolated, and exercise domain models, calculations, components, and functions directly with proper mocking of external dependencies.

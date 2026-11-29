@@ -489,6 +489,15 @@ wheels = [
 ]
 
 [[package]]
+name = "dryer"
+version = "0.1.0"
+source = { git = "https://github.com/unclebob/dryer.git?rev=ad371d460854b937039410d2c3889a4da94a753a#ad371d460854b937039410d2c3889a4da94a753a" }
+dependencies = [
+    { name = "tree-sitter" },
+    { name = "tree-sitter-language-pack" },
+]
+
+[[package]]
 name = "email-validator"
 version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1231,6 +1240,9 @@ dev = [
     { name = "pyyaml" },
     { name = "ruff" },
 ]
+dryer = [
+    { name = "dryer" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -1265,6 +1277,7 @@ dev = [
     { name = "pyyaml", specifier = ">=6.0,<7.0" },
     { name = "ruff", specifier = ">=0.5,<1.0" },
 ]
+dryer = [{ name = "dryer", git = "https://github.com/unclebob/dryer.git?rev=ad371d460854b937039410d2c3889a4da94a753a" }]
 
 [[package]]
 name = "propcache"

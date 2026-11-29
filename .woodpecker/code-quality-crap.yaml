@@ -1,7 +1,9 @@
-# CRAP scores (CRAP = CC^2 * (1 - coverage)^3 + CC) for the backend and the UI.
+# CRAP scores (CRAP = CC^2 * (1 - coverage)^3 + CC) and advisory structural
+# duplication reports for the backend and the UI.
 # Backend coverage is unit + integration combined; UI coverage is Vitest LCOV.
-# Crapper (pyproject group `crapper`) scores Python and TypeScript/TSX, so both
-# trees get a report. See scripts/ci/README.md (CRAP scores).
+# Crapper (group `crapper`) and Dryer (group `dryer`) both handle Python and
+# TypeScript/TSX. Dryer is advisory and never fails the workflow.
+# See scripts/ci/README.md (CRAP scores).
 labels:
   size: standard
   provider: gcp
@@ -44,11 +46,11 @@ steps:
     commands:
       - |
         bash scripts/ci/run-and-log.sh code-quality-crap.log bash -euo pipefail -c '
-          # uv needs git to fetch crapper, which uv.lock pins to a commit.
+          # uv needs git to fetch crapper and dryer, which uv.lock pins to commits.
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends git ca-certificates > /dev/null
           test -f .env || cp .env.example .env
-          uv sync --frozen --group crapper
+          uv sync --frozen --group crapper --group dryer
           mkdir -p test_reports/crap
           # Every stage runs, also after an earlier one fails: a failed test still
           # leaves coverage, so the scores are still written. The step fails at the
@@ -90,6 +92,15 @@ steps:
             # Without LCOV every UI function would score 0% coverage; skip instead.
             failed="$$failed ui-crap(no polyweb-ui/coverage/lcov.info)"
           fi
+          # Advisory structural duplication reports (never fail the workflow).
+          echo "== advisory backend-dryer"
+          uv run --no-sync dryer --min-lines 10 --min-nodes 40 --threshold 0.85 src/polyweb \
+            > test_reports/crap/dry-backend.txt \
+            || echo "== advisory backend-dryer exited non-zero (ignored)"
+          echo "== advisory ui-dryer"
+          uv run --no-sync dryer --min-lines 10 --min-nodes 40 --threshold 0.85 polyweb-ui/src \
+            > test_reports/crap/dry-ui.txt \
+            || echo "== advisory ui-dryer exited non-zero (ignored)"
           if [ -n "$$failed" ]; then
             echo "Failed stages:$$failed" | tee test_reports/crap/summary.txt
             exit 1

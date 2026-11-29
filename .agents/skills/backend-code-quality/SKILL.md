@@ -43,11 +43,12 @@ The static checks are fast and safe to run locally. Run the test suites and the 
   (cd polyweb-provider-mock && uv run ruff check . && uv run ruff format --check . && uv run mypy src)
   ```
   Then trigger `api-unit` (and `api-integration` when it applies) for the branch; do not run the full pytest suite on the shared host.
-* **CRAP Scores (CI: `code-quality-crap`)**: CRAP = CC² × (1 − coverage)³ + CC. The workflow combines unit + integration coverage, runs `crapper --use-existing-coverage src/polyweb`, and writes `test_reports/crap/backend-crap.{txt,json}` with `scripts/crap_report.py --threshold 30 --check`. To rescore from downloaded CI reports:
+* **CRAP Scores & Advisory Duplication (CI: `code-quality-crap`)**: CRAP = CC² × (1 − coverage)³ + CC. The workflow combines unit + integration coverage, runs `crapper --use-existing-coverage src/polyweb`, writes `test_reports/crap/backend-crap.{txt,json}` with `scripts/crap_report.py --threshold 30 --check`, and writes an advisory structural-duplication report (`test_reports/crap/dry-backend.txt`) via `dryer`. To run locally:
   ```bash
   uv run --no-sync python scripts/ci/backend_coverage.py combine combined .gitea-packages/unit .gitea-packages/integration
   uv run --group crapper crapper --use-existing-coverage src/polyweb
   uv run scripts/crap_report.py --threshold 30 --json-out test_reports/crap/backend-crap.json
+  uv run --group dryer dryer --min-lines 10 --min-nodes 40 --threshold 0.85 src/polyweb
   ```
 
 ---

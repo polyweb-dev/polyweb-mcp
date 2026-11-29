@@ -95,6 +95,7 @@ tests/
 - **Unit (`tests/unit/`)**: Fast and fully isolated. External SDKs, HTTP calls, and database sessions are mocked/stubbed.
 - **Integration (`tests/integration/`)**: Uses a real SQLite database, executes Alembic migrations, or tests complete FastAPI/MCP transport lifecycles. If any test in a module touches real integration boundaries, classify the module under `integration/`.
 - **Mirroring Convention**: Name test files after the module they test (`src/polyweb/services/routing.py` $\rightarrow$ `tests/unit/services/test_routing.py`).
+- **Characterization Before Refactoring**: Before splitting a large module or refactoring complex orchestration, lock existing behavior with a focused characterization test first, then restructure and prove behavior did not change.
 
 ---
 

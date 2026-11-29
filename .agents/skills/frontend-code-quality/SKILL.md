@@ -37,6 +37,7 @@ For `polyweb-landing/`, run `pnpm lint` there; it has the same `complexity` and 
 | **ESLint** | Complexity (≤10), file size (≤500), nesting, style — all `error` | `pnpm exec eslint <target-file>` | `pnpm lint` | `eslint.config.js` |
 | **TypeScript** | Strict compile-time type verification | `pnpm exec tsc --noEmit -p tsconfig.vitest.json` | `pnpm typecheck` | `tsconfig.vitest.json` |
 | **CRAP** | Complexity × missing coverage per function | — | CI `code-quality-crap` (`test_reports/crap/ui-crap.{txt,json}`) | `scripts/crap_report.py` |
+| **Dryer** | Structural duplication candidates (advisory) | `uv run --group dryer dryer --min-lines 10 --min-nodes 40 --threshold 0.85 polyweb-ui/src/<dir>` | CI `code-quality-crap` (`test_reports/crap/dry-ui.txt`) | `pyproject.toml` (`dryer` group) |
 
 ---
 
@@ -63,7 +64,7 @@ For `polyweb-landing/`, run `pnpm lint` there; it has the same `complexity` and 
 | **`not-to-unresolvable` error** | An import path is broken or a package is absent | Correct the import path or install the package. |
 | **`no-circular` error** | Two files import each other's types/values | Extract shared types or utility functions into a dedicated sub-module. |
 | **Knip flags generated files** | Test or coverage output detected as unreferenced files | Keep the generated specs in `tests/features-gen/` outside the `project` globs in `knip.json`. |
-| **ESLint `complexity` error (>10)** | Deep branching with multiple `if/else`, `switch`, `?.`, `??`, or `&&/\|\|` | Replace compound conditionals with lookup tables, state machines (see the `statechart` skill), or helper extraction. |
+| **ESLint `complexity` error (>10)** | Deep branching with multiple `if/else`, `switch`, `?.`, `??`, or `&&/\|\|` | Replace compound conditionals with lookup tables, discriminated-union helpers, or helper extraction. |
 | **ESLint `max-lines` error (>500)** | One file holds several components or concerns | Split by `ui/`, `model/`, `api/` (`frontend-code-structure` skill). |
 | **`react-hooks/exhaustive-deps` error** | A hook reads a value that is not in its dependency array | Add the dependency, or move the value into the hook; do not disable the rule. |
 
