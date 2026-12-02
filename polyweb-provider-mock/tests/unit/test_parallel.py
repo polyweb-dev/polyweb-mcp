@@ -649,7 +649,7 @@ async def test_denied_and_expired_codes_are_terminal(
 ) -> None:
     client_id = await _register(client)
     device = (await _device(client, client_id)).json()
-    ParallelAccount(store).decide(device["user_code"], decision)  # type: ignore[arg-type]
+    ParallelAccount(store).decide(device["user_code"], decision)
 
     response = await _poll(client, client_id, device["device_code"])
     assert (response.status_code, response.json()["error"]) == (400, error)

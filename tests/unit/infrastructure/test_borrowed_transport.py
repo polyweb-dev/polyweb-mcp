@@ -128,4 +128,4 @@ def test_timeout_policy_is_explicit_required_kwarg() -> None:
     assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
     assert parameter.default is inspect.Parameter.empty
     with pytest.raises(TypeError):
-        BorrowedTransport(httpx.AsyncClient())  # type: ignore[call-arg]
+        BorrowedTransport(httpx.AsyncClient())

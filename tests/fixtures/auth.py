@@ -124,7 +124,7 @@ def generate_secret() -> str:
 def test_settings(**overrides: object) -> Settings:
     """Return test settings with a generated signing secret plus overrides."""
 
-    return Settings(auth_jwt_secret=SecretStr(generate_secret()), **overrides)  # type: ignore[arg-type]
+    return Settings(auth_jwt_secret=SecretStr(generate_secret()), **overrides)
 
 
 def auth_service_for(repository: SQLiteRepository, settings: Settings | None = None) -> AuthService:

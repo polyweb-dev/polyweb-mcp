@@ -34,7 +34,7 @@ class _FakeSDK:
         return {"results": []}
 
 
-def _records(provider_auth: tuple[str, AuthMode] | None = None):  # type: ignore[no-untyped-def]
+def _records(provider_auth: tuple[str, AuthMode] | None = None):
     records = [r for r in provider_limit_defaults() if r.provider == "tavily"]
     if provider_auth is None:
         return records
@@ -62,8 +62,8 @@ def test_tavily_keyed_records_share_default_bucket() -> None:
     assert TAVILY_DEFAULT_BUCKET_ID == "tavily:keyed:search:requests"
     search = next(r for r in keyed if r.operation is LimitOperation.SEARCH)
     fetch = next(r for r in keyed if r.operation is LimitOperation.FETCH)
-    search_bucket = next(w.bucket_id for w in search.rate.windows)  # type: ignore[union-attr]
-    fetch_bucket = next(w.bucket_id for w in fetch.rate.windows)  # type: ignore[union-attr]
+    search_bucket = next(w.bucket_id for w in search.rate.windows)
+    fetch_bucket = next(w.bucket_id for w in fetch.rate.windows)
     assert search_bucket == fetch_bucket
 
 
@@ -154,7 +154,7 @@ def _keyless_adapter() -> tuple[object, httpx.AsyncClient]:
         return httpx.Response(200, json={})
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(_noop), timeout=30.0)
-    adapter = TavilyAdapter(client, api_key=None, sdk_client=_FakeSDK())  # type: ignore[arg-type]
+    adapter = TavilyAdapter(client, api_key=None, sdk_client=_FakeSDK())
     return adapter, client
 
 
@@ -168,15 +168,15 @@ def _keyed_adapter() -> tuple[object, httpx.AsyncClient]:
     adapter = TavilyAdapter(
         client,
         api_key=SecretStr("tvly-test-key"),
-        sdk_client=_FakeSDK(),  # type: ignore[arg-type]
+        sdk_client=_FakeSDK(),
     )
     return adapter, client
 
 
 async def test_keyless_adapter_reports_keyless_mode() -> None:
-    adapter, client = _keyless_adapter()  # type: ignore[misc]
+    adapter, client = _keyless_adapter()
     try:
-        assert adapter.limit_auth_mode is AuthMode.KEYLESS  # type: ignore[attr-defined]
+        assert adapter.limit_auth_mode is AuthMode.KEYLESS
     finally:
         await client.aclose()
 

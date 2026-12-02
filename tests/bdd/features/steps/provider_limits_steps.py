@@ -13,7 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from behave import given, then, when  # type: ignore[import-untyped]
+from behave import given, then, when
 
 from polyweb.models.contracts import UnitKind
 from polyweb.models.provider_limits import (
@@ -2296,12 +2296,12 @@ def step_tavily_recording_sdks(context: Any) -> None:
     context.tavily_caller_clients = [caller_keyed, caller_keyless]
     context.tavily_keyed_adapter = TavilyAdapter(
         caller_keyed,
-        sdk_client=context.tavily_keyed_sdk,  # type: ignore[arg-type]
+        sdk_client=context.tavily_keyed_sdk,
         api_key=SecretStr("tvly-params-1"),
     )
     context.tavily_keyless_adapter = TavilyAdapter(
         caller_keyless,
-        sdk_client=context.tavily_keyless_sdk,  # type: ignore[arg-type]
+        sdk_client=context.tavily_keyless_sdk,
         api_key=None,
     )
 
@@ -2435,7 +2435,7 @@ def step_tavily_estimate_search(context: Any) -> None:
     from polyweb.models.tavily import TavilyExtractParams
 
     cost_caller = httpx.AsyncClient()
-    context.tavily_cost_adapter = TavilyAdapter(cost_caller, sdk_client=_TavilyFakeSDK())  # type: ignore[arg-type]
+    context.tavily_cost_adapter = TavilyAdapter(cost_caller, sdk_client=_TavilyFakeSDK())
     context.tavily_caller_clients = getattr(context, "tavily_caller_clients", [])
     context.tavily_caller_clients.append(cost_caller)
     context.tavily_basic_estimate = _run(
@@ -2547,7 +2547,7 @@ def step_tavily_pool_minus_3(context: Any) -> None:
     assert pool.allowance == Decimal("1000")
     probe_caller = httpx.AsyncClient()
     context.tavily_caller_clients.append(probe_caller)
-    probe = TavilyAdapter(probe_caller, sdk_client=_TavilyFakeSDK())  # type: ignore[arg-type]
+    probe = TavilyAdapter(probe_caller, sdk_client=_TavilyFakeSDK())
     assert _run(context, probe.quota()) is None
     _run(context, probe.aclose())
     assert getattr(context, "tavily_usage_gets", 0) == 0
@@ -2741,7 +2741,7 @@ def step_tavily_stub_usage(context: Any) -> None:
     context.tavily_stub_adapter = TavilyAdapter(
         stub_caller,
         sdk_client=_TavilyFakeSDK(),
-        api_key=SecretStr("tvly-stub-1"),  # type: ignore[arg-type]
+        api_key=SecretStr("tvly-stub-1"),
     )
 
 
@@ -3194,10 +3194,10 @@ def step_tavily_held_usage(context: Any) -> None:
     context.tavily_caller_clients.append(held_caller)
     context.tavily_held_adapter = TavilyAdapter(
         held_caller,
-        sdk_client=context.tavily_sdk,  # type: ignore[arg-type]
+        sdk_client=context.tavily_sdk,
         api_key=SecretStr("tvly-held-1"),
     )
-    context.tavily_held_adapter._owned_http = _HeldHTTP(context)  # type: ignore[assignment]
+    context.tavily_held_adapter._owned_http = _HeldHTTP(context)
 
 
 @when("Tavily search and extract run while the usage poll is held")
@@ -3375,7 +3375,7 @@ def step_tavily_two_schedulers(context: Any) -> None:
     context.tavily_caller_clients.append(sched_caller)
     sched_adapter = TavilyAdapter(
         sched_caller,
-        sdk_client=_TavilyFakeSDK(),  # type: ignore[arg-type]
+        sdk_client=_TavilyFakeSDK(),
         api_key=SecretStr("tvly-sched-1"),
     )
     context.tavily_sched_adapter = sched_adapter
@@ -3573,7 +3573,7 @@ def step_tavily_rest_402(context: Any) -> None:
     context.tavily_rest_sdk = _tavily_402_sdk()
     context.tavily_rest_adapter = TavilyAdapter(
         caller,
-        sdk_client=context.tavily_rest_sdk,  # type: ignore[arg-type]
+        sdk_client=context.tavily_rest_sdk,
         api_key=SecretStr("tvly-rest-402"),
     )
     context.tavily_rest_app = create_app(
@@ -3629,7 +3629,7 @@ def step_tavily_mcp_402(context: Any) -> None:
     context.tavily_mcp_sdk = _tavily_402_sdk()
     context.tavily_mcp_adapter = TavilyAdapter(
         caller,
-        sdk_client=context.tavily_mcp_sdk,  # type: ignore[arg-type]
+        sdk_client=context.tavily_mcp_sdk,
         api_key=SecretStr("tvly-mcp-402"),
     )
 
@@ -3703,7 +3703,7 @@ def step_tavily_fanout_app(context: Any) -> None:
     context.tavily_fanout_sdk = _tavily_402_sdk()
     context.tavily_fanout_adapter = TavilyAdapter(
         caller,
-        sdk_client=context.tavily_fanout_sdk,  # type: ignore[arg-type]
+        sdk_client=context.tavily_fanout_sdk,
         api_key=SecretStr("tvly-fanout-402"),
     )
     context.tavily_other_released = asyncio.Event()
@@ -3832,7 +3832,7 @@ def step_tavily_429_success(context: Any) -> None:
     context.tavily_retry_adapter = TavilyAdapter(
         retry_adapter_caller,
         runner=runner,
-        sdk_client=context.tavily_retry_sdk,  # type: ignore[arg-type]
+        sdk_client=context.tavily_retry_sdk,
         api_key=SecretStr("tvly-retry-1"),
     )
     context.tavily_retry_pristine = context.tavily_retry_adapter._normalize_error
@@ -3840,7 +3840,7 @@ def step_tavily_429_success(context: Any) -> None:
 
 @when("Tavily search retries after Retry-After 7")
 def step_tavily_search_retry_7(context: Any) -> None:
-    from tavily.errors import UsageLimitExceededError  # type: ignore[import-untyped]
+    from tavily.errors import UsageLimitExceededError
 
     from polyweb.models.contracts import SearchRequest
 
@@ -3853,7 +3853,7 @@ def step_tavily_search_retry_7(context: Any) -> None:
         )
         return original(exc)
 
-    context.tavily_retry_adapter._normalize_error = _patched  # type: ignore[assignment]
+    context.tavily_retry_adapter._normalize_error = _patched
     calls = {"count": 0}
     real_search = context.tavily_retry_sdk.search
 
@@ -3863,7 +3863,7 @@ def step_tavily_search_retry_7(context: Any) -> None:
             raise UsageLimitExceededError("usage limit exceeded")
         return await real_search(**kwargs)
 
-    context.tavily_retry_sdk.search = _flaky  # type: ignore[assignment]
+    context.tavily_retry_sdk.search = _flaky
     context.tavily_sleeps.clear()
     context.tavily_search_retry = _run(
         context,
@@ -3883,7 +3883,7 @@ def step_tavily_search_sleep_7(context: Any) -> None:
 
 @when("Tavily extract retries after Retry-After 3")
 def step_tavily_extract_retry_3(context: Any) -> None:
-    from tavily.errors import UsageLimitExceededError  # type: ignore[import-untyped]
+    from tavily.errors import UsageLimitExceededError
 
     from polyweb.models.contracts import FetchRequest
 
@@ -3899,7 +3899,7 @@ def step_tavily_extract_retry_3(context: Any) -> None:
         )
         return pristine(exc)
 
-    context.tavily_retry_adapter._normalize_error = _patched  # type: ignore[assignment]
+    context.tavily_retry_adapter._normalize_error = _patched
     calls = {"count": 0}
     real_extract = context.tavily_retry_sdk.extract
 
@@ -3909,7 +3909,7 @@ def step_tavily_extract_retry_3(context: Any) -> None:
             raise UsageLimitExceededError("usage limit exceeded")
         return await real_extract(**kwargs)
 
-    context.tavily_retry_sdk.extract = _flaky  # type: ignore[assignment]
+    context.tavily_retry_sdk.extract = _flaky
     context.tavily_sleeps.clear()
     context.tavily_extract_retry = _run(
         context,
@@ -3966,7 +3966,7 @@ def step_tavily_sleeper(context: Any) -> None:
     context.tavily_variant_adapter = TavilyAdapter(
         variant_adapter_caller,
         runner=runner,
-        sdk_client=context.tavily_variant_sdk,  # type: ignore[arg-type]
+        sdk_client=context.tavily_variant_sdk,
         api_key=SecretStr("tvly-variant-1"),
     )
 
@@ -3978,7 +3978,7 @@ def step_tavily_retry_variant(context: Any, header: str) -> None:
 
     import httpx
     from pydantic import SecretStr
-    from tavily.errors import UsageLimitExceededError  # type: ignore[import-untyped]
+    from tavily.errors import UsageLimitExceededError
 
     from polyweb.adapters.tavily import TavilyAdapter
     from polyweb.models.contracts import SearchRequest
@@ -3997,13 +3997,13 @@ def step_tavily_retry_variant(context: Any, header: str) -> None:
         return await real_search(**kwargs)
 
     if header == "absent":
-        context.tavily_variant_sdk.search = _always_429  # type: ignore[assignment]
+        context.tavily_variant_sdk.search = _always_429
         probe: Any = None
     elif header == "malformed":
-        context.tavily_variant_sdk.search = _always_429  # type: ignore[assignment]
+        context.tavily_variant_sdk.search = _always_429
         probe = type("Probe", (), {"status": 429, "retry_after_seconds": None})()
     elif header == "zero":
-        context.tavily_variant_sdk.search = _succeed  # type: ignore[assignment]
+        context.tavily_variant_sdk.search = _succeed
         probe = type("Probe", (), {"status": 429, "retry_after_seconds": 0.0})()
         first = True
 
@@ -4015,7 +4015,7 @@ def step_tavily_retry_variant(context: Any, header: str) -> None:
                 raise UsageLimitExceededError("usage limit exceeded")
             return await real_search(**kwargs)
 
-        context.tavily_variant_sdk.search = _flaky_zero  # type: ignore[assignment]
+        context.tavily_variant_sdk.search = _flaky_zero
     elif header == "http-date":
         # Real dated 429 through the response hook: the owned client records
         # the HTTP-date Retry-After before the SDK converts the 429, then the
@@ -4054,7 +4054,7 @@ def step_tavily_retry_variant(context: Any, header: str) -> None:
                 ] = probe
             return original(exc)
 
-        context.tavily_variant_adapter._normalize_error = _patched  # type: ignore[assignment]
+        context.tavily_variant_adapter._normalize_error = _patched
     if header in ("zero", "http-date"):
         context.tavily_variant_result = _run(
             context,

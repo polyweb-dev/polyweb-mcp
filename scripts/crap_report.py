@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import edn_format  # type: ignore[import-not-found,import-untyped,unused-ignore]
+import edn_format
 
 DEFAULT_SNAPSHOT = Path(__file__).resolve().parent.parent / ".metrics" / "crap.edn"
 

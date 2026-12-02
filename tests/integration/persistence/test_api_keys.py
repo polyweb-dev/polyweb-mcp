@@ -97,7 +97,7 @@ async def test_null_expiry_is_stored_as_null_and_read_back_as_none(world: _World
 async def test_expires_at_has_no_default(world: _World) -> None:
     async with world.repo.session() as session:
         with pytest.raises(TypeError):
-            await ProjectApiKeyRepository(session).create(  # type: ignore[call-arg]
+            await ProjectApiKeyRepository(session).create(
                 project_id=world.project_a,
                 label="no expiry argument",
                 prefix="fsk_noarg",

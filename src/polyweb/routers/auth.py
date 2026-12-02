@@ -96,7 +96,7 @@ def _publish_bearer_scheme(app: FastAPI) -> None:
         )
         return schema
 
-    app.openapi = openapi  # type: ignore[method-assign]
+    app.openapi = openapi
 
 
 class UserCreate(schemas.CreateUpdateDictModel):
@@ -491,7 +491,7 @@ def _library_register_route() -> APIRoute:
 def register_auth_routes(app: FastAPI) -> None:
     """Register the account routes and the auth validation handler on ``app``."""
 
-    app.add_exception_handler(RequestValidationError, auth_validation_exception_handler)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+    app.add_exception_handler(RequestValidationError, auth_validation_exception_handler)  # ty: ignore[invalid-argument-type]
     _publish_bearer_scheme(app)
 
     # The library owns the registration logic and its error contract. Its route

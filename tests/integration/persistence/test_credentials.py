@@ -59,7 +59,7 @@ def _credential_row(**overrides: object) -> ProviderCredentialRow:
         "version": 1,
     }
     payload.update(overrides)
-    return ProviderCredentialRow(**payload)  # type: ignore[arg-type]
+    return ProviderCredentialRow(**payload)
 
 
 @pytest.mark.asyncio

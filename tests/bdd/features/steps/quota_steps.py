@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from behave import given, then, when  # type: ignore[import-untyped]
+from behave import given, then, when
 from pydantic import SecretStr, ValidationError
 
 import polyweb.adapters.firecrawl as firecrawl_module

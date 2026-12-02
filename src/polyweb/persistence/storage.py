@@ -725,8 +725,7 @@ def _sum_usage_rows(rows: Sequence[Row[Any]]) -> list[UsageTotal | LegacyUsageTo
     legacy_totals = sorted(
         legacy.values(), key=lambda total: (total.provider, total.operation.value)
     )
-    # mypy still needs this cast for the combined legacy/current row list.
-    return cast(list[UsageTotal | LegacyUsageTotal], [*known_totals, *legacy_totals])  # ty: ignore[redundant-cast]
+    return [*known_totals, *legacy_totals]
 
 
 _CONFIGURED_ENGINES_TAG = "_polyweb_sqlite_configured"

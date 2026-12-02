@@ -24,7 +24,7 @@ class _Runner:
     def __init__(self) -> None:
         self.entries: list[str] = []
 
-    async def run(self, provider: str, operation):  # type: ignore[no-untyped-def]
+    async def run(self, provider: str, operation):
         self.entries.append(provider)
         return await operation()
 

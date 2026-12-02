@@ -190,7 +190,7 @@ async def test_verified_flag_system_grant_returns_credential() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("project_verified_in_session", [False, True])
 async def test_rollout_gate_raises_regardless_of_flag(project_verified_in_session: bool) -> None:
-    service = _service(rollout_state="retired-state")  # type: ignore[arg-type]
+    service = _service(rollout_state="retired-state")
     with (
         _repository_doubles(project_status=ProjectStatus.ACTIVE),
         pytest.raises(ProjectStorageUnavailable),

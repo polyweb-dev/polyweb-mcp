@@ -79,7 +79,7 @@ async def test_record_usage_persists_project_actor_and_trace(
 async def test_record_usage_without_attribution_fails(repository: SQLiteRepository) -> None:
     """The attribution keyword is required; a call without it is a TypeError."""
     with pytest.raises(TypeError):
-        await repository.record_usage(  # type: ignore[call-arg]
+        await repository.record_usage(
             UsageEvent(
                 provider="keenable",
                 operation=UsageOperation.SEARCH,

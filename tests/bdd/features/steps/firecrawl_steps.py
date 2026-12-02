@@ -6,7 +6,7 @@ the global Tavily step phrases in ``features/steps/tavily_steps.py``.
 
 from typing import Any
 
-from behave import given, then, when  # type: ignore[import-untyped]
+from behave import given, then, when
 from pydantic import HttpUrl
 
 from polyweb.models.contracts import FetchRequest, SearchRequest

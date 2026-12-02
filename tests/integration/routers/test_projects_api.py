@@ -844,7 +844,7 @@ def _project_scoped_routes(app: object) -> list[tuple[str, str]]:
     from fastapi.routing import APIRoute
 
     found: list[tuple[str, str]] = []
-    for route in app.routes:  # type: ignore[attr-defined]
+    for route in app.routes:
         if not isinstance(route, APIRoute) or "{project_id}" not in route.path:
             continue
         module = getattr(route.endpoint, "__module__", "")

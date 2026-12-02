@@ -71,7 +71,7 @@ Backend, from the repository root:
 uv run pytest tests/unit -q
 uv run ruff check src tests
 uv run ruff format --check src tests
-uv run mypy src
+uv run ty check
 ```
 
 Dashboard, from `polyweb-ui`:

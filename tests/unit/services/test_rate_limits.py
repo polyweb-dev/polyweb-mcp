@@ -49,7 +49,7 @@ def _window(
         scope=RateScope.KEY,
         unit=RateUnit.REQUESTS,
         reset_at=reset_at,
-        kind=kind,  # type: ignore[arg-type]
+        kind=kind,
     )
 
 
@@ -227,7 +227,7 @@ class _FakeRateRepository:
             and isinstance(item["attempted_at"], datetime)
             and start <= item["attempted_at"] <= now
         ]
-        return min(moments) if moments else None  # type: ignore[return-value]
+        return min(moments) if moments else None
 
 
 # Pure paths with repository=None ---------------------------------------------
@@ -366,7 +366,7 @@ async def test_malformed_observation_preserves_unknown() -> None:
     stored = await fake.list_observations("synth")
     assert stored[0].limit is None
     assert stored[0].remaining is None
-    service = RateLimitService(fake, [_record()])  # type: ignore[arg-type]
+    service = RateLimitService(fake, [_record()])
     admission = await service.admit(_context("a-malformed"))
     assert admission.admitted is True
 
@@ -376,7 +376,7 @@ async def test_malformed_observation_preserves_unknown() -> None:
 
 async def test_hour_window_denies_third_attempt_with_retry_3600() -> None:
     fake = _FakeRateRepository()
-    service = RateLimitService(fake, [_record()])  # type: ignore[arg-type]
+    service = RateLimitService(fake, [_record()])
     first = await service.admit(_context("h1"))
     assert first.admitted is True
     await service.record_attempt(first, FIXED)
@@ -426,7 +426,7 @@ async def test_local_counts_extend_vendor_without_double_count() -> None:
         units=Decimal("1"),
         attempted_at=FIXED - timedelta(seconds=100),
     )
-    service = RateLimitService(fake, [_record()])  # type: ignore[arg-type]
+    service = RateLimitService(fake, [_record()])
     admission = await service.admit(_context("a-vendor"))
     # Vendor said 2 left; only the new local attempt applies, so 1 remains.
     assert admission.admitted is True
@@ -444,7 +444,7 @@ async def test_admission_decisions_consume_nothing_until_recorded() -> None:
     ``tests/integration/services/test_provider_limits.py``'s race tests.
     """
     fake = _FakeRateRepository()
-    service = RateLimitService(fake, [_record()])  # type: ignore[arg-type]
+    service = RateLimitService(fake, [_record()])
     first = await service.admit(_context("c1"))
     second = await service.admit(_context("c2"))
     assert first.admitted is True
@@ -460,7 +460,7 @@ async def test_admission_decisions_consume_nothing_until_recorded() -> None:
 
 async def test_progress_with_fake_reports_local_remaining() -> None:
     fake = _FakeRateRepository()
-    service = RateLimitService(fake, [_record()])  # type: ignore[arg-type]
+    service = RateLimitService(fake, [_record()])
     admission = await service.admit(_context("p1"))
     await service.record_attempt(admission, FIXED)
     bars = await service.progress("synth", FIXED)
@@ -507,7 +507,7 @@ def _tavily_minute_record() -> ProviderLimitRecord:
 
 
 async def test_window_details_headroom_without_repository() -> None:
-    service = RateLimitService(None, [_tavily_minute_record()])  # type: ignore[arg-type]
+    service = RateLimitService(None, [_tavily_minute_record()])
     windows = await service.window_details("tavily", AuthMode.KEYED, FIXED)
     assert len(windows) == 1
     assert windows[0].bucket_id == "tavily:keyed:search:requests"
@@ -516,7 +516,7 @@ async def test_window_details_headroom_without_repository() -> None:
 
 async def test_window_details_headroom_with_attempts() -> None:
     fake = _FakeRateRepository()
-    service = RateLimitService(fake, [_tavily_minute_record()])  # type: ignore[arg-type]
+    service = RateLimitService(fake, [_tavily_minute_record()])
     admission = await service.admit(_context("t-headroom", provider="tavily"))
     assert admission.admitted is True
     await service.record_attempt(admission, FIXED)
@@ -527,7 +527,7 @@ async def test_window_details_headroom_with_attempts() -> None:
 
 async def test_record_vendor_cooldown_sets_reset_headroom() -> None:
     fake = _FakeRateRepository()
-    service = RateLimitService(fake, [_tavily_minute_record()])  # type: ignore[arg-type]
+    service = RateLimitService(fake, [_tavily_minute_record()])
     await service.record_vendor_cooldown("tavily", AuthMode.KEYED, 30, FIXED)
     windows = await service.window_details("tavily", AuthMode.KEYED, FIXED)
     assert len(windows) == 1

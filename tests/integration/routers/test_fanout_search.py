@@ -510,7 +510,7 @@ async def test_fanout_search_returns_waterfall_and_records_activity_telemetry(
 
 
 def _trace_id_of(response: object) -> str:
-    header = response.headers["x-trace-id"]  # type: ignore[union-attr]
+    header = response.headers["x-trace-id"]
     assert re.fullmatch(r"[0-9a-f]{32}", header) is not None
     return header
 
@@ -789,23 +789,23 @@ async def test_pinned_fanout_reads_only_subset(
         orig_quota = SQLiteRepository.latest_quota_batch
         orig_scoped_quota = SQLiteRepository.latest_quota
 
-        async def _spy_health(self: SQLiteRepository, providers: list[str]) -> dict:  # type: ignore[no-untyped-def]
+        async def _spy_health(self: SQLiteRepository, providers: list[str]) -> dict:
             health_names.append(list(providers))
             return await orig_health(self, providers)
 
-        async def _spy_quota(self: SQLiteRepository, providers: list[str]) -> dict:  # type: ignore[no-untyped-def]
+        async def _spy_quota(self: SQLiteRepository, providers: list[str]) -> dict:
             quota_names.append(list(providers))
             return await orig_quota(self, providers)
 
         # A2: quota is read per bound credential, not as a global name batch;
         # every scoped read is recorded under its provider name.
-        async def _spy_scoped_quota(self: SQLiteRepository, provider: str, **kwargs):  # type: ignore[no-untyped-def]
+        async def _spy_scoped_quota(self: SQLiteRepository, provider: str, **kwargs):
             quota_names.append([provider])
             return await orig_scoped_quota(self, provider, **kwargs)
 
-        SQLiteRepository.latest_health_batch = _spy_health  # type: ignore[method-assign]
-        SQLiteRepository.latest_quota_batch = _spy_quota  # type: ignore[method-assign]
-        SQLiteRepository.latest_quota = _spy_scoped_quota  # type: ignore[method-assign]
+        SQLiteRepository.latest_health_batch = _spy_health
+        SQLiteRepository.latest_quota_batch = _spy_quota
+        SQLiteRepository.latest_quota = _spy_scoped_quota
         try:
             with TestClient(app) as client:
                 pair = register_and_login(client, temp_email("fanout-pinned"))
@@ -831,9 +831,9 @@ async def test_pinned_fanout_reads_only_subset(
                     headers=headers,
                 )
         finally:
-            SQLiteRepository.latest_health_batch = orig_health  # type: ignore[method-assign]
-            SQLiteRepository.latest_quota_batch = orig_quota  # type: ignore[method-assign]
-            SQLiteRepository.latest_quota = orig_scoped_quota  # type: ignore[method-assign]
+            SQLiteRepository.latest_health_batch = orig_health
+            SQLiteRepository.latest_quota_batch = orig_quota
+            SQLiteRepository.latest_quota = orig_scoped_quota
         assert response.status_code == 200
         data = response.json()
         assert data["participating_providers"] == ["p1", "p2"]

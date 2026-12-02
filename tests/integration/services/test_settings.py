@@ -653,7 +653,7 @@ async def test_context_resolution_and_facade_reject_invalid_or_foreign_state(
         context = await authorization.resolve_project_context(human_principal(admin), project_id)
         assert context is not None
         with pytest.raises(ValidationError):
-            context.project_id = uuid4()  # type: ignore[misc]
+            context.project_id = uuid4()
 
         system_admin = await _create_system_admin(repository)
         project_b_admin_row = await create_temp_user(repository, temp_email("p03-b-admin"))

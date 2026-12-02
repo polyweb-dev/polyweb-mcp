@@ -52,7 +52,7 @@ def _service(maker: Any) -> Any:
     from polyweb.services.users import AuthService
     from tests.fixtures.user_store import MemoryRepository
 
-    return AuthService(auth_fixtures.test_settings(), repository=MemoryRepository(maker))  # type: ignore[arg-type]
+    return AuthService(auth_fixtures.test_settings(), repository=MemoryRepository(maker))
 
 
 async def test_runtime_creation_provisions_the_workspace_in_the_creating_session(

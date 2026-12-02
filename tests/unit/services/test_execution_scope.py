@@ -41,7 +41,7 @@ def _search_request(**overrides: object) -> SearchRequest:
         "query": "keyless",
     }
     payload.update(overrides)
-    return SearchRequest(**payload)  # type: ignore[arg-type]
+    return SearchRequest(**payload)
 
 
 def _chain(request: SearchRequest, candidates: list[_Candidate] | None = None) -> _LegChain:

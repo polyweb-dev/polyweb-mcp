@@ -292,7 +292,7 @@ async def _search_with(search: object) -> object:
 
 
 def _gap_records(response: object) -> object:
-    gap = response.usage_gap  # type: ignore[union-attr]
+    gap = response.usage_gap
     assert gap is not None
     assert gap["reason"] == "metering-unavailable"
     assert gap["estimated"] is True

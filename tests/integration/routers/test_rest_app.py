@@ -295,7 +295,7 @@ class _FailingAdapter(_StubAdapter):
 
 
 def _trace_id_of(response: object) -> str:
-    header = response.headers["x-trace-id"]  # type: ignore[union-attr]
+    header = response.headers["x-trace-id"]
     assert re.fullmatch(r"[0-9a-f]{32}", header) is not None
     return header
 

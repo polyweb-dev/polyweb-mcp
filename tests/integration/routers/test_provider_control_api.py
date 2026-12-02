@@ -64,7 +64,7 @@ class _World:
     b: dict[str, str]
 
     def run(self, coro: Any) -> Any:
-        portal = self.client.portal  # type: ignore[attr-defined]
+        portal = self.client.portal
         return portal.call(lambda: coro)
 
     @property

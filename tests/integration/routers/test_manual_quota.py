@@ -53,7 +53,7 @@ def _unlink_with_retries(path: Path, *, attempts: int = 20) -> None:
 
 
 @pytest_asyncio.fixture
-async def repository(tmp_path: Path):  # type: ignore[no-untyped-def]
+async def repository(tmp_path: Path):
     path = tmp_path / "manual-quota.db"
     repo = await SQLiteRepository.open(path)
     try:
@@ -102,8 +102,8 @@ def test_remaining_percent_is_none_when_allowance_is_zero() -> None:
 
 def test_manual_quota_models_keep_decimal_types() -> None:
     quota = ManualQuota(
-        billing_start="2026-08-01",  # type: ignore[arg-type]
-        billing_end="2026-09-01",  # type: ignore[arg-type]
+        billing_start="2026-08-01",
+        billing_end="2026-09-01",
         allowance="5.00",
         current_usage="0.88",
     )
@@ -112,8 +112,8 @@ def test_manual_quota_models_keep_decimal_types() -> None:
     assert quota.allowance == Decimal("5.00")
 
     update = ManualQuotaUpdate(
-        billing_start="2026-08-01",  # type: ignore[arg-type]
-        billing_end="2026-09-01",  # type: ignore[arg-type]
+        billing_start="2026-08-01",
+        billing_end="2026-09-01",
         allowance=5,
         current_usage=0,
     )
@@ -139,15 +139,15 @@ def test_manual_quota_models_keep_decimal_types() -> None:
 def test_manual_quota_rejects_non_exact_or_negative(bad: Any) -> None:
     with pytest.raises(ValidationError):
         ManualQuota(
-            billing_start="2026-08-01",  # type: ignore[arg-type]
-            billing_end="2026-09-01",  # type: ignore[arg-type]
+            billing_start="2026-08-01",
+            billing_end="2026-09-01",
             allowance=bad,
             current_usage="0.00",
         )
     with pytest.raises(ValidationError):
         ManualQuota(
-            billing_start="2026-08-01",  # type: ignore[arg-type]
-            billing_end="2026-09-01",  # type: ignore[arg-type]
+            billing_start="2026-08-01",
+            billing_end="2026-09-01",
             allowance="5.00",
             current_usage=bad,
         )
@@ -164,8 +164,8 @@ def test_manual_quota_rejects_non_exact_or_negative(bad: Any) -> None:
 def test_manual_quota_rejects_bad_window(start: str, end: str) -> None:
     with pytest.raises(ValidationError):
         ManualQuota(
-            billing_start=start,  # type: ignore[arg-type]
-            billing_end=end,  # type: ignore[arg-type]
+            billing_start=start,
+            billing_end=end,
             allowance="5.00",
             current_usage="0.00",
         )
@@ -843,7 +843,7 @@ def _fixed_route_clock(monkeypatch: pytest.MonkeyPatch, at: datetime) -> None:
 
     class _RouteClock(datetime):
         @classmethod
-        def now(cls, tz: Any = None) -> Any:  # type: ignore[override]
+        def now(cls, tz: Any = None) -> Any:
             return at
 
     monkeypatch.setattr("polyweb.routers.control.datetime", _RouteClock)

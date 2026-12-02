@@ -176,7 +176,7 @@ async def test_scrape_option_modifiers_stack(
     assert body["data"]["metadata"]["creditsUsed"] == credits
     assert _used(store) == credits
     if "zeroDataRetention" not in extra and "redactPII" not in extra:
-        first = extra["formats"][0]  # type: ignore[index]
+        first = extra["formats"][0]
         name = first if isinstance(first, str) else first["type"]
         assert name in body["data"]
 

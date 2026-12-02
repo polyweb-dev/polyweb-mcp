@@ -33,7 +33,7 @@ async def user_store() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     engine = create_async_engine("sqlite+aiosqlite://")
     try:
         async with engine.begin() as connection:
-            await connection.run_sync(UserRow.__table__.create)  # type: ignore[attr-defined]
+            await connection.run_sync(UserRow.__table__.create)
         yield async_sessionmaker(engine, expire_on_commit=False)
     finally:
         await engine.dispose()

@@ -51,7 +51,7 @@ async def test_insert_rejects_non_system_owner_user() -> None:
     """The vault SYSTEM+owner convention keeps project-private keys separate."""
 
     with pytest.raises(ValueError, match="vault credentials must be system scoped"):
-        await CredentialRepository(_FakeSession()).insert_credential(  # type: ignore[arg-type]
+        await CredentialRepository(_FakeSession()).insert_credential(
             account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
             provider_type="keenable",
             owner_scope=CredentialOwnerScope.PROJECT,

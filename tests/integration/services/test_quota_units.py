@@ -54,7 +54,7 @@ TEST_API_KEY = SecretStr("quota-unit-secret")
 
 
 @pytest_asyncio.fixture
-async def repo(tmp_path):  # type: ignore[no-untyped-def]
+async def repo(tmp_path):
     repository = await SQLiteRepository.open(tmp_path / "quota-unit.db")
     yield repository
     await repository.close()
@@ -73,7 +73,7 @@ def _opt(target: object, name: str, *default: object) -> object:
     return getattr(target, name)
 
 
-def _unit_kind():  # type: ignore[no-untyped-def]
+def _unit_kind():
     unit_kind = _opt(contracts_module, "UnitKind", None)
     assert unit_kind is not None, (
         "AC-3: polyweb.contracts.UnitKind missing (REQUEST|CREDIT|USD|FREE)"
@@ -812,18 +812,18 @@ def _parallel_route_adapter() -> object:
         def capabilities(self) -> ProviderCapabilities:
             return ProviderCapabilities(search=True, fetch=True)
 
-        async def search(self, request: SearchRequest):  # type: ignore[no-untyped-def]
+        async def search(self, request: SearchRequest):
             from polyweb.models.contracts import SearchResponse as SR
 
             return SR(query=request.query, provider="parallel", results=[])
 
-        async def fetch(self, request: FetchRequest):  # type: ignore[no-untyped-def]
+        async def fetch(self, request: FetchRequest):
             return FetchResponse(
                 provider="parallel",
                 document=FetchedDocument(url=request.url, content="", fetched_at=FIXED_AT),
             )
 
-        async def estimate_cost(self, request):  # type: ignore[no-untyped-def]
+        async def estimate_cost(self, request):
             operation = (
                 UsageOperation.SEARCH
                 if isinstance(request, SearchRequest)
@@ -856,18 +856,18 @@ class TestRoutingSemantics:
             def capabilities(self) -> ProviderCapabilities:
                 return ProviderCapabilities(search=True, fetch=True)
 
-            async def search(self, request: SearchRequest):  # type: ignore[no-untyped-def]
+            async def search(self, request: SearchRequest):
                 from polyweb.models.contracts import SearchResponse as SR
 
                 return SR(query=request.query, provider=self._name, results=[])
 
-            async def fetch(self, request: FetchRequest):  # type: ignore[no-untyped-def]
+            async def fetch(self, request: FetchRequest):
                 return FetchResponse(
                     provider=self._name,
                     document=FetchedDocument(url=request.url, content="", fetched_at=FIXED_AT),
                 )
 
-            async def estimate_cost(self, request):  # type: ignore[no-untyped-def]
+            async def estimate_cost(self, request):
                 operation = (
                     UsageOperation.SEARCH
                     if isinstance(request, SearchRequest)
@@ -971,7 +971,7 @@ class TestRoutingSemantics:
         # same IP/pool, so 0/1000 is pressure metadata rather than hard
         # exhaustion; a vendor 429 remains the authoritative signal.
         adapters = self._adapters()
-        adapters[0]._name = "keenable"  # type: ignore[attr-defined]
+        adapters[0]._name = "keenable"
         quota = {
             "keenable": QuotaSnapshot(
                 provider="keenable",
@@ -1104,7 +1104,7 @@ class TestCompatibilityPrivacy:
                     operation=UsageOperation.SEARCH,
                     units=Decimal("1"),
                     observed_at=FIXED_AT,
-                    metadata={(1, 2): "x"},  # type: ignore[dict-item]
+                    metadata={(1, 2): "x"},
                 ),
                 attribution=await seed_execution_project(repo),
             )
@@ -1174,17 +1174,17 @@ class _QuotaStub:
             def capabilities(self) -> ProviderCapabilities:
                 return ProviderCapabilities(search=True, fetch=True, quota=True)
 
-            async def search(self, request: SearchRequest):  # type: ignore[no-untyped-def]
+            async def search(self, request: SearchRequest):
                 from polyweb.models.contracts import SearchResponse as SR
 
                 return SR(query=request.query, provider=name, results=[])
 
-            async def fetch(self, request):  # type: ignore[no-untyped-def]
+            async def fetch(self, request):
 
                 del request
                 raise NotImplementedError
 
-            async def estimate_cost(self, request):  # type: ignore[no-untyped-def]
+            async def estimate_cost(self, request):
                 from polyweb.models.contracts import CostEstimate as CE
 
                 operation = (
@@ -1779,7 +1779,7 @@ class TestBraveDerivedSpend:
         spend = _opt(brave_module, "brave_spend_usd", None)
         assert spend is not None, "Brave brave_spend_usd helper missing"
         with pytest.raises((TypeError, ValueError)):
-            spend(bad)  # type: ignore[arg-type]
+            spend(bad)
 
     @staticmethod
     @pytest.mark.parametrize("bad", [-1, Decimal("-1"), Decimal("NaN"), Decimal("1.5")])
@@ -1787,7 +1787,7 @@ class TestBraveDerivedSpend:
         spend = _opt(brave_module, "brave_spend_usd", None)
         assert spend is not None, "Brave brave_spend_usd helper missing"
         with pytest.raises((TypeError, ValueError)):
-            spend(bad)  # type: ignore[arg-type]
+            spend(bad)
 
     async def test_snapshot_keeps_throttle_but_carries_cost_metadata(self) -> None:
         from polyweb.adapters.brave import BraveAdapter
@@ -2705,7 +2705,7 @@ class TestTavilyQuotaCoexistence:
         client = httpx.AsyncClient(timeout=30.0)
         adapter: TavilyAdapter | None = None
         try:
-            adapter = TavilyAdapter(client, sdk_client=sdk, api_key=TEST_API_KEY)  # type: ignore[arg-type]
+            adapter = TavilyAdapter(client, sdk_client=sdk, api_key=TEST_API_KEY)
             with pytest.raises(ProviderOperationError):
                 await tracked_call(
                     repo,
@@ -2734,7 +2734,7 @@ class TestTavilyQuotaCoexistence:
         client = httpx.AsyncClient(timeout=30.0)
         adapter: TavilyAdapter | None = None
         try:
-            adapter = TavilyAdapter(client, sdk_client=sdk, api_key=TEST_API_KEY)  # type: ignore[arg-type]
+            adapter = TavilyAdapter(client, sdk_client=sdk, api_key=TEST_API_KEY)
             response = await tracked_call(
                 repo,
                 adapter,
@@ -2763,7 +2763,7 @@ class TestTavilyQuotaCoexistence:
         client = httpx.AsyncClient(timeout=30.0)
         adapter: TavilyAdapter | None = None
         try:
-            adapter = TavilyAdapter(client, sdk_client=sdk, api_key=TEST_API_KEY)  # type: ignore[arg-type]
+            adapter = TavilyAdapter(client, sdk_client=sdk, api_key=TEST_API_KEY)
             latest = await effective_quota(repo, "tavily")
             assert latest is None
             zero = await adapter.quota_after_error(402)

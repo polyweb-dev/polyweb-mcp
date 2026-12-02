@@ -106,8 +106,8 @@ def _measure(start: _Sample, end: _Sample) -> dict[str, float | int]:
         metrics["rss_mib"] = round(end.rss_mib, 1)
         metrics["rss_delta_mib"] = round(end.rss_mib - start.rss_mib, 1)
     if None not in (start.read_bytes, end.read_bytes, start.write_bytes, end.write_bytes):
-        metrics["disk_read_mib"] = round((end.read_bytes - start.read_bytes) / 1048576, 2)  # type: ignore[operator]
-        metrics["disk_write_mib"] = round((end.write_bytes - start.write_bytes) / 1048576, 2)  # type: ignore[operator]
+        metrics["disk_read_mib"] = round((end.read_bytes - start.read_bytes) / 1048576, 2)
+        metrics["disk_write_mib"] = round((end.write_bytes - start.write_bytes) / 1048576, 2)
     return metrics
 
 

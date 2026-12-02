@@ -70,7 +70,7 @@ def _search(query: str = "polyweb mock", limit: int = 3) -> SearchRequest:
 
 async def _error(call: object) -> ProviderOperationError:
     with pytest.raises(ProviderOperationError) as raised:
-        await call  # type: ignore[misc]
+        await call
     return raised.value
 
 

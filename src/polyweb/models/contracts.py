@@ -27,7 +27,7 @@ def parse_decimal(value: object, *, allow_negative: bool = False) -> Decimal:
     if value is None or isinstance(value, (bool, float)):
         raise TypeError("decimal inputs must be finite integers, strings, or Decimals")
     try:
-        parsed = value if isinstance(value, Decimal) else Decimal(value)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+        parsed = value if isinstance(value, Decimal) else Decimal(value)  # ty: ignore[invalid-argument-type]
     except (ArithmeticError, TypeError, ValueError) as exc:
         raise ValueError("value is not a valid Decimal") from exc
     if not parsed.is_finite():
@@ -229,7 +229,7 @@ class QuotaSnapshot(ContractModel):
     # Local routing state is not a vendor payload and is never serialized.
     metadata: dict[str, Any] = Field(default_factory=dict, exclude=True)
 
-    @computed_field(return_type=Decimal | None)  # type: ignore[prop-decorator]
+    @computed_field(return_type=Decimal | None)
     @property
     def remaining_percent(self) -> Decimal | None:
         """Return remaining capacity as a canonical 0-100 percentage.
@@ -246,7 +246,7 @@ class QuotaSnapshot(ContractModel):
         ratio = self.remaining / self.limit * Decimal("100")
         return min(Decimal("100"), max(Decimal("0"), ratio))
 
-    @computed_field(return_type=str | None)  # type: ignore[prop-decorator]
+    @computed_field(return_type=str | None)
     @property
     def window(self) -> str | None:
         """Expose an optional non-sensitive scope label without raw metadata."""

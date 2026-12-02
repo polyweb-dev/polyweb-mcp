@@ -417,7 +417,7 @@ async def test_user_row_privilege_fails_closed_across_unloaded_and_rollback(
     plain = UserRow(email=temp_email("plain"))
     assert plain.is_superuser is False
     with pytest.raises(AttributeError):
-        plain.is_superuser = True  # type: ignore[misc]
+        plain.is_superuser = True
 
     await create_temp_user(repository, temp_email("installation-seed"), system_admin=True)
     user = await _create(repository, temp_email("rollback-priv"))
@@ -540,7 +540,7 @@ async def test_commit_failure_is_rolled_back_and_not_relabeled_as_duplicate() ->
                     "COMMIT", {}, _DriverUniqueError("UNIQUE constraint failed: late.slug")
                 )
 
-            session.commit = failing_commit  # type: ignore[method-assign]
+            session.commit = failing_commit
             database = UserDatabase(session, UserRow, on_created=on_created)
             with pytest.raises(IntegrityError) as caught:
                 await database.create(_payload())

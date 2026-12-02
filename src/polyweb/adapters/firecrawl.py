@@ -23,7 +23,7 @@ from decimal import Decimal
 from typing import Any, cast
 
 import httpx
-from firecrawl import AsyncFirecrawl  # type: ignore[import-untyped]
+from firecrawl import AsyncFirecrawl
 from pydantic import SecretStr
 
 from polyweb.adapters.base import ProviderAdapter

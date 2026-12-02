@@ -269,7 +269,7 @@ async def test_success_clears_hard_exhaustion() -> None:
     adapter, client = _adapter(_ok_handler())
     try:
         await adapter.quota_after_error(402)
-        assert (await adapter.quota()).remaining == Decimal("0")  # type: ignore[union-attr]
+        assert (await adapter.quota()).remaining == Decimal("0")
         await adapter.search(
             SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="q", limit=2)
         )
@@ -317,7 +317,7 @@ async def test_monthly_rollover_resets_spend() -> None:
     adapter, client = _adapter(_ok_handler())
     try:
         adapter.apply_usage(credits=Decimal("5"), paid=False)
-        assert (await adapter.quota()).remaining == Decimal("99995")  # type: ignore[union-attr]
+        assert (await adapter.quota()).remaining == Decimal("99995")
         adapter._rollover_if_needed(datetime(2026, 4, 2, 12, 0, 0, tzinfo=UTC))
         quota = await adapter.quota()
     finally:
@@ -385,7 +385,7 @@ async def test_hydrate_quota_restores_paid_and_exhaustion() -> None:
     ]
     adapter, client = _adapter(_ok_handler())
     try:
-        await adapter.hydrate_quota(_StubRepo(events, None))  # type: ignore[arg-type]
+        await adapter.hydrate_quota(_StubRepo(events, None))
         assert adapter._paid_usage_seen is True
         assert adapter._paid_spend == Decimal("2")
         snapshot = await adapter.usage_snapshot(

@@ -34,8 +34,8 @@ from urllib.parse import urlsplit
 
 import httpx
 from pydantic import SecretStr
-from tavily import AsyncTavilyClient  # type: ignore[import-untyped]
-from tavily.errors import (  # type: ignore[import-untyped]
+from tavily import AsyncTavilyClient
+from tavily.errors import (
     BadRequestError,
     ForbiddenError,
     InvalidAPIKeyError,

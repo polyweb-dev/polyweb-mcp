@@ -1,4 +1,3 @@
-# mypy: disable-error-code="untyped-decorator"
 """Live vault-backed You.com search+fetch (manual-only, @live).
 
 Skips gracefully without a harness key; never hardcodes a real key. The real
@@ -20,7 +19,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from behave import given, then, when  # type: ignore[import-untyped]
+from behave import given, then, when
 from fastapi.testclient import TestClient
 
 from polyweb.configuration.config import get_settings

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
-from behave import given, then, when  # type: ignore[import-untyped]
+from behave import given, then, when
 from fastapi.testclient import TestClient
 
 from polyweb.adapters.base import ProviderAdapter

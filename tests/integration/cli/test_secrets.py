@@ -23,7 +23,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **extra: str)
 
 def test_status_and_rekey_round_trip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
-) -> None:  # type: ignore[no-untyped-def]
+) -> None:
     import asyncio
     import os
 

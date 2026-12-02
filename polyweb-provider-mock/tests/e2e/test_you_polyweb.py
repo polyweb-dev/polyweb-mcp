@@ -70,7 +70,7 @@ def _fetch(url: str = "https://docs.python.org/3/library/json.html") -> FetchReq
 
 async def _error(call: object) -> ProviderOperationError:
     with pytest.raises(ProviderOperationError) as raised:
-        await call  # type: ignore[misc]
+        await call
     return raised.value
 
 

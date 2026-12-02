@@ -49,7 +49,7 @@ def test_strict_models_reject_unknown_fields() -> None:
             started_at=_aware(),
             duration_ms=10,
             outcome=TraceOutcome.SUCCESS,
-            unknown="field",  # type: ignore[call-arg]
+            unknown="field",
         )
 
 

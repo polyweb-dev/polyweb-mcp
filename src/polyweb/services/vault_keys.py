@@ -193,7 +193,7 @@ class VaultKeyService:
                 )
             ),
             overcommit=key.overcommit,
-            contention_mode=key.contention_mode,  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+            contention_mode=key.contention_mode,  # ty: ignore[invalid-argument-type]
             pool_count=len(await KeyPoolRepository(session).list_for_key(credential.id)),
             rotated_at=rotated_at,
             health=health.get(credential.id, (None, None))[0],

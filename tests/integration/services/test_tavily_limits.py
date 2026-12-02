@@ -113,9 +113,9 @@ async def test_config_apply_selects_dev_then_prod_rate(
         if r.provider == "tavily" and r.auth_mode is AuthMode.KEYED
     }
     assert prod[LimitOperation.SEARCH].rate is not None
-    assert prod[LimitOperation.SEARCH].rate.windows[0].limit == Decimal("1000")  # type: ignore[union-attr]
+    assert prod[LimitOperation.SEARCH].rate.windows[0].limit == Decimal("1000")
     # Both operations share the same bucket after the config apply.
-    fetch_windows = prod[LimitOperation.FETCH].rate.windows  # type: ignore[union-attr]
+    fetch_windows = prod[LimitOperation.FETCH].rate.windows
     assert fetch_windows[0].bucket_id == "tavily:keyed:search:requests"
 
 
@@ -145,7 +145,7 @@ async def test_admission_and_ledger_debit_basic_then_advanced(
             SearchResponse(query="q", results=[], provider="tavily"),
             request=SearchRequest(
                 project_id="00000000-0000-4000-8000-0000000000aa", query="q", limit=2, mode=mode
-            ),  # type: ignore[arg-type]
+            ),
         )
         pool = await repository.limits.get_pool(TAVILY_POOL)
         assert pool is not None and pool.remaining == expected
@@ -292,7 +292,7 @@ async def test_held_usage_poll_adds_no_search_extract_delay(
     gate = asyncio.Event()
     real_refresh = TavilyAdapter._refresh_usage
 
-    async def _held_refresh(self: TavilyAdapter, request: UsageSyncRequest):  # type: ignore[no-untyped-def]
+    async def _held_refresh(self: TavilyAdapter, request: UsageSyncRequest):
         await gate.wait()
         return await real_refresh(self, request)
 
@@ -315,7 +315,7 @@ async def test_held_usage_poll_adds_no_search_extract_delay(
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=30.0)
     # Real SDK construction so the owned client carries the usage rail.
     adapter = TavilyAdapter(client, api_key=SecretStr("tvly-held"))
-    adapter._refresh_usage = _held_refresh.__get__(adapter, TavilyAdapter)  # type: ignore[method-assign]
+    adapter._refresh_usage = _held_refresh.__get__(adapter, TavilyAdapter)
     try:
         poll = asyncio.ensure_future(
             adapter.usage_snapshot(
@@ -376,7 +376,7 @@ async def test_zero_usage_gets_from_cost_quota_and_view(
     service = _service(repository)
     await service.initialize()
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=30.0)
-    adapter = TavilyAdapter(client, api_key=SecretStr("tvly-cache"), sdk_client=_ImmediateSDK())  # type: ignore[arg-type]
+    adapter = TavilyAdapter(client, api_key=SecretStr("tvly-cache"), sdk_client=_ImmediateSDK())
     try:
         await adapter.estimate_cost(
             SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="q", limit=2)
@@ -426,7 +426,7 @@ async def test_pinned_second_call_after_402_denies_locally(
     await service.apply_tavily_config(ProviderConfig(), auth_mode=AuthMode.KEYED)
     await repository.limits.apply_snapshot(_snapshot(Decimal("1000")))
     client = httpx.AsyncClient(timeout=30.0)
-    adapter = TavilyAdapter(client, sdk_client=_FailingSDK(), api_key=SecretStr("tvly-402-pin"))  # type: ignore[arg-type]
+    adapter = TavilyAdapter(client, sdk_client=_FailingSDK(), api_key=SecretStr("tvly-402-pin"))
     try:
         with pytest.raises(ProviderOperationError) as excinfo:
             await tracked_call(
@@ -662,9 +662,9 @@ async def test_vendor_report_with_new_credits_recovers_a_terminal_402(
     await service.initialize()
     await service.apply_tavily_config(ProviderConfig(), auth_mode=AuthMode.KEYED)
     client = httpx.AsyncClient()
-    adapter = TavilyAdapter(client, sdk_client=object(), api_key=SecretStr("tvly-recovery"))  # type: ignore[arg-type]
+    adapter = TavilyAdapter(client, sdk_client=object(), api_key=SecretStr("tvly-recovery"))
     usage = _ScriptedUsageHTTP()
-    adapter._owned_http = usage  # type: ignore[assignment]
+    adapter._owned_http = usage
     sync = LimitSyncService(repository.limits, service, lambda: [adapter], clock=lambda: FIXED_AT)
 
     async def poll(at: datetime, payload: dict[str, object]) -> None:
@@ -693,13 +693,13 @@ async def test_vendor_report_with_new_credits_recovers_a_terminal_402(
         pool = await repository.limits.get_pool(TAVILY_POOL)
         assert pool is not None and (pool.source, pool.remaining) == ("vendor_402", Decimal("0"))
         with pytest.raises(LimitDeniedError):
-            await admit("tavily-stale")  # type: ignore[misc]
+            await admit("tavily-stale")
 
         await poll(FIXED_AT + timedelta(minutes=4), _usage(960, 2000))
         pool = await repository.limits.get_pool(TAVILY_POOL)
         assert pool is not None and (pool.source, pool.remaining) == ("vendor_api", Decimal("1040"))
         assert adapter._terminal_402 is False
-        assert await admit("tavily-recovered") is not None  # type: ignore[misc]
+        assert await admit("tavily-recovered") is not None
     finally:
         await adapter.aclose()
         await client.aclose()

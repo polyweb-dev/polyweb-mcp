@@ -117,7 +117,7 @@ def _craft(
     now = datetime.now(UTC)
     payload: dict[str, object] = {
         "sub": str(sub),
-        "aud": list(audience),  # type: ignore[arg-type]
+        "aud": list(audience),
         "sid": str(sid),
         "iat": int(now.timestamp()),
     }

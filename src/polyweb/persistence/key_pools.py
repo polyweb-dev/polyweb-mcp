@@ -149,7 +149,7 @@ def _stored(row: KeyPoolRow) -> StoredKeyPool:
         rate_limit=row.rate_limit,
         rate_window_seconds=row.rate_window_seconds,
         budget_limit=row.budget_limit,
-        budget_window_seconds=row.budget_window_seconds,  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+        budget_window_seconds=row.budget_window_seconds,  # ty: ignore[invalid-argument-type]
         operations=frozenset(json.loads(row.operations)),
         operation_limits=json.loads(row.operation_limits) if row.operation_limits else None,
         created_by=UUID(row.created_by),

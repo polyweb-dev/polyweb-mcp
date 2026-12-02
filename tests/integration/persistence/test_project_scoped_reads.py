@@ -362,7 +362,7 @@ async def test_vault_oauth_owner_key_and_cleanup_scan_are_scoped(world: _World) 
 
 async def test_list_provider_usage_without_provider_is_a_type_error(world: _World) -> None:
     with pytest.raises(TypeError):
-        await world.repo.list_provider_usage()  # type: ignore[call-arg]
+        await world.repo.list_provider_usage()
 
 
 # --------------------------------------------------------------------------- usage

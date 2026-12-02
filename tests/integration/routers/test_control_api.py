@@ -186,7 +186,7 @@ _VAULT_PASSPHRASE = "control-api-vault-passphrase-9f31"
 
 
 @pytest.fixture
-def vault_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):  # type: ignore[no-untyped-def]
+def vault_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """Hermetic vault wiring: passphrase-mode encryption, tmp key file, vault-only."""
 
     monkeypatch.chdir(tmp_path)
@@ -1052,7 +1052,7 @@ async def test_env_key_is_ignored_empty_vault_reports_missing_and_503(
 
             return httpx.Response(404, json={"error": "vault-proof-no-route"})
 
-    install_http_stub(monkeypatch, _VendorBlackhole())  # type: ignore[arg-type]
+    install_http_stub(monkeypatch, _VendorBlackhole())
     monkeypatch.setenv(PROVIDER_ENV_VARS[ProviderName.EXA], "env-value-that-must-not-win")
     app = create_app([], repository=repository)
 
@@ -1561,7 +1561,7 @@ async def test_provider_status_response_model_rejects_extra_fields() -> None:
             secret_presence="missing",
             free_tier_estimates={},
             reset_schedule=None,
-            extra_field=True,  # type: ignore[call-arg]
+            extra_field=True,
         )
 
 
@@ -1579,11 +1579,11 @@ async def test_provider_status_response_model_requires_both_masks() -> None:
         "reset_schedule": None,
     }
     with pytest.raises(ValidationError):
-        ProviderStatusResponse(**base)  # type: ignore[arg-type]
+        ProviderStatusResponse(**base)
     with pytest.raises(ValidationError):
-        ProviderStatusResponse(**{**base, "enable_mask": 7})  # type: ignore[arg-type]
+        ProviderStatusResponse(**{**base, "enable_mask": 7})
     with pytest.raises(ValidationError):
-        ProviderStatusResponse(**{**base, "support_mask": 7})  # type: ignore[arg-type]
+        ProviderStatusResponse(**{**base, "support_mask": 7})
     valid = ProviderStatusResponse(**{**base, "enable_mask": 7, "support_mask": 7})
     assert valid.enable_mask == 7
     assert valid.support_mask == 7
@@ -1616,13 +1616,13 @@ async def test_provider_config_update_shape_remains_strict_and_partial() -> None
     assert update.enabled is False
     assert update.priority == 4
     with pytest.raises(ValidationError):
-        ProviderConfigUpdate(enabled=True, unexpected=True)  # type: ignore[call-arg]
+        ProviderConfigUpdate(enabled=True, unexpected=True)
     with pytest.raises(ValidationError):
-        ProviderConfigUpdate(support_mask=7)  # type: ignore[call-arg]
+        ProviderConfigUpdate(support_mask=7)
     with pytest.raises(ValidationError):
         ProviderConfigUpdate(enable_mask=7, search_enabled=True)
     with pytest.raises(ValidationError):
-        ProviderConfigUpdate(enabled=None)  # type: ignore[arg-type]
+        ProviderConfigUpdate(enabled=None)
 
 
 # --- Vault-only migration contracts (AC-1..AC-5) ------------------------------
@@ -1744,7 +1744,7 @@ async def test_supported_admin_writes_invalidate_warm_cache(
         await persist_routing_config(
             repository,
             RoutingConfigResponse(
-                fallback_policy="first_only",  # type: ignore[arg-type]
+                fallback_policy="first_only",
                 max_attempts=3,
             ),
         )
@@ -1785,14 +1785,14 @@ async def test_supported_admin_writes_invalidate_warm_cache(
         async def _failing_update(key: str, update: Any) -> Any:
             raise RuntimeError("storage unavailable")
 
-        repository.update_runtime_setting = _failing_update  # type: ignore[method-assign]
+        repository.update_runtime_setting = _failing_update
         try:
             with pytest.raises(RuntimeError, match="storage unavailable"):
                 await patch_provider_config(
                     repository, ProviderName.EXA, ProviderConfigUpdate(enabled=True)
                 )
         finally:
-            repository.update_runtime_setting = original_update  # type: ignore[method-assign]
+            repository.update_runtime_setting = original_update
         preserved = await effective_config_for_name(repository, "exa")
         assert preserved.enable_mask == committed.enable_mask == 4
 
@@ -1801,18 +1801,18 @@ async def test_supported_admin_writes_invalidate_warm_cache(
         async def _failing_set(key: str, value: Any) -> None:
             raise RuntimeError("storage unavailable")
 
-        repository.set_runtime_setting = _failing_set  # type: ignore[method-assign]
+        repository.set_runtime_setting = _failing_set
         try:
             with pytest.raises(RuntimeError, match="storage unavailable"):
                 await persist_routing_config(
                     repository,
                     RoutingConfigResponse(
-                        fallback_policy="chained",  # type: ignore[arg-type]
+                        fallback_policy="chained",
                         max_attempts=3,
                     ),
                 )
         finally:
-            repository.set_runtime_setting = original_set  # type: ignore[method-assign]
+            repository.set_runtime_setting = original_set
         assert (await routing_policy(repository)).fallback_policy.value == "first_only"
     finally:
         clear_config_cache()
@@ -2179,14 +2179,14 @@ async def test_tavily_env_switch_keeps_shared_bucket_with_zero_vendor_calls(
     ) -> httpx.Response:
         if "tavily" in str(request.url).lower():
             vendor_calls.append(request)
-        return await _client_send(self, request, *args, **kwargs)  # type: ignore[arg-type]
+        return await _client_send(self, request, *args, **kwargs)
 
     monkeypatch.setattr(httpx.AsyncClient, "send", _recording_send)
     _refresh_usage = TavilyAdapter._refresh_usage
 
     async def _recording_refresh(self: TavilyAdapter, request: object) -> object:
         usage_attempts.append(request)
-        return await _refresh_usage(self, request)  # type: ignore[arg-type]
+        return await _refresh_usage(self, request)
 
     monkeypatch.setattr(TavilyAdapter, "_refresh_usage", _recording_refresh)
 
@@ -2225,14 +2225,14 @@ async def test_tavily_env_switch_keeps_shared_bucket_with_zero_vendor_calls(
 
     def _assert_unchanged_pool_caps_terminal(pool: object, grants_now: object, label: str) -> None:
         assert pool is not None, label
-        assert pool.remaining == Decimal("0"), label  # type: ignore[union-attr]
-        assert pool.source == "vendor_402", label  # type: ignore[union-attr]
-        assert pool.allowance == before_pool.allowance, label  # type: ignore[union-attr]
+        assert pool.remaining == Decimal("0"), label
+        assert pool.source == "vendor_402", label
+        assert pool.allowance == before_pool.allowance, label
         assert grants_now is not None, label
-        assert grants_now.remaining(LimitOperation.SEARCH) == before_grants.remaining(  # type: ignore[union-attr]
+        assert grants_now.remaining(LimitOperation.SEARCH) == before_grants.remaining(
             LimitOperation.SEARCH
         ), label
-        assert grants_now.remaining(LimitOperation.FETCH) == before_grants.remaining(  # type: ignore[union-attr]
+        assert grants_now.remaining(LimitOperation.FETCH) == before_grants.remaining(
             LimitOperation.FETCH
         ), label
 

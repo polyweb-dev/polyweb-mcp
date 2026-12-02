@@ -301,11 +301,11 @@ class _MaskStub(_StubAdapter):
         self.search_calls = 0
         self.fetch_calls = 0
 
-    async def search(self, request):  # type: ignore[no-untyped-def]
+    async def search(self, request):
         self.search_calls += 1
         return await super().search(request)
 
-    async def fetch(self, request):  # type: ignore[no-untyped-def]
+    async def fetch(self, request):
         self.fetch_calls += 1
         return await super().fetch(request)
 
@@ -448,17 +448,17 @@ class _FailStub(_StubAdapter):
         self.search_calls = 0
         self.fetch_calls = 0
 
-    async def search(self, request):  # type: ignore[no-untyped-def]
+    async def search(self, request):
         self.search_calls += 1
         raise RuntimeError(f"{self.name} simulated failure")
 
-    async def fetch(self, request):  # type: ignore[no-untyped-def]
+    async def fetch(self, request):
         self.fetch_calls += 1
         raise RuntimeError(f"{self.name} simulated failure")
 
 
 class _QuotaStub(_StubAdapter):
-    def __init__(  # type: ignore[no-untyped-def]
+    def __init__(
         self, name: str, *, snapshot=None, entered=None, release=None, fetch: bool = True
     ) -> None:
         super().__init__(name, fetch=fetch)
@@ -469,16 +469,16 @@ class _QuotaStub(_StubAdapter):
         self.quota_calls = 0
 
     @property
-    def capabilities(self):  # type: ignore[no-untyped-def]
+    def capabilities(self):
         from polyweb.models.contracts import ProviderCapabilities as _Caps
 
         return _Caps(search=True, fetch=True, cost_estimate=True, quota=True)
 
-    async def search(self, request):  # type: ignore[no-untyped-def]
+    async def search(self, request):
         self.search_calls += 1
         return await super().search(request)
 
-    async def quota(self):  # type: ignore[no-untyped-def]
+    async def quota(self):
         self.quota_calls += 1
         if self._entered is not None:
             self._entered.set()
@@ -507,16 +507,16 @@ async def test_mcp_require_unknown_fails_fast_without_unrelated_reads(
         orig_h = _Repo.latest_health_batch
         orig_q = _Repo.latest_quota_batch
 
-        async def _spy_h(self, providers):  # type: ignore[no-untyped-def]
+        async def _spy_h(self, providers):
             health_calls.append(list(providers))
             return await orig_h(self, providers)
 
-        async def _spy_q(self, providers):  # type: ignore[no-untyped-def]
+        async def _spy_q(self, providers):
             quota_calls.append(list(providers))
             return await orig_q(self, providers)
 
-        _Repo.latest_health_batch = _spy_h  # type: ignore[method-assign]
-        _Repo.latest_quota_batch = _spy_q  # type: ignore[method-assign]
+        _Repo.latest_health_batch = _spy_h
+        _Repo.latest_quota_batch = _spy_q
         try:
             with pytest.raises(ToolError, match="no required provider"):
                 await server.call_tool(
@@ -541,8 +541,8 @@ async def test_mcp_require_unknown_fails_fast_without_unrelated_reads(
                     },
                 )
         finally:
-            _Repo.latest_health_batch = orig_h  # type: ignore[method-assign]
-            _Repo.latest_quota_batch = orig_q  # type: ignore[method-assign]
+            _Repo.latest_health_batch = orig_h
+            _Repo.latest_quota_batch = orig_q
         assert first.search_calls == 0
         assert second.search_calls == 0
         assert first.fetch_calls == 0
@@ -593,11 +593,11 @@ async def test_mcp_auto_and_prefer_inspect_all_eligible(
         seen: list[list[str]] = []
         orig = _Repo.latest_health_batch
 
-        async def _spy(self, providers):  # type: ignore[no-untyped-def]
+        async def _spy(self, providers):
             seen.append(sorted(providers))
             return await orig(self, providers)
 
-        _Repo.latest_health_batch = _spy  # type: ignore[method-assign]
+        _Repo.latest_health_batch = _spy
         try:
             first = await server.call_tool(
                 "search", {"request": {"project_id": pid, "query": "auto"}}
@@ -615,7 +615,7 @@ async def test_mcp_auto_and_prefer_inspect_all_eligible(
             )
             assert prefer[1]["provider"] in {"exa", "brave", "tavily"}
         finally:
-            _Repo.latest_health_batch = orig  # type: ignore[method-assign]
+            _Repo.latest_health_batch = orig
         assert seen, "expected batch reads for AUTO/PREFER"
         for batch in seen:
             assert set(batch) == {"exa", "brave", "tavily"}
@@ -645,11 +645,11 @@ async def test_mcp_pinned_fanout_reads_only_subset(
         health_names: list[list[str]] = []
         orig = _Repo.latest_health_batch
 
-        async def _spy(self, providers):  # type: ignore[no-untyped-def]
+        async def _spy(self, providers):
             health_names.append(list(providers))
             return await orig(self, providers)
 
-        _Repo.latest_health_batch = _spy  # type: ignore[method-assign]
+        _Repo.latest_health_batch = _spy
         try:
             response = await server.call_tool(
                 "search",
@@ -663,7 +663,7 @@ async def test_mcp_pinned_fanout_reads_only_subset(
                 },
             )
         finally:
-            _Repo.latest_health_batch = orig  # type: ignore[method-assign]
+            _Repo.latest_health_batch = orig
         data = response[1]
         assert set(data["participating_providers"]) == {"p1", "p2"}
         assert [a.search_calls for a in adapters] == [1, 1, 0, 0]

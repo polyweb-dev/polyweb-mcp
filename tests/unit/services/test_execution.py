@@ -59,10 +59,7 @@ async def test_concurrent_leases_share_one_preparation_and_survive_a_cancelled_w
         adapters.append(_Adapter())
         return adapters[-1]
 
-    waiters = [
-        asyncio.create_task(cache.lease(key, build, prepare))  # type: ignore[arg-type]
-        for _ in range(3)
-    ]
+    waiters = [asyncio.create_task(cache.lease(key, build, prepare)) for _ in range(3)]
     await _settle()
     waiters[0].cancel()
     await _settle()
@@ -84,13 +81,13 @@ async def test_dropping_an_entry_cancels_its_unfinished_preparation() -> None:
     cache = CredentialAdapterCache(max_entries=1)
     prepare = _Preparation()
     first = _Adapter()
-    waiter = asyncio.create_task(cache.lease(_key(), lambda: first, prepare))  # type: ignore[arg-type]
+    waiter = asyncio.create_task(cache.lease(_key(), lambda: first, prepare))
     await _settle()
     waiter.cancel()
     with pytest.raises(asyncio.CancelledError):
         await waiter
 
-    other = await cache.lease(_key(), _Adapter)  # type: ignore[arg-type]
+    other = await cache.lease(_key(), _Adapter)
     prepare.gate.set()
     await _settle()
 
@@ -115,9 +112,9 @@ async def test_failed_preparation_is_retried_by_the_next_lease() -> None:
         if calls == 1:
             raise RuntimeError("database read failed")
 
-    first = await cache.lease(key, _Adapter, prepare)  # type: ignore[arg-type]
+    first = await cache.lease(key, _Adapter, prepare)
     first.release()
-    second = await cache.lease(key, _Adapter, prepare)  # type: ignore[arg-type]
+    second = await cache.lease(key, _Adapter, prepare)
     second.release()
 
     assert calls == 2

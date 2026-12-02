@@ -450,7 +450,7 @@ def _search_adapter_for(payload: object, api_key: SecretStr | None = None) -> Ke
 
 
 def _keenable_parse_errors(response: object) -> object:
-    usage = response.usage  # type: ignore[union-attr]
+    usage = response.usage
     assert usage is not None
     return usage.metadata.get("parse_errors")
 
@@ -887,7 +887,7 @@ def _traced_adapter(
     handler: object, *, api_key: SecretStr | None = None
 ) -> tuple[KeenableAdapter, OtelObservability, InMemorySpanExporter]:
     runtime, exporter = _memory_runtime()
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))  # type: ignore[arg-type]
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     return KeenableAdapter(client, runner=_Runner(), api_key=api_key), runtime, exporter
 
 
@@ -896,7 +896,7 @@ def _spans_by_name(exporter: InMemorySpanExporter) -> dict[str, object]:
 
 
 def _trace_hex(span: object) -> str:
-    return format(span.context.trace_id, "032x")  # type: ignore[union-attr]
+    return format(span.context.trace_id, "032x")
 
 
 def _exception_event_count(exporter: InMemorySpanExporter) -> int:

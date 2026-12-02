@@ -105,7 +105,7 @@ def test_annotate_search_root_writes_summary_attributes() -> None:
     runtime = _RecordingRuntime()
     request, response = _search_pair()
 
-    _annotate_root(runtime, request, response)  # type: ignore[arg-type]
+    _annotate_root(runtime, request, response)
 
     (attributes,) = runtime.annotations
     assert attributes[TraceAttribute.OPERATION] == "search"
@@ -121,7 +121,7 @@ def test_annotate_fetch_root_writes_summary_attributes() -> None:
     runtime = _RecordingRuntime()
     request, response = _fetch_pair()
 
-    _annotate_root(runtime, request, response)  # type: ignore[arg-type]
+    _annotate_root(runtime, request, response)
 
     (attributes,) = runtime.annotations
     assert attributes[TraceAttribute.OPERATION] == "fetch"
@@ -138,7 +138,7 @@ def test_annotate_root_ignores_mismatched_pairs() -> None:
     search, _ = _search_pair()
     _, fetch_response = _fetch_pair()
 
-    _annotate_root(runtime, search, fetch_response)  # type: ignore[arg-type]
+    _annotate_root(runtime, search, fetch_response)
 
     assert runtime.annotations == []
 
@@ -147,7 +147,7 @@ def test_annotate_root_error_marks_type_and_message() -> None:
     runtime = _RecordingRuntime()
     error = RuntimeError("provider exploded")
 
-    _annotate_root_error(runtime, error)  # type: ignore[arg-type]
+    _annotate_root_error(runtime, error)
 
     (attributes,) = runtime.annotations
     assert attributes[TraceAttribute.ERROR_TYPE] == "RuntimeError"

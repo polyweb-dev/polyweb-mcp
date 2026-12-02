@@ -84,7 +84,7 @@ class _VendorConfirmed(USDContract):
             return {key: item for key, item in value.items() if key != "vendor_confirmed"}
         return value
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def vendor_confirmed(self) -> bool:
         """Whether a vendor stated this balance, rather than an estimate or an operator."""

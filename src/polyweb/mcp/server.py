@@ -517,14 +517,14 @@ async def _tool_body(
                 )
                 deadline = None if remaining is None else time.monotonic() + remaining
                 if operation == "search":
-                    response = await execution.search(  # type: ignore[union-attr]  # ty: ignore[missing-union-attribute]
+                    response = await execution.search(  # ty: ignore[missing-union-attribute]
                         cast(SearchRequest, request),
                         attribution=attribution,
                         context=context,
                         deadline=deadline,
                     )
                 else:
-                    response = await execution.fetch(  # type: ignore[union-attr]  # ty: ignore[missing-union-attribute]
+                    response = await execution.fetch(  # ty: ignore[missing-union-attribute]
                         cast(FetchRequest, request),
                         attribution=attribution,
                         context=context,
@@ -558,7 +558,7 @@ def _register_tools(
     async def _resolve_scope(
         request: SearchRequest | FetchRequest,
         action: PermissionAction,
-        ctx: Context | None,  # type: ignore[type-arg]  # ty: ignore[missing-type-argument]
+        ctx: Context | None,  # ty: ignore[missing-type-argument]
     ) -> tuple[ExecutionAttribution, ProjectTracePolicy, ProjectContext]:
         """Take this call's verified key principal and resolve its scope before routing.
 
@@ -585,7 +585,7 @@ def _register_tools(
     @server.tool()
     async def search(
         request: SearchRequest,
-        ctx: Context,  # type: ignore[type-arg]  # ty: ignore[missing-type-argument]
+        ctx: Context,  # ty: ignore[missing-type-argument]
     ) -> dict[str, Any]:
         """Search the web. Select providers with routing:
         {"mode": "require" or "prefer", "providers": ["keenable"]}.
@@ -619,7 +619,7 @@ def _register_tools(
     @server.tool()
     async def fetch(
         request: FetchRequest,
-        ctx: Context,  # type: ignore[type-arg]  # ty: ignore[missing-type-argument]
+        ctx: Context,  # ty: ignore[missing-type-argument]
     ) -> dict[str, Any]:
         """Fetch a URL. Select providers with routing:
         {"mode": "require" or "prefer", "providers": ["keenable"]}.

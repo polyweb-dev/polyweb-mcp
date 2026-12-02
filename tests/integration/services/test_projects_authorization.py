@@ -277,11 +277,7 @@ async def test_same_human_has_different_roles_without_account_conversion(
 
         async with repository.session() as session:
             rows = (
-                (
-                    await session.execute(
-                        select(UserRow).where(UserRow.email == human_row.email)  # type: ignore[arg-type]
-                    )
-                )
+                (await session.execute(select(UserRow).where(UserRow.email == human_row.email)))
                 .scalars()
                 .all()
             )
@@ -667,11 +663,7 @@ async def test_account_deactivation_guard_bulk_and_live_revocation(
                 user.id: user.is_active
                 for user in (
                     await session.execute(
-                        select(UserRow).where(
-                            UserRow.id.in_(  # type: ignore[attr-defined]
-                                [admin.id, peer.id, replacement.id]
-                            )
-                        )
+                        select(UserRow).where(UserRow.id.in_([admin.id, peer.id, replacement.id]))
                     )
                 )
                 .scalars()
@@ -923,7 +915,7 @@ async def test_three_way_removal_demotion_and_deactivation_keep_one_admin(
         async def guarded(operation: object) -> str | None:
             await barrier.wait()
             try:
-                await operation  # type: ignore[misc]
+                await operation
             except ProjectConflict as error:
                 return error.code
             except AuthorizationDenied:

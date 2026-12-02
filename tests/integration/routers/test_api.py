@@ -436,10 +436,10 @@ async def test_auto_route_plan_read_budget(
             finally:
                 in_plan.reset(token)
 
-        SQLiteRepository.latest_health_batch = _count_health  # type: ignore[method-assign]
-        SQLiteRepository.latest_quota = _count_quota  # type: ignore[method-assign]
-        SQLiteRepository.latest_quota_batch = _count_quota_batch  # type: ignore[method-assign]
-        ExecutionService._leg_quota = _count_plan  # type: ignore[method-assign]
+        SQLiteRepository.latest_health_batch = _count_health
+        SQLiteRepository.latest_quota = _count_quota
+        SQLiteRepository.latest_quota_batch = _count_quota_batch
+        ExecutionService._leg_quota = _count_plan
         select_counts: list[int] = [0]
 
         def _before_cursor(
@@ -543,10 +543,10 @@ async def test_auto_route_plan_read_budget(
                     assert len(cold_quota) == 2
                     assert set(cold_quota) <= expected_reads
         finally:
-            SQLiteRepository.latest_health_batch = orig_health  # type: ignore[method-assign]
-            SQLiteRepository.latest_quota = orig_quota  # type: ignore[method-assign]
-            SQLiteRepository.latest_quota_batch = orig_quota_batch  # type: ignore[method-assign]
-            ExecutionService._leg_quota = orig_plan  # type: ignore[method-assign]
+            SQLiteRepository.latest_health_batch = orig_health
+            SQLiteRepository.latest_quota = orig_quota
+            SQLiteRepository.latest_quota_batch = orig_quota_batch
+            ExecutionService._leg_quota = orig_plan
             if listened and sync_engine is not None:
                 with suppress(Exception):
                     sa_event.remove(sync_engine, "before_cursor_execute", _before_cursor)

@@ -1002,7 +1002,7 @@ async def test_manual_anchor_delete_restores_unknown(limits_repo) -> None:
 _TAVILY_POOL = "tavily:keyed:credit"
 
 
-def _tavily_figures(*, at: datetime, remaining: str | None, allowance: str | None = "1000"):  # type: ignore[no-untyped-def]
+def _tavily_figures(*, at: datetime, remaining: str | None, allowance: str | None = "1000"):
     """A Tavily usage report whose balance or allowance figure may be absent."""
 
     return _tavily_report(at=at, remaining="0").model_copy(

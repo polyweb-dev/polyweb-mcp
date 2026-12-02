@@ -10,7 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from behave import given, then, when  # type: ignore[import-untyped]
+from behave import given, then, when
 from pydantic import HttpUrl
 
 from polyweb.infrastructure.resilience import ProviderOperationError

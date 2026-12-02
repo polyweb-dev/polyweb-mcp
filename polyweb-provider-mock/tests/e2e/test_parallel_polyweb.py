@@ -324,7 +324,7 @@ async def test_latency_timeout_drop_and_malformed(
                 provider="parallel",
                 operation=operation,
                 kind=FaultKind.MALFORMED,
-                params=FaultParams(variant=variant),  # type: ignore[arg-type]
+                params=FaultParams(variant=variant),
                 count=1,
             )
         )

@@ -38,7 +38,7 @@ def _store(store_module: Any, repository: Any, codec: Any) -> Any:
 
 
 @pytest_asyncio.fixture
-async def repository(tmp_path: Path):  # type: ignore[no-untyped-def]
+async def repository(tmp_path: Path):
     from polyweb.persistence.storage import SQLiteRepository
 
     repo = await SQLiteRepository.open(tmp_path / "enc-store.db")
@@ -77,7 +77,7 @@ def test_tombstone_prefix_constant() -> None:
 @pytest.mark.asyncio
 async def test_all_provider_slots_round_trip_through_store(
     repository,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto, store_module = _stack()
     enc_store = _store(store_module, repository, _codec(crypto, tmp_path))
@@ -94,7 +94,7 @@ async def test_all_provider_slots_round_trip_through_store(
 @pytest.mark.asyncio
 async def test_runtime_rows_hold_ciphertext_envelopes_only(
     repository,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto, store_module = _stack()
     codec = _codec(crypto, tmp_path)
@@ -114,7 +114,7 @@ async def test_runtime_rows_hold_ciphertext_envelopes_only(
 
 
 @pytest.mark.asyncio
-async def test_set_rejects_empty_value(repository, tmp_path) -> None:  # type: ignore[no-untyped-def]
+async def test_set_rejects_empty_value(repository, tmp_path) -> None:
     crypto, store_module = _stack()
     enc_store = _store(store_module, repository, _codec(crypto, tmp_path))
     with pytest.raises(ValueError):
@@ -122,7 +122,7 @@ async def test_set_rejects_empty_value(repository, tmp_path) -> None:  # type: i
 
 
 @pytest.mark.asyncio
-async def test_store_never_touches_fingerprint_keys(repository, tmp_path) -> None:  # type: ignore[no-untyped-def]
+async def test_store_never_touches_fingerprint_keys(repository, tmp_path) -> None:
     crypto, store_module = _stack()
     enc_store = _store(store_module, repository, _codec(crypto, tmp_path))
 
@@ -138,7 +138,7 @@ async def test_store_never_touches_fingerprint_keys(repository, tmp_path) -> Non
 @pytest.mark.asyncio
 async def test_delete_writes_tombstone_and_get_returns_none(
     repository,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto, store_module = _stack()
     enc_store = _store(store_module, repository, _codec(crypto, tmp_path))
@@ -157,7 +157,7 @@ async def test_delete_writes_tombstone_and_get_returns_none(
 @pytest.mark.asyncio
 async def test_delete_is_idempotent_and_get_misses_return_none(
     repository,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto, store_module = _stack()
     enc_store = _store(store_module, repository, _codec(crypto, tmp_path))
@@ -171,7 +171,7 @@ async def test_delete_is_idempotent_and_get_misses_return_none(
 @pytest.mark.asyncio
 async def test_tombstone_blocks_reads_even_with_stale_ciphertext(
     repository,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto, store_module = _stack()
     enc_store = _store(store_module, repository, _codec(crypto, tmp_path))
@@ -190,7 +190,7 @@ async def test_tombstone_blocks_reads_even_with_stale_ciphertext(
 @pytest.mark.asyncio
 async def test_set_after_delete_clears_tombstone_and_resolves(
     repository,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto, store_module = _stack()
     enc_store = _store(store_module, repository, _codec(crypto, tmp_path))
@@ -209,7 +209,7 @@ async def test_set_after_delete_clears_tombstone_and_resolves(
 async def test_wrong_key_degrades_to_none_with_redacted_warning(
     repository,
     tmp_path,
-    caplog,  # type: ignore[no-untyped-def]
+    caplog,
 ) -> None:
     crypto, store_module = _stack()
     right_dir, wrong_dir = tmp_path / "right", tmp_path / "wrong"
@@ -308,7 +308,7 @@ _SLOT_SECRET = "fake-p08-slot-secret"
 @pytest.mark.asyncio
 async def test_create_slot_round_trips_through_session_and_plain_get(
     repository,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto, store_module = _stack()
     codec = _codec(crypto, tmp_path)
@@ -327,7 +327,7 @@ async def test_create_slot_round_trips_through_session_and_plain_get(
 
 
 @pytest.mark.asyncio
-async def test_create_slot_rejects_empty_value(repository, tmp_path) -> None:  # type: ignore[no-untyped-def]
+async def test_create_slot_rejects_empty_value(repository, tmp_path) -> None:
     crypto, store_module = _stack()
     enc_store = _store(store_module, repository, _codec(crypto, tmp_path))
     async with repository.session() as session:
@@ -336,7 +336,7 @@ async def test_create_slot_rejects_empty_value(repository, tmp_path) -> None:  #
 
 
 @pytest.mark.asyncio
-async def test_create_slot_is_write_once(repository, tmp_path) -> None:  # type: ignore[no-untyped-def]
+async def test_create_slot_is_write_once(repository, tmp_path) -> None:
     crypto, store_module = _stack()
     enc_store = _store(store_module, repository, _codec(crypto, tmp_path))
 
@@ -351,7 +351,7 @@ async def test_create_slot_is_write_once(repository, tmp_path) -> None:  # type:
 
 
 @pytest.mark.asyncio
-async def test_tombstone_in_session_removes_ciphertext_and_wins(repository, tmp_path) -> None:  # type: ignore[no-untyped-def]
+async def test_tombstone_in_session_removes_ciphertext_and_wins(repository, tmp_path) -> None:
     crypto, store_module = _stack()
     enc_store = _store(store_module, repository, _codec(crypto, tmp_path))
 
@@ -371,7 +371,7 @@ async def test_tombstone_in_session_removes_ciphertext_and_wins(repository, tmp_
 
 
 @pytest.mark.asyncio
-async def test_create_after_tombstone_still_conflicts(repository, tmp_path) -> None:  # type: ignore[no-untyped-def]
+async def test_create_after_tombstone_still_conflicts(repository, tmp_path) -> None:
     crypto, store_module = _stack()
     enc_store = _store(store_module, repository, _codec(crypto, tmp_path))
 
@@ -386,7 +386,7 @@ async def test_create_after_tombstone_still_conflicts(repository, tmp_path) -> N
 
 
 @pytest.mark.asyncio
-async def test_session_rollback_leaves_no_slot_rows(repository, tmp_path) -> None:  # type: ignore[no-untyped-def]
+async def test_session_rollback_leaves_no_slot_rows(repository, tmp_path) -> None:
     crypto, store_module = _stack()
     enc_store = _store(store_module, repository, _codec(crypto, tmp_path))
 
@@ -434,7 +434,7 @@ def _v1_envelope(crypto: Any, key_bytes: bytes, plaintext: str) -> str:
 async def test_copied_ciphertext_fails_closed_in_another_slot(
     repository,
     tmp_path,
-    caplog,  # type: ignore[no-untyped-def]
+    caplog,
 ) -> None:
     crypto, store_module = _stack()
     enc_store = _store(store_module, repository, _codec(crypto, tmp_path))
@@ -452,7 +452,7 @@ async def test_copied_ciphertext_fails_closed_in_another_slot(
 @pytest.mark.asyncio
 async def test_v1_envelope_accepted_by_legacy_get_not_by_slot_read(
     repository,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto, store_module = _stack()
     key_dir = tmp_path / "keys"
@@ -476,7 +476,7 @@ async def test_v1_envelope_accepted_by_legacy_get_not_by_slot_read(
 @pytest.mark.asyncio
 async def test_rekey_rewrites_legacy_and_retired_envelopes_once(
     repository,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto, store_module = _stack()
     primary = crypto.MasterKey(os.urandom(32))

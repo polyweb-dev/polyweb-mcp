@@ -1,4 +1,3 @@
-# mypy: disable-error-code="untyped-decorator"
 """Step definitions for Tinyfish BDD acceptance scenarios.
 
 Provides offline mock-transport integration, response normalization verification,
@@ -12,7 +11,7 @@ from decimal import Decimal
 from typing import Any, cast
 
 import httpx
-from behave import given, then, when  # type: ignore[import-untyped]
+from behave import given, then, when
 from pydantic import SecretStr
 
 from polyweb.adapters.tinyfish import TinyfishAdapter

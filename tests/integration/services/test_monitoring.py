@@ -2112,12 +2112,12 @@ async def test_cancelled_tracked_call_after_dispatch_keeps_admission_consumed(
     captured: list[str] = []
     original_admit = service.admit_attempt
 
-    async def _capturing_admit(context, spec):  # type: ignore[no-untyped-def]
+    async def _capturing_admit(context, spec):
         reservation = await original_admit(context, spec)
         captured.append(reservation.attempt_id)
         return reservation
 
-    service.admit_attempt = _capturing_admit  # type: ignore[method-assign]
+    service.admit_attempt = _capturing_admit
     attribution = await seed_execution_project(repository)
     request = SearchRequest(project_id=attribution.project_id, query="q", limit=1)
     task = asyncio.create_task(
@@ -2153,7 +2153,7 @@ async def test_cancelled_tracked_call_after_dispatch_keeps_admission_consumed(
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, timeout=5)
 
-    async def _wait_settled():  # type: ignore[no-untyped-def]
+    async def _wait_settled():
         while True:
             stored = await repository.limits.get_admission(captured[0])
             assert stored is not None
@@ -2199,7 +2199,7 @@ def _clean_poll_state() -> Any:
 
 
 @pytest_asyncio.fixture
-async def repo(tmp_path):  # type: ignore[no-untyped-def]
+async def repo(tmp_path):
     """Open an isolated temp-file repository and close it after the case."""
 
     repository = await SQLiteRepository.open(tmp_path / "monitoring-unit.db")

@@ -401,7 +401,7 @@ class _Caught:
 
 class pytest_assert_402:
     def __init__(self) -> None:
-        self.value: LimitDeniedError  # type: ignore[misc]
+        self.value: LimitDeniedError
 
     def __enter__(self) -> "pytest_assert_402":
         return self
@@ -504,7 +504,7 @@ async def test_paid_402_survives_rebuild(repository: SQLiteRepository) -> None:
                 raise AssertionError("402 must raise")
             except Exception:
                 pass
-            assert (await failing.quota()).remaining == Decimal("0")  # type: ignore[union-attr]
+            assert (await failing.quota()).remaining == Decimal("0")
         finally:
             await fail_client.aclose()
         rebuilt_client = httpx.AsyncClient(timeout=30.0)
@@ -515,7 +515,7 @@ async def test_paid_402_survives_rebuild(repository: SQLiteRepository) -> None:
             await rebuilt_client.aclose()
     finally:
         await first_client.aclose()
-    assert (await rebuilt.quota()).remaining == Decimal("0")  # type: ignore[union-attr]
+    assert (await rebuilt.quota()).remaining == Decimal("0")
     assert rebuilt._paid_usage_seen is True
 
 
@@ -537,7 +537,7 @@ async def test_concurrent_search_fetch_share_pool_and_rate(
         )
     )
 
-    async def admit(op: LimitOperation, attempt: str):  # type: ignore[no-untyped-def]
+    async def admit(op: LimitOperation, attempt: str):
         try:
             return await service.admit(
                 LimitCallContext(
@@ -716,12 +716,12 @@ async def test_vendor_429_preserves_budget_without_zero(
 
 class pytest_assert_429:
     def __init__(self) -> None:
-        self.value: Exception  # type: ignore[misc]
+        self.value: Exception
 
     def __enter__(self) -> "pytest_assert_429":
         return self
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> bool:
         assert exc is not None
-        self.value = exc  # type: ignore[assignment]
+        self.value = exc
         return True

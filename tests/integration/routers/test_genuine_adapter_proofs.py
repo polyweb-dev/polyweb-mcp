@@ -251,7 +251,7 @@ def _assert_key_on_wire(wire: _VendorWire, provider: ProviderName, sentinel: str
 
 
 @pytest.fixture
-def hermetic(monkeypatch, tmp_path):  # type: ignore[no-untyped-def]
+def hermetic(monkeypatch, tmp_path):
     """Clean env, isolated cwd, passphrase wiring pinned to tmp_path (vault-only)."""
 
     monkeypatch.setenv("POLYWEB_ENCRYPTION_KEY", PASSPHRASE)
@@ -267,7 +267,7 @@ def hermetic(monkeypatch, tmp_path):  # type: ignore[no-untyped-def]
 
 
 @pytest_asyncio.fixture
-async def repository(tmp_path: Path):  # type: ignore[no-untyped-def]
+async def repository(tmp_path: Path):
     repo = await SQLiteRepository.open(tmp_path / "genuine-proof.db")
     try:
         yield repo
@@ -281,7 +281,7 @@ async def repository(tmp_path: Path):  # type: ignore[no-untyped-def]
 @pytest.mark.asyncio
 async def test_canned_wire_shapes_satisfy_genuine_adapters(
     hermetic,
-    monkeypatch,  # type: ignore[no-untyped-def]
+    monkeypatch,
 ) -> None:
     """Prove every canned payload works with its genuine adapter (explicit key).
 
@@ -321,7 +321,7 @@ async def test_put_then_on_demand_test_constructs_genuine_adapter(
     hermetic,
     monkeypatch,
     repository,
-    provider,  # type: ignore[no-untyped-def]
+    provider,
     auth_secret: str,
 ) -> None:
     """Create an encrypted key and search without an env/.env/keyring key."""
@@ -392,7 +392,7 @@ async def test_restart_routes_search_through_encrypted_key(
     hermetic,
     monkeypatch,
     tmp_path,
-    provider,  # type: ignore[no-untyped-def]
+    provider,
     auth_secret: str,
 ) -> None:
     """Persist key and pool -> full restart -> /search uses the key."""
@@ -462,7 +462,7 @@ async def test_env_key_is_ignored_vault_key_reaches_wire(
     hermetic,
     monkeypatch,
     repository,
-    provider,  # type: ignore[no-untyped-def]
+    provider,
     auth_secret: str,
 ) -> None:
     """Env decoy set + vault key -> /search sends the vault key, never the env key."""
@@ -521,7 +521,7 @@ async def test_env_key_is_ignored_vault_key_reaches_wire(
 # --- Tavily terminal 402 transport (PLAN 4.2/AC6) -----------------------------
 
 
-def _tavily_402_error():  # type: ignore[no-untyped-def]
+def _tavily_402_error():
     from polyweb.infrastructure.resilience import ProviderOperationError
     from polyweb.models.contracts import ProviderError
 
@@ -657,7 +657,7 @@ async def test_tavily_402_single_attempt_zero_debit(
         )
     )
     client = httpx.AsyncClient(timeout=30.0)
-    adapter = TavilyAdapter(client, sdk_client=_FailingSDK(), api_key=SecretStr("tvly-402-1"))  # type: ignore[arg-type]
+    adapter = TavilyAdapter(client, sdk_client=_FailingSDK(), api_key=SecretStr("tvly-402-1"))
     try:
         with pytest.raises(ProviderOperationError) as excinfo:
             await tracked_call(

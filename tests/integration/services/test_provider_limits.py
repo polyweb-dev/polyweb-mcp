@@ -266,7 +266,7 @@ async def test_manual_anchor_delete_clears_to_unknown(repository) -> None:
 # --- Tavily funds and rate admission (PLAN 4.2/4.3) ---------------------------
 
 
-def _tavily_service(repo, at=FIXED_AT):  # type: ignore[no-untyped-def]
+def _tavily_service(repo, at=FIXED_AT):
     from polyweb.configuration.provider_config import ProviderConfig
     from polyweb.configuration.provider_limits import provider_limit_defaults
 
@@ -279,7 +279,7 @@ def _tavily_service(repo, at=FIXED_AT):  # type: ignore[no-untyped-def]
     return svc, ProviderConfig()
 
 
-def _tavily_ctx(operation, attempt, at=FIXED_AT):  # type: ignore[no-untyped-def]
+def _tavily_ctx(operation, attempt, at=FIXED_AT):
     return LimitCallContext(
         **FIXTURE_ACTOR,
         provider="tavily",
@@ -293,11 +293,11 @@ def _tavily_ctx(operation, attempt, at=FIXED_AT):  # type: ignore[no-untyped-def
 TAVILY_BUCKET = "tavily:keyed:search:requests"
 
 
-async def _real_tavily_admit(svc, operation, attempt):  # type: ignore[no-untyped-def]
+async def _real_tavily_admit(svc, operation, attempt):
     return await svc.admit(_tavily_ctx(operation, attempt))
 
 
-async def _durable_attempts(repo) -> list[dict[str, object]]:  # type: ignore[no-untyped-def]
+async def _durable_attempts(repo) -> list[dict[str, object]]:
     """Return every persisted Tavily bucket attempt row, oldest first."""
 
     table = RateAttemptRow.__table__
@@ -308,7 +308,7 @@ async def _durable_attempts(repo) -> list[dict[str, object]]:  # type: ignore[no
         return [dict(row._mapping) for row in rows]
 
 
-async def _bulk_seed_tavily_attempts(repo, *, template_id: str, count: int, prefix: str) -> None:  # type: ignore[no-untyped-def]
+async def _bulk_seed_tavily_attempts(repo, *, template_id: str, count: int, prefix: str) -> None:
     """Bulk-insert ``count`` durable bucket attempts cloned from a real admission row.
 
     The template row was written by a genuine ``ProviderLimitsService.admit``,
@@ -397,7 +397,7 @@ async def test_tavily_concurrent_mixed_ops_share_bucket(repository) -> None:
     await _bulk_seed_tavily_attempts(repository, template_id="pre-0", count=98, prefix="pre-seed")
     assert len(await _durable_attempts(repository)) == 99
 
-    async def admit(attempt: str, operation):  # type: ignore[no-untyped-def]
+    async def admit(attempt: str, operation):
         try:
             return await svc.admit(_tavily_ctx(operation, attempt))
         except LimitDeniedError as exc:
@@ -447,7 +447,7 @@ async def test_tavily_bucket_race_across_independent_connections_never_overspend
         )
         assert len(await _durable_attempts(second_repo)) == 99
 
-        async def admit(svc, attempt: str, operation):  # type: ignore[no-untyped-def]
+        async def admit(svc, attempt: str, operation):
             try:
                 return await svc.admit(_tavily_ctx(operation, attempt))
             except LimitDeniedError as exc:

@@ -125,15 +125,15 @@ async def matrix_client(
         # or project-admin authority and only the membership granted below. (A
         # public signup would now own a Default project and hold vault use.)
         agent = await bare_login(client, repository, temp_email("matrix-agent"))
-        client.headers_admin = raw_auth_headers(admin["access_token"])  # type: ignore[attr-defined]
-        client.headers_developer = raw_auth_headers(developer["access_token"])  # type: ignore[attr-defined]
-        client.headers_agent = raw_auth_headers(agent["access_token"])  # type: ignore[attr-defined]
+        client.headers_admin = raw_auth_headers(admin["access_token"])
+        client.headers_developer = raw_auth_headers(developer["access_token"])
+        client.headers_agent = raw_auth_headers(agent["access_token"])
         project = await seed_execution_project(repository, user_id=account_id_from_pair(developer))
         agent_id = account_id_from_pair(agent)
         added = client.post(
             f"/api/v1/projects/{project.project_id}/members",
             json={"user_id": str(agent_id), "permissions": 3},
-            headers=client.headers_developer,  # type: ignore[attr-defined]
+            headers=client.headers_developer,
         )
         assert added.status_code == 201
         from tests.fixtures.execution import bind_existing_project
@@ -146,8 +146,8 @@ async def matrix_client(
             monkeypatch,
             app.state.secret_store,
         )
-        client.agent_pid = str(project.project_id)  # type: ignore[attr-defined]
-        client.agent_id = str(agent_id)  # type: ignore[attr-defined]
+        client.agent_pid = str(project.project_id)
+        client.agent_id = str(agent_id)
         yield client
     await repository.close()
 
@@ -155,14 +155,14 @@ async def matrix_client(
 def test_control_reads_permit_admin_and_developer_only(matrix_client: TestClient) -> None:
     """A1: control reads need a system assignment; project authority is not enough."""
 
-    admin = matrix_client.headers_admin  # type: ignore[attr-defined]
+    admin = matrix_client.headers_admin
     assert matrix_client.get("/api/v1/providers", headers=admin).status_code == 200
     assert matrix_client.get("/api/v1/providers/tavily", headers=admin).status_code == 200
     assert matrix_client.get("/api/v1/routing/config", headers=admin).status_code == 200
     assert matrix_client.get("/stats", headers=admin).status_code == 200
     assert matrix_client.get("/dashboard", headers=admin).status_code == 200
 
-    for headers in (matrix_client.headers_developer, matrix_client.headers_agent):  # type: ignore[attr-defined]
+    for headers in (matrix_client.headers_developer, matrix_client.headers_agent):
         assert matrix_client.get("/api/v1/providers", headers=headers).status_code == 403
         assert matrix_client.get("/api/v1/providers/tavily", headers=headers).status_code == 403
         assert matrix_client.get("/api/v1/routing/config", headers=headers).status_code == 403
@@ -175,20 +175,20 @@ def test_control_mutations_require_admin(matrix_client: TestClient) -> None:
     allowed = matrix_client.patch(
         "/api/v1/providers/tavily",
         json=payload,
-        headers=matrix_client.headers_admin,  # type: ignore[attr-defined]
+        headers=matrix_client.headers_admin,
     )
     assert allowed.status_code == 200
     assert allowed.json()["provider_id"] == "tavily"
 
-    for headers in (matrix_client.headers_developer, matrix_client.headers_agent):  # type: ignore[attr-defined]
+    for headers in (matrix_client.headers_developer, matrix_client.headers_agent):
         denied = matrix_client.patch("/api/v1/providers/tavily", json=payload, headers=headers)
         assert denied.status_code == 403
 
 
 def test_admin_only_surfaces_reject_developer_and_agent(matrix_client: TestClient) -> None:
-    developer = matrix_client.headers_developer  # type: ignore[attr-defined]
-    agent = matrix_client.headers_agent  # type: ignore[attr-defined]
-    admin = matrix_client.headers_admin  # type: ignore[attr-defined]
+    developer = matrix_client.headers_developer
+    agent = matrix_client.headers_agent
+    admin = matrix_client.headers_admin
 
     assert matrix_client.post("/api/v1/providers/tavily/test", headers=developer).status_code == 403
     assert matrix_client.post("/api/v1/providers/tavily/test", headers=agent).status_code == 403
@@ -222,10 +222,10 @@ def test_admin_only_surfaces_reject_developer_and_agent(matrix_client: TestClien
 def test_project_admin_has_all_actions_and_developer_has_only_granted_bit(
     matrix_client: TestClient, bit: int, action: str
 ) -> None:
-    project = matrix_client.agent_pid  # type: ignore[attr-defined]
-    user = matrix_client.agent_id  # type: ignore[attr-defined]
-    owner = matrix_client.headers_developer  # type: ignore[attr-defined]
-    developer = matrix_client.headers_agent  # type: ignore[attr-defined]
+    project = matrix_client.agent_pid
+    user = matrix_client.agent_id
+    owner = matrix_client.headers_developer
+    developer = matrix_client.headers_agent
     updated = matrix_client.patch(
         f"/api/v1/projects/{project}/members/{user}", json={"permissions": bit}, headers=owner
     )
@@ -241,10 +241,10 @@ def test_project_admin_has_all_actions_and_developer_has_only_granted_bit(
 
 
 def test_agent_keeps_execution_access(matrix_client: TestClient) -> None:
-    agent = matrix_client.headers_agent  # type: ignore[attr-defined]
-    owner = matrix_client.headers_developer  # type: ignore[attr-defined]
-    project = matrix_client.agent_pid  # type: ignore[attr-defined]
-    user = matrix_client.agent_id  # type: ignore[attr-defined]
+    agent = matrix_client.headers_agent
+    owner = matrix_client.headers_developer
+    project = matrix_client.agent_pid
+    user = matrix_client.agent_id
     search = matrix_client.post(
         "/search",
         json={"project_id": matrix_client.agent_pid, "query": "matrix probe"},
@@ -293,8 +293,8 @@ def test_system_admin_without_membership_has_no_project_bypass(
 ) -> None:
     """A1/AC2: a system administrator who is not a member cannot execute or read a project."""
 
-    admin = matrix_client.headers_admin  # type: ignore[attr-defined]
-    pid = matrix_client.agent_pid  # type: ignore[attr-defined]
+    admin = matrix_client.headers_admin
+    pid = matrix_client.agent_pid
     for path, body in (
         ("/search", {"project_id": pid, "query": "bypass"}),
         ("/fetch", {"project_id": pid, "url": "https://example.com/bypass"}),
@@ -317,8 +317,8 @@ def test_system_admin_without_membership_has_no_project_bypass(
 def test_project_member_cannot_manage_keys_or_members(matrix_client: TestClient) -> None:
     """A1/AC2: a plain member holds execution, not project administration."""
 
-    agent = matrix_client.headers_agent  # type: ignore[attr-defined]
-    pid = matrix_client.agent_pid  # type: ignore[attr-defined]
+    agent = matrix_client.headers_agent
+    pid = matrix_client.agent_pid
     assert matrix_client.get(f"/api/v1/projects/{pid}/api-keys", headers=agent).status_code == 403
     assert (
         matrix_client.post(
@@ -326,7 +326,7 @@ def test_project_member_cannot_manage_keys_or_members(matrix_client: TestClient)
         ).status_code
         == 403
     )
-    developer = matrix_client.headers_developer  # type: ignore[attr-defined]
+    developer = matrix_client.headers_developer
     assert (
         matrix_client.get(f"/api/v1/projects/{pid}/api-keys", headers=developer).status_code == 200
     )
