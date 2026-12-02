@@ -12,6 +12,9 @@ file with the static output.
 
 The UI and landing site also distribute these font licenses in `licenses/`:
 
+- `geist-LICENSE.txt` and `geist-mono-LICENSE.txt` (landing site): Geist and
+  Geist Mono, supplied by `@fontsource-variable/geist` and
+  `@fontsource-variable/geist-mono` 5.3.0, under SIL OFL-1.1.
 - `jetbrains-mono-LICENSE.txt`: JetBrains Mono, supplied by
   `@fontsource-variable/jetbrains-mono` 5.3.0, under SIL OFL-1.1.
 - `plus-jakarta-sans-LICENSE.txt`: Plus Jakarta Sans, supplied by

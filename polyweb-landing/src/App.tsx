@@ -1,840 +1,492 @@
-import { useEffect, useRef, useState, type ComponentType } from "react"
+import { useEffect, useState, type ReactNode } from "react"
+
 import {
-  animate,
-  motion,
-  useInView,
-  useMotionValue,
-  useReducedMotion,
-  useScroll,
-  useTransform,
-  type MotionValue,
-} from "motion/react"
-import { SiteFooter } from "./components/Footer"
-import { HeroOctagon } from "./components/HeroOctagon"
-import { Nav } from "./components/Nav"
-import { ProviderOctagon } from "./components/ProviderOctagon"
-import { Reveal } from "./components/Reveal"
-import { RoutingPlayground } from "./components/RoutingPlayground"
-import { AboutPage } from "./pages/About"
-import { FetchApiPage } from "./pages/FetchApi"
-import { McpPage } from "./pages/Mcp"
-import { NotFoundPage } from "./pages/NotFound"
-import { ProjectsPage } from "./pages/Projects"
-import { ProvidersPage } from "./pages/Providers"
-import { SearchApiPage } from "./pages/SearchApi"
-import { SecurityPage } from "./pages/Security"
-import { SelfHostingPage } from "./pages/SelfHosting"
+  ApiMock,
+  FallbackMock,
+  RoutingMock,
+  TraceMock,
+} from "./components/Mockups.tsx"
+import { ClosingCta, Developers, Faq, Footer } from "./components/Closing.tsx"
+import { Scene } from "./components/Scene.tsx"
+import {
+  Arrow,
+  Check,
+  Cross,
+  Heading,
+  Kicker,
+  Logo,
+  Reveal,
+} from "./components/ui.tsx"
+import { DOCS, EXTERNAL, GITHUB, NAV, PROVIDERS } from "./data.ts"
 
-import projectsWide from "./assets/projects-wide.webp"
-import { PROVIDERS, pickRandom } from "./providers"
+export default function App() {
+  return (
+    <>
+      <Nav />
+      <main id="top">
+        <Hero />
+        <Problem />
+        <Products />
+        <Routing />
+        <Features />
+        <Compare />
+        <Developers />
+        <Faq />
+        <ClosingCta />
+      </main>
+      <Footer />
+    </>
+  )
+}
 
-const EASE = [0.22, 1, 0.36, 1] as const
-const SEARCHABLE = PROVIDERS.filter((p) => p.search)
+/* ------------------------------------------------------------------ nav */
 
-/* ---------- random per-load provider picks ---------- */
+function Nav() {
+  const [scrolled, setScrolled] = useState(false)
+  const [open, setOpen] = useState(false)
 
-const [REQ_PROVIDER] = pickRandom(SEARCHABLE, 1)
-const STEP2_PROVIDERS = pickRandom(SEARCHABLE, 3)
-const [WF_A, WF_B] = pickRandom(SEARCHABLE, 2)
-const STEP4_PROVIDERS = pickRandom(PROVIDERS, 4)
-const [ACT_FB_A, ACT_FB_B, ACT_QUOTA, ACT_HEALTH] = pickRandom(SEARCHABLE, 4)
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 24)
+    onScroll()
+    window.addEventListener("scroll", onScroll, { passive: true })
+    return () => window.removeEventListener("scroll", onScroll)
+  }, [])
 
-/* ---------- hero ---------- */
+  return (
+    <header className={`nav ${scrolled ? "scrolled" : ""} ${open ? "open" : ""}`}>
+      <div className="nav-inner">
+        <Logo />
+        <nav className="nav-links" aria-label="Main">
+          {NAV.map((l) => (
+            <a key={l.href} href={l.href} onClick={() => setOpen(false)}>
+              {l.label}
+            </a>
+          ))}
+        </nav>
+        <div className="nav-actions">
+          <a className="nav-icon" href={DOCS} {...EXTERNAL} aria-label="Docs" title="Docs">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden>
+              <path
+                d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5zM4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5M8 7h8M8 11h6"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </a>
+          <a className="nav-icon" href={GITHUB} {...EXTERNAL} aria-label="GitHub" title="GitHub">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden>
+              <path
+                fill="currentColor"
+                d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"
+              />
+            </svg>
+          </a>
+          <a className="btn btn-ghost btn-sm" href={GITHUB} {...EXTERNAL}>
+            Get started
+          </a>
+          <button
+            className="nav-burger"
+            aria-label={open ? "Close menu" : "Open menu"}
+            aria-expanded={open}
+            onClick={() => setOpen((o) => !o)}
+          >
+            <span />
+            <span />
+          </button>
+        </div>
+      </div>
+    </header>
+  )
+}
+
+/* ----------------------------------------------------------------- hero */
 
 function Hero() {
   return (
-    <div className="section-night" id="top" data-theme="night">
-      <section className="hero" aria-label="Polyweb introduction">
-        <div className="container hero-inner">
+    <section className="hero">
+      <Scene />
+      <div className="hero-copy">
+        <Reveal>
+          <a className="badge" href="#routing">
+            <span className="badge-dot" />
+            Routing engine + unified API
+            <Arrow />
+          </a>
+        </Reveal>
+        <Reveal delay={80}>
+          <h1 className="hero-title">
+            Every search engine.
+            <br />
+            <span className="muted">One route that's always right.</span>
+          </h1>
+        </Reveal>
+        <Reveal delay={160}>
+          <p className="hero-sub">
+            One API for search and fetch across eight providers. Every call
+            goes to the one that answers best.
+          </p>
+        </Reveal>
+        <Reveal delay={240} className="hero-ctas">
+          <a className="btn btn-light" href={GITHUB} {...EXTERNAL}>
+            Get started free
+          </a>
+          <a className="btn btn-ghost" href="#products">
+            See how it works
+          </a>
+        </Reveal>
+      </div>
+      <div className="hero-providers">
+        <p>Routes across</p>
+        <div
+          className="marquee"
+          role="img"
+          aria-label={PROVIDERS.map((p) => p.name).join(", ")}
+        >
+          <div className="marquee-track">
+            {[...PROVIDERS, ...PROVIDERS].map((p, i) => (
+              <img
+                key={i}
+                className="plogo"
+                src={p.logo}
+                alt=""
+                title={p.name}
+                width={31}
+                height={31}
+                aria-hidden
+              />
+            ))}
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+/* -------------------------------------------------------------- problem */
+
+const PROBLEM = [
+  {
+    stat: "8",
+    body: (
+      <>
+        search and fetch APIs, each with its own schema, auth, pricing and rate
+        limits. <b>Your agent shouldn't have to learn all of them.</b>
+      </>
+    ),
+  },
+  {
+    stat: "1",
+    body: (
+      <>
+        result shape from Polyweb. Title, URL, snippet, score.{" "}
+        <b>The same JSON whether Exa or Brave answered.</b>
+      </>
+    ),
+  },
+  {
+    stat: "0",
+    body: (
+      <>
+        retry logic you write yourself. When a provider fails, the router{" "}
+        <b>moves to the next one inside the same request.</b>
+      </>
+    ),
+  },
+]
+
+function Problem() {
+  return (
+    <section className="section problem">
+      <div className="container">
+        <Reveal>
+          <Heading
+            lead="Agents need the web."
+            rest="The web comes as eight different APIs."
+          />
+        </Reveal>
+        <div className="stat-grid">
+          {PROBLEM.map((p, i) => (
+            <Reveal key={p.stat} delay={i * 100} className={`card stat s${i}`}>
+              <p className="stat-num">{p.stat}</p>
+              <p className="stat-body">{p.body}</p>
+            </Reveal>
+          ))}
+        </div>
+      </div>
+    </section>
+  )
+}
+
+/* ------------------------------------------------------------- products */
+
+function Products() {
+  return (
+    <section className="section" id="products">
+      <div className="container">
+        <Reveal>
+          <Kicker>Two products</Kicker>
+          <Heading
+            lead="A unified API and a routing engine."
+            rest="Use one, or let them work together."
+          />
+        </Reveal>
+        <div className="product-grid">
+          <Reveal className="card product">
+            <div className="product-visual">
+              <ApiMock />
+            </div>
+            <div className="product-copy">
+              <p className="product-eyebrow">Unified API</p>
+              <h3>One integration for search and fetch</h3>
+              <p>
+                Two calls, <code>search</code> and <code>fetch</code>, over REST
+                or MCP. Bring your own provider keys. Results come back
+                normalized, with the provider and cost attached.
+              </p>
+              <ul className="ticks">
+                <li>
+                  <Check /> REST API and built-in MCP server
+                </li>
+                <li>
+                  <Check /> Fetch any URL as clean page text
+                </li>
+                <li>
+                  <Check /> Per-project API keys
+                </li>
+              </ul>
+            </div>
+          </Reveal>
+          <Reveal className="card product featured" delay={120}>
+            <div className="product-visual">
+              <RoutingMock />
+            </div>
+            <div className="product-copy">
+              <p className="product-eyebrow">
+                Routing engine <span className="new">core</span>
+              </p>
+              <h3>Every call goes to the right provider</h3>
+              <p>
+                Choose lowest cost, free first, or your own order, per project
+                and per operation. The router handles rate limits, budgets and
+                failures so your agent doesn't.
+              </p>
+              <ul className="ticks">
+                <li>
+                  <Check /> Strategies per project, search and fetch apart
+                </li>
+                <li>
+                  <Check /> Chained fallback on errors and 429s
+                </li>
+                <li>
+                  <Check /> Budgets and rate limits per provider
+                </li>
+              </ul>
+            </div>
+          </Reveal>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+/* -------------------------------------------------------------- routing */
+
+function Row({
+  title,
+  body,
+  visual,
+  flip = false,
+}: {
+  title: string
+  body: string
+  visual: ReactNode
+  flip?: boolean
+}) {
+  return (
+    <Reveal className={`card row ${flip ? "flip" : ""}`}>
+      <div className="row-visual">{visual}</div>
+      <div className="row-copy">
+        <h3>{title}</h3>
+        <p>{body}</p>
+        <a className="btn btn-light btn-sm" href={DOCS} {...EXTERNAL}>
+          Read the docs
+        </a>
+      </div>
+    </Reveal>
+  )
+}
+
+function Routing() {
+  return (
+    <section className="section" id="routing">
+      <div className="container">
+        <Reveal className="center-block">
+          <Kicker>Routing engine</Kicker>
+          <Heading
+            center
+            lead="Stop choosing a search API."
+            rest="Let the router choose, every call."
+          />
+        </Reveal>
+        <div className="rows">
+          <Row
+            title="Pick a strategy, not a vendor"
+            body="Lowest cost sends each call to the cheapest provider you've enabled. Free first spends keyless and free-tier quota before paid credits. Custom follows the order you drag into place."
+            visual={<RoutingMock />}
+          />
+          <Row
+            flip
+            title="Failures fall through, quietly"
+            body="A 429, a timeout or a bad gateway moves the request to the next provider in line. Your agent gets results, and the trace keeps the full story."
+            visual={<FallbackMock />}
+          />
+          <Row
+            title="Every call traced and priced"
+            body="Activity shows what was sent, which provider answered, how long it took and what it cost. See where the money goes before the invoice does."
+            visual={<TraceMock />}
+          />
+        </div>
+      </div>
+    </section>
+  )
+}
+
+/* ------------------------------------------------------------- features */
+
+const FEATURES = [
+  {
+    icon: "M4 6h16M4 12h10M4 18h7",
+    title: "MCP server built in",
+    body: "Point Claude, Cursor or any MCP client at one URL and get search and fetch tools.",
+  },
+  {
+    icon: "M8 4l-5 8 5 8M16 4l5 8-5 8",
+    title: "Plain REST",
+    body: "Two endpoints, bearer auth, JSON in and out. Works from any language.",
+  },
+  {
+    icon: "M12 3v18M3 12h18",
+    title: "Fanout and merge",
+    body: "Ask several providers at once and get one deduplicated list with every source kept.",
+  },
+  {
+    icon: "M4 19V9m6 10V5m6 14v-7m4 7H2",
+    title: "Budgets and limits",
+    body: "Cap spend and request rates per provider, so one runaway agent can't drain an account.",
+  },
+  {
+    icon: "M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z",
+    title: "Your keys stay yours",
+    body: "Provider credentials are stored per project and never leave your deployment.",
+  },
+  {
+    icon: "M4 7l8-4 8 4-8 4zm0 5l8 4 8-4M4 17l8 4 8-4",
+    title: "Self-host, Apache-2.0",
+    body: "Run the whole stack with Docker Compose on your own infrastructure.",
+  },
+]
+
+function Features() {
+  return (
+    <section className="section">
+      <div className="container">
+        <div className="features-head">
           <Reveal>
-            <p className="eyebrow">Self-hosted search gateway</p>
+            <Kicker>Built for agents</Kicker>
+            <Heading lead="Everything around the call," rest="handled." />
           </Reveal>
-          <Reveal delay={0.06}>
-            <h1 className="hero-headline">
-              <span className="hero-line">One search API.</span>
-              <span className="hero-line hero-line-accent">
-                Every provider.
+          <Reveal delay={100}>
+            <a className="btn btn-light" href={GITHUB} {...EXTERNAL}>
+              Get started free
+            </a>
+          </Reveal>
+        </div>
+        <div className="feature-grid">
+          {FEATURES.map((f, i) => (
+            <Reveal key={f.title} delay={(i % 2) * 80} className="card feature">
+              <span className="feature-icon">
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden>
+                  <path
+                    d={f.icon}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
               </span>
-            </h1>
-          </Reveal>
-          <Reveal delay={0.12}>
-            <p className="hero-sub">
-              Polyweb routes search and fetch across eight providers, behind
-              one REST API and an MCP server you host yourself.
+              <h3>{f.title}</h3>
+              <p>{f.body}</p>
+            </Reveal>
+          ))}
+        </div>
+      </div>
+    </section>
+  )
+}
+
+/* -------------------------------------------------------------- compare */
+
+const DIY = [
+  "Eight SDKs, eight result formats",
+  "Retry and fallback code in every agent",
+  "One provider down means your agent is down",
+  "Costs scattered across eight dashboards",
+  "Rate limits found in production",
+  "Switching providers means a rewrite",
+]
+
+const OURS = [
+  "One schema for every provider",
+  "Fallback handled by the router",
+  "Outages routed around automatically",
+  "Every call traced with its cost",
+  "Budgets and limits enforced up front",
+  "Switch providers with a setting",
+]
+
+function Compare() {
+  return (
+    <section className="section">
+      <div className="container">
+        <Reveal className="center-block">
+          <Kicker>Why Polyweb</Kicker>
+          <Heading
+            center
+            lead="Wiring providers yourself works."
+            rest="Until the second one."
+          />
+        </Reveal>
+        <Reveal className="compare">
+          <div className="compare-col">
+            <p className="compare-title">Doing it yourself</p>
+            <ul>
+              {DIY.map((d) => (
+                <li key={d}>
+                  <Cross /> {d}
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="compare-col ours">
+            <p className="compare-title">
+              <img src="/favicon.png" alt="" width={18} height={18} /> Polyweb
             </p>
-          </Reveal>
-          <Reveal delay={0.18}>
-            <div className="hero-actions">
-              <a className="button button-primary button-pill" href="#self-host">
-                Get started
-              </a>
-              <a className="hero-link" href="#how">
-                See how it works <span aria-hidden="true">›</span>
-              </a>
-            </div>
-          </Reveal>
-          <HeroOctagon />
-        </div>
-      </section>
-    </div>
-  )
-}
-
-/* ---------- manifesto ---------- */
-
-const MANIFESTO =
-  "Every search API has its own keys, limits, prices and ways to fail. Your agent shouldn't need to know any of them. Polyweb gives it one API, sends each call to a provider that's up and within budget, and moves on to the next one when it isn't."
-
-function Word({
-  progress,
-  range,
-  children,
-}: {
-  progress: MotionValue<number>
-  range: [number, number]
-  children: string
-}) {
-  const opacity = useTransform(progress, range, [0.18, 1], { clamp: true })
-  return (
-    <motion.span className="manifesto-word" style={{ opacity }}>
-      {children}{" "}
-    </motion.span>
-  )
-}
-
-function Manifesto() {
-  const ref = useRef<HTMLParagraphElement>(null)
-  const reduced = useReducedMotion()
-  const { scrollYProgress } = useScroll({
-    target: ref,
-    offset: ["start 0.85", "end 0.5"],
-  })
-  const words = MANIFESTO.split(" ")
-  return (
-    <div className="section-paper" data-theme="paper">
-      <section className="section manifesto">
-        <div className="container">
-          <p ref={ref} className="manifesto-text">
-            {reduced
-              ? MANIFESTO
-              : words.map((w, i) => (
-                  <Word
-                    key={i}
-                    progress={scrollYProgress}
-                    range={[i / words.length, (i + 1) / words.length]}
-                  >
-                    {w}
-                  </Word>
-                ))}
-          </p>
-        </div>
-      </section>
-    </div>
-  )
-}
-
-/* ---------- how it works ---------- */
-
-const STEPS = [
-  {
-    n: "01",
-    title: "One request shape.",
-    body: "POST /search or /fetch with the same JSON for every provider. Results come back in one format.",
-  },
-  {
-    n: "02",
-    title: "It picks a provider.",
-    body: "Providers are tried in your project's order, cheapest first by default. Ones that are down, out of quota or switched off are skipped.",
-  },
-  {
-    n: "03",
-    title: "It falls back on its own.",
-    body: "If a provider errors or hits a rate limit, the next one gets the call. The trace keeps every attempt.",
-  },
-  {
-    n: "04",
-    title: "It counts every call.",
-    body: "Credits, quota and cost for each provider key, per project, on the Usage page.",
-  },
-]
-
-const RESULT_ROWS = [
-  ["Global temperature record broken in 2026", "nature.com"],
-  ["How cities adapt to a warming coastline", "reuters.com"],
-  ["Ocean heat content hits a new high", "noaa.gov"],
-]
-
-const STEP2_STATUS = [
-  { label: "Skipped · out of quota", tone: "gray" },
-  { label: "Skipped · down", tone: "gray" },
-  { label: "Answered", tone: "green" },
-]
-
-const STEP4_VALUES = [
-  { value: 642, fill: 0.64 },
-  { value: 818, fill: 0.82 },
-  { value: 231, fill: 0.46 },
-  { value: 412, fill: 0.41 },
-]
-
-function CountUp({ value, on }: { value: number; on: boolean }) {
-  const reduced = useReducedMotion()
-  const mv = useMotionValue(reduced ? value : 0)
-  const text = useTransform(mv, (v) => String(Math.round(v)))
-  useEffect(() => {
-    if (!on || reduced) {
-      mv.set(value)
-      return
-    }
-    const controls = animate(mv, value, { duration: 0.8, ease: "easeOut" })
-    return () => controls.stop()
-  }, [on, reduced, value, mv])
-  return <motion.span className="how-count">{text}</motion.span>
-}
-
-function PanelBody({ step, on }: { step: number; on: boolean }) {
-  if (step === 0) {
-    return (
-      <div className="panel-stack">
-        <div className="panel-card">
-          <p className="panel-card-head">
-            <span className="panel-method">POST</span> /search
-          </p>
-          <pre className="panel-code">
-            {`{ "query": "latest climate research",\n  "limit": 5 }`}
-          </pre>
-        </div>
-        <div className="panel-card">
-          <pre className="panel-code">
-            {`{ "provider": "${REQ_PROVIDER.id}",\n  "results": [ … ] }`}
-          </pre>
-          <div className="panel-results">
-            {RESULT_ROWS.map(([t, d]) => (
-              <div className="panel-result" key={d}>
-                <span className="panel-result-title">{t}</span>
-                <span className="panel-result-domain">{d}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-    )
-  }
-  if (step === 1) {
-    return (
-      <div className="panel-rows">
-        {STEP2_PROVIDERS.map((p, i) => (
-          <div className="panel-prow" key={p.id}>
-            <img src={p.src} alt="" />
-            <span className="panel-pname">{p.name}</span>
-            <span className={`tag-pill tag-${STEP2_STATUS[i].tone}`}>
-              {STEP2_STATUS[i].label}
-            </span>
-          </div>
-        ))}
-      </div>
-    )
-  }
-  if (step === 2) {
-    return (
-      <div className="panel-rows">
-        <div className="panel-wf">
-          <div className="panel-wf-head">
-            <span>{WF_A.name} request</span>
-            <span className="panel-wf-code">429</span>
-          </div>
-          <div className="panel-wf-track">
-            <div
-              className="panel-wf-bar panel-wf-bar-fail"
-              style={{ width: on ? "34%" : "0%" }}
-            />
-          </div>
-        </div>
-        <div className="panel-wf">
-          <div className="panel-wf-head">
-            <span>{WF_B.name} request</span>
-            <span className="panel-wf-ms">812 ms</span>
-          </div>
-          <div className="panel-wf-track">
-            <div
-              className="panel-wf-bar"
-              style={{ width: on ? "72%" : "0%" }}
-            />
-          </div>
-        </div>
-        <p className="panel-wf-note">2 attempts · second answered</p>
-      </div>
-    )
-  }
-  return (
-    <div className="panel-rows">
-      {STEP4_PROVIDERS.map((p, i) => (
-        <div className="panel-meter" key={p.id}>
-          <div className="panel-meter-head">
-            <img src={p.src} alt="" />
-            <span className="panel-pname">{p.name}</span>
-            <CountUp value={STEP4_VALUES[i].value} on={on} />
-          </div>
-          <div className="panel-wf-track">
-            <div
-              className="panel-wf-bar"
-              style={{ width: on ? `${STEP4_VALUES[i].fill * 100}%` : "0%" }}
-            />
-          </div>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-function PanelFrame({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="how-panel">
-      <div className="how-panel-bar" aria-hidden="true">
-        <span className="agents-dot" />
-        <span className="agents-dot" />
-        <span className="agents-dot" />
-        <span className="how-panel-title">Polyweb</span>
-      </div>
-      <div className="how-panel-body">{children}</div>
-    </div>
-  )
-}
-
-function HowStep({
-  index,
-  onActive,
-}: {
-  index: number
-  onActive: (i: number) => void
-}) {
-  const ref = useRef<HTMLDivElement>(null)
-  const inView = useInView(ref, { amount: 0.6 })
-  useEffect(() => {
-    if (inView) onActive(index)
-  }, [inView, index, onActive])
-  const s = STEPS[index]
-  return (
-    <div className="how-step" ref={ref}>
-      <div className="how-step-text">
-        <span className="how-num">{s.n}</span>
-        <h3>{s.title}</h3>
-        <p>{s.body}</p>
-      </div>
-      <div className="how-step-panel">
-        <PanelFrame>
-          <PanelBody step={index} on={inView} />
-        </PanelFrame>
-      </div>
-    </div>
-  )
-}
-
-function HowItWorks() {
-  const [active, setActive] = useState(0)
-  return (
-    <div className="section-paper" id="how" data-theme="paper">
-      <section className="section how">
-        <div className="container">
-          <div className="how-head">
-            <Reveal>
-              <p className="eyebrow">How it works</p>
-            </Reveal>
-            <Reveal delay={0.06}>
-              <h2 className="headline">
-                <span className="hero-line">You send one request.</span>
-                <span className="hero-line">Polyweb does the rest.</span>
-              </h2>
-            </Reveal>
-            <Reveal delay={0.12}>
-              <p className="subhead subhead-center">
-                No SDK per provider. One request shape, one response shape,
-                and a trace for every call.
-              </p>
-            </Reveal>
-          </div>
-          <div className="how-grid">
-            <div className="how-steps">
-              {STEPS.map((_, i) => (
-                <HowStep key={i} index={i} onActive={setActive} />
-              ))}
-            </div>
-            <div className="how-rail">
-              <div className="how-sticky">
-                <PanelFrame>
-                  {STEPS.map((_, i) => (
-                    <div
-                      key={i}
-                      className={`how-panel-step${i === active ? " on" : ""}`}
-                    >
-                      <PanelBody step={i} on={i === active} />
-                    </div>
-                  ))}
-                </PanelFrame>
-              </div>
-            </div>
-          </div>
-          <div className="play-wrap">
-            <Reveal>
-              <h3 className="play-title">Try it. Break a provider.</h3>
-            </Reveal>
-            <Reveal delay={0.06}>
-              <RoutingPlayground />
-            </Reveal>
-          </div>
-        </div>
-      </section>
-    </div>
-  )
-}
-
-/* ---------- providers ---------- */
-
-const PROVIDER_ROWS: [id: string, cap: string][] = [
-  ["brave", "Search"],
-  ["exa", "Search · Fetch"],
-  ["firecrawl", "Search · Fetch"],
-  ["keenable", "Search · Fetch · works without a key"],
-  ["parallel", "Search · Fetch"],
-  ["tavily", "Search · Fetch · works without a key"],
-  ["tinyfish", "Search · Fetch"],
-  ["you", "Search · Fetch"],
-]
-
-function ProvidersSection() {
-  const [active, setActive] = useState<string | null>(null)
-  return (
-    <div className="section-night" id="providers" data-theme="night">
-      <section className="section providers">
-        <div className="container">
-          <div className="how-head">
-            <Reveal>
-              <p className="eyebrow">Providers</p>
-            </Reveal>
-            <Reveal delay={0.06}>
-              <h2 className="headline">
-                <span className="hero-line">Eight providers.</span>
-                <span className="hero-line">One contract.</span>
-              </h2>
-            </Reveal>
-          </div>
-          <div className="prov-grid">
-            <ProviderOctagon active={active} onActive={setActive} />
-            <ol className="prov-list" onMouseLeave={() => setActive(null)}>
-              {PROVIDER_ROWS.map(([id, cap], i) => {
-                const p = PROVIDERS.find((x) => x.id === id)!
-                return (
-                  <Reveal key={id} delay={0.05 * i}>
-                    <li
-                      className={`prov-item${active === id ? " on" : ""}`}
-                      tabIndex={0}
-                      onMouseEnter={() => setActive(id)}
-                      onFocus={() => setActive(id)}
-                      onBlur={() => setActive(null)}
-                    >
-                      <span className="prov-num">
-                        {String(i + 1).padStart(2, "0")}
-                      </span>
-                      <span className="prov-name">{p.name}</span>
-                      <span className="prov-cap">{cap}</span>
-                    </li>
-                  </Reveal>
-                )
-              })}
-            </ol>
-          </div>
-        </div>
-      </section>
-    </div>
-  )
-}
-
-/* ---------- activity examples ---------- */
-
-const ACT_CARDS: {
-  label: string
-  tag: string
-  tone: string
-  stmt?: string
-  code?: string
-  note: string
-}[] = [
-  {
-    label: "Fallback",
-    tag: "Fell back",
-    tone: "amber",
-    stmt: `${ACT_FB_A.name} hit a rate limit. ${ACT_FB_B.name} answered.`,
-    note: "Your agent still gets results. The trace keeps both attempts.",
-  },
-  {
-    label: "Quota",
-    tag: "Skipped",
-    tone: "gray",
-    stmt: `${ACT_QUOTA.name} was out of quota, so it was skipped.`,
-    note: "Quota is checked before the call, not after it fails.",
-  },
-  {
-    label: "Fan-out",
-    tag: "Merged",
-    tone: "green",
-    stmt: "One query. Three providers. One list.",
-    note: "Duplicate URLs are merged and ranked with reciprocal rank fusion.",
-  },
-  {
-    label: "API keys",
-    tag: "Shown once",
-    tone: "gray",
-    code: "fs_live_8f2c…",
-    note: "A project key is shown once. Revoke it and the next call gets a 401.",
-  },
-  {
-    label: "Health",
-    tag: "Degraded",
-    tone: "amber",
-    stmt: `${ACT_HEALTH.name} is slow today. It moves to the back of the line.`,
-    note: "Healthy providers are always tried first.",
-  },
-  {
-    label: "Projects",
-    tag: "Isolated",
-    tone: "green",
-    stmt: "Two projects. Separate keys, logs and limits.",
-    note: "Members only see the projects they belong to.",
-  },
-]
-
-function Activity() {
-  return (
-    <div className="section-paper" data-theme="paper">
-      <section className="section activity">
-        <div className="container">
-          <div className="how-head">
-            <Reveal>
-              <p className="eyebrow">Activity</p>
-            </Reveal>
-            <Reveal delay={0.06}>
-              <h2 className="headline">
-                <span className="hero-line">See every call.</span>
-                <span className="hero-line">Down to the attempt.</span>
-              </h2>
-            </Reveal>
-          </div>
-          <div className="act-grid">
-            {ACT_CARDS.map((c, i) => (
-              <Reveal key={c.label} delay={0.05 * i} className="act-cell">
-                <div className="act-card">
-                  <div className="act-top">
-                    <span className="act-label">{c.label}</span>
-                    <span className={`tag-pill tag-${c.tone}`}>{c.tag}</span>
-                  </div>
-                  {c.code ? (
-                    <code className="act-code">{c.code}</code>
-                  ) : (
-                    <p className="act-stmt">{c.stmt}</p>
-                  )}
-                  <p className="act-note">{c.note}</p>
-                </div>
-              </Reveal>
-            ))}
-          </div>
-          <Reveal delay={0.2}>
-            <p className="act-foot">Illustrative examples.</p>
-          </Reveal>
-        </div>
-      </section>
-    </div>
-  )
-}
-
-/* ---------- projects split ---------- */
-
-const PROJECT_POINTS: [string, string][] = [
-  [
-    "Members and roles",
-    "Invite people and choose what each role can see and change.",
-  ],
-  [
-    "Keys shown once",
-    "Project API keys appear one time, then only their prefix.",
-  ],
-  [
-    "Activity per project",
-    "Every call is logged with its provider, latency and cost.",
-  ],
-  [
-    "Share one key fairly",
-    "Split a provider key's quota between projects.",
-  ],
-]
-
-function Projects() {
-  return (
-    <div className="section-paper" data-theme="paper">
-      <section className="section projects">
-        <div className="container proj-grid">
-          <Reveal className="proj-media">
-            <div className="proj-img-card">
-              <img src={projectsWide} alt="The Polyweb projects dashboard" />
-            </div>
-          </Reveal>
-          <div className="proj-copy">
-            <Reveal>
-              <p className="eyebrow">Projects</p>
-            </Reveal>
-            <Reveal delay={0.06}>
-              <h2 className="headline headline-split">
-                <span className="hero-line">One gateway.</span>
-                <span className="hero-line">Every team.</span>
-              </h2>
-            </Reveal>
-            <ul className="proj-list">
-              {PROJECT_POINTS.map(([h, p], i) => (
-                <Reveal key={h} delay={0.1 + i * 0.05}>
-                  <li>
-                    <h3>{h}</h3>
-                    <p>{p}</p>
-                  </li>
-                </Reveal>
+            <ul>
+              {OURS.map((d) => (
+                <li key={d}>
+                  <Check /> {d}
+                </li>
               ))}
             </ul>
           </div>
-        </div>
-      </section>
-    </div>
+        </Reveal>
+      </div>
+    </section>
   )
 }
 
-/* ---------- agents ---------- */
-
-const AGENT_LINES = [
-  ["dim", '{ "type": "streamable-http", "url": "http://<host>:8000/mcp" }'],
-  ["call", '> search({ "query": "latest climate research" })'],
-  ["out", "  1. Global temperature record broken in 2026 — nature.com"],
-  ["out", "  2. How cities adapt to a warming coastline — reuters.com"],
-  ["out", "  3. Ocean heat content hits a new high — noaa.gov"],
-  ["call", '> fetch({ "url": "https://www.nature.com/articles/s41586-026-0142" })'],
-  ["out", "  # Global temperature record broken in 2026"],
-  ["out", "  Average surface temperature rose 0.4 C above the prior record."],
-  ["out", "  Researchers attribute the rise to sustained ocean heat."],
-]
-
-function Agents() {
-  const ref = useRef<HTMLDivElement>(null)
-  const reduced = useReducedMotion()
-  const inView = useInView(ref, { once: true, margin: "-20% 0px" })
-  const show = inView || reduced
-  return (
-    <div className="section-night" id="agents" data-theme="night">
-      <section className="section agents">
-        <div className="container">
-          <div className="how-head">
-            <Reveal>
-              <h2 className="headline">Built for agents.</h2>
-            </Reveal>
-            <Reveal delay={0.08}>
-              <p className="subhead subhead-center">
-                The MCP server runs over streamable HTTP and accepts project
-                API keys. An agent searches and fetches inside its own
-                project scopes
-              </p>
-            </Reveal>
-          </div>
-          <div className="agents-stage" ref={ref}>
-            <motion.div
-              className="agents-glow"
-              aria-hidden="true"
-              initial={reduced ? false : { opacity: 0 }}
-              animate={show ? { opacity: 1 } : undefined}
-              transition={{ duration: 0.8, ease: "easeOut" }}
-            />
-            <div className="agents-window">
-              <div className="agents-titlebar" aria-hidden="true">
-                <span className="agents-dot" />
-                <span className="agents-dot" />
-                <span className="agents-dot" />
-              </div>
-              <div className="agents-body">
-                {AGENT_LINES.map(([kind, text], i) => (
-                  <motion.div
-                    key={i}
-                    className={`agents-line-${kind}`}
-                    initial={reduced ? false : { opacity: 0, y: 8 }}
-                    animate={show ? { opacity: 1, y: 0 } : undefined}
-                    transition={{ duration: 0.45, delay: 0.15 + i * 0.09, ease: EASE }}
-                  >
-                    {text}
-                  </motion.div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-    </div>
-  )
-}
-
-/* ---------- self-host ---------- */
-
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false)
-  useEffect(() => {
-    if (!copied) return
-    const t = window.setTimeout(() => setCopied(false), 1600)
-    return () => window.clearTimeout(t)
-  }, [copied])
-  return (
-    <button
-      type="button"
-      className={`copy-btn${copied ? " copied" : ""}`}
-      onClick={() => {
-        navigator.clipboard?.writeText(text).then(
-          () => setCopied(true),
-          () => {}
-        )
-      }}
-      aria-label={copied ? "Copied" : "Copy command"}
-    >
-      {copied ? "Copied" : "Copy"}
-    </button>
-  )
-}
-
-const SELFHOST_POINTS: [string, string][] = [
-  ["One Compose file", "API, MCP server and dashboard come up together"],
-  ["Keys encrypted at rest", "Provider keys live in an encrypted on-disk vault"],
-  ["Never returned by the API", "No response ever contains secret material"],
-]
-
-function SelfHost() {
-  return (
-    <div className="section-paper" id="self-host" data-theme="paper">
-      <section className="section selfhost">
-        <div className="container selfhost-grid">
-          <div>
-            <Reveal>
-              <p className="eyebrow">Self-host</p>
-            </Reveal>
-            <Reveal delay={0.06}>
-              <h2 className="headline headline-split">
-                <span className="hero-line">Your keys.</span>
-                <span className="hero-line">Your machine.</span>
-              </h2>
-            </Reveal>
-            <ul className="proj-list">
-              {SELFHOST_POINTS.map(([h, p], i) => (
-                <Reveal key={h} delay={0.1 + i * 0.05}>
-                  <li>
-                    <h3>{h}</h3>
-                    <p>{p}</p>
-                  </li>
-                </Reveal>
-              ))}
-            </ul>
-          </div>
-          <Reveal className="selfhost-media" delay={0.15}>
-            <div className="selfhost-card">
-              <p className="selfhost-cmd">
-                <span>docker compose up --build -d</span>
-                <CopyButton text="docker compose up --build -d" />
-              </p>
-              <p className="selfhost-line">
-                <span>Dashboard</span> {"http://<host>:3000"}
-              </p>
-              <p className="selfhost-line">
-                <span>API</span> {"http://<host>:8001/docs"}
-              </p>
-              <p className="selfhost-line">
-                <span>MCP</span> {"http://<host>:8000/mcp"}
-              </p>
-            </div>
-          </Reveal>
-        </div>
-      </section>
-    </div>
-  )
-}
-
-/* ---------- router ---------- */
-
-const PAGES: Record<string, ComponentType> = {
-  about: AboutPage,
-  "search-api": SearchApiPage,
-  "fetch-api": FetchApiPage,
-  mcp: McpPage,
-  providers: ProvidersPage,
-  projects: ProjectsPage,
-  "self-hosting": SelfHostingPage,
-  security: SecurityPage,
-}
-
-function routeFromHash(hash: string): string | null {
-  if (!hash.startsWith("#/")) return null
-  const key = hash.slice(2).replace(/\/+$/, "")
-  return key || null
-}
-
-function Home() {
-  return (
-    <>
-      <Hero />
-      <Manifesto />
-      <HowItWorks />
-      <ProvidersSection />
-      <Activity />
-      <Projects />
-      <Agents />
-      <SelfHost />
-    </>
-  )
-}
-
-export function App() {
-  const [hash, setHash] = useState(() => window.location.hash)
-  const lastHash = useRef(window.location.hash)
-  const pendingAnchor = useRef<string | null>(null)
-
-  useEffect(() => {
-    const onHashChange = () => {
-      const h = window.location.hash
-      const wasPage = lastHash.current.startsWith("#/")
-      lastHash.current = h
-      if (routeFromHash(h) !== null) {
-        pendingAnchor.current = null
-      } else if (wasPage) {
-        pendingAnchor.current = h.startsWith("#/") ? "" : h.slice(1)
-      }
-      setHash(h)
-    }
-    window.addEventListener("hashchange", onHashChange)
-    return () => window.removeEventListener("hashchange", onHashChange)
-  }, [])
-
-  const route = routeFromHash(hash)
-
-  useEffect(() => {
-    if (route !== null) {
-      window.scrollTo(0, 0)
-      return
-    }
-    if (pendingAnchor.current !== null) {
-      const id = pendingAnchor.current
-      pendingAnchor.current = null
-      if (id) {
-        document.getElementById(id)?.scrollIntoView()
-      } else {
-        window.scrollTo(0, 0)
-      }
-    }
-  }, [route])
-
-  const Page = route !== null ? (PAGES[route] ?? NotFoundPage) : null
-
-  return (
-    <>
-      <Nav page={route !== null} />
-      <main>{Page ? <Page /> : <Home />}</main>
-      <SiteFooter />
-    </>
-  )
-}

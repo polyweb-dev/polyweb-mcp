@@ -16,7 +16,7 @@ for (const name of ["LICENSE", "NOTICE", "LICENSING.md", "CONTRIBUTORS.md", "THI
   copyFileSync(path.join(repoRoot, name), path.join(outputDir, name))
 }
 
-for (const font of ["jetbrains-mono", "plus-jakarta-sans"]) {
+for (const font of ["geist", "geist-mono", "jetbrains-mono", "plus-jakarta-sans"]) {
   const packageName = `@fontsource-variable/${font}`
   if (project.dependencies?.[packageName]) {
     copyFileSync(

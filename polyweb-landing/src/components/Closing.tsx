@@ -1,0 +1,231 @@
+import { useState } from "react"
+
+import { DOCS, EXTERNAL, GITHUB } from "../data.ts"
+import { Heading, Kicker, Logo, Reveal } from "./ui.tsx"
+
+/* ----------------------------------------------------------- developers */
+
+const SNIPPETS = {
+  MCP: `{
+  "mcpServers": {
+    "polyweb": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:8000/mcp",
+      "headers": { "Authorization": "Bearer $POLYWEB_KEY" }
+    }
+  }
+}`,
+  REST: `curl -X POST http://127.0.0.1:8001/search \\
+  -H "Authorization: Bearer $POLYWEB_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"query": "solar panel prices", "limit": 5}'`,
+  Routing: `{
+  "query": "latest EU AI Act guidance",
+  "routing": {
+    "mode": "prefer",
+    "providers": ["keenable", "exa"],
+    "allow_fallback": true
+  }
+}`,
+} as const
+
+type Tab = keyof typeof SNIPPETS
+
+export function Developers() {
+  const [tab, setTab] = useState<Tab>("MCP")
+  const [copied, setCopied] = useState(false)
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(SNIPPETS[tab])
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1400)
+    } catch {
+      /* clipboard can be blocked; nothing to do */
+    }
+  }
+
+  return (
+    <section className="section" id="developers">
+      <div className="container dev">
+        <Reveal className="dev-copy">
+          <Kicker>Developers</Kicker>
+          <Heading lead="Five minutes to your first route." />
+          <p className="lede">
+            Create a project, add the provider keys you already have, and copy
+            one API key into your agent. Routing works from the first call. Tune
+            it per request when you need to.
+          </p>
+          <ol className="steps">
+            <li>
+              <span>1</span> Add provider keys to a project
+            </li>
+            <li>
+              <span>2</span> Pick a routing strategy
+            </li>
+            <li>
+              <span>3</span> Connect over MCP or REST
+            </li>
+          </ol>
+        </Reveal>
+        <Reveal delay={120} className="card code-card">
+          <div className="code-tabs" role="tablist" aria-label="Code examples">
+            {(Object.keys(SNIPPETS) as Tab[]).map((t) => (
+              <button
+                key={t}
+                role="tab"
+                aria-selected={tab === t}
+                className={tab === t ? "on" : ""}
+                onClick={() => setTab(t)}
+              >
+                {t}
+              </button>
+            ))}
+            <button className="copy" onClick={copy}>
+              {copied ? "Copied" : "Copy"}
+            </button>
+          </div>
+          <pre className="code">
+            <code>{SNIPPETS[tab]}</code>
+          </pre>
+        </Reveal>
+      </div>
+    </section>
+  )
+}
+
+/* ------------------------------------------------------------------ faq */
+
+const FAQS = [
+  {
+    q: "Which providers does Polyweb support?",
+    a: "Brave, Exa, Firecrawl, Keenable, Parallel, Tavily, Tinyfish and You.com. All of them do search, and all but Brave also do page fetch.",
+  },
+  {
+    q: "Do I need a key for every provider?",
+    a: "No. Add keys only for the providers you want to use. Keenable works without a key, so you can make your first search with no keys at all.",
+  },
+  {
+    q: "How does the router decide where a call goes?",
+    a: "Each project has a strategy for search and one for fetch: lowest cost, free first, or a custom order. The router skips providers that are over budget or rate limited, and falls through to the next one if a call fails.",
+  },
+  {
+    q: "Can I force a specific provider?",
+    a: "Yes. Set routing.mode to require with the provider name, or use prefer to try your picks first and fall back to the project order.",
+  },
+  {
+    q: "Does it work with Claude, Cursor and other agents?",
+    a: "Yes. Polyweb ships an MCP server with search and fetch tools over streamable HTTP, so any MCP client can use it with a project API key.",
+  },
+  {
+    q: "Is it open source?",
+    a: "Yes, under Apache-2.0. You can self-host the full stack with Docker Compose and pay providers directly with your own keys.",
+  },
+]
+
+export function Faq() {
+  const [open, setOpen] = useState<number | null>(0)
+
+  return (
+    <section className="section" id="faq">
+      <div className="container faq">
+        <Reveal className="faq-head">
+          <Kicker>FAQ</Kicker>
+          <Heading lead="You have questions." rest="We have answers." />
+          <p className="lede">
+            Something else? <a href={`${GITHUB}/issues`} {...EXTERNAL}>Open an issue</a> and
+            we'll get back to you.
+          </p>
+        </Reveal>
+        <div className="faq-list">
+          {FAQS.map((f, i) => {
+            const isOpen = open === i
+            return (
+              <Reveal key={f.q} delay={i * 50} className={`faq-item ${isOpen ? "open" : ""}`}>
+                <button
+                  aria-expanded={isOpen}
+                  aria-controls={`faq-${i}`}
+                  onClick={() => setOpen(isOpen ? null : i)}
+                >
+                  {f.q}
+                  <span className="faq-plus" aria-hidden />
+                </button>
+                <div className="faq-a" id={`faq-${i}`} role="region">
+                  <div>
+                    <p>{f.a}</p>
+                  </div>
+                </div>
+              </Reveal>
+            )
+          })}
+        </div>
+      </div>
+    </section>
+  )
+}
+
+/* ------------------------------------------------------------------ cta */
+
+export function ClosingCta() {
+  return (
+    <section className="cta-wrap">
+      <div className="container">
+        <Reveal className="cta">
+          <div className="cta-copy">
+            <h2 className="heading center">
+              Your agent asks once.
+              <br />
+              <span className="muted">Polyweb finds the way.</span>
+            </h2>
+            <p className="lede">
+              Free to self-host. Bring your own keys and route your first search
+              in minutes.
+            </p>
+            <div className="hero-ctas">
+              <a className="btn btn-light" href={GITHUB} {...EXTERNAL}>
+                Get started free
+              </a>
+              <a className="btn btn-ghost" href={DOCS} {...EXTERNAL}>
+                Read the docs
+              </a>
+            </div>
+          </div>
+        </Reveal>
+      </div>
+    </section>
+  )
+}
+
+/* --------------------------------------------------------------- footer */
+
+export function Footer() {
+  return (
+    <footer className="footer">
+      <div className="container footer-inner">
+        <div className="footer-brand">
+          <Logo />
+          <p>One API for web search and fetch, with a router that picks the right provider.</p>
+        </div>
+        <div className="footer-cols">
+          <div>
+            <p className="footer-h">Product</p>
+            <a href="#products">Unified API</a>
+            <a href="#routing">Routing engine</a>
+            <a href="#developers">Developers</a>
+            <a href="#faq">FAQ</a>
+          </div>
+          <div>
+            <p className="footer-h">Resources</p>
+            <a href={DOCS} {...EXTERNAL}>Docs</a>
+            <a href={GITHUB} {...EXTERNAL}>GitHub</a>
+            <a href={`${GITHUB}/issues`} {...EXTERNAL}>Issues</a>
+          </div>
+        </div>
+      </div>
+      <div className="container footer-base">
+        <span>© {new Date().getFullYear()} Polyweb</span>
+        <span>Apache-2.0</span>
+      </div>
+    </footer>
+  )
+}
