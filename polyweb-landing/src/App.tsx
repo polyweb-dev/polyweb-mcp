@@ -6,6 +6,7 @@ import {
   RoutingMock,
   TraceMock,
 } from "./components/Mockups.tsx"
+import { Backed } from "./components/Backed.tsx"
 import { ClosingCta, Developers, Faq, Footer } from "./components/Closing.tsx"
 import { Scene } from "./components/Scene.tsx"
 import {
@@ -25,6 +26,7 @@ export default function App() {
       <Nav />
       <main id="top">
         <Hero />
+        <Backed />
         <Problem />
         <Products />
         <Routing />

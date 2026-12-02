@@ -1685,3 +1685,54 @@ p {
     scroll-behavior: auto;
   }
 }
+
+/* ---------------------------------------------------------------- backed */
+
+.backed {
+  padding: 40px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.backed-inner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  flex-wrap: wrap;
+  text-align: left;
+}
+
+.backed-label {
+  font-family: "Geist Mono Variable", monospace;
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.backed-logo {
+  width: 180px;
+  height: auto;
+  flex: none;
+}
+
+.backed-note {
+  max-width: 420px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.backed-note b {
+  color: var(--text);
+  font-weight: 500;
+}
+
+@media (max-width: 760px) {
+  .backed-inner {
+    flex-direction: column;
+    text-align: center;
+    gap: 16px;
+  }
+}
