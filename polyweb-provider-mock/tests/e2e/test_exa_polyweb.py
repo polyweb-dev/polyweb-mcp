@@ -66,7 +66,7 @@ def _fetch(url: str = "https://example.com") -> FetchRequest:
 
 async def _error(call: object) -> ProviderError:
     with pytest.raises(ProviderOperationError) as raised:
-        await call  # type: ignore[misc]
+        await call
     return raised.value.error
 
 

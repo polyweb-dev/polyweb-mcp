@@ -90,17 +90,12 @@ The mock scope contains its `src` directory. Tests remain outside the strict typ
 ty checks generic arguments, dynamic decorator returns, possibly unresolved references, and returns that contain `Any` or `Unknown`.
 Strict equality semantics also apply. Warnings fail the command, as do unused or blanket ty suppression comments.
 Ruff requires parameter and return annotations in production code and the CI scripts.
-These rules replace the signature checks from mypy strict mode. Explicit `Any` remains permitted, as it was with mypy strict mode.
+Explicit `Any` remains permitted.
 
 The two tools do not provide identical checks. ty has no direct equivalent for mypy's `no-untyped-call`, `import-untyped`, or implicit-reexport checks.
-The mypy dependency and strict configuration remain available for comparison:
+ty is the sole Python type checker. The project no longer includes mypy dependencies, configuration, or suppression comments.
 
-```bash
-uv run mypy
-uv run --project polyweb-provider-mock mypy --config-file polyweb-provider-mock/pyproject.toml polyweb-provider-mock/src
-```
-
-Each ty suppression names one rule at the affected line. Existing mypy comments remain separate because mypy 1.20 treats ty-prefixed codes as unused suppressions.
+Each ty suppression names one rule at the affected line.
 Additional suppressions cover reviewed SDK, ASGI, ORM, and inference limitations. No rule is disabled for an entire production file.
 
 ### File length

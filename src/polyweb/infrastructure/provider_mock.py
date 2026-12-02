@@ -104,8 +104,8 @@ def install_provider_mock(settings: Settings) -> bool:
 
     for handler in (handle_async_request, handle_request):
         setattr(handler, _ORIGIN_MARKER, str(target))
-    httpx.AsyncHTTPTransport.handle_async_request = handle_async_request  # type: ignore[method-assign]
-    httpx.HTTPTransport.handle_request = handle_request  # type: ignore[method-assign]
+    httpx.AsyncHTTPTransport.handle_async_request = handle_async_request
+    httpx.HTTPTransport.handle_request = handle_request
     logger.warning(
         "Provider mock routing is active: requests to %d provider API hosts go to %s",
         len(PROVIDER_API_HOSTS),

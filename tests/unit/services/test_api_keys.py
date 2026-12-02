@@ -255,20 +255,20 @@ async def test_use_recorder_throttles_per_key_and_never_blocks(
     first = _stored()
     second = _stored()
 
-    recorder.schedule(object(), first, _NOW)  # type: ignore[arg-type]
-    recorder.schedule(object(), first, _NOW + timedelta(seconds=1))  # type: ignore[arg-type]
-    recorder.schedule(object(), second, _NOW)  # type: ignore[arg-type]
+    recorder.schedule(object(), first, _NOW)
+    recorder.schedule(object(), first, _NOW + timedelta(seconds=1))
+    recorder.schedule(object(), second, _NOW)
     await recorder.drain()
     assert [item[0] for item in written] == [first.id, second.id]
 
     # A stored stamp inside the interval also suppresses a write.
     clock.now += 61
     recent = replace(first, last_used_at=_NOW + timedelta(seconds=30))
-    recorder.schedule(object(), recent, _NOW + timedelta(seconds=40))  # type: ignore[arg-type]
+    recorder.schedule(object(), recent, _NOW + timedelta(seconds=40))
     await recorder.drain()
     assert len(written) == 2
 
-    recorder.schedule(object(), first, _NOW + timedelta(seconds=120))  # type: ignore[arg-type]
+    recorder.schedule(object(), first, _NOW + timedelta(seconds=120))
     await recorder.drain()
     assert len(written) == 3
 
@@ -303,9 +303,9 @@ async def test_denials_are_throttled_per_key_and_reason(monkeypatch: pytest.Monk
     key, other = _stored(), _stored()
 
     for _ in range(25):
-        recorder.schedule_denial(object(), key, action="a", reason="invalid_secret")  # type: ignore[arg-type]
-    recorder.schedule_denial(object(), key, action="a", reason="revoked")  # type: ignore[arg-type]
-    recorder.schedule_denial(object(), other, action="a", reason="invalid_secret")  # type: ignore[arg-type]
+        recorder.schedule_denial(object(), key, action="a", reason="invalid_secret")
+    recorder.schedule_denial(object(), key, action="a", reason="revoked")
+    recorder.schedule_denial(object(), other, action="a", reason="invalid_secret")
     await recorder.drain()
     assert written == [
         (key.id, "invalid_secret"),
@@ -314,11 +314,11 @@ async def test_denials_are_throttled_per_key_and_reason(monkeypatch: pytest.Monk
     ]
 
     clock.now += 59
-    recorder.schedule_denial(object(), key, action="a", reason="invalid_secret")  # type: ignore[arg-type]
+    recorder.schedule_denial(object(), key, action="a", reason="invalid_secret")
     await recorder.drain()
     assert len(written) == 3
     clock.now += 2
-    recorder.schedule_denial(object(), key, action="a", reason="invalid_secret")  # type: ignore[arg-type]
+    recorder.schedule_denial(object(), key, action="a", reason="invalid_secret")
     await recorder.drain()
     assert written[-1] == (key.id, "invalid_secret")
     assert len(written) == 4
@@ -342,7 +342,7 @@ async def test_full_queue_drops_without_raising_and_logs_prefix_only(
 
     # Scheduled synchronously: the worker cannot run in between, so the queue fills.
     for stored in keys:
-        recorder.schedule_denial(object(), stored, action="a", reason="revoked")  # type: ignore[arg-type]
+        recorder.schedule_denial(object(), stored, action="a", reason="revoked")
     await recorder.drain()
 
     assert written == [keys[0].prefix, keys[1].prefix]
@@ -355,7 +355,7 @@ async def test_full_queue_drops_without_raising_and_logs_prefix_only(
         assert "d" * 64 not in message
     assert keys[4].prefix in dropped[-1]
     # A dropped job did not consume the throttle: it can be written later.
-    recorder.schedule_denial(object(), keys[4], action="a", reason="revoked")  # type: ignore[arg-type]
+    recorder.schedule_denial(object(), keys[4], action="a", reason="revoked")
     await recorder.drain()
     assert written[-1] == keys[4].prefix
 
@@ -375,7 +375,7 @@ async def test_scheduling_never_waits_on_a_stalled_writer(monkeypatch: pytest.Mo
     recorder = ApiKeyUseRecorder(interval_seconds=60)
     started = time_module.perf_counter()
     for _ in range(3):
-        recorder.schedule_denial(object(), _stored(), action="a", reason="revoked")  # type: ignore[arg-type]
+        recorder.schedule_denial(object(), _stored(), action="a", reason="revoked")
     await asyncio.sleep(0)
     assert time_module.perf_counter() - started < 0.5
     release.set()

@@ -343,7 +343,7 @@ class LimitSyncService:
         await self._repository.complete_sync(
             SyncResult(
                 provider=provider,
-                status=status,  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+                status=status,  # ty: ignore[invalid-argument-type]
                 observed_at=now,
                 next_sync_at=now + timedelta(seconds=delay),
                 error_code=error_code,

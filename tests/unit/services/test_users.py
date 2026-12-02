@@ -54,7 +54,7 @@ def _credentials(username: str, password: str) -> OAuth2PasswordRequestForm:
 
 
 async def test_validate_password_accepts_rule_shape() -> None:
-    await _manager().validate_password(_STRONG, object())  # type: ignore[arg-type]
+    await _manager().validate_password(_STRONG, object())
 
 
 @pytest.mark.parametrize(
@@ -70,7 +70,7 @@ async def test_validate_password_accepts_rule_shape() -> None:
 )
 async def test_validate_password_rejects_each_shape(password: str) -> None:
     with pytest.raises(exceptions.InvalidPasswordException) as error:
-        await _manager().validate_password(password, object())  # type: ignore[arg-type]
+        await _manager().validate_password(password, object())
 
     assert error.value.reason == PASSWORD_RULE_MESSAGE
     assert password not in str(error.value)
@@ -149,11 +149,11 @@ def test_has_role_uses_database_row_only() -> None:
     row = _row()
     assert row.is_superuser is False
     with pytest.raises(AttributeError):
-        row.is_superuser = True  # type: ignore[misc]
+        row.is_superuser = True
 
 
 def test_access_lifetime_caps_at_family_expiry() -> None:
-    strategy = SessionJWTStrategy("test-secret", 900, None)  # type: ignore[arg-type]
+    strategy = SessionJWTStrategy("test-secret", 900, None)
     now = datetime.now(UTC)
     short = AuthFamily(id=uuid4(), user_id=uuid4(), expires_at=now + timedelta(seconds=100))
     long = AuthFamily(id=uuid4(), user_id=uuid4(), expires_at=now + timedelta(seconds=700000))
@@ -163,7 +163,7 @@ def test_access_lifetime_caps_at_family_expiry() -> None:
 
 
 def test_get_jwt_strategy_shares_api_mcp_vocabulary() -> None:
-    strategy = get_jwt_strategy(auth_fixtures.test_settings(), None)  # type: ignore[arg-type]
+    strategy = get_jwt_strategy(auth_fixtures.test_settings(), None)
 
     assert strategy.algorithm == AUTH_TOKEN_ALGORITHM
     assert strategy.token_audience == [AUTH_TOKEN_AUDIENCE]
@@ -173,7 +173,7 @@ def test_get_jwt_strategy_rejects_missing_secret() -> None:
     from polyweb.configuration.config import Settings
 
     with pytest.raises(AuthConfigurationError):
-        get_jwt_strategy(Settings(auth_jwt_secret=None), None)  # type: ignore[arg-type]
+        get_jwt_strategy(Settings(auth_jwt_secret=None), None)
 
 
 def test_auth_token_constants() -> None:
@@ -217,7 +217,7 @@ async def test_provision_account_uses_safe_manager_and_returns_projection() -> N
     seen: dict[str, object] = {}
 
     @asynccontextmanager
-    async def _manager_ctx(**kwargs: object):  # type: ignore[no-untyped-def]
+    async def _manager_ctx(**kwargs: object):
         manager = AsyncMock()
 
         async def _create(payload: object, safe: bool = False) -> object:
@@ -229,8 +229,8 @@ async def test_provision_account_uses_safe_manager_and_returns_projection() -> N
         yield manager
 
     service = AuthService(auth_fixtures.test_settings(), repository=AsyncMock())
-    service.user_manager = _manager_ctx  # type: ignore[method-assign]
-    service.get_account = AsyncMock(return_value=expected)  # type: ignore[method-assign]
+    service.user_manager = _manager_ctx
+    service.get_account = AsyncMock(return_value=expected)
 
     result = await service.provision_account("unit@example.com", SecretStr(_STRONG))
 
@@ -241,7 +241,7 @@ async def test_provision_account_uses_safe_manager_and_returns_projection() -> N
     assert getattr(payload, "is_superuser", False) is False
     assert not hasattr(payload, "role")
     assert "role" not in result.model_dump()
-    service.get_account.assert_awaited_once_with(created_id)  # type: ignore[attr-defined]
+    service.get_account.assert_awaited_once_with(created_id)
 
 
 async def test_provision_account_maps_storage_failure() -> None:
@@ -252,14 +252,14 @@ async def test_provision_account_maps_storage_failure() -> None:
     from polyweb.services.users import AuthService, AuthStorageUnavailable
 
     @asynccontextmanager
-    async def _manager_ctx(**kwargs: object):  # type: ignore[no-untyped-def]
+    async def _manager_ctx(**kwargs: object):
         manager = AsyncMock()
         manager.create.return_value = _row()
         yield manager
 
     service = AuthService(auth_fixtures.test_settings(), repository=AsyncMock())
-    service.user_manager = _manager_ctx  # type: ignore[method-assign]
-    service.get_account = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    service.user_manager = _manager_ctx
+    service.get_account = AsyncMock(return_value=None)
 
     with pytest.raises(AuthStorageUnavailable):
         await service.provision_account("unit@example.com", SecretStr(_STRONG))
@@ -277,9 +277,9 @@ async def test_provision_account_propagates_library_errors() -> None:
         exceptions.InvalidPasswordException(reason="bad password"),
     ):
 
-        def _make_ctx(current: object):  # type: ignore[no-untyped-def]
+        def _make_ctx(current: object):
             @asynccontextmanager
-            async def _failing_ctx(**kwargs: object):  # type: ignore[no-untyped-def]
+            async def _failing_ctx(**kwargs: object):
                 manager = AsyncMock()
                 manager.create.side_effect = current
                 yield manager
@@ -287,7 +287,7 @@ async def test_provision_account_propagates_library_errors() -> None:
             return _failing_ctx
 
         service = AuthService(auth_fixtures.test_settings(), repository=AsyncMock())
-        service.user_manager = _make_ctx(failure)  # type: ignore[method-assign]
+        service.user_manager = _make_ctx(failure)
 
         with pytest.raises(type(failure)):
             await service.provision_account("unit@example.com", SecretStr(_STRONG))

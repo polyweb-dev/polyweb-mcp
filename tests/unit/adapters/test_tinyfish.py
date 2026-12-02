@@ -92,7 +92,7 @@ def _adapter(
     api_key: SecretStr | None = _VALID_KEY,
 ) -> TinyfishAdapter:
     client = httpx.AsyncClient(transport=httpx.MockTransport(transport))
-    return TinyfishAdapter(client, runner=runner, api_key=api_key)  # type: ignore[arg-type]
+    return TinyfishAdapter(client, runner=runner, api_key=api_key)
 
 
 def test_adapter_implements_contract_and_has_free_costs() -> None:
@@ -524,7 +524,7 @@ def _search_adapter_for(payload: object) -> TinyfishAdapter:
 
 
 def _parse_errors_of(response: object) -> Any:
-    usage = response.usage  # type: ignore[union-attr]
+    usage = response.usage
     assert usage is not None
     return usage.metadata.get("parse_errors")
 

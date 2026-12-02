@@ -87,7 +87,7 @@ def test_contract_models_reject_unknown_fields() -> None:
     with pytest.raises(ValidationError):
         SearchRequest(
             project_id="00000000-0000-4000-8000-0000000000aa", query="query", provider="unexpected"
-        )  # type: ignore[call-arg]
+        )
 
 
 def test_fetch_request_requires_an_http_url() -> None:
@@ -140,8 +140,8 @@ def test_manual_quota_update_rejects_bad_window(start: str, end: str) -> None:
     """Lock ManualQuotaUpdate window parity with ManualQuota (slice 2.1)."""
     with pytest.raises(ValidationError):
         ManualQuotaUpdate(
-            billing_start=start,  # type: ignore[arg-type]
-            billing_end=end,  # type: ignore[arg-type]
+            billing_start=start,
+            billing_end=end,
             allowance="5.00",
             current_usage="0.00",
         )
@@ -169,8 +169,8 @@ def test_manual_quota_inputs_keep_note_optional(
     """Lock optional note handling shared by both input models."""
     assert (
         model(
-            billing_start="2026-08-01",  # type: ignore[arg-type]
-            billing_end="2026-09-01",  # type: ignore[arg-type]
+            billing_start="2026-08-01",
+            billing_end="2026-09-01",
             allowance="5.00",
             current_usage="0.00",
         ).note
@@ -178,8 +178,8 @@ def test_manual_quota_inputs_keep_note_optional(
     )
     assert (
         model(
-            billing_start="2026-08-01",  # type: ignore[arg-type]
-            billing_end="2026-09-01",  # type: ignore[arg-type]
+            billing_start="2026-08-01",
+            billing_end="2026-09-01",
             allowance="5.00",
             current_usage="0.00",
             note="x" * 500,
@@ -188,8 +188,8 @@ def test_manual_quota_inputs_keep_note_optional(
     )
     with pytest.raises(ValidationError):
         model(
-            billing_start="2026-08-01",  # type: ignore[arg-type]
-            billing_end="2026-09-01",  # type: ignore[arg-type]
+            billing_start="2026-08-01",
+            billing_end="2026-09-01",
             allowance="5.00",
             current_usage="0.00",
             note="x" * 501,
@@ -202,8 +202,8 @@ def test_manual_quota_inputs_permit_zero_allowance(
 ) -> None:
     """Lock backend zero-allowance acceptance (differs from client validation)."""
     quota = model(
-        billing_start="2026-08-01",  # type: ignore[arg-type]
-        billing_end="2026-09-01",  # type: ignore[arg-type]
+        billing_start="2026-08-01",
+        billing_end="2026-09-01",
         allowance="0",
         current_usage="0",
     )
@@ -230,7 +230,7 @@ def _status_kwargs(**overrides: object) -> dict[str, object]:
 def test_provider_status_tavily_key_environment_defaults_none() -> None:
     """The readback is absent unless the control seam sets it (other providers null)."""
 
-    status = ProviderStatusResponse(**_status_kwargs())  # type: ignore[arg-type]
+    status = ProviderStatusResponse(**_status_kwargs())
 
     assert status.tavily_key_environment is None
 
@@ -239,7 +239,7 @@ def test_provider_status_tavily_key_environment_defaults_none() -> None:
 def test_provider_status_tavily_key_environment_accepts_dev_prod(value: str) -> None:
     """Strict dev/prod readback values validate."""
 
-    status = ProviderStatusResponse(**_status_kwargs(tavily_key_environment=value))  # type: ignore[arg-type]
+    status = ProviderStatusResponse(**_status_kwargs(tavily_key_environment=value))
 
     assert status.tavily_key_environment == value
 
@@ -247,7 +247,7 @@ def test_provider_status_tavily_key_environment_accepts_dev_prod(value: str) -> 
 def test_provider_status_tavily_key_environment_accepts_explicit_none() -> None:
     """Explicit null stays null (unknown/absent stored environment)."""
 
-    status = ProviderStatusResponse(**_status_kwargs(tavily_key_environment=None))  # type: ignore[arg-type]
+    status = ProviderStatusResponse(**_status_kwargs(tavily_key_environment=None))
 
     assert status.tavily_key_environment is None
 
@@ -257,14 +257,14 @@ def test_provider_status_tavily_key_environment_rejects_other_values(bad: object
     """Only dev/prod/None validate; no generic tier or inferred value passes."""
 
     with pytest.raises(ValidationError):
-        ProviderStatusResponse(**_status_kwargs(tavily_key_environment=bad))  # type: ignore[arg-type]
+        ProviderStatusResponse(**_status_kwargs(tavily_key_environment=bad))
 
 
 @pytest.mark.parametrize("provider_id", ["exa", "brave", "keenable", "tinyfish", "tavily"])
 def test_provider_status_other_records_keep_null_default(provider_id: str) -> None:
     """Non-Tavily readback stays null; Tavily without a value also stays null."""
 
-    status = ProviderStatusResponse(**_status_kwargs(provider_id=provider_id))  # type: ignore[arg-type]
+    status = ProviderStatusResponse(**_status_kwargs(provider_id=provider_id))
 
     assert status.tavily_key_environment is None
 

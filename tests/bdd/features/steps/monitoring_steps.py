@@ -8,7 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from behave import given, then, when  # type: ignore[import-untyped]
+from behave import given, then, when
 from fastapi.testclient import TestClient
 
 from polyweb.adapters.base import ProviderAdapter
@@ -474,8 +474,8 @@ def step_given_failing_telemetry_app(context: Any) -> None:
     async def _fail_health(health: Any) -> None:
         raise OSError("telemetry database unavailable")
 
-    context.repository.record_usage = _fail_usage  # type: ignore[method-assign]
-    context.repository.record_health = _fail_health  # type: ignore[method-assign]
+    context.repository.record_usage = _fail_usage
+    context.repository.record_health = _fail_health
     # Search needs any authenticated role.
     context.auth_headers = _login_headers(context, "monitor-agent")
 

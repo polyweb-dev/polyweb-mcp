@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 import jwt as pyjwt
-from behave import given, then, when  # type: ignore[import-untyped]
+from behave import given, then, when
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
@@ -110,7 +110,7 @@ class _TraceStubAdapter(ProviderAdapter):
         results = [
             SearchResult(
                 title=f"{self._name} hit {index}",
-                url=url,  # type: ignore[arg-type]
+                url=url,
                 snippet=f"Snippet {index} from {self._name} with enough detail.",
             )
             for index, url in enumerate(self._search_urls, start=1)

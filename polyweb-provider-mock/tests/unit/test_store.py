@@ -60,7 +60,7 @@ def test_per_unit_charge_debits_account_key_and_ledger(store: MockStore) -> None
     assert charge.credits == 2
     assert charge.usd == Decimal("0.016")
     assert store.account("tavily").credits_used == 2
-    assert _principal(store).key.credits_used == 2  # type: ignore[union-attr]
+    assert _principal(store).key.credits_used == 2
     assert store.usage_by_operation("tavily") == {"search.advanced": Decimal(2)}
 
 
@@ -204,12 +204,12 @@ def test_monthly_period_resets_used_credits(tmp_path: Path) -> None:
 
     assert account.credits_used == 0
     assert account.period_start == datetime(2027, 1, 1, tzinfo=UTC)
-    assert _principal(store).key.credits_used == 0  # type: ignore[union-attr]
+    assert _principal(store).key.credits_used == 0
 
 
 def test_revoke_and_restore_by_label(store: MockStore) -> None:
     assert store.set_key_status("tavily", "secondary", "revoked").status == "revoked"
-    assert _principal(store, "secondary").key.status == "revoked"  # type: ignore[union-attr]
+    assert _principal(store, "secondary").key.status == "revoked"
     assert store.set_key_status("tavily", "secondary", "active").status == "active"
     with pytest.raises(NotFoundError):
         store.set_key_status("tavily", "nope", "revoked")
@@ -375,7 +375,7 @@ def test_an_expiring_grant_is_forfeited_but_prepaid_is_kept(tmp_path: Path) -> N
     expiring = ProviderSeed(accounts=(account,), keys=seed.keys, keyless=seed.keyless)
     tavily_type = type(tavily)
 
-    class _Expiring(tavily_type):  # type: ignore[misc, valid-type]
+    class _Expiring(tavily_type):
         def default_seed(self) -> ProviderSeed:
             return expiring
 

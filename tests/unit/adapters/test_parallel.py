@@ -153,10 +153,10 @@ def _assert_no_secret_leak(error: ProviderOperationError, secret: str) -> None:
 
 def _assert_no_records_leak(response: object, secret: str) -> None:
     """Assert skipped-item records carry no secret or raw payload text."""
-    usage = response.usage  # type: ignore[union-attr]
+    usage = response.usage
     assert usage is not None
     assert secret not in repr(usage.metadata.get("parse_errors"))
-    assert secret not in repr(response.results)  # type: ignore[union-attr]
+    assert secret not in repr(response.results)
 
 
 # --- construction ---------------------------------------------------------
@@ -515,10 +515,10 @@ def _parallel_payload(items: object, usage: object = _VALID_SKU_USAGE) -> dict[s
 
 
 def _parallel_records(response: object) -> object:
-    usage = response.usage  # type: ignore[union-attr]
+    usage = response.usage
     if usage is not None:
         return usage.metadata.get("parse_errors")
-    gap = response.usage_gap  # type: ignore[union-attr]
+    gap = response.usage_gap
     assert gap is not None
     return gap.get("parse_errors")
 

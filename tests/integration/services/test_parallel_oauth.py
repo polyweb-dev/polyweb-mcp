@@ -86,7 +86,7 @@ def _configured_auth(auth_secret):
 
 
 @pytest_asyncio.fixture
-async def repository(tmp_path: Path):  # type: ignore[no-untyped-def]
+async def repository(tmp_path: Path):
     path = tmp_path / "parallel-oauth.db"
     repo = await SQLiteRepository.open(path)
     try:
@@ -212,14 +212,14 @@ def test_balance_payload_rejects_fractional_bool_and_negative_cents() -> None:
     with pytest.raises(ValidationError):
         BalancePayload(
             org_id="stub-org-1",
-            credit_balance_cents=12.5,  # type: ignore[arg-type]
+            credit_balance_cents=12.5,
             pending_debit_balance_cents=0,
             will_invoice=False,
         )
     with pytest.raises(ValidationError):
         BalancePayload(
             org_id="stub-org-1",
-            credit_balance_cents=True,  # type: ignore[arg-type]
+            credit_balance_cents=True,
             pending_debit_balance_cents=0,
             will_invoice=False,
         )
@@ -233,7 +233,7 @@ def test_balance_payload_rejects_fractional_bool_and_negative_cents() -> None:
     with pytest.raises(ValidationError):
         BalancePayload(
             org_id="stub-org-1",
-            credit_balance_cents=-5.0,  # type: ignore[arg-type]
+            credit_balance_cents=-5.0,
             pending_debit_balance_cents=0,
             will_invoice=False,
         )
@@ -244,8 +244,8 @@ def test_balance_payload_accepts_integral_float_cents_exactly() -> None:
 
     payload = BalancePayload(
         org_id="stub-org-1",
-        credit_balance_cents=1250.0,  # type: ignore[arg-type]
-        pending_debit_balance_cents=250.0,  # type: ignore[arg-type]
+        credit_balance_cents=1250.0,
+        pending_debit_balance_cents=250.0,
         will_invoice=False,
     )
     assert payload.credit_balance_cents == 1250

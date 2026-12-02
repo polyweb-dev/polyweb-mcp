@@ -608,7 +608,7 @@ async def test_mcp_rejections_leave_no_side_effects(
     ]
     for raw, call_args, message in cases:
         with pytest.raises(ToolError, match=message):
-            await server_for(raw).call_tool(tool, call_args)  # type: ignore[attr-defined]
+            await server_for(raw).call_tool(tool, call_args)
 
     assert adapter.search_calls == 0
     assert adapter.fetch_calls == 0

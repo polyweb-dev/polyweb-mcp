@@ -49,7 +49,7 @@ ENV UV_LINK_MODE=copy
 ENV PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring
 
 # Dependency layer first for optimal Docker layer caching.
-# --no-dev: production image skips pytest/behave/mypy/ruff (dev group).
+# --no-dev: production image skips pytest/behave/ty/ruff (dev group).
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,id=uv-cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-project

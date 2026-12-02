@@ -3,7 +3,7 @@
 from typing import Any
 from uuid import UUID
 
-from behave import given, then, when  # type: ignore[import-untyped]
+from behave import given, then, when
 
 import polyweb.services.execution as execution
 from tests.bdd.features.steps.control_steps import (

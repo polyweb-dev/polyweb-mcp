@@ -121,7 +121,7 @@ class _SearchAdapter(ProviderAdapter):
 
 
 @pytest_asyncio.fixture
-async def repo(tmp_path):  # type: ignore[no-untyped-def]
+async def repo(tmp_path):
     repository = await SQLiteRepository.open(tmp_path / "degenerate-quota.db")
     yield repository
     await repository.close()

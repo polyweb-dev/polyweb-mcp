@@ -95,7 +95,7 @@ def test_parser_never_echoes_raw_text() -> None:
         _parser().parse_args(["create-admin", "--email"])
 
 
-def test_selected_database_requires_an_existing_file(tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_selected_database_requires_an_existing_file(tmp_path) -> None:
     missing = tmp_path / "absent.db"
 
     with pytest.raises(CliError, match="database file not found"):
@@ -189,7 +189,7 @@ def test_report_role_failure_prints_agent_fallback_to_stdout(
 def test_main_returns_the_run_status_as_system_exit(monkeypatch: pytest.MonkeyPatch) -> None:
     import polyweb.cli.users as users_module
 
-    async def _fake_run(arguments=None):  # type: ignore[no-untyped-def]
+    async def _fake_run(arguments=None):
         assert arguments == ["create-admin", "--email", "ops@example.com"]
         return 3
 

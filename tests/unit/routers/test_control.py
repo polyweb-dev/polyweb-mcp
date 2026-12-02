@@ -42,7 +42,7 @@ def _clean_caches() -> Any:
 
 
 @pytest_asyncio.fixture
-async def repo(tmp_path):  # type: ignore[no-untyped-def]
+async def repo(tmp_path):
     """Open an isolated temp-file repository and close it after the case."""
 
     repository = await SQLiteRepository.open(tmp_path / "control-unit.db")
@@ -91,7 +91,7 @@ async def test_config_and_policy_cache_hits(
 
 async def test_cache_clear_scopes(
     repo: SQLiteRepository, monkeypatch: pytest.MonkeyPatch, tmp_path
-) -> None:  # type: ignore[no-untyped-def]
+) -> None:
     """Provider-specific, repository-wide, and global clears evict correctly."""
 
     await effective_config_for_name(repo, "tavily")
@@ -140,7 +140,7 @@ async def test_cache_clear_scopes(
         await other.close()
 
 
-async def test_cache_identity_reuse_after_clear(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+async def test_cache_identity_reuse_after_clear(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """A replacement repository reads its own values after lifecycle clear."""
 
     repo_a = await SQLiteRepository.open(tmp_path / "control-unit-a.db")
@@ -193,7 +193,7 @@ async def test_cache_result_mutation_isolated(repo: SQLiteRepository) -> None:
     persisted_priority = config.priority
 
     with pytest.raises(ValidationError):
-        config.priority = 1  # type: ignore[misc]
+        config.priority = 1
 
     reread = await effective_config_for_name(repo, "tavily")
 

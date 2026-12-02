@@ -193,7 +193,7 @@ async def test_usage_reports_ledger_counters(
     )
     store.charge(
         store.resolve("tavily", tavily_headers["Authorization"][7:]), "extract.advanced", Decimal(5)
-    )  # type: ignore[arg-type]
+    )
 
     usage = (await client.get("/usage", headers=tavily_headers)).json()
 
@@ -392,7 +392,7 @@ async def test_logged_response_can_become_a_fixture(
     )
     second = (await client.post("/search", json=_SEARCH, headers=tavily_headers)).json()
     assert second["results"] == first["results"][:1]
-    assert json.loads(store.log_entry(entry.id).response_body or "{}")["query"] == "polyweb test"  # type: ignore[union-attr]
+    assert json.loads(store.log_entry(entry.id).response_body or "{}")["query"] == "polyweb test"
 
 
 class _Clock:
@@ -405,7 +405,7 @@ class _Clock:
 
 def _freeze(store: MockStore, now: datetime) -> _Clock:
     clock = _Clock(now)
-    store.now = clock  # type: ignore[method-assign]
+    store.now = clock
     return clock
 
 
@@ -523,7 +523,7 @@ async def test_key_credit_limit_is_432_and_spares_other_keys(
         "tavily", plugin.key_format, label="capped", credit_limit=Decimal(200)
     )
     headers = {**TAVILY, "Authorization": f"Bearer {capped.key}"}
-    store.charge(store.resolve("tavily", capped.key), "search.basic", Decimal(199))  # type: ignore[arg-type]
+    store.charge(store.resolve("tavily", capped.key), "search.basic", Decimal(199))
 
     advanced = {**_SEARCH, "search_depth": "advanced"}
     refused = await client.post("/search", json=advanced, headers=headers)
@@ -540,7 +540,7 @@ async def test_key_credit_limit_is_432_and_spares_other_keys(
 async def test_keyless_daily_cap_waits_until_the_window_frees(
     client: httpx.AsyncClient, store: MockStore
 ) -> None:
-    assert store.keyless("tavily").per_day == 500  # type: ignore[union-attr]
+    assert store.keyless("tavily").per_day == 500
     _freeze(store, datetime(2026, 11, 19, 23, 46, 16, tzinfo=UTC))
     keyless = {**TAVILY, "X-Tavily-Access-Mode": "keyless"}
     store.set_keyless("tavily", per_day=0)

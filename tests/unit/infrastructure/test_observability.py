@@ -353,7 +353,7 @@ def test_error_type_of_prefers_provider_code() -> None:
     assert error_type_of(ValueError("bad")) == "ValueError"
 
 
-def test_build_span_processors_selects_database_or_none(tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_build_span_processors_selects_database_or_none(tmp_path) -> None:
     database_settings = Settings(otel_processor="database")
     none_settings = Settings(otel_processor="none")
 
@@ -361,7 +361,7 @@ def test_build_span_processors_selects_database_or_none(tmp_path) -> None:  # ty
     assert build_span_processors(none_settings, tmp_path / "traces.db") == []
 
 
-def test_build_observability_noop_cases(tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_build_observability_noop_cases(tmp_path) -> None:
     assert build_observability(Settings(otel_processor="database"), database=None) is (
         NO_OP_OBSERVABILITY
     )
@@ -371,7 +371,7 @@ def test_build_observability_noop_cases(tmp_path) -> None:  # type: ignore[no-un
 
 
 def test_build_observability_database_runtime_has_no_trace_outside_spans(
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     runtime = build_observability(
         Settings(otel_processor="database"), database=tmp_path / "traces.db"

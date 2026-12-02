@@ -577,16 +577,16 @@ def test_support_map_matches_adapter_capabilities() -> None:
 @pytest.mark.parametrize("bad", [True, False, 1.5, "7", -1, 8, None])
 def test_strict_masks_reject_non_integer_or_out_of_range(bad: object) -> None:
     with pytest.raises(ValidationError):
-        ProviderConfig(enable_mask=bad)  # type: ignore[arg-type]
+        ProviderConfig(enable_mask=bad)
     with pytest.raises(ValidationError):
-        ProviderConfig(support_mask=bad)  # type: ignore[arg-type]
+        ProviderConfig(support_mask=bad)
     with pytest.raises(ValidationError):
-        ProviderConfigUpdate(enable_mask=bad)  # type: ignore[arg-type]
+        ProviderConfigUpdate(enable_mask=bad)
 
 
 def test_update_rejects_support_mask_and_mixed_access_choice() -> None:
     with pytest.raises(ValidationError):
-        ProviderConfigUpdate(support_mask=7)  # type: ignore[call-arg]
+        ProviderConfigUpdate(support_mask=7)
     with pytest.raises(ValidationError):
         ProviderConfigUpdate(enable_mask=7, enabled=True)
     with pytest.raises(ValidationError):
@@ -594,9 +594,9 @@ def test_update_rejects_support_mask_and_mixed_access_choice() -> None:
     with pytest.raises(ValidationError):
         ProviderConfigUpdate(enable_mask=7, fetch_enabled=False)
     with pytest.raises(ValidationError):
-        ProviderConfigUpdate(enabled=None)  # type: ignore[arg-type]
+        ProviderConfigUpdate(enabled=None)
     with pytest.raises(ValidationError):
-        ProviderConfigUpdate(search_enabled=None)  # type: ignore[arg-type]
+        ProviderConfigUpdate(search_enabled=None)
 
 
 def test_global_toggle_preserves_tool_bits() -> None:
@@ -682,9 +682,9 @@ def test_provider_config_records_are_frozen() -> None:
     record = ProviderConfig()
 
     with pytest.raises(ValidationError):
-        record.enable_mask = 0  # type: ignore[misc]
+        record.enable_mask = 0
     with pytest.raises(ValidationError):
-        record.support_mask = 0  # type: ignore[misc]
+        record.support_mask = 0
 
 
 # Tavily non-secret configuration (PLAN 2): explicit key environment and
@@ -703,7 +703,7 @@ def test_tavily_key_environment_accepts_dev_and_prod() -> None:
 
 def test_tavily_key_environment_rejects_unknown() -> None:
     with pytest.raises(ValidationError):
-        ProviderConfig(tavily_key_environment="staging")  # type: ignore[arg-type]
+        ProviderConfig(tavily_key_environment="staging")
 
 
 def test_tavily_paygo_flag_round_trips() -> None:

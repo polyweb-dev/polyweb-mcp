@@ -147,7 +147,7 @@ def test_principals_and_context_deep_immutability() -> None:
 
     # Nested principal immutability through context
     with pytest.raises(ValidationError):
-        context.principal.user_id = uuid4()  # type: ignore[union-attr]
+        context.principal.user_id = uuid4()
 
 
 def test_token_principal_project_mismatch_rejected() -> None:
@@ -969,14 +969,14 @@ def test_target_user_strictly_forbids_role_and_account_type_fields() -> None:
         UserAccountCreate(
             email="test@example.com",
             hashed_password="hash",
-            role="admin",  # type: ignore[call-arg]
+            role="admin",
         )
 
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         UserAccountCreate(
             email="test@example.com",
             hashed_password="hash",
-            is_superuser=True,  # type: ignore[call-arg]
+            is_superuser=True,
         )
 
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
@@ -984,7 +984,7 @@ def test_target_user_strictly_forbids_role_and_account_type_fields() -> None:
             id=uuid4(),
             email="test@example.com",
             auth_provider=AuthProvider.LOCAL,
-            role="developer",  # type: ignore[call-arg]
+            role="developer",
         )
 
 

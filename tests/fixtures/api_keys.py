@@ -217,10 +217,7 @@ async def audit_rows(
     async with repository.session() as session:
         rows = (await session.execute(statement)).scalars().all()
         return [
-            {
-                column.name: getattr(row, column.key)
-                for column in table.__table__.columns  # type: ignore[attr-defined]
-            }
+            {column.name: getattr(row, column.key) for column in table.__table__.columns}
             | {"detail_json": json.loads(row.detail)}
             for row in rows
         ]

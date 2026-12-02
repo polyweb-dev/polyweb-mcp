@@ -380,7 +380,7 @@ async def test_gap_atomic_project_creation_rollback_on_actual_write_failure(
                         "Simulated SQLite write/disk failure during membership flush"
                     )
 
-            session.flush = failing_flush  # type: ignore[method-assign]
+            session.flush = failing_flush
             project_repo = ProjectRepository(session)
             with pytest.raises(RuntimeError, match="Simulated SQLite write/disk failure"):
                 await project_repo.create_project_with_admin(

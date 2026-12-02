@@ -386,7 +386,7 @@ class AuthorityWorld:
     def submit(self, label: str, *tags: str, **request_overrides: Any) -> list[asyncio.Task[Any]]:
         """Start one search per tag (one auto-generated tag, when not given)."""
         project = self.projects[label]
-        tags = tags or (None,)  # type: ignore[assignment]
+        tags = tags or (None,)
         tasks: list[asyncio.Task[Any]] = []
         for tag in tags:
             tasks.append(

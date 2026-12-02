@@ -28,7 +28,7 @@ def _crypto():
     return require_cryptography()
 
 
-def _load(crypto, monkeypatch, tmp_path, *, passphrase=None):  # type: ignore[no-untyped-def]
+def _load(crypto, monkeypatch, tmp_path, *, passphrase=None):
     if passphrase is not None:
         monkeypatch.setenv("POLYWEB_ENCRYPTION_KEY", passphrase)
     else:
@@ -46,7 +46,7 @@ def test_master_key_env_var_name() -> None:
 
 def test_passphrase_derives_32_byte_key_via_kdf_not_raw(  # AC-1
     monkeypatch,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto = _crypto()
     master = _load(crypto, monkeypatch, tmp_path, passphrase=SENTINEL_PASSPHRASE)
@@ -62,7 +62,7 @@ def test_passphrase_derives_32_byte_key_via_kdf_not_raw(  # AC-1
 
 def test_passphrase_mode_decrypts_across_reloads_without_key_file(  # AC-1
     monkeypatch,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto = _crypto()
     key_file = tmp_path / ".secret_key"
@@ -82,7 +82,7 @@ def test_passphrase_mode_decrypts_across_reloads_without_key_file(  # AC-1
 
 def test_master_key_repr_and_errors_reveal_nothing(  # AC-1/AC-5
     monkeypatch,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto = _crypto()
     master = _load(crypto, monkeypatch, tmp_path, passphrase=SENTINEL_PASSPHRASE)
@@ -104,7 +104,7 @@ def test_default_key_file_is_local_dev_not_docker_data() -> None:
 
 def test_auto_generate_creates_strict_perm_key_file_despite_umask(  # AC-2
     monkeypatch,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto = _crypto()
     previous_umask = os.umask(0o022)
@@ -125,7 +125,7 @@ def test_auto_generate_creates_strict_perm_key_file_despite_umask(  # AC-2
 
 def test_second_startup_reuses_key_file_unchanged(  # AC-2
     monkeypatch,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto = _crypto()
     key_file = tmp_path / ".secret_key"
@@ -140,7 +140,7 @@ def test_second_startup_reuses_key_file_unchanged(  # AC-2
 
 def test_two_installations_generate_distinct_keys(  # AC-2
     monkeypatch,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto = _crypto()
     first_dir = tmp_path / "a"
@@ -157,7 +157,7 @@ def test_two_installations_generate_distinct_keys(  # AC-2
 
 def test_corrupt_key_file_fails_closed_without_regeneration(  # AC-9
     monkeypatch,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto = _crypto()
     key_file = tmp_path / ".secret_key"
@@ -176,7 +176,7 @@ def test_corrupt_key_file_fails_closed_without_regeneration(  # AC-9
 
 def test_codec_round_trip_returns_secret_str(  # AC-3
     monkeypatch,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto = _crypto()
     master = _load(crypto, monkeypatch, tmp_path, passphrase=SENTINEL_PASSPHRASE)
@@ -192,7 +192,7 @@ def test_codec_round_trip_returns_secret_str(  # AC-3
 
 def test_envelopes_are_opaque_and_nondeterministic(  # AC-5
     monkeypatch,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto = _crypto()
     master = _load(crypto, monkeypatch, tmp_path, passphrase=SENTINEL_PASSPHRASE)
@@ -213,7 +213,7 @@ def test_envelopes_are_opaque_and_nondeterministic(  # AC-5
 
 def test_wrong_passphrase_cannot_decrypt_and_error_is_redacted(  # AC-4
     monkeypatch,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     crypto = _crypto()
     right_dir = tmp_path / "right"
@@ -239,7 +239,7 @@ def test_wrong_passphrase_cannot_decrypt_and_error_is_redacted(  # AC-4
 def test_corrupt_envelopes_raise_redacted_error(  # AC-4/AC-5
     monkeypatch,
     tmp_path,
-    corrupt: str,  # type: ignore[no-untyped-def]
+    corrupt: str,
 ) -> None:
     crypto = _crypto()
     master = _load(crypto, monkeypatch, tmp_path, passphrase=SENTINEL_PASSPHRASE)
@@ -260,7 +260,7 @@ def test_secret_decrypt_error_is_an_exception() -> None:
 
 def test_explicit_passphrase_env_param_wins_over_process_env(
     monkeypatch,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     """AC-3: explicit passphrase_env beats POLYWEB_ENCRYPTION_KEY."""
 
@@ -284,7 +284,7 @@ def test_explicit_passphrase_env_param_wins_over_process_env(
 
 def test_settings_encryption_key_file_overrides_default(
     monkeypatch,
-    tmp_path,  # type: ignore[no-untyped-def]
+    tmp_path,
 ) -> None:
     """AC-3: Settings.encryption_key_file overrides DEFAULT_KEY_FILE (/data mount)."""
 
@@ -420,7 +420,7 @@ def test_empty_context_rejected() -> None:
         codec.decrypt(codec.encrypt("x", context=_CTX), context="")
 
 
-def test_load_retired_master_keys(tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_load_retired_master_keys(tmp_path) -> None:
     crypto = _crypto()
     missing = tmp_path / "missing.key"
     with pytest.raises(OSError):

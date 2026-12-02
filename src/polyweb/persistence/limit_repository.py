@@ -2952,7 +2952,7 @@ def _admission_from_row(row: LimitAdmissionRow) -> LimitAdmission:
         pool_id=row.pool_id,
         reserved_crd=_decimal(row.reserved_crd_text) or Decimal("0"),
         reserved_native=_decimal(row.reserved_native_text),
-        state=row.state,  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+        state=row.state,  # ty: ignore[invalid-argument-type]
         created_at=created,
         expires_at=_instant(row.expires_at) or created,
         rate_reservations=_load_reservations(row.rate_reservations_json),

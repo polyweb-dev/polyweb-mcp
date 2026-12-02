@@ -177,7 +177,7 @@ async def test_stale_generation_discarded(repository) -> None:
     )
 
 
-async def _scoped_identity(repository, *, pooled: bool = False) -> str:  # type: ignore[no-untyped-def]
+async def _scoped_identity(repository, *, pooled: bool = False) -> str:
     user = await seed_execution_user(repository, "limits-test")
     async with repository.session() as session:
         credential = await CredentialRepository(session).insert_credential(
@@ -211,9 +211,7 @@ async def _scoped_identity(repository, *, pooled: bool = False) -> str:  # type:
     return scope
 
 
-async def _scoped_observation(  # type: ignore[no-untyped-def]
-    repository, scope: str, remaining: str, allowance: str | None
-):
+async def _scoped_observation(repository, scope: str, remaining: str, allowance: str | None):
     """Store one credential-scoped funds observation of the synthetic pool."""
 
     from polyweb.models.provider_limits import NativePool
@@ -241,7 +239,7 @@ async def _scoped_observation(  # type: ignore[no-untyped-def]
     )
 
 
-async def _synth_limits(repository) -> ProviderLimitsService:  # type: ignore[no-untyped-def]
+async def _synth_limits(repository) -> ProviderLimitsService:
     svc = ProviderLimitsService(
         repository.limits,
         records=[_record()],
@@ -369,7 +367,7 @@ async def test_rate_progress_hour_day_only(repository) -> None:
 # --- Tavily durable cadence (PLAN 4.3): 60s floor, atomic claims -------------
 
 
-def _tavily_records():  # type: ignore[no-untyped-def]
+def _tavily_records():
     from polyweb.configuration.provider_limits import provider_limit_defaults
 
     return [r for r in provider_limit_defaults() if r.provider == "tavily"]
@@ -396,7 +394,7 @@ class _TavilyVendorAdapter:
         )
 
 
-def _tavily_sync(repository, adapter, owner: str = "owner-a", clock=FIXED_AT):  # type: ignore[no-untyped-def]
+def _tavily_sync(repository, adapter, owner: str = "owner-a", clock=FIXED_AT):
     svc = ProviderLimitsService(
         repository.limits,
         records=_tavily_records(),

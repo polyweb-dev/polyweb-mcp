@@ -42,7 +42,7 @@ class AsyncVaultDouble:
         self.values.pop(name, None)
 
 
-async def _resolve(resolver: ProviderSecretResolver, provider: ProviderName):  # type: ignore[no-untyped-def]
+async def _resolve(resolver: ProviderSecretResolver, provider: ProviderName):
     aget = getattr(resolver, "aget", None)
     assert callable(aget), "RED (AC-1): ProviderSecretResolver must expose async aget"
     return await maybe_await(aget(provider))
@@ -93,7 +93,7 @@ async def test_vault_row_resolves_without_legacy_reads(
     monkeypatch.delenv(PROVIDER_ENV_VARS[ProviderName.EXA], raising=False)
     vault = AsyncVaultDouble()
     await vault.set(ProviderName.EXA.value, _VAULT_SENTINEL)
-    resolver = ProviderSecretResolver(encrypted_store=vault)  # type: ignore[arg-type]
+    resolver = ProviderSecretResolver(encrypted_store=vault)
 
     secret = await _resolve(resolver, ProviderName.EXA)
 
@@ -109,7 +109,7 @@ async def test_process_environment_key_is_ignored_at_runtime(
     monkeypatch.setenv(PROVIDER_ENV_VARS[ProviderName.EXA], "env-value-that-must-not-win")
     vault = AsyncVaultDouble()
     await vault.set(ProviderName.EXA.value, _VAULT_SENTINEL)
-    resolver = ProviderSecretResolver(encrypted_store=vault)  # type: ignore[arg-type]
+    resolver = ProviderSecretResolver(encrypted_store=vault)
 
     secret = await _resolve(resolver, ProviderName.EXA)
 
@@ -123,7 +123,7 @@ async def test_process_environment_key_alone_resolves_none(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(PROVIDER_ENV_VARS[ProviderName.TAVILY], "env-value-that-must-not-win")
-    resolver = ProviderSecretResolver(encrypted_store=AsyncVaultDouble())  # type: ignore[arg-type]
+    resolver = ProviderSecretResolver(encrypted_store=AsyncVaultDouble())
 
     assert await _resolve(resolver, ProviderName.TAVILY) is None
 
@@ -140,7 +140,7 @@ async def test_dotenv_file_is_ignored_at_runtime(
     monkeypatch.delenv(PROVIDER_ENV_VARS[ProviderName.TAVILY], raising=False)
     vault = AsyncVaultDouble()
     await vault.set(ProviderName.TAVILY.value, _VAULT_SENTINEL)
-    resolver = ProviderSecretResolver(encrypted_store=vault)  # type: ignore[arg-type]
+    resolver = ProviderSecretResolver(encrypted_store=vault)
 
     secret = await _resolve(resolver, ProviderName.TAVILY)
 
@@ -154,14 +154,14 @@ async def test_missing_everywhere_resolves_none(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv(PROVIDER_ENV_VARS[ProviderName.FIRECRAWL], raising=False)
-    resolver = ProviderSecretResolver(encrypted_store=AsyncVaultDouble())  # type: ignore[arg-type]
+    resolver = ProviderSecretResolver(encrypted_store=AsyncVaultDouble())
 
     assert await _resolve(resolver, ProviderName.FIRECRAWL) is None
 
 
 @pytest.mark.asyncio
 async def test_unbound_resolver_resolves_none_and_fails_writes_closed() -> None:
-    resolver = ProviderSecretResolver(encrypted_store=None)  # type: ignore[arg-type]
+    resolver = ProviderSecretResolver(encrypted_store=None)
 
     assert await _resolve(resolver, ProviderName.BRAVE) is None
     with pytest.raises(RuntimeError):
@@ -177,7 +177,7 @@ async def test_vault_write_and_delete_round_trip(
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv(PROVIDER_ENV_VARS[ProviderName.BRAVE], raising=False)
     vault = AsyncVaultDouble()
-    resolver = ProviderSecretResolver(encrypted_store=vault)  # type: ignore[arg-type]
+    resolver = ProviderSecretResolver(encrypted_store=vault)
 
     await maybe_await(resolver.set(ProviderName.BRAVE, "brave-secret"))
     secret = await _resolve(resolver, ProviderName.BRAVE)
@@ -192,7 +192,7 @@ async def test_vault_write_and_delete_round_trip(
 
 @pytest.mark.asyncio
 async def test_vault_set_rejects_empty_value() -> None:
-    resolver = ProviderSecretResolver(encrypted_store=AsyncVaultDouble())  # type: ignore[arg-type]
+    resolver = ProviderSecretResolver(encrypted_store=AsyncVaultDouble())
 
     with pytest.raises(ValueError):
         await maybe_await(resolver.set(ProviderName.BRAVE, ""))

@@ -165,10 +165,10 @@ async def test_pool_crud_copy_lookup_and_unassign(tmp_path: Path) -> None:
         changed = await repo.update(pool.id, values.model_copy(update={"rate_limit": 50}))
         assert changed is not None and changed.rate_limit == 50 and changed.version == 2
         assert await repo.unassign_owner_pools(project, first) == [pool.id]
-        assert (await repo.get(pool.id)).project_id is None  # type: ignore[union-attr]
+        assert (await repo.get(pool.id)).project_id is None
         assigned = await repo.assign(pool.id, project)
         assert assigned is not None and assigned.project_id == project
-        assert (await repo.unassign(pool.id)).project_id is None  # type: ignore[union-attr]
+        assert (await repo.unassign(pool.id)).project_id is None
         assert await repo.delete(pool.id)
         assert not await repo.delete(pool.id)
 

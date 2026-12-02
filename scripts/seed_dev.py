@@ -356,8 +356,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if mock
             else read_provider_keys(args.env_file)
         )
-        # BaseSettings accepts _env_file; the Pydantic MyPy plugin omits it.
-        settings = Settings(_env_file=env_file)  # type: ignore[call-arg]
+        settings = Settings(_env_file=env_file)
         projects = asyncio.run(seed_database(database, settings, keys, password, mock=mock))
     except (FileExistsError, ValueError) as error:
         # Validation exceptions can include input; only print our own safe path errors.

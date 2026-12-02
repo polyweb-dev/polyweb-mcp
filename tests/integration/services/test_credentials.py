@@ -621,7 +621,7 @@ async def test_ac5_delete_tombstones_slots_grants_and_label_reuse(
 
 
 @pytest.mark.asyncio
-async def test_ac5_no_secret_output_in_logs_or_dtos(tmp_path: Path, caplog) -> None:  # type: ignore[no-untyped-def]
+async def test_ac5_no_secret_output_in_logs_or_dtos(tmp_path: Path, caplog) -> None:
     """AC5: no log line, repr, or DTO ever carries secret material."""
 
     boot = await bootstrap_fresh_alpha(tmp_path / "p08-ac5-noleak.db")

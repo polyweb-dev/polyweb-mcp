@@ -2303,7 +2303,7 @@ async def test_402_preserved_despite_positive_cached_balance() -> None:
         display_unit="Credits",
     )
     sdk = adapter._sdk
-    sdk.search_error = _http_status_error(402)  # type: ignore[union-attr]
+    sdk.search_error = _http_status_error(402)
 
     with pytest.raises(ProviderOperationError) as excinfo:
         await adapter.search(
@@ -2458,7 +2458,7 @@ async def test_quota_after_success_consecutive_calls_project_from_fresh_cache() 
     )
     adapter._owned_http = _FakeOwnedHTTP(httpx.Response(200, json=_usage_payload()))
     sdk = adapter._sdk
-    sdk.search_response = _search_payload(usage={"credits": 2})  # type: ignore[union-attr]
+    sdk.search_response = _search_payload(usage={"credits": 2})
 
     first = await adapter.search(
         SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="one")
@@ -2492,7 +2492,7 @@ async def test_usage_snapshot_after_terminal_clamps_positive_to_zero() -> None:
         _FakeClient(), sdk_client=_FakeSDK(), api_key=SecretStr("tvly-terminal-poll")
     )
     sdk = adapter._sdk
-    sdk.search_error = _http_status_error(402)  # type: ignore[union-attr]
+    sdk.search_error = _http_status_error(402)
 
     with pytest.raises(ProviderOperationError):
         await adapter.search(
@@ -2603,7 +2603,7 @@ async def test_usage_snapshot_after_terminal_without_new_funds_stays_clamped() -
     assert adapter._terminal_402 is True
 
 
-async def _poll_report(adapter: TavilyAdapter, plan_usage: int, plan_limit: int):  # type: ignore[no-untyped-def]
+async def _poll_report(adapter: TavilyAdapter, plan_usage: int, plan_limit: int):
     """Answer one fresh usage poll with the given account figures."""
     from datetime import UTC, datetime
 
@@ -2629,7 +2629,7 @@ async def _terminal_after_report_and_debit(key: str) -> TavilyAdapter:
     adapter = TavilyAdapter(_FakeClient(), sdk_client=_FakeSDK(), api_key=SecretStr(key))
     reported = await _poll_report(adapter, 960, 1000)
     assert reported is not None and reported.remaining == Decimal("40")
-    adapter._sdk.search_response = _search_payload(usage={"credits": 1})  # type: ignore[union-attr]
+    adapter._sdk.search_response = _search_payload(usage={"credits": 1})
     response = await adapter.search(
         SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="spend")
     )

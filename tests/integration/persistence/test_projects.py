@@ -173,9 +173,7 @@ async def test_foreign_key_integrity_and_cascade_restrict_rules(tmp_path: Path) 
         # 2. Deleting user who created project must fail (RESTRICT)
         async with repo.session() as session:
             with pytest.raises(IntegrityError):
-                await session.execute(
-                    delete(UserRow).where(UserRow.id == admin_user.id)  # type: ignore[arg-type]
-                )
+                await session.execute(delete(UserRow).where(UserRow.id == admin_user.id))
                 await session.commit()
             await session.rollback()
 

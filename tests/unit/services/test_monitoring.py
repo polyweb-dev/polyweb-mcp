@@ -49,7 +49,7 @@ class DuckProviderError:
 async def _settle_legacy(limits: SpyLimits, admission: FakeAdmission, exc: Exception) -> None:
     await _finalize_capacity_path(
         charger=None,
-        limits=limits,  # type: ignore[arg-type]
+        limits=limits,
         admission=admission,
         cancelled=False,
         failure=exc,
@@ -59,7 +59,7 @@ async def _settle_legacy(limits: SpyLimits, admission: FakeAdmission, exc: Excep
 
 
 async def _settle_native(limits: SpyLimits, admission: FakeAdmission, exc: Exception) -> None:
-    await _finalize_native_failure(limits, admission, exc, request=None)  # type: ignore[arg-type]
+    await _finalize_native_failure(limits, admission, exc, request=None)
 
 
 def _uncharged(charges: dict[str, Any]) -> bool:

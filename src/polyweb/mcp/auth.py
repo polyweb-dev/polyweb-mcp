@@ -86,7 +86,7 @@ def _transport_request(ctx: Any) -> Any | None:
 
 
 def tool_credential(
-    ctx: Context | None,  # type: ignore[type-arg]  # ty: ignore[missing-type-argument]
+    ctx: Context | None,  # ty: ignore[missing-type-argument]
     *,
     stdio_key: SecretStr | None,
 ) -> SecretStr | None:
@@ -125,7 +125,7 @@ async def require_mcp_api_key(
     return principal
 
 
-def guard_principal(ctx: Context | None) -> ProjectApiKeyPrincipal | None:  # type: ignore[type-arg]  # ty: ignore[missing-type-argument]
+def guard_principal(ctx: Context | None) -> ProjectApiKeyPrincipal | None:  # ty: ignore[missing-type-argument]
     """Return the key principal the guard verified for this call's own HTTP request.
 
     Only the ASGI scope of the HTTP request that carried this tool call counts;
@@ -141,7 +141,7 @@ def guard_principal(ctx: Context | None) -> ProjectApiKeyPrincipal | None:  # ty
 
 
 async def resolve_tool_principal(
-    ctx: Context | None,  # type: ignore[type-arg]  # ty: ignore[missing-type-argument]
+    ctx: Context | None,  # ty: ignore[missing-type-argument]
     *,
     stdio_key: SecretStr | None,
     repository: SQLiteRepository | None,

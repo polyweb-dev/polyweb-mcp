@@ -5,7 +5,7 @@ description: Use when adding or changing Behave scenarios or step definitions un
 
 # Backend BDD (Behave)
 
-When to write BDD is in `AGENTS.md`; running `api-bdd` / `api-latency` / `provider-mock` on CI is in `.agents/skills/woodpecker-ci`. Step modules are under `ruff`/`mypy` like other tests. This skill covers the Behave harness quirks.
+When to write BDD is in `AGENTS.md`; running `api-bdd` / `api-latency` / `provider-mock` on CI is in `.agents/skills/woodpecker-ci`. Ruff checks step modules like other tests. ty checks production source and the selected CI scripts. This skill covers the Behave harness quirks.
 
 ## Layout
 
@@ -37,14 +37,14 @@ uv run --no-sync behave --no-capture ...                              # show pri
 
 ```python
 from typing import Any
-from behave import given, when, then  # type: ignore[import-untyped]
+from behave import given, when, then
 
 @when('I submit a search request for "{query}" with limit {limit:d}')
 def step_submit_search(context: Any, query: str, limit: int) -> None:
     context.response = context.loop.run_until_complete(context.engine.search(query=query, limit=limit))
 ```
 
-- `behave` has no type stubs: keep the `# type: ignore[import-untyped]` on the import, type `context` as `Any`, and annotate the parsed arguments.
+- Type `context` as `Any` and annotate the parsed arguments. Step modules remain outside the ty scope.
 - Patterns use `parse`: `{n:d}` int, `{x:f}` float, `{w:w}` one word, `{s}` any text. A bare `{x}` stays a `str`, so convert it yourself (for example `Decimal(x)`).
 - The step registry is **global across all step modules**, and `@given`/`@when`/`@then` share one namespace per text. Two modules with the same or overlapping pattern raise `AmbiguousStep` at load time and every feature fails. Search `steps/` before you add a generic phrase.
 - An unquoted `{s}` can match more text than you expect, so one pattern can shadow a longer step. Put quotes around string parameters: `"{name}"`.

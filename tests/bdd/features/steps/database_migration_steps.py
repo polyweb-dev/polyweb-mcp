@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from behave import given, then, when  # type: ignore[import-untyped]
+from behave import given, then, when
 
 from polyweb.persistence.database_migrations import (
     DatabaseResetRequired,

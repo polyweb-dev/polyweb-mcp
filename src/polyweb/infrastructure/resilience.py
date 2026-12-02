@@ -66,7 +66,7 @@ def install_dispatch_observer(observer: DispatchObserver | None) -> object:
 def reset_dispatch_observer(token: object) -> None:
     """Restore the previous observer token."""
 
-    _DISPATCH_OBSERVER.reset(token)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+    _DISPATCH_OBSERVER.reset(token)  # ty: ignore[invalid-argument-type]
 
 
 class RetryBudget:
@@ -106,7 +106,7 @@ def set_retry_budget(budget: RetryBudget | None) -> object:
 def reset_retry_budget(token: object) -> None:
     """Restore the previous retry budget binding."""
 
-    _LOGICAL_RETRY_BUDGET.reset(token)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+    _LOGICAL_RETRY_BUDGET.reset(token)  # ty: ignore[invalid-argument-type]
 
 
 def consume_retry_budget() -> bool:

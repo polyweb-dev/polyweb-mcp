@@ -35,7 +35,6 @@ polyweb-secrets = "polyweb.cli.secrets:main"
 dev = [
     "behave>=1.3.3",
     "coverage>=7.15.4,<8",
-    "mypy>=1.10,<2.0",
     "pyinstrument>=5.1.3,<6",
     "pytest>=8.2,<9.0",
     "pytest-asyncio>=0.23,<2.0",
@@ -115,13 +114,6 @@ paths = ["tests/bdd/features"]
 # with --tags (e.g. --tags="@live and @latency"), which replaces this default.
 default_tags = ["not @live"]
 
-[tool.mypy]
-python_version = "3.12"
-strict = true
-packages = ["polyweb"]
-mypy_path = ["src"]
-
-# Keep mypy available as a migration cross-check. ty is the primary CI checker.
 [tool.ty.environment]
 python-version = "3.12"
 

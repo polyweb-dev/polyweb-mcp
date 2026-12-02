@@ -288,7 +288,7 @@ async def test_binding_mutation_and_its_audit_roll_back_together(
     original = key_pools.record_system_event
 
     async def audit_then_fail(*args: object, **kwargs: object) -> None:
-        await original(*args, **kwargs)  # type: ignore[arg-type]
+        await original(*args, **kwargs)
         raise RuntimeError("fail after the audit append")
 
     monkeypatch.setattr(key_pools, "record_system_event", audit_then_fail)

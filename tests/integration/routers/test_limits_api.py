@@ -220,7 +220,7 @@ async def test_sync_polls_system_credential_and_dashboard_card_reports_funds(
 
     adapter = _FirecrawlUsageAdapter()
 
-    def factory(client, api_key=None):  # type: ignore[no-untyped-def]
+    def factory(client, api_key=None):
         del client
         assert api_key is not None and api_key.get_secret_value() == "system-usage-key"
         return adapter

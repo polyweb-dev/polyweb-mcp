@@ -72,7 +72,7 @@ class _RecordingVerifier:
         raw = credential.get_secret_value() if isinstance(credential, SecretStr) else credential
         type(self).seen.append(str(raw))
         if type(self).error is not None:
-            raise type(self).error  # type: ignore[misc]
+            raise type(self).error
         return type(self).answer
 
 
@@ -100,7 +100,7 @@ async def test_verifier_returns_account_identity_for_live_token(
     principal = _principal()
     verifier.answer = principal
 
-    result = await require_mcp_api_key(object(), SecretStr(_STDIO_KEY))  # type: ignore[arg-type]
+    result = await require_mcp_api_key(object(), SecretStr(_STDIO_KEY))
 
     assert result == principal
     assert verifier.seen == [_STDIO_KEY]
@@ -110,7 +110,7 @@ async def test_verifier_returns_none_for_dead_token(verifier: type[_RecordingVer
     verifier.answer = None
 
     with pytest.raises(McpAuthenticationError, match=MCP_AUTH_ERROR):
-        await require_mcp_api_key(object(), SecretStr(_STDIO_KEY))  # type: ignore[arg-type]
+        await require_mcp_api_key(object(), SecretStr(_STDIO_KEY))
 
 
 async def test_tool_call_without_any_credential_rejects(
@@ -120,7 +120,7 @@ async def test_tool_call_without_any_credential_rejects(
 
     assert tool_credential(_stdio_ctx(), stdio_key=None) is None
     with pytest.raises(McpAuthenticationError, match="authentication is required"):
-        await require_mcp_api_key(object(), None)  # type: ignore[arg-type]
+        await require_mcp_api_key(object(), None)
 
     assert verifier.seen == []
 
@@ -131,7 +131,7 @@ async def test_tool_call_with_bad_stdio_credential_rejects(
     credential = tool_credential(_stdio_ctx(), stdio_key=SecretStr("bad-token"))
 
     with pytest.raises(McpAuthenticationError, match=MCP_AUTH_ERROR):
-        await require_mcp_api_key(object(), credential)  # type: ignore[arg-type]
+        await require_mcp_api_key(object(), credential)
 
     assert verifier.seen == ["bad-token"]
 
@@ -143,7 +143,7 @@ async def test_tool_call_with_live_stdio_credential_serves(
     verifier.answer = principal
 
     credential = tool_credential(None, stdio_key=SecretStr(_STDIO_KEY))
-    result = await require_mcp_api_key(object(), credential)  # type: ignore[arg-type]
+    result = await require_mcp_api_key(object(), credential)
 
     assert result == principal
     assert verifier.seen == [_STDIO_KEY]
@@ -157,7 +157,7 @@ async def test_tool_call_with_matching_http_subject_serves(
     ctx = _http_ctx([(b"authorization", f"Bearer {_HTTP_KEY}".encode())])
 
     credential = tool_credential(ctx, stdio_key=SecretStr(_STDIO_KEY))
-    result = await require_mcp_api_key(object(), credential)  # type: ignore[arg-type]
+    result = await require_mcp_api_key(object(), credential)
 
     # The HTTP call uses its own header; the process key is never consulted.
     assert result == principal
@@ -190,7 +190,7 @@ async def test_optional_tool_identity_allows_anonymous_and_verifies_stdio_token(
     verifier.error = RuntimeError(f"storage failure {_STDIO_KEY}")
 
     with pytest.raises(McpAuthenticationError) as raised:
-        await require_mcp_api_key(object(), SecretStr(_STDIO_KEY))  # type: ignore[arg-type]
+        await require_mcp_api_key(object(), SecretStr(_STDIO_KEY))
 
     assert str(raised.value) == MCP_AUTH_ERROR
     assert _STDIO_KEY not in str(raised.value)
@@ -223,7 +223,7 @@ def test_http_app_exposes_public_transport_without_sdk_auth() -> None:
     server = create_server([])
     app = build_http_app(
         server,
-        auth_service=_StubService(),  # type: ignore[arg-type]
+        auth_service=_StubService(),
         settings=test_settings(),
     )
     assert app.routes
@@ -250,7 +250,7 @@ async def test_stdio_runner_allows_anonymous_tools_without_process_credential(
     monkeypatch.setattr(server, "run_stdio_async", run)
     await run_stdio_server(
         server,
-        auth_service=service,  # type: ignore[arg-type]
+        auth_service=service,
         settings=test_settings(),
     )
 

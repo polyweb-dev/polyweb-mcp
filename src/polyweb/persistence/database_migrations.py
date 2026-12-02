@@ -955,9 +955,9 @@ def _lock_file(file: BinaryIO) -> bool:
         else:
             import fcntl
 
-            fcntl.flock(  # type: ignore[attr-defined]
+            fcntl.flock(
                 file.fileno(),
-                fcntl.LOCK_EX | fcntl.LOCK_NB,  # type: ignore[attr-defined]
+                fcntl.LOCK_EX | fcntl.LOCK_NB,
             )
     except OSError:
         return False
@@ -973,7 +973,7 @@ def _unlock_file(file: BinaryIO) -> None:
     else:
         import fcntl
 
-        fcntl.flock(file.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
+        fcntl.flock(file.fileno(), fcntl.LOCK_UN)
 
 
 @contextmanager

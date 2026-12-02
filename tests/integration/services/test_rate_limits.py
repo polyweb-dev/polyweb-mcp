@@ -334,7 +334,7 @@ async def test_window_reset_restores_capacity(repository) -> None:
 # --- Tavily shared-bucket rate detail (PLAN 4.2) ------------------------------
 
 
-def _tavily_records():  # type: ignore[no-untyped-def]
+def _tavily_records():
     from polyweb.configuration.provider_limits import provider_limit_defaults
 
     return [r for r in provider_limit_defaults() if r.provider == "tavily"]

@@ -1,4 +1,3 @@
-# mypy: disable-error-code="untyped-decorator"
 """Step definitions for the routing-latency acceptance scenarios (@latency).
 
 One harness per adapter mode (``offline`` fake adapters, ``live`` real
@@ -29,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from behave import given, then, when  # type: ignore[import-untyped]
+from behave import given, then, when
 
 from polyweb.adapters.base import ProviderAdapter
 from polyweb.adapters.brave import BraveAdapter

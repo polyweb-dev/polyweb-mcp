@@ -16,37 +16,37 @@ from polyweb.models.tavily import (
 
 def test_search_params_reject_extra_fields() -> None:
     with pytest.raises(ValidationError):
-        TavilySearchParams(urls=["https://example.com"])  # type: ignore[call-arg]
+        TavilySearchParams(urls=["https://example.com"])
 
 
 def test_extract_params_reject_extra_fields() -> None:
     with pytest.raises(ValidationError):
-        TavilyExtractParams(urls=["https://example.com"])  # type: ignore[call-arg]
+        TavilyExtractParams(urls=["https://example.com"])
 
 
 def test_search_params_reject_reserved_include_usage() -> None:
     with pytest.raises(ValidationError):
-        TavilySearchParams(include_usage=True)  # type: ignore[call-arg]
+        TavilySearchParams(include_usage=True)
 
 
 def test_extract_params_reject_reserved_include_usage() -> None:
     with pytest.raises(ValidationError):
-        TavilyExtractParams(include_usage=True)  # type: ignore[call-arg]
+        TavilyExtractParams(include_usage=True)
 
 
 def test_search_params_reject_reserved_max_results() -> None:
     with pytest.raises(ValidationError):
-        TavilySearchParams(max_results=5)  # type: ignore[call-arg]
+        TavilySearchParams(max_results=5)
 
 
 def test_search_params_reject_reserved_auth_fields() -> None:
     with pytest.raises(ValidationError):
-        TavilySearchParams(api_key="tvly-secret")  # type: ignore[call-arg]
+        TavilySearchParams(api_key="tvly-secret")
 
 
 def test_extract_params_allow_timeout_but_reject_reserved_auth() -> None:
     with pytest.raises(ValidationError):
-        TavilyExtractParams(api_key="tvly-secret")  # type: ignore[call-arg]
+        TavilyExtractParams(api_key="tvly-secret")
     assert TavilyExtractParams(timeout=5).timeout == 5
 
 

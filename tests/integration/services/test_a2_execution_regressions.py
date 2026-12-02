@@ -105,7 +105,7 @@ def _hooks(world: ExecutionWorld, spec: StrictAttemptSpec, attempt_id: str) -> t
         )
 
     async def settle(outcome: str) -> None:
-        await world.repository.limits.settle_strict(attempt_id=attempt_id, outcome=outcome)  # type: ignore[arg-type]
+        await world.repository.limits.settle_strict(attempt_id=attempt_id, outcome=outcome)
 
     async def release(reservation: Any) -> None:
         await world.repository.limits.release_strict(

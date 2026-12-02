@@ -37,7 +37,7 @@ def test_duration_uses_monotonic_clock_when_wall_clock_steps_back(
         pass
     (span,) = exporter.get_finished_spans()
     # ... but the wall clock stepped back 1.2 s between its start and end.
-    span._end_time = span.start_time - 1_216_000_000  # type: ignore[attr-defined,operator]
+    span._end_time = span.start_time - 1_216_000_000
     record = span_record(span)
     assert record.duration_ms == 464
     assert TraceAttribute.MONOTONIC_DURATION_NS not in record.attributes

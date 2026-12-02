@@ -29,7 +29,7 @@ class _FakeSDK:
 
 def _keyless_adapter() -> tuple[TavilyAdapter, httpx.AsyncClient]:
     client = httpx.AsyncClient(timeout=30.0)
-    return TavilyAdapter(client, api_key=None, sdk_client=_FakeSDK()), client  # type: ignore[arg-type]
+    return TavilyAdapter(client, api_key=None, sdk_client=_FakeSDK()), client
 
 
 def test_construction_keyless_without_key() -> None:

@@ -77,7 +77,7 @@ def _sync() -> UsageSyncRequest:
 
 async def _error(call: object) -> ProviderError:
     with pytest.raises(ProviderOperationError) as raised:
-        await call  # type: ignore[misc]
+        await call
     return raised.value.error
 
 
