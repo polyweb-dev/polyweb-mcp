@@ -37,25 +37,38 @@ Two questions = two diagrams. Never mix a lifecycle and a call order in one.
    Max ~1.5 edges per node; more means you are mixing two questions — split.
    Class and ER boxes carry members or columns, not long labels: the label is the type or
    table name only.
-4. **Ground in code.** Put `code_ref` (`f:<repo path>` or `s:<repo path>::<Qualified.name>`)
-   only on a node or edge that IS that code. Actors and outside systems get none. Read the
-   code first; never invent paths.
+4. **Ground every code-backed node and key edge in code.** Every code-backed node (all
+   kinds except `actor` and `external`) MUST have a real `code_ref` (`f:<repo-relative-path>`
+   or `s:<repo-relative-path>::<Qualified.name>`). Key edges connecting code-backed nodes
+   MUST also have a `code_ref` pointing to the actual call site, handler, endpoint, transition,
+   or FK/migration code so clicking any node or edge opens the code. Actors and external
+   systems get no `code_ref`. Read the repo first; never invent paths — invalid or nonexistent
+   `code_ref` paths are rejected (except `change: "added"` items in `what_if_scenarios`), and
+   missing `code_ref`s return warnings.
 5. **Add `replay_steps`** (3–7) when order matters: each step lights `active_nodes` /
    `active_edges` and says in one or two sentences what happens and why.
-6. **Risks and alternatives:** put a known risk in the node's `detail`, starting
-   "Risk:". Put an alternative design in `what_if_scenarios`, marking changed parts with
-   `change: added|modified|removed|moved`. Do not draw two designs in one diagram.
+6. **Risks and diff-style alternatives:** put a known risk in the node's `detail`, starting
+   "Risk:". Put an alternative design in `what_if_scenarios` as a complete diagram that
+   preserves the base diagram's node `id`s and `layer`s for unchanged, `modified`, and
+   `removed` items, and marks `change: added|modified|removed|moved` on **both nodes and
+   edges** so the canvas renders a stable PR git-diff view. Only `change: "added"` items in a
+   what-if scenario may reference proposed new file paths not yet on disk. Do not draw two
+   designs in one diagram.
 
 ## 3. Workflow
 
 1. Read the code that answers the question (search, then open only what you need). Run
    searches inside the repo you are diagramming, which may not be your current folder.
 2. Pick the kind. Read its reference.
-3. Write the node list first (ids are short kebab-case). Check: ≤ 8? one question?
-4. Add edges, then replay steps.
+3. Write the node list first (ids are short kebab-case) with a verified `code_ref` on every
+   code-backed node. Check: ≤ 8? one question?
+4. Add edges with `code_ref` on key code-to-code edges, then replay steps (and diff-style
+   `what_if_scenarios` if comparing alternatives).
 5. **Check before sending:** nodes ≤ 8 · labels ≤ 4 words · edge labels ≤ 5 words ·
-   summaries ≤ 15 words · every edge end is a node id · only fields the reference names ·
-   class/er: ≤ 8 members per box, no `layer`.
+   summaries ≤ 15 words · every edge end is a node id · real `code_ref` on every code-backed
+   node and key edge · `what_if_scenarios` reuse base node ids/`layer`s with `change` on both
+   nodes and edges · only fields the reference names · class/er: ≤ 8 members per box, no
+   `layer`.
 6. Call `create_diagram` with `workspace_path` = the repo root. If the result says
    `pushed_clients == 0`, open its `url` for the user.
 7. Reply with 2–4 sentences: what the diagram shows and the one thing to notice. Do not
