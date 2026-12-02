@@ -930,7 +930,7 @@ class _PoolQueue:
         if not order:
             return None
         start_index = 0
-        if self._last_served in order:
+        if self._last_served is not None and self._last_served in order:
             start_index = order.index(self._last_served) + 1
         for offset in range(len(order)):
             project_id = order[(start_index + offset) % len(order)]

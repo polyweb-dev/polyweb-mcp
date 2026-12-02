@@ -170,7 +170,8 @@ def _browser_origins(request: Request) -> frozenset[str]:
     """
 
     origins = getattr(request.app.state, "auth_browser_origins", None)
-    return origins if isinstance(origins, frozenset) else frozenset()
+    # API composition stores a frozenset[str] on Starlette state.
+    return origins if isinstance(origins, frozenset) else frozenset()  # ty: ignore[unsound-return]
 
 
 def _browser_mode(request: Request) -> bool:
@@ -400,9 +401,7 @@ async def auth_validation_exception_handler(
                 }
             )
         if not detail:
-            detail.append(
-                {"loc": ["body"], "msg": _SAFE_VALIDATION_DETAIL, "type": "value_error"}
-            )
+            detail.append({"loc": ["body"], "msg": _SAFE_VALIDATION_DETAIL, "type": "value_error"})
         # The literal status avoids a Starlette deprecation alias while keeping
         # the documented FastAPI 422 contract.
         return JSONResponse(status_code=422, content={"detail": detail})
@@ -492,7 +491,7 @@ def _library_register_route() -> APIRoute:
 def register_auth_routes(app: FastAPI) -> None:
     """Register the account routes and the auth validation handler on ``app``."""
 
-    app.add_exception_handler(RequestValidationError, auth_validation_exception_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(RequestValidationError, auth_validation_exception_handler)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     _publish_bearer_scheme(app)
 
     # The library owns the registration logic and its error contract. Its route

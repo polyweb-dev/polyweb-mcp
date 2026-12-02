@@ -54,9 +54,9 @@ steps:
           # The same Ruff findings as JSON (rule code, file, line) for counts and triage.
           uv run --no-sync ruff check --exit-zero --output-format=json \
             --output-file test_reports/lint/ruff-check.json src tests scripts/ci scripts/crap_report.py
-          check mypy test_reports/lint/mypy.txt uv run --no-sync mypy
-          check mypy-ci-scripts test_reports/lint/mypy-ci-scripts.txt \
-            uv run --no-sync mypy --strict --follow-imports=silent \
+          check ty test_reports/lint/ty.txt uv run --no-sync ty check src
+          check ty-ci-scripts test_reports/lint/ty-ci-scripts.txt \
+            uv run --no-sync ty check \
             scripts/ci/upload_gitea.py scripts/ci/backend_coverage.py scripts/ci/check_file_length.py
           # 1000-line cap on production modules; Alembic revisions and tests are excluded.
           check file-length test_reports/lint/python-file-lengths.txt \

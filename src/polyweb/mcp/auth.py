@@ -15,7 +15,7 @@ The raw key is only ever held as a :class:`~pydantic.SecretStr` and is never
 logged or put in a trace.
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -86,7 +86,7 @@ def _transport_request(ctx: Any) -> Any | None:
 
 
 def tool_credential(
-    ctx: Context | None,  # type: ignore[type-arg]
+    ctx: Context | None,  # type: ignore[type-arg]  # ty: ignore[missing-type-argument]
     *,
     stdio_key: SecretStr | None,
 ) -> SecretStr | None:
@@ -125,7 +125,7 @@ async def require_mcp_api_key(
     return principal
 
 
-def guard_principal(ctx: Context | None) -> ProjectApiKeyPrincipal | None:  # type: ignore[type-arg]
+def guard_principal(ctx: Context | None) -> ProjectApiKeyPrincipal | None:  # type: ignore[type-arg]  # ty: ignore[missing-type-argument]
     """Return the key principal the guard verified for this call's own HTTP request.
 
     Only the ASGI scope of the HTTP request that carried this tool call counts;
@@ -141,7 +141,7 @@ def guard_principal(ctx: Context | None) -> ProjectApiKeyPrincipal | None:  # ty
 
 
 async def resolve_tool_principal(
-    ctx: Context | None,  # type: ignore[type-arg]
+    ctx: Context | None,  # type: ignore[type-arg]  # ty: ignore[missing-type-argument]
     *,
     stdio_key: SecretStr | None,
     repository: SQLiteRepository | None,
@@ -181,7 +181,7 @@ def build_http_app(server: FastMCP, *, auth_service: AuthService, settings: Sett
     inner = server.streamable_http_app()
 
     @asynccontextmanager
-    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+    async def lifespan(app: Starlette) -> AsyncGenerator[None, None]:
         await auth_service.open()
         try:
             async with inner.router.lifespan_context(inner):

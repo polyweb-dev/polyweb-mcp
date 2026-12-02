@@ -20,7 +20,7 @@ description: Use when triggering, monitoring, debugging, or cancelling Woodpecke
 
 | Workflow | What it runs & key quirks |
 | :--- | :--- |
-| `api-unit` | Backend static gates (`ruff format --check`, `ruff check`, `mypy`, `check_file_length.py`, CI script tests) + unit tests + coverage. Keeps running after a lint failure and fails at the end (`test_reports/lint/summary.txt`). |
+| `api-unit` | Backend static gates (`ruff format --check`, `ruff check`, `ty check`, `check_file_length.py`, CI script tests) + unit tests + coverage. Keeps running after a lint failure and fails at the end (`test_reports/lint/summary.txt`). |
 | `api-integration` | DB upgrade + integration suite (excludes `tests/integration/latency`). |
 | `api-bdd` | Offline Behave suite (`not @live and not @latency`). |
 | `api-latency` | Runs Behave `@latency` feature **before** `pytest tests/integration/latency` under `set -e` — pytest only runs if every Behave scenario passes. Gate: p95 added latency `< 150 ms` (reports also record mean/p90/p99; offline p50 is ~65–85 ms and varies by Spot worker). |

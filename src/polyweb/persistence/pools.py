@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -717,7 +717,7 @@ def _feasibility_lock(session: AsyncSession) -> asyncio.Lock:
 
 
 @asynccontextmanager
-async def _feasibility_guard(session: AsyncSession) -> AsyncIterator[None]:
+async def _feasibility_guard(session: AsyncSession) -> AsyncGenerator[None, None]:
     """Hold one database write lock across the feasibility read and its write.
 
     A fresh session takes ``BEGIN IMMEDIATE`` before the first read, so two

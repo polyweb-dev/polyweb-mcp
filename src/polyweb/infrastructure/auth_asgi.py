@@ -193,7 +193,8 @@ def bearer_credential_from_scope(scope: Scope) -> str | None:
         token = raw[7:].strip().decode("ascii")
     except UnicodeDecodeError:
         return None
-    return token or None
+    # The ASGI headers contract supplies bytes, so decode returns str.
+    return token or None  # ty: ignore[unsound-return]
 
 
 def peer_address_from_scope(scope: Scope) -> str:

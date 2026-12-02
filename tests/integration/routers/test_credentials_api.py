@@ -621,9 +621,7 @@ async def test_a4_slot_bound_ciphertext_and_cli_rekey_with_retired_key(
         os.chmod(retired_file, 0o600)
         key_file = tmp_path / ".secret_key"
         monkeypatch.setenv("POLYWEB_ENCRYPTION_KEY_FILE", str(key_file))
-        monkeypatch.setenv(
-            "POLYWEB_ENCRYPTION_RETIRED_KEY_FILES", json.dumps([str(retired_file)])
-        )
+        monkeypatch.setenv("POLYWEB_ENCRYPTION_RETIRED_KEY_FILES", json.dumps([str(retired_file)]))
         monkeypatch.delenv("POLYWEB_ENCRYPTION_KEY", raising=False)
         database = str(world.boot.database_path)
         monkeypatch.setenv("POLYWEB_DB", database)

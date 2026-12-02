@@ -16,7 +16,7 @@ import logging
 import sys
 import time
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, Literal, TypedDict, cast
@@ -257,7 +257,7 @@ async def _tool_root(
     *,
     attribution: ExecutionAttribution,
     trace_policy: ProjectTracePolicy,
-) -> AsyncIterator[None]:
+) -> AsyncGenerator[None, None]:
     """Open one SERVER root around a tool body.
 
     The runtime is bound for the call, and the verified execution attribution
@@ -517,14 +517,14 @@ async def _tool_body(
                 )
                 deadline = None if remaining is None else time.monotonic() + remaining
                 if operation == "search":
-                    response = await execution.search(  # type: ignore[union-attr]
+                    response = await execution.search(  # type: ignore[union-attr]  # ty: ignore[missing-union-attribute]
                         cast(SearchRequest, request),
                         attribution=attribution,
                         context=context,
                         deadline=deadline,
                     )
                 else:
-                    response = await execution.fetch(  # type: ignore[union-attr]
+                    response = await execution.fetch(  # type: ignore[union-attr]  # ty: ignore[missing-union-attribute]
                         cast(FetchRequest, request),
                         attribution=attribution,
                         context=context,
@@ -558,7 +558,7 @@ def _register_tools(
     async def _resolve_scope(
         request: SearchRequest | FetchRequest,
         action: PermissionAction,
-        ctx: Context | None,  # type: ignore[type-arg]
+        ctx: Context | None,  # type: ignore[type-arg]  # ty: ignore[missing-type-argument]
     ) -> tuple[ExecutionAttribution, ProjectTracePolicy, ProjectContext]:
         """Take this call's verified key principal and resolve its scope before routing.
 
@@ -585,7 +585,7 @@ def _register_tools(
     @server.tool()
     async def search(
         request: SearchRequest,
-        ctx: Context,  # type: ignore[type-arg]
+        ctx: Context,  # type: ignore[type-arg]  # ty: ignore[missing-type-argument]
     ) -> dict[str, Any]:
         """Search the web. Select providers with routing:
         {"mode": "require" or "prefer", "providers": ["keenable"]}.
@@ -619,7 +619,7 @@ def _register_tools(
     @server.tool()
     async def fetch(
         request: FetchRequest,
-        ctx: Context,  # type: ignore[type-arg]
+        ctx: Context,  # type: ignore[type-arg]  # ty: ignore[missing-type-argument]
     ) -> dict[str, Any]:
         """Fetch a URL. Select providers with routing:
         {"mode": "require" or "prefer", "providers": ["keenable"]}.
@@ -781,7 +781,7 @@ def create_server(
     refcount = 0
 
     @asynccontextmanager
-    async def lifespan(server: FastMCP) -> AsyncIterator[None]:
+    async def lifespan(server: FastMCP) -> AsyncGenerator[None, None]:
         nonlocal refcount
         # Concurrent enters serialize here; a failed build propagates without
         # incrementing, so the cells stay empty.

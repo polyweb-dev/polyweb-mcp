@@ -66,7 +66,7 @@ def install_dispatch_observer(observer: DispatchObserver | None) -> object:
 def reset_dispatch_observer(token: object) -> None:
     """Restore the previous observer token."""
 
-    _DISPATCH_OBSERVER.reset(token)  # type: ignore[arg-type]
+    _DISPATCH_OBSERVER.reset(token)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
 
 
 class RetryBudget:
@@ -106,7 +106,7 @@ def set_retry_budget(budget: RetryBudget | None) -> object:
 def reset_retry_budget(token: object) -> None:
     """Restore the previous retry budget binding."""
 
-    _LOGICAL_RETRY_BUDGET.reset(token)  # type: ignore[arg-type]
+    _LOGICAL_RETRY_BUDGET.reset(token)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
 
 
 def consume_retry_budget() -> bool:
@@ -729,7 +729,8 @@ class ResilientRunner:
         """Capped exponential backoff with full jitter for ``attempt`` failures."""
         with suppress(OverflowError):
             delay = min(self._max_delay, self._base_delay * self._backoff_factor**attempt)
-            return delay * self._random_source()
+            # Float exponentiation introduces Any in the bundled stubs.
+            return delay * self._random_source()  # ty: ignore[unsound-return]
         # A finite but huge backoff_factor overflows before min() caps it; the
         # max delay is the only safe value then. Zero base must stay zero.
         return 0.0 if self._base_delay == 0 else self._max_delay * self._random_source()

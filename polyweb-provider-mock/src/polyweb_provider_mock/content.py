@@ -126,7 +126,9 @@ def normalize_url(url: str) -> str:
 
 
 def _topic(query: str) -> str:
-    words = [word for word in re.findall(r"[\w'-]+", query) if word.lower() not in _STOPWORDS]
+    words: list[str] = [
+        word for word in re.findall(r"[\w'-]+", query) if word.lower() not in _STOPWORDS
+    ]
     return " ".join(words[:6]) or query.strip() or "web search"
 
 

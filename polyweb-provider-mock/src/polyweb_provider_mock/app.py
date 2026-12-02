@@ -34,7 +34,8 @@ def request_host(scope: Scope) -> str:
     """Return the lowercase ``Host`` header of a request without its port."""
 
     raw = ""
-    for name, value in scope.get("headers", []):
+    headers: list[tuple[bytes, bytes]] = scope.get("headers", [])
+    for name, value in headers:
         if name == b"host":
             raw = value.decode("latin-1").strip().lower()
             break

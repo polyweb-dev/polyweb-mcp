@@ -6,7 +6,7 @@ server read while the CLI writes.
 """
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -173,7 +173,7 @@ class Database:
             _add_missing_columns(conn)
 
     @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
+    def connect(self) -> Generator[sqlite3.Connection, None, None]:
         """Yield an autocommit connection with foreign keys and a busy timeout."""
 
         conn = sqlite3.connect(self.path, timeout=10.0, isolation_level=None)
@@ -186,7 +186,7 @@ class Database:
             conn.close()
 
     @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
+    def transaction(self) -> Generator[sqlite3.Connection, None, None]:
         """Yield a connection inside ``BEGIN IMMEDIATE``; commit or roll back."""
 
         with self.connect() as conn:

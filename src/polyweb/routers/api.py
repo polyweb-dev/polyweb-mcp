@@ -19,7 +19,7 @@ enabled credentials.
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -293,7 +293,7 @@ def create_app(
     accounts = auth_service or AuthService(get_settings(), repository=repository, database=database)
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         repo: SQLiteRepository | None = app.state.repository
         stop_limits = asyncio.Event()
         auth: AuthService = app.state.auth_service

@@ -36,7 +36,7 @@ parsers. This is deliberately not a generic OAuth framework.
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -805,7 +805,7 @@ class CredentialOAuthService:
             await session.delete(timing)
 
     @asynccontextmanager
-    async def _vendor(self) -> AsyncIterator[ParallelOAuthClient]:
+    async def _vendor(self) -> AsyncGenerator[ParallelOAuthClient, None]:
         if self._http_client is not None:
             yield ParallelOAuthClient(
                 self._http_client,

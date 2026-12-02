@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -977,7 +977,7 @@ def _unlock_file(file: BinaryIO) -> None:
 
 
 @contextmanager
-def _migration_lock(database: Path) -> Iterator[None]:
+def _migration_lock(database: Path) -> Generator[None, None, None]:
     lock_path = database.with_name(f"{database.name}.migration.lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+b") as lock_file:

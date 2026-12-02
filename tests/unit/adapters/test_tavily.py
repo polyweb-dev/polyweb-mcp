@@ -2672,4 +2672,3 @@ async def test_report_above_the_last_vendor_report_after_a_debit_is_unclamped(
 
     assert snapshot is not None
     assert (snapshot.source, snapshot.remaining) == ("vendor_api", expected)
-

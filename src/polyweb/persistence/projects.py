@@ -238,7 +238,8 @@ class ProjectRepository:
             text("SELECT permissions FROM project_memberships WHERE project_id=:p AND user_id=:u"),
             {"p": str(project_id), "u": str(user_id)},
         )
-        return result.scalar_one_or_none()
+        # This raw SQL selects the integer permissions column.
+        return result.scalar_one_or_none()  # ty: ignore[unsound-return]
 
     async def set_member_permissions(
         self, project_id: UUID, user_id: UUID, permissions: int
@@ -351,7 +352,7 @@ class ProjectRepository:
         user_cls = _get_user_row()
         user = (
             await self._session.execute(
-                select(user_cls).where(user_cls.id == user_id)  # type: ignore[arg-type]
+                select(user_cls).where(user_cls.id == user_id)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
             )
         ).scalar_one_or_none()
         if user is None or not user.is_active:
@@ -423,7 +424,7 @@ class ProjectRepository:
         # Validate initial admin exists and is an active human user
         user_cls = _get_user_row()
         user_stmt = select(user_cls).where(
-            user_cls.id == admin_user_id  # type: ignore[arg-type]
+            user_cls.id == admin_user_id  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
         )
         admin_user = (await self._session.execute(user_stmt)).scalar_one_or_none()
         if admin_user is None:
@@ -433,7 +434,7 @@ class ProjectRepository:
         if created_by != admin_user_id:
             creator = (
                 await self._session.execute(
-                    select(user_cls).where(user_cls.id == created_by)  # type: ignore[arg-type]
+                    select(user_cls).where(user_cls.id == created_by)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
                 )
             ).scalar_one_or_none()
             if creator is None or not creator.is_active:
@@ -647,7 +648,7 @@ class ProjectRepository:
             raise ValueError(f"Project {project_id} does not exist")
 
         user_cls = _get_user_row()
-        user_stmt = select(user_cls).where(user_cls.id == user_id)  # type: ignore[arg-type]
+        user_stmt = select(user_cls).where(user_cls.id == user_id)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
         user = (await self._session.execute(user_stmt)).scalar_one_or_none()
         if user is None or not user.is_active:
             raise ValueError(f"User {user_id} does not exist or is inactive")
@@ -771,7 +772,7 @@ class ProjectRepository:
             raise ValueError(f"Account {account_id} does not exist or is inactive")
 
         user_cls = _get_user_row()
-        user_stmt = select(user_cls).where(user_cls.id == user_id)  # type: ignore[arg-type]
+        user_stmt = select(user_cls).where(user_cls.id == user_id)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
         user = (await self._session.execute(user_stmt)).scalar_one_or_none()
         if user is None or not user.is_active:
             raise ValueError(f"User {user_id} does not exist or is inactive")
@@ -845,7 +846,7 @@ class ProjectRepository:
             )
         )
         await self._session.flush()
-        return bool(result.rowcount)  # type: ignore[attr-defined]
+        return bool(result.rowcount)  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
 
     async def count_active_system_admins(self, *, account_id: UUID) -> int:
         """Count active human accounts holding ``system_admin`` in one account."""
@@ -961,7 +962,7 @@ class ProjectRepository:
             )
         )
         await self._session.flush()
-        return bool(result.rowcount)  # type: ignore[attr-defined]
+        return bool(result.rowcount)  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
 
     async def delete_membership(
         self,
@@ -1097,7 +1098,7 @@ async def bootstrap_fresh_installation(
     Does NOT grant privileges through public registration.
     """
     user_cls = _get_user_row()
-    user_stmt = select(user_cls).where(user_cls.id == admin_user_id)  # type: ignore[arg-type]
+    user_stmt = select(user_cls).where(user_cls.id == admin_user_id)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     user = (await session.execute(user_stmt)).scalar_one_or_none()
     if user is None:
         raise ValueError(f"User {admin_user_id} does not exist")

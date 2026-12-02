@@ -22,7 +22,7 @@ bootstrap and explicit system-admin grant and revoke operations change.
 """
 
 import secrets
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -454,7 +454,7 @@ class AuthService:
         return self._repository
 
     @asynccontextmanager
-    async def _session(self) -> AsyncIterator[AsyncSession]:
+    async def _session(self) -> AsyncGenerator[AsyncSession, None]:
         """Yield one session on the shared engine, translating storage failures."""
 
         repository = self._repository
@@ -505,7 +505,7 @@ class AuthService:
     @asynccontextmanager
     async def user_manager(
         self, *, peer_address: str | None = None, provision_workspace: bool = True
-    ) -> AsyncIterator[UserManager]:
+    ) -> AsyncGenerator[UserManager, None]:
         """Yield a user manager bound to one short-lived session."""
 
         async with self._session() as session:

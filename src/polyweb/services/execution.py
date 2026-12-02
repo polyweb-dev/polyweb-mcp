@@ -2570,7 +2570,7 @@ class ExecutionService:
             None,
         )
 
-    async def _tracked_attempt[ResponseT: (SearchResponse, FetchResponse)](
+    async def _tracked_attempt[ResponseT: SearchResponse | FetchResponse](
         self,
         leg: _Leg,
         request: SearchRequest | FetchRequest,
@@ -2672,16 +2672,13 @@ class ExecutionService:
                 )
                 return await self._span_provider_call(provider_span, target, request)
 
-        return cast(
-            SearchResponse | FetchResponse,
-            await self._tracked_attempt(
-                leg,
-                request,
-                operation,
-                span_call,
-                attribution=attribution,
-                deadline=deadline,
-            ),
+        return await self._tracked_attempt(
+            leg,
+            request,
+            operation,
+            span_call,
+            attribution=attribution,
+            deadline=deadline,
         )
 
     @staticmethod

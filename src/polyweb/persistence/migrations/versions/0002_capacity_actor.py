@@ -24,7 +24,7 @@ Revises: 0001_alpha_baseline
 """
 
 import warnings
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 
 import sqlalchemy as sa
@@ -41,7 +41,7 @@ _ACTOR_TYPES = "actor_type IN ('human', 'project_api_key')"
 
 
 @contextmanager
-def _quiet_reflection() -> Iterator[None]:
+def _quiet_reflection() -> Generator[None, None, None]:
     """Hide the benign reflection notice for unrelated expression indexes.
 
     Batch mode reflects the foreign-key target tables; their expression-based

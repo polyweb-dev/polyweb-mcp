@@ -70,16 +70,39 @@ flag existing code too; fix violations in their own PRs, do not raise a threshol
 | :--- | :--- | :--- |
 | `api-unit` | `ruff format --check src tests scripts/ci scripts/crap_report.py` | `ruff-format.txt` |
 | `api-unit` | `ruff check` (same paths; McCabe `C901` max 10, only `tests/**` and Alembic migrations exempt) | `ruff-check.txt`, `ruff-check.json` |
-| `api-unit` | `mypy` (strict, package `polyweb`) and strict MyPy of the CI scripts | `mypy.txt`, `mypy-ci-scripts.txt` |
+| `api-unit` | `ty check src` and `ty check` for the three CI scripts | `ty.txt`, `ty-ci-scripts.txt` |
 | `api-unit` | `check_file_length.py` (1000 lines per production module) | `python-file-lengths.txt`, `python-file-lengths.json` |
 | `api-unit` | `unittest` of `scripts/ci/test_*.py` | `ci-script-tests.txt` |
 | `ui-quality` | `pnpm depcruise`, `pnpm knip` | `ui-depcruise.txt`, `ui-knip.txt` |
 | `ui-quality` | `pnpm lint` (all quality rules `error`; `complexity` max 10, `max-lines` max 500) | `ui-eslint.txt` |
 | `ui-quality` | `pnpm typecheck`, `pnpm typecheck:e2e` | `ui-typecheck.txt`, `ui-typecheck-e2e.txt` |
 
-`provider-mock` runs Ruff (McCabe max 10) and MyPy for `polyweb-provider-mock` in its own
+`provider-mock` runs Ruff (McCabe max 10) and ty for `polyweb-provider-mock` in its own
 step. `polyweb-landing` has the same ESLint `complexity` and `max-lines` budgets
 (`pnpm lint` in `polyweb-landing/`); no CI workflow runs it yet.
+
+### Python type policy
+
+Both Python packages pin ty to version 1.0.0. Each `pyproject.toml` sets the Python target to 3.12.
+The root scope contains `src` and three CI scripts: `upload_gitea.py`, `backend_coverage.py`, and `check_file_length.py`.
+The mock scope contains its `src` directory. Tests remain outside the strict type scope.
+
+ty checks generic arguments, dynamic decorator returns, possibly unresolved references, and returns that contain `Any` or `Unknown`.
+Strict equality semantics also apply. Warnings fail the command, as do unused or blanket ty suppression comments.
+Ruff requires parameter and return annotations in production code and the CI scripts.
+These rules replace the signature checks from mypy strict mode. Explicit `Any` remains permitted, as it was with mypy strict mode.
+
+The two tools do not provide identical checks. ty has no direct equivalent for mypy's `no-untyped-call`, `import-untyped`, or implicit-reexport checks.
+The mypy dependency and strict configuration remain available for comparison:
+
+```bash
+uv run mypy
+uv run --project polyweb-provider-mock mypy --config-file polyweb-provider-mock/pyproject.toml polyweb-provider-mock/src
+```
+
+Each ty suppression names one rule at the affected line. Existing mypy comments remain separate because mypy 1.20 treats ty-prefixed codes as unused suppressions.
+Additional suppressions cover reviewed SDK, ASGI, ORM, and inference limitations. No rule is disabled for an entire production file.
+The policy tests run each tool on valid and invalid examples with both package configurations.
 
 ### File length
 
@@ -227,8 +250,7 @@ These commands do not start CI jobs or contact Gitea:
 ```bash
 uv run --no-sync --with pyyaml python -m unittest discover -s scripts/ci -p 'test_*.py' -v
 uv run --no-sync ruff check scripts/ci scripts/crap_report.py
-uv run --no-sync mypy --strict --follow-imports=silent scripts/ci/upload_gitea.py \
-  scripts/ci/backend_coverage.py scripts/ci/check_file_length.py scripts/crap_report.py
+uv run --no-sync ty check
 uv run --no-sync python scripts/ci/check_file_length.py
 ```
 

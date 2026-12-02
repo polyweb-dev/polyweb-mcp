@@ -43,6 +43,7 @@ dev = [
     "pytest-xdist>=3.5.0",
     "pyyaml>=6.0,<7.0",
     "ruff>=0.5,<1.0",
+    "ty==1.0.0",
 ]
 crapper = ["crapper"]
 dryer = ["dryer"]
@@ -95,13 +96,17 @@ select = [
     "TID",  # flake8-tidy-imports (import boundaries and clean imports)
     "RUF",  # Ruff-specific static analysis rules
     "C90",  # mccabe cyclomatic complexity
+    "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204",  # Typed signatures
+    "PGH003",  # Require rule-specific type suppressions
 ]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["C901"]                                # Tests have lengthy setups, parameter matrices, and extensive assertions
+"tests/**" = ["C901", "ANN"]  # Tests are linted, but outside the strict type-check scope.
+"scripts/ci/test_*.py" = ["ANN"]
+"scripts/crap_report.py" = ["ANN"]
 "src/polyweb/persistence/migrations/**" = ["C901"]  # Alembic revisions are generated, append-only history
 
 [tool.behave]
@@ -115,6 +120,32 @@ python_version = "3.12"
 strict = true
 packages = ["polyweb"]
 mypy_path = ["src"]
+
+# Keep mypy available as a migration cross-check. ty is the primary CI checker.
+[tool.ty.environment]
+python-version = "3.12"
+
+[tool.ty.src]
+include = [
+    "src",
+    "scripts/ci/upload_gitea.py",
+    "scripts/ci/backend_coverage.py",
+    "scripts/ci/check_file_length.py",
+]
+
+[tool.ty.analysis]
+strict-equality-semantics = true
+
+[tool.ty.rules]
+blanket-ignore-comment = "error"
+dynamic-function-decorator-return = "error"
+missing-type-argument = "error"
+possibly-unresolved-reference = "error"
+unsound-return = "error"
+unsupported-dynamic-base = "error"
+
+[tool.ty.terminal]
+error-on-warning = true
 
 [tool.uv.sources]
 crapper = { git = "https://github.com/unclebob/crapper.git", rev = "c757ec79a6c15dc815238bbd9c2f4601eb54d3cc" }

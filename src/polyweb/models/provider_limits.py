@@ -55,7 +55,7 @@ def parse_exact_decimal(value: object, *, allow_negative: bool = False) -> Decim
     if isinstance(value, float):
         value = repr(value)
     try:
-        parsed = value if isinstance(value, Decimal) else Decimal(value)  # type: ignore[arg-type]
+        parsed = value if isinstance(value, Decimal) else Decimal(value)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     except (ArithmeticError, TypeError, ValueError) as exc:
         raise ValueError("value is not a valid Decimal") from exc
     if not parsed.is_finite():
