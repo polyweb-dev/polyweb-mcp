@@ -879,7 +879,7 @@ async def _dispatch_provider_call[ResponseT](
     return await call(adapter)
 
 
-async def tracked_call[ResponseT: (SearchResponse, FetchResponse)](
+async def tracked_call[ResponseT: SearchResponse | FetchResponse](
     repository: SQLiteRepository | None,
     adapter: ProviderAdapter,
     call: Callable[[ProviderAdapter], Awaitable[ResponseT]],

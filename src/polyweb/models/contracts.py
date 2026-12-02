@@ -27,7 +27,7 @@ def parse_decimal(value: object, *, allow_negative: bool = False) -> Decimal:
     if value is None or isinstance(value, (bool, float)):
         raise TypeError("decimal inputs must be finite integers, strings, or Decimals")
     try:
-        parsed = value if isinstance(value, Decimal) else Decimal(value)  # type: ignore[arg-type]
+        parsed = value if isinstance(value, Decimal) else Decimal(value)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     except (ArithmeticError, TypeError, ValueError) as exc:
         raise ValueError("value is not a valid Decimal") from exc
     if not parsed.is_finite():

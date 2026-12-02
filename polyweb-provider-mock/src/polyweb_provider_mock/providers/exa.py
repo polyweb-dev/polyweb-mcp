@@ -443,7 +443,11 @@ class ExaPlugin(ProviderPlugin):
         if kind is ErrorKind.AUTH_INVALID and context.missing_key and context.status is None:
             return self._payment_required(context.operation)
         status, tag, message = _TAGS[kind]
-        if kind is ErrorKind.QUOTA_EXHAUSTED and context.scope in _QUOTA_TAGS:
+        if (
+            kind is ErrorKind.QUOTA_EXHAUSTED
+            and context.scope is not None
+            and context.scope in _QUOTA_TAGS
+        ):
             tag, message = _QUOTA_TAGS[context.scope]
         if context.status is not None and context.status != status:
             status = context.status

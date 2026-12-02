@@ -32,7 +32,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from enum import StrEnum
@@ -331,7 +331,7 @@ class ObservabilityRuntime(Protocol):
 
 
 @contextmanager
-def _swallow() -> Iterator[None]:
+def _swallow() -> Generator[None, None, None]:
     """Observability failures must never fail the request being observed."""
 
     try:
@@ -395,7 +395,7 @@ class NoOpObservability:
         attributes: Mapping[str, object] | None = None,
         trace_id: str | None = None,
         parent_span_id: str | None = None,
-    ) -> Iterator[SpanHandle]:
+    ) -> Generator[SpanHandle, None, None]:
         del name, kind, attributes, trace_id, parent_span_id
         yield NO_OP_SPAN
 
@@ -622,7 +622,7 @@ class OtelObservability:
         attributes: Mapping[str, object] | None = None,
         trace_id: str | None = None,
         parent_span_id: str | None = None,
-    ) -> Iterator[SpanHandle]:
+    ) -> Generator[SpanHandle, None, None]:
         initial: dict[str, object] = {TraceAttribute.SCHEMA_VERSION: TRACE_SCHEMA_VERSION}
         initial.update(attributes or {})
         parent = _remote_parent(trace_id, parent_span_id) if kind is SpanKindName.SERVER else None
@@ -698,7 +698,7 @@ def current_observability() -> ObservabilityRuntime:
 
 
 @contextmanager
-def use_observability(runtime: ObservabilityRuntime) -> Iterator[None]:
+def use_observability(runtime: ObservabilityRuntime) -> Generator[None, None, None]:
     """Bind ``runtime`` for the duration of the current request."""
 
     runtime_token = _CURRENT_RUNTIME.set(runtime)

@@ -1139,7 +1139,8 @@ class ProviderLimitsService:
                 and record.operation is operation
                 and record.auth_mode is auth_mode
             ):
-                return record
+                # ty reports Divergent for this loop over typed catalog records.
+                return record  # ty: ignore[unsound-return]
         raise LimitRecordNotFound(provider, operation.value, auth_mode.value)
 
     async def _auth_limits(
@@ -1539,10 +1540,12 @@ class ProviderLimitsService:
         ]
         for record in candidates:
             if record.native_unit is tier.native_unit:
-                return record.conversion_profile
+                # ty reports Divergent for this loop over typed catalog records.
+                return record.conversion_profile  # ty: ignore[unsound-return]
         for record in candidates:
             if record.operation is LimitOperation.SEARCH:
-                return record.conversion_profile
+                # ty reports Divergent for this loop over typed catalog records.
+                return record.conversion_profile  # ty: ignore[unsound-return]
         return CRDPriceProfile()
 
 

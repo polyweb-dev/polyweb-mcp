@@ -398,5 +398,5 @@ storing results): values are synthetic, the structure is real.
 uv sync
 uv run pytest -q -n auto            # unit, contract, and end-to-end tests
 uv run ruff check . && uv run ruff format --check .
-uv run mypy src
+uv run ty check
 ```

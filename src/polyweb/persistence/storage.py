@@ -5,7 +5,7 @@ import contextlib
 import json
 import math
 import unicodedata
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -725,7 +725,8 @@ def _sum_usage_rows(rows: Sequence[Row[Any]]) -> list[UsageTotal | LegacyUsageTo
     legacy_totals = sorted(
         legacy.values(), key=lambda total: (total.provider, total.operation.value)
     )
-    return cast(list[UsageTotal | LegacyUsageTotal], [*known_totals, *legacy_totals])
+    # mypy still needs this cast for the combined legacy/current row list.
+    return cast(list[UsageTotal | LegacyUsageTotal], [*known_totals, *legacy_totals])  # ty: ignore[redundant-cast]
 
 
 _CONFIGURED_ENGINES_TAG = "_polyweb_sqlite_configured"
@@ -871,7 +872,7 @@ class SQLiteRepository:
         return Path(database)
 
     @asynccontextmanager
-    async def session(self) -> AsyncIterator[AsyncSession]:
+    async def session(self) -> AsyncGenerator[AsyncSession, None]:
         """Yield one short-lived session on this repository's own engine.
 
         Account persistence reuses the operational engine instead of opening a

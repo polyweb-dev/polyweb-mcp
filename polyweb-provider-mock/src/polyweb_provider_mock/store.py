@@ -9,7 +9,7 @@ import calendar
 import json
 import random
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -617,7 +617,7 @@ class MockStore:
     # --------------------------------------------------------- plugin state
 
     @contextmanager
-    def state(self, namespace: str, *, write: bool = True) -> Iterator["PluginState"]:
+    def state(self, namespace: str, *, write: bool = True) -> Generator["PluginState", None, None]:
         """Yield plugin key-value state under ``namespace``, in one transaction.
 
         Plugins keep their own records (for example OAuth device codes) here

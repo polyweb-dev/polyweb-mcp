@@ -90,7 +90,8 @@ def decode_trace_cursor(value: str, project_id: UUID) -> TraceCursor:
         raise ResourceInvalid(_INVALID_CURSOR, "the cursor is invalid") from error
     if started_at.tzinfo is None:
         raise ResourceInvalid(_INVALID_CURSOR, "the cursor is invalid")
-    return started_at.astimezone(UTC), decoded[2]
+    # Every cursor part is checked as str above.
+    return started_at.astimezone(UTC), decoded[2]  # ty: ignore[unsound-return]
 
 
 async def _require_trace_read(

@@ -413,4 +413,4 @@ def get_provider_configs() -> dict[ProviderName, ProviderConfig]:
 
 
 # Public alias so tests and callers can reset the cached registry.
-get_provider_configs.cache_clear = _provider_registry.cache_clear  # type: ignore[attr-defined]
+get_provider_configs.cache_clear = _provider_registry.cache_clear  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]

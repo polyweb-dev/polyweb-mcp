@@ -37,9 +37,9 @@ steps:
           echo "== provider mock: lint, types, tests"
           (
             cd polyweb-provider-mock
+            uv run --no-sync ty check
             uv run --no-sync ruff check .
             uv run --no-sync ruff format --check .
-            uv run --no-sync mypy src
             uv run --no-sync pytest -q -n auto --junitxml=../test_reports/junit/provider-mock.xml
           )
           echo "== root Behave @live suite against the provider mock"

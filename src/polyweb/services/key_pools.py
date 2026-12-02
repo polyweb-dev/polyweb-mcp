@@ -115,7 +115,7 @@ def pool_budget(limit: int | None, window_seconds: int | None) -> PoolBudget | N
 
     if limit is None:
         return None
-    if window_seconds not in _SECONDS_PERIOD:
+    if window_seconds is None or window_seconds not in _SECONDS_PERIOD:
         raise ValueError("unrecognized budget window")
     return PoolBudget(limit=Decimal(limit) / _MICRODOLLARS, period=_SECONDS_PERIOD[window_seconds])
 

@@ -90,7 +90,8 @@ class _VendorConfirmed(USDContract):
         """Whether a vendor stated this balance, rather than an estimate or an operator."""
 
         return (
-            getattr(self, "confidence", None) in _VENDOR_CONFIDENCE
+            # Pydantic supplies typed fields through dynamic attribute access.
+            getattr(self, "confidence", None) in _VENDOR_CONFIDENCE  # ty: ignore[unsound-return]
             and getattr(self, "source", None) != _MANUAL_RECORD_SOURCE
             and not getattr(self, "manual_anchor", False)
         )

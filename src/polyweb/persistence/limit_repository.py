@@ -11,7 +11,7 @@ import json
 import math
 import sqlite3
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -456,7 +456,7 @@ class LimitRepository:
         self._session_factory = session_factory
 
     @asynccontextmanager
-    async def session(self) -> AsyncIterator[AsyncSession]:
+    async def session(self) -> AsyncGenerator[AsyncSession, None]:
         """Yield one caller-owned read session for a multi-value decision.
 
         Admission reads several pools and grants; the caller holds them on one
@@ -2224,7 +2224,8 @@ def _strict_native_matches(stored_json: str | None, admission: LimitAdmission | 
         for item in admission.rate_reservations
     )
     return (
-        native.get("pool_id") == admission.pool_id
+        # The stored JSON shape is checked above; ty loses the narrowed type.
+        native.get("pool_id") == admission.pool_id  # ty: ignore[unsound-return]
         and (_decimal(type_cast(str | None, native.get("reserved_crd"))) or Decimal("0"))
         == admission.reserved_crd
         and _decimal(type_cast(str | None, native.get("reserved_native")))
@@ -2750,7 +2751,8 @@ async def _budget_rows(
     """Materialize only the active calendar window, preserving earlier holds and spend."""
     config = await session.get(ProviderBudgetRow, (provider, auth_mode.value))
     if config is None:
-        return [], "month"
+        # An empty list satisfies Sequence[CRDGrantRow]; ty infers Unknown.
+        return [], "month"  # ty: ignore[unsound-return]
     period = type_cast(BudgetPeriod, config.period)
     start, end = window_bounds(now, period)
     statement = (
@@ -2950,7 +2952,7 @@ def _admission_from_row(row: LimitAdmissionRow) -> LimitAdmission:
         pool_id=row.pool_id,
         reserved_crd=_decimal(row.reserved_crd_text) or Decimal("0"),
         reserved_native=_decimal(row.reserved_native_text),
-        state=row.state,  # type: ignore[arg-type]
+        state=row.state,  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
         created_at=created,
         expires_at=_instant(row.expires_at) or created,
         rate_reservations=_load_reservations(row.rate_reservations_json),

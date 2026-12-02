@@ -205,7 +205,8 @@ def _content_text(value: Any, *, allow_scalar_json: bool = False) -> str | None:
     if value is None:
         return None
     if isinstance(value, list) and all(isinstance(item, str) for item in value):
-        return "\n".join(value)
+        # The SDK list is checked above; ty loses the str.join overload.
+        return "\n".join(value)  # ty: ignore[unsound-return]
     if not isinstance(value, (dict, list)) and not allow_scalar_json:
         return None
     try:
