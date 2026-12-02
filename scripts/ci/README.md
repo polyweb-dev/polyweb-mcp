@@ -102,7 +102,6 @@ uv run --project polyweb-provider-mock mypy --config-file polyweb-provider-mock/
 
 Each ty suppression names one rule at the affected line. Existing mypy comments remain separate because mypy 1.20 treats ty-prefixed codes as unused suppressions.
 Additional suppressions cover reviewed SDK, ASGI, ORM, and inference limitations. No rule is disabled for an entire production file.
-The policy tests run each tool on valid and invalid examples with both package configurations.
 
 ### File length
 
