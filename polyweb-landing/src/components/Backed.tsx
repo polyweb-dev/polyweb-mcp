@@ -1,11 +1,10 @@
 import studentAccelerator from "../assets/student-accelerator.png"
-import { Reveal } from "./ui.tsx"
 
 /** A slim "backed by" band under the hero. */
 export function Backed() {
   return (
     <section className="backed" aria-label="Backed by">
-      <Reveal className="container backed-inner">
+      <div className="container backed-inner">
         <p className="backed-label">Backed by</p>
         <img
           className="backed-logo"
@@ -19,7 +18,7 @@ export function Backed() {
           Leibniz Universität Hannover, funded by the Wirtschaftsförderung of
           the Region Hannover.
         </p>
-      </Reveal>
+      </div>
     </section>
   )
 }
