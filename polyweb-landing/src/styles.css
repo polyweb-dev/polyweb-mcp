@@ -1712,9 +1712,9 @@ p {
 }
 
 .backed-logo {
+  display: block;
   width: 180px;
   height: auto;
-  flex: none;
 }
 
 .backed-note {
