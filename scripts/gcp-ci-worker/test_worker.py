@@ -170,7 +170,7 @@ class AllocationTests(unittest.TestCase):
         ]
         cases = {
             "small": {"n2-highcpu-4", "e2-highcpu-4"},
-            "medium": {"n2-custom-8-16384", "e2-custom-8-16384"},
+            "medium": {"n2-highcpu-8", "e2-highcpu-8"},
         }
         with patch.object(worker, "run_gcloud", return_value=self.zone_result()):
             for profile, machines in cases.items():
@@ -191,9 +191,7 @@ class AllocationTests(unittest.TestCase):
             medium = worker.worker_candidates(config, "medium", None)
         self.assertEqual({machine for machine, _ in small}, {"e2-highcpu-4"})
         # No medium override: the defaults apply, never another profile's machines.
-        self.assertEqual(
-            {machine for machine, _ in medium}, {"n2-custom-8-16384", "e2-custom-8-16384"}
-        )
+        self.assertEqual({machine for machine, _ in medium}, {"n2-highcpu-8", "e2-highcpu-8"})
 
     def test_explicit_zone_disables_discovery_and_machine_override_is_honored(self):
         with patch.object(worker, "run_gcloud") as run:
@@ -288,7 +286,7 @@ class AllocationTests(unittest.TestCase):
     def test_create_preserves_spot_and_profile_labels(self):
         for profile, machine, labels in [
             ("small", "n2-highcpu-4", "size=small,provider=gcp,spot=true"),
-            ("medium", "n2-custom-8-16384", "size=medium,provider=gcp,spot=true"),
+            ("medium", "n2-highcpu-8", "size=medium,provider=gcp,spot=true"),
             ("standard", "n2-highcpu-16", "size=standard,provider=gcp,spot=true"),
             ("mutation", "n2-highcpu-64", "size=heavy,provider=gcp,spot=true"),
             ("combined", "n2-highcpu-64", "size=*,provider=gcp,spot=true"),

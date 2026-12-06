@@ -42,15 +42,16 @@ SMALL_CANDIDATES = (
     ("e2-highcpu-4", "us-west4"),
     ("n2-highcpu-4", "asia-south2"),
 )
-# medium: 2 to 5 busy cores, up to 7.5 GiB (ui-bdd Playwright browsers), and
-# api-latency, whose wall-time gates need the client and server on separate cores. A highcpu
-# 8 vCPU machine has only 8 GB, so this is a custom 8 vCPU, 16 GB shape.
+# medium: 2 to 5 busy cores and at most 3.6 GiB (provider-mock, ui-bombadil,
+# formal-tla), plus api-latency, whose wall-time gates need the test client and the
+# API server on separate cores.
 MEDIUM_CANDIDATES = (
-    ("n2-custom-8-16384", "northamerica-northeast2"),
-    ("e2-custom-8-16384", "us-west4"),
-    ("n2-custom-8-16384", "asia-south2"),
+    ("n2-highcpu-8", "northamerica-northeast2"),
+    ("e2-highcpu-8", "us-west4"),
+    ("n2-highcpu-8", "asia-south2"),
 )
-# standard: CPU-bound suites (api-integration, api-unit, ui-quality, CRAP).
+# standard: CPU-bound suites (api-integration, api-unit, ui-quality, CRAP), and
+# ui-bdd, whose Playwright scenarios ran 40% slower on 8 vCPUs with any worker count.
 STANDARD_CANDIDATES = (
     ("n2-highcpu-16", "northamerica-northeast2"),
     ("e2-highcpu-16", "us-west4"),

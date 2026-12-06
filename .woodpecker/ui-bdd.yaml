@@ -1,5 +1,5 @@
 labels:
-  size: medium
+  size: standard
   provider: gcp
 
 when:
@@ -10,10 +10,6 @@ steps:
     image: mcr.microsoft.com/playwright:v1.63.0-noble
     environment:
       CI: "true"
-      # Medium workers have 8 vCPUs. The browsers mostly wait on the page, so
-      # running every smoke scenario at once still beats two waves of 8
-      # (POLYWEBMCP-69: 17.7 s with 10 workers on 16 vCPUs, 25.1 s with 8 on 8).
-      PLAYWRIGHT_WORKERS: "12"
     commands:
       - |
         echo "=========================================================="
