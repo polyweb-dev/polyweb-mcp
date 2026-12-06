@@ -159,6 +159,42 @@ class AllocationTests(unittest.TestCase):
                     )
                     self.assertEqual({machine for machine, _ in candidates}, {"n2-highcpu-64"})
 
+    def test_small_and_medium_keep_standard_regions_with_their_own_sizes(self):
+        expected_zones = [
+            "northamerica-northeast2-a",
+            "northamerica-northeast2-b",
+            "us-west4-a",
+            "us-west4-b",
+            "asia-south2-a",
+            "asia-south2-b",
+        ]
+        cases = {
+            "small": {"n2-highcpu-4", "e2-highcpu-4"},
+            "medium": {"n2-custom-8-16384", "e2-custom-8-16384"},
+        }
+        with patch.object(worker, "run_gcloud", return_value=self.zone_result()):
+            for profile, machines in cases.items():
+                with self.subTest(profile=profile):
+                    candidates = worker.worker_candidates({"GCP_PROJECT_ID": "test"}, profile, None)
+                    self.assertEqual([zone for _, zone in candidates], expected_zones)
+                    self.assertEqual({machine for machine, _ in candidates}, machines)
+
+    def test_candidate_overrides_apply_only_to_their_own_profile(self):
+        config = {
+            "GCP_PROJECT_ID": "test",
+            "GCP_HEAVY_CANDIDATES": "n2-highcpu-64@us-west4",
+            "GCP_STANDARD_CANDIDATES": "n2-highcpu-16@us-west4",
+            "GCP_SMALL_CANDIDATES": "e2-highcpu-4@us-west4",
+        }
+        with patch.object(worker, "run_gcloud", return_value=self.zone_result()):
+            small = worker.worker_candidates(config, "small", None)
+            medium = worker.worker_candidates(config, "medium", None)
+        self.assertEqual({machine for machine, _ in small}, {"e2-highcpu-4"})
+        # No medium override: the defaults apply, never another profile's machines.
+        self.assertEqual(
+            {machine for machine, _ in medium}, {"n2-custom-8-16384", "e2-custom-8-16384"}
+        )
+
     def test_explicit_zone_disables_discovery_and_machine_override_is_honored(self):
         with patch.object(worker, "run_gcloud") as run:
             self.assertEqual(
@@ -251,6 +287,8 @@ class AllocationTests(unittest.TestCase):
 
     def test_create_preserves_spot_and_profile_labels(self):
         for profile, machine, labels in [
+            ("small", "n2-highcpu-4", "size=small,provider=gcp,spot=true"),
+            ("medium", "n2-custom-8-16384", "size=medium,provider=gcp,spot=true"),
             ("standard", "n2-highcpu-16", "size=standard,provider=gcp,spot=true"),
             ("mutation", "n2-highcpu-64", "size=heavy,provider=gcp,spot=true"),
             ("combined", "n2-highcpu-64", "size=*,provider=gcp,spot=true"),

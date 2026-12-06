@@ -331,16 +331,17 @@ def label_value(task_labels: Any, key: str) -> str:
     return ""
 
 
-PROFILE_CPUS = {"standard": 16, "mutation": 64, "combined": 64}
+# vCPUs of every machine in each worker.py profile; the CPU budget counts these.
+PROFILE_CPUS = {"small": 4, "medium": 8, "standard": 16, "mutation": 64, "combined": 64}
+# Workflow `size` label -> worker.py profile.
+SIZE_PROFILES = {"small": "small", "medium": "medium", "standard": "standard", "heavy": "mutation"}
 
 
 def task_profile(task: dict[str, Any]) -> str | None:
     """Only ready GCP workflows with a supported size request capacity."""
     if label_value(task.get("labels"), "provider") != "gcp":
         return None
-    return {"standard": "standard", "heavy": "mutation"}.get(
-        label_value(task.get("labels"), "size")
-    )
+    return SIZE_PROFILES.get(label_value(task.get("labels"), "size"))
 
 
 def normalize_workers(state: dict[str, Any]) -> dict[str, Any]:

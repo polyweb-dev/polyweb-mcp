@@ -29,6 +29,26 @@ TAILSCALE_SERVER_TARGET = "100.64.0.2:9000"
 # hangs; a guest systemd timer powers it off at the same time as a backstop.
 MAX_LIFETIME_MINUTES = 60
 
+# Profiles are sized from the per-step cgroup metrics in scripts/ci/run-and-log.sh
+# (POLYWEBMCP-69): a job gets the smallest machine that covers its peak CPU and
+# memory, so moving it down saves cost without adding wall time. Every machine in
+# a profile has that profile's vCPU count (autoscaler.PROFILE_CPUS). Fallback
+# pairs mirror the standard ones because the cheapest Spot family differs by region.
+# small: serial suites near one busy core and below 1.2 GiB (api-bdd, api-latency,
+# api-live). Four vCPUs keep the test client and the API server off one core.
+SMALL_CANDIDATES = (
+    ("n2-highcpu-4", "northamerica-northeast2"),
+    ("e2-highcpu-4", "us-west4"),
+    ("n2-highcpu-4", "asia-south2"),
+)
+# medium: 2 to 5 busy cores, up to 7.5 GiB (ui-bdd Playwright browsers). A highcpu
+# 8 vCPU machine has only 8 GB, so this is a custom 8 vCPU, 16 GB shape.
+MEDIUM_CANDIDATES = (
+    ("n2-custom-8-16384", "northamerica-northeast2"),
+    ("e2-custom-8-16384", "us-west4"),
+    ("n2-custom-8-16384", "asia-south2"),
+)
+# standard: CPU-bound suites (api-integration, api-unit, ui-quality, CRAP).
 STANDARD_CANDIDATES = (
     ("n2-highcpu-16", "northamerica-northeast2"),
     ("e2-highcpu-16", "us-west4"),
@@ -40,13 +60,27 @@ HEAVY_CANDIDATES = (
     ("n2-highcpu-64", "europe-west8"),
 )
 PROFILES: dict[str, dict[str, Any]] = {
+    "small": {
+        "candidates": SMALL_CANDIDATES,
+        "candidates_env": "GCP_SMALL_CANDIDATES",
+        "labels": "size=small,provider=gcp,spot=true",
+        "lifetime": 60,
+    },
+    "medium": {
+        "candidates": MEDIUM_CANDIDATES,
+        "candidates_env": "GCP_MEDIUM_CANDIDATES",
+        "labels": "size=medium,provider=gcp,spot=true",
+        "lifetime": 60,
+    },
     "standard": {
         "candidates": STANDARD_CANDIDATES,
+        "candidates_env": "GCP_STANDARD_CANDIDATES",
         "labels": "size=standard,provider=gcp,spot=true",
         "lifetime": 60,
     },
     "mutation": {
         "candidates": HEAVY_CANDIDATES,
+        "candidates_env": "GCP_HEAVY_CANDIDATES",
         "labels": "size=heavy,provider=gcp,spot=true",
         # A mutation run takes about 21 minutes; a reused 30-minute VM could not
         # fit a second one. Idle VMs are deleted after 2 minutes regardless.
@@ -54,6 +88,7 @@ PROFILES: dict[str, dict[str, Any]] = {
     },
     "combined": {
         "candidates": HEAVY_CANDIDATES,
+        "candidates_env": "GCP_HEAVY_CANDIDATES",
         "labels": "size=*,provider=gcp,spot=true",
         "lifetime": 60,
     },
@@ -209,7 +244,9 @@ def worker_candidates(
     """Resolve ordered machine/region pairs to available zones, without a VM allocation."""
     profile = profile or "standard"
     defaults = PROFILES[profile]["candidates"]
-    key = "GCP_STANDARD_CANDIDATES" if profile == "standard" else "GCP_HEAVY_CANDIDATES"
+    # Each profile has its own key: a key shared across sizes would put a small
+    # workflow on a heavy machine, or the reverse.
+    key = PROFILES[profile]["candidates_env"]
     pairs = list(defaults)
     if config.get(key):
         pairs = []
@@ -549,7 +586,7 @@ def main() -> int:
     p_create.add_argument(
         "--profile",
         choices=list(PROFILES),
-        help="Preset profile: standard16, mutation64, or combined64",
+        help="Preset profile: small (4 vCPU), medium (8), standard (16), mutation or combined (64)",
     )
     p_create.add_argument("--name", help="Custom instance name (default: auto-timestamped)")
     p_create.add_argument("--project", help="GCP Project ID (overrides .env)")

@@ -43,6 +43,8 @@ Configure these values:
 | `GCP_PROJECT_ID` | Project for worker VMs |
 | `GCP_IMAGE_PROJECT` | Project that contains the worker image |
 | `GCP_IMAGE_FAMILY` | Worker image family |
+| `GCP_SMALL_CANDIDATES` | Optional ordered small (4 vCPU) machine and region pairs |
+| `GCP_MEDIUM_CANDIDATES` | Optional ordered medium (8 vCPU) machine and region pairs |
 | `GCP_STANDARD_CANDIDATES` | Ordered standard machine and region pairs |
 | `GCP_HEAVY_CANDIDATES` | Ordered heavy machine and region pairs |
 | `GCP_BOOT_DISK_SIZE` | Worker boot disk size |
@@ -62,8 +64,26 @@ An explicit `--machine-type` overrides the machine for each preferred region.
 
 ## Worker capacity
 
-The standard profile uses 16 vCPUs. The mutation profile uses 64 vCPUs.
-Keep candidate machine sizes consistent with these CPU budget values.
+Each workflow requests a size with its `size` label. The autoscaler starts the matching profile:
+
+| `size` label | Profile | vCPUs | Default machines (Toronto, Las Vegas, Delhi) | Workflows |
+| --- | --- | --- | --- | --- |
+| `small` | `small` | 4 | `n2-highcpu-4`, `e2-highcpu-4`, `n2-highcpu-4` | `api-bdd`, `api-latency`, `api-live` |
+| `medium` | `medium` | 8 | `n2-custom-8-16384`, `e2-custom-8-16384`, `n2-custom-8-16384` | `ui-bdd`, `provider-mock`, `ui-bombadil`, `formal-tla` |
+| `standard` | `standard` | 16 | `n2-highcpu-16`, `e2-highcpu-16`, `n2-highcpu-16` | `api-unit`, `api-integration`, `ui-quality`, `code-quality-crap`, `image-builder` |
+| `heavy` | `mutation` | 64 | `n2-highcpu-64` in Toronto, Delhi, Milan | `api-mutation` |
+
+The sizes come from the step metrics that `scripts/ci/run-and-log.sh` records (POLYWEBMCP-69).
+A workflow gets the smallest machine that covers its peak CPU and memory, so it costs less
+without taking longer. Small jobs are serial suites that keep about one core busy and stay
+under 1.2 GiB. Medium jobs keep 2 to 5 cores busy; `ui-bdd` peaks at 7.5 GiB, so medium is
+a custom 16 GB shape rather than the 8 GB `n2-highcpu-8`. Standard jobs are CPU bound.
+Recheck the step metrics before moving a workflow to another size.
+
+Each profile reads only its own candidate variable. Keep every machine in a profile at the
+vCPU count above: the autoscaler budgets `PROFILE_CPUS`, not the machine actually created.
+An idle worker serves only workflows of its own size; a larger idle VM is not reused for a
+smaller job, because the larger machine would then be billed for the whole job.
 The CLI retains the combined profile for manual use and compatibility with old workers.
 The autoscaler no longer groups mixed pipelines onto one combined worker.
 
@@ -77,6 +97,7 @@ The autoscaler no longer groups mixed pipelines onto one combined worker.
 
 The CPU budget includes idle VMs and VMs whose agents have not connected.
 The default budget permits four standard workers or one mutation worker.
+`MAX_WORKERS` also caps small and medium workers, which use less of the CPU budget.
 A mutation workflow waits while active standard workers consume the required budget.
 The autoscaler can delete unused workers to release capacity for another profile.
 It protects workers with active workflows.
