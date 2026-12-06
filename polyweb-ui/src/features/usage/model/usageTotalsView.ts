@@ -41,12 +41,15 @@ function add(current: number | null, units: number): number {
   return (current ?? 0) + units
 }
 
+/** A known-free provider, a FREE ledger kind, or a zero-dollar total reads as free. */
+function isFreeTotal(total: ProjectUsageTotal, knownFree: boolean): boolean {
+  return knownFree || total.unitKind === "FREE" || (total.unitKind === "USD" && total.totalUnits === 0)
+}
+
 /** Add one ledger total into a row: calls always, units only into their own kind. */
 function accumulate(amounts: UsageAmounts, total: ProjectUsageTotal, knownFree: boolean): void {
   amounts.calls += total.eventCount
-  if (knownFree || total.unitKind === "FREE" || (total.unitKind === "USD" && total.totalUnits === 0)) {
-    amounts.free = true
-  }
+  if (isFreeTotal(total, knownFree)) amounts.free = true
   if (total.unitKind !== "USD" && total.unitKind !== "FREE" && !knownFree) amounts.unreportedCost = true
   switch (total.unitKind) {
     case "USD":

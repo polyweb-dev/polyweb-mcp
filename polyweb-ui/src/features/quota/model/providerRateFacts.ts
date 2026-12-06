@@ -32,6 +32,17 @@ function rateWindowOf(windows: LimitRateWindow[]): LimitRateWindow | null {
   return null
 }
 
+/** "(per key)" for a known rate scope, else no note. */
+function scopeNote(rawScope: string | null | undefined): string | null {
+  const scopeKey = knownLimit(rawScope)
+  const scope = scopeKey === null ? null : (SCOPE_WORD[scopeKey.toLowerCase()] ?? null)
+  return scope === null ? null : "(" + scope + ")"
+}
+
+function operationWindows(auth: ProviderAuthLimits, operation: "search" | "fetch"): LimitRateWindow[] {
+  return auth[operation]?.rate?.windows ?? []
+}
+
 function rateFact(
   windows: LimitRateWindow[],
   wholeRequests: boolean,
@@ -44,12 +55,10 @@ function rateFact(
   if (count === null) return null
   const unit = RATE_UNIT_WORD[entry.unit] ?? entry.unit
   const window = WINDOW_WORD[entry.window] ?? entry.window
-  const scopeKey = knownLimit(entry.scope)
-  const scope = scopeKey === null ? null : (SCOPE_WORD[scopeKey.toLowerCase()] ?? null)
   return {
     label,
     value: count + " " + unit + " per " + window,
-    note: scope === null ? null : "(" + scope + ")",
+    note: scopeNote(entry.scope),
   }
 }
 
@@ -61,8 +70,8 @@ export function providerRateFacts(
 ): ProviderRateFact[] {
   if (providerId === "exa" || providerId === "youcom") {
     return [
-      rateFact(auth.search?.rate?.windows ?? [], wholeRequests, "Search rate limit"),
-      rateFact(auth.fetch?.rate?.windows ?? [], wholeRequests, "Fetch rate limit"),
+      rateFact(operationWindows(auth, "search"), wholeRequests, "Search rate limit"),
+      rateFact(operationWindows(auth, "fetch"), wholeRequests, "Fetch rate limit"),
     ].filter((fact): fact is ProviderRateFact => fact !== null)
   }
   const rate = rateFact(auth.detail?.rate_windows ?? [], wholeRequests, "Rate limit")

@@ -23,7 +23,7 @@ from polyweb.models.contracts import (
     SearchRequest,
     UnitKind,
 )
-from polyweb.models.provider_options import YouSearchOptions
+from polyweb.models.provider_options import YouExtractionOptions, YouSearchOptions
 
 # Published unit prices in USD: Web Search at $5 per 1,000 calls and contents
 # fetch per URL. ``estimate_cost`` and quota mapping share the same constants.
@@ -60,49 +60,58 @@ async def _search_request(client: httpx.AsyncClient, request: SearchRequest) -> 
 
     options = request.provider_options.you if request.provider_options is not None else None
     payload.update(_search_domain_params(request, options))
-
-    country = (
-        options.country
-        if options is not None and options.country is not None
-        else request.country_code
-    )
-    language = (
-        options.language
-        if options is not None and options.language is not None
-        else request.language
-    )
-    if country is not None:
-        payload["country"] = country
-    if language is not None:
-        payload["language"] = language
-
+    payload.update(_search_locale_params(request, options))
     if options is not None:
-        for key in (
-            "freshness",
-            "offset",
-            "safesearch",
-            "knowledge",
-            "strict_operators",
-            "crawl_timeout",
-            "livecrawl",
-        ):
-            value = getattr(options, key)
-            if value is not None:
-                payload[key] = value
-        if options.livecrawl_formats is not None:
-            payload["livecrawl_formats"] = list(options.livecrawl_formats)
-        if options.extraction is not None:
-            extraction: dict[str, Any] = {"extraction_mode": options.extraction.mode}
-            if options.extraction.source is not None:
-                extraction["extraction_source"] = options.extraction.source
-            if options.extraction.highlights is not None:
-                extraction["highlights"] = options.extraction.highlights.model_dump(
-                    exclude_none=True
-                )
-            if options.extraction.full_page is not None:
-                extraction["full_page"] = options.extraction.full_page.model_dump(exclude_none=True)
-            payload["extraction"] = extraction
+        payload.update(_search_option_params(options))
     return await client.post(_SEARCH_URL, json=payload)
+
+
+def _search_locale_params(
+    request: SearchRequest, options: YouSearchOptions | None
+) -> dict[str, str]:
+    """Country and language, preferring You.com options over request defaults."""
+    country = options.country if options is not None else None
+    language = options.language if options is not None else None
+    resolved = {
+        "country": country if country is not None else request.country_code,
+        "language": language if language is not None else request.language,
+    }
+    return {key: value for key, value in resolved.items() if value is not None}
+
+
+_SEARCH_SCALAR_OPTIONS = (
+    "freshness",
+    "offset",
+    "safesearch",
+    "knowledge",
+    "strict_operators",
+    "crawl_timeout",
+    "livecrawl",
+)
+
+
+def _search_option_params(options: YouSearchOptions) -> dict[str, Any]:
+    params: dict[str, Any] = {}
+    for key in _SEARCH_SCALAR_OPTIONS:
+        value = getattr(options, key)
+        if value is not None:
+            params[key] = value
+    if options.livecrawl_formats is not None:
+        params["livecrawl_formats"] = list(options.livecrawl_formats)
+    if options.extraction is not None:
+        params["extraction"] = _extraction_payload(options.extraction)
+    return params
+
+
+def _extraction_payload(extraction: YouExtractionOptions) -> dict[str, Any]:
+    payload: dict[str, Any] = {"extraction_mode": extraction.mode}
+    if extraction.source is not None:
+        payload["extraction_source"] = extraction.source
+    if extraction.highlights is not None:
+        payload["highlights"] = extraction.highlights.model_dump(exclude_none=True)
+    if extraction.full_page is not None:
+        payload["full_page"] = extraction.full_page.model_dump(exclude_none=True)
+    return payload
 
 
 async def _fetch_request(client: httpx.AsyncClient, request: FetchRequest) -> httpx.Response:

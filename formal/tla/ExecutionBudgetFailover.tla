@@ -59,7 +59,7 @@ VARIABLES
     poolSpent,        \* pool_budget_usage.spent_micros
     \* --- NativePoolRow & LimitAdmissionRow (persistence/limit_repository.py) ---
     nativeRemaining,  \* NativePoolRow.remaining_text
-    nativeOverspend,  \* Cumulative overspend clamped by _debited (limit_repository.py:966)
+    nativeOverspend,  \* Cumulative overspend clamped by _debited (limit_repository.py:700)
     admState,         \* [Requests -> {"none","reserved","finalized","released"}]
     admExpiresAt,     \* [Requests -> 0..(MAX_TIME + LEASE_TICKS)]
     \* --- Per-request execution seam state (services/execution.py) ---
@@ -67,7 +67,7 @@ VARIABLES
     reqToken,         \* Local cached fencing token seen by request
     reqHoldsSlot,     \* TRUE while DispatchGrant slot is held
     reqBudgetHeld,    \* TRUE while _BudgetReservation holds REQ_COST (not yet refunded/settled)
-    reqLeg,           \* 1 = primary leg, 2 = failover leg (execution.py:2147-2179)
+    reqLeg,           \* 1 = primary leg, 2 = failover leg (execution.py:1564-1592)
     staleDispatchOk   \* TRUE if a request with stale fencing token ever recorded a dispatch
 
 vars == <<now, fenceToken, inflightSlots, poolSpent, nativeRemaining, nativeOverspend,
@@ -76,10 +76,10 @@ vars == <<now, fenceToken, inflightSlots, poolSpent, nativeRemaining, nativeOver
 
 Phases == {
     "idle",
-    "granted",         \* Holds _PoolQueue DispatchGrant slot (execution_authority.py:832-847)
-    "native_reserved", \* LimitAdmissionRow committed via reserve_attempt (execution.py:2993)
-    "budget_reserved", \* pool_budget.reserve_with_window committed (execution.py:2994)
-    "dispatched",      \* ExecutionAuthority.record_dispatch committed; vendor I/O in flight (execution.py:3003)
+    "granted",         \* Holds _PoolQueue DispatchGrant slot (execution_authority.py:867-882)
+    "native_reserved", \* LimitAdmissionRow committed via reserve_attempt (execution.py:2333)
+    "budget_reserved", \* pool_budget.reserve_with_window committed (execution.py:2334)
+    "dispatched",      \* ExecutionAuthority.record_dispatch committed; vendor I/O in flight (execution.py:2343)
     "done",            \* Succeeded and settled
     "failed"           \* Exhausted/denied/aborted cleanly
 }
@@ -117,7 +117,7 @@ Init ==
     /\ staleDispatchOk = FALSE
 
 \* Helper: active native reservations counted by _native_funds_denial
-\* REAL CODE (src/polyweb/persistence/limit_repository.py:3649-3662):
+\* REAL CODE (src/polyweb/persistence/limit_repository.py:2572-2585):
 \*   WHERE pool_id = :p AND state = 'reserved' AND expires_at > :created_at AND attempt_id != :self
 \* NOTE: Excludes in-flight reserved rows whose lease expires_at <= now!
 ActiveNativeReservedExcluding(self) ==
@@ -133,7 +133,7 @@ SlotsHeldByRequests ==
 \* ---------------------------------------------------------------------------
 
 \* Step 1: ExecutionAuthority.dispatch + _PoolQueue._next_grant
-\* (execution_authority.py:1480-1496, 827-847)
+\* (execution_authority.py:1515-1531, 862-882)
 \* Acquires fair-queue concurrency slot and caches current fencing token.
 AcquireGrant(r) ==
     /\ reqPhase[r] = "idle"
@@ -146,7 +146,7 @@ AcquireGrant(r) ==
                    admState, admExpiresAt, reqBudgetHeld, reqLeg, staleDispatchOk>>
 
 \* Step 2a: _AttemptSeam._reserve_current -> LimitRepository.reserve_attempt (SUCCEEDS)
-\* (execution.py:2993, limit_repository.py:1131-1172, 3631-3664)
+\* (execution.py:2333, limit_repository.py:865-906, 2554-2587)
 \* Serialized inside BEGIN IMMEDIATE. Checks _native_funds_denial using expires_at > now.
 ReserveNativeOk(r) ==
     /\ reqPhase[r] = "granted"
@@ -158,7 +158,7 @@ ReserveNativeOk(r) ==
                    reqToken, reqHoldsSlot, reqBudgetHeld, reqLeg, staleDispatchOk>>
 
 \* Step 2b: _AttemptSeam._reserve_current -> _native_funds_denial DENIES
-\* Releases DispatchGrant slot via _dispatch_current finally (execution.py:3025-3028).
+\* Releases DispatchGrant slot via _dispatch_current finally (execution.py:2365-2368).
 ReserveNativeDenied(r) ==
     /\ reqPhase[r] = "granted"
     /\ nativeRemaining < ActiveNativeReservedExcluding(r) + REQ_COST
@@ -169,7 +169,7 @@ ReserveNativeDenied(r) ==
                    admState, admExpiresAt, reqToken, reqBudgetHeld, reqLeg, staleDispatchOk>>
 
 \* Step 3a: _AttemptSeam._reserve_budget -> pool_budget.reserve_with_window (SUCCEEDS)
-\* (execution.py:2994, 3054-3110; pool_budget.py:97-143)
+\* (execution.py:2334, 2394-2450; pool_budget.py:97-143)
 \* Single atomic SQL INSERT ... ON CONFLICT DO UPDATE ... WHERE spent_micros <= budget_limit - cost.
 ReservePoolBudgetOk(r) ==
     /\ reqPhase[r] = "native_reserved"
@@ -182,8 +182,8 @@ ReservePoolBudgetOk(r) ==
 
 \* Step 3b: _AttemptSeam._reserve_budget -> pool_budget exhausted (DENIED)
 \* Raises LimitDeniedError(budget_exhausted); _dispatch_current except BaseException releases
-\* native admission and DispatchGrant slot (execution.py:3020-3028, 3089-3094).
-\* _single catches LimitDeniedError("budget_exhausted") and fails over if leg 1 (execution.py:2171-2179).
+\* native admission and DispatchGrant slot (execution.py:2360-2368, 2429-2434).
+\* _single catches LimitDeniedError("budget_exhausted") and fails over if leg 1 (execution.py:1577-1591, 2583-2593).
 ReservePoolBudgetDenied(r) ==
     /\ reqPhase[r] = "native_reserved"
     /\ poolSpent + REQ_COST > POOL_BUDGET_CAP
@@ -199,7 +199,7 @@ ReservePoolBudgetDenied(r) ==
                    admExpiresAt, reqToken, reqBudgetHeld, staleDispatchOk>>
 
 \* Step 4a: _AttemptSeam._record_dispatch -> ExecutionAuthorityRepository.record_dispatch (SUCCEEDS)
-\* (execution.py:3003, persistence/execution_authority.py:561-570)
+\* (execution.py:2343, persistence/execution_authority.py:561-570)
 \* Atomic INSERT ... SELECT WHERE fencing_token == held_token.
 RecordDispatchOk(r) ==
     /\ reqPhase[r] = "budget_reserved"
@@ -210,7 +210,7 @@ RecordDispatchOk(r) ==
                    reqLeg, staleDispatchOk>>
 
 \* Step 4b: _AttemptSeam._record_dispatch -> FENCED (or deadline passed pre-send)
-\* (execution.py:2998-3028, 3160-3169)
+\* (execution.py:2338-2368, 2500-2508)
 \* Refunds pool_budget (if not yet refunded), releases native admission, frees DispatchGrant slot.
 RecordDispatchFencedOrExpired(r) ==
     /\ reqPhase[r] = "budget_reserved"
@@ -227,7 +227,7 @@ RecordDispatchFencedOrExpired(r) ==
                    admExpiresAt, reqToken, reqLeg, staleDispatchOk>>
 
 \* Step 5a: Vendor call SUCCEEDS -> LimitRepository.finalize + settle_pool_actual + grant.finish
-\* (monitoring.py:718-737, limit_repository.py:949-1010, pool_budget.py:78-94)
+\* (monitoring.py:718-737, limit_repository.py:683-744, pool_budget.py:78-94)
 \* Note: finalize checks only `row.state == "reserved"` (line 959), NOT `expires_at`!
 VendorSuccess(r) ==
     /\ reqPhase[r] = "dispatched"
@@ -245,9 +245,9 @@ VendorSuccess(r) ==
     /\ UNCHANGED <<now, fenceToken, poolSpent, admExpiresAt, reqToken, reqLeg, staleDispatchOk>>
 
 \* Step 5b: Vendor call FAILS (ProviderOperationError) -> finalize failure + failover if leg 1
-\* (execution.py:2160-2170, 2755-2770; monitoring.py:739-751; limit_repository.py:1012-1060)
+\* (execution.py:1577-1591, execution_capacity.py:249-264; monitoring.py:739-751; limit_repository.py:746-794)
 \* Definite vendor failure with no charge releases native funds reservation, retains pool budget
-\* estimate (execution.py:2763 returns early when failure_price is None), frees DispatchGrant slot,
+\* estimate (execution_capacity.py:257 returns early when failure_price is None), frees DispatchGrant slot,
 \* and _single advances to leg 2 if available.
 VendorFailAndFailover(r) ==
     /\ reqPhase[r] = "dispatched"
@@ -325,7 +325,7 @@ FencedAuthorityExclusion ==
 NoLeakedBudgetHold ==
     \A r \in Requests : reqPhase[r] \in {"done", "failed"} => ~reqBudgetHeld[r]
 
-\* INV-5 (REAL BUG FOUND in src/polyweb/persistence/limit_repository.py:3654!):
+\* INV-5 (REAL BUG FOUND in src/polyweb/persistence/limit_repository.py:2577!):
 \* Strict native funds balance must never be overspent by concurrent requests.
 \* Because _native_funds_denial excludes `reserved` rows whose `expires_at <= now`
 \* while finalize() still debits them unconditionally, a slow in-flight vendor call

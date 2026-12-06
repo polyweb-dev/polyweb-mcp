@@ -32,20 +32,18 @@ credential, binding, pool, request, and the verified actor on every row.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import random
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, Literal, cast
+from typing import Any, cast
 from uuid import UUID, uuid4
 
-from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError
 
 from polyweb.adapters.base import ProviderAdapter
@@ -81,12 +79,11 @@ from polyweb.models.contracts import (
     FetchRequest,
     FetchResponse,
     HealthStatus,
-    ProviderError,
     ProviderHealth,
-    ProviderTraceItem,
     QuotaSnapshot,
     RoutingConfigResponse,
     RoutingMode,
+    RoutingPreference,
     SearchRequest,
     SearchResponse,
     UsageEvent,
@@ -105,7 +102,6 @@ from polyweb.models.execution_failures import (
     ExecutionRequestInvalid,
     ExecutionStorageUnavailable,
     missing_pool_detail,
-    unusable_credential_detail,
 )
 from polyweb.models.observability import (
     TRACE_EVENT_PROVIDER_REQUEST,
@@ -120,6 +116,7 @@ from polyweb.models.project_routing import RoutingOperation
 from polyweb.models.projects import (
     DEFAULT_INSTALLATION_ACCOUNT_ID,
     ApiKeyStatus,
+    CredentialInstanceRead,
     PermissionAction,
     ProjectApiKeyPrincipal,
     ProjectContext,
@@ -129,31 +126,25 @@ from polyweb.models.projects import (
 from polyweb.models.provider_limits import (
     DEFAULT_ATTEMPT_LEASE_SECONDS,
     AuthMode,
-    LimitAdmission,
     LimitCallContext,
     LimitDeniedError,
     LimitOperation,
     LimitStoreUnavailable,
-    PoolRateConstraint,
     ProviderObservationScope,
     SyncResult,
     VaultKeyUsage,
     local_funds_denial,
 )
-from polyweb.models.providers import RateConstraint
 from polyweb.models.schema_enums import PoolStatus
 from polyweb.persistence.api_keys import ProjectApiKeyRepository
 from polyweb.persistence.bindings import ProjectBindingRepository, StoredBinding
 from polyweb.persistence.credentials import CredentialRepository, UsagePollingCredential
 from polyweb.persistence.limit_repository import (
     StrictAttemptSpec,
-    StrictReservation,
     StrictWindowSpec,
 )
 from polyweb.persistence.pools import (
     PoolAllocationRepository,
-    StoredAllocation,
-    StoredPool,
     UpstreamPoolRepository,
 )
 from polyweb.persistence.projects import ProjectRepository
@@ -173,26 +164,51 @@ from polyweb.services.execution_authority import (
     ExecutionAuthority,
     QueuePolicy,
 )
+from polyweb.services.execution_capacity import (
+    _allocation_scope,
+    _attempt_id,
+    _AttemptCapacity,
+    _BudgetReservation,
+    _check_allocation_scope,
+    _GrantedReservation,
+    _noop_settle,
+    _pool_rate_windows,
+    _PoolPlacement,
+    _release_capacity,
+)
+from polyweb.services.execution_capacity import _AllocationScope as _AllocationScope
+from polyweb.services.execution_legs import (
+    _DEFAULT_ADAPTER_CACHE_SIZE,
+    CredentialAdapterCache,
+    _AdapterLease,
+    _Candidate,
+    _config_fingerprint,
+    _escapes_fanout,
+    _fanout_outcomes,
+    _fanout_waterfall,
+    _handled_outcome,
+    _Leg,
+    _LegChain,
+    _operation_code,
+    _release_legs,
+    _terminal_out_of_credits,
+)
 from polyweb.services.execution_scope import execution_attribution
 from polyweb.services.limits_sync import LimitSyncService
 from polyweb.services.monitoring import (
     ProviderTiming,
     _adapter_auth_mode,
-    _terminal_quota_402,
     add_queue_wait,
     normalize_degenerate_quota,
     tracked_call,
 )
 from polyweb.services.parallel_oauth_adapter import ParallelOAuthAdapter
 from polyweb.services.pool_budget import (
-    actual_price,
-    failure_price,
     price_micros,
     request_price,
     reserve_with_window,
 )
 from polyweb.services.pool_budget import release as release_pool_budget
-from polyweb.services.pool_budget import settle_actual as settle_pool_budget
 from polyweb.services.project_routing import effective_order
 from polyweb.services.projects import ProjectStorageUnavailable
 from polyweb.services.provider_runtime import (
@@ -204,13 +220,6 @@ from polyweb.services.provider_runtime import (
 )
 
 logger = logging.getLogger(__name__)
-
-_DEFAULT_ADAPTER_CACHE_SIZE = 32
-_WINDOW_NAMES: dict[str, int] = {"1s": 1, "1m": 60, "1h": 3600, "1d": 86400}
-
-#: Adapter cache identity: provider, credential, credential generation,
-#: OAuth token generation (0 for API keys), and transport config.
-_AdapterKey = tuple[str, UUID, int, int, str]
 
 
 @dataclass
@@ -237,50 +246,12 @@ _ADMISSION_GATE: ContextVar[_AdmissionGate | None] = ContextVar(
 _RETRY_NOT_BEFORE: ContextVar[float | None] = ContextVar("polyweb_retry_not_before", default=None)
 
 
-def _terminal_out_of_credits(exc: BaseException) -> ProviderOperationError | None:
-    """Return the terminal vendor out-of-credits error, else ``None``.
-
-    The vendor 402 normalizes to ``quota_exhausted`` with ``status_code=402``
-    and ``retryable=False``; only that exact shape is a terminal transport,
-    never classified as rate limiting or a generic failure.
-    """
-
-    if not _terminal_quota_402(exc):
-        return None
-    return cast(ProviderOperationError, exc)
-
-
-def _escapes_fanout(exc: BaseException) -> bool:
-    """Return whether one fanout leg failure must abort the whole request.
-
-    A terminal vendor out-of-Credits 402 keeps its pre-binding contract, and a
-    revoked actor authority applies to every leg of the request, so neither is
-    folded into a handled per-leg outcome.
-    """
-
-    return isinstance(exc, ExecutionNotPermitted) or _terminal_out_of_credits(exc) is not None
-
-
-def _operation_code(operation: UsageOperation) -> CredentialOperation:
-    """Return the credential-operation name of a usage operation."""
-
-    return CredentialOperation(operation.value)
-
-
 def _execute_action(operation: UsageOperation | CredentialOperation) -> PermissionAction:
     """Return the project permission that authorizes one execution operation."""
 
     if operation.value == UsageOperation.SEARCH.value:
         return PermissionAction.SEARCH_EXECUTE
     return PermissionAction.FETCH_EXECUTE
-
-
-def _config_fingerprint(config: ProviderConfig | None) -> str:
-    """Return a stable identity of the transport-relevant provider config."""
-
-    if config is None:
-        return "default"
-    return hashlib.sha256(config.model_dump_json().encode("utf-8")).hexdigest()
 
 
 def _sync_skipped(provider: str, now: datetime, reason: str) -> SyncResult:
@@ -305,565 +276,6 @@ def _limit_operation(operation: UsageOperation) -> LimitOperation:
     """Return the limit-catalog operation of a usage operation."""
 
     return LimitOperation(operation.value)
-
-
-def _floor_limit(value: Decimal) -> int:
-    """Return the conservative integer ceiling of one declared constraint limit."""
-
-    if value < 0:
-        return 0
-    return int(value)
-
-
-def _window_seconds(value: object) -> int | None:
-    """Return one declared window as whole seconds, or ``None`` when unreadable.
-
-    Documented windows use the catalog names (``1s``..``1d``); a numeric window
-    is whole seconds. Booleans and out-of-range values are unreadable.
-    """
-
-    if isinstance(value, bool) or value is None:
-        return None
-    if isinstance(value, int):
-        seconds = value
-    elif isinstance(value, str):
-        seconds = _WINDOW_NAMES.get(value, -1)
-    else:
-        return None
-    if 1 <= seconds <= 86400:
-        return seconds
-    return None
-
-
-def _pool_rate_windows(pool: StoredPool, operation: UsageOperation) -> list[_PoolRateWindow]:
-    """Read one pool's declared rate constraints into enforceable windows.
-
-    The documented payload is a list of rate entries. Any unreadable list,
-    entry, key, kind, algorithm, window, limit, unit, or operation selector is
-    refused instead of silently dropping a cap. An entry without an
-    ``operations`` selector is one shared allowance across every operation;
-    an entry that declares a non-empty operation list is independent and only
-    applies to those operations. Entries that collapse onto the same bucket
-    keep the strictest limit.
-    """
-
-    if not isinstance(pool.constraints, list):
-        raise ExecutionError("the upstream pool declares unreadable rate constraints")
-    windows: list[_PoolRateWindow] = []
-    for entry in pool.constraints:
-        window = _rate_entry_window(entry, pool.id, operation)
-        if window is not None:
-            windows.append(window)
-    strictest: dict[str, _PoolRateWindow] = {}
-    for window in windows:
-        prior = strictest.get(window.bucket_id)
-        if prior is None or window.limit_units < prior.limit_units:
-            strictest[window.bucket_id] = window
-    return [strictest[key] for key in sorted(strictest)]
-
-
-def _rate_entry_window(
-    entry: object, pool_id: UUID, operation: UsageOperation
-) -> _PoolRateWindow | None:
-    """Parse one declared rate entry, or refuse an unreadable/unknown shape."""
-
-    try:
-        if isinstance(entry, dict) and "window_seconds" in entry:
-            declared = RateConstraint.model_validate(entry)
-            if declared.algorithm != "rolling_window":
-                raise ExecutionError("the upstream pool declares an unsupported rate algorithm")
-            constraint = PoolRateConstraint(
-                window=declared.window_seconds, limit=Decimal(declared.limit)
-            )
-        else:
-            constraint = PoolRateConstraint.model_validate(entry)
-    except ValidationError as error:
-        raise ExecutionError("the upstream pool declares an invalid rate constraint") from error
-    if constraint.operations is not None and operation.value not in constraint.operations:
-        return None
-    seconds = _window_seconds(constraint.window)
-    if seconds is None:
-        raise ExecutionError("the upstream pool declares an unreadable rate window")
-    bucket_id = (
-        f"pool:{pool_id}:{operation.value}:{seconds}"
-        if constraint.operations is not None
-        else f"pool:{pool_id}:{seconds}"
-    )
-    return _PoolRateWindow(
-        bucket_id,
-        seconds,
-        _floor_limit(constraint.limit),
-        constraint.unit,
-    )
-
-
-@dataclass(frozen=True)
-class _PoolRateWindow:
-    """One declared pool constraint read into an enforceable window."""
-
-    bucket_id: str
-    window_seconds: int
-    limit_units: int
-    declared_unit: str
-
-
-@dataclass(frozen=True)
-class _AllocationScope:
-    """Vault-pool identity and the scope of its allocation limits."""
-
-    key_pool_id: UUID | None
-    limit_scope: str
-
-
-def _allocation_scope(allocation: StoredAllocation) -> _AllocationScope:
-    if allocation.limit_scope not in ("pool", "operation"):
-        raise ExecutionBindingMissing("the project allocation changed before dispatch")
-    if allocation.limit_scope == "pool" and allocation.key_pool_id is None:
-        raise ExecutionBindingMissing("the shared allocation has no vault pool")
-    return _AllocationScope(
-        key_pool_id=allocation.key_pool_id,
-        limit_scope=allocation.limit_scope,
-    )
-
-
-def _check_allocation_scope(
-    allocation: StoredAllocation | None, expected: _AllocationScope | None
-) -> None:
-    current = None if allocation is None else _allocation_scope(allocation)
-    if current != expected:
-        raise ExecutionBindingMissing("the provider configuration changed before dispatch")
-
-
-@dataclass(frozen=True)
-class _Leg:
-    """One dispatchable plan leg: project binding to a usable credential."""
-
-    binding: StoredBinding
-    credential: ResolvedCredential
-    pool: StoredPool | None
-    allocation: StoredAllocation | None
-    config: ProviderConfig
-    lease: _AdapterLease
-    context: ProjectContext
-    #: Strictest project concurrency across every pool/operation allocation.
-    project_max_concurrency: int | None = None
-    allocation_scope: _AllocationScope | None = None
-
-    @property
-    def adapter(self) -> ProviderAdapter:
-        return self.lease.adapter
-
-    @property
-    def provider(self) -> str:
-        """Return the provider type the leg calls (the adapter's registry key)."""
-
-        return self.credential.provider_type
-
-    @property
-    def binding_id(self) -> UUID:
-        return self.binding.id
-
-    @property
-    def supports_search(self) -> bool:
-        return self.adapter.capabilities.search
-
-    @property
-    def supports_fetch(self) -> bool:
-        return self.adapter.capabilities.fetch
-
-
-@dataclass(frozen=True)
-class _Candidate:
-    """One enabled, usable binding ranked before its credential material loads."""
-
-    binding: StoredBinding
-    provider: str
-    credential_id: UUID
-    credential_generation: int
-    config: ProviderConfig
-    health: ProviderHealth | None
-
-
-class _LegChain:
-    """Resolve ranked candidates into dispatchable legs one at a time.
-
-    The chain is a daisy chain: while one attempt runs, :meth:`prefetch`
-    resolves the next qualifying candidate, so a fallback is ready the moment
-    the attempt fails. Only one resolution runs at a time. Candidates that do
-    not qualify are released immediately; the counters keep the facts the
-    original all-legs planner used to choose its refusal message.
-    """
-
-    def __init__(
-        self,
-        service: ExecutionService,
-        candidates: Sequence[_Candidate],
-        request: SearchRequest | FetchRequest,
-        operation: UsageOperation,
-        context: ProjectContext,
-        project_max_concurrency: int | None,
-    ) -> None:
-        self._service = service
-        self._candidates = list(candidates)
-        self._next_index = 0
-        self._request = request
-        self._operation = operation
-        self._context = context
-        self._project_max_concurrency = project_max_concurrency
-        self._legs: list[_Leg] = []
-        self._prefetch: asyncio.Task[_Leg | None] | None = None
-        self.resolved = 0
-        self.capable = 0
-        self.pinned_capable = 0
-
-    @property
-    def exhausted(self) -> bool:
-        return self._next_index >= len(self._candidates)
-
-    async def next(self) -> _Leg | None:
-        """Return the next qualifying leg in rank order, or ``None``."""
-
-        service = self._service
-        pinned = self._request.routing.binding_id
-        while not self.exhausted:
-            candidate = self._candidates[self._next_index]
-            self._next_index += 1
-            leg = await service._resolve_leg(
-                self._context,
-                candidate.binding,
-                _operation_code(self._operation),
-                project_max_concurrency=self._project_max_concurrency,
-                expected_generation=candidate.credential_generation,
-            )
-            if leg is None:
-                continue
-            self.resolved += 1
-            if not service._leg_allows(leg, self._request, self._operation):
-                leg.lease.release()
-                continue
-            self.capable += 1
-            if pinned is not None and leg.binding.id != pinned:
-                leg.lease.release()
-                continue
-            self.pinned_capable += 1
-            if await service._candidate_blocked(leg, candidate.health):
-                leg.lease.release()
-                continue
-            self._legs.append(leg)
-            return leg
-        return None
-
-    def prefetch(self) -> None:
-        """Start resolving the next qualifying leg in the background."""
-
-        if self._prefetch is None and not self.exhausted:
-            self._prefetch = asyncio.create_task(self.next())
-
-    async def following(self) -> _Leg | None:
-        """Return the prefetched leg, or ``None`` when no prefetch was started."""
-
-        task, self._prefetch = self._prefetch, None
-        return None if task is None else await task
-
-    def missing_error(self) -> ExecutionBindingMissing:
-        """Rebuild the original planner's refusal once every candidate failed."""
-
-        preference = self._request.routing
-        required = preference.mode is RoutingMode.REQUIRE and bool(preference.providers)
-        if self.resolved == 0:
-            if self._candidates:
-                # Ranked candidates existed but none resolved to a leg: the
-                # project holds bindings whose credentials cannot load
-                # (e.g. an OAuth grant disconnected or expired), so pool
-                # guidance would mislead — name the credential instead.
-                providers = [candidate.provider for candidate in self._candidates]
-                return ExecutionBindingMissing(unusable_credential_detail(providers))
-            return ExecutionBindingMissing(
-                missing_pool_detail(preference.providers if required else ())
-            )
-        if preference.binding_id is not None and self.capable and not self.pinned_capable:
-            return ExecutionBindingMissing(
-                "the pinned binding is not enabled and usable for this project"
-            )
-        return ExecutionBindingMissing(
-            "no required provider is eligible: " + ", ".join(sorted(preference.providers))
-            if required
-            else f"no eligible provider is available for {self._operation.value}"
-        )
-
-    async def aclose(self) -> None:
-        """Finish any prefetch, then return every resolved adapter lease."""
-
-        task, self._prefetch = self._prefetch, None
-        if task is not None:
-            await asyncio.gather(task, return_exceptions=True)
-        _release_legs(self._legs)
-
-
-class _AdapterLease:
-    """One request's borrow of a cached adapter.
-
-    Releasing the last lease of a retired entry closes the adapter, so a
-    config rewrite or credential generation change can stop new requests from
-    using an obsolete adapter without closing one that is still in flight.
-    """
-
-    __slots__ = ("_cache", "_entry", "_key", "_released", "adapter")
-
-    def __init__(
-        self,
-        cache: CredentialAdapterCache,
-        key: _AdapterKey,
-        entry: _CacheEntry,
-    ) -> None:
-        self._cache = cache
-        self._key = key
-        self._entry = entry
-        self.adapter = entry.adapter
-        self._released = False
-
-    def release(self) -> None:
-        if self._released:
-            return
-        self._released = True
-        self._cache.release(self._key, self._entry)
-
-
-class _CacheEntry:
-    __slots__ = ("active", "adapter", "ready", "retired")
-
-    def __init__(self, adapter: ProviderAdapter) -> None:
-        self.adapter = adapter
-        self.active = 0
-        self.retired = False
-        self.ready: asyncio.Task[None] | None = None
-
-    def preparation_failed(self) -> bool:
-        """Return whether this entry's preparation ended with an error."""
-
-        ready = self.ready
-        return (
-            ready is not None
-            and ready.done()
-            and not ready.cancelled()
-            and ready.exception() is not None
-        )
-
-
-class CredentialAdapterCache:
-    """Per-credential adapter cache keyed by provider, credential, generation, config.
-
-    Circuit breakers, cooldowns, and quota caches live on the adapter
-    instance, so keying the cache by credential identity and generation
-    isolates one credential's failures from an unrelated credential and picks
-    up its rotation without a restart. The effective transport configuration
-    is part of the key, so a dev-to-prod Tavily rail or a changed PAYGO mode
-    builds a fresh adapter instead of serving the old one. Retired entries
-    stay open until their last lease releases, preserving in-flight
-    correctness; the bounded LRU only retires idle adapters early.
-    """
-
-    def __init__(self, max_entries: int = _DEFAULT_ADAPTER_CACHE_SIZE) -> None:
-        self._lock = asyncio.Lock()
-        self._max_entries = max(1, max_entries)
-        self._entries: dict[_AdapterKey, _CacheEntry] = {}
-        self._order: list[_AdapterKey] = []
-        self._closing: set[asyncio.Task[None]] = set()
-        self._draining: list[_CacheEntry] = []
-
-    async def lease(
-        self,
-        key: _AdapterKey,
-        builder: Callable[[], ProviderAdapter],
-        prepare: Callable[[ProviderAdapter], Coroutine[Any, Any, None]] | None = None,
-    ) -> _AdapterLease:
-        """Lease the entry of ``key``, building and preparing it once when absent.
-
-        ``prepare`` runs once per built adapter, outside the cache lock. Every
-        lease of that entry waits for it, so no request uses an adapter before
-        its saved quota state is restored. A failed preparation does not fail
-        the request: the entry is retired, so the next lease builds and
-        prepares a new adapter. A retired entry is never leased again.
-        """
-
-        async with self._lock:
-            entry = self._entries.get(key)
-            if entry is not None and entry.preparation_failed():
-                self._retire_entry(key, entry)
-            if entry is None or entry.retired:
-                entry = _CacheEntry(builder())
-                if prepare is not None:
-                    entry.ready = asyncio.get_running_loop().create_task(prepare(entry.adapter))
-                self._entries[key] = entry
-            with suppress(ValueError):
-                self._order.remove(key)
-            self._order.append(key)
-            entry.active += 1
-            self._trim_locked()
-            lease = _AdapterLease(self, key, entry)
-            ready = entry.ready
-        if ready is not None and not ready.done():
-            try:
-                await asyncio.shield(ready)
-            except Exception:
-                self._retire_entry(key, entry)
-            except BaseException:
-                lease.release()
-                raise
-        return lease
-
-    def serves(self, key: _AdapterKey, adapter: ProviderAdapter) -> bool:
-        """Return whether ``adapter`` is the live, not retired adapter of ``key``."""
-
-        entry = self._entries.get(key)
-        return entry is not None and entry.adapter is adapter and not entry.retired
-
-    def release(self, key: _AdapterKey, entry: _CacheEntry) -> None:
-        entry.active = max(0, entry.active - 1)
-        if entry.retired and entry.active == 0:
-            self._drop(key, entry)
-        self._trim_locked()
-
-    def retire_credentials(self, credential_ids: set[UUID]) -> None:
-        """Retire every adapter of these credentials, so the next lease rebuilds it.
-
-        A rebuilt adapter restores its quota state from the database, which
-        clears an in-memory block that a newer stored record replaced.
-        """
-
-        for key in list(self._entries):
-            if key[1] in credential_ids:
-                self._retire_entry(key)
-
-    def retire_other_configs(
-        self, provider: str, credential_id: UUID, generation: int, keep: _AdapterKey
-    ) -> None:
-        """Retire adapter entries of one credential/generation with another config."""
-
-        for key in list(self._entries):
-            if key == keep or key[:3] != (provider, credential_id, generation):
-                continue
-            self._retire_entry(key)
-
-    def retire_other_generations(
-        self, credential_id: UUID, generation: int, keep: _AdapterKey
-    ) -> None:
-        """Retire every older generation adapter of one credential."""
-
-        for key in list(self._entries):
-            if key == keep or key[1] != credential_id or key[2] == generation:
-                continue
-            self._retire_entry(key)
-
-    def retire_other_tokens(
-        self, credential_id: UUID, token_generation: int, keep: _AdapterKey
-    ) -> None:
-        """Retire adapters built for an older OAuth token generation."""
-
-        for key in list(self._entries):
-            if key == keep or key[1] != credential_id or key[3] == token_generation:
-                continue
-            self._retire_entry(key)
-
-    def _retire_entry(self, key: _AdapterKey, entry: _CacheEntry | None = None) -> None:
-        entry = entry if entry is not None else self._entries.get(key)
-        if entry is None or entry.retired:
-            return
-        entry.retired = True
-        if entry.active == 0:
-            self._drop(key, entry)
-        else:
-            self._draining.append(entry)
-
-    def _drop(self, key: _AdapterKey, entry: _CacheEntry) -> None:
-        """Forget one retired, idle entry and close its adapter in the background."""
-
-        if self._entries.get(key) is entry:
-            self._entries.pop(key, None)
-            with suppress(ValueError):
-                self._order.remove(key)
-        with suppress(ValueError):
-            self._draining.remove(entry)
-        self._retire(entry)
-
-    def _trim_locked(self) -> None:
-        while len(self._order) > self._max_entries:
-            calm = next(
-                (
-                    key
-                    for key in self._order
-                    if self._entries.get(key) is not None and self._entries[key].active == 0
-                ),
-                None,
-            )
-            if calm is None:
-                return
-            self._retire_entry(calm)
-
-    def _retire(self, entry: _CacheEntry) -> None:
-        """Cancel an unfinished preparation and close the adapter in the background.
-
-        The close task waits for the cancelled preparation, so it can never
-        record quota state for a retired key, and ``aclose`` awaits the task.
-        """
-
-        ready = entry.ready
-        if ready is not None and not ready.done():
-            ready.cancel()
-        try:
-            task = asyncio.get_running_loop().create_task(self._close(entry))
-        except RuntimeError:
-            return
-        self._closing.add(task)
-        task.add_done_callback(self._closing.discard)
-
-    @staticmethod
-    async def _close(entry: _CacheEntry) -> None:
-        if entry.ready is not None:
-            await asyncio.gather(entry.ready, return_exceptions=True)
-        with suppress(Exception):
-            await entry.adapter.aclose()
-
-    async def aclose(self) -> None:
-        """Close every cached adapter; safe to call repeatedly."""
-
-        async with self._lock:
-            entries = [*self._entries.values(), *self._draining]
-            self._entries, self._order, self._draining = {}, [], []
-        preparing = [entry.ready for entry in entries if entry.ready is not None]
-        for task in preparing:
-            task.cancel()
-        await asyncio.gather(*preparing, return_exceptions=True)
-        for entry in entries:
-            with suppress(Exception):
-                await entry.adapter.aclose()
-        pending, self._closing = list(self._closing), set()
-        for task in pending:
-            with suppress(Exception, asyncio.CancelledError):
-                await task
-
-
-@dataclass(frozen=True)
-class _AttemptCapacity:
-    """One dispatch's combined capacity reservation and its terminal hooks."""
-
-    attempt_id: str
-    admission: LimitAdmission | None
-    strict: StrictReservation | None
-    repository_limits: Any
-
-    async def complete_dispatch(self) -> None:
-        """Release this send's concurrency after a known upstream response."""
-        await self.repository_limits.complete_dispatch(self.attempt_id)
-
-    async def settle(self, outcome: str) -> None:
-        """Settle the strict window debit; a native admission finalizes first."""
-
-        if self.strict is not None:
-            await self.repository_limits.settle_strict(
-                attempt_id=self.strict.attempt_id,
-                outcome=cast(Literal["completed", "failed", "uncertain"], outcome),
-            )
 
 
 class ExecutionService:
@@ -1502,10 +914,6 @@ class ExecutionService:
 
         if operation not in binding.enabled_operations:
             return None
-        credential: ResolvedCredential | None = None
-        pool: StoredPool | None = None
-        allocation: StoredAllocation | None = None
-        allocation_scope: _AllocationScope | None = None
         # One short session resolves the credential, its pool link and the
         # project allocation. The provider configuration lookup runs after it
         # closes: it opens its own settings sessions, and nesting that lookup
@@ -1527,33 +935,11 @@ class ExecutionService:
                 if expected_generation is not None:
                     raise ExecutionBindingMissing("the credential is no longer usable")
                 return None
-            if expected_generation is not None and usable.generation != expected_generation:
-                raise ExecutionBindingMissing("the credential changed before dispatch")
-            if providers is not None and usable.provider_type not in providers:
+            if not _usable_selected(usable, providers, expected_generation):
                 return None
-            if adapter_factory(usable.provider_type) is None:
+            placement = await self._pool_placement(session, context, usable.id, operation)
+            if placement is None:
                 return None
-            pools = UpstreamPoolRepository(session)
-            link = await pools.pool_for_credential(credential_id=usable.id, operation=operation)
-            if link is not None:
-                try:
-                    pool = await pools.get_pool(account_id=self._account_id, pool_id=link.pool_id)
-                except ValueError as error:
-                    raise ExecutionError(
-                        "the upstream pool declares unreadable constraints"
-                    ) from error
-                if pool is None or pool.status is not PoolStatus.ACTIVE:
-                    return None
-                if not pool.constraints_valid:
-                    raise ExecutionError("the upstream pool declares unreadable constraints")
-            if pool is not None:
-                allocation = await PoolAllocationRepository(session).get(
-                    project_id=context.project_id,
-                    pool_id=pool.id,
-                    operation=operation,
-                )
-                if allocation is not None:
-                    allocation_scope = _allocation_scope(allocation)
             credential = await self._credentials.resolve_material_in_session(
                 session,
                 context,
@@ -1573,13 +959,50 @@ class ExecutionService:
         return _Leg(
             binding=binding,
             credential=credential,
-            pool=pool,
-            allocation=allocation,
+            pool=placement.pool,
+            allocation=placement.allocation,
             config=config,
             lease=await self._lease_adapter(credential, config),
             context=context,
             project_max_concurrency=project_max_concurrency,
-            allocation_scope=allocation_scope,
+            allocation_scope=placement.allocation_scope,
+        )
+
+    async def _pool_placement(
+        self,
+        session: Any,
+        context: ProjectContext,
+        credential_id: UUID,
+        operation: CredentialOperation,
+    ) -> _PoolPlacement | None:
+        """Read the credential's active pool and project allocation in ``session``.
+
+        Returns an empty placement for an unpooled credential and ``None`` when
+        the linked pool is missing or inactive (the binding is unusable); an
+        unreadable pool constraint fails closed.
+        """
+
+        pools = UpstreamPoolRepository(session)
+        link = await pools.pool_for_credential(credential_id=credential_id, operation=operation)
+        if link is None:
+            return _PoolPlacement()
+        try:
+            pool = await pools.get_pool(account_id=self._account_id, pool_id=link.pool_id)
+        except ValueError as error:
+            raise ExecutionError("the upstream pool declares unreadable constraints") from error
+        if pool is None or pool.status is not PoolStatus.ACTIVE:
+            return None
+        if not pool.constraints_valid:
+            raise ExecutionError("the upstream pool declares unreadable constraints")
+        allocation = await PoolAllocationRepository(session).get(
+            project_id=context.project_id,
+            pool_id=pool.id,
+            operation=operation,
+        )
+        return _PoolPlacement(
+            pool=pool,
+            allocation=allocation,
+            allocation_scope=None if allocation is None else _allocation_scope(allocation),
         )
 
     async def _lease_adapter(
@@ -1683,46 +1106,13 @@ class ExecutionService:
         """Order eligible legs by health, request preference and project order."""
 
         preference = request.routing
-        candidates = [leg for leg in legs if self._leg_allows(leg, request, operation)]
-        if not candidates:
-            raise ExecutionBindingMissing(
-                "no required provider is eligible: " + ", ".join(sorted(preference.providers))
-                if preference.mode is RoutingMode.REQUIRE and preference.providers
-                else f"no eligible provider is available for {operation.value}"
-            )
-        if preference.binding_id is not None:
-            pinned = [leg for leg in candidates if leg.binding.id == preference.binding_id]
-            if not pinned:
-                raise ExecutionBindingMissing(
-                    "the pinned binding is not enabled and usable for this project"
-                )
-            candidates = pinned
-        if preference.mode is RoutingMode.REQUIRE and preference.providers:
-            required = set(preference.providers)
-            candidates = [leg for leg in candidates if leg.provider in required]
-            if not candidates:
-                raise ExecutionBindingMissing(
-                    "no required provider is eligible: " + ", ".join(sorted(required))
-                )
-        if preference.mode is RoutingMode.FANOUT and preference.providers:
-            required = set(preference.providers)
-            candidates = [leg for leg in candidates if leg.provider in required]
-            if not candidates:
-                raise ExecutionBindingMissing("no eligible provider is available for fanout")
+        candidates = self._preferred_legs(request, operation, legs)
         policy = await routing_policy(self._repository)
         health, quotas = await self._health_and_quota(candidates)
         usable = [leg for leg in candidates if not self._leg_blocked(leg, health, quotas)]
         if not usable:
-            quota_denied = any(self._leg_quota_blocked(leg, quotas) for leg in candidates)
-            if preference.mode is RoutingMode.REQUIRE and preference.providers and quota_denied:
-                raise ExecutionBindingMissing(
-                    "no required provider is eligible: " + ", ".join(sorted(preference.providers))
-                )
-            raise ExecutionBindingMissing(
-                "no required provider is eligible: " + ", ".join(sorted(preference.providers))
-                if preference.mode is RoutingMode.REQUIRE and preference.providers
-                else f"no eligible provider is available for {operation.value}"
-            )
+            # A hard quota zero and an unavailable credential share one refusal.
+            raise _no_eligible_provider(preference, operation)
         async with self._repository.session() as session:
             await begin_read_snapshot(session)
             project_order = await effective_order(
@@ -1738,6 +1128,35 @@ class ExecutionService:
         if not preference.allow_fallback or (policy.fallback_policy is FallbackPolicy.FIRST_ONLY):
             ordered = ordered[:1]
         return [(leg, leg.adapter) for leg in ordered]
+
+    def _preferred_legs(
+        self,
+        request: SearchRequest | FetchRequest,
+        operation: UsageOperation,
+        legs: Sequence[_Leg],
+    ) -> list[_Leg]:
+        """Narrow capable legs to the request's pinned binding and required providers."""
+
+        preference = request.routing
+        candidates = [leg for leg in legs if self._leg_allows(leg, request, operation)]
+        if not candidates:
+            raise _no_eligible_provider(preference, operation)
+        if preference.binding_id is not None:
+            candidates = [leg for leg in candidates if leg.binding.id == preference.binding_id]
+            if not candidates:
+                raise ExecutionBindingMissing(
+                    "the pinned binding is not enabled and usable for this project"
+                )
+        if preference.providers and preference.mode in (RoutingMode.REQUIRE, RoutingMode.FANOUT):
+            required = set(preference.providers)
+            candidates = [leg for leg in candidates if leg.provider in required]
+            if not candidates:
+                raise ExecutionBindingMissing(
+                    "no required provider is eligible: " + ", ".join(sorted(required))
+                    if preference.mode is RoutingMode.REQUIRE
+                    else "no eligible provider is available for fanout"
+                )
+        return candidates
 
     def _leg_allows(
         self, leg: _Leg, request: SearchRequest | FetchRequest, operation: UsageOperation
@@ -2132,9 +1551,7 @@ class ExecutionService:
             context, request, operation, policy
         )
         if not candidates:
-            if request.routing.mode is RoutingMode.REQUIRE and request.routing.providers:
-                raise ExecutionBindingMissing(missing_pool_detail(request.routing.providers))
-            raise ExecutionBindingMissing(missing_pool_detail(()))
+            raise _no_candidates_error(request)
         hop_limit = self._hop_limit(request, policy, len(candidates))
         chain = _LegChain(self, candidates, request, operation, context, project_cap)
         try:
@@ -2157,36 +1574,19 @@ class ExecutionService:
                         deadline=deadline,
                         observable=observable,
                     )
-                except ProviderOperationError as error:
-                    following = await chain.following()
+                except (ProviderOperationError, LimitDeniedError) as error:
+                    following = await _failover_leg(chain, error)
                     if following is None:
-                        _annotate_root_error(observable, error)
-                        _annotate_attempt_identity(
-                            observable, request, leg, _operation_name(request).value
-                        )
+                        if isinstance(error, ProviderOperationError):
+                            _annotate_root_error(observable, error)
+                            _annotate_attempt_identity(
+                                observable, request, leg, _operation_name(request).value
+                            )
                         raise
                     leg = following
                     hops += 1
                     continue
-                except LimitDeniedError as error:
-                    if "budget_exhausted" not in error.reasons:
-                        raise
-                    following = await chain.following()
-                    if following is None:
-                        raise
-                    leg = following
-                    hops += 1
-                    continue
-                with observable.span(
-                    TraceSpanName.RESULTS,
-                    attributes={
-                        TraceAttribute.OPERATION: _operation_name(request).value,
-                        TraceAttribute.RESPONSE_RESULT_COUNT: (
-                            len(response.results) if isinstance(response, SearchResponse) else 1
-                        ),
-                    },
-                ):
-                    _annotate_root(observable, request, response)
+                _annotate_results(observable, request, response)
                 return response
         finally:
             await chain.aclose()
@@ -2702,71 +2102,6 @@ class ExecutionService:
         return cast(ResultT, response)
 
 
-class _GrantedReservation:
-    """One reservation that also owns its fair-queue grant lifetime."""
-
-    __slots__ = ("grant", "inner")
-
-    def __init__(self, inner: Any, grant: DispatchGrant) -> None:
-        self.inner = inner
-        self.grant = grant
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.inner, name)
-
-    def finish(self) -> None:
-        """Release the queue's in-flight slot after the send settles."""
-
-        self.grant.finish()
-
-
-class _BudgetReservation:
-    """Associate an unsent refund with its underlying capacity reservation."""
-
-    def __init__(
-        self,
-        inner: Any,
-        pool_id: UUID,
-        cost: int,
-        window: str,
-        *,
-        record: Any = None,
-        repository: Any = None,
-    ) -> None:
-        self.inner = inner
-        self.pool_id = pool_id
-        self.cost = cost
-        self.window = window
-        self.refunded = False
-        self.record = record
-        self.repository = repository
-        self.settled = False
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.inner, name)
-
-    async def settle_pool_actual(self, response: SearchResponse | FetchResponse) -> None:
-        if self.record is not None:
-            await self._settle_pool_price(actual_price(self.record, response))
-
-    async def settle_pool_failure(self, error: BaseException | None) -> None:
-        provider_error = getattr(error, "error", None)
-        if isinstance(provider_error, ProviderError) and self.record is not None:
-            await self._settle_pool_price(failure_price(self.record, provider_error))
-
-    async def _settle_pool_price(self, price: Decimal | None) -> None:
-        if self.settled or self.refunded or self.record is None:
-            return
-        if price is None:
-            return
-        async with self.repository.session() as session:
-            await settle_pool_budget(
-                session, self.pool_id, self.cost, price_micros(price), window_start=self.window
-            )
-            await session.commit()
-        self.settled = True
-
-
 class _AttemptSeam:
     """One leg's fair-queue and atomic-capacity seam for a single send."""
 
@@ -2886,83 +2221,10 @@ class _AttemptSeam:
                 binding = await ProjectBindingRepository(session).get(
                     project_id=context.project_id, binding_id=leg.binding.id
                 )
-                if (
-                    binding is None
-                    or operation not in binding.enabled_operations
-                    or binding.version != leg.binding.version
-                    or binding.credential_id != leg.credential.credential_id
-                ):
-                    raise ExecutionBindingMissing("the binding is no longer enabled and usable")
-                usable = await service._credentials.usable_credential_in_session(
-                    session,
-                    project_id=context.project_id,
-                    credential_id=leg.credential.credential_id,
-                    operation=operation,
-                    project_verified_in_session=True,
-                )
-                if usable is None or usable.generation != leg.credential.generation:
-                    raise ExecutionBindingMissing(
-                        "the credential is no longer usable for this attempt"
-                    )
-                material = await service._credentials.resolve_material_in_session(
-                    session,
-                    context,
-                    usable.id,
-                    operation=operation,
-                    expected_generation=usable.generation,
-                    usable=usable,
-                )
-                if (
-                    material is None
-                    or material.generation != leg.credential.generation
-                    or material.token_generation != leg.credential.token_generation
-                    or material.secret.get_secret_value()
-                    != leg.credential.secret.get_secret_value()
-                ):
-                    raise ExecutionBindingMissing("the credential material changed before dispatch")
-                project_allocations = await PoolAllocationRepository(session).list_for_project(
-                    project_id=context.project_id
-                )
-                caps = [
-                    allocation.max_concurrency
-                    for allocation in project_allocations
-                    if allocation.max_concurrency is not None
-                ]
-                if service._authority is not None:
-                    service._authority.update_project_cap(
-                        context.project_id, min(caps) if caps else None
-                    )
-                pools = UpstreamPoolRepository(session)
-                link = await pools.pool_for_credential(credential_id=usable.id, operation=operation)
-                if leg.pool is None:
-                    if link is not None:
-                        raise ExecutionBindingMissing(
-                            "the provider configuration changed before dispatch"
-                        )
-                else:
-                    if link is None or link.pool_id != leg.pool.id:
-                        raise ExecutionBindingMissing(
-                            "the provider configuration changed before dispatch"
-                        )
-                    pool = await pools.get_pool(account_id=service._account_id, pool_id=leg.pool.id)
-                    if pool is None or pool.status is not PoolStatus.ACTIVE:
-                        raise ExecutionBindingMissing(
-                            "the provider configuration changed before dispatch"
-                        )
-                    if pool != leg.pool:
-                        raise ExecutionBindingMissing(
-                            "the provider configuration changed before dispatch"
-                        )
-                    allocation = await PoolAllocationRepository(session).get(
-                        project_id=context.project_id,
-                        pool_id=leg.pool.id,
-                        operation=operation,
-                    )
-                    if allocation != leg.allocation:
-                        raise ExecutionBindingMissing(
-                            "the provider configuration changed before dispatch"
-                        )
-                    _check_allocation_scope(allocation, leg.allocation_scope)
+                _require_live_binding(binding, leg, operation)
+                credential_id = await self._live_credential(session, context, leg, operation)
+                await self._refresh_project_cap(session, context)
+                await self._live_pool_check(session, context, leg, operation, credential_id)
         except (
             CredentialStorageUnavailable,
             ProjectStorageUnavailable,
@@ -2975,6 +2237,87 @@ class _AttemptSeam:
             raise ExecutionError(str(error)) from error
         if config != leg.config or not service._leg_allows(leg, self._request, self._operation):
             raise ExecutionBindingMissing("the provider configuration changed before dispatch")
+
+    async def _live_credential(
+        self,
+        session: Any,
+        context: ProjectContext,
+        leg: _Leg,
+        operation: CredentialOperation,
+    ) -> UUID:
+        """Recheck the leg's credential identity, generation, and material; return its id."""
+
+        credentials = self._service._credentials
+        usable = await credentials.usable_credential_in_session(
+            session,
+            project_id=context.project_id,
+            credential_id=leg.credential.credential_id,
+            operation=operation,
+            project_verified_in_session=True,
+        )
+        if usable is None or usable.generation != leg.credential.generation:
+            raise ExecutionBindingMissing("the credential is no longer usable for this attempt")
+        material = await credentials.resolve_material_in_session(
+            session,
+            context,
+            usable.id,
+            operation=operation,
+            expected_generation=usable.generation,
+            usable=usable,
+        )
+        if (
+            material is None
+            or material.generation != leg.credential.generation
+            or material.token_generation != leg.credential.token_generation
+            or material.secret.get_secret_value() != leg.credential.secret.get_secret_value()
+        ):
+            raise ExecutionBindingMissing("the credential material changed before dispatch")
+        return usable.id
+
+    async def _refresh_project_cap(self, session: Any, context: ProjectContext) -> None:
+        """Push the project's current strictest concurrency cap to the authority."""
+
+        project_allocations = await PoolAllocationRepository(session).list_for_project(
+            project_id=context.project_id
+        )
+        caps = [
+            allocation.max_concurrency
+            for allocation in project_allocations
+            if allocation.max_concurrency is not None
+        ]
+        authority = self._service._authority
+        if authority is not None:
+            authority.update_project_cap(context.project_id, min(caps) if caps else None)
+
+    async def _live_pool_check(
+        self,
+        session: Any,
+        context: ProjectContext,
+        leg: _Leg,
+        operation: CredentialOperation,
+        credential_id: UUID,
+    ) -> None:
+        """Recheck the credential's pool link, the pool row, and the project allocation."""
+
+        pools = UpstreamPoolRepository(session)
+        link = await pools.pool_for_credential(credential_id=credential_id, operation=operation)
+        if leg.pool is None:
+            if link is not None:
+                raise ExecutionBindingMissing("the provider configuration changed before dispatch")
+            return
+        if link is None or link.pool_id != leg.pool.id:
+            raise ExecutionBindingMissing("the provider configuration changed before dispatch")
+        pool = await pools.get_pool(account_id=self._service._account_id, pool_id=leg.pool.id)
+        if pool is None or pool.status is not PoolStatus.ACTIVE or pool != leg.pool:
+            raise ExecutionBindingMissing("the provider configuration changed before dispatch")
+        allocation = await PoolAllocationRepository(session).get(
+            project_id=context.project_id,
+            pool_id=leg.pool.id,
+            operation=operation,
+        )
+        if allocation != leg.allocation:
+            raise ExecutionBindingMissing("the provider configuration changed before dispatch")
+        _check_allocation_scope(allocation, leg.allocation_scope)
 
     async def _dispatch_current(self, current: _Leg, grant: DispatchGrant | None) -> Any:
         reservation: Any = None
@@ -3183,57 +2526,90 @@ class _AttemptSeam:
             )
 
 
-def _attempt_id(reservation: Any) -> str:
-    """Return the attempt identity of a native or strict reservation."""
+def _usable_selected(
+    usable: CredentialInstanceRead,
+    providers: frozenset[str] | None,
+    expected_generation: int | None,
+) -> bool:
+    """Return whether a usable credential serves this resolution.
 
-    if reservation is None:
-        return ""
-    strict = getattr(reservation, "strict", None)
-    return str(
-        getattr(reservation, "attempt_id", None) or getattr(strict, "attempt_id", None) or ""
+    A resolution pinned to a ranked generation fails closed when the
+    credential rotated; a provider outside the request subset or without a
+    registered adapter factory is skipped.
+    """
+
+    if expected_generation is not None and usable.generation != expected_generation:
+        raise ExecutionBindingMissing("the credential changed before dispatch")
+    if providers is not None and usable.provider_type not in providers:
+        return False
+    return adapter_factory(usable.provider_type) is not None
+
+
+def _require_live_binding(
+    binding: StoredBinding | None, leg: _Leg, operation: CredentialOperation
+) -> None:
+    """Refuse a binding that changed revision, credential, or operations since planning."""
+
+    if (
+        binding is None
+        or operation not in binding.enabled_operations
+        or binding.version != leg.binding.version
+        or binding.credential_id != leg.credential.credential_id
+    ):
+        raise ExecutionBindingMissing("the binding is no longer enabled and usable")
+
+
+def _no_eligible_provider(
+    preference: RoutingPreference, operation: UsageOperation
+) -> ExecutionBindingMissing:
+    """Build the planner refusal when no candidate leg survives the filters."""
+
+    return ExecutionBindingMissing(
+        "no required provider is eligible: " + ", ".join(sorted(preference.providers))
+        if preference.mode is RoutingMode.REQUIRE and preference.providers
+        else f"no eligible provider is available for {operation.value}"
     )
 
 
-def _release_legs(legs: Sequence[_Leg]) -> None:
-    """Return every resolved adapter lease; retired entries close when idle."""
+def _no_candidates_error(request: SearchRequest | FetchRequest) -> ExecutionBindingMissing:
+    """Build the refusal for a project with no enabled, usable binding to rank."""
 
-    for leg in legs:
-        leg.lease.release()
-
-
-async def _release_capacity(reservation: Any, repository_limits: Any, limits: Any) -> None:
-    """Undo a reservation that provably never reached the vendor."""
-
-    try:
-        strict = getattr(reservation, "strict", None)
-        if strict is not None:
-            await repository_limits.release_strict(
-                attempt_id=strict.attempt_id,
-                bucket_ids=tuple(getattr(strict, "bucket_ids", ())),
-            )
-        admission = getattr(reservation, "admission", None)
-        if admission is not None and limits is not None:
-            with suppress(Exception):
-                await limits.release_admission(admission)
-        if strict is None and admission is None:
-            attempt_id = getattr(reservation, "attempt_id", None)
-            if attempt_id:
-                await repository_limits.release_strict(
-                    attempt_id=attempt_id,
-                    bucket_ids=tuple(getattr(reservation, "bucket_ids", ())),
-                )
-    except Exception:
-        # The durable row stays open; restart treats it as uncertain rather
-        # than pretending it never happened.
-        return
+    routing = request.routing
+    if routing.mode is RoutingMode.REQUIRE and routing.providers:
+        return ExecutionBindingMissing(missing_pool_detail(routing.providers))
+    return ExecutionBindingMissing(missing_pool_detail(()))
 
 
-async def _noop_settle(_outcome: str) -> None:
-    """Nothing to settle when the attempt holds no strict reservation."""
+async def _failover_leg(chain: _LegChain, error: Exception) -> _Leg | None:
+    """Return the next prefetched leg after one failed attempt, or ``None`` to re-raise.
+
+    A provider failure always fails over when a fallback leg exists. A local
+    denial fails over only for an exhausted vault-pool budget; any other
+    denial ends the chain without awaiting the prefetch.
+    """
+
+    if isinstance(error, LimitDeniedError) and "budget_exhausted" not in error.reasons:
+        return None
+    return await chain.following()
 
 
-async def _noop_release(_reservation: Any) -> None:
-    """Nothing to release when the attempt holds no strict reservation."""
+def _annotate_results(
+    observable: ObservabilityRuntime,
+    request: SearchRequest | FetchRequest,
+    response: SearchResponse | FetchResponse,
+) -> None:
+    """Record the results span and project the response onto the root span."""
+
+    with observable.span(
+        TraceSpanName.RESULTS,
+        attributes={
+            TraceAttribute.OPERATION: _operation_name(request).value,
+            TraceAttribute.RESPONSE_RESULT_COUNT: (
+                len(response.results) if isinstance(response, SearchResponse) else 1
+            ),
+        },
+    ):
+        _annotate_root(observable, request, response)
 
 
 def _annotate_attempt_identity(
@@ -3296,106 +2672,6 @@ def _provider_response_event(response: SearchResponse | FetchResponse) -> dict[s
         "content_preview": document.content[:1000],
         "content_truncated": len(document.content) > 1000,
     }
-
-
-def _handled_outcome(
-    provider: str,
-    exc: Exception,
-    elapsed_ms: int,
-    *,
-    provider_span: Any | None = None,
-) -> tuple[str, SearchResponse | None, int, str, int, str | None]:
-    """Return the handled-failure outcome tuple for one fanout leg.
-
-    A vendor 429 keeps its distinctive outcome status; every other handled
-    failure stays ``failed``. A provider span in scope records the failure
-    observably first, without ever failing the outcome path.
-    """
-
-    with suppress(Exception):
-        if provider_span is not None:
-            provider_span.record_exception(exc)
-    status = "failed"
-    if getattr(getattr(exc, "error", None), "status_code", None) == 429:
-        status = "rate_limited"
-    return (provider, None, elapsed_ms, status, 0, str(exc))
-
-
-def _fanout_waterfall(
-    outcomes: Sequence[tuple[str, SearchResponse | None, int, str, int, str | None]],
-) -> tuple[list[ProviderTraceItem], list[tuple[str, SearchResponse]], list[str]]:
-    """Split handled fanout outcome tuples into the fusion waterfall inputs."""
-
-    waterfall: list[ProviderTraceItem] = []
-    successful_results: list[tuple[str, SearchResponse]] = []
-    errors: list[str] = []
-    for provider, response, elapsed, status, count, error in outcomes:
-        waterfall.append(
-            ProviderTraceItem(
-                provider=provider,
-                latency_ms=elapsed,
-                status=status,
-                results_count=count,
-                cost_credits=0.0,
-                error=error,
-            )
-        )
-        if response is not None:
-            successful_results.append((provider, response))
-        elif error is not None:
-            errors.append(error)
-    return waterfall, successful_results, errors
-
-
-async def _fanout_outcomes[T](tasks: list[asyncio.Task[T]]) -> list[T]:
-    """Await fanout tasks in candidate order, honoring a terminal 402.
-
-    Tasks either complete with an outcome tuple or raise the terminal
-    out-of-Credits 402 (the leg callable returns the tuple form for every
-    other failure, so local admission denials keep the gather semantics). The
-    first exception therefore is the terminal error: its re-raise cancels the
-    pending tasks and awaits their settlement before propagation, so no
-    provider call races the closing request. A parent cancellation follows the
-    same rule for every child, including ones already running, so the caller's
-    ``finally`` never releases an adapter lease under a live child.
-    """
-
-    if not tasks:
-        return []
-    try:
-        return await _collect_fanout_outcomes(tasks)
-    except asyncio.CancelledError:
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        await asyncio.shield(asyncio.gather(*tasks, return_exceptions=True))
-        raise
-
-
-async def _collect_fanout_outcomes[T](tasks: list[asyncio.Task[T]]) -> list[T]:
-    """Collect ordered fanout outcomes and clean up after a terminal error."""
-
-    task_index = {task: index for index, task in enumerate(tasks)}
-    outcomes_by_index: dict[int, T] = {}
-    pending: set[asyncio.Task[T]] = set(tasks)
-    terminal: BaseException | None = None
-    while pending and terminal is None:
-        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_EXCEPTION)
-        for task in done:
-            if task.cancelled():
-                continue
-            error = task.exception()
-            if error is None:
-                outcomes_by_index[task_index[task]] = task.result()
-            elif terminal is None:
-                terminal = error
-    if terminal is not None:
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-        raise terminal
-    return [outcomes_by_index[index] for index in range(len(tasks))]
 
 
 __all__ = [

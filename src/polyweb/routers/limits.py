@@ -42,7 +42,7 @@ from polyweb.persistence.projects import ProjectRepository
 from polyweb.routers.auth import current_principal, require_admin, require_control_reader
 from polyweb.routers.control_errors import control_repository
 from polyweb.services.execution import ExecutionService
-from polyweb.services.limits_sync import add_vault_key_auth_status
+from polyweb.services.limits_sync import LimitSyncService, add_vault_key_auth_status
 from polyweb.services.provider_limits import ProviderLimitsService
 
 #: Role gates follow the control-plane matrix: Admin guards every mutation and
@@ -58,6 +58,14 @@ _SAFE_SCHEME = "https://"
 
 def register_limit_routes(app: FastAPI) -> None:
     """Register the limit endpoints on ``app``."""
+
+    _register_limit_catalog_routes(app)
+    _register_limit_sync_routes(app)
+    _register_vault_key_usage_routes(app)
+
+
+def _register_limit_catalog_routes(app: FastAPI) -> None:
+    """Register limit reads, catalog and budget updates, and audit history."""
 
     @app.get("/api/v1/providers/{provider_id}/limits", response_model=USDProviderLimits)
     async def get_limits(
@@ -127,6 +135,10 @@ def register_limit_routes(app: FastAPI) -> None:
         )
         return await _guard(provider_id, lambda: service.history(query))
 
+
+def _register_limit_sync_routes(app: FastAPI) -> None:
+    """Register the bounded on-demand provider sync."""
+
     @app.post("/api/v1/providers/{provider_id}/limits/sync", response_model=SyncResult)
     async def sync_limits(
         _principal: _AdminPrincipal, provider_id: str, request: Request
@@ -134,10 +146,12 @@ def register_limit_routes(app: FastAPI) -> None:
         """Run one bounded provider sync under the mandatory lease and cadence."""
 
         _require_provider(provider_id)
-        sync = getattr(request.app.state, "limits_sync", None)
-        if sync is None:
-            raise HTTPException(status_code=503, detail="no limit sync service is available")
+        sync = _limits_sync(request)
         return await _guard(provider_id, lambda: sync.sync_provider(provider_id, datetime.now(UTC)))
+
+
+def _register_vault_key_usage_routes(app: FastAPI) -> None:
+    """Register the caller-scoped vault key usage read and per-key sync."""
 
     @app.get("/api/v1/providers/{provider_id}/limits/keys", response_model=list[USDVaultKeyUsage])
     async def get_key_usage(
@@ -185,6 +199,13 @@ def _service(request: Request) -> ProviderLimitsService:
     if service is None:
         raise HTTPException(status_code=503, detail="no limit store is available")
     return cast(ProviderLimitsService, service)
+
+
+def _limits_sync(request: Request) -> LimitSyncService:
+    sync = getattr(request.app.state, "limits_sync", None)
+    if sync is None:
+        raise HTTPException(status_code=503, detail="no limit sync service is available")
+    return cast(LimitSyncService, sync)
 
 
 def _execution(request: Request) -> ExecutionService:

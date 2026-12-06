@@ -492,6 +492,34 @@ def _with_headers(response: MockResponse, headers: Mapping[str, str]) -> MockRes
     return response
 
 
+def _check_dates(body: Mapping[str, Any]) -> None:
+    """Reject a date filter that is empty or contains whitespace."""
+
+    for name in _DATE_PARAMS:
+        value = body.get(name)
+        if value is not None and (
+            not isinstance(value, str) or not value or value.split() != [value]
+        ):
+            raise _invalid(
+                name,
+                "must be a date, a timestamp or a relative delta such as 7d",
+                f'Invalid {name} value "{value}": value must not contain whitespace',
+            )
+
+
+def _search_filters(body: Mapping[str, Any]) -> tuple[Any, list[str]]:
+    """Validate ``site``, the date filters, and ``exclude_domains``; return site and excludes."""
+
+    site = body.get("site")
+    if site is not None and (not isinstance(site, str) or not site.strip()):
+        raise _invalid("site", "must be a non-empty string")
+    _check_dates(body)
+    exclude = body.get("exclude_domains") or []
+    if not isinstance(exclude, list) or not all(isinstance(item, str) for item in exclude):
+        raise _invalid("exclude_domains", "must be an array of host names")
+    return site, exclude
+
+
 def _search_request(raw: bytes) -> dict[str, Any]:
     """Validate a search body in Keenable's order; raise :class:`_Rejected`."""
 
@@ -516,22 +544,7 @@ def _search_request(raw: bytes) -> dict[str, Any]:
     snippet = body.get("snippet_max_length")
     if snippet is not None and not _int_in(snippet, 180, 10_000):
         raise _invalid("snippet_max_length", "must be an integer between 180 and 10000")
-    site = body.get("site")
-    if site is not None and (not isinstance(site, str) or not site.strip()):
-        raise _invalid("site", "must be a non-empty string")
-    for name in _DATE_PARAMS:
-        value = body.get(name)
-        if value is not None and (
-            not isinstance(value, str) or not value or value.split() != [value]
-        ):
-            raise _invalid(
-                name,
-                "must be a date, a timestamp or a relative delta such as 7d",
-                f'Invalid {name} value "{value}": value must not contain whitespace',
-            )
-    exclude = body.get("exclude_domains") or []
-    if not isinstance(exclude, list) or not all(isinstance(item, str) for item in exclude):
-        raise _invalid("exclude_domains", "must be an array of host names")
+    site, exclude = _search_filters(body)
     return {
         "query": query,
         "mode": mode,

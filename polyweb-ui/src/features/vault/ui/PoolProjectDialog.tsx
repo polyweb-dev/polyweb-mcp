@@ -10,6 +10,12 @@ import { ProviderDialogTitle } from "@/shared/ui/ProviderDialogTitle"
 import { Select } from "@/shared/ui/select"
 import { TextField } from "@/shared/ui/TextField"
 
+/** Dialog title, project field label, and submit label of each mode. */
+const MODE_TEXT = {
+  copy: { title: "Copy pool", projectLabel: "Copy to project", action: "Copy pool" },
+  assign: { title: "Assign pool", projectLabel: "Project", action: "Assign to project" },
+} as const
+
 function cannotSave(mode: "copy" | "assign", pending: boolean, projectId: string, name: string) {
   return pending || !projectId || (mode === "copy" && !name.trim())
 }
@@ -22,6 +28,7 @@ export function PoolProjectDialog({ mode, item, pool, projects, onClose, onSaved
   onClose: () => void
   onSaved: () => void
 }) {
+  const text = MODE_TEXT[mode]
   const eligible = projects.filter((project) => project.available_providers.includes(item.provider_type))
   const [projectId, setProjectId] = useState(eligible[0]?.id ?? "")
   const [label, setLabel] = useState("")
@@ -41,16 +48,16 @@ export function PoolProjectDialog({ mode, item, pool, projects, onClose, onSaved
       setPending(false)
     }
   }
-  return <Modal isOpen onClose={onClose} title={<ProviderDialogTitle providerId={providerIdentity(item.provider_type).id} title={mode === "copy" ? "Copy pool" : "Assign pool"} />} maxWidth="md">
+  return <Modal isOpen onClose={onClose} title={<ProviderDialogTitle providerId={providerIdentity(item.provider_type).id} title={text.title} />} maxWidth="md">
     <div className="space-y-4">
-      <Field id="pool-target" label={mode === "copy" ? "Copy to project" : "Project"} hint="Only projects where you are the provider owner">
+      <Field id="pool-target" label={text.projectLabel} hint="Only projects where you are the provider owner">
         <Select id="pool-target" value={projectId} onValueChange={(value) => { setProjectId(value); setLabel("") }}
           options={eligible.map((project) => ({ value: project.id, label: project.name }))} placeholder="No available projects" />
       </Field>
       {eligible.length === 0 && <p>You are not the provider owner of a project without {providerTypeName(item.provider_type)}</p>}
       {mode === "copy" && <><TextField id="copy-label" label="Pool name" type="text" value={name} onChange={setLabel} /><p>The copy has the same limits and uses the same key</p></>}
       {error && <p role="alert" className="fs-field-error">{error}</p>}
-      <FormActions><Button size="form" variant="outline" onClick={onClose}>Cancel</Button><Button size="form" pending={pending} disabled={cannotSave(mode, pending, projectId, name)} onClick={() => void save()}>{mode === "copy" ? "Copy pool" : "Assign to project"}</Button></FormActions>
+      <FormActions><Button size="form" variant="outline" onClick={onClose}>Cancel</Button><Button size="form" pending={pending} disabled={cannotSave(mode, pending, projectId, name)} onClick={() => void save()}>{text.action}</Button></FormActions>
     </div>
   </Modal>
 }

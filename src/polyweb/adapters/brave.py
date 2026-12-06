@@ -46,6 +46,7 @@ from polyweb.models.provider_limits import (
     UsageSyncRequest,
     native_pool_id,
 )
+from polyweb.models.provider_options import BraveSearchOptions
 
 _NAME = "brave"
 _SEARCH_URL = "https://api.search.brave.com/res/v1/web/search"
@@ -310,73 +311,25 @@ class BraveAdapter(ProviderAdapter):
         self, request: SearchRequest, *, search_type: str = "web"
     ) -> dict[str, str | int | list[str]]:
         options = request.provider_options.brave if request.provider_options is not None else None
-        country = options.country if options is not None else None
-        language = options.search_lang if options is not None else None
+        llm_context = search_type == "llm_context"
         params: dict[str, str | int | list[str]] = {
             "q": request.query,
             "count": min(
                 request.limit,
-                _MAX_CONTEXT_RESULTS if search_type == "llm_context" else _MAX_SEARCH_RESULTS,
+                _MAX_CONTEXT_RESULTS if llm_context else _MAX_SEARCH_RESULTS,
             ),
         }
-        resolved_country = country if country is not None else request.country_code
-        resolved_language = language if language is not None else request.language
-        if resolved_country is not None:
-            params["country"] = resolved_country.upper()
-        if resolved_language is not None:
-            params["search_lang"] = resolved_language
+        params.update(_locale_params(request, options))
         if options is None:
             return params
-        if search_type == "llm_context" and options.offset is not None:
+        if llm_context and options.offset is not None:
             raise self._error("bad_request", "offset is only supported by Brave Web Search")
 
         option_values = options.model_dump(exclude_none=True, exclude={"search_type"}, mode="json")
-        if search_type == "llm_context":
-            supported = {
-                "freshness",
-                "safesearch",
-                "spellcheck",
-                "offset",
-                "maximum_number_of_urls",
-                "maximum_number_of_tokens",
-                "maximum_number_of_snippets",
-                "maximum_number_of_tokens_per_url",
-                "maximum_number_of_snippets_per_url",
-                "context_threshold_mode",
-                "goggles",
-                "enable_local",
-                "enable_source_metadata",
-            }
-        else:
-            supported = {
-                "ui_lang",
-                "freshness",
-                "safesearch",
-                "spellcheck",
-                "offset",
-                "text_decorations",
-                "result_filter",
-                "units",
-                "goggles",
-                "extra_snippets",
-                "summary",
-                "enable_rich_callback",
-                "include_fetch_metadata",
-                "operators",
-            }
+        supported = _LLM_CONTEXT_PARAMS if llm_context else _WEB_SEARCH_PARAMS
         for key in supported:
-            if key not in option_values:
-                continue
-            value = option_values[key]
-            if key == "result_filter":
-                # Brave documents result_filter as a comma-delimited list.
-                params[key] = ",".join(value)
-            elif key == "goggles" and isinstance(value, list):
-                params[key] = value
-            elif isinstance(value, bool):
-                params[key] = "true" if value else "false"
-            else:
-                params[key] = value
+            if key in option_values:
+                params[key] = _param_value(key, option_values[key])
         return params
 
     def _search_response(self, request: SearchRequest, response: httpx.Response) -> SearchResponse:
@@ -891,3 +844,65 @@ class BraveAdapter(ProviderAdapter):
                 status_code=status,
             )
         )
+
+
+# Provider options forwarded to each Brave endpoint as query parameters.
+_LLM_CONTEXT_PARAMS = (
+    "freshness",
+    "safesearch",
+    "spellcheck",
+    "offset",
+    "maximum_number_of_urls",
+    "maximum_number_of_tokens",
+    "maximum_number_of_snippets",
+    "maximum_number_of_tokens_per_url",
+    "maximum_number_of_snippets_per_url",
+    "context_threshold_mode",
+    "goggles",
+    "enable_local",
+    "enable_source_metadata",
+)
+_WEB_SEARCH_PARAMS = (
+    "ui_lang",
+    "freshness",
+    "safesearch",
+    "spellcheck",
+    "offset",
+    "text_decorations",
+    "result_filter",
+    "units",
+    "goggles",
+    "extra_snippets",
+    "summary",
+    "enable_rich_callback",
+    "include_fetch_metadata",
+    "operators",
+)
+
+
+def _locale_params(
+    request: SearchRequest, options: BraveSearchOptions | None
+) -> dict[str, str | int | list[str]]:
+    """Country and search language, preferring Brave options over request defaults."""
+    country = options.country if options is not None else None
+    language = options.search_lang if options is not None else None
+    resolved_country = country if country is not None else request.country_code
+    resolved_language = language if language is not None else request.language
+    params: dict[str, str | int | list[str]] = {}
+    if resolved_country is not None:
+        params["country"] = resolved_country.upper()
+    if resolved_language is not None:
+        params["search_lang"] = resolved_language
+    return params
+
+
+def _param_value(key: str, value: Any) -> Any:
+    """Encode one provider option value the way Brave's query string expects."""
+    if key == "result_filter":
+        # Brave documents result_filter as a comma-delimited list.
+        return ",".join(value)
+    if key == "goggles" and isinstance(value, list):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return value

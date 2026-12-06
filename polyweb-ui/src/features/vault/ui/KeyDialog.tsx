@@ -53,6 +53,11 @@ function initialKeyCapacity(item?: VaultKey) {
   }
 }
 
+/** A new key of a provider with OAuth or a keyless tier picks its authentication. */
+function offersAuthChoice(mode: Mode, provider: string): boolean {
+  return mode === "add" && (supportsOAuth(provider) || supportsKeyless(provider))
+}
+
 const TITLES: Record<Mode, string> = { add: "Add key", rotate: "Rotate key", settings: "Edit key" }
 const ACTIONS: Record<Mode, string> = { add: "Add key", rotate: "Rotate key", settings: "Save settings" }
 
@@ -124,7 +129,7 @@ export function KeyDialog({ mode, item, onClose, onSaved }: {
         )}
         <KeyFormFields idPrefix="vault" label={label} setLabel={setLabel} secret={secret} setSecret={setSecret}
           submitted={submitted} showLabel={mode !== "rotate"} showSecret={needsSecret(mode, auth)}>
-          {mode === "add" && (supportsOAuth(provider) || supportsKeyless(provider)) && (
+          {offersAuthChoice(mode, provider) && (
             <Field id="vault-auth" label="Authentication">
               <Select id="vault-auth" value={auth} onValueChange={setAuth}
                 options={credentialAuthModes(provider)} />

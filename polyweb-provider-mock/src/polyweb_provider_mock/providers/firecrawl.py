@@ -844,25 +844,10 @@ class FirecrawlPlugin(ProviderPlugin):
         request = _object_body(context)
         if isinstance(request, MockResponse):
             return request
-        url = request.get("url", _MISSING)
-        if not isinstance(url, str):
-            return _bad_request(context, [_issue(["url"], "string", url)])
-        url = url.strip()
-        if not _valid_url(url):
-            issue = {
-                "code": "invalid_format",
-                "format": "url",
-                "path": ["url"],
-                "message": "Invalid URL",
-            }
-            return _bad_request(context, [issue])
-        raw_formats = request.get("formats", ["markdown"])
-        if not isinstance(raw_formats, list):
-            return _bad_request(context, [_issue(["formats"], "array", raw_formats)])
-        parsed = _parse_formats(raw_formats)
-        if None in parsed:
-            return _bad_request(context, _format_union_error(parsed.index(None)))
-        formats = [f for f in parsed if f is not None]
+        target = _scrape_target(context, request)
+        if isinstance(target, MockResponse):
+            return target
+        url, formats = target
         context.match_key = content.normalize_url(url)
         host = (urlsplit(url).hostname or "").lower()
         if host.split(".")[0] == "processing" and self._still_processing(context, request):
@@ -922,6 +907,32 @@ class FirecrawlPlugin(ProviderPlugin):
             else iso_ms(account.period_reset),
         }
         return self._success(context, {"success": True, "data": data})
+
+
+def _scrape_target(
+    context: OperationContext, request: Mapping[str, Any]
+) -> tuple[str, list[dict[str, Any]]] | MockResponse:
+    """Validate a scrape's ``url`` and ``formats``; return them or the 400 envelope."""
+
+    url = request.get("url", _MISSING)
+    if not isinstance(url, str):
+        return _bad_request(context, [_issue(["url"], "string", url)])
+    url = url.strip()
+    if not _valid_url(url):
+        issue = {
+            "code": "invalid_format",
+            "format": "url",
+            "path": ["url"],
+            "message": "Invalid URL",
+        }
+        return _bad_request(context, [issue])
+    raw_formats = request.get("formats", ["markdown"])
+    if not isinstance(raw_formats, list):
+        return _bad_request(context, [_issue(["formats"], "array", raw_formats)])
+    parsed = _parse_formats(raw_formats)
+    if None in parsed:
+        return _bad_request(context, _format_union_error(parsed.index(None)))
+    return url, [f for f in parsed if f is not None]
 
 
 def _option(value: Any, name: str) -> Any:

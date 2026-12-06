@@ -32,6 +32,22 @@ function validationField(item: unknown): keyof RegisterFieldErrors | null {
   return null
 }
 
+/** The FastAPI `detail` array of one failed request, or `null`. */
+function validationDetail(error: unknown): unknown[] | null {
+  if (!(error instanceof ApiError)) return null
+  const raw = error.raw
+  if (typeof raw !== "object" || raw === null) return null
+  const detail = (raw as { detail?: unknown }).detail
+  return Array.isArray(detail) ? detail : null
+}
+
+/** The item's own `msg`, or a generic prompt when it carries none. */
+function validationMessage(item: unknown): string {
+  return typeof item === "object" && item !== null && typeof (item as { msg?: unknown }).msg === "string"
+    ? String((item as { msg: string }).msg)
+    : "Enter a valid value."
+}
+
 /**
  * Map one failed registration response onto per-field errors.
  *
@@ -40,20 +56,13 @@ function validationField(item: unknown): keyof RegisterFieldErrors | null {
  * top-level message.
  */
 export function registerFieldErrors(error: unknown): RegisterFieldErrors | null {
-  if (!(error instanceof ApiError)) return null
-  const raw = error.raw
-  if (typeof raw !== "object" || raw === null) return null
-  const detail = (raw as { detail?: unknown }).detail
-  if (!Array.isArray(detail)) return null
+  const detail = validationDetail(error)
+  if (detail === null) return null
   const errors: RegisterFieldErrors = {}
   for (const item of detail) {
     const field = validationField(item)
     if (field === null || errors[field] !== undefined) continue
-    const message =
-      typeof item === "object" && item !== null && typeof (item as { msg?: unknown }).msg === "string"
-        ? String((item as { msg: string }).msg)
-        : "Enter a valid value."
-    errors[field] = message
+    errors[field] = validationMessage(item)
   }
   return Object.keys(errors).length > 0 ? errors : null
 }

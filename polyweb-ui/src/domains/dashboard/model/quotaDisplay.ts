@@ -43,10 +43,16 @@ function isBalancePeriod(input: QuotaDisplayInput): boolean {
   )
 }
 
+const WINDOW_PERIOD_LABELS = new Map<string, string>([
+  ["hourly", "Hourly"],
+  ["hour", "Hourly"],
+  ["monthly", "Monthly"],
+  ["month", "Monthly"],
+])
+
 function periodLabel(input: QuotaDisplayInput): string {
-  const normalizedWindow = input.window?.trim().toLowerCase()
-  if (normalizedWindow === "hourly" || normalizedWindow === "hour") return "Hourly"
-  if (normalizedWindow === "monthly" || normalizedWindow === "month") return "Monthly"
+  const windowLabel = WINDOW_PERIOD_LABELS.get(input.window?.trim().toLowerCase() ?? "")
+  if (windowLabel !== undefined) return windowLabel
   if (isBalancePeriod(input)) return "Account balance"
   if (input.providerId === "keenable" && input.keyless) return "Hourly"
   if (["brave", "exa", "firecrawl", "keenable", "parallel", "tavily", "tinyfish"].includes(input.providerId ?? "")) {
@@ -72,14 +78,18 @@ function quotaHeadline(input: QuotaDisplayInput, percent: number | null, remaini
   return "Quota unavailable"
 }
 
+/** Provider wording for a native counter that has neither remaining nor limit. */
+function unknownNativeValue(input: QuotaDisplayInput): string | null {
+  if (input.providerId === "parallel" && input.isOAuthPaired) return "OAuth connected"
+  if (input.providerId === "exa" || input.providerId === "parallel") return "USD spend tracked separately"
+  if (input.providerId === "brave") return "Monthly request limit unavailable"
+  if (input.providerId === "keenable" && input.keyless) return "Hourly request counter unavailable"
+  return null
+}
+
 function nativeValue(input: QuotaDisplayInput, nativeLabel: string): string {
-  if (input.remaining === null && input.limit === null) {
-    if (input.providerId === "parallel" && input.isOAuthPaired) return "OAuth connected"
-    if (input.providerId === "exa" || input.providerId === "parallel") return "USD spend tracked separately"
-    if (input.providerId === "brave") return "Monthly request limit unavailable"
-    if (input.providerId === "keenable" && input.keyless) return "Hourly request counter unavailable"
-  }
-  return `${input.remaining ?? "—"}/${input.limit ?? "—"} ${nativeLabel}`
+  const unknown = input.remaining === null && input.limit === null ? unknownNativeValue(input) : null
+  return unknown ?? `${input.remaining ?? "—"}/${input.limit ?? "—"} ${nativeLabel}`
 }
 
 

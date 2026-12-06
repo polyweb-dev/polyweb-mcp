@@ -64,6 +64,27 @@ function ownershipLabel(props: { allowed: boolean; isOwner: boolean; isSelf: boo
   return undefined
 }
 
+interface MemberMenuState {
+  admin: boolean
+  /** Why Suspend and Remove are disabled, if they are. */
+  reason: string | undefined
+  ownershipAction: string | undefined
+}
+
+function memberMenuState(
+  member: ProjectMember,
+  props: Pick<MemberActionsMenuProps, "isSelf" | "lastAdmin" | "ownerId"> & { canTransfer: boolean }
+): MemberMenuState {
+  const admin = member.role === "admin"
+  const isOwner = props.ownerId != null && member.user_id === props.ownerId
+  return {
+    admin,
+    reason: statusReason(isOwner, props.lastAdmin, admin, props.ownerId),
+    ownershipAction: ownershipLabel({ allowed: props.canTransfer, isOwner, isSelf: props.isSelf, admin,
+      active: member.account_active && member.status === "active" }),
+  }
+}
+
 /** Action menu for one project member. */
 export function MemberActionsMenu({
   member,
@@ -86,11 +107,13 @@ export function MemberActionsMenu({
     void run()
   }
 
-  const admin = member.role === "admin"
-  const isOwner = ownerId != null && member.user_id === ownerId
-  const reason = statusReason(isOwner, lastAdmin, admin, ownerId)
-  const ownershipAction = ownershipLabel({ allowed: callerIsProviderOwner && onTransfer !== undefined,
-    isOwner, isSelf, admin, active: member.account_active && member.status === "active" })
+  /** Close the menu before handing the member to an optional row callback. */
+  const closeThen = (handler: ((member: ProjectMember) => void) | undefined) =>
+    handler && (() => { onOpenChange(false); handler(member) })
+
+  const { admin, reason, ownershipAction } = memberMenuState(member, {
+    isSelf, lastAdmin, ownerId, canTransfer: callerIsProviderOwner && onTransfer !== undefined,
+  })
 
   const suspend = () =>
     onConfirm({
@@ -120,8 +143,8 @@ export function MemberActionsMenu({
       <PopoverContent align="end" sideOffset={4} className="w-60 p-1">
         {canAssign && (
           <MemberRoleItems member={member} admin={admin} isSelf={isSelf} reason={reason} ownershipAction={ownershipAction}
-            onPermissions={onPermissions && (() => { onOpenChange(false); onPermissions(member) })}
-            onTransfer={onTransfer && (() => { onOpenChange(false); onTransfer(member) })}
+            onPermissions={closeThen(onPermissions)}
+            onTransfer={closeThen(onTransfer)}
             onChangeRole={directly(() => controller.assign(member, admin ? "project_member" : "project_admin"))} />
         )}
         {canManage && (

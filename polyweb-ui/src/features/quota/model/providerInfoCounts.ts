@@ -72,6 +72,13 @@ function creditSearches(auth: ProviderAuthLimits, searchView: UsdView | undefine
   return floorDivToInt(fetchRemaining, searchCost)
 }
 
+/** Providers whose call counts always read as whole requests. */
+const WHOLE_CALL_PROVIDERS = ["tavily", "firecrawl", "exa"]
+
+function countsWholeCalls(providerId: string | undefined, wholeRequests: boolean): boolean {
+  return wholeRequests || WHOLE_CALL_PROVIDERS.includes(providerId ?? "")
+}
+
 /** The whole standard calls left of one operation, with the reset period. */
 export function countFact(
   auth: ProviderAuthLimits,
@@ -86,10 +93,7 @@ export function countFact(
   // searches from the same balance the Fetches left row already projects.
   // Every other provider keeps its verbatim view count.
   const effective = effectiveCount({ providerId, operation, auth, view, raw })
-  const calls =
-    wholeRequests || ["tavily", "firecrawl", "exa"].includes(providerId ?? "")
-      ? callsText(effective)
-      : effective
+  const calls = countsWholeCalls(providerId, wholeRequests) ? callsText(effective) : effective
   if (calls === null) return null
   const period = COUNT_PERIOD[auth.detail?.reset_rule ?? UNKNOWN_TEXT]
   return {

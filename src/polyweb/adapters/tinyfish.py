@@ -38,6 +38,7 @@ from polyweb.models.contracts import (
     UsageOperation,
 )
 from polyweb.models.provider_limits import NativeUsageSnapshot, UsageSyncRequest
+from polyweb.models.provider_options import TinyfishSearchOptions
 
 __all__ = ["TinyfishAdapter"]
 
@@ -117,17 +118,7 @@ class TinyfishAdapter(ProviderAdapter):
             payload = response.json()
             if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
                 raise self._error("invalid_response", "malformed search response")
-            results: list[SearchResult] = []
-            parse_errors: list[dict[str, object]] = []
-            for index, item in enumerate(payload["results"]):
-                try:
-                    results.append(self._normalize_result(item))
-                except ValidationError:
-                    parse_errors.append(parse_error_record(index))
-                except ProviderOperationError as exc:
-                    if exc.error.code != "invalid_response":
-                        raise
-                    parse_errors.append(parse_error_record(index))
+            results, parse_errors = self._normalize_results(payload["results"])
             results = results[: request.limit]
             total_results = payload.get("total_results")
             if not isinstance(total_results, int) or total_results < 0:
@@ -147,6 +138,23 @@ class TinyfishAdapter(ProviderAdapter):
         except Exception:
             raise self._error("invalid_response", "malformed search response") from None
 
+    def _normalize_results(
+        self, items: list[Any]
+    ) -> tuple[list[SearchResult], list[dict[str, object]]]:
+        """Normalize raw search items, recording per-item parse failures."""
+        results: list[SearchResult] = []
+        parse_errors: list[dict[str, object]] = []
+        for index, item in enumerate(items):
+            try:
+                results.append(self._normalize_result(item))
+            except ValidationError:
+                parse_errors.append(parse_error_record(index))
+            except ProviderOperationError as exc:
+                if exc.error.code != "invalid_response":
+                    raise
+                parse_errors.append(parse_error_record(index))
+        return results, parse_errors
+
     def _search_params(self, request: SearchRequest) -> dict[str, str | int]:
         options = (
             request.provider_options.tinyfish if request.provider_options is not None else None
@@ -155,40 +163,10 @@ class TinyfishAdapter(ProviderAdapter):
             "query": request.query,
             "page": options.page if options is not None and options.page is not None else 0,
         }
-
-        include = [domain for domain in request.domains if not domain.startswith("-")]
-        exclude = [domain.lstrip("-") for domain in request.domains if domain.startswith("-")]
-        if options is not None and options.include_domains is not None:
-            include = list(options.include_domains)
-        if options is not None and options.exclude_domains is not None:
-            exclude = list(options.exclude_domains)
-        if include:
-            params["include_domains"] = ",".join(include)
-        if exclude:
-            params["exclude_domains"] = ",".join(exclude)
-
-        location = options.location if options is not None else None
-        if location is None:
-            location = request.country_code.upper() if request.country_code is not None else None
-        if location is not None:
-            params["location"] = location
-
-        language = options.language if options is not None else None
-        if language is None:
-            language = request.language
-        if language is not None:
-            params["language"] = language
-
+        params.update(_search_domain_params(request, options))
+        params.update(_search_locale_params(request, options))
         if options is not None:
-            for key in (
-                "purpose",
-                "recency_minutes",
-                "after_date",
-                "before_date",
-                "domain_type",
-                "pub_year_min",
-                "pub_year_max",
-            ):
+            for key in _SEARCH_SCALAR_OPTIONS:
                 value = getattr(options, key)
                 if value is not None:
                     params[key] = value
@@ -297,17 +275,8 @@ class TinyfishAdapter(ProviderAdapter):
         if not isinstance(item, dict):
             raise self._error("invalid_response", "malformed fetch document item")
         raw_content = item.get("text") if item.get("text") is not None else item.get("content")
-        if isinstance(raw_content, str):
-            content = raw_content
-        elif isinstance(raw_content, (dict, list)):
-            content = json.dumps(raw_content, ensure_ascii=False)
-        elif raw_content is None and isinstance(item.get("highlights"), list):
-            content = "\n\n".join(
-                highlight["text"]
-                for highlight in item["highlights"]
-                if isinstance(highlight, dict) and isinstance(highlight.get("text"), str)
-            )
-        else:
+        content = _fetch_content(raw_content, item)
+        if content is None:
             raise self._error("invalid_response", "missing or non-string text in fetch response")
 
         truncated = False
@@ -316,38 +285,11 @@ class TinyfishAdapter(ProviderAdapter):
             truncated = True
 
         title = item.get("title") if isinstance(item.get("title"), str) else None
-        metadata: dict[str, Any] = {}
-        if truncated:
-            metadata["truncated"] = True
-        for key in (
-            "final_url",
-            "description",
-            "language",
-            "author",
-            "published_date",
-            "latency_ms",
-            "format",
-            "links",
-            "image_links",
-            "iframe_links",
-            "not_modified",
-            "etag",
-            "last_modified",
-            "unmatched_selectors",
-            "highlights",
-        ):
-            if item.get(key) is not None:
-                metadata[key] = item[key]
-
-        format_val = str(item.get("format") or "").strip().lower()
-        if format_val == "html":
-            content_type = "text/html"
-        elif format_val == "json" or isinstance(raw_content, (dict, list)):
-            content_type = "application/json"
-        elif format_val in ("plain", "text"):
-            content_type = "text/plain"
-        else:
-            content_type = "text/markdown"
+        metadata: dict[str, Any] = {"truncated": True} if truncated else {}
+        metadata.update(
+            {key: item[key] for key in _FETCH_METADATA_KEYS if item.get(key) is not None}
+        )
+        content_type = _fetch_content_type(item.get("format"), raw_content)
 
         return FetchedDocument(
             url=request.url,
@@ -507,3 +449,91 @@ class TinyfishAdapter(ProviderAdapter):
                 status_code=status,
             )
         )
+
+
+_SEARCH_SCALAR_OPTIONS = (
+    "purpose",
+    "recency_minutes",
+    "after_date",
+    "before_date",
+    "domain_type",
+    "pub_year_min",
+    "pub_year_max",
+)
+
+_FETCH_METADATA_KEYS = (
+    "final_url",
+    "description",
+    "language",
+    "author",
+    "published_date",
+    "latency_ms",
+    "format",
+    "links",
+    "image_links",
+    "iframe_links",
+    "not_modified",
+    "etag",
+    "last_modified",
+    "unmatched_selectors",
+    "highlights",
+)
+
+_FETCH_CONTENT_TYPES = {
+    "html": "text/html",
+    "json": "application/json",
+    "plain": "text/plain",
+    "text": "text/plain",
+}
+
+
+def _search_domain_params(
+    request: SearchRequest, options: TinyfishSearchOptions | None
+) -> dict[str, str]:
+    """Include/exclude domain filters; explicit options override ``-domain`` syntax."""
+    include = [domain for domain in request.domains if not domain.startswith("-")]
+    exclude = [domain.lstrip("-") for domain in request.domains if domain.startswith("-")]
+    if options is not None and options.include_domains is not None:
+        include = list(options.include_domains)
+    if options is not None and options.exclude_domains is not None:
+        exclude = list(options.exclude_domains)
+    filters = {"include_domains": include, "exclude_domains": exclude}
+    return {key: ",".join(domains) for key, domains in filters.items() if domains}
+
+
+def _search_locale_params(
+    request: SearchRequest, options: TinyfishSearchOptions | None
+) -> dict[str, str]:
+    """Location and language, preferring Tinyfish options over request defaults."""
+    location = options.location if options is not None else None
+    if location is None and request.country_code is not None:
+        location = request.country_code.upper()
+    language = options.language if options is not None else None
+    if language is None:
+        language = request.language
+    resolved = {"location": location, "language": language}
+    return {key: value for key, value in resolved.items() if value is not None}
+
+
+def _fetch_content(raw_content: Any, item: dict[str, Any]) -> str | None:
+    """The document body as text, or ``None`` when the item carries none."""
+    if isinstance(raw_content, str):
+        return raw_content
+    if isinstance(raw_content, (dict, list)):
+        return json.dumps(raw_content, ensure_ascii=False)
+    highlights = item.get("highlights")
+    if raw_content is None and isinstance(highlights, list):
+        texts: list[str] = [
+            highlight["text"]
+            for highlight in highlights
+            if isinstance(highlight, dict) and isinstance(highlight.get("text"), str)
+        ]
+        return "\n\n".join(texts)
+    return None
+
+
+def _fetch_content_type(format_value: Any, raw_content: Any) -> str:
+    format_val = str(format_value or "").strip().lower()
+    if format_val != "html" and isinstance(raw_content, (dict, list)):
+        return "application/json"
+    return _FETCH_CONTENT_TYPES.get(format_val, "text/markdown")

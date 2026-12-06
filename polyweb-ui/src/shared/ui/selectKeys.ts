@@ -25,6 +25,13 @@ function moveEffect(key: string, active: number, enabled: readonly boolean[]): K
   return null
 }
 
+/** Keys that open a closed list. */
+const OPEN_KEYS: ReadonlySet<string> = new Set(["ArrowDown", "ArrowUp", "Enter", " "])
+/** Keys that choose the active row of an open list. */
+const CHOOSE_KEYS: ReadonlySet<string> = new Set(["Enter", " "])
+/** Keys that close an open list without a choice. */
+const CLOSE_KEYS: ReadonlySet<string> = new Set(["Escape", "Tab"])
+
 /**
  * The effect of one key press on the list. A key without an effect yields null.
  *
@@ -38,15 +45,10 @@ export function keyEffect(
   active: number,
   enabled: readonly boolean[]
 ): KeyEffect | null {
-  if (!open) {
-    if (key === "ArrowDown" || key === "ArrowUp" || key === "Enter" || key === " ") {
-      return { open: true, active, choose: false }
-    }
-    return null
-  }
+  if (!open) return OPEN_KEYS.has(key) ? { open: true, active, choose: false } : null
   const move = moveEffect(key, active, enabled)
   if (move !== null) return move
-  if (key === "Enter" || key === " ") return { open: false, active, choose: true }
-  if (key === "Escape" || key === "Tab") return { open: false, active, choose: false }
+  if (CHOOSE_KEYS.has(key)) return { open: false, active, choose: true }
+  if (CLOSE_KEYS.has(key)) return { open: false, active, choose: false }
   return null
 }

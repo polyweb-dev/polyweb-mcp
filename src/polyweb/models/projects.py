@@ -441,90 +441,60 @@ class AuthorizationService(Protocol):
     def authorize(self, query: AuthorizationQuery) -> AuthorizationDecision: ...
 
 
+def _api_key_denial(query: AuthorizationQuery) -> str | None:
+    """Return why a project API key cannot run ``query``, or ``None`` when it may."""
+    principal = query.principal
+    if not isinstance(principal, ProjectApiKeyPrincipal):
+        return None
+    if query.scope_type != ScopeType.PROJECT:
+        return "Project API key cannot execute at system scope"
+    if query.scope_id != principal.project_id:
+        return "API key project_id does not match target scope_id"
+    if query.action.value not in principal.scopes:
+        return f"Action {query.action.value!r} not allowed by API key scopes"
+    return None
+
+
+def _scope_denial(query: AuthorizationQuery) -> str | None:
+    """Return why ``query`` targets the wrong scope for its action, or ``None``."""
+    if action_scope(query.action) is ScopeType.SYSTEM:
+        if query.scope_type != ScopeType.SYSTEM:
+            return "System action requires system scope"
+        return None
+    if query.scope_type != ScopeType.PROJECT:
+        return "Project action requires project scope"
+    if query.scope_id is None:
+        return "Project action requires a valid project scope_id"
+    return None
+
+
+def _authorization_denial(
+    query: AuthorizationQuery, effective_permissions: frozenset[PermissionAction] | None
+) -> str | None:
+    """Return the first failed invariant's reason, in evaluation order, or ``None``."""
+    if effective_permissions is None:
+        return "Deny by default: no effective permissions supplied"
+    if query.action not in effective_permissions:
+        return f"Action {query.action.value!r} not permitted"
+    # Invariant: project API key restrictions
+    api_key_denial = _api_key_denial(query)
+    if api_key_denial is not None:
+        return api_key_denial
+    # Invariant: every action has one documented scope; a caller cannot widen it,
+    # and a project action requires project scope and a non-null scope_id
+    return _scope_denial(query)
+
+
 def evaluate_authorization(
     query: AuthorizationQuery,
     *,
     effective_permissions: frozenset[PermissionAction] | None = None,
 ) -> AuthorizationDecision:
     """Reference deny-by-default authorization evaluator."""
-    if effective_permissions is None:
-        return AuthorizationDecision(
-            allowed=False,
-            reason="Deny by default: no effective permissions supplied",
-            required_permission=query.action,
-            scope_type=query.scope_type,
-            scope_id=query.scope_id,
-        )
-
-    if query.action not in effective_permissions:
-        return AuthorizationDecision(
-            allowed=False,
-            reason=f"Action {query.action.value!r} not permitted",
-            required_permission=query.action,
-            scope_type=query.scope_type,
-            scope_id=query.scope_id,
-        )
-
-    # Invariant: project API key restrictions
-    if isinstance(query.principal, ProjectApiKeyPrincipal):
-        if query.scope_type != ScopeType.PROJECT:
-            return AuthorizationDecision(
-                allowed=False,
-                reason="Project API key cannot execute at system scope",
-                required_permission=query.action,
-                scope_type=query.scope_type,
-                scope_id=query.scope_id,
-            )
-        if query.scope_id != query.principal.project_id:
-            return AuthorizationDecision(
-                allowed=False,
-                reason="API key project_id does not match target scope_id",
-                required_permission=query.action,
-                scope_type=query.scope_type,
-                scope_id=query.scope_id,
-            )
-        if query.action.value not in query.principal.scopes:
-            return AuthorizationDecision(
-                allowed=False,
-                reason=f"Action {query.action.value!r} not allowed by API key scopes",
-                required_permission=query.action,
-                scope_type=query.scope_type,
-                scope_id=query.scope_id,
-            )
-
-    # Invariant: every action has one documented scope; a caller cannot widen it
-    is_system_action = action_scope(query.action) is ScopeType.SYSTEM
-    if is_system_action and query.scope_type != ScopeType.SYSTEM:
-        return AuthorizationDecision(
-            allowed=False,
-            reason="System action requires system scope",
-            required_permission=query.action,
-            scope_type=query.scope_type,
-            scope_id=query.scope_id,
-        )
-
-    # Invariant: project action requires project scope and non-null scope_id
-    if not is_system_action:
-        if query.scope_type != ScopeType.PROJECT:
-            return AuthorizationDecision(
-                allowed=False,
-                reason="Project action requires project scope",
-                required_permission=query.action,
-                scope_type=query.scope_type,
-                scope_id=query.scope_id,
-            )
-        if query.scope_id is None:
-            return AuthorizationDecision(
-                allowed=False,
-                reason="Project action requires a valid project scope_id",
-                required_permission=query.action,
-                scope_type=query.scope_type,
-                scope_id=query.scope_id,
-            )
-
+    denial = _authorization_denial(query, effective_permissions)
     return AuthorizationDecision(
-        allowed=True,
-        reason="Permitted",
+        allowed=denial is None,
+        reason="Permitted" if denial is None else denial,
         required_permission=query.action,
         scope_type=query.scope_type,
         scope_id=query.scope_id,

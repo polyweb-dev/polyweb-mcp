@@ -131,24 +131,45 @@ def register_control_routes(app: FastAPI) -> None:
     with a ``path`` attribute.
     """
 
+    _register_provider_catalog_routes(app)
+    _register_provider_operation_routes(app)
+    _register_routing_config_routes(app)
+    _register_manual_quota_routes(app)
+
+
+def _provider_price(provider: ProviderName) -> ProviderPriceRead:
+    costs = catalog_call_costs(provider.value)
+    keyless_costs = catalog_call_costs(provider.value, keyless=True)
+    return ProviderPriceRead(
+        provider_id=provider.value,
+        call_cost_usd=costs,
+        keyless_call_cost_usd=keyless_costs,
+        free=bool(costs) and all(cost == 0 for cost in costs.values()),
+        keyless=bool(keyless_costs),
+    )
+
+
+def _merge_routing_config(
+    current: RoutingConfigResponse, update: RoutingConfigUpdate
+) -> RoutingConfigResponse:
+    """Overlay a partial routing update on the persisted defaults."""
+
+    return RoutingConfigResponse(
+        fallback_policy=update.fallback_policy or current.fallback_policy,
+        max_attempts=update.max_attempts
+        if update.max_attempts is not None
+        else current.max_attempts,
+    )
+
+
+def _register_provider_catalog_routes(app: FastAPI) -> None:
+    """Register provider prices and the provider status read/patch routes."""
+
     @app.get("/api/v1/provider-prices", response_model=list[ProviderPriceRead])
     async def list_provider_prices(
         _principal: Annotated[UserPrincipal, Depends(_price_reader)],
     ) -> list[ProviderPriceRead]:
-        entries: list[ProviderPriceRead] = []
-        for provider in ProviderName:
-            costs = catalog_call_costs(provider.value)
-            keyless_costs = catalog_call_costs(provider.value, keyless=True)
-            entries.append(
-                ProviderPriceRead(
-                    provider_id=provider.value,
-                    call_cost_usd=costs,
-                    keyless_call_cost_usd=keyless_costs,
-                    free=bool(costs) and all(cost == 0 for cost in costs.values()),
-                    keyless=bool(keyless_costs),
-                )
-            )
-        return entries
+        return [_provider_price(provider) for provider in ProviderName]
 
     @app.get("/api/v1/providers", response_model=list[ProviderStatusResponse])
     async def list_providers(
@@ -196,6 +217,10 @@ def register_control_routes(app: FastAPI) -> None:
         await patch_provider_config(repository, name, update or ProviderConfigUpdate())
         return await _provider_entry(repository, name, request.app.state.secret_store)
 
+
+def _register_provider_operation_routes(app: FastAPI) -> None:
+    """Register the provider health probe and circuit-breaker reset."""
+
     @app.post("/api/v1/providers/{provider_id}/test", response_model=ProviderTestResponse)
     async def test_provider(
         _principal: _AdminPrincipal, provider_id: str, request: Request
@@ -241,6 +266,10 @@ def register_control_routes(app: FastAPI) -> None:
             provider=name.value, state=BreakerState.CLOSED, updated_at=now
         )
 
+
+def _register_routing_config_routes(app: FastAPI) -> None:
+    """Register the global routing-policy read and merge routes."""
+
     @app.get("/api/v1/routing/config", response_model=RoutingConfigResponse)
     async def get_routing_config(
         _principal: _ReaderPrincipal, request: Request
@@ -257,16 +286,9 @@ def register_control_routes(app: FastAPI) -> None:
 
         repository: SQLiteRepository | None = request.app.state.repository
         current = await routing_policy(repository)
-        merged = RoutingConfigResponse(
-            fallback_policy=update.fallback_policy or current.fallback_policy,
-            max_attempts=update.max_attempts
-            if update.max_attempts is not None
-            else current.max_attempts,
-        )
+        merged = _merge_routing_config(current, update)
         await persist_routing_config(repository, merged)
         return merged
-
-    _register_manual_quota_routes(app)
 
 
 _ScopeKey = Annotated[

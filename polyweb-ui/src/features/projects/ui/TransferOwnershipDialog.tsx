@@ -47,6 +47,7 @@ export function TransferOwnershipDialog({ projectId, projectName, members, owner
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   const recipient = admins.find((member) => member.user_id === selected)
+  const recipientLabel = recipient ? memberDetailLabel(recipient) : undefined
   useEffect(() => {
     const abort = new AbortController()
     void listProjectPools(projectId, abort.signal).then(setPools).catch((failure: unknown) => {
@@ -78,8 +79,8 @@ export function TransferOwnershipDialog({ projectId, projectName, members, owner
             <Select id="new-provider-owner" value={selected} onValueChange={setSelected}
               options={admins.map((admin) => ({ value: admin.user_id, label: memberDetailLabel(admin) }))} />
           </Field>
-          <p>{recipient ? memberDetailLabel(recipient) : null} becomes the provider owner of <strong className="whitespace-nowrap">{projectName}</strong></p>
-          {affectedPools(pools, recipient ? memberDetailLabel(recipient) : undefined)}
+          <p>{recipientLabel} becomes the provider owner of <strong className="whitespace-nowrap">{projectName}</strong></p>
+          {affectedPools(pools, recipientLabel)}
         </div>
       )}
       {error && <p role="alert" className="mt-4">{error}</p>}

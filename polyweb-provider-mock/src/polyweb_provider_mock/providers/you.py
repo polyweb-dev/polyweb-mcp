@@ -278,6 +278,41 @@ class _Search:
     livecrawl_formats: tuple[str, ...]
 
 
+def _full_page_extraction(source: Any, full_page: Any, highlights: Any) -> _Extraction | None:
+    """Validate ``extraction_mode: full_page`` options; ``None`` means invalid."""
+
+    options = {} if full_page is None else full_page
+    if highlights is not None or not isinstance(options, dict):
+        return None
+    formats = options.get("extraction_formats", ["markdown"])
+    if set(options) - {"extraction_formats"} or not _strings(formats) or not formats:
+        return None
+    if set(formats) - _PAGE_FORMATS:
+        return None
+    return _Extraction(mode="full_page", source=source or "blend", formats=tuple(formats))
+
+
+def _highlights_extraction(
+    value: dict[str, Any], count: int, crawl_timeout: Any
+) -> _Extraction | None:
+    """Validate ``extraction_mode: highlights`` options; ``None`` means invalid.
+
+    Highlights take no ``full_page``, ``extraction_source``, or ``crawl_timeout``.
+    """
+
+    highlights = value.get("highlights")
+    options = {} if highlights is None else highlights
+    conflicts = (value.get("full_page"), value.get("extraction_source"), crawl_timeout)
+    if any(item is not None for item in conflicts):
+        return None
+    if count > _MAX_HIGHLIGHT_RESULTS or not isinstance(options, dict):
+        return None
+    tokens = options.get("total_max_tokens", 2048)
+    if set(options) - {"total_max_tokens"} or not _int_in(tokens, 1024, 8192):
+        return None
+    return _Extraction(mode="highlights", tokens=tokens)
+
+
 def _extraction(value: Any, count: int, crawl_timeout: Any) -> _Extraction | None:
     """Validate the ``extraction`` object; ``None`` means invalid."""
 
@@ -286,29 +321,12 @@ def _extraction(value: Any, count: int, crawl_timeout: Any) -> _Extraction | Non
     if not isinstance(value, dict) or set(value) - _EXTRACTION_KEYS:
         return None
     mode, source = value.get("extraction_mode"), value.get("extraction_source")
-    full_page, highlights = value.get("full_page"), value.get("highlights")
     if source is not None and source not in _SOURCES:
         return None
     if mode == "full_page":
-        options = {} if full_page is None else full_page
-        if highlights is not None or not isinstance(options, dict):
-            return None
-        formats = options.get("extraction_formats", ["markdown"])
-        if set(options) - {"extraction_formats"} or not _strings(formats) or not formats:
-            return None
-        if set(formats) - _PAGE_FORMATS:
-            return None
-        return _Extraction(mode=mode, source=source or "blend", formats=tuple(formats))
+        return _full_page_extraction(source, value.get("full_page"), value.get("highlights"))
     if mode == "highlights":
-        options = {} if highlights is None else highlights
-        if full_page is not None or source is not None or crawl_timeout is not None:
-            return None
-        if count > _MAX_HIGHLIGHT_RESULTS or not isinstance(options, dict):
-            return None
-        tokens = options.get("total_max_tokens", 2048)
-        if set(options) - {"total_max_tokens"} or not _int_in(tokens, 1024, 8192):
-            return None
-        return _Extraction(mode=mode, tokens=tokens)
+        return _highlights_extraction(value, count, crawl_timeout)
     return None
 
 
@@ -367,6 +385,95 @@ def _valid_options(body: dict[str, Any]) -> bool:
         return False
     formats = body.get("livecrawl_formats")
     return formats is None or (_strings(formats) and not set(formats) - _PAGE_FORMATS)
+
+
+#: A gateway reply: the response, whether the backend sent it, and the AWS error type.
+_GatewayReply = tuple[MockResponse, bool, str | None]
+
+_GATEWAY_MESSAGES: Final = {502: "Internal server error", 504: "Endpoint request timed out"}
+
+
+def _gateway_auth_error(context: ErrorContext) -> _GatewayReply:
+    """Render a missing, invalid, or revoked key as the gateway or backend would."""
+
+    status = context.status
+    if context.missing_key and status in {None, 402}:
+        return MockResponse(402, dict(_PAYMENT_REQUIRED)), False, "AccessDeniedException"
+    if status == 401:
+        return MockResponse(401, {"detail": "Invalid or expired API key"}), True, None
+    forbidden = MockResponse(status or 403, {"message": "Forbidden"})
+    return forbidden, False, "ForbiddenException"
+
+
+def _gateway_limit_error(kind: ErrorKind, context: ErrorContext) -> _GatewayReply:
+    """Render a quota or rate-limit refusal; a key spend cap is always the backend's 429."""
+
+    status, scope = context.status, context.scope
+    if kind is ErrorKind.QUOTA_EXHAUSTED:
+        if scope == "key" or status == 429:
+            return MockResponse(429, dict(_SPEND_CAP)), True, None
+        return MockResponse(status or 402, dict(_INSUFFICIENT)), True, None
+    if scope in {"key", "spend_cap"}:
+        return MockResponse(429, dict(_SPEND_CAP)), True, None
+    headers = _rate_headers(context.retry_after, header=context.retry_after_header)
+    limited = MockResponse(status or 429, {"message": "Too Many Requests"}, headers)
+    return limited, False, "TooManyRequestsException"
+
+
+def _gateway_server_error(context: ErrorContext) -> _GatewayReply:
+    """Render a server error: a backend 500, or the gateway's own 502/504/other."""
+
+    status = context.status or 500
+    if status == 500:
+        body = {"detail": context.message or "Internal Server Error"}
+        return MockResponse(500, body), True, None
+    message = context.message or _GATEWAY_MESSAGES.get(status) or _phrase(status, "Error")
+    return MockResponse(status, {"message": message}), False, None
+
+
+def _contents_urls(body: dict[str, Any]) -> MockResponse | None:
+    """Validate Contents ``urls``; return the 422 response, or ``None`` when valid."""
+
+    urls = body.get("urls", _MISSING)
+    if urls is _MISSING:
+        return _detail("missing", ("urls",), "Field required", body)
+    if not isinstance(urls, list):
+        return _detail("list_type", ("urls",), "Input should be a valid list", urls)
+    for index, url in enumerate(urls):
+        if not isinstance(url, str):
+            return _detail("string_type", ("urls", index), "Input should be a valid string", url)
+    return None
+
+
+def _contents_formats(formats: Any) -> MockResponse | None:
+    """Validate Contents ``formats``; return the 422 response, or ``None`` when valid."""
+
+    if not isinstance(formats, list):
+        return _detail("list_type", ("formats",), "Input should be a valid list", formats)
+    expected = "'html', 'markdown' or 'metadata'"
+    for index, fmt in enumerate(formats):
+        if fmt not in _CONTENT_FORMATS:
+            message = f"Input should be {expected}"
+            return _detail("enum", ("formats", index), message, fmt, expected=expected)
+    return None
+
+
+def _contents_bounds(body: dict[str, Any]) -> MockResponse | None:
+    """Validate ``max_age`` and ``crawl_timeout``; return the 422 response, or ``None``."""
+
+    for name, low, high in (("max_age", 0, None), ("crawl_timeout", 1, 60)):
+        value = body.get(name)
+        if value is None or _int_in(value, low, high):
+            continue
+        if isinstance(value, bool) or not isinstance(value, int):
+            message = "Input should be a valid integer"
+            return _detail("int_type", (name,), message, value)
+        if value < low:
+            message = f"Input should be greater than or equal to {low}"
+            return _detail("greater_than_equal", (name,), message, value, ge=low)
+        message = f"Input should be less than or equal to {high}"
+        return _detail("less_than_equal", (name,), message, value, le=high)
+    return None
 
 
 class YouPlugin(ProviderPlugin):
@@ -448,19 +555,14 @@ class YouPlugin(ProviderPlugin):
         return _edge(self._api_error(kind, context), generator)
 
     @staticmethod
-    def _gateway_error(
-        kind: ErrorKind, context: ErrorContext
-    ) -> tuple[MockResponse, bool, str | None]:
+    def _gateway_error(kind: ErrorKind, context: ErrorContext) -> _GatewayReply:
         """Return the gateway or backend response, whether the backend sent it, and its type."""
 
         status = context.status
         if kind in {ErrorKind.AUTH_INVALID, ErrorKind.AUTH_REVOKED}:
-            if context.missing_key and status in {None, 402}:
-                return MockResponse(402, dict(_PAYMENT_REQUIRED)), False, "AccessDeniedException"
-            if status == 401:
-                return MockResponse(401, {"detail": "Invalid or expired API key"}), True, None
-            forbidden = MockResponse(status or 403, {"message": "Forbidden"})
-            return forbidden, False, "ForbiddenException"
+            return _gateway_auth_error(context)
+        if kind in {ErrorKind.QUOTA_EXHAUSTED, ErrorKind.RATE_LIMITED}:
+            return _gateway_limit_error(kind, context)
         if kind is ErrorKind.FORBIDDEN:
             body = {"detail": context.message or "Missing required scopes"}
             return MockResponse(status or 403, body), True, None
@@ -470,25 +572,9 @@ class YouPlugin(ProviderPlugin):
             if status in {400, 422}:
                 return MockResponse(status, {"error": message, **context.details}), True, None
             return MockResponse(status, {"detail": _phrase(status, message)}), True, None
-        if kind is ErrorKind.QUOTA_EXHAUSTED:
-            if context.scope == "key" or status == 429:
-                return MockResponse(429, dict(_SPEND_CAP)), True, None
-            return MockResponse(status or 402, dict(_INSUFFICIENT)), True, None
-        if kind is ErrorKind.RATE_LIMITED:
-            if context.scope in {"key", "spend_cap"}:
-                return MockResponse(429, dict(_SPEND_CAP)), True, None
-            headers = _rate_headers(context.retry_after, header=context.retry_after_header)
-            limited = MockResponse(status or 429, {"message": "Too Many Requests"}, headers)
-            return limited, False, "TooManyRequestsException"
         if kind is ErrorKind.SERVICE_UNAVAILABLE:
             return MockResponse(status or 503, {"message": "Service Unavailable"}), False, None
-        status = status or 500
-        if status == 500:
-            body = {"detail": context.message or "Internal Server Error"}
-            return MockResponse(500, body), True, None
-        messages = {502: "Internal server error", 504: "Endpoint request timed out"}
-        body = {"message": context.message or messages.get(status) or _phrase(status, "Error")}
-        return MockResponse(status, body), False, None
+        return _gateway_server_error(context)
 
     @staticmethod
     def _api_error(kind: ErrorKind, context: ErrorContext) -> MockResponse:
@@ -693,37 +779,11 @@ class YouPlugin(ProviderPlugin):
         if not isinstance(body, dict):
             message = "Input should be a valid dictionary or object to extract fields from"
             return _detail("model_attributes_type", (), message, body)
-        urls = body.get("urls", _MISSING)
-        if urls is _MISSING:
-            return _detail("missing", ("urls",), "Field required", body)
-        if not isinstance(urls, list):
-            return _detail("list_type", ("urls",), "Input should be a valid list", urls)
-        for index, url in enumerate(urls):
-            if not isinstance(url, str):
-                return _detail(
-                    "string_type", ("urls", index), "Input should be a valid string", url
-                )
         formats = body.get("formats", ["markdown"])
-        if not isinstance(formats, list):
-            return _detail("list_type", ("formats",), "Input should be a valid list", formats)
-        expected = "'html', 'markdown' or 'metadata'"
-        for index, fmt in enumerate(formats):
-            if fmt not in _CONTENT_FORMATS:
-                message = f"Input should be {expected}"
-                return _detail("enum", ("formats", index), message, fmt, expected=expected)
-        for name, low, high in (("max_age", 0, None), ("crawl_timeout", 1, 60)):
-            value = body.get(name)
-            if value is None or _int_in(value, low, high):
-                continue
-            if isinstance(value, bool) or not isinstance(value, int):
-                message = "Input should be a valid integer"
-                return _detail("int_type", (name,), message, value)
-            if value < low:
-                message = f"Input should be greater than or equal to {low}"
-                return _detail("greater_than_equal", (name,), message, value, ge=low)
-            message = f"Input should be less than or equal to {high}"
-            return _detail("less_than_equal", (name,), message, value, le=high)
-        return list(urls), list(formats)
+        invalid = _contents_urls(body) or _contents_formats(formats) or _contents_bounds(body)
+        if invalid is not None:
+            return invalid
+        return list(body["urls"]), list(formats)
 
     @staticmethod
     def _page(context: OperationContext, url: str, formats: list[str]) -> dict[str, Any] | None:

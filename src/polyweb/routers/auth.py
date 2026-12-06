@@ -488,16 +488,54 @@ def _library_register_route() -> APIRoute:
     raise RuntimeError("the library registration router has no API route")
 
 
+def _login_failure(error: Exception) -> HTTPException:
+    """Map a login refusal raised before any credential decision to its fixed,
+    secret-free HTTP status, detail, and headers."""
+
+    if isinstance(error, LoginRateLimited):
+        return HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="too many authentication attempts",
+            headers={"Retry-After": str(error.retry_after)},
+        )
+    if isinstance(error, AuthStorageUnavailable):
+        return HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="authentication is temporarily unavailable",
+        )
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="account authentication is not configured",
+    )
+
+
+def _no_store_no_content() -> Response:
+    """An uncacheable 204 response for session-ending routes."""
+
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 def register_auth_routes(app: FastAPI) -> None:
     """Register the account routes and the auth validation handler on ``app``."""
 
     app.add_exception_handler(RequestValidationError, auth_validation_exception_handler)  # ty: ignore[invalid-argument-type]
     _publish_bearer_scheme(app)
+    _register_library_registration(app)
+    _register_token_routes(app)
+    _register_session_routes(app)
 
-    # The library owns the registration logic and its error contract. Its route
-    # is registered directly on the application router rather than through
-    # ``include_router``, so every entry in ``app.routes`` stays a plain route
-    # with a ``path`` attribute, in line with the control-plane convention.
+
+def _register_library_registration(app: FastAPI) -> None:
+    """Mount the library's registration route as a plain ``/auth`` route.
+
+    The library owns the registration logic and its error contract. Its route
+    is registered directly on the application router rather than through
+    ``include_router``, so every entry in ``app.routes`` stays a plain route
+    with a ``path`` attribute, in line with the control-plane convention.
+    """
+
     built = _library_register_route()
     app.add_api_route(
         f"/auth{built.path}",
@@ -509,6 +547,10 @@ def register_auth_routes(app: FastAPI) -> None:
         methods=["POST"],
         dependencies=built.dependencies,
     )
+
+
+def _register_token_routes(app: FastAPI) -> None:
+    """Register login and refresh rotation, the routes that issue credentials."""
 
     @app.post(
         "/auth/jwt/login",
@@ -527,22 +569,8 @@ def register_auth_routes(app: FastAPI) -> None:
         service = _auth_service(request)
         try:
             tokens = await service.login(credentials, peer_address=peer_address(request))
-        except LoginRateLimited as limited:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="too many authentication attempts",
-                headers={"Retry-After": str(limited.retry_after)},
-            ) from limited
-        except AuthStorageUnavailable as unavailable:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="authentication is temporarily unavailable",
-            ) from unavailable
-        except AuthConfigurationError as unconfigured:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="account authentication is not configured",
-            ) from unconfigured
+        except (LoginRateLimited, AuthStorageUnavailable, AuthConfigurationError) as failure:
+            raise _login_failure(failure) from failure
         if tokens is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -577,6 +605,10 @@ def register_auth_routes(app: FastAPI) -> None:
             raise _unauthenticated("invalid refresh credential", clear_cookie=browser)
         return _token_response(tokens, response, request)
 
+
+def _register_session_routes(app: FastAPI) -> None:
+    """Register the logout routes and the current-account read."""
+
     @app.delete(REFRESH_COOKIE_PATH, status_code=status.HTTP_204_NO_CONTENT)
     async def cookie_logout(request: Request) -> Response:
         """Revoke the browser session family and expire the refresh cookie.
@@ -590,8 +622,7 @@ def register_auth_routes(app: FastAPI) -> None:
             raise _forbidden()
         principal = current_principal(request)
         await _auth_service(request).logout(principal)
-        response = Response(status_code=status.HTTP_204_NO_CONTENT)
-        response.headers["Cache-Control"] = "no-store"
+        response = _no_store_no_content()
         clear_refresh_cookie(response)
         return response
 
@@ -601,9 +632,7 @@ def register_auth_routes(app: FastAPI) -> None:
 
         principal = await _access_principal(request)
         await _auth_service(request).logout(principal)
-        response = Response(status_code=status.HTTP_204_NO_CONTENT)
-        response.headers["Cache-Control"] = "no-store"
-        return response
+        return _no_store_no_content()
 
     @app.get("/users/me", response_model=UserRead)
     async def users_me(request: Request) -> UserRead:

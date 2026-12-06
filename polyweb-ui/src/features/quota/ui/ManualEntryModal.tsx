@@ -167,6 +167,12 @@ function saveFor(
   return targetSave(onSave, providerId)
 }
 
+/** A late entry read remounts the form, so the saved values win over the estimate. */
+function formKeyOf(targetId: string, unit: ManualUnit, isEditing: boolean): string {
+  return [targetId, unit.unitKind ?? "legacy", unit.displayUnit ?? "", unit.amountMode].join(":") +
+    (isEditing ? "-entry" : "-empty")
+}
+
 export function ManualEntryModal(props: ManualEntryVariant): ReactNode {
   const {
     open,
@@ -194,10 +200,7 @@ export function ManualEntryModal(props: ManualEntryVariant): ReactNode {
   const placeholders = placeholdersFor(targetUnit.unitKind, targetUnit.amountMode)
   const own = target.id === providerId
   const isEditing = editingEntry(own, defaults)
-  // A late entry read remounts the form, so the saved values win over the estimate.
-  const formKey =
-    [target.id, targetUnit.unitKind ?? "legacy", targetUnit.displayUnit ?? "", targetUnit.amountMode].join(":") +
-    (isEditing ? "-entry" : "-empty")
+  const formKey = formKeyOf(target.id, targetUnit, isEditing)
 
   return (
     <Modal

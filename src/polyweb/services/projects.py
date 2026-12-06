@@ -107,16 +107,22 @@ ACCOUNT_DEACTIVATED: str = "account.deactivated"
 _T = TypeVar("_T")
 
 
+def _target_role(role: str) -> BuiltinRole:
+    """Return the built-in project role a membership ``role`` request selects."""
+
+    return (
+        BuiltinRole.PROJECT_ADMIN
+        if role in {"admin", "project_admin"}
+        else BuiltinRole.PROJECT_MEMBER
+    )
+
+
 def _member_expands_access(
     member: ProjectMemberRead, bits: int, change: ProjectMemberUpdate | ProjectMemberChange
 ) -> bool:
     roles = member.roles
     if change.role is not None:
-        roles = [
-            BuiltinRole.PROJECT_ADMIN
-            if change.role in {"admin", "project_admin"}
-            else BuiltinRole.PROJECT_MEMBER
-        ]
+        roles = [_target_role(change.role)]
     new_bits = bits if change.permissions is None else (bits & ~DEVELOPER_BITS) | change.permissions
     return bool(
         effective_project_permissions(roles, new_bits)
@@ -135,6 +141,154 @@ async def _guard_provider_owner(
 ) -> None:
     if removing and await repository.get_provider_owner(project_id) == user_id:
         raise ProjectConflict("PROVIDER_OWNER_REQUIRED", "Transfer provider ownership first.")
+
+
+def _demotes_member(change: ProjectMemberUpdate | ProjectMemberChange) -> bool:
+    """Return whether ``change`` suspends or demotes the member (blocked for a provider owner)."""
+
+    return change.status is MembershipStatus.SUSPENDED or change.role in {
+        "developer",
+        "project_member",
+    }
+
+
+def _reactivates_member(
+    change: ProjectMemberUpdate | ProjectMemberChange, membership: ProjectMembershipRow
+) -> bool:
+    """Return whether ``change`` returns an inactive membership to active."""
+
+    return (
+        change.status is MembershipStatus.ACTIVE
+        and membership.status != MembershipStatus.ACTIVE.value
+    )
+
+
+async def _require_membership(
+    repository: ProjectRepository, project_id: UUID, user_id: UUID
+) -> tuple[ProjectMembershipRow, ProjectMemberRead]:
+    """Return the membership row and member view, or raise ``ProjectNotFound``."""
+
+    membership = await repository.get_membership(project_id=project_id, user_id=user_id)
+    member = await repository.get_member(project_id=project_id, user_id=user_id)
+    if membership is None or member is None:
+        raise ProjectNotFound(f"User {user_id} is not a member of project {project_id}")
+    return membership, member
+
+
+async def _require_active_account(session: AsyncSession, user_id: UUID) -> None:
+    """Raise ``ProjectValidationError`` unless ``user_id`` is an active human account."""
+
+    user = await session.get(UserRow, user_id)
+    if user is None or not user.is_active:
+        raise ProjectValidationError(f"User {user_id} is not an active human account")
+
+
+async def _validate_bulk_member_change(
+    session: AsyncSession,
+    repository: ProjectRepository,
+    project_id: UUID,
+    change: ProjectMemberChange,
+) -> tuple[ProjectMemberRead, bool, bool]:
+    """Validate one bulk change; return ``(member, reactivating, expands_access)``."""
+
+    await _guard_provider_owner(repository, project_id, change.user_id, _demotes_member(change))
+    membership, member = await _require_membership(repository, project_id, change.user_id)
+    reactivating = _reactivates_member(change, membership)
+    if change.role is not None or reactivating:
+        await _require_active_account(session, change.user_id)
+        if change.role is not None and membership.status != MembershipStatus.ACTIVE.value:
+            raise ProjectValidationError(
+                f"User {change.user_id} is not an active member of project {project_id}"
+            )
+    bits = await repository.get_member_permissions(project_id, change.user_id) or 0
+    return member, reactivating, reactivating or _member_expands_access(member, bits, change)
+
+
+async def _change_member_role(
+    session: AsyncSession,
+    repository: ProjectRepository,
+    actor: UserPrincipal,
+    project_id: UUID,
+    user_id: UUID,
+    *,
+    requested_role: str,
+    previous_roles: list[str],
+) -> None:
+    """Replace the member's roles with the requested built-in role and audit a change."""
+
+    role = _target_role(requested_role)
+    if role in previous_roles:
+        return
+    await repository.assign_project_role(
+        project_id=project_id, user_id=user_id, role_key=role, granted_by=actor.id
+    )
+    for old_role in previous_roles:
+        await repository.delete_role_assignment(
+            project_id=project_id, user_id=user_id, role_key=old_role
+        )
+    await _member_event(
+        session,
+        project_id,
+        "member.role_changed",
+        actor,
+        user_id,
+        {"role": role.value, "previous_roles": previous_roles},
+    )
+
+
+async def _change_member_permissions(
+    session: AsyncSession,
+    repository: ProjectRepository,
+    actor: UserPrincipal,
+    project_id: UUID,
+    user_id: UUID,
+    *,
+    requested_role: str | None,
+    previous_roles: list[str],
+    permissions: int,
+) -> None:
+    """Set a developer's permission bits and audit an effective change."""
+
+    if _admin_after_change(requested_role, previous_roles):
+        raise ProjectValidationError("Only developer permissions can be changed.")
+    old_bits = await repository.get_member_permissions(project_id, user_id) or 0
+    await repository.set_member_permissions(project_id, user_id, permissions)
+    previous_permissions = old_bits & DEVELOPER_BITS
+    if previous_permissions != permissions:
+        await _member_event(
+            session,
+            project_id,
+            "member.permissions_changed",
+            actor,
+            user_id,
+            {"permissions": permissions, "previous_permissions": previous_permissions},
+        )
+
+
+async def _load_accounts(session: AsyncSession, user_ids: Sequence[UUID]) -> list[UserRow]:
+    """Return every account row in order, or raise ``ProjectNotFound`` for a missing one."""
+
+    users: list[UserRow] = []
+    for user_id in user_ids:
+        user = await session.get(UserRow, user_id)
+        if user is None:
+            raise ProjectNotFound(f"Account {user_id} does not exist")
+        users.append(user)
+    return users
+
+
+async def _deactivate_rows(session: AsyncSession, users: Sequence[UserRow]) -> list[UUID]:
+    """Deactivate every account and revoke its sessions; return the ids that were active."""
+
+    now = datetime.now(UTC)
+    sessions = AuthSessionRepository(session)
+    changed: list[UUID] = []
+    for user in users:
+        if user.is_active:
+            changed.append(user.id)
+        user.is_active = False
+        await sessions.revoke_user_families(user.id, now=now)
+    return changed
 
 
 #: System permissions whose holders target any project and may list them all.
@@ -673,29 +827,14 @@ class ProjectService:
                 session,
                 project_query(actor, PermissionAction.MEMBERS_MANAGE, project_id=project_id),
             )
-            membership = await repository.get_membership(project_id=project_id, user_id=user_id)
-            member = await repository.get_member(project_id=project_id, user_id=user_id)
-            if membership is None or member is None:
-                raise ProjectNotFound(f"User {user_id} is not a member of project {project_id}")
+            membership, member = await _require_membership(repository, project_id, user_id)
             await _guard_provider_owner(
-                repository,
-                project_id,
-                user_id,
-                member_update.status is MembershipStatus.SUSPENDED
-                or member_update.role in {"developer", "project_member"},
+                repository, project_id, user_id, _demotes_member(member_update)
             )
-            reactivating = (
-                member_update.status is MembershipStatus.ACTIVE
-                and membership.status != MembershipStatus.ACTIVE.value
-            )
+            reactivating = _reactivates_member(member_update, membership)
             if reactivating:
-                user = await session.get(UserRow, user_id)
-                if user is None or not user.is_active:
-                    raise ProjectValidationError(f"User {user_id} is not an active human account")
-                await self._authorization.require_in_session(
-                    session,
-                    project_query(actor, PermissionAction.ROLES_ASSIGN, project_id=project_id),
-                )
+                await _require_active_account(session, user_id)
+                await self._authorize_roles_assign(session, actor, project_id)
                 for role_key in member.roles:
                     await self._authorize_delegation(session, actor, project_id, role_key)
             old_permissions = await repository.get_member_permissions(project_id, user_id) or 0
@@ -706,50 +845,27 @@ class ProjectService:
             )
             previous_status = membership.status
             if member_update.role is not None:
-                await self._authorization.require_in_session(
+                await self._authorize_roles_assign(session, actor, project_id)
+                await _change_member_role(
                     session,
-                    project_query(actor, PermissionAction.ROLES_ASSIGN, project_id=project_id),
+                    repository,
+                    actor,
+                    project_id,
+                    user_id,
+                    requested_role=member_update.role,
+                    previous_roles=member.roles,
                 )
-                role = (
-                    BuiltinRole.PROJECT_ADMIN
-                    if member_update.role in {"admin", "project_admin"}
-                    else BuiltinRole.PROJECT_MEMBER
-                )
-                if role not in member.roles:
-                    await repository.assign_project_role(
-                        project_id=project_id, user_id=user_id, role_key=role, granted_by=actor.id
-                    )
-                    for old_role in member.roles:
-                        await repository.delete_role_assignment(
-                            project_id=project_id, user_id=user_id, role_key=old_role
-                        )
-                    await _member_event(
-                        session,
-                        project_id,
-                        "member.role_changed",
-                        actor,
-                        user_id,
-                        {"role": role.value, "previous_roles": member.roles},
-                    )
             if member_update.permissions is not None:
-                if _admin_after_change(member_update.role, member.roles):
-                    raise ProjectValidationError("Only developer permissions can be changed.")
-                old_bits = await repository.get_member_permissions(project_id, user_id)
-                await repository.set_member_permissions(
-                    project_id, user_id, member_update.permissions
+                await _change_member_permissions(
+                    session,
+                    repository,
+                    actor,
+                    project_id,
+                    user_id,
+                    requested_role=member_update.role,
+                    previous_roles=member.roles,
+                    permissions=member_update.permissions,
                 )
-                if (old_bits or 0) & DEVELOPER_BITS != member_update.permissions:
-                    await _member_event(
-                        session,
-                        project_id,
-                        "member.permissions_changed",
-                        actor,
-                        user_id,
-                        {
-                            "permissions": member_update.permissions,
-                            "previous_permissions": (old_bits or 0) & DEVELOPER_BITS,
-                        },
-                    )
             if member_update.status is not None:
                 await repository.update_membership_status(
                     project_id=project_id, user_id=user_id, status=member_update.status
@@ -765,12 +881,37 @@ class ProjectService:
                     user_id,
                     {"status": member_update.status.value, "previous_status": previous_status},
                 )
-            updated = await repository.get_member(project_id=project_id, user_id=user_id)
-            if updated is None:
-                raise ProjectNotFound("member not found")
-            return await self._member_view(session, repository, updated)
+            return await self._reloaded_member_view(
+                session, repository, project_id, user_id, missing="member not found"
+            )
 
         return await self._write(operation)
+
+    async def _authorize_roles_assign(
+        self, session: AsyncSession, actor: UserPrincipal, project_id: UUID
+    ) -> None:
+        """Require ``roles.assign`` in the project for a role-granting membership change."""
+
+        await self._authorization.require_in_session(
+            session,
+            project_query(actor, PermissionAction.ROLES_ASSIGN, project_id=project_id),
+        )
+
+    async def _reloaded_member_view(
+        self,
+        session: AsyncSession,
+        repository: ProjectRepository,
+        project_id: UUID,
+        user_id: UUID,
+        *,
+        missing: str,
+    ) -> ProjectMemberRead:
+        """Return the member's view after a change, or raise ``ProjectNotFound(missing)``."""
+
+        member = await repository.get_member(project_id=project_id, user_id=user_id)
+        if member is None:
+            raise ProjectNotFound(missing)
+        return await self._member_view(session, repository, member)
 
     async def remove_member(
         self,
@@ -926,58 +1067,16 @@ class ProjectService:
             reactivated_roles: set[str] = set()
             expands_access = False
             for change in bulk_update.changes:
-                if (
-                    change.status is MembershipStatus.SUSPENDED
-                    or change.role in {"developer", "project_member"}
-                ) and await repository.get_provider_owner(project_id) == change.user_id:
-                    raise ProjectConflict(
-                        "PROVIDER_OWNER_REQUIRED", "Transfer provider ownership first."
-                    )
-                membership = await repository.get_membership(
-                    project_id=project_id, user_id=change.user_id
+                member, reactivating, expands = await _validate_bulk_member_change(
+                    session, repository, project_id, change
                 )
-                existing_member = await repository.get_member(
-                    project_id=project_id, user_id=change.user_id
-                )
-                if membership is None or existing_member is None:
-                    raise ProjectNotFound(
-                        f"User {change.user_id} is not a member of project {project_id}"
-                    )
-                reactivating = (
-                    change.status is MembershipStatus.ACTIVE
-                    and membership.status != MembershipStatus.ACTIVE.value
-                )
-                if change.role is not None or reactivating:
-                    user = await session.get(UserRow, change.user_id)
-                    if user is None or not user.is_active:
-                        raise ProjectValidationError(
-                            f"User {change.user_id} is not an active human account"
-                        )
-                    if (
-                        change.role is not None
-                        and membership.status != MembershipStatus.ACTIVE.value
-                    ):
-                        raise ProjectValidationError(
-                            f"User {change.user_id} is not an active member of project {project_id}"
-                        )
-                bits = await repository.get_member_permissions(project_id, change.user_id) or 0
-                expands_access |= reactivating or _member_expands_access(
-                    existing_member, bits, change
-                )
+                expands_access |= expands
                 if change.role is not None:
-                    delegated_roles.add(
-                        BuiltinRole.PROJECT_ADMIN
-                        if change.role in {"admin", "project_admin"}
-                        else BuiltinRole.PROJECT_MEMBER
-                    )
+                    delegated_roles.add(_target_role(change.role))
                 if reactivating:
-                    reactivated_roles.update(existing_member.roles)
-            authorizes_roles = bool(delegated_roles or reactivated_roles)
-            if authorizes_roles:
-                await self._authorization.require_in_session(
-                    session,
-                    project_query(actor, PermissionAction.ROLES_ASSIGN, project_id=project_id),
-                )
+                    reactivated_roles.update(member.roles)
+            if delegated_roles or reactivated_roles:
+                await self._authorize_roles_assign(session, actor, project_id)
             for role_key in delegated_roles | reactivated_roles:
                 await self._authorize_delegation(session, actor, project_id, role_key)
             self._reject_archived_expansion(project, expanding=expands_access)
@@ -1021,48 +1120,33 @@ class ProjectService:
                     {"status": change.status.value, "previous_status": before.status.value},
                 )
         if change.role is not None:
-            role = (
-                BuiltinRole.PROJECT_ADMIN
-                if change.role in {"admin", "project_admin"}
-                else BuiltinRole.PROJECT_MEMBER
+            await _change_member_role(
+                session,
+                repository,
+                actor,
+                project_id,
+                user_id,
+                requested_role=change.role,
+                previous_roles=before.roles,
             )
-            if role not in before.roles:
-                await repository.assign_project_role(
-                    project_id=project_id, user_id=user_id, role_key=role, granted_by=actor.id
-                )
-                for old_role in before.roles:
-                    await repository.delete_role_assignment(
-                        project_id=project_id, user_id=user_id, role_key=old_role
-                    )
-                await _member_event(
-                    session,
-                    project_id,
-                    "member.role_changed",
-                    actor,
-                    user_id,
-                    {"role": role.value, "previous_roles": before.roles},
-                )
         if change.permissions is not None:
-            if _admin_after_change(change.role, before.roles):
-                raise ProjectValidationError("Only developer permissions can be changed.")
-            old_bits = await repository.get_member_permissions(project_id, user_id) or 0
-            await repository.set_member_permissions(project_id, user_id, change.permissions)
-            if old_bits & DEVELOPER_BITS != change.permissions:
-                await _member_event(
-                    session,
-                    project_id,
-                    "member.permissions_changed",
-                    actor,
-                    user_id,
-                    {
-                        "permissions": change.permissions,
-                        "previous_permissions": old_bits & DEVELOPER_BITS,
-                    },
-                )
-        member = await repository.get_member(project_id=project_id, user_id=user_id)
-        if member is None:
-            raise ProjectNotFound(f"User {user_id} is not a member of project {project_id}")
-        return await self._member_view(session, repository, member)
+            await _change_member_permissions(
+                session,
+                repository,
+                actor,
+                project_id,
+                user_id,
+                requested_role=change.role,
+                previous_roles=before.roles,
+                permissions=change.permissions,
+            )
+        return await self._reloaded_member_view(
+            session,
+            repository,
+            project_id,
+            user_id,
+            missing=f"User {user_id} is not a member of project {project_id}",
+        )
 
     async def deactivate_accounts(
         self,
@@ -1104,22 +1188,10 @@ class ProjectService:
                     ),
                 )
             repository = ProjectRepository(session)
-            users: list[UserRow] = []
-            for user_id in unique_ids:
-                user = await session.get(UserRow, user_id)
-                if user is None:
-                    raise ProjectNotFound(f"Account {user_id} does not exist")
-                users.append(user)
+            users = await _load_accounts(session, unique_ids)
 
             admin_project_ids = await self._admin_project_ids(session, set(unique_ids))
-            now = datetime.now(UTC)
-            sessions = AuthSessionRepository(session)
-            changed: list[UUID] = []
-            for user in users:
-                if user.is_active:
-                    changed.append(user.id)
-                user.is_active = False
-                await sessions.revoke_user_families(user.id, now=now)
+            changed = await _deactivate_rows(session, users)
             await session.flush()
             await self._require_active_admin(session, repository, admin_project_ids)
             await self._require_active_system_admin(repository, changed)
@@ -1134,24 +1206,38 @@ class ProjectService:
                 initiator_ids=frozenset(user.id for user in users),
                 actor_id=actor.id if actor is not None else None,
             )
-            audit = AuditRepository(session)
-            for user_id in changed:
-                await audit.append_system_event(
-                    account_id=self._account_id,
-                    category=AuditCategory.AUDIT,
-                    action=ACCOUNT_DEACTIVATED,
-                    actor_type=AuditActorType.HUMAN if actor is not None else AuditActorType.SYSTEM,
-                    actor_id=actor.id if actor is not None else None,
-                    outcome=AuditOutcome.SUCCESS,
-                    target_type="user",
-                    target_id=str(user_id),
-                    detail={"admin_project_count": len(admin_project_ids)},
-                )
+            await self._audit_deactivations(
+                session, actor, changed, admin_project_count=len(admin_project_ids)
+            )
             return [UserAccount.model_validate(user) for user in users]
 
         result = await self._write(operation)
         await sync_pool_changes(self._repository, [(pool, None) for pool in removed_pools])
         return result
+
+    async def _audit_deactivations(
+        self,
+        session: AsyncSession,
+        actor: UserPrincipal | None,
+        changed: Sequence[UUID],
+        *,
+        admin_project_count: int,
+    ) -> None:
+        """Audit one ``account.deactivated`` event per account that was active."""
+
+        audit = AuditRepository(session)
+        for user_id in changed:
+            await audit.append_system_event(
+                account_id=self._account_id,
+                category=AuditCategory.AUDIT,
+                action=ACCOUNT_DEACTIVATED,
+                actor_type=AuditActorType.HUMAN if actor is not None else AuditActorType.SYSTEM,
+                actor_id=actor.id if actor is not None else None,
+                outcome=AuditOutcome.SUCCESS,
+                target_type="user",
+                target_id=str(user_id),
+                detail={"admin_project_count": admin_project_count},
+            )
 
     async def _end_unauthorized_flows(
         self, session: AsyncSession, actor: UserPrincipal, *, project_id: UUID

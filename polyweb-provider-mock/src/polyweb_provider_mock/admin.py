@@ -149,10 +149,8 @@ def _credit_routes(router: APIRouter, store: MockStore) -> None:
         )
 
 
-def _state_routes(
-    router: APIRouter, store: MockStore, plugins: Mapping[str, ProviderPlugin]
-) -> None:
-    """Register key, credit, pricing, and keyless routes."""
+def _key_routes(router: APIRouter, store: MockStore, plugins: Mapping[str, ProviderPlugin]) -> None:
+    """Register the routes that list, mint, revoke, and restore API keys."""
 
     @router.get("/keys")
     async def keys(provider: str | None = None) -> list[ApiKey]:
@@ -180,7 +178,11 @@ def _state_routes(
     async def restore_key(body: KeyRefBody) -> ApiKey:
         return store.set_key_status(body.provider, body.key, "active")
 
-    _credit_routes(router, store)
+
+def _account_routes(
+    router: APIRouter, store: MockStore, plugins: Mapping[str, ProviderPlugin]
+) -> None:
+    """Register the routes that read and set account credit and attributes."""
 
     @router.get("/credits")
     async def credits(provider: str | None = None) -> list[Account]:
@@ -194,6 +196,12 @@ def _state_routes(
     async def set_attributes(body: AttributesBody) -> Account:
         _known(plugins, body.provider)
         return store.set_account_attributes(body.provider, body.attributes, body.account_id)
+
+
+def _pricing_routes(
+    router: APIRouter, store: MockStore, plugins: Mapping[str, ProviderPlugin]
+) -> None:
+    """Register the pricing and keyless-access routes."""
 
     @router.get("/pricing")
     async def pricing(provider: str | None = None) -> list[PriceRule]:
@@ -213,6 +221,17 @@ def _state_routes(
         _known(plugins, body.provider)
         changes = body.model_dump(exclude_unset=True, exclude={"provider"})
         return store.set_keyless(body.provider, **changes)
+
+
+def _state_routes(
+    router: APIRouter, store: MockStore, plugins: Mapping[str, ProviderPlugin]
+) -> None:
+    """Register key, credit, pricing, and keyless routes."""
+
+    _key_routes(router, store, plugins)
+    _credit_routes(router, store)
+    _account_routes(router, store, plugins)
+    _pricing_routes(router, store, plugins)
 
 
 def _fault_routes(
@@ -265,10 +284,10 @@ def _fault_routes(
         return {"removed": clear_scenarios(store, plugins, name)}
 
 
-def _data_routes(
+def _catalog_routes(
     router: APIRouter, store: MockStore, plugins: Mapping[str, ProviderPlugin]
 ) -> None:
-    """Register provider listing, seed, reset, fixture, log, and key export routes."""
+    """Register provider listing, seed, and reset routes."""
 
     @router.get("/providers")
     async def providers() -> list[dict[str, Any]]:
@@ -299,6 +318,12 @@ def _data_routes(
         store.reset()
         return {"status": "reset"}
 
+
+def _fixture_routes(
+    router: APIRouter, store: MockStore, plugins: Mapping[str, ProviderPlugin]
+) -> None:
+    """Register the fixture routes."""
+
     @router.get("/fixtures")
     async def fixtures(provider: str | None = None) -> list[Fixture]:
         return store.fixtures(provider)
@@ -318,6 +343,10 @@ def _data_routes(
     async def delete_fixture(fixture_id: int) -> dict[str, bool]:
         return {"deleted": store.delete_fixture(fixture_id)}
 
+
+def _log_routes(router: APIRouter, store: MockStore) -> None:
+    """Register the request log and key export routes."""
+
     @router.get("/log")
     async def log(
         provider: str | None = None, limit: Annotated[int, Query(ge=1, le=1000)] = 20
@@ -334,6 +363,16 @@ def _data_routes(
     @router.get("/export-keys", response_class=PlainTextResponse)
     async def export_keys() -> str:
         return dotenv_lines(store)
+
+
+def _data_routes(
+    router: APIRouter, store: MockStore, plugins: Mapping[str, ProviderPlugin]
+) -> None:
+    """Register provider listing, seed, reset, fixture, log, and key export routes."""
+
+    _catalog_routes(router, store, plugins)
+    _fixture_routes(router, store, plugins)
+    _log_routes(router, store)
 
 
 def build_admin_app(

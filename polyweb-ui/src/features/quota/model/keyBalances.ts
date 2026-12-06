@@ -25,25 +25,24 @@ function optionalText(value: unknown): string | null {
   return value === null ? null : text(value)
 }
 
+/** An API key carries no OAuth flag; an OAuth key always says whether it is connected. */
+function decodeAuth(authMode: unknown, oauthConnected: unknown): Pick<KeyBalance, "authMode" | "oauthConnected"> {
+  if (authMode === "api_key" && oauthConnected === null) return { authMode, oauthConnected }
+  if (authMode === "oauth" && typeof oauthConnected === "boolean") return { authMode, oauthConnected }
+  throw new Error("Invalid key balance")
+}
+
 /** Keep only the safe fields that the quota page displays. */
 export function decodeKeyBalances(value: unknown): KeyBalance[] {
   if (!Array.isArray(value)) throw new Error("Invalid key balance list")
   return value.map((item: unknown) => {
     const row = record(item)
     const pool = row.balance === null ? null : record(row.balance)
-    const authMode = row.auth_mode
-    const oauthConnected = row.oauth_connected
-    if (oauthConnected !== null && typeof oauthConnected !== "boolean") throw new Error("Invalid key balance")
-    if (
-      (authMode !== "api_key" && authMode !== "oauth")
-      || (authMode === "api_key" && oauthConnected !== null)
-      || (authMode === "oauth" && typeof oauthConnected !== "boolean")
-    ) throw new Error("Invalid key balance")
+    const auth = decodeAuth(row.auth_mode, row.oauth_connected)
     return {
       keyId: text(row.key_id),
       label: text(row.label),
-      authMode,
-      oauthConnected,
+      ...auth,
       balance: pool === null ? null : {
         remaining: optionalText(pool.remaining),
         unit: text(pool.native_unit),

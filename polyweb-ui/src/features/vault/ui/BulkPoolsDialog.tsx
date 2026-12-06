@@ -10,6 +10,14 @@ import { useProvisionRun } from "./useProvisionRun"
 import { eligibleBulkProjects, ownedProviderTypes, summarizeOutcomes } from "../model/bulkPools"
 import type { BulkVaultRow } from "../model/bulkPools"
 
+function createLabelOf(count: number): string {
+  return count > 1 ? `Create ${count} pools` : "Create pool"
+}
+
+function projectNameOf(projects: readonly VaultProject[], projectId: string): string {
+  return projects.find((project) => project.id === projectId)?.name ?? "project"
+}
+
 /**
  * One-shot pool creation across several providers for one project. Each
  * selected provider resolves to its single owned key; multi-key providers
@@ -27,7 +35,7 @@ export function BulkPoolsDialog({ rows, projects, onClose, onSaved }: {
   const candidates = ownedProviderTypes(rows)
   const [selected, setSelected] = useState<string[]>(candidates)
   const [projectId, setProjectId] = useState("")
-  const projectName = projects.find((project) => project.id === projectId)?.name ?? "project"
+  const projectName = projectNameOf(projects, projectId)
   const run = useProvisionRun({
     mode: "bulk", rows, projects, providerTypes: selected, projectId, projectName,
     notice: summarizeOutcomes, onClose, onSaved,
@@ -68,7 +76,7 @@ export function BulkPoolsDialog({ rows, projects, onClose, onSaved }: {
           attempted={attempted}
           pending={run.pending}
           canSave={projectId !== "" && selected.length > 0}
-          createLabel={selected.length > 1 ? `Create ${selected.length} pools` : "Create pool"}
+          createLabel={createLabelOf(selected.length)}
           onDismiss={run.dismiss}
           onSave={() => void run.save()}
         />

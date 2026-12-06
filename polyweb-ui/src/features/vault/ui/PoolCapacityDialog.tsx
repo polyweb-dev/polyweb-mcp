@@ -21,18 +21,31 @@ import { PoolBudgetFields } from "./PoolBudgetFields"
 const operations: readonly PoolOperation[] = ["search", "fetch"]
 const operationName = (operation: PoolOperation) => operation === "search" ? "Search" : "Fetch"
 
+/** An edited pool keeps its own limit; a new pool starts from the key limit, else 60. */
+function initialRateLimit(item: VaultKey, pool?: KeyPool): string {
+  if (pool) return pool.rate.limit?.toString() ?? ""
+  return item.capacity?.limit?.toString() ?? "60"
+}
+
 function initialPoolRate(item: VaultKey, pool?: KeyPool) {
   return {
-    rate: pool ? pool.rate.limit?.toString() ?? "" : item.capacity?.limit?.toString() ?? "60",
+    rate: initialRateLimit(item, pool),
     windowSeconds: pool?.rate.window_seconds ?? item.capacity?.window_seconds ?? 60,
   }
+}
+
+type OperationLimitValue = NonNullable<KeyPool["operation_limits"]>[PoolOperation]
+
+/** The request count of one stored operation limit: a bare count or a windowed limit. */
+function operationLimitText(limit: OperationLimitValue): string {
+  return (typeof limit === "object" && limit !== null ? limit.rate_limit : limit)?.toString() ?? ""
 }
 
 function initialOperationRates(pool?: KeyPool) {
   const value = (operation: PoolOperation) => {
     const limit = pool?.operation_limits?.[operation]
     if (limit === undefined) return pool?.rate.limit?.toString() ?? (pool ? "" : "60")
-    return (typeof limit === "object" && limit !== null ? limit.rate_limit : limit)?.toString() ?? ""
+    return operationLimitText(limit)
   }
   return {
     searchRate: value("search"),
@@ -97,6 +110,25 @@ function eligibleProjects(projects: readonly VaultProject[], provider: string, f
 function poolProject(pool: KeyPool | undefined, projects: readonly VaultProject[], fixedProject?: VaultProject) {
   const name = fixedProject?.name ?? projects.find((entry) => entry.id === pool?.project_id)?.name ?? "—"
   return (pool || fixedProject) && <div><p className="fs-label">Project</p><p>{name}</p></div>
+}
+
+/** A new pool picks its project (unless fixed); the key is always shown. */
+function renderProjectFields({ pool, fixedProject, eligible, projectId, keyLabel, onProjectChange }: {
+  pool?: KeyPool
+  fixedProject?: VaultProject
+  eligible: readonly VaultProject[]
+  projectId: string
+  keyLabel: string
+  onProjectChange: (value: string) => void
+}) {
+  return <>
+    {!pool && !fixedProject && <Field id="pool-project" label="Project" hint="Only projects where you are the provider owner">
+      <Select id="pool-project" value={projectId} onValueChange={onProjectChange}
+        options={eligible.map((entry) => ({ value: entry.id, label: entry.name }))} placeholder="No available projects" />
+    </Field>}
+    <div><p className="fs-label">Key</p><p>{keyLabel}</p></div>
+    {!pool && eligible.length === 0 && <p>You are not the provider owner of a project without this provider</p>}
+  </>
 }
 
 function titleMode(pool: KeyPool | undefined, fixedProject?: VaultProject) {
@@ -232,12 +264,8 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
       <Modal isOpen onClose={onClose} title={<ProviderDialogTitle providerId={providerIdentity(item.provider_type).id} title={poolDialogTitle(titleMode(pool, fixedProject), providerTypeName(item.provider_type))} />} maxWidth="lg">
         <form onSubmit={submit} className="space-y-4">
           {poolProject(pool, projects, fixedProject)}
-          {!pool && !fixedProject && <Field id="pool-project" label="Project" hint="Only projects where you are the provider owner">
-            <Select id="pool-project" value={projectId} onValueChange={(value) => { setProjectId(value); setLabel("") }}
-              options={eligible.map((entry) => ({ value: entry.id, label: entry.name }))} placeholder="No available projects" />
-          </Field>}
-          <div><p className="fs-label">Key</p><p>{item.label}</p></div>
-          {!pool && eligible.length === 0 && <p>You are not the provider owner of a project without this provider</p>}
+          {renderProjectFields({ pool, fixedProject, eligible, projectId, keyLabel: item.label,
+            onProjectChange: (value) => { setProjectId(value); setLabel("") } })}
           {renderPoolName(pool, name, setLabel)}
           {renderOperations(item, selected, setSelected)}
           <div className="grid grid-cols-2 gap-3">

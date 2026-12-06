@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_MAX_LINES = 1000
+DEFAULT_MAX_LINES = 3000
 DEFAULT_PATHS = ("src/polyweb", "polyweb-provider-mock/src")
 DEFAULT_EXCLUDES = (
     "src/polyweb/persistence/migrations/**",

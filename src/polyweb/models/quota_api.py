@@ -15,6 +15,36 @@ from polyweb.models.credentials import CredentialAuthMode
 USD_PRICE_VERSION = "usd-v1"
 
 
+_RENAMED_KEYS: dict[str, str] = {"crd_views": "usd_views", "crd_split_note": "balance_split_note"}
+
+
+def _crd_to_usd(amount: Any) -> Decimal | None:
+    """Return a ledger CRD amount in decimal USD, keeping an unknown amount unknown."""
+    return None if amount is None else Decimal(str(amount)) * ledger.CRD_USD_REFERENCE
+
+
+def _usd_key(key: str) -> str:
+    """Return the USD transport name of a CRD-denominated ledger key."""
+    if key == "normalized_crd":
+        return "spend_usd"
+    if key == "crd_debit":
+        return "debit_usd"
+    return key[:-4] + "_usd"
+
+
+def _project_usd_item(key: str, item: Any, value: dict[Any, Any]) -> tuple[str, Any] | None:
+    """Return the projected ``(name, value)`` of one ledger entry, or ``None`` to drop it."""
+    if key in ("period_start", "period_end") and "search_granted_crd" in value:
+        return None
+    if key == "reference_usd_per_crd":
+        return None
+    if key == "price_version" and item == ledger.CRD_PRICE_VERSION:
+        return key, USD_PRICE_VERSION
+    if key.endswith("_crd") or key == "crd_debit":
+        return _usd_key(key), _crd_to_usd(item)
+    return _RENAMED_KEYS.get(key, key), project_usd(item)
+
+
 def project_usd(value: Any) -> Any:
     """Project ledger money into decimal USD without changing stored values."""
     if isinstance(value, ContractModel):
@@ -25,29 +55,14 @@ def project_usd(value: Any) -> Any:
         return value
     result: dict[str, Any] = {}
     for raw_key, item in value.items():
-        key = str(raw_key)
-        if key in ("period_start", "period_end") and "search_granted_crd" in value:
-            continue
-        if key == "reference_usd_per_crd":
-            continue
-        if key == "price_version" and item == ledger.CRD_PRICE_VERSION:
-            result[key] = USD_PRICE_VERSION
-            continue
-        if key.endswith("_crd") or key == "crd_debit":
-            name = "debit_usd" if key == "crd_debit" else key[:-4] + "_usd"
-            if key == "normalized_crd":
-                name = "spend_usd"
-            result[name] = None if item is None else Decimal(str(item)) * ledger.CRD_USD_REFERENCE
-        else:
-            name = {"crd_views": "usd_views", "crd_split_note": "balance_split_note"}.get(key, key)
-            result[name] = project_usd(item)
+        projected = _project_usd_item(str(raw_key), item, value)
+        if projected is not None:
+            name, amount = projected
+            result[name] = amount
     if value.get("source") == "operator_grant" and "remaining_crd" in value:
         result["native_unit"] = "USD"
         for native_name in ("native_remaining", "native_allowance"):
-            amount = value.get(native_name)
-            result[native_name] = (
-                None if amount is None else Decimal(str(amount)) * ledger.CRD_USD_REFERENCE
-            )
+            result[native_name] = _crd_to_usd(value.get(native_name))
     return result
 
 

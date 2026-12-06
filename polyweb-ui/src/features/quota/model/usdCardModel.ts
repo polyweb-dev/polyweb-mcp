@@ -207,16 +207,18 @@ function isStale(auth: ProviderAuthLimits): boolean {
   return (auth.aggregate_pool?.stale ?? false) || (auth.detail?.stale ?? false)
 }
 
+/** The known source labels of the aggregate pool and the detail. */
+function sourceParts(auth: ProviderAuthLimits): string[] {
+  return knownText([sourceLabel(auth.aggregate_pool?.source), sourceLabel(auth.detail?.source)])
+}
+
 /** One compact provenance note: the weakest applicable confidence and a stale flag. */
 function provenanceNote(auth: ProviderAuthLimits): string | null {
   const stale = isStale(auth)
   if (auth.aggregate_pool?.manual_anchor === true) {
     return stale ? MANUAL_ANCHOR_TEXT + " · stale" : MANUAL_ANCHOR_TEXT
   }
-  const parts = knownText([
-    sourceLabel(auth.aggregate_pool?.source),
-    sourceLabel(auth.detail?.source),
-  ])
+  const parts = sourceParts(auth)
   const confidence = weakestConfidence([auth.aggregate_pool?.confidence, auth.detail?.confidence])
   if (confidence !== null) parts.push(confidence)
   if (stale) parts.push("stale")

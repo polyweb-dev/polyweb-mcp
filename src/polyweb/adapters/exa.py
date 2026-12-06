@@ -697,62 +697,31 @@ class ExaAdapter(ProviderAdapter):
     def _normalize_error(self, exc: Exception) -> ProviderOperationError:
         vendor_code = _detect_402_vendor_code(exc)
         status = _sdk_status_code(exc)
-        if status is not None:
-            if status == 429:
-                return self._error(
-                    "rate_limited", "rate limit exceeded", retryable=True, status=429
-                )
-            if status == 402 or vendor_code is not None:
-                details = {"error_code": vendor_code} if vendor_code is not None else {}
-                return self._error(
-                    "quota_exhausted",
-                    "Exa credits or spend budget exhausted. Wait until monthly reset or top up.",
-                    retryable=False,
-                    status=402,
-                    details=details,
-                )
-            if status == 401:
-                return self._error("invalid_api_key", "invalid API key", status=401)
-            if status == 403:
-                return self._error("forbidden", "request forbidden", status=403)
-            if status == 400:
-                return self._error("bad_request", "bad request", status=400)
-            return self._error(
-                "http_error",
-                f"HTTP {status}",
-                retryable=status in RETRYABLE_STATUS_CODES,
-                status=status,
-            )
-        if isinstance(exc, httpx.HTTPStatusError):
+        if status is None and isinstance(exc, httpx.HTTPStatusError):
             status = exc.response.status_code
-            if status == 429:
-                return self._error(
-                    "rate_limited", "rate limit exceeded", retryable=True, status=429
-                )
-            if status == 402 or vendor_code is not None:
-                details = {"error_code": vendor_code} if vendor_code is not None else {}
-                return self._error(
-                    "quota_exhausted",
-                    "Exa credits or spend budget exhausted. Wait until monthly reset or top up.",
-                    retryable=False,
-                    status=402,
-                    details=details,
-                )
-            return self._error(
-                "http_error",
-                f"HTTP {status}",
-                retryable=status in RETRYABLE_STATUS_CODES,
-                status=status,
-            )
-        if vendor_code is not None:
+        if status == 429:
+            return self._error("rate_limited", "rate limit exceeded", retryable=True, status=429)
+        if status == 402 or vendor_code is not None:
+            details = {"error_code": vendor_code} if vendor_code is not None else {}
             return self._error(
                 "quota_exhausted",
                 "Exa credits or spend budget exhausted. Wait until monthly reset or top up.",
                 retryable=False,
                 status=402,
-                details={"error_code": vendor_code},
+                details=details,
             )
-        return self._error("exa_error", type(exc).__name__)
+        if status is None:
+            return self._error("exa_error", type(exc).__name__)
+        mapped = _STATUS_ERRORS.get(status)
+        if mapped is not None:
+            code, message = mapped
+            return self._error(code, message, status=status)
+        return self._error(
+            "http_error",
+            f"HTTP {status}",
+            retryable=status in RETRYABLE_STATUS_CODES,
+            status=status,
+        )
 
     def _error(
         self,
@@ -773,6 +742,14 @@ class ExaAdapter(ProviderAdapter):
                 details=details or {},
             )
         )
+
+
+# Non-retryable HTTP statuses with a dedicated normalized error code.
+_STATUS_ERRORS: dict[int, tuple[str, str]] = {
+    400: ("bad_request", "bad request"),
+    401: ("invalid_api_key", "invalid API key"),
+    403: ("forbidden", "request forbidden"),
+}
 
 
 def _sdk_status_code(exc: Exception) -> int | None:

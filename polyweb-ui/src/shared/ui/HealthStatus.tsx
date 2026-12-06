@@ -20,15 +20,22 @@ interface TestResult {
   message: string
 }
 
+/** A manual test result wins over the last call when it is the newer observation. */
+function isNewerTest(result: TestResult | undefined, callAt: number): result is TestResult {
+  return result !== undefined && Number.isFinite(result.checkedAt) && (!Number.isFinite(callAt) || result.checkedAt > callAt)
+}
+
+function testObservation(result: TestResult) {
+  const detail = result.success ? formatLatency(result.latencyMs) : result.message
+  return {
+    status: HEALTH[result.success ? "healthy" : "failing"], at: result.checkedAt,
+    title: `Last test: ${formatDateTime(new Date(result.checkedAt).toISOString())} · ${detail}`,
+  }
+}
+
 function observedStatus(health: HealthState | null, checkedAt: string | null | undefined, result?: TestResult) {
   const callAt = checkedAt == null ? NaN : Date.parse(checkedAt)
-  if (result && Number.isFinite(result.checkedAt) && (!Number.isFinite(callAt) || result.checkedAt > callAt)) {
-    const detail = result.success ? formatLatency(result.latencyMs) : result.message
-    return {
-      status: HEALTH[result.success ? "healthy" : "failing"], at: result.checkedAt,
-      title: `Last test: ${formatDateTime(new Date(result.checkedAt).toISOString())} · ${detail}`,
-    }
-  }
+  if (isNewerTest(result, callAt)) return testObservation(result)
   return {
     status: health === null || checkedAt === null ? undefined : HEALTH[health], at: callAt,
     title: Number.isFinite(callAt) && checkedAt ? `Last call: ${formatDateTime(checkedAt)}` : undefined,

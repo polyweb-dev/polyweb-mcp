@@ -249,26 +249,49 @@ function mapEvents(value: unknown): TraceEvent[] {
   return events
 }
 
+function readSpanTiming(item: unknown): SpanTiming | null {
+  const record = asRecord(item)
+  if (record === null) return null
+  const spanId = asString(record.span_id)
+  const name = asString(record.name)
+  if (spanId === null || !SPAN_ID.test(spanId) || name === null) return null
+  const startedAt = asTimestamp(record.started_at) ?? ""
+  const startMs = Date.parse(startedAt)
+  if (Number.isNaN(startMs)) {
+    return { record, spanId, name, startedAt, startMs, endMs: Number.NaN, inconsistent: false }
+  }
+  const endedAt = asTimestamp(record.ended_at)
+  const endMs = endedAt === null ? startMs + (asCount(record.duration_ms) ?? 0) : Date.parse(endedAt)
+  return { record, spanId, name, startedAt, startMs, endMs, inconsistent: endMs < startMs }
+}
+
 function readSpanTimings(value: unknown): SpanTiming[] {
   if (!Array.isArray(value)) return []
   const timings: SpanTiming[] = []
   for (const item of value) {
-    const record = asRecord(item)
-    if (record === null) continue
-    const spanId = asString(record.span_id)
-    const name = asString(record.name)
-    if (spanId === null || !SPAN_ID.test(spanId) || name === null) continue
-    const startedAt = asTimestamp(record.started_at) ?? ""
-    const startMs = Date.parse(startedAt)
-    if (Number.isNaN(startMs)) {
-      timings.push({ record, spanId, name, startedAt, startMs, endMs: Number.NaN, inconsistent: false })
-      continue
-    }
-    const endedAt = asTimestamp(record.ended_at)
-    const endMs = endedAt === null ? startMs + (asCount(record.duration_ms) ?? 0) : Date.parse(endedAt)
-    timings.push({ record, spanId, name, startedAt, startMs, endMs, inconsistent: endMs < startMs })
+    const timing = readSpanTiming(item)
+    if (timing !== null) timings.push(timing)
   }
   return timings
+}
+
+/**
+ * Envelope total a root stage must span, or null when it keeps its own span.
+ *
+ * A root that is corrupt or shorter than the work under it spans the whole
+ * envelope instead, so the child bars stay inside the root bar.
+ */
+function envelopeCoverMs(
+  timing: SpanTiming,
+  envelope: SpanEnvelope | null,
+  isRoot: boolean,
+  recorded: number
+): number | null {
+  const covers =
+    envelope !== null &&
+    isRoot &&
+    (timing.inconsistent || envelope.spansTotalMs - recorded >= ENVELOPE_TOLERANCE_MS)
+  return covers ? envelope.totalMs : null
 }
 
 function mapStages(timings: readonly SpanTiming[], envelope: SpanEnvelope | null, traceStart: number): TraceStage[] {
@@ -280,12 +303,7 @@ function mapStages(timings: readonly SpanTiming[], envelope: SpanEnvelope | null
     const parentSpanId = asString(record.parent_span_id)
     const recorded = asCount(record.duration_ms) ?? 0
     const isRoot = parentSpanId === null || !spanIds.has(parentSpanId)
-    // A root that is corrupt or shorter than the work under it spans the
-    // whole envelope instead, so the child bars stay inside the root bar.
-    const coversEnvelope =
-      envelope !== null &&
-      isRoot &&
-      (timing.inconsistent || envelope.spansTotalMs - recorded >= ENVELOPE_TOLERANCE_MS)
+    const coverMs = envelopeCoverMs(timing, envelope, isRoot, recorded)
     stages.push({
       spanId: timing.spanId,
       parentSpanId,
@@ -294,9 +312,8 @@ function mapStages(timings: readonly SpanTiming[], envelope: SpanEnvelope | null
       providerId: asString(record.provider),
       kind: asKind(record.kind),
       startedAt: timing.startedAt,
-      durationMs: coversEnvelope ? Math.max(recorded, envelope.totalMs) : recorded,
-      offsetMs:
-        coversEnvelope || Number.isNaN(timing.startMs) ? 0 : Math.max(0, timing.startMs - origin),
+      durationMs: coverMs === null ? recorded : Math.max(recorded, coverMs),
+      offsetMs: coverMs !== null || Number.isNaN(timing.startMs) ? 0 : Math.max(0, timing.startMs - origin),
       outcome: asOutcome(record.outcome),
       error: asError(record.error),
       events: mapEvents(record.events),

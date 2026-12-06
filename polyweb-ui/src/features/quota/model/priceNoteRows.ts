@@ -90,16 +90,18 @@ function credentialPresence(provider: PriceProvider): boolean | undefined {
   return provider.keyVaultStatus === "configured"
 }
 
+function tavilyAuthMode(keyVaultStatus: PriceProvider["keyVaultStatus"]): string {
+  if (keyVaultStatus === "configured") return "keyed"
+  if (keyVaultStatus === "keyless_public" || keyVaultStatus === "missing") return "keyless"
+  return "unknown"
+}
+
 function authModeFor(
   provider: PriceProvider,
   auth: ProviderAuthLimits | undefined,
 ): string {
   if (auth !== undefined) return auth.auth_mode
-  if (provider.id === "tavily") {
-    if (provider.keyVaultStatus === "configured") return "keyed"
-    if (provider.keyVaultStatus === "keyless_public" || provider.keyVaultStatus === "missing") return "keyless"
-    return "unknown"
-  }
+  if (provider.id === "tavily") return tavilyAuthMode(provider.keyVaultStatus)
   if (provider.keyVaultStatus === "keyless_public") return "keyless"
   if (provider.hasKey === true || provider.keyVaultStatus === "configured") return "keyed"
   if (

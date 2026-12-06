@@ -58,28 +58,29 @@ function tavilyWord(amount: string): string {
   return amount === "1" ? "1 Tavily credit" : groupDigits(amount) + " Tavily credits"
 }
 
+/** Floored whole-credit total of one field across every balance; null when any is unknown. */
+function flooredCredits(
+  balances: TierBalance[],
+  field: "remaining" | "allowance",
+  profile: UsdConversionProfile | null,
+): string | null {
+  const amounts: string[] = []
+  for (const balance of balances) {
+    const exact = nativeCreditsOf(balance, field, profile)
+    if (exact === null) return null
+    amounts.push(exact)
+  }
+  const total = sumAmounts(amounts)
+  return total === null ? null : formatTavilyPopoverAmount(total, "native")
+}
+
 /** Native Tavily tier amount with integer display; unknown stays null for the generic fallback. */
 function nativeTierAmount(balances: TierBalance[], profile: UsdConversionProfile | null): string | null {
   if (balances.length === 0) return null
-  const remainings: string[] = []
-  for (const balance of balances) {
-    const exact = nativeCreditsOf(balance, "remaining", profile)
-    if (exact === null) return null
-    remainings.push(exact)
-  }
-  const remainingExact = sumAmounts(remainings)
-  const remainingFloored = remainingExact === null ? null : formatTavilyPopoverAmount(remainingExact, "native")
+  const remainingFloored = flooredCredits(balances, "remaining", profile)
   if (remainingFloored === null) return null
   const remainingWord = tavilyWord(remainingFloored)
-  const allowances: string[] = []
-  for (const balance of balances) {
-    const exact = nativeCreditsOf(balance, "allowance", profile)
-    if (exact === null) return remainingWord
-    allowances.push(exact)
-  }
-  if (allowances.length !== balances.length) return remainingWord
-  const allowanceExact = sumAmounts(allowances)
-  const allowanceFloored = allowanceExact === null ? null : formatTavilyPopoverAmount(allowanceExact, "native")
+  const allowanceFloored = flooredCredits(balances, "allowance", profile)
   if (allowanceFloored === null) return remainingWord
   return remainingWord + " of " + tavilyWord(allowanceFloored)
 }

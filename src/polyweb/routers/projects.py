@@ -110,6 +110,39 @@ def register_project_routes(app: FastAPI) -> None:
     """Register the project lifecycle and membership routes on ``app``."""
 
     _register_error_handlers(app)
+    _register_project_lifecycle_routes(app)
+    _register_project_member_routes(app)
+    _register_permission_catalog_route(app)
+    _register_provider_owner_routes(app)
+    _register_system_scope_routes(app)
+
+
+# Display copy for PERMISSION_CATALOG, in catalog order.
+_PERMISSION_LABELS: tuple[tuple[str, str], ...] = (
+    ("Run searches", "Send search requests in the playground."),
+    ("Fetch pages", "Fetch web pages in the playground."),
+    ("View activity", "Open request traces."),
+    ("View usage", "See request counts."),
+    ("Edit project settings", "Change the trace and routing settings."),
+    ("Copy settings", "Copy settings from another project."),
+    (
+        "Change provider order",
+        "Change the Search order and the Fetch order. Turn operations on or off.",
+    ),
+    ("Manage API keys", "Create, rotate, and revoke project API keys."),
+    ("Provider owner", "Supply provider capacity for the project."),
+)
+
+# Developer presets offered with the catalog; ``permissions`` is a bit mask.
+_PERMISSION_PRESETS: tuple[dict[str, object], ...] = (
+    {"key": "read_only", "label": "Read only", "permissions": 12},
+    {"key": "standard", "label": "Standard", "permissions": 15},
+    {"key": "full_developer", "label": "Full developer", "permissions": 255},
+)
+
+
+def _register_project_lifecycle_routes(app: FastAPI) -> None:
+    """Register project listing, creation, archive, and access reads."""
 
     @app.get("/api/v1/projects", response_model=list[ProjectRead])
     async def list_projects(
@@ -159,6 +192,10 @@ def register_project_routes(app: FastAPI) -> None:
         """Return the caller's live permissions and role keys for one project."""
 
         return await _project_service(request).project_access(principal, project_id)
+
+
+def _register_project_member_routes(app: FastAPI) -> None:
+    """Register the project membership routes under the last-admin guard."""
 
     @app.get(
         "/api/v1/projects/{project_id}/members",
@@ -232,35 +269,27 @@ def register_project_routes(app: FastAPI) -> None:
         await _project_service(request).remove_member(principal, project_id, user_id)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
+
+def _register_permission_catalog_route(app: FastAPI) -> None:
+    """Register the project permission catalog read."""
+
     @app.get("/api/v1/permissions/project-catalog")
     async def project_permission_catalog(principal: _Principal) -> dict[str, object]:
         """Return the project permission definitions and developer presets."""
 
-        labels = (
-            ("Run searches", "Send search requests in the playground."),
-            ("Fetch pages", "Fetch web pages in the playground."),
-            ("View activity", "Open request traces."),
-            ("View usage", "See request counts."),
-            ("Edit project settings", "Change the trace and routing settings."),
-            ("Copy settings", "Copy settings from another project."),
-            (
-                "Change provider order",
-                "Change the Search order and the Fetch order. Turn operations on or off.",
-            ),
-            ("Manage API keys", "Create, rotate, and revoke project API keys."),
-            ("Provider owner", "Supply provider capacity for the project."),
-        )
         return {
             "permissions": [
                 {**item.model_dump(), "label": label, "description": description}
-                for item, (label, description) in zip(PERMISSION_CATALOG, labels, strict=True)
+                for item, (label, description) in zip(
+                    PERMISSION_CATALOG, _PERMISSION_LABELS, strict=True
+                )
             ],
-            "presets": [
-                {"key": "read_only", "label": "Read only", "permissions": 12},
-                {"key": "standard", "label": "Standard", "permissions": 15},
-                {"key": "full_developer", "label": "Full developer", "permissions": 255},
-            ],
+            "presets": [dict(preset) for preset in _PERMISSION_PRESETS],
         }
+
+
+def _register_provider_owner_routes(app: FastAPI) -> None:
+    """Register the project provider-owner read and transfer."""
 
     @app.get(
         "/api/v1/projects/{project_id}/provider-owner", response_model=ProviderOwnerRead | None
@@ -280,6 +309,10 @@ def register_project_routes(app: FastAPI) -> None:
         return await _project_service(request).transfer_provider_owner(
             principal, project_id, body.user_id
         )
+
+
+def _register_system_scope_routes(app: FastAPI) -> None:
+    """Register the caller's system-scope access and project reads."""
 
     @app.get("/api/v1/system/access", response_model=SystemAccessRead)
     async def read_system_access(

@@ -171,6 +171,15 @@ def _poll_timing(row: RuntimeSettingRow | None, interval: int) -> tuple[datetime
     return datetime.fromisoformat(data["last_poll_at"]), int(data["interval"])
 
 
+def _rotated_refresh_token(tokens: TokenGrant, carried: SecretStr) -> SecretStr | None:
+    """Return the vendor's new refresh token when it differs from ``carried``, else ``None``."""
+
+    rotated = tokens.refresh_token
+    if rotated is not None and rotated.get_secret_value() != carried.get_secret_value():
+        return rotated
+    return None
+
+
 class _CompletionRefused(Exception):
     """Tokens arrived but must not be stored; carries the reason code."""
 
@@ -377,21 +386,7 @@ class CredentialOAuthService:
         async def read(
             session: AsyncSession,
         ) -> tuple[StoredOAuthGrant, SecretStr, SecretStr | None] | None:
-            credential = await self._credential(session, target, credential_id)
-            if credential is None or credential.auth_mode != CredentialAuthMode.OAUTH.value:
-                raise ResourceNotFound("credential is not available")
-            grant = await self._grant(session, credential)
-            if grant is None or grant.status is not OAuthGrantStatus.CONNECTED:
-                return None
-            refresh_token = await self._secret(
-                session, credential_id, "refresh", grant.token_generation
-            )
-            if refresh_token is None or grant.client_id is None:
-                return None
-            client_secret = await self._secret(
-                session, credential_id, "client", grant.token_generation
-            )
-            return grant, refresh_token, client_secret
+            return await self._refresh_state(session, target, credential_id)
 
         state = await run_control_read(self._repository, read)
         if state is None:
@@ -426,13 +421,28 @@ class CredentialOAuthService:
         except _CompletionRefused:
             # Only a rotated refresh token is ours alone to revoke; an
             # unrotated one may still serve the winner of the race.
-            rotated = tokens.refresh_token
-            if rotated is not None and rotated.get_secret_value() != (
-                refresh_token.get_secret_value()
-            ):
-                await self._revoke_best_effort(rotated)
+            await self._revoke_best_effort(_rotated_refresh_token(tokens, refresh_token))
             return await self._current_status(target, credential_id)
         return _status_read(credential_id, stored)
+
+    async def _refresh_state(
+        self, session: AsyncSession, target: OAuthTarget, credential_id: UUID
+    ) -> tuple[StoredOAuthGrant, SecretStr, SecretStr | None] | None:
+        """Read a connected grant's refresh inputs, or ``None`` when it cannot refresh."""
+
+        credential = await self._credential(session, target, credential_id)
+        if credential is None or credential.auth_mode != CredentialAuthMode.OAUTH.value:
+            raise ResourceNotFound("credential is not available")
+        grant = await self._grant(session, credential)
+        if grant is None or grant.status is not OAuthGrantStatus.CONNECTED:
+            return None
+        refresh_token = await self._secret(
+            session, credential_id, "refresh", grant.token_generation
+        )
+        if refresh_token is None or grant.client_id is None:
+            return None
+        client_secret = await self._secret(session, credential_id, "client", grant.token_generation)
+        return grant, refresh_token, client_secret
 
     # ------------------------------------------------------------------
     # Device-flow internals

@@ -194,85 +194,91 @@ def _is_sensitive_key(key: str) -> bool:
     return any(token in normalized for token in _SENSITIVE_KEY_TOKENS)
 
 
+def _redact_quoted_field(match: re.Match[str]) -> str:
+    if not _is_sensitive_key(match.group("key")):
+        return match.group(0)
+    quote = match.group("value_quote")
+    if quote is None:
+        return f"{match.group('prefix')}[REDACTED]"
+    return f"{match.group('prefix')}{quote}[REDACTED]{quote}"
+
+
+def _redact_bearer(match: re.Match[str]) -> str:
+    quote = match.group("quote")
+    if quote is not None:
+        return f"Bearer{match.group('sep')}{quote}[REDACTED]{quote}"
+    return f"Bearer{match.group('sep')}[REDACTED]"
+
+
+def _names_sensitive_field(value: str, match: re.Match[str]) -> bool:
+    """True when the field prefix at ``match`` names a credential.
+
+    Multi-word names (``access key:``): the prefix regex captures only the
+    final word, so it is also tested joined with the word immediately before.
+    """
+    field = match.group(0).rstrip(":= \t\"'")
+    if _is_sensitive_key(field):
+        return True
+    before = _WORD_BEFORE_RE.search(value[: match.start()])
+    return before is not None and _is_sensitive_key(before.group(1) + field)
+
+
+def _redact_field_value(value: str, match: re.Match[str]) -> tuple[str, int] | None:
+    """The redacted ``prefix + value`` for a sensitive field and where it ends.
+
+    ``None`` when no value follows the prefix.
+    """
+    prefix = match.group(0)
+    quoted = _QUOTED_STRING_RE.match(value, match.end())
+    if quoted is not None:
+        # ``password="multi word secret"`` — redact the whole quoted value,
+        # keeping the quotes, so suffix words cannot leak.
+        quote = quoted.group("quote")
+        return f"{prefix}{quote}[REDACTED]{quote}", quoted.end()
+    value_match = _VALUE_RE.match(value, match.end())
+    if value_match is None:
+        return None
+    if value_match.group(0).lower() in _AUTH_SCHEME_WORDS:
+        return _redact_scheme_value(value, prefix, value_match)
+    return f"{prefix}[REDACTED]", value_match.end()
+
+
+def _redact_scheme_value(value: str, prefix: str, value_match: re.Match[str]) -> tuple[str, int]:
+    """Redact ``Authorization: Basic <credential>`` as one unit.
+
+    The value names an auth scheme, so the scheme and the credential after it
+    are redacted together; otherwise the gap redaction would treat the scheme
+    word itself as the field's value and leave the credential behind it.
+    """
+    scheme = value_match.group(0)
+    quoted_tail = _QUOTED_AFTER_RE.match(value, value_match.end())
+    if quoted_tail is not None:
+        quote = quoted_tail.group("quote")
+        return f"{prefix}{scheme} {quote}[REDACTED]{quote}", quoted_tail.end()
+    tail = _VALUE_RE.search(value, value_match.end())
+    return f"{prefix}{scheme} [REDACTED]", tail.end() if tail else value_match.end()
+
+
 def _redact_text(value: str) -> str:
     """Redact secret-like fields, auth-scheme credentials (``Bearer``,
     ``Basic``...), and compound credential fields (``access_token=``,
     ``client_secret=``, ``access_key=``, ``credential=``) in text."""
 
-    def redact_quoted_field(match: re.Match[str]) -> str:
-        if not _is_sensitive_key(match.group("key")):
-            return match.group(0)
-        quote = match.group("value_quote")
-        if quote is None:
-            return f"{match.group('prefix')}[REDACTED]"
-        return f"{match.group('prefix')}{quote}[REDACTED]{quote}"
-
-    def redact_bearer(match: re.Match[str]) -> str:
-        quote = match.group("quote")
-        if quote is not None:
-            return f"Bearer{match.group('sep')}{quote}[REDACTED]{quote}"
-        return f"Bearer{match.group('sep')}[REDACTED]"
-
-    value = _QUOTED_FIELD_RE.sub(redact_quoted_field, value)
-    value = _BEARER_RE.sub(redact_bearer, value)
+    value = _QUOTED_FIELD_RE.sub(_redact_quoted_field, value)
+    value = _BEARER_RE.sub(_redact_bearer, value)
     redacted: list[str] = []
     end = 0
     for match in _FIELD_PREFIX_RE.finditer(value):
         if match.start() < end:
             continue  # inside an already-redacted value
-        field = match.group(0).rstrip(":= \t\"'")
-        if not _is_sensitive_key(field):
-            # Multi-word names (``access key:``): the prefix regex captures
-            # only the final word, so also test it joined with the word
-            # immediately before it.
-            before = _WORD_BEFORE_RE.search(value[: match.start()])
-            if before is None or not _is_sensitive_key(before.group(1) + field):
-                continue
-        quoted = _QUOTED_STRING_RE.match(value, match.end())
-        if quoted is not None:
-            # ``password="multi word secret"`` — redact the whole quoted value,
-            # keeping the quotes, so suffix words cannot leak.
-            quote = quoted.group("quote")
-            redacted.extend(
-                (
-                    redact_secrets(value[end : match.start()]),
-                    f"{match.group(0)}{quote}[REDACTED]{quote}",
-                )
-            )
-            end = quoted.end()
+        if not _names_sensitive_field(value, match):
             continue
-        value_match = _VALUE_RE.match(value, match.end())
-        if value_match is None:
+        replacement = _redact_field_value(value, match)
+        if replacement is None:
             continue
-        if value_match.group(0).lower() in _AUTH_SCHEME_WORDS:
-            # "Authorization: Basic <credential>" — the value names an auth
-            # scheme, so redact the scheme and the credential after it as one
-            # unit; otherwise the gap redaction below would treat the scheme
-            # word itself as the field's value and leave the credential
-            # behind it in place.
-            scheme = value_match.group(0)
-            quoted_tail = _QUOTED_AFTER_RE.match(value, value_match.end())
-            if quoted_tail is not None:
-                quote = quoted_tail.group("quote")
-                redacted.extend(
-                    (
-                        redact_secrets(value[end : match.start()]),
-                        f"{match.group(0)}{scheme} {quote}[REDACTED]{quote}",
-                    )
-                )
-                end = quoted_tail.end()
-                continue
-            tail = _VALUE_RE.search(value, value_match.end())
-            redacted.extend(
-                (
-                    redact_secrets(value[end : match.start()]),
-                    f"{match.group(0)}{scheme} [REDACTED]",
-                )
-            )
-            end = tail.end() if tail else value_match.end()
-            continue
-        redacted.extend((redact_secrets(value[end : match.start()]), f"{match.group(0)}[REDACTED]"))
-        end = value_match.end()
+        field_text, field_end = replacement
+        redacted.extend((redact_secrets(value[end : match.start()]), field_text))
+        end = field_end
     redacted.append(redact_secrets(value[end:]))
     return "".join(redacted)
 
@@ -306,45 +312,53 @@ def _sanitize_details(details: dict[str, Any]) -> dict[str, Any]:
     object is replaced with a placeholder without invoking its ``repr``.
     """
 
-    def clean(value: Any) -> Any:
-        if isinstance(value, BaseModel):
-            # Explicitly use stable internal names even when the model enables
-            # serialize_by_alias, then redact by all configured alias channels.
-            dumped = value.model_dump(by_alias=False)
-            for name, field in type(value).model_fields.items():
-                # Redact the stored field when any alias (``alias``,
-                # ``serialization_alias``, string validation aliases) names a
-                # credential, so a deceptively named internal field cannot
-                # leak its value through serialization.
-                if _model_field_is_sensitive(name, field):
-                    dumped[name] = "[REDACTED]"
-            return clean(dumped)
-        if isinstance(value, Mapping):
-            cleaned: dict[str, Any] = {}
-            for key, item in value.items():
-                if isinstance(key, str):
-                    cleaned_key = _redact_text(key)
-                    cleaned[cleaned_key] = "[REDACTED]" if _is_sensitive_key(key) else clean(item)
-                elif key is None or isinstance(key, (bool, int, float)):
-                    cleaned[str(key)] = clean(item)
-                else:
-                    # Never call repr/str on an arbitrary mapping key.
-                    cleaned["[REDACTED]"] = "[REDACTED]"
-            return cleaned
-        if isinstance(value, (list, tuple, set, frozenset)):
-            return [clean(item) for item in value]
-        if isinstance(value, bytes):
-            try:
-                return _redact_text(value.decode("utf-8"))
-            except UnicodeDecodeError:
-                return "[REDACTED]"
-        if isinstance(value, str):
-            return _redact_text(value)
-        if value is None or isinstance(value, (bool, int, float)):
-            return value
-        return "[REDACTED]"
+    return cast(dict[str, Any], _clean_detail(details))
 
-    return cast(dict[str, Any], clean(details))
+
+def _clean_detail(value: Any) -> Any:
+    if isinstance(value, BaseModel):
+        return _clean_detail(_redacted_model_dump(value))
+    if isinstance(value, Mapping):
+        return dict(_clean_mapping_entry(key, item) for key, item in value.items())
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_clean_detail(item) for item in value]
+    return _clean_leaf(value)
+
+
+def _redacted_model_dump(value: BaseModel) -> dict[str, Any]:
+    # Explicitly use stable internal names even when the model enables
+    # serialize_by_alias, then redact by all configured alias channels.
+    dumped = value.model_dump(by_alias=False)
+    for name, field in type(value).model_fields.items():
+        # Redact the stored field when any alias (``alias``,
+        # ``serialization_alias``, string validation aliases) names a
+        # credential, so a deceptively named internal field cannot
+        # leak its value through serialization.
+        if _model_field_is_sensitive(name, field):
+            dumped[name] = "[REDACTED]"
+    return dumped
+
+
+def _clean_mapping_entry(key: object, item: Any) -> tuple[str, Any]:
+    if isinstance(key, str):
+        return _redact_text(key), "[REDACTED]" if _is_sensitive_key(key) else _clean_detail(item)
+    if key is None or isinstance(key, (bool, int, float)):
+        return str(key), _clean_detail(item)
+    # Never call repr/str on an arbitrary mapping key.
+    return "[REDACTED]", "[REDACTED]"
+
+
+def _clean_leaf(value: Any) -> Any:
+    if isinstance(value, bytes):
+        try:
+            return _redact_text(value.decode("utf-8"))
+        except UnicodeDecodeError:
+            return "[REDACTED]"
+    if isinstance(value, str):
+        return _redact_text(value)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return "[REDACTED]"
 
 
 class ProviderOperationError(Exception):
@@ -528,6 +542,31 @@ class _CircuitBreaker:
         self._generation += 1
 
 
+class _RetrySignal:
+    """A retryable dispatch failure: the error to raise once retries run out,
+    its HTTP status, and any authoritative ``Retry-After`` delay."""
+
+    __slots__ = ("error", "retry_after", "status")
+
+    def __init__(
+        self,
+        error: ProviderOperationError,
+        status: int | None = None,
+        retry_after: float | None = None,
+    ) -> None:
+        self.error = error
+        self.status = status
+        self.retry_after = retry_after
+
+
+async def _end_dispatch(
+    observer: DispatchObserver | None, token: object | None, **outcome: Any
+) -> None:
+    """Report a settled dispatch to the installed observer, if it began one."""
+    if observer is not None and token is not None:
+        await observer.end(token, **outcome)
+
+
 class ResilientRunner:
     """Retry and circuit-broken execution for operations using one HTTPX client.
 
@@ -638,92 +677,95 @@ class ResilientRunner:
         probe: _Probe,
         operation: Callable[[], Awaitable[T]],
     ) -> T:
-        last: ProviderOperationError | None = None
         # Rate-limit deadline covered by the previous retry sleep, credited to
         # the cooldown wait so the same deadline is not slept for twice.
         rate_limit_slept: float | None = None
         for attempt in range(self._max_attempts):
-            status: int | None = None
-            retry_after: float | None = None
             # Await the shared breaker cooldown before every attempt, not only
             # the first: a concurrent 429 extension observed during the local
             # backoff sleep must still be waited out.
             await breaker.wait_for_rate_limit(rate_limit_slept)
             rate_limit_slept = None
-            observer = _DISPATCH_OBSERVER.get()
-            token: object | None = None
-            if observer is not None:
-                token = await observer.begin()
-            try:
-                result = await operation()
-            except ProviderOperationError as exc:
-                if observer is not None and token is not None:
-                    await observer.end(token, error=exc, retryable=exc.error.retryable)
-                if not exc.error.retryable:
-                    await breaker.finish(probe, success=False, retryable=False)
-                    raise
-                last = exc
-                status = exc.error.status_code
-                # Normalized vendor errors keep a parsed Retry-After delay in
-                # their safe details; use this finite, nonnegative delay for
-                # HTTP 429 instead of the calculated backoff. Header-less or
-                # malformed delays keep the current backoff.
-                retry_after = _finite_retry_after_details(exc.error.details)
-            except httpx.TransportError as exc:
-                if observer is not None and token is not None:
-                    await observer.end(token, error=exc, retryable=True)
-                last = self._transport_error(provider, exc)
-            except Exception as exc:
-                # Unexpected crashes are never retried; a held half-open probe
-                # counts as failed so the circuit does not silently admit more.
-                if observer is not None and token is not None:
-                    await observer.end(token, error=exc, retryable=False)
-                if probe.holds_probe:
-                    await breaker.finish(probe, success=False, retryable=True)
-                raise
-            else:
-                if (
-                    isinstance(result, httpx.Response)
-                    and result.status_code in RETRYABLE_STATUS_CODES
-                ):
-                    status = result.status_code
-                    retry_after = self._retry_after_seconds(result)
-                    last = ProviderOperationError(
-                        ProviderError(
-                            provider=provider,
-                            code="http_error",
-                            message=f"HTTP {result.status_code}",
-                            retryable=True,
-                            status_code=result.status_code,
-                        )
-                    )
-                    if observer is not None and token is not None:
-                        await observer.end(token, result=result, retryable=True)
-                else:
-                    if observer is not None and token is not None:
-                        await observer.end(token, result=result)
-                    await breaker.finish(probe, success=True, retryable=True)
-                    return result
+            outcome = await self._dispatch_once(provider, breaker, probe, operation)
+            if not isinstance(outcome, _RetrySignal):
+                return outcome
 
             delay = self._backoff_delay(attempt)
-            if retry_after is not None:
+            if outcome.retry_after is not None:
                 # A vendor Retry-After applies to any retryable response, not
                 # only 429; a 503 can carry an authoritative delay too.
-                delay = retry_after
-            if status == 429:
+                delay = outcome.retry_after
+            if outcome.status == 429:
                 cooldown_until = self._clock() + delay
                 await breaker.record_rate_limit(cooldown_until)
                 rate_limit_slept = cooldown_until
-            if attempt + 1 >= self._max_attempts:
+            if attempt + 1 >= self._max_attempts or not consume_retry_budget():
                 await breaker.finish(probe, success=False, retryable=True)
-                assert last is not None
-                raise last
-            if not consume_retry_budget():
-                await breaker.finish(probe, success=False, retryable=True)
-                assert last is not None
-                raise last
+                raise outcome.error
             await self._sleeper(delay)
         raise AssertionError("unreachable")
+
+    async def _dispatch_once(
+        self,
+        provider: str,
+        breaker: _CircuitBreaker,
+        probe: _Probe,
+        operation: Callable[[], Awaitable[T]],
+    ) -> T | _RetrySignal:
+        """Run one observed dispatch of ``operation``.
+
+        Returns the result on success (finishing the breaker as healthy) or a
+        :class:`_RetrySignal` for a retryable failure. Non-retryable failures
+        finish the breaker and propagate.
+        """
+        observer = _DISPATCH_OBSERVER.get()
+        token: object | None = None
+        if observer is not None:
+            token = await observer.begin()
+        try:
+            result = await operation()
+        except ProviderOperationError as exc:
+            await _end_dispatch(observer, token, error=exc, retryable=exc.error.retryable)
+            if not exc.error.retryable:
+                await breaker.finish(probe, success=False, retryable=False)
+                raise
+            # Normalized vendor errors keep a parsed Retry-After delay in
+            # their safe details; use this finite, nonnegative delay for
+            # HTTP 429 instead of the calculated backoff. Header-less or
+            # malformed delays keep the current backoff.
+            return _RetrySignal(
+                exc, exc.error.status_code, _finite_retry_after_details(exc.error.details)
+            )
+        except httpx.TransportError as exc:
+            await _end_dispatch(observer, token, error=exc, retryable=True)
+            return _RetrySignal(self._transport_error(provider, exc))
+        except Exception as exc:
+            # Unexpected crashes are never retried; a held half-open probe
+            # counts as failed so the circuit does not silently admit more.
+            await _end_dispatch(observer, token, error=exc, retryable=False)
+            if probe.holds_probe:
+                await breaker.finish(probe, success=False, retryable=True)
+            raise
+        if isinstance(result, httpx.Response) and result.status_code in RETRYABLE_STATUS_CODES:
+            signal = self._retryable_response_signal(provider, result)
+            await _end_dispatch(observer, token, result=result, retryable=True)
+            return signal
+        await _end_dispatch(observer, token, result=result)
+        await breaker.finish(probe, success=True, retryable=True)
+        return result
+
+    def _retryable_response_signal(self, provider: str, response: httpx.Response) -> _RetrySignal:
+        retry_after = self._retry_after_seconds(response)
+        error = ProviderOperationError(
+            ProviderError(
+                provider=provider,
+                code="http_error",
+                message=f"HTTP {response.status_code}",
+                retryable=True,
+                status_code=response.status_code,
+            )
+        )
+        return _RetrySignal(error, response.status_code, retry_after)
 
     def _backoff_delay(self, attempt: int) -> float:
         """Capped exponential backoff with full jitter for ``attempt`` failures."""
@@ -790,137 +832,133 @@ def _finite_retry_after_details(details: Any) -> float | None:
     return seconds
 
 
+class _ManualClock:
+    """Settable clock for the self-check scenarios."""
+
+    def __init__(self, now: float = 0.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _RecordingSleeper:
+    """Sleeper that records requested delays instead of sleeping."""
+
+    def __init__(self) -> None:
+        self.delays: list[float] = []
+
+    async def __call__(self, delay: float) -> None:
+        self.delays.append(delay)
+
+
+class _ScriptedOperation:
+    """Operation returning scripted responses, repeating the last one."""
+
+    def __init__(self, *responses: httpx.Response) -> None:
+        self._responses = responses
+        self.calls = 0
+
+    async def __call__(self) -> httpx.Response:
+        self.calls += 1
+        return self._responses[min(self.calls, len(self._responses)) - 1]
+
+
+async def _check_retry_after_header(client: httpx.AsyncClient) -> None:
+    sleeper = _RecordingSleeper()
+    runner = ResilientRunner(
+        client,
+        max_attempts=2,
+        base_delay=2.0,
+        clock=_ManualClock(),
+        sleeper=sleeper,
+        random_source=lambda: 1.0,
+    )
+    flaky = _ScriptedOperation(
+        httpx.Response(429, headers={"Retry-After": "7"}), httpx.Response(200)
+    )
+    assert (await runner.run("flaky", flaky)).status_code == 200
+    assert flaky.calls == 2
+    assert sleeper.delays == [7.0]  # Retry-After overrides the calculated backoff
+
+    bad_request = _ScriptedOperation(httpx.Response(400))
+    assert (await runner.run("other", bad_request)).status_code == 400
+    assert bad_request.calls == 1  # non-retryable 4xx is not retried
+
+
+async def _check_wall_clock_retry_after(client: httpx.AsyncClient) -> None:
+    # HTTP-date Retry-After resolves against the wall clock, and non-finite
+    # values are rejected instead of producing an infinite/absurd cooldown.
+    wall_now = 1_700_000_000.0
+    sleeper = _RecordingSleeper()
+    runner = ResilientRunner(
+        client,
+        max_attempts=2,
+        base_delay=2.0,
+        clock=_ManualClock(),
+        wall_clock=_ManualClock(wall_now),
+        sleeper=sleeper,
+        random_source=lambda: 1.0,
+    )
+    http_date = "Thu, 01 Jan 2027 00:00:00 GMT"
+    dated = _ScriptedOperation(
+        httpx.Response(429, headers={"Retry-After": http_date}), httpx.Response(200)
+    )
+    retry_at = email.utils.parsedate_to_datetime(http_date)
+    assert (await runner.run("dated", dated)).status_code == 200
+    # wall clock, not monotonic
+    assert sleeper.delays == [max(0.0, retry_at.timestamp() - wall_now)]
+    sleeper.delays.clear()
+
+    infinite = _ScriptedOperation(
+        httpx.Response(429, headers={"Retry-After": "Infinity"}), httpx.Response(200)
+    )
+    assert (await runner.run("infinite", infinite)).status_code == 200
+    assert infinite.calls == 2
+    assert sleeper.delays == [2.0]  # non-finite Retry-After falls back to backoff
+
+
+async def _check_circuit_breaker(client: httpx.AsyncClient) -> None:
+    clock = _ManualClock()
+    runner = ResilientRunner(
+        client,
+        max_attempts=1,
+        circuit_failure_threshold=2,
+        circuit_cooldown=5.0,
+        clock=clock,
+        sleeper=_RecordingSleeper(),
+        random_source=lambda: 1.0,
+    )
+    failing = _ScriptedOperation(httpx.Response(503))
+    for _ in range(2):
+        with suppress(ProviderOperationError):
+            await runner.run("breaker", failing)
+    assert failing.calls == 2
+    fail_fast: Exception | None = None
+    try:
+        await runner.run("breaker", failing)
+    except ProviderOperationError as exc:
+        fail_fast = exc
+    assert isinstance(fail_fast, CircuitOpenError)
+    assert failing.calls == 2  # fail-fast does not touch the provider
+    clock.now = 5.0  # circuit cooldown elapsed -> one half-open probe
+
+    ok = _ScriptedOperation(httpx.Response(200))
+    assert (await runner.run("breaker", ok)).status_code == 200
+    assert (await runner.run("breaker", ok)).status_code == 200
+
+
+async def _self_check_scenarios() -> None:
+    async with httpx.AsyncClient() as client:
+        await _check_retry_after_header(client)
+        await _check_wall_clock_retry_after(client)
+        await _check_circuit_breaker(client)
+
+
 def _self_check() -> None:
     """Deterministic smoke check runnable as ``python -m polyweb.resilience``."""
 
-    async def demo() -> None:
-        now = 0.0
-        sleeps: list[float] = []
-
-        def clock() -> float:
-            return now
-
-        async def sleeper(delay: float) -> None:
-            sleeps.append(delay)
-
-        async with httpx.AsyncClient() as client:
-            attempts = 0
-
-            async def flaky() -> httpx.Response:
-                nonlocal attempts
-                attempts += 1
-                if attempts == 1:
-                    return httpx.Response(429, headers={"Retry-After": "7"})
-                return httpx.Response(200)
-
-            runner = ResilientRunner(
-                client,
-                max_attempts=2,
-                base_delay=2.0,
-                clock=clock,
-                sleeper=sleeper,
-                random_source=lambda: 1.0,
-            )
-            assert (await runner.run("flaky", flaky)).status_code == 200
-            assert attempts == 2
-            assert sleeps == [7.0]  # Retry-After overrides the calculated backoff
-
-            # HTTP-date Retry-After resolves against the wall clock, and
-            # non-finite values are rejected instead of producing an
-            # infinite/absurd cooldown.
-            wall_now = 1_700_000_000.0
-            delays: list[float] = []
-
-            async def wall_sleeper(delay: float) -> None:
-                delays.append(delay)
-
-            def wall_clock() -> float:
-                return wall_now
-
-            date_runner = ResilientRunner(
-                client,
-                max_attempts=2,
-                base_delay=2.0,
-                clock=clock,
-                wall_clock=wall_clock,
-                sleeper=wall_sleeper,
-                random_source=lambda: 1.0,
-            )
-            attempts = 0
-
-            async def dated() -> httpx.Response:
-                nonlocal attempts
-                attempts += 1
-                if attempts == 1:
-                    return httpx.Response(
-                        429, headers={"Retry-After": "Thu, 01 Jan 2027 00:00:00 GMT"}
-                    )
-                return httpx.Response(200)
-
-            retry_at = email.utils.parsedate_to_datetime("Thu, 01 Jan 2027 00:00:00 GMT")
-            assert (await date_runner.run("dated", dated)).status_code == 200
-            # wall clock, not monotonic
-            assert delays == [max(0.0, retry_at.timestamp() - wall_now)]
-            delays.clear()
-            attempts = 0
-
-            async def infinite() -> httpx.Response:
-                nonlocal attempts
-                attempts += 1
-                if attempts == 1:
-                    return httpx.Response(429, headers={"Retry-After": "Infinity"})
-                return httpx.Response(200)
-
-            assert (await date_runner.run("infinite", infinite)).status_code == 200
-            assert attempts == 2
-            assert delays == [2.0]  # non-finite Retry-After falls back to backoff
-
-            calls = 0
-
-            async def bad_request() -> httpx.Response:
-                nonlocal calls
-                calls += 1
-                return httpx.Response(400)
-
-            assert (await runner.run("other", bad_request)).status_code == 400
-            assert calls == 1  # non-retryable 4xx is not retried
-
-            attempts = 0
-
-            async def failing() -> httpx.Response:
-                nonlocal attempts
-                attempts += 1
-                return httpx.Response(503)
-
-            breaker_runner = ResilientRunner(
-                client,
-                max_attempts=1,
-                circuit_failure_threshold=2,
-                circuit_cooldown=5.0,
-                clock=clock,
-                sleeper=sleeper,
-                random_source=lambda: 1.0,
-            )
-            for _ in range(2):
-                with suppress(ProviderOperationError):
-                    await breaker_runner.run("breaker", failing)
-            assert attempts == 2
-            fail_fast: Exception | None = None
-            try:
-                await breaker_runner.run("breaker", failing)
-            except ProviderOperationError as exc:
-                fail_fast = exc
-            assert isinstance(fail_fast, CircuitOpenError)
-            assert attempts == 2  # fail-fast does not touch the provider
-            now = 5.0  # circuit cooldown elapsed -> one half-open probe
-
-            async def ok() -> httpx.Response:
-                return httpx.Response(200)
-
-            assert (await breaker_runner.run("breaker", ok)).status_code == 200
-            assert (await breaker_runner.run("breaker", ok)).status_code == 200
-
-    asyncio.run(demo())
+    asyncio.run(_self_check_scenarios())
 
 
 if __name__ == "__main__":

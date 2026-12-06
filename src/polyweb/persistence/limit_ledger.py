@@ -1,0 +1,588 @@
+"""Exact-text codecs, row mapping, and ledger writes of the provider-limit tables.
+
+Money and native amounts are stored as exact decimal text and contract models
+as JSON, so a fractional credit-unit value survives a restart unchanged. The
+helpers here translate between those stored columns and the domain contracts,
+and write the append-only ledger rows (rate attempts, audit events, pool
+balances) inside the caller's transaction; none of them commits or opens a
+session of its own.
+"""
+
+import json
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from polyweb.models.contracts import UnitKind
+from polyweb.models.observability import ActorType
+from polyweb.models.provider_limits import (
+    AuthMode,
+    BudgetBlock,
+    Confidence,
+    CRDPriceProfile,
+    LimitAdmission,
+    LimitAuditEvent,
+    LimitDebit,
+    LimitOperation,
+    LimitRecordNotFound,
+    LimitRecordUpdate,
+    NativePool,
+    NativeUsageSnapshot,
+    ProviderLimitRecord,
+    RateBlock,
+    RateReservation,
+    RateUnit,
+    RateWindowName,
+    TierBalance,
+)
+from polyweb.persistence.limit_rows import (
+    LimitEventRow,
+    NativePoolRow,
+    ProviderLimitRow,
+    RateAttemptRow,
+)
+from polyweb.persistence.storage import _timestamp
+
+_WINDOW_SECONDS: dict[RateWindowName, int] = {
+    RateWindowName.SECOND: 1,
+    RateWindowName.MINUTE: 60,
+    RateWindowName.HOUR: 3600,
+    RateWindowName.DAY: 86400,
+}
+
+
+def _instant(text: str | None) -> datetime | None:
+    """Parse a stored instant, tolerating a row a newer reader wrote."""
+
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _text(value: Decimal | None) -> str | None:
+    """Store an exact decimal as plain text without exponent notation."""
+
+    if value is None:
+        return None
+    return format(value, "f")
+
+
+def _decimal(text: str | None) -> Decimal | None:
+    """Read exact decimal text, ignoring a malformed or non-finite historical value."""
+
+    if text is None:
+        return None
+    try:
+        value = Decimal(text)
+    except (ArithmeticError, ValueError):
+        return None
+    return value if value.is_finite() else None
+
+
+def _dump(value: Any) -> str | None:
+    """Serialize a contract model or a list of models to JSON text."""
+
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return json.dumps([item.model_dump(mode="json") for item in value])
+    return json.dumps(value.model_dump(mode="json"))
+
+
+def _load(model: Any, text: str | None) -> Any:
+    """Decode a stored contract model, returning ``None`` when unusable."""
+
+    if not text:
+        return None
+    try:
+        return model.model_validate_json(text)
+    except ValueError:
+        return None
+
+
+def _load_tiers(text: str | None) -> list[TierBalance]:
+    """Decode stored tier declarations, ignoring an unreadable value."""
+
+    if not text:
+        return []
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        return []
+    tiers: list[TierBalance] = []
+    for item in raw if isinstance(raw, list) else []:
+        try:
+            tiers.append(TierBalance.model_validate(item))
+        except ValueError:
+            continue
+    return tiers
+
+
+def _load_reservations(text: str | None) -> list[RateReservation]:
+    """Decode stored rate reservations, ignoring an unreadable value."""
+
+    if not text:
+        return []
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        return []
+    reservations: list[RateReservation] = []
+    for item in raw if isinstance(raw, list) else []:
+        try:
+            reservations.append(RateReservation.model_validate(item))
+        except ValueError:
+            continue
+    return reservations
+
+
+def _require_actor(actor_type: ActorType | None, actor_id: UUID | None) -> None:
+    """Refuse a capacity write that does not carry the verified actor."""
+
+    if actor_type is None or actor_id is None:
+        raise ValueError("a capacity reservation must carry the verified actor")
+
+
+def _optional_text(value: UUID | None) -> str | None:
+    return None if value is None else str(value)
+
+
+def _record_values(record: ProviderLimitRecord) -> dict[str, Any]:
+    return {
+        "provider": record.provider,
+        "operation": record.operation.value,
+        "auth_mode": record.auth_mode.value,
+        "supported": 1 if record.supported else 0,
+        "transport_available": 1 if record.transport_available else 0,
+        "rate_json": _dump(record.rate),
+        "budget_json": _dump(record.budget),
+        "native_unit": record.native_unit.value if record.native_unit else None,
+        "native_pool_id": record.native_pool_id,
+        "conversion_profile_json": _dump(record.conversion_profile) or "{}",
+        "plan_name": record.plan_name,
+        "usage_url": record.usage_url,
+        "version": record.version,
+    }
+
+
+def _record_from_row(row: ProviderLimitRow) -> ProviderLimitRecord:
+    return ProviderLimitRecord(
+        provider=row.provider,
+        operation=LimitOperation(row.operation),
+        auth_mode=AuthMode(row.auth_mode),
+        supported=bool(row.supported),
+        transport_available=bool(row.transport_available),
+        rate=_load(RateBlock, row.rate_json),
+        budget=_load(BudgetBlock, row.budget_json),
+        native_unit=UnitKind(row.native_unit) if row.native_unit else None,
+        native_pool_id=row.native_pool_id,
+        conversion_profile=_load(CRDPriceProfile, row.conversion_profile_json) or CRDPriceProfile(),
+        plan_name=row.plan_name,
+        usage_url=row.usage_url,
+        version=row.version,
+    )
+
+
+async def _require_record_row(session: AsyncSession, change: LimitRecordUpdate) -> ProviderLimitRow:
+    row = await session.get(
+        ProviderLimitRow,
+        (change.provider, change.operation.value, change.auth_mode.value),
+    )
+    if row is None:
+        raise LimitRecordNotFound(change.provider, change.operation.value, change.auth_mode.value)
+    return row
+
+
+def _update_values(change: LimitRecordUpdate) -> dict[str, Any]:
+    """Translate a partial update into stored column values."""
+
+    values: dict[str, Any] = {}
+    if change.touched("rate"):
+        values["rate_json"] = _dump(change.rate)
+    if change.touched("budget"):
+        values["budget_json"] = _dump(change.budget)
+    if change.touched("conversion_profile"):
+        values["conversion_profile_json"] = _dump(change.conversion_profile) or "{}"
+    if change.touched("plan_name"):
+        values["plan_name"] = change.plan_name
+    if change.touched("usage_url"):
+        values["usage_url"] = change.usage_url
+    if change.touched("supported") and change.supported is not None:
+        values["supported"] = 1 if change.supported else 0
+    if change.touched("transport_available") and change.transport_available is not None:
+        values["transport_available"] = 1 if change.transport_available else 0
+    return values
+
+
+def _pool_values(pool: NativePool) -> dict[str, Any]:
+    return {
+        "pool_id": pool.pool_id,
+        "provider": pool.provider,
+        "auth_mode": pool.auth_mode.value,
+        "native_unit": pool.native_unit.value,
+        "remaining_text": _text(pool.remaining),
+        "allowance_text": _text(pool.allowance),
+        "actual_spend_usd_text": _text(pool.actual_spend_usd),
+        "source": pool.source,
+        "confidence": pool.confidence.value,
+        "reset_at": _timestamp(pool.reset_at) if pool.reset_at else None,
+        "observed_at": _timestamp(pool.observed_at) if pool.observed_at else None,
+        "version": pool.version,
+        "credential_generation": pool.credential_generation,
+        "next_sync_at": _timestamp(pool.next_sync_at) if pool.next_sync_at else None,
+        "lease_owner": None,
+        "lease_until": None,
+        "sync_error_code": None,
+        "stale": 1 if pool.stale else 0,
+        "manual_anchor": 1 if pool.manual_anchor else 0,
+        "tier_json": _dump(pool.tiers) if pool.tiers else None,
+        "tier_split_known": 1 if pool.tier_split_known else 0,
+        "last_tier_observed_at": None,
+    }
+
+
+def _pool_from_row(row: NativePoolRow) -> NativePool:
+    return NativePool(
+        pool_id=row.pool_id,
+        provider=row.provider,
+        auth_mode=AuthMode(row.auth_mode),
+        native_unit=UnitKind(row.native_unit),
+        remaining=_decimal(row.remaining_text),
+        allowance=_decimal(row.allowance_text),
+        actual_spend_usd=_decimal(row.actual_spend_usd_text),
+        source=row.source,
+        confidence=Confidence(row.confidence),
+        reset_at=_instant(row.reset_at),
+        observed_at=_instant(row.observed_at),
+        version=row.version,
+        credential_generation=row.credential_generation,
+        next_sync_at=_instant(row.next_sync_at),
+        stale=bool(row.stale),
+        manual_anchor=bool(row.manual_anchor),
+        tiers=_load_tiers(row.tier_json),
+        tier_split_known=bool(row.tier_split_known),
+    )
+
+
+async def _write_pool(
+    session: AsyncSession,
+    row: NativePoolRow | None,
+    snapshot: NativeUsageSnapshot,
+    *,
+    manual_anchor: bool = False,
+) -> None:
+    """Insert or update one pool row from a vendor observation."""
+
+    values: dict[str, Any] = {
+        "provider": snapshot.provider,
+        "auth_mode": snapshot.auth_mode.value,
+        "native_unit": snapshot.native_unit.value,
+        "remaining_text": _text(snapshot.remaining),
+        "allowance_text": _text(snapshot.allowance),
+        "actual_spend_usd_text": _text(snapshot.actual_spend_usd),
+        "source": snapshot.source,
+        "confidence": snapshot.confidence.value,
+        "reset_at": _timestamp(snapshot.reset_at) if snapshot.reset_at else None,
+        "observed_at": _timestamp(snapshot.observed_at),
+        "version": (row.version + 1) if row is not None else 1,
+        "credential_generation": snapshot.credential_generation,
+        "stale": 1 if snapshot.stale else 0,
+        "sync_error_code": snapshot.error_code,
+    }
+    if manual_anchor:
+        values["manual_anchor"] = 1
+    if snapshot.tiers:
+        values["tier_json"] = _dump(snapshot.tiers)
+        values["tier_split_known"] = 1 if snapshot.tier_split_known else 0
+        values["last_tier_observed_at"] = _timestamp(snapshot.observed_at)
+    if row is None:
+        # A first observation creates the row, so every NOT NULL column needs a
+        # value: an observed pool is not a manual anchor, it holds no sync lease,
+        # and it has no observed tier split unless the snapshot carries one.
+        await session.execute(
+            sqlite_insert(NativePoolRow).values(
+                pool_id=snapshot.pool_id,
+                manual_anchor=1 if manual_anchor else 0,
+                tier_split_known=1 if snapshot.tier_split_known else 0,
+                lease_owner=None,
+                lease_until=None,
+                next_sync_at=None,
+                **values,
+            )
+        )
+        return
+    await session.execute(
+        update(NativePoolRow).where(NativePoolRow.pool_id == snapshot.pool_id).values(**values)
+    )
+
+
+def _preserve_known_values(
+    row: NativePoolRow | None, snapshot: NativeUsageSnapshot
+) -> NativeUsageSnapshot:
+    """Keep a stored balance or allowance when the observation omits it.
+
+    A vendor field that is absent means "not reported", not "zero". A failed
+    sync therefore keeps the last valid balance and marks the pool stale.
+    """
+
+    if row is None:
+        return snapshot
+    stored_remaining = _decimal(row.remaining_text)
+    stored_allowance = _decimal(row.allowance_text)
+    remaining = snapshot.remaining if snapshot.remaining is not None else stored_remaining
+    allowance = snapshot.allowance if snapshot.allowance is not None else stored_allowance
+    if remaining == snapshot.remaining and allowance == snapshot.allowance:
+        return snapshot
+    return snapshot.model_copy(
+        update={
+            "remaining": remaining,
+            "allowance": allowance,
+            "stale": snapshot.stale or snapshot.error_code is not None,
+        }
+    )
+
+
+async def _pool_remaining(session: AsyncSession, pool_id: str | None) -> Decimal | None:
+    if pool_id is None:
+        return None
+    row = await session.get(NativePoolRow, pool_id)
+    return _decimal(row.remaining_text) if row is not None else None
+
+
+def _debited(
+    old_native: Decimal | None, debit: LimitDebit
+) -> tuple[Decimal | None, Decimal | None]:
+    """Return the pool balance after one debit and any clamped overspend.
+
+    A confirmed vendor charge can exceed the last known balance. The stored
+    balance clamps at zero, and the difference stays in the audit detail so the
+    clamp never hides real spend. An exact payment that spends the whole balance
+    is not an overspend, and an unknown balance stays unknown.
+    """
+
+    if old_native is None or debit.native_units is None:
+        return old_native, None
+    value = old_native - debit.native_units
+    if value >= 0:
+        return value, None
+    return Decimal("0"), -value
+
+
+async def _apply_pool_debit(
+    session: AsyncSession, pool_id: str, new_native: Decimal | None, debit: LimitDebit
+) -> None:
+    row = await session.get(NativePoolRow, pool_id)
+    if row is None:
+        return
+    values: dict[str, Any] = {
+        "remaining_text": _text(new_native),
+        "version": row.version + 1,
+        "observed_at": _timestamp(datetime.now(UTC)),
+    }
+    if debit.actual_usd is not None:
+        current = _decimal(row.actual_spend_usd_text) or Decimal("0")
+        values["actual_spend_usd_text"] = _text(current + debit.actual_usd)
+    await session.execute(
+        update(NativePoolRow).where(NativePoolRow.pool_id == pool_id).values(**values)
+    )
+
+
+def _attribution_values(admission: LimitAdmission) -> dict[str, Any]:
+    """Return the consumer-attribution column values of one admission.
+
+    ``None`` for a consumer key stays ``NULL`` in storage, so the capacity
+    record survives with attribution missing rather than a wrong project
+    claim. The verified actor is required (revision 0002): an admission
+    without one is refused before any row is written.
+    """
+
+    _require_actor(admission.actor_type, admission.actor_id)
+
+    values: dict[str, Any] = {
+        "project_id": None,
+        "credential_id": None,
+        "binding_id": None,
+        "upstream_pool_id": None,
+        "request_id": None,
+        "actor_type": None,
+        "actor_id": None,
+    }
+    if admission.project_id is not None:
+        values["project_id"] = str(admission.project_id)
+    if admission.credential_id is not None:
+        values["credential_id"] = str(admission.credential_id)
+    if admission.binding_id is not None:
+        values["binding_id"] = str(admission.binding_id)
+    if admission.upstream_pool_id is not None:
+        values["upstream_pool_id"] = str(admission.upstream_pool_id)
+    if admission.request_id is not None:
+        values["request_id"] = admission.request_id
+    if admission.actor_type is not None:
+        values["actor_type"] = admission.actor_type.value
+    if admission.actor_id is not None:
+        values["actor_id"] = str(admission.actor_id)
+    return values
+
+
+def _admission_values(admission: LimitAdmission) -> dict[str, Any]:
+    return {
+        "attempt_id": admission.attempt_id,
+        "provider": admission.provider,
+        "operation": admission.operation.value,
+        "auth_mode": admission.auth_mode.value,
+        "pool_id": admission.pool_id,
+        "reserved_crd_text": _text(admission.reserved_crd) or "0",
+        "reserved_native_text": _text(admission.reserved_native),
+        "state": admission.state,
+        "created_at": _timestamp(admission.created_at),
+        "expires_at": _timestamp(admission.expires_at),
+        "rate_reservations_json": _dump(list(admission.rate_reservations)),
+        "local_only": 1 if admission.local_only else 0,
+        **_attribution_values(admission),
+    }
+
+
+def _optional_uuid(value: str | None) -> UUID | None:
+    """Decode a stored UUID column, ignoring malformed historical values."""
+
+    if not value:
+        return None
+    try:
+        return UUID(value)
+    except ValueError:
+        return None
+
+
+async def _insert_attempt_units(
+    session: AsyncSession,
+    *,
+    attempt_id: str,
+    bucket_id: str,
+    provider: str,
+    auth_mode: AuthMode,
+    operation: LimitOperation | None,
+    window_text: str,
+    window_seconds: int,
+    units: Decimal,
+    attempted_at: datetime,
+    attribution: dict[str, Any] | None = None,
+) -> None:
+    """Insert one consumed rate unit; a duplicate attempt/bucket pair is a no-op."""
+
+    values: dict[str, Any] = {
+        "attempt_id": attempt_id,
+        "bucket_id": bucket_id,
+        "provider": provider,
+        "auth_mode": auth_mode.value,
+        "operation": operation.value if operation is not None else None,
+        "window": window_text,
+        "unit": RateUnit.REQUESTS.value,
+        "units_text": _text(units) or "0",
+        "attempted_at": _timestamp(attempted_at),
+        "expires_at": _timestamp(attempted_at + timedelta(seconds=window_seconds)),
+    }
+    if attribution is not None:
+        values.update(attribution)
+    await session.execute(
+        sqlite_insert(RateAttemptRow)
+        .values(**values)
+        .on_conflict_do_nothing(index_elements=["attempt_id", "bucket_id"])
+    )
+
+
+async def _insert_rate_attempt(
+    session: AsyncSession,
+    *,
+    attempt_id: str,
+    bucket_id: str,
+    provider: str,
+    auth_mode: AuthMode,
+    operation: LimitOperation | None,
+    window: RateWindowName,
+    units: Decimal,
+    attempted_at: datetime,
+    attribution: dict[str, Any] | None = None,
+) -> None:
+    await _insert_attempt_units(
+        session,
+        attempt_id=attempt_id,
+        bucket_id=bucket_id,
+        provider=provider,
+        auth_mode=auth_mode,
+        operation=operation,
+        window_text=window.value,
+        window_seconds=_WINDOW_SECONDS[window],
+        units=units,
+        attempted_at=attempted_at,
+        attribution=attribution,
+    )
+
+
+async def _insert_event(session: AsyncSession, event: LimitAuditEvent) -> None:
+    await session.execute(
+        sqlite_insert(LimitEventRow)
+        .values(
+            event_id=event.event_id,
+            provider=event.provider,
+            operation=event.operation.value if event.operation is not None else None,
+            auth_mode=event.auth_mode.value,
+            pool_id=event.pool_id,
+            observed_at=_timestamp(event.observed_at),
+            source=event.source,
+            reason=event.reason,
+            old_native_text=_text(event.old_native),
+            new_native_text=_text(event.new_native),
+            old_crd_json=_text(event.old_crd),
+            new_crd_json=_text(event.new_crd),
+            crd_debit_text=_text(event.crd_debit),
+            native_debit_text=_text(event.native_debit),
+            actual_usd_text=_text(event.actual_usd),
+            confidence=event.confidence.value,
+            local_attempt_id=event.local_attempt_id,
+            detail_json=json.dumps(event.detail) if event.detail else None,
+        )
+        .on_conflict_do_nothing(index_elements=["event_id"])
+    )
+
+
+def _event_from_row(row: LimitEventRow) -> LimitAuditEvent:
+    return LimitAuditEvent(
+        event_id=row.event_id,
+        provider=row.provider,
+        auth_mode=AuthMode(row.auth_mode),
+        operation=LimitOperation(row.operation) if row.operation else None,
+        pool_id=row.pool_id,
+        observed_at=_instant(row.observed_at) or datetime.now(UTC),
+        source=row.source,
+        reason=row.reason,
+        old_native=_decimal(row.old_native_text),
+        new_native=_decimal(row.new_native_text),
+        old_crd=_decimal(row.old_crd_json),
+        new_crd=_decimal(row.new_crd_json),
+        crd_debit=_decimal(row.crd_debit_text),
+        native_debit=_decimal(row.native_debit_text),
+        actual_usd=_decimal(row.actual_usd_text),
+        confidence=Confidence(row.confidence),
+        local_attempt_id=row.local_attempt_id,
+        detail=_decode_detail(row.detail_json),
+    )
+
+
+def _decode_detail(text: str | None) -> dict[str, Any]:
+    """Decode an event's detail payload, ignoring an unreadable value."""
+
+    if not text:
+        return {}
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        return {}
+    return raw if isinstance(raw, dict) else {}

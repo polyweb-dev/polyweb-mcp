@@ -10,6 +10,32 @@ function isActiveAdmin(member: ProjectMember): boolean {
   return member.account_active && member.status === "active" && member.role === "admin"
 }
 
+/** The member cell: display name, the caller's "(you)" mark, email, and status tags. */
+function memberCell(member: ProjectMember, isSelf: boolean) {
+  return (
+    <td className="fs-cell-strong">
+      <span className="flex items-center gap-2">
+        <span className="flex min-w-0 flex-col">
+          {/* The "(you)" mark stays on the name line, right after the name. */}
+          <span className="flex min-w-0 items-baseline gap-1.5">
+            <span className="truncate">{contactLabel(member)}</span>
+            {isSelf && (
+              <span aria-hidden="true" className="shrink-0 font-normal text-[var(--muted)]">
+                (you)
+              </span>
+            )}
+          </span>
+          {contactLabel(member) !== member.email && (
+            <span className="truncate text-[12px] font-normal text-[var(--muted)]">{member.email}</span>
+          )}
+        </span>
+        {member.status === "suspended" && <Tag tone="warning">Suspended</Tag>}
+        {!member.account_active && <Tag tone="warning">Account inactive</Tag>}
+      </span>
+    </td>
+  )
+}
+
 export interface MembersTableProps {
   members: readonly ProjectMember[]
   /** The caller's account id; its row is marked "(you)" and offers no Suspend. */
@@ -53,26 +79,7 @@ export function MembersTable({ members, accountId, projectName, canManage, canAs
             const admin = member.role === "admin"
             return (
               <tr key={member.user_id}>
-                <td className="fs-cell-strong">
-                  <span className="flex items-center gap-2">
-                    <span className="flex min-w-0 flex-col">
-                      {/* The "(you)" mark stays on the name line, right after the name. */}
-                      <span className="flex min-w-0 items-baseline gap-1.5">
-                        <span className="truncate">{contactLabel(member)}</span>
-                        {isSelf && (
-                          <span aria-hidden="true" className="shrink-0 font-normal text-[var(--muted)]">
-                            (you)
-                          </span>
-                        )}
-                      </span>
-                      {contactLabel(member) !== member.email && (
-                        <span className="truncate text-[12px] font-normal text-[var(--muted)]">{member.email}</span>
-                      )}
-                    </span>
-                    {member.status === "suspended" && <Tag tone="warning">Suspended</Tag>}
-                    {!member.account_active && <Tag tone="warning">Account inactive</Tag>}
-                  </span>
-                </td>
+                {memberCell(member, isSelf)}
                 <td>
                   <span className="flex flex-wrap gap-1.5">
                     <Tag>{admin ? "Project admin" : "Developer"}</Tag>

@@ -45,19 +45,21 @@ function optionalOwnerText(value: unknown): string | null | undefined {
   return typeof value === "string" ? value : undefined
 }
 
+const OWNER_NAME_KEYS = ["username", "first_name", "last_name"] as const
+
 function decodeOwner(value: unknown): ProjectPool["owner"] {
   const item = asRecord(value)
   // No email is read: the server no longer sends one and the UI never shows it.
   if (typeof item.user_id !== "string") {
     throw new ApiError(0, "The server returned an unexpected pool.", value)
   }
-  const username = "username" in item ? optionalOwnerText(item.username) : null
-  const firstName = "first_name" in item ? optionalOwnerText(item.first_name) : null
-  const lastName = "last_name" in item ? optionalOwnerText(item.last_name) : null
+  const [username, firstName, lastName] = OWNER_NAME_KEYS.map((key) =>
+    key in item ? optionalOwnerText(item[key]) : null
+  )
   if (username === undefined || firstName === undefined || lastName === undefined) {
     throw new ApiError(0, "The server returned an unexpected pool.", value)
   }
-  if (!("username" in item) && !("first_name" in item) && !("last_name" in item)) {
+  if (!OWNER_NAME_KEYS.some((key) => key in item)) {
     return { user_id: item.user_id }
   }
   return { user_id: item.user_id, username, first_name: firstName, last_name: lastName }

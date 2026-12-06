@@ -99,12 +99,23 @@ const PERIOD_WORD: Record<string, string> = {
 }
 const CREDIT_UNIT_WORD = "credits"
 
-/** The credit tier of one rail: the free and paid facts of the payload. */
-function creditModeOf(auth: ProviderAuthLimits): CreditMode | null {
-  const free =
+/** A rail is free when it lists a free tier or either operation has a free allowance. */
+function hasFreeAllowance(auth: ProviderAuthLimits): boolean {
+  return (
     auth.free_tiers.length > 0 ||
     known(auth.search?.budget?.free_allowance) !== null ||
     known(auth.fetch?.budget?.free_allowance) !== null
+  )
+}
+
+/** The allowance period of the search budget, else of the fetch budget. */
+function allowancePeriodOf(auth: ProviderAuthLimits): string | null {
+  return known(auth.search?.budget?.allowance_period) ?? known(auth.fetch?.budget?.allowance_period)
+}
+
+/** The credit tier of one rail: the free and paid facts of the payload. */
+function creditModeOf(auth: ProviderAuthLimits): CreditMode | null {
+  const free = hasFreeAllowance(auth)
   const paid = auth.paid_tiers.length > 0
   if (free && paid) return "both"
   if (paid) return "paid"
@@ -113,7 +124,7 @@ function creditModeOf(auth: ProviderAuthLimits): CreditMode | null {
 
 /** The period word of one rail: the allowance period, else the reset rule. */
 function periodWordOf(auth: ProviderAuthLimits): string | null {
-  const period = known(auth.search?.budget?.allowance_period) ?? known(auth.fetch?.budget?.allowance_period)
+  const period = allowancePeriodOf(auth)
   if (period !== null) return PERIOD_WORD[period.toLowerCase()] ?? null
   const rule = auth.detail?.reset_rule
   if (rule === "monthly_first") return "Monthly"
@@ -154,6 +165,25 @@ function appendOperationFacts(
   if (count !== null) facts.push(count)
 }
 
+/** Tavily facts: every native cost, then every count, then every USD cost, then rates. */
+function tavilyFacts(auth: ProviderAuthLimits, wholeRequests: boolean, rateLimitOverride: string | undefined): ProviderInfoFact[] {
+  const facts: ProviderInfoFact[] = []
+  const operations = OPERATIONS.filter((operation) => operationAvailable(auth, operation))
+  const factories = [
+    (operation: "search" | "fetch") => nativeCostFact(auth, operation),
+    (operation: "search" | "fetch") => countFact(auth, operation, TAVILY_ID, wholeRequests),
+    (operation: "search" | "fetch") => costFact(auth, operation),
+  ]
+  for (const factory of factories) {
+    for (const operation of operations) {
+      const fact = factory(operation)
+      if (fact !== null) facts.push(fact)
+    }
+  }
+  facts.push(...tavilyRateFacts(auth, rateLimitOverride))
+  return facts
+}
+
 /** Facts and usage link of one rail, in the shown order. */
 export function providerInfo(
   auth: ProviderAuthLimits,
@@ -163,19 +193,7 @@ export function providerInfo(
 ): ProviderInfo {
   const facts: ProviderInfoFact[] = []
   if (providerId === TAVILY_ID) {
-    const operations = OPERATIONS.filter((operation) => operationAvailable(auth, operation))
-    const factories = [
-      (operation: "search" | "fetch") => nativeCostFact(auth, operation),
-      (operation: "search" | "fetch") => countFact(auth, operation, providerId, wholeRequests),
-      (operation: "search" | "fetch") => costFact(auth, operation),
-    ]
-    for (const factory of factories) {
-      for (const operation of operations) {
-        const fact = factory(operation)
-        if (fact !== null) facts.push(fact)
-      }
-    }
-    facts.push(...tavilyRateFacts(auth, rateLimitOverride))
+    facts.push(...tavilyFacts(auth, wholeRequests, rateLimitOverride))
   } else {
     for (const operation of OPERATIONS) {
       appendOperationFacts(facts, auth, operation, { providerId, wholeRequests })

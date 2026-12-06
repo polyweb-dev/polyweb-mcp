@@ -77,6 +77,11 @@ function inputValue(trace: TraceDetail) {
   )
 }
 
+/** The load error without its trailing period, as it reads inside a sentence. */
+function errorText(error: string | null): string | undefined {
+  return error?.replace(/\.$/, "")
+}
+
 interface ReadyViewOptions {
   trace: TraceDetail
   attempt: TraceProviderAttempt | null
@@ -129,7 +134,6 @@ export function TraceDetailDialog({
   onRetry,
 }: TraceDetailDialogProps) {
   if (!isOpen) return null
-  const attempt = trace === null ? null : attemptFor(trace, providerSpanId)
 
   return (
     <Modal
@@ -148,7 +152,7 @@ export function TraceDetailDialog({
       {status === "error" && (
         <div className="space-y-3">
           <p role="alert" className="text-[13px]" style={{ color: "var(--status-danger)" }}>
-            Trace detail unavailable: {error?.replace(/\.$/, "")}
+            Trace detail unavailable: {errorText(error)}
           </p>
           <Button variant="outline" size="form" onClick={onRetry}>
             Retry
@@ -158,11 +162,13 @@ export function TraceDetailDialog({
 
       {status === "missing" && (
         <p role="alert" className="text-[13px] text-[var(--muted)]">
-          {error?.replace(/\.$/, "")}
+          {errorText(error)}
         </p>
       )}
 
-      {status === "ready" && trace !== null && readyView({ trace, attempt, providerSpanId })}
+      {status === "ready" &&
+        trace !== null &&
+        readyView({ trace, attempt: attemptFor(trace, providerSpanId), providerSpanId })}
     </Modal>
   )
 }

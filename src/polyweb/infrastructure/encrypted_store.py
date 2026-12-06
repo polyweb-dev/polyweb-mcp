@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
@@ -244,7 +245,7 @@ async def rekey_secrets(
     Secret values are never logged and never appear in the report.
     """
 
-    total = current = rekeyed = legacy_upgraded = undecryptable = 0
+    counts: Counter[str] = Counter()
     async with repository.session() as session:
         await session.execute(_text("BEGIN IMMEDIATE"))
         rows = (
@@ -259,54 +260,71 @@ async def rekey_secrets(
             .all()
         )
         for row in rows:
-            name = row.key[len(ENCRYPTED_SECRET_PREFIX) :]
-            try:
-                value = _decode_row(row)
-            except (TypeError, ValueError):
+            outcome = await _rekey_row(session, row, codec, dry_run=dry_run)
+            if outcome is None:
                 continue
-            if not isinstance(value, str):
-                continue
-            tombstone = await session.get(RuntimeSettingRow, TOMBSTONE_PREFIX + name)
-            if tombstone is not None and _decode_row(tombstone) is not None:
-                continue
-            total += 1
-            try:
-                needs_rekey = codec.needs_rekey(value)
-            except SecretDecryptError:
-                undecryptable += 1
-                continue
-            if not needs_rekey:
-                current += 1
-                continue
-            try:
-                payload = json.loads(value)
-                is_legacy = isinstance(payload, dict) and payload.get("v") == 1
-                plaintext = codec.decrypt(
-                    value,
-                    context=name,
-                    allow_legacy=not name.startswith("credential."),
-                ).get_secret_value()
-            except (SecretDecryptError, TypeError, ValueError, json.JSONDecodeError):
-                undecryptable += 1
-                continue
-            if not dry_run:
-                row.value_json = json.dumps(
-                    codec.encrypt(plaintext, context=name),
-                    separators=(",", ":"),
-                    allow_nan=False,
-                )
-                await session.flush()
-            rekeyed += 1
-            if is_legacy:
-                legacy_upgraded += 1
+            counts["total"] += 1
+            counts[outcome] += 1
+            if outcome == "legacy_upgraded":
+                counts["rekeyed"] += 1
         if dry_run:
             await session.rollback()
         else:
             await session.commit()
     return RekeyReport(
-        total=total,
-        current=current,
-        rekeyed=rekeyed,
-        legacy_upgraded=legacy_upgraded,
-        undecryptable=undecryptable,
+        total=counts["total"],
+        current=counts["current"],
+        rekeyed=counts["rekeyed"],
+        legacy_upgraded=counts["legacy_upgraded"],
+        undecryptable=counts["undecryptable"],
     )
+
+
+async def _rekey_row(
+    session: AsyncSession,
+    row: RuntimeSettingRow,
+    codec: SecretCodec,
+    *,
+    dry_run: bool,
+) -> str | None:
+    """Rekey one secret row and name its ``RekeyReport`` bucket.
+
+    ``None`` means the row is not a live secret slot and is not counted. A
+    rewritten legacy envelope is ``legacy_upgraded`` (which also counts as
+    ``rekeyed``); any other rewrite is ``rekeyed``.
+    """
+
+    name = row.key[len(ENCRYPTED_SECRET_PREFIX) :]
+    try:
+        value = _decode_row(row)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(value, str):
+        return None
+    tombstone = await session.get(RuntimeSettingRow, TOMBSTONE_PREFIX + name)
+    if tombstone is not None and _decode_row(tombstone) is not None:
+        return None
+    try:
+        needs_rekey = codec.needs_rekey(value)
+    except SecretDecryptError:
+        return "undecryptable"
+    if not needs_rekey:
+        return "current"
+    try:
+        payload = json.loads(value)
+        is_legacy = isinstance(payload, dict) and payload.get("v") == 1
+        plaintext = codec.decrypt(
+            value,
+            context=name,
+            allow_legacy=not name.startswith("credential."),
+        ).get_secret_value()
+    except (SecretDecryptError, TypeError, ValueError, json.JSONDecodeError):
+        return "undecryptable"
+    if not dry_run:
+        row.value_json = json.dumps(
+            codec.encrypt(plaintext, context=name),
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        await session.flush()
+    return "legacy_upgraded" if is_legacy else "rekeyed"

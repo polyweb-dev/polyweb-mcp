@@ -69,6 +69,11 @@ function findKeys(data: VaultData | null, provider: string, pool?: ProjectPool):
     (!pool || item.id === data.pool?.credential_id))
 }
 
+function vaultErrorText(error: unknown): string {
+  return error instanceof ApiError && error.status === 404
+    ? "Keys and pools are not available yet" : "Cannot load Keys and pools"
+}
+
 function renderChooser({ props, vault, provider, setProvider, keys, item, setSelectedKey, setSelected }: {
   props: Props
   vault: ScopedResource<VaultData>
@@ -83,8 +88,7 @@ function renderChooser({ props, vault, provider, setProvider, keys, item, setSel
   const identity = providerIdentity(pool ? pool.provider_type : provider)
   return <Modal isOpen onClose={onClose} title={<ProviderDialogTitle providerId={identity.id} title={poolDialogTitle(pool ? "edit" : "capacity", identity.name)} />} maxWidth="lg">
     {vault.status === "loading" && <p role="status">Loading keys...</p>}
-    {vault.status === "error" && <p role="alert">{vault.error instanceof ApiError && vault.error.status === 404
-      ? "Keys and pools are not available yet" : "Cannot load Keys and pools"}</p>}
+    {vault.status === "error" && <p role="alert">{vaultErrorText(vault.error)}</p>}
     {vault.status === "ready" && renderCapacitySelection({ providers, pool, provider, setProvider, keys, item, setSelectedKey })}
     <FormActions><Button variant="outline" size="form" onClick={onClose}>Cancel</Button>
       {!pool && (item || keys.length === 0) && provider && <Button size="form" onClick={() => setSelected(true)}>Continue</Button>}
@@ -92,9 +96,14 @@ function renderChooser({ props, vault, provider, setProvider, keys, item, setSel
   </Modal>
 }
 
-function shouldOpenPoolDialog(item: VaultKey | undefined, props: Props, keys: VaultKey[], selected: boolean): boolean {
-  if (!item) return false
-  return selected || Boolean(props.pool) || (props.provider !== undefined && keys.length === 1)
+/** The key whose pool dialog opens directly, or undefined while the chooser shows. */
+function poolDialogItem(item: VaultKey | undefined, props: Props, keys: VaultKey[], selected: boolean): VaultKey | undefined {
+  if (!item) return undefined
+  return selected || Boolean(props.pool) || (props.provider !== undefined && keys.length === 1) ? item : undefined
+}
+
+function initialProvider(props: Props): string {
+  return props.provider ?? props.providers[0]?.providerType ?? ""
 }
 
 function shouldAddKey(props: Props, keys: VaultKey[], provider: string, selected: boolean): boolean {
@@ -106,8 +115,8 @@ function selectedItem(keys: VaultKey[], selectedKey: string): VaultKey | undefin
 }
 
 export function ProjectCapacityDialog(props: Props) {
-  const { projectId, projectName, providers, pool, onClose, onSaved } = props
-  const [provider, setProvider] = useState(props.provider ?? providers[0]?.providerType ?? "")
+  const { projectId, projectName, pool, onClose, onSaved } = props
+  const [provider, setProvider] = useState(() => initialProvider(props))
   const [selectedKey, setSelectedKey] = useState("")
   const [selected, setSelected] = useState(false)
   const vault = useScopedResource<VaultData>({
@@ -119,17 +128,17 @@ export function ProjectCapacityDialog(props: Props) {
   })
   const keys = findKeys(vault.status === "ready" ? vault.data : null, provider, pool)
   const item = selectedItem(keys, selectedKey)
-  const showPoolDialog = shouldOpenPoolDialog(item, props, keys, selected)
+  const poolItem = poolDialogItem(item, props, keys, selected)
   if (vault.status === "ready" && shouldAddKey(props, keys, provider, selected)) {
     return <AddCapacityDialog provider={provider}
       project={{ id: projectId, name: projectName, available_providers: [provider] }}
       projects={[{ id: projectId, name: projectName, available_providers: [provider] }]}
       onClose={onClose} onSaved={onSaved} />
   }
-  if (showPoolDialog && item && vault.status === "ready") {
-    return <AddCapacityDialog item={item} pool={vault.data.pool}
-      project={{ id: projectId, name: projectName, available_providers: [item.provider_type] }}
-      projects={[{ id: projectId, name: projectName, available_providers: [item.provider_type] }]}
+  if (poolItem && vault.status === "ready") {
+    return <AddCapacityDialog item={poolItem} pool={vault.data.pool}
+      project={{ id: projectId, name: projectName, available_providers: [poolItem.provider_type] }}
+      projects={[{ id: projectId, name: projectName, available_providers: [poolItem.provider_type] }]}
       onClose={onClose} onSaved={onSaved} />
   }
   return renderChooser({ props, vault, provider, setProvider, keys, item, setSelectedKey, setSelected })

@@ -19,8 +19,8 @@ enabled credentials.
 import asyncio
 import logging
 import time
-from collections.abc import AsyncGenerator, Sequence
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncGenerator, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
@@ -292,6 +292,73 @@ def create_app(
     owns_auth_service = auth_service is None
     accounts = auth_service or AuthService(get_settings(), repository=repository, database=database)
 
+    lifespan = _app_lifespan(
+        adapters=adapters,
+        repository=repository,
+        client=client,
+        routes=routes,
+        database=database,
+        owns_client=owns_client,
+        owns_repository=owns_repository,
+        owns_auth_service=owns_auth_service,
+    )
+
+    # The browser origin allowlist reaches the guard, the middleware, and the auth
+    # router through this composition only. An empty allowlist keeps the
+    # programmatic JSON pair and Bearer refresh contract for every client.
+    browser_origins = frozenset(get_settings().auth_browser_origins)
+    app = FastAPI(title="Polyweb", version="0.1.0", lifespan=lifespan)
+    app.state.repository = repository
+    app.state._routes = routes
+    app.state._client = client
+    app.state.secret_store = secret_store
+    app.state._uses_default_secret_store = secret_store is None
+    app.state._control_lock = asyncio.Lock()
+    app.state.limits = None
+    app.state.limits_sync = None
+    app.state._limits_task = None
+    app.state.execution = None
+    app.state.auth_service = accounts
+    app.state._owns_auth_service = owns_auth_service
+    app.state.auth_browser_origins = browser_origins
+    # Tracing starts disabled and is enabled by the lifespan once the trace
+    # database is known, so tests that never enter the lifespan stay no-op.
+    app.state.observability = NO_OP_OBSERVABILITY
+    _add_middleware(app, browser_origins)
+    register_auth_routes(app)
+    register_project_routes(app)
+    register_project_routing_routes(app)
+    register_api_key_routes(app)
+    register_settings_routes(app)
+    register_retention_routes(app)
+    register_project_credential_read_routes(app)
+    app.include_router(vault_keys_router)
+    app.include_router(vault_pools_router)
+    app.include_router(project_pools_router)
+    register_binding_routes(app)
+    register_control_routes(app)
+    register_limit_routes(app)
+    register_observability_routes(app)
+
+    _register_exception_handlers(app)
+    _register_operation_routes(app)
+    _register_monitoring_routes(app, routes)
+    return app
+
+
+def _app_lifespan(
+    *,
+    adapters: Sequence[ProviderAdapter] | None,
+    repository: SQLiteRepository | None,
+    client: httpx.AsyncClient | None,
+    routes: list[ProviderAdapter],
+    database: str | Path | None,
+    owns_client: bool,
+    owns_repository: bool,
+    owns_auth_service: bool,
+) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
+    """Build the app lifespan: open owned resources, compose, then tear down."""
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         repo: SQLiteRepository | None = app.state.repository
@@ -331,27 +398,12 @@ def create_app(
                 client,
             )
 
-    # The browser origin allowlist reaches the guard, the middleware, and the auth
-    # router through this composition only. An empty allowlist keeps the
-    # programmatic JSON pair and Bearer refresh contract for every client.
-    browser_origins = frozenset(get_settings().auth_browser_origins)
-    app = FastAPI(title="Polyweb", version="0.1.0", lifespan=lifespan)
-    app.state.repository = repository
-    app.state._routes = routes
-    app.state._client = client
-    app.state.secret_store = secret_store
-    app.state._uses_default_secret_store = secret_store is None
-    app.state._control_lock = asyncio.Lock()
-    app.state.limits = None
-    app.state.limits_sync = None
-    app.state._limits_task = None
-    app.state.execution = None
-    app.state.auth_service = accounts
-    app.state._owns_auth_service = owns_auth_service
-    app.state.auth_browser_origins = browser_origins
-    # Tracing starts disabled and is enabled by the lifespan once the trace
-    # database is known, so tests that never enter the lifespan stay no-op.
-    app.state.observability = NO_OP_OBSERVABILITY
+    return lifespan
+
+
+def _add_middleware(app: FastAPI, browser_origins: frozenset[str]) -> None:
+    """Install the trace, auth guard, and ingress-deadline middleware in order."""
+
     app.add_middleware(
         ProviderTraceMiddleware,
         runtime_getter=lambda: app.state.observability,
@@ -371,20 +423,10 @@ def create_app(
     # Added last, so arrival time is stamped before authentication and body
     # processing as well as before the handler's own deadline logic.
     app.add_middleware(IngressDeadlineMiddleware)
-    register_auth_routes(app)
-    register_project_routes(app)
-    register_project_routing_routes(app)
-    register_api_key_routes(app)
-    register_settings_routes(app)
-    register_retention_routes(app)
-    register_project_credential_read_routes(app)
-    app.include_router(vault_keys_router)
-    app.include_router(vault_pools_router)
-    app.include_router(project_pools_router)
-    register_binding_routes(app)
-    register_control_routes(app)
-    register_limit_routes(app)
-    register_observability_routes(app)
+
+
+def _register_exception_handlers(app: FastAPI) -> None:
+    """Map admission, queue, and authority refusals to their HTTP responses."""
 
     @app.exception_handler(LimitDeniedError)
     async def _limit_denied(_: Any, exc: LimitDeniedError) -> JSONResponse:
@@ -428,6 +470,10 @@ def create_app(
     # every other ProviderOperationError re-raises into the standard 500 flow.
     app.add_exception_handler(ProviderOperationError, _provider_operation_error)
 
+
+def _register_operation_routes(app: FastAPI) -> None:
+    """Register the project-scoped ``/search`` and ``/fetch`` operations."""
+
     async def search(request: SearchRequest, http_request: Request) -> SearchResponse:
         """Search through the project's best available provider or all concurrently."""
 
@@ -468,6 +514,10 @@ def create_app(
 
     app.post("/search", response_model=SearchResponse)(search)
     app.post("/fetch", response_model=FetchResponse)(fetch)
+
+
+def _register_monitoring_routes(app: FastAPI, routes: list[ProviderAdapter]) -> None:
+    """Register the public health probe and the control-reader snapshots."""
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -513,8 +563,6 @@ def create_app(
             ],
             generated_at=datetime.now(UTC),
         )
-
-    return app
 
 
 async def _search_route(

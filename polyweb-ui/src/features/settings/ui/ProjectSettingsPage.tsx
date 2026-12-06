@@ -11,6 +11,7 @@ import {
   SETTINGS_CONFLICT,
   useProjectSettingsController,
 } from "../model/useProjectSettingsController"
+import type { ProjectSettingsController } from "../model/useProjectSettingsController"
 import { VISIBLE_SECTIONS } from "../model/visibleSections"
 import { CopySettingsDialog } from "./CopySettingsDialog"
 import { SettingsSaveBar } from "./SettingsSaveBar"
@@ -18,6 +19,30 @@ import { SettingsSection } from "./SettingsSection"
 
 const READ_ONLY_NOTE = "Ask a project admin to change this"
 const NOTE_CLASS = "text-[13px] text-[var(--muted)]"
+
+/** The loaded sections, or the loading or failure note in their place. */
+function settingsBody(controller: ProjectSettingsController, canWrite: boolean) {
+  const { settings } = controller
+  return (
+    <>
+      {settings.status === "loading" && <p role="status" className={NOTE_CLASS}>Loading settings…</p>}
+      {settings.status === "error" && <p role="alert" className={NOTE_CLASS}>The settings could not be loaded.</p>}
+      {settings.status === "ready" && (
+        <div className="space-y-8 pb-20">
+          {VISIBLE_SECTIONS.map((section) => (
+            <SettingsSection
+              key={section}
+              section={section}
+              fields={settings.data.fields}
+              editable={canWrite}
+              controller={controller}
+            />
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
 
 /**
  * Settings of one project (`settings.read`, gated by the shell).
@@ -35,7 +60,6 @@ export function ProjectSettingsPage({ accountId }: { accountId: string }) {
   const canCopy = canWrite && hasPermission(access, PROJECT_PERMISSIONS.settingsCopy)
   const controller = useProjectSettingsController({ accountId, projectId })
   const [copying, setCopying] = useState(false)
-  const { settings } = controller
   const sources = useMemo(() => projects.filter((project) => project.id !== projectId), [projects, projectId])
   const copyTarget = useMemo(() => ({ projectId, onApplied: controller.replace }), [projectId, controller.replace])
 
@@ -64,21 +88,7 @@ export function ProjectSettingsPage({ accountId }: { accountId: string }) {
       {controller.message !== null && <p role="alert" className="text-[13px] text-[var(--status-danger)]">{controller.message}</p>}
       {controller.notice !== null && <p role="status" className="text-[13px] text-[var(--text)]">{controller.notice}</p>}
 
-      {settings.status === "loading" && <p role="status" className={NOTE_CLASS}>Loading settings…</p>}
-      {settings.status === "error" && <p role="alert" className={NOTE_CLASS}>The settings could not be loaded.</p>}
-      {settings.status === "ready" && (
-        <div className="space-y-8 pb-20">
-          {VISIBLE_SECTIONS.map((section) => (
-            <SettingsSection
-              key={section}
-              section={section}
-              fields={settings.data.fields}
-              editable={canWrite}
-              controller={controller}
-            />
-          ))}
-        </div>
-      )}
+      {settingsBody(controller, canWrite)}
 
       <SettingsSaveBar
         changeCount={controller.changeCount}

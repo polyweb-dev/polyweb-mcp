@@ -28,12 +28,20 @@ const FACTS = [
   { key: "enhanced", label: "Enhanced", format: booleanText },
 ] as const
 
+type FactKey = (typeof FACTS)[number]["key"]
+
+/** Zero PDF pages, and "not enhanced" on a trace without PDF pages, are noise. */
+function isQuietFact(key: FactKey, raw: unknown, pdfPages: unknown): boolean {
+  if (key === "pdf_pages") return raw === 0
+  if (key === "enhanced") return raw === false && !(typeof pdfPages === "number" && pdfPages > 0)
+  return false
+}
+
 export function traceAttributeFacts(events: readonly TraceEvent[]): TraceAttributeFact[] {
   const pdfPages = events.findLast((event) => count(event.attributes.pdf_pages) !== null)?.attributes.pdf_pages
   return FACTS.flatMap(({ key, label, format }) => {
     const event = events.findLast((candidate) => format(candidate.attributes[key]) !== null)
-    if (key === "pdf_pages" && event?.attributes[key] === 0) return []
-    if (key === "enhanced" && event?.attributes[key] === false && !(typeof pdfPages === "number" && pdfPages > 0)) return []
+    if (isQuietFact(key, event?.attributes[key], pdfPages)) return []
     const value = event === undefined ? null : format(event.attributes[key])
     return value === null ? [] : [{ label, value }]
   })

@@ -785,7 +785,6 @@ class TinyfishPlugin(ProviderPlugin):
 
     def error(self, kind: ErrorKind, context: ErrorContext) -> MockResponse:
         status = context.status
-        product = "Fetch" if context.operation == "fetch" else "Search"
         if kind is ErrorKind.AUTH_INVALID and context.missing_key:
             return _error(
                 status or 401, "MISSING_API_KEY", context.message or "X-API-Key header is required"
@@ -798,6 +797,14 @@ class TinyfishPlugin(ProviderPlugin):
             return self._rate_limited(context)
         if kind is ErrorKind.QUOTA_EXHAUSTED:
             return self._quota(context)
+        return self._service_error(kind, context)
+
+    @staticmethod
+    def _service_error(kind: ErrorKind, context: ErrorContext) -> MockResponse:
+        """Render the request, permission, and upstream failures, worded per product."""
+
+        status = context.status
+        product = "Fetch" if context.operation == "fetch" else "Search"
         if kind is ErrorKind.FORBIDDEN:
             message = (
                 "highlights is not enabled for this account"

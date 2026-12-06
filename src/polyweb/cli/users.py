@@ -179,60 +179,47 @@ def _prompt_password() -> SecretStr:
     return SecretStr(entered)
 
 
+# Fixed, secret-free messages per failure type, checked in order. ``None``
+# means the exception's own text is already safe to show.
+_REPORT_MESSAGES: tuple[tuple[type[BaseException], str | None], ...] = (
+    (DatabaseResetRequired, None),
+    (CliError, None),
+    (exceptions.UserAlreadyExists, "an account with this email address already exists"),
+    (AuthUserNotFound, "no account has this id"),
+    (
+        AuthLastSystemAdmin,
+        "cannot change: the installation would lose its last active system administrator",
+    ),
+    (ProjectNotFound, "no account has this id"),
+    (ProjectValidationError, None),
+    (ProjectStorageUnavailable, "the account database is unavailable"),
+    (ProjectServiceError, _OPERATION_ERROR),
+    (AuthServiceError, "the account database is unavailable"),
+)
+
+
 def _report(error: Exception) -> int:
     """Print one fixed, secret-free message for a failed operation."""
 
-    if isinstance(error, DatabaseResetRequired):
-        print(str(error), file=sys.stderr)
-        return 1
-    if isinstance(error, CliError):
-        print(str(error), file=sys.stderr)
-        return 1
-    if isinstance(error, exceptions.InvalidPasswordException):
-        print(error.reason, file=sys.stderr)
-        return 1
-    if isinstance(error, exceptions.UserAlreadyExists):
-        print("an account with this email address already exists", file=sys.stderr)
-        return 1
-    if isinstance(error, AuthUserNotFound):
-        print("no account has this id", file=sys.stderr)
-        return 1
     if isinstance(error, AuthRoleAssignmentFailed):
         print(f"Account: {error.user_id}")
         print("System role: none (the system_admin role was not applied)")
         return 1
-    if isinstance(error, AuthLastSystemAdmin):
-        print(
-            "cannot change: the installation would lose its last active system administrator",
-            file=sys.stderr,
-        )
-        return 1
-    if isinstance(error, ProjectConflict) and error.code == LAST_PROJECT_ADMIN:
-        print(
-            "cannot deactivate: a project would lose its last active administrator",
-            file=sys.stderr,
-        )
-        return 1
-    if isinstance(error, ProjectNotFound):
-        print("no account has this id", file=sys.stderr)
-        return 1
-    if isinstance(error, ProjectValidationError):
-        print(str(error), file=sys.stderr)
-        return 1
-    if isinstance(error, ProjectStorageUnavailable):
-        print("the account database is unavailable", file=sys.stderr)
-        return 1
-    if isinstance(error, ProjectServiceError):
-        print(_OPERATION_ERROR, file=sys.stderr)
-        return 1
-    if type(error) is AuthServiceError:
-        print(str(error), file=sys.stderr)
-        return 1
-    if isinstance(error, AuthServiceError):
-        print("the account database is unavailable", file=sys.stderr)
-        return 1
-    print(_OPERATION_ERROR, file=sys.stderr)
+    print(_report_message(error), file=sys.stderr)
     return 1
+
+
+def _report_message(error: Exception) -> str:
+    if isinstance(error, exceptions.InvalidPasswordException):
+        return str(error.reason)
+    if isinstance(error, ProjectConflict) and error.code == LAST_PROJECT_ADMIN:
+        return "cannot deactivate: a project would lose its last active administrator"
+    if type(error) is AuthServiceError:
+        return str(error)
+    for kind, message in _REPORT_MESSAGES:
+        if isinstance(error, kind):
+            return str(error) if message is None else message
+    return _OPERATION_ERROR
 
 
 def _secret_store(service: AuthService) -> EncryptedDbSecretStore | None:

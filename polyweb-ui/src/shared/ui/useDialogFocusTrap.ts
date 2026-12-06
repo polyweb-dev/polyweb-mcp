@@ -34,6 +34,11 @@ function entryTarget(container: HTMLElement): HTMLElement | null {
   return focusablesIn(container).find((element) => element.dataset.slot !== "dialog-close") ?? null
 }
 
+/** Escaped focus re-enters at the dialog's first body control, else the dialog itself. */
+function focusEntryOrContainer(container: HTMLElement): void {
+  (entryTarget(container) ?? container).focus()
+}
+
 /**
  * Wraps Tab at both ends of the dialog. The only way a background element is
  * the active one while the dialog is open is that focus escaped, and the
@@ -44,7 +49,7 @@ function wrapTab(container: HTMLElement, backwards: boolean): void {
   const active = document.activeElement
   const inside = active instanceof HTMLElement && container.contains(active)
   if (!inside) {
-    if (!backwards) (entryTarget(container) ?? container).focus()
+    if (!backwards) focusEntryOrContainer(container)
     return
   }
   const elements = focusablesIn(container)

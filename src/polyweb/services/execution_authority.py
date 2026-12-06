@@ -512,10 +512,9 @@ class _PoolQueue:
 
     async def _enqueue(self, policy: QueuePolicy) -> DispatchGrant:
         now = self._monotonic()
-        if self._closed:
-            raise ExecutionAuthorityUnavailable("the execution authority is stopped")
-        if policy.deadline is not None and now >= policy.deadline:
-            raise ExecutionQueueExpired("the execution request deadline expired before dispatch")
+        refusal = self._dispatch_refusal(policy, lambda: now)
+        if refusal is not None:
+            raise refusal
         self._expire_waiters(now)
         # Earlier eligible work keeps its scheduler turn even if this newcomer
         # arrives at the same instant. Staging is synchronous and owns real
@@ -529,25 +528,7 @@ class _PoolQueue:
             self._ring.append(policy.project_id)
             self._ring.sort()
         future: asyncio.Future[DispatchGrant] = asyncio.get_running_loop().create_future()
-        started = policy.admitted_at if policy.admitted_at is not None else now
-        wait_from = started
-        if policy.not_before is not None:
-            # A provider-mandated Retry-After is not queue contention: the
-            # wait bound starts when the retry becomes dispatchable, so a
-            # 90-second Retry-After is never expired by a 5-second default.
-            wait_from = max(started, policy.not_before)
-        timeout = self._wait_seconds(policy, wait_from)
-        expires_at = wait_from + timeout
-        if policy.deadline is not None:
-            # The wait may start at a retry's eligibility, but the logical
-            # request deadline is absolute: it always wins.
-            expires_at = min(expires_at, policy.deadline)
-        waiter = _Waiter(
-            policy=policy,
-            future=future,
-            enqueued=started,
-            expires_at=expires_at,
-        )
+        waiter = self._new_waiter(policy, future, now)
         state.pending.append(waiter)
         try:
             self._register_waiter(policy, state, waiter, now)
@@ -562,14 +543,53 @@ class _PoolQueue:
         except BaseException:
             self._discard(policy.project_id, waiter)
             raise
-        if self._closed:
+        # The clock is read again only once the authority is known to be open.
+        refusal = self._dispatch_refusal(policy, self._monotonic)
+        if refusal is not None:
             delivered.finish()
-            raise ExecutionAuthorityUnavailable("the execution authority is stopped")
-        if policy.deadline is not None and self._monotonic() >= policy.deadline:
-            delivered.finish()
-            raise ExecutionQueueExpired("the execution request deadline expired before dispatch")
+            raise refusal
         delivered._accepted = True
         return delivered
+
+    def _dispatch_refusal(
+        self, policy: QueuePolicy, clock: Callable[[], float]
+    ) -> ExecutionAuthorityUnavailable | ExecutionQueueExpired | None:
+        """Return why ``policy`` may not dispatch now, or ``None`` when it may.
+
+        A stopped authority wins over an expired deadline, and ``clock`` is
+        read only when the deadline must be compared.
+        """
+
+        if self._closed:
+            return ExecutionAuthorityUnavailable("the execution authority is stopped")
+        if policy.deadline is not None and clock() >= policy.deadline:
+            return ExecutionQueueExpired("the execution request deadline expired before dispatch")
+        return None
+
+    def _new_waiter(
+        self, policy: QueuePolicy, future: asyncio.Future[DispatchGrant], now: float
+    ) -> _Waiter:
+        """Return the pending entry for ``policy`` with its absolute wait bound."""
+
+        started = policy.admitted_at if policy.admitted_at is not None else now
+        wait_from = started
+        if policy.not_before is not None:
+            # A provider-mandated Retry-After is not queue contention: the
+            # wait bound starts when the retry becomes dispatchable, so a
+            # 90-second Retry-After is never expired by a 5-second default.
+            wait_from = max(started, policy.not_before)
+        timeout = self._wait_seconds(policy, wait_from)
+        expires_at = wait_from + timeout
+        if policy.deadline is not None:
+            # The wait may start at a retry's eligibility, but the logical
+            # request deadline is absolute: it always wins.
+            expires_at = min(expires_at, policy.deadline)
+        return _Waiter(
+            policy=policy,
+            future=future,
+            enqueued=started,
+            expires_at=expires_at,
+        )
 
     def _register_waiter(
         self,
@@ -689,21 +709,7 @@ class _PoolQueue:
                 self._expire_waiters(now)
                 if not self._has_pending():
                     return
-                staged = self._stage_next(now)
-                if staged is None:
-                    # A concurrency-blocked sibling must not starve an eligible
-                    # project forever. After a bounded no-progress interval,
-                    # let the eligible project use a partial quantum; the
-                    # blocked project keeps its own bounded deficit for when it
-                    # returns.
-                    loop_now = asyncio.get_running_loop().time()
-                    if self._no_progress_since is None:
-                        self._no_progress_since = loop_now
-                    elif loop_now - self._no_progress_since >= 0.05:
-                        staged = self._stage_next(now, force_progress=True)
-                        self._no_progress_since = None
-                else:
-                    self._no_progress_since = None
+                staged = self._stage_with_progress(now)
                 if staged is None:
                     await self._wait_for_change(now)
                     continue
@@ -712,26 +718,55 @@ class _PoolQueue:
             if staged.waiter.future.done():
                 # The waiter was canceled between staging and delivery: the
                 # reserved capacity must return exactly once.
-                if self._staged is staged:
-                    self._staged = None
+                self._clear_staged(staged)
                 staged.dispatch.started.set()
                 staged.dispatch.finish()
                 continue
-            # Deliver asynchronously on the scheduler's turn. Admission has
-            # already reserved the actual grant; this step only hands it to
-            # the waiting request and then preserves start order.
-            staged.waiter.future.set_result(staged.dispatch)
-            while not self._closed and not staged.dispatch.started.is_set():
-                try:
-                    await asyncio.wait_for(staged.dispatch.started.wait(), timeout=0.1)
-                except TimeoutError:
-                    # Housekeeping may run, but the staged owner remains the
-                    # pool's start barrier until it starts or is released. A
-                    # timeout never lets a successor bypass it.
-                    self._expire_waiters(self._monotonic())
-                    self._budget.refresh()
-            if self._staged is staged:
-                self._staged = None
+            await self._deliver_staged(staged)
+            self._clear_staged(staged)
+
+    def _stage_with_progress(self, now: float) -> _Grant | None:
+        """Stage the next grant, forcing progress after a bounded stall."""
+
+        staged = self._stage_next(now)
+        if staged is not None:
+            self._no_progress_since = None
+            return staged
+        # A concurrency-blocked sibling must not starve an eligible project
+        # forever. After a bounded no-progress interval, let the eligible
+        # project use a partial quantum; the blocked project keeps its own
+        # bounded deficit for when it returns.
+        loop_now = asyncio.get_running_loop().time()
+        if self._no_progress_since is None:
+            self._no_progress_since = loop_now
+            return None
+        if loop_now - self._no_progress_since >= 0.05:
+            staged = self._stage_next(now, force_progress=True)
+            self._no_progress_since = None
+        return staged
+
+    async def _deliver_staged(self, staged: _Grant) -> None:
+        """Hand ``staged`` to its waiter and hold the pool's start order until it starts."""
+
+        # Deliver asynchronously on the scheduler's turn. Admission has
+        # already reserved the actual grant; this step only hands it to
+        # the waiting request and then preserves start order.
+        staged.waiter.future.set_result(staged.dispatch)
+        while not self._closed and not staged.dispatch.started.is_set():
+            try:
+                await asyncio.wait_for(staged.dispatch.started.wait(), timeout=0.1)
+            except TimeoutError:
+                # Housekeeping may run, but the staged owner remains the
+                # pool's start barrier until it starts or is released. A
+                # timeout never lets a successor bypass it.
+                self._expire_waiters(self._monotonic())
+                self._budget.refresh()
+
+    def _clear_staged(self, staged: _Grant) -> None:
+        """Drop ``staged`` as the pool's staged grant if it still holds that slot."""
+
+        if self._staged is staged:
+            self._staged = None
 
     def _expire_waiters(self, now: float) -> None:
         """Expire queued work on the injected monotonic clock, before any send."""

@@ -1007,6 +1007,35 @@ def register_admin_pages(router: APIRouter, access: AdminAccess) -> None:
         return access.remember(page, token)
 
 
+_Decision = Literal["approve", "deny", "expire"]
+_DECIDED: Final[dict[_Decision, str]] = {
+    "approve": "approved",
+    "deny": "denied",
+    "expire": "expired",
+}
+
+
+async def _decide(
+    account: ParallelAccount, access: AdminAccess, request: Request, decision: _Decision
+) -> Any:
+    """Apply one device-code decision; answer JSON callers with the grant, forms with a page."""
+
+    data = await _decision_body(request)
+    code = str(data.get("user_code", "")).strip()
+    if not code:
+        raise ValueError("user_code is required")
+    raw_account = data.get("account_id")
+    account_id = str(raw_account) if raw_account else None
+    grant = account.decide(code, decision, account_id)
+    if "json" in request.headers.get("content-type", ""):
+        return grant.model_dump(mode="json", exclude={"device_code"})
+    message = f"Code <strong>{html.escape(grant.user_code)}</strong> {_DECIDED[decision]}."
+    token = await access.form_token(request)
+    page = HTMLResponse(_page(access, message, "", remembered=True))
+    access.remember(page, token)
+    return page
+
+
 def register_admin_routes(router: APIRouter, store: MockStore, access: AdminAccess) -> None:
     """Add ``/_mock/parallel/...``: OAuth state, decisions, and balance facts."""
 
@@ -1020,34 +1049,17 @@ def register_admin_routes(router: APIRouter, store: MockStore, access: AdminAcce
     async def oauth_settings(request: Request) -> dict[str, Any]:
         return account.update_settings(**await _decision_body(request)).model_dump(mode="json")
 
-    async def decide(request: Request, decision: Literal["approve", "deny", "expire"]) -> Any:
-        data = await _decision_body(request)
-        code = str(data.get("user_code", "")).strip()
-        if not code:
-            raise ValueError("user_code is required")
-        raw_account = data.get("account_id")
-        account_id = str(raw_account) if raw_account else None
-        grant = account.decide(code, decision, account_id)
-        if "json" in request.headers.get("content-type", ""):
-            return grant.model_dump(mode="json", exclude={"device_code"})
-        verb = {"approve": "approved", "deny": "denied", "expire": "expired"}[decision]
-        message = f"Code <strong>{html.escape(grant.user_code)}</strong> {verb}."
-        token = await access.form_token(request)
-        page = HTMLResponse(_page(access, message, "", remembered=True))
-        access.remember(page, token)
-        return page
-
     @router.post("/parallel/oauth/approve")
     async def approve(request: Request) -> Any:
-        return await decide(request, "approve")
+        return await _decide(account, access, request, "approve")
 
     @router.post("/parallel/oauth/deny")
     async def deny(request: Request) -> Any:
-        return await decide(request, "deny")
+        return await _decide(account, access, request, "deny")
 
     @router.post("/parallel/oauth/expire")
     async def expire(request: Request) -> Any:
-        return await decide(request, "expire")
+        return await _decide(account, access, request, "expire")
 
     @router.post("/parallel/oauth/revoke-sessions")
     async def revoke_sessions() -> dict[str, int]:

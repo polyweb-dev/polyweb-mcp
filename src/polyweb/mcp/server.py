@@ -35,7 +35,7 @@ from polyweb.adapters.registry import (
 from polyweb.adapters.registry import (
     close_adapters,
 )
-from polyweb.configuration.config import get_settings
+from polyweb.configuration.config import Settings, get_settings
 from polyweb.infrastructure.encrypted_store import (
     EncryptedDbSecretStore,
     load_secret_codec,
@@ -682,6 +682,170 @@ def _inline_schema_refs(schema: dict[str, Any]) -> dict[str, Any]:
     return cast(dict[str, Any], expand(schema))
 
 
+def _local_execution(
+    repository: SQLiteRepository | None,
+    encrypted_store: AsyncSecretStore | None,
+    *,
+    host_locally: bool,
+) -> ExecutionService | None:
+    """The in-process execution authority, when this server hosts one.
+
+    The encrypted runtime store is built eagerly, so a store-backed execution
+    service can also be eager: session-enter only builds the limit services
+    (no polling task) and the trace runtime.
+    """
+    if (
+        isinstance(repository, SQLiteRepository)
+        and isinstance(encrypted_store, EncryptedDbSecretStore)
+        and host_locally
+    ):
+        return ExecutionService(
+            repository=repository,
+            secret_store=encrypted_store,
+            host_authority=True,
+        )
+    return None
+
+
+def _execution_forwarder(
+    authority_url: str | None, settings: Settings
+) -> ExecutionForwarder | None:
+    """A forwarder to the API-hosted execution authority, when one is configured."""
+    if not authority_url:
+        return None
+    return ExecutionForwarder(
+        authority_url,
+        timeout_seconds=settings.execution_forward_timeout_seconds,
+    )
+
+
+class _SessionLifecycle:
+    """Refcounted per-session lifespan for one MCP server's shared resources.
+
+    The tools read shared resources through the state cells. A server that
+    owns its adapters starts with none: every refcount 0→1 transition builds a
+    fresh generation (HTTP client, adapters, repository) into the cells and
+    every 1→0 transition detaches exactly that generation for teardown, so
+    sequential sessions — and sessions entering during a still-running
+    teardown — never inherit closed or stale resources.
+
+    Streamable-HTTP MCP runs one lifespan per concurrent session, so the
+    owned resources are refcounted (serialized by a lock): the first enter
+    builds the generation and the last exit tears it down. An injected
+    composition refcounts its limit service the same way: like the REST app
+    with injected adapters and a repository, the first enter seeds the limit
+    catalog and builds the limit and on-demand sync services, with no polling
+    task, and the last exit stops them. Quota state is restored per adapter
+    when the execution service builds it (ExecutionService._lease_adapter).
+    """
+
+    def __init__(
+        self,
+        state: _ServerState,
+        *,
+        owns_client: bool,
+        owns_repository: bool,
+        repository: SQLiteRepository | None,
+        routes: list[ProviderAdapter] | None,
+        database: str | Path | None,
+    ) -> None:
+        self._state = state
+        self._owns_client = owns_client
+        self._owns_repository = owns_repository
+        self._repository = repository
+        self._routes = routes
+        self._database = database
+        self._lock = asyncio.Lock()
+        self._refcount = 0
+
+    @asynccontextmanager
+    async def lifespan(self, server: FastMCP) -> AsyncGenerator[None, None]:
+        del server
+        await self._enter()
+        try:
+            yield
+        finally:
+            await self._exit()
+
+    async def _enter(self) -> None:
+        # Concurrent enters serialize here; a failed build propagates without
+        # incrementing, so the cells stay empty.
+        async with self._lock:
+            if self._refcount == 0:
+                await self._build()
+            self._refcount += 1
+
+    async def _build(self) -> None:
+        state = self._state
+        if self._owns_client:
+            await _build_generation(
+                state, database=self._database, owns_repository=self._owns_repository
+            )
+        else:
+            await _start_injected_limits(state, self._routes or [])
+        if state["forwarder"] is None:
+            authority_url = get_settings().execution_authority_url
+            if authority_url:
+                state["forwarder"] = ExecutionForwarder(
+                    authority_url,
+                    timeout_seconds=get_settings().execution_forward_timeout_seconds,
+                )
+
+    async def _exit(self) -> None:
+        state = self._state
+        limit_stop: asyncio.Event | None = None
+        limit_task: asyncio.Task[None] | None = None
+        retiring_execution: ExecutionService | None = None
+        retiring_forwarder: ExecutionForwarder | None = None
+        async with self._lock:
+            self._refcount -= 1
+            last_exit = self._refcount == 0
+            if last_exit and not self._owns_client:
+                # Detach the limit cells under the lock, so a session that
+                # enters while the old task is still stopping starts a
+                # fresh limit generation the old stop cannot wipe.
+                limit_stop, limit_task = _take_limit_cells(state)
+                retiring_execution = state["execution"]
+                state["execution"] = None
+            if last_exit:
+                retiring_forwarder = state["forwarder"]
+                state["forwarder"] = None
+        if self._owns_client:
+            # Teardown happens outside the lock, exactly once, on the
+            # last exit: intermediate exits keep everything usable, and
+            # detaching under the lock lets a session that enters during
+            # a delayed teardown build its own fresh generation.
+            if last_exit:
+                await _detach_generation(state, owns_repository=self._owns_repository)
+        else:
+            if last_exit:
+                await self._stop_injected(limit_stop, limit_task, retiring_execution)
+            # The injected repository stays open for its owner, so the
+            # runtime is flushed (never closed) and queued API key
+            # bookkeeping is drained at each session exit.
+            await flush_traces(state["observability"])
+            await DEFAULT_USE_RECORDER.drain()
+        if retiring_forwarder is not None:
+            await retiring_forwarder.aclose()
+
+    async def _stop_injected(
+        self,
+        limit_stop: asyncio.Event | None,
+        limit_task: asyncio.Task[None] | None,
+        retiring_execution: ExecutionService | None,
+    ) -> None:
+        # Mirrors the REST shutdown: the limit services stop, the caches
+        # clear, then the adapters close.
+        await _stop_limits_task(limit_stop, limit_task)
+        if retiring_execution is not None:
+            await retiring_execution.aclose()
+        if self._state["execution"] is None:
+            routes = self._routes or []
+            clear_quota_poll_cache(self._repository, routes)
+            clear_config_cache(self._repository)
+            await close_adapters(routes, None)
+
+
 def create_server(
     adapters: Sequence[ProviderAdapter] | None = None,
     repository: SQLiteRepository | None = None,
@@ -706,15 +870,8 @@ def create_server(
     # Same ownership rule as the REST app: only a fully self-constructed server
     # owns (opens and closes) its telemetry repository.
     owns_repository = repository is None and adapters is None
-    # The tools read shared resources through these cells. A server that owns
-    # its adapters starts with none: every refcount 0→1 transition builds a
-    # fresh generation (HTTP client, adapters, repository) into the cells and
-    # every 1→0 transition detaches exactly that generation for teardown, so
-    # sequential sessions — and sessions entering during a still-running
-    # teardown — never inherit closed or stale resources.
-    # The encrypted runtime store is built eagerly, so a store-backed execution
-    # service can also be eager: session-enter only builds the limit services
-    # (no polling task) and the trace runtime.
+    # The tools read shared resources through the state cells; see
+    # _SessionLifecycle for how sessions build and retire them.
     encrypted_store: AsyncSecretStore | None = (
         _encrypted_store(repository) if isinstance(repository, SQLiteRepository) else None
     )
@@ -731,26 +888,12 @@ def create_server(
         or repository is not None
         or database is not None
     )
-    execution: ExecutionService | None = (
-        ExecutionService(
-            repository=repository,
-            secret_store=encrypted_store,
-            host_authority=True,
-        )
-        if isinstance(repository, SQLiteRepository)
-        and isinstance(encrypted_store, EncryptedDbSecretStore)
-        and authority_url is None
-        and standalone_authority
-        else None
+    execution = _local_execution(
+        repository,
+        encrypted_store,
+        host_locally=authority_url is None and standalone_authority,
     )
-    forwarder = (
-        ExecutionForwarder(
-            authority_url,
-            timeout_seconds=settings.execution_forward_timeout_seconds,
-        )
-        if authority_url
-        else None
-    )
+    forwarder = _execution_forwarder(authority_url, settings)
     state: _ServerState = {
         "repository": repository,
         "client": None,
@@ -769,87 +912,18 @@ def create_server(
         if owns_client
         else build_observability(get_settings(), database=_trace_database(repository, database)),
     }
-    # Streamable-HTTP MCP runs one lifespan per concurrent session, so the
-    # owned resources are refcounted (serialized by a lock): the first enter
-    # builds the generation and the last exit tears it down. An injected
-    # composition refcounts its limit service the same way: like the REST app
-    # with injected adapters and a repository, the first enter seeds the limit
-    # catalog and builds the limit and on-demand sync services, with no polling
-    # task, and the last exit stops them. Quota state is restored per adapter
-    # when the execution service builds it (ExecutionService._lease_adapter).
-    lock = asyncio.Lock()
-    refcount = 0
-
-    @asynccontextmanager
-    async def lifespan(server: FastMCP) -> AsyncGenerator[None, None]:
-        nonlocal refcount
-        # Concurrent enters serialize here; a failed build propagates without
-        # incrementing, so the cells stay empty.
-        async with lock:
-            if refcount == 0:
-                if owns_client:
-                    await _build_generation(
-                        state, database=database, owns_repository=owns_repository
-                    )
-                else:
-                    await _start_injected_limits(state, routes or [])
-                if state["forwarder"] is None:
-                    authority_url = get_settings().execution_authority_url
-                    if authority_url:
-                        state["forwarder"] = ExecutionForwarder(
-                            authority_url,
-                            timeout_seconds=get_settings().execution_forward_timeout_seconds,
-                        )
-            refcount += 1
-        try:
-            yield
-        finally:
-            limit_stop: asyncio.Event | None = None
-            limit_task: asyncio.Task[None] | None = None
-            retiring_execution: ExecutionService | None = None
-            retiring_forwarder: ExecutionForwarder | None = None
-            async with lock:
-                refcount -= 1
-                last_exit = refcount == 0
-                if last_exit and not owns_client:
-                    # Detach the limit cells under the lock, so a session that
-                    # enters while the old task is still stopping starts a
-                    # fresh limit generation the old stop cannot wipe.
-                    limit_stop, limit_task = _take_limit_cells(state)
-                    retiring_execution = state["execution"]
-                    state["execution"] = None
-                if last_exit:
-                    retiring_forwarder = state["forwarder"]
-                    state["forwarder"] = None
-            if owns_client:
-                # Teardown happens outside the lock, exactly once, on the
-                # last exit: intermediate exits keep everything usable, and
-                # detaching under the lock lets a session that enters during
-                # a delayed teardown build its own fresh generation.
-                if last_exit:
-                    await _detach_generation(state, owns_repository=owns_repository)
-            else:
-                if last_exit:
-                    # Mirrors the REST shutdown: the limit services stop, the
-                    # caches clear, then the adapters close.
-                    await _stop_limits_task(limit_stop, limit_task)
-                    if retiring_execution is not None:
-                        await retiring_execution.aclose()
-                    if state["execution"] is None:
-                        clear_quota_poll_cache(repository, routes or [])
-                        clear_config_cache(repository)
-                        await close_adapters(routes or [], None)
-                # The injected repository stays open for its owner, so the
-                # runtime is flushed (never closed) and queued API key
-                # bookkeeping is drained at each session exit.
-                await flush_traces(state["observability"])
-                await DEFAULT_USE_RECORDER.drain()
-            if retiring_forwarder is not None:
-                await retiring_forwarder.aclose()
+    lifecycle = _SessionLifecycle(
+        state,
+        owns_client=owns_client,
+        owns_repository=owns_repository,
+        repository=repository,
+        routes=routes,
+        database=database,
+    )
 
     server = FastMCP(
         "polyweb",
-        lifespan=lifespan,
+        lifespan=lifecycle.lifespan,
         stateless_http=stateless_http,
     )
 

@@ -128,11 +128,12 @@ function rows<T>(value: unknown, decode: (row: unknown) => T | null): T[] {
 /** Decode the plan part of a copy preview or result. */
 export function decodeCopyPlan(payload: unknown): CopyPlan {
   const record = asRecord(payload)
-  const mode = record === null ? null : readEnum(record, "mode", COPY_MODES)
-  const source = record === null ? null : readInt(record, "source_revision")
-  const target = record === null ? null : readInt(record, "target_revision")
-  const system = record === null ? null : readInt(record, "system_revision")
-  if (record === null || mode === null || source === null || target === null || system === null) {
+  if (record === null) throw new Error("settings copy plan could not be read")
+  const mode = readEnum(record, "mode", COPY_MODES)
+  const source = readInt(record, "source_revision")
+  const target = readInt(record, "target_revision")
+  const system = readInt(record, "system_revision")
+  if (mode === null || source === null || target === null || system === null) {
     throw new Error("settings copy plan could not be read")
   }
   return {

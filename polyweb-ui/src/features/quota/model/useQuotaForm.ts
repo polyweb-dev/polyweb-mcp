@@ -36,19 +36,22 @@ export interface QuotaFormCallbacks {
   onClose: () => void
 }
 
+/** A saved current usage becomes the displayed remaining balance in balance mode. */
+function shownUsage(allowance: string, used: string, amountMode: ManualAmountMode): string {
+  return amountMode === "balance" ? (subtractDecimal(allowance, used) ?? used) : used
+}
+
 function toFields(
   defaults: ManualQuotaDefaults | null | undefined,
   amountMode: ManualAmountMode
 ): ManualQuotaFields {
   const allowance = defaults?.allowance ?? ""
   const used = defaults?.used ?? ""
-  // A saved current usage becomes the displayed remaining balance.
-  const shown = amountMode === "balance" ? (subtractDecimal(allowance, used) ?? used) : used
   return {
     billingStart: defaults?.billingStart ?? "",
     billingEnd: defaults?.billingEnd ?? "",
     allowance,
-    used: shown,
+    used: shownUsage(allowance, used, amountMode),
   }
 }
 

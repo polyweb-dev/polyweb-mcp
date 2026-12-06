@@ -39,13 +39,13 @@ WorkerPerms == Permutations(Workers)
 
 VARIABLES
     now,                       \* Monotonic clock tick 0..MAX_TIME
-    \* --- _CircuitBreaker state (infrastructure/resilience.py:434-439) ---
+    \* --- _CircuitBreaker state (infrastructure/resilience.py:448-453) ---
     cbState,                   \* "closed" | "open" | "half_open"
     cbFailures,                \* _failures
     cbOpenedAt,                \* _opened_at (-1 when None)
     cbProbeInFlight,           \* _probe_in_flight
     cbGen,                     \* _generation
-    \* --- Per-worker ResilientRunner.run state (infrastructure/resilience.py:608-620) ---
+    \* --- Per-worker ResilientRunner.run state (infrastructure/resilience.py:647-658) ---
     wPhase,                    \* "idle" | "running" | "finished_pending_release"
     wCalls,                    \* Number of calls started by worker (0..MAX_CALLS)
     wHoldsProbe,               \* probe.holds_probe (NOT cleared by finish() in real code!)
@@ -107,7 +107,7 @@ ActiveProbes ==
 \* Circuit Breaker Actions (src/polyweb/infrastructure/resilience.py)
 \* ---------------------------------------------------------------------------
 
-\* _CircuitBreaker.begin when closed (resilience.py:443-456)
+\* _CircuitBreaker.begin when closed (resilience.py:457-470)
 BreakerBeginClosed(w) ==
     /\ wPhase[w] = "idle"
     /\ wCalls[w] < MAX_CALLS
@@ -122,7 +122,7 @@ BreakerBeginClosed(w) ==
                    rlDeniedAfterReset>>
 
 \* _CircuitBreaker.begin when open and cooldown elapsed -> half_open + claim probe
-\* (resilience.py:445-455)
+\* (resilience.py:459-469)
 BreakerBeginOpenToHalfOpen(w) ==
     /\ wPhase[w] = "idle"
     /\ wCalls[w] < MAX_CALLS
@@ -142,7 +142,7 @@ BreakerBeginOpenToHalfOpen(w) ==
                    rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset>>
 
 \* _CircuitBreaker.begin when already half_open and _probe_in_flight is FALSE
-\* (resilience.py:451-455)
+\* (resilience.py:465-469)
 BreakerBeginHalfOpen(w) ==
     /\ wPhase[w] = "idle"
     /\ wCalls[w] < MAX_CALLS
@@ -158,7 +158,7 @@ BreakerBeginHalfOpen(w) ==
                    rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset>>
 
 \* _CircuitBreaker.finish(probe, success=TRUE, retryable=TRUE)
-\* (resilience.py:458-473, 518-522, 705)
+\* (resilience.py:472-487, 532-536, 754)
 \* REAL CODE NOTE:
 \*   1. `if probe.holds_probe: self._probe_in_flight = False` runs BEFORE generation check!
 \*   2. `probe.holds_probe` is NOT cleared, so `finally: breaker.release(probe)` runs again!
@@ -180,7 +180,7 @@ BreakerFinishSuccess(w) ==
                    rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset>>
 
 \* _CircuitBreaker.finish(probe, success=FALSE, retryable=TRUE)
-\* (resilience.py:458-480, 524-528, 718)
+\* (resilience.py:472-493, 538-542, 702)
 BreakerFinishRetryableFail(w) ==
     /\ wPhase[w] = "running"
     /\ cbProbeInFlight' = IF wHoldsProbe[w] THEN FALSE ELSE cbProbeInFlight
@@ -214,8 +214,8 @@ BreakerFinishRetryableFail(w) ==
                    rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset>>
 
 \* ResilientRunner.run finally -> _CircuitBreaker.release(probe)
-\* (resilience.py:618-619, 481-485)
-\* REAL CODE BUG (resilience.py:483-485):
+\* (resilience.py:657-658, 495-499)
+\* REAL CODE BUG (resilience.py:497-499):
 \*   async with self._lock:
 \*       if probe.holds_probe:
 \*           self._probe_in_flight = False
@@ -247,7 +247,7 @@ RecordVendor429Cooldown ==
                    rlDeniedAfterReset>>
 
 \* RateLimitService.admit -> _check_window -> _window_capacity (rate_limits.py:338, 394-408)
-\* AND LimitRepository._native_rate_denial (limit_repository.py:3578-3612).
+\* AND LimitRepository._native_rate_denial (limit_repository.py:2501-2535).
 \* REAL CODE BUG: Never checks `observation.reset_at <= now`!
 \* Computes available = _floored(observation.remaining - used) = 0 forever even after reset_at!
 RateLimitAdmitCheck ==
@@ -304,7 +304,7 @@ BoundedFailuresWhenClosed ==
 OpenCircuitStateConsistent ==
     cbState = "open" => (cbOpenedAt # -1 /\ cbFailures = 0)
 
-\* INV-4 (REAL BUG FOUND in src/polyweb/infrastructure/resilience.py:468-471, 481-485, 619!):
+\* INV-4 (REAL BUG FOUND in src/polyweb/infrastructure/resilience.py:482-485, 495-499, 658!):
 \* Half-open circuit must permit at most ONE concurrent probe in flight (no thundering herd).
 \* Because finish() does not clear probe.holds_probe and finally: release(probe) clears
 \* _probe_in_flight without checking probe.generation == _generation, a finished probe's
@@ -312,7 +312,7 @@ OpenCircuitStateConsistent ==
 HalfOpenAtMostOneProbe ==
     ActiveProbes <= 1
 
-\* INV-5 (REAL BUG FOUND in rate_limits.py:394-408 & limit_repository.py:3578-3612!):
+\* INV-5 (REAL BUG FOUND in rate_limits.py:394-408 & limit_repository.py:2501-2535!):
 \* A scoped vendor 429 cooldown must stop denying requests once now >= reset_at.
 \* Because neither _window_capacity nor _native_rate_denial checks reset_at <= now,
 \* remaining=0 persists permanently and bricks the credential/pool forever.

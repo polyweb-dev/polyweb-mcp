@@ -21,6 +21,15 @@ function creditWord(amount: string | null): string {
 /** The URL batch of one Tavily extract price. */
 const EXTRACT_BATCH_URLS = "5"
 
+/** The shown basic and advanced (double) amounts of one native batch price. */
+function batchAmounts(batchRaw: string): { batch: string; advanced: string } | null {
+  const batch = formatTavilyPopoverAmount(batchRaw, "native")
+  const advancedRaw = multiplyDecimal(batchRaw, "2")
+  const advanced = advancedRaw === null ? null : formatTavilyPopoverAmount(advancedRaw, "native")
+  if (batch === null || advanced === null) return null
+  return { batch, advanced }
+}
+
 /**
  * The native Tavily Credits cost of one Tavily operation.
  *
@@ -40,14 +49,12 @@ export function nativeCostFact(
   const isSearch = operation === "search"
   const batchRaw = isSearch ? nativeCost : multiplyDecimal(nativeCost, EXTRACT_BATCH_URLS)
   if (batchRaw === null) return null
-  const batch = formatTavilyPopoverAmount(batchRaw, "native")
-  const advancedBatchRaw = multiplyDecimal(batchRaw, "2")
-  const advancedBatch = advancedBatchRaw === null ? null : formatTavilyPopoverAmount(advancedBatchRaw, "native")
-  if (batch === null || advancedBatch === null) return null
+  const amounts = batchAmounts(batchRaw)
+  if (amounts === null) return null
   return {
     label: operationLabel(operation) + " cost",
-    value: creditWord(batch) + (isSearch ? "" : " per " + EXTRACT_BATCH_URLS + " URLs"),
-    note: "(advanced: " + creditWord(advancedBatch) + ")",
+    value: creditWord(amounts.batch) + (isSearch ? "" : " per " + EXTRACT_BATCH_URLS + " URLs"),
+    note: "(advanced: " + creditWord(amounts.advanced) + ")",
   }
 }
 

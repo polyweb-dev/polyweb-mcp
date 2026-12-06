@@ -67,20 +67,29 @@ function operationEnabled(props: ProviderOrderRowProps): boolean {
   return props.poolOperations?.includes(props.operation) ?? false
 }
 
+function rowClassName(dragging: boolean | undefined, target: boolean): string {
+  const state = dragging ? "relative bg-[var(--raised)] shadow-lg" : target ? "shadow-[inset_0_2px_0_var(--signal)]" : ""
+  return `h-[46px] ${state}`
+}
+
+function healthCell(provider: ProviderTypeView | undefined) {
+  return <td><HealthStatus health={provider?.healthStatus ?? null} checkedAt={provider?.healthCheckedAt ?? null} /></td>
+}
+
 export function ProviderOrderRow(props: ProviderOrderRowProps) {
   const { item, operation, index, count, canConfigure, pending, target, dragging } = props
   const opLabel = operation === "search" ? "Search" : "Fetch"
   const enabled = operationEnabled(props)
   return (
     <tr data-provider={item.provider} onDragOver={props.ranked ? props.onDragOver : undefined} onDrop={props.ranked ? props.onDrop : undefined}
-      className={`h-[46px] ${dragging ? "relative bg-[var(--raised)] shadow-lg" : target ? "shadow-[inset_0_2px_0_var(--signal)]" : ""}`}>
+      className={rowClassName(dragging, target)}>
       <td>{props.ranked ? <ReorderHandle label={item.name} rank={index + 1} count={count} canEdit={canConfigure}
         pending={pending} onMove={props.onMove} onDragStart={props.onDragStart} onDragEnd={props.onDragEnd} />
         : <span aria-label="Not in dispatch order" className="text-[var(--muted)]">—</span>}</td>
       {providerCell(props, enabled, opLabel)}
       <td>{poolCell(props)}</td>
       <td className="tabular-nums text-[var(--muted)]">{providerCallCost(props.provider, operation, item.keyless)}</td>
-      <td><HealthStatus health={props.provider?.healthStatus ?? null} checkedAt={props.provider?.healthCheckedAt ?? null} /></td>
+      {healthCell(props.provider)}
       {props.showOperation !== false && <td>{operationCell(props, enabled, opLabel)}</td>}
       <td className="fs-cell-actions">{props.menu}</td>
     </tr>

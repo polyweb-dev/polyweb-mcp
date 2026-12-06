@@ -50,7 +50,7 @@ VARIABLES
     grantStatus,            \* "disconnected" | "pending" | "connected" | "refresh_failed"
     tokenGen,               \* credential_oauth_grants.token_generation
     accessExpiresAt,        \* credential_oauth_grants.access_expires_at (0 when unset)
-    \* --- RuntimeSettingRow oauth.poll:<cred>:<gen> (credential_oauth.py:451-464) ---
+    \* --- RuntimeSettingRow oauth.poll:<cred>:<gen> (credential_oauth.py:461-474) ---
     lastPollAt,             \* -1 if unset, else tick of last claimed poll
     \* --- Vendor RFC 8628 single-use device code state ---
     vendorCodeConsumed,     \* TRUE once vendor exchanged current device code for tokens
@@ -123,7 +123,7 @@ Init ==
 \* ---------------------------------------------------------------------------
 
 \* CredentialOAuthService.start -> begin_connect
-\* (credential_oauth.py:246-307, 771-776; oauth_grants.py:267-325)
+\* (credential_oauth.py:255-316, 781-786; oauth_grants.py:267-325)
 \* Allowed from disconnected, pending, or refresh_failed (only connected is rejected).
 StartFlow ==
     /\ grantStatus = "disconnected"
@@ -139,7 +139,7 @@ StartFlow ==
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
                    expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
 
-\* CredentialOAuthService._claim_poll (credential_oauth.py:441-465)
+\* CredentialOAuthService._claim_poll (credential_oauth.py:451-474)
 \* Enforces poll interval via RuntimeSettingRow, then releases transaction before vendor HTTP I/O.
 ClaimPoll(p) ==
     /\ pollPhase[p] = "idle"
@@ -176,7 +176,7 @@ VendorRejectConsumedPoll(p) ==
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
                    expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
 
-\* CredentialOAuthService._end_flow (credential_oauth.py:338, 593-626; oauth_grants.py:404-447)
+\* CredentialOAuthService._end_flow (credential_oauth.py:347, 603-636; oauth_grants.py:404-447)
 \* Disconnects the grant if token_generation still matches pollGen[p].
 PollEndFlow(p) ==
     /\ pollPhase[p] = "got_expired"
@@ -195,14 +195,14 @@ PollEndFlow(p) ==
                    expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
 
 \* CredentialOAuthService._complete -> _store_tokens -> record_tokens
-\* (credential_oauth.py:518-591; oauth_grants.py:327-369)
+\* (credential_oauth.py:528-601; oauth_grants.py:327-369)
 \* Rechecks initiator_allowed and CAS on expected_token_generation /\ status != disconnected.
 \* If CAS fails because a concurrent poll ended the flow, revokes freshly approved tokens!
 PollComplete(p) ==
     /\ pollPhase[p] = "got_tokens"
     /\ tokenGen < MAX_GEN
     /\ IF ~initiatorPermitted
-       THEN \* Refused by initiator_allowed fence (credential_oauth.py:531-532) -> _end_flow
+       THEN \* Refused by initiator_allowed fence (credential_oauth.py:541-542) -> _end_flow
             /\ IF grantStatus # "disconnected" /\ tokenGen = pollGen[p]
                THEN /\ grantStatus' = "disconnected"
                     /\ tokenGen' = tokenGen + 1
@@ -216,7 +216,7 @@ PollComplete(p) ==
                  /\ tokenGen' = tokenGen + 1
                  /\ accessExpiresAt' = now + 1
                  /\ approvedFlowKilled' = approvedFlowKilled
-            ELSE \* CAS failed (FLOW_SUPERSEDED): revokes valid tokens! (credential_oauth.py:548)
+            ELSE \* CAS failed (FLOW_SUPERSEDED): revokes valid tokens! (credential_oauth.py:558)
                  /\ grantStatus' = grantStatus
                  /\ tokenGen' = tokenGen
                  /\ accessExpiresAt' = accessExpiresAt
@@ -229,7 +229,7 @@ PollComplete(p) ==
                    rfPhase, rfGen, disconnectedByPoll, genRegressed, resurrectedDisconnected,
                    resurrectedRefreshFail, expiredTokenServed, revokedInitiatorConn>>
 
-\* oauth_flow_guard.end_unauthorized_oauth_flows (oauth_flow_guard.py:122-240)
+\* oauth_flow_guard.end_unauthorized_oauth_flows (oauth_flow_guard.py:122-289)
 \* Revokes initiator permission and atomically ends any pending flow at its token generation.
 RevokeInitiatorPermission ==
     /\ initiatorPermitted
@@ -249,7 +249,7 @@ RevokeInitiatorPermission ==
 \* Concurrent Refresh & Disconnect Actions
 \* ---------------------------------------------------------------------------
 
-\* CredentialOAuthService.refresh read phase (credential_oauth.py:377-396)
+\* CredentialOAuthService.refresh read phase (credential_oauth.py:386-390, 428-445)
 RefreshRead(rf) ==
     /\ rfPhase[rf] = "idle"
     /\ grantStatus = "connected"
@@ -280,7 +280,7 @@ RefreshVendorInvalidGrant(rf) ==
                    expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
 
 \* CredentialOAuthService._mark_refresh_failed -> oauth_grants.mark_refresh_failed
-\* (credential_oauth.py:639-654; oauth_grants.py:371-402)
+\* (credential_oauth.py:649-664; oauth_grants.py:371-402)
 \* REAL CODE: sets status = 'refresh_failed' and tombstones token_generation slots,
 \* WITHOUT incrementing token_generation!
 RefreshMarkFailed(rf) ==
@@ -295,7 +295,7 @@ RefreshMarkFailed(rf) ==
                    expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
 
 \* CredentialOAuthService.refresh store phase -> _store_tokens -> record_tokens
-\* (credential_oauth.py:411-435, 554-591; oauth_grants.py:327-369)
+\* (credential_oauth.py:404-426, 564-601; oauth_grants.py:327-369)
 \* REAL CODE (oauth_grants.py:352-353):
 \*   WHERE token_generation == expected_token_generation AND status != 'disconnected'
 \* Because mark_refresh_failed did NOT bump token_generation, status = 'refresh_failed'
@@ -320,7 +320,7 @@ RefreshStoreTokens(rf) ==
                    approvedFlowKilled>>
 
 \* CredentialOAuthService.disconnect -> oauth_grants.disconnect
-\* (credential_oauth.py:343-367; oauth_grants.py:404-447)
+\* (credential_oauth.py:352-376; oauth_grants.py:404-447)
 Disconnect ==
     /\ grantStatus # "disconnected"
     /\ tokenGen < MAX_GEN
@@ -400,7 +400,7 @@ RevokedInitiatorCannotConnect ==
 RefreshFailedNeverResurrected ==
     ~resurrectedRefreshFail
 
-\* INV-6 (REAL BUG FOUND in credential_oauth.py:309-341, 441-465, 593-626!):
+\* INV-6 (REAL BUG FOUND in credential_oauth.py:318-350, 451-474, 603-636!):
 \* A user-approved device flow whose vendor token exchange succeeded must not be
 \* disconnected and have its fresh tokens revoked by a concurrent poll racing on the
 \* same single-use RFC 8628 device code.

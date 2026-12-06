@@ -42,10 +42,14 @@ export function ProjectsProvider({
     retainOnRefreshError: true,
   })
 
+  // `reload` is the hook's own stable callback (it changes only with the
+  // scope), so depending on it alone keeps `reloadProjects` referentially
+  // stable across polls instead of re-creating it on every load-state change.
+  const { reload } = resource
   const reloadProjects = useCallback(async (): Promise<Project[] | null> => {
-    const snapshot = await resource.reload()
+    const snapshot = await reload()
     return snapshot?.list ?? null
-  }, [resource.reload])
+  }, [reload])
 
   const value = useMemo<ProjectsContextValue>(() => {
     const base = { accountId, reloadProjects }

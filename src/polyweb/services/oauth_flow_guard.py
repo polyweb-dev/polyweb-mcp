@@ -151,6 +151,42 @@ async def end_unauthorized_oauth_flows(
 
     if project_id is not None and system_only:
         raise ValueError("choose a project scope or the system scope, not both")
+    pending = await _pending_in_scope(
+        session, account_id=account_id, project_id=project_id, system_only=system_only
+    )
+    ended = 0
+    for item in pending:
+        if credential_id is not None and item.grant.credential_id != credential_id:
+            continue
+        if item.owner_user_id is not None:
+            should_end = await _vault_flow_unauthorized(
+                session, secret_store, item, item.owner_user_id, initiator_ids=initiator_ids
+            )
+        else:
+            should_end = await _owned_flow_unauthorized(
+                session,
+                authorization,
+                secret_store,
+                item,
+                account_id=account_id,
+                initiator_ids=initiator_ids,
+            )
+        if should_end and await _end(
+            session, item, actor_id=actor_id, account_id=account_id, now=now
+        ):
+            ended += 1
+    return ended
+
+
+async def _pending_in_scope(
+    session: AsyncSession,
+    *,
+    account_id: UUID,
+    project_id: UUID | None,
+    system_only: bool,
+) -> list[PendingOAuthGrant]:
+    """List the account's pending flows in the requested owner scope."""
+
     grants = CredentialOAuthGrantRepository(session)
     if project_id is not None:
         pending = await grants.list_pending_for_owner(
@@ -159,46 +195,59 @@ async def end_unauthorized_oauth_flows(
             owner_project_id=project_id,
         )
         pending.extend(await grants.list_pending_for_vaults(account_id=account_id))
-    elif system_only:
-        pending = await grants.list_pending_for_owner(
+        return pending
+    if system_only:
+        return await grants.list_pending_for_owner(
             account_id=account_id, owner_scope=CredentialOwnerScope.SYSTEM, owner_project_id=None
         )
-    else:
-        pending = await grants.list_pending_for_account(account_id=account_id)
-    ended = 0
-    for item in pending:
-        if credential_id is not None and item.grant.credential_id != credential_id:
-            continue
-        if item.owner_user_id is not None:
-            if initiator_ids is not None and item.owner_user_id not in initiator_ids:
-                continue
-            owner_allowed = await ProjectRepository(session).user_can_use_vault(item.owner_user_id)
-            if owner_allowed and secret_store is None:
-                continue
-            initiator = await _initiator(session, secret_store, item)
-            if owner_allowed and initiator is not None and initiator.user_id == item.owner_user_id:
-                continue
-            if await _end(session, item, actor_id=actor_id, account_id=account_id, now=now):
-                ended += 1
-            continue
-        initiator = await _initiator(session, secret_store, item)
-        if (
-            initiator is not None
-            and initiator_ids is not None
-            and initiator.user_id not in initiator_ids
-        ):
-            continue
-        if initiator is not None and await initiator_allowed(
-            session,
-            authorization,
-            initiator,
-            project_id=item.owner_project_id,
-            account_id=account_id,
-        ):
-            continue
-        if await _end(session, item, actor_id=actor_id, account_id=account_id, now=now):
-            ended += 1
-    return ended
+    return await grants.list_pending_for_account(account_id=account_id)
+
+
+async def _vault_flow_unauthorized(
+    session: AsyncSession,
+    secret_store: EncryptedDbSecretStore | None,
+    item: PendingOAuthGrant,
+    owner_user_id: UUID,
+    *,
+    initiator_ids: frozenset[UUID] | None,
+) -> bool:
+    """Return whether a vault flow must end: its owner lost access or did not start it."""
+
+    if initiator_ids is not None and owner_user_id not in initiator_ids:
+        return False
+    owner_allowed = await ProjectRepository(session).user_can_use_vault(owner_user_id)
+    if owner_allowed and secret_store is None:
+        return False
+    initiator = await _initiator(session, secret_store, item)
+    return not (owner_allowed and initiator is not None and initiator.user_id == owner_user_id)
+
+
+async def _owned_flow_unauthorized(
+    session: AsyncSession,
+    authorization: ScopedAuthorizationService,
+    secret_store: EncryptedDbSecretStore | None,
+    item: PendingOAuthGrant,
+    *,
+    account_id: UUID,
+    initiator_ids: frozenset[UUID] | None,
+) -> bool:
+    """Return whether a system or project flow's initiator lost permission.
+
+    An unreadable initiator fails closed: the flow ends.
+    """
+
+    initiator = await _initiator(session, secret_store, item)
+    if initiator is None:
+        return True
+    if initiator_ids is not None and initiator.user_id not in initiator_ids:
+        return False
+    return not await initiator_allowed(
+        session,
+        authorization,
+        initiator,
+        project_id=item.owner_project_id,
+        account_id=account_id,
+    )
 
 
 async def _initiator(

@@ -47,6 +47,27 @@ function providerDisplayName(
   return catalogNameOf(providerId) ?? providerId
 }
 
+/** The reported provider waterfall, or the single answering provider when none was sent. */
+function mapWaterfall(
+  waterfall: BackendSearchResponse["waterfall"],
+  fallback: ProviderWaterfallItem,
+  catalogNameOf: (id: string) => string | undefined
+): ProviderWaterfallItem[] {
+  if (!waterfall || waterfall.length === 0) return [fallback]
+  return waterfall.map((item) => {
+    const itemUiId = toUiId(item.provider)
+    return {
+      providerId: itemUiId,
+      providerName: providerDisplayName(itemUiId, catalogNameOf),
+      latencyMs: item.latency_ms,
+      status: item.status,
+      resultsCount: item.results_count,
+      costCredits: item.cost_credits ?? 0,
+      ...(item.error ? { error: item.error } : {}),
+    }
+  })
+}
+
 export function mapSearchResponse(
   wire: BackendSearchResponse,
   options: {
@@ -79,30 +100,18 @@ export function mapSearchResponse(
   })
   const providerName = providerDisplayName(providerId, options.catalogNameOf)
 
-  const waterfall: ProviderWaterfallItem[] =
-    wire.waterfall && wire.waterfall.length > 0
-      ? wire.waterfall.map((item) => {
-          const itemUiId = toUiId(item.provider)
-          return {
-            providerId: itemUiId,
-            providerName: providerDisplayName(itemUiId, options.catalogNameOf),
-            latencyMs: item.latency_ms,
-            status: item.status,
-            resultsCount: item.results_count,
-            costCredits: item.cost_credits ?? 0,
-            ...(item.error ? { error: item.error } : {}),
-          }
-        })
-      : [
-          {
-            providerId,
-            providerName,
-            latencyMs: latency,
-            status: "success",
-            resultsCount: results.length,
-            costCredits: cost,
-          },
-        ]
+  const waterfall = mapWaterfall(
+    wire.waterfall,
+    {
+      providerId,
+      providerName,
+      latencyMs: latency,
+      status: "success",
+      resultsCount: results.length,
+      costCredits: cost,
+    },
+    options.catalogNameOf
+  )
 
   return {
     query: wire.query,

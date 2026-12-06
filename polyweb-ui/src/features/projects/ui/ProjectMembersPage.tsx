@@ -1,13 +1,20 @@
 import { useContext, useState } from "react"
 import { getProviderOwner, hasPermission, useProjectScope } from "@/domains/projects"
-import type { ProjectMember } from "@/domains/projects"
+import type { ProjectMember, ProviderOwner } from "@/domains/projects"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
+import type { ScopedResourceState } from "@/shared/lib/useScopedResource"
 import { NotificationsContext } from "@/shared/notifications/context"
 import { PageHeader } from "@/shared/ui/PageHeader"
 import { isEmailFieldMessage, useProjectMembersController } from "../model/useProjectMembersController"
 import { MembersBody } from "./MembersBody"
 import { MembersDialogs } from "./MembersDialogs"
 import { MembersOwnershipControls } from "./MembersOwnershipControls"
+
+/** Owner id: undefined while unknown, null when the project has no provider owner. */
+function ownerIdOf(owner: ScopedResourceState<ProviderOwner | null>): string | null | undefined {
+  if (owner.status !== "ready") return undefined
+  return owner.data?.user_id ?? null
+}
 
 /**
  * Membership administration of one project.
@@ -31,7 +38,7 @@ export function ProjectMembersPage({ accountId }: { accountId: string }) {
   const projectName = project?.name ?? "this project"
   const pageMessage =
     controller.message !== null && !isEmailFieldMessage(controller.message) ? controller.message : null
-  const ownerId = owner.status === "ready" ? owner.data?.user_id ?? null : undefined
+  const ownerId = ownerIdOf(owner)
   const saved = (message: string) => {
     void owner.reload()
     void controller.members.reload()

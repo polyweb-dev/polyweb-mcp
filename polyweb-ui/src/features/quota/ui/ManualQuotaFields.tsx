@@ -76,6 +76,12 @@ function modeField(
   )
 }
 
+/** The amount field label: what is left in balance mode, else what was used. */
+function usageLabel(amountMode: ManualAmountMode, nativeCredits: boolean, unit: string): string {
+  if (amountMode !== "balance") return "Current usage (" + unit + ")"
+  return nativeCredits ? "Credits left" : "Balance remaining (" + unit + ")"
+}
+
 /** Billing window form section: the provider, the credit mode, the dates, and the amounts. */
 export function ManualQuotaFields({
   providerId,
@@ -131,11 +137,7 @@ export function ManualQuotaFields({
       <NumericField
         id={"manual-quota-usage-" + providerId}
         testId="manual-quota-usage"
-        label={
-          amountMode === "balance"
-            ? nativeCredits ? "Credits left" : "Balance remaining (" + unit + ")"
-            : "Current usage (" + unit + ")"
-        }
+        label={usageLabel(amountMode, nativeCredits, unit)}
         error={fieldErrors.used}
         hint={preview === null ? null : <span data-testid="manual-quota-preview" aria-live="polite" className="tnum">{formatPercent1dp(preview)}% remaining</span>}
         disabled={pending}

@@ -3,7 +3,7 @@
   MUTATION CHECK for CircuitBreakerRateLimit.
 
   Deliberately removes the cooldown guard `if now < self._opened_at + self._cooldown: raise CircuitOpenError`
-  in _CircuitBreaker.begin (src/polyweb/infrastructure/resilience.py:447-448).
+  in _CircuitBreaker.begin (src/polyweb/infrastructure/resilience.py:461-462).
 
   Expected TLC result: MUST FAIL on invariant `OpenCircuitRejectsDuringCooldown` (proving TLC
   catches requests slipping past an open circuit before cooldown elapses).

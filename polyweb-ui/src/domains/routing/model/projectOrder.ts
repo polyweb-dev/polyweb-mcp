@@ -27,12 +27,18 @@ function invalid(): never {
   throw new Error("Invalid provider order response.")
 }
 
+/** A call cost is null or a non-empty, finite, non-negative decimal string or number. */
+function isCallCost(cost: unknown): cost is string | number | null {
+  if (cost === null) return true
+  if (typeof cost !== "string" && typeof cost !== "number") return false
+  return cost !== "" && Number.isFinite(Number(cost)) && Number(cost) >= 0
+}
+
 function decodeProvider(value: unknown): OrderProvider {
   const row = asRecord(value)
   if (!row || typeof row.provider !== "string" || typeof row.name !== "string") return invalid()
   const cost = row.call_cost_usd
-  if (cost !== null && typeof cost !== "string" && typeof cost !== "number") return invalid()
-  if (cost !== null && (cost === "" || !Number.isFinite(Number(cost)) || Number(cost) < 0)) return invalid()
+  if (!isCallCost(cost)) return invalid()
   return { provider: row.provider, name: row.name, callCostUsd: cost, keyless: row.keyless === true }
 }
 

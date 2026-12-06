@@ -7,11 +7,13 @@
 
 ## Covered Code
 
-- `src/polyweb/services/execution.py`: `_single` (lines 2109–2192), `_AttemptSeam._dispatch_current` (lines 2982–3028), `_reserve_current` (lines 3036–3052), `_reserve_budget` (lines 3054–3104), `_record_dispatch` (lines 3143–3158), `release` (lines 3160–3169), `_BudgetReservation._settle_pool_price` (lines 2760–2770)
-- `src/polyweb/services/execution_authority.py`: `DispatchGrant.finish` (lines 95–108), `_PoolQueue._next_grant` (lines 785–847), `_PoolQueue.complete` (lines 1014–1020), `ExecutionAuthority.ensure_borrowed` (lines 1202–1253), `ExecutionAuthority.record_dispatch` (lines 1364–1410)
+- `src/polyweb/services/execution.py`: `_single` (lines 1528–1592), `_AttemptSeam._dispatch_current` (lines 2322–2368), `_reserve_current` (lines 2376–2392), `_reserve_budget` (lines 2394–2444), `_record_dispatch` (lines 2483–2498), `release` (lines 2500–2508), `_failover_leg` (lines 2583–2593)
+- `src/polyweb/services/execution_capacity.py`: `_BudgetReservation._settle_pool_price` (lines 254–264)
+- `src/polyweb/services/execution_authority.py`: `DispatchGrant.finish` (lines 95–108), `_PoolQueue._next_grant` (lines 820–882), `_PoolQueue.complete` (lines 1049–1055), `ExecutionAuthority.ensure_borrowed` (lines 1237–1287), `ExecutionAuthority.record_dispatch` (lines 1399–1444)
 - `src/polyweb/persistence/execution_authority.py`: `ExecutionAuthorityRepository.acquire` (lines 257–388), `record_dispatch` (lines 521–570)
 - `src/polyweb/services/pool_budget.py`: `reserve_with_window` (lines 97–143), `release` (lines 153–170), `settle_actual` (lines 78–94)
-- `src/polyweb/persistence/limit_repository.py`: `reserve_attempt` (lines 1103–1203), `finalize` (lines 949–1010), `release` (lines 1012–1060), `_native_funds_denial` (lines 3631–3664)
+- `src/polyweb/persistence/limit_repository.py`: `reserve_attempt` (lines 837–937), `finalize` (lines 683–744), `release` (lines 746–794), `_native_funds_denial` (lines 2554–2587)
+- `src/polyweb/persistence/limit_strict.py`: `_open_reserved_count` (lines 584–634)
 - `src/polyweb/services/monitoring.py`: `_CapacityCharger.finalize`, `_release_unsent`, `_resolve` (lines 664–759)
 
 ## Statechart
@@ -46,10 +48,10 @@ stateDiagram-v2
 
 ## Real Bug Found (TLC Shortest Counterexample)
 
-### Bug 1: Native Funds Lease-Expiry Overspend Race (`src/polyweb/persistence/limit_repository.py:3654`)
+### Bug 1: Native Funds Lease-Expiry Overspend Race (`src/polyweb/persistence/limit_repository.py:2577`)
 
 - **Rule broken:** `NativeFundsCapRespected`
-- **Root cause:** In `_native_funds_denial` (`limit_repository.py:3649-3662`), active native reservations are filtered with `LimitAdmissionRow.expires_at > _timestamp(admission.created_at)`. Unlike `_open_reserved_count` (`limit_repository.py:2414-2417`), which explicitly retains unsettled rows past expiry, `_native_funds_denial` drops any still-in-flight `reserved` row once `DEFAULT_ATTEMPT_LEASE_SECONDS` (300s) elapses. Meanwhile `LimitRepository.finalize` (`limit_repository.py:958-959`) checks only `row.state == "reserved"` and debits the pool even after `expires_at`.
+- **Root cause:** In `_native_funds_denial` (`limit_repository.py:2572-2585`), active native reservations are filtered with `LimitAdmissionRow.expires_at > _timestamp(admission.created_at)`. Unlike `_open_reserved_count` (`limit_strict.py:584-634`), which explicitly retains unsettled rows past expiry, `_native_funds_denial` drops any still-in-flight `reserved` row once `DEFAULT_ATTEMPT_LEASE_SECONDS` (300s) elapses. Meanwhile `LimitRepository.finalize` (`limit_repository.py:693`) checks only `row.state == "reserved"` and debits the pool even after `expires_at`.
 - **Shortest TLC counterexample (12 states):**
   1. Initial state: `nativeRemaining = 1`, `poolSpent = 0`, `now = 0`.
   2. `r2` acquires fair-queue grant (`AcquireGrant`), reserves 1 native credit (`ReserveNativeOk`, `admExpiresAt[r2] = 1`), reserves pool budget (`ReservePoolBudgetOk`), and records dispatch (`RecordDispatchOk` — slow vendor call in flight).

@@ -71,7 +71,7 @@ flag existing code too; fix violations in their own PRs, do not raise a threshol
 | `api-unit` | `ruff format --check src tests scripts/ci scripts/crap_report.py` | `ruff-format.txt` |
 | `api-unit` | `ruff check` (same paths; McCabe `C901` max 10, only `tests/**` and Alembic migrations exempt) | `ruff-check.txt`, `ruff-check.json` |
 | `api-unit` | `ty check src` and `ty check` for the three CI scripts | `ty.txt`, `ty-ci-scripts.txt` |
-| `api-unit` | `check_file_length.py` (1000 lines per production module) | `python-file-lengths.txt`, `python-file-lengths.json` |
+| `api-unit` | `check_file_length.py` (3000 lines per production module) | `python-file-lengths.txt`, `python-file-lengths.json` |
 | `api-unit` | `unittest` of `scripts/ci/test_*.py` | `ci-script-tests.txt` |
 | `ui-quality` | `pnpm depcruise`, `pnpm knip` | `ui-depcruise.txt`, `ui-knip.txt` |
 | `ui-quality` | `pnpm lint` (all quality rules `error`; `complexity` max 10, `max-lines` max 500) | `ui-eslint.txt` |

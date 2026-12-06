@@ -45,8 +45,14 @@ function nativeText(value: string, unit: string): string {
   return groupDigits(value) + " " + nativeUnitLabel(unit)
 }
 
+/** The native balance of one side; a grant records none. */
+function nativeBalance(event: LimitAuditEvent, side: "old" | "new"): string | null {
+  if (event.reason === "grant") return null
+  return side === "old" ? event.old_native : event.new_native
+}
+
 function balanceText(event: LimitAuditEvent, side: "old" | "new", profile: UsdConversionProfile | null, nativeUnit: string | null): string {
-  const native = event.reason === "grant" ? null : side === "old" ? event.old_native : event.new_native
+  const native = nativeBalance(event, side)
   const unit = nativeUnitText(event, nativeUnit)
   if (native !== null && unit !== null) return nativeText(native, unit)
   const amount = side === "old" ? event.old_usd : event.new_usd
@@ -80,15 +86,24 @@ function changeText(event: LimitAuditEvent, nativeUnit: string | null): string {
   return event.debit_usd === null ? "Not recorded" : "−" + usdFromLedger(event.debit_usd)
 }
 
+/** Loading, failure, and empty notices above the history table. */
+function historyNotices(loading: boolean, error: string | null, empty: boolean): ReactNode {
+  return (
+    <>
+      {loading && empty && <p className="text-[12px] text-[var(--muted)]" role="status">Loading history…</p>}
+      {error !== null && <p role="alert" className="rounded border border-[var(--status-danger)]/40 bg-[var(--surface)] p-2.5 text-[12px] text-[var(--status-danger)]">{error}</p>}
+      {!loading && error === null && empty && <p className="text-[12px] text-[var(--muted)]">No balance change recorded yet</p>}
+    </>
+  )
+}
+
 export function LimitHistory({ providerName, events, loading, error, hasMore, onLoadMore, profile, nativeUnit = null }: LimitHistoryProps): ReactNode {
   const [now] = useState(Date.now)
   const rows = newestFirst(events)
   const hasChanges = events.some((event) => event.debit_usd !== null || event.native_debit !== null)
   return (
     <section aria-label={"Recorded changes for " + providerName} className="space-y-2">
-      {loading && events.length === 0 && <p className="text-[12px] text-[var(--muted)]" role="status">Loading history…</p>}
-      {error !== null && <p role="alert" className="rounded border border-[var(--status-danger)]/40 bg-[var(--surface)] p-2.5 text-[12px] text-[var(--status-danger)]">{error}</p>}
-      {!loading && error === null && events.length === 0 && <p className="text-[12px] text-[var(--muted)]">No balance change recorded yet</p>}
+      {historyNotices(loading, error, events.length === 0)}
       {events.length > 0 && (
         <Table aria-label={"Balance history for " + providerName} className="text-[12px]">
           <TableHeader><TableRow>

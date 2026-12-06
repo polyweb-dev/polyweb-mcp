@@ -7,13 +7,12 @@ exact text, so a fractional credit-unit value survives a restart unchanged.
 """
 
 import asyncio
-import json
 import math
 import sqlite3
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
@@ -28,17 +27,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql.elements import ColumnElement
 
 from polyweb.models.budget_period import BudgetPeriod, window_bounds
-from polyweb.models.contracts import ProviderError, UnitKind
 from polyweb.models.observability import ActorType
 from polyweb.models.provider_limits import (
-    DEFAULT_ATTEMPT_LEASE_SECONDS,
-    LOCAL_RATE_DENIAL_CODE,
     AuthMode,
-    BudgetBlock,
     Confidence,
     CRDGrantsSummary,
     CRDGrantUpdate,
-    CRDPriceProfile,
     CRDUsageTotal,
     LimitAdmission,
     LimitAuditEvent,
@@ -47,26 +41,49 @@ from polyweb.models.provider_limits import (
     LimitHistoryPage,
     LimitHistoryQuery,
     LimitOperation,
-    LimitRecordNotFound,
     LimitRecordUpdate,
     LimitStoreUnavailable,
     LimitVersionConflict,
     NativePool,
     NativeUsageSnapshot,
     ProviderLimitRecord,
-    RateBlock,
     RateObservation,
     RateProgressView,
-    RateReservation,
     RateUnit,
     RateWindowName,
     SyncClaim,
     SyncResult,
-    TierBalance,
     local_funds_denial,
     local_rate_denial,
 )
 from polyweb.persistence.credentials import ProviderCredentialRow
+from polyweb.persistence.limit_ledger import (
+    _WINDOW_SECONDS,
+    _admission_values,
+    _apply_pool_debit,
+    _attribution_values,
+    _debited,
+    _decimal,
+    _event_from_row,
+    _insert_attempt_units,
+    _insert_event,
+    _insert_rate_attempt,
+    _instant,
+    _load_reservations,
+    _optional_uuid,
+    _pool_from_row,
+    _pool_remaining,
+    _pool_values,
+    _preserve_known_values,
+    _record_from_row,
+    _record_values,
+    _require_actor,
+    _require_record_row,
+    _text,
+    _update_values,
+    _write_pool,
+)
+from polyweb.persistence.limit_ledger import _decode_detail as _decode_detail
 from polyweb.persistence.limit_rows import (
     CRDGrantRow,
     LimitAdmissionRow,
@@ -77,15 +94,30 @@ from polyweb.persistence.limit_rows import (
     RateAttemptRow,
     RateWindowObservationRow,
 )
+from polyweb.persistence.limit_strict import (
+    AttemptReservation,
+    StrictAttemptSpec,
+    StrictReservation,
+    _native_payload,
+    _open_reserved_count,
+    _rails_replay_matches,
+    _replay_conflict_denial,
+    _strict_admission,
+    _strict_attribution,
+    _strict_concurrency_denial,
+    _strict_payload_json,
+    _strict_provider_label,
+    _strict_replay,
+    _strict_replay_denial,
+    _strict_reservation_time,
+    _strict_spec_payload,
+    _strict_spec_payload_of,
+    _validate_strict_spec,
+)
+from polyweb.persistence.limit_strict import StrictWindowSpec as StrictWindowSpec
 from polyweb.persistence.pools import CredentialPoolLinkRow
 from polyweb.persistence.storage import _timestamp
 
-_WINDOW_SECONDS: dict[RateWindowName, int] = {
-    RateWindowName.SECOND: 1,
-    RateWindowName.MINUTE: 60,
-    RateWindowName.HOUR: 3600,
-    RateWindowName.DAY: 86400,
-}
 _SLOW_WINDOWS: tuple[str, ...] = ("1h", "1d")
 _SUCCESS_REASON = "local_success"
 _FAILURE_REASON = "local_failure"
@@ -117,216 +149,6 @@ async def _begin_capacity_transaction(session: AsyncSession) -> None:
             await asyncio.sleep(0.01 * 2**retry)
 
 
-@dataclass(frozen=True)
-class StrictWindowSpec:
-    """One declared strict window the reservation must satisfy.
-
-    The bucket is a pool- or project-scoped unit counter (``project:``,
-    ``pool:`` prefix in the bucket id) and ``limit_units`` is a numeric,
-    nonnegative strict ceiling; a reservation unit of ``1`` is one provider
-    attempt.
-    """
-
-    bucket_id: str
-    window_seconds: int
-    limit_units: int
-
-
-@dataclass(frozen=True)
-class StrictAttemptSpec:
-    """Precomputed strict reservation of one attempt against pool and project windows.
-
-    The execution service derives every field from durable binding, pool,
-    allocation, and constraint rows before asking the store; this object
-    carries no trust: the repository rechecks every window inside its
-    ``BEGIN IMMEDIATE`` transaction. ``actor_type``/``actor_id`` name the
-    verified principal that owns the attempt; the strict payload and the
-    settled capacity rows persist them alongside project, credential, binding,
-    pool, and request attribution.
-    """
-
-    project_id: UUID
-    credential_id: UUID
-    binding_id: UUID
-    pool_id: UUID | None = None
-    request_id: str | None = None
-    windows: tuple[StrictWindowSpec, ...] = ()
-    pool_max_concurrency: int | None = None
-    project_max_concurrency: int | None = None
-    units_per_attempt: Decimal = Decimal("1")
-    lease_seconds: int = DEFAULT_ATTEMPT_LEASE_SECONDS
-    actor_type: ActorType | None = None
-    actor_id: UUID | None = None
-
-
-@dataclass(frozen=True)
-class StrictReservation:
-    """The stored reservation outcome of one strict attempt.
-
-    ``state`` reports the persisted admission state: only ``reserved`` holds
-    dispatchable capacity, ``released``/``completed``/``failed`` name a settled
-    attempt whose replay must never grant fresh capacity. ``charge_next_dispatch``
-    lets a dispatch path record one more actual upstream send under the same
-    attempt (a retry that reused an idempotent reservation) before the send
-    happens; it rechecks the strict windows first.
-    """
-
-    attempt_id: str
-    bucket_ids: tuple[str, ...]
-    pool_id: UUID | None
-    created_at: datetime
-    state: str
-    idempotent: bool = False
-    charge_next_dispatch: Callable[[], Awaitable["StrictReservation"]] | None = field(
-        default=None, compare=False, repr=False
-    )
-    complete_dispatch: Callable[[], Awaitable[None]] | None = field(
-        default=None, compare=False, repr=False
-    )
-
-
-@dataclass(frozen=True)
-class AttemptReservation:
-    """One atomic admission lifecycle covering native funds and strict caps.
-
-    The native admission carries the rails reservation (funds, rate units,
-    audit attribution); the strict reservation carries the pool/project
-    windows and concurrency identity. Both share one attempt id and one
-    transaction, so a strict denial never leaves a native reservation behind.
-    """
-
-    attempt_id: str
-    admission: LimitAdmission | None = None
-    strict: StrictReservation | None = None
-
-    @property
-    def bucket_ids(self) -> tuple[str, ...]:
-        return () if self.strict is None else self.strict.bucket_ids
-
-    @property
-    def idempotent(self) -> bool:
-        return bool(self.strict is not None and self.strict.idempotent)
-
-    @property
-    def charge_next_dispatch(self) -> Callable[[], Awaitable["StrictReservation"]] | None:
-        return None if self.strict is None else self.strict.charge_next_dispatch
-
-
-def _strict_spec_payload(spec: StrictAttemptSpec) -> dict[str, Any]:
-    """Return the strict spec summary persisted on the admission row.
-
-    The payload rides the existing ``rate_reservations_json`` column (the
-    settled capacity tables have no dedicated spec columns); the rails decoder
-    skips it, so a strict row never becomes a rails window list.
-    """
-
-    return {
-        "kind": "strict",
-        "units_per_attempt": str(spec.units_per_attempt),
-        "lease_seconds": spec.lease_seconds,
-        "pool_max_concurrency": spec.pool_max_concurrency,
-        "project_max_concurrency": spec.project_max_concurrency,
-        "actor_type": spec.actor_type.value if spec.actor_type is not None else None,
-        "actor_id": None if spec.actor_id is None else str(spec.actor_id),
-        "windows": [
-            {
-                "bucket_id": window.bucket_id,
-                "window_seconds": window.window_seconds,
-                "limit_units": window.limit_units,
-            }
-            for window in spec.windows
-        ],
-    }
-
-
-def _strict_spec_matches(stored_json: str | None, spec: StrictAttemptSpec) -> bool:
-    """Return whether a stored strict payload equals the replaying spec."""
-
-    try:
-        payload = json.loads(stored_json) if stored_json else None
-    except ValueError:
-        return False
-    if not isinstance(payload, dict) or payload.get("kind") != "strict":
-        return False
-    try:
-        stored = _StrictSpecState.model_from_payload(payload)
-    except (ArithmeticError, ValueError, TypeError, KeyError):
-        return False
-    return stored.matches(spec)
-
-
-class _StrictSpecState:
-    """Decoded strict payload used to validate an idempotent replay."""
-
-    __slots__ = (
-        "actor_id",
-        "actor_type",
-        "lease_seconds",
-        "pool_max_concurrency",
-        "project_max_concurrency",
-        "units_per_attempt",
-        "windows",
-    )
-
-    def __init__(
-        self,
-        *,
-        units_per_attempt: Decimal,
-        lease_seconds: int,
-        pool_max_concurrency: int | None,
-        project_max_concurrency: int | None,
-        windows: frozenset[tuple[str, int, int]],
-        actor_type: str | None = None,
-        actor_id: str | None = None,
-    ) -> None:
-        self.units_per_attempt = units_per_attempt
-        self.lease_seconds = lease_seconds
-        self.pool_max_concurrency = pool_max_concurrency
-        self.project_max_concurrency = project_max_concurrency
-        self.windows = windows
-        self.actor_type = actor_type
-        self.actor_id = actor_id
-
-    @classmethod
-    def model_from_payload(cls, payload: dict[str, Any]) -> "_StrictSpecState":
-        units = Decimal(str(payload["units_per_attempt"]))
-        lease = int(payload["lease_seconds"])
-        pool_cap = payload.get("pool_max_concurrency")
-        project_cap = payload.get("project_max_concurrency")
-        windows: set[tuple[str, int, int]] = set()
-        for item in payload.get("windows", []):
-            windows.add(
-                (
-                    str(item["bucket_id"]),
-                    int(item["window_seconds"]),
-                    int(item["limit_units"]),
-                )
-            )
-        return cls(
-            units_per_attempt=units,
-            lease_seconds=lease,
-            pool_max_concurrency=None if pool_cap is None else int(pool_cap),
-            project_max_concurrency=None if project_cap is None else int(project_cap),
-            windows=frozenset(windows),
-            actor_type=None if payload.get("actor_type") is None else str(payload["actor_type"]),
-            actor_id=None if payload.get("actor_id") is None else str(payload["actor_id"]),
-        )
-
-    def matches(self, spec: StrictAttemptSpec) -> bool:
-        incoming = frozenset(
-            (window.bucket_id, window.window_seconds, window.limit_units) for window in spec.windows
-        )
-        return (
-            self.units_per_attempt == spec.units_per_attempt
-            and self.lease_seconds == spec.lease_seconds
-            and self.pool_max_concurrency == spec.pool_max_concurrency
-            and self.project_max_concurrency == spec.project_max_concurrency
-            and self.windows == incoming
-            and self.actor_type == (spec.actor_type.value if spec.actor_type is not None else None)
-            and self.actor_id == (None if spec.actor_id is None else str(spec.actor_id))
-        )
-
-
 # Tavily persistence guarantees: the keyed rails share one aggregate Credits
 # pool, the usage poll runs at most once per 60 seconds, and the durable
 # terminal out-of-Credits record carries the ``vendor_402`` source.
@@ -353,100 +175,12 @@ _OBSERVED_SOURCE = "observed_source"
 _VENDOR_REPORT = "vendor_report"
 
 
-def _instant(text: str | None) -> datetime | None:
-    """Parse a stored instant, tolerating a row a newer reader wrote."""
-
-    if not text:
-        return None
-    try:
-        return datetime.fromisoformat(text)
-    except ValueError:
-        return None
-
-
-def _text(value: Decimal | None) -> str | None:
-    """Store an exact decimal as plain text without exponent notation."""
-
-    if value is None:
-        return None
-    return format(value, "f")
-
-
-def _decimal(text: str | None) -> Decimal | None:
-    """Read exact decimal text, ignoring a malformed or non-finite historical value."""
-
-    if text is None:
-        return None
-    try:
-        value = Decimal(text)
-    except (ArithmeticError, ValueError):
-        return None
-    return value if value.is_finite() else None
-
-
 class _SnapshotOutcome(Enum):
     """What one observation write did: rejected, stored unchanged, or changed the balance."""
 
     REJECTED = "rejected"
     UNCHANGED = "unchanged"
     CHANGED = "changed"
-
-
-def _dump(value: Any) -> str | None:
-    """Serialize a contract model or a list of models to JSON text."""
-
-    if value is None:
-        return None
-    if isinstance(value, list):
-        return json.dumps([item.model_dump(mode="json") for item in value])
-    return json.dumps(value.model_dump(mode="json"))
-
-
-def _load(model: Any, text: str | None) -> Any:
-    """Decode a stored contract model, returning ``None`` when unusable."""
-
-    if not text:
-        return None
-    try:
-        return model.model_validate_json(text)
-    except ValueError:
-        return None
-
-
-def _load_tiers(text: str | None) -> list[TierBalance]:
-    """Decode stored tier declarations, ignoring an unreadable value."""
-
-    if not text:
-        return []
-    try:
-        raw = json.loads(text)
-    except ValueError:
-        return []
-    tiers: list[TierBalance] = []
-    for item in raw if isinstance(raw, list) else []:
-        try:
-            tiers.append(TierBalance.model_validate(item))
-        except ValueError:
-            continue
-    return tiers
-
-
-def _load_reservations(text: str | None) -> list[RateReservation]:
-    """Decode stored rate reservations, ignoring an unreadable value."""
-
-    if not text:
-        return []
-    try:
-        raw = json.loads(text)
-    except ValueError:
-        return []
-    reservations: list[RateReservation] = []
-    for item in raw if isinstance(raw, list) else []:
-        try:
-            reservations.append(RateReservation.model_validate(item))
-        except ValueError:
-            continue
-    return reservations
 
 
 class LimitRepository:
@@ -2012,297 +1746,6 @@ def _rowcount(result: Any) -> int:
     return int(getattr(result, "rowcount", 0) or 0)
 
 
-def _strict_attribution(spec: StrictAttemptSpec, *, request_id: str | None) -> dict[str, Any]:
-    """Return the attribution column values one strict attempt writes."""
-
-    return {
-        "project_id": str(spec.project_id),
-        "credential_id": str(spec.credential_id),
-        "binding_id": str(spec.binding_id),
-        "upstream_pool_id": None if spec.pool_id is None else str(spec.pool_id),
-        "request_id": request_id,
-        "actor_type": spec.actor_type.value if spec.actor_type is not None else None,
-        "actor_id": None if spec.actor_id is None else str(spec.actor_id),
-    }
-
-
-def _require_actor(actor_type: ActorType | None, actor_id: UUID | None) -> None:
-    """Refuse a capacity write that does not carry the verified actor."""
-
-    if actor_type is None or actor_id is None:
-        raise ValueError("a capacity reservation must carry the verified actor")
-
-
-def _validate_strict_spec(spec: StrictAttemptSpec) -> None:
-    """Reject a malformed strict spec before any transaction starts."""
-
-    if spec.project_id is None or spec.credential_id is None or spec.binding_id is None:
-        raise ValueError("a strict attempt spec must name its project, credential, and binding")
-    _require_actor(spec.actor_type, spec.actor_id)
-    if spec.units_per_attempt < 0:
-        raise ValueError("attempt units must not be negative")
-    if spec.lease_seconds < 1:
-        raise ValueError("the attempt lease must be at least one second")
-    for window in spec.windows:
-        if not window.bucket_id:
-            raise ValueError("a strict window needs a bucket id")
-        if window.window_seconds < 1:
-            raise ValueError(f"{window.bucket_id}: strict window must be at least one second")
-        if window.limit_units < 0:
-            raise ValueError(f"{window.bucket_id}: strict limit must not be negative")
-    distinct = {window.bucket_id for window in spec.windows}
-    if len(distinct) != len(spec.windows):
-        raise ValueError("strict windows must not repeat a bucket id")
-    if spec.pool_max_concurrency is not None and spec.pool_id is None:
-        raise ValueError("pool_concurrent_cap requires an upstream pool id")
-    if spec.pool_max_concurrency is not None and spec.pool_max_concurrency < 1:
-        raise ValueError("the pool concurrency cap must be positive")
-    if spec.project_max_concurrency is not None and spec.project_max_concurrency < 1:
-        raise ValueError("the project concurrency cap must be positive")
-
-
-def _strict_spec_payload_of(stored_json: str | None) -> dict[str, Any] | None:
-    """Return the stored strict payload when it decodes, else ``None``."""
-
-    try:
-        payload = json.loads(stored_json) if stored_json else None
-    except ValueError:
-        return None
-    return payload if isinstance(payload, dict) and payload.get("kind") == "strict" else None
-
-
-def _strict_payload_json(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, separators=(",", ":"), sort_keys=True)
-
-
-def _rails_replay_matches(stored: LimitAdmissionRow, admission: LimitAdmission) -> bool:
-    """Return whether a replaying rails admission is the stored reservation.
-
-    Same attempt ID, same identity (provider, operation, auth rail,
-    attribution), same reservation amounts, and same rate windows; anything
-    else is an unrelated duplicate that must never skip its own checks.
-    """
-
-    if _strict_spec_payload_of(stored.rate_reservations_json) is not None:
-        return False
-    if (
-        stored.pool_id != admission.pool_id
-        or stored.provider != admission.provider
-        or stored.operation != admission.operation.value
-        or stored.auth_mode != admission.auth_mode.value
-    ):
-        return False
-    if (
-        stored.project_id != _optional_text(admission.project_id)
-        or stored.credential_id != _optional_text(admission.credential_id)
-        or stored.binding_id != _optional_text(admission.binding_id)
-        or stored.upstream_pool_id != _optional_text(admission.upstream_pool_id)
-        or stored.request_id != admission.request_id
-        or stored.actor_type
-        != (admission.actor_type.value if admission.actor_type is not None else None)
-        or stored.actor_id != _optional_text(admission.actor_id)
-    ):
-        return False
-    if (_decimal(stored.reserved_crd_text) or Decimal("0")) != admission.reserved_crd:
-        return False
-    if (_decimal(stored.reserved_native_text)) != admission.reserved_native:
-        return False
-    stored_reservations = _load_reservations(stored.rate_reservations_json)
-    stored_windows = frozenset(
-        (item.bucket_id, item.window.value, _text(item.units)) for item in stored_reservations
-    )
-    incoming_windows = frozenset(
-        (item.bucket_id, item.window.value, _text(item.units))
-        for item in admission.rate_reservations
-    )
-    return stored_windows == incoming_windows
-
-
-def _replay_conflict_denial(admission: LimitAdmission) -> LimitDeniedError:
-    """Build the typed denial for a mismatched replay of one attempt ID."""
-
-    return LimitDeniedError(
-        ProviderError(
-            provider=admission.provider,
-            code=LOCAL_RATE_DENIAL_CODE,
-            message="a reservation replay cannot grant dispatchable capacity",
-            retryable=False,
-            status_code=429,
-            details={
-                "origin": "local",
-                "refusal": "rate",
-                "reasons": ["attempt_identity_conflict"],
-            },
-        ),
-        refusal="rate",
-        reasons=["attempt_identity_conflict"],
-    )
-
-
-def _optional_text(value: UUID | None) -> str | None:
-    return None if value is None else str(value)
-
-
-def _strict_replay(
-    stored: LimitAdmissionRow,
-    *,
-    provider: str,
-    operation: LimitOperation,
-    auth_mode: AuthMode,
-    spec: StrictAttemptSpec,
-    now: datetime,
-    admission: LimitAdmission | None = None,
-) -> StrictReservation | LimitDeniedError:
-    """Return the usable replay outcome of one strict attempt, or the denial."""
-
-    if stored.state != "reserved":
-        return _strict_replay_denial(stored, reason="attempt_already_settled")
-    if (
-        stored.provider != provider
-        or stored.operation != operation.value
-        or stored.auth_mode != auth_mode.value
-    ):
-        return _strict_replay_denial(stored, reason="attempt_identity_conflict")
-    if (
-        stored.project_id != str(spec.project_id)
-        or stored.credential_id != str(spec.credential_id)
-        or stored.binding_id != str(spec.binding_id)
-        or stored.upstream_pool_id != _optional_text(spec.pool_id)
-        or stored.request_id != spec.request_id
-    ):
-        return _strict_replay_denial(stored, reason="attempt_identity_conflict")
-    if not _strict_spec_matches(stored.rate_reservations_json, spec):
-        return _strict_replay_denial(stored, reason="attempt_spec_conflict")
-    if not _strict_native_matches(stored.rate_reservations_json, admission):
-        return _strict_replay_denial(stored, reason="attempt_spec_conflict")
-    bucket_ids = tuple(window.bucket_id for window in spec.windows)
-    return StrictReservation(
-        attempt_id=stored.attempt_id,
-        bucket_ids=bucket_ids,
-        pool_id=spec.pool_id if stored.upstream_pool_id is None else UUID(stored.upstream_pool_id),
-        created_at=_instant(stored.created_at) or now,
-        state=stored.state,
-        idempotent=True,
-    )
-
-
-def _native_payload(admission: LimitAdmission) -> dict[str, Any]:
-    """Return the native obligation summary stored on a unified attempt row."""
-
-    return {
-        "pool_id": admission.pool_id,
-        "reserved_crd": _text(admission.reserved_crd) or "0",
-        "reserved_native": _text(admission.reserved_native),
-        "rate_reservations": _dump(list(admission.rate_reservations)),
-        "actor_type": (admission.actor_type.value if admission.actor_type is not None else None),
-        "actor_id": None if admission.actor_id is None else str(admission.actor_id),
-    }
-
-
-def _strict_native_matches(stored_json: str | None, admission: LimitAdmission | None) -> bool:
-    """Return whether a replay's native obligation equals the stored one.
-
-    A strict-only row carries no native obligation; a unified row must be
-    replayed only with the same native reservation, so a replay can never skip
-    a funds or native rate check it did not originally perform.
-    """
-
-    payload = _strict_spec_payload_of(stored_json)
-    if payload is None:
-        return False
-    native = payload.get("native")
-    if admission is None:
-        return native is None
-    if not isinstance(native, dict):
-        return False
-    stored_reservations = _load_reservations(type_cast(str | None, native.get("rate_reservations")))
-    stored_windows = frozenset(
-        (item.bucket_id, item.window.value, _text(item.units)) for item in stored_reservations
-    )
-    incoming_windows = frozenset(
-        (item.bucket_id, item.window.value, _text(item.units))
-        for item in admission.rate_reservations
-    )
-    return (
-        # The stored JSON shape is checked above; ty loses the narrowed type.
-        native.get("pool_id") == admission.pool_id  # ty: ignore[unsound-return]
-        and (_decimal(type_cast(str | None, native.get("reserved_crd"))) or Decimal("0"))
-        == admission.reserved_crd
-        and _decimal(type_cast(str | None, native.get("reserved_native")))
-        == admission.reserved_native
-        and native.get("actor_type")
-        == (admission.actor_type.value if admission.actor_type is not None else None)
-        and native.get("actor_id")
-        == (None if admission.actor_id is None else str(admission.actor_id))
-        and stored_windows == incoming_windows
-    )
-
-
-def _strict_replay_denial(stored: LimitAdmissionRow | None, *, reason: str) -> LimitDeniedError:
-    """Build the typed denial for an unusable replay of one attempt ID."""
-
-    label = (
-        f"pool:{stored.upstream_pool_id}"
-        if stored is not None and stored.upstream_pool_id
-        else f"project:{stored.project_id}"
-        if stored is not None
-        else "attempt"
-    )
-    error: LimitDeniedError = LimitDeniedError(
-        ProviderError(
-            provider=label,
-            code=LOCAL_RATE_DENIAL_CODE,
-            message="a reservation replay cannot grant dispatchable capacity",
-            retryable=False,
-            status_code=429,
-            details={"origin": "local", "refusal": "rate", "reasons": [reason]},
-        ),
-        refusal="rate",
-        reasons=[reason],
-    )
-    return error
-
-
-def _strict_admission(
-    *,
-    attempt_id: str,
-    provider: str,
-    operation: LimitOperation,
-    auth_mode: AuthMode,
-    spec: StrictAttemptSpec,
-    created_at: datetime,
-) -> LimitAdmission:
-    """Build the strict admission contract row of one attempt.
-
-    The strict reservation holds no native funds and no credit units: its
-    debit is the window units written in the same transaction, and the
-    ``strict`` admission row exists so attempt idempotency and in-flight
-    concurrency have one durable record.
-    """
-
-    return LimitAdmission(
-        attempt_id=attempt_id,
-        provider=provider,
-        operation=operation,
-        auth_mode=auth_mode,
-        pool_id=None,
-        reserved_crd=Decimal("0"),
-        reserved_native=None,
-        state="reserved",
-        created_at=created_at,
-        expires_at=created_at + timedelta(seconds=max(1, spec.lease_seconds)),
-        rate_reservations=[],
-        local_only=False,
-        project_id=spec.project_id,
-        credential_id=spec.credential_id,
-        binding_id=spec.binding_id,
-        upstream_pool_id=spec.pool_id,
-        request_id=spec.request_id,
-        actor_type=spec.actor_type,
-        actor_id=spec.actor_id,
-    )
-
-
 async def _strict_capacity_check(
     session: AsyncSession,
     spec: StrictAttemptSpec,
@@ -2367,95 +1810,6 @@ def _retime_admission(admission: LimitAdmission, created: datetime) -> LimitAdmi
     )
 
 
-def _strict_reservation_time(passed: datetime | None, now: datetime) -> datetime:
-    """Return the authoritative reservation instant of one strict attempt.
-
-    The post-lock clock is authoritative, so the commit order is the time
-    order; a caller-supplied stamp only guards against rollback and can never
-    pull the stamp behind the wall clock.
-    """
-
-    return passed if passed is not None and passed > now else now
-
-
-def _strict_provider_label(spec: StrictAttemptSpec) -> str:
-    """Return the denial-facing provider label of one strict attempt."""
-
-    return f"pool:{spec.pool_id}" if spec.pool_id is not None else f"project:{spec.project_id}"
-
-
-def _strict_concurrency_denial(spec: StrictAttemptSpec, bucket: str) -> LimitDeniedError:
-    return LimitDeniedError(
-        ProviderError(
-            provider=_strict_provider_label(spec),
-            code=LOCAL_RATE_DENIAL_CODE,
-            message="local concurrency cap is full; vendor call skipped",
-            retryable=True,
-            status_code=429,
-            details={
-                "origin": "local",
-                "refusal": "rate",
-                "reasons": [bucket],
-            },
-        ),
-        refusal="rate",
-        reasons=[bucket],
-    )
-
-
-async def _open_reserved_count(
-    session: AsyncSession, pool_id: UUID | None, *, project_id: UUID | None
-) -> int:
-    """Count the still-``reserved`` strict reservations of one pool (or project) scope.
-
-    Only strict reservations consume strict concurrency: the sibling rails
-    admission of the same attempt is separate funds/rate capacity, so counting
-    it here would deny the first attempt with its own row. Strict rows carry
-    the ``{"kind": "strict", ...}`` payload; rails rows carry a reservation
-    list and never match. Expiry does not free a slot: an unsettled
-    reservation cannot prove the upstream call never happened, so only a
-    settlement or an explicit release ends its hold (the execution authority's
-    recovery reclaims uncertain attempts).
-    """
-
-    if pool_id is None and project_id is None:
-        return 0
-    statement = (
-        select(func.count())
-        .select_from(LimitAdmissionRow)
-        .where(
-            (
-                (LimitAdmissionRow.state == "reserved")
-                & (
-                    func.coalesce(
-                        func.json_extract(
-                            LimitAdmissionRow.rate_reservations_json, "$.dispatch_completed"
-                        ),
-                        0,
-                    )
-                    == 0
-                )
-            )
-            | (
-                (LimitAdmissionRow.state == "finalized")
-                & (
-                    func.json_extract(LimitAdmissionRow.rate_reservations_json, "$.outcome")
-                    == "uncertain"
-                )
-            ),
-            func.json_extract(LimitAdmissionRow.rate_reservations_json, "$.kind") == "strict",
-        )
-    )
-    if project_id is None:
-        statement = statement.where(LimitAdmissionRow.upstream_pool_id == str(pool_id))
-    else:
-        statement = statement.where(LimitAdmissionRow.project_id == str(project_id))
-        if pool_id is not None:
-            statement = statement.where(LimitAdmissionRow.upstream_pool_id == str(pool_id))
-    total = (await session.execute(statement)).scalar_one()
-    return int(total or 0)
-
-
 def _remaining_after(remaining: Decimal | None, used: Decimal) -> Decimal | None:
     """Return a stored remaining count minus local use, floored at zero."""
 
@@ -2503,246 +1857,6 @@ def _usage_totals(rows: Sequence[Any]) -> list[CRDUsageTotal]:
             + (1 if row.reason == _SUCCESS_REASON else 0),
         )
     return [totals[key] for key in sorted(totals, key=lambda item: (item[0], item[1].value))]
-
-
-def _record_values(record: ProviderLimitRecord) -> dict[str, Any]:
-    return {
-        "provider": record.provider,
-        "operation": record.operation.value,
-        "auth_mode": record.auth_mode.value,
-        "supported": 1 if record.supported else 0,
-        "transport_available": 1 if record.transport_available else 0,
-        "rate_json": _dump(record.rate),
-        "budget_json": _dump(record.budget),
-        "native_unit": record.native_unit.value if record.native_unit else None,
-        "native_pool_id": record.native_pool_id,
-        "conversion_profile_json": _dump(record.conversion_profile) or "{}",
-        "plan_name": record.plan_name,
-        "usage_url": record.usage_url,
-        "version": record.version,
-    }
-
-
-def _record_from_row(row: ProviderLimitRow) -> ProviderLimitRecord:
-    return ProviderLimitRecord(
-        provider=row.provider,
-        operation=LimitOperation(row.operation),
-        auth_mode=AuthMode(row.auth_mode),
-        supported=bool(row.supported),
-        transport_available=bool(row.transport_available),
-        rate=_load(RateBlock, row.rate_json),
-        budget=_load(BudgetBlock, row.budget_json),
-        native_unit=UnitKind(row.native_unit) if row.native_unit else None,
-        native_pool_id=row.native_pool_id,
-        conversion_profile=_load(CRDPriceProfile, row.conversion_profile_json) or CRDPriceProfile(),
-        plan_name=row.plan_name,
-        usage_url=row.usage_url,
-        version=row.version,
-    )
-
-
-async def _require_record_row(session: AsyncSession, change: LimitRecordUpdate) -> ProviderLimitRow:
-    row = await session.get(
-        ProviderLimitRow,
-        (change.provider, change.operation.value, change.auth_mode.value),
-    )
-    if row is None:
-        raise LimitRecordNotFound(change.provider, change.operation.value, change.auth_mode.value)
-    return row
-
-
-def _update_values(change: LimitRecordUpdate) -> dict[str, Any]:
-    """Translate a partial update into stored column values."""
-
-    values: dict[str, Any] = {}
-    if change.touched("rate"):
-        values["rate_json"] = _dump(change.rate)
-    if change.touched("budget"):
-        values["budget_json"] = _dump(change.budget)
-    if change.touched("conversion_profile"):
-        values["conversion_profile_json"] = _dump(change.conversion_profile) or "{}"
-    if change.touched("plan_name"):
-        values["plan_name"] = change.plan_name
-    if change.touched("usage_url"):
-        values["usage_url"] = change.usage_url
-    if change.touched("supported") and change.supported is not None:
-        values["supported"] = 1 if change.supported else 0
-    if change.touched("transport_available") and change.transport_available is not None:
-        values["transport_available"] = 1 if change.transport_available else 0
-    return values
-
-
-def _pool_values(pool: NativePool) -> dict[str, Any]:
-    return {
-        "pool_id": pool.pool_id,
-        "provider": pool.provider,
-        "auth_mode": pool.auth_mode.value,
-        "native_unit": pool.native_unit.value,
-        "remaining_text": _text(pool.remaining),
-        "allowance_text": _text(pool.allowance),
-        "actual_spend_usd_text": _text(pool.actual_spend_usd),
-        "source": pool.source,
-        "confidence": pool.confidence.value,
-        "reset_at": _timestamp(pool.reset_at) if pool.reset_at else None,
-        "observed_at": _timestamp(pool.observed_at) if pool.observed_at else None,
-        "version": pool.version,
-        "credential_generation": pool.credential_generation,
-        "next_sync_at": _timestamp(pool.next_sync_at) if pool.next_sync_at else None,
-        "lease_owner": None,
-        "lease_until": None,
-        "sync_error_code": None,
-        "stale": 1 if pool.stale else 0,
-        "manual_anchor": 1 if pool.manual_anchor else 0,
-        "tier_json": _dump(pool.tiers) if pool.tiers else None,
-        "tier_split_known": 1 if pool.tier_split_known else 0,
-        "last_tier_observed_at": None,
-    }
-
-
-def _pool_from_row(row: NativePoolRow) -> NativePool:
-    return NativePool(
-        pool_id=row.pool_id,
-        provider=row.provider,
-        auth_mode=AuthMode(row.auth_mode),
-        native_unit=UnitKind(row.native_unit),
-        remaining=_decimal(row.remaining_text),
-        allowance=_decimal(row.allowance_text),
-        actual_spend_usd=_decimal(row.actual_spend_usd_text),
-        source=row.source,
-        confidence=Confidence(row.confidence),
-        reset_at=_instant(row.reset_at),
-        observed_at=_instant(row.observed_at),
-        version=row.version,
-        credential_generation=row.credential_generation,
-        next_sync_at=_instant(row.next_sync_at),
-        stale=bool(row.stale),
-        manual_anchor=bool(row.manual_anchor),
-        tiers=_load_tiers(row.tier_json),
-        tier_split_known=bool(row.tier_split_known),
-    )
-
-
-async def _write_pool(
-    session: AsyncSession,
-    row: NativePoolRow | None,
-    snapshot: NativeUsageSnapshot,
-    *,
-    manual_anchor: bool = False,
-) -> None:
-    """Insert or update one pool row from a vendor observation."""
-
-    values: dict[str, Any] = {
-        "provider": snapshot.provider,
-        "auth_mode": snapshot.auth_mode.value,
-        "native_unit": snapshot.native_unit.value,
-        "remaining_text": _text(snapshot.remaining),
-        "allowance_text": _text(snapshot.allowance),
-        "actual_spend_usd_text": _text(snapshot.actual_spend_usd),
-        "source": snapshot.source,
-        "confidence": snapshot.confidence.value,
-        "reset_at": _timestamp(snapshot.reset_at) if snapshot.reset_at else None,
-        "observed_at": _timestamp(snapshot.observed_at),
-        "version": (row.version + 1) if row is not None else 1,
-        "credential_generation": snapshot.credential_generation,
-        "stale": 1 if snapshot.stale else 0,
-        "sync_error_code": snapshot.error_code,
-    }
-    if manual_anchor:
-        values["manual_anchor"] = 1
-    if snapshot.tiers:
-        values["tier_json"] = _dump(snapshot.tiers)
-        values["tier_split_known"] = 1 if snapshot.tier_split_known else 0
-        values["last_tier_observed_at"] = _timestamp(snapshot.observed_at)
-    if row is None:
-        # A first observation creates the row, so every NOT NULL column needs a
-        # value: an observed pool is not a manual anchor, it holds no sync lease,
-        # and it has no observed tier split unless the snapshot carries one.
-        await session.execute(
-            sqlite_insert(NativePoolRow).values(
-                pool_id=snapshot.pool_id,
-                manual_anchor=1 if manual_anchor else 0,
-                tier_split_known=1 if snapshot.tier_split_known else 0,
-                lease_owner=None,
-                lease_until=None,
-                next_sync_at=None,
-                **values,
-            )
-        )
-        return
-    await session.execute(
-        update(NativePoolRow).where(NativePoolRow.pool_id == snapshot.pool_id).values(**values)
-    )
-
-
-def _preserve_known_values(
-    row: NativePoolRow | None, snapshot: NativeUsageSnapshot
-) -> NativeUsageSnapshot:
-    """Keep a stored balance or allowance when the observation omits it.
-
-    A vendor field that is absent means "not reported", not "zero". A failed
-    sync therefore keeps the last valid balance and marks the pool stale.
-    """
-
-    if row is None:
-        return snapshot
-    stored_remaining = _decimal(row.remaining_text)
-    stored_allowance = _decimal(row.allowance_text)
-    remaining = snapshot.remaining if snapshot.remaining is not None else stored_remaining
-    allowance = snapshot.allowance if snapshot.allowance is not None else stored_allowance
-    if remaining == snapshot.remaining and allowance == snapshot.allowance:
-        return snapshot
-    return snapshot.model_copy(
-        update={
-            "remaining": remaining,
-            "allowance": allowance,
-            "stale": snapshot.stale or snapshot.error_code is not None,
-        }
-    )
-
-
-async def _pool_remaining(session: AsyncSession, pool_id: str | None) -> Decimal | None:
-    if pool_id is None:
-        return None
-    row = await session.get(NativePoolRow, pool_id)
-    return _decimal(row.remaining_text) if row is not None else None
-
-
-def _debited(
-    old_native: Decimal | None, debit: LimitDebit
-) -> tuple[Decimal | None, Decimal | None]:
-    """Return the pool balance after one debit and any clamped overspend.
-
-    A confirmed vendor charge can exceed the last known balance. The stored
-    balance clamps at zero, and the difference stays in the audit detail so the
-    clamp never hides real spend. An exact payment that spends the whole balance
-    is not an overspend, and an unknown balance stays unknown.
-    """
-
-    if old_native is None or debit.native_units is None:
-        return old_native, None
-    value = old_native - debit.native_units
-    if value >= 0:
-        return value, None
-    return Decimal("0"), -value
-
-
-async def _apply_pool_debit(
-    session: AsyncSession, pool_id: str, new_native: Decimal | None, debit: LimitDebit
-) -> None:
-    row = await session.get(NativePoolRow, pool_id)
-    if row is None:
-        return
-    values: dict[str, Any] = {
-        "remaining_text": _text(new_native),
-        "version": row.version + 1,
-        "observed_at": _timestamp(datetime.now(UTC)),
-    }
-    if debit.actual_usd is not None:
-        current = _decimal(row.actual_spend_usd_text) or Decimal("0")
-        values["actual_spend_usd_text"] = _text(current + debit.actual_usd)
-    await session.execute(
-        update(NativePoolRow).where(NativePoolRow.pool_id == pool_id).values(**values)
-    )
 
 
 async def _budget_rows(
@@ -2887,61 +2001,6 @@ def _grants_summary(
     return summary
 
 
-def _attribution_values(admission: LimitAdmission) -> dict[str, Any]:
-    """Return the consumer-attribution column values of one admission.
-
-    ``None`` for a consumer key stays ``NULL`` in storage, so the capacity
-    record survives with attribution missing rather than a wrong project
-    claim. The verified actor is required (revision 0002): an admission
-    without one is refused before any row is written.
-    """
-
-    _require_actor(admission.actor_type, admission.actor_id)
-
-    values: dict[str, Any] = {
-        "project_id": None,
-        "credential_id": None,
-        "binding_id": None,
-        "upstream_pool_id": None,
-        "request_id": None,
-        "actor_type": None,
-        "actor_id": None,
-    }
-    if admission.project_id is not None:
-        values["project_id"] = str(admission.project_id)
-    if admission.credential_id is not None:
-        values["credential_id"] = str(admission.credential_id)
-    if admission.binding_id is not None:
-        values["binding_id"] = str(admission.binding_id)
-    if admission.upstream_pool_id is not None:
-        values["upstream_pool_id"] = str(admission.upstream_pool_id)
-    if admission.request_id is not None:
-        values["request_id"] = admission.request_id
-    if admission.actor_type is not None:
-        values["actor_type"] = admission.actor_type.value
-    if admission.actor_id is not None:
-        values["actor_id"] = str(admission.actor_id)
-    return values
-
-
-def _admission_values(admission: LimitAdmission) -> dict[str, Any]:
-    return {
-        "attempt_id": admission.attempt_id,
-        "provider": admission.provider,
-        "operation": admission.operation.value,
-        "auth_mode": admission.auth_mode.value,
-        "pool_id": admission.pool_id,
-        "reserved_crd_text": _text(admission.reserved_crd) or "0",
-        "reserved_native_text": _text(admission.reserved_native),
-        "state": admission.state,
-        "created_at": _timestamp(admission.created_at),
-        "expires_at": _timestamp(admission.expires_at),
-        "rate_reservations_json": _dump(list(admission.rate_reservations)),
-        "local_only": 1 if admission.local_only else 0,
-        **_attribution_values(admission),
-    }
-
-
 def _admission_from_row(row: LimitAdmissionRow) -> LimitAdmission:
     created = _instant(row.created_at) or datetime.now(UTC)
     return LimitAdmission(
@@ -2965,144 +2024,6 @@ def _admission_from_row(row: LimitAdmissionRow) -> LimitAdmission:
         actor_type=ActorType(row.actor_type) if row.actor_type else None,
         actor_id=_optional_uuid(row.actor_id),
     )
-
-
-def _optional_uuid(value: str | None) -> UUID | None:
-    """Decode a stored UUID column, ignoring malformed historical values."""
-
-    if not value:
-        return None
-    try:
-        return UUID(value)
-    except ValueError:
-        return None
-
-
-async def _insert_attempt_units(
-    session: AsyncSession,
-    *,
-    attempt_id: str,
-    bucket_id: str,
-    provider: str,
-    auth_mode: AuthMode,
-    operation: LimitOperation | None,
-    window_text: str,
-    window_seconds: int,
-    units: Decimal,
-    attempted_at: datetime,
-    attribution: dict[str, Any] | None = None,
-) -> None:
-    """Insert one consumed rate unit; a duplicate attempt/bucket pair is a no-op."""
-
-    values: dict[str, Any] = {
-        "attempt_id": attempt_id,
-        "bucket_id": bucket_id,
-        "provider": provider,
-        "auth_mode": auth_mode.value,
-        "operation": operation.value if operation is not None else None,
-        "window": window_text,
-        "unit": RateUnit.REQUESTS.value,
-        "units_text": _text(units) or "0",
-        "attempted_at": _timestamp(attempted_at),
-        "expires_at": _timestamp(attempted_at + timedelta(seconds=window_seconds)),
-    }
-    if attribution is not None:
-        values.update(attribution)
-    await session.execute(
-        sqlite_insert(RateAttemptRow)
-        .values(**values)
-        .on_conflict_do_nothing(index_elements=["attempt_id", "bucket_id"])
-    )
-
-
-async def _insert_rate_attempt(
-    session: AsyncSession,
-    *,
-    attempt_id: str,
-    bucket_id: str,
-    provider: str,
-    auth_mode: AuthMode,
-    operation: LimitOperation | None,
-    window: RateWindowName,
-    units: Decimal,
-    attempted_at: datetime,
-    attribution: dict[str, Any] | None = None,
-) -> None:
-    await _insert_attempt_units(
-        session,
-        attempt_id=attempt_id,
-        bucket_id=bucket_id,
-        provider=provider,
-        auth_mode=auth_mode,
-        operation=operation,
-        window_text=window.value,
-        window_seconds=_WINDOW_SECONDS[window],
-        units=units,
-        attempted_at=attempted_at,
-        attribution=attribution,
-    )
-
-
-async def _insert_event(session: AsyncSession, event: LimitAuditEvent) -> None:
-    await session.execute(
-        sqlite_insert(LimitEventRow)
-        .values(
-            event_id=event.event_id,
-            provider=event.provider,
-            operation=event.operation.value if event.operation is not None else None,
-            auth_mode=event.auth_mode.value,
-            pool_id=event.pool_id,
-            observed_at=_timestamp(event.observed_at),
-            source=event.source,
-            reason=event.reason,
-            old_native_text=_text(event.old_native),
-            new_native_text=_text(event.new_native),
-            old_crd_json=_text(event.old_crd),
-            new_crd_json=_text(event.new_crd),
-            crd_debit_text=_text(event.crd_debit),
-            native_debit_text=_text(event.native_debit),
-            actual_usd_text=_text(event.actual_usd),
-            confidence=event.confidence.value,
-            local_attempt_id=event.local_attempt_id,
-            detail_json=json.dumps(event.detail) if event.detail else None,
-        )
-        .on_conflict_do_nothing(index_elements=["event_id"])
-    )
-
-
-def _event_from_row(row: LimitEventRow) -> LimitAuditEvent:
-    return LimitAuditEvent(
-        event_id=row.event_id,
-        provider=row.provider,
-        auth_mode=AuthMode(row.auth_mode),
-        operation=LimitOperation(row.operation) if row.operation else None,
-        pool_id=row.pool_id,
-        observed_at=_instant(row.observed_at) or datetime.now(UTC),
-        source=row.source,
-        reason=row.reason,
-        old_native=_decimal(row.old_native_text),
-        new_native=_decimal(row.new_native_text),
-        old_crd=_decimal(row.old_crd_json),
-        new_crd=_decimal(row.new_crd_json),
-        crd_debit=_decimal(row.crd_debit_text),
-        native_debit=_decimal(row.native_debit_text),
-        actual_usd=_decimal(row.actual_usd_text),
-        confidence=Confidence(row.confidence),
-        local_attempt_id=row.local_attempt_id,
-        detail=_decode_detail(row.detail_json),
-    )
-
-
-def _decode_detail(text: str | None) -> dict[str, Any]:
-    """Decode an event's detail payload, ignoring an unreadable value."""
-
-    if not text:
-        return {}
-    try:
-        raw = json.loads(text)
-    except ValueError:
-        return {}
-    return raw if isinstance(raw, dict) else {}
 
 
 def _is_tavily_credits_pool(snapshot: NativeUsageSnapshot) -> bool:

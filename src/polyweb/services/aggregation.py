@@ -83,6 +83,85 @@ def canonicalize_url(url: str | AnyHttpUrl) -> str:
     return urlunsplit((scheme, netloc, path, new_query, ""))
 
 
+#: Metadata keys the fusion manages itself; a provider's copy is never merged.
+_FUSION_MANAGED_METADATA = ("sources", "source_ranks", "rrf_score", "canonical_url")
+
+
+def _new_fusion_record(canon_key: str, item: SearchResult, first_seen_index: int) -> dict[str, Any]:
+    """Return the empty aggregate record of a URL first seen as ``item``."""
+    return {
+        "canonical_key": canon_key,
+        "first_seen_index": first_seen_index,
+        "title": item.title,
+        "url": item.url,
+        "snippet": item.snippet,
+        "published_at": item.published_at,
+        "rrf_score": 0.0,
+        "sources": [],
+        "source_ranks": {},
+        "vendor_scores": {},
+        "extra_metadata": {},
+    }
+
+
+def _merge_into_record(
+    rec: dict[str, Any], provider_name: str, rank_idx: int, item: SearchResult, k: int
+) -> None:
+    """Add one provider's ranked ``item`` to its URL's aggregate record."""
+    rec["rrf_score"] += 1.0 / (k + rank_idx)
+    if provider_name not in rec["sources"]:
+        rec["sources"].append(provider_name)
+    rec["source_ranks"][provider_name] = rank_idx
+
+    if item.score is not None:
+        rec["vendor_scores"][provider_name] = item.score
+
+    # Retain the longest/richest snippet
+    if len(item.snippet) > len(rec["snippet"]):
+        rec["snippet"] = item.snippet
+
+    # Retain non-empty title or longer title
+    if not rec["title"] or (len(item.title) > len(rec["title"])):
+        rec["title"] = item.title
+
+    # Retain publication date if missing
+    if rec["published_at"] is None and item.published_at is not None:
+        rec["published_at"] = item.published_at
+
+    # Merge any extra metadata (excluding internally managed keys)
+    for mkey, mval in item.metadata.items():
+        if mkey not in _FUSION_MANAGED_METADATA:
+            rec["extra_metadata"][mkey] = mval
+
+
+def _fused_result(rec: dict[str, Any], max_possible_score: float) -> SearchResult:
+    """Return the fused ``SearchResult`` of one aggregate record."""
+    raw_score = rec["rrf_score"]
+    normalized_score = (
+        min(1.0, max(0.0, raw_score / max_possible_score)) if max_possible_score > 0 else 0.0
+    )
+
+    metadata = {
+        "sources": rec["sources"],
+        "source_ranks": rec["source_ranks"],
+        "rrf_score": round(raw_score, 6),
+        "vendor_scores": rec["vendor_scores"],
+        "canonical_url": rec["canonical_key"],
+        **rec["extra_metadata"],
+    }
+
+    return SearchResult(
+        title=rec["title"],
+        url=rec["url"],
+        snippet=rec["snippet"],
+        published_at=rec["published_at"],
+        source=", ".join(rec["sources"]),
+        score=round(normalized_score, 4),
+        metadata=metadata,
+        sources=rec["sources"],
+    )
+
+
 def reciprocal_rank_fusion(
     provider_results: Sequence[tuple[str, SearchResponse]],
     *,
@@ -104,7 +183,6 @@ def reciprocal_rank_fusion(
 
     # Map canonical_url -> aggregated record dictionary
     records: dict[str, dict[str, Any]] = {}
-    item_counter = 0
 
     # Count how many providers contributed at least one result
     active_providers = [name for name, resp in provider_results if resp.results]
@@ -121,49 +199,9 @@ def reciprocal_rank_fusion(
                 continue
             seen_in_provider.add(canon_key)
 
-            rrf_increment = 1.0 / (k + rank_idx)
-
             if canon_key not in records:
-                records[canon_key] = {
-                    "canonical_key": canon_key,
-                    "first_seen_index": item_counter,
-                    "title": item.title,
-                    "url": item.url,
-                    "snippet": item.snippet,
-                    "published_at": item.published_at,
-                    "rrf_score": 0.0,
-                    "sources": [],
-                    "source_ranks": {},
-                    "vendor_scores": {},
-                    "extra_metadata": {},
-                }
-                item_counter += 1
-
-            rec = records[canon_key]
-            rec["rrf_score"] += rrf_increment
-            if provider_name not in rec["sources"]:
-                rec["sources"].append(provider_name)
-            rec["source_ranks"][provider_name] = rank_idx
-
-            if item.score is not None:
-                rec["vendor_scores"][provider_name] = item.score
-
-            # Retain the longest/richest snippet
-            if len(item.snippet) > len(rec["snippet"]):
-                rec["snippet"] = item.snippet
-
-            # Retain non-empty title or longer title
-            if not rec["title"] or (len(item.title) > len(rec["title"])):
-                rec["title"] = item.title
-
-            # Retain publication date if missing
-            if rec["published_at"] is None and item.published_at is not None:
-                rec["published_at"] = item.published_at
-
-            # Merge any extra metadata (excluding internally managed keys)
-            for mkey, mval in item.metadata.items():
-                if mkey not in ("sources", "source_ranks", "rrf_score", "canonical_url"):
-                    rec["extra_metadata"][mkey] = mval
+                records[canon_key] = _new_fusion_record(canon_key, item, len(records))
+            _merge_into_record(records[canon_key], provider_name, rank_idx, item, k)
 
     # Calculate theoretical maximum score (rank 1 across all active providers)
     max_possible_score = provider_count * (1.0 / (k + 1)) if provider_count > 0 else 1.0
@@ -179,33 +217,4 @@ def reciprocal_rank_fusion(
         reverse=True,
     )
 
-    fused_results: list[SearchResult] = []
-    for rec in sorted_records[:limit]:
-        raw_score = rec["rrf_score"]
-        normalized_score = (
-            min(1.0, max(0.0, raw_score / max_possible_score)) if max_possible_score > 0 else 0.0
-        )
-
-        metadata = {
-            "sources": rec["sources"],
-            "source_ranks": rec["source_ranks"],
-            "rrf_score": round(raw_score, 6),
-            "vendor_scores": rec["vendor_scores"],
-            "canonical_url": rec["canonical_key"],
-            **rec["extra_metadata"],
-        }
-
-        fused_results.append(
-            SearchResult(
-                title=rec["title"],
-                url=rec["url"],
-                snippet=rec["snippet"],
-                published_at=rec["published_at"],
-                source=", ".join(rec["sources"]),
-                score=round(normalized_score, 4),
-                metadata=metadata,
-                sources=rec["sources"],
-            )
-        )
-
-    return fused_results
+    return [_fused_result(rec, max_possible_score) for rec in sorted_records[:limit]]

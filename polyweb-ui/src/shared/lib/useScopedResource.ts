@@ -43,6 +43,11 @@ interface Snapshot<T> {
   inner: ScopedResourceState<T>
 }
 
+/** A failed refresh keeps the shown data only when it is ready data of the same scope. */
+function retainsReadyData<T>(retain: boolean, current: Snapshot<T>, activeScope: string): boolean {
+  return retain && current.scopeKey === activeScope && current.inner.status === "ready"
+}
+
 /**
  * Load one resource bound to `scopeKey` with strict stale-result hygiene.
  *
@@ -88,11 +93,7 @@ export function useScopedResource<T>(options: UseScopedResourceOptions<T>): Scop
         if (generationRef.current !== generation || controller.signal.aborted) {
           return undefined
         }
-        const retained =
-          retainRef.current &&
-          snapshotRef.current.scopeKey === activeScope &&
-          snapshotRef.current.inner.status === "ready"
-        if (retained) return undefined
+        if (retainsReadyData(retainRef.current, snapshotRef.current, activeScope)) return undefined
         const next: Snapshot<T> = { scopeKey: activeScope, inner: { status: "error", error } }
         snapshotRef.current = next
         setSnapshot(next)

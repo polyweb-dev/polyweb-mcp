@@ -34,6 +34,9 @@ function traceHelp(field: SettingsField, draft: SettingsDraft): string | null {
   return null
 }
 
+/** The trace fields carry their own help line instead of the override hint. */
+const OWN_HELP_FIELDS: ReadonlySet<string> = new Set(["trace.retention_days", "trace.detail"])
+
 /**
  * One settings field on one line: the label (and a quiet hint only when the
  * project overrides it) on the left, the control in a fixed-width column on
@@ -44,7 +47,6 @@ export function SettingsFieldRow(props: SettingsFieldRowProps) {
   const canEdit = editable && field.overrideAllowed
   const inheriting = isInheritPending(draft, field)
   const limitedDetail = field.id === "trace.detail" && disabledOptionReason(field, "full") !== null
-  const retention = field.id === "trace.retention_days"
   const help = traceHelp(field, draft)
 
   return (
@@ -56,7 +58,7 @@ export function SettingsFieldRow(props: SettingsFieldRowProps) {
         <p className="leading-5 font-medium text-[var(--text-strong)]">{fieldLabel(field.id)}</p>
         {help !== null && <p className="text-[12px] text-[var(--muted)]">{help}</p>}
         {limitedDetail && <p className="text-[12px] text-[var(--muted)]">The system limit is metadata only</p>}
-        {!retention && field.id !== "trace.detail" && <SettingsFieldHint
+        {!OWN_HELP_FIELDS.has(field.id) && <SettingsFieldHint
           field={field}
           inheriting={inheriting}
           canReset={canEdit}

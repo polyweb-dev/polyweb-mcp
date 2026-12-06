@@ -38,6 +38,13 @@ async function loadVault(signal: AbortSignal): Promise<{ rows: VaultRow[]; proje
   return { rows, projects }
 }
 
+/** The failed-load view: not deployed yet (404), or a retryable failure. */
+function loadErrorView(error: unknown, onRetry: () => void) {
+  return error instanceof ApiError && error.status === 404
+    ? <EmptyState title="Keys and pools are not available yet" description="Try again later" />
+    : <div><p role="alert">The keys did not load. Try again.</p><Button size="form" variant="outline" onClick={onRetry}>Retry</Button></div>
+}
+
 export function KeysPoolsPage() {
   const { account } = useAuth()
   const resource = useScopedResource({ scopeKey: `vault:${account?.id ?? ""}`, load: loadVault })
@@ -85,9 +92,7 @@ export function KeysPoolsPage() {
       />
       <div>
         {resource.status === "loading" && <p role="status">Wait while the keys load</p>}
-        {resource.status === "error" && (resource.error instanceof ApiError && resource.error.status === 404
-          ? <EmptyState title="Keys and pools are not available yet" description="Try again later" />
-          : <div><p role="alert">The keys did not load. Try again.</p><Button size="form" variant="outline" onClick={() => void resource.reload()}>Retry</Button></div>)}
+        {resource.status === "error" && loadErrorView(resource.error, () => void resource.reload())}
         {resource.status === "ready" && (resource.data.rows.length === 0
           ? <EmptyState title="No keys yet" description="Add a provider key, then create a pool to let a project use it" action={<Button size="form" onClick={() => setDialog({ type: "add" })}>Add key</Button>} />
           : <KeysTable rows={resource.data.rows} projects={projects}
@@ -121,6 +126,21 @@ interface DialogProps {
   confirm: () => Promise<void>
 }
 
+/** A settings or rotate dialog of one key (not of a pool). */
+function isKeyEditDialog(dialog: Dialog): dialog is { type: "settings" | "rotate"; row: VaultRow } {
+  return "row" in dialog && !("pool" in dialog) && (dialog.type === "settings" || dialog.type === "rotate")
+}
+
+/** A copy or assign dialog of one pool. */
+function isPoolProjectDialog(dialog: Dialog | null): dialog is { type: "copy" | "assign"; row: VaultRow; pool: KeyPool } {
+  return dialog !== null && "pool" in dialog && (dialog.type === "copy" || dialog.type === "assign")
+}
+
+/** A destructive key or pool action that runs through the confirmation dialog. */
+function isConfirmDialog(dialog: Dialog | null): dialog is Extract<Dialog, { row: VaultRow }> & { type: "delete" | "unassign" | "disconnect" } {
+  return dialog !== null && "row" in dialog && (dialog.type === "delete" || dialog.type === "unassign" || dialog.type === "disconnect")
+}
+
 function renderDialogs(props: DialogProps) {
   return <>{renderEditDialogs(props)}{renderActionDialogs(props)}</>
 }
@@ -131,7 +151,7 @@ function renderEditDialogs({ dialog, rows, projects, close, saved }: DialogProps
     {dialog.type === "add" && <KeyDialog mode="add" onClose={close} onSaved={saved} />}
     {dialog.type === "bulk" && <BulkPoolsDialog rows={rows} projects={projects} onClose={close} onSaved={saved} />}
     {dialog.type === "keyless-defaults" && <KeylessDefaultsDialog rows={rows} projects={projects} onClose={close} onSaved={saved} />}
-    {"row" in dialog && !("pool" in dialog) && (dialog.type === "settings" || dialog.type === "rotate") && <KeyDialog mode={dialog.type} item={dialog.row.key} onClose={close} onSaved={saved} />}
+    {isKeyEditDialog(dialog) && <KeyDialog mode={dialog.type} item={dialog.row.key} onClose={close} onSaved={saved} />}
     {dialog.type === "create" && <AddCapacityDialog item={dialog.row.key} projects={projects} onClose={close} onSaved={saved} />}
     {"pool" in dialog && dialog.type === "edit" && <AddCapacityDialog item={dialog.row.key} pool={dialog.pool} projects={projects} onClose={close} onSaved={saved} />}
   </>
@@ -139,9 +159,9 @@ function renderEditDialogs({ dialog, rows, projects, close, saved }: DialogProps
 
 function renderActionDialogs({ dialog, projects, close, saved, connected, pending, error, confirm }: DialogProps) {
   return <>
-    {dialog && "pool" in dialog && (dialog.type === "copy" || dialog.type === "assign") && <PoolProjectDialog mode={dialog.type} item={dialog.row.key} pool={dialog.pool} projects={projects} onClose={close} onSaved={saved} />}
+    {isPoolProjectDialog(dialog) && <PoolProjectDialog mode={dialog.type} item={dialog.row.key} pool={dialog.pool} projects={projects} onClose={close} onSaved={saved} />}
     {dialog?.type === "connect" && <VaultOAuthDialog keyId={dialog.row.key.id} onClose={close} onConnected={connected} />}
-    {dialog && "row" in dialog && (dialog.type === "delete" || dialog.type === "unassign" || dialog.type === "disconnect") && <ConfirmDialog
+    {isConfirmDialog(dialog) && <ConfirmDialog
       open title={confirmTitle(dialog, projects)} message={confirmMessage(dialog, projects)} confirmLabel={confirmLabel(dialog)} pending={pending} error={error} onClose={close} onConfirm={() => void confirm()} />}
   </>
 }

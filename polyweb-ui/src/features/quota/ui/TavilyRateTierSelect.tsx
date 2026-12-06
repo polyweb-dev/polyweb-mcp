@@ -150,6 +150,9 @@ export const TavilyRateTierSelect: React.FC<TavilyRateTierSelectProps> = ({
   const stored = provider.tavilyKeyEnvironment ?? null
   const { confirmed, confirmationUnknown } = confirmedEnvironment(stored, saveResult)
 
+  /** A settled request is obsolete once the control unmounted or the credential changed. */
+  const isObsolete = (saveIdentity: string) => !mountedRef.current || identityRef.current !== saveIdentity
+
   const save = async (next: KeyEnvironment) => {
     const saveIdentity = identityRef.current
     const storedAtCall = stored
@@ -159,7 +162,7 @@ export const TavilyRateTierSelect: React.FC<TavilyRateTierSelectProps> = ({
       const wire = await apiService.patchProvider(toBackendId(provider.id), {
         tavily_key_environment: next,
       })
-      if (!mountedRef.current || identityRef.current !== saveIdentity) return
+      if (isObsolete(saveIdentity)) return
       const readback = wire.tavily_key_environment
       if (readback === "dev" || readback === "prod") {
         setSaveResult({ kind: "confirmed", env: readback })
@@ -174,7 +177,7 @@ export const TavilyRateTierSelect: React.FC<TavilyRateTierSelectProps> = ({
         // current provider/dashboard error surfaces, never as a save failure.
       }
     } catch (patchError) {
-      if (!mountedRef.current || identityRef.current !== saveIdentity) return
+      if (isObsolete(saveIdentity)) return
       setError(errorMessage(patchError, "Unable to save the Tavily rate tier"))
     } finally {
       if (mountedRef.current) setSaving(false)

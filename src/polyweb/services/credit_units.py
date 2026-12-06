@@ -12,7 +12,7 @@ known::
     CRD   = native_units * price / reference_usd_per_crd
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from typing import Final
 
@@ -85,6 +85,65 @@ def priced_crd_debit(debit: NativeDebit | NativePool, profile: CRDPriceProfile) 
     return _to_crd(debit.native_units, debit.native_unit, profile)
 
 
+def _tavily_native_cost(request: SearchRequest | FetchRequest, cost: Decimal) -> Decimal | None:
+    """Price a Tavily extract per URL by depth, and double an advanced search."""
+
+    if isinstance(request, FetchRequest):
+        fetch_options: TavilyExtractParams | None = (
+            request.provider_options.tavily if request.provider_options is not None else None
+        )
+        return tavily_extract_credits(successful_urls=1, depth=tavily_extract_depth(fetch_options))
+    search_options: TavilySearchParams | None = (
+        request.provider_options.tavily if request.provider_options is not None else None
+    )
+    depth = _tavily_search_depth(request, search_options)
+    if depth is None:
+        # A conflict between an explicit depth and a basic or advanced
+        # mode stays unpriced, so the funds gate takes the safe 422
+        # configuration path instead of an invented reservation.
+        return None
+    if depth == "advanced":
+        return cost * _ADVANCED_DEPTH_FACTOR
+    return cost
+
+
+def _firecrawl_native_cost(request: SearchRequest | FetchRequest, cost: Decimal) -> Decimal | None:
+    """Price a Firecrawl search per 10-result bundle and a scrape with its modifiers."""
+
+    if isinstance(request, SearchRequest):
+        bundles = (Decimal(request.limit) + Decimal("9")) // Decimal("10")
+        return bundles * Decimal("2")
+    if isinstance(request, FetchRequest):
+        modifiers = Decimal(request.pdf_pages)
+        if request.json_extract:
+            modifiers += Decimal("4")
+        if request.zero_data_retention:
+            modifiers += Decimal("1")
+        return Decimal("1") + modifiers
+    return cost
+
+
+def _exa_native_cost(request: SearchRequest | FetchRequest, cost: Decimal) -> Decimal | None:
+    """Price an Exa search's results beyond ten and a contents fetch per URL."""
+
+    if isinstance(request, SearchRequest):
+        extra = max(0, request.limit - 10)
+        return cost + Decimal(extra) * Decimal("0.001")
+    if isinstance(request, FetchRequest):
+        return Decimal(request.url_count) * Decimal("0.001")
+    return cost
+
+
+#: Per-provider request pricing applied on top of the record's standard cost.
+#: A provider without an entry is charged its standard cost for every request.
+_NativeCostRule = Callable[[SearchRequest | FetchRequest, Decimal], Decimal | None]
+_PROVIDER_NATIVE_COST: Final[Mapping[str, _NativeCostRule]] = {
+    "tavily": _tavily_native_cost,
+    "firecrawl": _firecrawl_native_cost,
+    "exa": _exa_native_cost,
+}
+
+
 def request_native_cost(
     record: ProviderLimitRecord,
     request: SearchRequest | FetchRequest | None = None,
@@ -102,48 +161,10 @@ def request_native_cost(
     cost = record.budget.standard_native_cost
     if request is None:
         return cost
-    if record.provider == "tavily":
-        tavily_fetch_options: TavilyExtractParams | None = (
-            request.provider_options.tavily
-            if isinstance(request, FetchRequest) and request.provider_options is not None
-            else None
-        )
-        tavily_search_options: TavilySearchParams | None = (
-            request.provider_options.tavily
-            if isinstance(request, SearchRequest) and request.provider_options is not None
-            else None
-        )
-        if isinstance(request, FetchRequest):
-            return tavily_extract_credits(
-                successful_urls=1, depth=tavily_extract_depth(tavily_fetch_options)
-            )
-        depth = _tavily_search_depth(request, tavily_search_options)
-        if depth is None:
-            # A conflict between an explicit depth and a basic or advanced
-            # mode stays unpriced, so the funds gate takes the safe 422
-            # configuration path instead of an invented reservation.
-            return None
-        if depth == "advanced":
-            cost *= _ADVANCED_DEPTH_FACTOR
+    rule = _PROVIDER_NATIVE_COST.get(record.provider)
+    if rule is None:
         return cost
-    if record.provider == "firecrawl":
-        if isinstance(request, SearchRequest):
-            bundles = (Decimal(request.limit) + Decimal("9")) // Decimal("10")
-            return bundles * Decimal("2")
-        if isinstance(request, FetchRequest):
-            modifiers = Decimal(request.pdf_pages)
-            if request.json_extract:
-                modifiers += Decimal("4")
-            if request.zero_data_retention:
-                modifiers += Decimal("1")
-            return Decimal("1") + modifiers
-    if record.provider == "exa":
-        if isinstance(request, SearchRequest):
-            extra = max(0, request.limit - 10)
-            return cost + Decimal(extra) * Decimal("0.001")
-        if isinstance(request, FetchRequest):
-            return Decimal(request.url_count) * Decimal("0.001")
-    return cost
+    return rule(request, cost)
 
 
 def _tavily_search_depth(

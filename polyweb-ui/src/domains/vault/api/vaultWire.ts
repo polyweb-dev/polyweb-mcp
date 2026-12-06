@@ -64,12 +64,22 @@ function isContentionMode(value: unknown): value is VaultKey["contention_mode"] 
   return value === "equal" || value === "ratio"
 }
 
+type VaultKeyText = Pick<VaultKey, "id" | "label" | "provider_type" | "auth_mode" | "status" | "created_at">
+type VaultKeyState = Pick<VaultKey, "generation" | "overcommit" | "pool_count" | "contention_mode">
+
+function hasVaultKeyText(item: Record<string, unknown>): item is Record<string, unknown> & VaultKeyText {
+  return typeof item.id === "string" && typeof item.label === "string" && typeof item.provider_type === "string" &&
+    typeof item.auth_mode === "string" && typeof item.status === "string" && typeof item.created_at === "string"
+}
+
+function hasVaultKeyState(item: Record<string, unknown>): item is Record<string, unknown> & VaultKeyState {
+  return typeof item.generation === "number" && typeof item.overcommit === "boolean" &&
+    typeof item.pool_count === "number" && isContentionMode(item.contention_mode)
+}
+
 export function decodeVaultKey(value: unknown): VaultKey {
   const item = required(value, ["id", "provider_type", "label", "auth_mode", "status", "generation", "created_at", "capacity", "overcommit", "contention_mode", "pool_count"])
-  if (typeof item.id !== "string" || typeof item.label !== "string" || typeof item.provider_type !== "string" ||
-      typeof item.auth_mode !== "string" || typeof item.status !== "string" || typeof item.generation !== "number" ||
-      typeof item.created_at !== "string" || typeof item.overcommit !== "boolean" || typeof item.pool_count !== "number" ||
-      !isContentionMode(item.contention_mode)) {
+  if (!hasVaultKeyText(item) || !hasVaultKeyState(item)) {
     throw new ApiError(0, "The server returned an unexpected vault response.", value)
   }
   return {

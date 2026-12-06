@@ -12,6 +12,31 @@ export interface SwitchProps {
   ariaLabel?: string
 }
 
+/** The visible label and description, tied to the switch by `htmlFor`. */
+function switchLabel({ switchId, label, description, disabled }: {
+  switchId: string
+  label?: string
+  description?: string
+  disabled: boolean
+}) {
+  if (!label && !description) return null
+  return (
+    <label
+      htmlFor={switchId}
+      className={cn("flex flex-col", disabled ? "opacity-45" : "cursor-pointer")}
+    >
+      {label && (
+        <span className="text-[13px] font-medium text-[var(--text-strong)] group-hover:text-white transition-colors">
+          {label}
+        </span>
+      )}
+      {description && (
+        <span className="text-[13px] text-[var(--muted)] leading-snug">{description}</span>
+      )}
+    </label>
+  )
+}
+
 export const Switch: React.FC<SwitchProps> = ({
   id,
   checked,
@@ -52,21 +77,7 @@ export const Switch: React.FC<SwitchProps> = ({
           )}
         />
       </SwitchPrimitive.Root>
-      {(label || description) && (
-        <label
-          htmlFor={switchId}
-          className={cn("flex flex-col", disabled ? "opacity-45" : "cursor-pointer")}
-        >
-          {label && (
-            <span className="text-[13px] font-medium text-[var(--text-strong)] group-hover:text-white transition-colors">
-              {label}
-            </span>
-          )}
-          {description && (
-            <span className="text-[13px] text-[var(--muted)] leading-snug">{description}</span>
-          )}
-        </label>
-      )}
+      {switchLabel({ switchId, label, description, disabled })}
     </div>
   )
 }

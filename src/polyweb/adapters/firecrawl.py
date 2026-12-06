@@ -768,72 +768,26 @@ class FirecrawlAdapter(ProviderAdapter):
             ) from exc
 
         if response.status_code == 402:
-            return NativeUsageSnapshot(
-                pool_id=native_pool_id(self.name, AuthMode.KEYED, UnitKind.CREDIT),
-                provider=self.name,
-                auth_mode=AuthMode.KEYED,
-                native_unit=UnitKind.CREDIT,
-                observed_at=request.observed_at,
+            return self._usage_snapshot_from(
+                request,
                 source="vendor_402",
                 confidence=Confidence.OBSERVED,
                 remaining=Decimal("0"),
                 allowance=None,
                 reset_at=None,
-                credential_generation=request.credential_generation,
-                plan_name="Free plan (1,000 monthly credits)",
-                usage_url="https://firecrawl.dev/app/settings",
             )
 
         if response.status_code == 200:
-            try:
-                payload = response.json()
-            except Exception:
-                raise self._error(
-                    "invalid_response", "malformed quota JSON response", retryable=False
-                ) from None
-            if not isinstance(payload, dict):
-                raise self._error(
-                    "invalid_response", "malformed quota response shape", retryable=False
-                )
-            raw_body = payload.get("data")
-            body = raw_body if isinstance(raw_body, dict) else payload
+            body = self._usage_body(response)
             remaining = parse_credit(body.get("remainingCredits"))
             limit = parse_credit(body.get("planCredits"))
-            reset = body.get("billingPeriodEnd")
-            reset_at: datetime | None = None
-            if isinstance(reset, str):
-                try:
-                    reset_at = datetime.fromisoformat(reset)
-                    if reset_at.tzinfo is None:
-                        reset_at = reset_at.replace(tzinfo=UTC)
-                    reset_at = reset_at.astimezone(UTC)
-                except ValueError:
-                    reset_at = None
-            if limit == Decimal("1000"):
-                plan_name = "Free plan (1,000 monthly credits)"
-            elif limit == Decimal("5000"):
-                plan_name = "Hobby plan (5,000 monthly credits)"
-            elif limit == Decimal("100000"):
-                plan_name = "Standard plan (100,000 monthly credits)"
-            elif limit is not None:
-                plan_name = f"Documented plan ({limit} monthly credits)"
-            else:
-                plan_name = "Free plan (1,000 monthly credits)"
-
-            return NativeUsageSnapshot(
-                pool_id=native_pool_id(self.name, AuthMode.KEYED, UnitKind.CREDIT),
-                provider=self.name,
-                auth_mode=AuthMode.KEYED,
-                native_unit=UnitKind.CREDIT,
-                observed_at=request.observed_at,
+            return self._usage_snapshot_from(
+                request,
                 source="vendor_api",
                 confidence=Confidence.AUTHORITATIVE,
                 remaining=max(Decimal("0"), remaining) if remaining is not None else None,
                 allowance=limit,
-                reset_at=reset_at,
-                credential_generation=request.credential_generation,
-                plan_name=plan_name,
-                usage_url="https://firecrawl.dev/app/settings",
+                reset_at=_billing_period_end(body.get("billingPeriodEnd")),
             )
 
         raise self._error(
@@ -841,6 +795,45 @@ class FirecrawlAdapter(ProviderAdapter):
             f"Firecrawl credit usage returned HTTP {response.status_code}",
             retryable=response.status_code in RETRYABLE_STATUS_CODES,
             status=response.status_code,
+        )
+
+    def _usage_body(self, response: httpx.Response) -> dict[str, Any]:
+        """The credit-usage object from a 200 response, unwrapping ``data``."""
+        try:
+            payload = response.json()
+        except Exception:
+            raise self._error(
+                "invalid_response", "malformed quota JSON response", retryable=False
+            ) from None
+        if not isinstance(payload, dict):
+            raise self._error("invalid_response", "malformed quota response shape", retryable=False)
+        raw_body = payload.get("data")
+        return raw_body if isinstance(raw_body, dict) else payload
+
+    def _usage_snapshot_from(
+        self,
+        request: UsageSyncRequest,
+        *,
+        source: str,
+        confidence: Confidence,
+        remaining: Decimal | None,
+        allowance: Decimal | None,
+        reset_at: datetime | None,
+    ) -> NativeUsageSnapshot:
+        return NativeUsageSnapshot(
+            pool_id=native_pool_id(self.name, AuthMode.KEYED, UnitKind.CREDIT),
+            provider=self.name,
+            auth_mode=AuthMode.KEYED,
+            native_unit=UnitKind.CREDIT,
+            observed_at=request.observed_at,
+            source=source,
+            confidence=confidence,
+            remaining=remaining,
+            allowance=allowance,
+            reset_at=reset_at,
+            credential_generation=request.credential_generation,
+            plan_name=_plan_name(allowance),
+            usage_url="https://firecrawl.dev/app/settings",
         )
 
     async def _quota_request(self, api_key: str) -> httpx.Response:
@@ -933,3 +926,31 @@ class FirecrawlAdapter(ProviderAdapter):
                 status_code=status,
             )
         )
+
+
+# Display names for Firecrawl's documented monthly credit allowances.
+_PLAN_NAMES: dict[Decimal, str] = {
+    Decimal("1000"): "Free plan (1,000 monthly credits)",
+    Decimal("5000"): "Hobby plan (5,000 monthly credits)",
+    Decimal("100000"): "Standard plan (100,000 monthly credits)",
+}
+_DEFAULT_PLAN_NAME = _PLAN_NAMES[Decimal("1000")]
+
+
+def _plan_name(limit: Decimal | None) -> str:
+    if limit is None:
+        return _DEFAULT_PLAN_NAME
+    return _PLAN_NAMES.get(limit, f"Documented plan ({limit} monthly credits)")
+
+
+def _billing_period_end(value: object) -> datetime | None:
+    """Parse ``billingPeriodEnd`` as an aware UTC datetime, or ``None``."""
+    if not isinstance(value, str):
+        return None
+    try:
+        reset_at = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if reset_at.tzinfo is None:
+        reset_at = reset_at.replace(tzinfo=UTC)
+    return reset_at.astimezone(UTC)

@@ -8,8 +8,8 @@
 ## Covered Code
 
 - `src/polyweb/services/parallel_oauth.py`: `ParallelOAuthClient.poll_token` (lines 267–292), `refresh_access_token` (lines 294–322), `_poll_error` (lines 372–386)
-- `src/polyweb/services/oauth_flow_guard.py`: `initiator_allowed` (lines 96–119), `end_unauthorized_oauth_flows` (lines 122–201), `_end` (lines 216–240)
-- `src/polyweb/services/credential_oauth.py`: `start` (lines 246–307), `poll` (lines 309–341), `disconnect` (lines 343–367), `refresh` (lines 369–435), `_claim_poll` (lines 441–465), `_complete` (lines 518–552), `_store_tokens` (lines 554–591), `_end_flow` (lines 593–626), `_mark_refresh_failed` (lines 639–654)
+- `src/polyweb/services/oauth_flow_guard.py`: `initiator_allowed` (lines 96–119), `end_unauthorized_oauth_flows` (lines 122–178), `_end` (lines 265–289)
+- `src/polyweb/services/credential_oauth.py`: `start` (lines 255–316), `poll` (lines 318–350), `disconnect` (lines 352–376), `refresh` (lines 378–426), `_refresh_state` (lines 428–445), `_claim_poll` (lines 451–474), `_complete` (lines 528–562), `_store_tokens` (lines 564–601), `_end_flow` (lines 603–636), `_mark_refresh_failed` (lines 649–664)
 - `src/polyweb/persistence/oauth_grants.py`: `begin_connect` (lines 267–325), `record_tokens` (lines 327–369), `mark_refresh_failed` (lines 371–402), `disconnect` (lines 404–447)
 - `src/polyweb/services/credentials.py`: `CredentialService._load_material` (lines 543–567)
 
@@ -41,10 +41,10 @@ stateDiagram-v2
 
 ## Real Bugs Found (TLC Shortest Counterexamples)
 
-### Bug 2: Concurrent Poll Destroys an Approved Device Flow (`src/polyweb/services/credential_oauth.py:309-341, 441-465, 593-626`)
+### Bug 2: Concurrent Poll Destroys an Approved Device Flow (`src/polyweb/services/credential_oauth.py:318-350, 451-474, 603-636`)
 
 - **Rule broken:** `ApprovedFlowNotKilledByConcurrentPoll`
-- **Root cause:** `_claim_poll` (`credential_oauth.py:441-465`) rate-limits polls by `interval` via `RuntimeSettingRow`, then commits and releases the transaction before calling `vendor.poll_token()`. If Poll 1's vendor HTTP call takes `>= interval` seconds, Poll 2 passes `_claim_poll` for the same `token_generation`. RFC 8628 device codes are single-use: the vendor issues tokens to Poll 1 and returns HTTP 400 `invalid_grant` (`DeviceCodeExpired`) to Poll 2. If Poll 2 runs `_end_flow` (`credential_oauth.py:593-626`) before Poll 1 runs `_complete`, Poll 2 disconnects the grant and increments `token_generation`; Poll 1 then fails CAS (`FLOW_SUPERSEDED`) and revokes the user's freshly issued tokens (`credential_oauth.py:548`).
+- **Root cause:** `_claim_poll` (`credential_oauth.py:451-474`) rate-limits polls by `interval` via `RuntimeSettingRow`, then commits and releases the transaction before calling `vendor.poll_token()`. If Poll 1's vendor HTTP call takes `>= interval` seconds, Poll 2 passes `_claim_poll` for the same `token_generation`. RFC 8628 device codes are single-use: the vendor issues tokens to Poll 1 and returns HTTP 400 `invalid_grant` (`DeviceCodeExpired`) to Poll 2. If Poll 2 runs `_end_flow` (`credential_oauth.py:603-636`) before Poll 1 runs `_complete`, Poll 2 disconnects the grant and increments `token_generation`; Poll 1 then fails CAS (`FLOW_SUPERSEDED`) and revokes the user's freshly issued tokens (`credential_oauth.py:558`).
 - **Shortest TLC counterexample (9 states):**
   1. `StartFlow` -> `grantStatus = "pending"`, `tokenGen = 1`.
   2. `ClaimPoll(p1)` at `now = 0` -> `p1` starts vendor `poll_token`.
@@ -55,10 +55,10 @@ stateDiagram-v2
   7. `PollEndFlow(p2)` -> `grants.disconnect(expected_token_generation=1)` succeeds (`grantStatus = "disconnected"`, `tokenGen = 2`).
   8. `PollComplete(p1)` -> `record_tokens(expected_token_generation=1)` fails CAS (`FLOW_SUPERSEDED`) and revokes `p1`'s freshly approved tokens (`approvedFlowKilled = TRUE`).
 
-### Bug 3: `mark_refresh_failed` Does Not Bump `token_generation`, Letting Stale Refresh Resurrect `refresh_failed` (`src/polyweb/persistence/oauth_grants.py:353, 371-402` & `src/polyweb/services/credential_oauth.py:639-654`)
+### Bug 3: `mark_refresh_failed` Does Not Bump `token_generation`, Letting Stale Refresh Resurrect `refresh_failed` (`src/polyweb/persistence/oauth_grants.py:353, 371-402` & `src/polyweb/services/credential_oauth.py:649-664`)
 
 - **Rule broken:** `RefreshFailedNeverResurrected`
-- **Root cause:** `CredentialOAuthGrantRepository.mark_refresh_failed` (`oauth_grants.py:371-402`) transitions `status` to `'refresh_failed'` and `_mark_refresh_failed` (`credential_oauth.py:652`) tombstones all secret slots at `grant.token_generation`, **without incrementing `token_generation`**. Meanwhile `record_tokens` (`oauth_grants.py:352-353`) only checks `token_generation == expected_token_generation` AND `status != 'disconnected'` (it does NOT exclude `'refresh_failed'`). A concurrent stale `refresh()` that read the same `token_generation` before `mark_refresh_failed` committed therefore passes CAS and moves the grant from `'refresh_failed'` directly back to `'connected'`.
+- **Root cause:** `CredentialOAuthGrantRepository.mark_refresh_failed` (`oauth_grants.py:371-402`) transitions `status` to `'refresh_failed'` and `_mark_refresh_failed` (`credential_oauth.py:662`) tombstones all secret slots at `grant.token_generation`, **without incrementing `token_generation`**. Meanwhile `record_tokens` (`oauth_grants.py:352-353`) only checks `token_generation == expected_token_generation` AND `status != 'disconnected'` (it does NOT exclude `'refresh_failed'`). A concurrent stale `refresh()` that read the same `token_generation` before `mark_refresh_failed` committed therefore passes CAS and moves the grant from `'refresh_failed'` directly back to `'connected'`.
 - **Shortest TLC counterexample (11 states):**
   1. `StartFlow` -> `ClaimPoll(p1)` -> `VendorApprovePoll(p1)` -> `PollComplete(p1)` -> `grantStatus = "connected"`, `tokenGen = 2`.
   2. `RefreshRead(rf1)` and `RefreshRead(rf2)` both read `tokenGen = 2`.

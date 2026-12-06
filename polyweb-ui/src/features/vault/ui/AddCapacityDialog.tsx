@@ -31,7 +31,7 @@ export function AddCapacityDialog({ item, provider, pool, projects, project, onC
   const [key, setKey] = useState(item)
   const [oauthKey, setOAuthKey] = useState<VaultKey>()
   const [connecting, setConnecting] = useState(false)
-  const [label, setLabel] = useState(`${providerTypeName(provider ?? "")} key`)
+  const [label, setLabel] = useState(() => `${providerTypeName(provider ?? "")} key`)
   const [auth, setAuth] = useState(() => credentialAuthModes(provider ?? "")[0]?.value ?? "api_key")
   const [secret, setSecret] = useState("")
   const [pending, setPending] = useState(false)

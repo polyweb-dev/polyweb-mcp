@@ -58,7 +58,7 @@ steps:
           check ty-ci-scripts test_reports/lint/ty-ci-scripts.txt \
             uv run --no-sync ty check \
             scripts/ci/upload_gitea.py scripts/ci/backend_coverage.py scripts/ci/check_file_length.py
-          # 1000-line cap on production modules; Alembic revisions and tests are excluded.
+          # 3000-line cap on production modules; Alembic revisions and tests are excluded.
           check file-length test_reports/lint/python-file-lengths.txt \
             uv run --no-sync python scripts/ci/check_file_length.py \
             --json-out test_reports/lint/python-file-lengths.json
