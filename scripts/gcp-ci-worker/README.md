@@ -99,7 +99,10 @@ The autoscaler no longer groups mixed pipelines onto one combined worker.
 
 The CPU budget includes idle VMs and VMs whose agents have not connected.
 The default budget permits four standard workers or one mutation worker.
-`MAX_WORKERS` also caps small and medium workers, which use less of the CPU budget.
+`MAX_WORKERS` also caps small and medium workers, which use less of the CPU budget. With the
+default of 4, four small or medium VMs leave most of the 64 vCPU budget unused while other
+workflows wait, so the example `.env` sets 8. Eight VMs fit the default quota of eight in-use
+external IP addresses per region.
 A mutation workflow waits while active standard workers consume the required budget.
 The autoscaler can delete unused workers to release capacity for another profile.
 It protects workers with active workflows.
