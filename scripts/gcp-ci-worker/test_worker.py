@@ -101,6 +101,14 @@ class ImageBuildTests(unittest.TestCase):
         self.assertIn("delete", calls[-1])
         self.assertIn("--delete-disks=all", calls[-1])
 
+    def test_builder_disk_is_small_because_it_sets_the_worker_minimum(self):
+        # A worker boot disk cannot be smaller than its image (POLYWEBMCP-69).
+        _, calls = self.run_builder("CI_IMAGE_BAKE_SUCCESS")
+        create = next(c for c in calls if "instances" in c and "create" in c)
+        self.assertIn("--boot-disk-size=20GB", create)
+        capture = next(c for c in calls if "images" in c and "create" in c)
+        self.assertIn("--family=woodpecker-ci-worker", capture)
+
     def test_failed_preparation_deletes_builder_without_capture(self):
         result, calls = self.run_builder("CI_IMAGE_BAKE_FAILED")
         self.assertNotEqual(result.returncode, 0)

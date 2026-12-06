@@ -5,6 +5,10 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 PROJECT=${GCP_PROJECT_ID:-polyweb-513423}
 ZONE=${GCP_ZONE:-us-central1-a}
 IMAGE=${1:-woodpecker-worker-$(date -u +%Y%m%d-%H%M%S)}
+FAMILY=${GCP_IMAGE_FAMILY:-woodpecker-ci-worker}
+# The image's disk size is the smallest boot disk a worker can use. Workers use
+# 5-9 GB at the start of a job and write at most about 3 GB (POLYWEBMCP-69).
+DISK_SIZE=${GCP_IMAGE_DISK_SIZE:-20GB}
 BUILDER="${IMAGE}-builder"
 gcloud_cmd=(gcloud --quiet --project="$PROJECT")
 cleanup() {
@@ -22,7 +26,7 @@ trap cleanup EXIT
 "${gcloud_cmd[@]}" compute instances create "$BUILDER" \
   --zone="$ZONE" --machine-type=e2-standard-4 \
   --image-family=ubuntu-2404-lts-amd64 --image-project=ubuntu-os-cloud \
-  --boot-disk-size=50GB --boot-disk-type=pd-balanced \
+  --boot-disk-size="$DISK_SIZE" --boot-disk-type=pd-balanced \
   --no-service-account --no-scopes \
   --labels=role=ci-image-builder,managed-by=woodpecker \
   --metadata-from-file="startup-script=$SCRIPT_DIR/prepare-image.sh"
@@ -46,7 +50,7 @@ fi
 "${gcloud_cmd[@]}" compute instances stop "$BUILDER" --zone="$ZONE"
 "${gcloud_cmd[@]}" compute images create "$IMAGE" \
   --source-disk="$BUILDER" --source-disk-zone="$ZONE" \
-  --family=woodpecker-ci-worker --storage-location=us-central1 \
+  --family="$FAMILY" --storage-location=us-central1 \
   --labels=role=ci-worker,managed-by=woodpecker \
   --description="Ubuntu 24.04; Docker CE; Tailscale; Woodpecker v3 and uv Python 3.12 cache. See scripts/gcp-ci-worker."
-"${gcloud_cmd[@]}" compute images describe "$IMAGE" --format='yaml(name,family,status,creationTimestamp)'
+"${gcloud_cmd[@]}" compute images describe "$IMAGE" --format='yaml(name,family,diskSizeGb,status,creationTimestamp)'

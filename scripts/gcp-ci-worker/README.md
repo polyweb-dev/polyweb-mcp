@@ -140,6 +140,13 @@ GCP_PROJECT_ID="<project-id>" GCP_ZONE="<zone>" \
 ```
 
 Use a unique image name for each build.
+`GCP_IMAGE_FAMILY` selects the family the image joins (default `woodpecker-ci-worker`).
+`GCP_IMAGE_DISK_SIZE` sets the builder disk and so the image size (default `20GB`).
+A worker boot disk cannot be smaller than its image, so the image size is the smallest
+`GCP_BOOT_DISK_SIZE` the workers can use. Workers use 5–9 GB at the start of a job and
+write at most about 3 GB, so 20 GB leaves room. The build prints
+`CI_IMAGE_TAILSCALE_VERSION`; it must match the Tailscale version of the Woodpecker
+tailnet endpoint before a worker `.env` switches to the new family.
 The script waits up to 20 minutes for package installation and image downloads.
 Its exit trap deletes the builder VM and its boot disk.
 After an interrupted build, check for abandoned VMs with the `role=ci-image-builder` label.
