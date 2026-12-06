@@ -34,14 +34,16 @@ MAX_LIFETIME_MINUTES = 60
 # memory, so moving it down saves cost without adding wall time. Every machine in
 # a profile has that profile's vCPU count (autoscaler.PROFILE_CPUS). Fallback
 # pairs mirror the standard ones because the cheapest Spot family differs by region.
-# small: serial suites near one busy core and below 1.2 GiB (api-bdd, api-latency,
-# api-live). Four vCPUs keep the test client and the API server off one core.
+# small: serial suites near one busy core and below 1.2 GiB (api-bdd, api-live).
+# Four vCPUs are two physical cores. api-latency measured 25% slower here than on
+# 16 vCPUs, its client and server sharing a core, so it runs on medium.
 SMALL_CANDIDATES = (
     ("n2-highcpu-4", "northamerica-northeast2"),
     ("e2-highcpu-4", "us-west4"),
     ("n2-highcpu-4", "asia-south2"),
 )
-# medium: 2 to 5 busy cores, up to 7.5 GiB (ui-bdd Playwright browsers). A highcpu
+# medium: 2 to 5 busy cores, up to 7.5 GiB (ui-bdd Playwright browsers), and
+# api-latency, whose wall-time gates need the client and server on separate cores. A highcpu
 # 8 vCPU machine has only 8 GB, so this is a custom 8 vCPU, 16 GB shape.
 MEDIUM_CANDIDATES = (
     ("n2-custom-8-16384", "northamerica-northeast2"),
