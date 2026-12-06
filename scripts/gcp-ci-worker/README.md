@@ -55,8 +55,8 @@ Configure these values:
 
 Use comma-separated `machine@region` pairs for each candidate list.
 The CLI tries all available zones in each region before the next candidate.
-Capacity shortages and regional CPU quota failures permit fallback.
-A regional CPU quota failure skips the other zones in that region.
+Capacity shortages and regional CPU, external IP address, and instance quota failures permit fallback.
+A regional quota failure skips the other zones in that region.
 Permission failures and global CPU quota failures stop allocation.
 
 An explicit `--zone` disables fallback.
@@ -101,8 +101,9 @@ The CPU budget includes idle VMs and VMs whose agents have not connected.
 The default budget permits four standard workers or one mutation worker.
 `MAX_WORKERS` also caps small and medium workers, which use less of the CPU budget. With the
 default of 4, four small or medium VMs leave most of the 64 vCPU budget unused while other
-workflows wait, so the example `.env` sets 8. Eight VMs fit the default quota of eight in-use
-external IP addresses per region.
+workflows wait. The example `.env` sets 16 (64 vCPUs / 4), so the CPU budget is the only
+limit that binds. Each VM has an external IP and a region allows eight by default; like a
+regional CPU quota, an exhausted address or instance quota moves the VM to the next region.
 A mutation workflow waits while active standard workers consume the required budget.
 The autoscaler can delete unused workers to release capacity for another profile.
 It protects workers with active workflows.

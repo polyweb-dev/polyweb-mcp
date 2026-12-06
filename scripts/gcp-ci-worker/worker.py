@@ -219,11 +219,16 @@ def create_in_candidates(
                 or "does not have enough resources available to fulfill the request"
                 in " ".join(detail.split())
             )
+            # Per-region CPU, external IP (8 per region by default) and instance
+            # quotas move the VM to the next region; the project-wide CPU quota
+            # cannot be escaped that way.
             regional_quota = (
                 "quota" in detail.lower()
                 and "exceeded" in detail.lower()
                 and "region" in detail.lower()
-                and "cpu" in detail.lower()
+                and any(
+                    metric in detail.lower() for metric in ("cpu", "in_use_addresses", "instances")
+                )
                 and "CPUS_ALL_REGIONS" not in detail
             )
             if regional_quota:

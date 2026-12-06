@@ -249,6 +249,36 @@ class AllocationTests(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
             self.assertIn("--machine-type=e2-highcpu-16", run.call_args.args[0])
 
+    def test_regional_address_and_instance_quotas_skip_region(self):
+        # Every worker has an external IP and a region allows 8 by default, so a
+        # ninth VM must spill to the next region instead of failing.
+        for detail in [
+            "Quota 'IN_USE_ADDRESSES' exceeded.  Limit: 8.0 in region northamerica-northeast2.",
+            "Quota 'INSTANCES' exceeded.  Limit: 24.0 in region northamerica-northeast2.",
+        ]:
+            with (
+                self.subTest(detail=detail),
+                patch.object(
+                    worker,
+                    "run_gcloud",
+                    side_effect=[
+                        subprocess.CalledProcessError(1, "gcloud", stderr=detail),
+                        subprocess.CompletedProcess([], 0, stdout="ok"),
+                    ],
+                ) as run,
+            ):
+                worker.create_in_candidates(
+                    ["--zone=first", "--machine-type=first"],
+                    {},
+                    [
+                        ("n2-highcpu-4", "northamerica-northeast2-a"),
+                        ("n2-highcpu-4", "northamerica-northeast2-b"),
+                        ("e2-highcpu-4", "us-west4-a"),
+                    ],
+                )
+                self.assertEqual(run.call_count, 2)
+                self.assertIn("--zone=us-west4-a", run.call_args.args[0])
+
     def test_fatal_errors_do_not_allocate_in_other_regions(self):
         for detail in [
             "PERMISSION_DENIED",
