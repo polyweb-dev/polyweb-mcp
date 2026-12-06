@@ -36,7 +36,7 @@ RUN pnpm build
 # --------------------------------------------------------------------------
 # Stage 2: Python runtime with the Polyweb package installed.
 # --------------------------------------------------------------------------
-FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS backend
+FROM ghcr.io/astral-sh/uv:python3.12-trixie-slim AS backend
 
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 
