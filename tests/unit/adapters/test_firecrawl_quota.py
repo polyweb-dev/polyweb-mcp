@@ -360,3 +360,79 @@ def _json_with_non_finite(body: dict[str, object]) -> bytes:
     """Encode ``body`` the way a lenient vendor would, NaN/Infinity included."""
 
     return json.dumps(body).encode()
+
+
+# --- usage_snapshot: the limits-sync reader of the same endpoint ------------------
+
+
+def _sync() -> UsageSyncRequest:
+    return UsageSyncRequest(
+        provider="firecrawl",
+        auth_mode=AuthMode.KEYED,
+        observed_at=datetime(2026, 3, 10, tzinfo=UTC),
+    )
+
+
+@pytest.mark.parametrize(
+    ("plan", "name"),
+    [
+        (1000, "Free plan (1,000 monthly credits)"),
+        (5000, "Hobby plan (5,000 monthly credits)"),
+        (100000, "Standard plan (100,000 monthly credits)"),
+        (777, "Documented plan (777 monthly credits)"),
+        (None, "Free plan (1,000 monthly credits)"),
+    ],
+)
+async def test_usage_snapshot_names_the_plan_from_its_credit_allowance(
+    plan: int | None, name: str
+) -> None:
+    vendor = _Vendor(json={"data": {"remainingCredits": 10, "planCredits": plan}})
+
+    snapshot = await _adapter(vendor).usage_snapshot(_sync())
+
+    assert snapshot is not None
+    assert snapshot.plan_name == name
+    assert snapshot.allowance == (None if plan is None else Decimal(plan))
+
+
+@pytest.mark.parametrize(("status", "retryable"), [(503, True), (429, True), (404, False)])
+async def test_usage_snapshot_http_errors_are_vendor_errors_classified_by_status(
+    status: int, retryable: bool
+) -> None:
+    with pytest.raises(ProviderOperationError) as excinfo:
+        await _adapter(_Vendor(status, json={})).usage_snapshot(_sync())
+
+    assert excinfo.value.error.code == "vendor_error"
+    assert excinfo.value.error.retryable is retryable
+    assert excinfo.value.error.status_code == status
+
+
+async def test_usage_snapshot_unexpected_request_failure_is_a_terminal_vendor_error() -> None:
+    def broken(_request: httpx.Request) -> httpx.Response:
+        raise RuntimeError("boom")
+
+    adapter = FirecrawlAdapter(
+        httpx.AsyncClient(transport=httpx.MockTransport(broken)),
+        sdk_client=cast(Any, object()),
+        api_key=_KEY,
+    )
+
+    with pytest.raises(ProviderOperationError) as excinfo:
+        await adapter.usage_snapshot(_sync())
+
+    assert excinfo.value.error.code == "vendor_error"
+    assert excinfo.value.error.retryable is False
+
+
+@pytest.mark.parametrize(
+    "response",
+    [{"content": b"{", "headers": {"content-type": "application/json"}}, {"json": [1]}],
+)
+async def test_usage_snapshot_malformed_body_is_a_terminal_invalid_response(
+    response: dict[str, Any],
+) -> None:
+    with pytest.raises(ProviderOperationError) as excinfo:
+        await _adapter(_Vendor(200, **response)).usage_snapshot(_sync())
+
+    assert excinfo.value.error.code == "invalid_response"
+    assert excinfo.value.error.retryable is False

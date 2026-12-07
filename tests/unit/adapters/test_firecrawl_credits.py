@@ -12,6 +12,7 @@ keeps reporting the vendor's own ``metadata.creditsUsed``.
 """
 
 import json
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
@@ -22,6 +23,7 @@ from pydantic import SecretStr
 
 from polyweb.adapters import FirecrawlAdapter
 from polyweb.adapters.firecrawl import scrape_page_credits, search_credits
+from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.models.contracts import (
     FetchRequest,
     SearchRequest,
@@ -259,3 +261,121 @@ def test_scrape_page_credits_counts_each_llm_format_once() -> None:
 
     assert scrape_page_credits(options) == Decimal("13")
     assert scrape_page_credits(None) == Decimal("0")
+
+
+# --- reported charges: which envelope field wins ----------------------------------
+
+
+class _EnvelopeSDK:
+    """An injected SDK double that hands back raw v2 envelopes, as older SDKs did."""
+
+    def __init__(self, envelope: dict[str, Any]) -> None:
+        self.envelope = envelope
+
+    async def search(self, **_kwargs: object) -> dict[str, Any]:
+        return self.envelope
+
+    async def scrape(self, **_kwargs: object) -> dict[str, Any]:
+        return self.envelope
+
+
+def _envelope_adapter(envelope: dict[str, Any]) -> FirecrawlAdapter:
+    return FirecrawlAdapter(
+        httpx.AsyncClient(),
+        runner=cast(Any, _PassThroughRunner()),
+        sdk_client=cast(Any, _EnvelopeSDK(envelope)),
+    )
+
+
+_ONE_RESULT = [{"url": "https://example.com/a", "title": "A"}]
+
+
+@pytest.mark.parametrize(
+    ("envelope", "units"),
+    [
+        ({"usage": {"credits": 3}, "creditsUsed": 5, "credits_used": 7}, "3"),
+        ({"usage": {"credits": None}, "creditsUsed": 5, "credits_used": 7}, "5"),
+        ({"creditsUsed": 5, "credits_used": 7}, "5"),
+        ({"credits_used": 7}, "7"),
+        ({"credits_used": 0}, "0"),
+    ],
+)
+async def test_search_reports_the_first_vendor_charge_field_present(
+    envelope: dict[str, Any], units: str
+) -> None:
+    adapter = _envelope_adapter({"data": _ONE_RESULT, **envelope})
+    before = datetime.now(UTC)
+
+    response = await adapter.search(_search(1))
+
+    assert response.usage is not None
+    assert response.usage.units == Decimal(units)
+    assert response.usage.unit_kind is UnitKind.CREDIT
+    assert response.usage.display_unit == "credits"
+    assert response.usage.metadata == {}
+    assert before <= response.usage.observed_at <= datetime.now(UTC)
+
+
+async def test_fetch_envelope_charge_wins_over_page_metadata() -> None:
+    page = {"markdown": "body", "metadata": {"credits_used": 9}}
+    adapter = _envelope_adapter({"data": page, "creditsUsed": 2})
+
+    response = await adapter.fetch(FetchRequest(project_id=_PROJECT, url="https://example.com"))
+
+    assert response.usage is not None
+    assert response.usage.units == Decimal("2")
+
+
+@pytest.mark.parametrize(
+    ("ids", "expected"),
+    [
+        ({"request_id": "req-a", "requestId": "req-b"}, "req-a"),
+        ({"requestId": "req-b"}, "req-b"),
+        ({}, None),
+    ],
+)
+async def test_reported_charge_carries_the_vendor_request_id(
+    ids: dict[str, str], expected: str | None
+) -> None:
+    adapter = _envelope_adapter({"data": _ONE_RESULT, "creditsUsed": 2, **ids})
+
+    response = await adapter.search(_search(1))
+
+    assert response.usage is not None
+    assert response.usage.request_id == expected
+
+
+@pytest.mark.parametrize("credits", ["2", True, -1, float("nan"), [2]])
+async def test_a_malformed_reported_charge_is_an_invalid_response_not_free(
+    credits: object,
+) -> None:
+    adapter = _envelope_adapter({"data": _ONE_RESULT, "creditsUsed": credits})
+
+    with pytest.raises(ProviderOperationError) as excinfo:
+        await adapter.search(_search(1))
+
+    assert excinfo.value.error.code == "invalid_response"
+    assert excinfo.value.error.retryable is False
+
+
+# --- fetch estimate: page modifiers ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("flags", "units"),
+    [
+        ({}, "1"),
+        ({"zero_data_retention": True}, "2"),
+        ({"json_extract": True}, "5"),
+        ({"pdf_pages": 3}, "4"),
+        ({"pdf_pages": 2, "json_extract": True, "zero_data_retention": True}, "8"),
+    ],
+)
+async def test_fetch_estimate_adds_each_page_modifier(flags: dict[str, Any], units: str) -> None:
+    request = FetchRequest(project_id=_PROJECT, url="https://example.com", **flags)
+
+    estimate = await _adapter().estimate_cost(request)
+
+    assert estimate.operation is UsageOperation.FETCH
+    assert estimate.units == Decimal(units)
+    assert estimate.currency == "CREDIT"
