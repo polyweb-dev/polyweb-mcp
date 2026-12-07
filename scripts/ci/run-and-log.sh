@@ -5,13 +5,16 @@
 #
 #   run-and-log.sh <log-file> <command> [args...]
 #
-# Time limit. No CI job may run longer than 60 minutes. A step gets at most
-# CI_STEP_LIMIT_CAP_SECONDS (55 min), which leaves room for the clone and the
+# Time limit. No CI job may outlive its worker VM. A GCP worker VM deletes itself
+# a fixed time after boot: its profile's lifetime_minutes in
+# scripts/gcp-ci-worker/workers.toml (60 minutes by default, 120 for mutation),
+# which worker.py also writes to the VM metadata key ci-lifetime-minutes. Anywhere
+# else the job limit is 60 minutes. A step gets at most the job limit minus 5
+# minutes (CI_STEP_LIMIT_MARGIN_SECONDS), which leaves room for the clone and the
 # artifact upload. CI_STEP_TIMEOUT_SECONDS may lower the limit, never raise it.
-# On a GCP worker the VM deletes itself 60 minutes after boot (every profile
-# in scripts/gcp-ci-worker/worker.py), so on a reused VM the step also stops
-# 2 minutes before that deadline. Either way the step ends with exit status 124 and a
-# CI_TIME_LIMIT_EXCEEDED banner instead of disappearing with its VM.
+# On a GCP worker the step also stops 2 minutes before the VM's own deadline,
+# which matters on a reused VM. Either way the step ends with exit status 124 and
+# a CI_TIME_LIMIT_EXCEEDED banner instead of disappearing with its VM.
 #
 # Metrics. The step's cgroup (the step container in CI) gives CPU time,
 # throttling, peak memory, OOM kills, disk I/O and pressure stall time. They
@@ -23,22 +26,15 @@ set -euo pipefail
 log_file=$1
 shift
 
-readonly CI_JOB_LIMIT_MINUTES=60
-readonly CI_STEP_LIMIT_CAP_SECONDS=3300
+readonly DEFAULT_JOB_LIMIT_MINUTES=60
+readonly MAX_JOB_LIMIT_MINUTES=120
+readonly CI_STEP_LIMIT_MARGIN_SECONDS=300
 readonly VM_DEADLINE_MARGIN_SECONDS=120
 
-limit_s=$CI_STEP_LIMIT_CAP_SECONDS
-limit_reason="the fixed ${CI_JOB_LIMIT_MINUTES}-minute CI job limit (steps get $((CI_STEP_LIMIT_CAP_SECONDS / 60)) minutes)"
 if [[ -n "${CI_STEP_TIMEOUT_SECONDS:-}" ]]; then
   if [[ ! "$CI_STEP_TIMEOUT_SECONDS" =~ ^[0-9]+$ || "$CI_STEP_TIMEOUT_SECONDS" -lt 1 ]]; then
     echo "CI_STEP_TIMEOUT_SECONDS must be a positive whole number of seconds" >&2
     exit 2
-  fi
-  if (( CI_STEP_TIMEOUT_SECONDS > CI_STEP_LIMIT_CAP_SECONDS )); then
-    echo "CI_STEP_TIMEOUT_SECONDS=${CI_STEP_TIMEOUT_SECONDS} exceeds the fixed cap; using ${CI_STEP_LIMIT_CAP_SECONDS}" >&2
-  else
-    limit_s=$CI_STEP_TIMEOUT_SECONDS
-    limit_reason="CI_STEP_TIMEOUT_SECONDS=${CI_STEP_TIMEOUT_SECONDS}"
   fi
 fi
 # Worker names come from scripts/gcp-ci-worker; /proc/uptime is the VM's.
@@ -52,15 +48,34 @@ gcp_metadata() {
 }
 machine=${CI_MACHINE:-}
 machine_type=
+job_limit_min=$DEFAULT_JOB_LIMIT_MINUTES
 if [[ -z "$machine" && -n "${CI:-}" ]]; then
   machine=$(gcp_metadata name)
   if [[ -n "$machine" ]]; then
     machine_type=$(gcp_metadata machine-type)
     machine_type=${machine_type##*/}
+    # Missing on VMs created before lifetimes were per profile: those live 60 minutes.
+    lifetime=$(gcp_metadata attributes/ci-lifetime-minutes)
+    if [[ "$lifetime" =~ ^[0-9]{1,3}$ ]] && (( 10#$lifetime >= 1 && 10#$lifetime <= MAX_JOB_LIMIT_MINUTES )); then
+      job_limit_min=$(( 10#$lifetime ))
+    fi
+  fi
+fi
+step_cap_s=$(( job_limit_min * 60 - CI_STEP_LIMIT_MARGIN_SECONDS ))
+if (( step_cap_s < 60 )); then step_cap_s=60; fi
+
+limit_s=$step_cap_s
+limit_reason="the fixed ${job_limit_min}-minute CI job limit (steps get $((step_cap_s / 60)) minutes)"
+if [[ -n "${CI_STEP_TIMEOUT_SECONDS:-}" ]]; then
+  if (( CI_STEP_TIMEOUT_SECONDS > step_cap_s )); then
+    echo "CI_STEP_TIMEOUT_SECONDS=${CI_STEP_TIMEOUT_SECONDS} exceeds the fixed cap; using ${step_cap_s}" >&2
+  else
+    limit_s=$CI_STEP_TIMEOUT_SECONDS
+    limit_reason="CI_STEP_TIMEOUT_SECONDS=${CI_STEP_TIMEOUT_SECONDS}"
   fi
 fi
 case "$machine" in
-  gcp-spot-* | gcp-worker-*) vm_lifetime_s=3600 ;;
+  gcp-spot-* | gcp-worker-*) vm_lifetime_s=$(( job_limit_min * 60 )) ;;
   *) vm_lifetime_s= ;;
 esac
 if [[ -n "$vm_lifetime_s" && -r /proc/uptime ]]; then
@@ -137,7 +152,7 @@ if (( statuses[0] == 124 || (statuses[0] == 137 && wall_ms >= limit_s * 1000) ))
 ==========================================================================
 CI_TIME_LIMIT_EXCEEDED
 This step was stopped after $(( wall_ms / 60000 )) minutes by ${limit_reason}.
-No CI job in this repository may run longer than ${CI_JOB_LIMIT_MINUTES} minutes; the limit is
+No CI job on this worker may run longer than ${job_limit_min} minutes; the limit is
 fixed so a stalled run cannot hold a worker VM. It is not a test assertion.
 Stalls are often intermittent: rerun the pipeline once. If it stops here
 again, look at the last output above for the test or command that hung.
@@ -193,6 +208,7 @@ if [[ "$metrics" != 0 ]]; then
   "exit_status": $status,
   "timed_out": $timed_out,
   "limit_seconds": $limit_s,
+  "job_limit_minutes": $job_limit_min,
   "wall_ms": $wall_ms,
   "cpus": $cpus,
   "cgroup": "${cgroup:-}",

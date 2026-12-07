@@ -23,6 +23,10 @@ SECRET_KEYS = frozenset(
 )
 # A combined worker accepts every size; no workflow requests it by label.
 WILDCARD_SIZE = "*"
+# VM lifetime from boot: GCP deletes the VM then (--max-run-duration), and no CI job on
+# it can run longer. Profiles default to an hour; a profile may set up to two hours.
+DEFAULT_LIFETIME_MINUTES = 60
+MAX_LIFETIME_MINUTES = 120
 
 
 @dataclass(frozen=True)
@@ -31,9 +35,10 @@ class Profile:
     size_label: str
     vcpus: int
     candidates: tuple[tuple[str, str], ...]
-    # Run one workflow, then delete the VM. A VM lives 60 minutes from boot, so a
+    # Run one workflow, then delete the VM. A VM lives a fixed time from boot, so a
     # reused one can cut off a long second workflow (pipeline 440).
     single_use: bool = False
+    lifetime_minutes: int = DEFAULT_LIFETIME_MINUTES
 
     @property
     def labels(self) -> str:
@@ -53,6 +58,9 @@ class Settings:
     max_workers: int
     max_total_cpus: int
     profiles: dict[str, Profile]
+
+    def lifetime_minutes(self) -> dict[str, int]:
+        return {name: profile.lifetime_minutes for name, profile in self.profiles.items()}
 
     def single_use_profiles(self) -> set[str]:
         return {name for name, profile in self.profiles.items() if profile.single_use}
@@ -131,8 +139,22 @@ def parse_settings(data: dict[str, Any]) -> Settings:
         single_use = table.get("single_use", False)
         if not isinstance(single_use, bool):
             raise ValueError(f"{where}.single_use must be true or false")
+        lifetime = table.get("lifetime_minutes", DEFAULT_LIFETIME_MINUTES)
+        if (
+            isinstance(lifetime, bool)
+            or not isinstance(lifetime, int)
+            or not 0 < lifetime <= MAX_LIFETIME_MINUTES
+        ):
+            raise ValueError(
+                f"{where}.lifetime_minutes must be a whole number from 1 to {MAX_LIFETIME_MINUTES}"
+            )
         profiles[name] = Profile(
-            name, size, vcpus, _candidates(table.get("candidates"), where, vcpus), single_use
+            name,
+            size,
+            vcpus,
+            _candidates(table.get("candidates"), where, vcpus),
+            single_use,
+            lifetime,
         )
     if "standard" not in profiles:
         raise ValueError("workers.toml needs a [profiles.standard] table (the CLI default)")

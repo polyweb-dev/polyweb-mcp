@@ -69,7 +69,7 @@ class BootstrapTests(unittest.TestCase):
             self.assertNotIn(command, script)
 
     def test_bootstrap_requires_a_shutdown_deadline(self):
-        for lifetime in (0, -1, worker.MAX_LIFETIME_MINUTES + 1, 120):
+        for lifetime in (0, -1, worker.MAX_LIFETIME_MINUTES + 1):
             with self.assertRaises(ValueError):
                 worker.generate_startup_script(
                     "ci-test", "auth", "secret", "provider=gcp", lifetime
@@ -318,12 +318,12 @@ class AllocationTests(unittest.TestCase):
             worker.create_in_candidates([], {}, [])
 
     def test_create_preserves_spot_and_profile_labels(self):
-        for profile, machine, labels in [
-            ("small", "n2-highcpu-4", "size=small,provider=gcp,spot=true"),
-            ("medium", "n2-highcpu-8", "size=medium,provider=gcp,spot=true"),
-            ("standard", "n2-highcpu-16", "size=standard,provider=gcp,spot=true"),
-            ("mutation", "n2-highcpu-64", "size=heavy,provider=gcp,spot=true"),
-            ("combined", "n2-highcpu-64", "size=*,provider=gcp,spot=true"),
+        for profile, machine, labels, lifetime in [
+            ("small", "n2-highcpu-4", "size=small,provider=gcp,spot=true", 60),
+            ("medium", "n2-highcpu-8", "size=medium,provider=gcp,spot=true", 60),
+            ("standard", "n2-highcpu-16", "size=standard,provider=gcp,spot=true", 60),
+            ("mutation", "n2-highcpu-64", "size=heavy,provider=gcp,spot=true", 120),
+            ("combined", "n2-highcpu-64", "size=*,provider=gcp,spot=true", 60),
         ]:
             args = argparse.Namespace(
                 profile=profile,
@@ -352,29 +352,36 @@ class AllocationTests(unittest.TestCase):
                 self.assertIn("--provisioning-model=SPOT", create.call_args.args[0])
                 # GCP itself deletes the VM at the deadline, even if the guest hangs.
                 self.assertIn("--instance-termination-action=DELETE", create.call_args.args[0])
-                self.assertIn("--max-run-duration=60m", create.call_args.args[0])
+                self.assertIn(f"--max-run-duration={lifetime}m", create.call_args.args[0])
+                # run-and-log.sh reads the lifetime from the VM's metadata.
+                self.assertIn(
+                    f"--metadata=ci-lifetime-minutes={lifetime}", create.call_args.args[0]
+                )
+                self.assertEqual(startup.call_args.kwargs["max_lifetime_min"], lifetime)
                 self.assertIn(f"--image-family={SETTINGS.image_family}", create.call_args.args[0])
                 self.assertIn(
                     f"--boot-disk-size={SETTINGS.boot_disk_size}", create.call_args.args[0]
                 )
                 self.assertEqual(startup.call_args.kwargs["agent_labels"], labels)
 
-    def test_create_refuses_a_lifetime_past_the_fixed_limit(self):
-        args = argparse.Namespace(
-            profile="standard",
-            project=None,
-            zone=None,
-            machine_type=None,
-            labels=None,
-            lifetime=worker.MAX_LIFETIME_MINUTES + 1,
-            name="test-worker",
-        )
-        with (
-            patch.object(worker, "get_config", return_value={"WOODPECKER_AGENT_SECRET": "s"}),
-            patch.object(worker, "create_in_candidates") as create,
-        ):
-            self.assertEqual(worker.cmd_create(args), 1)
-            create.assert_not_called()
+    def test_create_refuses_a_lifetime_past_the_profile_limit(self):
+        for profile, lifetime in (("standard", 61), ("mutation", worker.MAX_LIFETIME_MINUTES + 1)):
+            args = argparse.Namespace(
+                profile=profile,
+                project=None,
+                zone=None,
+                machine_type=None,
+                labels=None,
+                lifetime=lifetime,
+                name="test-worker",
+            )
+            with (
+                self.subTest(profile=profile),
+                patch.object(worker, "get_config", return_value={"WOODPECKER_AGENT_SECRET": "s"}),
+                patch.object(worker, "create_in_candidates") as create,
+            ):
+                self.assertEqual(worker.cmd_create(args), 1)
+                create.assert_not_called()
 
 
 class ListTests(unittest.TestCase):

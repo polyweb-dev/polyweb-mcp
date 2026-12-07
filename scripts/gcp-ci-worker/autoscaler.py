@@ -39,13 +39,16 @@ logger = logging.getLogger("gcp-ci-autoscaler")
 
 RUNNING = True
 
-# Fixed policy: no CI job (Woodpecker workflow) runs longer than an hour. The
-# job wrapper and the VM deadline normally end it first; this server-side
-# check catches a workflow whose agent vanished, which Woodpecker otherwise
-# shows as running indefinitely (pipeline 205 ran for 24 hours that way).
-JOB_LIMIT_SECONDS = 60 * 60
-# A VM is deleted by GCP at 60 minutes; anything still tracked later is stale.
-WORKER_MAX_AGE_SECONDS = JOB_LIMIT_SECONDS + 5 * 60
+# Fixed policy: no CI job (Woodpecker workflow) outlives its worker VM, whose lifetime
+# is its profile's lifetime_minutes (an hour by default, two hours at most). The job
+# wrapper and the VM deadline normally end a job first; the reaper catches a workflow
+# whose agent vanished, which Woodpecker otherwise shows as running indefinitely
+# (pipeline 205 ran for 24 hours that way). It cancels at the longest profile
+# lifetime, since a workflow does not say which profile ran it; the liveness check
+# below catches a vanished agent much sooner.
+JOB_LIMIT_SECONDS = workers_config.DEFAULT_LIFETIME_MINUTES * 60
+# GCP deletes a VM at its lifetime; a worker still tracked this much later is stale.
+WORKER_MAX_AGE_MARGIN_SECONDS = 5 * 60
 REAP_INTERVAL_SECONDS = 60
 REAP_LOOKBACK_SECONDS = 3 * 24 * 60 * 60
 REAP_MAX_PAGES = 5
@@ -255,7 +258,7 @@ def cancel_pipeline(server_url: str, token: str, repo_id: int, number: int) -> b
 
 
 def reap_overdue_pipelines(
-    server_url: str, token: str, now: float, limit: int = JOB_LIMIT_SECONDS
+    server_url: str, token: str, now: float, limit: int | None = None
 ) -> list[tuple[int, int]]:
     """Cancel every pipeline that has a workflow running past the fixed job limit.
 
@@ -263,6 +266,8 @@ def reap_overdue_pipelines(
     disappeared stays "running" on the server forever. Returns (repo id,
     pipeline number) pairs that were cancelled.
     """
+    if limit is None:
+        limit = job_limit_seconds()
     cancelled: list[tuple[int, int]] = []
     for repo, pipeline in running_pipelines(server_url, token, now, limit):
         overdue = overdue_workflows(pipeline, now, limit)
@@ -297,8 +302,8 @@ def reap_safely(server_url: str, token: str, now: float) -> None:
 # time and nothing tells the autoscaler or Woodpecker (upstream #7063). Before this
 # check, the dead VM stayed tracked: it held its share of the CPU budget, and a
 # pending workflow of its size was "reserved" onto it every poll, so no replacement
-# started until the 65-minute age limit; its own workflow stayed "running" until the
-# 60-minute reaper (pipelines 429 and 430, a 64-vCPU mutation worker preempted after
+# started until the worker age limit; its own workflow stayed "running" until the
+# job-limit reaper (pipelines 429 and 430, a 64-vCPU mutation worker preempted after
 # 4 minutes). The check stops tracking workers whose VM no longer runs and cancels
 # running workflows whose agent is gone or silent.
 LIVENESS_INTERVAL_SECONDS = 5 * 60
@@ -333,7 +338,7 @@ def prune_lost_workers(state: dict[str, Any], instances: dict[str, str], now: fl
             continue
         logger.error(
             "WORKER_LOST: worker '%s' (profile %s) has no running VM (GCP status: %s), "
-            "a Spot preemption or the end of its 60-minute lifetime. Releasing its capacity.",
+            "a Spot preemption or the end of its lifetime. Releasing its capacity.",
             name,
             worker.get("profile"),
             status or "absent",
@@ -485,18 +490,34 @@ def label_value(task_labels: Any, key: str) -> str:
 
 # From workers.toml, refreshed every poll (apply_profiles). PROFILE_CPUS: vCPUs of each
 # profile, which the CPU budget counts. SIZE_PROFILES: workflow `size` label -> profile.
+# PROFILE_LIFETIMES: VM lifetime of each profile, in seconds.
 PROFILE_CPUS: dict[str, int] = {}
 SIZE_PROFILES: dict[str, str] = {}
 SINGLE_USE_PROFILES: set[str] = set()
+PROFILE_LIFETIMES: dict[str, int] = {}
 
 
 def apply_profiles(settings: workers_config.Settings) -> None:
     PROFILE_CPUS.clear()
     PROFILE_CPUS.update(settings.profile_cpus())
+    PROFILE_LIFETIMES.clear()
+    PROFILE_LIFETIMES.update(
+        {name: minutes * 60 for name, minutes in settings.lifetime_minutes().items()}
+    )
     SIZE_PROFILES.clear()
     SIZE_PROFILES.update(settings.size_profiles())
     SINGLE_USE_PROFILES.clear()
     SINGLE_USE_PROFILES.update(settings.single_use_profiles())
+
+
+def job_limit_seconds() -> int:
+    """The longest VM lifetime of any profile: no workflow can run longer."""
+    return max(PROFILE_LIFETIMES.values(), default=JOB_LIMIT_SECONDS)
+
+
+def worker_lifetime_seconds(profile: str) -> int:
+    """A profile that left workers.toml keeps the longest lifetime, like worker_cpus."""
+    return PROFILE_LIFETIMES.get(profile, job_limit_seconds())
 
 
 def worker_cpus(profile: str) -> int:
@@ -586,7 +607,7 @@ def seal_single_use_workers(
     """Stop Woodpecker giving a busy single-use worker a second workflow.
 
     Its current workflow continues; once it ends, manage_queue deletes the VM and a
-    pending workflow of that size gets a fresh one with its full 60-minute lifetime.
+    pending workflow of that size gets a fresh one with its full lifetime.
     The seal is checked on every poll while the worker is busy, not set once: in
     pipeline 441 an agent sealed a second after it registered was back to
     no_schedule=false when its workflow ended, and took the next shard. seal_agent
@@ -624,14 +645,15 @@ def manage_queue(
     busy = busy_workers(qinfo, workers)
     for name, worker in list(workers.items()):
         age = now - worker.get("created_at", now)
-        if age >= WORKER_MAX_AGE_SECONDS:
-            # GCP deletes the VM at 60 minutes; never keep or protect it longer.
+        lifetime = worker_lifetime_seconds(worker.get("profile", ""))
+        if age >= lifetime + WORKER_MAX_AGE_MARGIN_SECONDS:
+            # GCP deletes the VM at its lifetime; never keep or protect it longer.
             logger.error(
-                "CI_TIME_LIMIT_EXCEEDED: worker '%s' is %d minutes old, past the fixed "
-                "%d-minute limit; deleting it.",
+                "CI_TIME_LIMIT_EXCEEDED: worker '%s' is %d minutes old, past its profile's "
+                "fixed %d-minute lifetime; deleting it.",
                 name,
                 age // 60,
-                JOB_LIMIT_SECONDS // 60,
+                lifetime // 60,
             )
             retire_worker(name, workers, state)
             busy.discard(name)

@@ -18,6 +18,10 @@ def task(size="standard", name=None, provider="gcp"):
     return {"labels": {"size": size, "provider": provider}, "agent_name": name}
 
 
+def max_age(profile="standard"):
+    return autoscaler.worker_lifetime_seconds(profile) + autoscaler.WORKER_MAX_AGE_MARGIN_SECONDS
+
+
 def worker(name="vm", profile="standard", **extra):
     return {"name": name, "profile": profile, "created_at": 900, "last_busy": 990, **extra}
 
@@ -215,7 +219,7 @@ class TimeLimitTests(unittest.TestCase):
 
     def test_worker_past_the_fixed_limit_is_deleted_even_while_busy(self):
         now = 10_000
-        old = worker(created_at=now - autoscaler.WORKER_MAX_AGE_SECONDS, last_busy=now)
+        old = worker(created_at=now - max_age(), last_busy=now)
         state = {"workers": {"vm": old}}
         autoscaler.manage_queue({"running": [task(name="vm")]}, state, 120, now)
         self.destroy.assert_called_once_with("vm")
@@ -226,6 +230,34 @@ class TimeLimitTests(unittest.TestCase):
         state = {"workers": {"vm": worker(created_at=now - 50 * 60, last_busy=now)}}
         autoscaler.manage_queue({"running": [task(name="vm")]}, state, 120, now)
         self.destroy.assert_not_called()
+
+    def test_each_profile_has_its_own_lifetime(self):
+        # The mutation profile's VMs live two hours; the others keep one.
+        self.assertEqual(autoscaler.worker_lifetime_seconds("standard"), 60 * 60)
+        self.assertEqual(autoscaler.worker_lifetime_seconds("mutation"), 120 * 60)
+        now = 20_000
+        state = {
+            "workers": {
+                "heavy": worker("heavy", "mutation", created_at=now - 90 * 60, last_busy=now),
+                "std": worker("std", created_at=now - max_age(), last_busy=now),
+            }
+        }
+        running = {"running": [task("heavy", name="heavy"), task(name="std")]}
+        autoscaler.manage_queue(running, state, 120, now)
+        self.destroy.assert_called_once_with("std")
+        self.assertEqual(set(state["workers"]), {"heavy"})
+
+    def test_mutation_worker_past_its_two_hours_is_deleted(self):
+        now = 20_000
+        old = worker("heavy", "mutation", created_at=now - max_age("mutation"), last_busy=now)
+        state = {"workers": {"heavy": old}}
+        autoscaler.manage_queue({"running": [task("heavy", name="heavy")]}, state, 120, now)
+        self.destroy.assert_called_once_with("heavy")
+
+    def test_a_profile_removed_from_the_settings_keeps_the_longest_lifetime(self):
+        self.assertEqual(
+            autoscaler.worker_lifetime_seconds("retired"), autoscaler.job_limit_seconds()
+        )
 
     def pipeline(self, number, started, workflows, status="running", created=None):
         return {
@@ -257,13 +289,21 @@ class TimeLimitTests(unittest.TestCase):
             cancelled = autoscaler.reap_overdue_pipelines("http://ci", "token", now)
         return cancelled, [path for method, path in calls if method == "POST"]
 
-    def test_workflow_running_past_an_hour_cancels_its_pipeline(self):
+    def test_workflow_running_past_the_longest_lifetime_cancels_its_pipeline(self):
         now = 100_000
-        stuck = {"name": "api-bdd", "state": "running", "started": now - 3600}
-        done = {"name": "api-unit", "state": "success", "started": now - 3600}
-        cancelled, posts = self.reap([self.pipeline(205, now - 3700, [stuck, done])], now)
+        limit = autoscaler.job_limit_seconds()
+        self.assertEqual(limit, 120 * 60)
+        stuck = {"name": "api-bdd", "state": "running", "started": now - limit}
+        done = {"name": "api-unit", "state": "success", "started": now - limit}
+        cancelled, posts = self.reap([self.pipeline(205, now - limit - 100, [stuck, done])], now)
         self.assertEqual(cancelled, [(1, 205)])
         self.assertEqual(posts, ["/api/repos/1/pipelines/205/cancel"])
+
+    def test_a_two_hour_mutation_workflow_is_not_cancelled_at_one_hour(self):
+        now = 100_000
+        long = {"name": "ui-mutation", "state": "running", "started": now - 90 * 60}
+        cancelled, posts = self.reap([self.pipeline(442, now - 90 * 60, [long])], now)
+        self.assertEqual((cancelled, posts), ([], []))
 
     def test_long_pipeline_whose_workflows_are_each_short_is_left_alone(self):
         # Workflows that waited for capacity: the pipeline is old, each job is not.
@@ -348,7 +388,7 @@ class DrainTests(unittest.TestCase):
 
     def test_over_age_worker_is_deleted_without_waiting_for_a_drain(self):
         now = 10_000
-        old = worker(created_at=now - autoscaler.WORKER_MAX_AGE_SECONDS, last_busy=now)
+        old = worker(created_at=now - max_age(), last_busy=now)
         state = {"workers": {"vm": old}}
         drain = unittest.mock.Mock(return_value=False)
         autoscaler.manage_queue({"running": [task(name="vm")]}, state, 120, now, drain=drain)

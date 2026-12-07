@@ -112,9 +112,11 @@ Each agent retains `WOODPECKER_MAX_WORKFLOWS=1`.
 The autoscaler can reuse a compatible idle VM for another workflow.
 Dependent workflows receive capacity only after Woodpecker places them in the ready queue.
 A worker that never accepts work receives a replacement after the startup timeout.
-Every profile's VM lifetime is 60 minutes from boot, a fixed maximum: `worker.py create
---lifetime` refuses a longer value. A reused VM has only what is left of that, which cut the
-second mutation shard of pipeline 440 off after 36 minutes. So a profile with
+Each profile's VM lifetime is fixed from boot by its `lifetime_minutes` (default 60, at most
+120; the `mutation` profile has 120). `worker.py create --lifetime` can shorten it, never
+extend it, and writes it to the VM's `ci-lifetime-minutes` metadata, from which
+`scripts/ci/run-and-log.sh` derives the step limit. A reused VM has only what is left of its
+lifetime, which cut the second mutation shard of pipeline 440 off after 36 minutes. So a profile with
 `single_use = true` (the `mutation` profile) runs one workflow per VM: once it is busy, the
 autoscaler marks its agent `no_schedule` (the running workflow continues), and when that
 workflow ends it deletes the VM at once, so the next heavy workflow gets a fresh one.
@@ -123,8 +125,9 @@ Woodpecker agent `no_schedule` (sending the agent name back, because the agent P
 replaces it), then reads the queue again. A worker that took a workflow meanwhile is kept
 until it is idle. This closes the race that orphaned a workflow assigned during deletion.
 GCP deletes the VM at its lifetime (`--max-run-duration` with the `DELETE` action),
-even if the guest hangs. The autoscaler also deletes any tracked worker older than
-65 minutes and cancels any pipeline whose workflow has run for 60 minutes;
+even if the guest hangs. The autoscaler also deletes any tracked worker 5 minutes past its
+profile's lifetime and cancels any pipeline whose workflow has run for the longest profile
+lifetime (120 minutes);
 see the time limit section in `scripts/ci/README.md`.
 
 Every 5 minutes the autoscaler also checks liveness, because GCP can preempt a Spot VM at

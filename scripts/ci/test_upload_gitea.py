@@ -269,7 +269,7 @@ class ArtifactTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 124)
             self.assertIn(b"CI_TIME_LIMIT_EXCEEDED", result.stderr)
-            self.assertIn(b"60 minutes", result.stderr)
+            self.assertIn(b"longer than 60 minutes", result.stderr)
             log = (Path(directory) / "step.log").read_text()
             self.assertTrue(log.startswith("started\n"))
             self.assertIn("CI_TIME_LIMIT_EXCEEDED", log)
@@ -292,13 +292,22 @@ class ArtifactTests(unittest.TestCase):
             metrics = json.loads((Path(directory) / "metrics" / "step.json").read_text())
             self.assertLessEqual(metrics["limit_seconds"], 3300)
 
-    def test_log_wrapper_finds_the_worker_vm_through_gcp_metadata(self) -> None:
-        # Woodpecker leaves CI_MACHINE empty; the wrapper asks the metadata server.
+    def run_on_metadata_server(
+        self, directory: str, command: str, lifetime: bytes | None, **env: str
+    ) -> subprocess.CompletedProcess[bytes]:
+        """Run the wrapper as on a GCP worker, against a fake metadata server."""
+
         class Metadata(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:
-                flavored = self.headers.get("Metadata-Flavor") == "Google"
-                body = b"gcp-spot-mutation-123" if flavored else b"forbidden"
-                self.send_response(200 if flavored else 403)
+                if self.headers.get("Metadata-Flavor") != "Google":
+                    status, body = 403, b"forbidden"
+                elif self.path.endswith("/attributes/ci-lifetime-minutes"):
+                    status, body = (200, lifetime) if lifetime else (404, b"<html>404</html>")
+                elif self.path.endswith("/machine-type"):
+                    status, body = 200, b"projects/1/machineTypes/n2-highcpu-64"
+                else:
+                    status, body = 200, b"gcp-spot-mutation-123"
+                self.send_response(status)
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -309,25 +318,57 @@ class ArtifactTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.shutdown)
+        return self.run_wrapper(
+            directory,
+            command,
+            CI="woodpecker",
+            CI_MACHINE="",
+            CI_GCP_METADATA_ADDRESS=f"127.0.0.1/{server.server_port}",
+            **env,
+        )
+
+    def assert_vm_limit(self, metrics: dict[str, object], lifetime_min: int) -> None:
+        step_cap = lifetime_min * 60 - 300
+        uptime = Path("/proc/uptime")
+        if uptime.is_file():
+            uptime_s = int(uptime.read_text().split(".")[0])
+            vm_left = lifetime_min * 60 - uptime_s - 120
+            expected = max(60, min(step_cap, vm_left))
+            self.assertLessEqual(abs(int(metrics["limit_seconds"]) - expected), 2)
+        else:
+            self.assertLessEqual(int(metrics["limit_seconds"]), step_cap)
+
+    def test_log_wrapper_finds_the_worker_vm_through_gcp_metadata(self) -> None:
+        # Woodpecker leaves CI_MACHINE empty; the wrapper asks the metadata server.
+        # A VM without the lifetime key (created before it existed) lives 60 minutes.
         with tempfile.TemporaryDirectory() as directory:
-            result = self.run_wrapper(
-                directory,
-                "true",
-                CI="woodpecker",
-                CI_MACHINE="",
-                CI_GCP_METADATA_ADDRESS=f"127.0.0.1/{server.server_port}",
-            )
+            result = self.run_on_metadata_server(directory, "true", None)
             self.assertEqual(result.returncode, 0)
             metrics = json.loads((Path(directory) / "metrics" / "step.json").read_text())
             self.assertEqual(metrics["machine"], "gcp-spot-mutation-123")
-            uptime = Path("/proc/uptime")
-            if uptime.is_file():
-                uptime_s = int(uptime.read_text().split(".")[0])
-                vm_left = 3600 - uptime_s - 120
-                expected = max(60, min(3300, vm_left))
-                self.assertLessEqual(abs(metrics["limit_seconds"] - expected), 2)
-            else:
-                self.assertLessEqual(metrics["limit_seconds"], 3300)
+            self.assertEqual(metrics["machine_type"], "n2-highcpu-64")
+            self.assertEqual(metrics["job_limit_minutes"], 60)
+            self.assert_vm_limit(metrics, 60)
+
+    def test_log_wrapper_takes_the_job_limit_from_the_vm_lifetime(self) -> None:
+        # worker.py writes the profile's lifetime (120 minutes for mutation) to metadata.
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_on_metadata_server(
+                directory, "true", b"120", CI_STEP_TIMEOUT_SECONDS="6900"
+            )
+            self.assertEqual(result.returncode, 0)
+            self.assertNotIn(b"exceeds the fixed cap", result.stderr)
+            metrics = json.loads((Path(directory) / "metrics" / "step.json").read_text())
+            self.assertEqual(metrics["job_limit_minutes"], 120)
+            self.assert_vm_limit(metrics, 120)
+
+    def test_log_wrapper_ignores_an_invalid_vm_lifetime(self) -> None:
+        for lifetime in (b"0", b"121", b"9999", b"abc"):
+            with self.subTest(lifetime=lifetime), tempfile.TemporaryDirectory() as directory:
+                result = self.run_on_metadata_server(directory, "true", lifetime)
+                self.assertEqual(result.returncode, 0)
+                metrics = json.loads((Path(directory) / "metrics" / "step.json").read_text())
+                self.assertEqual(metrics["job_limit_minutes"], 60)
 
     def test_log_wrapper_metrics_failure_never_changes_the_exit_status(self) -> None:
         # Debian's mawk printed a large io.stat sum as 2.4761e+09, which bash
