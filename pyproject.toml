@@ -88,6 +88,9 @@ pytest_add_cli_args_stats_run = ["-n", "auto"]
 pytest_add_cli_args_clean_run = ["-n", "auto"]
 # Tests run in mutants/, a copy of src/ and tests/; these are the other files they read.
 also_copy = [".env.example", ".gitignore"]
+# Alembic revisions are append-only schema history that only integration tests run;
+# the baseline alone held 7,703 of 66,961 mutants (pipeline 444).
+do_not_mutate = ["src/polyweb/persistence/migrations/*"]
 
 [tool.ruff]
 line-length = 100

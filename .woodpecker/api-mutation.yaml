@@ -11,6 +11,9 @@ steps:
     environment:
       PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
       PYTHONUNBUFFERED: "1"
+      # A native crash in a test process prints its stack (pipeline 444 lost an
+      # xdist worker during the stats run with no traceback).
+      PYTHONFAULTHANDLER: "1"
     commands:
       - |
         echo "=========================================================="
