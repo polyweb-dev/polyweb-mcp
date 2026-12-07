@@ -1704,6 +1704,8 @@ class LimitRepository:
         for observation in await self.list_observations(provider):
             if observation.window.value not in _SLOW_WINDOWS:
                 continue
+            if observation.reset_at is not None and observation.reset_at <= now:
+                continue
             if "#" in observation.bucket_id:
                 used = await self.count_attempts(
                     observation.bucket_id,
@@ -2473,6 +2475,25 @@ async def _window_retry_after_seconds(
     return max(1, math.ceil((ready_at - now).total_seconds()))
 
 
+def _active_observation_bounds(
+    observation: RateWindowObservationRow | None,
+    fallback_limit: Decimal | None,
+    now: datetime,
+) -> tuple[Decimal | None, Decimal | None, datetime | None, datetime | None]:
+    """Extract limit/remaining/since/reset from a non-expired observation row."""
+
+    limit = fallback_limit
+    if observation is None:
+        return limit, None, None, None
+    reset_at = _instant(observation.reset_at)
+    if reset_at is not None and reset_at <= now:
+        return limit, None, None, None
+    observed_limit = _decimal(observation.limit_text)
+    if observed_limit is not None:
+        limit = observed_limit
+    return limit, _decimal(observation.remaining_text), _instant(observation.observed_at), reset_at
+
+
 async def _native_rate_denial(
     session: AsyncSession, admission: LimitAdmission, record: ProviderLimitRecord
 ) -> LimitDeniedError | None:
@@ -2509,17 +2530,9 @@ async def _native_rate_denial(
             .order_by(RateWindowObservationRow.observed_at.desc())
             .limit(1)
         )
-        limit = window.limit
-        remaining = None
-        since = None
-        reset_at = None
-        if observation is not None:
-            observed_limit = _decimal(observation.limit_text)
-            if observed_limit is not None:
-                limit = observed_limit
-            remaining = _decimal(observation.remaining_text)
-            since = _instant(observation.observed_at)
-            reset_at = _instant(observation.reset_at)
+        limit, remaining, since, reset_at = _active_observation_bounds(
+            observation, window.limit, admission.created_at
+        )
         available = limit if remaining is None else remaining
         if available is None:
             continue

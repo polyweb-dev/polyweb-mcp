@@ -532,3 +532,85 @@ async def test_record_vendor_cooldown_sets_reset_headroom() -> None:
     windows = await service.window_details("tavily", AuthMode.KEYED, FIXED)
     assert len(windows) == 1
     assert windows[0].reset_at == FIXED + timedelta(seconds=30)
+
+
+async def test_scoped_vendor_cooldown_recovers_once_reset_at_elapses() -> None:
+    from uuid import UUID
+
+    fake = _FakeRateRepository()
+    service = RateLimitService(fake, [_tavily_minute_record()])
+    cred_id = UUID("00000000-0000-0000-0000-0000000000aa")
+    pool_id = UUID("00000000-0000-0000-0000-0000000000bb")
+
+    for label, kwargs in (
+        ("cred", {"credential_id": cred_id}),
+        ("pool", {"upstream_pool_id": pool_id}),
+    ):
+        await service.record_vendor_cooldown("tavily", AuthMode.KEYED, 30, FIXED, **kwargs)
+
+        # Still inside the cooldown window: must be denied locally with 429.
+        during = await service.admit(
+            LimitCallContext(
+                **FIXTURE_ACTOR,
+                provider="tavily",
+                operation=LimitOperation.SEARCH,
+                auth_mode=AuthMode.KEYED,
+                attempt_id=f"{label}-during",
+                requested_at=FIXED + timedelta(seconds=10),
+                **kwargs,
+            )
+        )
+        assert during.admitted is False
+        assert during.retry_after_seconds == 20
+
+        # Exactly at reset_at: cooldown expired, request must be admitted again.
+        at_reset = await service.admit(
+            LimitCallContext(
+                **FIXTURE_ACTOR,
+                provider="tavily",
+                operation=LimitOperation.SEARCH,
+                auth_mode=AuthMode.KEYED,
+                attempt_id=f"{label}-at-reset",
+                requested_at=FIXED + timedelta(seconds=30),
+                **kwargs,
+            )
+        )
+        assert at_reset.admitted is True
+        assert at_reset.denials == []
+
+        # After reset_at: remains admitted.
+        after = await service.admit(
+            LimitCallContext(
+                **FIXTURE_ACTOR,
+                provider="tavily",
+                operation=LimitOperation.SEARCH,
+                auth_mode=AuthMode.KEYED,
+                attempt_id=f"{label}-after",
+                requested_at=FIXED + timedelta(seconds=45),
+                **kwargs,
+            )
+        )
+        assert after.admitted is True
+
+
+async def test_window_details_recovers_after_expired_observation() -> None:
+    fake = _FakeRateRepository()
+    service = RateLimitService(fake, [_tavily_minute_record()])
+    await fake.observe_rate(
+        RateObservation(
+            bucket_id="tavily:keyed:search:requests",
+            provider="tavily",
+            auth_mode=AuthMode.KEYED,
+            window=RateWindowName.MINUTE,
+            unit=RateUnit.REQUESTS,
+            limit=Decimal("100"),
+            remaining=Decimal("0"),
+            reset_at=FIXED + timedelta(seconds=30),
+            observed_at=FIXED,
+            source="vendor_retry_after",
+        )
+    )
+    windows = await service.window_details("tavily", AuthMode.KEYED, FIXED + timedelta(seconds=30))
+    assert len(windows) == 1
+    assert windows[0].remaining == Decimal("100")
+    assert windows[0].source == "local_attempts"

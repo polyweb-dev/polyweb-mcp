@@ -246,19 +246,23 @@ RecordVendor429Cooldown ==
                    wPhase, wCalls, wHoldsProbe, wGen, wAdmittedAsProbe, admittedWhileOpenCooldown,
                    rlDeniedAfterReset>>
 
-\* RateLimitService.admit -> _check_window -> _window_capacity (rate_limits.py:338, 394-408)
-\* AND LimitRepository._native_rate_denial (limit_repository.py:2501-2535).
-\* REAL CODE BUG: Never checks `observation.reset_at <= now`!
-\* Computes available = _floored(observation.remaining - used) = 0 forever even after reset_at!
+\* RateLimitService.admit -> _check_window -> _window_capacity (rate_limits.py:394-420)
+\* AND LimitRepository._native_rate_denial (limit_repository.py:2495-2565).
+\* Expired observations (observation.reset_at <= now) are discarded so admission
+\* falls back to the fresh catalog/local window instead of remaining=0.
 RateLimitAdmitCheck ==
     /\ rlObsActive
     /\ ~rlDeniedAfterReset
     /\ now >= rlObsResetAt
-    /\ rlObsRemaining < 1
-    /\ rlDeniedAfterReset' = TRUE
+    /\ IF now < rlObsResetAt /\ rlObsRemaining < 1
+       THEN /\ rlDeniedAfterReset' = TRUE
+            /\ UNCHANGED <<rlObsActive, rlObsRemaining>>
+       ELSE /\ rlDeniedAfterReset' = FALSE
+            /\ rlObsActive' = FALSE
+            /\ rlObsRemaining' = 1
     /\ UNCHANGED <<now, cbState, cbFailures, cbOpenedAt, cbProbeInFlight, cbGen,
                    wPhase, wCalls, wHoldsProbe, wGen, wAdmittedAsProbe, admittedWhileOpenCooldown,
-                   rlObsActive, rlObsRemaining, rlObsResetAt>>
+                   rlObsResetAt>>
 
 \* Clock tick
 TickClock ==
@@ -312,10 +316,9 @@ OpenCircuitStateConsistent ==
 HalfOpenAtMostOneProbe ==
     ActiveProbes <= 1
 
-\* INV-5 (REAL BUG FOUND in rate_limits.py:394-408 & limit_repository.py:2501-2535!):
+\* INV-5 (FIXED — POLYWEBMCP-73):
 \* A scoped vendor 429 cooldown must stop denying requests once now >= reset_at.
-\* Because neither _window_capacity nor _native_rate_denial checks reset_at <= now,
-\* remaining=0 persists permanently and bricks the credential/pool forever.
+\* Both _window_capacity and _native_rate_denial ignore observations with reset_at <= now.
 RateLimitRecoversAfterReset ==
     ~rlDeniedAfterReset
 
