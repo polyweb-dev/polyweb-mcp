@@ -15,6 +15,9 @@ export default defineConfig({
       "tests/**"
     ],
     pool: "threads",
+    // Tests that assert on source text skip themselves: Stryker rewrites the
+    // files it mutates, so their text no longer matches the checked-in source.
+    env: { POLYWEB_SOURCE_INSTRUMENTED: "1" },
   },
   resolve: {
     alias: {

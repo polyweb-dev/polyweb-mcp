@@ -24,6 +24,10 @@ steps:
         echo "=========================================================="
       - |
         bash scripts/ci/run-and-log.sh ui-mutation.log bash -euo pipefail -c '
+          # Stryker stops its test runner process trees with ps (procps), which
+          # the slim image lacks.
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends procps > /dev/null
           npm install --global pnpm@12.15.0
           cd polyweb-ui
           pnpm install --frozen-lockfile
