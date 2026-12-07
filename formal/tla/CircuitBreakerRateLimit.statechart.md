@@ -23,7 +23,7 @@ stateDiagram-v2
         Open --> HalfOpen : Cooldown elapsed & first caller claims probe (probe_in_flight = true)
         HalfOpen --> Closed : Probe succeeds or non-retryable answer (failures = 0)
         HalfOpen --> Open : Probe fails retryably (opened_at = now)
-        HalfOpen --> HalfOpen : BUG - stale finally:release() clears probe_in_flight, admitting 2nd probe
+        HalfOpen --> HalfOpen : Stale finish()/finally:release() (probe.generation != _generation) is a no-op
     }
 
     state "Scoped Vendor 429 Window (RateLimitService)" as RL {
@@ -45,9 +45,10 @@ stateDiagram-v2
 
 ## Real Bugs Found (TLC Shortest Counterexamples)
 
-### Bug 4: Half-Open Probe Claim Clobbered by Unfenced `finally: release(probe)` (`src/polyweb/infrastructure/resilience.py:482-485, 495-499, 658`)
+### Bug 4 (FIXED — POLYWEBMCP-75): Half-Open Probe Claim Clobbered by Unfenced `finally: release(probe)` (was `src/polyweb/infrastructure/resilience.py:482-485, 495-499, 658`)
 
-- **Rule broken:** `HalfOpenAtMostOneProbe`
+- **Fix:** `_CircuitBreaker.finish()` now returns on a stale generation before touching `_probe_in_flight`, and `release()` clears the claim only when `probe.holds_probe and probe.generation == self._generation`. Regression tests live in `tests/unit/infrastructure/test_resilience_probe_fence.py`, and TLC now verifies `HalfOpenAtMostOneProbe` with zero violations.
+- **Rule broken before fix:** `HalfOpenAtMostOneProbe`
 - **Root cause:** `_CircuitBreaker.finish()` (`resilience.py:482-485`) sets `self._probe_in_flight = False` before checking `probe.generation == self._generation` and **never clears `probe.holds_probe`**. Then `ResilientRunner.run()`'s `finally:` block (`resilience.py:658`) unconditionally calls `await breaker.release(probe)` (`resilience.py:495-499`), which sets `self._probe_in_flight = False` whenever `probe.holds_probe` is `True` — **without checking `probe.generation == self._generation`**. If a prior half-open probe pauses between `finish()` and `finally: release()` while cooldown elapses and a successor caller starts a new half-open probe, the old probe's `release()` clears the new probe's `_probe_in_flight` flag, admitting a second concurrent half-open probe.
 - **Shortest TLC counterexample (13 states):**
   1. `w1` and `w2` begin in `closed` (`BreakerBeginClosed`) and both fail retryably (`BreakerFinishRetryableFail`) -> circuit opens at `now = 0`, `cbGen = 1`.

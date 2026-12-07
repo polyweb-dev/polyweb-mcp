@@ -3,15 +3,15 @@
   Faithful TLA+ model of Polyweb's Circuit Breaker (_CircuitBreaker / ResilientRunner)
   and Scoped Vendor Rate-Limit Cooldown (RateLimitService / LimitRepository).
 
-  Sync commit: 47be2ef
+  Sync commit: 245214d (+ POLYWEBMCP-75 generation fence)
   Covered source files:
     - src/polyweb/infrastructure/resilience.py
-        _CircuitBreaker.begin (lines 441-456)
-        _CircuitBreaker.finish (lines 458-480)
-        _CircuitBreaker.release (lines 481-485)
-        _CircuitBreaker._close (lines 518-522)
-        _CircuitBreaker._open (lines 524-528)
-        ResilientRunner.run (lines 596-620)
+        _CircuitBreaker.begin (lines 455-470)
+        _CircuitBreaker.finish (lines 472-495)
+        _CircuitBreaker.release (lines 497-506)
+        _CircuitBreaker._close (lines 539-543)
+        _CircuitBreaker._open (lines 545-549)
+        ResilientRunner.run (lines 642-665)
         ResilientRunner._attempt (lines 634-726)
     - src/polyweb/services/rate_limits.py
         RateLimitService.admit (lines 83-135)
@@ -164,13 +164,14 @@ BreakerBeginHalfOpen(w) ==
                    rlAdmittedDuringCooldown>>
 
 \* _CircuitBreaker.finish(probe, success=TRUE, retryable=TRUE)
-\* (resilience.py:472-487, 532-536, 754)
-\* REAL CODE NOTE:
-\*   1. `if probe.holds_probe: self._probe_in_flight = False` runs BEFORE generation check!
-\*   2. `probe.holds_probe` is NOT cleared, so `finally: breaker.release(probe)` runs again!
+\* (resilience.py:472-495, 539-543)
+\* Generation-fenced (POLYWEBMCP-75): a stale probe returns before touching
+\* `_probe_in_flight`; only a current-generation holder clears the claim.
+\* `probe.holds_probe` is NOT cleared, so `finally: breaker.release(probe)` still
+\* runs, but _close/_open bumped the generation, making that release a no-op.
 BreakerFinishSuccess(w) ==
     /\ wPhase[w] = "running"
-    /\ cbProbeInFlight' = IF wHoldsProbe[w] THEN FALSE ELSE cbProbeInFlight
+    /\ cbProbeInFlight' = IF wHoldsProbe[w] /\ wGen[w] = cbGen THEN FALSE ELSE cbProbeInFlight
     /\ IF wGen[w] = cbGen
        THEN /\ cbState' = "closed"
             /\ cbFailures' = 0
@@ -187,10 +188,10 @@ BreakerFinishSuccess(w) ==
                    rlAdmittedDuringCooldown>>
 
 \* _CircuitBreaker.finish(probe, success=FALSE, retryable=TRUE)
-\* (resilience.py:472-493, 538-542, 702)
+\* (resilience.py:472-495, 545-549); same generation fence as BreakerFinishSuccess.
 BreakerFinishRetryableFail(w) ==
     /\ wPhase[w] = "running"
-    /\ cbProbeInFlight' = IF wHoldsProbe[w] THEN FALSE ELSE cbProbeInFlight
+    /\ cbProbeInFlight' = IF wHoldsProbe[w] /\ wGen[w] = cbGen THEN FALSE ELSE cbProbeInFlight
     /\ IF wGen[w] = cbGen
        THEN IF cbState = "half_open"
             THEN /\ cbState' = "open"
@@ -222,16 +223,16 @@ BreakerFinishRetryableFail(w) ==
                    rlAdmittedDuringCooldown>>
 
 \* ResilientRunner.run finally -> _CircuitBreaker.release(probe)
-\* (resilience.py:657-658, 495-499)
-\* REAL CODE BUG (resilience.py:497-499):
+\* (resilience.py:664-665, 497-506)
+\* Generation-fenced (POLYWEBMCP-75):
 \*   async with self._lock:
-\*       if probe.holds_probe:
+\*       if probe.holds_probe and probe.generation == self._generation:
 \*           self._probe_in_flight = False
-\* Does NOT check `probe.generation == self._generation`!
-\* If another worker already started a new half-open probe, this clears THAT probe's flag!
+\* A late release from a probe whose finish already moved the breaker on cannot
+\* clear a successor half-open probe's claim.
 BreakerFinallyRelease(w) ==
     /\ wPhase[w] = "finished_pending_release"
-    /\ cbProbeInFlight' = IF wHoldsProbe[w] THEN FALSE ELSE cbProbeInFlight
+    /\ cbProbeInFlight' = IF wHoldsProbe[w] /\ wGen[w] = cbGen THEN FALSE ELSE cbProbeInFlight
     /\ wHoldsProbe' = [wHoldsProbe EXCEPT ![w] = FALSE]
     /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
     /\ UNCHANGED <<now, cbState, cbFailures, cbOpenedAt, cbGen, wCalls, wGen, wAdmittedAsProbe,
@@ -321,11 +322,12 @@ BoundedFailuresWhenClosed ==
 OpenCircuitStateConsistent ==
     cbState = "open" => (cbOpenedAt # -1 /\ cbFailures = 0)
 
-\* INV-4 (REAL BUG FOUND in src/polyweb/infrastructure/resilience.py:482-485, 495-499, 658!):
+\* INV-4 (HOLDS after POLYWEBMCP-75 fix; resilience.py:472-506, 664-665):
 \* Half-open circuit must permit at most ONE concurrent probe in flight (no thundering herd).
-\* Because finish() does not clear probe.holds_probe and finally: release(probe) clears
-\* _probe_in_flight without checking probe.generation == _generation, a finished probe's
-\* release() clobbers a successor half-open probe's claim, admitting a second concurrent probe!
+\* Previously finish() cleared _probe_in_flight before its generation check and the
+\* finally: release(probe) cleared it unconditionally, so a finished probe's late release
+\* clobbered a successor half-open probe's claim (13-state TLC counterexample). Both are
+\* now fenced by probe.generation == _generation.
 HalfOpenAtMostOneProbe ==
     ActiveProbes <= 1
 

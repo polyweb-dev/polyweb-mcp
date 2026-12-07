@@ -1,4 +1,0 @@
-Plane: POLYWEBMCP-75
-Model: CircuitBreakerRateLimit
-Invariant: HalfOpenAtMostOneProbe
-Reason: Unfenced finally: release() clobbers successor half-open probe claim on main; delete this marker in the PR that fixes POLYWEBMCP-75.
