@@ -10,6 +10,7 @@ import { renderAuthenticated } from "@/test/renderAuthenticated"
 import { adminAccountFixture } from "@/test/authFixtures"
 
 afterEach(() => {
+  resolveReturnTo.mockClear()
   vi.unstubAllGlobals()
 })
 
@@ -22,10 +23,17 @@ function LocationProbe() {
   return <p data-testid="location-probe">{location.pathname}</p>
 }
 
+/**
+ * Stand-in for the app route table's resolver: it accepts one internal path
+ * and falls back to the workspace entry. The allowlist itself is covered in
+ * `app/routes.test.ts`.
+ */
+const resolveReturnTo = vi.fn((returnTo: string | null) => (returnTo === "/activity" ? returnTo : "/"))
+
 function renderLogin(route: string, account: UserAccount | null) {
   return renderAuthenticated(
     <>
-      <LoginPage />
+      <LoginPage resolveReturnTo={resolveReturnTo} />
       <LocationProbe />
     </>,
     { account, route },
@@ -108,11 +116,12 @@ describe("LoginPage", () => {
     await user.click(screen.getByRole("button", { name: "Sign in" }))
 
     await screen.findByText("/activity")
+    expect(resolveReturnTo).toHaveBeenCalledWith("/activity")
     expect(screen.getByTestId("location-probe")).toHaveTextContent("/activity")
     expect(screen.queryByText("/", { selector: '[data-testid="location-probe"]' })).toBeNull()
   })
 
-  it("falls back to the workspace entry for a foreign returnTo value", async () => {
+  it("falls back to the resolver's workspace entry for a foreign returnTo value", async () => {
     const user = userEvent.setup()
     renderLogin("/login?returnTo=https://evil.example.com", null)
 
@@ -120,6 +129,7 @@ describe("LoginPage", () => {
     await user.click(screen.getByRole("button", { name: "Sign in" }))
 
     await screen.findByText("/", { selector: '[data-testid="location-probe"]' })
+    expect(resolveReturnTo).toHaveBeenCalledWith("https://evil.example.com")
     expect(screen.getByTestId("location-probe")).toHaveTextContent(/^\/$/)
     expect(screen.queryByText("https://evil.example.com")).toBeNull()
   })

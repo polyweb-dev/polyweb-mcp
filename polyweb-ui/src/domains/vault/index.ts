@@ -8,3 +8,4 @@ export type { KeyPool, KeyPoolInput, OperationLimit, OperationLimits, PoolBudget
 export { decodeOperationLimits } from "./api/vaultWire"
 export { defaultPoolOperations, formatPoolRate, hasAllowedOperations, operationRate } from "./model/poolLimits"
 export { formatPoolBudget, POOL_BUDGET_HELP } from "./model/poolBudget"
+export { poolDialogTitle } from "./model/poolDialogTitle"

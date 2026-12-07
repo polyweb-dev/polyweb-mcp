@@ -1,7 +1,7 @@
 import { Link } from "react-router"
 import { Button } from "@/shared/ui/button"
 import { PASSWORD_HINT } from "@/domains/auth"
-import { LOGIN_PATH } from "@/app/routes"
+import { LOGIN_PATH } from "@/shared/lib/routes"
 import {
   AUTH_FOOTER_CLASSES,
   AUTH_FOOTER_TEXT_CLASSES,

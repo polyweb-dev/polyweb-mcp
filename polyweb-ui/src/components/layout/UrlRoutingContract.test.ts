@@ -62,7 +62,7 @@ const ROUTE_PATHS = [
 /** The LEGACY_GLOBAL_REDIRECTS block of routes.ts. */
 const legacyRedirectsBlock = routesSource.slice(
   routesSource.indexOf("export const LEGACY_GLOBAL_REDIRECTS"),
-  routesSource.indexOf("export const LOGIN_PATH")
+  routesSource.indexOf("export function legacyKeysDestination")
 )
 
 describe("C4-1: react-router v7 install + BrowserRouter boot", () => {

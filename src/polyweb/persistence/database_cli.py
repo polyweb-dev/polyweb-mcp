@@ -4,6 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from polyweb.configuration.database import DB_ENV_VAR, DEFAULT_DB_FILENAME, resolve_database_path
 from polyweb.persistence.database_migrations import (
     DatabaseMigrationError,
     DatabaseResetRequired,
@@ -11,7 +12,6 @@ from polyweb.persistence.database_migrations import (
     database_status,
     upgrade_database,
 )
-from polyweb.services.monitoring import DB_ENV_VAR, DEFAULT_DB_FILENAME, resolve_database_path
 
 
 def _selected_database(explicit: Path | None) -> Path:

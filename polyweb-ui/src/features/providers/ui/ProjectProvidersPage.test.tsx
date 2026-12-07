@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { err, ok } from "@/test/fetchMock"
 import type { RecordedRequest } from "@/test/fetchMock"
 import { PROJECT_ALPHA_ID, PROJECT_MEMBER_PERMISSIONS } from "@/test/accessFixtures"
+import { renderAddCapacity } from "@/test/renderAddCapacity"
 import { installWorkspaceStub, renderInProject } from "@/test/workspaceHarness"
 import { ProjectProvidersPage } from "./ProjectProvidersPage"
 
@@ -129,14 +130,14 @@ describe("ProjectProvidersPage view", () => {
   it("shows an unavailable wire observation and its timestamp", async () => {
     const checkedAt = new Date(Date.now() - 7_200_000).toISOString()
     installProvidersStub({ view: providerView({ checkedAt, health: "unavailable" }) })
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     expect(await screen.findByText(/Unavailable.*2 h ago/)).toBeInTheDocument()
     expect(screen.getByTitle(/^Last call:/)).toBeInTheDocument()
   })
   it("shows the age of the last credential result when the provider view supplies it", async () => {
     const checkedAt = new Date(Date.now() - 7_200_000).toISOString()
     installProvidersStub({ view: providerView({ checkedAt }) })
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     expect(await screen.findByText("Healthy · 2 h ago")).toBeInTheDocument()
   })
 
@@ -149,7 +150,7 @@ describe("ProjectProvidersPage view", () => {
       }])
       return null
     } })
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     const table = await screen.findByRole("table", { name: "Search provider order" })
     const row = within(table).getByRole("row", { name: /Brave Search/ })
     expect(within(row).getByText("Health not known")).toBeInTheDocument()
@@ -159,7 +160,7 @@ describe("ProjectProvidersPage view", () => {
 
   it("is read-only without providers.configure and credentials.manage_private", async () => {
     installProvidersStub({ permissions: PROJECT_MEMBER_PERMISSIONS })
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     const table = await screen.findByRole("table", { name: "Search provider order" })
     for (const control of within(table).queryAllByRole("switch")) expect(control).toBeDisabled()
     expect(within(table).queryByRole("button", { name: "Actions for Tavily" })).toBeNull()
@@ -169,7 +170,7 @@ describe("ProjectProvidersPage view", () => {
   it("shows project health as degraded for all viewers even when credential health differs", async () => {
     const checkedAt = new Date(Date.now() - 7_200_000).toISOString()
     installProvidersStub({ permissions: PROJECT_MEMBER_PERMISSIONS, view: providerView({ checkedAt, health: "degraded" }) })
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     expect(await screen.findByText("Degraded · 2 h ago")).toBeInTheDocument()
     expect(screen.queryByText("Healthy · 2 h ago")).toBeNull()
   })
@@ -178,7 +179,7 @@ describe("ProjectProvidersPage view", () => {
 
   it("shows the kill switch badge", async () => {
     installProvidersStub({ view: providerView({ killSwitch: true }) })
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     expect((await screen.findAllByText("Disabled by system")).length).toBeGreaterThan(0)
   })
 
@@ -186,7 +187,7 @@ describe("ProjectProvidersPage view", () => {
 
   it("shows no capacity section and no capacity line without allocations", async () => {
     installProvidersStub()
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await screen.findByRole("table", { name: "Search provider order" })
     expect(screen.queryByRole("heading", { name: "Capacity allocations" })).toBeNull()
     expect(screen.queryByText(/shared capacity/i)).toBeNull()
@@ -201,7 +202,7 @@ describe("ProjectProvidersPage routes", () => {
       view: providerView({ extraProviders: [BRAVE_ROUTED] }),
     })
     const user = userEvent.setup()
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await user.click(await screen.findByRole("button", { name: "Move Tavily priority up" }))
     await waitFor(() => expect(stub.requests.find((req) => req.method === "PUT")?.body)
       .toEqual({ strategy: "custom", order: ["tavily", "brave"] }))
@@ -274,7 +275,7 @@ describe("ProjectProvidersPage pool capacity", () => {
 
   it("lists a keyless provider without a pool under missing capacity with a working add path", async () => {
     keylessStub()
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     const table = await screen.findByRole("table", { name: "Search provider order" })
     const row = within(table).getByText("Keenable").closest("tr")
     if (!row) throw new Error("Missing Keenable row")
@@ -297,7 +298,7 @@ describe("ProjectProvidersPage pool capacity", () => {
       ...CAPACITY_POOL, pool_id: "pool-k", label: "Keenable pool", provider_type: "keenable", key_label: "Keenable keyless",
     }
     keylessStub("acc", [], false, [CAPACITY_POOL, keenablePool])
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     const table = await screen.findByRole("table", { name: "Search provider order" })
     const row = within(table).getByText("Keenable").closest("tr")
     if (!row) throw new Error("Missing Keenable row")
@@ -313,7 +314,7 @@ describe("ProjectProvidersPage pool capacity", () => {
 
   it("does not expose an echoed secret after a vault key failure", async () => {
     keylessStub("acc", [], true, [CAPACITY_POOL])
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("button", { name: "Add capacity for Keenable" }))
     const dialog = await screen.findByRole("dialog", { name: "Add Keenable key" })
     // Keenable now defaults to keyless: explicitly choose the API key mode so
@@ -331,7 +332,7 @@ describe("ProjectProvidersPage pool capacity", () => {
       { ...VAULT_KEY, id: "k1", provider_type: "keenable", label: "First" },
       { ...VAULT_KEY, id: "k2", provider_type: "keenable", label: "Second" },
     ], false, [CAPACITY_POOL])
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("button", { name: "Add capacity for Keenable" }))
     const dialog = await screen.findByRole("dialog", { name: "Add Keenable capacity" })
     expect(within(dialog).getByRole("combobox", { name: "Provider" })).toHaveTextContent("Keenable")
@@ -341,7 +342,7 @@ describe("ProjectProvidersPage pool capacity", () => {
 
   it("does not offer keyless actions to a non-owner", async () => {
     keylessStub("another")
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     const table = await screen.findByRole("table", { name: "Search provider order" })
     const row = within(table).getByText("Keenable").closest("tr")
     if (!row) throw new Error("Missing Keenable row")
@@ -351,7 +352,7 @@ describe("ProjectProvidersPage pool capacity", () => {
 
   it("shows pool details and providers without capacity to the owner", async () => {
     capacityStub()
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     expect(await screen.findByText(/Provider owner: owner/)).toHaveTextContent("(you)")
     expect(await screen.findByTitle(/Pool: Tavily pool\./)).toBeInTheDocument()
     expect(screen.getByText("60/min · $2.00 of $10.00 this month")).toBeInTheDocument()
@@ -363,7 +364,7 @@ describe("ProjectProvidersPage pool capacity", () => {
 
   it("opens capacity with the provider and project preset", async () => {
     const stub = capacityStub()
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("button", { name: "Add capacity for Parallel" }))
     const dialog = await screen.findByRole("dialog", { name: "Add Parallel capacity" })
     expect(within(dialog).queryByRole("combobox", { name: "Project" })).toBeNull()
@@ -378,7 +379,7 @@ describe("ProjectProvidersPage pool capacity", () => {
 
   it("hides capacity controls from other users", async () => {
     const stub = capacityStub("another", [...PROJECT_MEMBER_PERMISSIONS, "providers.supply"])
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     expect(await screen.findByText(/Provider owner: owner/)).toBeInTheDocument()
     expect(await screen.findByText("The provider owner must add capacity")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /Add (provider )?capacity/ })).toBeNull()
@@ -388,7 +389,7 @@ describe("ProjectProvidersPage pool capacity", () => {
 
   it("confirms before unassigning and never calls retired project writes", async () => {
     const stub = capacityStub()
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Actions for Tavily" }))
     await user.click(await screen.findByRole("button", { name: "Unassign" }))
@@ -405,7 +406,7 @@ describe("ProjectProvidersPage pool capacity", () => {
       if (req.method === "GET" && req.url === `${BASE}/pools`) return err(404, null)
       return null
     } })
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     expect(await screen.findByText("Provider capacity is not available yet")).toBeInTheDocument()
     expect(screen.queryByRole("table", { name: "Without capacity" })).toBeNull()
   })
@@ -434,7 +435,7 @@ describe("ProjectProvidersPage pool operations", () => {
 
   it("confirms removal and patches the serving pool", async () => {
     const requests = stub(["search", "fetch"])
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
     const dialog = await screen.findByRole("dialog", { name: "Stop Tavily Search" })
     expect(requests.requests.some((req) => req.method === "PATCH")).toBe(false)
@@ -445,7 +446,7 @@ describe("ProjectProvidersPage pool operations", () => {
 
   it("does not change the pool when removal is canceled", async () => {
     const requests = stub(["search", "fetch"])
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
     const dialog = await screen.findByRole("dialog", { name: "Stop Tavily Search" })
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))
@@ -455,7 +456,7 @@ describe("ProjectProvidersPage pool operations", () => {
 
   it("keeps the Fetch tab selected after its pool changes", async () => {
     const requests = stub(["search", "fetch"])
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("tab", { name: "Fetch 1" }))
     await userEvent.click(screen.getByRole("switch", { name: "Use Tavily for Fetch" }))
     const dialog = await screen.findByRole("dialog", { name: "Stop Tavily Fetch" })
@@ -466,7 +467,7 @@ describe("ProjectProvidersPage pool operations", () => {
 
   it("refuses to remove the last operation", async () => {
     const requests = stub(["search"])
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
     expect(await screen.findByRole("alert")).toHaveTextContent("A pool must allow at least one operation")
     expect(requests.requests.some((req) => req.method === "PATCH")).toBe(false)
@@ -474,7 +475,7 @@ describe("ProjectProvidersPage pool operations", () => {
 
   it("enables an operation excluded from its order", async () => {
     const requests = stub(["fetch"])
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
     await waitFor(() => expect(requests.requests.find((req) => req.method === "PATCH")?.body).toEqual({ operations: ["fetch", "search"] }))
     expect(await screen.findByRole("switch", { name: "Use Tavily for Search" })).toBeChecked()
@@ -482,7 +483,7 @@ describe("ProjectProvidersPage pool operations", () => {
 
   it("hides the read-only operation column when all providers are on", async () => {
     stub(["search"], "other")
-    renderInProject(<ProjectProvidersPage accountId="acc" />)
+    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     const table = await screen.findByRole("table", { name: "Search provider order" })
     expect(within(table).queryByRole("columnheader", { name: "On" })).toBeNull()
     expect(within(table).queryByRole("switch")).toBeNull()

@@ -70,21 +70,23 @@ flag existing code too; fix violations in their own PRs, do not raise a threshol
 | :--- | :--- | :--- |
 | `api-unit` | `ruff format --check src tests scripts/ci scripts/crap_report.py` | `ruff-format.txt` |
 | `api-unit` | `ruff check` (same paths; McCabe `C901` max 10, only `tests/**` and Alembic migrations exempt) | `ruff-check.txt`, `ruff-check.json` |
-| `api-unit` | `ty check src` and `ty check` for the three CI scripts | `ty.txt`, `ty-ci-scripts.txt` |
+| `api-unit` | `ty check src` and `ty check` for the four CI scripts | `ty.txt`, `ty-ci-scripts.txt` |
 | `api-unit` | `check_file_length.py` (3000 lines per production module) | `python-file-lengths.txt`, `python-file-lengths.json` |
+| `api-unit` | `check_layer_boundaries.py` (package import rules for `polyweb` and `polyweb_provider_mock`) | `python-layer-boundaries.txt`, `python-layer-boundaries.json` |
+| `provider-mock` | `check_layer_boundaries.py --package polyweb_provider_mock` | `python-layer-boundaries-provider-mock.txt`, `python-layer-boundaries-provider-mock.json` |
 | `api-unit` | `unittest` of `scripts/ci/test_*.py` | `ci-script-tests.txt` |
 | `ui-quality` | `pnpm depcruise`, `pnpm knip` | `ui-depcruise.txt`, `ui-knip.txt` |
 | `ui-quality` | `pnpm lint` (all quality rules `error`; `complexity` max 10, `max-lines` max 500) | `ui-eslint.txt` |
 | `ui-quality` | `pnpm typecheck`, `pnpm typecheck:e2e` | `ui-typecheck.txt`, `ui-typecheck-e2e.txt` |
 
-`provider-mock` runs Ruff (McCabe max 10) and ty for `polyweb-provider-mock` in its own
-step. `polyweb-landing` has the same ESLint `complexity` and `max-lines` budgets
+`provider-mock` runs the mock import-boundary check, then Ruff (McCabe max 10) and ty for
+`polyweb-provider-mock` in its own step; there a failed check stops the step. `polyweb-landing` has the same ESLint `complexity` and `max-lines` budgets
 (`pnpm lint` in `polyweb-landing/`); no CI workflow runs it yet.
 
 ### Python type policy
 
 Both Python packages pin ty to version 1.0.0. Each `pyproject.toml` sets the Python target to 3.12.
-The root scope contains `src` and three CI scripts: `upload_gitea.py`, `backend_coverage.py`, and `check_file_length.py`.
+The root scope contains `src` and four CI scripts: `upload_gitea.py`, `backend_coverage.py`, `check_file_length.py`, and `check_layer_boundaries.py`.
 The mock scope contains its `src` directory. Tests remain outside the strict type scope.
 
 ty checks generic arguments, dynamic decorator returns, possibly unresolved references, and returns that contain `Any` or `Unknown`.
@@ -117,6 +119,50 @@ uv run --no-sync python scripts/ci/check_file_length.py --exclude 'src/polyweb/a
 `--exclude` takes an `fnmatch` pattern on the repository-relative POSIX path and may repeat.
 The JSON report has `max_lines`, `files_checked`, `violation_count`, and `violations`
 (`path`, `lines`, `excess`). Exit status: 0 clean, 1 at least one violation, 2 usage error.
+
+### Layer boundaries
+
+`check_layer_boundaries.py` parses every `*.py` file under `src/polyweb` (without
+`src/polyweb/persistence/migrations/**`) and `polyweb-provider-mock/src/polyweb_provider_mock`
+with `ast` and checks each import against the package's policy. It counts module-level,
+function-local, `TYPE_CHECKING`, and relative imports, and `import_module("...")` calls with a
+literal name. `from pkg import name` targets the submodule when `name` is one. It uses only the
+standard library, executes no imports, visits files in sorted order, and sorts violations by
+path, line, target, then rule.
+
+`polyweb` ranks: transport (`routers`, `mcp`, `cli`) 3, `services` 2, data and I/O
+(`adapters`, `persistence`, `infrastructure`) 1, foundations (`models`, `configuration`, and
+the package root `polyweb/__init__.py`) 0.
+
+| Rule | Package | Forbids |
+| :--- | :--- | :--- |
+| `package-isolation` | both | `polyweb` importing `polyweb_provider_mock`, or the reverse |
+| `downward-only` | `polyweb` | importing a higher-ranked layer |
+| `transport-isolation` | `polyweb` | `routers`, `mcp`, and `cli` importing each other |
+| `pure-models` | `polyweb` | `models` or the package root importing anything except `models` |
+| `vendor-isolation` | `polyweb` | `adapters` and `persistence` importing each other; `infrastructure` importing `adapters` |
+| `mock-foundations` | mock | `models`, `settings`, `windows`, `content`, `db`, `access`, `faults` importing `store`, `pipeline`, `scenarios`, `providers`, `admin`, `app`, `server`, or `cli` |
+| `plugin-isolation` | mock | `providers/` importing `app`, `admin`, `server`, `cli`, `pipeline`, or `scenarios`, or a named plugin other than itself (`base`, `_exa_firecrawl_common`, `_parallel_account`, and the `providers` package root are shared) |
+| `unlayered-package` | both | a top-level subpackage or module with no layer in the script, and imports of one |
+
+Same-layer imports not listed are allowed (for example `infrastructure` to `persistence`,
+`adapters` to `infrastructure`, `configuration` to `models`). A lower layer that needs a name
+from a higher one gets the name moved down, with a `name as name` re-export left in the old
+module for existing callers.
+
+```bash
+uv run --no-sync python scripts/ci/check_layer_boundaries.py
+uv run --no-sync python scripts/ci/check_layer_boundaries.py --package polyweb_provider_mock
+uv run --no-sync python scripts/ci/check_layer_boundaries.py --package polyweb \
+  --exclude 'src/polyweb/generated/*' --json-out test_reports/lint/python-layer-boundaries.json
+```
+
+`--package` (`polyweb` or `polyweb_provider_mock`) may repeat; the default checks both.
+`--root` and `--exclude` work as in `check_file_length.py`. Each text line reads
+`path:line: rule: source imports target`. The JSON report has `packages`, `rules`,
+`files_checked`, `violation_count`, and `violations` (`path`, `line`, `source`, `target`,
+`rule`; `target` is empty for a module with no layer). Exit status: 0 clean, 1 at least one
+violation, 2 usage error (missing package folder, unparsable file).
 
 ## CRAP scores
 
@@ -246,6 +292,7 @@ uv run --no-sync --with pyyaml python -m unittest discover -s scripts/ci -p 'tes
 uv run --no-sync ruff check scripts/ci scripts/crap_report.py
 uv run --no-sync ty check
 uv run --no-sync python scripts/ci/check_file_length.py
+uv run --no-sync python scripts/ci/check_layer_boundaries.py
 ```
 
 The UI jobs use Node 24 for static checks and unit tests, and the official

@@ -2,9 +2,9 @@ import { Route, Routes } from "react-router"
 import { AppProviders } from "@/app/AppProviders"
 import { DashboardShell } from "@/app/DashboardShell"
 import { ProtectedWorkspace } from "@/app/ProtectedWorkspace"
-import { LOGIN_PATH, REGISTER_PATH } from "@/app/routes"
-import { LoginPage } from "@/features/auth/ui/LoginPage"
-import { RegisterPage } from "@/features/auth/ui/RegisterPage"
+import { returnDestination } from "@/app/routes"
+import { LoginPage, RegisterPage } from "@/features/auth"
+import { LOGIN_PATH, REGISTER_PATH } from "@/shared/lib/routes"
 
 /**
  * Public route composition. The two account screens stay outside the protected
@@ -15,7 +15,7 @@ function App() {
   return (
     <AppProviders>
       <Routes>
-        <Route path={LOGIN_PATH} element={<LoginPage />} />
+        <Route path={LOGIN_PATH} element={<LoginPage resolveReturnTo={returnDestination} />} />
         <Route path={REGISTER_PATH} element={<RegisterPage />} />
         <Route
           path="*"

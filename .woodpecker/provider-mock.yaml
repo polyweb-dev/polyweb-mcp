@@ -31,9 +31,13 @@ steps:
         uv run --project polyweb-provider-mock python polyweb-provider-mock/scripts/coverage.py run -- \
           bash scripts/ci/run-and-log.sh provider-mock-tests.log bash -euo pipefail -c '
           test -f .env || cp .env.example .env
-          mkdir -p test_reports/provider-mock "$(dirname "$POLYWEB_PROVIDER_MOCK_DB")"
+          mkdir -p test_reports/provider-mock test_reports/lint "$(dirname "$POLYWEB_PROVIDER_MOCK_DB")"
           uv sync --frozen
           uv sync --frozen --project polyweb-provider-mock
+          echo "== provider mock: import boundaries"
+          uv run --no-sync python scripts/ci/check_layer_boundaries.py --package polyweb_provider_mock \
+            --json-out test_reports/lint/python-layer-boundaries-provider-mock.json \
+            | tee test_reports/lint/python-layer-boundaries-provider-mock.txt
           echo "== provider mock: lint, types, tests"
           (
             cd polyweb-provider-mock

@@ -1,4 +1,4 @@
-import type { ProjectUsageTotal } from "@/domains/usage"
+import type { ProjectUsageTotal } from "./types"
 import { formatCallCost, formatCostTotal, providerIdentity } from "@/domains/providers"
 import type { ProjectOrder } from "@/domains/routing"
 

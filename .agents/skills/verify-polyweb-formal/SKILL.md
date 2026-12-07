@@ -34,7 +34,7 @@ Check whether your change modifies any of the covered files or functions below (
   - `src/polyweb/services/pool_budget.py`: `reserve_with_window` (L97–143), `release` (L153–170), `settle_actual` (L78–94)
   - `src/polyweb/persistence/limit_repository.py`: `reserve_attempt` (L837–937), `finalize` (L683–744), `release` (L746–794), `_native_funds_denial` (L2554–2587)
   - `src/polyweb/persistence/limit_strict.py`: `_open_reserved_count` (L584–634)
-  - `src/polyweb/services/monitoring.py`: `_CapacityCharger.finalize`, `_release_unsent`, `_resolve` (L664–759)
+  - `src/polyweb/services/monitoring.py`: `_CapacityCharger.finalize`, `_release_unsent`, `_resolve` (L621–715)
 - **Bounds & assumptions:** 2 concurrent requests (`r1`, `r2`), `POOL_BUDGET_CAP = 2`, `REQ_COST = 1`, `NATIVE_CAP = 1`, `MAX_CONCURRENCY = 2`, `LEASE_TICKS = 1`, `MAX_TIME = 2`, up to 2 failover legs and 1 authority takeover. Assumes SQLite `BEGIN IMMEDIATE` and single-statement upserts are atomic. Excludes DRR weight ratios, `actual > reserved` post-hoc settlement adjustments, and fanout aggregation.
 
 ### 2. `ParallelOAuthLifecycle` (`formal/tla/ParallelOAuthLifecycle.tla`)

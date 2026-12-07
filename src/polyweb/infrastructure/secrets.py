@@ -1,23 +1,10 @@
 """Vault-only provider credential resolution."""
 
-from enum import StrEnum
 from typing import Final, Protocol
 
 from pydantic import SecretStr
 
-
-class ProviderName(StrEnum):
-    """The provider identifiers supported by the planned provider worktrees."""
-
-    EXA = "exa"
-    FIRECRAWL = "firecrawl"
-    TAVILY = "tavily"
-    PARALLEL = "parallel"
-    YOU = "you"
-    BRAVE = "brave"
-    KEENABLE = "keenable"
-    TINYFISH = "tinyfish"
-
+from polyweb.models.provider_names import ProviderName as ProviderName
 
 #: Free-tier providers whose endpoints need no vendor secret. ``keyless``
 #: credentials are accepted only for these providers. Single source of truth

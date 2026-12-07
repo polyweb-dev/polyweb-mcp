@@ -16,6 +16,7 @@ export {
   selectUserTraceStages,
 } from "./model/tracePresentation"
 export type { TraceLatencySummary } from "./model/tracePresentation"
+export { TraceActorCell } from "./ui/TraceActorCell"
 export type {
   TraceActor,
   TraceActorType,

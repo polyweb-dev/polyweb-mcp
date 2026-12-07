@@ -1,18 +1,20 @@
 import type { ReactNode } from "react"
 import { Navigate, Route, Routes } from "react-router"
 import { useProjectScope } from "@/domains/projects"
-import { ActivityPage } from "@/features/activity/ui/ActivityPage"
-import { ProjectTraceDetails } from "@/features/activity/ui/ProjectTraceDetails"
-import type { RenderTraceDetails } from "@/features/playground/model/traceDetailsSlot"
-import { ProjectPlaygroundPage } from "@/features/playground/ui/ProjectPlaygroundPage"
-import { ProjectPlaygroundScope } from "@/features/playground/ui/ProjectPlaygroundScope"
-import { ProjectUsagePage } from "@/features/usage/ui/ProjectUsagePage"
-import { ProjectApiKeysPage } from "@/features/projects/ui/ProjectApiKeysPage"
-import { ProjectScopeGate } from "@/features/projects/ui/ProjectScopeGate"
-import { ProjectMembersPage } from "@/features/projects/ui/ProjectMembersPage"
-import { ProjectOverviewPage } from "@/features/projects/ui/ProjectOverviewPage"
-import { ProjectProvidersPage } from "@/features/providers/ui/ProjectProvidersPage"
-import { ProjectSettingsPage } from "@/features/settings/ui/ProjectSettingsPage"
+import { ActivityPage, ProjectTraceDetails } from "@/features/activity"
+import { ProjectPlaygroundPage, ProjectPlaygroundScope } from "@/features/playground"
+import type { RenderTraceDetails } from "@/features/playground"
+import {
+  ProjectApiKeysPage,
+  ProjectMembersPage,
+  ProjectOverviewPage,
+  ProjectScopeGate,
+} from "@/features/projects"
+import { ProjectProvidersPage } from "@/features/providers"
+import type { RenderAddCapacity } from "@/features/providers"
+import { ProjectSettingsPage } from "@/features/settings"
+import { ProjectUsagePage } from "@/features/usage"
+import { AddCapacityDialog } from "@/features/vault"
 import { ProjectSectionGate } from "./ProjectSectionGate"
 import { PROJECT_SECTIONS, projectPath, type ProjectSectionId } from "./routes"
 
@@ -25,6 +27,11 @@ const renderTraceDetails: RenderTraceDetails = (request) => (
   />
 )
 
+/** Project Providers adds capacity through the Keys and pools flow, for this one project. */
+const renderAddCapacity: RenderAddCapacity = ({ project, ...request }) => (
+  <AddCapacityDialog {...request} project={project} projects={[project]} />
+)
+
 /** Page of each registered project section. A new section adds its page here. */
 const SECTION_PAGES: Record<ProjectSectionId, (accountId: string) => ReactNode> = {
   overview: () => <ProjectOverviewPage />,
@@ -33,7 +40,9 @@ const SECTION_PAGES: Record<ProjectSectionId, (accountId: string) => ReactNode> 
   ),
   activity: () => <ActivityPage />,
   usage: () => <ProjectUsagePage />,
-  providers: (accountId) => <ProjectProvidersPage accountId={accountId} />,
+  providers: (accountId) => (
+    <ProjectProvidersPage accountId={accountId} renderAddCapacity={renderAddCapacity} />
+  ),
   settings: (accountId) => <ProjectSettingsPage accountId={accountId} />,
   members: (accountId) => <ProjectMembersPage accountId={accountId} />,
   apiKeys: (accountId) => <ProjectApiKeysPage accountId={accountId} />,

@@ -8,6 +8,7 @@ import { useScopedResource } from "@/shared/lib/useScopedResource"
 import type { ScopedResource } from "@/shared/lib/useScopedResource"
 import { ConfirmDialog } from "@/shared/ui/ConfirmDialog"
 import { PageHeader } from "@/shared/ui/PageHeader"
+import type { RenderAddCapacity } from "../model/addCapacitySlot"
 import { useProjectProvidersController } from "../model/useProjectProvidersController"
 import { usePoolOperation } from "../model/usePoolOperation"
 import { ProjectCapacityDialog } from "./ProjectCapacityDialog"
@@ -16,7 +17,7 @@ import { ProviderOwnerLine } from "./ProviderOwnerLine"
 
 type Dialog = { type: "add"; provider?: string } | { type: "edit" | "unassign"; pool: ProjectPool }
 
-function renderDialogs({ isOwner, dialog, projectId, projectName, missing, pending, error, close, saved, unassign }: {
+function renderDialogs({ isOwner, dialog, projectId, projectName, missing, pending, error, close, saved, unassign, renderAddCapacity }: {
   isOwner: boolean
   dialog: Dialog | null
   projectId: string
@@ -27,12 +28,13 @@ function renderDialogs({ isOwner, dialog, projectId, projectName, missing, pendi
   close: () => void
   saved: () => void
   unassign: (pool: ProjectPool) => void
+  renderAddCapacity: RenderAddCapacity
 }) {
   return <>
     {isOwner && dialog?.type !== "unassign" && dialog !== null && <ProjectCapacityDialog
       projectId={projectId} projectName={projectName} providers={missing}
       provider={dialog.type === "add" ? dialog.provider : undefined} pool={dialog.type === "edit" ? dialog.pool : undefined}
-      onClose={close} onSaved={saved} />}
+      onClose={close} onSaved={saved} renderAddCapacity={renderAddCapacity} />}
     <ConfirmDialog open={isOwner && dialog?.type === "unassign"} title="Unassign pool"
       message="This pool will no longer serve this project" confirmLabel="Unassign" pending={pending} error={error}
       onClose={close} onConfirm={() => { if (dialog?.type === "unassign") unassign(dialog.pool) }} />
@@ -67,7 +69,11 @@ function operationNotice(operation: ReturnType<typeof usePoolOperation>) {
   return operation.error && !operation.change ? <p role="alert">{operation.error}</p> : null
 }
 
-export function ProjectProvidersPage({ accountId }: { accountId: string }) {
+export function ProjectProvidersPage({ accountId, renderAddCapacity }: {
+  accountId: string
+  /** Key-and-pool flow the app shell supplies; Keys and pools owns it. */
+  renderAddCapacity: RenderAddCapacity
+}) {
   const { projectId, project, accessState, refreshAccess } = useProjectScope()
   const { systemAccess } = useProjectsOptional()
   const access = accessState.status === "ready" ? accessState.data : null
@@ -119,6 +125,6 @@ export function ProjectProvidersPage({ accountId }: { accountId: string }) {
       changeOperation={operation.toggle} operationPending={operation.pending} />
     {operationConfirmation(operation, project?.name ?? "this project")}
     {renderDialogs({ isOwner, dialog, projectId, projectName: project?.name ?? "this project", missing: dialogProviders, pending, error,
-      close: () => setDialog(null), saved: () => { setDialog(null); reload() }, unassign: (pool) => void unassign(pool) })}
+      close: () => setDialog(null), saved: () => { setDialog(null); reload() }, unassign: (pool) => void unassign(pool), renderAddCapacity })}
   </section>
 }

@@ -10,6 +10,7 @@
  */
 import { PROJECT_PERMISSIONS, SYSTEM_PERMISSIONS, hasPermission } from "@/domains/projects"
 import type { PermissionAccess } from "@/domains/projects"
+import { LOGIN_PATH } from "@/shared/lib/routes"
 
 export type TabId =
   | "quotas"
@@ -49,10 +50,6 @@ export function legacyKeysDestination(pathname: string, search: string): string 
   if (projectSettings) return `${projectSettings[1]}/providers`
   return ["/settings", "/providers", TAB_PATHS.settings].includes(path) ? TAB_PATHS.accountKeys : null
 }
-
-/** Public account routes. They stay outside the protected workspace. */
-export const LOGIN_PATH = "/login"
-export const REGISTER_PATH = "/register"
 
 /** Workspace entry: it resolves to the last valid project, else the list. */
 export const WORKSPACE_ENTRY_PATH = "/"

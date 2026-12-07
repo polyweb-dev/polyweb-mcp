@@ -14,7 +14,7 @@
 - `src/polyweb/services/pool_budget.py`: `reserve_with_window` (lines 97–143), `release` (lines 153–170), `settle_actual` (lines 78–94)
 - `src/polyweb/persistence/limit_repository.py`: `reserve_attempt` (lines 837–937), `finalize` (lines 683–744), `release` (lines 746–794), `_native_funds_denial` (lines 2554–2587)
 - `src/polyweb/persistence/limit_strict.py`: `_open_reserved_count` (lines 584–634)
-- `src/polyweb/services/monitoring.py`: `_CapacityCharger.finalize`, `_release_unsent`, `_resolve` (lines 664–759)
+- `src/polyweb/services/monitoring.py`: `_CapacityCharger.finalize`, `_release_unsent`, `_resolve` (lines 621–715)
 
 ## Statechart
 

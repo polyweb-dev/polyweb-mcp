@@ -7,7 +7,7 @@ import { PolywebProvider } from "@/context/PolywebContext"
 import { Header } from "@/components/layout/Header"
 import { PlaygroundHarness } from "@/test/renderPlayground"
 import { answerProjectProviders } from "@/test/projectPlayground"
-import { SettingsView } from "@/features/system-providers/ui/SettingsView"
+import { SettingsView } from "@/features/system-providers"
 import { tabsListVariants } from "@/shared/ui/tabs"
 import { PillTabs } from "@/shared/ui/PillTabs"
 import { PillTabsList } from "@/shared/ui/PillTabsList"
@@ -26,6 +26,10 @@ import {
 import { allProvidersFixture, routingConfigFixture, dashboardFixture, searchResponseFixture, fetchResponseFixture } from "@/test/backendFixtures"
 
 describe("PillTabs.c2r.test.tsx", () => {
+
+// Cross-page acceptance: the shared PillTabs switcher as the Playground,
+// System Providers and Header compose it. It lives in app/ because it mounts
+// several features together; shared/ never imports a feature.
 
 /**
  * C2-REWORK acceptance (RED): the provider-page pill

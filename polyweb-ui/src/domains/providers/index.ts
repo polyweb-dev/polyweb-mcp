@@ -5,6 +5,7 @@ export { providerIdentity } from "./model/providerIdentity";
 export { formatCallCost, formatCostTotal, formatCostBudgetUsage, providerCallCost } from "./model/providerPricing";
 export { StopOperationConfirm } from "./ui/StopOperationConfirm";
 export { getProviderPrices } from "./api/providerPricesApi";
+export { useFreeProvider } from "./model/useFreeProvider";
 export type { ProviderPrice } from "./api/providerPricesApi";
 export { providersForOperation } from "./model/projectProviders";
 export type { ProjectProvider, ProviderOperation } from "./model/projectProviders";

@@ -8,7 +8,7 @@ import { AddCapacityDialog } from "./AddCapacityDialog"
 
 const api = vi.hoisted(() => ({ createVaultKey: vi.fn(), createKeyPool: vi.fn(), updateKeyPool: vi.fn() }))
 vi.mock("@/domains/vault", async (importOriginal) => ({ ...await importOriginal<typeof import("@/domains/vault")>(), ...api }))
-vi.mock("../model/useFreeProvider", () => ({ useFreeProvider: (provider: string) => provider === "tinyfish" }))
+vi.mock("@/domains/providers/model/useFreeProvider", () => ({ useFreeProvider: (provider: string) => provider === "tinyfish" }))
 
 const item: VaultKey = {
   id: "key", provider_type: "brave", label: "Main", auth_mode: "api_key", status: "active",

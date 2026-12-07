@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest"
 import type { KeyPool } from "@/domains/vault"
 import { PoolBudgetUsage } from "./PoolBudgetUsage"
 
-vi.mock("../model/useFreeProvider", () => ({ useFreeProvider: (provider: string) => provider === "tinyfish" }))
+vi.mock("@/domains/providers/model/useFreeProvider", () => ({ useFreeProvider: (provider: string) => provider === "tinyfish" }))
 
 const pool: KeyPool = {
   id: "pool-1", credential_id: "key-1", provider_type: "tavily", project_id: null, label: "Research",

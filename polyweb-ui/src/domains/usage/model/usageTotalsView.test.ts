@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import type { ProjectUsageTotal } from "@/domains/usage"
+import type { ProjectUsageTotal } from "./types"
 import type { ProjectOrder } from "@/domains/routing"
 import { usageAmountText, usageTotalsView } from "./usageTotalsView"
 

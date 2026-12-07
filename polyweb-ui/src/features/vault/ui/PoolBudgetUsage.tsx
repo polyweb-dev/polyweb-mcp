@@ -1,6 +1,5 @@
 import { formatPoolBudget, type KeyPool } from "@/domains/vault"
-import { formatCallCost } from "@/domains/providers"
-import { useFreeProvider } from "../model/useFreeProvider"
+import { formatCallCost, useFreeProvider } from "@/domains/providers"
 
 export function PoolBudgetUsage({ pool }: { pool: KeyPool }) {
   const free = useFreeProvider(pool.provider_type)

@@ -8,7 +8,7 @@ import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import type { TraceLoadState } from "../model/useActivityController"
 import { ActivityProviderRows } from "./ActivityProviderRows"
 import { ActivityRowAction } from "./ActivityRowAction"
-import { TraceActorCell } from "./TraceActorCell"
+import { TraceActorCell } from "@/domains/activity"
 import { TraceStatusPill } from "./TraceStatusPill"
 
 const AGGREGATED_PROVIDER = "aggregated"

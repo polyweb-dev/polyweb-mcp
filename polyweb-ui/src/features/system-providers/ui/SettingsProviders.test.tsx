@@ -1349,7 +1349,7 @@ describe("S-P1-6: P1-FINAL merge guards (inverted — page merged, RED)", () => 
     // Former global paths live once in LEGACY_GLOBAL_REDIRECTS; the shell renders them as Navigate.
     const legacyBlock = routesSource.slice(
       routesSource.indexOf("LEGACY_GLOBAL_REDIRECTS"),
-      routesSource.indexOf("LOGIN_PATH")
+      routesSource.indexOf("export function legacyKeysDestination")
     )
     expect(legacyBlock).toContain('"/providers": TAB_PATHS.settings')
     expect(legacyBlock).toContain('"/settings": TAB_PATHS.settings')

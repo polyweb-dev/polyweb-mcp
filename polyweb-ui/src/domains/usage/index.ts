@@ -1,5 +1,12 @@
 export { getProjectDashboard, getProjectUsage } from "./api/usageApi"
 export { usageOperationLabel } from "./model/usageFormat"
+export {
+  USAGE_COLUMN_HINTS,
+  USAGE_COLUMN_LABELS,
+  usageAmountText,
+  usageTotalsView,
+} from "./model/usageTotalsView"
+export type { UsageAmountColumn, UsageAmounts } from "./model/usageTotalsView"
 export type {
   ProjectUsage,
   ProjectUsageEntry,

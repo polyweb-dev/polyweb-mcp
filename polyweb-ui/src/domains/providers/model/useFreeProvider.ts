@@ -1,4 +1,5 @@
-import { getProviderPrices, toBackendId } from "@/domains/providers"
+import { getProviderPrices } from "../api/providerPricesApi"
+import { toBackendId } from "../api/idMapping"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 
 /** Use the same catalog prices as System Providers; unknown prices are not free. */

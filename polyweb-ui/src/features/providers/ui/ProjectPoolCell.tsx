@@ -1,9 +1,8 @@
 import type { ProjectPool } from "@/domains/projects"
-import { formatCostBudgetUsage } from "@/domains/providers"
+import { formatCostBudgetUsage, useFreeProvider } from "@/domains/providers"
 import { formatPoolRate, operationRate } from "@/domains/vault"
 import type { PoolOperation } from "@/domains/vault"
 import { identityLabel } from "@/shared/lib/identity"
-import { useFreeProvider } from "@/features/vault/model/useFreeProvider"
 
 function budgetText(pool: ProjectPool, free: boolean): string | null {
   if (free) return null

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { useFreeProvider } from "./useFreeProvider"
 
 const mocks = vi.hoisted(() => ({ prices: vi.fn() }))
-vi.mock("@/domains/providers", async (original) => ({ ...await original<typeof import("@/domains/providers")>(), getProviderPrices: mocks.prices }))
+vi.mock("../api/providerPricesApi", () => ({ getProviderPrices: mocks.prices }))
 
 beforeEach(() => {
   mocks.prices.mockReset().mockResolvedValue([

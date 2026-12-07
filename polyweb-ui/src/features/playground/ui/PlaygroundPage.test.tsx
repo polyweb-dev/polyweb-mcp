@@ -1545,7 +1545,7 @@ describe("Slice 5 shim compatibility: shells re-export the feature owners", () =
 
   it("DashboardShell imports PlaygroundPage directly (SearchPlayground shim removed)", () => {
     expect(dashboardShellSource).toContain("PlaygroundPage")
-    expect(dashboardShellSource).toContain("features/playground/ui/ProjectPlaygroundPage")
+    expect(dashboardShellSource).toContain("from \"@/features/playground\"")
     expect(dashboardShellSource).not.toContain("components/search/SearchPlayground")
   })
 
@@ -2256,7 +2256,7 @@ describe("Slice 5 shim compatibility: DashboardShell renders the canonical featu
 
   it("imports PlaygroundPage from features/playground directly (SearchPlayground shim removed)", () => {
     expect(dashboardShellSource).toContain("PlaygroundPage")
-    expect(dashboardShellSource).toContain("features/playground/ui/ProjectPlaygroundPage")
+    expect(dashboardShellSource).toContain("from \"@/features/playground\"")
     expect(dashboardShellSource).not.toContain("components/search/SearchPlayground")
   })
 })
@@ -2785,7 +2785,7 @@ describe("Slice 5 shim compatibility: DashboardShell renders the canonical featu
 
   it("imports PlaygroundPage from features/playground directly (SearchPlayground shim removed)", () => {
     expect(dashboardShellSource).toContain("PlaygroundPage")
-    expect(dashboardShellSource).toContain("features/playground/ui/ProjectPlaygroundPage")
+    expect(dashboardShellSource).toContain("from \"@/features/playground\"")
     expect(dashboardShellSource).not.toContain("components/search/SearchPlayground")
   })
 })
@@ -3677,7 +3677,7 @@ describe("Slice 5 shim compatibility: DashboardShell renders the canonical featu
 
   it("imports PlaygroundPage from features/playground directly (SearchPlayground shim removed)", () => {
     expect(dashboardShellSource).toContain("PlaygroundPage")
-    expect(dashboardShellSource).toContain("features/playground/ui/ProjectPlaygroundPage")
+    expect(dashboardShellSource).toContain("from \"@/features/playground\"")
     expect(dashboardShellSource).not.toContain("components/search/SearchPlayground")
   })
 })
@@ -4327,7 +4327,7 @@ describe("Slice 5 shim compatibility: DashboardShell renders the canonical featu
 
   it("imports PlaygroundPage from features/playground directly (SearchPlayground shim removed)", () => {
     expect(dashboardShellSource).toContain("PlaygroundPage")
-    expect(dashboardShellSource).toContain("features/playground/ui/ProjectPlaygroundPage")
+    expect(dashboardShellSource).toContain("from \"@/features/playground\"")
     expect(dashboardShellSource).not.toContain("components/search/SearchPlayground")
   })
 })

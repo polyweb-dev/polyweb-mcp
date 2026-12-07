@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import type { TraceActor } from "@/domains/activity"
+import type { TraceActor } from "../model/types"
 import { UNKNOWN_USER_LABEL } from "@/shared/lib/identity"
 import { IdentityLines } from "@/shared/ui/IdentityLines"
 

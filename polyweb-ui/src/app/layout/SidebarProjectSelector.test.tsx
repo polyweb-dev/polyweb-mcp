@@ -4,8 +4,8 @@ import userEvent from "@testing-library/user-event"
 import { MemoryRouter, Route, Routes, useLocation } from "react-router"
 import { err, installFetchStub, ok } from "@/test/fetchMock"
 import { ProjectsProvider, lastProjectKey } from "@/domains/projects"
-import { parseProjectPath, projectIdFromPath, projectPath } from "@/app/routes"
-import { ProjectSelector } from "./ProjectSelector"
+import { ProjectSelector } from "@/features/projects"
+import { parseProjectPath, projectIdFromPath, projectPath } from "../routes"
 
 const P_A = { id: "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa", account_id: "acc", name: "Alpha", slug: "alpha", status: "active", created_by: "u", created_at: "t", version: 1 }
 const P_B = { id: "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb", account_id: "acc", name: "Beta", slug: "beta", status: "archived", created_by: "u", created_at: "t", version: 1 }

@@ -21,7 +21,6 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
@@ -30,6 +29,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.adapters.base import ProviderAdapter
 from polyweb.adapters.brave import COST_USD_PER_REQUEST, FREE_CREDITS_USD, brave_spend_usd
+from polyweb.configuration.database import DB_ENV_VAR as DB_ENV_VAR
+from polyweb.configuration.database import DEFAULT_DB_FILENAME as DEFAULT_DB_FILENAME
+from polyweb.configuration.database import resolve_database_path as resolve_database_path
 from polyweb.infrastructure.observability import current_observability
 from polyweb.infrastructure.resilience import (
     ProviderOperationError,
@@ -109,8 +111,6 @@ MONITORING_NOTICE = (
 )
 DEFAULT_RECENT_LIMIT: int = 20
 MAX_RECENT_LIMIT: int = 100
-DEFAULT_DB_FILENAME: str = "polyweb.db"
-DB_ENV_VAR: str = "POLYWEB_DB"
 # Vendor quota endpoints are account reads, not request instrumentation.
 QUOTA_POLL_TTL_SECONDS: int = 120
 QUOTA_FAILURE_BACKOFF_SECONDS: int = 5
@@ -248,49 +248,6 @@ class ProjectUsageResponse(ContractModel):
     totals: list[ProviderUsageTotal] = Field(default_factory=list)
     recent_usage: list[RecentUsageEntry] = Field(default_factory=list)
     generated_at: AwareDatetime
-
-
-def _environment_file_value(name: str) -> str | None:
-    """Return one entry from the local ``.env`` file, or ``None``.
-
-    The file is parsed directly instead of through the settings loader so this
-    resolver stays importable from persistence and the database CLI without a
-    configuration dependency, and so a missing file is not an error.
-    """
-
-    path = Path(".env")
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return None
-    for raw_line in lines:
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        key, separator, value = line.partition("=")
-        if separator and key.strip() == name:
-            stripped = value.strip().strip('"').strip("'")
-            return stripped or None
-    return None
-
-
-def resolve_database_path(database: str | Path | None = None) -> Path:
-    """Return the telemetry database path.
-
-    Precedence: the process ``POLYWEB_DB`` variable, an explicit argument, the
-    local environment file, then the filename default. Process environment wins
-    over the file so a worktree can override its own ``.env`` entry.
-    """
-
-    from_environment = os.environ.get(DB_ENV_VAR)
-    if from_environment:
-        return Path(from_environment)
-    if database is not None:
-        return Path(database)
-    from_file = _environment_file_value(DB_ENV_VAR)
-    if from_file:
-        return Path(from_file)
-    return Path(DEFAULT_DB_FILENAME)
 
 
 def _response_instant(response: SearchResponse | FetchResponse) -> datetime:

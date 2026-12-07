@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest"
 import type { ProjectPool } from "@/domains/projects"
 import { ProjectPoolCell } from "./ProjectPoolCell"
 
-vi.mock("@/features/vault/model/useFreeProvider", () => ({ useFreeProvider: (provider: string) => provider === "tinyfish" }))
+vi.mock("@/domains/providers/model/useFreeProvider", () => ({ useFreeProvider: (provider: string) => provider === "tinyfish" }))
 
 const pool: ProjectPool = {
   pool_id: "pool", provider_type: "tinyfish", label: "Alpha - Tinyfish", key_label: "Tinyfish key",

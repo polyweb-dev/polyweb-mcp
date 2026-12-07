@@ -1,11 +1,9 @@
 import { useState } from "react"
 import { providerIdentity, providerTypeName } from "@/domains/providers"
 import type { ProviderTypeView } from "@/domains/providers"
-import { getKeyPool, listVaultKeys } from "@/domains/vault"
+import { getKeyPool, listVaultKeys, poolDialogTitle } from "@/domains/vault"
 import type { KeyPool, VaultKey } from "@/domains/vault"
 import type { ProjectPool } from "@/domains/projects"
-import { AddCapacityDialog } from "@/features/vault/ui/AddCapacityDialog"
-import { poolDialogTitle } from "@/features/vault/model/poolDialogTitle"
 import { ApiError } from "@/shared/api/http"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import type { ScopedResource } from "@/shared/lib/useScopedResource"
@@ -16,6 +14,7 @@ import { Modal } from "@/shared/ui/Modal"
 import { ProviderDialogTitle } from "@/shared/ui/ProviderDialogTitle"
 import { ProviderSelect } from "@/shared/ui/ProviderSelect"
 import { Select } from "@/shared/ui/select"
+import type { RenderAddCapacity } from "../model/addCapacitySlot"
 
 interface Props {
   projectId: string
@@ -25,6 +24,8 @@ interface Props {
   pool?: ProjectPool
   onClose: () => void
   onSaved: () => void
+  /** Key-and-pool flow the app shell supplies. */
+  renderAddCapacity: RenderAddCapacity
 }
 
 interface VaultData {
@@ -115,7 +116,7 @@ function selectedItem(keys: VaultKey[], selectedKey: string): VaultKey | undefin
 }
 
 export function ProjectCapacityDialog(props: Props) {
-  const { projectId, projectName, pool, onClose, onSaved } = props
+  const { projectId, projectName, pool, onClose, onSaved, renderAddCapacity } = props
   const [provider, setProvider] = useState(() => initialProvider(props))
   const [selectedKey, setSelectedKey] = useState("")
   const [selected, setSelected] = useState(false)
@@ -130,16 +131,12 @@ export function ProjectCapacityDialog(props: Props) {
   const item = selectedItem(keys, selectedKey)
   const poolItem = poolDialogItem(item, props, keys, selected)
   if (vault.status === "ready" && shouldAddKey(props, keys, provider, selected)) {
-    return <AddCapacityDialog provider={provider}
-      project={{ id: projectId, name: projectName, available_providers: [provider] }}
-      projects={[{ id: projectId, name: projectName, available_providers: [provider] }]}
-      onClose={onClose} onSaved={onSaved} />
+    return renderAddCapacity({ provider,
+      project: { id: projectId, name: projectName, available_providers: [provider] }, onClose, onSaved })
   }
   if (poolItem && vault.status === "ready") {
-    return <AddCapacityDialog item={poolItem} pool={vault.data.pool}
-      project={{ id: projectId, name: projectName, available_providers: [poolItem.provider_type] }}
-      projects={[{ id: projectId, name: projectName, available_providers: [poolItem.provider_type] }]}
-      onClose={onClose} onSaved={onSaved} />
+    return renderAddCapacity({ item: poolItem, pool: vault.data.pool,
+      project: { id: projectId, name: projectName, available_providers: [poolItem.provider_type] }, onClose, onSaved })
   }
   return renderChooser({ props, vault, provider, setProvider, keys, item, setSelectedKey, setSelected })
 }

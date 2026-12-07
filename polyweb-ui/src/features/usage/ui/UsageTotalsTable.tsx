@@ -1,14 +1,12 @@
-import { usageOperationLabel } from "@/domains/usage"
-import type { ProjectUsageTotal } from "@/domains/usage"
-import type { ProjectOrder } from "@/domains/routing"
 import {
   USAGE_COLUMN_HINTS,
   USAGE_COLUMN_LABELS,
   usageAmountText,
+  usageOperationLabel,
   usageTotalsView,
-  type UsageAmountColumn,
-  type UsageAmounts,
-} from "../model/usageTotalsView"
+} from "@/domains/usage"
+import type { ProjectUsageTotal, UsageAmountColumn, UsageAmounts } from "@/domains/usage"
+import type { ProjectOrder } from "@/domains/routing"
 import { UsageProviderCell } from "./UsageProviderCell"
 import { renderUsageTable, type UsageColumn } from "./usageTableParts"
 

@@ -1,6 +1,6 @@
 import type { ProjectUsageTotal } from "@/domains/usage"
 import type { ProjectOrder } from "@/domains/routing"
-import { usageTotalsView } from "@/features/usage/model/usageTotalsView"
+import { usageTotalsView } from "@/domains/usage"
 
 /** All-time figures of the overview summary row. */
 interface UsageFigures {

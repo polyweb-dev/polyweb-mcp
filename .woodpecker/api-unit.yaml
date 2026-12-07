@@ -57,11 +57,16 @@ steps:
           check ty test_reports/lint/ty.txt uv run --no-sync ty check src
           check ty-ci-scripts test_reports/lint/ty-ci-scripts.txt \
             uv run --no-sync ty check \
-            scripts/ci/upload_gitea.py scripts/ci/backend_coverage.py scripts/ci/check_file_length.py
+            scripts/ci/upload_gitea.py scripts/ci/backend_coverage.py scripts/ci/check_file_length.py \
+            scripts/ci/check_layer_boundaries.py
           # 3000-line cap on production modules; Alembic revisions and tests are excluded.
           check file-length test_reports/lint/python-file-lengths.txt \
             uv run --no-sync python scripts/ci/check_file_length.py \
             --json-out test_reports/lint/python-file-lengths.json
+          # Package import boundaries for polyweb and polyweb_provider_mock (ast only).
+          check layer-boundaries test_reports/lint/python-layer-boundaries.txt \
+            uv run --no-sync python scripts/ci/check_layer_boundaries.py \
+            --json-out test_reports/lint/python-layer-boundaries.json
           check ci-script-tests test_reports/lint/ci-script-tests.txt \
             uv run --no-sync python -m unittest discover -s scripts/ci -p "test_*.py"
           # Coverage reports go to coverage/backend/unit, also after test failures.

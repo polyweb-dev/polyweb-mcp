@@ -1,7 +1,7 @@
 import { useState } from "react"
 import type { FormEvent } from "react"
-import { providerIdentity, providerTypeName, StopOperationConfirm, supportedOperationsOf } from "@/domains/providers"
-import { createKeyPool, updateKeyPool } from "@/domains/vault"
+import { providerIdentity, providerTypeName, StopOperationConfirm, supportedOperationsOf, useFreeProvider } from "@/domains/providers"
+import { createKeyPool, poolDialogTitle, updateKeyPool } from "@/domains/vault"
 import type { KeyPool, KeyPoolInput, PoolOperation, VaultKey, VaultProject } from "@/domains/vault"
 import { ApiError } from "@/shared/api/http"
 import { Button } from "@/shared/ui/button"
@@ -14,8 +14,6 @@ import { ProviderDialogTitle } from "@/shared/ui/ProviderDialogTitle"
 import { Select } from "@/shared/ui/select"
 import { TextField } from "@/shared/ui/TextField"
 import { Switch } from "@/shared/ui/Switch"
-import { useFreeProvider } from "../model/useFreeProvider"
-import { poolDialogTitle } from "../model/poolDialogTitle"
 import { PoolBudgetFields } from "./PoolBudgetFields"
 
 const operations: readonly PoolOperation[] = ["search", "fetch"]

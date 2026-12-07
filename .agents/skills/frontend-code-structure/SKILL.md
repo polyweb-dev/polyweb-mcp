@@ -1,11 +1,28 @@
 ---
 name: frontend-code-structure
-description: Use when you create UI components, place new frontend code, refactor React state, or review imports in polyweb-ui/src. Layer boundaries (app, features, domains, shared) and React state rules that no linter checks.
+description: Use when you create UI components, place new frontend code, refactor React state, or review imports in polyweb-ui/src. Layer boundaries (app, features, domains, shared), which of them Dependency Cruiser enforces, and React state rules that no linter checks.
 ---
 
 # Frontend Code Structure (`polyweb-ui/src`)
 
-No tool checks the rules in this skill. Dependency Cruiser checks only cycles, unresolved imports and orphans. ESLint checks the size and complexity budgets. Check these rules yourself during code review.
+`pnpm depcruise` (`polyweb-ui/.dependency-cruiser.cjs`) fails CI on the layer rules in the next section. ESLint checks the size and complexity budgets. Check the remaining rules (marked *review only* below) and the React state rules yourself during code review.
+
+## Rules Dependency Cruiser enforces
+
+All are `severity: 'error'`. `tsPreCompilationDeps` is on, so `import type` counts too.
+
+| Rule | Forbids |
+| :--- | :--- |
+| `shared-stays-independent` | `src/shared/` importing `src/domains/`, `src/features/`, `src/app/` or `src/services/` (tests included) |
+| `domains-stay-below-workflows` | `src/domains/` importing `src/features/` or `src/app/` |
+| `features-stay-below-app` | `src/features/` importing `src/app/` (tests included) |
+| `no-sibling-feature-imports` | `src/features/<a>/` importing `src/features/<b>/` for any other feature `<b>` (tests included) |
+| `features-public-entry-only` | Production code outside a feature importing anything in it except `src/features/<name>/index.ts`; unit tests (`*.test.*`, `*.spec.*`) may reach internals |
+| `no-prod-to-test` | Production code under `src/` importing `src/test/` |
+| `no-circular` | Any import cycle |
+| `not-to-unresolvable` | Imports that do not resolve |
+
+`no-orphans` warns on files nothing imports.
 
 ## Layers
 
@@ -27,17 +44,20 @@ Put new code in the layer that matches it. Add a domain or feature folder only f
 
 | Layer | May import | Must never import |
 | :--- | :--- | :--- |
-| `app/` | `features/`, `domains/`, `shared/` | Private helpers inside a feature |
-| `features/` | Domain public APIs (`index.ts`), `shared/` | Other `features/` |
-| `domains/` | `shared/` | `features/`, `app/`, other `domains/` |
+| `app/` | Feature public APIs (`index.ts`), `domains/`, `shared/` | Private files inside a feature |
+| `features/` | Domain public APIs (`index.ts`), `shared/` | Other `features/`, `app/` |
+| `domains/` | `shared/` | `features/`, `app/`; other `domains/` (*review only*) |
 | `shared/ui` | Other `shared/` primitives | Business models, domain types, API clients |
 | `shared/api` | Generic types, `shared/lib` | Domain entities, provider catalogs |
 
 - Imports go one way: `app → features → domains → shared`.
-- If feature A must open a dialog or view from feature B, compose them in `app/` with `children` or render props, or coordinate through a domain.
-- To join data from two domains, write an `app/selectors/` function or pass the values as typed arguments. Do not import one domain from another.
-- Import another module only through its `index.ts`. Never import your own module through its own barrel, because that causes cyclic initialization.
-- Production code never imports from `src/test/` or `tests/`.
+- If feature A must open a dialog or view from feature B, compose them in `app/` with `children` or a render-prop slot, or coordinate through a domain. Examples: `features/playground/model/traceDetailsSlot.ts` and `features/providers/model/addCapacitySlot.ts` declare the slot type; `app/ProjectWorkspace.tsx` fills it; `src/test/` harnesses fill it the same way for tests.
+- When two features need the same model helper or presentational piece, move it down into its owning domain (`domains/<name>/{model,ui}/`) and export it from that domain's `index.ts`.
+- Every feature exposes the screens and slot types that `app/` uses through `features/<name>/index.ts`. Files inside a feature use relative imports, never their own barrel.
+- Route constants a feature needs (for example `LOGIN_PATH`) live in `shared/lib/routes.ts`. Route-table logic stays in `app/routes.ts`; pass it to a feature as a prop (as `App.tsx` passes `returnDestination` to `LoginPage`).
+- To join data from two domains, write an `app/selectors/` function or pass the values as typed arguments. Avoid new domain-to-domain imports; existing ones are not yet enforced (*review only*).
+- Import another module only through its `index.ts`. Never import your own module through its own barrel, because that causes cyclic initialization (`no-circular` catches it).
+- Production code never imports from `src/test/` (enforced) or `tests/`.
 - Inside a feature or domain: `ui/` holds presentational components, `model/` holds controller hooks, stores and pure helpers, and `api/` holds endpoint wrappers, wire DTOs and decoders.
 
 ## React state

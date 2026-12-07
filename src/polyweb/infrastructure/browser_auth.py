@@ -15,12 +15,12 @@ The cookie value carries no signature and no readable payload. Only the opaque
 rotating refresh credential of the service layer goes into the cookie.
 """
 
-import ipaddress
 from collections.abc import Mapping
 from typing import Any
-from urllib.parse import urlsplit
 
 from starlette.responses import Response
+
+from polyweb.configuration.origins import is_loopback_host, normalize_origin
 
 #: A read-only ASGI scope. Both ``dict`` and Starlette's mapping satisfy it.
 Scope = Mapping[str, Any]
@@ -41,7 +41,6 @@ _COOKIE = b"cookie"
 _AUTHORIZATION = b"authorization"
 _CLIENT_MARKER = BROWSER_CLIENT_HEADER.encode("ascii")
 _FETCH_METADATA_HEADERS = (b"sec-fetch-mode", b"sec-fetch-site", b"sec-fetch-dest")
-_LOOPBACK_NAMES = frozenset({"localhost"})
 _COOKIE_VALUE_CHARACTERS = frozenset(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 )
@@ -60,54 +59,6 @@ def _text(value: bytes) -> str | None:
         return value.decode("ascii")
     except UnicodeDecodeError:
         return None
-
-
-def is_loopback_host(host: str | None) -> bool:
-    """Return whether a host name or numeric address names the local machine."""
-
-    if not host:
-        return False
-    normalized = host.strip().strip("[]").lower()
-    if normalized in _LOOPBACK_NAMES:
-        return True
-    try:
-        return ipaddress.ip_address(normalized).is_loopback
-    except ValueError:
-        return False
-
-
-def normalize_origin(value: str) -> str | None:
-    """Return the exact origin form of ``value``, or ``None`` when it is invalid.
-
-    A valid origin has a scheme, a host, and an optional port. It has no
-    userinfo, path, query, fragment, or wildcard. HTTPS is mandatory outside
-    loopback development, where a numeric host must be a real loopback address.
-    """
-
-    text = value.strip()
-    if not text or len(text) > 255 or "*" in text:
-        return None
-    parsed = urlsplit(text)
-    if parsed.scheme not in {"http", "https"}:
-        return None
-    if parsed.username is not None or parsed.password is not None:
-        return None
-    if parsed.query or parsed.fragment:
-        return None
-    if parsed.path not in {"", "/"}:
-        return None
-    host = parsed.hostname
-    if not host:
-        return None
-    try:
-        port = parsed.port
-    except ValueError:
-        return None
-    if parsed.scheme == "http" and not is_loopback_host(host):
-        return None
-    authority_host = f"[{host}]" if ":" in host else host
-    authority = authority_host if port is None else f"{authority_host}:{port}"
-    return f"{parsed.scheme}://{authority}"
 
 
 def _cookie_pairs(scope: Scope) -> list[tuple[str, str]] | None:

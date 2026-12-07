@@ -4,7 +4,7 @@ import type { TraceDetail, TraceProviderAttempt } from "@/domains/activity"
 import { providerIdentity } from "@/domains/providers"
 import { formatLatency } from "@/shared/lib/formatTime"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
-import { TraceActorCell } from "./TraceActorCell"
+import { TraceActorCell } from "@/domains/activity"
 import { TraceStatusPill } from "./TraceStatusPill"
 
 const AGGREGATED_PROVIDER = "aggregated"

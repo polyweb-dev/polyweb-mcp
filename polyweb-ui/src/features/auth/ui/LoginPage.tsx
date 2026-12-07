@@ -3,7 +3,6 @@ import type { FormEvent } from "react"
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router"
 import { Button } from "@/shared/ui/button"
 import { authErrorText, useAuth } from "@/domains/auth"
-import { REGISTER_PATH, returnDestination } from "@/app/routes"
 import {
   AUTH_FOOTER_CLASSES,
   AUTH_FOOTER_TEXT_CLASSES,
@@ -11,6 +10,7 @@ import {
   AUTH_SUBMIT_CLASSES,
   AuthPanel,
 } from "./AuthPanel"
+import { REGISTER_PATH } from "@/shared/lib/routes"
 import { TextField } from "@/shared/ui/TextField"
 
 const LOGIN_FAILURE = "Sign-in failed. Check your email address and password."
@@ -20,14 +20,18 @@ const LOGIN_FAILURE = "Sign-in failed. Check your email address and password."
  *
  * The OAuth2 form posts the email as `username`. A successful login keeps the
  * access credential in memory and installs the refresh cookie. The screen
- * accepts a return destination only from the internal route set, disables a
- * duplicate submit, and clears the password draft after a successful submit.
+ * resolves the `returnTo` value through `resolveReturnTo`, which the app shell
+ * supplies from its internal route set, disables a duplicate submit, and
+ * clears the password draft after a successful submit.
  */
-export function LoginPage() {
+export function LoginPage({ resolveReturnTo }: {
+  /** Map a raw `returnTo` value to a safe internal destination. */
+  resolveReturnTo: (returnTo: string | null) => string
+}) {
   const { login, status, account } = useAuth()
   const navigate = useNavigate()
   const [params] = useSearchParams()
-  const destination = returnDestination(params.get("returnTo"))
+  const destination = resolveReturnTo(params.get("returnTo"))
 
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")

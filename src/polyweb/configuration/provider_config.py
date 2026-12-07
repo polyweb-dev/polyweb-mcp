@@ -24,7 +24,6 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from polyweb.infrastructure.secrets import ProviderName
 from polyweb.models.contracts import QuotaSource, UsageOperation
 from polyweb.models.provider_access import (
     ALL_BITS,
@@ -34,6 +33,7 @@ from polyweb.models.provider_access import (
     is_operation_enabled,
     support_mask_from_capabilities,
 )
+from polyweb.models.provider_names import ProviderName
 
 # System-owned tool support per canonical provider. The map is independent of
 # credentials and health. A changed adapter capability needs one change here.

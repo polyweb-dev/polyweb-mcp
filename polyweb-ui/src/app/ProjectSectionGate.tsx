@@ -1,7 +1,7 @@
 import type { ReactNode } from "react"
 import { Navigate } from "react-router"
 import { useProjectScope } from "@/domains/projects"
-import { ProjectUnavailableView } from "@/features/projects/ui/ProjectUnavailableView"
+import { ProjectUnavailableView } from "@/features/projects"
 import { canAccessProjectSection, projectPath, type ProjectSectionId } from "./routes"
 
 /**

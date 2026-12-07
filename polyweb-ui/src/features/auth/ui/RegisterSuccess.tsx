@@ -1,5 +1,5 @@
 import { Link } from "react-router"
-import { LOGIN_PATH } from "@/app/routes"
+import { LOGIN_PATH } from "@/shared/lib/routes"
 import { AUTH_FOOTER_CLASSES, AUTH_FOOTER_TEXT_CLASSES, AUTH_LINK_CLASSES, AuthPanel } from "./AuthPanel"
 
 /** Confirmation of one created account, with no credential and no role text. */

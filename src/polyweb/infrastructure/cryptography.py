@@ -19,8 +19,9 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import SecretStr
 
+from polyweb.configuration.config import DEFAULT_KEY_FILE
+
 MASTER_KEY_ENV_VAR = "POLYWEB_ENCRYPTION_KEY"
-DEFAULT_KEY_FILE = Path.home() / ".local" / "share" / "polyweb" / ".secret_key"
 PBKDF2_ITERATIONS = 300_000
 _SALT_BYTES = 16
 _KEY_BYTES = 32

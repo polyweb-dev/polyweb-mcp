@@ -10,11 +10,14 @@ from urllib.parse import urlsplit
 from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-from polyweb.infrastructure.browser_auth import normalize_origin
-from polyweb.infrastructure.cryptography import DEFAULT_KEY_FILE
+from polyweb.configuration.origins import normalize_origin
 from polyweb.models.projects import ProjectRolloutState
 
 _MCP_BEARER_TOKEN_ENVIRONMENT_VARIABLE = "POLYWEB_MCP_BEARER_TOKEN"
+
+#: Master-key file used when neither ``POLYWEB_ENCRYPTION_KEY`` nor
+#: ``Settings.encryption_key_file`` names one.
+DEFAULT_KEY_FILE = Path.home() / ".local" / "share" / "polyweb" / ".secret_key"
 
 #: Host names that count as local development for the HTTPS override rule.
 _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"localhost", "::1"})

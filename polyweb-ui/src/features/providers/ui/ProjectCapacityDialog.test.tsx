@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ProviderTypeView } from "@/domains/providers"
+import { renderAddCapacity } from "@/test/renderAddCapacity"
 import { FAKE_PROVIDER_KEY, leakedAnywhere } from "@/test/workspaceHarness"
 import { ProjectCapacityDialog } from "./ProjectCapacityDialog"
 
@@ -23,7 +24,7 @@ async function chooseApiKey(dialog: HTMLElement) {
 }
 
 function open(provider = "tavily", onClose = vi.fn()) {
-  return render(<ProjectCapacityDialog projectId="p1" projectName="Alpha" providers={[] as ProviderTypeView[]}
+  return render(<ProjectCapacityDialog renderAddCapacity={renderAddCapacity} projectId="p1" projectName="Alpha" providers={[] as ProviderTypeView[]}
     provider={provider} onClose={onClose} onSaved={vi.fn()} />)
 }
 
@@ -43,7 +44,7 @@ describe("ProjectProvidersPage private keys", () => {
       label: "Alpha", rate: { limit: 60, window_seconds: 60 }, budget: null,
       budget_used_usd: 0, operations: ["search", "fetch"], operation_limits: null,
     })
-    render(<ProjectCapacityDialog projectId="p1" projectName="Alpha" providers={[]} onClose={vi.fn()} onSaved={vi.fn()}
+    render(<ProjectCapacityDialog renderAddCapacity={renderAddCapacity} projectId="p1" projectName="Alpha" providers={[]} onClose={vi.fn()} onSaved={vi.fn()}
       pool={{ pool_id: "pool", label: "Alpha", provider_type: "tavily", key_label: "Old name",
         owner: { user_id: "u1" }, rate: { limit: 60, window_seconds: 60 },
         budget: null, budget_used: 0, operations: ["search", "fetch"] }} />)
@@ -56,7 +57,7 @@ describe("ProjectProvidersPage private keys", () => {
       { providerType: "tavily", name: "Tavily" },
       { providerType: "you", name: "You.com" },
     ] as ProviderTypeView[]
-    render(<ProjectCapacityDialog projectId="p1" projectName="Alpha" providers={providers} onClose={vi.fn()} onSaved={vi.fn()} />)
+    render(<ProjectCapacityDialog renderAddCapacity={renderAddCapacity} projectId="p1" projectName="Alpha" providers={providers} onClose={vi.fn()} onSaved={vi.fn()} />)
     const dialog = await screen.findByRole("dialog", { name: "Add Tavily capacity" })
     const provider = within(dialog).getByRole("combobox", { name: "Provider" })
     expect(within(provider).getByTestId("provider-logo-tavily")).toBeInTheDocument()

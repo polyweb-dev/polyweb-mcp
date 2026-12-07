@@ -20,6 +20,80 @@ module.exports = {
       },
     },
     {
+      name: 'shared-stays-independent',
+      severity: 'error',
+      comment:
+        'shared/ holds business-agnostic primitives. It must not depend on domains, features, app or legacy services.',
+      from: {
+        path: '^src/shared/',
+      },
+      to: {
+        path: '^src/(domains|features|app|services)/',
+      },
+    },
+    {
+      name: 'domains-stay-below-workflows',
+      severity: 'error',
+      comment:
+        'domains/ own business models and data. They must not depend on features (screens/workflows) or app (composition).',
+      from: {
+        path: '^src/domains/',
+      },
+      to: {
+        path: '^src/(features|app)/',
+      },
+    },
+    {
+      name: 'features-stay-below-app',
+      severity: 'error',
+      comment: 'features/ must not depend on app/. Move shared constants down to domains/ or shared/.',
+      from: {
+        path: '^src/features/',
+      },
+      to: {
+        path: '^src/app/',
+      },
+    },
+    {
+      name: 'no-sibling-feature-imports',
+      severity: 'error',
+      comment:
+        'A feature must not import another feature. Compose them in app/ (children, render props, slots) or move the shared logic down to a domain.',
+      from: {
+        path: '^src/features/([^/]+)/',
+      },
+      to: {
+        path: '^src/features/[^/]+/',
+        pathNot: '^src/features/$1/',
+      },
+    },
+    {
+      name: 'features-public-entry-only',
+      severity: 'error',
+      comment:
+        'Code outside a feature imports it only through src/features/<feature>/index.ts. Unit tests may reach internals directly.',
+      from: {
+        path: '^src/',
+        pathNot: ['^src/features/', '\\.test\\.(ts|tsx)$', '\\.spec\\.(ts|tsx)$'],
+      },
+      to: {
+        path: '^src/features/[^/]+/',
+        pathNot: '^src/features/[^/]+/index\\.ts$',
+      },
+    },
+    {
+      name: 'no-prod-to-test',
+      severity: 'error',
+      comment: 'Production code must never import shared unit-test fixtures or harnesses from src/test/.',
+      from: {
+        path: '^src/',
+        pathNot: ['^src/test/', '\\.test\\.(ts|tsx)$', '\\.spec\\.(ts|tsx)$'],
+      },
+      to: {
+        path: '^src/test/',
+      },
+    },
+    {
       name: 'no-orphans',
       severity: 'warn',
       comment: 'Warns on unused files that are never imported anywhere.',

@@ -123,6 +123,7 @@ include = [
     "scripts/ci/upload_gitea.py",
     "scripts/ci/backend_coverage.py",
     "scripts/ci/check_file_length.py",
+    "scripts/ci/check_layer_boundaries.py",
 ]
 
 [tool.ty.analysis]
