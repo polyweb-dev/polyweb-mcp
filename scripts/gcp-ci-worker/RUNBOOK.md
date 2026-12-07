@@ -157,3 +157,5 @@ allocation and agent connection time separately.
   - The Woodpecker API token was rotated.
 - **2026-12-07:** a 5-minute liveness check releases preempted workers and cancels the
   workflows they orphaned, after a preempted mutation VM stalled pipelines 429 and 430.
+  Mutation VMs became single-use (`single_use = true`) after a reused one cut a
+  `ui-mutation` shard off at its 60-minute lifetime (pipeline 440).

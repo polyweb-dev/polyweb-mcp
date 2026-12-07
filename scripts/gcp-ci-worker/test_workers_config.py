@@ -46,6 +46,12 @@ class ValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, message):
             parse_with(edit)
 
+    def test_single_use_must_be_a_boolean(self):
+        def edit(data):
+            data["profiles"]["mutation"]["single_use"] = "yes"
+
+        self.assert_rejected(edit, "profiles.mutation.single_use must be true or false")
+
     def test_machine_must_match_profile_vcpus(self):
         def edit(data):
             data["profiles"]["small"]["candidates"] = ["n2-highcpu-16@us-west4"]

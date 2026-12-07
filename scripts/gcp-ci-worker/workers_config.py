@@ -31,6 +31,9 @@ class Profile:
     size_label: str
     vcpus: int
     candidates: tuple[tuple[str, str], ...]
+    # Run one workflow, then delete the VM. A VM lives 60 minutes from boot, so a
+    # reused one can cut off a long second workflow (pipeline 440).
+    single_use: bool = False
 
     @property
     def labels(self) -> str:
@@ -50,6 +53,9 @@ class Settings:
     max_workers: int
     max_total_cpus: int
     profiles: dict[str, Profile]
+
+    def single_use_profiles(self) -> set[str]:
+        return {name for name, profile in self.profiles.items() if profile.single_use}
 
     def profile_cpus(self) -> dict[str, int]:
         return {name: profile.vcpus for name, profile in self.profiles.items()}
@@ -122,8 +128,11 @@ def parse_settings(data: dict[str, Any]) -> Settings:
         if size != WILDCARD_SIZE and size in sizes:
             raise ValueError(f"{where}.size_label {size!r} is also used by {sizes[size]}")
         sizes[size] = name
+        single_use = table.get("single_use", False)
+        if not isinstance(single_use, bool):
+            raise ValueError(f"{where}.single_use must be true or false")
         profiles[name] = Profile(
-            name, size, vcpus, _candidates(table.get("candidates"), where, vcpus)
+            name, size, vcpus, _candidates(table.get("candidates"), where, vcpus), single_use
         )
     if "standard" not in profiles:
         raise ValueError("workers.toml needs a [profiles.standard] table (the CLI default)")

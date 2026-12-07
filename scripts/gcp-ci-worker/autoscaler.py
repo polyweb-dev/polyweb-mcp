@@ -143,6 +143,36 @@ def find_agent(server_url: str, token: str, name: str) -> dict[str, Any] | None:
     return None
 
 
+def seal_agent(server_url: str, token: str, name: str) -> dict[str, Any] | None:
+    """Mark a worker's agent no_schedule so Woodpecker gives it no new workflow.
+
+    Its running workflow continues. Returns the agent, or None if it never registered.
+    """
+    agent = find_agent(server_url, token, name)
+    if agent is None:
+        return None
+    if not agent.get("no_schedule"):
+        # PATCH replaces the name as well, so send it back unchanged.
+        api_request(
+            server_url,
+            token,
+            f"/api/agents/{agent['id']}",
+            method="PATCH",
+            body={"name": agent["name"], "no_schedule": True},
+        )
+        logger.info("Stopped new work for worker '%s' (agent %s).", name, agent["id"])
+    return agent
+
+
+def seal_single_use(server_url: str, token: str, name: str) -> bool:
+    """seal_agent for a busy single-use worker; True once its agent takes no new work."""
+    try:
+        return seal_agent(server_url, token, name) is not None
+    except Exception as e:
+        logger.error("Could not stop new work for worker '%s'; retrying: %s", name, e)
+        return False
+
+
 def drain_agent(server_url: str, token: str, name: str) -> bool:
     """Stop Woodpecker scheduling on a worker; True when it is safe to delete.
 
@@ -153,19 +183,9 @@ def drain_agent(server_url: str, token: str, name: str) -> bool:
     GCP still deletes it at its fixed lifetime.
     """
     try:
-        agent = find_agent(server_url, token, name)
+        agent = seal_agent(server_url, token, name)
         if agent is None:
             return True
-        if not agent.get("no_schedule"):
-            # PATCH replaces the name as well, so send it back unchanged.
-            api_request(
-                server_url,
-                token,
-                f"/api/agents/{agent['id']}",
-                method="PATCH",
-                body={"name": agent["name"], "no_schedule": True},
-            )
-            logger.info("Drained worker '%s' (agent %s) before deletion.", name, agent["id"])
         qinfo = fetch_queue_info(server_url, token)
         if qinfo is None:
             return False
@@ -467,6 +487,7 @@ def label_value(task_labels: Any, key: str) -> str:
 # profile, which the CPU budget counts. SIZE_PROFILES: workflow `size` label -> profile.
 PROFILE_CPUS: dict[str, int] = {}
 SIZE_PROFILES: dict[str, str] = {}
+SINGLE_USE_PROFILES: set[str] = set()
 
 
 def apply_profiles(settings: workers_config.Settings) -> None:
@@ -474,6 +495,8 @@ def apply_profiles(settings: workers_config.Settings) -> None:
     PROFILE_CPUS.update(settings.profile_cpus())
     SIZE_PROFILES.clear()
     SIZE_PROFILES.update(settings.size_profiles())
+    SINGLE_USE_PROFILES.clear()
+    SINGLE_USE_PROFILES.update(settings.single_use_profiles())
 
 
 def worker_cpus(profile: str) -> int:
@@ -557,6 +580,24 @@ def make_room(
     return fits()
 
 
+def seal_single_use_workers(
+    workers: dict[str, Any], busy: set[str], state: dict[str, Any], seal: Drain | None
+) -> None:
+    """Stop Woodpecker giving a busy single-use worker a second workflow.
+
+    Its current workflow continues; once it ends, manage_queue deletes the VM and a
+    pending workflow of that size gets a fresh one with its full 60-minute lifetime.
+    A failed seal is retried on the next poll.
+    """
+    if seal is None:
+        return
+    for name in busy:
+        worker = workers[name]
+        if worker["profile"] in SINGLE_USE_PROFILES and not worker.get("sealed") and seal(name):
+            worker.update(sealed=True, draining=True)
+            save_state(state)
+
+
 def manage_queue(
     qinfo: dict[str, Any],
     state: dict[str, Any],
@@ -566,11 +607,13 @@ def manage_queue(
     max_cpus: int = 64,
     startup_timeout: int = 300,
     drain: Drain | None = None,
+    seal: Drain | None = None,
 ) -> None:
     """Allocate one capacity-1 agent per ready workflow, including booting agents.
 
     ``drain`` (see drain_agent) runs before an idle or unneeded worker is deleted,
     so Woodpecker cannot hand it a workflow while its VM is being deleted.
+    ``seal`` (see seal_single_use) stops new work reaching a busy single-use worker.
     """
     if qinfo.get("paused"):
         return
@@ -591,6 +634,7 @@ def manage_queue(
             busy.discard(name)
     for name in busy:
         workers[name].update(last_busy=now, seen_running=True)
+    seal_single_use_workers(workers, busy, state, seal)
     for name, worker in list(workers.items()):
         if name in busy:
             continue
@@ -599,7 +643,8 @@ def manage_queue(
             and now - worker.get("created_at", now) >= startup_timeout
         )
         idle = now - worker.get("last_busy", now) >= idle_timeout
-        if expired or idle:
+        # A sealed single-use worker has run its workflow: delete it now.
+        if expired or idle or worker.get("sealed"):
             retire_worker(name, workers, state, drain)
 
     reserved = set(busy)
@@ -696,6 +741,7 @@ def run_loop() -> None:
                 max_cpus=settings.max_total_cpus,
                 startup_timeout=settings.worker_startup_timeout_seconds,
                 drain=functools.partial(drain_agent, server_url, token),
+                seal=functools.partial(seal_single_use, server_url, token),
             )
 
         if time.time() - last_reap >= REAP_INTERVAL_SECONDS:

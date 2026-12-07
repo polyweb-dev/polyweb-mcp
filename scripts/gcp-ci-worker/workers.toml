@@ -69,6 +69,10 @@ candidates = [
 [profiles.mutation]
 size_label = "heavy"
 vcpus = 64
+# A mutation run takes 20 to 40 minutes and a VM lives 60 minutes from boot, so a
+# reused VM cut the second shard of pipeline 440 off after 36 minutes. Each heavy
+# workflow gets a fresh VM.
+single_use = true
 candidates = [
   "n2-highcpu-64@northamerica-northeast2",
   "n2-highcpu-64@asia-south2",

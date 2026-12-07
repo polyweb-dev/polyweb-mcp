@@ -356,6 +356,75 @@ class DrainTests(unittest.TestCase):
         self.destroy.assert_called_once_with("vm")
 
 
+class SingleUseTests(unittest.TestCase):
+    """A heavy VM runs one workflow: a reused one cut pipeline 440's second shard off."""
+
+    def setUp(self):
+        self.destroy = self.enterContext(
+            patch.object(autoscaler, "destroy_worker", return_value=True)
+        )
+        self.spawn = self.enterContext(patch.object(autoscaler, "spawn_worker", return_value=True))
+        self.enterContext(patch.object(autoscaler, "save_state"))
+        self.seal = unittest.mock.Mock(return_value=True)
+        self.drain = unittest.mock.Mock(return_value=True)
+
+    def manage(self, queue, state, now=1000):
+        autoscaler.manage_queue(
+            queue, state, 120, now, max_cpus=64, drain=self.drain, seal=self.seal
+        )
+
+    def test_committed_mutation_profile_is_single_use(self):
+        self.assertIn("mutation", autoscaler.SINGLE_USE_PROFILES)
+        self.assertNotIn("standard", autoscaler.SINGLE_USE_PROFILES)
+
+    def test_busy_single_use_worker_is_sealed_once_and_not_offered_again(self):
+        state = {"workers": {"vm": worker(profile="mutation")}}
+        queue = {"running": [task("heavy", name="vm")], "pending": [task("heavy")]}
+        self.manage(queue, state)
+        self.manage(queue, state, now=1010)
+        self.seal.assert_called_once_with("vm")
+        self.assertTrue(state["workers"]["vm"]["sealed"])
+        # The next heavy workflow waits for the budget, not for this VM.
+        self.spawn.assert_not_called()
+
+    def test_sealed_worker_is_deleted_when_its_workflow_ends_and_replaced(self):
+        state = {"workers": {"vm": worker(profile="mutation")}}
+        self.manage({"running": [task("heavy", name="vm")], "pending": [task("heavy")]}, state)
+        # Next poll: its workflow ended; no idle timeout before the fresh VM starts.
+        self.manage({"pending": [task("heavy")]}, state, now=1020)
+        self.destroy.assert_called_once_with("vm")
+        self.assertEqual(self.spawn.call_args.args[0], "mutation")
+        self.assertNotIn("vm", state["workers"])
+
+    def test_failed_seal_is_retried_and_reusable_profiles_are_never_sealed(self):
+        self.seal.return_value = False
+        state = {"workers": {"vm": worker(profile="mutation"), "std": worker("std")}}
+        queue = {"running": [task("heavy", name="vm"), task(name="std")]}
+        self.manage(queue, state)
+        self.manage(queue, state, now=1010)
+        self.assertEqual(self.seal.call_args_list, [unittest.mock.call("vm")] * 2)
+        self.assertNotIn("sealed", state["workers"]["vm"])
+        self.assertNotIn("sealed", state["workers"]["std"])
+
+    def test_seal_marks_the_agent_no_schedule_with_its_name(self):
+        calls = []
+
+        def fake(server, token, path, method="GET", body=None):
+            calls.append((method, path, body))
+            return [{"id": 9, "name": "vm"}] if path.startswith("/api/agents?page=1") else {}
+
+        with patch.object(autoscaler, "api_request", side_effect=fake):
+            self.assertTrue(autoscaler.seal_single_use("http://ci", "token", "vm"))
+        patches = [(path, body) for method, path, body in calls if method == "PATCH"]
+        self.assertEqual(patches, [("/api/agents/9", {"name": "vm", "no_schedule": True})])
+
+    def test_seal_of_an_unregistered_or_unreachable_agent_reports_failure(self):
+        with patch.object(autoscaler, "api_request", return_value=[]):
+            self.assertFalse(autoscaler.seal_single_use("http://ci", "token", "vm"))
+        with patch.object(autoscaler, "api_request", side_effect=OSError("down")):
+            self.assertFalse(autoscaler.seal_single_use("http://ci", "token", "vm"))
+
+
 class LivenessTests(unittest.TestCase):
     """A preempted Spot VM must not hold capacity or leave its workflow running."""
 
