@@ -11,8 +11,9 @@ Invariants covered:
 * two OAuth credentials of one provider connect, disconnect and expire
   independently, and ``resolve_material_in_session`` keeps returning the
   survivor's token;
-* a stale refresh (token generation advanced) and a refresh racing a
-  disconnect never write tokens and never move the grant to ``connected``;
+* a stale refresh (token generation advanced), a refresh racing a
+  disconnect and a refresh racing a concurrent ``invalid_grant`` refresh
+  never write tokens and never move the grant to ``connected``;
 * a device-flow completion racing a disconnect stores nothing;
 * every F1 permission-removing mutation ends the initiator's pending flow in
   the same transaction (no active flow, no slots, audit row) and a later poll
@@ -340,6 +341,56 @@ async def test_stale_refresh_loses_the_generation_cas_and_writes_nothing(world: 
     assert await _live_oauth_slots(world, credential.id) == slots_after_winner
     assert stale_token not in (await _live_oauth_slots(world, credential.id)).values()
     assert await _token(world, credential.id) == winner_token
+
+
+@pytest.mark.asyncio
+async def test_stale_refresh_never_resurrects_a_refresh_failed_grant(world: _World) -> None:
+    """POLYWEBMCP-77: the TLC counterexample to ``RefreshFailedNeverResurrected``.
+
+    Refresh A and refresh B both read generation G. A's vendor call is held
+    after the vendor issued it fresh tokens; B gets ``invalid_grant`` and marks
+    the grant ``refresh_failed``. A's late store at G must lose the CAS: the
+    grant stays ``refresh_failed`` and A's tokens are never published. A new
+    intentional authorization still reconnects the grant.
+    """
+
+    credential = await _system_oauth_credential(world, "parallel-refresh-failed")
+    await _connect(world, world.system_admin, _SYSTEM, credential.id)
+    oauth = world.oauth()
+    generation = (await _vault_grant(world, credential.id)).token_generation
+
+    entered, release = world.vendor.hold("refresh")
+    stale = asyncio.create_task(oauth.refresh(_SYSTEM, credential.id))
+    await asyncio.wait_for(entered.wait(), timeout=10)
+    world.vendor.reject_refreshes = 1
+    failed = await oauth.refresh(_SYSTEM, credential.id)
+    assert failed.status is OAuthGrantStatus.REFRESH_FAILED
+    marked = await _vault_grant(world, credential.id)
+    assert marked.status == OAuthGrantStatus.REFRESH_FAILED.value
+    assert marked.token_generation == generation + 1
+    assert await _live_oauth_slots(world, credential.id) == {}
+
+    issued_before = len(world.vendor.access_tokens)
+    release.set()
+    lost = await asyncio.wait_for(stale, timeout=10)
+    assert len(world.vendor.access_tokens) == issued_before + 1
+    stale_token = world.vendor.access_tokens[-1]
+    assert lost.status is OAuthGrantStatus.REFRESH_FAILED
+    still = await _vault_grant(world, credential.id)
+    assert still.status == OAuthGrantStatus.REFRESH_FAILED.value
+    assert still.token_generation == generation + 1
+    assert await _live_oauth_slots(world, credential.id) == {}
+    assert stale_token not in (await _live_oauth_slots(world, credential.id)).values()
+    assert await _token(world, credential.id) is None
+    # The stale refresh's rotated refresh token was revoked at the vendor.
+    assert world.vendor.revoked
+
+    # An intentional new authorization from refresh_failed still connects.
+    await _connect(world, world.system_admin, _SYSTEM, credential.id)
+    reconnected = await _vault_grant(world, credential.id)
+    assert reconnected.status == OAuthGrantStatus.CONNECTED.value
+    assert reconnected.token_generation > generation + 1
+    assert await _token(world, credential.id) == world.vendor.access_tokens[-1]
 
 
 @pytest.mark.asyncio

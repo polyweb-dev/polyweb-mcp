@@ -25,9 +25,9 @@
         CredentialOAuthService._mark_refresh_failed (lines 639-654)
     - src/polyweb/persistence/oauth_grants.py
         CredentialOAuthGrantRepository.begin_connect (lines 267-325)
-        CredentialOAuthGrantRepository.record_tokens (lines 327-369)
-        CredentialOAuthGrantRepository.mark_refresh_failed (lines 371-402)
-        CredentialOAuthGrantRepository.disconnect (lines 404-447)
+        CredentialOAuthGrantRepository.record_tokens (lines 327-373)
+        CredentialOAuthGrantRepository.mark_refresh_failed (lines 375-412)
+        CredentialOAuthGrantRepository.disconnect (lines 414-457)
     - src/polyweb/services/credentials.py
         CredentialService._load_material (lines 543-567)
 
@@ -195,8 +195,9 @@ PollEndFlow(p) ==
                    expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
 
 \* CredentialOAuthService._complete -> _store_tokens -> record_tokens
-\* (credential_oauth.py:528-601; oauth_grants.py:327-369)
-\* Rechecks initiator_allowed and CAS on expected_token_generation /\ status != disconnected.
+\* (credential_oauth.py:528-601; oauth_grants.py:327-373)
+\* Rechecks initiator_allowed and CAS on expected_token_generation /\
+\* status NOT IN ('disconnected', 'refresh_failed') (POLYWEBMCP-77).
 \* If CAS fails because a concurrent poll ended the flow, revokes freshly approved tokens!
 PollComplete(p) ==
     /\ pollPhase[p] = "got_tokens"
@@ -210,7 +211,7 @@ PollComplete(p) ==
                     /\ tokenGen' = tokenGen
             /\ accessExpiresAt' = accessExpiresAt
             /\ approvedFlowKilled' = approvedFlowKilled
-       ELSE IF tokenGen = pollGen[p] /\ grantStatus # "disconnected"
+       ELSE IF tokenGen = pollGen[p] /\ grantStatus \notin {"disconnected", "refresh_failed"}
             THEN \* CAS succeeds: pending -> connected
                  /\ grantStatus' = "connected"
                  /\ tokenGen' = tokenGen + 1
@@ -280,30 +281,36 @@ RefreshVendorInvalidGrant(rf) ==
                    expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
 
 \* CredentialOAuthService._mark_refresh_failed -> oauth_grants.mark_refresh_failed
-\* (credential_oauth.py:649-664; oauth_grants.py:371-402)
-\* REAL CODE: sets status = 'refresh_failed' and tombstones token_generation slots,
-\* WITHOUT incrementing token_generation!
+\* (credential_oauth.py:649-664; oauth_grants.py:375-412)
+\* REAL CODE: CAS on token_generation == expected /\ status != 'disconnected', then
+\* sets status = 'refresh_failed' AND token_generation = token_generation + 1
+\* (POLYWEBMCP-77), and tombstones the old generation's secret slots. The bump
+\* retires the generation every concurrent in-flight refresh captured.
 RefreshMarkFailed(rf) ==
     /\ rfPhase[rf] = "got_unpaired"
+    /\ tokenGen < MAX_GEN
     /\ IF tokenGen = rfGen[rf] /\ grantStatus # "disconnected"
-       THEN grantStatus' = "refresh_failed"
-       ELSE grantStatus' = grantStatus
+       THEN /\ grantStatus' = "refresh_failed"
+            /\ tokenGen' = tokenGen + 1
+       ELSE /\ grantStatus' = grantStatus
+            /\ tokenGen' = tokenGen
     /\ rfPhase' = [rfPhase EXCEPT ![rf] = "done"]
-    /\ UNCHANGED <<now, tokenGen, accessExpiresAt, lastPollAt, vendorCodeConsumed,
+    /\ UNCHANGED <<now, accessExpiresAt, lastPollAt, vendorCodeConsumed,
                    initiatorPermitted, pollPhase, pollGen, rfGen, disconnectedByPoll,
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
                    expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
 
 \* CredentialOAuthService.refresh store phase -> _store_tokens -> record_tokens
-\* (credential_oauth.py:404-426, 564-601; oauth_grants.py:327-369)
-\* REAL CODE (oauth_grants.py:352-353):
-\*   WHERE token_generation == expected_token_generation AND status != 'disconnected'
-\* Because mark_refresh_failed did NOT bump token_generation, status = 'refresh_failed'
-\* PASSES this guard and gets resurrected to 'connected'!
+\* (credential_oauth.py:404-426, 564-601; oauth_grants.py:327-373)
+\* REAL CODE (oauth_grants.py:354-357):
+\*   WHERE token_generation == expected_token_generation
+\*     AND status NOT IN ('disconnected', 'refresh_failed')
+\* resurrectedRefreshFail still observes any write that would move
+\* refresh_failed -> connected, so RefreshFailedNeverResurrected is not weakened.
 RefreshStoreTokens(rf) ==
     /\ rfPhase[rf] = "got_tokens"
     /\ tokenGen < MAX_GEN
-    /\ IF tokenGen = rfGen[rf] /\ grantStatus # "disconnected"
+    /\ IF tokenGen = rfGen[rf] /\ grantStatus \notin {"disconnected", "refresh_failed"}
        THEN /\ resurrectedRefreshFail' =
                    (resurrectedRefreshFail \/ grantStatus = "refresh_failed")
             /\ grantStatus' = "connected"
@@ -394,7 +401,7 @@ ExpiredTokenNeverServed ==
 RevokedInitiatorCannotConnect ==
     ~revokedInitiatorConn
 
-\* INV-5 (REAL BUG FOUND in oauth_grants.py:371-402 & 353!):
+\* INV-5 (HOLDS since POLYWEBMCP-77; was a REAL BUG in oauth_grants.py mark_refresh_failed/record_tokens):
 \* A grant marked refresh_failed (with tombstoned secret slots) must never be
 \* resurrected directly back to connected by a stale concurrent refresh at the same generation.
 RefreshFailedNeverResurrected ==

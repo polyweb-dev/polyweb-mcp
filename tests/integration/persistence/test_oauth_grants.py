@@ -275,6 +275,47 @@ async def test_mark_refresh_failed_is_generation_fenced(world: _World) -> None:
     assert failed is not None
     assert failed.status is OAuthGrantStatus.REFRESH_FAILED
     assert failed.last_error_code == "invalid_grant"
+    # The mark retires the generation every in-flight refresh read.
+    assert failed.token_generation == connected.token_generation + 1
+
+
+async def test_refresh_failed_is_never_restored_by_record_tokens(world: _World) -> None:
+    """POLYWEBMCP-77: a stale refresh's ``record_tokens`` cannot resurrect it."""
+
+    pending = await _begin(world, world.system_oauth, _SYSTEM, None)
+    assert pending is not None
+    connected = await _record(world, world.system_oauth, _SYSTEM, None, pending.token_generation)
+    assert connected is not None
+    stale_generation = connected.token_generation  # what both refreshes read
+
+    async with world.repo.session() as session:
+        assert await CredentialOAuthGrantRepository(session).mark_refresh_failed(
+            credential_id=world.system_oauth,
+            owner_scope=_SYSTEM,
+            owner_project_id=None,
+            expected_token_generation=stale_generation,
+            error_code="invalid_grant",
+            now=_NOW,
+        )
+        await session.commit()
+    failed = await _get(world, world.system_oauth, _SYSTEM, None)
+    assert failed is not None
+    assert failed.status is OAuthGrantStatus.REFRESH_FAILED
+
+    # Neither the stale generation nor the current one restores tokens.
+    for expected in (stale_generation, failed.token_generation):
+        assert await _record(world, world.system_oauth, _SYSTEM, None, expected) is None
+    assert await _get(world, world.system_oauth, _SYSTEM, None) == failed
+
+    # A new begin_connect still starts over and connects.
+    restarted = await _begin(world, world.system_oauth, _SYSTEM, None)
+    assert restarted is not None
+    assert restarted.status is OAuthGrantStatus.PENDING
+    assert restarted.token_generation == failed.token_generation + 1
+    reconnected = await _record(
+        world, world.system_oauth, _SYSTEM, None, restarted.token_generation
+    )
+    assert reconnected is not None and reconnected.status is OAuthGrantStatus.CONNECTED
 
 
 async def test_owner_mismatch_returns_none_and_writes_nothing(world: _World) -> None:

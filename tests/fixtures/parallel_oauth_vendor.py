@@ -23,7 +23,9 @@ class FakeParallelVendor:
     ``approved`` holds device codes the human has approved. ``hold()``
     pauses the next token-endpoint call of the given grant type until the
     paired event is set, so a test can interleave a disconnect or a second
-    refresh exactly while the vendor call is in flight.
+    refresh exactly while the vendor call is in flight. ``reject_refreshes``
+    answers that many of the next refresh calls (counted when they return,
+    after any hold) with ``invalid_grant``.
     """
 
     issued: list[str] = field(default_factory=list)
@@ -33,6 +35,7 @@ class FakeParallelVendor:
     token_calls: list[str] = field(default_factory=list)
     holds: dict[str, tuple[asyncio.Event, asyncio.Event]] = field(default_factory=dict)
     access_tokens: list[str] = field(default_factory=list)
+    reject_refreshes: int = 0
     counter: int = 0
 
     def _secret(self, kind: str) -> str:
@@ -100,6 +103,9 @@ class FakeParallelVendor:
                 entered, release = held
                 entered.set()
                 await release.wait()
+            if kind == "refresh" and self.reject_refreshes > 0:
+                self.reject_refreshes -= 1
+                return httpx.Response(400, json={"error": "invalid_grant"})
             if kind == "refresh":
                 return self._tokens()
             if form.get("device_code") in self.approved:
