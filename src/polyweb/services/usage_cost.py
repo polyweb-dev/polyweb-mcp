@@ -2,8 +2,9 @@
 
 The pricing is pure: it reads one usage event and the static provider limit
 catalog and never touches storage or the network. A vendor-reported USD charge
-is kept as reported; every other price is an estimate. An event whose price is
-unknown returns ``None`` so unknown cost never becomes zero.
+is kept as reported, and so is a call the vendor reports as unpaid (drawn on a
+free allowance), which costs nothing; every other price is an estimate. An event
+whose price is unknown returns ``None`` so unknown cost never becomes zero.
 """
 
 from datetime import datetime
@@ -49,6 +50,10 @@ def usage_cost(event: UsageEvent, *, auth_mode: AuthMode = AuthMode.KEYED) -> Us
         )
     if event.unit_kind is UnitKind.FREE:
         return UsageCost(usd=Decimal("0"), source=CostSource.ESTIMATED)
+    if event.metadata.get("paid") is False:
+        # The vendor reports that the call drew on its free allowance (Keenable's
+        # per-call ``paid`` flag), so nothing was charged whatever the list price.
+        return UsageCost(usd=Decimal("0"), source=CostSource.REPORTED)
     explicit = _metadata_cost(event.metadata.get("cost_usd"))
     if explicit is not None:
         return UsageCost(usd=explicit, source=CostSource.ESTIMATED)

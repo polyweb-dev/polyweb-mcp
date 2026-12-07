@@ -123,6 +123,18 @@ def test_keenable_keyed_credits_price_on_the_request_record() -> None:
     assert usage_cost(_event("keenable", "2", UnitKind.CREDIT)) == _estimated("0.008")
 
 
+def test_keenable_call_on_the_free_allowance_costs_nothing() -> None:
+    event = _event("keenable", "2", UnitKind.CREDIT, metadata={"mode": "keyed", "paid": False})
+
+    assert usage_cost(event) == UsageCost(usd=Decimal("0"), source=CostSource.REPORTED)
+
+
+def test_keenable_paid_call_keeps_the_catalog_price() -> None:
+    event = _event("keenable", "2", UnitKind.CREDIT, metadata={"mode": "keyed", "paid": True})
+
+    assert usage_cost(event) == _estimated("0.008")
+
+
 def test_parallel_search_prices_mode_and_bundles() -> None:
     advanced = _event(
         "parallel",
