@@ -10,7 +10,7 @@ a stored reservation, and build the typed local denials.
 """
 
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -30,6 +30,7 @@ from polyweb.models.provider_limits import (
     LimitAdmission,
     LimitDeniedError,
     LimitOperation,
+    RateReservation,
 )
 from polyweb.persistence.limit_ledger import (
     _decimal,
@@ -138,6 +139,14 @@ class AttemptReservation:
         return None if self.strict is None else self.strict.charge_next_dispatch
 
 
+def _actor_values(
+    actor_type: ActorType | None, actor_id: UUID | None
+) -> tuple[str | None, str | None]:
+    """Return the stored text of one verified actor, ``None`` where absent."""
+
+    return (None if actor_type is None else actor_type.value, _optional_text(actor_id))
+
+
 def _strict_spec_payload(spec: StrictAttemptSpec) -> dict[str, Any]:
     """Return the strict spec summary persisted on the admission row.
 
@@ -146,14 +155,15 @@ def _strict_spec_payload(spec: StrictAttemptSpec) -> dict[str, Any]:
     skips it, so a strict row never becomes a rails window list.
     """
 
+    actor_type, actor_id = _actor_values(spec.actor_type, spec.actor_id)
     return {
         "kind": "strict",
         "units_per_attempt": str(spec.units_per_attempt),
         "lease_seconds": spec.lease_seconds,
         "pool_max_concurrency": spec.pool_max_concurrency,
         "project_max_concurrency": spec.project_max_concurrency,
-        "actor_type": spec.actor_type.value if spec.actor_type is not None else None,
-        "actor_id": None if spec.actor_id is None else str(spec.actor_id),
+        "actor_type": actor_type,
+        "actor_id": actor_id,
         "windows": [
             {
                 "bucket_id": window.bucket_id,
@@ -243,27 +253,34 @@ class _StrictSpecState:
             (window.bucket_id, window.window_seconds, window.limit_units) for window in spec.windows
         )
         return (
-            self.units_per_attempt == spec.units_per_attempt
-            and self.lease_seconds == spec.lease_seconds
-            and self.pool_max_concurrency == spec.pool_max_concurrency
-            and self.project_max_concurrency == spec.project_max_concurrency
-            and self.windows == incoming
-            and self.actor_type == (spec.actor_type.value if spec.actor_type is not None else None)
-            and self.actor_id == (None if spec.actor_id is None else str(spec.actor_id))
+            self.units_per_attempt,
+            self.lease_seconds,
+            self.pool_max_concurrency,
+            self.project_max_concurrency,
+            self.windows,
+            (self.actor_type, self.actor_id),
+        ) == (
+            spec.units_per_attempt,
+            spec.lease_seconds,
+            spec.pool_max_concurrency,
+            spec.project_max_concurrency,
+            incoming,
+            _actor_values(spec.actor_type, spec.actor_id),
         )
 
 
 def _strict_attribution(spec: StrictAttemptSpec, *, request_id: str | None) -> dict[str, Any]:
     """Return the attribution column values one strict attempt writes."""
 
+    actor_type, actor_id = _actor_values(spec.actor_type, spec.actor_id)
     return {
         "project_id": str(spec.project_id),
         "credential_id": str(spec.credential_id),
         "binding_id": str(spec.binding_id),
-        "upstream_pool_id": None if spec.pool_id is None else str(spec.pool_id),
+        "upstream_pool_id": _optional_text(spec.pool_id),
         "request_id": request_id,
-        "actor_type": spec.actor_type.value if spec.actor_type is not None else None,
-        "actor_id": None if spec.actor_id is None else str(spec.actor_id),
+        "actor_type": actor_type,
+        "actor_id": actor_id,
     }
 
 
@@ -321,6 +338,102 @@ def _strict_payload_json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, separators=(",", ":"), sort_keys=True)
 
 
+_RateWindowKeys = frozenset[tuple[str, str, str | None]]
+_Identity = tuple[str | None, ...]
+_NativeObligation = tuple[Any, Decimal, Decimal | None, Any, Any, _RateWindowKeys]
+
+
+def _rate_window_keys(reservations: Iterable[RateReservation]) -> _RateWindowKeys:
+    """Return the order-free (bucket, window, units) set of rate reservations."""
+
+    return frozenset(
+        (item.bucket_id, item.window.value, _text(item.units)) for item in reservations
+    )
+
+
+def _stored_identity(stored: LimitAdmissionRow) -> _Identity:
+    """Return who and what one stored attempt reserved: rail plus attribution."""
+
+    return (
+        stored.provider,
+        stored.operation,
+        stored.auth_mode,
+        stored.project_id,
+        stored.credential_id,
+        stored.binding_id,
+        stored.upstream_pool_id,
+        stored.request_id,
+    )
+
+
+def _admission_identity(admission: LimitAdmission) -> _Identity:
+    """Return the stored-column form of one admission's rail and attribution."""
+
+    return (
+        admission.provider,
+        admission.operation.value,
+        admission.auth_mode.value,
+        _optional_text(admission.project_id),
+        _optional_text(admission.credential_id),
+        _optional_text(admission.binding_id),
+        _optional_text(admission.upstream_pool_id),
+        admission.request_id,
+    )
+
+
+def _spec_identity(
+    *, provider: str, operation: LimitOperation, auth_mode: AuthMode, spec: StrictAttemptSpec
+) -> _Identity:
+    """Return the stored-column form of one strict attempt's rail and attribution."""
+
+    return (
+        provider,
+        operation.value,
+        auth_mode.value,
+        str(spec.project_id),
+        str(spec.credential_id),
+        str(spec.binding_id),
+        _optional_text(spec.pool_id),
+        spec.request_id,
+    )
+
+
+def _stored_obligation(
+    *,
+    pool_id: Any,
+    reserved_crd: str | None,
+    reserved_native: str | None,
+    rate_reservations: str | None,
+    actor_type: Any,
+    actor_id: Any,
+) -> _NativeObligation:
+    """Return the native funds/rate obligation one stored attempt holds.
+
+    An unreadable credit amount holds no credits, as the writer stores ``0``.
+    """
+
+    return (
+        pool_id,
+        _decimal(reserved_crd) or Decimal("0"),
+        _decimal(reserved_native),
+        actor_type,
+        actor_id,
+        _rate_window_keys(_load_reservations(rate_reservations)),
+    )
+
+
+def _admission_obligation(admission: LimitAdmission) -> _NativeObligation:
+    """Return the native funds/rate obligation one admission asks for."""
+
+    return (
+        admission.pool_id,
+        admission.reserved_crd,
+        admission.reserved_native,
+        *_actor_values(admission.actor_type, admission.actor_id),
+        _rate_window_keys(admission.rate_reservations),
+    )
+
+
 def _rails_replay_matches(stored: LimitAdmissionRow, admission: LimitAdmission) -> bool:
     """Return whether a replaying rails admission is the stored reservation.
 
@@ -331,37 +444,17 @@ def _rails_replay_matches(stored: LimitAdmissionRow, admission: LimitAdmission) 
 
     if _strict_spec_payload_of(stored.rate_reservations_json) is not None:
         return False
-    if (
-        stored.pool_id != admission.pool_id
-        or stored.provider != admission.provider
-        or stored.operation != admission.operation.value
-        or stored.auth_mode != admission.auth_mode.value
-    ):
+    if _stored_identity(stored) != _admission_identity(admission):
         return False
-    if (
-        stored.project_id != _optional_text(admission.project_id)
-        or stored.credential_id != _optional_text(admission.credential_id)
-        or stored.binding_id != _optional_text(admission.binding_id)
-        or stored.upstream_pool_id != _optional_text(admission.upstream_pool_id)
-        or stored.request_id != admission.request_id
-        or stored.actor_type
-        != (admission.actor_type.value if admission.actor_type is not None else None)
-        or stored.actor_id != _optional_text(admission.actor_id)
-    ):
-        return False
-    if (_decimal(stored.reserved_crd_text) or Decimal("0")) != admission.reserved_crd:
-        return False
-    if (_decimal(stored.reserved_native_text)) != admission.reserved_native:
-        return False
-    stored_reservations = _load_reservations(stored.rate_reservations_json)
-    stored_windows = frozenset(
-        (item.bucket_id, item.window.value, _text(item.units)) for item in stored_reservations
+    stored_obligation = _stored_obligation(
+        pool_id=stored.pool_id,
+        reserved_crd=stored.reserved_crd_text,
+        reserved_native=stored.reserved_native_text,
+        rate_reservations=stored.rate_reservations_json,
+        actor_type=stored.actor_type,
+        actor_id=stored.actor_id,
     )
-    incoming_windows = frozenset(
-        (item.bucket_id, item.window.value, _text(item.units))
-        for item in admission.rate_reservations
-    )
-    return stored_windows == incoming_windows
+    return stored_obligation == _admission_obligation(admission)
 
 
 def _replay_conflict_denial(admission: LimitAdmission) -> LimitDeniedError:
@@ -399,29 +492,21 @@ def _strict_replay(
 
     if stored.state != "reserved":
         return _strict_replay_denial(stored, reason="attempt_already_settled")
-    if (
-        stored.provider != provider
-        or stored.operation != operation.value
-        or stored.auth_mode != auth_mode.value
-    ):
+    incoming = _spec_identity(
+        provider=provider, operation=operation, auth_mode=auth_mode, spec=spec
+    )
+    if _stored_identity(stored) != incoming:
         return _strict_replay_denial(stored, reason="attempt_identity_conflict")
-    if (
-        stored.project_id != str(spec.project_id)
-        or stored.credential_id != str(spec.credential_id)
-        or stored.binding_id != str(spec.binding_id)
-        or stored.upstream_pool_id != _optional_text(spec.pool_id)
-        or stored.request_id != spec.request_id
+    if not (
+        _strict_spec_matches(stored.rate_reservations_json, spec)
+        and _strict_native_matches(stored.rate_reservations_json, admission)
     ):
-        return _strict_replay_denial(stored, reason="attempt_identity_conflict")
-    if not _strict_spec_matches(stored.rate_reservations_json, spec):
         return _strict_replay_denial(stored, reason="attempt_spec_conflict")
-    if not _strict_native_matches(stored.rate_reservations_json, admission):
-        return _strict_replay_denial(stored, reason="attempt_spec_conflict")
-    bucket_ids = tuple(window.bucket_id for window in spec.windows)
+    # The identity check above proves the stored upstream pool is spec.pool_id.
     return StrictReservation(
         attempt_id=stored.attempt_id,
-        bucket_ids=bucket_ids,
-        pool_id=spec.pool_id if stored.upstream_pool_id is None else UUID(stored.upstream_pool_id),
+        bucket_ids=tuple(window.bucket_id for window in spec.windows),
+        pool_id=spec.pool_id,
         created_at=_instant(stored.created_at) or now,
         state=stored.state,
         idempotent=True,
@@ -431,13 +516,14 @@ def _strict_replay(
 def _native_payload(admission: LimitAdmission) -> dict[str, Any]:
     """Return the native obligation summary stored on a unified attempt row."""
 
+    actor_type, actor_id = _actor_values(admission.actor_type, admission.actor_id)
     return {
         "pool_id": admission.pool_id,
         "reserved_crd": _text(admission.reserved_crd) or "0",
         "reserved_native": _text(admission.reserved_native),
         "rate_reservations": _dump(list(admission.rate_reservations)),
-        "actor_type": (admission.actor_type.value if admission.actor_type is not None else None),
-        "actor_id": None if admission.actor_id is None else str(admission.actor_id),
+        "actor_type": actor_type,
+        "actor_id": actor_id,
     }
 
 
@@ -458,26 +544,15 @@ def _strict_native_matches(stored_json: str | None, admission: LimitAdmission | 
     if not isinstance(native, dict):
         return False
     stored = type_cast(dict[str, Any], native)
-    stored_reservations = _load_reservations(type_cast(str | None, stored.get("rate_reservations")))
-    stored_windows = frozenset(
-        (item.bucket_id, item.window.value, _text(item.units)) for item in stored_reservations
+    stored_obligation = _stored_obligation(
+        pool_id=stored.get("pool_id"),
+        reserved_crd=type_cast(str | None, stored.get("reserved_crd")),
+        reserved_native=type_cast(str | None, stored.get("reserved_native")),
+        rate_reservations=type_cast(str | None, stored.get("rate_reservations")),
+        actor_type=stored.get("actor_type"),
+        actor_id=stored.get("actor_id"),
     )
-    incoming_windows = frozenset(
-        (item.bucket_id, item.window.value, _text(item.units))
-        for item in admission.rate_reservations
-    )
-    return bool(
-        stored.get("pool_id") == admission.pool_id
-        and (_decimal(type_cast(str | None, stored.get("reserved_crd"))) or Decimal("0"))
-        == admission.reserved_crd
-        and _decimal(type_cast(str | None, stored.get("reserved_native")))
-        == admission.reserved_native
-        and stored.get("actor_type")
-        == (admission.actor_type.value if admission.actor_type is not None else None)
-        and stored.get("actor_id")
-        == (None if admission.actor_id is None else str(admission.actor_id))
-        and stored_windows == incoming_windows
-    )
+    return stored_obligation == _admission_obligation(admission)
 
 
 def _strict_replay_denial(stored: LimitAdmissionRow | None, *, reason: str) -> LimitDeniedError:
