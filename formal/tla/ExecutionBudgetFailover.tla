@@ -30,7 +30,7 @@
         LimitRepository.reserve_attempt (lines 1103-1203)
         LimitRepository.finalize (lines 949-1010)
         LimitRepository.release (lines 1012-1060)
-        _native_funds_denial (lines 3631-3664)
+        _native_funds_denial (lines 2554-2590)
     - src/polyweb/services/monitoring.py
         _CapacityCharger.finalize / _release_unsent / _resolve (lines 664-759)
 
@@ -117,12 +117,13 @@ Init ==
     /\ staleDispatchOk = FALSE
 
 \* Helper: active native reservations counted by _native_funds_denial
-\* REAL CODE (src/polyweb/persistence/limit_repository.py:2572-2585):
-\*   WHERE pool_id = :p AND state = 'reserved' AND expires_at > :created_at AND attempt_id != :self
-\* NOTE: Excludes in-flight reserved rows whose lease expires_at <= now!
+\* REAL CODE (src/polyweb/persistence/limit_repository.py:2576-2584):
+\*   WHERE pool_id = :p AND state = 'reserved' AND attempt_id != :self
+\* Every still-reserved row holds its funds even past expires_at (POLYWEBMCP-74):
+\* finalize() debits any reserved row, so only settlement or release frees it.
 ActiveNativeReservedExcluding(self) ==
     Cardinality({r \in Requests :
-        r # self /\ admState[r] = "reserved" /\ admExpiresAt[r] > now}) * REQ_COST
+        r # self /\ admState[r] = "reserved"}) * REQ_COST
 
 \* Helper: count of requests currently holding a fair-queue DispatchGrant slot
 SlotsHeldByRequests ==
@@ -147,7 +148,7 @@ AcquireGrant(r) ==
 
 \* Step 2a: _AttemptSeam._reserve_current -> LimitRepository.reserve_attempt (SUCCEEDS)
 \* (execution.py:2333, limit_repository.py:865-906, 2554-2587)
-\* Serialized inside BEGIN IMMEDIATE. Checks _native_funds_denial using expires_at > now.
+\* Serialized inside BEGIN IMMEDIATE. _native_funds_denial counts every still-reserved row.
 ReserveNativeOk(r) ==
     /\ reqPhase[r] = "granted"
     /\ nativeRemaining >= ActiveNativeReservedExcluding(r) + REQ_COST
@@ -228,7 +229,8 @@ RecordDispatchFencedOrExpired(r) ==
 
 \* Step 5a: Vendor call SUCCEEDS -> LimitRepository.finalize + settle_pool_actual + grant.finish
 \* (monitoring.py:675-694, limit_repository.py:683-744, pool_budget.py:78-94)
-\* Note: finalize checks only `row.state == "reserved"` (line 959), NOT `expires_at`!
+\* Note: finalize checks only `row.state == "reserved"` (line 693), NOT `expires_at`, which is
+\* why admission must keep counting expired-but-reserved rows.
 VendorSuccess(r) ==
     /\ reqPhase[r] = "dispatched"
     /\ admState[r] = "reserved"
@@ -325,11 +327,11 @@ FencedAuthorityExclusion ==
 NoLeakedBudgetHold ==
     \A r \in Requests : reqPhase[r] \in {"done", "failed"} => ~reqBudgetHeld[r]
 
-\* INV-5 (REAL BUG FOUND in src/polyweb/persistence/limit_repository.py:2577!):
+\* INV-5 (HOLDS in real code since the POLYWEBMCP-74 fix):
 \* Strict native funds balance must never be overspent by concurrent requests.
-\* Because _native_funds_denial excludes `reserved` rows whose `expires_at <= now`
-\* while finalize() still debits them unconditionally, a slow in-flight vendor call
-\* lets a second concurrent request pass admission and overspend NATIVE_CAP.
+\* Before the fix, _native_funds_denial excluded `reserved` rows whose
+\* `expires_at <= now` while finalize() still debited them, so a slow in-flight
+\* vendor call let a second request pass admission and overspend NATIVE_CAP.
 NativeFundsCapRespected ==
     nativeOverspend = 0
 

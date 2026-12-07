@@ -611,7 +611,7 @@ class LimitRepository:
         or it is refused instead of silently skipping its obligations. For
         Tavily, the same transaction rechecks before the insert: first the
         documented minute rate window counts unexpired attempts, then the
-        known native funds count the active native reservations of other
+        known native funds count every still-reserved native reservation of other
         admissions. A denial raises before the admission row has funds, and a
         funds denial takes status precedence over a rate denial.
         """
@@ -2567,10 +2567,14 @@ async def _native_rate_denial(
 async def _native_funds_denial(session: AsyncSession, admission: LimitAdmission) -> bool:
     """Recheck known native funds against the active native reservations.
 
-    When the admission's pool holds a known remaining value, the still-live
-    native reservations of the pool's other reserved admissions plus this
+    When the admission's pool holds a known remaining value, the native
+    reservations of the pool's other still-``reserved`` admissions plus this
     admission's own reserved amount cannot exceed it. An unknown stored
-    balance stays unenforced, because an absent value is not zero.
+    balance stays unenforced, because an absent value is not zero. A row past
+    its ``expires_at`` still holds its funds: ``finalize`` debits any
+    ``reserved`` row, and an expired-but-unsettled row cannot prove the
+    upstream call never happened, so only settlement or an explicit release
+    frees the balance.
     """
 
     pool_id = admission.pool_id
@@ -2587,7 +2591,6 @@ async def _native_funds_denial(session: AsyncSession, admission: LimitAdmission)
             select(LimitAdmissionRow).where(
                 LimitAdmissionRow.pool_id == pool_id,
                 LimitAdmissionRow.state == "reserved",
-                LimitAdmissionRow.expires_at > _timestamp(admission.created_at),
                 LimitAdmissionRow.attempt_id != admission.attempt_id,
             )
         )
