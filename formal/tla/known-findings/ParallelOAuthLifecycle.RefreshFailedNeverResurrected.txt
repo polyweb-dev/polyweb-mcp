@@ -1,4 +1,0 @@
-Plane: POLYWEBMCP-77
-Model: ParallelOAuthLifecycle
-Invariant: RefreshFailedNeverResurrected
-Reason: mark_refresh_failed omits token_generation bump on main; delete this marker in the PR that fixes POLYWEBMCP-77.

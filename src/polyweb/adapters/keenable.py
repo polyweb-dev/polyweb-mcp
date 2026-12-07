@@ -75,6 +75,9 @@ _PATHS = {
     _KEYLESS: ("/v1/search/public", "/v1/fetch/public"),
     _KEYED: ("/v1/search", "/v1/fetch"),
 }
+# The keyless public tier runs one fixed search mode; the paid ``pro`` and
+# ``realtime`` modes exist only on the keyed ``/v1/search`` endpoint.
+_PUBLIC_MODE = "public"
 _KEYLESS_HOURLY_LIMIT = Decimal("1000")
 _KEYLESS_PER_SECOND_LIMIT = Decimal("10")
 _SERVER = urlsplit(_BASE_URL)
@@ -119,6 +122,46 @@ def _response_metadata(payload: dict[str, Any], excluded: set[str]) -> dict[str,
         key: value for key, value in payload.items() if key not in excluded and value is not None
     }
     return metadata or None
+
+
+def _requested_search_mode(request: SearchRequest) -> str | None:
+    options = request.provider_options.keenable if request.provider_options is not None else None
+    return options.mode if options is not None else None
+
+
+def _search_tier_metadata(
+    tier: str, requested_mode: str | None, upstream: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Describe the access tier and the search mode that actually ran.
+
+    ``mode`` is kept as the vendor's echo on the keyed tier. On the keyless
+    tier the public endpoint cannot run a paid mode, so ``mode`` is pinned to
+    ``public`` (overriding any echo) and a requested paid mode is reported as
+    ignored with an explicit warning instead of looking like a pro/realtime run.
+    """
+
+    metadata: dict[str, Any] = dict(upstream or {})
+    metadata["access_tier"] = tier
+    if requested_mode is not None:
+        metadata["requested_mode"] = requested_mode
+    if tier == _KEYLESS:
+        metadata["applied_mode"] = _PUBLIC_MODE
+        if "mode" in metadata:
+            metadata["mode"] = _PUBLIC_MODE
+        if requested_mode is not None:
+            metadata["ignored_options"] = ["mode"]
+            metadata["warnings"] = [
+                f"Keenable mode {requested_mode!r} was ignored: keyless access uses the free "
+                "public endpoint /v1/search/public, which does not support the paid "
+                "'pro'/'realtime' modes; the search ran on the public tier at zero cost. "
+                "Configure a Keenable API key to use paid modes."
+            ]
+        return metadata
+    echoed = metadata.get("mode")
+    applied = echoed if isinstance(echoed, str) and echoed else requested_mode
+    if applied is not None:
+        metadata["applied_mode"] = applied
+    return metadata
 
 
 class KeenableAdapter(ProviderAdapter):
@@ -252,7 +295,11 @@ class KeenableAdapter(ProviderAdapter):
                     total_results=len(results),
                     usage=usage,
                     quota_snapshot=(self._keyless_snapshot() if mode == _KEYLESS else None),
-                    provider_metadata=_response_metadata(payload, {"results"}),
+                    provider_metadata=_search_tier_metadata(
+                        mode,
+                        _requested_search_mode(request),
+                        _response_metadata(payload, {"results"}),
+                    ),
                 )
             except ProviderOperationError:
                 raise
@@ -271,6 +318,10 @@ class KeenableAdapter(ProviderAdapter):
             if option_model is not None
             else {}
         )
+        if mode == _KEYLESS:
+            # The public endpoint has no paid modes; never send one upstream.
+            # ``search`` reports the ignored option on the response.
+            options.pop("mode", None)
         if len(request.domains) == 1 and (
             option_model is None or "site" not in option_model.model_fields_set
         ):
@@ -358,10 +409,16 @@ class KeenableAdapter(ProviderAdapter):
                         },
                     ),
                     usage=self._usage_event(UsageOperation.FETCH, payload),
-                    provider_metadata=_response_metadata(
-                        payload,
-                        {"content", "title", "url", "description", "published_at"},
-                    ),
+                    provider_metadata={
+                        **(
+                            _response_metadata(
+                                payload,
+                                {"content", "title", "url", "description", "published_at"},
+                            )
+                            or {}
+                        ),
+                        "access_tier": mode,
+                    },
                 )
             except ProviderOperationError:
                 raise
@@ -428,7 +485,9 @@ class KeenableAdapter(ProviderAdapter):
                 unit_kind=UnitKind.REQUEST,
                 display_unit="requests",
                 observed_at=datetime.now(UTC),
-                metadata={"mode": mode, "cost_usd": Decimal("0")},
+                # ``mode`` is the historical access-tier key read by quota
+                # hydration; ``access_tier`` names it unambiguously.
+                metadata={"mode": mode, "access_tier": mode, "cost_usd": Decimal("0")},
             )
         credits, paid, metadata = self._reported_usage(payload)
         self.apply_usage(credits=credits, paid=paid)
@@ -440,7 +499,7 @@ class KeenableAdapter(ProviderAdapter):
             unit_kind=UnitKind.CREDIT,
             display_unit="credits",
             observed_at=datetime.now(UTC),
-            metadata={"mode": mode, **metadata},
+            metadata={"mode": mode, "access_tier": mode, **metadata},
         )
 
     @staticmethod

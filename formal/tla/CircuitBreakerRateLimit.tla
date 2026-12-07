@@ -3,15 +3,15 @@
   Faithful TLA+ model of Polyweb's Circuit Breaker (_CircuitBreaker / ResilientRunner)
   and Scoped Vendor Rate-Limit Cooldown (RateLimitService / LimitRepository).
 
-  Sync commit: 47be2ef
+  Sync commit: 245214d (+ POLYWEBMCP-75 generation fence)
   Covered source files:
     - src/polyweb/infrastructure/resilience.py
-        _CircuitBreaker.begin (lines 441-456)
-        _CircuitBreaker.finish (lines 458-480)
-        _CircuitBreaker.release (lines 481-485)
-        _CircuitBreaker._close (lines 518-522)
-        _CircuitBreaker._open (lines 524-528)
-        ResilientRunner.run (lines 596-620)
+        _CircuitBreaker.begin (lines 455-470)
+        _CircuitBreaker.finish (lines 472-495)
+        _CircuitBreaker.release (lines 497-506)
+        _CircuitBreaker._close (lines 539-543)
+        _CircuitBreaker._open (lines 545-549)
+        ResilientRunner.run (lines 642-665)
         ResilientRunner._attempt (lines 634-726)
     - src/polyweb/services/rate_limits.py
         RateLimitService.admit (lines 83-135)
@@ -56,11 +56,13 @@ VARIABLES
     rlObsActive,               \* TRUE once record_vendor_cooldown persisted remaining=0 row
     rlObsRemaining,            \* Stored remaining_text (0 for scoped vendor 429)
     rlObsResetAt,              \* Stored reset_at = attempted_at + RL_COOLDOWN
-    rlDeniedAfterReset         \* TRUE if admit()/_native_rate_denial denied when now >= rlObsResetAt
+    rlDeniedAfterReset,        \* TRUE if admit()/_native_rate_denial denied when now >= rlObsResetAt
+    rlAdmittedDuringCooldown   \* TRUE if admit()/_native_rate_denial admitted when now < rlObsResetAt
 
 vars == <<now, cbState, cbFailures, cbOpenedAt, cbProbeInFlight, cbGen,
           wPhase, wCalls, wHoldsProbe, wGen, wAdmittedAsProbe, admittedWhileOpenCooldown,
-          rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset>>
+          rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset,
+          rlAdmittedDuringCooldown>>
 
 MaxPossibleGen == Cardinality(Workers) * MAX_CALLS * 2
 
@@ -81,6 +83,7 @@ TypeOK ==
     /\ rlObsRemaining \in 0..1
     /\ rlObsResetAt \in 0..(MAX_TIME + RL_COOLDOWN)
     /\ rlDeniedAfterReset \in BOOLEAN
+    /\ rlAdmittedDuringCooldown \in BOOLEAN
 
 Init ==
     /\ now = 0
@@ -99,6 +102,7 @@ Init ==
     /\ rlObsRemaining = 1
     /\ rlObsResetAt = 0
     /\ rlDeniedAfterReset = FALSE
+    /\ rlAdmittedDuringCooldown = FALSE
 
 ActiveProbes ==
     Cardinality({w \in Workers : wPhase[w] = "running" /\ wAdmittedAsProbe[w]})
@@ -119,7 +123,7 @@ BreakerBeginClosed(w) ==
     /\ wGen' = [wGen EXCEPT ![w] = cbGen]
     /\ UNCHANGED <<now, cbState, cbFailures, cbOpenedAt, cbProbeInFlight, cbGen,
                    admittedWhileOpenCooldown, rlObsActive, rlObsRemaining, rlObsResetAt,
-                   rlDeniedAfterReset>>
+                   rlDeniedAfterReset, rlAdmittedDuringCooldown>>
 
 \* _CircuitBreaker.begin when open and cooldown elapsed -> half_open + claim probe
 \* (resilience.py:459-469)
@@ -139,7 +143,8 @@ BreakerBeginOpenToHalfOpen(w) ==
     /\ wAdmittedAsProbe' = [wAdmittedAsProbe EXCEPT ![w] = TRUE]
     /\ wGen' = [wGen EXCEPT ![w] = cbGen + 1]
     /\ UNCHANGED <<now, cbFailures, cbOpenedAt, admittedWhileOpenCooldown,
-                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset>>
+                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset,
+                   rlAdmittedDuringCooldown>>
 
 \* _CircuitBreaker.begin when already half_open and _probe_in_flight is FALSE
 \* (resilience.py:465-469)
@@ -155,16 +160,18 @@ BreakerBeginHalfOpen(w) ==
     /\ wAdmittedAsProbe' = [wAdmittedAsProbe EXCEPT ![w] = TRUE]
     /\ wGen' = [wGen EXCEPT ![w] = cbGen]
     /\ UNCHANGED <<now, cbState, cbFailures, cbOpenedAt, cbGen, admittedWhileOpenCooldown,
-                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset>>
+                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset,
+                   rlAdmittedDuringCooldown>>
 
 \* _CircuitBreaker.finish(probe, success=TRUE, retryable=TRUE)
-\* (resilience.py:472-487, 532-536, 754)
-\* REAL CODE NOTE:
-\*   1. `if probe.holds_probe: self._probe_in_flight = False` runs BEFORE generation check!
-\*   2. `probe.holds_probe` is NOT cleared, so `finally: breaker.release(probe)` runs again!
+\* (resilience.py:472-495, 539-543)
+\* Generation-fenced (POLYWEBMCP-75): a stale probe returns before touching
+\* `_probe_in_flight`; only a current-generation holder clears the claim.
+\* `probe.holds_probe` is NOT cleared, so `finally: breaker.release(probe)` still
+\* runs, but _close/_open bumped the generation, making that release a no-op.
 BreakerFinishSuccess(w) ==
     /\ wPhase[w] = "running"
-    /\ cbProbeInFlight' = IF wHoldsProbe[w] THEN FALSE ELSE cbProbeInFlight
+    /\ cbProbeInFlight' = IF wHoldsProbe[w] /\ wGen[w] = cbGen THEN FALSE ELSE cbProbeInFlight
     /\ IF wGen[w] = cbGen
        THEN /\ cbState' = "closed"
             /\ cbFailures' = 0
@@ -177,13 +184,14 @@ BreakerFinishSuccess(w) ==
     /\ wAdmittedAsProbe' = [wAdmittedAsProbe EXCEPT ![w] = FALSE]
     /\ wPhase' = [wPhase EXCEPT ![w] = "finished_pending_release"]
     /\ UNCHANGED <<now, wCalls, wHoldsProbe, wGen, admittedWhileOpenCooldown,
-                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset>>
+                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset,
+                   rlAdmittedDuringCooldown>>
 
 \* _CircuitBreaker.finish(probe, success=FALSE, retryable=TRUE)
-\* (resilience.py:472-493, 538-542, 702)
+\* (resilience.py:472-495, 545-549); same generation fence as BreakerFinishSuccess.
 BreakerFinishRetryableFail(w) ==
     /\ wPhase[w] = "running"
-    /\ cbProbeInFlight' = IF wHoldsProbe[w] THEN FALSE ELSE cbProbeInFlight
+    /\ cbProbeInFlight' = IF wHoldsProbe[w] /\ wGen[w] = cbGen THEN FALSE ELSE cbProbeInFlight
     /\ IF wGen[w] = cbGen
        THEN IF cbState = "half_open"
             THEN /\ cbState' = "open"
@@ -211,24 +219,25 @@ BreakerFinishRetryableFail(w) ==
     /\ wAdmittedAsProbe' = [wAdmittedAsProbe EXCEPT ![w] = FALSE]
     /\ wPhase' = [wPhase EXCEPT ![w] = "finished_pending_release"]
     /\ UNCHANGED <<now, wCalls, wHoldsProbe, wGen, admittedWhileOpenCooldown,
-                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset>>
+                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset,
+                   rlAdmittedDuringCooldown>>
 
 \* ResilientRunner.run finally -> _CircuitBreaker.release(probe)
-\* (resilience.py:657-658, 495-499)
-\* REAL CODE BUG (resilience.py:497-499):
+\* (resilience.py:664-665, 497-506)
+\* Generation-fenced (POLYWEBMCP-75):
 \*   async with self._lock:
-\*       if probe.holds_probe:
+\*       if probe.holds_probe and probe.generation == self._generation:
 \*           self._probe_in_flight = False
-\* Does NOT check `probe.generation == self._generation`!
-\* If another worker already started a new half-open probe, this clears THAT probe's flag!
+\* A late release from a probe whose finish already moved the breaker on cannot
+\* clear a successor half-open probe's claim.
 BreakerFinallyRelease(w) ==
     /\ wPhase[w] = "finished_pending_release"
-    /\ cbProbeInFlight' = IF wHoldsProbe[w] THEN FALSE ELSE cbProbeInFlight
+    /\ cbProbeInFlight' = IF wHoldsProbe[w] /\ wGen[w] = cbGen THEN FALSE ELSE cbProbeInFlight
     /\ wHoldsProbe' = [wHoldsProbe EXCEPT ![w] = FALSE]
     /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
     /\ UNCHANGED <<now, cbState, cbFailures, cbOpenedAt, cbGen, wCalls, wGen, wAdmittedAsProbe,
                    admittedWhileOpenCooldown, rlObsActive, rlObsRemaining, rlObsResetAt,
-                   rlDeniedAfterReset>>
+                   rlDeniedAfterReset, rlAdmittedDuringCooldown>>
 
 \* ---------------------------------------------------------------------------
 \* Scoped Vendor Rate-Limit Cooldown Actions (rate_limits.py & limit_repository.py)
@@ -244,21 +253,29 @@ RecordVendor429Cooldown ==
     /\ rlObsResetAt' = now + RL_COOLDOWN
     /\ UNCHANGED <<now, cbState, cbFailures, cbOpenedAt, cbProbeInFlight, cbGen,
                    wPhase, wCalls, wHoldsProbe, wGen, wAdmittedAsProbe, admittedWhileOpenCooldown,
-                   rlDeniedAfterReset>>
+                   rlDeniedAfterReset, rlAdmittedDuringCooldown>>
 
-\* RateLimitService.admit -> _check_window -> _window_capacity (rate_limits.py:338, 394-408)
-\* AND LimitRepository._native_rate_denial (limit_repository.py:2501-2535).
-\* REAL CODE BUG: Never checks `observation.reset_at <= now`!
-\* Computes available = _floored(observation.remaining - used) = 0 forever even after reset_at!
+\* RateLimitService.admit -> _check_window -> _window_capacity (rate_limits.py:394-420)
+\* AND LimitRepository._native_rate_denial (limit_repository.py:2478-2540).
+\* Active observation (now < reset_at): uses observation.remaining (0 -> denies).
+\* Expired observation (reset_at <= now): observation is ignored, falling back
+\* to the fresh catalog/local window (admits and clears expired cooldown state).
 RateLimitAdmitCheck ==
     /\ rlObsActive
-    /\ ~rlDeniedAfterReset
-    /\ now >= rlObsResetAt
-    /\ rlObsRemaining < 1
-    /\ rlDeniedAfterReset' = TRUE
+    /\ LET obsActive == now < rlObsResetAt
+           available == IF obsActive THEN rlObsRemaining ELSE 1
+           admitted  == available >= 1
+       IN /\ rlDeniedAfterReset' =
+                 (rlDeniedAfterReset \/ (~admitted /\ now >= rlObsResetAt))
+          /\ rlAdmittedDuringCooldown' =
+                 (rlAdmittedDuringCooldown \/ (admitted /\ now < rlObsResetAt))
+          /\ IF ~obsActive
+             THEN /\ rlObsActive' = FALSE
+                  /\ rlObsRemaining' = 1
+             ELSE UNCHANGED <<rlObsActive, rlObsRemaining>>
     /\ UNCHANGED <<now, cbState, cbFailures, cbOpenedAt, cbProbeInFlight, cbGen,
                    wPhase, wCalls, wHoldsProbe, wGen, wAdmittedAsProbe, admittedWhileOpenCooldown,
-                   rlObsActive, rlObsRemaining, rlObsResetAt>>
+                   rlObsResetAt>>
 
 \* Clock tick
 TickClock ==
@@ -266,7 +283,8 @@ TickClock ==
     /\ now' = now + 1
     /\ UNCHANGED <<cbState, cbFailures, cbOpenedAt, cbProbeInFlight, cbGen,
                    wPhase, wCalls, wHoldsProbe, wGen, wAdmittedAsProbe, admittedWhileOpenCooldown,
-                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset>>
+                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset,
+                   rlAdmittedDuringCooldown>>
 
 \* Terminal stuttering so valid end states do not trigger TLC deadlock
 Done ==
@@ -304,19 +322,24 @@ BoundedFailuresWhenClosed ==
 OpenCircuitStateConsistent ==
     cbState = "open" => (cbOpenedAt # -1 /\ cbFailures = 0)
 
-\* INV-4 (REAL BUG FOUND in src/polyweb/infrastructure/resilience.py:482-485, 495-499, 658!):
+\* INV-4 (HOLDS after POLYWEBMCP-75 fix; resilience.py:472-506, 664-665):
 \* Half-open circuit must permit at most ONE concurrent probe in flight (no thundering herd).
-\* Because finish() does not clear probe.holds_probe and finally: release(probe) clears
-\* _probe_in_flight without checking probe.generation == _generation, a finished probe's
-\* release() clobbers a successor half-open probe's claim, admitting a second concurrent probe!
+\* Previously finish() cleared _probe_in_flight before its generation check and the
+\* finally: release(probe) cleared it unconditionally, so a finished probe's late release
+\* clobbered a successor half-open probe's claim (13-state TLC counterexample). Both are
+\* now fenced by probe.generation == _generation.
 HalfOpenAtMostOneProbe ==
     ActiveProbes <= 1
 
-\* INV-5 (REAL BUG FOUND in rate_limits.py:394-408 & limit_repository.py:2501-2535!):
+\* INV-5 (FIXED — POLYWEBMCP-73):
 \* A scoped vendor 429 cooldown must stop denying requests once now >= reset_at.
-\* Because neither _window_capacity nor _native_rate_denial checks reset_at <= now,
-\* remaining=0 persists permanently and bricks the credential/pool forever.
+\* Both _window_capacity and _native_rate_denial ignore observations with reset_at <= now.
 RateLimitRecoversAfterReset ==
     ~rlDeniedAfterReset
+
+\* INV-6 (HOLDS):
+\* While a scoped vendor 429 cooldown is still active (now < reset_at), requests are denied.
+RateLimitDeniesDuringCooldown ==
+    ~rlAdmittedDuringCooldown
 
 =============================================================================

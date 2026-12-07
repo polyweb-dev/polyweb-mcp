@@ -392,6 +392,12 @@ class RateLimitService:
         if self._repository is None:
             return (window.limit, None, window.reset_at, None)
         observation = await self._latest_observation(provider, window, observations=observations)
+        if (
+            observation is not None
+            and observation.reset_at is not None
+            and observation.reset_at <= now
+        ):
+            observation = None
         used = await self._repository.count_attempts(
             window.bucket_id,
             window=window.window,

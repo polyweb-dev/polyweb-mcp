@@ -23,13 +23,13 @@ stateDiagram-v2
         Open --> HalfOpen : Cooldown elapsed & first caller claims probe (probe_in_flight = true)
         HalfOpen --> Closed : Probe succeeds or non-retryable answer (failures = 0)
         HalfOpen --> Open : Probe fails retryably (opened_at = now)
-        HalfOpen --> HalfOpen : BUG - stale finally:release() clears probe_in_flight, admitting 2nd probe
+        HalfOpen --> HalfOpen : Stale finish()/finally:release() (probe.generation != _generation) is a no-op
     }
 
     state "Scoped Vendor 429 Window (RateLimitService)" as RL {
         [*] --> WindowOpen
         WindowOpen --> CooldownRecorded : Vendor 429 stores remaining=0, reset_at=now+retry_after
-        CooldownRecorded --> PermanentlyLocked : BUG - now >= reset_at still sees remaining=0 forever
+        CooldownRecorded --> WindowOpen : now >= reset_at ignores expired observation and restores catalog/local capacity
     }
 ```
 
@@ -45,9 +45,10 @@ stateDiagram-v2
 
 ## Real Bugs Found (TLC Shortest Counterexamples)
 
-### Bug 4: Half-Open Probe Claim Clobbered by Unfenced `finally: release(probe)` (`src/polyweb/infrastructure/resilience.py:482-485, 495-499, 658`)
+### Bug 4 (FIXED — POLYWEBMCP-75): Half-Open Probe Claim Clobbered by Unfenced `finally: release(probe)` (was `src/polyweb/infrastructure/resilience.py:482-485, 495-499, 658`)
 
-- **Rule broken:** `HalfOpenAtMostOneProbe`
+- **Fix:** `_CircuitBreaker.finish()` now returns on a stale generation before touching `_probe_in_flight`, and `release()` clears the claim only when `probe.holds_probe and probe.generation == self._generation`. Regression tests live in `tests/unit/infrastructure/test_resilience_probe_fence.py`, and TLC now verifies `HalfOpenAtMostOneProbe` with zero violations.
+- **Rule broken before fix:** `HalfOpenAtMostOneProbe`
 - **Root cause:** `_CircuitBreaker.finish()` (`resilience.py:482-485`) sets `self._probe_in_flight = False` before checking `probe.generation == self._generation` and **never clears `probe.holds_probe`**. Then `ResilientRunner.run()`'s `finally:` block (`resilience.py:658`) unconditionally calls `await breaker.release(probe)` (`resilience.py:495-499`), which sets `self._probe_in_flight = False` whenever `probe.holds_probe` is `True` — **without checking `probe.generation == self._generation`**. If a prior half-open probe pauses between `finish()` and `finally: release()` while cooldown elapses and a successor caller starts a new half-open probe, the old probe's `release()` clears the new probe's `_probe_in_flight` flag, admitting a second concurrent half-open probe.
 - **Shortest TLC counterexample (13 states):**
   1. `w1` and `w2` begin in `closed` (`BreakerBeginClosed`) and both fail retryably (`BreakerFinishRetryableFail`) -> circuit opens at `now = 0`, `cbGen = 1`.
@@ -59,9 +60,10 @@ stateDiagram-v2
   7. `w3` executes `finally: BreakerFinallyRelease` -> clears **`cbProbeInFlight = FALSE`** even though `wGen[w3] (2) != cbGen (4)`!
   8. `w3` starts a fresh call via `BreakerBeginHalfOpen` -> sees `cbState = "half_open"` and `~cbProbeInFlight`, and is admitted as a **second concurrent probe** alongside `w1` (`ActiveProbes = 2 > 1`).
 
-### Bug 5: Scoped Vendor 429 Cooldown Permanently Bricks Credential/Pool After `reset_at` (`src/polyweb/services/rate_limits.py:236-253, 394-408` & `src/polyweb/persistence/limit_repository.py:2501-2535`)
+### Bug 5 (FIXED — POLYWEBMCP-73): Scoped Vendor 429 Cooldown Permanently Bricks Credential/Pool After `reset_at`
 
-- **Rule broken:** `RateLimitRecoversAfterReset`
+- **Fix:** `_window_capacity` (`src/polyweb/services/rate_limits.py`) and `_native_rate_denial` / `list_window_observations` (`src/polyweb/persistence/limit_repository.py`) now ignore expired vendor cooldown observations once `reset_at <= now` while continuing to deny locally while `now < reset_at`. TLC now verifies both `RateLimitRecoversAfterReset` and `RateLimitDeniesDuringCooldown` with zero violations.
+- **Rule broken before fix:** `RateLimitRecoversAfterReset`
 - **Root cause:** When a credential- or pool-scoped attempt receives a vendor HTTP 429, `RateLimitService.record_vendor_cooldown` (`rate_limits.py:236-253`) persists a `RateWindowObservationRow` with `remaining = Decimal("0")` and `reset_at = attempted_at + timedelta(seconds=retry_after_seconds)`. When subsequent requests call `RateLimitService.admit()` -> `_window_capacity()` (`rate_limits.py:394-408`) or `LimitRepository._native_rate_denial()` (`limit_repository.py:2501-2535`), neither function checks whether `observation.reset_at <= now`. Both unconditionally compute `available = _floored(0 - used) = 0 < 1` and deny every future request locally with HTTP 429 forever — preventing any new vendor request from ever updating the observation.
 - **Shortest TLC counterexample (4 states):**
   1. Initial state: `now = 0`, `rlObsActive = FALSE`.

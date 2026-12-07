@@ -6,6 +6,7 @@ from typing import Any, cast
 import httpx
 from pydantic import SecretStr, ValidationError
 
+from polyweb.adapters._text import join_unique_text, strip_markup
 from polyweb.adapters._youcom_support import (
     _BALANCE_URL,
     _FETCH_UNIT_PRICE,
@@ -212,11 +213,25 @@ class YoucomAdapter(ProviderAdapter):
 
     @staticmethod
     def _snippet(item: Any) -> str:
+        """All snippets, else the description, else extracted page contents."""
         snippets = item.get("snippets")
-        if isinstance(snippets, list) and snippets and isinstance(snippets[0], str):
-            return snippets[0]
-        description = item.get("description")
-        return description if isinstance(description, str) else ""
+        contents = item.get("contents")
+        if not isinstance(contents, dict):
+            contents = {}
+        highlights = contents.get("highlights")
+        page_html = contents.get("html")
+        candidates = (
+            snippets if isinstance(snippets, list) else (),
+            (item.get("description"),),
+            highlights if isinstance(highlights, list) else (),
+            (contents.get("markdown"),),
+            (strip_markup(page_html) if isinstance(page_html, str) else None,),
+        )
+        for candidate in candidates:
+            joined = join_unique_text(candidate)
+            if joined:
+                return joined
+        return ""
 
     async def fetch(self, request: FetchRequest) -> FetchResponse:
         try:

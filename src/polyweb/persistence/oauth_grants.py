@@ -336,9 +336,11 @@ class CredentialOAuthGrantRepository:
     ) -> StoredOAuthGrant | None:
         """Record newly stored tokens at the expected generation.
 
-        Only a grant at exactly ``expected_token_generation`` that is not
-        disconnected moves to ``connected`` with the next generation. Returns
-        ``None`` for a stale generation, a disconnected grant, or another owner.
+        Only a pending or connected grant at exactly ``expected_token_generation``
+        moves to ``connected`` with the next generation. Returns ``None`` for a
+        stale generation, a disconnected or ``refresh_failed`` grant, or another
+        owner: only a new ``begin_connect`` leaves those states, so a stale
+        refresh can never resurrect them.
         """
 
         owned = _owned_credential(
@@ -350,7 +352,9 @@ class CredentialOAuthGrantRepository:
             .where(
                 CredentialOAuthGrantRow.credential_id.in_(owned),
                 CredentialOAuthGrantRow.token_generation == expected_token_generation,
-                CredentialOAuthGrantRow.status != OAuthGrantStatus.DISCONNECTED.value,
+                CredentialOAuthGrantRow.status.notin_(
+                    (OAuthGrantStatus.DISCONNECTED.value, OAuthGrantStatus.REFRESH_FAILED.value)
+                ),
             )
             .values(
                 token_generation=CredentialOAuthGrantRow.token_generation + 1,
@@ -378,7 +382,12 @@ class CredentialOAuthGrantRepository:
         error_code: str,
         now: datetime | None = None,
     ) -> bool:
-        """Mark a failed refresh at the expected generation of a live grant."""
+        """Mark a failed refresh at the expected generation of a live grant.
+
+        The mark advances the token generation, like ``disconnect``, so every
+        refresh or completion that read the old generation loses its
+        ``record_tokens`` compare-and-set instead of reconnecting the grant.
+        """
 
         owned = _owned_credential(
             credential_id=credential_id, owner_scope=owner_scope, owner_project_id=owner_project_id
@@ -391,6 +400,7 @@ class CredentialOAuthGrantRepository:
                 CredentialOAuthGrantRow.status != OAuthGrantStatus.DISCONNECTED.value,
             )
             .values(
+                token_generation=CredentialOAuthGrantRow.token_generation + 1,
                 status=OAuthGrantStatus.REFRESH_FAILED.value,
                 last_error_code=error_code,
                 updated_at=stored_timestamp(resolve_now(now)),

@@ -236,8 +236,11 @@ async def test_search_forwards_all_keenable_options_and_provider_site_overrides_
         },
     )
 
-    await _adapter(transport).search(request)
+    # Keyed: the paid ``mode`` is only forwarded to the private endpoint (the
+    # keyless public tier drops it; see test_keenable_modes.py).
+    await _adapter(transport, api_key=SecretStr("key")).search(request)
 
+    assert transport.requests[0].url.path == "/v1/search"
     assert json.loads(transport.requests[0].content) == {
         "query": "provider options",
         "max_results": 50,
@@ -279,7 +282,12 @@ async def test_search_maps_one_common_domain_and_preserves_top_level_metadata() 
     )
 
     assert json.loads(requests[0].content)["site"] == "only.example"
-    assert response.provider_metadata == {"request_id": "search-42", "search_time_ms": 19}
+    assert response.provider_metadata == {
+        "request_id": "search-42",
+        "search_time_ms": 19,
+        "access_tier": "keyless",
+        "applied_mode": "public",
+    }
 
 
 @pytest.mark.asyncio
@@ -371,7 +379,7 @@ async def test_fetch_maps_enhanced_to_live_and_preserves_response_metadata() -> 
         "published_at": "2026-01-01T00:00:00Z",
         "request_id": "fetch-7",
     }
-    assert response.provider_metadata == {"request_id": "fetch-7"}
+    assert response.provider_metadata == {"request_id": "fetch-7", "access_tier": "keyless"}
 
 
 @pytest.mark.asyncio

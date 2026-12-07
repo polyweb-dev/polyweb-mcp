@@ -381,3 +381,142 @@ async def test_tavily_vendor_cooldown_exposes_retry_after(repository) -> None:
     await svc.rate_limits.record_vendor_cooldown("tavily", AuthMode.KEYED, 45, FIXED_AT)
     windows = await svc.rate_limits.window_details("tavily", AuthMode.KEYED, FIXED_AT)
     assert windows[0].reset_at == FIXED_AT + timedelta(seconds=45)
+
+
+async def test_scoped_vendor_cooldown_recovers_through_native_rate_denial(repository) -> None:
+    """POLYWEBMCP-73: expired scoped vendor 429 cooldown must not permanently lock out."""
+
+    from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID
+    from polyweb.models.provider_limits import NativePool, UnitKind
+    from polyweb.models.schema_enums import UpstreamScope
+    from polyweb.persistence.pools import UpstreamPoolRepository
+
+    now = [FIXED_AT]
+    minute_record = ProviderLimitRecord(
+        provider="synth",
+        operation=LimitOperation.SEARCH,
+        auth_mode=AuthMode.KEYED,
+        supported=True,
+        transport_available=True,
+        rate=RateBlock(
+            windows=[
+                RateWindow(
+                    bucket_id="s-min",
+                    limit=Decimal("10"),
+                    window=RateWindowName.MINUTE,
+                    scope=RateScope.KEY,
+                    unit=RateUnit.REQUESTS,
+                )
+            ],
+            published=True,
+        ),
+        budget=None,
+        native_unit=UnitKind.CREDIT,
+        native_pool_id="synth:keyed:credits",
+        conversion_profile=CRDPriceProfile(),
+    )
+    svc = ProviderLimitsService(
+        repository.limits,
+        records=[minute_record],
+        tier_defaults={},
+        clock=lambda: now[0],
+    )
+    await svc.initialize()
+    async with repository.session() as session:
+        pool = await UpstreamPoolRepository(session).create_pool(
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            provider_type="synth",
+            upstream_scope=UpstreamScope.ACCOUNT,
+            pool_key="cooldown-test-pool",
+            label="cooldown-test",
+            constraints=[],
+        )
+        await session.commit()
+    pool_id = pool.id
+    await repository.limits.ensure_pool(
+        NativePool(
+            pool_id=f"synth:keyed:credits#pool:{pool_id}",
+            provider="synth",
+            auth_mode=AuthMode.KEYED,
+            native_unit=UnitKind.CREDIT,
+        )
+    )
+    await svc.rate_limits.record_vendor_cooldown(
+        "synth", AuthMode.KEYED, 10, FIXED_AT, upstream_pool_id=pool_id
+    )
+
+    # During cooldown: denied with 429.
+    now[0] = FIXED_AT + timedelta(seconds=4)
+    with pytest.raises(LimitDeniedError) as exc:
+        await svc.admit(
+            LimitCallContext(
+                **FIXTURE_ACTOR,
+                provider="synth",
+                operation=LimitOperation.SEARCH,
+                auth_mode=AuthMode.KEYED,
+                attempt_id="cd-during",
+                requested_at=now[0],
+                upstream_pool_id=pool_id,
+            )
+        )
+    assert exc.value.status_code == 429
+
+    # Once reset_at elapses: both preflight admit and serialized _native_rate_denial admit.
+    now[0] = FIXED_AT + timedelta(seconds=10)
+    admission = await svc.admit(
+        LimitCallContext(
+            **FIXTURE_ACTOR,
+            provider="synth",
+            operation=LimitOperation.SEARCH,
+            auth_mode=AuthMode.KEYED,
+            attempt_id="cd-recovered",
+            requested_at=now[0],
+            upstream_pool_id=pool_id,
+        )
+    )
+    assert admission.attempt_id == "cd-recovered"
+
+    # A fresh vendor 429 after recovery still enforces its own new cooldown window.
+    await svc.rate_limits.record_vendor_cooldown(
+        "synth", AuthMode.KEYED, 15, now[0], upstream_pool_id=pool_id
+    )
+    now[0] = FIXED_AT + timedelta(seconds=20)
+    with pytest.raises(LimitDeniedError) as fresh_exc:
+        await svc.admit(
+            LimitCallContext(
+                **FIXTURE_ACTOR,
+                provider="synth",
+                operation=LimitOperation.SEARCH,
+                auth_mode=AuthMode.KEYED,
+                attempt_id="cd-fresh-429",
+                requested_at=now[0],
+                upstream_pool_id=pool_id,
+            )
+        )
+    assert fresh_exc.value.status_code == 429
+
+
+async def test_expired_hour_observation_does_not_freeze_rate_progress(repository) -> None:
+    """Expired slow-window observations fall back to local attempt counting."""
+
+    svc = ProviderLimitsService(
+        repository.limits, records=[_record()], tier_defaults={}, clock=lambda: FIXED_AT
+    )
+    await svc.initialize()
+    await svc.rate_limits.observe(
+        RateObservation(
+            bucket_id="s-hour",
+            provider="synth",
+            auth_mode=AuthMode.KEYED,
+            window=RateWindowName.HOUR,
+            unit=RateUnit.REQUESTS,
+            limit=Decimal("2"),
+            remaining=Decimal("0"),
+            reset_at=FIXED_AT - timedelta(seconds=1),
+            observed_at=FIXED_AT - timedelta(minutes=10),
+            source="vendor_retry_after",
+        )
+    )
+    bars = {bar.bucket_id: bar for bar in await svc.rate_limits.progress("synth", FIXED_AT)}
+    assert bars["s-hour"].remaining == Decimal("2")
+    assert bars["s-hour"].source == "local_attempts"

@@ -476,13 +476,15 @@ class _CircuitBreaker:
         retryable failures count toward opening it, and a failed half-open
         probe re-opens it immediately. Outcomes admitted under an earlier
         breaker generation are stale (the circuit changed under them) and are
-        dropped so a late success cannot close a newly opened breaker.
+        dropped so a late success cannot close a newly opened breaker; they
+        also leave the probe claim alone, since any claim held now belongs to
+        a successor generation's probe.
         """
         async with self._lock:
-            if probe.holds_probe:
-                self._probe_in_flight = False
             if probe.generation != self._generation:
                 return
+            if probe.holds_probe:
+                self._probe_in_flight = False
             if success or not retryable:
                 self._close()
             elif self._state == "half_open":
@@ -493,9 +495,14 @@ class _CircuitBreaker:
                     self._open(self._clock())
 
     async def release(self, probe: _Probe) -> None:
-        """Clear a half-open probe claim without changing breaker state."""
+        """Clear a half-open probe claim without changing breaker state.
+
+        Fenced by generation: once ``finish`` has moved the breaker on (both
+        ``_close`` and ``_open`` bump the generation), a late ``finally``
+        release from the old probe must not clear a successor probe's claim.
+        """
         async with self._lock:
-            if probe.holds_probe:
+            if probe.holds_probe and probe.generation == self._generation:
                 self._probe_in_flight = False
 
     async def wait_for_rate_limit(self, already_slept: float | None = None) -> None:
