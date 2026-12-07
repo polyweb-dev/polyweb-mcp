@@ -35,10 +35,10 @@ polyweb-secrets = "polyweb.cli.secrets:main"
 dev = [
     "behave>=1.3.3",
     "coverage>=7.15.4,<8",
+    "mutmut>=3.3",
     "pyinstrument>=5.1.3,<6",
     "pytest>=8.2,<9.0",
     "pytest-asyncio>=0.23,<2.0",
-    "pytest-gremlins>=1.9.0",
     "pytest-xdist>=3.5.0",
     "pyyaml>=6.0,<7.0",
     "ruff>=0.5,<1.0",
@@ -74,6 +74,20 @@ only-include = [
 addopts = "--strict-config --strict-markers"
 asyncio_mode = "auto"
 testpaths = ["tests"]
+
+# Mutation testing (.woodpecker/api-mutation.yaml). mutmut runs each mutant's covering
+# tests with real pytest in a forked process, so fixtures, parametrize and async work.
+# Unit tests only: the integration suite takes about an hour of serial test time, and a
+# mutant runs its covering tests serially. Code reached only by integration tests is
+# reported as "no tests", not as killed.
+[tool.mutmut]
+source_paths = ["src/polyweb/"]
+pytest_add_cli_args_test_selection = ["tests/unit/"]
+# The two whole-suite passes (coverage stats, then a clean run) may use pytest-xdist.
+pytest_add_cli_args_stats_run = ["-n", "auto"]
+pytest_add_cli_args_clean_run = ["-n", "auto"]
+# Tests run in mutants/, a copy of src/ and tests/; these are the other files they read.
+also_copy = [".env.example", ".gitignore"]
 
 [tool.ruff]
 line-length = 100

@@ -57,7 +57,7 @@ Always set the effort option explicitly (`codex`: `reasoningEffort`, `claudeAgen
 | **npd** | `+ docker/npd/*` (`polyweb-wtN-npd`) | Worktree bind-mounted, real providers/vault: `scripts/linux/stack.sh npd up\|down\|logs\|ps`. |
 | **dev** | `+ docker/dev/*` (`polyweb-wtN-dev`) | As `npd`, but all providers hit `polyweb-provider-mock` with fake keys: `scripts/linux/stack.sh dev up\|down\|logs\|ps\|seed\|live\|cli <args>`. |
 
-- **Docker & mock safety**: Windows uses `scripts\windows\stack.bat` (and `docker/test/Dockerfile` via `run_gremlin_mutation_docker.bat`). Never run `docker compose` with `docker/` overlays by hand (missing `POLYWEB_STACK_PROJECT`); run `down` only on your own `-npd`/`-dev` project. Never put real keys in `polyweb-provider-mock` or `polyweb.mock-dev.db`; `POLYWEB_PROVIDER_MOCK_URL` is refused in prod and ignored in tests unless `POLYWEB_TEST_PROVIDER_MOCK=1`. Manual `uv` mock steps live in `polyweb-provider-mock/README.md`.
+- **Docker & mock safety**: Windows uses `scripts\windows\stack.bat` (and `docker/test/Dockerfile` via `run_api_mutation_docker.bat`). Never run `docker compose` with `docker/` overlays by hand (missing `POLYWEB_STACK_PROJECT`); run `down` only on your own `-npd`/`-dev` project. Never put real keys in `polyweb-provider-mock` or `polyweb.mock-dev.db`; `POLYWEB_PROVIDER_MOCK_URL` is refused in prod and ignored in tests unless `POLYWEB_TEST_PROVIDER_MOCK=1`. Manual `uv` mock steps live in `polyweb-provider-mock/README.md`.
 - **Worktrees**: create/remove with `scripts/{linux,windows}/{create,delete}_worktree.{sh,bat}` (e.g. `create_worktree.sh <branch> polyweb_wt_1 backend --base main`). `polyweb.db` is omitted unless `--copy-db` (tests must use fresh DBs).
 
 ## External Tools (Executor MCP)

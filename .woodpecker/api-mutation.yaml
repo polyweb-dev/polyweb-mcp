@@ -27,10 +27,18 @@ steps:
         bash scripts/ci/run-and-log.sh mutation-tests.log bash -euo pipefail -c '
           test -f .env || cp .env.example .env
           uv sync --frozen
-          # Latency gates measure wall time; 64 busy mutation workers make them fail
-          # (346 ms against 150 ms in pipeline 219). api-latency runs them on an
-          # unloaded VM, and they assert speed, not behaviour, so no mutant is lost.
-          uv run pytest --gremlins -n auto --ignore=tests/integration/latency --gremlin-workers=auto --gremlin-targets=src/polyweb --gremlin-report=console,html,json --gremlin-cache
+          # mutmut (tool.mutmut in pyproject.toml) mutates src/polyweb and runs each
+          # mutant against the unit tests that cover it, with real pytest in a forked
+          # process. The step limit is 115 minutes on a mutation VM; mutmut gets 100 of
+          # them. On SIGINT it stops and keeps every result so far, so the report below
+          # is always written; a run cut short still fails this step.
+          status=0
+          timeout -s INT --kill-after=120 6000 .venv/bin/mutmut run --max-children "$$(nproc)" || status=$$?
+          .venv/bin/python scripts/ci/mutmut_report.py || status=1
+          if (( status == 124 )); then
+            echo "mutmut used its 100-minute budget; the report covers the mutants it reached."
+          fi
+          exit "$$status"
         '
 
   upload-artifacts:

@@ -42,7 +42,6 @@ WORKFLOWS = {
 }
 REPORT_DIRECTORIES = (
     "coverage/backend",
-    "coverage/gremlins",
     "test_reports",
     "polyweb-ui/coverage",
     "polyweb-ui/playwright-report",

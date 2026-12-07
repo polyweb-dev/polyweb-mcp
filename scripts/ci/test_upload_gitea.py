@@ -37,12 +37,13 @@ class ArtifactTests(unittest.TestCase):
     def test_reports_and_log_only_with_selected_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "coverage/gremlins").mkdir(parents=True)
-            (root / "test_reports").mkdir()
+            (root / "test_reports/mutation").mkdir(parents=True)
+            (root / "mutants/src").mkdir(parents=True)
             (root / "test_reports/.private").mkdir()
             for name in [
-                "coverage/gremlins/index.html",
-                "coverage/gremlins/gremlins.json",
+                "test_reports/mutation/summary.md",
+                "test_reports/mutation/summary.json",
+                "mutants/src/copy.json",
                 "test_reports/latency.md",
                 "mutation-tests.log",
                 ".env",
@@ -59,8 +60,8 @@ class ArtifactTests(unittest.TestCase):
                     set(archive.namelist()),
                     {
                         "ci-metadata.json",
-                        "coverage/gremlins/index.html",
-                        "coverage/gremlins/gremlins.json",
+                        "test_reports/mutation/summary.md",
+                        "test_reports/mutation/summary.json",
                         "test_reports/latency.md",
                         "mutation-tests.log",
                     },
@@ -72,8 +73,8 @@ class ArtifactTests(unittest.TestCase):
     def test_symlink_report_parent_does_not_escape_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "outside/gremlins").mkdir(parents=True)
-            (root / "outside/gremlins/secret.json").write_text("secret")
+            (root / "outside/backend").mkdir(parents=True)
+            (root / "outside/backend/secret.json").write_text("secret")
             self.symlink_or_skip(root / "coverage", root / "outside", target_is_directory=True)
             self.assertEqual(uploader.report_files(root, "api-mutation"), [])
 

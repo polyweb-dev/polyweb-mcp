@@ -8,9 +8,10 @@ No artifact service or Git repository in Gitea is necessary.
 
 Each ZIP contains `ci-metadata.json` and the available report files.
 The metadata includes the workflow, pipeline number, commit, branch, and workflow status.
-The archive contains files from `coverage/backend`, `coverage/gremlins`, and `test_reports`,
-plus that workflow's log.
-Mutation reports include `coverage/gremlins/index.html` and `coverage/gremlins/gremlins.json`.
+The archive contains files from `coverage/backend`, `test_reports`, and the UI report
+directories, plus that workflow's log.
+Backend mutation reports are `test_reports/mutation/summary.md`, `summary.json` and
+`survivors.md` (`mutmut_report.py`); mutmut's working copy, `mutants/`, is never uploaded.
 The uploader excludes caches, database files, environment files, hidden paths, and symbolic links.
 The one database exception is `coverage/backend/<suite>/coverage.sqlite`. The uploader admits it
 only when its tables match the coverage.py data schema.

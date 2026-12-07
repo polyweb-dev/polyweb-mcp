@@ -38,3 +38,5 @@ bug-reports/
 
 # Vitest cache
 /polyweb-ui/.vitest/
+# mutmut working copy (pyproject.toml [tool.mutmut])
+mutants/
