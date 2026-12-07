@@ -9,7 +9,12 @@ each mutant to the exit code of its test run. This script turns them into:
 - summary.json: counts by status, the mutation score and the score over covered mutants,
   and the same per source file;
 - summary.md: those numbers as tables, weakest files first;
-- survivors.md: the diff of every surviving mutant (up to MAX_SURVIVOR_DIFFS), by file.
+- survivors.md: the diff of every surviving mutant (up to MAX_SURVIVOR_DIFFS), by file;
+- mutmut-baseline.json: mutmut's own state (mutmut_baseline.py), from which the next run
+  restarts and retests only what changed.
+
+An incremental run leaves a .meta for every source file, with the kept verdicts of
+unchanged functions, so the report always covers the whole tree.
 
 Score: killed and timed-out mutants over every mutant that was tested or had no test
 (Stryker's definition). "Covered" leaves out the mutants no test reaches. Mutants mutmut
@@ -24,6 +29,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 from typing import Any
+
+import mutmut_baseline
 
 # mutmut/stats.py status_by_exit_code (mutmut 3.10); anything else is "suspicious".
 STATUS_BY_EXIT_CODE: dict[int | None, str] = {
@@ -176,6 +183,11 @@ def main(argv: list[str] | None = None) -> int:
     (args.out / "survivors.md").write_text(
         survivor_diffs(results, MAX_SURVIVOR_DIFFS), encoding="utf-8"
     )
+    baseline = mutmut_baseline.pack(args.mutants_dir)
+    if baseline is None:
+        print(f"No {mutmut_baseline.STATS}; the next run starts without a baseline.")
+    else:
+        (args.out / mutmut_baseline.FILE_NAME).write_text(json.dumps(baseline), encoding="utf-8")
     counts = ", ".join(f"{name} {count}" for name, count in sorted(summary["counts"].items()))
     print(
         f"Mutation score {percent(summary['score'])} "
