@@ -45,7 +45,7 @@ steps:
           # Each Stryker worker is a Vitest process with jsdom (about 1 GiB). Three
           # quarters of the cores leaves memory headroom on n2-highcpu-64 (64 GiB).
           concurrency=$$(( $$(nproc) * 3 / 4 ))
-          # Narrow stryker.config.json "mutate" to this workflow's shard.
+          # Narrow stryker.config.json "mutate" to the shard of this workflow.
           node ../scripts/ci/stryker-shard.mjs "${SHARD}" .
           # No thresholds.break yet, so this step reports the mutation score and
           # fails only if Stryker itself fails. Reports land in

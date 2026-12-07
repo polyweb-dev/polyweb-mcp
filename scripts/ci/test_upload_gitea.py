@@ -194,6 +194,13 @@ class ArtifactTests(unittest.TestCase):
                     self.assertNotIn("failure", step)
                     all_commands.extend(step["commands"])
                 self.assertIn(f"run-and-log.sh {log}", "\n".join(all_commands))
+                for command in all_commands:
+                    if " -c '" in command:
+                        # Pipeline 436: an apostrophe in a comment ended the quoted
+                        # script early, and the rest ran outside it. Only the
+                        # closing quote may remain once '\'' escapes are removed.
+                        body = command.split(" -c '", 1)[1].replace("'\\''", "")
+                        self.assertEqual(body.count("'"), 1, f"stray ' in {workflow}")
                 self.assertEqual(
                     upload["when"],
                     [
