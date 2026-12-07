@@ -8,14 +8,16 @@ The autoscaler creates separate worker capacity for independent ready workflows.
 
 - `worker.py`: create, list, inspect, and delete workers.
 - `autoscaler.py`: allocate workers from the Woodpecker queue.
-- `worker.env.example`: configuration template with placeholders.
+- `workers.toml`: all non-secret settings (image, limits, profiles), committed.
+- `workers_config.py`: loads and validates `workers.toml`; reads secrets from `.env`.
+- `worker.env.example`: template for the private `.env`, which holds only secrets.
 - `prepare-image.sh`: prepare the worker image.
 - `build-image.sh`: create the image and remove the temporary builder.
-- `test_worker.py` and `test_autoscaler.py`: unit tests with mocked cloud operations.
+- `test_worker.py`, `test_autoscaler.py`, `test_workers_config.py`: unit tests with mocked cloud operations.
 
 ## Prerequisites
 
-Use Python 3 and an authenticated `gcloud` CLI on the control host.
+Use Python 3.11 or later (for `tomllib`) and an authenticated `gcloud` CLI on the control host.
 The GCP account requires Compute instance, disk, and image permissions.
 Worker creation also requires access to the Headscale administration container.
 The worker network must reach Headscale and the Woodpecker agent endpoint.
@@ -27,34 +29,29 @@ Keep deployment-specific values and operational records in a private runbook out
 
 ## Configuration
 
-Install the worker CLI and autoscaler in the same private directory.
-Both scripts read `.env` from that directory.
-The autoscaler reads configuration on each poll. The worker CLI reads configuration for each command.
+Settings are split by sensitivity:
 
-On the first installation, create `.env` from `worker.env.example`.
-Replace every placeholder before use.
-Restrict the file to the service account with filesystem permissions such as `chmod 600`.
-Preserve the private file on subsequent updates.
+- `workers.toml` holds every non-secret setting: GCP project, image family and project,
+  boot disk size, Woodpecker server URL, autoscaler limits and timeouts, and the worker
+  profiles. It is committed, so a change goes through review and its history stays in git.
+- `.env` holds only secrets: `WOODPECKER_API_TOKEN` (queue API access),
+  `WOODPECKER_AGENT_SECRET` (agent registration; falls back to the Woodpecker server's
+  `.env`) and the optional `GCP_SERVICE_ACCOUNT_KEY` path. Any other key in `.env` is
+  ignored, and both scripts report it by name so it can be deleted.
 
-Configure these values:
+Install `workers.toml`, `workers_config.py`, `worker.py` and `autoscaler.py` in the same
+private directory, next to `.env`. The autoscaler rereads `workers.toml` on every poll and
+keeps its last valid settings if an edit does not validate; the worker CLI reads it for each
+command. `workers.toml` is validated on load: counts must be whole numbers of at least 1,
+`size_label`s must be unique, and every candidate machine must have its profile's `vcpus`.
 
-| Variable | Purpose |
-| --- | --- |
-| `GCP_PROJECT_ID` | Project for worker VMs |
-| `GCP_IMAGE_PROJECT` | Project that contains the worker image |
-| `GCP_IMAGE_FAMILY` | Worker image family |
-| `GCP_STANDARD_CANDIDATES` | Ordered standard machine and region pairs |
-| `GCP_HEAVY_CANDIDATES` | Ordered heavy machine and region pairs |
-| `GCP_BOOT_DISK_SIZE` | Worker boot disk size |
-| `WOODPECKER_SERVER_URL` | Server URL for the queue API |
-| `WOODPECKER_API_TOKEN` | API credential with queue access |
-| `WOODPECKER_AGENT_SECRET` | Credential for agent registration |
-| `GCP_SERVICE_ACCOUNT_KEY` | Optional local path to a service account key |
+On the first installation, create `.env` from `worker.env.example` and restrict it with
+`chmod 600`. Preserve it on later updates.
 
-Use comma-separated `machine@region` pairs for each candidate list.
+Each profile lists `machine@region` candidates in order.
 The CLI tries all available zones in each region before the next candidate.
-Capacity shortages and regional CPU quota failures permit fallback.
-A regional CPU quota failure skips the other zones in that region.
+Capacity shortages and regional CPU, external IP address, and instance quota failures permit fallback.
+A regional quota failure skips the other zones in that region.
 Permission failures and global CPU quota failures stop allocation.
 
 An explicit `--zone` disables fallback.
@@ -62,21 +59,48 @@ An explicit `--machine-type` overrides the machine for each preferred region.
 
 ## Worker capacity
 
-The standard profile uses 16 vCPUs. The mutation profile uses 64 vCPUs.
-Keep candidate machine sizes consistent with these CPU budget values.
+Each workflow requests a size with its `size` label. The autoscaler starts the profile in
+`workers.toml` with that `size_label`:
+
+| `size` label | Profile | vCPUs | Machines (Toronto, Las Vegas, Delhi) | Workflows |
+| --- | --- | --- | --- | --- |
+| `small` | `small` | 4 | `n2-highcpu-4`, `e2-highcpu-4`, `n2-highcpu-4` | `api-bdd`, `api-live` |
+| `medium` | `medium` | 8 | `n2-highcpu-8`, `e2-highcpu-8`, `n2-highcpu-8` | `api-latency`, `provider-mock`, `ui-bombadil`, `formal-tla` |
+| `standard` | `standard` | 16 | `n2-highcpu-16`, `e2-highcpu-16`, `n2-highcpu-16` | `api-unit`, `api-integration`, `ui-quality`, `ui-bdd`, `code-quality-crap`, `image-builder` |
+| `heavy` | `mutation` | 64 | `n2-highcpu-64` in Toronto, Delhi, Milan | `api-mutation` |
+
+The sizes come from the step metrics that `scripts/ci/run-and-log.sh` records (POLYWEBMCP-69).
+A workflow gets the smallest machine that covers its peak CPU and memory, so it costs less
+without taking longer. Small jobs are serial suites that keep about one core busy and stay
+under 1.2 GiB. Medium jobs keep 2 to 5 cores busy and peak below 3.6 GiB. `api-latency` uses
+one core too, but on 4 vCPUs (two physical cores) its client and server share a core and it
+ran 25% slower, so it runs on medium. Standard jobs are CPU bound; `ui-bdd` stays there
+because its Playwright scenarios took 25 s on 8 vCPUs with 8 or 12 workers, against 18 s on 16.
+Recheck the step metrics before moving a workflow to another size.
+
+The autoscaler budgets a profile's `vcpus`, not the machine actually created, so loading
+`workers.toml` rejects a candidate whose machine type has a different vCPU count. A worker
+whose profile was removed from `workers.toml` counts at the largest profile's size until it
+is deleted.
+An idle worker serves only workflows of its own size; a larger idle VM is not reused for a
+smaller job, because the larger machine would then be billed for the whole job.
 The CLI retains the combined profile for manual use and compatibility with old workers.
 The autoscaler no longer groups mixed pipelines onto one combined worker.
 
-| Variable | Default | Purpose |
+| `[autoscaler]` setting | Value | Purpose |
 | --- | --- | --- |
-| `MAX_WORKERS` | `4` | Maximum tracked worker count |
-| `MAX_TOTAL_CPUS` | `64` | Maximum total worker vCPUs |
-| `POLL_INTERVAL_SECONDS` | `5` | Queue poll interval |
-| `IDLE_TIMEOUT_SECONDS` | `120` | Idle period before worker deletion |
-| `WORKER_STARTUP_TIMEOUT_SECONDS` | `300` | Deadline for a new worker to accept work |
+| `max_workers` | `16` | Maximum tracked worker count |
+| `max_total_cpus` | `64` | Maximum total worker vCPUs (the project-wide GCP vCPU quota) |
+| `poll_interval_seconds` | `10` | Queue poll interval |
+| `idle_timeout_seconds` | `120` | Idle period before worker deletion |
+| `worker_startup_timeout_seconds` | `300` | Deadline for a new worker to accept work |
 
 The CPU budget includes idle VMs and VMs whose agents have not connected.
-The default budget permits four standard workers or one mutation worker.
+The budget permits four standard workers or one mutation worker.
+`max_workers` caps small and medium workers too, which use less of the CPU budget. A cap of 4
+left most of the 64 vCPU budget unused while other workflows waited, so it is 16
+(64 vCPUs / 4) and the CPU budget is the only limit that binds. Each VM has an external IP and a region allows eight by default; like a
+regional CPU quota, an exhausted address or instance quota moves the VM to the next region.
 A mutation workflow waits while active standard workers consume the required budget.
 The autoscaler can delete unused workers to release capacity for another profile.
 It protects workers with active workflows.
@@ -113,6 +137,13 @@ GCP_PROJECT_ID="<project-id>" GCP_ZONE="<zone>" \
 ```
 
 Use a unique image name for each build.
+`GCP_IMAGE_FAMILY` selects the family the image joins (default `woodpecker-ci-worker`).
+`GCP_IMAGE_DISK_SIZE` sets the builder disk and so the image size (default `20GB`).
+A worker boot disk cannot be smaller than its image, so the image size is the smallest
+`gcp.boot_disk_size` in `workers.toml` can be. Workers use 5–9 GB at the start of a job and
+write at most about 3 GB, so 20 GB leaves room. The build prints
+`CI_IMAGE_TAILSCALE_VERSION`; it must match the Tailscale version of the Woodpecker
+tailnet endpoint before `gcp.image_family` in `workers.toml` switches to the new family.
 The script waits up to 20 minutes for package installation and image downloads.
 Its exit trap deletes the builder VM and its boot disk.
 After an interrupted build, check for abandoned VMs with the `role=ci-image-builder` label.
@@ -144,6 +175,7 @@ Set the destination to your private installation directory:
 CI_WORKER_DIR="/path/to/ci-worker"
 install -m 755 scripts/gcp-ci-worker/worker.py "$CI_WORKER_DIR/worker.py"
 install -m 755 scripts/gcp-ci-worker/autoscaler.py "$CI_WORKER_DIR/autoscaler.py"
+install -m 644 scripts/gcp-ci-worker/workers_config.py scripts/gcp-ci-worker/workers.toml "$CI_WORKER_DIR/"
 ```
 
 Configure a service to execute `autoscaler.py` with Python 3 from that directory.

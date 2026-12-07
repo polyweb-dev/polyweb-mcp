@@ -18,6 +18,8 @@ docker pull woodpeckerci/woodpecker-agent:v3
 docker pull ghcr.io/astral-sh/uv:python3.12-bookworm-slim
 docker image inspect woodpeckerci/woodpecker-agent:v3 ghcr.io/astral-sh/uv:python3.12-bookworm-slim --format '{{json .RepoDigests}}'
 systemctl is-enabled docker tailscaled
+# Workers must match the Tailscale version of the Woodpecker tailnet endpoint.
+echo "CI_IMAGE_TAILSCALE_VERSION=$(tailscale version | head -n 1)"
 test -z "$(docker ps -aq)"
 # Preserve Docker's layer cache, remove per-machine identity and build logs.
 systemctl stop tailscaled docker docker.socket containerd

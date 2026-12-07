@@ -8,6 +8,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import autoscaler
+import workers_config
+
+# The committed workers.toml drives profile routing and the CPU budget.
+autoscaler.apply_profiles(workers_config.load_settings())
 
 
 def task(size="standard", name=None, provider="gcp"):
@@ -88,6 +92,50 @@ class QueueTests(unittest.TestCase):
     def test_cpu_budget_limits_standard_workers(self):
         state = self.manage({"pending": [task()] * 5}, max_cpus=32)
         self.assertEqual(len(state["workers"]), 2)
+
+    def test_small_and_medium_workflows_get_their_own_profiles(self):
+        state = self.manage({"pending": [task("small"), task("medium"), task()]})
+        self.assertEqual(
+            sorted(call.args[0] for call in self.spawn.call_args_list),
+            ["medium", "small", "standard"],
+        )
+        self.assertEqual(len(state["workers"]), 3)
+
+    def test_cpu_budget_counts_each_profile_size(self):
+        # 16 + 8 + 4 vCPUs fit in 28; a second small workflow does not.
+        state = self.manage(
+            {"pending": [task(), task("medium"), task("small"), task("small")]}, max_cpus=28
+        )
+        self.assertEqual(
+            sorted(w["profile"] for w in state["workers"].values()),
+            ["medium", "small", "standard"],
+        )
+
+    def test_profiles_reuse_only_their_own_size(self):
+        # A larger idle VM is not reused for a smaller workflow: it would bill the
+        # larger machine for the whole job instead of a short idle tail.
+        state = {"workers": {"vm": worker(profile="standard")}}
+        self.manage({"pending": [task("small")]}, state)
+        self.assertEqual(self.spawn.call_args.args[0], "small")
+        self.manage({"pending": [task("small")]}, {"workers": {"vm": worker(profile="small")}})
+        self.spawn.assert_called_once()
+
+    def test_worker_of_a_removed_profile_counts_at_the_largest_size(self):
+        # Editing workers.toml must not let a live VM slip out of the CPU budget.
+        state = {"workers": {"old": worker(name="old", profile="retired", last_busy=990)}}
+        self.manage({"running": [task(name="old")], "pending": [task()]}, state, max_cpus=64)
+        self.spawn.assert_not_called()
+
+    def test_invalid_settings_keep_the_previous_ones(self):
+        previous = workers_config.load_settings()
+        with patch.object(workers_config, "load_settings", side_effect=ValueError("bad")):
+            self.assertIs(autoscaler.load_settings(previous), previous)
+
+    def test_every_size_label_maps_to_a_budgeted_profile(self):
+        for size, profile in autoscaler.SIZE_PROFILES.items():
+            with self.subTest(size=size):
+                self.assertEqual(autoscaler.task_profile(task(size)), profile)
+                self.assertIn(profile, autoscaler.PROFILE_CPUS)
 
     def test_heavy_workflow_waits_for_busy_standard_worker_to_finish(self):
         state = {"workers": {"vm": worker()}}

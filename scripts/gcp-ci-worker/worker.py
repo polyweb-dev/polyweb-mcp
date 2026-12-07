@@ -8,6 +8,7 @@ Zero external dependencies - uses standard library only.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import shlex
 import shutil
@@ -18,8 +19,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+import workers_config
+from workers_config import Settings
+
 SCRIPT_DIR = Path(__file__).resolve().parent
-DEFAULT_ENV_FILE = SCRIPT_DIR / ".env"
+DEFAULT_ENV_FILE = workers_config.ENV_FILE
 HEADSCALE_COMPOSE = Path("/home/administrator/headscale/docker-compose.yml")
 WOODPECKER_ENV = Path("/home/administrator/Programs/woodpecker/.env")
 HEADSCALE_URL = "https://headscale.thiocyanate.dev"
@@ -29,67 +33,27 @@ TAILSCALE_SERVER_TARGET = "100.64.0.2:9000"
 # hangs; a guest systemd timer powers it off at the same time as a backstop.
 MAX_LIFETIME_MINUTES = 60
 
-STANDARD_CANDIDATES = (
-    ("n2-highcpu-16", "northamerica-northeast2"),
-    ("e2-highcpu-16", "us-west4"),
-    ("n2-highcpu-16", "asia-south2"),
-)
-HEAVY_CANDIDATES = (
-    ("n2-highcpu-64", "northamerica-northeast2"),
-    ("n2-highcpu-64", "asia-south2"),
-    ("n2-highcpu-64", "europe-west8"),
-)
-PROFILES: dict[str, dict[str, Any]] = {
-    "standard": {
-        "candidates": STANDARD_CANDIDATES,
-        "labels": "size=standard,provider=gcp,spot=true",
-        "lifetime": 60,
-    },
-    "mutation": {
-        "candidates": HEAVY_CANDIDATES,
-        "labels": "size=heavy,provider=gcp,spot=true",
-        # A mutation run takes about 21 minutes; a reused 30-minute VM could not
-        # fit a second one. Idle VMs are deleted after 2 minutes regardless.
-        "lifetime": 60,
-    },
-    "combined": {
-        "candidates": HEAVY_CANDIDATES,
-        "labels": "size=*,provider=gcp,spot=true",
-        "lifetime": 60,
-    },
-}
-
-
-def load_env_file(path: Path) -> dict[str, str]:
-    """Parse a simple KEY=VALUE or KEY="VALUE" .env file."""
-    env: dict[str, str] = {}
-    if not path.is_file():
-        return env
-
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if "=" in stripped:
-                k, v = stripped.split("=", 1)
-                k = k.strip()
-                v = v.strip().strip("'\"")
-                env[k] = v
-    return env
-
 
 def get_config() -> dict[str, str]:
-    """Load config from .env with fallback to Woodpecker server secrets."""
-    config = load_env_file(DEFAULT_ENV_FILE)
+    """Secrets from .env, with the agent secret falling back to the Woodpecker server's.
 
-    # Fallback for Woodpecker Agent secret
+    Non-secret settings come from workers.toml (load_settings); other .env keys are
+    ignored and reported.
+    """
+    config, ignored = workers_config.load_secrets(DEFAULT_ENV_FILE)
+    if ignored:
+        print(
+            f"[!] {workers_config.ignored_keys_message(ignored, DEFAULT_ENV_FILE)}", file=sys.stderr
+        )
     if not config.get("WOODPECKER_AGENT_SECRET"):
-        wp_env = load_env_file(WOODPECKER_ENV)
+        wp_env = workers_config.parse_env_file(WOODPECKER_ENV)
         if wp_secret := wp_env.get("WOODPECKER_AGENT_SECRET"):
             config["WOODPECKER_AGENT_SECRET"] = wp_secret
-
     return config
+
+
+def load_settings() -> Settings:
+    return workers_config.load_settings()
 
 
 def run_gcloud(
@@ -181,11 +145,16 @@ def create_in_candidates(
                 or "does not have enough resources available to fulfill the request"
                 in " ".join(detail.split())
             )
+            # Per-region CPU, external IP (8 per region by default) and instance
+            # quotas move the VM to the next region; the project-wide CPU quota
+            # cannot be escaped that way.
             regional_quota = (
                 "quota" in detail.lower()
                 and "exceeded" in detail.lower()
                 and "region" in detail.lower()
-                and "cpu" in detail.lower()
+                and any(
+                    metric in detail.lower() for metric in ("cpu", "in_use_addresses", "instances")
+                )
                 and "CPUS_ALL_REGIONS" not in detail
             )
             if regional_quota:
@@ -201,23 +170,14 @@ def create_in_candidates(
 
 
 def worker_candidates(
+    settings: Settings,
     config: dict[str, str],
     profile: str | None,
     explicit_zone: str | None,
     explicit_machine: str | None = None,
 ) -> list[tuple[str, str]]:
     """Resolve ordered machine/region pairs to available zones, without a VM allocation."""
-    profile = profile or "standard"
-    defaults = PROFILES[profile]["candidates"]
-    key = "GCP_STANDARD_CANDIDATES" if profile == "standard" else "GCP_HEAVY_CANDIDATES"
-    pairs = list(defaults)
-    if config.get(key):
-        pairs = []
-        for entry in config[key].split(","):
-            machine, separator, region = entry.strip().partition("@")
-            if not separator or not machine or not region:
-                raise ValueError(f"{key} must contain machine@region pairs")
-            pairs.append((machine, region))
+    pairs = list(settings.profiles[profile or "standard"].candidates)
     if explicit_zone:
         return [(explicit_machine or pairs[0][0], explicit_zone)]
     result = run_gcloud(
@@ -225,7 +185,7 @@ def worker_candidates(
             "compute",
             "zones",
             "list",
-            f"--project={config['GCP_PROJECT_ID']}",
+            f"--project={settings.project}",
             "--filter=status=UP",
             "--format=json(name,region)",
         ],
@@ -290,16 +250,12 @@ printf 'CI_WORKER_AGENT_STARTED uptime=%s\\n' "$(cut -d' ' -f1 /proc/uptime)"
 def cmd_create(args: argparse.Namespace) -> int:
     """Provision a new GCP Spot instance."""
     config = get_config()
+    settings = load_settings()
 
-    profile_cfg = PROFILES[getattr(args, "profile", None) or "standard"]
-    default_labels = profile_cfg["labels"]
-    default_lifetime = profile_cfg["lifetime"]
-    project_id = args.project or config.get("GCP_PROJECT_ID")
-    disk_size = config.get("GCP_BOOT_DISK_SIZE", "50GB")
-    image_family = config.get("GCP_IMAGE_FAMILY", "woodpecker-ci-worker")
-    image_project = config.get("GCP_IMAGE_PROJECT", "polyweb-513423")
-    agent_labels = args.labels or default_labels
-    lifetime_min = int(args.lifetime or default_lifetime)
+    profile_name = getattr(args, "profile", None) or "standard"
+    project_id = args.project or settings.project
+    agent_labels = args.labels or settings.profiles[profile_name].labels
+    lifetime_min = int(args.lifetime or MAX_LIFETIME_MINUTES)
     if not 0 < lifetime_min <= MAX_LIFETIME_MINUTES:
         print(
             f"Error: --lifetime must be 1 to {MAX_LIFETIME_MINUTES} minutes; CI jobs have a "
@@ -309,13 +265,6 @@ def cmd_create(args: argparse.Namespace) -> int:
         return 1
 
     agent_secret = config.get("WOODPECKER_AGENT_SECRET")
-
-    if not project_id or project_id == "your-gcp-project-id":
-        print(
-            f"Error: GCP_PROJECT_ID is not configured in {DEFAULT_ENV_FILE} or --project flag.",
-            file=sys.stderr,
-        )
-        return 1
 
     if not agent_secret:
         print("Error: WOODPECKER_AGENT_SECRET could not be found.", file=sys.stderr)
@@ -336,8 +285,9 @@ def cmd_create(args: argparse.Namespace) -> int:
         )
 
     candidates = worker_candidates(
-        {**config, "GCP_PROJECT_ID": project_id},
-        getattr(args, "profile", None),
+        dataclasses.replace(settings, project=project_id),
+        config,
+        profile_name,
         args.zone,
         args.machine_type,
     )
@@ -373,9 +323,9 @@ def cmd_create(args: argparse.Namespace) -> int:
             "--provisioning-model=SPOT",
             "--instance-termination-action=DELETE",
             f"--max-run-duration={lifetime_min}m",
-            f"--image-family={image_family}",
-            f"--image-project={image_project}",
-            f"--boot-disk-size={disk_size}",
+            f"--image-family={settings.image_family}",
+            f"--image-project={settings.image_project}",
+            f"--boot-disk-size={settings.boot_disk_size}",
             "--boot-disk-type=pd-balanced",
             f"--metadata-from-file=startup-script={tmp_path}",
             "--labels=role=ci-worker,managed-by=woodpecker",
@@ -396,10 +346,7 @@ def cmd_create(args: argparse.Namespace) -> int:
 def cmd_list(args: argparse.Namespace) -> int:
     """List all active GCP spot CI workers."""
     config = get_config()
-    project_id = args.project or config.get("GCP_PROJECT_ID")
-    if not project_id or project_id == "your-gcp-project-id":
-        print("Error: GCP_PROJECT_ID not configured.", file=sys.stderr)
-        return 1
+    project_id = args.project or load_settings().project
 
     gcloud_args = [
         "compute",
@@ -417,11 +364,7 @@ def cmd_list(args: argparse.Namespace) -> int:
 def cmd_destroy(args: argparse.Namespace) -> int:
     """Destroy a GCP spot instance and clean up Headscale state."""
     config = get_config()
-    project_id = args.project or config.get("GCP_PROJECT_ID")
-
-    if not project_id:
-        print("Error: GCP_PROJECT_ID not configured.", file=sys.stderr)
-        return 1
+    project_id = args.project or load_settings().project
 
     instance_name = args.name
     # Resolve the actual zone rather than assuming the primary zone after fallback.
@@ -548,12 +491,12 @@ def main() -> int:
     p_create = subparsers.add_parser("create", help="Provision a new GCP Spot CI worker")
     p_create.add_argument(
         "--profile",
-        choices=list(PROFILES),
-        help="Preset profile: standard16, mutation64, or combined64",
+        choices=list(load_settings().profiles),
+        help="Profile from workers.toml (default: standard)",
     )
     p_create.add_argument("--name", help="Custom instance name (default: auto-timestamped)")
-    p_create.add_argument("--project", help="GCP Project ID (overrides .env)")
-    p_create.add_argument("--zone", help="GCP Zone (overrides .env)")
+    p_create.add_argument("--project", help="GCP Project ID (overrides workers.toml)")
+    p_create.add_argument("--zone", help="GCP zone (disables candidate fallback)")
     p_create.add_argument("--machine-type", help="Machine type (e.g. e2-standard-4)")
     p_create.add_argument(
         "--labels", help="Woodpecker agent labels (e.g. 'size=large,provider=gcp')"
@@ -567,14 +510,14 @@ def main() -> int:
 
     # list
     p_list = subparsers.add_parser("list", help="List active GCP spot workers")
-    p_list.add_argument("--project", help="GCP Project ID (overrides .env)")
+    p_list.add_argument("--project", help="GCP Project ID (overrides workers.toml)")
     p_list.set_defaults(func=cmd_list)
 
     # destroy
     p_destroy = subparsers.add_parser("destroy", help="Destroy a GCP spot worker")
     p_destroy.add_argument("name", help="Instance name to delete")
-    p_destroy.add_argument("--project", help="GCP Project ID (overrides .env)")
-    p_destroy.add_argument("--zone", help="GCP Zone (overrides .env)")
+    p_destroy.add_argument("--project", help="GCP Project ID (overrides workers.toml)")
+    p_destroy.add_argument("--zone", help="GCP zone (default: looked up)")
     p_destroy.set_defaults(func=cmd_destroy)
 
     # status
