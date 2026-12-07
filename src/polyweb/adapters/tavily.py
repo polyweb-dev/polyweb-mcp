@@ -112,6 +112,8 @@ _FREE_PLAN_NAMES = frozenset({"researcher", "free"})
 _KEYLESS_ACCESS_HEADER = "X-Tavily-Access-Mode"
 _KEYLESS_ACCESS_MODE = "keyless"
 _TAVILY_USAGE_URL = "https://app.tavily.com/home"
+# A failed extract whose reason names one of these is a site block, not a fetch failure.
+_BLOCKED_TERMS = ("blocked", "forbidden", "403")
 # Tavily's documented country enum uses names rather than ISO alpha-2 codes.
 _TAVILY_COUNTRIES = {
     "AD": "andorra",
@@ -318,6 +320,27 @@ def _same_url(left: str, right: str) -> bool:
         and left_parts.query == right_parts.query
         and left_parts.fragment == right_parts.fragment
     )
+
+
+def _positive_limit(cached: QuotaSnapshot | None) -> Decimal | None:
+    """Return the cached allowance when it is a positive figure, else ``None``."""
+
+    limit = None if cached is None else cached.limit
+    return limit if limit is not None and limit > 0 else None
+
+
+def _entry_for(entries: list[dict[str, Any]] | None, target: str) -> dict[str, Any] | None:
+    """Return the first extract entry whose URL is ``target``, else ``None``."""
+
+    return next((e for e in entries or [] if _same_url(str(e.get("url") or ""), target)), None)
+
+
+def _truncated(content: str, max_chars: int | None) -> tuple[str, bool]:
+    """Cut ``content`` to ``max_chars``; the flag says whether anything was cut."""
+
+    if max_chars is None or len(content) <= max_chars:
+        return content, False
+    return content[:max_chars], True
 
 
 def _next_month_start(value: datetime) -> datetime:
@@ -743,55 +766,50 @@ class TavilyAdapter(ProviderAdapter):
     async def fetch(self, request: FetchRequest) -> FetchResponse:
         response = await self._runner.run(self.name, lambda: self._fetch_sdk(request))
         try:
-            results = response.get("results") or []
-            failed_results = response.get("failed_results") or []
-            target = str(request.url)
-            match = next(
-                (r for r in results if _same_url(str(r.get("url") or ""), target)),
-                None,
-            )
-            if match is None:
-                failed_match = next(
-                    (f for f in failed_results if _same_url(str(f.get("url") or ""), target)),
-                    None,
-                )
-                if failed_match:
-                    err = str(failed_match.get("error", ""))
-                    if any(term in err.lower() for term in ("blocked", "forbidden", "403")):
-                        raise self._error(
-                            "bot_blocked",
-                            f"target site blocked automated access: {err}",
-                            status=403,
-                        )
-                    raise self._error("fetch_failed", f"target fetch failed: {err}")
-                raise self._error("fetch_failed", "no successful extraction result") from None
-            # An explicit empty string is a valid (empty) document; a missing
-            # or non-string raw_content means the payload is malformed.
-            raw_content = match.get("raw_content")
-            if not isinstance(raw_content, str):
-                raise self._error("invalid_response", "malformed fetch response")
-            content = raw_content
-            truncated = False
-            if request.max_chars is not None and len(content) > request.max_chars:
-                content = content[: request.max_chars]
-                truncated = True
-            return FetchResponse(
-                provider=self.name,
-                document=FetchedDocument(
-                    url=request.url,
-                    content=content,
-                    fetched_at=datetime.now(UTC),
-                    metadata={"truncated": True} if truncated else {},
-                ),
-                usage=self._usage_event(response, UsageOperation.FETCH),
-                provider_metadata=self._provider_metadata(response, excluded={"results", "usage"}),
-            )
+            return self._fetch_response(request, response)
         except ProviderOperationError:
             raise
         except Exception:
             # A structurally malformed payload must not escape as a raw
             # AttributeError/KeyError/TypeError after the call succeeded.
             raise self._error("invalid_response", "malformed fetch response") from None
+
+    def _fetch_response(self, request: FetchRequest, response: dict[str, Any]) -> FetchResponse:
+        """Map the extract payload entry for the requested URL to the document."""
+
+        target = str(request.url)
+        match = _entry_for(response.get("results"), target)
+        if match is None:
+            raise self._extraction_failure(_entry_for(response.get("failed_results"), target))
+        # An explicit empty string is a valid (empty) document; a missing
+        # or non-string raw_content means the payload is malformed.
+        raw_content = match.get("raw_content")
+        if not isinstance(raw_content, str):
+            raise self._error("invalid_response", "malformed fetch response")
+        content, truncated = _truncated(raw_content, request.max_chars)
+        return FetchResponse(
+            provider=self.name,
+            document=FetchedDocument(
+                url=request.url,
+                content=content,
+                fetched_at=datetime.now(UTC),
+                metadata={"truncated": True} if truncated else {},
+            ),
+            usage=self._usage_event(response, UsageOperation.FETCH),
+            provider_metadata=self._provider_metadata(response, excluded={"results", "usage"}),
+        )
+
+    def _extraction_failure(self, failed: dict[str, Any] | None) -> ProviderOperationError:
+        """Classify why the requested URL has no extraction result."""
+
+        if failed is None:
+            return self._error("fetch_failed", "no successful extraction result")
+        reason = str(failed.get("error", ""))
+        if any(term in reason.lower() for term in _BLOCKED_TERMS):
+            return self._error(
+                "bot_blocked", f"target site blocked automated access: {reason}", status=403
+            )
+        return self._error("fetch_failed", f"target fetch failed: {reason}")
 
     async def _fetch_sdk(self, request: FetchRequest) -> dict[str, Any]:
         kwargs = self._fetch_kwargs(request)
@@ -1473,9 +1491,6 @@ class TavilyAdapter(ProviderAdapter):
         now = datetime.now(UTC)
         self._mark_terminal(now)
         cached = self._quota_cache
-        limit = cached.limit if cached is not None and cached.limit is not None else None
-        if limit is not None and limit <= 0:
-            limit = None
         metadata: dict[str, Any] = {
             "window": "monthly",
             "exhaustion": True,
@@ -1488,7 +1503,7 @@ class TavilyAdapter(ProviderAdapter):
             provider=self.name,
             source=QuotaSource.OBSERVED,
             remaining=Decimal("0"),
-            limit=limit,
+            limit=_positive_limit(cached),
             reset_at=self._terminal_reset_at,
             observed_at=now,
             unit_kind=UnitKind.CREDIT,
