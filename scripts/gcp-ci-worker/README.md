@@ -14,6 +14,7 @@ The autoscaler creates separate worker capacity for independent ready workflows.
 - `prepare-image.sh`: prepare the worker image.
 - `build-image.sh`: create the image and remove the temporary builder.
 - `test_worker.py`, `test_autoscaler.py`, `test_workers_config.py`: unit tests with mocked cloud operations.
+- `RUNBOOK.md`: this deployment's state and operating procedures.
 
 ## Prerequisites
 
@@ -25,7 +26,8 @@ The worker network must reach Headscale and the Woodpecker agent endpoint.
 Review the deployment constants in `worker.py` before installation on another host.
 These constants include the container configuration path, agent endpoint, and secret fallback path.
 Also review the defaults in the image scripts and the image-builder workflow.
-Keep deployment-specific values and operational records in a private runbook outside the repository.
+`RUNBOOK.md` records how these scripts are deployed for Polyweb's CI and how to operate them.
+Keep secrets out of both: they belong only in the private `.env`.
 
 ## Configuration
 
@@ -196,7 +198,7 @@ The autoscaler converts old profile keys to VM names and writes state through at
 For image startup checks, inspect `CI_WORKER_BOOTSTRAP_START` and `CI_WORKER_AGENT_STARTED` in the VM serial log.
 These markers use kernel uptime and exclude GCP allocation time.
 Measure allocation and agent connection time separately.
-Keep deployment-specific measurements and pipeline records in the private runbook.
+Record deployment-specific measurements and changes in `RUNBOOK.md`.
 
 To restore an earlier image, select another image family or deprecate the current family member.
 Worker startup requires a prepared image.

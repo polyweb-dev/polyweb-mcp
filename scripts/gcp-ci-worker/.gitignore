@@ -1,0 +1,9 @@
+# Private and runtime files of an installed worker directory. Secrets live only in .env.
+.env
+.env.*
+*.bak.*
+.autoscaler_state.json
+# Service account keys and other credentials (no JSON file is tracked here).
+*.json
+*.pem
+*.key
