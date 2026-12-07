@@ -75,7 +75,9 @@ The `document` object holds `url`, `content` (the page text), `title` (or null),
 
 ## Errors
 
-A failed call comes back as an MCP tool error whose text holds the message below. Invalid fields (a bad URL, `max_chars` of 0, an unknown field) give a validation error that names the field.
+A failed call comes back as an MCP tool error. Invalid fields (a bad URL, `max_chars` of 0, an unknown field) give a validation error that names the field.
+
+Access failures are checked before execution and their text holds the plain message below:
 
 | Message | Cause |
 | --- | --- |
@@ -83,10 +85,24 @@ A failed call comes back as an MCP tool error whose text holds the message below
 | `execution is not permitted` | The key lacks `fetch.execute`. |
 | `project is unavailable` | `project_id` is not the key's project. |
 | `project is archived` | The key's project is archived. |
-| `execution is temporarily unavailable` | Storage or the execution service is down. Retry later. |
-| `the execution request deadline expired before dispatch` | The call waited too long before it could start. Retry. |
 
-Provider failures such as a blocked target page also surface as tool errors. Over REST they carry structured fields, see [`POST /fetch`](/api/fetch/).
+Execution failures carry one JSON object in the error text, with the same keys whether the MCP server forwards to the API or runs the call itself:
+
+```json
+{"code": "rate_limited", "detail": "brave: rate_limited: local rate window has no capacity; vendor call skipped", "provider": "brave", "retryable": true, "retry_after_s": 12}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `code` | Stable category: `spend_exhausted`, `rate_limited`, `queue_saturated`, `queue_expired`, `authority_unavailable`, `execution_unavailable`, `not_permitted`, `authentication_required`, `request_rejected`, `invalid_response`, `provider_error` or `execution_failed`. |
+| `detail` | Human-readable reason. Never contains credentials or raw provider payloads. |
+| `provider` | Provider name when the server knows it, else `null`. A forwarded call does not know it yet. |
+| `retryable` | `true` when the same call may succeed later without changes. |
+| `retry_after_s` | Seconds to wait before retrying, when known, else `null`. |
+
+For example, `execution is temporarily unavailable` comes back with `code` `execution_unavailable` or `authority_unavailable` and `retryable` `true`, and `the execution request deadline expired before dispatch` comes back with `code` `queue_expired`.
+
+Provider failures such as a blocked target page use `code` `provider_error`. Over REST, see [`POST /fetch`](/api/fetch/).
 
 ## Next steps
 

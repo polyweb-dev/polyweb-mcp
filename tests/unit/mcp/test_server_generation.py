@@ -292,3 +292,49 @@ def test_forwarder_targets_the_authority_with_the_configured_timeout(
 
     assert mcp_server._execution_forwarder("http://api:8001", settings) is built
     forwarder_type.assert_called_once_with("http://api:8001", timeout_seconds=7.5)
+
+
+def test_trace_database_prefers_the_open_repository_then_an_explicit_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp_server, "resolve_database_path", lambda value: Path(f"/db/{value}"))
+    repository = MagicMock(spec=SQLiteRepository)
+    repository.database_path = Path("/open/polyweb.db")
+
+    assert mcp_server._trace_database(repository, "other.db") == Path("/open/polyweb.db")
+    assert mcp_server._trace_database(None, "other.db") == Path("/db/other.db")
+    # Neither: tracing stays a no-op rather than writing a default database.
+    assert mcp_server._trace_database(None, None) is None
+
+
+@pytest.mark.parametrize(
+    ("has_repository", "has_store", "host_locally", "hosts"),
+    [
+        (True, True, True, True),
+        (False, True, True, False),
+        (True, False, True, False),
+        (True, True, False, False),
+    ],
+)
+def test_local_execution_needs_repository_store_and_a_local_topology(
+    monkeypatch: pytest.MonkeyPatch,
+    has_repository: bool,
+    has_store: bool,
+    host_locally: bool,
+    hosts: bool,
+) -> None:
+    service = MagicMock(name="execution")
+    execution_type = MagicMock(return_value=service)
+    monkeypatch.setattr(mcp_server, "ExecutionService", execution_type)
+    repository = MagicMock(spec=SQLiteRepository) if has_repository else None
+    store = MagicMock(spec=EncryptedDbSecretStore) if has_store else None
+
+    built = mcp_server._local_execution(repository, store, host_locally=host_locally)
+
+    assert (built is service) is hosts
+    if hosts:
+        execution_type.assert_called_once_with(
+            repository=repository, secret_store=store, host_authority=True
+        )
+    else:
+        execution_type.assert_not_called()

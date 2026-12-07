@@ -52,6 +52,7 @@ from polyweb.infrastructure.observability import (
     use_observability,
 )
 from polyweb.infrastructure.observability_asgi import flush_traces
+from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.infrastructure.trace_payloads import (
     _annotate_root,
@@ -66,6 +67,7 @@ from polyweb.mcp.auth import (
     run_stdio_server,
     tool_credential,
 )
+from polyweb.mcp.tool_errors import deadline_expired_error, tool_error, unavailable_error
 from polyweb.models.contracts import (
     FetchRequest,
     FetchResponse,
@@ -79,12 +81,12 @@ from polyweb.models.observability import (
     TraceRootSpan,
 )
 from polyweb.models.projects import PermissionAction, ProjectContext, ProjectTracePolicy
+from polyweb.models.provider_limits import LimitDeniedError
 from polyweb.persistence.database_migrations import exit_if_database_reset_required
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services.api_keys import DEFAULT_USE_RECORDER
 from polyweb.services.execution import (
     ExecutionError,
-    ExecutionRequestInvalid,
     ExecutionService,
 )
 from polyweb.services.execution_forward import (
@@ -478,17 +480,65 @@ async def _detach_generation(state: _ServerState, *, owns_repository: bool) -> N
     await close_adapters(owned_routes or [], client)
 
 
-def _mapped_execution_error(error: ExecutionError | Exception) -> Exception:
-    """Map the execution service's planning failures onto tool errors."""
+def _monotonic_deadline(deadline_ms: int | None) -> float | None:
+    """Convert an epoch-millisecond deadline to a monotonic one, keeping a 1 ms floor."""
 
-    if isinstance(error, ExecutionStorageUnavailable):
-        logger.error("MCP execution storage unavailable: %s", type(error).__name__)
-        return RuntimeError("execution is temporarily unavailable")
-    if isinstance(error, ExecutionRequestInvalid):
-        return ValueError(error.detail)
-    if isinstance(error, ExecutionError):
-        return RuntimeError(error.detail)
-    return error
+    if deadline_ms is None:
+        return None
+    remaining = max(0.001, (deadline_ms - int(time.time() * 1000)) / 1000.0)
+    return time.monotonic() + remaining
+
+
+async def _forward_call(
+    forwarder: ExecutionForwarder,
+    request: SearchRequest | FetchRequest,
+    *,
+    operation: Literal["search", "fetch"],
+    credential: SecretStr | None,
+    context: ProjectContext,
+    observability: ObservabilityRuntime,
+    deadline_ms: int | None,
+) -> SearchResponse | FetchResponse:
+    """Send one call to the API-hosted authority with the caller's own credential."""
+
+    if credential is None:
+        raise McpAuthenticationError(MCP_AUTH_ERROR)
+    if deadline_ms is None:
+        deadline_ms = deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
+    forwarded: dict[str, Any] = {
+        "credential": credential,
+        "project_id": context.project_id,
+        "trace_id": observability.current_trace_id(),
+        "parent_span_id": observability.current_span_id(),
+        "deadline_ms": deadline_ms,
+    }
+    if operation == "search":
+        return await forwarder.search(cast(SearchRequest, request), **forwarded)
+    return await forwarder.fetch(cast(FetchRequest, request), **forwarded)
+
+
+async def _local_call(
+    execution: ExecutionService,
+    request: SearchRequest | FetchRequest,
+    *,
+    operation: Literal["search", "fetch"],
+    attribution: ExecutionAttribution,
+    context: ProjectContext,
+    deadline_ms: int | None,
+) -> SearchResponse | FetchResponse:
+    """Run one call on the in-process execution authority."""
+
+    deadline = _monotonic_deadline(deadline_ms)
+    if operation == "search":
+        return await execution.search(
+            cast(SearchRequest, request),
+            attribution=attribution,
+            context=context,
+            deadline=deadline,
+        )
+    return await execution.fetch(
+        cast(FetchRequest, request), attribution=attribution, context=context, deadline=deadline
+    )
 
 
 async def _tool_body(
@@ -511,82 +561,56 @@ async def _tool_body(
     When a forwarding target is configured, the call goes to the API-hosted
     authority with the original credential, the admission deadline established
     before scope resolution, and the trace id of this tool call; this process
-    never opens a provider call for it.
+    never opens a provider call for it. An execution failure reaches the client
+    as one structured, caller-safe tool error (:mod:`polyweb.mcp.tool_errors`).
     """
 
     forwarder = state["forwarder"]
     execution = state["execution"]
     if forwarder is None and execution is None:
         logger.error("MCP execution unavailable: no forwarder or local execution backend")
-        raise RuntimeError("execution is temporarily unavailable")
+        raise unavailable_error()
     observability = state["observability"]
     response: SearchResponse | FetchResponse
-    async with _tool_root(
-        observability,
-        root_name,
-        _mcp_root_attributes(request),
-        attribution=attribution,
-        trace_policy=trace_policy,
-    ):
-        try:
+    try:
+        # The root span records the original failure (a provider failure keeps
+        # its provider code as error.type); the client gets its projection.
+        async with _tool_root(
+            observability,
+            root_name,
+            _mcp_root_attributes(request),
+            attribution=attribution,
+            trace_policy=trace_policy,
+        ):
             if forwarder is not None:
-                if credential is None:
-                    raise McpAuthenticationError(MCP_AUTH_ERROR)
-                if deadline_ms is None:
-                    deadline_ms = deadline_from_timeout(
-                        get_settings().execution_forward_timeout_seconds
-                    )
-                trace_id = observability.current_trace_id()
-                parent_span_id = observability.current_span_id()
-                if operation == "search":
-                    response = await forwarder.search(
-                        cast(SearchRequest, request),
-                        credential=credential,
-                        project_id=context.project_id,
-                        trace_id=trace_id,
-                        parent_span_id=parent_span_id,
-                        deadline_ms=deadline_ms,
-                    )
-                else:
-                    response = await forwarder.fetch(
-                        cast(FetchRequest, request),
-                        credential=credential,
-                        project_id=context.project_id,
-                        trace_id=trace_id,
-                        parent_span_id=parent_span_id,
-                        deadline_ms=deadline_ms,
-                    )
-            else:
-                remaining = (
-                    None
-                    if deadline_ms is None
-                    else max(0.001, (deadline_ms - int(time.time() * 1000)) / 1000.0)
+                response = await _forward_call(
+                    forwarder,
+                    request,
+                    operation=operation,
+                    credential=credential,
+                    context=context,
+                    observability=observability,
+                    deadline_ms=deadline_ms,
                 )
-                deadline = None if remaining is None else time.monotonic() + remaining
-                if operation == "search":
-                    response = await execution.search(  # ty: ignore[missing-union-attribute]
-                        cast(SearchRequest, request),
-                        attribution=attribution,
-                        context=context,
-                        deadline=deadline,
-                    )
-                else:
-                    response = await execution.fetch(  # ty: ignore[missing-union-attribute]
-                        cast(FetchRequest, request),
-                        attribution=attribution,
-                        context=context,
-                        deadline=deadline,
-                    )
-        except ExecutionForwardError as error:
-            logger.warning(
-                "MCP execution forward failed: category=%s cause=%s",
-                error.category,
-                type(error.__cause__).__name__ if error.__cause__ else None,
-            )
-            raise RuntimeError(str(error)) from error
-        except ExecutionError as error:
-            raise _mapped_execution_error(error) from error
-        _annotate_root(observability, request, response)
+            else:
+                response = await _local_call(
+                    cast(ExecutionService, execution),
+                    request,
+                    operation=operation,
+                    attribution=attribution,
+                    context=context,
+                    deadline_ms=deadline_ms,
+                )
+            _annotate_root(observability, request, response)
+    except ExecutionForwardError as error:
+        logger.warning(
+            "MCP execution forward failed: category=%s cause=%s",
+            error.category,
+            type(error.__cause__).__name__ if error.__cause__ else None,
+        )
+        raise tool_error(error) from error
+    except (ExecutionError, LimitDeniedError, ProviderOperationError) as error:
+        raise tool_error(error) from error
     return response.model_dump(mode="json")
 
 
@@ -650,7 +674,7 @@ def _register_tools(
                     request, PermissionAction.SEARCH_EXECUTE, ctx
                 )
         except TimeoutError as error:
-            raise RuntimeError("the execution request deadline expired before dispatch") from error
+            raise deadline_expired_error() from error
         return await _tool_body(
             state,
             request,
@@ -683,7 +707,7 @@ def _register_tools(
                     request, PermissionAction.FETCH_EXECUTE, ctx
                 )
         except TimeoutError as error:
-            raise RuntimeError("the execution request deadline expired before dispatch") from error
+            raise deadline_expired_error() from error
         return await _tool_body(
             state,
             request,
