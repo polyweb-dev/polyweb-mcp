@@ -321,10 +321,12 @@ class ArtifactTests(unittest.TestCase):
         return self.run_wrapper(
             directory,
             command,
-            CI="woodpecker",
-            CI_MACHINE="",
-            CI_GCP_METADATA_ADDRESS=f"127.0.0.1/{server.server_port}",
-            **env,
+            **{
+                "CI": "woodpecker",
+                "CI_MACHINE": "",
+                "CI_GCP_METADATA_ADDRESS": f"127.0.0.1/{server.server_port}",
+                **env,
+            },
         )
 
     def assert_vm_limit(self, metrics: dict[str, object], lifetime_min: int) -> None:
@@ -359,6 +361,20 @@ class ArtifactTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertNotIn(b"exceeds the fixed cap", result.stderr)
             metrics = json.loads((Path(directory) / "metrics" / "step.json").read_text())
+            self.assertEqual(metrics["job_limit_minutes"], 120)
+            self.assert_vm_limit(metrics, 120)
+
+    def test_log_wrapper_reads_the_vm_lifetime_when_woodpecker_names_the_machine(self) -> None:
+        # Woodpecker sets CI_MACHINE when the step runs (pipeline 443's step had the VM
+        # name, an empty machine type and the 60-minute default on a 120-minute VM).
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_on_metadata_server(
+                directory, "true", b"120", CI_MACHINE="gcp-spot-mutation-123"
+            )
+            self.assertEqual(result.returncode, 0)
+            metrics = json.loads((Path(directory) / "metrics" / "step.json").read_text())
+            self.assertEqual(metrics["machine"], "gcp-spot-mutation-123")
+            self.assertEqual(metrics["machine_type"], "n2-highcpu-64")
             self.assertEqual(metrics["job_limit_minutes"], 120)
             self.assert_vm_limit(metrics, 120)
 

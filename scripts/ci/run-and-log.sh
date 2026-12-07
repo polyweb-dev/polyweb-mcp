@@ -38,8 +38,11 @@ if [[ -n "${CI_STEP_TIMEOUT_SECONDS:-}" ]]; then
   fi
 fi
 # Worker names come from scripts/gcp-ci-worker; /proc/uptime is the VM's.
-# Woodpecker leaves CI_MACHINE empty (it is filled in before an agent is
-# chosen), so in CI ask the GCP metadata server, in plain bash for any image.
+# Woodpecker sets CI_MACHINE to the agent's hostname (the VM name on a GCP
+# worker) when the step runs, though it is empty when the pipeline is compiled.
+# Without it, in CI, ask the GCP metadata server for the name. On a GCP worker
+# the metadata server also gives the machine type and the VM's lifetime; the
+# requests are plain bash, so they work in any image.
 gcp_metadata() {
   CI_GCP_METADATA_ADDRESS=${CI_GCP_METADATA_ADDRESS:-} METADATA_PATH=$1 timeout 2 bash -c '
     exec 3<>"/dev/tcp/${CI_GCP_METADATA_ADDRESS:-169.254.169.254/80}" || exit 1
@@ -51,14 +54,18 @@ machine_type=
 job_limit_min=$DEFAULT_JOB_LIMIT_MINUTES
 if [[ -z "$machine" && -n "${CI:-}" ]]; then
   machine=$(gcp_metadata name)
-  if [[ -n "$machine" ]]; then
-    machine_type=$(gcp_metadata machine-type)
-    machine_type=${machine_type##*/}
-    # Missing on VMs created before lifetimes were per profile: those live 60 minutes.
-    lifetime=$(gcp_metadata attributes/ci-lifetime-minutes)
-    if [[ "$lifetime" =~ ^[0-9]{1,3}$ ]] && (( 10#$lifetime >= 1 && 10#$lifetime <= MAX_JOB_LIMIT_MINUTES )); then
-      job_limit_min=$(( 10#$lifetime ))
-    fi
+fi
+case "$machine" in
+  gcp-spot-* | gcp-worker-*) on_gcp_worker=true ;;
+  *) on_gcp_worker=false ;;
+esac
+if [[ "$on_gcp_worker" == true && -n "${CI:-}" ]]; then
+  machine_type=$(gcp_metadata machine-type)
+  machine_type=${machine_type##*/}
+  # Missing on VMs created before lifetimes were per profile: those live 60 minutes.
+  lifetime=$(gcp_metadata attributes/ci-lifetime-minutes)
+  if [[ "$lifetime" =~ ^[0-9]{1,3}$ ]] && (( 10#$lifetime >= 1 && 10#$lifetime <= MAX_JOB_LIMIT_MINUTES )); then
+    job_limit_min=$(( 10#$lifetime ))
   fi
 fi
 step_cap_s=$(( job_limit_min * 60 - CI_STEP_LIMIT_MARGIN_SECONDS ))
@@ -74,10 +81,8 @@ if [[ -n "${CI_STEP_TIMEOUT_SECONDS:-}" ]]; then
     limit_reason="CI_STEP_TIMEOUT_SECONDS=${CI_STEP_TIMEOUT_SECONDS}"
   fi
 fi
-case "$machine" in
-  gcp-spot-* | gcp-worker-*) vm_lifetime_s=$(( job_limit_min * 60 )) ;;
-  *) vm_lifetime_s= ;;
-esac
+vm_lifetime_s=
+if [[ "$on_gcp_worker" == true ]]; then vm_lifetime_s=$(( job_limit_min * 60 )); fi
 if [[ -n "$vm_lifetime_s" && -r /proc/uptime ]]; then
   uptime_s=$(cut -d. -f1 /proc/uptime)
   vm_left_s=$(( vm_lifetime_s - uptime_s - VM_DEADLINE_MARGIN_SECONDS ))
