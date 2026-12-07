@@ -273,3 +273,22 @@ async def test_failure_before_execution_closes_the_client_and_builds_no_executio
     generation.repository.close.assert_awaited_once()
     assert state["client"] is None
     assert state["repository"] is None
+
+
+@pytest.mark.parametrize("authority", [None, ""])
+def test_no_forwarder_without_an_authority_url(authority: str | None) -> None:
+    assert mcp_server._execution_forwarder(authority, mcp_server.get_settings()) is None
+
+
+def test_forwarder_targets_the_authority_with_the_configured_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built = MagicMock(name="forwarder")
+    forwarder_type = MagicMock(return_value=built)
+    monkeypatch.setattr(mcp_server, "ExecutionForwarder", forwarder_type)
+    settings = mcp_server.get_settings().model_copy(
+        update={"execution_forward_timeout_seconds": 7.5}
+    )
+
+    assert mcp_server._execution_forwarder("http://api:8001", settings) is built
+    forwarder_type.assert_called_once_with("http://api:8001", timeout_seconds=7.5)

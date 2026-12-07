@@ -309,6 +309,83 @@ def _encrypted_store(repository: SQLiteRepository) -> EncryptedDbSecretStore:
     )
 
 
+def _hosts_standalone_execution(settings: Settings, database: str | Path | None) -> bool:
+    """Whether an owned generation hosts the execution authority in process.
+
+    A configured authority URL always forwards. Without one, only an explicit
+    standalone deployment or an explicitly supplied database hosts locally.
+    """
+
+    if settings.execution_authority_url is not None:
+        return False
+    return settings.execution_mcp_standalone or database is not None
+
+
+async def _open_generation(
+    state: _ServerState,
+    client: httpx.AsyncClient,
+    *,
+    database: str | Path | None,
+    owns_repository: bool,
+) -> None:
+    """Open the repository, limit services, execution and trace runtime into ``state``."""
+
+    if owns_repository:
+        state["repository"] = await SQLiteRepository.open(resolve_database_path(database))
+    repository = state["repository"]
+    if isinstance(repository, SQLiteRepository):
+        state["secret_store"] = _encrypted_store(repository)
+        await initialize_provider_configs(repository)
+    store = state["secret_store"]
+    await _start_limits_generation(state, [])
+    settings = get_settings()
+    if (
+        isinstance(repository, SQLiteRepository)
+        and isinstance(store, EncryptedDbSecretStore)
+        and _hosts_standalone_execution(settings, database)
+    ):
+        state["execution"] = ExecutionService(
+            repository=repository,
+            secret_store=store,
+            client=client,
+            limits=state["limits"],
+        )
+    # The trace runtime belongs to this generation, so it is built only after
+    # the repository that owns the trace table is open and migrated.
+    state["observability"] = build_observability(
+        settings, database=_trace_database(state["repository"], database)
+    )
+
+
+async def _discard_failed_generation(
+    state: _ServerState,
+    client: httpx.AsyncClient,
+    owned_routes: list[ProviderAdapter],
+    *,
+    owns_repository: bool,
+) -> None:
+    """Release everything a failed build opened, so no partial generation leaks.
+
+    A failed enter never increments: the execution and limit services stop,
+    the freshly built client and adapters close, and a repository this build
+    opened is closed so the next enter opens a fresh one. A borrowed
+    repository stays open for its owner.
+    """
+
+    execution = state["execution"]
+    state["execution"] = None
+    if execution is not None:
+        await execution.aclose()
+    await _stop_limits_generation(state)
+    await close_adapters(owned_routes, client)
+    owned_repo = state["repository"] if owns_repository else None
+    if isinstance(owned_repo, SQLiteRepository):
+        state["repository"] = None
+        state["secret_store"] = None
+        clear_config_cache(owned_repo)
+        await owned_repo.close()
+
+
 async def _build_generation(
     state: _ServerState,
     *,
@@ -326,48 +403,11 @@ async def _build_generation(
     client = create_async_client()
     owned_routes: list[ProviderAdapter] = []
     try:
-        if owns_repository:
-            state["repository"] = await SQLiteRepository.open(resolve_database_path(database))
-        repository = state["repository"]
-        if isinstance(repository, SQLiteRepository):
-            state["secret_store"] = _encrypted_store(repository)
-            await initialize_provider_configs(repository)
-        store = state["secret_store"]
-        await _start_limits_generation(state, owned_routes)
-        if (
-            isinstance(repository, SQLiteRepository)
-            and isinstance(store, EncryptedDbSecretStore)
-            and get_settings().execution_authority_url is None
-            and (get_settings().execution_mcp_standalone or database is not None)
-        ):
-            state["execution"] = ExecutionService(
-                repository=repository,
-                secret_store=store,
-                client=client,
-                limits=state["limits"],
-            )
-        # The trace runtime belongs to this generation, so it is built only after
-        # the repository that owns the trace table is open and migrated.
-        state["observability"] = build_observability(
-            get_settings(), database=_trace_database(state["repository"], database)
-        )
+        await _open_generation(state, client, database=database, owns_repository=owns_repository)
     except BaseException:
-        # A failed enter never increments: stop the limit services, then close
-        # the freshly built client and adapters so a failed open cannot leak a
-        # partial generation.
-        execution = state["execution"]
-        state["execution"] = None
-        if execution is not None:
-            await execution.aclose()
-        await _stop_limits_generation(state)
-        await close_adapters(owned_routes, client)
-        owned_repo = state["repository"] if owns_repository else None
-        if isinstance(owned_repo, SQLiteRepository):
-            # The next enter opens a fresh repository; this one must not leak.
-            state["repository"] = None
-            state["secret_store"] = None
-            clear_config_cache(owned_repo)
-            await owned_repo.close()
+        await _discard_failed_generation(
+            state, client, owned_routes, owns_repository=owns_repository
+        )
         raise
     state["client"] = client
     state["routes"] = owned_routes
@@ -791,12 +831,8 @@ class _SessionLifecycle:
         else:
             await _start_injected_limits(state, self._routes or [])
         if state["forwarder"] is None:
-            authority_url = get_settings().execution_authority_url
-            if authority_url:
-                state["forwarder"] = ExecutionForwarder(
-                    authority_url,
-                    timeout_seconds=get_settings().execution_forward_timeout_seconds,
-                )
+            settings = get_settings()
+            state["forwarder"] = _execution_forwarder(settings.execution_authority_url, settings)
 
     async def _exit(self) -> None:
         state = self._state
