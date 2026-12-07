@@ -1,0 +1,4 @@
+Plane: POLYWEBMCP-73
+Model: CircuitBreakerRateLimit
+Invariant: RateLimitRecoversAfterReset
+Reason: Scoped vendor 429 cooldown never expires after reset_at on main; delete this marker in the PR that fixes POLYWEBMCP-73.

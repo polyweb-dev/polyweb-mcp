@@ -216,6 +216,11 @@ class ArtifactTests(unittest.TestCase):
             self.skipTest("GNU stdbuf is not available")
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "command.log"
+            clean_env = {
+                key: value
+                for key, value in os.environ.items()
+                if key not in {"CI", "CI_MACHINE", "CI_GCP_METADATA_ADDRESS"}
+            }
             result = subprocess.run(
                 [
                     "bash",
@@ -227,7 +232,7 @@ class ArtifactTests(unittest.TestCase):
                 ],
                 capture_output=True,
                 check=False,
-                env={**os.environ, "CI_METRICS_DIR": str(Path(directory) / "metrics")},
+                env={**clean_env, "CI_METRICS_DIR": str(Path(directory) / "metrics")},
             )
             self.assertEqual(result.returncode, 7)
             self.assertEqual(result.stdout, b"first\nsecond\n")
@@ -240,6 +245,11 @@ class ArtifactTests(unittest.TestCase):
     def run_wrapper(
         self, directory: str, command: str, **env: str
     ) -> subprocess.CompletedProcess[bytes]:
+        base_env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in {"CI", "CI_MACHINE", "CI_GCP_METADATA_ADDRESS"}
+        }
         return subprocess.run(
             [
                 "bash",
@@ -249,7 +259,7 @@ class ArtifactTests(unittest.TestCase):
             ],
             capture_output=True,
             check=False,
-            env={**os.environ, "CI_METRICS_DIR": str(Path(directory) / "metrics"), **env},
+            env={**base_env, "CI_METRICS_DIR": str(Path(directory) / "metrics"), **env},
         )
 
     def test_log_wrapper_stops_a_stalled_step_with_a_clear_time_limit_error(self) -> None:

@@ -11,6 +11,7 @@ disable_warnings = ["no-data-collected", "module-not-imported", "module-not-meas
 [tool.coverage.paths]
 provider_mock = [
     "polyweb-provider-mock/src/polyweb_provider_mock",
+    "src/polyweb_provider_mock",
     "*/polyweb-provider-mock/src/polyweb_provider_mock",
     "*/site-packages/polyweb_provider_mock",
 ]

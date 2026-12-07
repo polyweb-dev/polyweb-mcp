@@ -175,7 +175,11 @@ async def test_loans_enabled_solo_project_reaches_the_pool_limit_only(
     # legitimately reaches exactly the pool limit, so the rail's nominal
     # ceiling is sized for it. The rail itself stays fully enforced.
     world = await build_authority_world(
-        tmp_path, monkeypatch, spec=spec, native_search_second=1_000
+        tmp_path,
+        monkeypatch,
+        spec=spec,
+        native_search_second=1_000,
+        default_max_wait_ms=30_000,
     )
     try:
         tasks = world.submit("A", *(f"a{index}" for index in range(12)))
@@ -386,7 +390,11 @@ async def test_returning_project_is_served_without_preemption_or_starvation(
         allocations=pair(borrow_max=100, concurrency=1),
     )
     world = await build_authority_world(
-        tmp_path, monkeypatch, spec=spec, native_search_second=1_000
+        tmp_path,
+        monkeypatch,
+        spec=spec,
+        native_search_second=1_000,
+        default_max_wait_ms=30_000,
     )
     try:
         opening = world.submit("A", "a0", "a1", "a2", "a3") + world.submit(

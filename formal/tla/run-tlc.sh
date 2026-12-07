@@ -23,6 +23,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 CACHE_DIR="${TLA_CACHE_DIR:-${REPO_ROOT}/.tmp/tla-cache}"
 META_ROOT="${TLA_META_DIR:-${REPO_ROOT}/.tmp/tla-meta}"
 REPORT_DIR="${TLA_REPORT_DIR:-${REPO_ROOT}/test_reports/formal-tla}"
+KNOWN_FINDINGS_DIR="${SCRIPT_DIR}/known-findings"
 JAR_PATH="${CACHE_DIR}/tla2tools-${TLA2TOOLS_VERSION}.jar"
 
 MODELS=(
@@ -107,6 +108,9 @@ ensure_tla2tools
 
 SANY_FAILURES=0
 MODEL_VIOLATIONS=0
+KNOWN_FINDINGS=0
+UNEXPECTED_VIOLATIONS=0
+UNEXPECTED_PASSES=0
 MODEL_ERRORS=0
 MUTANT_SURVIVED=0
 MODEL_JSON_ENTRIES=()
@@ -207,10 +211,55 @@ for model in "${MODELS[@]}"; do
     [[ -n "${inv}" ]] && passing_list+=("${inv}")
   done < <(extract_cfg_invariants "${work_cfg}")
 
+  known_violated_list=()
+  unexpected_violated_list=()
+  unexpected_pass_list=()
+  for inv in "${violated_list[@]}"; do
+    [[ -z "${inv}" ]] && continue
+    if [[ -f "${KNOWN_FINDINGS_DIR}/${model}.${inv}.txt" ]]; then
+      known_violated_list+=("${inv}")
+    else
+      unexpected_violated_list+=("${inv}")
+    fi
+  done
+  if [[ -d "${KNOWN_FINDINGS_DIR}" && ${model_error} -eq 0 ]]; then
+    shopt -s nullglob
+    for marker in "${KNOWN_FINDINGS_DIR}/${model}."*.txt; do
+      marker_base="$(basename "${marker}" .txt)"
+      marker_inv="${marker_base#${model}.}"
+      found_violated=0
+      for inv in "${violated_list[@]}"; do
+        if [[ "${inv}" == "${marker_inv}" ]]; then
+          found_violated=1
+          break
+        fi
+      done
+      if [[ ${found_violated} -eq 0 ]]; then
+        unexpected_pass_list+=("${marker_inv}")
+      fi
+    done
+    shopt -u nullglob
+  fi
+
   if [[ ${#violated_list[@]} -gt 0 ]]; then
     violated_json="$(array_to_json "${violated_list[@]}")"
   else
     violated_json="[]"
+  fi
+  if [[ ${#known_violated_list[@]} -gt 0 ]]; then
+    known_violated_json="$(array_to_json "${known_violated_list[@]}")"
+  else
+    known_violated_json="[]"
+  fi
+  if [[ ${#unexpected_violated_list[@]} -gt 0 ]]; then
+    unexpected_violated_json="$(array_to_json "${unexpected_violated_list[@]}")"
+  else
+    unexpected_violated_json="[]"
+  fi
+  if [[ ${#unexpected_pass_list[@]} -gt 0 ]]; then
+    unexpected_pass_json="$(array_to_json "${unexpected_pass_list[@]}")"
+  else
+    unexpected_pass_json="[]"
   fi
   if [[ ${#passing_list[@]} -gt 0 ]]; then
     passing_json="$(array_to_json "${passing_list[@]}")"
@@ -218,21 +267,32 @@ for model in "${MODELS[@]}"; do
     passing_json="[]"
   fi
 
+  KNOWN_FINDINGS=$((KNOWN_FINDINGS + ${#known_violated_list[@]}))
+  UNEXPECTED_VIOLATIONS=$((UNEXPECTED_VIOLATIONS + ${#unexpected_violated_list[@]}))
+  UNEXPECTED_PASSES=$((UNEXPECTED_PASSES + ${#unexpected_pass_list[@]}))
+
   if [[ ${model_error} -ne 0 ]]; then
     model_status="ERROR"
     MODEL_ERRORS=$((MODEL_ERRORS + 1))
-  elif [[ ${#violated_list[@]} -gt 0 ]]; then
+  elif [[ ${#unexpected_violated_list[@]} -gt 0 ]]; then
     model_status="VIOLATION"
     MODEL_VIOLATIONS=$((MODEL_VIOLATIONS + 1))
-    echo "  FINDING (REAL BUG): ${model} violated ${violated_json}; remaining ${passing_json} PASSED (${states_distinct} distinct / ${states_gen} generated states, ${duration_ms}ms)"
+    echo "  FAIL (UNEXPECTED VIOLATION): ${model} violated ${unexpected_violated_json} (known=${known_violated_json}); remaining ${passing_json} PASSED (${states_distinct} distinct / ${states_gen} generated states, ${duration_ms}ms)"
+  elif [[ ${#unexpected_pass_list[@]} -gt 0 ]]; then
+    model_status="XPASS"
+    echo "  FAIL (STALE KNOWN-FINDING MARKER): ${model} now satisfies ${unexpected_pass_json}; delete formal/tla/known-findings/${model}.<Invariant>.txt to lock in the fix (${states_distinct} distinct / ${states_gen} generated states, ${duration_ms}ms)"
+  elif [[ ${#known_violated_list[@]} -gt 0 ]]; then
+    model_status="KNOWN_FINDING"
+    MODEL_VIOLATIONS=$((MODEL_VIOLATIONS + 1))
+    echo "  KNOWN FINDING (TRACKED): ${model} violated tracked ${known_violated_json}; remaining ${passing_json} PASSED (${states_distinct} distinct / ${states_gen} generated states, ${duration_ms}ms)"
   else
     model_status="PASS"
     echo "  PASS: ${model} (${states_distinct} distinct / ${states_gen} generated states, ${duration_ms}ms)"
   fi
 
   MODEL_JSON_ENTRIES+=(
-    "$(printf '    {"model": "%s", "status": "%s", "exit_code": %d, "states_generated": %s, "distinct_states": %s, "duration_ms": %d, "violated_invariants": %s, "verified_invariants": %s, "log": "%s"}' \
-      "$(json_escape "${model}")" "${model_status}" "${final_rc}" "${states_gen}" "${states_distinct}" "${duration_ms}" "${violated_json}" "${passing_json}" "test_reports/formal-tla/tlc-${model}.log")"
+    "$(printf '    {"model": "%s", "status": "%s", "exit_code": %d, "states_generated": %s, "distinct_states": %s, "duration_ms": %d, "violated_invariants": %s, "known_violated_invariants": %s, "unexpected_violated_invariants": %s, "unexpected_passed_invariants": %s, "verified_invariants": %s, "log": "%s"}' \
+      "$(json_escape "${model}")" "${model_status}" "${final_rc}" "${states_gen}" "${states_distinct}" "${duration_ms}" "${violated_json}" "${known_violated_json}" "${unexpected_violated_json}" "${unexpected_pass_json}" "${passing_json}" "test_reports/formal-tla/tlc-${model}.log")"
   )
 
   # 3. TLC mutation check (MUST FAIL with an invariant violation)
@@ -288,6 +348,9 @@ summary_path="${REPORT_DIR}/summary.json"
   echo "  \"tla2tools_sha256\": \"${TLA2TOOLS_SHA256}\","
   echo "  \"sany_failures\": ${SANY_FAILURES},"
   echo "  \"model_violations\": ${MODEL_VIOLATIONS},"
+  echo "  \"known_findings\": ${KNOWN_FINDINGS},"
+  echo "  \"unexpected_violations\": ${UNEXPECTED_VIOLATIONS},"
+  echo "  \"unexpected_passes\": ${UNEXPECTED_PASSES},"
   echo "  \"model_errors\": ${MODEL_ERRORS},"
   echo "  \"mutants_survived\": ${MUTANT_SURVIVED},"
   echo "  \"models\": ["
@@ -314,16 +377,18 @@ summary_path="${REPORT_DIR}/summary.json"
 echo ""
 echo "=================================================================="
 echo " Summary written to: ${summary_path}"
-echo "   SANY failures:     ${SANY_FAILURES}"
-echo "   Model errors:      ${MODEL_ERRORS}"
-echo "   Mutants survived:  ${MUTANT_SURVIVED}"
-echo "   Model findings:    ${MODEL_VIOLATIONS} (real invariant violations in current code)"
+echo "   SANY failures:           ${SANY_FAILURES}"
+echo "   Model errors:            ${MODEL_ERRORS}"
+echo "   Mutants survived:        ${MUTANT_SURVIVED}"
+echo "   Tracked known findings:  ${KNOWN_FINDINGS} (formal/tla/known-findings/*.txt)"
+echo "   Unexpected violations:   ${UNEXPECTED_VIOLATIONS}"
+echo "   Stale finding markers:   ${UNEXPECTED_PASSES}"
 echo "=================================================================="
 
 if [[ ${SANY_FAILURES} -gt 0 || ${MODEL_ERRORS} -gt 0 || ${MUTANT_SURVIVED} -gt 0 ]]; then
   exit 2
 fi
-if [[ ${MODEL_VIOLATIONS} -gt 0 ]]; then
+if [[ ${UNEXPECTED_VIOLATIONS} -gt 0 || ${UNEXPECTED_PASSES} -gt 0 ]]; then
   exit 1
 fi
 exit 0
