@@ -874,6 +874,96 @@ async def test_fetch_empty_string_raw_content_is_accepted() -> None:
     assert response.document.metadata == {}
 
 
+async def _fetch_error(payload: object) -> ProviderOperationError:
+    sdk = _FakeSDK()
+    sdk.extract_response = payload
+    with pytest.raises(ProviderOperationError) as excinfo:
+        await make_adapter(sdk=sdk).fetch(
+            FetchRequest(
+                project_id="00000000-0000-4000-8000-0000000000aa", url="https://example.com/doc"
+            )
+        )
+    return excinfo.value
+
+
+@pytest.mark.parametrize("reason", ["Blocked by robots.txt", "FORBIDDEN", "HTTP 403 from origin"])
+async def test_fetch_failed_result_naming_a_block_is_bot_blocked(reason: str) -> None:
+    error = (
+        await _fetch_error(
+            {
+                "results": [],
+                "failed_results": [{"url": "HTTPS://EXAMPLE.COM/doc", "error": reason}],
+            }
+        )
+    ).error
+
+    assert (error.code, error.status_code, error.retryable) == ("bot_blocked", 403, False)
+    assert error.message == f"target site blocked automated access: {reason}"
+
+
+@pytest.mark.parametrize(
+    ("failed", "message"),
+    [
+        ({"url": "https://example.com/doc", "error": "timeout"}, "target fetch failed: timeout"),
+        ({"url": "https://example.com/doc"}, "target fetch failed:"),
+        (
+            {"url": "https://other.example/doc", "error": "Blocked"},
+            "no successful extraction result",
+        ),
+        ({"error": "Blocked"}, "no successful extraction result"),
+    ],
+    ids=["other-reason", "no-reason", "other-url", "no-url"],
+)
+async def test_fetch_failed_result_without_a_block_is_fetch_failed(
+    failed: dict[str, object], message: str
+) -> None:
+    error = (await _fetch_error({"results": [], "failed_results": [failed]})).error
+
+    assert (error.code, error.status_code, error.retryable) == ("fetch_failed", None, False)
+    assert error.message == message
+
+
+async def test_fetch_success_result_wins_over_failed_result() -> None:
+    sdk = _FakeSDK()
+    sdk.extract_response = _extract_payload(
+        raw_content="ok",
+        failed_results=[{"url": "https://example.com/doc", "error": "Blocked"}],
+    )
+
+    response = await make_adapter(sdk=sdk).fetch(
+        FetchRequest(
+            project_id="00000000-0000-4000-8000-0000000000aa", url="https://example.com/doc"
+        )
+    )
+
+    assert response.document.content == "ok"
+
+
+async def test_fetch_content_exactly_at_max_chars_is_not_truncated() -> None:
+    sdk = _FakeSDK()
+    sdk.extract_response = _extract_payload(raw_content="x" * 100)
+
+    response = await make_adapter(sdk=sdk).fetch(
+        FetchRequest(
+            project_id="00000000-0000-4000-8000-0000000000aa",
+            url="https://example.com/doc",
+            max_chars=100,
+        )
+    )
+
+    assert response.document.content == "x" * 100
+    assert response.document.metadata == {}
+    assert response.document.fetched_at.tzinfo is not None
+    assert response.document.fetched_at.utcoffset() == timedelta(0)
+
+
+async def test_fetch_malformed_payload_error_names_the_fetch_response() -> None:
+    error = (await _fetch_error({"results": [{"url": "https://example.com/doc"}]})).error
+
+    assert (error.code, error.message) == ("invalid_response", "malformed fetch response")
+    assert (await _fetch_error(None)).error.message == "malformed fetch response"
+
+
 async def test_fetch_maps_observed_usage() -> None:
     sdk = _FakeSDK()
     sdk.extract_response = _extract_payload(usage={"credits": 0.4}, request_id="ext-9")
