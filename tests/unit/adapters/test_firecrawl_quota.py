@@ -21,6 +21,7 @@ from pydantic import SecretStr
 from polyweb.adapters import FirecrawlAdapter
 from polyweb.infrastructure.resilience import ProviderOperationError, ResilientRunner
 from polyweb.models.contracts import QuotaSource, UnitKind
+from polyweb.models.provider_limits import AuthMode, UsageSyncRequest
 
 _URL = "https://api.firecrawl.dev/v2/team/credit-usage"
 _KEY = SecretStr("fc-test")
@@ -131,7 +132,7 @@ async def test_quota_ignores_a_non_object_data_field_and_reads_the_top_level_bod
 
 @pytest.mark.parametrize(
     "value",
-    [None, "lots", True, float("nan"), float("inf"), [5], {"credits": 5}],
+    [None, "lots", True, float("nan"), float("inf"), float("-inf"), [5], {"credits": 5}],
 )
 async def test_quota_reports_an_unparseable_balance_as_unknown_not_zero(value: object) -> None:
     body = {"remainingCredits": value, "planCredits": value}
@@ -185,6 +186,45 @@ async def test_quota_reports_an_unreadable_billing_period_end_as_unknown(raw: ob
     assert snapshot is not None
     assert snapshot.reset_at is None
     assert snapshot.remaining == Decimal("1")
+
+
+@pytest.mark.parametrize("raw", [-25, -0.5])
+async def test_quota_reports_an_overdrawn_balance_as_exhausted_not_unknown(raw: object) -> None:
+    vendor = _Vendor(json={"data": {"remainingCredits": raw, "planCredits": 1000}})
+
+    snapshot = await _adapter(vendor).quota()
+
+    assert snapshot is not None
+    assert snapshot.remaining == Decimal("0")
+    assert snapshot.remaining_percent == Decimal("0")
+
+
+async def test_quota_keeps_the_balance_when_the_billing_period_end_is_out_of_range() -> None:
+    # Valid ISO text whose UTC conversion falls before datetime.min.
+    raw = "0001-01-01T00:00:00+01:00"
+    vendor = _Vendor(json={"data": {"remainingCredits": 40, "billingPeriodEnd": raw}})
+
+    snapshot = await _adapter(vendor).quota()
+
+    assert snapshot is not None
+    assert snapshot.remaining == Decimal("40")
+    assert snapshot.reset_at is None
+
+
+async def test_usage_snapshot_reads_the_same_overdraft_and_reset_rules_as_quota() -> None:
+    raw = "0001-01-01T00:00:00+01:00"
+    vendor = _Vendor(json={"data": {"remainingCredits": -3, "billingPeriodEnd": raw}})
+    sync = UsageSyncRequest(
+        provider="firecrawl",
+        auth_mode=AuthMode.KEYED,
+        observed_at=datetime(2026, 3, 10, tzinfo=UTC),
+    )
+
+    snapshot = await _adapter(vendor).usage_snapshot(sync)
+
+    assert snapshot is not None
+    assert snapshot.remaining == Decimal("0")
+    assert snapshot.reset_at is None
 
 
 # --- failure classification -----------------------------------------------------
