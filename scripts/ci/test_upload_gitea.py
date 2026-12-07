@@ -186,11 +186,25 @@ class ArtifactTests(unittest.TestCase):
                 config = yaml.safe_load((REPO / ".woodpecker" / f"{workflow}.yaml").read_text())
                 self.assertEqual(config["when"], [{"event": "manual"}])
                 steps = config["steps"]
-                *run_steps, upload = list(steps.values())
+                *run_steps, upload = list(steps.items())
+                upload = upload[1]
                 self.assertTrue(run_steps)
                 all_commands = []
-                for step in run_steps:
-                    self.assertNotIn("GITEA_UPLOAD_TOKEN", step.get("environment", {}))
+                for name, step in run_steps:
+                    secrets = [
+                        value
+                        for value in (step.get("environment") or {}).values()
+                        if isinstance(value, dict) and "from_secret" in value
+                    ]
+                    if name == "fetch-baseline":
+                        # The one secret-holding step before the tests: it runs only
+                        # fetch_baseline.py, never test code, in its own container.
+                        self.assertEqual(name, run_steps[0][0])
+                        commands = "\n".join(step["commands"])
+                        self.assertIn("python scripts/ci/fetch_baseline.py", commands)
+                        self.assertNotIn("run-and-log.sh", commands)
+                    else:
+                        self.assertEqual(secrets, [], f"{workflow} step {name} holds a secret")
                     self.assertNotIn("failure", step)
                     all_commands.extend(step["commands"])
                 self.assertIn(f"run-and-log.sh {log}", "\n".join(all_commands))

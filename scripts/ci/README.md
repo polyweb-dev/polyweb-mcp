@@ -204,6 +204,9 @@ Open <https://gitea.thiocyanate.dev/polyweb/-/packages> through the private netw
 Use a Gitea account with package read permission in the `polyweb` organization.
 Each workflow uses a package such as `polyweb-api-mutation`, `polyweb-ui-quality`, or `polyweb-ui-bdd`.
 Each version contains the pipeline number, rerun count, and a unique upload timestamp.
+A matrix workflow also names its variant (`CI_ARTIFACT_VARIANT`) before the timestamp, as in
+`pipeline-442-r0-rest-<timestamp>` for the `rest` shard of `ui-mutation`. `fetch_baseline.py`
+finds a shard's newest report that way, the baseline of an incremental Stryker run.
 Download `reports.zip`. Extract the ZIP to open its reports.
 
 The upload step also prints the package URL, download URL, size, and SHA256 checksum.

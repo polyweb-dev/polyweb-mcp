@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 // Writes polyweb-ui/stryker.shard.json: stryker.config.json with "mutate" narrowed
 // to one shard and the reports moved to coverage/stryker/<shard>/. Used by
-// .woodpecker/ui-mutation.yaml, whose matrix runs each shard as its own workflow
-// because all 23,945 UI mutants do not fit in the 60-minute CI job limit.
+// .woodpecker/ui-mutation.yaml, whose matrix runs each shard as its own workflow.
+//
+// Incremental mode is on: Stryker reads coverage/stryker/<shard>/incremental.json
+// (the shard's previous report, which scripts/ci/fetch_baseline.py downloads),
+// retests only mutants whose source or covering tests changed, and writes the
+// file again for the next run. Without the file it retests every mutant.
 //
 // Usage: node scripts/ci/stryker-shard.mjs <shard> [ui-dir]
 import fs from "node:fs"
@@ -32,6 +36,8 @@ export function shardConfig(config, shard) {
     mutate: [...globs, ...exclusions],
     htmlReporter: { ...config.htmlReporter, fileName: `coverage/stryker/${shard}/index.html` },
     jsonReporter: { ...config.jsonReporter, fileName: `coverage/stryker/${shard}/mutation.json` },
+    incremental: true,
+    incrementalFile: `coverage/stryker/${shard}/incremental.json`,
   }
 }
 
