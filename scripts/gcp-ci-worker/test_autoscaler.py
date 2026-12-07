@@ -8,6 +8,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import autoscaler
+import workers_config
+
+# The committed workers.toml drives profile routing and the CPU budget.
+autoscaler.apply_profiles(workers_config.load_settings())
 
 
 def task(size="standard", name=None, provider="gcp"):
@@ -115,6 +119,17 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.spawn.call_args.args[0], "small")
         self.manage({"pending": [task("small")]}, {"workers": {"vm": worker(profile="small")}})
         self.spawn.assert_called_once()
+
+    def test_worker_of_a_removed_profile_counts_at_the_largest_size(self):
+        # Editing workers.toml must not let a live VM slip out of the CPU budget.
+        state = {"workers": {"old": worker(name="old", profile="retired", last_busy=990)}}
+        self.manage({"running": [task(name="old")], "pending": [task()]}, state, max_cpus=64)
+        self.spawn.assert_not_called()
+
+    def test_invalid_settings_keep_the_previous_ones(self):
+        previous = workers_config.load_settings()
+        with patch.object(workers_config, "load_settings", side_effect=ValueError("bad")):
+            self.assertIs(autoscaler.load_settings(previous), previous)
 
     def test_every_size_label_maps_to_a_budgeted_profile(self):
         for size, profile in autoscaler.SIZE_PROFILES.items():

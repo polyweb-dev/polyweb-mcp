@@ -1,0 +1,86 @@
+# GCP Spot CI worker settings. Committed and reviewed like code; install it next
+# to worker.py and autoscaler.py (see README.md). Secrets stay in the private .env
+# there: WOODPECKER_API_TOKEN, WOODPECKER_AGENT_SECRET, GCP_SERVICE_ACCOUNT_KEY.
+# The autoscaler rereads this file on every poll; worker.py on every command.
+
+[gcp]
+project = "polyweb-513423"
+image_project = "polyweb-513423"
+# Built by build-image.sh: 20 GB, Tailscale 1.106.4 to match the tailnet endpoint.
+# Before switching families, check CI_IMAGE_TAILSCALE_VERSION in the build output.
+image_family = "woodpecker-ci-worker-ts11064-20gb"
+# At least the image size. Workers use 5-9 GB at job start and write up to ~3 GB.
+boot_disk_size = "20GB"
+
+[woodpecker]
+server_url = "http://127.0.0.1:8000"
+
+[autoscaler]
+poll_interval_seconds = 10
+# Idle period before a worker VM is drained and deleted.
+idle_timeout_seconds = 120
+# A worker whose agent never takes work is replaced after this.
+worker_startup_timeout_seconds = 300
+# max_total_cpus is the binding limit: 64 is the project-wide GCP vCPU quota.
+# 16 workers (64 / 4 vCPUs) never binds before it. Past the 8 in-use external IPs a
+# region allows, worker.py falls back to the next candidate region.
+max_workers = 16
+max_total_cpus = 64
+
+# Profiles. A workflow's `size` label selects the profile with that size_label.
+# Every candidate machine must have the profile's vcpus (checked on load). Candidates
+# are machine@region, tried in order, every zone of a region before the next.
+# Regions are fixed: Toronto, then Las Vegas, then Delhi, chosen for Spot price,
+# availability and preemption rate. Sizes come from the run-and-log.sh step metrics
+# (POLYWEBMCP-69): each workflow gets the smallest machine with no wall-time loss.
+
+# Serial suites, ~1 busy core, < 1.2 GiB: api-bdd, api-live.
+[profiles.small]
+size_label = "small"
+vcpus = 4
+candidates = [
+  "n2-highcpu-4@northamerica-northeast2",
+  "e2-highcpu-4@us-west4",
+  "n2-highcpu-4@asia-south2",
+]
+
+# 2-5 busy cores, < 3.6 GiB: provider-mock, ui-bombadil, formal-tla; and
+# api-latency, whose client and server need separate physical cores.
+[profiles.medium]
+size_label = "medium"
+vcpus = 8
+candidates = [
+  "n2-highcpu-8@northamerica-northeast2",
+  "e2-highcpu-8@us-west4",
+  "n2-highcpu-8@asia-south2",
+]
+
+# CPU-bound suites: api-unit, api-integration, ui-quality, ui-bdd, code-quality-crap.
+[profiles.standard]
+size_label = "standard"
+vcpus = 16
+candidates = [
+  "n2-highcpu-16@northamerica-northeast2",
+  "e2-highcpu-16@us-west4",
+  "n2-highcpu-16@asia-south2",
+]
+
+# api-mutation (workflow label size: heavy).
+[profiles.mutation]
+size_label = "heavy"
+vcpus = 64
+candidates = [
+  "n2-highcpu-64@northamerica-northeast2",
+  "n2-highcpu-64@asia-south2",
+  "n2-highcpu-64@europe-west8",
+]
+
+# Manual use only (`worker.py create --profile combined`); serves any size.
+[profiles.combined]
+size_label = "*"
+vcpus = 64
+candidates = [
+  "n2-highcpu-64@northamerica-northeast2",
+  "n2-highcpu-64@asia-south2",
+  "n2-highcpu-64@europe-west8",
+]

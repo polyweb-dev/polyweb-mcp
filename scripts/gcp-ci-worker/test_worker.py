@@ -1,6 +1,7 @@
 """Isolated checks for generated startup commands. No cloud or Docker access."""
 
 import argparse
+import dataclasses
 import json
 import os
 import subprocess
@@ -10,6 +11,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 import worker
+import workers_config
+
+# The committed workers.toml: these tests also pin its reviewed values.
+SETTINGS = workers_config.load_settings()
+
+
+def with_candidates(profile, *pairs):
+    """SETTINGS with one profile's candidates replaced."""
+    profiles = dict(SETTINGS.profiles)
+    profiles[profile] = dataclasses.replace(profiles[profile], candidates=tuple(pairs))
+    return dataclasses.replace(SETTINGS, profiles=profiles)
 
 
 class BootstrapTests(unittest.TestCase):
@@ -136,9 +148,9 @@ class AllocationTests(unittest.TestCase):
         )
 
     def test_standard_pairs_follow_screenshot_order_and_all_zones(self):
-        with patch.object(worker, "run_gcloud", return_value=self.zone_result()):
+        with patch.object(worker, "run_gcloud", return_value=self.zone_result()) as run:
             self.assertEqual(
-                worker.worker_candidates({"GCP_PROJECT_ID": "test"}, "standard", None),
+                worker.worker_candidates(SETTINGS, {}, "standard", None),
                 [
                     ("n2-highcpu-16", "northamerica-northeast2-a"),
                     ("n2-highcpu-16", "northamerica-northeast2-b"),
@@ -148,12 +160,13 @@ class AllocationTests(unittest.TestCase):
                     ("n2-highcpu-16", "asia-south2-b"),
                 ],
             )
+            self.assertIn(f"--project={SETTINGS.project}", run.call_args.args[0])
 
     def test_mutation_and_combined_use_same_64cpu_preferences(self):
         with patch.object(worker, "run_gcloud", return_value=self.zone_result()):
             for profile in ["mutation", "combined"]:
                 with self.subTest(profile=profile):
-                    candidates = worker.worker_candidates({"GCP_PROJECT_ID": "test"}, profile, None)
+                    candidates = worker.worker_candidates(SETTINGS, {}, profile, None)
                     self.assertEqual(
                         [zone for _, zone in candidates],
                         [
@@ -183,44 +196,27 @@ class AllocationTests(unittest.TestCase):
         with patch.object(worker, "run_gcloud", return_value=self.zone_result()):
             for profile, machines in cases.items():
                 with self.subTest(profile=profile):
-                    candidates = worker.worker_candidates({"GCP_PROJECT_ID": "test"}, profile, None)
+                    candidates = worker.worker_candidates(SETTINGS, {}, profile, None)
                     self.assertEqual([zone for _, zone in candidates], expected_zones)
                     self.assertEqual({machine for machine, _ in candidates}, machines)
-
-    def test_candidate_overrides_apply_only_to_their_own_profile(self):
-        config = {
-            "GCP_PROJECT_ID": "test",
-            "GCP_HEAVY_CANDIDATES": "n2-highcpu-64@us-west4",
-            "GCP_STANDARD_CANDIDATES": "n2-highcpu-16@us-west4",
-            "GCP_SMALL_CANDIDATES": "e2-highcpu-4@us-west4",
-        }
-        with patch.object(worker, "run_gcloud", return_value=self.zone_result()):
-            small = worker.worker_candidates(config, "small", None)
-            medium = worker.worker_candidates(config, "medium", None)
-        self.assertEqual({machine for machine, _ in small}, {"e2-highcpu-4"})
-        # No medium override: the defaults apply, never another profile's machines.
-        self.assertEqual({machine for machine, _ in medium}, {"n2-highcpu-8", "e2-highcpu-8"})
 
     def test_explicit_zone_disables_discovery_and_machine_override_is_honored(self):
         with patch.object(worker, "run_gcloud") as run:
             self.assertEqual(
-                worker.worker_candidates({}, "combined", "custom-a", "custom-64"),
+                worker.worker_candidates(SETTINGS, {}, "combined", "custom-a", "custom-64"),
                 [("custom-64", "custom-a")],
             )
             run.assert_not_called()
 
     def test_custom_candidates_and_missing_region(self):
-        config = {
-            "GCP_PROJECT_ID": "test",
-            "GCP_STANDARD_CANDIDATES": "n2-highcpu-16@missing,e2-highcpu-16@us-west4",
-        }
+        settings = with_candidates(
+            "standard", ("n2-highcpu-16", "missing"), ("e2-highcpu-16", "us-west4")
+        )
         with patch.object(worker, "run_gcloud", return_value=self.zone_result()):
             self.assertEqual(
-                worker.worker_candidates(config, "standard", None),
+                worker.worker_candidates(settings, {}, "standard", None),
                 [("e2-highcpu-16", "us-west4-a"), ("e2-highcpu-16", "us-west4-b")],
             )
-        with self.assertRaises(ValueError):
-            worker.worker_candidates({"GCP_STANDARD_CANDIDATES": "invalid"}, "standard", None)
 
     def test_capacity_fallback_changes_machine_and_region_together(self):
         error = subprocess.CalledProcessError(1, "gcloud", stderr="ZONE_RESOURCE_POOL_EXHAUSTED")
@@ -339,11 +335,7 @@ class AllocationTests(unittest.TestCase):
                 name="test-worker",
             )
             with (
-                patch.object(
-                    worker,
-                    "get_config",
-                    return_value={"GCP_PROJECT_ID": "test", "WOODPECKER_AGENT_SECRET": "secret"},
-                ),
+                patch.object(worker, "get_config", return_value={"WOODPECKER_AGENT_SECRET": "s"}),
                 patch.object(worker, "worker_candidates", return_value=[(machine, "first-a")]),
                 patch.object(worker, "generate_headscale_key", return_value="auth"),
                 patch.object(
@@ -360,9 +352,11 @@ class AllocationTests(unittest.TestCase):
                 self.assertIn("--provisioning-model=SPOT", create.call_args.args[0])
                 # GCP itself deletes the VM at the deadline, even if the guest hangs.
                 self.assertIn("--instance-termination-action=DELETE", create.call_args.args[0])
-                lifetime = worker.PROFILES[profile]["lifetime"]
-                self.assertLessEqual(lifetime, 60)
-                self.assertIn(f"--max-run-duration={lifetime}m", create.call_args.args[0])
+                self.assertIn("--max-run-duration=60m", create.call_args.args[0])
+                self.assertIn(f"--image-family={SETTINGS.image_family}", create.call_args.args[0])
+                self.assertIn(
+                    f"--boot-disk-size={SETTINGS.boot_disk_size}", create.call_args.args[0]
+                )
                 self.assertEqual(startup.call_args.kwargs["agent_labels"], labels)
 
     def test_create_refuses_a_lifetime_past_the_fixed_limit(self):
@@ -376,11 +370,7 @@ class AllocationTests(unittest.TestCase):
             name="test-worker",
         )
         with (
-            patch.object(
-                worker,
-                "get_config",
-                return_value={"GCP_PROJECT_ID": "test", "WOODPECKER_AGENT_SECRET": "secret"},
-            ),
+            patch.object(worker, "get_config", return_value={"WOODPECKER_AGENT_SECRET": "s"}),
             patch.object(worker, "create_in_candidates") as create,
         ):
             self.assertEqual(worker.cmd_create(args), 1)
@@ -393,7 +383,7 @@ class DestroyTests(unittest.TestCase):
             [], 0, stdout=json.dumps([{"name": "test", "zone": "zones/us-central1-b"}])
         )
         with (
-            patch.object(worker, "get_config", return_value={"GCP_PROJECT_ID": "test"}),
+            patch.object(worker, "get_config", return_value={}),
             patch.object(
                 worker,
                 "run_gcloud",
@@ -412,7 +402,7 @@ class DestroyTests(unittest.TestCase):
 
     def test_destroy_already_absent_worker_only_cleans_headscale(self):
         with (
-            patch.object(worker, "get_config", return_value={"GCP_PROJECT_ID": "test"}),
+            patch.object(worker, "get_config", return_value={}),
             patch.object(
                 worker, "run_gcloud", return_value=subprocess.CompletedProcess([], 0, stdout="[]")
             ) as run,
@@ -439,7 +429,7 @@ class DestroyTests(unittest.TestCase):
             ),
         )
         with (
-            patch.object(worker, "get_config", return_value={"GCP_PROJECT_ID": "test"}),
+            patch.object(worker, "get_config", return_value={}),
             patch.object(worker, "run_gcloud", return_value=result) as run,
         ):
             with self.assertRaises(RuntimeError):

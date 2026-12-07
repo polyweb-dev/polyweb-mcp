@@ -24,8 +24,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import workers_config
+
 SCRIPT_DIR = Path(__file__).resolve().parent
-ENV_FILE = SCRIPT_DIR / ".env"
 STATE_FILE = SCRIPT_DIR / ".autoscaler_state.json"
 WORKER_SCRIPT = SCRIPT_DIR / "worker.py"
 
@@ -58,22 +59,6 @@ def signal_handler(signum: int, frame: Any) -> None:
 
 signal.signal(signal.SIGINT, signal_handler)
 signal.signal(signal.SIGTERM, signal_handler)
-
-
-def load_env() -> dict[str, str]:
-    """Parse .env file."""
-    config: dict[str, str] = {}
-    if not ENV_FILE.is_file():
-        return config
-    with open(ENV_FILE, encoding="utf-8") as f:
-        for line in f:
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if "=" in stripped:
-                k, v = stripped.split("=", 1)
-                config[k.strip()] = v.strip().strip("'\"")
-    return config
 
 
 def load_state() -> dict[str, Any]:
@@ -331,10 +316,23 @@ def label_value(task_labels: Any, key: str) -> str:
     return ""
 
 
-# vCPUs of every machine in each worker.py profile; the CPU budget counts these.
-PROFILE_CPUS = {"small": 4, "medium": 8, "standard": 16, "mutation": 64, "combined": 64}
-# Workflow `size` label -> worker.py profile.
-SIZE_PROFILES = {"small": "small", "medium": "medium", "standard": "standard", "heavy": "mutation"}
+# From workers.toml, refreshed every poll (apply_profiles). PROFILE_CPUS: vCPUs of each
+# profile, which the CPU budget counts. SIZE_PROFILES: workflow `size` label -> profile.
+PROFILE_CPUS: dict[str, int] = {}
+SIZE_PROFILES: dict[str, str] = {}
+
+
+def apply_profiles(settings: workers_config.Settings) -> None:
+    PROFILE_CPUS.clear()
+    PROFILE_CPUS.update(settings.profile_cpus())
+    SIZE_PROFILES.clear()
+    SIZE_PROFILES.update(settings.size_profiles())
+
+
+def worker_cpus(profile: str) -> int:
+    """A worker whose profile left workers.toml still holds its VM: count it at the
+    largest size rather than letting it slip out of the budget."""
+    return PROFILE_CPUS.get(profile, max(PROFILE_CPUS.values(), default=0))
 
 
 def task_profile(task: dict[str, Any]) -> str | None:
@@ -401,8 +399,8 @@ def make_room(
     """Reclaim unused workers when a different size needs the capacity budget."""
 
     def fits() -> bool:
-        cpus = sum(PROFILE_CPUS[w["profile"]] for w in workers.values())
-        return len(workers) < max_workers and cpus + PROFILE_CPUS[profile] <= max_cpus
+        cpus = sum(worker_cpus(w["profile"]) for w in workers.values())
+        return len(workers) < max_workers and cpus + worker_cpus(profile) <= max_cpus
 
     for name in list(workers):
         if fits():
@@ -492,22 +490,44 @@ def manage_queue(
     save_state(state)
 
 
+def load_settings(
+    previous: workers_config.Settings | None,
+) -> workers_config.Settings | None:
+    """Reload workers.toml; on a bad edit keep running on the last good settings."""
+    try:
+        settings = workers_config.load_settings()
+    except (OSError, ValueError) as e:
+        logger.error("Invalid %s, keeping the previous settings: %s", workers_config.CONFIG_FILE, e)
+        return previous
+    apply_profiles(settings)
+    return settings
+
+
 def run_loop() -> None:
     logger.info("Starting GCP Spot CI Autoscaler service...")
     state = load_state()
     last_reap = 0.0
+    settings: workers_config.Settings | None = None
+    reported_ignored: list[str] = []
 
     while RUNNING:
-        config = load_env()
-        server_url = config.get("WOODPECKER_SERVER_URL", "http://127.0.0.1:8000")
-        token = config.get("WOODPECKER_API_TOKEN", "").strip()
-        poll_interval = int(config.get("POLL_INTERVAL_SECONDS", "5"))
-        idle_timeout = int(config.get("IDLE_TIMEOUT_SECONDS", "120"))
+        settings = load_settings(settings)
+        if settings is None:
+            time.sleep(30)
+            continue
+        secrets, ignored = workers_config.load_secrets()
+        if ignored != reported_ignored:
+            reported_ignored = ignored
+            if ignored:
+                logger.warning(workers_config.ignored_keys_message(ignored))
+        server_url = settings.server_url
+        token = secrets.get("WOODPECKER_API_TOKEN", "").strip()
+        poll_interval = settings.poll_interval_seconds
 
         if not token:
             logger.warning(
                 "WOODPECKER_API_TOKEN is not set in %s. Waiting for token to be configured...",
-                ENV_FILE,
+                workers_config.ENV_FILE,
             )
             time.sleep(poll_interval * 2)
             continue
@@ -517,11 +537,11 @@ def run_loop() -> None:
             manage_queue(
                 qinfo,
                 state,
-                idle_timeout,
+                settings.idle_timeout_seconds,
                 time.time(),
-                max_workers=max(1, int(config.get("MAX_WORKERS", "4"))),
-                max_cpus=max(1, int(config.get("MAX_TOTAL_CPUS", "64"))),
-                startup_timeout=max(1, int(config.get("WORKER_STARTUP_TIMEOUT_SECONDS", "300"))),
+                max_workers=settings.max_workers,
+                max_cpus=settings.max_total_cpus,
+                startup_timeout=settings.worker_startup_timeout_seconds,
                 drain=functools.partial(drain_agent, server_url, token),
             )
 
