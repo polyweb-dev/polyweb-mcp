@@ -19,10 +19,9 @@ function isReachable(element: HTMLElement): boolean {
   return element.getClientRects().length > 0 && !element.closest("[inert]")
 }
 
+/** The dialog's tab stops in order; `querySelectorAll` never returns the container itself. */
 function focusablesIn(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-    .filter(isReachable)
-    .filter((element) => element !== container)
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(isReachable)
 }
 
 /**
@@ -40,6 +39,15 @@ function focusEntryOrContainer(container: HTMLElement): void {
 }
 
 /**
+ * The control Tab wraps to from `active`: the first one when Tab leaves the
+ * last, the last one when Shift+Tab leaves the first, otherwise none.
+ */
+function wrapTarget(elements: readonly HTMLElement[], active: Element, backwards: boolean): HTMLElement | undefined {
+  const [from, to] = backwards ? [elements[0], elements.at(-1)] : [elements.at(-1), elements[0]]
+  return active === from ? to : undefined
+}
+
+/**
  * Wraps Tab at both ends of the dialog. The only way a background element is
  * the active one while the dialog is open is that focus escaped, and the
  * previously focused node is the dialog's trigger — so restoring to it is
@@ -47,17 +55,11 @@ function focusEntryOrContainer(container: HTMLElement): void {
  */
 function wrapTab(container: HTMLElement, backwards: boolean): void {
   const active = document.activeElement
-  const inside = active instanceof HTMLElement && container.contains(active)
-  if (!inside) {
-    if (!backwards) focusEntryOrContainer(container)
-    return
+  if (active instanceof HTMLElement && container.contains(active)) {
+    wrapTarget(focusablesIn(container), active, backwards)?.focus()
+  } else if (!backwards) {
+    focusEntryOrContainer(container)
   }
-  const elements = focusablesIn(container)
-  const first = elements[0]
-  const last = elements[elements.length - 1]
-  if (first === undefined || last === undefined) return
-  if (!backwards && active === last) first.focus()
-  if (backwards && active === first) last.focus()
 }
 
 /**
