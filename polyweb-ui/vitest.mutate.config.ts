@@ -7,7 +7,9 @@ export default defineConfig({
   test: {
     globals: true,
     environment: "jsdom",
-    setupFiles: ["./src/test/setup.ts"],
+    // stryker-original-sources: source-text assertions read the checked-in
+    // files, not Stryker's instrumented sandbox copies.
+    setupFiles: ["./src/test/setup.ts", "./src/test/stryker-original-sources.ts"],
     include: ["src/**/*.{test,spec}.{ts,tsx}"],
     exclude: [
       "node_modules",
@@ -15,9 +17,6 @@ export default defineConfig({
       "tests/**"
     ],
     pool: "threads",
-    // Tests that assert on source text skip themselves: Stryker rewrites the
-    // files it mutates, so their text no longer matches the checked-in source.
-    env: { POLYWEB_SOURCE_INSTRUMENTED: "1" },
   },
   resolve: {
     alias: {

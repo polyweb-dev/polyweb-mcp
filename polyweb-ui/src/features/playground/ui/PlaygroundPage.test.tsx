@@ -1508,42 +1508,34 @@ describe("PG-F1 AC-PG-F1-6 regressions: PG-S1..S5 + header + Simulator + logic u
     expect(
       screen.getByRole("heading", { name: "Playground" })
     ).toBeInTheDocument()
-  })
 
-  // A source-text contract. Stryker rewrites each file it mutates, so the
-  // mutation run (vitest.mutate.config.ts sets POLYWEB_SOURCE_INSTRUMENTED)
-  // skips it; the normal suite still runs it.
-  it.skipIf(process.env.POLYWEB_SOURCE_INSTRUMENTED === "1")(
-    "fetching logic and the Search branch keep their source contract",
-    () => {
-      // Fetching logic ownership (PLAN §3.5): the execution runners publish the
-      // start/success/failure lifecycle through the slice (start still clears
-      // the stale document up front); request mapping is unchanged.
-      expect(executionSource).toContain("fetchStarted")
-      expect(executionSource).toContain("fetchSucceeded")
-      expect(executionSource).toContain("fetchFailed")
-      expect(executionSource).toContain("searchStarted")
-      expect(executionSource).toContain("searchSucceeded")
-      expect(executionSource).toContain("searchFailed")
-      expect(executionSource).toContain("useAppDispatch")
-      expect(executionSource).toContain("url: request.url.trim()")
-      expect(executionSource).toContain("max_chars: null")
-      expect(executionSource).toMatch(
-        /mode:\s*request\.providerId\s*\?\s*["']require["']\s*:\s*["']auto["']/
-      )
-      expect(contextSource).toContain("PolywebInner")
-      // Playground fetch call contract untouched (markdown/4000 + trims).
-      expect(playgroundSource).toContain('format: "markdown"')
-      expect(playgroundSource).toContain("timeoutMs: 15000")
-      expect(playgroundSource).toContain("fetchUrl.trim()")
-      expect(playgroundSource).toContain("setFetchUrl")
-      expect(playgroundSource).toContain("runFetch")
-      // Search branch zero diff: reference seams still inline.
-      expect(playgroundSource).toContain('data-testid="search-layout"')
-      expect(playgroundSource).toContain('data-testid="search-composer"')
-      expect(playgroundSource).toContain("hasSearchContent")
-    }
-  )
+    // Fetching logic ownership (PLAN §3.5): the execution runners publish the
+    // start/success/failure lifecycle through the slice (start still clears
+    // the stale document up front); request mapping is unchanged.
+    expect(executionSource).toContain("fetchStarted")
+    expect(executionSource).toContain("fetchSucceeded")
+    expect(executionSource).toContain("fetchFailed")
+    expect(executionSource).toContain("searchStarted")
+    expect(executionSource).toContain("searchSucceeded")
+    expect(executionSource).toContain("searchFailed")
+    expect(executionSource).toContain("useAppDispatch")
+    expect(executionSource).toContain("url: request.url.trim()")
+    expect(executionSource).toContain("max_chars: null")
+    expect(executionSource).toMatch(
+      /mode:\s*request\.providerId\s*\?\s*["']require["']\s*:\s*["']auto["']/
+    )
+    expect(contextSource).toContain("PolywebInner")
+    // Playground fetch call contract untouched (markdown/4000 + trims).
+    expect(playgroundSource).toContain('format: "markdown"')
+    expect(playgroundSource).toContain("timeoutMs: 15000")
+    expect(playgroundSource).toContain("fetchUrl.trim()")
+    expect(playgroundSource).toContain("setFetchUrl")
+    expect(playgroundSource).toContain("runFetch")
+    // Search branch zero diff: reference seams still inline.
+    expect(playgroundSource).toContain('data-testid="search-layout"')
+    expect(playgroundSource).toContain('data-testid="search-composer"')
+    expect(playgroundSource).toContain("hasSearchContent")
+  })
 })
 
 describe("Slice 5 shim compatibility: shells re-export the feature owners", () => {
