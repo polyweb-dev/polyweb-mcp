@@ -356,9 +356,26 @@ def _seconds_delay(raw: str) -> float | None:
         seconds = float(raw)
     except (TypeError, ValueError):
         return None
-    if isfinite(seconds) and seconds >= 0:
-        return seconds
+    return _delay_seconds(seconds)
+
+
+def _delay_seconds(value: object) -> float | None:
+    """Return ``value`` as a delay if it is a finite nonnegative real number, else ``None``.
+
+    A bool is not a delay even though Python treats it as an int.
+    """
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isfinite(value) and value >= 0:
+        return float(value)
     return None
+
+
+def _whole_seconds(delay: float | None) -> int | None:
+    """Round a delay up to whole seconds so a retry never comes early."""
+
+    return None if delay is None else ceil(delay)
 
 
 def _date_delay(raw: str) -> float | None:
@@ -386,16 +403,10 @@ def _envelope_retry_after(response: httpx.Response) -> float | None:
 
     try:
         body = response.json()
-    except Exception:
+    except ValueError:
         return None
     error = body.get("error") if isinstance(body, dict) else None
-    value = error.get("retry_after_seconds") if isinstance(error, dict) else None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    seconds = float(value)
-    if isfinite(seconds) and seconds >= 0:
-        return seconds
-    return None
+    return _delay_seconds(error.get("retry_after_seconds")) if isinstance(error, dict) else None
 
 
 class _ResponseProbe:
@@ -842,12 +853,14 @@ class TavilyAdapter(ProviderAdapter):
         The SDK drops the ``Retry-After`` header when it raises
         ``UsageLimitExceededError``, so the hook records both the status and
         the parsed delay keyed by the running task. Keyless limit envelopes
-        carry their delay in the body, so it is read as a fallback. A
+        carry their delay in the body, so it is read as a fallback; hooks run
+        before httpx reads the body, so the hook reads it first. A
         bookkeeping failure never breaks the request itself.
         """
         try:
             retry_after = response_retry_after(response)
             if retry_after is None and response.status_code == 429:
+                await response.aread()
                 retry_after = _envelope_retry_after(response)
             self._response_probes[self._task_key()] = _ResponseProbe(
                 response.status_code, retry_after
@@ -865,9 +878,7 @@ class TavilyAdapter(ProviderAdapter):
     def _probe_retry_after(self) -> int | None:
         """Return the recorded Retry-After delay as whole seconds, else ``None``."""
         probe = self._probe()
-        if probe is None or probe.retry_after_seconds is None:
-            return None
-        return max(0, ceil(probe.retry_after_seconds))
+        return None if probe is None else _whole_seconds(probe.retry_after_seconds)
 
     def _clear_probe(self) -> None:
         self._response_probes.pop(self._task_key(), None)
@@ -927,20 +938,15 @@ class TavilyAdapter(ProviderAdapter):
 
     def _rate_limited(self, exc: Exception) -> ProviderOperationError:
         """Normalize HTTP 429 by status and header, never by message text."""
-        details: dict[str, Any] = {}
         delay = self._probe_retry_after()
         if delay is None and isinstance(exc, TavilyKeylessLimitError):
-            value = exc.retry_after_seconds
-            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                delay = value
-        if delay is not None:
-            details["retry_after_seconds"] = delay
+            delay = _whole_seconds(_delay_seconds(exc.retry_after_seconds))
         return self._error(
             "rate_limited",
             "usage limit exceeded",
             retryable=True,
             status=429,
-            details=details or None,
+            details=None if delay is None else {"retry_after_seconds": delay},
         )
 
     def _quota_exhausted(self) -> ProviderOperationError:
