@@ -333,7 +333,7 @@ def prune_lost_workers(state: dict[str, Any], instances: dict[str, str], now: fl
             continue
         logger.error(
             "WORKER_LOST: worker '%s' (profile %s) has no running VM (GCP status: %s), "
-            "most likely a Spot preemption. Releasing its capacity.",
+            "a Spot preemption or the end of its 60-minute lifetime. Releasing its capacity.",
             name,
             worker.get("profile"),
             status or "absent",
