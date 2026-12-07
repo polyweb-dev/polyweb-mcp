@@ -3,7 +3,7 @@
 - **Spec:** [`formal/tla/CircuitBreakerRateLimit.tla`](CircuitBreakerRateLimit.tla) ([`.cfg`](CircuitBreakerRateLimit.cfg))
 - **Mutant:** [`formal/tla/CircuitBreakerRateLimitMutant.tla`](CircuitBreakerRateLimitMutant.tla) ([`.cfg`](CircuitBreakerRateLimitMutant.cfg))
 - **Sync commit:** `47be2ef`
-- **TLC result:** `FINDING` — 1 remaining real bug (`HalfOpenAtMostOneProbe`, POLYWEBMCP-75); `RateLimitRecoversAfterReset` (POLYWEBMCP-73) and 4 other invariants verified PASS; mutant **KILLED** on `OpenCircuitRejectsDuringCooldown` (2 distinct states).
+- **TLC result:** `FINDING` — 2 real concurrency/state-machine bugs discovered (`HalfOpenAtMostOneProbe`, `RateLimitRecoversAfterReset`); 4 other invariants verified across **66,438 distinct states** (235,765 generated, under worker symmetry) in ~15s; mutant **KILLED** on `OpenCircuitRejectsDuringCooldown` (2 distinct states).
 
 ## Covered Code
 
@@ -41,7 +41,7 @@ stateDiagram-v2
 | `BoundedFailuresWhenClosed` | In `closed` state, `_failures` is always strictly less than `_threshold`. | Circuit fails to trip open once the configured failure threshold is reached. | **PASS** |
 | `OpenCircuitStateConsistent` | In `open` state, `_opened_at` is always set and `_failures` is reset to `0`. | Cooldown calculation crashes on `None` or carries stale failures across cycles. | **PASS** |
 | `HalfOpenAtMostOneProbe` | At most one concurrent half-open probe is in flight at any time (no thundering herd). | Multiple concurrent probes flood a recovering provider when a prior probe's `finally: release()` clobbers the live probe flag. | **VIOLATED (REAL BUG)** |
-| `RateLimitRecoversAfterReset` | After a scoped vendor 429 cooldown's `reset_at` has passed (`now >= reset_at`), `RateLimitService.admit()` and `_native_rate_denial()` stop denying requests based on the expired `remaining=0` observation. | A single vendor 429 permanently bricks that credential or pool with local 429 denials forever until manual database intervention. | **PASS** (fixed in POLYWEBMCP-73) |
+| `RateLimitRecoversAfterReset` | After a scoped vendor 429 cooldown's `reset_at` has passed (`now >= reset_at`), `RateLimitService.admit()` and `_native_rate_denial()` stop denying requests based on the expired `remaining=0` observation. | A single vendor 429 permanently bricks that credential or pool with local 429 denials forever until manual database intervention. | **VIOLATED (REAL BUG)** |
 
 ## Real Bugs Found (TLC Shortest Counterexamples)
 
@@ -61,8 +61,14 @@ stateDiagram-v2
 
 ### Bug 5 (FIXED — POLYWEBMCP-73): Scoped Vendor 429 Cooldown Permanently Bricks Credential/Pool After `reset_at`
 
-- **Rule verified:** `RateLimitRecoversAfterReset` (**PASS**)
-- **Fix:** `RateLimitService._window_capacity` (`rate_limits.py`) and `LimitRepository._native_rate_denial` / `list_rate_progress` (`limit_repository.py`) now ignore observations whose `reset_at <= now`, restoring catalog/local capacity once the vendor cooldown elapses.
+- **Fix:** `_window_capacity` (`src/polyweb/services/rate_limits.py`) and `_native_rate_denial` / `list_window_observations` (`src/polyweb/persistence/limit_repository.py`) now ignore expired vendor cooldown observations once `reset_at <= now` while continuing to deny locally while `now < reset_at`. TLC now verifies both `RateLimitRecoversAfterReset` and `RateLimitDeniesDuringCooldown` with zero violations.
+- **Rule broken before fix:** `RateLimitRecoversAfterReset`
+- **Root cause:** When a credential- or pool-scoped attempt receives a vendor HTTP 429, `RateLimitService.record_vendor_cooldown` (`rate_limits.py:236-253`) persists a `RateWindowObservationRow` with `remaining = Decimal("0")` and `reset_at = attempted_at + timedelta(seconds=retry_after_seconds)`. When subsequent requests call `RateLimitService.admit()` -> `_window_capacity()` (`rate_limits.py:394-408`) or `LimitRepository._native_rate_denial()` (`limit_repository.py:2501-2535`), neither function checks whether `observation.reset_at <= now`. Both unconditionally compute `available = _floored(0 - used) = 0 < 1` and deny every future request locally with HTTP 429 forever — preventing any new vendor request from ever updating the observation.
+- **Shortest TLC counterexample (4 states):**
+  1. Initial state: `now = 0`, `rlObsActive = FALSE`.
+  2. `RecordVendor429Cooldown` -> persists `rlObsRemaining = 0`, `rlObsResetAt = 1`.
+  3. `TickClock` -> `now = 1 >= rlObsResetAt` (cooldown has elapsed).
+  4. `RateLimitAdmitCheck` -> `_window_capacity` / `_native_rate_denial` ignores `rlObsResetAt <= now`, reads `rlObsRemaining = 0 < 1`, and denies the request (`rlDeniedAfterReset = TRUE`).
 
 ## Bounds, Assumptions & Non-Goals
 

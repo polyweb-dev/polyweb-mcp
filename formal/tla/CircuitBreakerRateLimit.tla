@@ -56,11 +56,13 @@ VARIABLES
     rlObsActive,               \* TRUE once record_vendor_cooldown persisted remaining=0 row
     rlObsRemaining,            \* Stored remaining_text (0 for scoped vendor 429)
     rlObsResetAt,              \* Stored reset_at = attempted_at + RL_COOLDOWN
-    rlDeniedAfterReset         \* TRUE if admit()/_native_rate_denial denied when now >= rlObsResetAt
+    rlDeniedAfterReset,        \* TRUE if admit()/_native_rate_denial denied when now >= rlObsResetAt
+    rlAdmittedDuringCooldown   \* TRUE if admit()/_native_rate_denial admitted when now < rlObsResetAt
 
 vars == <<now, cbState, cbFailures, cbOpenedAt, cbProbeInFlight, cbGen,
           wPhase, wCalls, wHoldsProbe, wGen, wAdmittedAsProbe, admittedWhileOpenCooldown,
-          rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset>>
+          rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset,
+          rlAdmittedDuringCooldown>>
 
 MaxPossibleGen == Cardinality(Workers) * MAX_CALLS * 2
 
@@ -81,6 +83,7 @@ TypeOK ==
     /\ rlObsRemaining \in 0..1
     /\ rlObsResetAt \in 0..(MAX_TIME + RL_COOLDOWN)
     /\ rlDeniedAfterReset \in BOOLEAN
+    /\ rlAdmittedDuringCooldown \in BOOLEAN
 
 Init ==
     /\ now = 0
@@ -99,6 +102,7 @@ Init ==
     /\ rlObsRemaining = 1
     /\ rlObsResetAt = 0
     /\ rlDeniedAfterReset = FALSE
+    /\ rlAdmittedDuringCooldown = FALSE
 
 ActiveProbes ==
     Cardinality({w \in Workers : wPhase[w] = "running" /\ wAdmittedAsProbe[w]})
@@ -119,7 +123,7 @@ BreakerBeginClosed(w) ==
     /\ wGen' = [wGen EXCEPT ![w] = cbGen]
     /\ UNCHANGED <<now, cbState, cbFailures, cbOpenedAt, cbProbeInFlight, cbGen,
                    admittedWhileOpenCooldown, rlObsActive, rlObsRemaining, rlObsResetAt,
-                   rlDeniedAfterReset>>
+                   rlDeniedAfterReset, rlAdmittedDuringCooldown>>
 
 \* _CircuitBreaker.begin when open and cooldown elapsed -> half_open + claim probe
 \* (resilience.py:459-469)
@@ -139,7 +143,8 @@ BreakerBeginOpenToHalfOpen(w) ==
     /\ wAdmittedAsProbe' = [wAdmittedAsProbe EXCEPT ![w] = TRUE]
     /\ wGen' = [wGen EXCEPT ![w] = cbGen + 1]
     /\ UNCHANGED <<now, cbFailures, cbOpenedAt, admittedWhileOpenCooldown,
-                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset>>
+                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset,
+                   rlAdmittedDuringCooldown>>
 
 \* _CircuitBreaker.begin when already half_open and _probe_in_flight is FALSE
 \* (resilience.py:465-469)
@@ -155,7 +160,8 @@ BreakerBeginHalfOpen(w) ==
     /\ wAdmittedAsProbe' = [wAdmittedAsProbe EXCEPT ![w] = TRUE]
     /\ wGen' = [wGen EXCEPT ![w] = cbGen]
     /\ UNCHANGED <<now, cbState, cbFailures, cbOpenedAt, cbGen, admittedWhileOpenCooldown,
-                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset>>
+                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset,
+                   rlAdmittedDuringCooldown>>
 
 \* _CircuitBreaker.finish(probe, success=TRUE, retryable=TRUE)
 \* (resilience.py:472-487, 532-536, 754)
@@ -177,7 +183,8 @@ BreakerFinishSuccess(w) ==
     /\ wAdmittedAsProbe' = [wAdmittedAsProbe EXCEPT ![w] = FALSE]
     /\ wPhase' = [wPhase EXCEPT ![w] = "finished_pending_release"]
     /\ UNCHANGED <<now, wCalls, wHoldsProbe, wGen, admittedWhileOpenCooldown,
-                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset>>
+                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset,
+                   rlAdmittedDuringCooldown>>
 
 \* _CircuitBreaker.finish(probe, success=FALSE, retryable=TRUE)
 \* (resilience.py:472-493, 538-542, 702)
@@ -211,7 +218,8 @@ BreakerFinishRetryableFail(w) ==
     /\ wAdmittedAsProbe' = [wAdmittedAsProbe EXCEPT ![w] = FALSE]
     /\ wPhase' = [wPhase EXCEPT ![w] = "finished_pending_release"]
     /\ UNCHANGED <<now, wCalls, wHoldsProbe, wGen, admittedWhileOpenCooldown,
-                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset>>
+                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset,
+                   rlAdmittedDuringCooldown>>
 
 \* ResilientRunner.run finally -> _CircuitBreaker.release(probe)
 \* (resilience.py:657-658, 495-499)
@@ -228,7 +236,7 @@ BreakerFinallyRelease(w) ==
     /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
     /\ UNCHANGED <<now, cbState, cbFailures, cbOpenedAt, cbGen, wCalls, wGen, wAdmittedAsProbe,
                    admittedWhileOpenCooldown, rlObsActive, rlObsRemaining, rlObsResetAt,
-                   rlDeniedAfterReset>>
+                   rlDeniedAfterReset, rlAdmittedDuringCooldown>>
 
 \* ---------------------------------------------------------------------------
 \* Scoped Vendor Rate-Limit Cooldown Actions (rate_limits.py & limit_repository.py)
@@ -244,22 +252,26 @@ RecordVendor429Cooldown ==
     /\ rlObsResetAt' = now + RL_COOLDOWN
     /\ UNCHANGED <<now, cbState, cbFailures, cbOpenedAt, cbProbeInFlight, cbGen,
                    wPhase, wCalls, wHoldsProbe, wGen, wAdmittedAsProbe, admittedWhileOpenCooldown,
-                   rlDeniedAfterReset>>
+                   rlDeniedAfterReset, rlAdmittedDuringCooldown>>
 
 \* RateLimitService.admit -> _check_window -> _window_capacity (rate_limits.py:394-420)
-\* AND LimitRepository._native_rate_denial (limit_repository.py:2495-2565).
-\* Expired observations (observation.reset_at <= now) are discarded so admission
-\* falls back to the fresh catalog/local window instead of remaining=0.
+\* AND LimitRepository._native_rate_denial (limit_repository.py:2478-2540).
+\* Active observation (now < reset_at): uses observation.remaining (0 -> denies).
+\* Expired observation (reset_at <= now): observation is ignored, falling back
+\* to the fresh catalog/local window (admits and clears expired cooldown state).
 RateLimitAdmitCheck ==
     /\ rlObsActive
-    /\ ~rlDeniedAfterReset
-    /\ now >= rlObsResetAt
-    /\ IF now < rlObsResetAt /\ rlObsRemaining < 1
-       THEN /\ rlDeniedAfterReset' = TRUE
-            /\ UNCHANGED <<rlObsActive, rlObsRemaining>>
-       ELSE /\ rlDeniedAfterReset' = FALSE
-            /\ rlObsActive' = FALSE
-            /\ rlObsRemaining' = 1
+    /\ LET obsActive == now < rlObsResetAt
+           available == IF obsActive THEN rlObsRemaining ELSE 1
+           admitted  == available >= 1
+       IN /\ rlDeniedAfterReset' =
+                 (rlDeniedAfterReset \/ (~admitted /\ now >= rlObsResetAt))
+          /\ rlAdmittedDuringCooldown' =
+                 (rlAdmittedDuringCooldown \/ (admitted /\ now < rlObsResetAt))
+          /\ IF ~obsActive
+             THEN /\ rlObsActive' = FALSE
+                  /\ rlObsRemaining' = 1
+             ELSE UNCHANGED <<rlObsActive, rlObsRemaining>>
     /\ UNCHANGED <<now, cbState, cbFailures, cbOpenedAt, cbProbeInFlight, cbGen,
                    wPhase, wCalls, wHoldsProbe, wGen, wAdmittedAsProbe, admittedWhileOpenCooldown,
                    rlObsResetAt>>
@@ -270,7 +282,8 @@ TickClock ==
     /\ now' = now + 1
     /\ UNCHANGED <<cbState, cbFailures, cbOpenedAt, cbProbeInFlight, cbGen,
                    wPhase, wCalls, wHoldsProbe, wGen, wAdmittedAsProbe, admittedWhileOpenCooldown,
-                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset>>
+                   rlObsActive, rlObsRemaining, rlObsResetAt, rlDeniedAfterReset,
+                   rlAdmittedDuringCooldown>>
 
 \* Terminal stuttering so valid end states do not trigger TLC deadlock
 Done ==
@@ -321,5 +334,10 @@ HalfOpenAtMostOneProbe ==
 \* Both _window_capacity and _native_rate_denial ignore observations with reset_at <= now.
 RateLimitRecoversAfterReset ==
     ~rlDeniedAfterReset
+
+\* INV-6 (HOLDS):
+\* While a scoped vendor 429 cooldown is still active (now < reset_at), requests are denied.
+RateLimitDeniesDuringCooldown ==
+    ~rlAdmittedDuringCooldown
 
 =============================================================================

@@ -1891,11 +1891,12 @@ def _detail(
 def _cooldown_seconds(windows: Sequence[RateWindow], now: datetime) -> int | None:
     """Return the seconds left of the active vendor cooldown, else ``None``.
 
-    Only a window recorded from a vendor ``Retry-After`` cooldown carries
-    that state: its observation names ``vendor_retry_after`` as the source.
-    A locally measured rolling window always owns its own boundary reset and
-    is not a cooldown, so a rail without a vendor cooldown reports ``None``
-    instead of an invented delay, and an elapsed one reports zero.
+    Only a non-expired window recorded from a vendor ``Retry-After`` cooldown
+    carries that state: its observation names ``vendor_retry_after`` as the
+    source. A locally measured rolling window always owns its own boundary
+    reset and is not a cooldown, so a rail without an active vendor cooldown
+    (including one whose cooldown has elapsed) reports ``None`` instead of an
+    invented delay.
     """
 
     resets = [
