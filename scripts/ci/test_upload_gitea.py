@@ -19,6 +19,11 @@ import yaml
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO = SCRIPT_DIR.parent.parent
+# The only workflows with a fetch-baseline step, and the one script it may run there.
+BASELINE_FETCHERS = {
+    "ui-mutation": "fetch_baseline.py",
+    "api-mutation": "fetch_mutmut_baseline.py",
+}
 
 
 class ArtifactTests(unittest.TestCase):
@@ -199,10 +204,11 @@ class ArtifactTests(unittest.TestCase):
                     ]
                     if name == "fetch-baseline":
                         # The one secret-holding step before the tests: it runs only
-                        # fetch_baseline.py, never test code, in its own container.
+                        # its workflow's fetch script, never test code, in its own
+                        # container.
                         self.assertEqual(name, run_steps[0][0])
                         commands = "\n".join(step["commands"])
-                        self.assertIn("python scripts/ci/fetch_baseline.py", commands)
+                        self.assertIn(f"python scripts/ci/{BASELINE_FETCHERS[workflow]}", commands)
                         self.assertNotIn("run-and-log.sh", commands)
                     else:
                         self.assertEqual(secrets, [], f"{workflow} step {name} holds a secret")

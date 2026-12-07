@@ -12,6 +12,9 @@ The archive contains files from `coverage/backend`, `test_reports`, and the UI r
 directories, plus that workflow's log.
 Backend mutation reports are `test_reports/mutation/summary.md`, `summary.json` and
 `survivors.md` (`mutmut_report.py`); mutmut's working copy, `mutants/`, is never uploaded.
+`test_reports/mutation/mutmut-baseline.json` holds mutmut's state for the next run:
+`mutants/mutmut-stats.json` and every `mutants/**/*.py.meta`, never mutated sources
+(`mutmut_baseline.py`).
 The uploader excludes caches, database files, environment files, hidden paths, and symbolic links.
 The one database exception is `coverage/backend/<suite>/coverage.sqlite`. The uploader admits it
 only when its tables match the coverage.py data schema.
@@ -208,6 +211,17 @@ Each version contains the pipeline number, rerun count, and a unique upload time
 A matrix workflow also names its variant (`CI_ARTIFACT_VARIANT`) before the timestamp, as in
 `pipeline-442-r0-rest-<timestamp>` for the `rest` shard of `ui-mutation`. `fetch_baseline.py`
 finds a shard's newest report that way, the baseline of an incremental Stryker run.
+
+`api-mutation` is incremental too. Its `fetch-baseline` step runs `fetch_mutmut_baseline.py`,
+which restores `mutmut-baseline.json` from the newest `polyweb-api-mutation` version that has
+one into `mutants/`. It restores only `.meta` files whose source still exists, and turns
+interrupted mutants (exit code 2) into unchecked ones when the baseline is written.
+mutmut then regenerates every mutant from the checkout and retests only the mutants of
+functions whose source hash changed or whose covering test files changed; the report covers
+every mutant, with kept verdicts for the rest. mutmut only warns about changes to `uv.lock`,
+`pyproject.toml` or `conftest.py`, so after one run the pipeline with
+`API_MUTATION_FULL=true`. Without a usable baseline, or with that variable, mutmut tests every
+mutant; the step never fails.
 Download `reports.zip`. Extract the ZIP to open its reports.
 
 The upload step also prints the package URL, download URL, size, and SHA256 checksum.
