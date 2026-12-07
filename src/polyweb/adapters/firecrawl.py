@@ -128,6 +128,24 @@ def _search_page_credits(request: SearchRequest) -> Decimal:
     return scrape_page_credits(getattr(_provider_options(request), "scrape_options", None))
 
 
+def _reported_credits(response_mapping: dict[str, Any]) -> object:
+    """The vendor's own charge, from the first of these fields that is present.
+
+    ``usage.credits``, then the envelope's ``creditsUsed``/``credits_used``,
+    then the scraped page's ``metadata.credits_used``.
+    """
+
+    usage = response_mapping.get("usage")
+    page = _as_mapping(response_mapping.get("data", response_mapping))
+    candidates = (
+        usage.get("credits") if isinstance(usage, dict) else None,
+        response_mapping.get("creditsUsed"),
+        response_mapping.get("credits_used"),
+        _as_mapping(page.get("metadata")).get("credits_used"),
+    )
+    return next((value for value in candidates if value is not None), None)
+
+
 def _remaining_credits(value: object) -> Decimal | None:
     """Parse ``remainingCredits``; an overdrawn (negative) balance is exhausted, not unknown."""
 
@@ -712,9 +730,9 @@ class FirecrawlAdapter(ProviderAdapter):
             )
             operation = UsageOperation.SEARCH
         else:
-            modifiers = Decimal(getattr(request, "pdf_pages", 0))
-            modifiers += Decimal("4") * int(bool(getattr(request, "json_extract", False)))
-            modifiers += Decimal("1") * int(bool(getattr(request, "zero_data_retention", False)))
+            modifiers = request.pdf_pages
+            modifiers += _LLM_FORMAT_CREDITS * request.json_extract
+            modifiers += _ZERO_DATA_RETENTION_CREDITS * request.zero_data_retention
             units = fetch_credits(Decimal("1"), modifiers)
             operation = UsageOperation.FETCH
         return CostEstimate(
@@ -729,28 +747,17 @@ class FirecrawlAdapter(ProviderAdapter):
         """Return an event when an envelope or scrape metadata reports credits."""
 
         response_mapping = _as_mapping(response)
-        usage = response_mapping.get("usage")
-        raw_credits = usage.get("credits") if isinstance(usage, dict) else None
-        if raw_credits is None:
-            raw_credits = response_mapping.get("creditsUsed")
-        if raw_credits is None:
-            raw_credits = response_mapping.get("credits_used")
-        data = response_mapping.get("data", response)
-        data_mapping = _as_mapping(data)
-        page_metadata = _as_mapping(data_mapping.get("metadata"))
-        if raw_credits is None:
-            raw_credits = page_metadata.get("credits_used")
+        raw_credits = _reported_credits(response_mapping)
         if raw_credits is None:
             return None
-        if isinstance(raw_credits, str):
-            raise self._error("invalid_response", "malformed usage in response") from None
-        credits = parse_credit(raw_credits)
+        # A charge must be a JSON number; text is malformed even when numeric.
+        credits = None if isinstance(raw_credits, str) else parse_credit(raw_credits)
         if credits is None:
             raise self._error("invalid_response", "malformed usage in response") from None
         return UsageEvent(
             provider=self.name,
             operation=operation,
-            units=Decimal(str(credits)),
+            units=credits,
             unit_kind=UnitKind.CREDIT,
             display_unit="credits",
             observed_at=datetime.now(UTC),
