@@ -8,6 +8,7 @@ from typing import Any, cast
 import httpx
 from pydantic import SecretStr, ValidationError
 
+from polyweb.adapters._text import join_unique_text, strip_markup
 from polyweb.adapters.base import ProviderAdapter, parse_error_record
 from polyweb.infrastructure.dates import (
     month_start as _month_start,
@@ -341,11 +342,14 @@ class BraveAdapter(ProviderAdapter):
         results = web["results"]
         if not isinstance(web, dict) or not isinstance(results, list):
             raise TypeError("missing web results")
+        # Brave decorates matches with <strong> unless told otherwise; keep that
+        # markup only when the caller explicitly opted into text_decorations.
+        raw_markup = options is not None and options.text_decorations is True
         normalized: list[SearchResult] = []
         parse_errors: list[dict[str, object]] = []
         for index, result in enumerate(results):
             try:
-                normalized.append(self._normalize_result(result))
+                normalized.append(self._normalize_result(result, raw_markup=raw_markup))
             except ValidationError:
                 parse_errors.append(parse_error_record(index))
             except ProviderOperationError as exc:
@@ -506,17 +510,22 @@ class BraveAdapter(ProviderAdapter):
         return self._snapshot_from_counter(now, None)
 
     @staticmethod
-    def _normalize_result(result: Any) -> SearchResult:
+    def _normalize_result(result: Any, *, raw_markup: bool = False) -> SearchResult:
         url = result.get("url") if isinstance(result, dict) else None
         if not isinstance(url, str) or not url:
             raise _malformed_item_error()
         metadata = {
             key: result[key] for key in ("language", "subtype") if isinstance(result.get(key), str)
         }
+        title = result.get("title")
+        extra = result.get("extra_snippets")
+        passages = [result.get("description"), *(extra if isinstance(extra, list) else ())]
+        if not raw_markup:
+            passages = [strip_markup(text) for text in passages if isinstance(text, str)]
         return SearchResult(
-            title=result.get("title") or "",
+            title=strip_markup(title) if isinstance(title, str) else "",
             url=cast(Any, url),
-            snippet=result.get("description") or "",
+            snippet=join_unique_text(passages),
             published_at=result.get("page_age"),
             metadata=metadata,
         )

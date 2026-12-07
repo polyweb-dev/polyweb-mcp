@@ -132,7 +132,7 @@ async def test_search_flattens_web_and_news_sections() -> None:
     assert second.metadata == {}
 
     third = response.results[2]
-    assert third.snippet == ""  # first snippet is a string, even empty
+    assert third.snippet == ""  # blank snippets and no description or contents
     assert third.published_at is not None
     assert third.published_at.utcoffset() == timedelta(hours=2)
 
