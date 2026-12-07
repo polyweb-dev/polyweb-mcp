@@ -5,6 +5,17 @@ labels:
 when:
   - event: manual
 
+# 23,945 mutants take about 75 minutes on 64 vCPUs (pipeline 434), past the
+# 60-minute job limit, so the source is split into three shards of roughly equal
+# size. Each shard is its own heavy workflow; they take the 64-vCPU budget in
+# turn. "rest" is every file the other shards leave out, so new directories land
+# there.
+matrix:
+  SHARD:
+    - features-core
+    - domains-shared
+    - rest
+
 steps:
   ui-mutation-tests:
     image: node:24-bookworm-slim
@@ -34,10 +45,12 @@ steps:
           # Each Stryker worker is a Vitest process with jsdom (about 1 GiB). Three
           # quarters of the cores leaves memory headroom on n2-highcpu-64 (64 GiB).
           concurrency=$$(( $$(nproc) * 3 / 4 ))
-          # No thresholds.break in stryker.config.json yet, so this step reports the
-          # mutation score and fails only if Stryker itself fails. Reports land in
-          # polyweb-ui/coverage/stryker/ (index.html, mutation.json).
-          pnpm exec stryker run --concurrency "$$concurrency" \
+          # Narrow stryker.config.json "mutate" to this workflow's shard.
+          node ../scripts/ci/stryker-shard.mjs "${SHARD}" .
+          # No thresholds.break yet, so this step reports the mutation score and
+          # fails only if Stryker itself fails. Reports land in
+          # polyweb-ui/coverage/stryker/<shard>/ (index.html, mutation.json).
+          pnpm exec stryker run stryker.shard.json --concurrency "$$concurrency" \
             --reporters html,json,clear-text,progress-append-only
         '
 
