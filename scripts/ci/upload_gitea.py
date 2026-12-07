@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import http.client
 import json
@@ -16,6 +17,7 @@ import sys
 import tempfile
 import time
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 
 HOST = "gitea.thiocyanate.dev"
@@ -32,6 +34,7 @@ WORKFLOWS = {
     "api-latency": "routing-latency-tests.log",
     "provider-mock": "provider-mock-tests.log",
     "ui-quality": "ui-quality.log",
+    "ui-mutation": "ui-mutation.log",
     "ui-bdd": "ui-bdd-tests.log",
     "code-quality-crap": "code-quality-crap.log",
     "ui-bombadil": "ui-bombadil.log",
@@ -39,7 +42,6 @@ WORKFLOWS = {
 }
 REPORT_DIRECTORIES = (
     "coverage/backend",
-    "coverage/gremlins",
     "test_reports",
     "polyweb-ui/coverage",
     "polyweb-ui/playwright-report",
@@ -139,41 +141,64 @@ def make_bundle(root: Path, workflow: str, destination: Path) -> None:
         raise ValueError("Report ZIP exceeds the 256 MiB limit")
 
 
-def publish(archive: Path, package: str, version: str, token: str) -> None:
-    """Use the tailnet route with canonical SNI, full TLS checks, and no redirects."""
+# Variant of a workflow run, such as a matrix shard: part of the package version name.
+VARIANT = re.compile(r"[a-z][a-z0-9-]{0,39}")
+
+
+def package_owner() -> str:
     owner = os.environ.get("GITEA_PACKAGE_OWNER", OWNER).strip()
     if not owner or "/" in owner:
         raise ValueError("GITEA_PACKAGE_OWNER must be one non-empty path segment")
-    path = f"/api/packages/{owner}/generic/{package}/{version}/reports.zip"
+    return owner
+
+
+@contextlib.contextmanager
+def gitea_connection(timeout: float = 120) -> Iterator[http.client.HTTPSConnection]:
+    """Use the tailnet route with canonical SNI, full TLS checks, and no redirects."""
     context = ssl.create_default_context()
     # Docker step resolvers need not implement MagicDNS. Pin only the connection
     # address, equivalent to curl --resolve; certificate checks still use HOST.
     with (
-        socket.create_connection((TAILNET_IP, 443), timeout=120) as tcp,
+        socket.create_connection((TAILNET_IP, 443), timeout=timeout) as tcp,
         context.wrap_socket(tcp, server_hostname=HOST) as tls,
     ):
-        connection = http.client.HTTPSConnection(HOST, timeout=120, context=context)
+        connection = http.client.HTTPSConnection(HOST, timeout=timeout, context=context)
         connection.sock = tls
         try:
-            with archive.open("rb") as body:
-                connection.request(
-                    "PUT",
-                    path,
-                    body=body,
-                    headers={
-                        "Authorization": f"token {token}",
-                        "Content-Type": "application/zip",
-                        "Content-Length": str(archive.stat().st_size),
-                    },
-                )
-                response = connection.getresponse()
-                status = response.status
-                response.close()
-            if status != 201:
-                # Never print response bodies: a server could reflect credentials.
-                raise RuntimeError(f"Gitea upload failed with HTTP {status}")
+            yield connection
         finally:
             connection.close()
+
+
+def version_name(number: str, reruns: str, variant: str, now_ns: int) -> str:
+    if not re.fullmatch(r"[0-9]+", number) or not re.fullmatch(r"[0-9]+", reruns):
+        raise ValueError("CI pipeline number and rerun count must be numeric")
+    if variant and not VARIANT.fullmatch(variant):
+        raise ValueError("CI_ARTIFACT_VARIANT must be lowercase letters, digits and hyphens")
+    return f"pipeline-{number}-r{reruns}-{variant + '-' if variant else ''}{now_ns}"
+
+
+def publish(archive: Path, package: str, version: str, token: str) -> None:
+    owner = package_owner()
+    path = f"/api/packages/{owner}/generic/{package}/{version}/reports.zip"
+    with gitea_connection() as connection:
+        with archive.open("rb") as body:
+            connection.request(
+                "PUT",
+                path,
+                body=body,
+                headers={
+                    "Authorization": f"token {token}",
+                    "Content-Type": "application/zip",
+                    "Content-Length": str(archive.stat().st_size),
+                },
+            )
+            response = connection.getresponse()
+            status = response.status
+            response.close()
+        if status != 201:
+            # Never print response bodies: a server could reflect credentials.
+            raise RuntimeError(f"Gitea upload failed with HTTP {status}")
     with archive.open("rb") as body:
         digest = hashlib.file_digest(body, "sha256").hexdigest()
     print(f"Artifact: https://{HOST}{path}")
@@ -188,11 +213,12 @@ def main() -> None:
     token = os.environ.pop("GITEA_UPLOAD_TOKEN", "").strip()
     if not token:
         raise ValueError("GITEA_UPLOAD_TOKEN is missing")
-    number = os.environ.get("CI_PIPELINE_NUMBER", "")
-    reruns = os.environ.get("CI_PIPELINE_RERUNS", "0") or "0"
-    if not re.fullmatch(r"[0-9]+", number) or not re.fullmatch(r"[0-9]+", reruns):
-        raise ValueError("CI pipeline number and rerun count must be numeric")
-    version = f"pipeline-{number}-r{reruns}-{time.time_ns()}"
+    version = version_name(
+        os.environ.get("CI_PIPELINE_NUMBER", ""),
+        os.environ.get("CI_PIPELINE_RERUNS", "0") or "0",
+        os.environ.get("CI_ARTIFACT_VARIANT", "").strip(),
+        time.time_ns(),
+    )
     with tempfile.TemporaryDirectory(prefix="gitea-ci-") as directory:
         archive = Path(directory) / "reports.zip"
         make_bundle(Path.cwd().resolve(), args.workflow, archive)

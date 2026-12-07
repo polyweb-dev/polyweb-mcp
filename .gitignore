@@ -6,6 +6,7 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .stryker-tmp/
+stryker.shard.json
 .playwright-mcp/
 *.egg-info/
 .env
@@ -37,3 +38,5 @@ bug-reports/
 
 # Vitest cache
 /polyweb-ui/.vitest/
+# mutmut working copy (pyproject.toml [tool.mutmut])
+mutants/

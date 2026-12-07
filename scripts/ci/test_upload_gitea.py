@@ -37,12 +37,13 @@ class ArtifactTests(unittest.TestCase):
     def test_reports_and_log_only_with_selected_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "coverage/gremlins").mkdir(parents=True)
-            (root / "test_reports").mkdir()
+            (root / "test_reports/mutation").mkdir(parents=True)
+            (root / "mutants/src").mkdir(parents=True)
             (root / "test_reports/.private").mkdir()
             for name in [
-                "coverage/gremlins/index.html",
-                "coverage/gremlins/gremlins.json",
+                "test_reports/mutation/summary.md",
+                "test_reports/mutation/summary.json",
+                "mutants/src/copy.json",
                 "test_reports/latency.md",
                 "mutation-tests.log",
                 ".env",
@@ -59,8 +60,8 @@ class ArtifactTests(unittest.TestCase):
                     set(archive.namelist()),
                     {
                         "ci-metadata.json",
-                        "coverage/gremlins/index.html",
-                        "coverage/gremlins/gremlins.json",
+                        "test_reports/mutation/summary.md",
+                        "test_reports/mutation/summary.json",
                         "test_reports/latency.md",
                         "mutation-tests.log",
                     },
@@ -72,8 +73,8 @@ class ArtifactTests(unittest.TestCase):
     def test_symlink_report_parent_does_not_escape_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "outside/gremlins").mkdir(parents=True)
-            (root / "outside/gremlins/secret.json").write_text("secret")
+            (root / "outside/backend").mkdir(parents=True)
+            (root / "outside/backend/secret.json").write_text("secret")
             self.symlink_or_skip(root / "coverage", root / "outside", target_is_directory=True)
             self.assertEqual(uploader.report_files(root, "api-mutation"), [])
 
@@ -186,14 +187,35 @@ class ArtifactTests(unittest.TestCase):
                 config = yaml.safe_load((REPO / ".woodpecker" / f"{workflow}.yaml").read_text())
                 self.assertEqual(config["when"], [{"event": "manual"}])
                 steps = config["steps"]
-                *run_steps, upload = list(steps.values())
+                *run_steps, upload = list(steps.items())
+                upload = upload[1]
                 self.assertTrue(run_steps)
                 all_commands = []
-                for step in run_steps:
-                    self.assertNotIn("GITEA_UPLOAD_TOKEN", step.get("environment", {}))
+                for name, step in run_steps:
+                    secrets = [
+                        value
+                        for value in (step.get("environment") or {}).values()
+                        if isinstance(value, dict) and "from_secret" in value
+                    ]
+                    if name == "fetch-baseline":
+                        # The one secret-holding step before the tests: it runs only
+                        # fetch_baseline.py, never test code, in its own container.
+                        self.assertEqual(name, run_steps[0][0])
+                        commands = "\n".join(step["commands"])
+                        self.assertIn("python scripts/ci/fetch_baseline.py", commands)
+                        self.assertNotIn("run-and-log.sh", commands)
+                    else:
+                        self.assertEqual(secrets, [], f"{workflow} step {name} holds a secret")
                     self.assertNotIn("failure", step)
                     all_commands.extend(step["commands"])
                 self.assertIn(f"run-and-log.sh {log}", "\n".join(all_commands))
+                for command in all_commands:
+                    if " -c '" in command:
+                        # Pipeline 436: an apostrophe in a comment ended the quoted
+                        # script early, and the rest ran outside it. Only the
+                        # closing quote may remain once '\'' escapes are removed.
+                        body = command.split(" -c '", 1)[1].replace("'\\''", "")
+                        self.assertEqual(body.count("'"), 1, f"stray ' in {workflow}")
                 self.assertEqual(
                     upload["when"],
                     [
@@ -269,7 +291,7 @@ class ArtifactTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 124)
             self.assertIn(b"CI_TIME_LIMIT_EXCEEDED", result.stderr)
-            self.assertIn(b"60 minutes", result.stderr)
+            self.assertIn(b"longer than 60 minutes", result.stderr)
             log = (Path(directory) / "step.log").read_text()
             self.assertTrue(log.startswith("started\n"))
             self.assertIn("CI_TIME_LIMIT_EXCEEDED", log)
@@ -292,13 +314,22 @@ class ArtifactTests(unittest.TestCase):
             metrics = json.loads((Path(directory) / "metrics" / "step.json").read_text())
             self.assertLessEqual(metrics["limit_seconds"], 3300)
 
-    def test_log_wrapper_finds_the_worker_vm_through_gcp_metadata(self) -> None:
-        # Woodpecker leaves CI_MACHINE empty; the wrapper asks the metadata server.
+    def run_on_metadata_server(
+        self, directory: str, command: str, lifetime: bytes | None, **env: str
+    ) -> subprocess.CompletedProcess[bytes]:
+        """Run the wrapper as on a GCP worker, against a fake metadata server."""
+
         class Metadata(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:
-                flavored = self.headers.get("Metadata-Flavor") == "Google"
-                body = b"gcp-spot-mutation-123" if flavored else b"forbidden"
-                self.send_response(200 if flavored else 403)
+                if self.headers.get("Metadata-Flavor") != "Google":
+                    status, body = 403, b"forbidden"
+                elif self.path.endswith("/attributes/ci-lifetime-minutes"):
+                    status, body = (200, lifetime) if lifetime else (404, b"<html>404</html>")
+                elif self.path.endswith("/machine-type"):
+                    status, body = 200, b"projects/1/machineTypes/n2-highcpu-64"
+                else:
+                    status, body = 200, b"gcp-spot-mutation-123"
+                self.send_response(status)
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -309,25 +340,73 @@ class ArtifactTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.shutdown)
+        return self.run_wrapper(
+            directory,
+            command,
+            **{
+                "CI": "woodpecker",
+                "CI_MACHINE": "",
+                "CI_GCP_METADATA_ADDRESS": f"127.0.0.1/{server.server_port}",
+                **env,
+            },
+        )
+
+    def assert_vm_limit(self, metrics: dict[str, object], lifetime_min: int) -> None:
+        step_cap = lifetime_min * 60 - 300
+        uptime = Path("/proc/uptime")
+        if uptime.is_file():
+            uptime_s = int(uptime.read_text().split(".")[0])
+            vm_left = lifetime_min * 60 - uptime_s - 120
+            expected = max(60, min(step_cap, vm_left))
+            self.assertLessEqual(abs(int(metrics["limit_seconds"]) - expected), 2)
+        else:
+            self.assertLessEqual(int(metrics["limit_seconds"]), step_cap)
+
+    def test_log_wrapper_finds_the_worker_vm_through_gcp_metadata(self) -> None:
+        # Woodpecker leaves CI_MACHINE empty; the wrapper asks the metadata server.
+        # A VM without the lifetime key (created before it existed) lives 60 minutes.
         with tempfile.TemporaryDirectory() as directory:
-            result = self.run_wrapper(
-                directory,
-                "true",
-                CI="woodpecker",
-                CI_MACHINE="",
-                CI_GCP_METADATA_ADDRESS=f"127.0.0.1/{server.server_port}",
+            result = self.run_on_metadata_server(directory, "true", None)
+            self.assertEqual(result.returncode, 0)
+            metrics = json.loads((Path(directory) / "metrics" / "step.json").read_text())
+            self.assertEqual(metrics["machine"], "gcp-spot-mutation-123")
+            self.assertEqual(metrics["machine_type"], "n2-highcpu-64")
+            self.assertEqual(metrics["job_limit_minutes"], 60)
+            self.assert_vm_limit(metrics, 60)
+
+    def test_log_wrapper_takes_the_job_limit_from_the_vm_lifetime(self) -> None:
+        # worker.py writes the profile's lifetime (120 minutes for mutation) to metadata.
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_on_metadata_server(
+                directory, "true", b"120", CI_STEP_TIMEOUT_SECONDS="6900"
+            )
+            self.assertEqual(result.returncode, 0)
+            self.assertNotIn(b"exceeds the fixed cap", result.stderr)
+            metrics = json.loads((Path(directory) / "metrics" / "step.json").read_text())
+            self.assertEqual(metrics["job_limit_minutes"], 120)
+            self.assert_vm_limit(metrics, 120)
+
+    def test_log_wrapper_reads_the_vm_lifetime_when_woodpecker_names_the_machine(self) -> None:
+        # Woodpecker sets CI_MACHINE when the step runs (pipeline 443's step had the VM
+        # name, an empty machine type and the 60-minute default on a 120-minute VM).
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_on_metadata_server(
+                directory, "true", b"120", CI_MACHINE="gcp-spot-mutation-123"
             )
             self.assertEqual(result.returncode, 0)
             metrics = json.loads((Path(directory) / "metrics" / "step.json").read_text())
             self.assertEqual(metrics["machine"], "gcp-spot-mutation-123")
-            uptime = Path("/proc/uptime")
-            if uptime.is_file():
-                uptime_s = int(uptime.read_text().split(".")[0])
-                vm_left = 3600 - uptime_s - 120
-                expected = max(60, min(3300, vm_left))
-                self.assertLessEqual(abs(metrics["limit_seconds"] - expected), 2)
-            else:
-                self.assertLessEqual(metrics["limit_seconds"], 3300)
+            self.assertEqual(metrics["machine_type"], "n2-highcpu-64")
+            self.assertEqual(metrics["job_limit_minutes"], 120)
+            self.assert_vm_limit(metrics, 120)
+
+    def test_log_wrapper_ignores_an_invalid_vm_lifetime(self) -> None:
+        for lifetime in (b"0", b"121", b"9999", b"abc"):
+            with self.subTest(lifetime=lifetime), tempfile.TemporaryDirectory() as directory:
+                result = self.run_on_metadata_server(directory, "true", lifetime)
+                self.assertEqual(result.returncode, 0)
+                metrics = json.loads((Path(directory) / "metrics" / "step.json").read_text())
+                self.assertEqual(metrics["job_limit_minutes"], 60)
 
     def test_log_wrapper_metrics_failure_never_changes_the_exit_status(self) -> None:
         # Debian's mawk printed a large io.stat sum as 2.4761e+09, which bash

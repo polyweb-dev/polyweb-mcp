@@ -65,10 +65,16 @@ candidates = [
   "n2-highcpu-16@asia-south2",
 ]
 
-# api-mutation (workflow label size: heavy).
+# api-mutation and ui-mutation (workflow label size: heavy).
 [profiles.mutation]
 size_label = "heavy"
 vcpus = 64
+# Mutation runs take 20 to 45 minutes and grow with the code and tests; two hours
+# leaves room. Every other profile keeps the default hour (lifetime_minutes).
+lifetime_minutes = 120
+# A reused VM has only what is left of its lifetime: it cut the second shard of
+# pipeline 440 off after 36 minutes. Each heavy workflow gets a fresh VM.
+single_use = true
 candidates = [
   "n2-highcpu-64@northamerica-northeast2",
   "n2-highcpu-64@asia-south2",

@@ -28,10 +28,13 @@ HEADSCALE_COMPOSE = Path("/home/administrator/headscale/docker-compose.yml")
 WOODPECKER_ENV = Path("/home/administrator/Programs/woodpecker/.env")
 HEADSCALE_URL = "https://headscale.thiocyanate.dev"
 TAILSCALE_SERVER_TARGET = "100.64.0.2:9000"
-# Fixed policy: no CI job runs longer than an hour, so no worker VM may either.
-# GCP deletes the VM at this deadline (--max-run-duration) even if the guest
-# hangs; a guest systemd timer powers it off at the same time as a backstop.
-MAX_LIFETIME_MINUTES = 60
+# Each profile sets its VM lifetime (workers.toml lifetime_minutes: an hour by default,
+# two hours at most), and no CI job outlives its VM. GCP deletes the VM at this deadline
+# (--max-run-duration) even if the guest hangs; a guest systemd timer powers it off at
+# the same time as a backstop. The VM metadata key LIFETIME_METADATA_KEY tells
+# scripts/ci/run-and-log.sh the lifetime, so it can stop a step before the deadline.
+MAX_LIFETIME_MINUTES = workers_config.MAX_LIFETIME_MINUTES
+LIFETIME_METADATA_KEY = "ci-lifetime-minutes"
 
 
 def get_config() -> dict[str, str]:
@@ -253,13 +256,15 @@ def cmd_create(args: argparse.Namespace) -> int:
     settings = load_settings()
 
     profile_name = getattr(args, "profile", None) or "standard"
+    profile = settings.profiles[profile_name]
     project_id = args.project or settings.project
-    agent_labels = args.labels or settings.profiles[profile_name].labels
-    lifetime_min = int(args.lifetime or MAX_LIFETIME_MINUTES)
-    if not 0 < lifetime_min <= MAX_LIFETIME_MINUTES:
+    agent_labels = args.labels or profile.labels
+    lifetime_min = int(args.lifetime or profile.lifetime_minutes)
+    if not 0 < lifetime_min <= profile.lifetime_minutes:
         print(
-            f"Error: --lifetime must be 1 to {MAX_LIFETIME_MINUTES} minutes; CI jobs have a "
-            f"fixed {MAX_LIFETIME_MINUTES}-minute limit.",
+            f"Error: --lifetime must be 1 to {profile.lifetime_minutes} minutes; CI jobs on "
+            f"the {profile_name} profile have a fixed {profile.lifetime_minutes}-minute limit "
+            "(workers.toml lifetime_minutes).",
             file=sys.stderr,
         )
         return 1
@@ -328,6 +333,7 @@ def cmd_create(args: argparse.Namespace) -> int:
             f"--boot-disk-size={settings.boot_disk_size}",
             "--boot-disk-type=pd-balanced",
             f"--metadata-from-file=startup-script={tmp_path}",
+            f"--metadata={LIFETIME_METADATA_KEY}={lifetime_min}",
             "--labels=role=ci-worker,managed-by=woodpecker",
         ]
         res = create_in_candidates(gcloud_args, config, candidates)
@@ -354,7 +360,9 @@ def cmd_list(args: argparse.Namespace) -> int:
         "list",
         f"--project={project_id}",
         "--filter=labels.role=ci-worker",
-        "--format=table(name,zone,machineType,status,creationTimestamp)",
+        "--format=json(name,zone,status)"
+        if getattr(args, "json", False)
+        else "--format=table(name,zone,machineType,status,creationTimestamp)",
     ]
     res = run_gcloud(gcloud_args, config)
     print(res.stdout)
@@ -504,13 +512,16 @@ def main() -> int:
     p_create.add_argument(
         "--lifetime",
         type=int,
-        help=f"Max lifetime in minutes before deletion (at most {MAX_LIFETIME_MINUTES})",
+        help="Max lifetime in minutes before deletion (at most the profile's lifetime_minutes)",
     )
     p_create.set_defaults(func=cmd_create)
 
     # list
     p_list = subparsers.add_parser("list", help="List active GCP spot workers")
     p_list.add_argument("--project", help="GCP Project ID (overrides workers.toml)")
+    p_list.add_argument(
+        "--json", action="store_true", help="JSON name, zone and status (used by the autoscaler)"
+    )
     p_list.set_defaults(func=cmd_list)
 
     # destroy

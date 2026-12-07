@@ -46,6 +46,28 @@ class ValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, message):
             parse_with(edit)
 
+    def test_single_use_must_be_a_boolean(self):
+        def edit(data):
+            data["profiles"]["mutation"]["single_use"] = "yes"
+
+        self.assert_rejected(edit, "profiles.mutation.single_use must be true or false")
+
+    def test_lifetime_is_one_to_two_hours(self):
+        for value in (0, -1, 121, True, "60", 90.5):
+            with self.subTest(value=value):
+
+                def edit(data, value=value):
+                    data["profiles"]["mutation"]["lifetime_minutes"] = value
+
+                self.assert_rejected(
+                    edit, "profiles.mutation.lifetime_minutes must be a whole number from 1 to 120"
+                )
+
+    def test_lifetime_defaults_to_an_hour(self):
+        lifetimes = workers_config.load_settings().lifetime_minutes()
+        self.assertEqual(lifetimes.pop("mutation"), 120)
+        self.assertEqual(set(lifetimes.values()), {60})
+
     def test_machine_must_match_profile_vcpus(self):
         def edit(data):
             data["profiles"]["small"]["candidates"] = ["n2-highcpu-16@us-west4"]

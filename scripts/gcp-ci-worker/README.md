@@ -69,7 +69,7 @@ Each workflow requests a size with its `size` label. The autoscaler starts the p
 | `small` | `small` | 4 | `n2-highcpu-4`, `e2-highcpu-4`, `n2-highcpu-4` | `api-bdd`, `api-live` |
 | `medium` | `medium` | 8 | `n2-highcpu-8`, `e2-highcpu-8`, `n2-highcpu-8` | `api-latency`, `provider-mock`, `ui-bombadil`, `formal-tla` |
 | `standard` | `standard` | 16 | `n2-highcpu-16`, `e2-highcpu-16`, `n2-highcpu-16` | `api-unit`, `api-integration`, `ui-quality`, `ui-bdd`, `code-quality-crap`, `image-builder` |
-| `heavy` | `mutation` | 64 | `n2-highcpu-64` in Toronto, Delhi, Milan | `api-mutation` |
+| `heavy` | `mutation` | 64 | `n2-highcpu-64` in Toronto, Delhi, Milan | `api-mutation`, `ui-mutation` |
 
 The sizes come from the step metrics that `scripts/ci/run-and-log.sh` records (POLYWEBMCP-69).
 A workflow gets the smallest machine that covers its peak CPU and memory, so it costs less
@@ -112,16 +112,34 @@ Each agent retains `WOODPECKER_MAX_WORKFLOWS=1`.
 The autoscaler can reuse a compatible idle VM for another workflow.
 Dependent workflows receive capacity only after Woodpecker places them in the ready queue.
 A worker that never accepts work receives a replacement after the startup timeout.
-Every profile's VM lifetime is 60 minutes, a fixed maximum: `worker.py create --lifetime`
-refuses a longer value. A reused VM can therefore still fit a second 21-minute mutation run.
+Each profile's VM lifetime is fixed from boot by its `lifetime_minutes` (default 60, at most
+120; the `mutation` profile has 120). `worker.py create --lifetime` can shorten it, never
+extend it, and writes it to the VM's `ci-lifetime-minutes` metadata, from which
+`scripts/ci/run-and-log.sh` derives the step limit. A reused VM has only what is left of its
+lifetime, which cut the second mutation shard of pipeline 440 off after 36 minutes. So a profile with
+`single_use = true` (the `mutation` profile) runs one workflow per VM: once it is busy, the
+autoscaler marks its agent `no_schedule` (the running workflow continues), and when that
+workflow ends it deletes the VM at once, so the next heavy workflow gets a fresh one.
 Before it deletes an idle or unneeded worker, the autoscaler drains it: it marks the
 Woodpecker agent `no_schedule` (sending the agent name back, because the agent PATCH
 replaces it), then reads the queue again. A worker that took a workflow meanwhile is kept
 until it is idle. This closes the race that orphaned a workflow assigned during deletion.
 GCP deletes the VM at its lifetime (`--max-run-duration` with the `DELETE` action),
-even if the guest hangs. The autoscaler also deletes any tracked worker older than
-65 minutes and cancels any pipeline whose workflow has run for 60 minutes;
+even if the guest hangs. The autoscaler also deletes any tracked worker 5 minutes past its
+profile's lifetime and cancels any pipeline whose workflow has run for the longest profile
+lifetime (120 minutes);
 see the time limit section in `scripts/ci/README.md`.
+
+Every 5 minutes the autoscaler also checks liveness, because GCP can preempt a Spot VM at
+any time and neither Woodpecker nor the autoscaler is told. It lists the CI VMs
+(`worker.py list --json`) and stops tracking any worker older than 2 minutes whose VM is
+not `PROVISIONING`, `STAGING` or `RUNNING` (log `WORKER_LOST`), which frees its share of the
+CPU budget for the queue on the same poll. It then cancels any pipeline with a workflow
+running for over 2 minutes whose agent no longer exists, belongs to a lost worker, or has
+not reported for 5 minutes (log `WORKFLOW_ORPHANED`); rerun that pipeline. A failed VM
+listing skips the lost-worker part and keeps every worker. Before this check, a preempted
+64-vCPU mutation worker blocked the next heavy workflow for about an hour (pipelines 429
+and 430).
 
 ## Worker image
 

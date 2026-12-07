@@ -7,7 +7,9 @@ export default defineConfig({
   test: {
     globals: true,
     environment: "jsdom",
-    setupFiles: ["./src/test/setup.ts"],
+    // stryker-original-sources: source-text assertions read the checked-in
+    // files, not Stryker's instrumented sandbox copies.
+    setupFiles: ["./src/test/setup.ts", "./src/test/stryker-original-sources.ts"],
     include: ["src/**/*.{test,spec}.{ts,tsx}"],
     exclude: [
       "node_modules",

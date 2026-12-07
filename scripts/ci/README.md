@@ -8,9 +8,10 @@ No artifact service or Git repository in Gitea is necessary.
 
 Each ZIP contains `ci-metadata.json` and the available report files.
 The metadata includes the workflow, pipeline number, commit, branch, and workflow status.
-The archive contains files from `coverage/backend`, `coverage/gremlins`, and `test_reports`,
-plus that workflow's log.
-Mutation reports include `coverage/gremlins/index.html` and `coverage/gremlins/gremlins.json`.
+The archive contains files from `coverage/backend`, `test_reports`, and the UI report
+directories, plus that workflow's log.
+Backend mutation reports are `test_reports/mutation/summary.md`, `summary.json` and
+`survivors.md` (`mutmut_report.py`); mutmut's working copy, `mutants/`, is never uploaded.
 The uploader excludes caches, database files, environment files, hidden paths, and symbolic links.
 The one database exception is `coverage/backend/<suite>/coverage.sqlite`. The uploader admits it
 only when its tables match the coverage.py data schema.
@@ -204,29 +205,41 @@ Open <https://gitea.thiocyanate.dev/polyweb/-/packages> through the private netw
 Use a Gitea account with package read permission in the `polyweb` organization.
 Each workflow uses a package such as `polyweb-api-mutation`, `polyweb-ui-quality`, or `polyweb-ui-bdd`.
 Each version contains the pipeline number, rerun count, and a unique upload timestamp.
+A matrix workflow also names its variant (`CI_ARTIFACT_VARIANT`) before the timestamp, as in
+`pipeline-442-r0-rest-<timestamp>` for the `rest` shard of `ui-mutation`. `fetch_baseline.py`
+finds a shard's newest report that way, the baseline of an incremental Stryker run.
 Download `reports.zip`. Extract the ZIP to open its reports.
 
 The upload step also prints the package URL, download URL, size, and SHA256 checksum.
 
 ## Time limit
 
-No CI job may run longer than 60 minutes. Three independent checks enforce it:
+No CI job may outlive its worker VM. Each worker profile sets the VM's lifetime in
+`scripts/gcp-ci-worker/workers.toml` (`lifetime_minutes`): 60 minutes by default and
+120 minutes for the `mutation` profile that runs `api-mutation` and `ui-mutation`.
+Three independent checks enforce it:
 
-1. `run-and-log.sh` gives each test step at most 55 minutes, which leaves time
-   for the clone and the upload. On a GCP worker it also stops 2 minutes before
-   the VM's own deadline, which matters on a reused VM. A stopped step exits
-   with status 124 and prints a `CI_TIME_LIMIT_EXCEEDED` banner, also written
-   to the uploaded log. `CI_STEP_TIMEOUT_SECONDS` can lower the limit for one
-   step; it cannot raise it.
-2. GCP deletes every worker VM 60 minutes after it starts through
-   `--max-run-duration`, even if the guest hangs. Before deleting an idle VM,
-   the autoscaler marks its agent `no_schedule` and checks the queue again, so
-   Woodpecker cannot hand it a workflow while the VM is going away.
+1. `run-and-log.sh` gives each test step at most the job limit minus 5 minutes
+   (55 minutes, or 115 for mutation), which leaves time for the clone and the
+   upload. It reads the lifetime from the VM's `ci-lifetime-minutes` metadata,
+   which `worker.py` sets; anywhere else the limit is 60 minutes. On a GCP worker
+   it also stops 2 minutes before the VM's own deadline, which matters on a
+   reused VM. A stopped step exits with status 124 and prints a
+   `CI_TIME_LIMIT_EXCEEDED` banner, also written to the uploaded log.
+   `CI_STEP_TIMEOUT_SECONDS` can lower the limit for one step; it cannot raise it.
+2. GCP deletes every worker VM at its lifetime through `--max-run-duration`, even
+   if the guest hangs. Before deleting an idle VM, the autoscaler marks its agent
+   `no_schedule` and checks the queue again, so Woodpecker cannot hand it a
+   workflow while the VM is going away.
 3. The autoscaler cancels any pipeline whose workflow has been marked running
-   for 60 minutes. Woodpecker applies timeouts on the agent, so a workflow
-   whose VM disappeared would otherwise stay running on the server forever.
-   The autoscaler journal logs `CI_TIME_LIMIT_EXCEEDED` with the pipeline and
-   workflow.
+   for the longest profile lifetime (120 minutes). Woodpecker applies timeouts on
+   the agent, so a workflow whose VM disappeared would otherwise stay running on
+   the server forever. The autoscaler journal logs `CI_TIME_LIMIT_EXCEEDED` with
+   the pipeline and workflow. Its 5-minute liveness check usually cancels such a
+   workflow much sooner.
+
+The Woodpecker repository timeout is 120 minutes, so Woodpecker itself never stops
+a mutation workflow first; the checks above bound every other workflow to its hour.
 
 A stall is often intermittent. Rerun the pipeline once; if the same step stops
 again, the last lines before the banner show what hung.

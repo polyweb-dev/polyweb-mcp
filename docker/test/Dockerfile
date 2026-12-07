@@ -23,11 +23,13 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Copy project source code, tests, and documentation/configs
 COPY src/ ./src/
 COPY tests/ ./tests/
-COPY README.md .env.example LICENSE NOTICE LICENSING.md CONTRIBUTORS.md THIRD_PARTY_NOTICES.md ./
+COPY scripts/ci/mutmut_report.py ./scripts/ci/
+COPY README.md .env.example .gitignore LICENSE NOTICE LICENSING.md CONTRIBUTORS.md THIRD_PARTY_NOTICES.md ./
 
 # Install the project itself
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen
 
-# Default command: run parallel mutation testing across all source code with caching & reporting
-CMD ["uv", "run", "pytest", "--gremlins", "--gremlin-workers=auto", "--gremlin-targets=src/polyweb", "--gremlin-report=console,html,json", "--gremlin-cache"]
+# Default command: mutation testing with mutmut ([tool.mutmut] in pyproject.toml), then the
+# report in test_reports/mutation/. Results in mutants/ are reused by the next run.
+CMD ["sh", "-c", "uv run mutmut run; status=$?; uv run python scripts/ci/mutmut_report.py || status=1; exit $status"]

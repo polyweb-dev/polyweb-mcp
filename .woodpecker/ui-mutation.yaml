@@ -1,0 +1,90 @@
+labels:
+  size: heavy
+  provider: gcp
+
+when:
+  - event: manual
+
+# 23,945 mutants take about 75 minutes on 64 vCPUs (pipeline 434), so the source
+# is split into three shards of roughly equal size, each well inside the 115-minute
+# step limit of a mutation VM. Each shard is its own heavy workflow; they take the
+# 64-vCPU budget in turn. "rest" is every file the other shards leave out, so new
+# directories land there.
+#
+# Incremental: each shard starts from its newest earlier report in Gitea and
+# retests only the mutants whose source or covering tests changed. Stryker cannot
+# see changes outside source and test files (dependencies, Vitest config, test
+# helpers it does not track), so after such a change run the pipeline with the
+# variable UI_MUTATION_FULL=true, which retests every mutant.
+matrix:
+  SHARD:
+    - features-core
+    - domains-shared
+    - rest
+
+steps:
+  fetch-baseline:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58
+    environment:
+      GITEA_DOWNLOAD_TOKEN:
+        from_secret: gitea_artifact_upload_token
+    commands:
+      - |
+        if [ "$${UI_MUTATION_FULL:-}" = "true" ]; then
+          echo "UI_MUTATION_FULL=true: no baseline, Stryker retests every mutant."
+          exit 0
+        fi
+        python scripts/ci/fetch_baseline.py "${SHARD}" "polyweb-ui/coverage/stryker/${SHARD}/incremental.json"
+    # Always exits 0: without a baseline Stryker retests every mutant, slower but
+    # never wrong. The step log says why no baseline was used.
+
+  ui-mutation-tests:
+    image: node:24-bookworm-slim
+    environment:
+      CI: "true"
+    commands:
+      - |
+        echo "=========================================================="
+        echo "               GCP SPOT CI WORKER INFO                    "
+        echo "=========================================================="
+        echo "Worker Host:   ${CI_MACHINE}"
+        echo "Worker Labels: ${CI_AGENT_LABELS}"
+        echo "OS / Platform: ${CI_SYSTEM_PLATFORM}"
+        echo "CPU Cores:     $(nproc) physical/virtual cores detected"
+        echo "Total Memory:  $(free -h | awk "/Mem:/ {print \$2}")"
+        echo "Free Disk:     $(df -h / | awk "NR==2 {print \$4}")"
+        echo "=========================================================="
+      - |
+        bash scripts/ci/run-and-log.sh ui-mutation.log bash -euo pipefail -c '
+          # Stryker stops its test runner process trees with ps (procps), which
+          # the slim image lacks.
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends procps > /dev/null
+          npm install --global pnpm@12.15.0
+          cd polyweb-ui
+          pnpm install --frozen-lockfile
+          # Each Stryker worker is a Vitest process with jsdom (about 1 GiB). Three
+          # quarters of the cores leaves memory headroom on n2-highcpu-64 (64 GiB).
+          concurrency=$$(( $$(nproc) * 3 / 4 ))
+          # Narrow stryker.config.json "mutate" to the shard of this workflow.
+          node ../scripts/ci/stryker-shard.mjs "${SHARD}" .
+          # No thresholds.break yet, so this step reports the mutation score and
+          # fails only if Stryker itself fails. Reports land in
+          # polyweb-ui/coverage/stryker/<shard>/: index.html, mutation.json and
+          # incremental.json, the baseline of the next run.
+          pnpm exec stryker run stryker.shard.json --concurrency "$$concurrency" \
+            --reporters html,json,clear-text,progress-append-only
+        '
+
+  upload-artifacts:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58
+    environment:
+      GITEA_UPLOAD_TOKEN:
+        from_secret: gitea_artifact_upload_token
+      # The shard names the package version, where fetch-baseline finds it.
+      CI_ARTIFACT_VARIANT: ${SHARD}
+    commands:
+      - python scripts/ci/upload_gitea.py ui-mutation
+    when:
+      - event: manual
+        status: [success, failure]

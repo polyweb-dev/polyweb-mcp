@@ -15,17 +15,18 @@ if errorlevel 1 (
 )
 
 REM Ensure local output directories exist
-if not exist "coverage\gremlins" mkdir "coverage\gremlins"
-if not exist ".gremlins_cache" mkdir ".gremlins_cache"
+if not exist "test_reports\mutation" mkdir "test_reports\mutation"
+if not exist "mutants" mkdir "mutants"
 
-REM Run mutation testing in Linux container, mounting coverage and cache back to host
+REM Run mutmut in a Linux container. mutants\ keeps its results, so a rerun only
+REM tests what changed; the report lands in test_reports\mutation\.
 echo [2/2] Running containerized mutation testing...
 docker run --rm ^
-  -v "%cd%/coverage:/app/coverage" ^
-  -v "%cd%/.gremlins_cache:/app/.gremlins_cache" ^
+  -v "%cd%/test_reports:/app/test_reports" ^
+  -v "%cd%/mutants:/app/mutants" ^
   polyweb-mutation %*
 
 echo.
-echo Reports written to coverage\gremlins\index.html
+echo Reports written to test_reports\mutation\summary.md and survivors.md
 popd
 exit /b %ERRORLEVEL%
