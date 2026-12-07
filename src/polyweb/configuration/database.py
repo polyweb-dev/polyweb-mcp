@@ -20,19 +20,14 @@ def _environment_file_value(name: str) -> str | None:
     so a missing file is not an error.
     """
 
-    path = Path(".env")
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = Path(".env").read_text(encoding="utf-8").splitlines()
     except OSError:
         return None
-    for raw_line in lines:
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
+    for line in lines:
         key, separator, value = line.partition("=")
         if separator and key.strip() == name:
-            stripped = value.strip().strip('"').strip("'")
-            return stripped or None
+            return value.strip().strip('"').strip("'") or None
     return None
 
 
