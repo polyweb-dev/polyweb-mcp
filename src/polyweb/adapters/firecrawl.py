@@ -57,6 +57,7 @@ from polyweb.models.provider_limits import (
     UsageSyncRequest,
     native_pool_id,
 )
+from polyweb.models.provider_options import FirecrawlScrapeOptions
 
 __all__ = ["FirecrawlAdapter"]
 
@@ -87,6 +88,44 @@ def fetch_credits(pages: object = Decimal("1"), modifiers: object = 0) -> Decima
     if base is None or extra is None:
         raise ValueError("credit estimate inputs must be finite and non-negative")
     return base + extra
+
+
+# Documented Firecrawl billing: search bills per started bundle of results and
+# then the page cost of each result it scraped; one page costs 1 credit plus
+# per-page add-ons for LLM formats and paid options.
+_SEARCH_BUNDLE_RESULTS = 10
+_SEARCH_BUNDLE_CREDITS = Decimal("2")
+_LLM_FORMATS = frozenset({"json", "question", "highlights", "audio", "video"})
+_LLM_FORMAT_CREDITS = 4
+_PAID_OPTION_CREDITS = 4
+_ZERO_DATA_RETENTION_CREDITS = 1
+
+
+def search_credits(*, results: int, scraped: int, page_credits: Decimal) -> Decimal:
+    """Credits for one search: 2 per started bundle of 10 results plus scraped pages."""
+
+    bundles = -(-results // _SEARCH_BUNDLE_RESULTS)
+    return bundles * _SEARCH_BUNDLE_CREDITS + scraped * page_credits
+
+
+def scrape_page_credits(options: FirecrawlScrapeOptions | None) -> Decimal:
+    """Credits to scrape one search result, or 0 when no content format is requested.
+
+    PDF pages are not known before the scrape, so they are not counted.
+    """
+
+    if options is None or not options.formats:
+        return Decimal("0")
+    names = {name if isinstance(name, str) else name.type for name in options.formats}
+    paid = (options.redact_pii, options.lockdown, options.check_prompt_injection)
+    modifiers = _LLM_FORMAT_CREDITS * len(names & _LLM_FORMATS)
+    modifiers += _PAID_OPTION_CREDITS * sum(bool(option) for option in paid)
+    modifiers += _ZERO_DATA_RETENTION_CREDITS * bool(options.zero_data_retention)
+    return fetch_credits(Decimal("1"), modifiers)
+
+
+def _search_page_credits(request: SearchRequest) -> Decimal:
+    return scrape_page_credits(getattr(_provider_options(request), "scrape_options", None))
 
 
 def _remaining_credits(value: object) -> Decimal | None:
@@ -298,7 +337,9 @@ class FirecrawlAdapter(ProviderAdapter):
             results = [
                 self._normalize_result(item, source) for source, item in self._search_data(response)
             ]
-            usage = self._usage_event(response, UsageOperation.SEARCH)
+            usage = self._usage_event(
+                response, UsageOperation.SEARCH
+            ) or self._estimated_search_usage(request, results)
         except ProviderOperationError:
             raise
         except Exception:
@@ -664,8 +705,11 @@ class FirecrawlAdapter(ProviderAdapter):
                 notes="pricing unavailable on legacy SDK surface",
             )
         if isinstance(request, SearchRequest):
-            bundles = (Decimal(request.limit) + Decimal("9")) // Decimal("10")
-            units = bundles * Decimal("2")
+            units = search_credits(
+                results=request.limit,
+                scraped=request.limit,
+                page_credits=_search_page_credits(request),
+            )
             operation = UsageOperation.SEARCH
         else:
             modifiers = Decimal(getattr(request, "pdf_pages", 0))
@@ -711,6 +755,32 @@ class FirecrawlAdapter(ProviderAdapter):
             display_unit="credits",
             observed_at=datetime.now(UTC),
             request_id=response_mapping.get("request_id") or response_mapping.get("requestId"),
+        )
+
+    def _estimated_search_usage(
+        self, request: SearchRequest, results: list[SearchResult]
+    ) -> UsageEvent | None:
+        """Price a search whose ``creditsUsed`` the SDK's ``SearchData`` dropped.
+
+        The event is marked as an estimate. Legacy injected SDK doubles predate
+        current pricing, so they stay unpriced, as in ``estimate_cost``.
+        """
+
+        if not self._supports_credit_quota:
+            return None
+        units = search_credits(
+            results=len(results),
+            scraped=sum(result.source == "web" for result in results),
+            page_credits=_search_page_credits(request),
+        )
+        return UsageEvent(
+            provider=self.name,
+            operation=UsageOperation.SEARCH,
+            units=units,
+            unit_kind=UnitKind.CREDIT,
+            display_unit="credits",
+            observed_at=datetime.now(UTC),
+            metadata={"estimated": True, "metering_gap": True},
         )
 
     async def quota(self) -> QuotaSnapshot | None:
