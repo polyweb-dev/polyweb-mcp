@@ -16,9 +16,12 @@
   "ignoreStatic": true,
   "dryRunTimeoutMinutes": 10,
   "timeoutMS": 15000,
-  "reporters": ["html", "clear-text", "progress"],
+  "reporters": ["html", "json", "clear-text", "progress"],
   "htmlReporter": {
     "fileName": "coverage/stryker/index.html"
+  },
+  "jsonReporter": {
+    "fileName": "coverage/stryker/mutation.json"
   },
   "tempDirName": ".stryker-tmp",
   "cleanTempDir": "always"

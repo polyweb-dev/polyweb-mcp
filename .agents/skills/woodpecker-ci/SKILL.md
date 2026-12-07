@@ -13,7 +13,7 @@ description: Use when triggering, monitoring, debugging, or cancelling Woodpecke
   ```js
   tools.woodpecker.org.agent.trigger_pipeline({ repo_id: 1, branch: "<branch>", workflow: "<name>" })
   ```
-  `<name>` is a `.woodpecker/*.yaml` basename (e.g. `api-unit`, `api-latency`, `ui-quality`). **Omitting `workflow` runs ALL manual workflows**, including `api-live` (spends real provider credits) and `api-mutation` (long heavy run).
+  `<name>` is a `.woodpecker/*.yaml` basename (e.g. `api-unit`, `api-latency`, `ui-quality`). **Omitting `workflow` runs ALL manual workflows**, including `api-live` (spends real provider credits) `api-mutation` and `ui-mutation` (long heavy runs).
 - Monitor with `get_pipeline`, inspect logs with `get_step_logs`, and stop with `cancel_pipeline`.
 
 ## Workflow behaviors and quirks
@@ -25,6 +25,7 @@ description: Use when triggering, monitoring, debugging, or cancelling Woodpecke
 | `api-bdd` | Offline Behave suite (`not @live and not @latency`). |
 | `api-latency` | Runs Behave `@latency` feature **before** `pytest tests/integration/latency` under `set -e` — pytest only runs if every Behave scenario passes. Gate: p95 added latency `< 150 ms` (reports also record mean/p90/p99; offline p50 is ~65–85 ms and varies by Spot worker). |
 | `api-mutation` | `pytest-gremlins` over `src/polyweb` on unit + integration tests (never Behave); reports land in `coverage/gremlins/`. |
+| `ui-mutation` | Stryker (`polyweb-ui/stryker.config.json`) over `polyweb-ui/src` on a heavy worker; reports land in `polyweb-ui/coverage/stryker/` (`index.html`, `mutation.json`). No break threshold yet, so it reports the score without failing on it. |
 | `provider-mock` | Runs `@live` Behave scenarios against `polyweb-provider-mock` (`dev-live`, zero provider spend). |
 | `code-quality-crap` | Combines backend unit + integration LCOV and UI Vitest LCOV, gates CRAP ≤ 30 (`test_reports/crap/{backend,ui}-crap.{txt,json}`), and writes advisory `dryer` duplication reports (`test_reports/crap/dry-{backend,ui}.txt`). Local `crapper`: **never** run default coverage mode (it runs tests and may install tools) — pass `--no-coverage` or `--use-existing-coverage`. Local `dryer`: `uv run --group dryer dryer --min-lines 10 --min-nodes 40 --threshold 0.85 <dir>`. |
 | `ui-quality` | `depcruise`, `knip`, `eslint`, `tsc`, Vitest coverage, and production build. Keeps running after a lint failure and fails at the end (`test_reports/lint/ui-summary.txt`). Does **not** run `polyweb-landing/`. |

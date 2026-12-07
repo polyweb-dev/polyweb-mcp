@@ -32,6 +32,7 @@ WORKFLOWS = {
     "api-latency": "routing-latency-tests.log",
     "provider-mock": "provider-mock-tests.log",
     "ui-quality": "ui-quality.log",
+    "ui-mutation": "ui-mutation.log",
     "ui-bdd": "ui-bdd-tests.log",
     "code-quality-crap": "code-quality-crap.log",
     "ui-bombadil": "ui-bombadil.log",

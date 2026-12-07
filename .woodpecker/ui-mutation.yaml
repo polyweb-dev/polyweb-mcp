@@ -1,0 +1,49 @@
+labels:
+  size: heavy
+  provider: gcp
+
+when:
+  - event: manual
+
+steps:
+  ui-mutation-tests:
+    image: node:24-bookworm-slim
+    environment:
+      CI: "true"
+    commands:
+      - |
+        echo "=========================================================="
+        echo "               GCP SPOT CI WORKER INFO                    "
+        echo "=========================================================="
+        echo "Worker Host:   ${CI_MACHINE}"
+        echo "Worker Labels: ${CI_AGENT_LABELS}"
+        echo "OS / Platform: ${CI_SYSTEM_PLATFORM}"
+        echo "CPU Cores:     $(nproc) physical/virtual cores detected"
+        echo "Total Memory:  $(free -h | awk "/Mem:/ {print \$2}")"
+        echo "Free Disk:     $(df -h / | awk "NR==2 {print \$4}")"
+        echo "=========================================================="
+      - |
+        bash scripts/ci/run-and-log.sh ui-mutation.log bash -euo pipefail -c '
+          npm install --global pnpm@12.15.0
+          cd polyweb-ui
+          pnpm install --frozen-lockfile
+          # Each Stryker worker is a Vitest process with jsdom (about 1 GiB). Three
+          # quarters of the cores leaves memory headroom on n2-highcpu-64 (64 GiB).
+          concurrency=$$(( $$(nproc) * 3 / 4 ))
+          # No thresholds.break in stryker.config.json yet, so this step reports the
+          # mutation score and fails only if Stryker itself fails. Reports land in
+          # polyweb-ui/coverage/stryker/ (index.html, mutation.json).
+          pnpm exec stryker run --concurrency "$$concurrency" \
+            --reporters html,json,clear-text,progress-append-only
+        '
+
+  upload-artifacts:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58
+    environment:
+      GITEA_UPLOAD_TOKEN:
+        from_secret: gitea_artifact_upload_token
+    commands:
+      - python scripts/ci/upload_gitea.py ui-mutation
+    when:
+      - event: manual
+        status: [success, failure]

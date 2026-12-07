@@ -69,7 +69,7 @@ Each workflow requests a size with its `size` label. The autoscaler starts the p
 | `small` | `small` | 4 | `n2-highcpu-4`, `e2-highcpu-4`, `n2-highcpu-4` | `api-bdd`, `api-live` |
 | `medium` | `medium` | 8 | `n2-highcpu-8`, `e2-highcpu-8`, `n2-highcpu-8` | `api-latency`, `provider-mock`, `ui-bombadil`, `formal-tla` |
 | `standard` | `standard` | 16 | `n2-highcpu-16`, `e2-highcpu-16`, `n2-highcpu-16` | `api-unit`, `api-integration`, `ui-quality`, `ui-bdd`, `code-quality-crap`, `image-builder` |
-| `heavy` | `mutation` | 64 | `n2-highcpu-64` in Toronto, Delhi, Milan | `api-mutation` |
+| `heavy` | `mutation` | 64 | `n2-highcpu-64` in Toronto, Delhi, Milan | `api-mutation`, `ui-mutation` |
 
 The sizes come from the step metrics that `scripts/ci/run-and-log.sh` records (POLYWEBMCP-69).
 A workflow gets the smallest machine that covers its peak CPU and memory, so it costs less

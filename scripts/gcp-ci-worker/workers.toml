@@ -65,7 +65,7 @@ candidates = [
   "n2-highcpu-16@asia-south2",
 ]
 
-# api-mutation (workflow label size: heavy).
+# api-mutation and ui-mutation (workflow label size: heavy).
 [profiles.mutation]
 size_label = "heavy"
 vcpus = 64
