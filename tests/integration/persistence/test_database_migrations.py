@@ -552,7 +552,7 @@ def test_pool_budget_upgrade_backs_up_pool_limits_revision(tmp_path: Path) -> No
     validate_database_schema(database)
 
 
-def test_usage_event_cost_upgrade_backfills_usd_and_free_rows_only(tmp_path: Path) -> None:
+def test_usage_event_cost_upgrade_backfills_usd_free_and_unpaid_rows_only(tmp_path: Path) -> None:
     database = tmp_path / "usage-cost.db"
     migration_module.command.upgrade(_config_for(database), _OWNED_KEYLESS)
     rows = [
@@ -563,6 +563,8 @@ def test_usage_event_cost_upgrade_backfills_usd_and_free_rows_only(tmp_path: Pat
         (5, "tavily", "2", "CREDIT", '{"estimated":true}'),
         (6, "legacy", "3", None, "not json"),
         (7, "odd", "0.25", "USD", "not json"),
+        (8, "keenable", "1", "CREDIT", '{"mode":"keyed","paid":false}'),
+        (9, "keenable", "1", "CREDIT", '{"mode":"keyed","paid":true}'),
     ]
     with sqlite3.connect(database) as connection:
         connection.executemany(
@@ -590,6 +592,8 @@ def test_usage_event_cost_upgrade_backfills_usd_and_free_rows_only(tmp_path: Pat
         (5, None, None),
         (6, None, None),
         (7, "0.25", "reported"),
+        (8, "0", "reported"),
+        (9, None, None),
     ]
 
     migration_module.command.downgrade(_config_for(database), _OWNED_KEYLESS)
@@ -597,7 +601,7 @@ def test_usage_event_cost_upgrade_backfills_usd_and_free_rows_only(tmp_path: Pat
     assert _revision(database) == [_OWNED_KEYLESS]
     with sqlite3.connect(database) as connection:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(usage_events)")}
-        assert connection.execute("SELECT COUNT(*) FROM usage_events").fetchone() == (7,)
+        assert connection.execute("SELECT COUNT(*) FROM usage_events").fetchone() == (9,)
     assert {"cost_usd", "cost_source"}.isdisjoint(columns)
 
 

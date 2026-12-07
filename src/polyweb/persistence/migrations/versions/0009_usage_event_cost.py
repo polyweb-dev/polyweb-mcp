@@ -30,6 +30,13 @@ def upgrade() -> None:
     op.execute(
         "UPDATE usage_events SET cost_usd = '0', cost_source = 'estimated' WHERE unit_kind = 'FREE'"
     )
+    # A call the vendor reports as unpaid (Keenable's ``paid`` flag) drew on a
+    # free allowance and cost nothing, by the same rule as ``usage_cost``.
+    op.execute(
+        "UPDATE usage_events SET cost_usd = '0', cost_source = 'reported' "
+        "WHERE cost_usd IS NULL AND CASE WHEN json_valid(metadata) "
+        "THEN json_type(metadata, '$.paid') = 'false' ELSE 0 END"
+    )
 
 
 def downgrade() -> None:

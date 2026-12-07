@@ -191,7 +191,19 @@ describe("usageTotalsView", () => {
 
     expect(usageAmountText(usageTotalsView([tinyfish]).rows[0]!, "usd")).toBe("Free")
     const mixed = usageTotalsView([tinyfish, unpriced])
-    expect(usageAmountText(mixed.rows[0]!, "usd")).toBe("~$0.00")
+    expect(usageAmountText(mixed.rows[0]!, "usd")).toBe("$0.00")
     expect(usageAmountText(mixed.total, "usd")).not.toBe("Free")
+  })
+
+  it("keeps a reported total exact when the only estimates are free calls", () => {
+    const view = usageTotalsView([
+      total({ provider: "exa", totalUnits: 0.007, eventCount: 1, unitKind: "USD" }),
+      total({ provider: "tinyfish", eventCount: 2, unitKind: "REQUEST", costUsd: 0, costEstimated: true, unpricedCount: 0 }),
+      total({ provider: "keenable", eventCount: 1, unitKind: "FREE", costUsd: 0, costEstimated: true, unpricedCount: 0 }),
+    ])
+
+    expect(view.rows.map((row) => usageAmountText(row, "usd"))).toEqual(["$0.007", "Free", "Free"])
+    expect(usageAmountText(view.total, "usd")).toBe("$0.007")
+    expect(usageAmountTitle(view.total, "usd")).toBeUndefined()
   })
 })

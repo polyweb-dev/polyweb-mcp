@@ -54,7 +54,8 @@ function accumulateCost(amounts: UsageAmounts, total: ProjectUsageTotal, knownFr
   if (total.costUsd === null) return
   // Ledger costs arrive as numbers, so remove binary addition noise from every running sum.
   amounts.usd = Number(add(amounts.usd, total.costUsd).toPrecision(15))
-  if (total.costEstimated) amounts.estimated = true
+  // A free call estimated at $0 adds no uncertainty, so it never marks a sum as estimated.
+  if (total.costEstimated && total.costUsd !== 0) amounts.estimated = true
 }
 
 /** Add one ledger total into a row: calls always, units only into their own kind. */
