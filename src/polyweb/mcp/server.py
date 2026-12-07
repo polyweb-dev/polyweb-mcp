@@ -361,6 +361,13 @@ async def _build_generation(
             await execution.aclose()
         await _stop_limits_generation(state)
         await close_adapters(owned_routes, client)
+        owned_repo = state["repository"] if owns_repository else None
+        if isinstance(owned_repo, SQLiteRepository):
+            # The next enter opens a fresh repository; this one must not leak.
+            state["repository"] = None
+            state["secret_store"] = None
+            clear_config_cache(owned_repo)
+            await owned_repo.close()
         raise
     state["client"] = client
     state["routes"] = owned_routes
