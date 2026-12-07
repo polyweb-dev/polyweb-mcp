@@ -354,7 +354,9 @@ def cmd_list(args: argparse.Namespace) -> int:
         "list",
         f"--project={project_id}",
         "--filter=labels.role=ci-worker",
-        "--format=table(name,zone,machineType,status,creationTimestamp)",
+        "--format=json(name,zone,status)"
+        if getattr(args, "json", False)
+        else "--format=table(name,zone,machineType,status,creationTimestamp)",
     ]
     res = run_gcloud(gcloud_args, config)
     print(res.stdout)
@@ -511,6 +513,9 @@ def main() -> int:
     # list
     p_list = subparsers.add_parser("list", help="List active GCP spot workers")
     p_list.add_argument("--project", help="GCP Project ID (overrides workers.toml)")
+    p_list.add_argument(
+        "--json", action="store_true", help="JSON name, zone and status (used by the autoscaler)"
+    )
     p_list.set_defaults(func=cmd_list)
 
     # destroy

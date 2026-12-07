@@ -67,6 +67,10 @@ journalctl --user -u gcp-ci-autoscaler --since -5min --no-pager
 - A restart stops the poll loop only. It never deletes workers, and `.autoscaler_state.json`
   carries worker ownership across it, so running jobs are not interrupted.
 - An "Ignoring non-secret keys" warning names `.env` keys to delete.
+- `WORKER_LOST` and `WORKFLOW_ORPHANED` lines come from the 5-minute liveness check (see
+  `README.md`): a Spot VM was preempted and its pipeline was cancelled. Rerun the pipeline.
+  To see preemptions: `gcloud logging read --project polyweb-513423 --freshness=1d
+  'protoPayload.methodName:"preempted"'`.
 
 ## Rotate the Woodpecker API token
 
@@ -151,3 +155,5 @@ allocation and agent connection time separately.
   - A 20 GB image replaced the 50 GB one.
   - Non-secret settings moved from `.env` to `workers.toml` (#92).
   - The Woodpecker API token was rotated.
+- **2026-12-07:** a 5-minute liveness check releases preempted workers and cancels the
+  workflows they orphaned, after a preempted mutation VM stalled pipelines 429 and 430.

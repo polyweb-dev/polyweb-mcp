@@ -20,7 +20,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -193,16 +193,10 @@ def overdue_workflows(pipeline: dict[str, Any], now: float, limit: int) -> list[
     ]
 
 
-def reap_overdue_pipelines(
-    server_url: str, token: str, now: float, limit: int = JOB_LIMIT_SECONDS
-) -> list[tuple[int, int]]:
-    """Cancel every pipeline that has a workflow running past the fixed job limit.
-
-    Woodpecker enforces timeouts on the agent, so a workflow whose agent or VM
-    disappeared stays "running" on the server forever. Returns (repo id,
-    pipeline number) pairs that were cancelled.
-    """
-    cancelled: list[tuple[int, int]] = []
+def running_pipelines(
+    server_url: str, token: str, now: float, min_age: float
+) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+    """(repo, pipeline detail) for each running pipeline started at least ``min_age`` ago."""
     for repo in api_request(server_url, token, "/api/user/repos") or []:
         if not repo.get("active", True):
             continue
@@ -218,40 +212,193 @@ def reap_overdue_pipelines(
             for summary in pipelines:
                 if summary.get("status") != "running" or not summary.get("started"):
                     continue
-                if now - summary["started"] < limit:
+                if now - summary["started"] < min_age:
                     continue
                 number = summary["number"]
                 pipeline = api_request(
                     server_url, token, f"/api/repos/{repo_id}/pipelines/{number}"
                 )
-                overdue = overdue_workflows(pipeline or {}, now, limit)
-                if not overdue:
-                    continue
-                for workflow in overdue:
-                    logger.error(
-                        "CI_TIME_LIMIT_EXCEEDED: %s pipeline %s workflow '%s' has been running "
-                        "%d minutes, past the fixed %d-minute CI job limit (agent %s). "
-                        "Cancelling the pipeline; rerun it if the stall was intermittent.",
-                        repo.get("full_name", repo_id),
-                        number,
-                        workflow.get("name"),
-                        (now - workflow["started"]) // 60,
-                        limit // 60,
-                        workflow.get("agent_id"),
-                    )
-                try:
-                    api_request(
-                        server_url,
-                        token,
-                        f"/api/repos/{repo_id}/pipelines/{number}/cancel",
-                        method="POST",
-                    )
-                    cancelled.append((repo_id, number))
-                except Exception as e:
-                    logger.error("Could not cancel pipeline %s: %s", number, e)
+                yield repo, {"number": number, **(pipeline or {})}
             if min(p.get("created") or now for p in pipelines) < now - REAP_LOOKBACK_SECONDS:
                 break
+
+
+def cancel_pipeline(server_url: str, token: str, repo_id: int, number: int) -> bool:
+    try:
+        api_request(
+            server_url, token, f"/api/repos/{repo_id}/pipelines/{number}/cancel", method="POST"
+        )
+        return True
+    except Exception as e:
+        logger.error("Could not cancel pipeline %s: %s", number, e)
+        return False
+
+
+def reap_overdue_pipelines(
+    server_url: str, token: str, now: float, limit: int = JOB_LIMIT_SECONDS
+) -> list[tuple[int, int]]:
+    """Cancel every pipeline that has a workflow running past the fixed job limit.
+
+    Woodpecker enforces timeouts on the agent, so a workflow whose agent or VM
+    disappeared stays "running" on the server forever. Returns (repo id,
+    pipeline number) pairs that were cancelled.
+    """
+    cancelled: list[tuple[int, int]] = []
+    for repo, pipeline in running_pipelines(server_url, token, now, limit):
+        overdue = overdue_workflows(pipeline, now, limit)
+        if not overdue:
+            continue
+        number = pipeline["number"]
+        for workflow in overdue:
+            logger.error(
+                "CI_TIME_LIMIT_EXCEEDED: %s pipeline %s workflow '%s' has been running "
+                "%d minutes, past the fixed %d-minute CI job limit (agent %s). "
+                "Cancelling the pipeline; rerun it if the stall was intermittent.",
+                repo.get("full_name", repo["id"]),
+                number,
+                workflow.get("name"),
+                (now - workflow["started"]) // 60,
+                limit // 60,
+                workflow.get("agent_id"),
+            )
+        if cancel_pipeline(server_url, token, repo["id"], number):
+            cancelled.append((repo["id"], number))
     return cancelled
+
+
+def reap_safely(server_url: str, token: str, now: float) -> None:
+    try:
+        reap_overdue_pipelines(server_url, token, now)
+    except Exception as e:
+        logger.error("Overdue pipeline check failed: %s", e)
+
+
+# Liveness check, every LIVENESS_INTERVAL_SECONDS. GCP can preempt a Spot VM at any
+# time and nothing tells the autoscaler or Woodpecker (upstream #7063). Before this
+# check, the dead VM stayed tracked: it held its share of the CPU budget, and a
+# pending workflow of its size was "reserved" onto it every poll, so no replacement
+# started until the 65-minute age limit; its own workflow stayed "running" until the
+# 60-minute reaper (pipelines 429 and 430, a 64-vCPU mutation worker preempted after
+# 4 minutes). The check stops tracking workers whose VM no longer runs and cancels
+# running workflows whose agent is gone or silent.
+LIVENESS_INTERVAL_SECONDS = 5 * 60
+# A worker or workflow younger than this is never judged lost: its VM or agent may
+# still be starting.
+LOST_GRACE_SECONDS = 2 * 60
+# Agents report health every few seconds; this long without contact means the agent died.
+AGENT_SILENCE_SECONDS = 5 * 60
+LIVE_INSTANCE_STATES = frozenset({"PROVISIONING", "STAGING", "RUNNING"})
+
+
+def list_worker_instances() -> dict[str, str] | None:
+    """GCP status of every CI worker VM, by name; None when the listing fails."""
+    cmd = [sys.executable, str(WORKER_SCRIPT), "list", "--json"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=120)
+        return {str(item["name"]): str(item.get("status", "")) for item in json.loads(proc.stdout)}
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as e:
+        logger.error("Could not list worker VMs; skipping the lost-worker check: %s", e)
+        return None
+
+
+def prune_lost_workers(state: dict[str, Any], instances: dict[str, str], now: float) -> list[str]:
+    """Stop tracking workers whose VM no longer runs, releasing their capacity."""
+    workers = normalize_workers(state)
+    lost = []
+    for name, worker in list(workers.items()):
+        if now - worker.get("created_at", now) < LOST_GRACE_SECONDS:
+            continue
+        status = instances.get(name)
+        if status in LIVE_INSTANCE_STATES:
+            continue
+        logger.error(
+            "WORKER_LOST: worker '%s' (profile %s) has no running VM (GCP status: %s), "
+            "most likely a Spot preemption. Releasing its capacity.",
+            name,
+            worker.get("profile"),
+            status or "absent",
+        )
+        # Deletes a VM left TERMINATED and the Headscale node; an absent VM is fine.
+        # A stopped VM holds no vCPU quota, so the worker is untracked either way.
+        destroy_worker(name)
+        del workers[name]
+        lost.append(name)
+    if lost:
+        save_state(state)
+    return lost
+
+
+def list_agents(server_url: str, token: str) -> dict[int, dict[str, Any]]:
+    agents: dict[int, dict[str, Any]] = {}
+    for page in range(1, AGENT_PAGES + 1):
+        batch = api_request(server_url, token, f"/api/agents?page={page}&perPage=100")
+        if not batch:
+            break
+        agents.update({agent["id"]: agent for agent in batch})
+        if len(batch) < 100:
+            break
+    return agents
+
+
+def orphan_reason(
+    workflow: dict[str, Any], agents: dict[int, dict[str, Any]], lost: set[str], now: float
+) -> str | None:
+    """Why a running workflow can no longer finish, or None while its agent is alive."""
+    if workflow.get("state") != "running" or not workflow.get("started"):
+        return None
+    agent_id = workflow.get("agent_id")
+    if not agent_id or now - workflow["started"] < LOST_GRACE_SECONDS:
+        return None
+    agent = agents.get(agent_id)
+    if agent is None:
+        return f"agent {agent_id} no longer exists"
+    if agent.get("name") in lost:
+        return f"the VM of agent {agent_id} ('{agent['name']}') is gone"
+    silent = now - (agent.get("last_contact") or 0)
+    if silent >= AGENT_SILENCE_SECONDS:
+        return (
+            f"agent {agent_id} ('{agent.get('name')}') has been silent {silent // 60:.0f} minutes"
+        )
+    return None
+
+
+def cancel_orphaned_pipelines(
+    server_url: str, token: str, now: float, lost: set[str]
+) -> list[tuple[int, int]]:
+    """Cancel pipelines with a running workflow whose agent is gone or silent."""
+    agents = list_agents(server_url, token)
+    cancelled: list[tuple[int, int]] = []
+    for repo, pipeline in running_pipelines(server_url, token, now, LOST_GRACE_SECONDS):
+        reasons = [
+            (workflow, reason)
+            for workflow in pipeline.get("workflows") or []
+            if (reason := orphan_reason(workflow, agents, lost, now))
+        ]
+        if not reasons:
+            continue
+        number = pipeline["number"]
+        for workflow, reason in reasons:
+            logger.error(
+                "WORKFLOW_ORPHANED: %s pipeline %s workflow '%s' is marked running but %s. "
+                "Cancelling the pipeline; rerun it.",
+                repo.get("full_name", repo["id"]),
+                number,
+                workflow.get("name"),
+                reason,
+            )
+        if cancel_pipeline(server_url, token, repo["id"], number):
+            cancelled.append((repo["id"], number))
+    return cancelled
+
+
+def check_liveness(state: dict[str, Any], server_url: str, token: str, now: float) -> None:
+    """Release lost workers, then cancel the workflows they (or any dead agent) orphaned."""
+    instances = list_worker_instances()
+    lost = set(prune_lost_workers(state, instances, now)) if instances is not None else set()
+    try:
+        cancel_orphaned_pipelines(server_url, token, now, lost)
+    except Exception as e:
+        logger.error("Orphaned workflow check failed: %s", e)
 
 
 def spawn_worker(profile: str, instance_name: str) -> bool:
@@ -507,6 +654,7 @@ def run_loop() -> None:
     logger.info("Starting GCP Spot CI Autoscaler service...")
     state = load_state()
     last_reap = 0.0
+    last_liveness = 0.0
     settings: workers_config.Settings | None = None
     reported_ignored: list[str] = []
 
@@ -532,6 +680,11 @@ def run_loop() -> None:
             time.sleep(poll_interval * 2)
             continue
 
+        # Before the queue pass, so capacity a lost worker held is reused this poll.
+        if time.time() - last_liveness >= LIVENESS_INTERVAL_SECONDS:
+            last_liveness = time.time()
+            check_liveness(state, server_url, token, last_liveness)
+
         qinfo = fetch_queue_info(server_url, token)
         if qinfo is not None:
             manage_queue(
@@ -547,10 +700,7 @@ def run_loop() -> None:
 
         if time.time() - last_reap >= REAP_INTERVAL_SECONDS:
             last_reap = time.time()
-            try:
-                reap_overdue_pipelines(server_url, token, last_reap)
-            except Exception as e:
-                logger.error("Overdue pipeline check failed: %s", e)
+            reap_safely(server_url, token, last_reap)
 
         # Sleep for poll interval
         for _ in range(poll_interval):

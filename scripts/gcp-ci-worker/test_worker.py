@@ -377,6 +377,20 @@ class AllocationTests(unittest.TestCase):
             create.assert_not_called()
 
 
+class ListTests(unittest.TestCase):
+    def test_json_listing_names_ci_workers_with_status(self):
+        with (
+            patch.object(worker, "get_config", return_value={}),
+            patch.object(
+                worker, "run_gcloud", return_value=subprocess.CompletedProcess([], 0, stdout="[]")
+            ) as run,
+        ):
+            self.assertEqual(worker.cmd_list(argparse.Namespace(project="p", json=True)), 0)
+        args = run.call_args.args[0]
+        self.assertIn("--filter=labels.role=ci-worker", args)
+        self.assertIn("--format=json(name,zone,status)", args)
+
+
 class DestroyTests(unittest.TestCase):
     def test_destroy_discovers_fallback_zone(self):
         result = subprocess.CompletedProcess(

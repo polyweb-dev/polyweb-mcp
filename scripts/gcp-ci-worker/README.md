@@ -123,6 +123,17 @@ even if the guest hangs. The autoscaler also deletes any tracked worker older th
 65 minutes and cancels any pipeline whose workflow has run for 60 minutes;
 see the time limit section in `scripts/ci/README.md`.
 
+Every 5 minutes the autoscaler also checks liveness, because GCP can preempt a Spot VM at
+any time and neither Woodpecker nor the autoscaler is told. It lists the CI VMs
+(`worker.py list --json`) and stops tracking any worker older than 2 minutes whose VM is
+not `PROVISIONING`, `STAGING` or `RUNNING` (log `WORKER_LOST`), which frees its share of the
+CPU budget for the queue on the same poll. It then cancels any pipeline with a workflow
+running for over 2 minutes whose agent no longer exists, belongs to a lost worker, or has
+not reported for 5 minutes (log `WORKFLOW_ORPHANED`); rerun that pipeline. A failed VM
+listing skips the lost-worker part and keeps every worker. Before this check, a preempted
+64-vCPU mutation worker blocked the next heavy workflow for about an hour (pipelines 429
+and 430).
+
 ## Worker image
 
 The image uses Ubuntu 24.04 AMD64 with Docker CE and Tailscale.

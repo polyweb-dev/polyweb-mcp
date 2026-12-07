@@ -356,6 +356,140 @@ class DrainTests(unittest.TestCase):
         self.destroy.assert_called_once_with("vm")
 
 
+class LivenessTests(unittest.TestCase):
+    """A preempted Spot VM must not hold capacity or leave its workflow running."""
+
+    def setUp(self):
+        self.destroy = self.enterContext(
+            patch.object(autoscaler, "destroy_worker", return_value=True)
+        )
+        self.spawn = self.enterContext(patch.object(autoscaler, "spawn_worker", return_value=True))
+        self.enterContext(patch.object(autoscaler, "save_state"))
+
+    def test_preempted_worker_is_untracked_and_its_vm_cleaned_up(self):
+        now = 10_000
+        state = {"workers": {"gone": worker("gone", "mutation", created_at=now - 600)}}
+        lost = autoscaler.prune_lost_workers(state, {}, now)
+        self.assertEqual(lost, ["gone"])
+        self.assertEqual(state["workers"], {})
+        self.destroy.assert_called_once_with("gone")
+
+    def test_terminated_vm_counts_as_lost_and_running_vm_is_kept(self):
+        now = 10_000
+        state = {
+            "workers": {
+                "stopped": worker("stopped", created_at=now - 600),
+                "alive": worker("alive", created_at=now - 600),
+            }
+        }
+        instances = {"stopped": "TERMINATED", "alive": "RUNNING"}
+        self.assertEqual(autoscaler.prune_lost_workers(state, instances, now), ["stopped"])
+        self.assertEqual(list(state["workers"]), ["alive"])
+
+    def test_just_spawned_worker_is_not_judged_before_its_vm_is_listed(self):
+        now = 10_000
+        state = {"workers": {"new": worker("new", created_at=now - 30)}}
+        self.assertEqual(autoscaler.prune_lost_workers(state, {}, now), [])
+        self.destroy.assert_not_called()
+
+    def test_failed_vm_listing_keeps_every_worker(self):
+        now = 10_000
+        state = {"workers": {"vm": worker(created_at=now - 600)}}
+        self.enterContext(patch.object(autoscaler, "list_worker_instances", return_value=None))
+        cancel = self.enterContext(
+            patch.object(autoscaler, "cancel_orphaned_pipelines", return_value=[])
+        )
+        autoscaler.check_liveness(state, "http://ci", "token", now)
+        self.assertIn("vm", state["workers"])
+        cancel.assert_called_once_with("http://ci", "token", now, set())
+
+    def test_pending_heavy_workflow_gets_a_new_worker_once_the_lost_one_is_released(self):
+        # Pipeline 430: the preempted mutation VM was reserved for the next heavy
+        # workflow on every poll, so no replacement could start.
+        now = 10_000
+        gone = worker("gone", "mutation", created_at=now - 600, last_busy=now, seen_running=True)
+        state = {"workers": {"gone": gone}}
+        queue = {"pending": [task("heavy")]}
+        autoscaler.manage_queue(queue, state, 120, now)
+        self.spawn.assert_not_called()
+        autoscaler.prune_lost_workers(state, {}, now)
+        autoscaler.manage_queue(queue, state, 120, now)
+        self.assertEqual(self.spawn.call_args.args[0], "mutation")
+
+    def test_worker_listing_parses_gcloud_json(self):
+        out = (
+            '[{"name": "a", "zone": "z", "status": "RUNNING"}, {"name": "b", "status": "STOPPING"}]'
+        )
+        done = autoscaler.subprocess.CompletedProcess([], 0, stdout=out)
+        with patch.object(autoscaler.subprocess, "run", return_value=done) as run:
+            self.assertEqual(autoscaler.list_worker_instances(), {"a": "RUNNING", "b": "STOPPING"})
+        self.assertEqual(run.call_args.args[0][-2:], ["list", "--json"])
+
+    def test_worker_listing_failure_returns_none(self):
+        error = autoscaler.subprocess.CalledProcessError(1, "gcloud")
+        with patch.object(autoscaler.subprocess, "run", side_effect=error):
+            self.assertIsNone(autoscaler.list_worker_instances())
+
+    def orphans(self, workflows, agents, lost=(), now=100_000):
+        """Run the orphan check against a fake API; return cancel calls."""
+        pipeline = {
+            "number": 429,
+            "status": "running",
+            "started": now - 3000,
+            "created": now - 3000,
+        }
+        posts = []
+
+        def fake(server, token, path, method="GET"):
+            if method == "POST":
+                posts.append(path)
+                return None
+            if path == "/api/user/repos":
+                return [{"id": 1, "full_name": "org/repo", "active": True}]
+            if path.startswith("/api/agents?page=1"):
+                return agents
+            if "?page=1&" in path:
+                return [pipeline]
+            if "?page=" in path:
+                return []
+            return {**pipeline, "workflows": workflows}
+
+        with patch.object(autoscaler, "api_request", side_effect=fake):
+            cancelled = autoscaler.cancel_orphaned_pipelines("http://ci", "token", now, set(lost))
+        return cancelled, posts
+
+    def running(self, agent_id, started_ago=1500, now=100_000):
+        return {
+            "name": "api-mutation",
+            "state": "running",
+            "agent_id": agent_id,
+            "started": now - started_ago,
+        }
+
+    def test_workflow_whose_agent_was_deleted_is_cancelled(self):
+        cancelled, posts = self.orphans([self.running(331)], agents=[])
+        self.assertEqual(cancelled, [(1, 429)])
+        self.assertEqual(posts, ["/api/repos/1/pipelines/429/cancel"])
+
+    def test_workflow_on_a_lost_worker_is_cancelled_even_if_its_agent_looks_fresh(self):
+        agent = {"id": 7, "name": "gone", "last_contact": 100_000}
+        cancelled, _ = self.orphans([self.running(7)], agents=[agent], lost={"gone"})
+        self.assertEqual(cancelled, [(1, 429)])
+
+    def test_workflow_whose_agent_went_silent_is_cancelled(self):
+        agent = {"id": 7, "name": "vm", "last_contact": 100_000 - 6 * 60}
+        cancelled, _ = self.orphans([self.running(7)], agents=[agent])
+        self.assertEqual(cancelled, [(1, 429)])
+
+    def test_workflow_on_a_live_agent_or_just_started_is_left_alone(self):
+        agent = {"id": 7, "name": "vm", "last_contact": 100_000 - 20}
+        healthy = self.running(7)
+        starting = self.running(99, started_ago=30)
+        done = {**self.running(99), "state": "success"}
+        cancelled, posts = self.orphans([healthy, starting, done], agents=[agent])
+        self.assertEqual((cancelled, posts), ([], []))
+
+
 class StateTests(unittest.TestCase):
     def test_saved_state_can_be_loaded_without_partial_file(self):
         with tempfile.TemporaryDirectory() as directory:
