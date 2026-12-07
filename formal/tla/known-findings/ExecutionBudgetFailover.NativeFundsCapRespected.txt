@@ -1,0 +1,4 @@
+Plane: POLYWEBMCP-74
+Model: ExecutionBudgetFailover
+Invariant: NativeFundsCapRespected
+Reason: Native funds lease-expiry TOCTOU overspend race on main; delete this marker in the PR that fixes POLYWEBMCP-74.

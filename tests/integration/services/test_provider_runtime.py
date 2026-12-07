@@ -619,11 +619,13 @@ async def test_keyed_keenable_credits_remaining_becomes_the_keys_vendor_fact(
     must not block, and a later local estimate cannot raise the stored fact.
     """
 
+    import polyweb.services.execution as execution_module
     from polyweb.adapters.keenable import KeenableAdapter
     from tests.fixtures.a2_execution import search_request
 
     world = await build_execution_world(tmp_path, monkeypatch, provider="keenable")
     http = _keenable_http(credits_remaining=4000)
+    monkeypatch.setattr(execution_module, "schedule_quota_refresh", lambda *args, **kwargs: None)
     _install_factory(
         monkeypatch, "keenable", lambda client, api_key=None: KeenableAdapter(http, api_key=api_key)
     )
@@ -640,7 +642,8 @@ async def test_keyed_keenable_credits_remaining_becomes_the_keys_vendor_fact(
             search_request(world), attribution=world.project, context=world.context
         )
         credential = _resolved(world, "a1")
-        await world.service._sync_credential_limits(credential, datetime.now(UTC))
+        sync_result = await world.service._sync_credential_limits(credential, datetime.now(UTC))
+        assert sync_result.status == "synced"
         assert world.limits is not None
         base = world.limits.observation_pool_id("keenable", AuthMode.KEYED)
         pool = await world.repository.limits.get_pool(f"{base}#cred:{credential.credential_id}")
@@ -1096,11 +1099,13 @@ async def test_keyed_keenable_credits_remaining_survives_a_native_sync_and_rebui
     to the free-allowance estimate.
     """
 
+    import polyweb.services.execution as execution_module
     from polyweb.adapters.keenable import KeenableAdapter
     from tests.fixtures.a2_execution import search_request
 
     world = await build_execution_world(tmp_path, monkeypatch, provider="keenable")
     http = _keenable_http(credits_remaining=4000)
+    monkeypatch.setattr(execution_module, "schedule_quota_refresh", lambda *args, **kwargs: None)
     _install_factory(
         monkeypatch, "keenable", lambda client, api_key=None: KeenableAdapter(http, api_key=api_key)
     )
@@ -1118,7 +1123,8 @@ async def test_keyed_keenable_credits_remaining_survives_a_native_sync_and_rebui
             search_request(world), attribution=world.project, context=world.context
         )
         credential = _resolved(world, "a1")
-        await world.service._sync_credential_limits(credential, datetime.now(UTC))
+        sync_result = await world.service._sync_credential_limits(credential, datetime.now(UTC))
+        assert sync_result.status == "synced"
         latest = await world.repository.latest_quota(
             "keenable", credential_id=credential.credential_id
         )

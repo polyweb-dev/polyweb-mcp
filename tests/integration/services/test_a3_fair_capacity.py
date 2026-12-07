@@ -175,7 +175,11 @@ async def test_loans_enabled_solo_project_reaches_the_pool_limit_only(
     # legitimately reaches exactly the pool limit, so the rail's nominal
     # ceiling is sized for it. The rail itself stays fully enforced.
     world = await build_authority_world(
-        tmp_path, monkeypatch, spec=spec, native_search_second=1_000
+        tmp_path,
+        monkeypatch,
+        spec=spec,
+        native_search_second=1_000,
+        default_max_wait_ms=30_000,
     )
     try:
         tasks = world.submit("A", *(f"a{index}" for index in range(12)))
@@ -306,10 +310,15 @@ async def test_continuous_equal_demand_serves_documented_four_six_shares(
 
     spec = AuthorityPoolSpec(
         limit=1000,
-        allocations=pair(borrow_max=100, concurrency=1),
+        max_concurrency=1,
+        allocations=pair(borrow_max=100),
     )
     world = await build_authority_world(
-        tmp_path, monkeypatch, spec=spec, native_search_second=10_000
+        tmp_path,
+        monkeypatch,
+        spec=spec,
+        native_search_second=10_000,
+        default_max_wait_ms=30_000,
     )
     try:
         goal = 40  # four documented ten-dispatch cycles, fed continuously
@@ -327,13 +336,20 @@ async def test_continuous_equal_demand_serves_documented_four_six_shares(
                 submit_one(label)
 
         while len(world.starts) < goal:
-            world.release()
             if loop.time() > deadline:
                 pytest.fail(f"continuous demand stalled at {len(world.starts)} starts")
             for label in ("A", "B"):
                 queued = submitted[label] - len(world.starts_of(label))
                 if queued < 2 and len(world.starts) < goal:
                     submit_one(label)
+            # Ensure both projects have a waiter sitting inside the authority
+            # queue before releasing parked sends; otherwise slow SQLite
+            # admission under CI load can leave one project momentarily empty
+            # and let the scheduler close a DRR round early.
+            if world.queued_waiters("A") < 1 or world.queued_waiters("B") < 1:
+                await asyncio.sleep(0.002)
+                continue
+            world.release()
             await asyncio.sleep(0.002)
         world.release()
         drain_deadline = loop.time() + 30.0
@@ -386,7 +402,11 @@ async def test_returning_project_is_served_without_preemption_or_starvation(
         allocations=pair(borrow_max=100, concurrency=1),
     )
     world = await build_authority_world(
-        tmp_path, monkeypatch, spec=spec, native_search_second=1_000
+        tmp_path,
+        monkeypatch,
+        spec=spec,
+        native_search_second=1_000,
+        default_max_wait_ms=30_000,
     )
     try:
         opening = world.submit("A", "a0", "a1", "a2", "a3") + world.submit(

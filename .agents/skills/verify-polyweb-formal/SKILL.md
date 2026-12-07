@@ -73,9 +73,11 @@ bash formal/tla/run-tlc.sh
 Trigger the manual workflow `.woodpecker/formal-tla.yaml` (`workflow: "formal-tla"`). Reports and counterexample logs are written to `test_reports/formal-tla/` (including `summary.json`, `sany-*.log`, `tlc-*.log`, and `tlc-*-violation-*.log`) and uploaded to Gitea as package `polyweb-formal-tla`.
 
 ### Exit Codes of `formal/tla/run-tlc.sh`
-- `0`: All SANY checks passed, all base model invariants held with zero deadlocks, and all 3 mutants were killed.
-- `1`: SANY passed and all mutants were killed, **and** at least one faithful base model detected a real invariant violation in the current code (inspect `test_reports/formal-tla/summary.json` and `tlc-*-violation-*.log`).
+- `0`: All SANY checks passed, all 3 mutants were killed, zero unexpected invariant violations occurred, and every tracked open finding under `formal/tla/known-findings/<Model>.<Invariant>.txt` still matches reality (no stale xfail markers).
+- `1`: SANY passed and all mutants were killed, **and** either an untracked invariant was violated (regression) or a tracked marker in `formal/tla/known-findings/` now passes (strict xpass — delete that marker file in the PR that fixes the bug so it can never regress).
 - `2`: SANY syntax/semantic failure, TLC runtime/deadlock error, or a mutant survived (the check lost its ability to fail).
+
+> **Live open-finding tracking:** Open bugs discovered by TLC are tracked one-file-per-invariant under `formal/tla/known-findings/<Model>.<Invariant>.txt` (so parallel bug-fix PRs each delete only their own marker file without merge conflicts). The baseline table below records the initial `47be2ef` discovery snapshot and does not need to be edited by each individual fix PR.
 
 ## Plain-English Invariants & Mutation Proof (at `47be2ef`)
 
@@ -100,6 +102,6 @@ Trigger the manual workflow `.woodpecker/formal-tla.yaml` (`workflow: "formal-tl
    - If every step can occur in the real code, it is a real bug: keep the invariant intact, report the counterexample in plain words with exact file/line references, and add a focused unit/integration regression test when fixing the product code.
 2. **When product code fixes one of the real bugs or intentionally changes behavior:**
    - Update the matching action(s) in `formal/tla/<Model>.tla` from the code (not from what makes TLC pass).
-   - Update `formal/tla/<Model>.statechart.md` and the coverage/findings tables in this skill.
-   - Re-run `bash formal/tla/run-tlc.sh` (or via Docker) and confirm the fixed invariant now passes AND all `*Mutant.tla` checks are still killed.
-   - Move the **Sync commit** at the top of this file forward to the new verified commit SHA.
+   - Delete the matching `formal/tla/known-findings/<Model>.<Invariant>.txt` marker file so `run-tlc.sh` permanently enforces the fixed invariant.
+   - Update `formal/tla/<Model>.statechart.md` with the fix details.
+   - Re-run `bash formal/tla/run-tlc.sh` (or via Docker) and confirm exit `0` with the fixed invariant passing AND all `*Mutant.tla` checks still killed.

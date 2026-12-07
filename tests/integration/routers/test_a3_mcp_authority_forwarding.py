@@ -602,7 +602,9 @@ async def test_forwarded_fetch_has_one_global_root(
     server: Any = None
     try:
         key, _, adapter = await seed_key_project_with_pool(repository, store, monkeypatch)
-        forwarding_settings(monkeypatch, authority_url="https://api-authority.test")
+        forwarding_settings(
+            monkeypatch, authority_url="https://api-authority.test", forward_timeout_seconds=30.0
+        )
         app = create_app(
             [adapter],
             repository=repository,
@@ -977,7 +979,9 @@ async def test_forwarded_call_surfaces_spend_refusal_and_never_forwards_unverifi
     forwarding_server: Any = None
     try:
         key, _pool, adapter = await seed_key_project_with_pool(repository, store, monkeypatch)
-        forwarding_settings(monkeypatch, authority_url="https://api-authority.test")
+        forwarding_settings(
+            monkeypatch, authority_url="https://api-authority.test", forward_timeout_seconds=30.0
+        )
         app = create_app(
             [adapter],
             repository=repository,

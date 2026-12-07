@@ -1,5 +1,5 @@
 labels:
-  size: medium
+  size: standard
   provider: gcp
 
 when:

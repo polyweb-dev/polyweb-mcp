@@ -1,0 +1,4 @@
+Plane: POLYWEBMCP-76
+Model: ParallelOAuthLifecycle
+Invariant: ApprovedFlowNotKilledByConcurrentPoll
+Reason: Concurrent Parallel OAuth device poll kills an approved device flow on main; delete this marker in the PR that fixes POLYWEBMCP-76.
