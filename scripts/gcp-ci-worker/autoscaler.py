@@ -587,13 +587,16 @@ def seal_single_use_workers(
 
     Its current workflow continues; once it ends, manage_queue deletes the VM and a
     pending workflow of that size gets a fresh one with its full 60-minute lifetime.
-    A failed seal is retried on the next poll.
+    The seal is checked on every poll while the worker is busy, not set once: in
+    pipeline 441 an agent sealed a second after it registered was back to
+    no_schedule=false when its workflow ended, and took the next shard. seal_agent
+    only sends a PATCH when the flag is off.
     """
     if seal is None:
         return
     for name in busy:
         worker = workers[name]
-        if worker["profile"] in SINGLE_USE_PROFILES and not worker.get("sealed") and seal(name):
+        if worker["profile"] in SINGLE_USE_PROFILES and seal(name) and not worker.get("sealed"):
             worker.update(sealed=True, draining=True)
             save_state(state)
 

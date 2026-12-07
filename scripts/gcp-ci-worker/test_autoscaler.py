@@ -377,12 +377,14 @@ class SingleUseTests(unittest.TestCase):
         self.assertIn("mutation", autoscaler.SINGLE_USE_PROFILES)
         self.assertNotIn("standard", autoscaler.SINGLE_USE_PROFILES)
 
-    def test_busy_single_use_worker_is_sealed_once_and_not_offered_again(self):
+    def test_busy_single_use_worker_is_resealed_every_poll_and_not_offered_again(self):
+        # Pipeline 441: the flag set right after registration was lost, so the seal
+        # is reapplied while the worker is busy (seal_agent PATCHes only if it is off).
         state = {"workers": {"vm": worker(profile="mutation")}}
         queue = {"running": [task("heavy", name="vm")], "pending": [task("heavy")]}
         self.manage(queue, state)
         self.manage(queue, state, now=1010)
-        self.seal.assert_called_once_with("vm")
+        self.assertEqual(self.seal.call_args_list, [unittest.mock.call("vm")] * 2)
         self.assertTrue(state["workers"]["vm"]["sealed"])
         # The next heavy workflow waits for the budget, not for this VM.
         self.spawn.assert_not_called()
@@ -417,6 +419,17 @@ class SingleUseTests(unittest.TestCase):
             self.assertTrue(autoscaler.seal_single_use("http://ci", "token", "vm"))
         patches = [(path, body) for method, path, body in calls if method == "PATCH"]
         self.assertEqual(patches, [("/api/agents/9", {"name": "vm", "no_schedule": True})])
+
+    def test_seal_of_an_already_sealed_agent_sends_no_patch(self):
+        calls = []
+
+        def fake(server, token, path, method="GET", body=None):
+            calls.append(method)
+            return [{"id": 9, "name": "vm", "no_schedule": True}]
+
+        with patch.object(autoscaler, "api_request", side_effect=fake):
+            self.assertTrue(autoscaler.seal_single_use("http://ci", "token", "vm"))
+        self.assertNotIn("PATCH", calls)
 
     def test_seal_of_an_unregistered_or_unreachable_agent_reports_failure(self):
         with patch.object(autoscaler, "api_request", return_value=[]):
