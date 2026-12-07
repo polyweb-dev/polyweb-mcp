@@ -80,3 +80,13 @@ at commit `4d5593ed7f5d978ab643800443aad3d8c131d289`:
 They use the MIT License, Copyright (c) 2026 Lauren Tan. Each skill directory
 contains a verbatim copy of the upstream `pstack/LICENSE` file. Keep that file
 with the skill when you distribute it.
+
+### Uncle Bob ub-mode skill
+
+`.agents/skills/ub-mode/` is a verbatim copy of `SKILL.md` and `LICENSE` from
+[unclebob/ub-mode](https://github.com/unclebob/ub-mode), reviewed at commit
+`3da62bf3fcfd2034de41f30d920d2739e566171f`.
+
+It uses the MIT License, Copyright (c) 2026 Robert C. Martin. Keep the `LICENSE`
+file with the skill when you distribute it. Do not edit the skill in place; put
+project-specific guidance in `AGENTS.md` so the copy stays in sync with upstream.

@@ -17,6 +17,7 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 - **Idempotency & single-writer state**: design operations so retries and partial failures converge on the same state; do not share mutable state unnecessarily, and enforce one writer structurally when you must.
 - **Pin before refactoring**: lock current behavior with a characterization test, change structure, then prove behavior did not change.
 - **Test behavior, not implementation**: call code the way its caller does and assert caller-visible outcomes; if a test would still pass when every function returned nothing, throw it out.
+- **ub-mode**: these principles come from Uncle Bob's `/ub-mode` (`.agents/skills/ub-mode`, vendored verbatim, MIT). When you follow it here, its tools map to: **Crapper** → `code-quality-crap` (`test_reports/crap/crapper-*.txt`, `*-crap.json`); **Dryer** → the same workflow's `dry-backend.txt` / `dry-ui.txt`; **Mutator** → `api-mutation` (mutmut, `test_reports/mutation/survivors.md`) and `ui-mutation` (Stryker, `coverage/stryker/<shard>/mutation.json`). Run them on Woodpecker, not locally. Its "push to the main line" step means a PR here (`.agents/skills/pull-request-message`).
 
 ## Testing & Static Gates
 - **Narrowest level first**: unit → integration → BDD, in the closest existing test file. Reserve BDD (`behave`, `playwright-bdd`) strictly for critical end-to-end user flows (`.agents/skills/backend-bdd-test-skill`, `.agents/skills/frontend-bdd-test-skill`).
