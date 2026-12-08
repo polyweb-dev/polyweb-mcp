@@ -9,16 +9,18 @@ import { useProviderLimits, type ProviderLimitsInput } from "./useProviderLimits
 function authEntry(auth_mode: "keyed" | "keyless" = "keyed"): ProviderAuthLimits {
   return {
     auth_mode,
+    transport_available: true,
     search: null,
     fetch: null,
-    native_pool: null,
-    grants: null,
+    free_tiers: [],
+    paid_tiers: [],
+    unknown_tiers: [],
+    tier_split_known: true,
+    aggregate_pool: null,
+    usd_views: [],
     rate_progress: [],
-    cooldown_until: null,
-    retry_after_seconds: null,
-    views: [],
-    estimated_remaining_usd: null,
-    estimated_remaining_note: null,
+    grants: null,
+    detail: null,
   }
 }
 
@@ -160,10 +162,11 @@ describe("useProviderLimits refresh outcomes", () => {
 
 describe("useProviderLimits reload and grant saves", () => {
   const grantPayload: UsdGrantPayload = {
-    expected_version: 1,
+    version: 1,
     auth_mode: "keyed",
-    period: "monthly",
-    search_granted_usd: "10.00",
+    period: "month",
+    search_usd: "10.00",
+    fetch_usd: "5.00",
   }
 
   it("reloads the dashboard and refetches open limit history", async () => {

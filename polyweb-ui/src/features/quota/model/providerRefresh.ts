@@ -52,8 +52,8 @@ export function bodyOf(value: unknown): SyncBody {
   return (typeof value === "object" && value !== null ? value : {}) as SyncBody
 }
 
-function textField(value: unknown): string | null {
-  return typeof value === "string" && value !== "" ? value : null
+function lookupText(table: Readonly<Record<string, string>>, value: unknown): string | undefined {
+  return typeof value === "string" && Object.hasOwn(table, value) ? table[value] : undefined
 }
 
 /** Whether a refresh reply was skipped for one reason. */
@@ -65,13 +65,8 @@ export function skippedFor(value: unknown, reason: string): boolean {
 /** Read the refresh reply defensively and map it to one plain sentence. */
 export function syncText(value: unknown): string {
   const body = bodyOf(value)
-  const status = textField(body.status) ?? "failed"
-  if (status === "synced") return UPDATED_TEXT
-  const reason = textField(body.reason)
-  if (status === "skipped") return (reason === null ? null : SKIP_TEXT[reason]) ?? FAILED_TEXT
-  const code = textField(body.error_code)
-  const mapped = code === null ? undefined : ERROR_TEXT[code]
-  if (mapped !== undefined) return mapped
-  return (reason === null ? null : SKIP_TEXT[reason]) ?? FAILED_TEXT
+  if (body.status === "synced") return UPDATED_TEXT
+  if (body.status === "skipped") return lookupText(SKIP_TEXT, body.reason) ?? FAILED_TEXT
+  return lookupText(ERROR_TEXT, body.error_code) ?? lookupText(SKIP_TEXT, body.reason) ?? FAILED_TEXT
 }
 
