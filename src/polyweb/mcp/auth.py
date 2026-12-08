@@ -24,9 +24,12 @@ from mcp.server.fastmcp import Context, FastMCP
 from pydantic import AnyHttpUrl, SecretStr
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
-from starlette.routing import Mount
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Mount, Route
 
 from polyweb.configuration.config import Settings, require_transport_port
+from polyweb.configuration.version import load_build_info
 from polyweb.infrastructure.auth_asgi import BearerAuthMiddleware, bearer_credential_from_scope
 from polyweb.models.projects import ProjectApiKeyPrincipal
 from polyweb.persistence.storage import SQLiteRepository
@@ -182,23 +185,37 @@ def build_http_app(server: FastMCP, *, auth_service: AuthService, settings: Sett
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncGenerator[None, None]:
+        app.state.ready = False
         await auth_service.open()
         try:
             async with inner.router.lifespan_context(inner):
+                app.state.ready = True
                 yield
         finally:
+            app.state.ready = False
             await DEFAULT_USE_RECORDER.drain()
             await auth_service.close()
 
+    async def mcp_health(request: Request) -> JSONResponse:
+        info = load_build_info()
+        ready = bool(getattr(request.app.state, "ready", False))
+        payload = {
+            "status": "ok" if ready else "starting",
+            "version": info.version,
+            "git_sha": info.git_sha,
+            "channel": info.channel,
+        }
+        return JSONResponse(payload, status_code=200 if ready else 503)
+
     return Starlette(
-        routes=[Mount("/", app=inner)],
+        routes=[Route("/health", mcp_health, methods=["GET"]), Mount("/", app=inner)],
         middleware=[
             Middleware(
                 BearerAuthMiddleware,
                 verify_token=None,
                 verify_api_key=lambda token: _verify_guard_key(auth_service, token),
                 api_key_routes=MCP_ROUTES,
-                public_routes=frozenset(),
+                public_routes=frozenset({("GET", "/health")}),
                 operation_routes=MCP_ROUTES,
             )
         ],

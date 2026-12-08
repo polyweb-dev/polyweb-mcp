@@ -15,8 +15,17 @@
 # --------------------------------------------------------------------------
 FROM node:24-slim AS ui-build
 
+ARG POLYWEB_VERSION=0.1.0
+ARG POLYWEB_GIT_SHA=dev
+ARG POLYWEB_CHANNEL=dev
+ARG POLYWEB_BUILT_AT=unknown
+
 # Docker is non-interactive: never prompt, and match the local toolchain.
 ENV CI=true
+ENV VITE_POLYWEB_VERSION=${POLYWEB_VERSION}
+ENV VITE_POLYWEB_GIT_SHA=${POLYWEB_GIT_SHA}
+ENV VITE_POLYWEB_CHANNEL=${POLYWEB_CHANNEL}
+ENV VITE_POLYWEB_BUILT_AT=${POLYWEB_BUILT_AT}
 
 WORKDIR /ui
 
@@ -38,7 +47,17 @@ RUN pnpm build
 # --------------------------------------------------------------------------
 FROM ghcr.io/astral-sh/uv:python3.12-trixie-slim AS backend
 
+ARG POLYWEB_VERSION=0.1.0
+ARG POLYWEB_GIT_SHA=dev
+ARG POLYWEB_CHANNEL=dev
+ARG POLYWEB_BUILT_AT=unknown
+
+LABEL org.opencontainers.image.title="Polyweb Backend"
+LABEL org.opencontainers.image.source="https://github.com/polyweb-dev/polyweb-mcp"
 LABEL org.opencontainers.image.licenses="Apache-2.0"
+LABEL org.opencontainers.image.version="${POLYWEB_VERSION}"
+LABEL org.opencontainers.image.revision="${POLYWEB_GIT_SHA}"
+LABEL org.opencontainers.image.created="${POLYWEB_BUILT_AT}"
 
 WORKDIR /app
 
@@ -62,11 +81,17 @@ COPY alembic.ini README.md LICENSE NOTICE LICENSING.md CONTRIBUTORS.md THIRD_PAR
 RUN --mount=type=cache,id=uv-cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev
 
+# Embed immutable build identity metadata alongside the installed runtime.
+RUN printf '{"version":"%s","git_sha":"%s","channel":"%s","built_at":"%s"}\n' \
+    "${POLYWEB_VERSION}" "${POLYWEB_GIT_SHA}" "${POLYWEB_CHANNEL}" "${POLYWEB_BUILT_AT}" \
+    > /app/build-info.json
+
 # Persistent state (SQLite DB + master-key file) lives here in Compose via a
 # named volume; override with POLYWEB_DB / POLYWEB_ENCRYPTION_KEY_FILE.
 RUN mkdir -p /data
 ENV POLYWEB_DB=/data/polyweb.db
 ENV POLYWEB_ENCRYPTION_KEY_FILE=/data/.secret_key
+ENV POLYWEB_BUILD_INFO_PATH=/app/build-info.json
 
 EXPOSE 8001 8000
 
@@ -80,7 +105,17 @@ CMD ["uv", "run", "--no-sync", "polyweb-api", "--host", "0.0.0.0", "--port", "80
 # --------------------------------------------------------------------------
 FROM nginx:alpine AS ui
 
+ARG POLYWEB_VERSION=0.1.0
+ARG POLYWEB_GIT_SHA=dev
+ARG POLYWEB_CHANNEL=dev
+ARG POLYWEB_BUILT_AT=unknown
+
+LABEL org.opencontainers.image.title="Polyweb Dashboard"
+LABEL org.opencontainers.image.source="https://github.com/polyweb-dev/polyweb-mcp"
 LABEL org.opencontainers.image.licenses="Apache-2.0"
+LABEL org.opencontainers.image.version="${POLYWEB_VERSION}"
+LABEL org.opencontainers.image.revision="${POLYWEB_GIT_SHA}"
+LABEL org.opencontainers.image.created="${POLYWEB_BUILT_AT}"
 
 COPY --from=ui-build /ui/dist /usr/share/nginx/html
 COPY docker/nginx.conf /etc/nginx/conf.d/default.conf

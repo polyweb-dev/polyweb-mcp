@@ -1,6 +1,6 @@
 import type { LucideIcon } from "lucide-react"
 import { NavLink } from "react-router"
-import { ChartPie, FolderKanban, Library, Vault, UserRound } from "lucide-react"
+import { ArrowUpCircle, ChartPie, FolderKanban, Library, Vault, UserRound } from "lucide-react"
 import { useProjectsOptional } from "@/domains/projects"
 import { TAB_PATHS, canAccessRoute, type TabId } from "../routes"
 import { NAV_ICON_CLASS, navLinkClass } from "./navLinkClass"
@@ -14,6 +14,7 @@ interface NavItem {
 const systemItems: NavItem[] = [
   { id: "settings", label: "Providers", icon: Library },
   { id: "quotas", label: "Quotas", icon: ChartPie },
+  { id: "updates", label: "Updates", icon: ArrowUpCircle },
 ]
 
 const workspaceItems: NavItem[] = [

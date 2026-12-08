@@ -43,6 +43,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from polyweb.configuration.version import db_auto_upgrade_enabled
 from polyweb.models.contracts import (
     AGGREGATED_PROVIDER,
     CostSource,
@@ -891,7 +892,9 @@ class SQLiteRepository:
         """Migrate, validate, and open a database at the canonical absolute path."""
 
         database_path = absolute_database_path(database)
-        await asyncio.to_thread(upgrade_database, database_path)
+        await asyncio.to_thread(
+            upgrade_database, database_path, auto_upgrade=db_auto_upgrade_enabled()
+        )
         engine = create_async_engine(
             URL.create(drivername="sqlite+aiosqlite", database=str(database_path))
         )
@@ -909,7 +912,9 @@ class SQLiteRepository:
         database = self._engine.url.database
         if database is None:
             raise ValueError("SQLiteRepository requires a file-backed database")
-        await asyncio.to_thread(upgrade_database, Path(database))
+        await asyncio.to_thread(
+            upgrade_database, Path(database), auto_upgrade=db_auto_upgrade_enabled()
+        )
 
     async def close(self) -> None:
         """Dispose the engine, releasing pooled connections; safe to call repeatedly."""

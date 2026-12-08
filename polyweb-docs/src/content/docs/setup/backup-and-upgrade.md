@@ -1,6 +1,6 @@
 ---
 title: Back up and upgrade
-description: Back up the database and master key, upgrade Polyweb, and reset an old database.
+description: Back up the SQLite database and master key, upgrade Polyweb safely across releases, and restore verified checkpoints.
 ---
 
 Polyweb keeps all of its state in one SQLite database and one master key file. Back up both together. A backup of the database without the key cannot decrypt your provider keys.
@@ -14,79 +14,91 @@ Polyweb runs as a single node. The API server and the MCP server share one datab
 | Database (accounts, projects, vault, quotas, traces) | `/data/polyweb.db` on the `polyweb-data` volume | The `POLYWEB_DB` path |
 | Master key that encrypts provider keys | `/data/.secret_key` on the same volume | `POLYWEB_ENCRYPTION_KEY_FILE`, by default `~/.local/share/polyweb/.secret_key` |
 
-Whoever holds the master key and the database can read your provider keys. Keep backups somewhere private. If you lose the key or the volume, you must enter all provider keys again in the dashboard.
+Whoever holds the master key and the database can read your provider keys. Keep backups somewhere private.
 
-## Back up with Docker
+## Create a verified backup checkpoint
 
-Copy the master key out of the volume once, and again if you ever rotate it.
+Use `polyweb-db backup` to create an online SQLite Backup API snapshot alongside `.secret_key` and SHA-256 verification metadata (`checkpoint.json`) **outside** the live data directory:
 
 ```bash
-docker compose cp api:/data/.secret_key ./polyweb-secret-key.bak
+# Manual setup
+uv run polyweb-db backup --out /var/backups/polyweb/2026-12-08 --key-file ~/.local/share/polyweb/.secret_key
+uv run polyweb-db verify-backup --dir /var/backups/polyweb/2026-12-08
 ```
 
-Archive the whole volume whenever you want a snapshot. The volume name starts with your project folder name, so check yours with `docker volume ls`. For a clone in a folder named `freesearch`, it is `freesearch_polyweb-data`.
+With Docker, stop writers first for a completely quiet checkpoint or copy the backup out of the container to a host backup directory:
 
 ```bash
-docker run --rm -v freesearch_polyweb-data:/data -v "$(pwd):/backup" alpine tar czf /backup/polyweb-data-backup.tar.gz -C /data .
+docker compose stop mcp api
+docker compose run --rm -v /var/backups/polyweb:/backups api \
+  uv run --no-sync polyweb-db backup --out /backups/checkpoint-latest --key-file /data/.secret_key
+docker compose start api mcp
 ```
 
-For a consistent copy, stop the stack first with `docker compose stop`, then start it again with `docker compose start`.
+## Upgrade Polyweb safely
 
-## Back up a manual setup
+Known earlier Alembic schema revisions upgrade cleanly through the migration chain (`0001_alpha_baseline` onward). **Do not delete or reset a known database revision** — always rehearse and upgrade it in place after verifying a backup.
 
-Stop the API server and the MCP server, then copy the database file and the key file. SQLite may also keep `-wal` and `-shm` files next to the database, so copy those too if they exist.
+### Option 1: Host updater (`polyweb-updater`, recommended for production)
 
-## Stop, restart, and remove
+1. Pin production images by digest in a dedicated override file (for example `.env.release` — **never** point `--env-override-file` at `.env`, which holds secrets), set `POLYWEB_DB_AUTO_UPGRADE=false`, and pass `COMPOSE_ENV_FILES=.env,.env.release` if you run `docker compose` manually later.
+2. Point `--database` at the host path of `polyweb.db` (either a bind mount such as `/srv/polyweb/data/polyweb.db` — recommended — or the Docker volume mountpoint returned by `docker volume inspect polyweb_polyweb-data`, which requires root). When `.secret_key` lives next to `polyweb.db`, `polyweb-updater` backs it up automatically; pass `--key-file` explicitly if stored elsewhere.
+3. Pass a local path or HTTPS URL to `--catalog` (for example the rolling signed `channels.signed.json` GitHub Release asset) and run `polyweb-updater plan` / `polyweb-updater apply` (or click **Update to vX.Y.Z** in **System → Updates** as a `system_admin`).
+4. The updater verifies the hybrid `Ed25519` + `ML-DSA-65` manifest signature, resolves every required upgrade stop in order, pulls images by digest, rehearses migrations on an isolated DB copy, quiesces writers, backs up SQLite + `.secret_key`, runs `polyweb-db upgrade`, starts the new stack, and checks API `/health/ready`, MCP `/health`, UI `/build-info.json`, and the Alembic revision before moving to the next stop.
 
-```bash
-docker compose logs -f
-```
+> **Upgrading from a pre-versioned install:** Builds prior to `v0.1.0-beta.1` do not expose `/health/ready` or MCP `/health`. Perform your first upgrade to `v0.1.0-beta.1` using Option 2 below, then use `polyweb-updater` for all subsequent releases.
 
-```bash
-docker compose down
-```
+> **Rollback safety:** Preflight, backup, and pre-start migration failures roll back automatically before live traffic resumes. Once containers for a new step start (`starting` onward), any startup or readiness failure halts safely in `halted_operator_required` with the exact checkpoint path and previous image digests rather than automatically overwriting potential post-start writes. Inspect the stack, restore manually if needed, and run `polyweb-updater clear-halt` to re-enable upgrades.
 
-`docker compose down` keeps your data. Add `-v` to delete the volume.
-
-```bash
-docker compose down -v
-```
-
-`docker compose down -v` deletes the database, the master key, and every provider key. Run it only when you want a clean slate.
-
-## Upgrade Polyweb
-
-Pull the new code and rebuild. The database lives on the volume, so it survives the rebuild.
+### Option 2: Manual Docker or CLI upgrade
 
 ```bash
-git pull
-docker compose up --build -d
-```
-
-Take a backup first. The API server creates and checks the database when it starts, so you do not run `polyweb-db upgrade` in Docker. In a manual setup, run `uv sync` and `uv run polyweb-db upgrade` after pulling.
-
-Check the schema at any time. Add `docker compose exec api` in front of the command to run it in Docker.
-
-```bash
+# 1. Inspect current revision
 uv run polyweb-db status
+
+# 2. Rehearse migration on an isolated copy without touching production data
+uv run polyweb-db rehearse
+
+# 3. Create and verify an external checkpoint
+uv run polyweb-db backup --out /var/backups/polyweb/pre-upgrade --key-file ~/.local/share/polyweb/.secret_key
+
+# 4. Stop writers, upgrade schema, and start the new version
+uv run polyweb-db upgrade
 ```
 
-### Reset an old database
+## Roll back from a verified checkpoint
 
-Polyweb is in alpha and keeps no compatibility with databases from older revisions. If a new version cannot open your database, it refuses to start and prints a reset message. It changes nothing in the file.
+If an upgrade fails **before** live traffic resumes, restore the pre-step checkpoint cleanly (this removes stale `-wal`/`-shm` side files before atomically replacing the database):
 
-To reset, stop Polyweb, then move or delete the database file and its `-wal` and `-shm` files. The next start creates a fresh database. You must create the admin account and enter provider keys again.
+```bash
+docker compose stop mcp api
+uv run polyweb-db restore --dir /var/backups/polyweb/pre-upgrade --key-file /data/.secret_key
+```
 
-With Docker, the simplest reset is `docker compose down -v`, followed by `docker compose up -d`. Move the database file aside instead of deleting it if you want to keep a copy.
+> **Important:** Once production traffic has resumed on a new release, restoring an older backup discards writes made after cutover. Always confirm with an operator before restoring after traffic resumes.
 
-## Run behind a reverse proxy
+## Reset an unreadable or foreign database
 
-Put an HTTPS reverse proxy in front of the dashboard, the API server, and the MCP server when you serve Polyweb beyond your own machine. Then set `POLYWEB_AUTH_BROWSER_ORIGINS`, `POLYWEB_AUTH_ISSUER_URL`, and `POLYWEB_MCP_RESOURCE_URL` to your public `https` addresses. See [Configuration](/setup/configuration/#sign-in-from-a-browser).
+Only reset if the database file is corrupted or has an unknown/unversioned schema that `polyweb-db status` marks as `reset required`. Polyweb refuses to open it and changes nothing in the file. Move the file (along with any `-wal` and `-shm` side files) aside before starting a fresh instance.
 
-## Troubleshooting
+## Run behind a reverse proxy (Caddy)
 
-| Symptom | Fix |
-| --- | --- |
-| Lock errors or slow writes | Two writers share one database file. Run a single node and stop the other writer. |
-| Provider keys cannot be decrypted after a restore | The master key does not match the database. Restore both from the same backup. |
-| The server prints a reset message | The database is from an older revision. Follow [Reset an old database](#reset-an-old-database). |
+Put an HTTPS reverse proxy in front of the dashboard, API, and MCP servers when serving Polyweb beyond localhost, and route `/_updater/*` to `polyweb-updater` so update progress stays live while application containers restart:
+
+```text
+polyweb.example.com {
+    handle /_updater/* {
+        reverse_proxy 127.0.0.1:8299
+    }
+    handle {
+        reverse_proxy 127.0.0.1:3000
+    }
+    handle_errors {
+        @updating expression `{err.status_code} in [502, 503]`
+        header @updating Retry-After 15
+        respond @updating "Polyweb is updating. Check your update progress page or retry shortly." 503
+    }
+}
+```
+
+Then set `POLYWEB_AUTH_BROWSER_ORIGINS`, `POLYWEB_AUTH_ISSUER_URL`, and `POLYWEB_MCP_RESOURCE_URL` to your public `https` addresses. See [Configuration](/setup/configuration/#sign-in-from-a-browser).

@@ -3,9 +3,12 @@ name: Deploy docs
 on:
   push:
     branches: [main]
+    tags:
+      - "v*.*.*"
     paths:
       - "polyweb-docs/**"
       - "scripts/copy-license-files.mjs"
+      - "scripts/ci/check_docs_bundle.py"
       - "LICENSE"
       - "NOTICE"
       - "LICENSING.md"
@@ -21,29 +24,140 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
         with:
           version: 10
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Install
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.9"
+
+      - name: Install docs dependencies
         working-directory: polyweb-docs
         run: pnpm install --frozen-lockfile
-      - name: Build
-        working-directory: polyweb-docs
-        run: pnpm build
+
+      - name: Build stateless versioned docs sets (root, beta, nightly, /versions/vX.Y/)
+        run: |
+          set -euo pipefail
+          SITE_OUT="${GITHUB_WORKSPACE}/.tmp/pages-site"
+          WORKTREES_DIR="${GITHUB_WORKSPACE}/.tmp/docs-worktrees"
+          rm -rf "${SITE_OUT}" "${WORKTREES_DIR}"
+          mkdir -p "${SITE_OUT}" "${WORKTREES_DIR}"
+          trap 'for wt in "${WORKTREES_DIR}"/*; do [ -d "$wt" ] && git worktree remove --force "$wt" || true; done; rm -rf "${WORKTREES_DIR}"' EXIT
+
+          # Discover real Git release tags (fallback to HEAD before first release tag exists)
+          STABLE_TAGS="$(git tag --list 'v*.*.*' --sort=-v:refname | grep -Ev '-' || true)"
+          ALL_TAGS="$(git tag --list 'v*.*.*' --sort=-v:refname || true)"
+          LATEST_STABLE="$(printf '%s\n' "$STABLE_TAGS" | head -n1)"
+          LATEST_BETA="$(printf '%s\n' "$ALL_TAGS" | head -n1)"
+
+          build_ref() {
+            local ref="$1"
+            local base="$2"
+            local dest="$3"
+            local label="$4"
+            local src_dir="${GITHUB_WORKSPACE}"
+            local sha
+            sha="$(git rev-parse "${ref}")"
+            if [[ "${ref}" != "HEAD" ]]; then
+              src_dir="${WORKTREES_DIR}/${label}"
+              git worktree add --detach "${src_dir}" "${ref}"
+              if [[ ! -d "${src_dir}/polyweb-docs/node_modules" ]]; then
+                ln -s "${GITHUB_WORKSPACE}/polyweb-docs/node_modules" "${src_dir}/polyweb-docs/node_modules"
+              fi
+            fi
+            local ver
+            ver="$(python3 -c "import json; print(json.load(open('${src_dir}/polyweb-docs/package.json'))['version'])")"
+            POLYWEB_DOCS_BASE="${base}" POLYWEB_DOCS_VERSION="${ver}" POLYWEB_DOCS_SHA="${sha}" \
+              pnpm --dir "${src_dir}/polyweb-docs" build
+            mkdir -p "${dest}"
+            cp -R "${src_dir}/polyweb-docs/dist/." "${dest}/"
+          }
+
+          # 1. Root (latest stable tag, or HEAD before first stable tag)
+          build_ref "${LATEST_STABLE:-HEAD}" "/" "${SITE_OUT}" "root"
+
+          # 2. /beta/ (latest tag including prereleases, or HEAD)
+          build_ref "${LATEST_BETA:-HEAD}" "/beta/" "${SITE_OUT}/beta" "beta"
+
+          # 3. /nightly/ (always main/HEAD)
+          build_ref "HEAD" "/nightly/" "${SITE_OUT}/nightly" "nightly"
+
+          # 4. /versions/vX.Y/ for the latest stable tag in each minor line
+          MINOR_LINES=""
+          SEEN_MINORS=" "
+          for tag in $STABLE_TAGS; do
+            minor="$(printf '%s' "$tag" | sed -E 's/^(v[0-9]+\.[0-9]+)\..*/\1/')"
+            if [[ "$SEEN_MINORS" != *" ${minor} "* ]]; then
+              SEEN_MINORS="${SEEN_MINORS}${minor} "
+              build_ref "${tag}" "/versions/${minor}/" "${SITE_OUT}/versions/${minor}" "ver-${minor}"
+              MINOR_LINES="${MINOR_LINES}${minor}:${tag}"$'\n'
+            fi
+          done
+
+          # 5. Generate live /versions.json matching every published channel & minor line
+          LATEST_STABLE="${LATEST_STABLE}" LATEST_BETA="${LATEST_BETA}" MINOR_LINES="${MINOR_LINES}" \
+          python3 -c "
+          import json, os
+          from pathlib import Path
+          stable_tag = os.environ.get('LATEST_STABLE') or ''
+          beta_tag = os.environ.get('LATEST_BETA') or ''
+          minor_lines = [line for line in os.environ.get('MINOR_LINES', '').splitlines() if ':' in line]
+          versions = [
+              {
+                  'id': 'latest',
+                  'label': f'Latest ({stable_tag})' if stable_tag else 'Latest (0.1.0-beta.1)',
+                  'base': '/',
+                  'channel': 'stable' if stable_tag else 'beta',
+              },
+              {
+                  'id': 'beta',
+                  'label': f'Beta ({beta_tag})' if beta_tag else 'Beta (0.1.0-beta.1)',
+                  'base': '/beta/',
+                  'channel': 'beta',
+              },
+              {
+                  'id': 'nightly',
+                  'label': 'Nightly (main)',
+                  'base': '/nightly/',
+                  'channel': 'nightly',
+              },
+          ]
+          for item in minor_lines:
+              minor, tag = item.split(':', 1)
+              versions.append({
+                  'id': minor,
+                  'label': f'{minor} ({tag})',
+                  'base': f'/versions/{minor}/',
+                  'channel': 'stable',
+              })
+          payload = {
+              'schema_version': 1,
+              'default_base': '/',
+              'releases_url': '/releases/',
+              'versions': versions,
+          }
+          Path('${SITE_OUT}/versions.json').write_text(json.dumps(payload, indent=2) + '\n', encoding='utf-8')
+          "
+
+          # 6. Verify assembled multi-version bundle (links, /versions.json, /releases/)
+          uv run python scripts/ci/check_docs_bundle.py "${SITE_OUT}"
+
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: polyweb-docs/dist
+          path: .tmp/pages-site
 
   deploy:
     needs: build

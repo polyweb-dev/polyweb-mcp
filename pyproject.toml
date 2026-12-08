@@ -30,6 +30,7 @@ polyweb-db = "polyweb.persistence.database_cli:main"
 polyweb-mcp = "polyweb.mcp.server:main"
 polyweb-users = "polyweb.cli.users:main"
 polyweb-secrets = "polyweb.cli.secrets:main"
+polyweb-updater = "polyweb.cli.updater:main"
 
 [dependency-groups]
 dev = [

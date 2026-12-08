@@ -36,6 +36,7 @@ from polyweb.adapters.registry import (
     close_adapters,
 )
 from polyweb.configuration.config import Settings, get_settings
+from polyweb.configuration.version import current_package_version
 from polyweb.infrastructure.encrypted_store import (
     EncryptedDbSecretStore,
     load_secret_codec,
@@ -993,6 +994,7 @@ def create_server(
         lifespan=lifecycle.lifespan,
         stateless_http=stateless_http,
     )
+    server._mcp_server.version = current_package_version()
 
     del auth_service  # The transports own the account-store lifecycle.
     _register_tools(

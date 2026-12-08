@@ -32,6 +32,11 @@ from fastapi.responses import JSONResponse, Response
 from polyweb.adapters.base import ProviderAdapter
 from polyweb.adapters.registry import close_adapters
 from polyweb.configuration.config import get_settings, require_transport_port
+from polyweb.configuration.version import (
+    current_package_version,
+    db_auto_upgrade_enabled,
+    load_build_info,
+)
 from polyweb.infrastructure.auth_asgi import (
     OPERATION_ROUTES,
     BearerAuthMiddleware,
@@ -78,7 +83,9 @@ from polyweb.models.quota_api import USDProviderLimits
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.database_migrations import (
     DatabaseResetRequired,
+    database_status,
     exit_if_database_reset_required,
+    migration_head,
     upgrade_database,
 )
 from polyweb.persistence.storage import SQLiteRepository
@@ -94,6 +101,7 @@ from polyweb.routers.project_routing import register_project_routing_routes
 from polyweb.routers.projects import register_project_routes
 from polyweb.routers.retention import register_retention_routes
 from polyweb.routers.settings import register_settings_routes
+from polyweb.routers.system_updates import register_system_update_routes
 from polyweb.routers.vault_keys import router as vault_keys_router
 from polyweb.routers.vault_pools import router as vault_pools_router
 from polyweb.services.api_keys import DEFAULT_USE_RECORDER, ApiKeyVerifier
@@ -307,7 +315,7 @@ def create_app(
     # router through this composition only. An empty allowlist keeps the
     # programmatic JSON pair and Bearer refresh contract for every client.
     browser_origins = frozenset(get_settings().auth_browser_origins)
-    app = FastAPI(title="Polyweb", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Polyweb", version=current_package_version(), lifespan=lifespan)
     app.state.repository = repository
     app.state._routes = routes
     app.state._client = client
@@ -331,6 +339,7 @@ def create_app(
     register_api_key_routes(app)
     register_settings_routes(app)
     register_retention_routes(app)
+    register_system_update_routes(app)
     register_project_credential_read_routes(app)
     app.include_router(vault_keys_router)
     app.include_router(vault_pools_router)
@@ -524,6 +533,28 @@ def _register_monitoring_routes(app: FastAPI, routes: list[ProviderAdapter]) -> 
         """Return a public liveness status without account or provider data."""
 
         return {"status": "ok"}
+
+    @app.get("/health/ready")
+    async def health_ready() -> JSONResponse:
+        """Return public readiness, build identity, and verified Alembic revision."""
+
+        head = migration_head()
+        info = load_build_info(alembic_head=head)
+        repo = app.state.repository
+        db_revision: str | None = head
+        schema_valid = True
+        if repo is not None and repo.database_path is not None:
+            status = database_status(repo.database_path)
+            db_revision = status.current_revision
+            schema_valid = status.schema_valid
+        payload = {
+            "status": "ready" if schema_valid else "degraded",
+            "version": info.version,
+            "git_sha": info.git_sha,
+            "channel": info.channel,
+            "alembic_revision": db_revision or "unversioned",
+        }
+        return JSONResponse(content=payload, status_code=200 if schema_valid else 503)
 
     @app.get("/stats", response_model=StatsResponse)
     async def stats(
@@ -756,7 +787,9 @@ async def _prepare_trace_database(trace_database: Path) -> None:
     """Upgrade the trace database, logging the reset instructions when it is refused."""
 
     try:
-        await asyncio.to_thread(upgrade_database, trace_database)
+        await asyncio.to_thread(
+            upgrade_database, trace_database, auto_upgrade=db_auto_upgrade_enabled()
+        )
     except DatabaseResetRequired as error:
         logger.warning("trace database refused: %s", error)
         raise
