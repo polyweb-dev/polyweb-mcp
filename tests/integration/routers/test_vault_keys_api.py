@@ -441,3 +441,130 @@ async def test_vault_oauth_poll_interval_and_slow_down_survive_requests(
                     select(RuntimeSettingRow).where(RuntimeSettingRow.key.like("oauth.poll:%"))
                 )
                 assert rows.scalars().all() == []
+
+
+@pytest.mark.asyncio
+async def test_vault_key_update_validation_rollback_and_policy_preservation(
+    repository, vault_env, auth_secret
+):
+    with TestClient(create_app([], repository=repository)) as client:
+        owner = await register_system_admin_login(client, repository, temp_email("vk-upd-owner"))
+        other = await register_system_admin_login(client, repository, temp_email("vk-upd-other"))
+        bare = await bare_login(client, repository, temp_email("vk-upd-bare"))
+        headers = raw_auth_headers(owner["access_token"])
+        other_headers = raw_auth_headers(other["access_token"])
+        bare_headers = raw_auth_headers(bare["access_token"])
+
+        initial_capacity = {"limit": 10, "window_seconds": 60}
+        first = client.post(
+            BASE,
+            headers=headers,
+            json={
+                "provider_type": "tavily",
+                "label": "first",
+                "secret": "secret-one",
+                "capacity": initial_capacity,
+            },
+        )
+        assert first.status_code == 201, first.text
+        key_id = first.json()["id"]
+        second = client.post(
+            BASE,
+            headers=headers,
+            json={"provider_type": "tavily", "label": "second", "secret": "secret-two"},
+        )
+        assert second.status_code == 201, second.text
+
+        # Authorization and ownership run before label validation.
+        assert (
+            client.patch(
+                f"{BASE}/{key_id}", headers=bare_headers, json={"label": "bad\nlabel"}
+            ).status_code
+            == 403
+        )
+        assert (
+            client.patch(
+                f"{BASE}/{key_id}", headers=other_headers, json={"label": "bad\nlabel"}
+            ).status_code
+            == 404
+        )
+
+        # Invalid label rejects with INVALID_LABEL and rolls back sibling capacity/policy edits.
+        invalid = client.patch(
+            f"{BASE}/{key_id}",
+            headers=headers,
+            json={
+                "label": "bad\x00label",
+                "capacity": {"limit": 99, "window_seconds": 10},
+                "overcommit": False,
+                "contention_mode": "ratio",
+            },
+        )
+        assert invalid.status_code == 422
+        assert invalid.json()["detail"]["code"] == "INVALID_LABEL"
+
+        # Duplicate active label conflicts with VAULT_CONFLICT and rolls back sibling edits.
+        duplicate = client.patch(
+            f"{BASE}/{key_id}",
+            headers=headers,
+            json={
+                "label": "second",
+                "capacity": None,
+                "overcommit": False,
+                "contention_mode": "ratio",
+            },
+        )
+        assert duplicate.status_code == 409
+        assert duplicate.json()["detail"]["code"] == "VAULT_CONFLICT"
+
+        # Neither rejected PATCH altered the key or emitted an update audit event.
+        unchanged = _listed_key(client, headers, key_id)
+        assert unchanged["label"] == "first"
+        assert unchanged["capacity"] == initial_capacity
+        assert unchanged["overcommit"] is True
+        assert unchanged["contention_mode"] == "equal"
+        async with repository.session() as session:
+            actions = list(
+                (
+                    await session.execute(
+                        select(SystemAuditEventRow.action).where(
+                            SystemAuditEventRow.target_id == key_id
+                        )
+                    )
+                ).scalars()
+            )
+            assert actions == ["vault.key_created"]
+
+        # Turning overcommit off and setting ratio persists across a subsequent null-label PATCH.
+        updated = client.patch(
+            f"{BASE}/{key_id}",
+            headers=headers,
+            json={"overcommit": False, "contention_mode": "ratio"},
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["overcommit"] is False
+        assert updated.json()["contention_mode"] == "ratio"
+        assert updated.json()["capacity"] == initial_capacity
+
+        noop_null_label = client.patch(
+            f"{BASE}/{key_id}",
+            headers=headers,
+            json={"label": None},
+        )
+        assert noop_null_label.status_code == 200, noop_null_label.text
+        assert noop_null_label.json()["label"] == "first"
+        assert noop_null_label.json()["capacity"] == initial_capacity
+        assert noop_null_label.json()["overcommit"] is False
+        assert noop_null_label.json()["contention_mode"] == "ratio"
+
+        async with repository.session() as session:
+            actions = list(
+                (
+                    await session.execute(
+                        select(SystemAuditEventRow.action).where(
+                            SystemAuditEventRow.target_id == key_id
+                        )
+                    )
+                ).scalars()
+            )
+            assert actions == ["vault.key_created", "vault.key_updated", "vault.key_updated"]
