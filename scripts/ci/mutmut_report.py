@@ -27,6 +27,7 @@ import argparse
 import json
 import sys
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -69,14 +70,45 @@ def scores(counts: Counter[str]) -> tuple[float | None, float | None]:
     return score, (100 * detected / covered if covered else None)
 
 
-def load_results(mutants_dir: Path) -> dict[str, dict[str, int | None]]:
+def mutated_by_mutmut(source: str) -> bool:
+    """Whether mutmut, configured by pyproject.toml in the cwd, still mutates ``source``.
+
+    The same test as mutmut's walk_mutatable_files: an existing file under source_paths
+    that should_mutate accepts (do_not_mutate). A .meta of any other file is stale, left
+    by a restored baseline, and counts in neither the report nor the next baseline.
+    """
+    from mutmut.configuration import config
+
+    cfg = config()
+    path = Path(source)
+    under_source = any(path.is_relative_to(root) for root in cfg.source_paths)
+    return under_source and path.is_file() and cfg.should_mutate(path)
+
+
+def load_results(
+    mutants_dir: Path, mutated: Callable[[str], bool]
+) -> dict[str, dict[str, int | None]]:
     """Source path (relative to the repo) -> mutant name -> exit code."""
     results: dict[str, dict[str, int | None]] = {}
     for meta in sorted(mutants_dir.rglob("*.py.meta")):
-        data = json.loads(meta.read_text(encoding="utf-8"))
         source = meta.relative_to(mutants_dir).with_suffix("").as_posix()
+        if not mutated(source):
+            continue
+        data = json.loads(meta.read_text(encoding="utf-8"))
         results[source] = dict(data.get("exit_code_by_key", {}))
     return results
+
+
+def baseline_record(mutants_dir: Path) -> dict[str, Any]:
+    """What fetch_mutmut_baseline.py recorded this run started from."""
+    path = mutants_dir / mutmut_baseline.SOURCE_RECORD
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        record = None
+    if not isinstance(record, dict) or "baseline" not in record:
+        return {"baseline": None, "reason": "unknown: no record from fetch_mutmut_baseline.py"}
+    return record
 
 
 def summarise(results: dict[str, dict[str, int | None]]) -> dict[str, Any]:
@@ -109,6 +141,20 @@ def summarise(results: dict[str, dict[str, int | None]]) -> dict[str, Any]:
     }
 
 
+INCREMENTAL_CAVEAT = (
+    "Verdicts of unchanged functions come from that baseline. mutmut maps tests to "
+    "functions only for new or edited tests, so a new function that only existing tests "
+    "reach (an extracted helper) counts as no tests, and a mutant keeps its verdict when "
+    "only a function it calls changed. Compare scores with full runs "
+    "(API_MUTATION_FULL=true)."
+)
+
+
+def baseline_note(record: dict[str, Any]) -> str:
+    line = mutmut_baseline.describe(record) + "."
+    return f"{line} {INCREMENTAL_CAVEAT}" if record.get("baseline") else line
+
+
 def percent(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.1f}%"
 
@@ -120,6 +166,8 @@ def markdown(summary: dict[str, Any]) -> str:
         "",
         f"Mutation score **{percent(summary['score'])}**; "
         f"over mutants some test reaches, {percent(summary['covered_score'])}.",
+        "",
+        baseline_note(summary["baseline"]),
         "",
         "| Status | Mutants |",
         "| --- | ---: |",
@@ -172,18 +220,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mutants-dir", type=Path, default=Path("mutants"))
     parser.add_argument("--out", type=Path, default=Path("test_reports/mutation"))
     args = parser.parse_args(argv)
-    results = load_results(args.mutants_dir)
+    results = load_results(args.mutants_dir, mutated_by_mutmut)
     if not results:
         print(f"No mutmut results in {args.mutants_dir}", file=sys.stderr)
         return 1
     summary = summarise(results)
+    summary["baseline"] = baseline_record(args.mutants_dir)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     (args.out / "summary.md").write_text(markdown(summary), encoding="utf-8")
     (args.out / "survivors.md").write_text(
         survivor_diffs(results, MAX_SURVIVOR_DIFFS), encoding="utf-8"
     )
-    baseline = mutmut_baseline.pack(args.mutants_dir)
+    baseline = mutmut_baseline.pack(args.mutants_dir, mutated_by_mutmut)
     if baseline is None:
         print(f"No {mutmut_baseline.STATS}; the next run starts without a baseline.")
     else:
@@ -194,6 +243,7 @@ def main(argv: list[str] | None = None) -> int:
         f"(covered {percent(summary['covered_score'])}) over {summary['mutants']} mutants: "
         f"{counts}. Reports in {args.out}/."
     )
+    print(mutmut_baseline.describe(summary["baseline"]))
     for entry in summary["files"][:15]:
         print(f"  {percent(entry['score']):>6}  {entry['mutants']:5}  {entry['file']}")
     return 0

@@ -28,7 +28,7 @@ import re
 import sys
 import tempfile
 import zipfile
-from collections.abc import Callable
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -98,43 +98,33 @@ def report_from_zip(archive: bytes, shard: str) -> bytes | None:
     return None
 
 
-def newest[T](
-    package: str,
-    variant: str | None,
-    extract: Callable[[bytes], T | None],
-    token: str,
-    get: Any = gitea_get,
-) -> tuple[str, T] | None:
-    """(version, what ``extract`` found in its reports.zip) of the newest version where it
-    found something, among the MAX_DOWNLOADS newest candidates; None when none had it."""
+def archives(
+    package: str, variant: str | None, token: str, get: Any = gitea_get, limit: int = MAX_DOWNLOADS
+) -> Iterator[tuple[str, bytes]]:
+    """(version, reports.zip) of the ``limit`` newest versions that may hold ``variant``."""
     owner = quote(upload_gitea.package_owner(), safe="")
     quoted = quote(package, safe="")
     query = urlencode({"page": 1, "limit": VERSIONS_PER_PAGE})
     versions = json.loads(get(f"/api/v1/packages/{owner}/generic/{quoted}?{query}", token))
     if not isinstance(versions, list):
         raise GiteaError("Gitea version listing is not a list")
-    for version in candidate_versions(versions, variant)[:MAX_DOWNLOADS]:
-        archive = get(
-            f"/api/packages/{owner}/generic/{quoted}/{quote(version, safe='')}/reports.zip",
-            token,
-        )
-        found = extract(archive)
-        if found is not None:
-            return version, found
-    return None
+    for version in candidate_versions(versions, variant)[:limit]:
+        path = f"/api/packages/{owner}/generic/{quoted}/{quote(version, safe='')}/reports.zip"
+        yield version, get(path, token)
 
 
 def fetch(shard: str, destination: Path, token: str, get: Any = gitea_get) -> str | None:
     """Write the newest baseline for ``shard``; return its version, or None."""
-    found = newest(PACKAGE, shard, lambda archive: report_from_zip(archive, shard), token, get)
-    if found is None:
-        return None
-    version, report = found
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as temporary:
-        temporary.write(report)
-    Path(temporary.name).replace(destination)
-    return version
+    for version, archive in archives(PACKAGE, shard, token, get):
+        report = report_from_zip(archive, shard)
+        if report is None:
+            continue
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as temporary:
+            temporary.write(report)
+        Path(temporary.name).replace(destination)
+        return version
+    return None
 
 
 def main(argv: list[str]) -> int:

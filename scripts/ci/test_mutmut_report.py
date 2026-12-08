@@ -44,6 +44,7 @@ class MutmutReportTests(unittest.TestCase):
             out = root / "report"
             with (
                 patch.object(mutmut_report, "survivor_diffs", return_value="# Surviving\n"),
+                patch.object(mutmut_report, "mutated_by_mutmut", lambda source: True),
                 patch("builtins.print"),
             ):
                 self.assertEqual(

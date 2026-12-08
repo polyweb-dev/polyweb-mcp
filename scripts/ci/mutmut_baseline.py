@@ -17,6 +17,7 @@ file because the Gitea uploader takes report suffixes only (.meta is not one):
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -24,6 +25,9 @@ SCHEMA_VERSION = 1
 FILE_NAME = "mutmut-baseline.json"
 STATS = "mutmut-stats.json"
 META_SUFFIX = ".py.meta"
+# What a run started from, written by fetch_mutmut_baseline.py into mutants/ for the report:
+# {"baseline": <version>, "branch": ..., "files": n} or {"baseline": null, "reason": ...}.
+SOURCE_RECORD = "mutmut-baseline-source.json"
 # pytest's exit code when SIGINT (mutmut's time budget) stopped it: not a verdict.
 INTERRUPTED = 2
 
@@ -32,19 +36,36 @@ class BaselineError(ValueError):
     pass
 
 
-def pack(mutants_dir: Path) -> dict[str, Any] | None:
-    """The baseline of a finished (or stopped) run; None before mutmut saved its stats."""
+def pack(mutants_dir: Path, mutated: Callable[[str], bool]) -> dict[str, Any] | None:
+    """The baseline of a finished (or stopped) run; None before mutmut saved its stats.
+
+    ``mutated`` says whether mutmut still mutates a source path: the .meta of a file
+    that do_not_mutate (or source_paths) now leaves out is stale and stays out.
+    """
     stats = mutants_dir / STATS
     if not stats.is_file():
         return None
     meta = {}
     for path in sorted(mutants_dir.rglob(f"*{META_SUFFIX}")):
+        key = path.relative_to(mutants_dir).as_posix()
+        if not mutated(key.removesuffix(".meta")):
+            continue
         data = json.loads(path.read_text(encoding="utf-8"))
         codes = data["exit_code_by_key"]
         data["exit_code_by_key"] = {k: None if v == INTERRUPTED else v for k, v in codes.items()}
-        meta[path.relative_to(mutants_dir).as_posix()] = data
+        meta[key] = data
     stats_data = json.loads(stats.read_text(encoding="utf-8"))
     return {"schema_version": SCHEMA_VERSION, "stats": stats_data, "meta": meta}
+
+
+def describe(record: dict[str, Any]) -> str:
+    """One line on what a run started from, for the step log and the report."""
+    if record.get("baseline") is None:
+        return f"Full run, no baseline ({record.get('reason')})"
+    return (
+        f"Incremental run from {record['baseline']} ({record.get('branch')}), "
+        f"mutmut state of {record.get('files')} source files"
+    )
 
 
 def _meta_key(key: object) -> PurePosixPath:

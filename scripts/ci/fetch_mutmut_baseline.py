@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Restore mutmut's state from the newest api-mutation upload, for an incremental run.
+"""Restore mutmut's state from an earlier api-mutation upload, for an incremental run.
 
     fetch_mutmut_baseline.py <mutants-dir>
 
 Run from the repository root before `mutmut run`. Each api-mutation upload (package
 polyweb-api-mutation) carries test_reports/mutation/mutmut-baseline.json, written by
-mutmut_report.py (format in mutmut_baseline.py). This script takes the newest upload that
-has one and writes its mutmut-stats.json and .meta files into <mutants-dir>. mutmut then
-regenerates every mutant from the checkout and retests only mutants of functions whose
-source or covering tests changed.
+mutmut_report.py (format in mutmut_baseline.py), and ci-metadata.json with the branch
+of its run. This script restores the newest baseline of the same branch (CI_COMMIT_BRANCH),
+else the newest of main, among the MAX_SCANNED newest uploads; a run on main takes main
+baselines only. mutmut then regenerates every mutant from the checkout and retests only
+mutants of functions whose source or covering test files changed.
 
-Exit status 0 even when no baseline could be restored (the reason is printed): mutmut
-then tests every mutant and the run publishes the first baseline, slower but never
-wrong. With API_MUTATION_FULL=true nothing is fetched. mutmut cannot see changes to
-dependencies (uv.lock), pyproject.toml or conftest.py in what it retests; force a full
-run after one.
+What the run starts from is recorded in <mutants-dir>/mutmut-baseline-source.json for
+the report. Exit status 0 even when no baseline could be restored (the reason is
+printed and recorded): mutmut then tests every mutant, slower but never wrong. With
+API_MUTATION_FULL=true nothing is fetched.
 """
 
 from __future__ import annotations
@@ -32,55 +32,87 @@ import mutmut_baseline
 
 PACKAGE = "polyweb-api-mutation"
 MEMBER = f"test_reports/mutation/{mutmut_baseline.FILE_NAME}"
+MAIN = "main"
+# Uploads scanned for a baseline of this branch or of main. Parallel PR runs push main's
+# baseline down the listing; each upload is a few MB.
+MAX_SCANNED = 25
 FALLBACK = "mutmut will test every mutant."
 
 
-def baseline_from_zip(archive: bytes) -> dict[str, Any] | None:
-    """The checked baseline in a reports.zip, or None when that run left none."""
+def branch_and_baseline(version: str, archive: bytes) -> tuple[str, bytes] | None:
+    """(branch of the run, its baseline JSON) from a reports.zip; None without a baseline."""
     with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
-        if MEMBER not in bundle.namelist():
+        names = bundle.namelist()
+        if MEMBER not in names:
             return None
-        if bundle.getinfo(MEMBER).file_size > fetch_baseline.MAX_REPORT_BYTES:
-            raise mutmut_baseline.BaselineError(
-                f"{MEMBER} exceeds {fetch_baseline.MAX_REPORT_BYTES} bytes"
-            )
-        return mutmut_baseline.parse(json.loads(bundle.read(MEMBER)))
+        limit = fetch_baseline.MAX_REPORT_BYTES
+        if bundle.getinfo(MEMBER).file_size > limit:
+            raise mutmut_baseline.BaselineError(f"{version}: {MEMBER} exceeds {limit} bytes")
+        metadata = (
+            json.loads(bundle.read("ci-metadata.json")) if "ci-metadata.json" in names else {}
+        )
+        branch = metadata.get("CI_COMMIT_BRANCH") if isinstance(metadata, dict) else None
+        return str(branch or ""), bundle.read(MEMBER)
 
 
 def fetch(
-    mutants_dir: Path, repo_root: Path, token: str, get: Any = None
-) -> tuple[str, int] | None:
-    """Restore the newest baseline; (its version, .meta files restored), or None."""
-    found = fetch_baseline.newest(
-        PACKAGE, None, baseline_from_zip, token, get or fetch_baseline.gitea_get
-    )
-    if found is None:
+    mutants_dir: Path,
+    repo_root: Path,
+    branch: str,
+    token: str,
+    get: Any = fetch_baseline.gitea_get,
+) -> tuple[str, str, int] | None:
+    """Restore the preferred baseline; (version, its branch, .meta files restored), or None."""
+    from_main = None
+    chosen = None
+    for version, archive in fetch_baseline.archives(PACKAGE, None, token, get, MAX_SCANNED):
+        found = branch_and_baseline(version, archive)
+        if found is None:
+            continue
+        if found[0] == branch:
+            chosen = (version, *found)
+            break
+        if found[0] == MAIN and from_main is None:
+            from_main = (version, *found)
+    chosen = chosen or from_main
+    if chosen is None:
         return None
-    version, baseline = found
-    return version, mutmut_baseline.unpack(baseline, mutants_dir, repo_root)
+    version, run_branch, content = chosen
+    return version, run_branch, mutmut_baseline.unpack(json.loads(content), mutants_dir, repo_root)
+
+
+def restore(mutants_dir: Path, token: str, branch: str) -> dict[str, Any]:
+    """Restore a baseline unless told not to; the record of what the run starts from."""
+    if os.environ.get("API_MUTATION_FULL", "").strip() == "true":
+        return {"baseline": None, "reason": "API_MUTATION_FULL=true"}
+    if not token:
+        return {"baseline": None, "reason": "GITEA_DOWNLOAD_TOKEN is missing"}
+    try:
+        restored = fetch(mutants_dir, Path.cwd(), branch, token)
+    except (fetch_baseline.GiteaError, OSError, ValueError, zipfile.BadZipFile) as error:
+        return {"baseline": None, "reason": str(error)}
+    if restored is None:
+        reason = f"no baseline of {branch} or {MAIN} in the {MAX_SCANNED} newest {PACKAGE} uploads"
+        return {"baseline": None, "reason": reason}
+    version, run_branch, count = restored
+    return {"baseline": version, "branch": run_branch, "files": count}
 
 
 def main(argv: list[str]) -> int:
     if len(argv) != 1:
         print(__doc__, file=sys.stderr)
         return 2
+    mutants_dir = Path(argv[0])
     token = os.environ.pop("GITEA_DOWNLOAD_TOKEN", "").strip()
-    if os.environ.get("API_MUTATION_FULL", "").strip() == "true":
-        print(f"API_MUTATION_FULL=true: no baseline, {FALLBACK}")
-        return 0
-    if not token:
-        print(f"No baseline (GITEA_DOWNLOAD_TOKEN is missing); {FALLBACK}")
-        return 0
+    branch = os.environ.get("CI_COMMIT_BRANCH", "").strip() or MAIN
+    record = restore(mutants_dir, token, branch)
     try:
-        restored = fetch(Path(argv[0]), Path.cwd(), token)
-    except (fetch_baseline.GiteaError, OSError, ValueError, zipfile.BadZipFile) as error:
-        print(f"No baseline ({error}); {FALLBACK}")
-        return 0
-    if restored is None:
-        print(f"No earlier upload in {PACKAGE} has a {MEMBER}; {FALLBACK}")
-    else:
-        version, count = restored
-        print(f"Baseline: {PACKAGE} {version}, mutmut state of {count} source files -> {argv[0]}")
+        mutants_dir.mkdir(parents=True, exist_ok=True)
+        (mutants_dir / mutmut_baseline.SOURCE_RECORD).write_text(json.dumps(record))
+    except OSError as error:
+        print(f"Could not record the baseline source ({error}); the report will say unknown.")
+    line = mutmut_baseline.describe(record)
+    print(line if record["baseline"] else f"{line}; {FALLBACK}")
     return 0
 
 
