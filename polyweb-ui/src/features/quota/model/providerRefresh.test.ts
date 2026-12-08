@@ -114,4 +114,13 @@ describe("syncText", () => {
     expect(syncText({ status: "" })).toBe("Refresh failed")
     expect(syncText({ status: 404, reason: "lease_held" })).toBe("Refresh already in progress")
   })
+
+  it.each(["__proto__", "toString", "constructor"])(
+    "ignores Object.prototype key %s on skipped and failed paths",
+    (protoKey) => {
+      expect(syncText({ status: "skipped", reason: protoKey })).toBe("Refresh failed")
+      expect(syncText({ status: "failed", reason: protoKey })).toBe("Refresh failed")
+      expect(syncText({ status: "failed", error_code: protoKey })).toBe("Refresh failed")
+    },
+  )
 })

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import type { ProviderAuthLimits, ProviderLimits, UsdGrantPayload } from "@/domains/dashboard"
 import { apiService } from "@/services/api/polywebApi"
 import { ApiError } from "@/shared/api/http"
+import { deferred } from "@/test/fetchMock"
 import * as budgetApi from "./budgetApi"
 import { useProviderLimits, type ProviderLimitsInput } from "./useProviderLimits"
 
@@ -57,16 +58,6 @@ function historyEvent(id: string) {
     local_attempt_id: null,
     detail: {},
   }
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
 }
 
 function renderController(initial: Partial<ProviderLimitsInput> = {}) {
