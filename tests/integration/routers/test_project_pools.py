@@ -16,6 +16,8 @@ from polyweb.persistence.audit import SystemAuditEventRow
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.persistence.users import UserRow
 from polyweb.routers.api import create_app
+from polyweb.services.control_errors import ControlStorageUnavailable
+from polyweb.services.key_pools import KeyPoolService
 from polyweb.services.pool_budget import reserve
 from polyweb.services.projects import ProjectService
 from tests.fixtures.auth import (
@@ -222,15 +224,17 @@ async def test_project_pools_missing_owner_and_credential_return_503(
             client, repository, "pp-owner", system_admin=True
         )
         member_id, member_headers = await _register_async(client, repository, "pp-member")
-        outsider_id, outsider_headers = await _register_async(client, repository, "pp-outsider")
+        _, outsider_headers = await _register_async(client, repository, "pp-outsider")
         project = await seed_execution_project(repository, user_id=owner_id)
         async with repository.session() as session:
             owner_row = await session.get(UserRow, owner_id)
-            assert owner_row is not None
+            member_row = await session.get(UserRow, member_id)
+            assert owner_row is not None and member_row is not None
             owner_row.username = "owner-u"
             owner_row.first_name = "Ada"
             owner_row.last_name = "Lovelace"
             actor = temp_principal(owner_row)
+            member_actor = temp_principal(member_row)
             await session.commit()
         await ProjectService(repository).add_member(
             actor,
@@ -244,14 +248,14 @@ async def test_project_pools_missing_owner_and_credential_return_503(
         assert empty.json() == []
         assert (await client.get(path, headers=outsider_headers)).status_code == 404
 
-        key = await client.post(
+        exa_key = await client.post(
             f"{VAULT_BASE}/keys",
             headers=owner_headers,
             json={"provider_type": "exa", "label": "Primary Exa", "secret": "s3cr3t"},
         )
-        assert key.status_code == 201, key.text
-        created = await client.post(
-            f"{VAULT_BASE}/keys/{key.json()['id']}/pools",
+        assert exa_key.status_code == 201, exa_key.text
+        exa_created = await client.post(
+            f"{VAULT_BASE}/keys/{exa_key.json()['id']}/pools",
             headers=owner_headers,
             json={
                 "label": "Prod Exa",
@@ -262,34 +266,74 @@ async def test_project_pools_missing_owner_and_credential_return_503(
                 "operation_limits": {"search": 10},
             },
         )
-        assert created.status_code == 201, created.text
-        pool_id = UUID(created.json()["id"])
+        assert exa_created.status_code == 201, exa_created.text
+        exa_pool_id = UUID(exa_created.json()["id"])
+
+        brave_key = await client.post(
+            f"{VAULT_BASE}/keys",
+            headers=owner_headers,
+            json={
+                "provider_type": "brave",
+                "label": "Secondary Brave",
+                "secret": "brave-s3cr3t",
+                "overcommit": False,
+            },
+        )
+        assert brave_key.status_code == 201, brave_key.text
+        brave_created = await client.post(
+            f"{VAULT_BASE}/keys/{brave_key.json()['id']}/pools",
+            headers=owner_headers,
+            json={
+                "label": "Prod Brave",
+                "project_id": str(project.project_id),
+                "rate": {"limit": 15, "window_seconds": 60},
+                "operations": ["search"],
+            },
+        )
+        assert brave_created.status_code == 201, brave_created.text
+        brave_pool_id = UUID(brave_created.json()["id"])
+
         async with repository.session() as session:
-            assert await reserve(session, pool_id, 250_000)
+            assert await reserve(session, exa_pool_id, 250_000)
             await session.commit()
 
         populated = await client.get(path, headers=member_headers)
         assert populated.status_code == 200, populated.text
         items = populated.json()
-        assert len(items) == 1
-        item = items[0]
-        assert set(item.pop("operations")) == {"search", "fetch"}
-        assert item == {
-            "pool_id": str(pool_id),
+        expected_owner = {
+            "user_id": str(owner_id),
+            "username": "owner-u",
+            "first_name": "Ada",
+            "last_name": "Lovelace",
+        }
+        assert [item["pool_id"] for item in items] == sorted([str(exa_pool_id), str(brave_pool_id)])
+        by_id = {item["pool_id"]: item for item in items}
+        exa_item = by_id[str(exa_pool_id)]
+        assert set(exa_item.pop("operations")) == {"search", "fetch"}
+        assert exa_item == {
+            "pool_id": str(exa_pool_id),
             "label": "Prod Exa",
             "provider_type": "exa",
             "key_label": "Primary Exa",
-            "owner": {
-                "user_id": str(owner_id),
-                "username": "owner-u",
-                "first_name": "Ada",
-                "last_name": "Lovelace",
-            },
+            "owner": expected_owner,
             "rate": {"limit": 30, "window_seconds": 60},
             "budget": {"limit": 5.5, "period": "day"},
             "budget_used": 0.25,
             "operation_limits": {"search": 10},
             "overcommit": True,
+        }
+        assert by_id[str(brave_pool_id)] == {
+            "pool_id": str(brave_pool_id),
+            "label": "Prod Brave",
+            "provider_type": "brave",
+            "key_label": "Secondary Brave",
+            "owner": expected_owner,
+            "rate": {"limit": 15, "window_seconds": 60},
+            "budget": None,
+            "budget_used": 0.0,
+            "operations": ["search"],
+            "operation_limits": None,
+            "overcommit": False,
         }
 
         # Corrupt ownership bit so the project has a pool but no provider owner -> 503.
@@ -304,6 +348,9 @@ async def test_project_pools_missing_owner_and_credential_return_503(
             await session.commit()
         no_owner = await client.get(path, headers=member_headers)
         assert no_owner.status_code == 503
+        assert no_owner.text == ""
+        with pytest.raises(ControlStorageUnavailable, match="pool owner is unavailable"):
+            await KeyPoolService(repository).list_for_project(member_actor, project.project_id)
 
         # Point provider ownership to member who does not own the pool's credential -> 503.
         async with repository.session() as session:
@@ -321,7 +368,9 @@ async def test_project_pools_missing_owner_and_credential_return_503(
             await session.commit()
         missing_cred = await client.get(path, headers=member_headers)
         assert missing_cred.status_code == 503
-        assert outsider_id != owner_id
+        assert missing_cred.text == ""
+        with pytest.raises(ControlStorageUnavailable, match="pool credential is unavailable"):
+            await KeyPoolService(repository).list_for_project(member_actor, project.project_id)
 
 
 @pytest.mark.asyncio
@@ -566,3 +615,20 @@ async def test_vault_pool_assign_unassign_and_conflict_rules(
             )
             await session.commit()
         assert (await client.post(f"{pool_url}/unassign", headers=owner_headers)).status_code == 403
+
+        async with repository.session() as session:
+            actions = (
+                await session.scalars(
+                    select(SystemAuditEventRow.action)
+                    .where(SystemAuditEventRow.target_id == created.json()["id"])
+                    .order_by(SystemAuditEventRow.occurred_at, text("rowid"))
+                )
+            ).all()
+            assert list(actions) == [
+                "vault.pool_created",
+                "vault.pool_unassigned",
+                "vault.pool_assigned",
+                "vault.pool_assigned",
+                "vault.pool_unassigned",
+                "vault.pool_assigned",
+            ]

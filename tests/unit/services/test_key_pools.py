@@ -19,17 +19,8 @@ from polyweb.models.vault import (
     PoolRate,
 )
 from polyweb.persistence.key_pools import StoredKeyPool
-from polyweb.persistence.users import UserRow
-from polyweb.services.control_errors import (
-    ControlStorageUnavailable,
-    ResourceConflict,
-    ResourceInvalid,
-)
+from polyweb.services.control_errors import ResourceInvalid
 from polyweb.services.key_pools import (
-    _assignment_action,
-    _build_pool_owner,
-    _ensure_not_assigned_elsewhere,
-    _sync_targets,
     merge_key_pool_update,
     pool_budget,
     pool_rate,
@@ -316,45 +307,6 @@ def test_merge_key_pool_update_applies_explicit_values_and_null_clears() -> None
     assert replaced.operation_limits == {"search": 7}
 
 
-def test_ensure_not_assigned_elsewhere_allows_unassigned_or_same_project() -> None:
-    first, second = uuid4(), uuid4()
-    _ensure_not_assigned_elsewhere(None, first)
-    _ensure_not_assigned_elsewhere(first, first)
-    with pytest.raises(ResourceConflict) as error:
-        _ensure_not_assigned_elsewhere(first, second)
-    assert error.value.code == "POOL_ASSIGNED"
-    assert _assignment_action(first) == "assigned"
-    assert _assignment_action(None) == "unassigned"
-
-
-def test_build_pool_owner_maps_fields_and_rejects_missing_row() -> None:
-    owner_id = uuid4()
-    with pytest.raises(ControlStorageUnavailable, match="pool owner is unavailable"):
-        _build_pool_owner(owner_id, None)
-    row = UserRow(
-        id=owner_id,
-        email="owner@example.com",
-        hashed_password="hash",
-        username="ada",
-        first_name="Ada",
-        last_name="Lovelace",
-    )
-    assert _build_pool_owner(owner_id, row) == PoolOwner(
-        user_id=owner_id, username="ada", first_name="Ada", last_name="Lovelace"
-    )
-    sparse = UserRow(
-        id=owner_id,
-        email="sparse@example.com",
-        hashed_password="hash",
-        username=None,
-        first_name=None,
-        last_name=None,
-    )
-    assert _build_pool_owner(owner_id, sparse) == PoolOwner(
-        user_id=owner_id, username=None, first_name=None, last_name=None
-    )
-
-
 def test_project_pool_view_converts_budget_used_micros_and_fields() -> None:
     owner = PoolOwner(user_id=uuid4(), username="ada", first_name="Ada", last_name="Lovelace")
     pool = _stored_pool(
@@ -400,38 +352,3 @@ def test_project_pool_view_converts_budget_used_micros_and_fields() -> None:
     assert unbudgeted_view.operation_limits is None
     assert unbudgeted_view.overcommit is True
     assert unbudgeted_view.model_dump(mode="json")["budget_used"] == 0.0
-
-
-def test_sync_targets_maps_lifecycle_transitions() -> None:
-    first, second = uuid4(), uuid4()
-    unassigned = _stored_pool(project_id=None, operations=frozenset({"search"}))
-    assigned_first = _stored_pool(project_id=first, operations=frozenset({"search", "fetch"}))
-    narrowed_first = _stored_pool(project_id=first, operations=frozenset({"search"}))
-    assigned_second = _stored_pool(project_id=second, operations=frozenset({"fetch"}))
-
-    assert _sync_targets(None, None) == []
-    assert _sync_targets(unassigned, unassigned) == []
-    assert _sync_targets(None, assigned_first) == [
-        (first, "exa", set(), {CredentialOperation.SEARCH, CredentialOperation.FETCH})
-    ]
-    assert _sync_targets(assigned_first, None) == [
-        (first, "exa", {CredentialOperation.SEARCH, CredentialOperation.FETCH}, set())
-    ]
-    assert _sync_targets(unassigned, narrowed_first) == [
-        (first, "exa", set(), {CredentialOperation.SEARCH})
-    ]
-    assert _sync_targets(narrowed_first, unassigned) == [
-        (first, "exa", {CredentialOperation.SEARCH}, set())
-    ]
-    assert _sync_targets(assigned_first, narrowed_first) == [
-        (
-            first,
-            "exa",
-            {CredentialOperation.SEARCH, CredentialOperation.FETCH},
-            {CredentialOperation.SEARCH},
-        )
-    ]
-    assert _sync_targets(narrowed_first, assigned_second) == [
-        (first, "exa", {CredentialOperation.SEARCH}, set()),
-        (second, "exa", set(), {CredentialOperation.FETCH}),
-    ]

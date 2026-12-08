@@ -6,8 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request
 
 from polyweb.models.users import UserPrincipal
-from polyweb.models.vault import PoolOwner as PoolOwner
-from polyweb.models.vault import ProjectPoolRead as ProjectPoolRead
+from polyweb.models.vault import ProjectPoolRead
 from polyweb.routers.auth import current_principal
 from polyweb.routers.control_errors import control_repository
 from polyweb.services.key_pools import KeyPoolService

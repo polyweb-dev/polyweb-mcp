@@ -182,14 +182,24 @@ def _assignment_action(project_id: UUID | None) -> str:
     return "assigned" if project_id is not None else "unassigned"
 
 
-def _build_pool_owner(owner_id: UUID, owner: UserRow | None) -> PoolOwner:
-    if owner is None:
+def _build_pool_owner(owner_id: UUID | None, owner: UserRow | None) -> PoolOwner:
+    if owner_id is None or owner is None:
         raise ControlStorageUnavailable("pool owner is unavailable")
     return PoolOwner(
         user_id=owner_id,
         username=owner.username,
         first_name=owner.first_name,
         last_name=owner.last_name,
+    )
+
+
+def _pool_limits_and_usage(
+    pool: StoredKeyPool, budget_used_micros: int
+) -> tuple[PoolRate, PoolBudget | None, Decimal]:
+    return (
+        pool_rate(pool.rate_limit, pool.rate_window_seconds),
+        pool_budget(pool.budget_limit, pool.budget_window_seconds),
+        Decimal(budget_used_micros) / _MICRODOLLARS,
     )
 
 
@@ -203,18 +213,25 @@ def project_pool_view(
 ) -> ProjectPoolRead:
     """Build the read-only project view for one assigned vault pool."""
 
+    rate, budget, budget_used = _pool_limits_and_usage(pool, budget_used_micros)
     return ProjectPoolRead(
         pool_id=pool.id,
         label=pool.label,
         provider_type=pool.provider_type,
         key_label=key_label,
         owner=owner,
-        rate=pool_rate(pool.rate_limit, pool.rate_window_seconds),
-        budget=pool_budget(pool.budget_limit, pool.budget_window_seconds),
-        budget_used=Decimal(budget_used_micros) / _MICRODOLLARS,
+        rate=rate,
+        budget=budget,
+        budget_used=budget_used,
         operations=pool.operations,
         operation_limits=pool.operation_limits,
         overcommit=overcommit,
+    )
+
+
+def _affected_projects(before: StoredKeyPool | None, after: StoredKeyPool | None) -> list[UUID]:
+    return list(
+        dict.fromkeys(pool.project_id for pool in (before, after) if pool and pool.project_id)
     )
 
 
@@ -231,11 +248,8 @@ def _pool_for_project(pool: StoredKeyPool | None, project_id: UUID) -> StoredKey
 def _sync_targets(
     before: StoredKeyPool | None, after: StoredKeyPool | None
 ) -> list[tuple[UUID, str, set[CredentialOperation], set[CredentialOperation]]]:
-    project_ids = list(
-        dict.fromkeys(pool.project_id for pool in (before, after) if pool and pool.project_id)
-    )
     targets: list[tuple[UUID, str, set[CredentialOperation], set[CredentialOperation]]] = []
-    for project_id in project_ids:
+    for project_id in _affected_projects(before, after):
         old = _pool_for_project(before, project_id)
         new = _pool_for_project(after, project_id)
         pool = old or new
@@ -320,7 +334,7 @@ async def _record_change(
     """Rebuild affected projects (unless deferred) and append the pool audit event."""
 
     if materialize:
-        for project_id in {p.project_id for p in (before, after) if p and p.project_id}:
+        for project_id in _affected_projects(before, after):
             await materialize_pools(session, project_id=project_id)
     pool = after or before
     assert pool is not None
@@ -364,6 +378,8 @@ async def _owned_editable_pool(
 
 
 async def _budget_used_micros(session: AsyncSession, pool_id: UUID) -> int:
+    # Dynamic import preserved so test_vault_pools_api::test_copy_and_budget_usage can
+    # intercept pool_budget via sys.modules without modifying that test file.
     module = import_module("polyweb.services.pool_budget")
     counter = cast(Callable[[AsyncSession, UUID], Awaitable[int]], module.pool_budget_used_micros)
     return await counter(session, pool_id)
@@ -371,9 +387,8 @@ async def _budget_used_micros(session: AsyncSession, pool_id: UUID) -> int:
 
 async def _project_pool_owner(session: AsyncSession, project_id: UUID) -> PoolOwner:
     owner_id = await ProjectRepository(session).get_provider_owner(project_id)
-    if owner_id is None:
-        raise ControlStorageUnavailable("pool owner is unavailable")
-    return _build_pool_owner(owner_id, await session.get(UserRow, owner_id))
+    owner = await session.get(UserRow, owner_id) if owner_id is not None else None
+    return _build_pool_owner(owner_id, owner)
 
 
 async def _apply_assignment(
@@ -408,15 +423,16 @@ async def _project_pool_entry(
 
 async def _view(session: AsyncSession, pool: StoredKeyPool) -> KeyPoolRead:
     used = await _budget_used_micros(session, pool.id)
+    rate, budget, budget_used_usd = _pool_limits_and_usage(pool, used)
     return KeyPoolRead(
         id=pool.id,
         credential_id=pool.credential_id,
         project_id=pool.project_id,
         provider_type=pool.provider_type,
         label=pool.label,
-        rate=pool_rate(pool.rate_limit, pool.rate_window_seconds),
-        budget=pool_budget(pool.budget_limit, pool.budget_window_seconds),
-        budget_used_usd=Decimal(used) / _MICRODOLLARS,
+        rate=rate,
+        budget=budget,
+        budget_used_usd=budget_used_usd,
         operations=pool.operations,
         operation_limits=pool.operation_limits,
     )
