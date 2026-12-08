@@ -89,7 +89,7 @@ control-polyweb journey --only playground,activity --viewports 1440x900
 control-polyweb projects --auth member                    # {"alpha": "<uuid>", "beta": "<uuid>", ...}
 ```
 
-Flags: `--auth admin|member|none` (default `admin`), `--viewport WxH`, `--viewports A,B` (journey), `--out DIR`, `--keep-going` (run, journey), `--no-faults` (journey skips the mock outage), `--video` (visit, run: also record `<out>/video-<role>.webm`), `--headed`, `--settle-ms`, `--slow-ms`, `--base-url`, `--api-url`, `--mock-url`, `--json`. Put flags after the route or steps argument.
+Flags: `--auth admin|member|none` (default `admin`), `--viewport WxH`, `--viewports A,B` (journey), `--out DIR`, `--keep-going` (run, journey), `--no-faults` (journey skips the mock outage), `--video` (visit, run: also record `<out>/video-<role>.webm`), `--timeout-ms N` (default wait for sign-in, navigation and `expect`, 10000; raise it on a loaded host), `--headed`, `--settle-ms`, `--slow-ms`, `--base-url`, `--api-url`, `--mock-url`, `--json`. Put flags after the route or steps argument.
 
 Step vocabulary for `run`. Each step is one JSON object. Locators take `role` + `name` (exact by default; `"/regex/"` for a pattern), or `label`, `text`, `placeholder`, `testId`, `css`. Optional `within` (a nested locator), `nth`, `hasText`, and the ARIA states `selected`, `expanded`, `pressed`, `checked`. Locators match visible elements only, because inactive persisted panels keep hidden copies of controls (the Playground renders its `Search | Fetch` tabs in both composers); pass `"includeHidden": true` to match hidden ones:
 
