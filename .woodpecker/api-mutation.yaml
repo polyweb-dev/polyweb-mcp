@@ -6,12 +6,17 @@ when:
   - event: manual
 
 # Incremental: fetch-baseline restores mutmut's state (mutmut-stats.json and the .meta
-# files, never mutated sources) from the newest earlier upload in Gitea. mutmut then
-# regenerates every mutant, compares each function's source hash with the baseline and
-# retests only mutants of changed functions or of functions whose covering tests
-# changed; the report still covers every mutant. mutmut does not retest for a change
-# to dependencies (uv.lock), pyproject.toml or conftest.py, so after one run the
-# pipeline with the variable API_MUTATION_FULL=true, which retests every mutant.
+# files, never mutated sources) from the newest earlier upload of this branch, else of
+# main (a run on main takes main baselines only). mutmut regenerates every mutant,
+# compares each function's source hash with the baseline and retests only mutants of
+# changed functions or of functions whose covering test files changed. The summary
+# names the baseline it started from. Caveats of an incremental run: mutmut maps tests
+# to functions only for new or edited tests, so a new function that only existing tests
+# reach (an extracted helper) counts as "no tests"; a mutant keeps its verdict when only
+# a function it calls changed; and mutmut does not retest for changes to uv.lock,
+# pyproject.toml, conftest.py or test helper modules that are not test files. After such
+# a change, and periodically on main, run the pipeline with the variable
+# API_MUTATION_FULL=true, which retests every mutant.
 steps:
   fetch-baseline:
     image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58

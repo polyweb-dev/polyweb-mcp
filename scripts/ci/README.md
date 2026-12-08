@@ -213,16 +213,31 @@ A matrix workflow also names its variant (`CI_ARTIFACT_VARIANT`) before the time
 finds a shard's newest report that way, the baseline of an incremental Stryker run.
 
 `api-mutation` is incremental too. Its `fetch-baseline` step runs `fetch_mutmut_baseline.py`,
-which restores `mutmut-baseline.json` from the newest `polyweb-api-mutation` version that has
-one into `mutants/`. It restores only `.meta` files whose source still exists, and turns
-interrupted mutants (exit code 2) into unchecked ones when the baseline is written.
-mutmut then regenerates every mutant from the checkout and retests only the mutants of
-functions whose source hash changed or whose covering test files changed; the report covers
-every mutant, with kept verdicts for the rest. mutmut only warns about changes to `uv.lock`,
-`pyproject.toml` or `conftest.py`, so after one run the pipeline with
-`API_MUTATION_FULL=true`. Without a usable baseline, or with that variable, mutmut tests every
-mutant; the step never fails.
-Download `reports.zip`. Extract the ZIP to open its reports.
+which restores `mutmut-baseline.json` into `mutants/` from the newest of the 25 newest
+`polyweb-api-mutation` uploads whose run was on the same branch (`CI_COMMIT_BRANCH` in
+`ci-metadata.json`), else from the newest run on `main`; a run on `main` takes `main`
+baselines only. It restores only `.meta` files whose source still exists, and the report
+keeps only files mutmut still mutates (`source_paths`, `do_not_mutate`), so excluded files
+leave both the summary and the next baseline. Interrupted mutants (exit code 2) become
+unchecked when the baseline is written. mutmut then regenerates every mutant from the
+checkout and retests only the mutants of functions whose source hash changed or whose
+covering test files changed; the report covers every mutant, with kept verdicts for the
+rest. `summary.json` (`baseline`) and `summary.md` name the baseline the run started from,
+or say it was a full run and why.
+
+An incremental score is not a full-run score:
+
+- mutmut maps tests to functions only for new or edited tests, so a new function that
+  only existing tests reach (for example a helper extracted from a tested function) counts
+  as "no tests";
+- a mutant keeps its verdict when only a function it calls changed;
+- mutmut does not retest for changes to `uv.lock`, `pyproject.toml`, `conftest.py`, or
+  test helper modules that are not test files (such as
+  `tests/unit/adapters/_brave_test_support.py` or `tests/encrypted_secrets_helpers.py`).
+
+After such a change, and periodically on `main` (for example weekly, so branch runs start
+from a fresh baseline), run the pipeline with `API_MUTATION_FULL=true`. Without a usable
+baseline, or with that variable, mutmut tests every mutant; the step never fails.
 
 The upload step also prints the package URL, download URL, size, and SHA256 checksum.
 
