@@ -89,7 +89,7 @@ control-polyweb journey --only playground,activity --viewports 1440x900
 control-polyweb projects --auth member                    # {"alpha": "<uuid>", "beta": "<uuid>", ...}
 ```
 
-Flags: `--auth admin|member|none` (default `admin`), `--viewport WxH`, `--viewports A,B` (journey), `--out DIR`, `--keep-going` (run, journey), `--no-faults` (journey skips the mock outage), `--headed`, `--settle-ms`, `--slow-ms`, `--base-url`, `--api-url`, `--mock-url`, `--json`. Put flags after the route or steps argument.
+Flags: `--auth admin|member|none` (default `admin`), `--viewport WxH`, `--viewports A,B` (journey), `--out DIR`, `--keep-going` (run, journey), `--no-faults` (journey skips the mock outage), `--video` (visit, run: also record `<out>/video-<role>.webm`), `--headed`, `--settle-ms`, `--slow-ms`, `--base-url`, `--api-url`, `--mock-url`, `--json`. Put flags after the route or steps argument.
 
 Step vocabulary for `run`. Each step is one JSON object. Locators take `role` + `name` (exact by default; `"/regex/"` for a pattern), or `label`, `text`, `placeholder`, `testId`, `css`. Optional `within` (a nested locator), `nth`, `hasText`, and the ARIA states `selected`, `expanded`, `pressed`, `checked`. Locators match visible elements only, because inactive persisted panels keep hidden copies of controls (the Playground renders its `Search | Fetch` tabs in both composers); pass `"includeHidden": true` to match hidden ones:
 
@@ -142,6 +142,7 @@ Each command writes to `--out` (default `/tmp/polyweb-verify-<YYYYMMDD-HHMMSS>/`
 - `summary.md`: the same in readable form.
 - `NNN-<capture>.png` and `NNN-<capture>.aria.yml`: the screenshot and the ARIA snapshot of each `capture` step. Strings shaped like `fs_live_…` API keys and JWTs are redacted from the snapshot.
 - `NNN-FAILED-<step>.png`: the screen at a failed step.
+- `video-<role>.webm` with `--video`: the whole drive for each signed-in role, at the viewport size.
 
 The command prints `PASS|FAIL <command>: N steps, F failed, W warnings -> <dir>/report.json`. Exit codes: `0` pass, `1` findings, `2` usage or configuration error, `3` doctor failure.
 
@@ -152,6 +153,16 @@ Proof standards:
 - Verify side effects in a second user-facing view. A search shows up as a new row in `Activity`. An issued API key appears in the `API keys` table and is `Revoked` after revoke. A provider-order change survives a fresh `goto`.
 - Record the feature file, sub-feature ID, entry point, and viewport with each artifact. Report an unreachable path with the command you tried and the unmet precondition. Never count it as verified through another path.
 - A `PASS` with warnings is a pass. Still read the warnings, because slow responses and duplicate GETs are real regressions when they are new.
+
+## Before/after evidence for a PR
+
+Every bug fix shows the bug in the running app before the fix and its absence after (`.agents/skills/pull-request-message`, section 8). Backend bugs count: the dashboard renders backend results, errors, traces, usage, and quotas.
+
+1. **Parallel stacks.** When several agents run stacks at once, each uses its own port slot N in its worktree `.env` (`POLYWEB_MCP_PORT=82N0`, `POLYWEB_API_PORT=82N1`, `POLYWEB_PROVIDER_MOCK_PORT=82N2`, `VITE_PORT=5174+N`) so stacks and Vite servers never collide.
+2. **Before.** Check out the base commit (`origin/main`) in the worktree, start the stack, and drive the user path that shows the bug with `control-polyweb run steps.json --video --out <dir>/before`. Force provider failures with the mock scenarios (`{"mock":{"apply":...}}`). Seed what the bug needs through the dashboard or the mock; for state that has no UI, read the rows from the stack's mock-dev DB (for example `docker compose -p <project> exec api python -c ...` with `sqlite3`) and keep the output as text.
+3. **After.** Check out the fix, restart the stack, and run the same `steps.json` with `--out <dir>/after`.
+4. **Publish.** Commit the `.webm` and `.png` files (video under about 10 MB) to an orphan branch `pr-assets/<branch-with-dashes>`, push it, and embed the raw.githubusercontent.com links in the PR under **Before** and **After**, with one line on what to look at.
+5. **Not reproducible?** Do not fix it blind. Record the steps you tried and the unmet precondition in the PR.
 
 ## Cleanup
 
