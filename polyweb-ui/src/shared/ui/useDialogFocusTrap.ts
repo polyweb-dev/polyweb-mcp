@@ -25,9 +25,9 @@ function focusablesIn(container: HTMLElement): HTMLElement[] {
 }
 
 /**
- * The control focus enters on open. The close button is skipped on purpose: it
- * is the one control a dialog renders before its body, so landing there would
- * skip past the content the user opened the dialog to read.
+ * The control focus enters on open: the first body control. The close button
+ * is skipped wherever it sits (DialogContent renders it after the body), so
+ * focus starts on the content the user opened the dialog to read.
  */
 function entryTarget(container: HTMLElement): HTMLElement | null {
   return focusablesIn(container).find((element) => element.dataset.slot !== "dialog-close") ?? null

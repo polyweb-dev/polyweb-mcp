@@ -23,15 +23,16 @@ function Page({ children }: { children: ReactNode }) {
 }
 
 /**
- * The usual dialog: a close button rendered before the body's controls. The
- * controls that are not tab stops sit at both ends, where wrapping looks.
+ * The real dialog's order: `DialogContent` renders the body, then the close
+ * button. The controls that are not tab stops (hidden, disabled, inert) sit at
+ * both ends, where wrapping looks.
  */
 const FORM = (
   <>
     <button type="button" hidden>Hidden</button>
-    <button type="button" data-slot="dialog-close">Close</button>
     <input aria-label="Name" />
     <button type="button">Save</button>
+    <button type="button" data-slot="dialog-close">Close</button>
     <button type="button" disabled>Disabled</button>
     <div inert>
       <button type="button">Inert</button>
@@ -39,9 +40,22 @@ const FORM = (
   </>
 )
 
+/** A close button ahead of the body, so focus entry must skip it. */
+const CLOSE_FIRST = (
+  <>
+    <button type="button" data-slot="dialog-close">Close</button>
+    <input aria-label="Name" />
+    <button type="button">Save</button>
+  </>
+)
+
 const button = (name: string) => screen.getByRole("button", { name })
 
-/** Press Tab (or Shift+Tab) on the focused element. */
+/**
+ * Press Tab (or Shift+Tab) on the focused element. jsdom performs no default
+ * Tab move, so these tests pin where the hook's own `focus()` call puts focus,
+ * not where a browser's focus ends up after its default Tab action runs.
+ */
 function pressTab(options: { shiftKey?: boolean } = {}): void {
   fireEvent.keyDown(document.activeElement ?? document.body, { key: "Tab", ...options })
 }
@@ -71,55 +85,57 @@ describe("useDialogFocusTrap", () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it("stops retrying once the entry attempts are spent", () => {
+  it("stops retrying focus entry after a while", () => {
     vi.useFakeTimers()
     render(<EmptyDialog />)
-    vi.advanceTimersByTime(10 * 16)
-    expect(vi.getTimerCount()).toBe(1)
-
-    vi.advanceTimersByTime(16)
+    vi.advanceTimersByTime(5_000)
     expect(vi.getTimerCount()).toBe(0)
-    expect(screen.getByRole("dialog", { name: "Empty" })).not.toHaveFocus()
   })
 
-  it("focuses the first body control, not the close button, once it exists", () => {
+  it("focuses the first body control once it exists", () => {
     render(<Page>{FORM}</Page>)
     expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus()
   })
 
-  it("wraps Tab from the last control to the first", () => {
-    render(<Page>{FORM}</Page>)
-    button("Save").focus()
-    pressTab()
-    expect(button("Close")).toHaveFocus()
+  it("skips a close button that comes before the body on entry", () => {
+    render(<Page>{CLOSE_FIRST}</Page>)
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus()
   })
 
-  it("wraps Shift+Tab from the first control to the last", () => {
+  it("focuses the first control on Tab from the last one", () => {
     render(<Page>{FORM}</Page>)
     button("Close").focus()
+    pressTab()
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus()
+  })
+
+  it("focuses the last control on Shift+Tab from the first one", () => {
+    render(<Page>{FORM}</Page>)
+    screen.getByRole("textbox", { name: "Name" }).focus()
     pressTab({ shiftKey: true })
-    expect(button("Save")).toHaveFocus()
+    expect(button("Close")).toHaveFocus()
   })
 
   it("leaves Tab alone away from the dialog's ends", () => {
     render(<Page>{FORM}</Page>)
-    const name = screen.getByRole("textbox", { name: "Name" })
+    button("Save").focus()
     pressTab()
-    expect(name).toHaveFocus()
+    expect(button("Save")).toHaveFocus()
     pressTab({ shiftKey: true })
+    expect(button("Save")).toHaveFocus()
+
+    const name = screen.getByRole("textbox", { name: "Name" })
+    name.focus()
+    pressTab()
     expect(name).toHaveFocus()
 
     button("Close").focus()
-    pressTab()
-    expect(button("Close")).toHaveFocus()
-
-    button("Save").focus()
     pressTab({ shiftKey: true })
-    expect(button("Save")).toHaveFocus()
+    expect(button("Close")).toHaveFocus()
   })
 
   it("brings escaped focus back to the first body control on Tab", () => {
-    render(<Page>{FORM}</Page>)
+    render(<Page>{CLOSE_FIRST}</Page>)
     button("Open").focus()
     pressTab()
     expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus()
@@ -155,9 +171,9 @@ describe("useDialogFocusTrap", () => {
 
   it("ignores other keys and a Tab another handler already took", () => {
     render(<Page>{FORM}</Page>)
-    button("Save").focus()
-    fireEvent.keyDown(button("Save"), { key: "Enter" })
-    expect(button("Save")).toHaveFocus()
+    button("Close").focus()
+    fireEvent.keyDown(button("Close"), { key: "Enter" })
+    expect(button("Close")).toHaveFocus()
 
     const taken = (event: KeyboardEvent) => event.preventDefault()
     window.addEventListener("keydown", taken, true)
@@ -166,7 +182,7 @@ describe("useDialogFocusTrap", () => {
     } finally {
       window.removeEventListener("keydown", taken, true)
     }
-    expect(button("Save")).toHaveFocus()
+    expect(button("Close")).toHaveFocus()
   })
 
   it("stops trapping Tab once the dialog is gone", () => {

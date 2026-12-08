@@ -263,13 +263,17 @@ describe("useCopySettings preview", () => {
     const stub = installCopyStub({ preview: () => reply.response })
     const { result, unmount } = renderCopy()
     act(() => result.current.setSourceId(SOURCE))
+    let running: Promise<void> = Promise.resolve()
     act(() => {
-      void result.current.runPreview()
+      running = result.current.runPreview()
     })
     await waitFor(() => expect(stub.requestsTo(PREVIEW_URL)).toHaveLength(1))
 
     unmount()
     expect(stub.requestsTo(PREVIEW_URL)[0]?.signal?.aborted).toBe(true)
+
+    reply.release(ok(planWire()))
+    await expect(running).resolves.toBeUndefined()
   })
 })
 
