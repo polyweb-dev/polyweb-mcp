@@ -121,10 +121,7 @@ from polyweb.persistence.storage import _timestamp
 _SLOW_WINDOWS: tuple[str, ...] = ("1h", "1d")
 _SUCCESS_REASON = "local_success"
 _FAILURE_REASON = "local_failure"
-# A rate attempt outlives the longest window any stored attempt was written
-# under (never less than the longest catalog window) by this margin.
-_ATTEMPT_RETENTION_MARGIN_SECONDS = 86_400
-_LONGEST_CATALOG_WINDOW_SECONDS = max(_WINDOW_SECONDS.values())
+_ATTEMPT_RETENTION_SECONDS = 172_800
 _QUANTUM = Numeric(24, 9)
 
 
@@ -1630,26 +1627,10 @@ class LimitRepository:
             await session.commit()
 
     async def purge_expired_attempts(self, now: datetime) -> int:
-        """Delete rate attempts that no stored rate window can still count.
+        """Delete rate attempts older than the longest window plus a margin."""
 
-        Strict pool and project windows are operator-declared and may be far
-        longer than a day, so the cutoff follows the longest window any
-        stored attempt was written under (its ``expires_at - attempted_at``)
-        plus a margin. An attempt inside that window is kept even when its own
-        shorter window has passed: keeping a row is always safe, dropping a
-        counted debit would admit an over-limit send.
-        """
-
-        span = func.max(
-            (
-                func.julianday(RateAttemptRow.expires_at)
-                - func.julianday(RateAttemptRow.attempted_at)
-            )
-            * 86_400
-        )
+        cutoff = _timestamp(now - timedelta(seconds=_ATTEMPT_RETENTION_SECONDS))
         async with self._session_factory() as session:
-            longest = (await session.execute(select(span))).scalar_one()
-            cutoff = _timestamp(_attempt_purge_cutoff(now, longest))
             result = await session.execute(
                 delete(RateAttemptRow).where(RateAttemptRow.attempted_at < cutoff)
             )
@@ -1771,14 +1752,6 @@ def _dispatch_attribution(original: RateAttemptRow) -> dict[str, Any]:
         "actor_type": original.actor_type,
         "actor_id": original.actor_id,
     }
-
-
-def _attempt_purge_cutoff(now: datetime, longest_window_seconds: float | None) -> datetime:
-    """Return the instant before which no stored rate window counts an attempt."""
-
-    stored = math.ceil(longest_window_seconds or 0)
-    retained = max(stored, _LONGEST_CATALOG_WINDOW_SECONDS) + _ATTEMPT_RETENTION_MARGIN_SECONDS
-    return now - timedelta(seconds=retained)
 
 
 def _rowcount(result: Any) -> int:

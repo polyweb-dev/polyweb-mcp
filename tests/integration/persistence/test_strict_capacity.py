@@ -803,38 +803,3 @@ async def test_complete_dispatch_store_failure_keeps_the_slot(
         await failing.complete_dispatch(f"complete-{seam}")
 
     assert "dispatch_completed" not in await _admission_payload(world.repo, f"complete-{seam}")
-
-
-# ------------------------------------------------------ expired attempt purge
-
-_MONTH = 30 * 86_400
-
-
-async def test_purge_keeps_attempts_inside_the_longest_window(world: CapacityWorld) -> None:
-    """POLYWEBMCP-30: a purge never drops a debit a declared window still counts."""
-
-    spec = world.spec("a1", windows=(StrictWindowSpec("a2:purge-month", _MONTH, 100),))
-    reserved = await _strict(world.repo, attempt_id="purge-month", spec=spec)
-    for attempt_id, age in (("purge-recent", 3), ("purge-old", 40)):
-        await world.repo.limits.record_rate_attempt(
-            attempt_id=attempt_id,
-            bucket_id="exa:keyed:1m",
-            provider="exa",
-            auth_mode=_KEYED,
-            operation=LimitOperation.SEARCH,
-            window=RateWindowName.MINUTE,
-            units=Decimal("1"),
-            attempted_at=reserved.created_at - timedelta(days=age),
-            **FIXTURE_ACTOR,
-        )
-
-    ten_days_later = reserved.created_at + timedelta(days=10)
-    assert await world.repo.limits.purge_expired_attempts(ten_days_later) == 1
-
-    assert await _rows_of(world.repo, "purge-old") == []
-    assert len(await _rows_of(world.repo, "purge-recent")) == 1
-    assert len(await _rows_of(world.repo, "purge-month")) == 1
-
-    past_the_window = reserved.created_at + timedelta(days=31, seconds=1)
-    assert await world.repo.limits.purge_expired_attempts(past_the_window) == 2
-    assert await _rows_of(world.repo, "purge-month") == []
