@@ -166,11 +166,15 @@ def test_valid_spec_and_boundary_values_pass_validation() -> None:
         ({"project_max_concurrency": 0}, "project concurrency cap must be positive"),
     ],
 )
-def test_malformed_spec_is_rejected_before_any_transaction(
-    change: dict[str, Any], message: str
-) -> None:
+def test_validator_rejects_a_malformed_spec(change: dict[str, Any], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         _validate_strict_spec(type_cast(StrictAttemptSpec, replace(_SPEC, **change)))
+
+
+def test_validator_checks_windows_before_concurrency_caps() -> None:
+    spec = replace(_SPEC, windows=(StrictWindowSpec("pool:p", 0, 1),), project_max_concurrency=0)
+    with pytest.raises(ValueError, match="pool:p: strict window must be"):
+        _validate_strict_spec(spec)
 
 
 # ------------------------------------------------------------ stored payload
@@ -549,6 +553,24 @@ def test_unified_replay_requires_the_same_native_admission() -> None:
     assert isinstance(_replay(row, admission=_ADMISSION), StrictReservation)
     changed = _ADMISSION.model_copy(update={"reserved_crd": Decimal("9")})
     assert _reason(_replay(row, admission=changed)) == "attempt_spec_conflict"
+
+
+@pytest.mark.parametrize(
+    "native",
+    [
+        {"pool_id": "exa:keyless:credit", "reserved_crd": {}},
+        {"pool_id": "exa:keyed:credit", "reserved_crd": "9", "reserved_native": {}},
+    ],
+)
+def test_earlier_native_mismatch_is_a_conflict_before_a_malformed_amount(
+    native: dict[str, Any],
+) -> None:
+    """Pool, then credits, then native amount: the first mismatch decides the replay."""
+
+    payload = {**_strict_spec_payload(_SPEC), "native": native}
+    row = _strict_row(rate_reservations_json=_strict_payload_json(payload))
+    assert not _strict_native_matches(row.rate_reservations_json, _ADMISSION)
+    assert _reason(_replay(row, admission=_ADMISSION)) == "attempt_spec_conflict"
 
 
 @pytest.mark.parametrize("state", ["finalized", "released"])

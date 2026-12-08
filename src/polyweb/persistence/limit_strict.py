@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple
 from typing import cast as type_cast
 from uuid import UUID
 
@@ -340,7 +340,16 @@ def _strict_payload_json(payload: dict[str, Any]) -> str:
 
 _RateWindowKeys = frozenset[tuple[str, str, str | None]]
 _Identity = tuple[str | None, ...]
-_NativeObligation = tuple[Any, Decimal, Decimal | None, Any, Any, _RateWindowKeys]
+
+
+class _StoredObligation(NamedTuple):
+    """The native funds/rate obligation one stored attempt holds, amounts still raw."""
+
+    pool_id: object
+    reserved_crd: str | None
+    reserved_native: str | None
+    actor: tuple[object, object]
+    windows: _RateWindowKeys
 
 
 def _rate_window_keys(reservations: Iterable[RateReservation]) -> _RateWindowKeys:
@@ -400,37 +409,39 @@ def _spec_identity(
 
 def _stored_obligation(
     *,
-    pool_id: Any,
+    pool_id: object,
     reserved_crd: str | None,
     reserved_native: str | None,
     rate_reservations: str | None,
-    actor_type: Any,
-    actor_id: Any,
-) -> _NativeObligation:
-    """Return the native funds/rate obligation one stored attempt holds.
+    actor_type: object,
+    actor_id: object,
+) -> _StoredObligation:
+    """Return one stored obligation; its amounts are decoded only when compared."""
 
-    An unreadable credit amount holds no credits, as the writer stores ``0``.
-    """
-
-    return (
-        pool_id,
-        _decimal(reserved_crd) or Decimal("0"),
-        _decimal(reserved_native),
-        actor_type,
-        actor_id,
-        _rate_window_keys(_load_reservations(rate_reservations)),
+    return _StoredObligation(
+        pool_id=pool_id,
+        reserved_crd=reserved_crd,
+        reserved_native=reserved_native,
+        actor=(actor_type, actor_id),
+        windows=_rate_window_keys(_load_reservations(rate_reservations)),
     )
 
 
-def _admission_obligation(admission: LimitAdmission) -> _NativeObligation:
-    """Return the native funds/rate obligation one admission asks for."""
+def _obligation_matches(stored: _StoredObligation, admission: LimitAdmission) -> bool:
+    """Return whether a stored obligation is the one an admission asks for.
+
+    The fields are compared in order: pool, credits, native amount, actor,
+    rate windows. The first mismatch decides, so a malformed stored amount
+    behind an earlier mismatch stays a conflict, never an exception. An
+    unreadable credit amount holds no credits, as the writer stores ``0``.
+    """
 
     return (
-        admission.pool_id,
-        admission.reserved_crd,
-        admission.reserved_native,
-        *_actor_values(admission.actor_type, admission.actor_id),
-        _rate_window_keys(admission.rate_reservations),
+        stored.pool_id == admission.pool_id
+        and (_decimal(stored.reserved_crd) or Decimal("0")) == admission.reserved_crd
+        and _decimal(stored.reserved_native) == admission.reserved_native
+        and stored.actor == _actor_values(admission.actor_type, admission.actor_id)
+        and stored.windows == _rate_window_keys(admission.rate_reservations)
     )
 
 
@@ -454,7 +465,7 @@ def _rails_replay_matches(stored: LimitAdmissionRow, admission: LimitAdmission) 
         actor_type=stored.actor_type,
         actor_id=stored.actor_id,
     )
-    return stored_obligation == _admission_obligation(admission)
+    return _obligation_matches(stored_obligation, admission)
 
 
 def _replay_conflict_denial(admission: LimitAdmission) -> LimitDeniedError:
@@ -552,7 +563,7 @@ def _strict_native_matches(stored_json: str | None, admission: LimitAdmission | 
         actor_type=stored.get("actor_type"),
         actor_id=stored.get("actor_id"),
     )
-    return stored_obligation == _admission_obligation(admission)
+    return _obligation_matches(stored_obligation, admission)
 
 
 def _strict_replay_denial(stored: LimitAdmissionRow | None, *, reason: str) -> LimitDeniedError:
