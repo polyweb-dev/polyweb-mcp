@@ -112,4 +112,73 @@ describe("KeyBalances", () => {
     expect(await screen.findByText("Refreshed recently, try again in a minute")).toBeInTheDocument()
     expect(screen.queryByText("Updated")).toBeNull()
   })
+
+  it("renders a keyless row balance without a refresh action it cannot support", async () => {
+    const keyless = {
+      key_id: "keyless-1",
+      label: "dev-tavily-keyless",
+      auth_mode: "keyless",
+      oauth_connected: null,
+      balance: { remaining: "983", native_unit: "CREDIT", observed_at: "2026-01-01T12:00:00Z" },
+    }
+    vi.mocked(requestJson).mockResolvedValue([keyless])
+    render(<KeyBalances providerId="tavily" providerName="Tavily" accountId="account" isAdmin refreshDashboard={refreshDashboard} />)
+    expect(await screen.findByText("dev-tavily-keyless")).toBeInTheDocument()
+    expect(screen.getByText(/983 credits left/)).toBeInTheDocument()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.queryByRole("button", { name: "Refresh Tavily balances" })).toBeNull()
+  })
+
+  it("renders keyless, api_key, and oauth rows together and polls only pollable keys", async () => {
+    const apiKeyRow = {
+      key_id: "api-1",
+      label: "dev-tavily",
+      auth_mode: "api_key",
+      oauth_connected: null,
+      balance: { remaining: "983", native_unit: "CREDIT", observed_at: "2026-01-01T12:00:00Z" },
+    }
+    const keylessRow = {
+      key_id: "keyless-1",
+      label: "dev-tavily-keyless",
+      auth_mode: "keyless",
+      oauth_connected: null,
+      balance: { remaining: "500", native_unit: "CREDIT", observed_at: "2026-01-01T12:00:00Z" },
+    }
+    const oauthRow = {
+      key_id: "oauth-1",
+      label: "oauth-connected",
+      auth_mode: "oauth",
+      oauth_connected: true,
+      balance: { remaining: "10.00", native_unit: "usd", observed_at: "2026-01-01T12:00:00Z" },
+    }
+    const disconnectedOAuthRow = {
+      key_id: "oauth-2",
+      label: "oauth-disconnected",
+      auth_mode: "oauth",
+      oauth_connected: false,
+      balance: null,
+    }
+    vi.mocked(requestJson)
+      .mockResolvedValueOnce([apiKeyRow, keylessRow, oauthRow, disconnectedOAuthRow])
+      .mockResolvedValueOnce({ status: "synced" })
+      .mockResolvedValueOnce({ status: "synced" })
+      .mockResolvedValueOnce([apiKeyRow, keylessRow, oauthRow, disconnectedOAuthRow])
+    render(<KeyBalances providerId="tavily" providerName="Tavily" accountId="account" isAdmin refreshDashboard={refreshDashboard} />)
+    const showAll = await screen.findByRole("button", { name: "Show 4 keys" })
+    await userEvent.click(showAll)
+    expect(screen.getByText("dev-tavily")).toBeInTheDocument()
+    expect(screen.getByText("dev-tavily-keyless")).toBeInTheDocument()
+    expect(screen.getByText("oauth-connected")).toBeInTheDocument()
+    expect(screen.getByText("oauth-disconnected")).toBeInTheDocument()
+    expect(screen.getByText(/983 credits left/)).toBeInTheDocument()
+    expect(screen.getByText(/500 credits left/)).toBeInTheDocument()
+    expect(screen.getByText(/\$10.00 left/)).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole("button", { name: "Refresh Tavily balances" }))
+    await waitFor(() => expect(refreshDashboard).toHaveBeenCalledOnce())
+    expect(requestJson).toHaveBeenCalledWith("/api/v1/providers/tavily/limits/keys/api-1/sync", { method: "POST" })
+    expect(requestJson).toHaveBeenCalledWith("/api/v1/providers/tavily/limits/keys/oauth-1/sync", { method: "POST" })
+    expect(requestJson).not.toHaveBeenCalledWith("/api/v1/providers/tavily/limits/keys/keyless-1/sync", { method: "POST" })
+    expect(requestJson).not.toHaveBeenCalledWith("/api/v1/providers/tavily/limits/keys/oauth-2/sync", { method: "POST" })
+  })
 })

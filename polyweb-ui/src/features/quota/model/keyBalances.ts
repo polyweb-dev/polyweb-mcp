@@ -4,7 +4,7 @@ import { requestJson } from "@/shared/api/client"
 export interface KeyBalance {
   keyId: string
   label: string
-  authMode: "api_key" | "oauth"
+  authMode: "api_key" | "oauth" | "keyless"
   oauthConnected: boolean | null
   balance: { remaining: string | null; unit: string; observedAt: string | null } | null
 }
@@ -25,9 +25,9 @@ function optionalText(value: unknown): string | null {
   return value === null ? null : text(value)
 }
 
-/** An API key carries no OAuth flag; an OAuth key always says whether it is connected. */
+/** An API or keyless entry carries no OAuth flag; an OAuth key always says whether it is connected. */
 function decodeAuth(authMode: unknown, oauthConnected: unknown): Pick<KeyBalance, "authMode" | "oauthConnected"> {
-  if (authMode === "api_key" && oauthConnected === null) return { authMode, oauthConnected }
+  if ((authMode === "api_key" || authMode === "keyless") && oauthConnected === null) return { authMode, oauthConnected }
   if (authMode === "oauth" && typeof oauthConnected === "boolean") return { authMode, oauthConnected }
   throw new Error("Invalid key balance")
 }

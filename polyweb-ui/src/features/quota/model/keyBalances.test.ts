@@ -40,12 +40,38 @@ describe("key balances", () => {
     })
   })
 
+  it("decodes a valid keyless row with its balance and null oauth state", () => {
+    const keyless = {
+      key_id: "key-keyless",
+      label: "dev-tavily-keyless",
+      auth_mode: "keyless",
+      oauth_connected: null,
+      balance: { remaining: "983", native_unit: "CREDIT", observed_at: "2026-01-01T12:00:00Z" },
+    }
+    expect(decodeKeyBalances([keyless])).toEqual([
+      {
+        keyId: "key-keyless",
+        label: "dev-tavily-keyless",
+        authMode: "keyless",
+        oauthConnected: null,
+        balance: { remaining: "983", unit: "CREDIT", observedAt: "2026-01-01T12:00:00Z" },
+      },
+    ])
+  })
+
   it("rejects malformed responses", () => {
-    expect(() => decodeKeyBalances({})).toThrow()
-    expect(() => decodeKeyBalances([{ ...wire, balance: { ...wire.balance, remaining: {} } }])).toThrow()
-    expect(() => decodeKeyBalances([{ ...wire, auth_mode: "oauth", oauth_connected: null }])).toThrow()
-    expect(() => decodeKeyBalances([{ ...wire, auth_mode: "api_key", oauth_connected: true }])).toThrow()
-    expect(() => decodeKeyBalances([{ ...wire, auth_mode: "unknown" }])).toThrow()
+    expect(() => decodeKeyBalances({})).toThrow("Invalid key balance list")
+    expect(() => decodeKeyBalances([null])).toThrow("Invalid key balance")
+    expect(() => decodeKeyBalances(["not-an-object"])).toThrow("Invalid key balance")
+    expect(() => decodeKeyBalances([[]])).toThrow("Invalid key balance")
+    expect(() => decodeKeyBalances([{ ...wire, balance: [] }])).toThrow("Invalid key balance")
+    expect(() => decodeKeyBalances([{ ...wire, balance: "bad" }])).toThrow("Invalid key balance")
+    expect(() => decodeKeyBalances([{ ...wire, balance: { ...wire.balance, remaining: {} } }])).toThrow("Invalid key balance")
+    expect(() => decodeKeyBalances([{ ...wire, auth_mode: "oauth", oauth_connected: null }])).toThrow("Invalid key balance")
+    expect(() => decodeKeyBalances([{ ...wire, auth_mode: "api_key", oauth_connected: true }])).toThrow("Invalid key balance")
+    expect(() => decodeKeyBalances([{ ...wire, auth_mode: "keyless", oauth_connected: true }])).toThrow("Invalid key balance")
+    expect(() => decodeKeyBalances([{ ...wire, auth_mode: "keyless", oauth_connected: false }])).toThrow("Invalid key balance")
+    expect(() => decodeKeyBalances([{ ...wire, auth_mode: "unknown" }])).toThrow("Invalid key balance")
   })
 
   it.each([true, false])("decodes OAuth connection state %s", (connected) => {

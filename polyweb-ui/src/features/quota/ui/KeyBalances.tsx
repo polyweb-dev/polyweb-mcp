@@ -49,7 +49,7 @@ function refreshResult(results: PromiseSettledResult<unknown>[]): string {
 }
 
 function canPoll(key: KeyBalance): boolean {
-  return key.authMode !== "oauth" || key.oauthConnected === true
+  return key.authMode === "api_key" || (key.authMode === "oauth" && key.oauthConnected === true)
 }
 
 function refreshControl(providerName: string, busy: boolean, onRefresh: () => void) {

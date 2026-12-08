@@ -111,6 +111,27 @@ const EMPTY_PAGE: HistoryPage = {
   error: null,
 }
 
+const HISTORY_ERROR_TEXT = "Unable to load limit history"
+
+function historyKey(open: boolean, authMode: string, snapshotKey: string, reloadKey: number): string {
+  return open && authMode !== "" ? `${authMode}|${snapshotKey}|${reloadKey}` : ""
+}
+
+function visibleHistoryPage(page: HistoryPage, key: string): HistoryPage {
+  return page.key === key ? page : { ...EMPTY_PAGE, key, loading: key !== "" }
+}
+
+function nextHistoryCursor(cursor: string | null, loading: boolean, loadingMore: boolean): string | null {
+  return loading || loadingMore ? null : cursor
+}
+
+function patchHistoryPage(
+  key: string,
+  patch: (page: HistoryPage) => HistoryPage,
+): (previous: HistoryPage) => HistoryPage {
+  return (previous) => (previous.key === key ? patch(previous) : previous)
+}
+
 /**
  * First page and further pages of the audit trail.
  *
@@ -121,9 +142,8 @@ const EMPTY_PAGE: HistoryPage = {
 function useLimitHistory(input: HistoryInput): HistoryState {
   const { backendId, authMode, reloadKey, snapshotKey, open } = input
   const [page, setPage] = useState<HistoryPage>(EMPTY_PAGE)
-  const active = open && authMode !== ""
-  const key = active ? authMode + "|" + snapshotKey + "|" + reloadKey : ""
-  const current = page.key === key ? page : { ...EMPTY_PAGE, key, loading: active }
+  const key = historyKey(open, authMode, snapshotKey, reloadKey)
+  const current = visibleHistoryPage(page, key)
 
   useEffect(() => {
     if (key === "") return
@@ -147,7 +167,7 @@ function useLimitHistory(input: HistoryInput): HistoryState {
         setPage({
           ...EMPTY_PAGE,
           key,
-          error: errorMessage(failure, "Unable to load limit history"),
+          error: errorMessage(failure, HISTORY_ERROR_TEXT),
         })
       })
     return () => {
@@ -155,39 +175,40 @@ function useLimitHistory(input: HistoryInput): HistoryState {
     }
   }, [authMode, backendId, key])
 
+  const { cursor, loading, loadingMore } = current
   const loadMoreHistory = useCallback(async (): Promise<void> => {
-    const cursor = current.cursor
-    if (cursor === null || current.loading || current.loadingMore) return
-    setPage((previous) => (previous.key === key ? { ...previous, loadingMore: true } : previous))
+    const nextCursor = nextHistoryCursor(cursor, loading, loadingMore)
+    if (nextCursor === null) return
+    setPage(patchHistoryPage(key, (item) => ({ ...item, loadingMore: true })))
     try {
       const next = decodeLimitHistory(
-        await apiService.getLimitHistory({ backendId, authMode, cursor })
+        await apiService.getLimitHistory({ backendId, authMode, cursor: nextCursor }),
       )
-      setPage((previous) =>
-        previous.key === key
-          ? {
-              ...previous,
-              events: [...previous.events, ...next.events],
-              cursor: next.next_cursor,
-              loadingMore: false,
-              error: null,
-            }
-          : previous
+      setPage(
+        patchHistoryPage(key, (item) => ({
+          ...item,
+          events: [...item.events, ...next.events],
+          cursor: next.next_cursor,
+          loadingMore: false,
+          error: null,
+        })),
       )
     } catch (failure) {
-      setPage((previous) =>
-        previous.key === key
-          ? { ...previous, loadingMore: false, error: errorMessage(failure, "Unable to load limit history") }
-          : previous
+      setPage(
+        patchHistoryPage(key, (item) => ({
+          ...item,
+          loadingMore: false,
+          error: errorMessage(failure, HISTORY_ERROR_TEXT),
+        })),
       )
     }
-  }, [authMode, backendId, current.cursor, current.loading, current.loadingMore, key])
+  }, [authMode, backendId, cursor, key, loading, loadingMore])
 
   return {
     history: current.events,
-    historyLoading: current.loading || current.loadingMore,
+    historyLoading: loading || loadingMore,
     historyError: current.error,
-    hasMoreHistory: current.cursor !== null,
+    hasMoreHistory: cursor !== null,
     loadMoreHistory,
   }
 }

@@ -833,3 +833,42 @@ it("keeps disconnected OAuth controls on their key row and fixes the balance dia
   expect(within(dialog).getByRole("button", { name: "Save balance" })).toBeEnabled()
   vi.unstubAllGlobals()
 })
+
+it("renders a keyless row in the Key balances table without per-row actions", async () => {
+  installFetchStub((request) => request.url.includes("/limits/keys") ? ok([
+    {
+      key_id: "api-1",
+      label: "dev-tavily",
+      auth_mode: "api_key",
+      oauth_connected: null,
+      balance: { remaining: "999", native_unit: "CREDIT", observed_at: "2026-01-01T12:00:00Z" },
+    },
+    {
+      key_id: "keyless-1",
+      label: "dev-tavily-keyless",
+      auth_mode: "keyless",
+      oauth_connected: null,
+      balance: { remaining: "983", native_unit: "CREDIT", observed_at: "2026-01-01T12:00:00Z" },
+    },
+  ]) : ok([]))
+  const entry = { ...braveEntry(), provider: "tavily" }
+  entry.auths[0]!.aggregate_pool.manual_anchor = true
+  entry.auths[0]!.usd_views = []
+  render(<ProviderLimitsCards providers={[{ id: "tavily", name: "Tavily" }] as never}
+    providerLimits={[entry] as never} usdUsageTotals={[]} refreshDashboard={() => Promise.resolve()}
+    manualEligible={new Set(["tavily"])} refreshableProviders={new Set(["tavily"])}
+    renderOAuthActions={() => <a href="/account/keys">Connect in Keys and pools</a>}
+    renderKeyBalances={(providerId, providerName) => <KeyBalances providerId={providerId} providerName={providerName}
+      accountId="account" isAdmin refreshDashboard={() => Promise.resolve()} />} />)
+  const apiRow = (await screen.findByText("dev-tavily")).closest("tr") as HTMLElement
+  const keylessRow = screen.getByText("dev-tavily-keyless").closest("tr") as HTMLElement
+  expect(within(apiRow).getByText("999 credits left")).toBeInTheDocument()
+  expect(within(apiRow).getByRole("button", { name: "Refresh Tavily balances" })).toBeInTheDocument()
+  expect(within(apiRow).getByRole("button", { name: "Actions for Tavily" })).toBeInTheDocument()
+  expect(within(keylessRow).getByText("983 credits left")).toBeInTheDocument()
+  expect(within(keylessRow).queryByRole("button")).toBeNull()
+  expect(within(keylessRow).queryByRole("link")).toBeNull()
+  expect(within(keylessRow).queryByText("Disconnected")).toBeNull()
+  expect(within(keylessRow).queryByRole("alert")).toBeNull()
+  vi.unstubAllGlobals()
+})
