@@ -23,17 +23,29 @@ from polyweb.models.vault import (
     OperationLimit,
     OperationRate,
     PoolBudget,
+    PoolOwner,
     PoolRate,
+    ProjectPoolRead,
     VaultProject,
 )
 from polyweb.persistence.credentials import CredentialRepository
 from polyweb.persistence.key_pools import KeyPoolRepository, KeyPoolValues, StoredKeyPool
 from polyweb.persistence.projects import ProjectRepository, ProjectRow
 from polyweb.persistence.storage import SQLiteRepository
+from polyweb.persistence.users import UserRow
 from polyweb.services.audit_events import record_system_event
-from polyweb.services.authorization import AuthorizationDenied
-from polyweb.services.control_access import run_control_read, run_control_write
-from polyweb.services.control_errors import ResourceConflict, ResourceInvalid, ResourceNotFound
+from polyweb.services.authorization import AuthorizationDenied, ScopedAuthorizationService
+from polyweb.services.control_access import (
+    require_project_permission,
+    run_control_read,
+    run_control_write,
+)
+from polyweb.services.control_errors import (
+    ControlStorageUnavailable,
+    ResourceConflict,
+    ResourceInvalid,
+    ResourceNotFound,
+)
 from polyweb.services.pool_materializer import detach_pool_allocations, materialize_pools
 from polyweb.services.project_routing import ProjectRoutingService
 from polyweb.services.provider_bindings import provider_capability
@@ -50,6 +62,17 @@ _SECONDS_PERIOD: dict[int, Literal["day", "week", "month"]] = {
     604800: "week",
     2592000: "month",
 }
+
+
+def _has_invalid_operation_limit(
+    requested: frozenset[str], operation_limits: dict[str, OperationLimit]
+) -> bool:
+    if not operation_limits.keys() <= requested:
+        return True
+    return any(
+        isinstance(limit, bool) or (isinstance(limit, int) and limit < 0)
+        for limit in operation_limits.values()
+    )
 
 
 def validate_operations(
@@ -70,13 +93,7 @@ def validate_operations(
         raise ResourceInvalid(
             "OPERATION_NOT_SUPPORTED", "the provider does not support an operation"
         )
-    if operation_limits is not None and (
-        not operation_limits.keys() <= requested
-        or any(
-            isinstance(limit, bool) or (isinstance(limit, int) and limit < 0)
-            for limit in operation_limits.values()
-        )
-    ):
+    if operation_limits is not None and _has_invalid_operation_limit(requested, operation_limits):
         raise ResourceInvalid("OPERATION_NOT_SUPPORTED", "operation limits must match the pool")
     return frozenset(CredentialOperation(item).value for item in requested)
 
@@ -124,6 +141,125 @@ def pool_rate(limit: int | None, window_seconds: int) -> PoolRate:
     return PoolRate(limit=limit, window_seconds=window_seconds)
 
 
+def _reject_null_required_fields(body: KeyPoolUpdate) -> None:
+    fields = body.model_fields_set
+    if ("label" in fields and body.label is None) or ("rate" in fields and body.rate is None):
+        raise ResourceInvalid("INVALID_POOL", "label and rate cannot be null")
+
+
+def merge_key_pool_update(before: StoredKeyPool, body: KeyPoolUpdate) -> KeyPoolCreate:
+    """Merge a partial pool update onto a stored pool, rejecting null required fields."""
+
+    _reject_null_required_fields(body)
+    fields = body.model_fields_set
+    return KeyPoolCreate(
+        label=body.label if body.label is not None else before.label,
+        rate=(
+            body.rate
+            if body.rate is not None
+            else pool_rate(before.rate_limit, before.rate_window_seconds)
+        ),
+        budget=(
+            body.budget
+            if "budget" in fields
+            else pool_budget(before.budget_limit, before.budget_window_seconds)
+        ),
+        operations=body.operations if "operations" in fields else before.operations,
+        operation_limits=(
+            body.operation_limits if "operation_limits" in fields else before.operation_limits
+        ),
+    )
+
+
+def _ensure_not_assigned_elsewhere(
+    current_project_id: UUID | None, target_project_id: UUID
+) -> None:
+    if current_project_id is not None and current_project_id != target_project_id:
+        raise ResourceConflict("POOL_ASSIGNED", "unassign the pool first")
+
+
+def _assignment_action(project_id: UUID | None) -> str:
+    return "assigned" if project_id is not None else "unassigned"
+
+
+def _build_pool_owner(owner_id: UUID | None, owner: UserRow | None) -> PoolOwner:
+    if owner_id is None or owner is None:
+        raise ControlStorageUnavailable("pool owner is unavailable")
+    return PoolOwner(
+        user_id=owner_id,
+        username=owner.username,
+        first_name=owner.first_name,
+        last_name=owner.last_name,
+    )
+
+
+def _pool_limits_and_usage(
+    pool: StoredKeyPool, budget_used_micros: int
+) -> tuple[PoolRate, PoolBudget | None, Decimal]:
+    return (
+        pool_rate(pool.rate_limit, pool.rate_window_seconds),
+        pool_budget(pool.budget_limit, pool.budget_window_seconds),
+        Decimal(budget_used_micros) / _MICRODOLLARS,
+    )
+
+
+def project_pool_view(
+    pool: StoredKeyPool,
+    *,
+    key_label: str,
+    overcommit: bool,
+    owner: PoolOwner,
+    budget_used_micros: int,
+) -> ProjectPoolRead:
+    """Build the read-only project view for one assigned vault pool."""
+
+    rate, budget, budget_used = _pool_limits_and_usage(pool, budget_used_micros)
+    return ProjectPoolRead(
+        pool_id=pool.id,
+        label=pool.label,
+        provider_type=pool.provider_type,
+        key_label=key_label,
+        owner=owner,
+        rate=rate,
+        budget=budget,
+        budget_used=budget_used,
+        operations=pool.operations,
+        operation_limits=pool.operation_limits,
+        overcommit=overcommit,
+    )
+
+
+def _affected_projects(before: StoredKeyPool | None, after: StoredKeyPool | None) -> list[UUID]:
+    return list(
+        dict.fromkeys(pool.project_id for pool in (before, after) if pool and pool.project_id)
+    )
+
+
+def _pool_operations(pool: StoredKeyPool | None) -> set[CredentialOperation]:
+    return {CredentialOperation(op) for op in pool.operations} if pool else set()
+
+
+def _pool_for_project(pool: StoredKeyPool | None, project_id: UUID) -> StoredKeyPool | None:
+    if pool is not None and pool.project_id == project_id:
+        return pool
+    return None
+
+
+def _sync_targets(
+    before: StoredKeyPool | None, after: StoredKeyPool | None
+) -> list[tuple[UUID, str, set[CredentialOperation], set[CredentialOperation]]]:
+    targets: list[tuple[UUID, str, set[CredentialOperation], set[CredentialOperation]]] = []
+    for project_id in _affected_projects(before, after):
+        old = _pool_for_project(before, project_id)
+        new = _pool_for_project(after, project_id)
+        pool = old or new
+        assert pool is not None
+        targets.append(
+            (project_id, pool.provider_type, _pool_operations(old), _pool_operations(new))
+        )
+    return targets
+
+
 async def unassign_owner_pools(
     session: AsyncSession, project_id: UUID, owner_id: UUID
 ) -> list[StoredKeyPool]:
@@ -142,17 +278,8 @@ async def sync_pool_changes(
 ) -> None:
     routing = ProjectRoutingService(repository)
     for before, after in changes:
-        for project_id in {p.project_id for p in (before, after) if p and p.project_id}:
-            old = before if before and before.project_id == project_id else None
-            new = after if after and after.project_id == project_id else None
-            pool = old or new
-            assert pool is not None
-            await routing.sync(
-                project_id,
-                pool.provider_type,
-                {CredentialOperation(op) for op in old.operations} if old else set(),
-                {CredentialOperation(op) for op in new.operations} if new else set(),
-            )
+        for project_id, provider_type, old_ops, new_ops in _sync_targets(before, after):
+            await routing.sync(project_id, provider_type, old_ops, new_ops)
 
 
 async def _require_owner(session: AsyncSession, actor: UserPrincipal, project_id: UUID) -> None:
@@ -207,7 +334,7 @@ async def _record_change(
     """Rebuild affected projects (unless deferred) and append the pool audit event."""
 
     if materialize:
-        for project_id in {p.project_id for p in (before, after) if p and p.project_id}:
+        for project_id in _affected_projects(before, after):
             await materialize_pools(session, project_id=project_id)
     pool = after or before
     assert pool is not None
@@ -241,25 +368,71 @@ async def create_pool_in_session(
     return await _record_change(session, actor, "created", None, pool, materialize=materialize)
 
 
-async def _view(session: AsyncSession, pool: StoredKeyPool) -> KeyPoolRead:
-    try:
-        module = import_module("polyweb.services.pool_budget")
-    except ImportError:  # pool_budget lands in L2i
-        used = 0
+async def _owned_editable_pool(
+    session: AsyncSession, actor: UserPrincipal, pool_id: UUID
+) -> StoredKeyPool:
+    pool = await _owned_pool(session, actor, pool_id)
+    if pool.project_id:
+        await _require_owner(session, actor, pool.project_id)
+    return pool
+
+
+async def _budget_used_micros(session: AsyncSession, pool_id: UUID) -> int:
+    # Dynamic import preserved so test_vault_pools_api::test_copy_and_budget_usage can
+    # intercept pool_budget via sys.modules without modifying that test file.
+    module = import_module("polyweb.services.pool_budget")
+    counter = cast(Callable[[AsyncSession, UUID], Awaitable[int]], module.pool_budget_used_micros)
+    return await counter(session, pool_id)
+
+
+async def _project_pool_owner(session: AsyncSession, project_id: UUID) -> PoolOwner:
+    owner_id = await ProjectRepository(session).get_provider_owner(project_id)
+    owner = await session.get(UserRow, owner_id) if owner_id is not None else None
+    return _build_pool_owner(owner_id, owner)
+
+
+async def _apply_assignment(
+    session: AsyncSession, actor: UserPrincipal, before: StoredKeyPool, project_id: UUID | None
+) -> StoredKeyPool:
+    pools = KeyPoolRepository(session)
+    if project_id is not None:
+        await _require_owner(session, actor, project_id)
+        _ensure_not_assigned_elsewhere(before.project_id, project_id)
+        after = await pools.assign(before.id, project_id)
     else:
-        counter = cast(
-            Callable[[AsyncSession, UUID], Awaitable[int]], module.pool_budget_used_micros
-        )
-        used = await counter(session, pool.id)
+        after = await pools.unassign(before.id)
+    assert after is not None
+    return after
+
+
+async def _project_pool_entry(
+    session: AsyncSession, owner: PoolOwner, pool: StoredKeyPool
+) -> ProjectPoolRead:
+    key = await CredentialRepository(session).get_owned(owner.user_id, pool.credential_id)
+    if key is None:
+        raise ControlStorageUnavailable("pool credential is unavailable")
+    used = await _budget_used_micros(session, pool.id)
+    return project_pool_view(
+        pool,
+        key_label=key.credential.label,
+        overcommit=key.overcommit,
+        owner=owner,
+        budget_used_micros=used,
+    )
+
+
+async def _view(session: AsyncSession, pool: StoredKeyPool) -> KeyPoolRead:
+    used = await _budget_used_micros(session, pool.id)
+    rate, budget, budget_used_usd = _pool_limits_and_usage(pool, used)
     return KeyPoolRead(
         id=pool.id,
         credential_id=pool.credential_id,
         project_id=pool.project_id,
         provider_type=pool.provider_type,
         label=pool.label,
-        rate=pool_rate(pool.rate_limit, pool.rate_window_seconds),
-        budget=pool_budget(pool.budget_limit, pool.budget_window_seconds),
-        budget_used_usd=Decimal(used) / _MICRODOLLARS,
+        rate=rate,
+        budget=budget,
+        budget_used_usd=budget_used_usd,
         operations=pool.operations,
         operation_limits=pool.operation_limits,
     )
@@ -336,27 +509,27 @@ class KeyPoolService:
         assert result is not None
         return result
 
+    async def list_for_project(
+        self, actor: UserPrincipal, project_id: UUID
+    ) -> list[ProjectPoolRead]:
+        authorization = ScopedAuthorizationService(self._repository)
+
+        async def read(session: AsyncSession) -> list[ProjectPoolRead]:
+            await require_project_permission(
+                session, authorization, actor, project_id, PermissionAction.PROVIDERS_READ
+            )
+            pools = await KeyPoolRepository(session).list_for_project(project_id)
+            if not pools:
+                return []
+            owner = await _project_pool_owner(session, project_id)
+            return [await _project_pool_entry(session, owner, pool) for pool in pools]
+
+        return await run_control_read(self._repository, read)
+
     async def update(self, actor: UserPrincipal, pool_id: UUID, body: KeyPoolUpdate) -> KeyPoolRead:
         async def write(session: AsyncSession) -> tuple[StoredKeyPool, StoredKeyPool]:
-            before = await _owned_pool(session, actor, pool_id)
-            if before.project_id:
-                await _require_owner(session, actor, before.project_id)
-            fields = body.model_fields_set
-            if ("label" in fields and body.label is None) or (
-                "rate" in fields and body.rate is None
-            ):
-                raise ResourceInvalid("INVALID_POOL", "label and rate cannot be null")
-            merged = KeyPoolCreate(
-                label=body.label if body.label is not None else before.label,
-                rate=body.rate or pool_rate(before.rate_limit, before.rate_window_seconds),
-                budget=body.budget
-                if "budget" in fields
-                else pool_budget(before.budget_limit, before.budget_window_seconds),
-                operations=body.operations if "operations" in fields else before.operations,
-                operation_limits=body.operation_limits
-                if "operation_limits" in fields
-                else before.operation_limits,
-            )
+            before = await _owned_editable_pool(session, actor, pool_id)
+            merged = merge_key_pool_update(before, body)
             after = await KeyPoolRepository(session).update(
                 pool_id, pool_values(before.provider_type, merged)
             )
@@ -369,9 +542,7 @@ class KeyPoolService:
 
     async def delete(self, actor: UserPrincipal, pool_id: UUID) -> None:
         async def write(session: AsyncSession) -> tuple[StoredKeyPool, None]:
-            before = await _owned_pool(session, actor, pool_id)
-            if before.project_id:
-                await _require_owner(session, actor, before.project_id)
+            before = await _owned_editable_pool(session, actor, pool_id)
             await detach_pool_allocations(session, pool_id)
             await KeyPoolRepository(session).delete(pool_id)
             return before, None
@@ -382,21 +553,10 @@ class KeyPoolService:
         self, actor: UserPrincipal, pool_id: UUID, project_id: UUID | None
     ) -> KeyPoolRead:
         async def write(session: AsyncSession) -> tuple[StoredKeyPool, StoredKeyPool]:
-            before = await _owned_pool(session, actor, pool_id)
-            if before.project_id:
-                await _require_owner(session, actor, before.project_id)
-            if project_id:
-                await _require_owner(session, actor, project_id)
-                if before.project_id and before.project_id != project_id:
-                    raise ResourceConflict("POOL_ASSIGNED", "unassign the pool first")
-            pools = KeyPoolRepository(session)
-            after = await (
-                pools.assign(pool_id, project_id) if project_id else pools.unassign(pool_id)
-            )
-            assert after is not None
-            return before, after
+            before = await _owned_editable_pool(session, actor, pool_id)
+            return before, await _apply_assignment(session, actor, before, project_id)
 
-        result = await self._write(actor, "assigned" if project_id else "unassigned", write)
+        result = await self._write(actor, _assignment_action(project_id), write)
         assert result is not None
         return result
 

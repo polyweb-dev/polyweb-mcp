@@ -127,3 +127,28 @@ class DeletedVaultPool(VaultModel):
 
 class VaultKeyDeleteResult(VaultModel):
     deleted_pools: list[DeletedVaultPool]
+
+
+class PoolOwner(BaseModel):
+    user_id: UUID
+    username: str | None = None
+    first_name: str | None = None
+    last_name: str | None = None
+
+
+class ProjectPoolRead(BaseModel):
+    pool_id: UUID
+    label: str
+    provider_type: str
+    key_label: str
+    owner: PoolOwner
+    rate: PoolRate
+    budget: PoolBudget | None
+    budget_used: Decimal
+    operations: frozenset[str]
+    operation_limits: dict[str, OperationLimit] | None
+    overcommit: bool
+
+    @field_serializer("budget_used", when_used="json")
+    def serialize_used(self, value: Decimal) -> float:
+        return float(value)
