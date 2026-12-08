@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Generator
 from pathlib import Path
 
 HOST = "gitea.thiocyanate.dev"
@@ -153,7 +153,7 @@ def package_owner() -> str:
 
 
 @contextlib.contextmanager
-def gitea_connection(timeout: float = 120) -> Iterator[http.client.HTTPSConnection]:
+def gitea_connection(timeout: float = 120) -> Generator[http.client.HTTPSConnection]:
     """Use the tailnet route with canonical SNI, full TLS checks, and no redirects."""
     context = ssl.create_default_context()
     # Docker step resolvers need not implement MagicDNS. Pin only the connection
