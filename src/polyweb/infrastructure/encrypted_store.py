@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -44,6 +45,7 @@ class EncryptedDbSecretStore:
     def __init__(self, repository: SQLiteRepository, codec: SecretCodec) -> None:
         self._repository = repository
         self._codec = codec
+        self._decrypt_cache: dict[tuple[int, str, str], str] = {}
 
     @staticmethod
     def _key(name: str) -> str:
@@ -85,6 +87,38 @@ class EncryptedDbSecretStore:
     # never commit, so a service can bundle a credential row mutation and its
     # secret slot mutation in one ``BEGIN IMMEDIATE`` unit.
     # ------------------------------------------------------------------
+
+    def decrypt_slot_values(self, name: str, raw_settings: Mapping[str, str]) -> str | None:
+        """Decrypt a slot from pre-fetched raw ``runtime_settings`` JSON strings."""
+
+        tombstone_raw = raw_settings.get(self._tombstone_key(name))
+        if (
+            tombstone_raw is not None
+            and tombstone_raw != "null"
+            and json.loads(tombstone_raw) is not None
+        ):
+            return None
+        value_raw = raw_settings.get(self._key(name))
+        if value_raw is None:
+            return None
+        cache_key = (id(self._codec), name, value_raw)
+        cached = self._decrypt_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        value = json.loads(value_raw)
+        if not isinstance(value, str):
+            return None
+        try:
+            plaintext = self._codec.decrypt(
+                value, context=name, allow_legacy=False
+            ).get_secret_value()
+        except SecretDecryptError:
+            logger.warning("encrypted secret could not be decrypted")
+            return None
+        if len(self._decrypt_cache) >= 256:
+            self._decrypt_cache.clear()
+        self._decrypt_cache[cache_key] = plaintext
+        return plaintext
 
     async def get_in_session(self, session: AsyncSession, name: str) -> str | None:
         """Return the plaintext of one slot inside a caller-owned session.

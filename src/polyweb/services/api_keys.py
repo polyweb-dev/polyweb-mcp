@@ -68,6 +68,7 @@ from polyweb.models.schema_enums import AuditActorType, AuditCategory, AuditOutc
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.api_keys import ProjectApiKeyRepository, StoredApiKey
 from polyweb.persistence.audit import AuditRepository
+from polyweb.persistence.fast_reads import read_api_key_auth_sync
 from polyweb.persistence.projects import AccountRow, ProjectRepository, ProjectRow
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.persistence.transactions import run_serialized
@@ -464,15 +465,30 @@ class ApiKeyVerifier:
         if parsed is None:
             return None
         presented = verifier_digest(parsed.secret)
-        async with self._repository.session() as session:
-            stored = await ProjectApiKeyRepository(session).find_by_prefix(prefix=parsed.prefix)
+        fast = self._repository.fast
+        if fast is not None:
+            stored, reachable_row = await fast.read(
+                lambda conn: read_api_key_auth_sync(
+                    conn, prefix=parsed.prefix, account_id=self._account_id
+                )
+            )
             expected = stored.verifier_digest if stored is not None else _DUMMY_DIGEST
             matches = hmac.compare_digest(presented, expected)
             if stored is None:
                 return None
             now = self._clock()
             failure = _authentication_failure(stored, matches=matches, now=now)
-            reachable = failure is None and await self._installation_allows(session, stored)
+            reachable = failure is None and reachable_row
+        else:
+            async with self._repository.session() as session:
+                stored = await ProjectApiKeyRepository(session).find_by_prefix(prefix=parsed.prefix)
+                expected = stored.verifier_digest if stored is not None else _DUMMY_DIGEST
+                matches = hmac.compare_digest(presented, expected)
+                if stored is None:
+                    return None
+                now = self._clock()
+                failure = _authentication_failure(stored, matches=matches, now=now)
+                reachable = failure is None and await self._installation_allows(session, stored)
         if failure is not None:
             self._recorder.schedule_denial(
                 self._repository,

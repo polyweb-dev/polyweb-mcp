@@ -72,14 +72,11 @@ class TinyfishAdapter(ProviderAdapter):
     def name(self) -> str:
         return _NAME
 
+    _CAPABILITIES = ProviderCapabilities(search=True, fetch=True, cost_estimate=True, quota=False)
+
     @property
     def capabilities(self) -> ProviderCapabilities:
-        return ProviderCapabilities(
-            search=True,
-            fetch=True,
-            cost_estimate=True,
-            quota=False,
-        )
+        return self._CAPABILITIES
 
     def _auth(self) -> dict[str, str]:
         if self._api_key is None or not self._api_key.get_secret_value().strip():

@@ -109,6 +109,18 @@ def _order(
     return order_for(stored.strategy, members, stored.custom_order, costs)
 
 
+def effective_order_from_snapshot(
+    order_overrides: Mapping[str, Any],
+    operation: RoutingOperation,
+    members: Collection[str],
+    keyless: Collection[str] = (),
+) -> list[str]:
+    """Compute a project's effective provider order from already-read snapshot rows."""
+
+    document = StoredProjectOrder.model_validate(dict(order_overrides))
+    return _order(document, operation, members, keyless)
+
+
 async def effective_order(
     session: AsyncSession, project_id: UUID, operation: RoutingOperation, members: Collection[str]
 ) -> list[str]:

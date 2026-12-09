@@ -31,6 +31,9 @@
         LimitRepository.finalize (lines 949-1010)
         LimitRepository.release (lines 1012-1060)
         _native_funds_denial (lines 2554-2590)
+    - src/polyweb/persistence/fast_capacity.py
+        pre_dispatch_sync (unified BEGIN IMMEDIATE native + budget + fenced dispatch)
+        settle_success_sync (unified BEGIN IMMEDIATE finalize + budget + dispatch + telemetry)
     - src/polyweb/services/monitoring.py
         _CapacityCharger.finalize / _release_unsent / _resolve (lines 664-759)
 
@@ -227,6 +230,54 @@ RecordDispatchFencedOrExpired(r) ==
     /\ UNCHANGED <<now, fenceToken, nativeRemaining, nativeOverspend,
                    admExpiresAt, reqToken, reqLeg, staleDispatchOk>>
 
+\* Step 4c (Fast Path): fast_capacity.pre_dispatch_sync SUCCEEDS in ONE BEGIN IMMEDIATE tx
+\* (execution.py:_pre_dispatch_fast -> persistence/fast_capacity.py:pre_dispatch_sync)
+\* Atomically verifies deadline, native funds, pool budget cap, and active fencing token;
+\* commits native admission, pool budget spend, and fenced dispatch together.
+PreDispatchAtomicOk(r) ==
+    /\ reqPhase[r] = "granted"
+    /\ now < MAX_TIME
+    /\ nativeRemaining >= ActiveNativeReservedExcluding(r) + REQ_COST
+    /\ poolSpent + REQ_COST <= POOL_BUDGET_CAP
+    /\ reqToken[r] = fenceToken
+    /\ admState' = [admState EXCEPT ![r] = "reserved"]
+    /\ admExpiresAt' = [admExpiresAt EXCEPT ![r] = now + LEASE_TICKS]
+    /\ poolSpent' = poolSpent + REQ_COST
+    /\ reqBudgetHeld' = [reqBudgetHeld EXCEPT ![r] = TRUE]
+    /\ reqPhase' = [reqPhase EXCEPT ![r] = "dispatched"]
+    /\ UNCHANGED <<now, fenceToken, inflightSlots, nativeRemaining, nativeOverspend,
+                   reqToken, reqHoldsSlot, reqLeg, staleDispatchOk>>
+
+\* Step 4d (Fast Path): fast_capacity.pre_dispatch_sync DENIED on pool budget exhaustion
+\* Raises LimitDeniedError inside BEGIN IMMEDIATE -> SQLite rolls back native admission
+\* and budget atomically; DispatchGrant slot is freed and _single fails over if leg 1.
+PreDispatchAtomicBudgetExhausted(r) ==
+    /\ reqPhase[r] = "granted"
+    /\ now < MAX_TIME
+    /\ nativeRemaining >= ActiveNativeReservedExcluding(r) + REQ_COST
+    /\ poolSpent + REQ_COST > POOL_BUDGET_CAP
+    /\ inflightSlots' = inflightSlots - 1
+    /\ reqHoldsSlot' = [reqHoldsSlot EXCEPT ![r] = FALSE]
+    /\ IF reqLeg[r] = 1
+       THEN /\ reqLeg' = [reqLeg EXCEPT ![r] = 2]
+            /\ reqPhase' = [reqPhase EXCEPT ![r] = "idle"]
+       ELSE /\ reqLeg' = reqLeg
+            /\ reqPhase' = [reqPhase EXCEPT ![r] = "failed"]
+    /\ UNCHANGED <<now, fenceToken, poolSpent, nativeRemaining, nativeOverspend,
+                   admState, admExpiresAt, reqToken, reqBudgetHeld, staleDispatchOk>>
+
+\* Step 4e (Fast Path): fast_capacity.pre_dispatch_sync FENCED or DEADLINE EXPIRED
+\* Raises PreDispatchRejection inside BEGIN IMMEDIATE -> SQLite rolls back native admission
+\* and pool budget atomically (zero leaked budget or native hold); slot is freed.
+PreDispatchAtomicFencedOrExpired(r) ==
+    /\ reqPhase[r] = "granted"
+    /\ (reqToken[r] # fenceToken \/ now >= MAX_TIME)
+    /\ inflightSlots' = inflightSlots - 1
+    /\ reqHoldsSlot' = [reqHoldsSlot EXCEPT ![r] = FALSE]
+    /\ reqPhase' = [reqPhase EXCEPT ![r] = "failed"]
+    /\ UNCHANGED <<now, fenceToken, poolSpent, nativeRemaining, nativeOverspend,
+                   admState, admExpiresAt, reqToken, reqBudgetHeld, reqLeg, staleDispatchOk>>
+
 \* Step 5a: Vendor call SUCCEEDS -> LimitRepository.finalize + settle_pool_actual + grant.finish
 \* (monitoring.py:675-694, limit_repository.py:683-744, pool_budget.py:78-94)
 \* Note: finalize checks only `row.state == "reserved"` (line 693), NOT `expires_at`, which is
@@ -296,6 +347,9 @@ Next ==
     \/ \E r \in Requests : ReservePoolBudgetDenied(r)
     \/ \E r \in Requests : RecordDispatchOk(r)
     \/ \E r \in Requests : RecordDispatchFencedOrExpired(r)
+    \/ \E r \in Requests : PreDispatchAtomicOk(r)
+    \/ \E r \in Requests : PreDispatchAtomicBudgetExhausted(r)
+    \/ \E r \in Requests : PreDispatchAtomicFencedOrExpired(r)
     \/ \E r \in Requests : VendorSuccess(r)
     \/ \E r \in Requests : VendorFailAndFailover(r)
     \/ AuthorityTakeover

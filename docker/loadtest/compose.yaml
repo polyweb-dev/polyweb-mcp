@@ -1,0 +1,34 @@
+# Resource-constrained Docker Compose overlay for local load testing against
+# the provider mock. Layered on top of:
+#   compose.yaml + docker/npd/compose.yaml + docker/dev/compose.yaml + this file
+#
+# Always invoke through scripts/loadtest/stack_loadtest.sh (never bare
+# `docker compose`), which enforces rootless Docker and a worktree-unique
+# `-dev` project name so the deployed `polyweb` stack is never touched.
+
+name: ${POLYWEB_STACK_PROJECT:?use scripts/loadtest/stack_loadtest.sh}
+
+services:
+  api:
+    cpus: ${POLYWEB_LOADTEST_API_CPUS:-2.0}
+    mem_limit: ${POLYWEB_LOADTEST_API_MEMORY:-4g}
+    environment:
+      POLYWEB_LOG_LEVEL: ${POLYWEB_LOADTEST_LOG_LEVEL:-WARNING}
+      POLYWEB_HTTP_MAX_CONNECTIONS: ${POLYWEB_LOADTEST_HTTP_MAX_CONNECTIONS:-400}
+      POLYWEB_HTTP_MAX_KEEPALIVE_CONNECTIONS: ${POLYWEB_LOADTEST_HTTP_MAX_KEEPALIVE:-200}
+      POLYWEB_EXECUTION_QUEUE_MAX_REQUESTS: ${POLYWEB_LOADTEST_QUEUE_MAX_REQUESTS:-500}
+      POLYWEB_EXECUTION_QUEUE_MAX_CONCURRENCY: ${POLYWEB_LOADTEST_QUEUE_MAX_CONCURRENCY:-250}
+      POLYWEB_EXECUTION_PROJECT_MAX_CONCURRENCY: ${POLYWEB_LOADTEST_PROJECT_MAX_CONCURRENCY:-250}
+
+  mcp:
+    cpus: ${POLYWEB_LOADTEST_MCP_CPUS:-1.0}
+    mem_limit: ${POLYWEB_LOADTEST_MCP_MEMORY:-2g}
+    environment:
+      POLYWEB_LOG_LEVEL: ${POLYWEB_LOADTEST_LOG_LEVEL:-WARNING}
+      POLYWEB_HTTP_MAX_CONNECTIONS: ${POLYWEB_LOADTEST_HTTP_MAX_CONNECTIONS:-400}
+      POLYWEB_HTTP_MAX_KEEPALIVE_CONNECTIONS: ${POLYWEB_LOADTEST_HTTP_MAX_KEEPALIVE:-200}
+
+  provider-mock:
+    command: ["/app/.venv/bin/polyweb-provider-mock", "--host", "0.0.0.0", "--port", "8212", "--log-level", "warning"]
+    environment:
+      POLYWEB_PROVIDER_MOCK_DB: /data/mock.db

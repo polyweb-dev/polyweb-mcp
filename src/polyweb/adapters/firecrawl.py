@@ -340,13 +340,17 @@ class FirecrawlAdapter(ProviderAdapter):
     def name(self) -> str:
         return _NAME
 
+    _CAPABILITIES_QUOTA = ProviderCapabilities(
+        search=True, fetch=True, cost_estimate=True, quota=True
+    )
+    _CAPABILITIES_NO_QUOTA = ProviderCapabilities(
+        search=True, fetch=True, cost_estimate=True, quota=False
+    )
+
     @property
     def capabilities(self) -> ProviderCapabilities:
-        return ProviderCapabilities(
-            search=True,
-            fetch=True,
-            cost_estimate=True,
-            quota=self._supports_credit_quota,
+        return (
+            self._CAPABILITIES_QUOTA if self._supports_credit_quota else self._CAPABILITIES_NO_QUOTA
         )
 
     async def search(self, request: SearchRequest) -> SearchResponse:

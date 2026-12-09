@@ -25,6 +25,7 @@ flush and never commit.
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, cast
@@ -646,10 +647,63 @@ class ExecutionAuthorityRepository:
         return bool(getattr(result, "rowcount", 0))
 
 
+def renew_lease_sync(
+    conn: sqlite3.Connection,
+    *,
+    authority_key: str,
+    holder_id: str,
+    fencing_token: int,
+    now: datetime,
+    ttl: timedelta,
+) -> StoredLease | None:
+    """Extend a live lease on an open SQLite connection without SQLAlchemy lock contention."""
+
+    stamp = stored_timestamp(now)
+    expires = stored_timestamp(now + ttl)
+    row = conn.execute(
+        """
+        UPDATE execution_authority_leases
+        SET renewed_at = ?,
+            expires_at = ?,
+            state = CASE
+                WHEN state = 'recovering' AND recovery_until <= ? THEN 'active'
+                ELSE state
+            END,
+            recovery_until = CASE
+                WHEN state = 'recovering' AND recovery_until <= ? THEN NULL
+                ELSE recovery_until
+            END,
+            version = version + 1
+        WHERE authority_key = ?
+          AND holder_id = ?
+          AND fencing_token = ?
+          AND state <> 'vacant'
+          AND expires_at > ?
+        RETURNING authority_key, holder_id, fencing_token, state,
+                  acquired_at, renewed_at, expires_at, recovery_until, version
+        """,
+        (stamp, expires, stamp, stamp, authority_key, holder_id, fencing_token, stamp),
+    ).fetchone()
+    if row is None:
+        return None
+    return StoredLease(
+        authority_key=str(row["authority_key"]),
+        holder_id=None if row["holder_id"] is None else str(row["holder_id"]),
+        fencing_token=int(row["fencing_token"]),
+        state=AuthorityState(str(row["state"])),
+        acquired_at=parse_optional_timestamp(row["acquired_at"]),
+        renewed_at=parse_optional_timestamp(row["renewed_at"]),
+        expires_at=parse_optional_timestamp(row["expires_at"]),
+        recovery_until=parse_optional_timestamp(row["recovery_until"]),
+        version=int(row["version"]),
+    )
+
+
 __all__ = [
     "ExecutionAuthorityLeaseRow",
     "ExecutionAuthorityRepository",
     "ExecutionDispatchRow",
     "StoredDispatch",
     "StoredLease",
+    "renew_lease_sync",
 ]

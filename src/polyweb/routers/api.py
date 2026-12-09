@@ -339,6 +339,10 @@ def create_app(
     # database is known, so tests that never enter the lifespan stay no-op.
     app.state.observability = NO_OP_OBSERVABILITY
     _add_middleware(app, browser_origins)
+    _register_exception_handlers(app)
+    # Register hot execution paths (/search, /fetch) first so Starlette matches
+    # them immediately without scanning dozens of control-plane routes.
+    _register_operation_routes(app)
     register_auth_routes(app)
     register_project_routes(app)
     register_project_routing_routes(app)
@@ -354,9 +358,6 @@ def create_app(
     register_control_routes(app)
     register_limit_routes(app)
     register_observability_routes(app)
-
-    _register_exception_handlers(app)
-    _register_operation_routes(app)
     _register_monitoring_routes(app, routes)
     return app
 
@@ -1088,6 +1089,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         create_app(),
         host=effective.api_host,
         port=require_transport_port(effective, transport="api"),
+        timeout_keep_alive=30,
+        access_log=effective.log_level.upper() in ("DEBUG", "INFO"),
     )
 
 

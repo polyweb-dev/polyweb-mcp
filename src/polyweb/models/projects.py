@@ -492,7 +492,7 @@ def evaluate_authorization(
 ) -> AuthorizationDecision:
     """Reference deny-by-default authorization evaluator."""
     denial = _authorization_denial(query, effective_permissions)
-    return AuthorizationDecision(
+    return AuthorizationDecision.model_construct(
         allowed=denial is None,
         reason="Permitted" if denial is None else denial,
         required_permission=query.action,

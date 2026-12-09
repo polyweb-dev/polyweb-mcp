@@ -6,9 +6,12 @@ server read while the CLI writes.
 """
 
 import sqlite3
+import threading
+import weakref
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import Any
 
 __all__ = ["SCHEMA", "TABLES", "Database"]
 
@@ -161,39 +164,76 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
 
+def _close_connection(conn: sqlite3.Connection) -> None:
+    with suppress(Exception):
+        conn.close()
+
+
 class Database:
     """One SQLite file; the schema is created when the object is built."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self._lock = threading.RLock()
+        self._conn: sqlite3.Connection | None = None
+        self._finalizer: weakref.finalize[..., Any] | None = None
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
             _add_missing_columns(conn)
 
+    def _open_locked(self) -> sqlite3.Connection:
+        if self._conn is None:
+            conn = sqlite3.connect(
+                self.path,
+                timeout=10.0,
+                isolation_level=None,
+                check_same_thread=False,
+            )
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA busy_timeout=10000")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA cache_size=-32000")
+            conn.execute("PRAGMA mmap_size=67108864")
+            conn.execute("PRAGMA temp_store=MEMORY")
+            conn.execute("PRAGMA wal_autocheckpoint=8000")
+            self._conn = conn
+            self._finalizer = weakref.finalize(self, _close_connection, conn)
+        return self._conn
+
+    def close(self) -> None:
+        """Close the reusable SQLite connection, if open."""
+
+        with self._lock:
+            conn = self._conn
+            self._conn = None
+            finalizer = self._finalizer
+            self._finalizer = None
+            if finalizer is not None:
+                finalizer.detach()
+            if conn is not None:
+                _close_connection(conn)
+
     @contextmanager
     def connect(self) -> Generator[sqlite3.Connection, None, None]:
         """Yield an autocommit connection with foreign keys and a busy timeout."""
 
-        conn = sqlite3.connect(self.path, timeout=10.0, isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("PRAGMA busy_timeout=10000")
-            yield conn
-        finally:
-            conn.close()
+        with self._lock:
+            yield self._open_locked()
 
     @contextmanager
     def transaction(self) -> Generator[sqlite3.Connection, None, None]:
         """Yield a connection inside ``BEGIN IMMEDIATE``; commit or roll back."""
 
-        with self.connect() as conn:
+        with self._lock:
+            conn = self._open_locked()
             conn.execute("BEGIN IMMEDIATE")
             try:
                 yield conn
             except BaseException:
-                conn.execute("ROLLBACK")
+                with suppress(Exception):
+                    conn.execute("ROLLBACK")
                 raise
             conn.execute("COMMIT")

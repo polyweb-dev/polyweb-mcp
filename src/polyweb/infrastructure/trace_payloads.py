@@ -12,7 +12,14 @@ back. Child spans keep their own low-cardinality attributes.
 
 from typing import Any
 
-from polyweb.infrastructure.observability import ObservabilityRuntime, error_type_of
+from polyweb.infrastructure.observability import (
+    NO_OP_OBSERVABILITY,
+    ObservabilityRuntime,
+    OtelObservability,
+    _payload_capture_allowed,
+    error_type_of,
+    scrubbed_json_dumps,
+)
 from polyweb.models.contracts import (
     FetchRequest,
     FetchResponse,
@@ -21,9 +28,7 @@ from polyweb.models.contracts import (
 )
 from polyweb.models.observability import (
     TraceAttribute,
-    TraceFetchOutput,
     TraceOperation,
-    TraceSearchOutput,
     TraceSearchResult,
 )
 
@@ -51,7 +56,7 @@ def _search_results_payload(response: SearchResponse) -> list[TraceSearchResult]
     """Normalized results out, in the one shape the trace read API serves."""
 
     return [
-        TraceSearchResult(
+        TraceSearchResult.model_construct(
             title=result.title,
             url=str(result.url),
             snippet=result.snippet,
@@ -98,23 +103,46 @@ def _annotate_root(
         _annotate_fetch_root(observability, request, response)
 
 
+def _should_project_payload(observability: ObservabilityRuntime) -> bool:
+    """Return whether ``observability`` will retain content attributes."""
+
+    if observability is NO_OP_OBSERVABILITY:
+        return False
+    if isinstance(observability, OtelObservability):
+        return _payload_capture_allowed()
+    return True
+
+
 def _annotate_search_root(
     observability: ObservabilityRuntime, request: SearchRequest, response: SearchResponse
 ) -> None:
     """Annotate the root span of a search request."""
 
-    output = TraceSearchOutput(query=response.query, results=_search_results_payload(response))
-    observability.annotate_root(
-        {
-            TraceAttribute.OPERATION: TraceOperation.SEARCH.value,
-            TraceAttribute.PROVIDER: response.provider,
-            TraceAttribute.REQUEST_QUERY: request.query,
-            TraceAttribute.REQUEST_LIMIT: request.limit,
-            TraceAttribute.RESPONSE_RESULT_COUNT: len(response.results),
-            TraceAttribute.RESPONSE_PARTIAL: any(item.error for item in response.waterfall),
-            TraceAttribute.RESPONSE_OUTPUT_JSON: output.model_dump_json(),
+    attributes: dict[str, object] = {
+        TraceAttribute.OPERATION: TraceOperation.SEARCH.value,
+        TraceAttribute.PROVIDER: response.provider,
+        TraceAttribute.REQUEST_LIMIT: request.limit,
+        TraceAttribute.RESPONSE_RESULT_COUNT: len(response.results),
+        TraceAttribute.RESPONSE_PARTIAL: any(item.error for item in response.waterfall),
+    }
+    if _should_project_payload(observability):
+        output_dict = {
+            "kind": "search_results",
+            "query": response.query,
+            "results": [
+                {
+                    "title": result.title,
+                    "url": str(result.url),
+                    "snippet": result.snippet,
+                    "source": result.source,
+                    "score": result.score,
+                }
+                for result in response.results
+            ],
         }
-    )
+        attributes[TraceAttribute.REQUEST_QUERY] = request.query
+        attributes[TraceAttribute.RESPONSE_OUTPUT_JSON] = scrubbed_json_dumps(output_dict)
+    observability.annotate_root(attributes)
 
 
 def _annotate_fetch_root(
@@ -122,25 +150,26 @@ def _annotate_fetch_root(
 ) -> None:
     """Annotate the root span of a fetch request."""
 
-    document = response.document
-    output = TraceFetchOutput(
-        url=str(document.url),
-        title=document.title,
-        content=document.content,
-        content_length=len(document.content),
-        truncated=bool(document.metadata.get("truncated")),
-    )
-    observability.annotate_root(
-        {
-            TraceAttribute.OPERATION: TraceOperation.FETCH.value,
-            TraceAttribute.PROVIDER: response.provider,
-            TraceAttribute.REQUEST_URL: str(request.url),
-            TraceAttribute.REQUEST_LIMIT: request.max_chars,
-            TraceAttribute.RESPONSE_RESULT_COUNT: 1,
-            TraceAttribute.RESPONSE_PARTIAL: False,
-            TraceAttribute.RESPONSE_OUTPUT_JSON: output.model_dump_json(),
+    attributes: dict[str, object] = {
+        TraceAttribute.OPERATION: TraceOperation.FETCH.value,
+        TraceAttribute.PROVIDER: response.provider,
+        TraceAttribute.REQUEST_LIMIT: request.max_chars,
+        TraceAttribute.RESPONSE_RESULT_COUNT: 1,
+        TraceAttribute.RESPONSE_PARTIAL: False,
+    }
+    if _should_project_payload(observability):
+        document = response.document
+        output_dict = {
+            "kind": "fetch_document",
+            "url": str(document.url),
+            "title": document.title,
+            "content": document.content,
+            "content_length": len(document.content),
+            "truncated": bool(document.metadata.get("truncated")),
         }
-    )
+        attributes[TraceAttribute.REQUEST_URL] = str(request.url)
+        attributes[TraceAttribute.RESPONSE_OUTPUT_JSON] = scrubbed_json_dumps(output_dict)
+    observability.annotate_root(attributes)
 
 
 __all__ = [

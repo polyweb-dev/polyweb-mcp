@@ -35,6 +35,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         host=effective.host,
         port=effective.port,
         log_level=args.log_level,
+        access_log=args.log_level.lower() in ("debug", "info"),
+        timeout_keep_alive=30,
         proxy_headers=False,
         server_header=False,
     )

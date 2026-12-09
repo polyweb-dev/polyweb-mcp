@@ -645,7 +645,13 @@ class YouPlugin(ProviderPlugin):
         """Spend one slot of the key's 10 rps window for this endpoint; ``None`` admits."""
 
         label = context.principal.label
-        spec = WindowSpec(f"you:{label}:{context.operation.name}:second", _RATE_LIMIT, 1)
+        account = context.principal.account
+        rate = (
+            int(account.attributes.get("rate_per_second", _RATE_LIMIT))
+            if account is not None
+            else _RATE_LIMIT
+        )
+        spec = WindowSpec(f"you:{label}:{context.operation.name}:second", rate, 1)
         refused, _ = context.admit([spec])
         if refused is None:
             return None

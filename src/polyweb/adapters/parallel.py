@@ -183,9 +183,11 @@ class ParallelAdapter(ProviderAdapter):
     def name(self) -> str:
         return _NAME
 
+    _CAPABILITIES = ProviderCapabilities(search=True, fetch=True, cost_estimate=True)
+
     @property
     def capabilities(self) -> ProviderCapabilities:
-        return ProviderCapabilities(search=True, fetch=True, cost_estimate=True)
+        return self._CAPABILITIES
 
     @property
     def limit_auth_mode(self) -> AuthMode:

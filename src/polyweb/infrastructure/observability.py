@@ -31,17 +31,20 @@ single redaction hook.
 import asyncio
 import json
 import logging
+import threading
 import time
+from collections import deque
 from collections.abc import Generator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from enum import StrEnum
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Protocol, cast, runtime_checkable
 
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor, TracerProvider
+from opentelemetry.sdk.trace.export import SpanExporter
 from opentelemetry.trace import (
     NonRecordingSpan,
     Span,
@@ -113,6 +116,7 @@ _SPAN_KINDS: dict[SpanKindName, SpanKind] = {
 }
 
 
+@lru_cache(maxsize=4096)
 def is_sensitive_key(key: str) -> bool:
     """Return whether ``key`` looks like a credential, header, or token name."""
 
@@ -120,9 +124,25 @@ def is_sensitive_key(key: str) -> bool:
     return any(fragment in canonical for fragment in _SENSITIVE_KEY_FRAGMENTS)
 
 
+_JSON_LEAD_CHARS = frozenset("{[ \t\r\n")
+
+
+class _ScrubbedJson(str):
+    """Sentinel ``str`` produced by :func:`scrubbed_json_dumps`, already redacted."""
+
+
+def scrubbed_json_dumps(payload: object) -> str:
+    """Redact ``payload`` once and return compact JSON that skips re-parsing."""
+
+    cleaned = _redact(payload, json_mode=True)
+    return _ScrubbedJson(json.dumps(cleaned, separators=(",", ":"), ensure_ascii=False))
+
+
 def _scrub_json_text(value: str) -> str:
     """Scrub JSON containers in text; never buffer oversized JSON candidates."""
 
+    if not value or value[0] not in _JSON_LEAD_CHARS:
+        return value
     if not value.lstrip().startswith(("{", "[")):
         return value
     if len(value) > _MAX_JSON_TEXT_CHARS:
@@ -150,9 +170,22 @@ def _redact(value: object, *, json_mode: bool = False) -> AttributeValue:
     a keyed credential, because only its scalar form survives.
     """
 
+    value_type = type(value)
+    if value_type is str:
+        return _scrub_json_text(cast(str, value))
+    if value is None or value_type in (bool, int, float):
+        return cast(AttributeValue, value)
+    if value_type is dict:
+        return cast(
+            AttributeValue,
+            trace_content_attributes(cast(dict[str, object], value), json_mode=json_mode),
+        )
+    if value_type is list or value_type is tuple:
+        entries = [_redact(entry, json_mode=json_mode) for entry in cast(list[object], value)]
+        return entries if json_mode else [item for item in entries if item is not None]
     if isinstance(value, str):
         return _scrub_json_text(value)
-    if value is None or isinstance(value, (bool, int, float)):
+    if isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, Mapping):
         return cast(AttributeValue, trace_content_attributes(value, json_mode=json_mode))
@@ -175,20 +208,29 @@ def trace_content_attributes(
 
     attributes: dict[str, AttributeValue] = {}
     for key, value in payload.items():
-        name = str(key)
+        name = key if type(key) is str else str(key)
         if is_sensitive_key(name):
             continue
-        if isinstance(value, Mapping):
-            nested = trace_content_attributes(value, json_mode=json_mode)
+        value_type = type(value)
+        if value_type is str:
+            attributes[name] = _scrub_json_text(cast(str, value))
+        elif value_type is dict or (
+            value_type not in (bool, int, float, list, tuple, type(None))
+            and isinstance(value, Mapping)
+        ):
+            nested = trace_content_attributes(
+                cast(Mapping[str, object], value), json_mode=json_mode
+            )
             if nested or json_mode:
                 attributes[name] = cast(AttributeValue, nested)
-            continue
-        if isinstance(value, (list, tuple)):
-            attributes[name] = [_redact(item, json_mode=json_mode) for item in value]
-            continue
-        redacted = _redact(value, json_mode=json_mode)
-        if redacted is not None or json_mode:
-            attributes[name] = redacted
+        elif value_type is list or value_type is tuple:
+            attributes[name] = [
+                _redact(item, json_mode=json_mode) for item in cast(list[object], value)
+            ]
+        else:
+            redacted = _redact(value, json_mode=json_mode)
+            if redacted is not None or json_mode:
+                attributes[name] = redacted
     return attributes
 
 
@@ -229,20 +271,38 @@ def _span_attributes(attributes: Mapping[str, object] | None) -> dict[str, Attri
     metadata-only, so they never reach the finished-span buffer.
     """
 
-    if attributes is None:
+    if not attributes:
         return {}
     capture = _payload_capture_allowed()
-    return _otel_attributes(
-        trace_content_attributes(
-            {
-                key: value
-                for key, value in attributes.items()
-                if value is not None
-                and key not in INTERNAL_ATTRIBUTES
-                and (capture or key not in TRACE_CONTENT_ATTRIBUTES)
-            }
-        )
-    )
+    out: dict[str, AttributeValue] = {}
+    for key, value in attributes.items():
+        if value is None or key in INTERNAL_ATTRIBUTES:
+            continue
+        if not capture and key in TRACE_CONTENT_ATTRIBUTES:
+            continue
+        name = key if type(key) is str else str(key)
+        if is_sensitive_key(name):
+            continue
+        vtype = type(value)
+        if vtype is _ScrubbedJson:
+            out[name] = str(value)
+        elif vtype is str:
+            out[name] = _scrub_json_text(cast(str, value))
+        elif vtype in (bool, int, float):
+            out[name] = cast(AttributeValue, value)
+        else:
+            nested = _redact(value)
+            if nested is not None:
+                out[name] = (
+                    json.dumps(nested, ensure_ascii=False)
+                    if isinstance(nested, Mapping)
+                    or (
+                        isinstance(nested, list)
+                        and any(isinstance(item, (Mapping, list)) for item in nested)
+                    )
+                    else nested
+                )
+    return out
 
 
 def _event_attributes(attributes: Mapping[str, object] | None) -> dict[str, AttributeValue]:
@@ -607,11 +667,18 @@ def _remote_parent(trace_id: str | None, parent_span_id: str | None) -> Any | No
 class OtelObservability:
     """Runtime backed by an app-scoped SDK ``TracerProvider``."""
 
-    __slots__ = ("_provider", "_tracer")
+    __slots__ = ("_async_processors", "_provider", "_tracer")
 
-    def __init__(self, tracer: Tracer, provider: TracerProvider) -> None:
+    def __init__(
+        self,
+        tracer: Tracer,
+        provider: TracerProvider,
+        *,
+        async_processors: tuple["_SnapshotBatchSpanProcessor", ...] = (),
+    ) -> None:
         self._tracer = tracer
         self._provider = provider
+        self._async_processors = async_processors
 
     @contextmanager
     def span(
@@ -681,6 +748,21 @@ class OtelObservability:
             logger.warning("trace flush failed", exc_info=False)
             return False
 
+    async def aforce_flush(self, timeout_millis: int = DEFAULT_FLUSH_TIMEOUT_MILLIS) -> bool:
+        """Async single-hop flush when every processor supports async snapshot export."""
+
+        if not self._async_processors:
+            return await asyncio.to_thread(self.force_flush, timeout_millis)
+        try:
+            ok = True
+            for processor in self._async_processors:
+                if not await processor.aforce_flush():
+                    ok = False
+            return ok
+        except Exception:
+            logger.warning("trace flush failed", exc_info=False)
+            return False
+
     def shutdown(self) -> None:
         with _swallow():
             self._provider.shutdown()
@@ -712,6 +794,65 @@ def use_observability(runtime: ObservabilityRuntime) -> Generator[None, None, No
         _CURRENT_RUNTIME.reset(runtime_token)
 
 
+class _SnapshotBatchSpanProcessor(SpanProcessor):
+    """Bounded batch span processor whose ``force_flush`` drains one snapshot.
+
+    Unlike OTel's ``BatchSpanProcessor.force_flush`` (which loops until the
+    queue is completely empty and therefore stalls earlier requests whenever
+    concurrent traffic keeps appending spans), this processor swaps out the
+    currently queued spans once per flush so every span ended before
+    ``force_flush`` is durably persisted without head-of-line stalling.
+    """
+
+    def __init__(self, exporter: SpanExporter, *, max_queue_size: int = 4096) -> None:
+        self._exporter = exporter
+        self._queue: deque[ReadableSpan] = deque(maxlen=max_queue_size)
+        self._queue_lock = threading.Lock()
+        self._export_lock = threading.Lock()
+        self._shutdown = False
+
+    def on_end(self, span: ReadableSpan) -> None:
+        if self._shutdown or not span.context.trace_flags.sampled:
+            return
+        with self._queue_lock:
+            self._queue.append(span)
+
+    def force_flush(self, timeout_millis: int = DEFAULT_FLUSH_TIMEOUT_MILLIS) -> bool:
+        del timeout_millis
+        if self._shutdown:
+            return False
+        with self._export_lock:
+            with self._queue_lock:
+                if not self._queue:
+                    return True
+                batch = list(self._queue)
+                self._queue.clear()
+            self._exporter.export(batch)
+        return True
+
+    async def aforce_flush(self) -> bool:
+        """Drain one snapshot asynchronously without a double thread-pool hop."""
+
+        if self._shutdown:
+            return False
+        with self._queue_lock:
+            if not self._queue:
+                return True
+            batch = list(self._queue)
+            self._queue.clear()
+        aexport = getattr(self._exporter, "aexport", None)
+        if callable(aexport):
+            await aexport(batch)
+            return True
+        await asyncio.to_thread(self._exporter.export, batch)
+        return True
+
+    def shutdown(self) -> None:
+        self.force_flush()
+        self._shutdown = True
+        self._exporter.shutdown()
+
+
 def build_span_processors(settings: Settings, database: Path) -> list[SpanProcessor]:
     """Return the span processors for the configured exporter seam.
 
@@ -726,7 +867,7 @@ def build_span_processors(settings: Settings, database: Path) -> list[SpanProces
     # exporter's dependencies (and to keep the layered import one-way).
     from polyweb.persistence.otel_exporter import SQLiteSpanExporter
 
-    return [BatchSpanProcessor(SQLiteSpanExporter(database))]
+    return [_SnapshotBatchSpanProcessor(SQLiteSpanExporter(database))]
 
 
 def build_observability(settings: Settings, *, database: Path | None) -> ObservabilityRuntime:
@@ -754,7 +895,14 @@ def build_observability(settings: Settings, *, database: Path | None) -> Observa
     provider.add_span_processor(_AttributionSpanProcessor())
     for processor in processors:
         provider.add_span_processor(processor)
-    return OtelObservability(provider.get_tracer("polyweb"), provider)
+    async_processors = (
+        tuple(p for p in processors if isinstance(p, _SnapshotBatchSpanProcessor))
+        if all(isinstance(p, _SnapshotBatchSpanProcessor) for p in processors)
+        else ()
+    )
+    return OtelObservability(
+        provider.get_tracer("polyweb"), provider, async_processors=async_processors
+    )
 
 
 __all__ = [
@@ -774,6 +922,7 @@ __all__ = [
     "current_observability",
     "error_type_of",
     "is_sensitive_key",
+    "scrubbed_json_dumps",
     "trace_content_attributes",
     "use_observability",
 ]

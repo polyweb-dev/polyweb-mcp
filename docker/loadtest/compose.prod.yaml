@@ -1,0 +1,51 @@
+# Production-image load-test overlay: builds Dockerfile target `backend`
+# (bytecode-compiled installed wheel, no bind mount) while keeping the
+# provider-mock sidecar and explicit container CPU/RAM limits.
+#
+# Always invoke through scripts/loadtest/stack_loadtest.sh --prod-image.
+
+name: ${POLYWEB_STACK_PROJECT:?use scripts/loadtest/stack_loadtest.sh}
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: backend
+    image: ${POLYWEB_STACK_PROJECT:?use scripts/loadtest/stack_loadtest.sh}-backend-loadtest-prod:latest
+    command:
+      [
+        "uv",
+        "run",
+        "--no-sync",
+        "polyweb-api",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8001",
+      ]
+    volumes: !override
+      - polyweb-data:/data
+      - ./scripts:/app/scripts:ro
+
+  mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: backend
+    image: ${POLYWEB_STACK_PROJECT:?use scripts/loadtest/stack_loadtest.sh}-backend-loadtest-prod:latest
+    command:
+      [
+        "uv",
+        "run",
+        "--no-sync",
+        "polyweb-mcp",
+        "--transport",
+        "streamable-http",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+      ]
+    volumes: !override
+      - polyweb-data:/data

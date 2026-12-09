@@ -30,6 +30,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Final
 
 from fastapi import FastAPI
@@ -99,34 +100,54 @@ _RESPONSE_LOG_LIMIT = 512 * 1024
 _DEFAULT_RETRY_AFTER = 60
 
 
+@lru_cache(maxsize=2048)
 def _sensitive(name: str) -> bool:
     lowered = name.lower()
     return any(part in lowered for part in _SENSITIVE)
 
 
+@lru_cache(maxsize=2048)
 def _secret_field(name: str) -> bool:
     normalized = "".join(char for char in name.lower() if char.isalnum())
     return normalized in _SECRET_FIELDS or normalized.endswith(_SECRET_SUFFIXES)
 
 
 def _redacted(value: Any) -> Any:
-    if isinstance(value, dict):
+    vtype = type(value)
+    if vtype is dict or isinstance(value, dict):
         return {
-            key: REDACTED if _sensitive(str(key)) else _redacted(item)
+            key: REDACTED if _sensitive(key if type(key) is str else str(key)) else _redacted(item)
             for key, item in value.items()
         }
-    if isinstance(value, list):
+    if vtype is list or isinstance(value, list):
         return [_redacted(item) for item in value]
     return value
 
 
 def _scrub_text(text: str, secrets: tuple[str, ...]) -> str:
     for secret in secrets:
-        text = text.replace(secret, REDACTED)
-    return _JWT.sub(REDACTED, text)
+        if secret in text:
+            text = text.replace(secret, REDACTED)
+    if "eyJ" in text:
+        return _JWT.sub(REDACTED, text)
+    return text
 
 
 def _scrub(value: Any, secrets: tuple[str, ...]) -> Any:
+    vtype = type(value)
+    if vtype is str:
+        return _scrub_text(value, secrets)
+    if vtype is dict:
+        return {
+            key: (
+                REDACTED
+                if item is not None and _secret_field(key if type(key) is str else str(key))
+                else _scrub(item, secrets)
+            )
+            for key, item in value.items()
+        }
+    if vtype is list:
+        return [_scrub(item, secrets) for item in value]
     if isinstance(value, dict):
         return {
             key: REDACTED if _secret_field(str(key)) and item is not None else _scrub(item, secrets)
@@ -387,8 +408,15 @@ class _Pipeline:
             result, match_key = await self._handle(request, raw_body, auth.principal, credentials)
             if action is not None and 200 <= result.status < 300:
                 result = _malformed(self.plugin, self.operation, result, action.params.variant)
-        log(match_key, result)
-        return result.to_response(self.plugin.response_headers())
+        encoded = result.content()
+        log(match_key, result, encoded)
+        headers = {**self.plugin.response_headers(), **result.headers}
+        return Response(
+            content=encoded,
+            status_code=result.status,
+            headers=headers,
+            media_type=result.media_type,
+        )
 
     async def _handle(
         self, request: Request, raw_body: bytes, principal: Principal, credentials: Credentials
@@ -432,14 +460,26 @@ class _LogWriter:
     started: float
     fault: str | None
 
-    def __call__(self, match_key: str | None, response: MockResponse | None) -> None:
+    def __call__(
+        self,
+        match_key: str | None,
+        response: MockResponse | None,
+        encoded: bytes | None = None,
+    ) -> None:
         operation = self.pipeline.operation
         body: str | None = None
         if response is not None and operation.log_body:
-            data = response.content()
+            data = encoded if encoded is not None else response.content()
             if len(data) <= _RESPONSE_LOG_LIMIT:
                 secrets = () if self.credentials.key is None else (self.credentials.key,)
-                body = redact_body(data, secrets)
+                if isinstance(response.body, (dict, list)):
+                    body = json.dumps(
+                        _scrub(response.body, secrets),
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                else:
+                    body = redact_body(data, secrets)
         self.pipeline.store.log_request(
             provider=self.pipeline.plugin.name,
             operation=operation.name,

@@ -30,12 +30,15 @@ import hashlib
 import hmac
 import logging
 import time
+import weakref
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import ExitStack
 from typing import Any
 
 from polyweb.infrastructure.observability import (
+    NO_OP_OBSERVABILITY,
     ObservabilityRuntime,
+    OtelObservability,
     SpanHandle,
     SpanKindName,
     use_observability,
@@ -202,13 +205,91 @@ class _ResponseRecorder:
         await flush_traces(self._runtime)
 
 
-async def flush_traces(runtime: ObservabilityRuntime) -> None:
-    """Force-flush the batch processor without blocking the event loop."""
+class _CoalescedFlusher:
+    """Double-buffered flusher coalescing concurrent ``force_flush`` calls per runtime."""
 
-    try:
-        await asyncio.to_thread(runtime.force_flush, FLUSH_TIMEOUT_MILLIS)
-    except Exception:  # pragma: no cover - defensive, mirrors the facade's contract
-        logger.warning("trace flush skipped", exc_info=False)
+    __slots__ = ("_in_flight", "_key", "_loop", "_pending", "_registry", "_runtime")
+
+    def __init__(
+        self,
+        runtime: ObservabilityRuntime,
+        loop: asyncio.AbstractEventLoop,
+        registry: dict[int, "_CoalescedFlusher"],
+        key: int,
+    ) -> None:
+        self._runtime = runtime
+        self._loop = loop
+        self._registry = registry
+        self._key = key
+        self._in_flight: asyncio.Task[None] | None = None
+        self._pending: asyncio.Future[None] | None = None
+
+    async def flush(self) -> None:
+        if self._in_flight is None or self._in_flight.done():
+            first: asyncio.Future[None] = self._loop.create_future()
+            self._in_flight = self._loop.create_task(self._run_flush(first))
+            await asyncio.shield(first)
+            return
+        pending = self._pending
+        if pending is None or pending.done():
+            pending = self._loop.create_future()
+            self._pending = pending
+        await asyncio.shield(pending)
+
+    async def _run_flush(self, first: asyncio.Future[None]) -> None:
+        try:
+            try:
+                await self._flush_once()
+            finally:
+                if not first.done():
+                    first.set_result(None)
+            while self._pending is not None:
+                batch, self._pending = self._pending, None
+                try:
+                    await self._flush_once()
+                finally:
+                    if not batch.done():
+                        batch.set_result(None)
+        finally:
+            if self._pending is None and self._registry.get(self._key) is self:
+                self._registry.pop(self._key, None)
+
+    async def _flush_once(self) -> None:
+        try:
+            if (
+                isinstance(self._runtime, OtelObservability)
+                and type(self._runtime).force_flush is OtelObservability.force_flush
+            ):
+                await self._runtime.aforce_flush(FLUSH_TIMEOUT_MILLIS)
+            else:
+                await asyncio.to_thread(self._runtime.force_flush, FLUSH_TIMEOUT_MILLIS)
+        except Exception:  # pragma: no cover - defensive, mirrors the facade's contract
+            logger.warning("trace flush skipped", exc_info=False)
+
+
+_LOOP_FLUSHERS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[int, _CoalescedFlusher]
+] = weakref.WeakKeyDictionary()
+
+
+async def flush_traces(runtime: ObservabilityRuntime) -> None:
+    """Force-flush the batch processor without blocking the event loop.
+
+    Concurrent completions on the same runtime coalesce onto a shared follow-up
+    flush so every span ended before this call is durably exported before
+    return, without multiplying SQLite exporter transactions under load.
+    """
+
+    if runtime is NO_OP_OBSERVABILITY:
+        return
+    loop = asyncio.get_running_loop()
+    registry = _LOOP_FLUSHERS.setdefault(loop, {})
+    key = id(runtime)
+    flusher = registry.get(key)
+    if flusher is None or flusher._runtime is not runtime:
+        flusher = _CoalescedFlusher(runtime, loop, registry, key)
+        registry[key] = flusher
+    await flusher.flush()
 
 
 class ProviderTraceMiddleware:

@@ -22,6 +22,7 @@ bootstrap and explicit system-admin grant and revoke operations change.
 """
 
 import secrets
+import sqlite3
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -56,6 +57,7 @@ from polyweb.models.users import (
 )
 from polyweb.persistence.audit import AuditRepository
 from polyweb.persistence.auth_sessions import AuthSessionRepository
+from polyweb.persistence.fast_reads import read_jwt_principal_sync
 from polyweb.persistence.login_throttle import (
     clear_pair,
     delete_expired,
@@ -247,6 +249,30 @@ class UserManager(UUIDIDMixin, BaseUserManager[UserRow, UUID]):
         return user
 
 
+def _decode_access_claims(
+    token: str,
+    decode_key: SecretType,
+    token_audience: list[str],
+    algorithm: str,
+) -> tuple[UUID, UUID] | None:
+    """Decode one access JWT and return its validated ``sub`` and ``sid`` UUIDs."""
+
+    try:
+        data = decode_jwt(token, decode_key, token_audience, algorithms=[algorithm])
+    except jwt.PyJWTError:
+        return None
+    if "exp" not in data:
+        return None
+    subject = data.get("sub")
+    family = data.get("sid")
+    if subject is None or family is None:
+        return None
+    try:
+        return UUID(str(subject)), UUID(str(family))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
 class SessionJWTStrategy(JWTStrategy[UserRow, UUID]):
     """JWT strategy that binds every token to one database session family.
 
@@ -278,22 +304,7 @@ class SessionJWTStrategy(JWTStrategy[UserRow, UUID]):
     def _read_claims(self, token: str) -> tuple[UUID, UUID] | None:
         """Decode one token and return its validated ``sub`` and ``sid`` UUIDs."""
 
-        try:
-            data = decode_jwt(
-                token, self.decode_key, self.token_audience, algorithms=[self.algorithm]
-            )
-        except jwt.PyJWTError:
-            return None
-        if "exp" not in data:
-            return None
-        subject = data.get("sub")
-        family = data.get("sid")
-        if subject is None or family is None:
-            return None
-        try:
-            return UUID(str(subject)), UUID(str(family))
-        except (AttributeError, TypeError, ValueError):
-            return None
+        return _decode_access_claims(token, self.decode_key, self.token_audience, self.algorithm)
 
     def access_lifetime(self, family: AuthFamily, now: datetime) -> int:
         """Return the access lifetime to issue: fixed, capped by the family expiry."""
@@ -524,6 +535,27 @@ class AuthService:
 
         if not token:
             return None
+        repository = self._repository
+        if repository is not None and repository.fast is not None:
+            try:
+                secret = self._settings.require_auth_secret()
+            except ValueError:
+                return None
+            claims = _decode_access_claims(
+                token, secret, [AUTH_TOKEN_AUDIENCE], AUTH_TOKEN_ALGORITHM
+            )
+            if claims is None:
+                return None
+            user_id, family_id = claims
+            now = datetime.now(UTC)
+            try:
+                return await repository.fast.read(
+                    lambda conn: read_jwt_principal_sync(
+                        conn, family_id=family_id, user_id=user_id, now=now
+                    )
+                )
+            except sqlite3.Error as error:
+                raise AuthStorageUnavailable("the auth database is unavailable") from error
         try:
             async with self._session() as session:
                 strategy = self._strategy(session)

@@ -3,7 +3,7 @@
 - **Spec:** [`formal/tla/ExecutionBudgetFailover.tla`](ExecutionBudgetFailover.tla) ([`.cfg`](ExecutionBudgetFailover.cfg))
 - **Mutant:** [`formal/tla/ExecutionBudgetFailoverMutant.tla`](ExecutionBudgetFailoverMutant.tla) ([`.cfg`](ExecutionBudgetFailoverMutant.cfg))
 - **Sync commit:** `47be2ef`
-- **TLC result:** `PASS` — all 6 invariants (`TypeOK`, `PoolBudgetAtomicCap`, `NoLeakedSlotOnTerminal`, `FencedAuthorityExclusion`, `NoLeakedBudgetHold`, `NativeFundsCapRespected`) verified across **4,881 distinct states** (10,762 generated) in ~5s with zero violations; mutant **KILLED** on `PoolBudgetAtomicCap` (17 distinct states). `NativeFundsCapRespected` was previously violated at `47be2ef` and is fixed by POLYWEBMCP-74 (see below).
+- **TLC result:** `PASS` — all 6 invariants (`TypeOK`, `PoolBudgetAtomicCap`, `NoLeakedSlotOnTerminal`, `FencedAuthorityExclusion`, `NoLeakedBudgetHold`, `NativeFundsCapRespected`) verified across **5,060 distinct states** (13,340 generated) in ~2s with zero violations (covering both the atomic `pre_dispatch_sync` fast path and the multi-step fallback path); mutant **KILLED** on `PoolBudgetAtomicCap` (17 distinct states). `NativeFundsCapRespected` was previously violated at `47be2ef` and is fixed by POLYWEBMCP-74 (see below).
 
 ## Covered Code
 
@@ -14,6 +14,7 @@
 - `src/polyweb/services/pool_budget.py`: `reserve_with_window` (lines 97–143), `release` (lines 153–170), `settle_actual` (lines 78–94)
 - `src/polyweb/persistence/limit_repository.py`: `reserve_attempt` (lines 837–937), `finalize` (lines 683–744), `release` (lines 746–794), `_native_funds_denial` (lines 2554–2590)
 - `src/polyweb/persistence/limit_strict.py`: `_open_reserved_count` (lines 584–634)
+- `src/polyweb/persistence/fast_capacity.py`: `pre_dispatch_sync` (unified single-transaction live check + native/strict admission + pool budget reservation + fenced dispatch), `settle_success_sync` (unified single-transaction debit finalization + budget settlement + dispatch resolution + savepoint-isolated telemetry)
 - `src/polyweb/services/monitoring.py`: `_CapacityCharger.finalize`, `_release_unsent`, `_resolve` (lines 621–715)
 
 ## Statechart
@@ -22,8 +23,10 @@
 stateDiagram-v2
     [*] --> Idle
     Idle --> Granted : Fair queue grants concurrency slot
-    Granted --> NativeReserved : Native funds & strict cap reserved (BEGIN IMMEDIATE)
-    Granted --> Failed : Native funds denied (slot freed)
+    Granted --> NativeReserved : Fallback path: native funds & strict cap reserved
+    Granted --> Dispatched : Fast path: pre_dispatch_sync atomically reserves native + budget + fenced dispatch
+    Granted --> Idle : Fast path: pool budget exhausted on Leg 1 (tx rolled back, failover)
+    Granted --> Failed : Native denied, or fast path fenced/expired/exhausted on Leg 2 (slot freed)
     NativeReserved --> BudgetReserved : Atomic pool budget reserved (SQL upsert)
     NativeReserved --> Idle : Pool budget exhausted on Leg 1 (release native & failover)
     NativeReserved --> Failed : Pool budget exhausted on Leg 2 (release native & slot)
@@ -40,7 +43,7 @@ stateDiagram-v2
 
 | Invariant | Plain-English Promise | User Harm if Broken | Status |
 | :--- | :--- | :--- | :--- |
-| `PoolBudgetAtomicCap` | Concurrent `pool_budget.reserve_with_window` reservations never exceed `key_pools.budget_limit`. | Vault pool overspends an operator's hard dollar cap under concurrent traffic. | **PASS** (verified across 4,881 states; mutant killed in 17 states) |
+| `PoolBudgetAtomicCap` | Concurrent `pool_budget.reserve_with_window` reservations never exceed `key_pools.budget_limit`. | Vault pool overspends an operator's hard dollar cap under concurrent traffic. | **PASS** (verified across 5,060 states; mutant killed in 17 states) |
 | `NoLeakedSlotOnTerminal` | Every completed or failed request releases its `_PoolQueue` concurrency slot, and in-flight count never exceeds `MAX_CONCURRENCY`. | Slots leak after failures/cancellations until the pool silently deadlocks. | **PASS** |
 | `FencedAuthorityExclusion` | An execution authority whose lease was superseded by a newer `fencing_token` cannot record a new dispatch. | Split-brain authorities dispatch concurrently and violate shared pool fairness/caps. | **PASS** |
 | `NoLeakedBudgetHold` | No terminal request leaves an unrefunded/unsettled `_BudgetReservation` handle behind. | Pool budget silently leaks on aborted/fenced attempts. | **PASS** |

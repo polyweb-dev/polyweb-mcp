@@ -15,17 +15,30 @@ import asyncio
 import hashlib
 from collections.abc import Callable, Coroutine, Sequence
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol, cast
 from uuid import UUID
 
+from pydantic import SecretStr
+
 from polyweb.adapters.base import ProviderAdapter
+from polyweb.adapters.registry import adapter_factory
 from polyweb.configuration.provider_config import ProviderConfig
+from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
+from polyweb.infrastructure.observability import ObservabilityRuntime, _payload_capture_allowed
 from polyweb.infrastructure.resilience import ProviderOperationError
+from polyweb.infrastructure.trace_payloads import (
+    _annotate_root,
+    _operation_name,
+)
 from polyweb.models.contracts import (
     FetchRequest,
+    FetchResponse,
     ProviderHealth,
     ProviderTraceItem,
+    QuotaSnapshot,
     RoutingMode,
     SearchRequest,
     SearchResponse,
@@ -34,15 +47,33 @@ from polyweb.models.contracts import (
 from polyweb.models.credentials import CredentialOperation
 from polyweb.models.execution_failures import (
     ExecutionBindingMissing,
+    ExecutionError,
     ExecutionNotPermitted,
+    ExecutionQueueExpired,
     missing_pool_detail,
     unusable_credential_detail,
 )
-from polyweb.models.projects import ProjectContext
+from polyweb.models.observability import TraceAttribute, TraceSpanName
+from polyweb.models.projects import (
+    CredentialInstanceRead,
+    PermissionAction,
+    ProjectContext,
+    ProjectStatus,
+)
+from polyweb.models.provider_limits import LimitDeniedError, SyncResult
+from polyweb.models.schema_enums import PoolStatus
 from polyweb.persistence.bindings import StoredBinding
+from polyweb.persistence.fast_reads import FastLegSnapshot
 from polyweb.persistence.pools import StoredAllocation, StoredPool
+from polyweb.services.authorization import ScopedAuthorizationService
 from polyweb.services.credentials import ResolvedCredential
-from polyweb.services.execution_capacity import _AllocationScope
+from polyweb.services.execution_authority import AdmissionReservation
+from polyweb.services.execution_capacity import (
+    _allocation_scope,
+    _AllocationScope,
+    _PoolPlacement,
+)
+from polyweb.services.execution_scope import execution_attribution
 from polyweb.services.monitoring import _terminal_quota_402
 
 
@@ -57,6 +88,7 @@ class _LegResolver(Protocol):
         *,
         project_max_concurrency: int | None,
         expected_generation: int,
+        prefetched_leg: FastLegSnapshot | None = None,
     ) -> _Leg | None: ...
 
     def _leg_allows(
@@ -104,6 +136,71 @@ def _operation_code(operation: UsageOperation) -> CredentialOperation:
     return CredentialOperation(operation.value)
 
 
+@dataclass
+class _AdmissionGate:
+    """Per-project admission order gate released when the queue admits work."""
+
+    lock: asyncio.Lock
+    started_at: float
+    released: bool = False
+    on_release: Callable[[], None] | None = None
+    admission_key: tuple[str, UUID, UUID] | None = None
+    payload_bytes: int | None = None
+
+    def release(self) -> None:
+        if not self.released:
+            self.released = True
+            if self.on_release is not None:
+                self.on_release()
+            self.lock.release()
+
+
+_ADMISSION_GATE: ContextVar[_AdmissionGate | None] = ContextVar(
+    "polyweb_admission_gate", default=None
+)
+_RETRY_NOT_BEFORE: ContextVar[float | None] = ContextVar("polyweb_retry_not_before", default=None)
+
+
+def _release_admission_reservation(reservation: AdmissionReservation | None) -> None:
+    """Release an optional authority admission reservation."""
+
+    if reservation is not None:
+        reservation.release()
+
+
+async def _acquire_admission_lock(
+    lock: asyncio.Lock,
+    timeout: float,
+    reservation: AdmissionReservation | None,
+) -> None:
+    """Acquire ``lock`` within ``timeout``, releasing ``reservation`` on failure."""
+
+    try:
+        await asyncio.wait_for(lock.acquire(), timeout=timeout)
+    except TimeoutError as error:
+        _release_admission_reservation(reservation)
+        raise ExecutionQueueExpired(
+            "the execution admission wait bound expired before dispatch"
+        ) from error
+    except BaseException:
+        _release_admission_reservation(reservation)
+        raise
+
+
+def _execute_action(operation: UsageOperation | CredentialOperation) -> PermissionAction:
+    """Return the project permission that authorizes one execution operation."""
+
+    if operation.value == UsageOperation.SEARCH.value:
+        return PermissionAction.SEARCH_EXECUTE
+    return PermissionAction.FETCH_EXECUTE
+
+
+def _sync_skipped(provider: str, now: datetime, reason: str) -> SyncResult:
+    """Return one skipped usage sync with a stable, user-mappable reason."""
+
+    return SyncResult(provider=provider, status="skipped", observed_at=now, reason=reason)
+
+
 def _config_fingerprint(config: ProviderConfig | None) -> str:
     """Return a stable identity of the transport-relevant provider config."""
 
@@ -126,6 +223,8 @@ class _Leg:
     #: Strictest project concurrency across every pool/operation allocation.
     project_max_concurrency: int | None = None
     allocation_scope: _AllocationScope | None = None
+    prefetched_quota: QuotaSnapshot | None = None
+    quota_prefetched: bool = False
 
     @property
     def adapter(self) -> ProviderAdapter:
@@ -160,6 +259,7 @@ class _Candidate:
     credential_generation: int
     config: ProviderConfig
     health: ProviderHealth | None
+    prefetched_leg: FastLegSnapshot | None = None
 
 
 class _LegChain:
@@ -212,6 +312,7 @@ class _LegChain:
                 _operation_code(self._operation),
                 project_max_concurrency=self._project_max_concurrency,
                 expected_generation=candidate.credential_generation,
+                prefetched_leg=candidate.prefetched_leg,
             )
             if leg is None:
                 continue
@@ -286,18 +387,21 @@ class _AdapterLease:
     using an obsolete adapter without closing one that is still in flight.
     """
 
-    __slots__ = ("_cache", "_entry", "_key", "_released", "adapter")
+    __slots__ = ("_cache", "_entry", "_key", "_released", "adapter", "prepared")
 
     def __init__(
         self,
         cache: CredentialAdapterCache,
         key: _AdapterKey,
         entry: _CacheEntry,
+        *,
+        prepared: bool = False,
     ) -> None:
         self._cache = cache
         self._key = key
         self._entry = entry
         self.adapter = entry.adapter
+        self.prepared = prepared
         self._released = False
 
     def release(self) -> None:
@@ -364,22 +468,39 @@ class CredentialAdapterCache:
         prepares a new adapter. A retired entry is never leased again.
         """
 
+        if not self._lock.locked():
+            entry = self._entries.get(key)
+            if (
+                entry is not None
+                and not entry.retired
+                and not entry.preparation_failed()
+                and (entry.ready is None or entry.ready.done())
+            ):
+                if self._order and self._order[-1] != key:
+                    with suppress(ValueError):
+                        self._order.remove(key)
+                    self._order.append(key)
+                entry.active += 1
+                return _AdapterLease(self, key, entry, prepared=False)
         async with self._lock:
             entry = self._entries.get(key)
             if entry is not None and entry.preparation_failed():
                 self._retire_entry(key, entry)
-            if entry is None or entry.retired:
+            created = entry is None or entry.retired
+            if created:
                 entry = _CacheEntry(builder())
                 if prepare is not None:
                     entry.ready = asyncio.get_running_loop().create_task(prepare(entry.adapter))
                 self._entries[key] = entry
+            assert entry is not None
             with suppress(ValueError):
                 self._order.remove(key)
             self._order.append(key)
             entry.active += 1
             self._trim_locked()
-            lease = _AdapterLease(self, key, entry)
             ready = entry.ready
+            prepared = created or (ready is not None and not ready.done())
+            lease = _AdapterLease(self, key, entry, prepared=prepared)
         if ready is not None and not ready.done():
             try:
                 await asyncio.shield(ready)
@@ -626,3 +747,249 @@ async def _collect_fanout_outcomes[T](tasks: list[asyncio.Task[T]]) -> list[T]:
             await asyncio.gather(*pending, return_exceptions=True)
         raise terminal
     return [outcomes_by_index[index] for index in range(len(tasks))]
+
+
+def _validate_fast_leg_context(
+    snap: FastLegSnapshot,
+    *,
+    authorization: ScopedAuthorizationService,
+    context: ProjectContext,
+    binding: StoredBinding,
+    operation: CredentialOperation,
+    action: Any,
+    expected_generation: int | None,
+) -> ProjectContext | None:
+    """Verify live actor authority and binding state from a fast leg snapshot."""
+
+    if expected_generation is None:
+        return context if snap.context is not None else None
+    live = snap.context
+    if (
+        live is None
+        or snap.project_status is not ProjectStatus.ACTIVE
+        or not authorization.decide_in_context(live, action=action).allowed
+        or execution_attribution(live) != execution_attribution(context)
+    ):
+        raise ExecutionNotPermitted("execution is no longer permitted")
+    current = snap.binding
+    if (
+        current is None
+        or current.credential_id != binding.credential_id
+        or current.version != binding.version
+        or operation not in current.enabled_operations
+    ):
+        raise ExecutionBindingMissing("the binding is no longer enabled and usable")
+    return live
+
+
+def _material_from_fast_leg(
+    snap: FastLegSnapshot,
+    *,
+    secret_store: EncryptedDbSecretStore,
+    providers: frozenset[str] | None,
+    expected_generation: int | None,
+    usable_selected: Callable[[CredentialInstanceRead, frozenset[str] | None, int | None], bool],
+) -> ResolvedCredential | None:
+    """Validate credential liveness and decrypt its secret slot from a fast snapshot."""
+
+    usable = snap.credential
+    if usable is None:
+        if expected_generation is not None:
+            raise ExecutionBindingMissing("the credential is no longer usable")
+        return None
+    if not usable_selected(usable, providers, expected_generation):
+        return None
+    if usable.auth_mode == "keyless":
+        plaintext: str | None = ""
+        token_gen: int | None = None
+    else:
+        if not snap.oauth_connected or snap.secret_slot_name is None:
+            return None
+        plaintext = secret_store.decrypt_slot_values(snap.secret_slot_name, snap.runtime_settings)
+        token_gen = snap.oauth_token_generation
+    if plaintext is None:
+        return None
+    return ResolvedCredential(
+        credential_id=usable.id,
+        provider_type=usable.provider_type,
+        generation=usable.generation,
+        permitted_operations=snap.permitted_operations,
+        secret=SecretStr(plaintext),
+        auth_mode=usable.auth_mode,
+        token_generation=token_gen,
+    )
+
+
+def _placement_from_fast_leg(snap: FastLegSnapshot) -> _PoolPlacement | None:
+    """Validate pool placement from a fast leg snapshot, failing closed on bad constraints."""
+
+    if snap.pool_link is None:
+        return _PoolPlacement()
+    pool = snap.pool
+    if pool is None or pool.status is not PoolStatus.ACTIVE:
+        return None
+    if not pool.constraints_valid:
+        raise ExecutionError("the upstream pool declares unreadable constraints")
+    allocation = snap.allocation
+    return _PoolPlacement(
+        pool=pool,
+        allocation=allocation,
+        allocation_scope=None if allocation is None else _allocation_scope(allocation),
+    )
+
+
+def _fast_usable_bindings(
+    bindings: Sequence[StoredBinding],
+    usable_credentials: dict[UUID, CredentialInstanceRead],
+    *,
+    code: CredentialOperation,
+    providers: frozenset[str] | None,
+) -> list[tuple[StoredBinding, str, UUID, int]]:
+    """Filter live bindings against usable credentials and registered adapter factories."""
+
+    return [
+        (binding, cred.provider_type, cred.id, cred.generation)
+        for binding in bindings
+        if code in binding.enabled_operations
+        and (cred := usable_credentials.get(binding.credential_id)) is not None
+        and (providers is None or cred.provider_type in providers)
+        and adapter_factory(cred.provider_type) is not None
+    ]
+
+
+async def _failover_leg(chain: _LegChain, error: Exception) -> _Leg | None:
+    """Return the next prefetched leg after one failed attempt, or ``None`` to re-raise.
+
+    A provider failure always fails over when a fallback leg exists. A local
+    denial fails over only for an exhausted vault-pool budget; any other
+    denial ends the chain without awaiting the prefetch.
+    """
+
+    if isinstance(error, LimitDeniedError) and "budget_exhausted" not in error.reasons:
+        return None
+    return await chain.following()
+
+
+def _annotate_results(
+    observable: ObservabilityRuntime,
+    request: SearchRequest | FetchRequest,
+    response: SearchResponse | FetchResponse,
+) -> None:
+    """Record the results span and project the response onto the root span."""
+
+    with observable.span(
+        TraceSpanName.RESULTS,
+        attributes={
+            TraceAttribute.OPERATION: _operation_name(request).value,
+            TraceAttribute.RESPONSE_RESULT_COUNT: (
+                len(response.results) if isinstance(response, SearchResponse) else 1
+            ),
+        },
+    ):
+        _annotate_root(observable, request, response)
+
+
+def _annotate_attempt_identity(
+    observability: ObservabilityRuntime,
+    request: SearchRequest | FetchRequest,
+    leg: _Leg,
+    operation: str,
+) -> None:
+    """Keep the request identity on a failed root span.
+
+    The success path projects the same fields from the response. A failure
+    never reaches that projection, so the Activity row would lose its title
+    and the Provider column would show a dash.
+    """
+
+    attributes: dict[str, object] = {
+        TraceAttribute.OPERATION: operation,
+        TraceAttribute.PROVIDER: leg.provider,
+    }
+    if isinstance(request, SearchRequest):
+        attributes[TraceAttribute.REQUEST_QUERY] = request.query
+    observability.annotate_root(attributes)
+
+
+def _provider_request_event(request: SearchRequest | FetchRequest) -> dict[str, Any]:
+    """Outbound provider input event: content yes, credentials/headers never."""
+
+    if isinstance(request, SearchRequest):
+        return {
+            "query": request.query,
+            "limit": request.limit,
+            "mode": request.mode,
+            "language": request.language,
+            "country_code": request.country_code,
+            "domains": list(request.domains),
+        }
+    return {
+        "url": str(request.url),
+        "max_chars": request.max_chars,
+        "pdf_pages": request.pdf_pages,
+        "json_extract": request.json_extract,
+        "enhanced": request.enhanced,
+    }
+
+
+def _provider_response_event(response: SearchResponse | FetchResponse) -> dict[str, Any]:
+    """Normalized provider response event (bounded; the root holds full output)."""
+
+    if isinstance(response, SearchResponse):
+        return {
+            "result_count": len(response.results),
+            "results": [
+                {
+                    "title": item.title,
+                    "url": str(item.url),
+                    "snippet": item.snippet,
+                    "source": item.source,
+                    "score": item.score,
+                }
+                for item in response.results
+            ],
+        }
+    document = response.document
+    return {
+        "result_count": 1,
+        "url": str(document.url),
+        "title": document.title,
+        "content_length": len(document.content),
+        "content_preview": document.content[:1000],
+        "content_truncated": len(document.content) > 1000,
+    }
+
+
+def _provider_request_event_for_span(request: SearchRequest | FetchRequest) -> dict[str, Any]:
+    """Skip content keys before building the event when payload capture is off."""
+
+    if _payload_capture_allowed():
+        return _provider_request_event(request)
+    if isinstance(request, SearchRequest):
+        return {
+            "limit": request.limit,
+            "mode": request.mode,
+            "language": request.language,
+            "country_code": request.country_code,
+        }
+    return {
+        "max_chars": request.max_chars,
+        "pdf_pages": request.pdf_pages,
+        "json_extract": request.json_extract,
+        "enhanced": request.enhanced,
+    }
+
+
+def _provider_response_event_for_span(response: SearchResponse | FetchResponse) -> dict[str, Any]:
+    """Skip serializing search result models when payload capture is off."""
+
+    if _payload_capture_allowed():
+        return _provider_response_event(response)
+    if isinstance(response, SearchResponse):
+        return {"result_count": len(response.results)}
+    content_length = len(response.document.content)
+    return {
+        "result_count": 1,
+        "content_length": content_length,
+        "content_truncated": content_length > 1000,
+    }

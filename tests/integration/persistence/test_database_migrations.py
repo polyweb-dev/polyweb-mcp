@@ -43,7 +43,8 @@ _POOL_BUDGET = "0005_pool_budget"
 _KEYLESS = "0006_keyless_credentials"
 _PROVIDER_BUDGET = "0007_provider_budget_period"
 _OWNED_KEYLESS = "0008_owned_keyless_credentials"
-_HEAD = "0009_usage_event_cost"
+_USAGE_COST = "0009_usage_event_cost"
+_HEAD = "0010_latency_indexes"
 _OLDER_REVISION = "0009_provider_credentials"
 _UNKNOWN_REVISION = "ffffffffffff_not_a_polyweb_revision"
 
@@ -244,12 +245,14 @@ def test_exactly_one_migration_revision_is_the_alpha_baseline() -> None:
         "0007_provider_budget_period.py",
         "0008_owned_keyless_credentials.py",
         "0009_usage_event_cost.py",
+        "0010_latency_indexes.py",
     ]
 
     script = ScriptDirectory.from_config(_config_for(Path("unused.db")))
     revisions = list(script.walk_revisions())
     assert [revision.revision for revision in revisions] == [
         _HEAD,
+        _USAGE_COST,
         _OWNED_KEYLESS,
         _PROVIDER_BUDGET,
         _KEYLESS,

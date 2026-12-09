@@ -223,9 +223,11 @@ class BraveAdapter(ProviderAdapter):
     def name(self) -> str:
         return _NAME
 
+    _CAPABILITIES = ProviderCapabilities(search=True, fetch=False, cost_estimate=True)
+
     @property
     def capabilities(self) -> ProviderCapabilities:
-        return ProviderCapabilities(search=True, fetch=False, cost_estimate=True)
+        return self._CAPABILITIES
 
     async def search(self, request: SearchRequest) -> SearchResponse:
         try:

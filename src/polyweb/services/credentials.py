@@ -222,6 +222,11 @@ class CredentialService:
         self._authorization = ScopedAuthorizationService(repository, account_id=account_id)
         self._max_write_attempts = max(1, max_write_attempts)
 
+    def require_rollout_management(self) -> None:
+        """Enforce the configured projects rollout gate for execution resolution."""
+
+        self._rollout.require_management()
+
     # ------------------------------------------------------------------
     # System-scope surface (system.credentials.manage)
     # ------------------------------------------------------------------

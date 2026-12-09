@@ -80,6 +80,7 @@ from polyweb.persistence.timestamps import stored_timestamp
 
 if TYPE_CHECKING:
     from polyweb.persistence.limit_repository import LimitRepository
+    from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 
 _DECIMAL_METADATA_TAG = "__polyweb_decimal__"
 
@@ -419,6 +420,13 @@ class ProviderHealthRow(Base):
         ),
         Index("provider_health_provider_checked_at", "provider", "checked_at"),
         Index("provider_health_credential_checked_at", "credential_id", "checked_at"),
+        Index(
+            "provider_health_provider_cred_checked",
+            "provider",
+            "credential_id",
+            "checked_at",
+            "id",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, nullable=True)
@@ -864,6 +872,7 @@ class SQLiteRepository:
         """
 
         from polyweb.persistence.schema import load_all_rows
+        from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 
         load_all_rows()
         configure_sqlite_engine(engine)
@@ -871,7 +880,19 @@ class SQLiteRepository:
         self._session_factory = session_factory or async_sessionmaker(
             engine, expire_on_commit=False
         )
+        database = engine.url.database
+        self._fast: SQLiteFastExecutor | None = (
+            SQLiteFastExecutor(Path(database))
+            if session_factory is None and database and database != ":memory:"
+            else None
+        )
         self._limits: LimitRepository | None = None
+
+    @property
+    def fast(self) -> "SQLiteFastExecutor | None":
+        """Return the single-hop SQLite executor for file-backed repositories."""
+
+        return self._fast
 
     @property
     def limits(self) -> "LimitRepository":
@@ -884,7 +905,7 @@ class SQLiteRepository:
         from polyweb.persistence.limit_repository import LimitRepository
 
         if self._limits is None:
-            self._limits = LimitRepository(self._session_factory)
+            self._limits = LimitRepository(self._session_factory, fast=self._fast)
         return self._limits
 
     @classmethod
@@ -896,7 +917,9 @@ class SQLiteRepository:
             upgrade_database, database_path, auto_upgrade=db_auto_upgrade_enabled()
         )
         engine = create_async_engine(
-            URL.create(drivername="sqlite+aiosqlite", database=str(database_path))
+            URL.create(drivername="sqlite+aiosqlite", database=str(database_path)),
+            pool_size=20,
+            max_overflow=30,
         )
         return cls(engine)
 
@@ -927,6 +950,8 @@ class SQLiteRepository:
         database = self._engine.url.database
         if database is not None:
             close_trace_exporters(Path(database))
+        if self._fast is not None:
+            self._fast.close()
         await self._engine.dispose()
 
     @property
