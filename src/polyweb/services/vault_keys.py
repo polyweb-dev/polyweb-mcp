@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from uuid import UUID
 
 import httpx
@@ -92,6 +93,74 @@ async def _after_key_change(session: AsyncSession, project_ids: set[UUID]) -> No
 
     for project_id in sorted(project_ids):
         await materialize_pools(session, project_id=project_id)
+
+
+@dataclass(frozen=True)
+class ResolvedVaultKeyUpdate:
+    """Validated field changes for one ``VaultKeyService.update`` write."""
+
+    update_capacity: bool
+    capacity_rate: int | None
+    capacity_rate_window_seconds: int | None
+    label: str | None
+    overcommit: bool
+    contention_mode: str
+
+
+def resolve_vault_key_update(
+    key: StoredVaultCredential, body: VaultKeyUpdate
+) -> ResolvedVaultKeyUpdate:
+    """Validate and merge a partial ``VaultKeyUpdate`` onto ``key``."""
+
+    if body.label is not None:
+        try:
+            CredentialCreate._validate_label(body.label)
+        except ValueError as error:
+            raise ResourceInvalid("INVALID_LABEL", "invalid credential label") from error
+    if body.capacity is not None:
+        capacity_rate = body.capacity.limit
+        capacity_rate_window_seconds = body.capacity.window_seconds
+    else:
+        capacity_rate = None
+        capacity_rate_window_seconds = None
+    return ResolvedVaultKeyUpdate(
+        update_capacity="capacity" in body.model_fields_set,
+        capacity_rate=capacity_rate,
+        capacity_rate_window_seconds=capacity_rate_window_seconds,
+        label=body.label,
+        overcommit=key.overcommit if body.overcommit is None else body.overcommit,
+        contention_mode=body.contention_mode or key.contention_mode,
+    )
+
+
+async def _apply_capacity_update(
+    session: AsyncSession,
+    actor_id: UUID,
+    key_id: UUID,
+    resolved: ResolvedVaultKeyUpdate,
+) -> None:
+    if not resolved.update_capacity:
+        return
+    row = await session.get(ProviderCredentialRow, str(key_id))
+    assert row is not None
+    await CredentialRepository(session).update_capacity(
+        actor_id,
+        key_id,
+        rate=resolved.capacity_rate,
+        rate_window_seconds=resolved.capacity_rate_window_seconds,
+        budget_micros=row.capacity_budget_micros,
+        window=row.capacity_budget_window,
+    )
+
+
+async def _apply_label_update(session: AsyncSession, key_id: UUID, label: str | None) -> None:
+    if label is None:
+        return
+    await session.execute(
+        update(ProviderCredentialRow)
+        .where(ProviderCredentialRow.id == str(key_id))
+        .values(label=label)
+    )
 
 
 async def create_vault_key_in_session(
@@ -219,34 +288,14 @@ class VaultKeyService:
     ) -> VaultKeyDetails:
         async def operation(session: AsyncSession) -> VaultKeyDetails:
             key = await _owned(session, actor.id, key_id)
-            if "capacity" in body.model_fields_set:
-                row = await session.get(ProviderCredentialRow, str(key_id))
-                assert row is not None
-                await CredentialRepository(session).update_capacity(
-                    actor.id,
-                    key_id,
-                    rate=None if body.capacity is None else body.capacity.limit,
-                    rate_window_seconds=(
-                        None if body.capacity is None else body.capacity.window_seconds
-                    ),
-                    budget_micros=row.capacity_budget_micros,
-                    window=row.capacity_budget_window,
-                )
-            if body.label is not None:
-                try:
-                    CredentialCreate._validate_label(body.label)
-                except ValueError as error:
-                    raise ResourceInvalid("INVALID_LABEL", "invalid credential label") from error
-                await session.execute(
-                    update(ProviderCredentialRow)
-                    .where(ProviderCredentialRow.id == str(key_id))
-                    .values(label=body.label)
-                )
+            resolved = resolve_vault_key_update(key, body)
+            await _apply_capacity_update(session, actor.id, key_id, resolved)
+            await _apply_label_update(session, key_id, resolved.label)
             changed = await CredentialRepository(session).update_policy(
                 actor.id,
                 key_id,
-                overcommit=key.overcommit if body.overcommit is None else body.overcommit,
-                contention_mode=body.contention_mode or key.contention_mode,
+                overcommit=resolved.overcommit,
+                contention_mode=resolved.contention_mode,
             )
             assert changed is not None
             await self._audit(session, actor, key_id, "vault.key_updated")

@@ -18,6 +18,7 @@ allocation changes also append an event in the allocated project.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any, Final
 from uuid import UUID
@@ -37,6 +38,7 @@ from polyweb.models.providers import (
     PoolUpdate,
     RateConstraint,
 )
+from polyweb.models.schema_enums import PoolStatus, UpstreamScope
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.credentials import CredentialRepository
 from polyweb.persistence.pools import (
@@ -121,6 +123,45 @@ def _link_read(link: StoredPoolLink) -> PoolLinkRead:
 
 def _constraint_payload(constraints: Iterable[RateConstraint]) -> list[dict[str, Any]]:
     return [constraint.model_dump(mode="json") for constraint in constraints]
+
+
+@dataclass(frozen=True)
+class ResolvedPoolUpdate:
+    """Merged field values for one ``PoolService.update_pool`` write."""
+
+    upstream_scope: UpstreamScope
+    pool_key: str
+    label: str
+    constraints: list[RateConstraint]
+    max_concurrency: int | None
+    max_queued_requests: int | None
+    status: PoolStatus
+
+
+def _optional_update[T](
+    fields: set[str], name: str, value: T | None, current: T | None
+) -> T | None:
+    return value if name in fields else current
+
+
+def resolve_pool_update_fields(current: StoredPool, body: PoolUpdate) -> ResolvedPoolUpdate:
+    """Merge a partial ``PoolUpdate`` onto ``current``, keeping unset limits."""
+
+    fields = body.model_fields_set
+    constraints = body.constraints if body.constraints is not None else _stored_constraints(current)
+    return ResolvedPoolUpdate(
+        upstream_scope=body.upstream_scope or current.upstream_scope,
+        pool_key=body.pool_key or current.pool_key,
+        label=body.label or current.label,
+        constraints=constraints,
+        max_concurrency=_optional_update(
+            fields, "max_concurrency", body.max_concurrency, current.max_concurrency
+        ),
+        max_queued_requests=_optional_update(
+            fields, "max_queued_requests", body.max_queued_requests, current.max_queued_requests
+        ),
+        status=body.status or current.status,
+    )
 
 
 def _require_feasible(
@@ -232,30 +273,21 @@ class PoolService:
         async def operation(session: AsyncSession) -> PoolRead:
             await self._require(session, actor, PermissionAction.SYSTEM_POOLS_MANAGE)
             current = await self._pool(session, pool_id)
-            fields = body.model_fields_set
-            constraints = (
-                body.constraints if body.constraints is not None else _stored_constraints(current)
-            )
+            resolved = resolve_pool_update_fields(current, body)
             _require_feasible(
-                constraints,
+                resolved.constraints,
                 await PoolAllocationRepository(session).list_for_pool(pool_id=pool_id),
             )
             updated = await UpstreamPoolRepository(session).update_pool(
                 account_id=self._account_id,
                 pool_id=pool_id,
-                upstream_scope=body.upstream_scope or current.upstream_scope,
-                pool_key=body.pool_key or current.pool_key,
-                label=body.label or current.label,
-                constraints=_constraint_payload(constraints),
-                max_concurrency=(
-                    body.max_concurrency if "max_concurrency" in fields else current.max_concurrency
-                ),
-                max_queued_requests=(
-                    body.max_queued_requests
-                    if "max_queued_requests" in fields
-                    else current.max_queued_requests
-                ),
-                status=body.status or current.status,
+                upstream_scope=resolved.upstream_scope,
+                pool_key=resolved.pool_key,
+                label=resolved.label,
+                constraints=_constraint_payload(resolved.constraints),
+                max_concurrency=resolved.max_concurrency,
+                max_queued_requests=resolved.max_queued_requests,
+                status=resolved.status,
             )
             if updated is None:
                 raise ResourceNotFound("pool is not available")
@@ -596,4 +628,6 @@ __all__ = [
     "PROVIDER_TYPE_MISMATCH",
     "UNKNOWN_PROVIDER_TYPE",
     "PoolService",
+    "ResolvedPoolUpdate",
+    "resolve_pool_update_fields",
 ]
