@@ -27,6 +27,13 @@ pytest, the xdist workers, and CLI or server subprocesses that inherit the envir
 Settings live in `scripts/ci/coverage.toml`: branch coverage of the `polyweb` package,
 with repository-relative paths.
 
+The settings track greenlets as well as threads (`concurrency`). SQLAlchemy's async session
+switches greenlets on every `await`; without greenlet tracking coverage.py loses its frame
+stack there and marks later lines as not executed, which inflated CRAP for tested async
+code. Greenlet tracking is not exact either: on `tests/integration/routers/test_vault_pools_api.py`
+it recorded 171 more lines and 81 more branches than thread-only tracking, but 52 lines that
+thread-only tracking did record were missed. Both results repeat exactly run to run.
+
 Reports land in `coverage/backend/unit/` or `coverage/backend/integration/`. The whole
 `coverage/` tree is gitignored. The helper writes them after test failures too, and the
 integration time bound applies to pytest only, so a timeout still leaves reports.

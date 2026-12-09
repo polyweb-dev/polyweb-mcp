@@ -4,6 +4,12 @@
 
 [tool.coverage.run]
 branch = true
+# SQLAlchemy's async session runs each await through greenlet switches. With only
+# the default thread tracking, coverage.py loses the frame stack at those switches
+# and records lines after an await as not executed (tests/integration PATCH of
+# /vault/pools/{id} measured KeyPoolService.update at 0%). Tracking greenlets too
+# recovers most of them; see scripts/ci/README.md.
+concurrency = ["greenlet", "thread"]
 source_pkgs = ["polyweb"]
 # Store repository-relative paths so data from different CI workers, and from
 # developer checkouts, combine and map onto src/polyweb.
