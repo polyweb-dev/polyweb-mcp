@@ -258,6 +258,7 @@ class _CoalescedFlusher:
         try:
             if (
                 isinstance(self._runtime, OtelObservability)
+                and "force_flush" not in getattr(self._runtime, "__dict__", {})
                 and type(self._runtime).force_flush is OtelObservability.force_flush
             ):
                 await self._runtime.aforce_flush(FLUSH_TIMEOUT_MILLIS)

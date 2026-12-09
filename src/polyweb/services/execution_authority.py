@@ -50,6 +50,7 @@ from polyweb.persistence.execution_authority import (
     ExecutionAuthorityRepository,
     renew_lease_sync,
 )
+from polyweb.persistence.sqlite_fast import is_unpatched_method
 from polyweb.persistence.storage import SQLiteRepository
 
 logger = logging.getLogger(__name__)
@@ -1418,6 +1419,7 @@ class ExecutionAuthority:
         try:
             if (
                 self._repository.fast is not None
+                and is_unpatched_method(self._repository, "session", SQLiteRepository)
                 and ExecutionAuthorityRepository.renew is _DEFAULT_REPO_RENEW
             ):
                 return await self._repository.fast.write_tx(

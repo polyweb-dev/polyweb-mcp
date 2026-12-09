@@ -890,8 +890,10 @@ class SQLiteRepository:
 
     @property
     def fast(self) -> "SQLiteFastExecutor | None":
-        """Return the single-hop SQLite executor for file-backed repositories."""
+        """Return the single-hop SQLite executor for open file-backed repositories."""
 
+        if self._fast is None or self._fast.is_closed:
+            return None
         return self._fast
 
     @property

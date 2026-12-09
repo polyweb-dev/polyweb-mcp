@@ -152,6 +152,7 @@ from polyweb.persistence.pools import (
     UpstreamPoolRepository,
 )
 from polyweb.persistence.projects import ProjectRepository
+from polyweb.persistence.sqlite_fast import is_unpatched_method
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.persistence.transactions import begin_read_snapshot
 from polyweb.services.aggregation import reciprocal_rank_fusion
@@ -942,8 +943,9 @@ class ExecutionService:
 
         return (
             self._repository.fast is not None
-            and type(self._repository).latest_health is SQLiteRepository.latest_health
-            and type(self._repository).latest_health_batch is SQLiteRepository.latest_health_batch
+            and is_unpatched_method(self._repository, "session", SQLiteRepository)
+            and is_unpatched_method(self._repository, "latest_health", SQLiteRepository)
+            and is_unpatched_method(self._repository, "latest_health_batch", SQLiteRepository)
         )
 
     def _can_fast_read_leg(self) -> bool:
@@ -951,7 +953,8 @@ class ExecutionService:
 
         return (
             self._repository.fast is not None
-            and type(self._secret_store).get_in_session is EncryptedDbSecretStore.get_in_session
+            and is_unpatched_method(self._repository, "session", SQLiteRepository)
+            and is_unpatched_method(self._secret_store, "get_in_session", EncryptedDbSecretStore)
         )
 
     async def _resolve_binding_fast(
@@ -1019,9 +1022,8 @@ class ExecutionService:
         except ProviderConfigError as error:
             raise ExecutionError(str(error)) from error
         lease = await self._lease_adapter(credential, config)
-        quota_fast = (
-            not lease.prepared
-            and type(self._repository).latest_quota is SQLiteRepository.latest_quota
+        quota_fast = not lease.prepared and is_unpatched_method(
+            self._repository, "latest_quota", SQLiteRepository
         )
         prefetched_quota = (
             normalize_degenerate_quota(snap.quota)
@@ -1873,7 +1875,11 @@ class ExecutionService:
             self._repository, snap.runtime_settings.get("routing")
         )
         usable = _fast_usable_bindings(
-            snap.bindings, snap.usable_credentials, code=code, providers=providers
+            snap.bindings,
+            snap.usable_credentials,
+            code=code,
+            providers=providers,
+            adapter_lookup=adapter_factory,
         )
         project_order = effective_order_from_snapshot(
             snap.order_overrides,
@@ -2118,9 +2124,8 @@ class ExecutionService:
         trace_id: str | None,
     ) -> None:
         fast = self._repository.fast
-        if (
-            fast is not None
-            and type(self._repository).record_usage is SQLiteRepository.record_usage
+        if fast is not None and is_unpatched_method(
+            self._repository, "record_usage", SQLiteRepository
         ):
             spec = UsageWriteSpec(
                 event=event, attribution=attribution, trace_id=trace_id, binding=None, cost=None
@@ -2364,7 +2369,7 @@ class ExecutionService:
                 pre_send=require_deadline,
                 fast_resolve_dispatch=(
                     self._authority is None
-                    or type(self._authority).resolve_dispatch is ExecutionAuthority.resolve_dispatch
+                    or is_unpatched_method(self._authority, "resolve_dispatch", ExecutionAuthority)
                 ),
             )
             # A request-triggered observer runs only after a dispatched,

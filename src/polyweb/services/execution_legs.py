@@ -24,7 +24,6 @@ from uuid import UUID
 from pydantic import SecretStr
 
 from polyweb.adapters.base import ProviderAdapter
-from polyweb.adapters.registry import adapter_factory
 from polyweb.configuration.provider_config import ProviderConfig
 from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
 from polyweb.infrastructure.observability import ObservabilityRuntime, _payload_capture_allowed
@@ -844,6 +843,7 @@ def _fast_usable_bindings(
     *,
     code: CredentialOperation,
     providers: frozenset[str] | None,
+    adapter_lookup: Callable[[str], Any],
 ) -> list[tuple[StoredBinding, str, UUID, int]]:
     """Filter live bindings against usable credentials and registered adapter factories."""
 
@@ -853,7 +853,7 @@ def _fast_usable_bindings(
         if code in binding.enabled_operations
         and (cred := usable_credentials.get(binding.credential_id)) is not None
         and (providers is None or cred.provider_type in providers)
-        and adapter_factory(cred.provider_type) is not None
+        and adapter_lookup(cred.provider_type) is not None
     ]
 
 

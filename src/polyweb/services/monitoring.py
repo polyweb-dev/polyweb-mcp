@@ -77,6 +77,8 @@ from polyweb.persistence.fast_capacity import (
     UsageWriteSpec,
     settle_success_sync,
 )
+from polyweb.persistence.limit_repository import LimitRepository
+from polyweb.persistence.sqlite_fast import is_unpatched_method
 from polyweb.persistence.storage import LegacyUsageTotal, SQLiteRepository, UsageTotal
 from polyweb.services.authorization import ScopedAuthorizationService
 from polyweb.services.control_access import require_project_permission, run_control_read
@@ -1096,16 +1098,19 @@ def _can_fast_settle_success(
     send = charger._sends[0]
     if send.finalized or send.resolved or send.outcome != "success":
         return False
-    if (
-        type(repository).record_usage is not SQLiteRepository.record_usage
-        or type(repository).record_health is not SQLiteRepository.record_health
-        or type(repository).record_quota is not SQLiteRepository.record_quota
+    if not (
+        is_unpatched_method(repository, "session", SQLiteRepository)
+        and is_unpatched_method(repository, "record_usage", SQLiteRepository)
+        and is_unpatched_method(repository, "record_health", SQLiteRepository)
+        and is_unpatched_method(repository, "record_quota", SQLiteRepository)
+        and is_unpatched_method(repository.limits, "finalize", LimitRepository)
+        and is_unpatched_method(repository.limits, "settle_strict", LimitRepository)
     ):
         return False
     if limits is not None:
         from polyweb.services.provider_limits import ProviderLimitsService
 
-        if type(limits).record_success is not ProviderLimitsService.record_success:
+        if not is_unpatched_method(limits, "record_success", ProviderLimitsService):
             return False
     return True
 

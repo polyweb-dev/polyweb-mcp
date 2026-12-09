@@ -200,8 +200,10 @@ class LimitRepository:
 
     @property
     def fast(self) -> SQLiteFastExecutor | None:
-        """Return the single-hop SQLite executor when bound to a standard repository."""
+        """Return the single-hop SQLite executor when bound to an open standard repository."""
 
+        if self._fast is None or self._fast.is_closed:
+            return None
         return self._fast
 
     @asynccontextmanager
@@ -329,14 +331,14 @@ class LimitRepository:
         if session is not None:
             row = await session.get(NativePoolRow, pool_id)
             return _pool_from_row(row) if row is not None else None
-        if self._fast is not None:
+        if self.fast is not None:
             return await self._get_pool_fast(pool_id)
         async with self._session_factory() as own_session:
             row = await own_session.get(NativePoolRow, pool_id)
         return _pool_from_row(row) if row is not None else None
 
     async def _get_pool_fast(self, pool_id: str) -> NativePool | None:
-        fast = self._fast
+        fast = self.fast
         if fast is None:
             return None
 
@@ -377,7 +379,7 @@ class LimitRepository:
     async def ensure_pool(self, pool: NativePool) -> NativePool:
         """Create a declared pool row without touching a stored balance."""
 
-        if self._fast is not None:
+        if self.fast is not None:
             existing_fast = await self._get_pool_fast(pool.pool_id)
             if existing_fast is not None:
                 return existing_fast
@@ -1425,7 +1427,7 @@ class LimitRepository:
 
         now = _timestamp(claim.now)
         expiry = _timestamp(claim.now + timedelta(seconds=claim.lease_seconds))
-        if self._fast is not None and claim.pool_id is not None:
+        if self.fast is not None and claim.pool_id is not None:
             return await self._claim_sync_fast(claim, now=now, expiry=expiry)
         if claim.pool_id is not None:
             statement = (
@@ -1479,7 +1481,7 @@ class LimitRepository:
     async def _claim_sync_fast(self, claim: SyncClaim, *, now: str, expiry: str) -> bool:
         """Skip write locks when a scoped pool lease is still active or not due."""
 
-        fast = self._fast
+        fast = self.fast
         pool_id = claim.pool_id
         if fast is None or pool_id is None:
             return False

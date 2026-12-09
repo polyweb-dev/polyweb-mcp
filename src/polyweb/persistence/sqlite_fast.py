@@ -302,6 +302,12 @@ class SQLiteFastExecutor:
 
         return self._path
 
+    @property
+    def is_closed(self) -> bool:
+        """Return whether :meth:`close` has already released this executor."""
+
+        return self._closed
+
     def _ensure_readers(self) -> None:
         if self._readers:
             return
@@ -521,4 +527,12 @@ class SQLiteFastExecutor:
         )
 
 
-__all__ = ["SQLiteFastExecutor"]
+def is_unpatched_method(obj: Any, attr: str, expected_cls: type[Any]) -> bool:
+    """Return True when ``obj.<attr>`` is the unpatched method on ``expected_cls``."""
+
+    return attr not in getattr(obj, "__dict__", {}) and getattr(type(obj), attr, None) is getattr(
+        expected_cls, attr
+    )
+
+
+__all__ = ["SQLiteFastExecutor", "active_fast_executor", "is_unpatched_method"]

@@ -56,6 +56,8 @@ from polyweb.persistence.limit_strict import (
     StrictReservation,
 )
 from polyweb.persistence.pools import StoredAllocation, StoredPool
+from polyweb.persistence.sqlite_fast import is_unpatched_method
+from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services.execution_authority import DispatchGrant, ExecutionAuthority
 from polyweb.services.monitoring import add_queue_wait
 from polyweb.services.pool_budget import actual_price, failure_price, price_micros, request_price
@@ -456,22 +458,27 @@ def _raise_pre_dispatch_rejection(
 def can_fast_dispatch(seam: Any) -> bool:
     """Return whether single-hop atomic pre-dispatch can run without bypassing spies."""
 
+    repo = seam._service._repository
+    repo_limits = seam._repository_limits
     return (
-        seam._service._repository.fast is not None
-        and seam._repository_limits.fast is not None
-        and type(seam._service._secret_store).get_in_session
-        is EncryptedDbSecretStore.get_in_session
-        and type(seam._repository_limits).reserve_attempt is LimitRepository.reserve_attempt
+        repo.fast is not None
+        and repo_limits.fast is not None
+        and is_unpatched_method(repo, "session", SQLiteRepository)
+        and is_unpatched_method(
+            seam._service._secret_store, "get_in_session", EncryptedDbSecretStore
+        )
+        and is_unpatched_method(repo_limits, "reserve_attempt", LimitRepository)
+        and is_unpatched_method(repo_limits, "reserve_strict", LimitRepository)
         and (
             not seam._supports_native
             or (
                 seam._limits is not None
-                and type(seam._limits).admit_attempt is ProviderLimitsService.admit_attempt
+                and is_unpatched_method(seam._limits, "admit_attempt", ProviderLimitsService)
             )
         )
         and (
             seam._authority is None
-            or type(seam._authority).record_dispatch is ExecutionAuthority.record_dispatch
+            or is_unpatched_method(seam._authority, "record_dispatch", ExecutionAuthority)
         )
     )
 
