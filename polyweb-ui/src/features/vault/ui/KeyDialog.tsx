@@ -61,6 +61,101 @@ function offersAuthChoice(mode: Mode, provider: string): boolean {
 const TITLES: Record<Mode, string> = { add: "Add key", rotate: "Rotate key", settings: "Edit key" }
 const ACTIONS: Record<Mode, string> = { add: "Add key", rotate: "Rotate key", settings: "Save settings" }
 
+function initialAuthMode(provider: string): string {
+  return credentialAuthModes(provider)[0]?.value ?? "api_key"
+}
+
+function buildKeyPolicy({ label, capacity, windowSeconds, overcommit, contention }: {
+  label: string
+  capacity: string
+  windowSeconds: number
+  overcommit: boolean
+  contention: "equal" | "ratio"
+}) {
+  return {
+    label: label.trim(),
+    capacity: capacity ? { limit: Number(capacity), window_seconds: windowSeconds } : null,
+    overcommit,
+    contention_mode: contention,
+  }
+}
+
+async function submitKeyChange({ mode, item, provider, auth, secret, policy }: {
+  mode: Mode
+  item?: VaultKey
+  provider: string
+  auth: string
+  secret: string
+  policy: ReturnType<typeof buildKeyPolicy>
+}) {
+  if (mode === "add") {
+    const keyless = !authModeNeedsSecret(auth)
+    await createVaultKey({ ...policy, provider_type: provider, auth_mode: auth, ...(keyless ? {} : { secret }) })
+    return
+  }
+  if (!item) return
+  if (mode === "settings") await updateVaultKey(item.id, policy)
+  else await rotateVaultKey(item.id, item.generation, secret)
+}
+
+function nextProviderSelection(value: string, current: { provider: string; label: string; auth: string }) {
+  const provider = credentialProviderTypes().find((type) => providerIdentity(type).id === value) ?? value
+  const label = current.label === `${providerTypeName(current.provider)} key` ? `${providerTypeName(provider)} key` : current.label
+  // Rebase the selection onto a supported mode; when unsupported
+  // modes overlap nothing, keep the previous choice untouched.
+  const modes = credentialAuthModes(provider)
+  const auth = modes.some((entry) => entry.value === current.auth) ? current.auth : (modes[0]?.value ?? current.auth)
+  return { provider, label, auth }
+}
+
+function dialogTitle(mode: Mode, provider: string) {
+  const title = TITLES[mode]
+  return mode === "add" ? title : <ProviderDialogTitle providerId={providerIdentity(provider).id} title={title} />
+}
+
+function renderProviderField(mode: Mode, provider: string, onSelect: (value: string) => void) {
+  if (mode !== "add") return null
+  return (
+    <Field id="vault-provider" label="Provider">
+      <ProviderSelect id="vault-provider" value={providerIdentity(provider).id}
+        options={credentialProviderTypes().map((type) => ({ value: providerIdentity(type).id, label: providerTypeName(type) }))}
+        onValueChange={onSelect} />
+    </Field>
+  )
+}
+
+function renderAdvancedFields({
+  mode, capacity, setCapacity, windowSeconds, setWindowSeconds,
+  overcommit, setOvercommit, contention, setContention, submitted,
+}: {
+  mode: Mode
+  capacity: string
+  setCapacity: (value: string) => void
+  windowSeconds: number
+  setWindowSeconds: (value: number) => void
+  overcommit: boolean
+  setOvercommit: (value: boolean) => void
+  contention: "equal" | "ratio"
+  setContention: (value: "equal" | "ratio") => void
+  submitted: boolean
+}) {
+  if (mode === "rotate") return null
+  return (
+    <AdvancedSection label="Advanced">
+      <NumericField id="key-limit" label="Key limit" min="1" value={capacity} onChange={setCapacity} error={submitted && invalidCapacity(capacity) ? "Enter a positive whole number" : undefined} hint="Enter the requests that the provider allows for this key, or leave empty if unknown" />
+      <Field id="key-window" label="Rate unit">
+        <Select id="key-window" value={String(windowSeconds)} onValueChange={(value) => setWindowSeconds(Number(value))}
+          options={[{ value: "1", label: "Per second" }, { value: "60", label: "Per minute" }, { value: "3600", label: "Per hour" }]} />
+      </Field>
+      <Switch checked={overcommit} onChange={setOvercommit} label="Overcommit" description="Pool limits can exceed the key limit. A busy pool can use idle capacity from other pools" />
+      <Field id="key-contention" label="When pools compete">
+        <Select id="key-contention" value={contention} onValueChange={(value) => setContention(value === "ratio" ? "ratio" : "equal")}
+          options={[{ value: "equal", label: "Equal split" }, { value: "ratio", label: "By pool size" }]} />
+      </Field>
+    </AdvancedSection>
+  )
+}
+
 export function KeyDialog({ mode, item, onClose, onSaved }: {
   mode: Mode
   item?: VaultKey
@@ -71,7 +166,7 @@ export function KeyDialog({ mode, item, onClose, onSaved }: {
   const initialCapacity = initialKeyCapacity(item)
   const [provider, setProvider] = useState(initial.provider)
   const [label, setLabel] = useState(initial.label)
-  const [auth, setAuth] = useState(() => credentialAuthModes(initial.provider)[0]?.value ?? "api_key")
+  const [auth, setAuth] = useState(() => initialAuthMode(initial.provider))
   const [secret, setSecret] = useState("")
   const [capacity, setCapacity] = useState(initialCapacity.capacity)
   const [windowSeconds, setWindowSeconds] = useState(initialCapacity.windowSeconds)
@@ -81,21 +176,23 @@ export function KeyDialog({ mode, item, onClose, onSaved }: {
   const [error, setError] = useState<string | null>(null)
   const [submitted, setSubmitted] = useState(false)
 
+  function selectProvider(value: string) {
+    const next = nextProviderSelection(value, { provider, label, auth })
+    setLabel(next.label)
+    setProvider(next.provider)
+    setAuth(next.auth)
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setSubmitted(true)
     const activeCapacity = capacityToSave(event.currentTarget, capacity, initialCapacity.capacity)
     if (invalidKeyValues({ mode, auth, label, capacity: activeCapacity, secret })) return
-    const policy = { label: label.trim(), capacity: activeCapacity ? { limit: Number(activeCapacity), window_seconds: windowSeconds } : null, overcommit, contention_mode: contention }
+    const policy = buildKeyPolicy({ label, capacity: activeCapacity, windowSeconds, overcommit, contention })
     setPending(true)
     setError(null)
     try {
-      if (mode === "add") {
-        const keyless = !authModeNeedsSecret(auth)
-        await createVaultKey({ ...policy, provider_type: provider, auth_mode: auth, ...(keyless ? {} : { secret }) })
-      }
-      else if (item && mode === "settings") await updateVaultKey(item.id, policy)
-      else if (item) await rotateVaultKey(item.id, item.generation, secret)
+      await submitKeyChange({ mode, item, provider, auth, secret, policy })
       onSaved()
     } catch (err) {
       setError(keySaveError(mode, err))
@@ -106,27 +203,11 @@ export function KeyDialog({ mode, item, onClose, onSaved }: {
     }
   }
 
-  const title = TITLES[mode]
-  const action = ACTIONS[mode]
   return (
-    <Modal isOpen onClose={onClose} title={mode === "add" ? title : <ProviderDialogTitle providerId={providerIdentity(provider).id} title={title} />} maxWidth="lg">
+    <Modal isOpen onClose={onClose} title={dialogTitle(mode, provider)} maxWidth="lg">
       <form noValidate onSubmit={(event) => void save(event)} className="space-y-4">
         {mode === "rotate" && <p>Enter the new API key. Each pool that uses this key switches to it at once</p>}
-        {mode === "add" && (
-          <Field id="vault-provider" label="Provider">
-            <ProviderSelect id="vault-provider" value={providerIdentity(provider).id}
-              options={credentialProviderTypes().map((type) => ({ value: providerIdentity(type).id, label: providerTypeName(type) }))}
-              onValueChange={(value) => {
-                const next = credentialProviderTypes().find((type) => providerIdentity(type).id === value) ?? value
-                setLabel((current) => current === `${providerTypeName(provider)} key` ? `${providerTypeName(next)} key` : current)
-                setProvider(next)
-                // Rebase the selection onto a supported mode; when unsupported
-                // modes overlap nothing, keep the previous choice untouched.
-                const modes = credentialAuthModes(next)
-                if (!modes.some((entry) => entry.value === auth)) setAuth(modes[0]?.value ?? auth)
-              }} />
-          </Field>
-        )}
+        {renderProviderField(mode, provider, selectProvider)}
         <KeyFormFields idPrefix="vault" label={label} setLabel={setLabel} secret={secret} setSecret={setSecret}
           submitted={submitted} showLabel={mode !== "rotate"} showSecret={needsSecret(mode, auth)}>
           {offersAuthChoice(mode, provider) && (
@@ -136,22 +217,12 @@ export function KeyDialog({ mode, item, onClose, onSaved }: {
             </Field>
           )}
         </KeyFormFields>
-        {mode !== "rotate" && (
-          <AdvancedSection label="Advanced">
-            <NumericField id="key-limit" label="Key limit" min="1" value={capacity} onChange={setCapacity} error={submitted && invalidCapacity(capacity) ? "Enter a positive whole number" : undefined} hint="Enter the requests that the provider allows for this key, or leave empty if unknown" />
-            <Field id="key-window" label="Rate unit">
-              <Select id="key-window" value={String(windowSeconds)} onValueChange={(value) => setWindowSeconds(Number(value))}
-                options={[{ value: "1", label: "Per second" }, { value: "60", label: "Per minute" }, { value: "3600", label: "Per hour" }]} />
-            </Field>
-            <Switch checked={overcommit} onChange={setOvercommit} label="Overcommit" description="Pool limits can exceed the key limit. A busy pool can use idle capacity from other pools" />
-            <Field id="key-contention" label="When pools compete">
-              <Select id="key-contention" value={contention} onValueChange={(value) => setContention(value === "ratio" ? "ratio" : "equal")}
-                options={[{ value: "equal", label: "Equal split" }, { value: "ratio", label: "By pool size" }]} />
-            </Field>
-          </AdvancedSection>
-        )}
+        {renderAdvancedFields({
+          mode, capacity, setCapacity, windowSeconds, setWindowSeconds,
+          overcommit, setOvercommit, contention, setContention, submitted,
+        })}
         {error && <p role="alert" className="fs-field-error">{error}</p>}
-        <FormActions><Button type="button" variant="outline" size="form" onClick={onClose}>Cancel</Button><Button type="submit" size="form" pending={pending}>{action}</Button></FormActions>
+        <FormActions><Button type="button" variant="outline" size="form" onClick={onClose}>Cancel</Button><Button type="submit" size="form" pending={pending}>{ACTIONS[mode]}</Button></FormActions>
       </form>
     </Modal>
   )

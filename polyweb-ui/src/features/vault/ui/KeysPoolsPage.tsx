@@ -45,9 +45,56 @@ function loadErrorView(error: unknown, onRetry: () => void) {
     : <div><p role="alert">The keys did not load. Try again.</p><Button size="form" variant="outline" onClick={onRetry}>Retry</Button></div>
 }
 
+type VaultResource = ReturnType<typeof useScopedResource<{ rows: VaultRow[]; projects: VaultProject[] }>>
+
+function vaultScopeKey(account: { id: string } | null | undefined): string {
+  return `vault:${account?.id ?? ""}`
+}
+
+function readyVaultData(resource: VaultResource): { rows: VaultRow[]; projects: VaultProject[] } {
+  return resource.status === "ready" ? resource.data : { rows: [], projects: [] }
+}
+
+function resolveToastMessage(dialog: Dialog | null, notice?: string): string | null {
+  if (notice !== undefined) return notice
+  return dialog ? successMessage(dialog) : null
+}
+
+async function runConfirmAction(
+  dialog: Extract<Dialog, { row: VaultRow }>,
+  projects: VaultProject[],
+): Promise<string | undefined> {
+  if ("pool" in dialog) {
+    if (dialog.type === "delete") await deleteKeyPool(dialog.pool.id)
+    else if (dialog.type === "unassign") await unassignKeyPool(dialog.pool.id)
+    return undefined
+  }
+  if (dialog.type === "delete") {
+    const result = await deleteVaultKey(dialog.row.key.id)
+    return deletedKeyMessage(result, dialog.row.pools, projects)
+  }
+  if (dialog.type === "disconnect") await disconnectVaultOAuth(dialog.row.key.id)
+  return undefined
+}
+
+function renderVaultContent({ resource, projects, onAdd, onKey, onPool }: {
+  resource: VaultResource
+  projects: VaultProject[]
+  onAdd: () => void
+  onKey: (type: KeyAction, row: VaultRow) => void
+  onPool: (type: PoolAction, row: VaultRow, pool: KeyPool) => void
+}) {
+  if (resource.status === "loading") return <p role="status">Wait while the keys load</p>
+  if (resource.status === "error") return loadErrorView(resource.error, () => void resource.reload())
+  if (resource.data.rows.length === 0) {
+    return <EmptyState title="No keys yet" description="Add a provider key, then create a pool to let a project use it" action={<Button size="form" onClick={onAdd}>Add key</Button>} />
+  }
+  return <KeysTable rows={resource.data.rows} projects={projects} onKey={onKey} onPool={onPool} />
+}
+
 export function KeysPoolsPage() {
   const { account } = useAuth()
-  const resource = useScopedResource({ scopeKey: `vault:${account?.id ?? ""}`, load: loadVault })
+  const resource = useScopedResource({ scopeKey: vaultScopeKey(account), load: loadVault })
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -55,34 +102,25 @@ export function KeysPoolsPage() {
   const reload = resource.reload
   const close = () => { setDialog(null); setError(null) }
   const saved = (notice?: string) => {
-    const message = notice ?? (dialog === null ? null : successMessage(dialog))
-    if (message !== null && message !== undefined) notifications?.showToast(message, "success")
+    const message = resolveToastMessage(dialog, notice)
+    if (message !== null) notifications?.showToast(message, "success")
     close()
     void reload()
   }
   const connected = useCallback(() => { void reload() }, [reload])
+  const { rows, projects } = readyVaultData(resource)
   async function confirm() {
-    if (!dialog || !("row" in dialog)) return
+    if (!dialog || !hasRow(dialog)) return
     setPending(true)
     setError(null)
     try {
-      if (dialog.type === "delete" && "pool" in dialog) await deleteKeyPool(dialog.pool.id)
-      else if (dialog.type === "delete") {
-        const result = await deleteVaultKey(dialog.row.key.id)
-        saved(deletedKeyMessage(result, dialog.row.pools, projects))
-        return
-      }
-      else if (dialog.type === "unassign" && "pool" in dialog) await unassignKeyPool(dialog.pool.id)
-      else if (dialog.type === "disconnect") await disconnectVaultOAuth(dialog.row.key.id)
-      saved()
+      saved(await runConfirmAction(dialog, projects))
     } catch {
       setError("The change did not save. Try again")
     } finally {
       setPending(false)
     }
   }
-  const projects = resource.status === "ready" ? resource.data.projects : []
-  const rows = resource.status === "ready" ? resource.data.rows : []
   return (
     <section className="flex flex-1 flex-col">
       <PageHeader
@@ -91,13 +129,13 @@ export function KeysPoolsPage() {
         actions={<><Button size="form" variant="outline" onClick={() => setDialog({ type: "keyless-defaults" })}>Create keyless defaults</Button><Button size="form" variant="outline" onClick={() => setDialog({ type: "bulk" })}>Bulk create pools</Button><Button size="form" onClick={() => setDialog({ type: "add" })}>Add key</Button></>}
       />
       <div>
-        {resource.status === "loading" && <p role="status">Wait while the keys load</p>}
-        {resource.status === "error" && loadErrorView(resource.error, () => void resource.reload())}
-        {resource.status === "ready" && (resource.data.rows.length === 0
-          ? <EmptyState title="No keys yet" description="Add a provider key, then create a pool to let a project use it" action={<Button size="form" onClick={() => setDialog({ type: "add" })}>Add key</Button>} />
-          : <KeysTable rows={resource.data.rows} projects={projects}
-              onKey={(type, row) => setDialog({ type, row })}
-              onPool={(type, row, pool) => setDialog({ type, row, pool })} />)}
+        {renderVaultContent({
+          resource,
+          projects,
+          onAdd: () => setDialog({ type: "add" }),
+          onKey: (type, row) => setDialog({ type, row }),
+          onPool: (type, row, pool) => setDialog({ type, row, pool }),
+        })}
       </div>
       {renderDialogs({ dialog, rows, projects, close, saved, connected, pending, error, confirm })}
     </section>

@@ -2,10 +2,30 @@ import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { KEYLESS_AUTH_LABEL } from "@/domains/providers"
+import type { VaultKey } from "@/domains/vault"
+import { ApiError } from "@/shared/api/http"
 import { KeyDialog } from "./KeyDialog"
 
-const api = vi.hoisted(() => ({ createVaultKey: vi.fn() }))
+const api = vi.hoisted(() => ({
+  createVaultKey: vi.fn(),
+  updateVaultKey: vi.fn(),
+  rotateVaultKey: vi.fn(),
+}))
 vi.mock("@/domains/vault", async (original) => ({ ...await original<typeof import("@/domains/vault")>(), ...api }))
+
+const existingKey: VaultKey = {
+  id: "k1",
+  provider_type: "tavily",
+  label: "Primary Tavily",
+  auth_mode: "api_key",
+  status: "active",
+  generation: 4,
+  created_at: "",
+  capacity: { limit: 100, window_seconds: 60 },
+  overcommit: true,
+  contention_mode: "equal",
+  pool_count: 1,
+}
 
 beforeEach(() => vi.resetAllMocks())
 
@@ -82,5 +102,79 @@ describe("KeyDialog", () => {
       expect(api.createVaultKey).toHaveBeenCalledTimes(1)
       expect(api.createVaultKey.mock.calls[0]?.[0]).not.toHaveProperty("secret")
     })
+  })
+
+  it("updates key settings including Advanced capacity and displays errors on failure", async () => {
+    api.updateVaultKey.mockRejectedValueOnce(new ApiError(409, "duplicate", null)).mockResolvedValueOnce(existingKey)
+    const user = userEvent.setup()
+    const onSaved = vi.fn()
+    render(<KeyDialog mode="settings" item={existingKey} onClose={vi.fn()} onSaved={onSaved} />)
+
+    expect(screen.getByRole("dialog", { name: "Edit key" })).toBeInTheDocument()
+    expect(screen.getByLabelText("Label")).toHaveValue("Primary Tavily")
+    expect(screen.queryByLabelText("API key")).not.toBeInTheDocument()
+
+    await user.clear(screen.getByLabelText("Label"))
+    await user.type(screen.getByLabelText("Label"), "Renamed Tavily")
+    await user.click(screen.getByRole("button", { name: "Advanced" }))
+    await user.clear(screen.getByLabelText("Key limit"))
+    await user.type(screen.getByLabelText("Key limit"), "240")
+    await user.click(screen.getByRole("combobox", { name: "Rate unit" }))
+    await user.click(await screen.findByRole("option", { name: "Per hour" }))
+    await user.click(screen.getByRole("switch", { name: "Overcommit" }))
+    await user.click(screen.getByRole("combobox", { name: "When pools compete" }))
+    await user.click(await screen.findByRole("option", { name: "By pool size" }))
+
+    await user.click(screen.getByRole("button", { name: "Save settings" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("The pool limits are more than the key limit. Turn on overcommit or lower the limit")
+    expect(onSaved).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole("button", { name: "Save settings" }))
+    await waitFor(() => expect(api.updateVaultKey).toHaveBeenLastCalledWith("k1", {
+      label: "Renamed Tavily",
+      capacity: { limit: 240, window_seconds: 3600 },
+      overcommit: false,
+      contention_mode: "ratio",
+    }))
+    expect(onSaved).toHaveBeenCalledTimes(1)
+  })
+
+  it("rotates a key secret with its generation and blocks an empty secret", async () => {
+    api.rotateVaultKey.mockResolvedValue(existingKey)
+    const user = userEvent.setup()
+    const onSaved = vi.fn()
+    render(<KeyDialog mode="rotate" item={existingKey} onClose={vi.fn()} onSaved={onSaved} />)
+
+    expect(screen.getByText(/Enter the new API key/)).toBeInTheDocument()
+    expect(screen.queryByLabelText("Label")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Advanced" })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "Rotate key" }))
+    expect(screen.getByLabelText("API key")).toHaveAttribute("aria-invalid", "true")
+    expect(api.rotateVaultKey).not.toHaveBeenCalled()
+
+    await user.type(screen.getByLabelText("API key"), "rotated-secret")
+    await user.click(screen.getByRole("button", { name: "Rotate key" }))
+    await waitFor(() => expect(api.rotateVaultKey).toHaveBeenCalledWith("k1", 4, "rotated-secret"))
+    expect(onSaved).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps a custom label and rebases unsupported auth modes when switching providers", async () => {
+    const user = userEvent.setup()
+    render(<KeyDialog mode="add" onClose={vi.fn()} onSaved={vi.fn()} />)
+
+    await user.click(screen.getByRole("combobox", { name: "Provider" }))
+    await user.click(await screen.findByRole("option", { name: "Keenable" }))
+    await user.click(screen.getByRole("combobox", { name: "Authentication" }))
+    await user.click(await screen.findByRole("option", { name: KEYLESS_AUTH_LABEL }))
+    expect(screen.queryByLabelText("API key")).not.toBeInTheDocument()
+
+    await user.clear(screen.getByLabelText("Label"))
+    await user.type(screen.getByLabelText("Label"), "Custom label")
+
+    await user.click(screen.getByRole("combobox", { name: "Provider" }))
+    await user.click(await screen.findByRole("option", { name: "Exa" }))
+    expect(screen.getByLabelText("Label")).toHaveValue("Custom label")
+    expect(screen.getByLabelText("API key")).toBeInTheDocument()
   })
 })

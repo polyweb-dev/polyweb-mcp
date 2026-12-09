@@ -14,6 +14,7 @@ configuration error instead of an invented charge.
 import contextlib
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from math import ceil
@@ -1840,6 +1841,53 @@ def _aggregate_pool(
     return pool
 
 
+@dataclass(frozen=True)
+class _PoolDetailFields:
+    """Pool-sourced fields projected into :class:`ProviderLimitDetail`."""
+
+    native_balance: Decimal | None = None
+    native_allowance: Decimal | None = None
+    actual_spend_usd: Decimal | None = None
+    reset_at: datetime | None = None
+    source: str = "catalog"
+    confidence: Confidence = Confidence.UNKNOWN
+    last_sync_at: datetime | None = None
+    stale: bool = False
+
+
+def _pool_detail_fields(pool: NativePool | None) -> _PoolDetailFields:
+    """Return observed pool fields, or catalog defaults when no pool exists."""
+
+    if pool is None:
+        return _PoolDetailFields()
+    return _PoolDetailFields(
+        native_balance=pool.remaining,
+        native_allowance=pool.allowance,
+        actual_spend_usd=pool.actual_spend_usd,
+        reset_at=pool.reset_at,
+        source=pool.source,
+        confidence=pool.confidence,
+        last_sync_at=pool.observed_at,
+        stale=bool(pool.stale),
+    )
+
+
+def _detail_rate_windows(
+    record: ProviderLimitRecord, rate_windows: list[RateWindow] | None
+) -> list[RateWindow]:
+    """Return measured rate windows when supplied, else static catalog windows."""
+
+    if rate_windows is not None:
+        return rate_windows
+    return list(record.rate.windows) if record.rate is not None else []
+
+
+def _tier_split_known(grants: CRDGrantsSummary | None, tiers: Sequence[TierBalance]) -> bool:
+    """Return whether operator grants or any tier reports a known balance split."""
+
+    return grants is not None or any(tier.native_remaining is not None for tier in tiers)
+
+
 def _detail(
     record: ProviderLimitRecord | None,
     pools: dict[str, NativePool],
@@ -1858,32 +1906,28 @@ def _detail(
 
     if record is None:
         return None
-    pool = pools.get(record.native_pool_id or "")
-    windows = (
-        rate_windows
-        if rate_windows is not None
-        else (list(record.rate.windows) if record.rate is not None else [])
-    )
+    pool = pools.get(record.native_pool_id) if record.native_pool_id else None
+    pool_fields = _pool_detail_fields(pool)
+    windows = _detail_rate_windows(record, rate_windows)
     return ProviderLimitDetail(
         plan_name=record.plan_name,
         native_unit=record.native_unit,
-        native_balance=pool.remaining if pool is not None else None,
-        native_allowance=pool.allowance if pool is not None else None,
+        native_balance=pool_fields.native_balance,
+        native_allowance=pool_fields.native_allowance,
         usd_per_call=record.budget.usd_per_call if record.budget is not None else None,
-        actual_spend_usd=pool.actual_spend_usd if pool is not None else None,
-        reset_at=pool.reset_at if pool is not None else None,
+        actual_spend_usd=pool_fields.actual_spend_usd,
+        reset_at=pool_fields.reset_at,
         reset_rule=_reset_rule_for(record, tiers),
         usage_url=record.usage_url,
-        source=pool.source if pool is not None else "catalog",
-        confidence=pool.confidence if pool is not None else Confidence.UNKNOWN,
-        last_sync_at=pool.observed_at if pool is not None else None,
-        stale=bool(pool.stale) if pool is not None else False,
+        source=pool_fields.source,
+        confidence=pool_fields.confidence,
+        last_sync_at=pool_fields.last_sync_at,
+        stale=pool_fields.stale,
         price_version=record.conversion_profile.price_version,
         crd_split_note=_split_note(record),
         rate_windows=windows,
         retry_after_seconds=_cooldown_seconds(windows, now) if now is not None else None,
-        tier_split_known=grants is not None
-        or any(tier.native_remaining is not None for tier in tiers),
+        tier_split_known=_tier_split_known(grants, tiers),
         aggregate_pool_id=record.native_pool_id,
     )
 

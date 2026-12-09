@@ -161,6 +161,7 @@ from polyweb.services.credentials import (
 )
 from polyweb.services.execution_authority import (
     DEFAULT_MAX_CONCURRENCY,
+    AdmissionReservation,
     DispatchGrant,
     ExecutionAuthority,
     QueuePolicy,
@@ -245,6 +246,32 @@ _ADMISSION_GATE: ContextVar[_AdmissionGate | None] = ContextVar(
     "polyweb_admission_gate", default=None
 )
 _RETRY_NOT_BEFORE: ContextVar[float | None] = ContextVar("polyweb_retry_not_before", default=None)
+
+
+def _release_admission_reservation(reservation: AdmissionReservation | None) -> None:
+    """Release an optional authority admission reservation."""
+
+    if reservation is not None:
+        reservation.release()
+
+
+async def _acquire_admission_lock(
+    lock: asyncio.Lock,
+    timeout: float,
+    reservation: AdmissionReservation | None,
+) -> None:
+    """Acquire ``lock`` within ``timeout``, releasing ``reservation`` on failure."""
+
+    try:
+        await asyncio.wait_for(lock.acquire(), timeout=timeout)
+    except TimeoutError as error:
+        _release_admission_reservation(reservation)
+        raise ExecutionQueueExpired(
+            "the execution admission wait bound expired before dispatch"
+        ) from error
+    except BaseException:
+        _release_admission_reservation(reservation)
+        raise
 
 
 def _execute_action(operation: UsageOperation | CredentialOperation) -> PermissionAction:
@@ -645,44 +672,54 @@ class ExecutionService:
         if lock is None:
             lock = asyncio.Lock()
             self._admission_locks[project_id] = lock
-        reservation = (
-            self._authority.reserve_admission(project_id=project_id, payload_bytes=payload_bytes)
-            if self._authority is not None and lock.locked()
-            else None
+        reservation = self._reserve_admission_wait(project_id, lock, payload_bytes)
+        gate = self._build_admission_gate(lock, reservation)
+        await _acquire_admission_lock(lock, self._admission_wait_timeout(deadline), reservation)
+        token = _ADMISSION_GATE.set(gate)
+        try:
+            return await operation()
+        finally:
+            _ADMISSION_GATE.reset(token)
+            _release_admission_reservation(reservation)
+            gate.release()
+
+    def _reserve_admission_wait(
+        self, project_id: UUID, lock: asyncio.Lock, payload_bytes: int
+    ) -> AdmissionReservation | None:
+        """Reserve authority admission budget when waiting behind a locked project gate."""
+
+        if self._authority is None or not lock.locked():
+            return None
+        return self._authority.reserve_admission(
+            project_id=project_id,
+            payload_bytes=payload_bytes,
         )
+
+    def _admission_wait_timeout(self, deadline: float) -> float:
+        """Return the bounded wait timeout for acquiring the project admission lock."""
+
         wait_seconds = (
             self._authority.default_max_wait_seconds
             if self._authority is not None
             else get_settings().execution_queue_max_wait_ms / 1000.0
         )
         remaining = self._remaining_before_deadline(deadline)
-        timeout = wait_seconds if remaining is None else max(0.0, min(wait_seconds, remaining))
-        gate = _AdmissionGate(
+        return wait_seconds if remaining is None else max(0.0, min(wait_seconds, remaining))
+
+    def _build_admission_gate(
+        self, lock: asyncio.Lock, reservation: AdmissionReservation | None
+    ) -> _AdmissionGate:
+        """Build the per-attempt admission gate carrying any waiter reservation."""
+
+        started_at = self._authority.now() if self._authority is not None else time.monotonic()
+        if reservation is None:
+            return _AdmissionGate(lock=lock, started_at=started_at)
+        return _AdmissionGate(
             lock=lock,
-            started_at=(self._authority.now() if self._authority is not None else time.monotonic()),
-            on_release=(None if reservation is None else reservation.release),
-            admission_key=(None if reservation is None else reservation.key),
+            started_at=started_at,
+            on_release=reservation.release,
+            admission_key=reservation.key,
         )
-        try:
-            await asyncio.wait_for(lock.acquire(), timeout=timeout)
-        except TimeoutError as error:
-            if reservation is not None:
-                reservation.release()
-            raise ExecutionQueueExpired(
-                "the execution admission wait bound expired before dispatch"
-            ) from error
-        except BaseException:
-            if reservation is not None:
-                reservation.release()
-            raise
-        token = _ADMISSION_GATE.set(gate)
-        try:
-            return await operation()
-        finally:
-            _ADMISSION_GATE.reset(token)
-            if reservation is not None:
-                reservation.release()
-            gate.release()
 
     def _logical_deadline(self, deadline: float | None) -> float:
         """Return one server-bounded deadline for the whole logical request."""
