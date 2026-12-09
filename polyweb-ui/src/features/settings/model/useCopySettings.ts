@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { applySettingsCopy, getProjectSettings, previewSettingsCopy } from "@/domains/settings"
-import type { CopyBinding, CopyMode, CopyPlan, CopyResult } from "@/domains/settings"
+import type { CopyBinding, CopyMode, CopyPlan, CopyRequest, CopyResult } from "@/domains/settings"
 import { isConflict, isForbidden } from "@/shared/api/conflict"
 
 export const COPY_CONFLICT = "Settings changed since the preview. Preview again"
@@ -62,6 +62,42 @@ function failure(error: unknown, fallback: string): string {
   return isForbidden(error) ? COPY_FORBIDDEN : fallback
 }
 
+/** A finished preview: its plan, or the message to show instead. */
+type PreviewOutcome = { plan: CopyPlan } | { error: string }
+
+async function previewOutcome(options: Parameters<typeof loadPreview>[0]): Promise<PreviewOutcome> {
+  try {
+    return { plan: await loadPreview(options) }
+  } catch (caught) {
+    return { error: failure(caught, COPY_PREVIEW_FAILED) }
+  }
+}
+
+/** The bindings a fresh preview starts with: selected and eligible. */
+function preselected(bindings: readonly CopyBinding[]): ReadonlySet<string> {
+  return new Set(bindings.filter((b) => b.selected && b.eligible).map((b) => b.bindingId))
+}
+
+/** `previous` with `bindingId` switched on or off. */
+function toggled(previous: ReadonlySet<string>, bindingId: string, on: boolean): ReadonlySet<string> {
+  const next = new Set(previous)
+  if (on) next.add(bindingId)
+  else next.delete(bindingId)
+  return next
+}
+
+/** Apply echoes the preview's revisions and the selected eligible binding versions. */
+function applyRequest(preview: CopyPlan, sourceId: string, selected: ReadonlySet<string>): CopyRequest {
+  return {
+    sourceProjectId: preview.sourceProjectId || sourceId,
+    mode: preview.mode,
+    sourceRevision: preview.sourceRevision,
+    targetRevision: preview.targetRevision,
+    systemRevision: preview.systemRevision,
+    bindingVersions: bindingVersions(preview.bindings.filter((b) => b.eligible), selected),
+  }
+}
+
 /**
  * Revision-bound copy into one target project.
  *
@@ -80,12 +116,13 @@ export function useCopySettings(targetProjectId: string): CopySettingsController
   const [preview, setPreview] = useState<CopyPlan | null>(null)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const controllerRef = useRef<AbortController | null>(null)
+  // Holds the running preview's controller; aborting a finished one is a no-op.
+  const controllerRef = useRef(new AbortController())
 
-  useEffect(() => () => controllerRef.current?.abort(), [])
+  useEffect(() => () => controllerRef.current.abort(), [])
 
   const resetChoices = () => {
-    controllerRef.current?.abort()
+    controllerRef.current.abort()
     setPending(false)
     setPreview(null)
     setChoices([])
@@ -104,38 +141,32 @@ export function useCopySettings(targetProjectId: string): CopySettingsController
   }
 
   const toggleBinding = (bindingId: string, on: boolean) => {
-    setSelected((previous) => {
-      const next = new Set(previous)
-      if (on) next.add(bindingId)
-      else next.delete(bindingId)
-      return next
-    })
+    setSelected((previous) => toggled(previous, bindingId, on))
   }
 
   const runPreview = async () => {
     if (sourceId === "") return
-    controllerRef.current?.abort()
+    controllerRef.current.abort()
     const controller = new AbortController()
     controllerRef.current = controller
     setPending(true)
     setError(null)
-    try {
-      const plan = await loadPreview({
-        targetProjectId,
-        sourceId,
-        mode,
-        versions: bindingVersions(choices, selected),
-        signal: controller.signal,
-      })
-      if (controller.signal.aborted) return
-      setPreview(plan)
-      setChoices(plan.bindings)
-      setSelected(new Set(plan.bindings.filter((b) => b.selected && b.eligible).map((b) => b.bindingId)))
-    } catch (caught) {
-      if (!controller.signal.aborted) setError(failure(caught, COPY_PREVIEW_FAILED))
-    } finally {
-      if (!controller.signal.aborted) setPending(false)
+    const outcome = await previewOutcome({
+      targetProjectId,
+      sourceId,
+      mode,
+      versions: bindingVersions(choices, selected),
+      signal: controller.signal,
+    })
+    if (controller.signal.aborted) return
+    setPending(false)
+    if ("error" in outcome) {
+      setError(outcome.error)
+      return
     }
+    setPreview(outcome.plan)
+    setChoices(outcome.plan.bindings)
+    setSelected(preselected(outcome.plan.bindings))
   }
 
   const apply = useCallback(async (): Promise<CopyResult | null> => {
@@ -143,14 +174,7 @@ export function useCopySettings(targetProjectId: string): CopySettingsController
     setPending(true)
     setError(null)
     try {
-      return await applySettingsCopy(targetProjectId, {
-        sourceProjectId: preview.sourceProjectId || sourceId,
-        mode: preview.mode,
-        sourceRevision: preview.sourceRevision,
-        targetRevision: preview.targetRevision,
-        systemRevision: preview.systemRevision,
-        bindingVersions: bindingVersions(preview.bindings.filter((b) => b.eligible), selected),
-      })
+      return await applySettingsCopy(targetProjectId, applyRequest(preview, sourceId, selected))
     } catch (caught) {
       if (isConflict(caught)) setPreview(null)
       setError(failure(caught, COPY_APPLY_FAILED))
