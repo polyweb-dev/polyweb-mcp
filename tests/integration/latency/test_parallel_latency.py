@@ -2,13 +2,14 @@
 
 Verifies that under realistic concurrent in-flight load (100 parallel requests
 across two projects, multiple API keys, and multiple providers with simulated
-upstream latency), Polyweb-added latency stays strictly under 50 ms at p95 with
+upstream latency), Polyweb-added latency stays strictly under 30 ms at p95 with
 100% HTTP 200 responses and zero leaked non-daemon threads on shutdown.
 """
 
 from __future__ import annotations
 
 import asyncio
+import gc
 import threading
 import time
 from pathlib import Path
@@ -43,7 +44,7 @@ _UPSTREAM_DELAY_SECONDS = 1.5
 _LAUNCH_STAGGER_SECONDS = 0.012
 _PARALLEL_REQUESTS = 100
 _MIN_PEAK_IN_FLIGHT = 80
-_ADDED_P95_BUDGET_MS = 50.0
+_ADDED_P95_BUDGET_MS = 30.0
 
 
 class _DelayedOfflineAdapter(OfflineAdapter):
@@ -67,7 +68,7 @@ class _DelayedOfflineAdapter(OfflineAdapter):
             self._tracker[0] -= 1
 
 
-async def test_parallel_multi_project_added_latency_under_50ms(
+async def test_parallel_multi_project_added_latency_under_30ms(
     tmp_path: Path, auth_secret: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     del auth_secret
@@ -125,9 +126,11 @@ async def test_parallel_multi_project_added_latency_under_50ms(
                 wall_ms = (time.perf_counter() - t0) * 1000.0
                 return resp.status_code, wall_ms, query
 
-            # Warm each (project, provider) adapter & authority lease once.
+            # Warm each (project, provider) adapter & authority lease once, then clear setup
+            # garbage from migrations/earlier tests in the same pytest process before measuring.
             warm = await asyncio.gather(*(_send(i) for i in range(len(_PROVIDERS) * 2)))
             assert all(code == 200 for code, _, _ in warm)
+            gc.collect()
             in_flight_tracker[1] = 0
             adapter_durations_ms.clear()
 

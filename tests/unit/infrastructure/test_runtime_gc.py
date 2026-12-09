@@ -6,23 +6,22 @@ import gc
 
 import pytest
 
+from polyweb.infrastructure import runtime_gc
 from polyweb.infrastructure.runtime_gc import freeze_startup_gc
 
 
-def test_freeze_startup_gc_freezes_once_unless_forced(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_freeze_startup_gc_freezes_once_even_with_boot_frozen_objects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     calls: list[str] = []
-    frozen = [0]
     enabled = [True]
 
+    monkeypatch.setattr(runtime_gc, "_FROZEN_ONCE", False)
     monkeypatch.setattr(gc, "isenabled", lambda: enabled[0])
-    monkeypatch.setattr(gc, "get_freeze_count", lambda: frozen[0])
+    # CPython 3.12 starts with hundreds of boot-frozen objects already in permanent gen.
+    monkeypatch.setattr(gc, "get_freeze_count", lambda: 375)
     monkeypatch.setattr(gc, "collect", lambda: calls.append("collect") or 0)
-
-    def _freeze() -> None:
-        calls.append("freeze")
-        frozen[0] += 100
-
-    monkeypatch.setattr(gc, "freeze", _freeze)
+    monkeypatch.setattr(gc, "freeze", lambda: calls.append("freeze"))
 
     assert freeze_startup_gc() is True
     assert calls == ["collect", "freeze"]
