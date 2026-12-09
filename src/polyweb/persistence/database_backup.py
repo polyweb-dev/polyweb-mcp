@@ -126,6 +126,23 @@ def _snapshot_sqlite_only(db_path: Path, target_db: Path) -> str:
     return _check_sqlite_backup(target_db, live_revision)
 
 
+def _copy_and_fsync(src: Path, dst: Path, *, mode: int | None = None) -> None:
+    """Copy ``src`` to ``dst`` atomically with optional mode and fsync before returning."""
+
+    with src.open("rb") as source:
+        if mode is not None and os.name != "nt":
+            fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+            with os.fdopen(fd, "wb") as target:
+                shutil.copyfileobj(source, target)
+                target.flush()
+                os.fsync(target.fileno())
+            return
+        with dst.open("wb") as target:
+            shutil.copyfileobj(source, target)
+            target.flush()
+            os.fsync(target.fileno())
+
+
 def _copy_optional_key_files(
     encryption_key_file: Path | None, dest_dir: Path
 ) -> tuple[str | None, str | None, str | None, str | None]:
@@ -135,13 +152,13 @@ def _copy_optional_key_files(
     if not key_src.is_file():
         raise DatabaseMigrationError(f"encryption key file does not exist: {key_src}")
     key_dst = dest_dir / BACKUP_KEY_FILENAME
-    shutil.copy2(key_src, key_dst)
+    _copy_and_fsync(key_src, key_dst, mode=0o600)
     key_sha = sha256_file(key_dst)
 
     salt_src = key_src.with_name(BACKUP_SALT_FILENAME)
     if salt_src.is_file():
         salt_dst = dest_dir / BACKUP_SALT_FILENAME
-        shutil.copy2(salt_src, salt_dst)
+        _copy_and_fsync(salt_src, salt_dst, mode=0o600)
         return BACKUP_KEY_FILENAME, key_sha, BACKUP_SALT_FILENAME, sha256_file(salt_dst)
     return BACKUP_KEY_FILENAME, key_sha, None, None
 
@@ -251,11 +268,11 @@ def verify_backup_checkpoint(
     return checkpoint
 
 
-def _stage_file(src: Path, dst: Path, label: str) -> Path:
+def _stage_file(src: Path, dst: Path, label: str, *, mode: int | None = None) -> Path:
     dst.parent.mkdir(parents=True, exist_ok=True)
     staged = dst.with_name(f".{dst.name}.restore-{uuid.uuid4().hex[:8]}")
     try:
-        shutil.copy2(src, staged)
+        _copy_and_fsync(src, staged, mode=mode)
     except OSError as error:
         staged.unlink(missing_ok=True)
         raise DatabaseMigrationError(f"failed to stage {label} for {dst}: {error}") from error
@@ -275,25 +292,40 @@ def _stage_optional_key_files(
         )
     key_dst = encryption_key_file.expanduser().resolve(strict=False)
     staged_key = (
-        _stage_file(_confined_file(directory, checkpoint.key_filename), key_dst, "key"),
+        _stage_file(
+            _confined_file(directory, checkpoint.key_filename),
+            key_dst,
+            "key",
+            mode=0o600,
+        ),
         key_dst,
     )
     if checkpoint.salt_filename is None:
         return staged_key, None
     salt_dst = key_dst.with_name(BACKUP_SALT_FILENAME)
-    staged_salt = (
-        _stage_file(_confined_file(directory, checkpoint.salt_filename), salt_dst, "salt"),
-        salt_dst,
-    )
+    try:
+        staged_salt = (
+            _stage_file(
+                _confined_file(directory, checkpoint.salt_filename),
+                salt_dst,
+                "salt",
+                mode=0o600,
+            ),
+            salt_dst,
+        )
+    except Exception:
+        staged_key[0].unlink(missing_ok=True)
+        raise
     return staged_key, staged_salt
 
 
 def _cleanup_staged_files(
-    staged_db: Path,
+    staged_db: Path | None,
     staged_key: tuple[Path, Path] | None,
     staged_salt: tuple[Path, Path] | None,
 ) -> None:
-    staged_db.unlink(missing_ok=True)
+    if staged_db is not None:
+        staged_db.unlink(missing_ok=True)
     for pair in (staged_key, staged_salt):
         if pair is not None:
             pair[0].unlink(missing_ok=True)
@@ -309,13 +341,17 @@ def _commit_staged_restore(
     _close_staging(staged_db)
     if sha256_file(staged_db) != expected_db_sha:
         raise DatabaseMigrationError("staged restore database SHA-256 mismatch")
-    _move_into_place(staged_db, target_db)
     _discard_target_side_files(target_db)
+    _move_into_place(staged_db, target_db)
     _apply_wal_mode(target_db)
+    dirs_to_sync: list[Path] = [target_db.parent]
     for pair in (staged_key, staged_salt):
         if pair is not None:
             os.replace(pair[0], pair[1])
-    _fsync_directory(target_db.parent)
+            if pair[1].parent not in dirs_to_sync:
+                dirs_to_sync.append(pair[1].parent)
+    for directory in dirs_to_sync:
+        _fsync_directory(directory)
 
 
 def restore_database_with_key(
@@ -339,13 +375,17 @@ def restore_database_with_key(
     target_db = absolute_database_path(database)
     target_db.parent.mkdir(parents=True, exist_ok=True)
 
-    staged_db = _stage_file(
-        _confined_file(directory, checkpoint.database_filename), target_db, "database"
-    )
-    staged_key, staged_salt = _stage_optional_key_files(directory, checkpoint, encryption_key_file)
-
     with _ALEMBIC_THREAD_LOCK, _migration_lock(target_db):
+        staged_db: Path | None = None
+        staged_key: tuple[Path, Path] | None = None
+        staged_salt: tuple[Path, Path] | None = None
         try:
+            staged_db = _stage_file(
+                _confined_file(directory, checkpoint.database_filename), target_db, "database"
+            )
+            staged_key, staged_salt = _stage_optional_key_files(
+                directory, checkpoint, encryption_key_file
+            )
             _commit_staged_restore(
                 staged_db, target_db, checkpoint.database_sha256, staged_key, staged_salt
             )

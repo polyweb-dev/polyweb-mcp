@@ -191,3 +191,70 @@ def test_polyweb_db_cli_backup_verify_rehearse_and_restore(
         == 0
     )
     assert database_status(db_path).current_revision == "0001_alpha_baseline"
+
+
+def test_restore_order_key_permissions_directory_fsyncs_and_no_staged_leaks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import stat
+
+    from polyweb.persistence import database_backup
+
+    live_dir = tmp_path / "live-db"
+    key_dir = tmp_path / "separate-keys"
+    backup_dir = tmp_path / "external-backup"
+    live_dir.mkdir(parents=True)
+    key_dir.mkdir(parents=True)
+
+    db_path = live_dir / "polyweb.db"
+    key_path = key_dir / ".secret_key"
+    salt_path = key_dir / ".secret_salt"
+    key_path.write_bytes(b"master-key-bytes-0123456789abcdef")
+    salt_path.write_bytes(b"salt-bytes-012345")
+    _seed_at_revision(db_path, "0001_alpha_baseline")
+
+    backup_database_with_key(db_path, backup_dir, encryption_key_file=key_path)
+
+    # Track call order, fsynced directories, and staged key modes
+    events: list[str] = []
+    synced_dirs: list[Path] = []
+    orig_discard = database_backup._discard_target_side_files
+    orig_move = database_backup._move_into_place
+    orig_fsync_dir = database_backup._fsync_directory
+
+    def _track_discard(path: Path) -> None:
+        events.append("discard")
+        orig_discard(path)
+
+    def _track_move(src: Path, dst: Path) -> None:
+        events.append("move")
+        orig_move(src, dst)
+
+    def _track_fsync(directory: Path) -> None:
+        synced_dirs.append(directory.resolve())
+        orig_fsync_dir(directory)
+
+    monkeypatch.setattr(database_backup, "_discard_target_side_files", _track_discard)
+    monkeypatch.setattr(database_backup, "_move_into_place", _track_move)
+    monkeypatch.setattr(database_backup, "_fsync_directory", _track_fsync)
+
+    restore_database_with_key(backup_dir, db_path, encryption_key_file=key_path)
+
+    assert events.index("discard") < events.index("move")
+    assert live_dir.resolve() in synced_dirs
+    assert key_dir.resolve() in synced_dirs
+    if os.name != "nt":
+        assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(salt_path.stat().st_mode) == 0o600
+
+    # Failure inside commit cleans up every staged file (no .restore-* leaks)
+    def _boom(_src: Path, _dst: Path) -> None:
+        raise OSError("disk error during replace")
+
+    monkeypatch.setattr(database_backup, "_move_into_place", _boom)
+    with pytest.raises(DatabaseMigrationError, match="failed to restore"):
+        restore_database_with_key(backup_dir, db_path, encryption_key_file=key_path)
+
+    assert not list(live_dir.glob("*.restore-*"))
+    assert not list(key_dir.glob("*.restore-*"))

@@ -56,10 +56,10 @@ jobs:
               CHANNEL="stable"
             fi
           else
-            BASE_VER="$(uv run python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")"
+            NEXT_PATCH="$(uv run python -c "import tomllib; from polyweb.services.release_planner import parse_semver; sv = parse_semver(tomllib.load(open('pyproject.toml','rb'))['project']['version']); print(f'{sv.major}.{sv.minor}.{sv.patch + 1}')")"
             DATE_STAMP="$(date -u +%Y%m%d)"
             CHANNEL="nightly"
-            VERSION="${BASE_VER%-*}-nightly.${DATE_STAMP}"
+            VERSION="${NEXT_PATCH}-nightly.${DATE_STAMP}"
             uv run python scripts/ci/check_version_sync.py
           fi
           ALEMBIC_HEAD="$(uv run python -c "from polyweb.persistence.database_migrations import migration_head; print(migration_head())")"
@@ -139,7 +139,7 @@ jobs:
         run: |
           set -euo pipefail
           WORK_DIR="$(mktemp -d)"
-          trap 'docker compose -p polyweb-smoke down -v || true; rm -rf "$WORK_DIR"' EXIT
+          trap 'docker compose -p polyweb-smoke -f compose.yaml -f "${WORK_DIR}/compose.smoke.yaml" down -v 2>/dev/null || docker compose -p polyweb-smoke down -v 2>/dev/null || true; rm -rf "$WORK_DIR"' EXIT
           uv run python -c "
           import sqlite3
           from pathlib import Path
@@ -156,9 +156,13 @@ jobs:
           cat > "${WORK_DIR}/compose.smoke.yaml" <<EOF
           services:
             api:
+              environment:
+                POLYWEB_AUTH_JWT_SECRET: \${POLYWEB_AUTH_JWT_SECRET}
               volumes:
                 - ${WORK_DIR}:/data
             mcp:
+              environment:
+                POLYWEB_AUTH_JWT_SECRET: \${POLYWEB_AUTH_JWT_SECRET}
               volumes:
                 - ${WORK_DIR}:/data
           EOF
@@ -171,7 +175,7 @@ jobs:
           MCP_READY="$(curl -fsS http://127.0.0.1:8000/health)"
           UI_INFO="$(curl -fsS http://127.0.0.1:3000/build-info.json)"
           python3 -c "
-          import json, os, sqlite3
+          import json, os
           api = json.loads('''${API_READY}''')
           mcp = json.loads('''${MCP_READY}''')
           ui = json.loads('''${UI_INFO}''')
@@ -181,11 +185,10 @@ jobs:
           assert mcp['version'] == os.environ['EXPECTED_VERSION'], mcp
           assert ui['version'] == os.environ['EXPECTED_VERSION'], ui
           assert ui['git_sha'] == os.environ['EXPECTED_SHA'], ui
-          with sqlite3.connect('${WORK_DIR}/polyweb.db') as conn:
-              row = conn.execute(\"SELECT value_json FROM runtime_settings WHERE key='smoke_sentinel'\").fetchone()
-              assert row == ('\"preserved\"',), row
-          print('All candidate digest identities, Alembic revision, and migrated sentinel row verified.')
           "
+          docker compose -p polyweb-smoke -f compose.yaml -f "${WORK_DIR}/compose.smoke.yaml" exec -T api \
+            uv run --no-sync python -c "import sqlite3; conn = sqlite3.connect('/data/polyweb.db'); row = conn.execute(\"SELECT value_json FROM runtime_settings WHERE key='smoke_sentinel'\").fetchone(); conn.close(); assert row == ('\"preserved\"',), row"
+          echo "All candidate digest identities, Alembic revision, and migrated sentinel row verified."
 
       - name: Generate and hybrid-sign cumulative release catalog (Ed25519 + ML-DSA-65)
         if: env.HAS_SIGNING_KEYS == 'true'
@@ -212,15 +215,17 @@ jobs:
           import json, re
           from datetime import UTC, datetime
           from pathlib import Path
+          from alembic.script import ScriptDirectory
           from polyweb.configuration.version import docs_urls_for_build, release_slug
           from polyweb.models.release import (
               ChannelIndex, ReleaseDocsLinks, ReleaseImages, ReleaseManifest,
               ReleaseVerification, UpgradeMetadata,
           )
+          from polyweb.persistence.database_migrations import _config
           ver = '${{ steps.meta.outputs.version }}'
           ch = '${{ steps.meta.outputs.channel }}'
           guide, notes = docs_urls_for_build(ver, ch)
-          min_source = ver
+          min_source = '0.1.0-beta.1' if ch == 'nightly' else ver
           req_stop = None
           notes_file = Path('polyweb-docs/src/content/docs/releases') / f'{release_slug(ver)}.md'
           if notes_file.is_file():
@@ -231,6 +236,10 @@ jobs:
               m_stop = re.search(r'(?im)\*\*Required previous stop:\*\*\s*\x60([^\x60]+)\x60', text)
               if m_stop and m_stop.group(1).strip().lower() != 'none':
                   req_stop = m_stop.group(1).strip()
+          verified_revs = sorted(
+              rev.revision
+              for rev in ScriptDirectory.from_config(_config(Path('unused.db'))).walk_revisions()
+          )
 
           manifest = ReleaseManifest(
               version=ver,
@@ -249,7 +258,7 @@ jobs:
               docs=ReleaseDocsLinks(guide_url=guide, release_notes_url=notes),
               verification=ReleaseVerification(
                   smoke_passed_at=datetime.now(UTC).isoformat(),
-                  verified_from_revisions=['0001_alpha_baseline'],
+                  verified_from_revisions=verified_revs,
               ),
           )
           Path('.tmp/release/release-manifest.json').write_text(

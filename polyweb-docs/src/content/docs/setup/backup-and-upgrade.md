@@ -83,11 +83,12 @@ Only reset if the database file is corrupted or has an unknown/unversioned schem
 
 ## Run behind a reverse proxy (Caddy)
 
-Put an HTTPS reverse proxy in front of the dashboard, API, and MCP servers when serving Polyweb beyond localhost, and route `/_updater/*` to `polyweb-updater` so update progress stays live while application containers restart:
+Put an HTTPS reverse proxy in front of the dashboard, API, and MCP servers when serving Polyweb beyond localhost, and route only `/_updater/jobs/*` to `polyweb-updater` (explicitly blocking `/_updater/internal/*`) so update progress stays live while application containers restart:
 
 ```text
 polyweb.example.com {
-    handle /_updater/* {
+    respond /_updater/internal/* 403
+    handle /_updater/jobs/* {
         reverse_proxy 127.0.0.1:8299
     }
     handle {

@@ -5,15 +5,19 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import logging
 import os
 import sys
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import cast
 from urllib.parse import urlparse
 
 import httpx
+from pydantic import ValidationError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
@@ -31,9 +35,12 @@ from polyweb.infrastructure.release_signing import (
 )
 from polyweb.infrastructure.updater_client import (
     HMAC_ACTOR_HEADER,
+    HMAC_NONCE_HEADER,
     HMAC_SIGNATURE_HEADER,
     HMAC_TIMESTAMP_HEADER,
+    ReplayCache,
     UpdaterClientError,
+    validate_hmac_secret,
     verify_updater_request,
 )
 from polyweb.models.release import (
@@ -53,6 +60,15 @@ from polyweb.services.release_updater import (
     UpdaterError,
 )
 
+logger = logging.getLogger(__name__)
+
+HMAC_SECRET_ENV_VAR = "POLYWEB_UPDATER_HMAC_SECRET"
+_LOCK_RETRY_DELAYS: tuple[float, ...] = (0.05, 0.1, 0.2, 0.4, 0.8, 1.5, 2.0)
+_PROGRESS_HEADERS: dict[str, str] = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+}
+
 
 def _render_progress_html(job: UpdateJobRecord) -> str:
     status_esc = html.escape(job.status)
@@ -60,11 +76,11 @@ def _render_progress_html(job: UpdateJobRecord) -> str:
     verified_esc = html.escape(job.last_verified_version)
     schema_esc = html.escape(job.last_verified_schema)
     err_block = (
-        f'<p style="color:#f87171"><strong>Error:</strong> {html.escape(job.error)}</p>'
+        f'<p class="error"><strong>Error:</strong> {html.escape(job.error)}</p>'
         if job.error
         else ""
     )
-    events_html = "".join(f"<li><code>{html.escape(line)}</code></li>" for line in job.events[-40:])
+    events_text = html.escape("\n".join(job.events[-40:]))
     refresh_meta = (
         '<meta http-equiv="refresh" content="3">'
         if job.status not in {"completed", "rolled_back", "failed", "halted_operator_required"}
@@ -72,10 +88,16 @@ def _render_progress_html(job: UpdateJobRecord) -> str:
     )
     return (
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
         f"{refresh_meta}<title>Polyweb Update {html.escape(job.job_id)}</title>"
-        "<style>body{font-family:system-ui,sans-serif;background:#0b0f17;color:#e5e7eb;"
+        "<style>:root{color-scheme:dark}"
+        "body{font-family:system-ui,sans-serif;background:#0b0f17;color:#e5e7eb;"
         "max-width:780px;margin:2rem auto;padding:0 1rem;line-height:1.5}"
         "code{background:#182032;padding:2px 5px;border-radius:4px}"
+        "pre{background:#182032;border:1px solid #263147;border-radius:8px;padding:0.875rem;"
+        "white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,monospace;"
+        "font-size:0.875rem;line-height:1.55;margin:0}"
+        ".error{color:#f87171}"
         ".card{background:#111827;border:1px solid #263147;border-radius:10px;padding:1.25rem}"
         "</style></head><body><div class='card'>"
         f"<h1>Polyweb Update — <code>{status_esc}</code></h1>"
@@ -83,7 +105,7 @@ def _render_progress_html(job: UpdateJobRecord) -> str:
         f"<strong>Target:</strong> <code>v{target_esc}</code> &middot; "
         f"<strong>Last verified:</strong> <code>v{verified_esc}</code> "
         f"(schema <code>{schema_esc}</code>)</p>"
-        f"{err_block}<h2>Progress log</h2><ul>{events_html}</ul>"
+        f"{err_block}<h2>Progress log</h2><pre>{events_text}</pre>"
         "</div></body></html>"
     )
 
@@ -106,12 +128,15 @@ class _UpdaterHttpHandlers:
         load_catalog: Callable[[], ChannelIndex],
         progress_base_url: str,
         run_async: bool,
+        lock_retry_delays: Sequence[float] = _LOCK_RETRY_DELAYS,
     ) -> None:
         self._updater = updater
-        self._hmac_secret = hmac_secret
+        self._hmac_secret = validate_hmac_secret(hmac_secret)
         self._load_catalog = load_catalog
         self._progress_base_url = progress_base_url.rstrip("/")
         self._run_async = run_async
+        self._lock_retry_delays = tuple(lock_retry_delays)
+        self._replay_cache = ReplayCache()
 
     async def _require_hmac(self, request: Request) -> tuple[str, bytes]:
         body = await request.body()
@@ -120,11 +145,36 @@ class _UpdaterHttpHandlers:
             method=request.method,
             path=request.url.path,
             timestamp_header=request.headers.get(HMAC_TIMESTAMP_HEADER),
+            nonce_header=request.headers.get(HMAC_NONCE_HEADER),
             actor_header=request.headers.get(HMAC_ACTOR_HEADER),
             signature_header=request.headers.get(HMAC_SIGNATURE_HEADER),
             body=body,
+            replay_cache=self._replay_cache,
         )
         return actor, body
+
+    def _run_job_background(self, job_id: str) -> None:
+        last_busy: UpdaterBusyError | None = None
+        for attempt in range(len(self._lock_retry_delays) + 1):
+            try:
+                self._updater.execute_job(job_id)
+                return
+            except UpdaterBusyError as error:
+                last_busy = error
+                if attempt < len(self._lock_retry_delays):
+                    time.sleep(self._lock_retry_delays[attempt])
+            except Exception as error:
+                logger.exception("Background update job %s failed unexpectedly", job_id)
+                with suppress(Exception):
+                    self._updater.fail_pending_job(job_id, str(error))
+                return
+        logger.error(
+            "Background update job %s could not acquire updater lock: %s", job_id, last_busy
+        )
+        with suppress(Exception):
+            self._updater.fail_pending_job(
+                job_id, f"timed out waiting for updater lock: {last_busy}"
+            )
 
     async def health(self, _request: Request) -> JSONResponse:
         return JSONResponse({"status": "ok"})
@@ -133,19 +183,29 @@ class _UpdaterHttpHandlers:
         job_id = str(request.path_params["job_id"])
         token = _extract_progress_token(request)
         if not self._updater.store.verify_progress_token(job_id, token):
-            return JSONResponse({"detail": "invalid or missing progress token"}, status_code=401)
+            return JSONResponse(
+                {"detail": "invalid or missing progress token"},
+                status_code=401,
+                headers=_PROGRESS_HEADERS,
+            )
         job = self._updater.store.load(job_id)
         if job is None:
-            return JSONResponse({"detail": "job not found"}, status_code=404)
+            return JSONResponse(
+                {"detail": "job not found"}, status_code=404, headers=_PROGRESS_HEADERS
+            )
         accept = request.headers.get("accept", "")
         if "text/html" in accept and request.query_params.get("format") != "json":
-            return HTMLResponse(_render_progress_html(job))
-        return JSONResponse(job.model_dump(mode="json"))
+            return HTMLResponse(_render_progress_html(job), headers=_PROGRESS_HEADERS)
+        return JSONResponse(job.model_dump(mode="json"), headers=_PROGRESS_HEADERS)
 
     async def internal_plan(self, request: Request) -> JSONResponse:
         try:
             _, body = await self._require_hmac(request)
             payload = json.loads(body.decode("utf-8")) if body else {}
+            if not isinstance(payload, dict):
+                return JSONResponse(
+                    {"detail": "request body must be a JSON object"}, status_code=400
+                )
             raw_channel = payload.get("channel")
             channel: PublishedChannel | None = (
                 cast(PublishedChannel, raw_channel)
@@ -169,6 +229,10 @@ class _UpdaterHttpHandlers:
             )
         except UpdaterClientError as error:
             return JSONResponse({"detail": str(error)}, status_code=error.status_code)
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            return JSONResponse({"detail": f"invalid JSON payload: {error}"}, status_code=400)
+        except ValidationError as error:
+            return JSONResponse({"detail": str(error)}, status_code=422)
         except (ManifestSignatureError, UpgradePlanError, UpdaterError) as error:
             return JSONResponse({"detail": str(error)}, status_code=400)
 
@@ -215,7 +279,7 @@ class _UpdaterHttpHandlers:
             if should_execute:
                 if self._run_async:
                     threading.Thread(
-                        target=self._updater.execute_job, args=(job.job_id,), daemon=True
+                        target=self._run_job_background, args=(job.job_id,), daemon=True
                     ).start()
                 else:
                     job = self._updater.execute_job(job.job_id)
@@ -230,6 +294,10 @@ class _UpdaterHttpHandlers:
             return JSONResponse(response.model_dump(mode="json"), status_code=202)
         except UpdaterClientError as error:
             return JSONResponse({"detail": str(error)}, status_code=error.status_code)
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            return JSONResponse({"detail": f"invalid JSON payload: {error}"}, status_code=400)
+        except ValidationError as error:
+            return JSONResponse({"detail": str(error)}, status_code=422)
         except (UpdaterBusyError, UpdaterConflictError) as error:
             return JSONResponse({"detail": str(error)}, status_code=409)
         except (ManifestSignatureError, UpgradePlanError, UpdaterError) as error:
@@ -243,6 +311,7 @@ def build_updater_app(
     load_catalog: Callable[[], ChannelIndex],
     progress_base_url: str = "/_updater",
     run_async: bool = True,
+    lock_retry_delays: Sequence[float] = _LOCK_RETRY_DELAYS,
 ) -> Starlette:
     """Build the host updater Starlette app (protected progress + HMAC internal endpoints)."""
 
@@ -252,6 +321,7 @@ def build_updater_app(
         load_catalog=load_catalog,
         progress_base_url=progress_base_url,
         run_async=run_async,
+        lock_retry_delays=lock_retry_delays,
     )
     return Starlette(
         routes=[
@@ -428,7 +498,17 @@ def _parser() -> argparse.ArgumentParser:
     _add_runtime_args(sv)
     sv.add_argument("--catalog", required=True, help="local path or https:// URL to signed catalog")
     sv.add_argument("--keyring", type=Path, required=True)
-    sv.add_argument("--hmac-secret", required=True)
+    sv.add_argument(
+        "--hmac-secret",
+        default=None,
+        help="HMAC secret (prefer --hmac-secret-file or POLYWEB_UPDATER_HMAC_SECRET)",
+    )
+    sv.add_argument(
+        "--hmac-secret-file",
+        type=Path,
+        default=None,
+        help="path to a file containing the updater HMAC secret",
+    )
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8299)
     return parser
@@ -466,13 +546,31 @@ def _cmd_apply(updater: ReleaseUpdater, args: argparse.Namespace) -> int:
     return 0 if result.status == "completed" else 1
 
 
+def _resolve_hmac_secret(args: argparse.Namespace) -> str:
+    if args.hmac_secret is not None and args.hmac_secret_file is not None:
+        raise UpdaterError("specify only one of --hmac-secret or --hmac-secret-file")
+    if args.hmac_secret_file is not None:
+        raw = args.hmac_secret_file.read_text(encoding="utf-8").strip()
+    elif args.hmac_secret is not None:
+        raw = str(args.hmac_secret)
+    else:
+        raw = os.environ.get(HMAC_SECRET_ENV_VAR, "").strip()
+    try:
+        return validate_hmac_secret(raw)
+    except ValueError as error:
+        raise UpdaterError(
+            f"{error} (set {HMAC_SECRET_ENV_VAR}, --hmac-secret-file, or --hmac-secret)"
+        ) from error
+
+
 def _cmd_serve(updater: ReleaseUpdater, args: argparse.Namespace) -> int:
+    secret = _resolve_hmac_secret(args)
     updater.reconcile_on_startup()
     import uvicorn
 
     app = build_updater_app(
         updater,
-        hmac_secret=args.hmac_secret,
+        hmac_secret=secret,
         load_catalog=lambda: _load_verified_catalog(args.catalog, args.keyring),
     )
     uvicorn.run(app, host=args.host, port=args.port)

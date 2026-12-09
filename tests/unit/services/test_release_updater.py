@@ -609,3 +609,137 @@ def test_updater_cli_keygen_sign_verify_and_runtime_commands(
     )
     finalized = verifying_updater.reconcile_on_startup()
     assert finalized is not None and finalized.status == "completed"
+
+
+def test_updater_serve_secret_resolution_and_background_lock_handover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polyweb.cli import updater as cli_updater
+
+    valid_secret = "cli-updater-hmac-secret-at-least-32-bytes!!"
+    secret_file = tmp_path / "hmac.secret"
+    secret_file.write_text(valid_secret + "\n", encoding="utf-8")
+
+    # Resolve from --hmac-secret-file
+    args_file = cli_updater._parser().parse_args(
+        [
+            "serve",
+            "--state-dir",
+            str(tmp_path / "state"),
+            "--catalog",
+            str(tmp_path / "c.json"),
+            "--keyring",
+            str(tmp_path / "k.json"),
+            "--hmac-secret-file",
+            str(secret_file),
+        ]
+    )
+    assert cli_updater._resolve_hmac_secret(args_file) == valid_secret
+
+    # Resolve from POLYWEB_UPDATER_HMAC_SECRET env var
+    monkeypatch.setenv("POLYWEB_UPDATER_HMAC_SECRET", valid_secret)
+    args_env = cli_updater._parser().parse_args(
+        [
+            "serve",
+            "--state-dir",
+            str(tmp_path / "state"),
+            "--catalog",
+            str(tmp_path / "c.json"),
+            "--keyring",
+            str(tmp_path / "k.json"),
+        ]
+    )
+    assert cli_updater._resolve_hmac_secret(args_env) == valid_secret
+
+    # Reject short/missing env secret and conflicting flags
+    monkeypatch.setenv("POLYWEB_UPDATER_HMAC_SECRET", "too-short")
+    with pytest.raises(UpdaterError, match="at least 32 characters"):
+        cli_updater._resolve_hmac_secret(args_env)
+
+    args_both = cli_updater._parser().parse_args(
+        [
+            "serve",
+            "--state-dir",
+            str(tmp_path / "state"),
+            "--catalog",
+            str(tmp_path / "c.json"),
+            "--keyring",
+            str(tmp_path / "k.json"),
+            "--hmac-secret",
+            valid_secret,
+            "--hmac-secret-file",
+            str(secret_file),
+        ]
+    )
+    with pytest.raises(UpdaterError, match="only one of"):
+        cli_updater._resolve_hmac_secret(args_both)
+
+    # Background worker retries transient UpdaterBusyError and completes cleanly
+    installed, catalog = _two_step_catalog()
+    updater = ReleaseUpdater(FakeRuntimeBackend(installed), tmp_path / "bg-retry")
+    plan = updater.plan_upgrade(catalog)
+    job, _, _ = updater.create_job(plan, requested_by="admin-1")
+    handlers = cli_updater._UpdaterHttpHandlers(
+        updater,
+        hmac_secret=valid_secret,
+        load_catalog=lambda: catalog,
+        progress_base_url="/_updater",
+        run_async=True,
+        lock_retry_delays=(0.001, 0.001),
+    )
+    real_exec = updater.execute_job
+    attempts = {"count": 0}
+
+    def _busy_once(job_id: str):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise UpdaterBusyError("transient lock handover")
+        return real_exec(job_id)
+
+    monkeypatch.setattr(updater, "execute_job", _busy_once)
+    handlers._run_job_background(job.job_id)
+    finished = updater.store.load(job.job_id)
+    assert finished is not None and finished.status == "completed"
+    assert attempts["count"] == 2
+
+    # Persistent lock contention transitions pending job to failed (never stranded)
+    updater2 = ReleaseUpdater(FakeRuntimeBackend(installed), tmp_path / "bg-exhaust")
+    job2, _, _ = updater2.create_job(updater2.plan_upgrade(catalog), requested_by="admin-1")
+    handlers2 = cli_updater._UpdaterHttpHandlers(
+        updater2,
+        hmac_secret=valid_secret,
+        load_catalog=lambda: catalog,
+        progress_base_url="/_updater",
+        run_async=True,
+        lock_retry_delays=(0.001,),
+    )
+    monkeypatch.setattr(
+        updater2,
+        "execute_job",
+        lambda _jid: (_ for _ in ()).throw(UpdaterBusyError("locked forever")),
+    )
+    handlers2._run_job_background(job2.job_id)
+    failed_busy = updater2.store.load(job2.job_id)
+    assert failed_busy is not None and failed_busy.status == "failed"
+    assert failed_busy.error and "timed out waiting for updater lock" in failed_busy.error
+
+    # Unexpected exception transitions pending job to failed (never stranded)
+    updater3 = ReleaseUpdater(FakeRuntimeBackend(installed), tmp_path / "bg-crash")
+    job3, _, _ = updater3.create_job(updater3.plan_upgrade(catalog), requested_by="admin-1")
+    handlers3 = cli_updater._UpdaterHttpHandlers(
+        updater3,
+        hmac_secret=valid_secret,
+        load_catalog=lambda: catalog,
+        progress_base_url="/_updater",
+        run_async=True,
+        lock_retry_delays=(0.001,),
+    )
+    monkeypatch.setattr(
+        updater3,
+        "execute_job",
+        lambda _jid: (_ for _ in ()).throw(RuntimeError("unexpected boom")),
+    )
+    handlers3._run_job_background(job3.job_id)
+    failed_crash = updater3.store.load(job3.job_id)
+    assert failed_crash is not None and failed_crash.status == "failed"
+    assert failed_crash.error == "unexpected boom"

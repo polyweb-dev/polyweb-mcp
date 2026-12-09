@@ -1,8 +1,63 @@
 import { ExternalLink, RefreshCw } from "lucide-react"
-import type { UpdateJobRecord } from "@/domains/release"
+import type { JobStatus, SystemUpdatePlanResponse, UpdateJobRecord } from "@/domains/release"
 import { Button } from "@/shared/ui/button"
+import { PageHeader } from "@/shared/ui/PageHeader"
 import { isTerminalJobStatus, useSystemUpdates } from "../model/useSystemUpdates"
 import { UpdatePlanCard } from "./UpdatePlanCard"
+
+function renderInstalledSummary(data: SystemUpdatePlanResponse) {
+  return (
+    <section className="grid gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--elevated)] p-5 sm:grid-cols-3">
+      <div>
+        <p className="text-[12px] text-[var(--muted)]">Installed version</p>
+        <p className="mt-1 font-mono text-[15px] font-semibold text-[var(--text-strong)]">
+          v{data.installed.version}
+        </p>
+        <p className="mt-0.5 font-mono text-[12px] text-[var(--muted)]">
+          {data.installed.git_sha.slice(0, 12)}
+        </p>
+      </div>
+      <div>
+        <p className="text-[12px] text-[var(--muted)]">Channel &amp; schema</p>
+        <p className="mt-1 font-mono text-[14px] text-[var(--text-strong)]">{data.channel}</p>
+        <p className="mt-0.5 font-mono text-[12px] text-[var(--muted)]">
+          {data.installed.alembic_head || "unknown"}
+        </p>
+      </div>
+      <div>
+        <p className="text-[12px] text-[var(--muted)]">Documentation</p>
+        <div className="mt-1 flex flex-col gap-1 text-[13px]">
+          <a
+            href={data.installed.docs_url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-[var(--signal)] hover:underline"
+          >
+            Matching guide set
+            <ExternalLink aria-hidden="true" className="size-3" />
+          </a>
+          <a
+            href={data.installed.release_notes_url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-[var(--muted)] hover:text-[var(--text-strong)] hover:underline"
+          >
+            Release notes
+            <ExternalLink aria-hidden="true" className="size-3" />
+          </a>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function jobStatusChipClass(status: JobStatus): string {
+  if (status === "completed") return "bg-emerald-500/15 text-emerald-400"
+  if (status === "failed" || status === "rolled_back" || status === "halted_operator_required") {
+    return "bg-[var(--status-danger)]/15 text-[var(--status-danger)]"
+  }
+  return "bg-[var(--signal)]/15 text-[var(--signal)]"
+}
 
 function renderProgressCard(
   job: UpdateJobRecord,
@@ -17,13 +72,18 @@ function renderProgressCard(
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-[15px] font-semibold text-[var(--text-strong)]">
+          <h3 className="text-[15px] font-semibold text-[var(--text-strong)]">
             Update job <span className="font-mono">{job.job_id}</span>
-          </h2>
-          <p className="mt-0.5 text-[13px] text-[var(--muted)]">
-            Status: <span className="font-mono text-[var(--text-strong)]">{job.status}</span> ·
-            Last verified: <span className="font-mono">v{job.last_verified_version}</span> (schema{" "}
-            <span className="font-mono">{job.last_verified_schema}</span>)
+          </h3>
+          <p aria-live="polite" className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-[var(--muted)]">
+            <span>Status:</span>
+            <span className={`rounded px-2 py-0.5 font-mono text-[11px] font-medium ${jobStatusChipClass(job.status)}`}>
+              {job.status}
+            </span>
+            <span>
+              · Last verified: <span className="font-mono">v{job.last_verified_version}</span> (schema{" "}
+              <span className="font-mono">{job.last_verified_schema}</span>)
+            </span>
           </p>
         </div>
         {standaloneUrl && !terminal && (
@@ -60,32 +120,42 @@ function renderProgressCard(
 
 /** System administrator screen for reviewing release plans and driving host upgrades. */
 export function SystemUpdatesPage() {
-  const { state, starting, startError, session, liveJob, pollError, reload, triggerUpdate } =
-    useSystemUpdates()
+  const {
+    state,
+    refreshing,
+    starting,
+    startError,
+    session,
+    displayedJob,
+    jobActive,
+    pollError,
+    reload,
+    triggerUpdate,
+  } = useSystemUpdates()
 
   const standaloneUrl =
     session !== null
       ? `${session.progressUrl}?token=${encodeURIComponent(session.progressToken)}`
       : null
-  const displayedJob = liveJob ?? (state.kind === "ready" ? state.data.active_job : null)
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-strong)]">
-            System updates
-          </h1>
-          <p className="mt-1 text-[13px] text-[var(--muted)]">
-            Verify release signatures, review ordered migration stops, and trigger digest-pinned
-            host upgrades.
-          </p>
-        </div>
-        <Button type="button" variant="ghost" onClick={reload} className="gap-1.5">
-          <RefreshCw aria-hidden="true" className="size-4" />
-          Check for updates
-        </Button>
-      </header>
+    <div className="space-y-6">
+      <PageHeader
+        title="System updates"
+        description="Verify release signatures, review ordered migration stops, and trigger digest-pinned host upgrades."
+        actions={
+          <Button
+            type="button"
+            variant="outline"
+            onClick={reload}
+            disabled={refreshing}
+            className="gap-1.5"
+          >
+            <RefreshCw aria-hidden="true" className={refreshing ? "size-3.5 animate-spin" : "size-3.5"} />
+            Check for updates
+          </Button>
+        }
+      />
 
       {state.kind === "loading" && (
         <p className="text-[13px] text-[var(--muted)]">
@@ -104,53 +174,12 @@ export function SystemUpdatesPage() {
 
       {state.kind === "ready" && (
         <>
-          <section className="grid gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--elevated)] p-5 sm:grid-cols-3">
-            <div>
-              <p className="text-[12px] text-[var(--muted)]">Installed version</p>
-              <p className="mt-1 font-mono text-[15px] font-semibold text-[var(--text-strong)]">
-                v{state.data.installed.version}
-              </p>
-              <p className="mt-0.5 font-mono text-[12px] text-[var(--muted)]">
-                {state.data.installed.git_sha.slice(0, 12)}
-              </p>
-            </div>
-            <div>
-              <p className="text-[12px] text-[var(--muted)]">Channel &amp; schema</p>
-              <p className="mt-1 font-mono text-[14px] text-[var(--text-strong)]">
-                {state.data.channel}
-              </p>
-              <p className="mt-0.5 font-mono text-[12px] text-[var(--muted)]">
-                {state.data.installed.alembic_head || "unknown"}
-              </p>
-            </div>
-            <div>
-              <p className="text-[12px] text-[var(--muted)]">Documentation</p>
-              <div className="mt-1 flex flex-col gap-1 text-[13px]">
-                <a
-                  href={state.data.installed.docs_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-[var(--signal)] hover:underline"
-                >
-                  Matching guide set
-                  <ExternalLink aria-hidden="true" className="size-3" />
-                </a>
-                <a
-                  href={state.data.installed.release_notes_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-[var(--muted)] hover:text-[var(--text-strong)] hover:underline"
-                >
-                  Release notes
-                  <ExternalLink aria-hidden="true" className="size-3" />
-                </a>
-              </div>
-            </div>
-          </section>
+          {renderInstalledSummary(state.data)}
 
           <UpdatePlanCard
             data={state.data}
             starting={starting}
+            jobActive={jobActive}
             startError={startError}
             onStart={() => {
               const plan = state.data.plan

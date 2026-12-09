@@ -18,6 +18,7 @@ enabled credentials.
 
 import asyncio
 import logging
+import sqlite3
 import time
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
@@ -80,12 +81,14 @@ from polyweb.models.provider_limits import (
     SyncResult,
 )
 from polyweb.models.quota_api import USDProviderLimits
+from polyweb.models.release import BuildInfo
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.database_migrations import (
+    DatabaseMigrationError,
     DatabaseResetRequired,
-    database_status,
     exit_if_database_reset_required,
     migration_head,
+    read_database_revision,
     upgrade_database,
 )
 from polyweb.persistence.storage import SQLiteRepository
@@ -316,6 +319,9 @@ def create_app(
     # programmatic JSON pair and Bearer refresh contract for every client.
     browser_origins = frozenset(get_settings().auth_browser_origins)
     app = FastAPI(title="Polyweb", version=current_package_version(), lifespan=lifespan)
+    app.state.ready = False
+    app.state.alembic_head = None
+    app.state.build_info = None
     app.state.repository = repository
     app.state._routes = routes
     app.state._client = client
@@ -373,6 +379,7 @@ def _app_lifespan(
         repo: SQLiteRepository | None = app.state.repository
         stop_limits = asyncio.Event()
         auth: AuthService = app.state.auth_service
+        app.state.ready = False
         try:
             if owns_repository:
                 repo = await SQLiteRepository.open(resolve_database_path(database))
@@ -393,8 +400,13 @@ def _app_lifespan(
                 database=database,
                 stop_limits=stop_limits,
             )
+            head = await asyncio.to_thread(migration_head)
+            app.state.alembic_head = head
+            app.state.build_info = await asyncio.to_thread(load_build_info, alembic_head=head)
+            app.state.ready = True
             yield
         finally:
+            app.state.ready = False
             await _teardown_app_lifespan(
                 app,
                 repo,
@@ -525,6 +537,50 @@ def _register_operation_routes(app: FastAPI) -> None:
     app.post("/fetch", response_model=FetchResponse)(fetch)
 
 
+def _ready_json(
+    status: str, info: BuildInfo, revision: str | None, *, status_code: int
+) -> JSONResponse:
+    """Serialize one ``/health/ready`` JSON response."""
+
+    return JSONResponse(
+        content={
+            "status": status,
+            "version": info.version,
+            "git_sha": info.git_sha,
+            "channel": info.channel,
+            "alembic_revision": revision or "unversioned",
+        },
+        status_code=status_code,
+    )
+
+
+async def _health_ready_response(app: FastAPI) -> JSONResponse:
+    """Check lifespan readiness and lightweight read-only Alembic revision off-thread."""
+
+    info: BuildInfo | None = getattr(app.state, "build_info", None)
+    if info is None:
+        info = await asyncio.to_thread(load_build_info)
+    repo = getattr(app.state, "repository", None)
+    db_path = getattr(repo, "database_path", None) if repo is not None else None
+    if not getattr(app.state, "ready", False) or db_path is None:
+        return _ready_json("not_ready", info, None, status_code=503)
+    head: str | None = getattr(app.state, "alembic_head", None)
+    if head is None:
+        head = await asyncio.to_thread(migration_head)
+        app.state.alembic_head = head
+    try:
+        db_revision = await asyncio.to_thread(read_database_revision, db_path)
+    except (DatabaseMigrationError, sqlite3.Error, OSError):
+        return _ready_json("degraded", info, None, status_code=503)
+    is_ready = db_revision == head
+    return _ready_json(
+        "ready" if is_ready else "degraded",
+        info,
+        db_revision,
+        status_code=200 if is_ready else 503,
+    )
+
+
 def _register_monitoring_routes(app: FastAPI, routes: list[ProviderAdapter]) -> None:
     """Register the public health probe and the control-reader snapshots."""
 
@@ -538,23 +594,7 @@ def _register_monitoring_routes(app: FastAPI, routes: list[ProviderAdapter]) -> 
     async def health_ready() -> JSONResponse:
         """Return public readiness, build identity, and verified Alembic revision."""
 
-        head = migration_head()
-        info = load_build_info(alembic_head=head)
-        repo = app.state.repository
-        db_revision: str | None = head
-        schema_valid = True
-        if repo is not None and repo.database_path is not None:
-            status = database_status(repo.database_path)
-            db_revision = status.current_revision
-            schema_valid = status.schema_valid
-        payload = {
-            "status": "ready" if schema_valid else "degraded",
-            "version": info.version,
-            "git_sha": info.git_sha,
-            "channel": info.channel,
-            "alembic_revision": db_revision or "unversioned",
-        }
-        return JSONResponse(content=payload, status_code=200 if schema_valid else 503)
+        return await _health_ready_response(app)
 
     @app.get("/stats", response_model=StatsResponse)
     async def stats(

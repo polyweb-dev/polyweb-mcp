@@ -6,6 +6,7 @@ import { Button } from "@/shared/ui/button"
 export interface UpdatePlanCardProps {
   readonly data: SystemUpdatePlanResponse
   readonly starting: boolean
+  readonly jobActive: boolean
   readonly startError: string | null
   readonly onStart: () => void
 }
@@ -55,14 +56,25 @@ function renderStepList(plan: UpgradePlan) {
 }
 
 function renderActionControls(
-  targetVersion: string,
+  plan: UpgradePlan,
   confirming: boolean,
   handlers: {
     readonly setConfirming: (next: boolean) => void
     readonly starting: boolean
+    readonly jobActive: boolean
     readonly onStart: () => void
   }
 ) {
+  if (handlers.jobActive) {
+    return (
+      <span
+        role="status"
+        className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] px-3 py-1.5 text-[12px] font-medium text-[var(--muted)]"
+      >
+        Update in progress
+      </span>
+    )
+  }
   if (!confirming) {
     return (
       <Button
@@ -72,17 +84,23 @@ function renderActionControls(
         className="gap-1.5"
       >
         <ArrowUpCircle aria-hidden="true" className="size-4" />
-        Update to v{targetVersion}
+        Update to v{plan.target_version}
       </Button>
     )
   }
+  const hasBreaking = plan.steps.some((step) => step.breaking_changes)
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
+      {hasBreaking && (
+        <span className="text-[12px] text-[var(--status-danger)]">
+          Includes breaking changes · ~{plan.total_estimated_downtime_seconds}s downtime
+        </span>
+      )}
       <Button type="button" variant="ghost" onClick={() => handlers.setConfirming(false)}>
         Cancel
       </Button>
       <Button type="button" onClick={handlers.onStart} disabled={handlers.starting}>
-        {handlers.starting ? "Starting upgrade…" : `Confirm update to v${targetVersion}`}
+        {handlers.starting ? "Starting upgrade…" : `Confirm update to v${plan.target_version}`}
       </Button>
     </div>
   )
@@ -91,6 +109,7 @@ function renderActionControls(
 export function UpdatePlanCard({
   data,
   starting,
+  jobActive,
   startError,
   onStart,
 }: UpdatePlanCardProps) {
@@ -101,8 +120,13 @@ export function UpdatePlanCard({
       <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--elevated)] p-5 text-[13px] text-[var(--muted)]">
         <p className="font-medium text-[var(--text-strong)]">Host updater not connected</p>
         <p className="mt-1">
-          {data.status_message ??
-            "Configure POLYWEB_UPDATER_URL and POLYWEB_UPDATER_HMAC_SECRET to enable one-click verified upgrades."}
+          {data.status_message ?? (
+            <>
+              Configure <code className="font-mono text-[var(--text-strong)]">POLYWEB_UPDATER_URL</code> and{" "}
+              <code className="font-mono text-[var(--text-strong)]">POLYWEB_UPDATER_HMAC_SECRET</code> on the host to
+              enable one-click verified upgrades.
+            </>
+          )}
         </p>
       </section>
     )
@@ -142,18 +166,19 @@ export function UpdatePlanCard({
     <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--elevated)] p-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h2 className="text-[15px] font-semibold text-[var(--text-strong)]">
+          <h3 className="text-[15px] font-semibold text-[var(--text-strong)]">
             Upgrade path to <span className="font-mono">v{plan.target_version}</span>
-          </h2>
+          </h3>
           <p className="mt-1 text-[13px] text-[var(--muted)]">
             {plan.steps.length} verified stop{plan.steps.length === 1 ? "" : "s"} · estimated total
             downtime ~{plan.total_estimated_downtime_seconds}s
           </p>
         </div>
 
-        {renderActionControls(plan.target_version, confirming, {
+        {renderActionControls(plan, confirming, {
           setConfirming,
           starting,
+          jobActive,
           onStart: () => {
             setConfirming(false)
             onStart()

@@ -616,6 +616,21 @@ class ReleaseUpdater:
             )
         )
 
+    def fail_pending_job(self, job_id: str, reason: str) -> UpdateJobRecord | None:
+        """Mark a stranded ``pending`` job as ``failed`` if execution never began."""
+
+        job = self._store.load(job_id)
+        if job is None or job.status != "pending":
+            return job
+        return self._store.save(
+            _with_update(
+                job,
+                status="failed",
+                error=reason,
+                event=f"Background execution failed before starting: {reason}",
+            )
+        )
+
     def execute_job(self, job_id: str) -> UpdateJobRecord:
         """Acquire the host lock and execute every step of ``job_id`` sequentially."""
 

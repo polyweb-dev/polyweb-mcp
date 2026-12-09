@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -91,11 +92,17 @@ async def test_api_health_ready_and_system_updates_rbac(
 
     async with await SQLiteRepository.open(db_path) as repo:
         app = create_app(repository=repo)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as pre_client:
+            # Before lifespan runs, /health/ready reports 503 not_ready
+            pre_ready = await pre_client.get("/health/ready")
+            assert pre_ready.status_code == 503
+            assert pre_ready.json()["status"] == "not_ready"
+
         async with app.router.lifespan_context(app):
             await create_temp_user(repo, "admin@example.com", system_admin=True)
             await create_temp_user(repo, "member@example.com", system_admin=False)
 
-            transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
                 admin_login = await client.post(
                     "/auth/jwt/login",
@@ -199,6 +206,62 @@ async def test_api_health_ready_and_system_updates_rbac(
                 assert started_body["status"] == "completed"
                 assert started_body["progress_token"]
                 assert started_body["progress_url"].startswith("/_updater/jobs/")
+
+        # After lifespan teardown, /health/ready returns 503 not_ready again
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as post_client:
+            post_ready = await post_client.get("/health/ready")
+            assert post_ready.status_code == 503
+            assert post_ready.json()["status"] == "not_ready"
+    get_settings.cache_clear()
+
+
+async def test_api_health_ready_returns_503_when_repo_missing_or_db_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("POLYWEB_AUTH_JWT_SECRET", "s" * 40)
+    get_settings.cache_clear()
+
+    # App with no repository (injected adapters=[]) must report 503 not_ready
+    no_repo_app = create_app(adapters=[])
+    async with (
+        no_repo_app.router.lifespan_context(no_repo_app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=no_repo_app), base_url="http://test"
+        ) as client,
+    ):
+        resp = await client.get("/health/ready")
+        assert resp.status_code == 503
+        assert resp.json()["status"] == "not_ready"
+
+    # App with real repository maps SQLite errors and revision drift to 503 degraded (never 500)
+    db_path = tmp_path / "ready-fail.db"
+    async with await SQLiteRepository.open(db_path) as repo:
+        app = create_app(repository=repo)
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client,
+        ):
+
+            def _raise_locked(_path: Path, *, timeout: float = 1.0) -> str | None:
+                del timeout
+                raise sqlite3.OperationalError("database is locked")
+
+            monkeypatch.setattr("polyweb.routers.api.read_database_revision", _raise_locked)
+            err_resp = await client.get("/health/ready")
+            assert err_resp.status_code == 503
+            assert err_resp.json()["status"] == "degraded"
+            assert err_resp.json()["alembic_revision"] == "unversioned"
+
+            monkeypatch.setattr(
+                "polyweb.routers.api.read_database_revision",
+                lambda _path, *, timeout=1.0: "0001_alpha_baseline",
+            )
+            drift_resp = await client.get("/health/ready")
+            assert drift_resp.status_code == 503
+            assert drift_resp.json()["status"] == "degraded"
+            assert drift_resp.json()["alembic_revision"] == "0001_alpha_baseline"
     get_settings.cache_clear()
 
 
@@ -251,16 +314,61 @@ async def test_updater_http_daemon_enforces_hmac_and_progress_token(tmp_path: Pa
         job_id = data["job_id"]
         token = data["progress_token"]
 
-        # Exact idempotent replay returns existing job without replanning or rotating token
-        replay = await client.post(
+        # Exact wire replay of the same signed headers/nonce is rejected with 401
+        wire_replay = await client.post(
             "/_updater/internal/jobs", content=start_body, headers=start_headers
+        )
+        assert wire_replay.status_code == 401
+
+        # Freshly signed idempotent retry returns existing job without rotating token
+        retry_headers = sign_updater_request(
+            secret=_SECRET,
+            method="POST",
+            path="/_updater/internal/jobs",
+            actor="admin-1",
+            body=start_body,
+        )
+        replay = await client.post(
+            "/_updater/internal/jobs", content=start_body, headers=retry_headers
         )
         assert replay.status_code == 202
         assert replay.json()["job_id"] == job_id
         assert replay.json()["progress_token"] is None
 
-        # Progress endpoint rejects missing or wrong token
-        assert (await client.get(f"/_updater/jobs/{job_id}")).status_code == 401
+        # Malformed JSON / invalid request payload returns 400/422 instead of 500
+        bad_plan_headers = sign_updater_request(
+            secret=_SECRET,
+            method="POST",
+            path="/_updater/internal/plan",
+            actor="admin-1",
+            body=b"{not-json",
+        )
+        assert (
+            await client.post(
+                "/_updater/internal/plan", content=b"{not-json", headers=bad_plan_headers
+            )
+        ).status_code == 400
+
+        bad_job_headers = sign_updater_request(
+            secret=_SECRET,
+            method="POST",
+            path="/_updater/internal/jobs",
+            actor="admin-1",
+            body=b'{"channel":"invalid-channel"}',
+        )
+        assert (
+            await client.post(
+                "/_updater/internal/jobs",
+                content=b'{"channel":"invalid-channel"}',
+                headers=bad_job_headers,
+            )
+        ).status_code == 422
+
+        # Progress endpoint rejects missing or wrong token and sets hardened headers
+        unauth_prog = await client.get(f"/_updater/jobs/{job_id}")
+        assert unauth_prog.status_code == 401
+        assert unauth_prog.headers["cache-control"] == "no-store"
+        assert unauth_prog.headers["referrer-policy"] == "no-referrer"
         assert (
             await client.get(
                 f"/_updater/jobs/{job_id}", headers={"Authorization": "Bearer wrong-token"}
@@ -273,6 +381,8 @@ async def test_updater_http_daemon_enforces_hmac_and_progress_token(tmp_path: Pa
             headers={"Authorization": f"Bearer {token}"},
         )
         assert json_prog.status_code == 200
+        assert json_prog.headers["cache-control"] == "no-store"
+        assert json_prog.headers["referrer-policy"] == "no-referrer"
         assert json_prog.json()["status"] == "completed"
 
         html_prog = await client.get(
@@ -280,7 +390,14 @@ async def test_updater_http_daemon_enforces_hmac_and_progress_token(tmp_path: Pa
             headers={"Accept": "text/html"},
         )
         assert html_prog.status_code == 200
+        assert html_prog.headers["cache-control"] == "no-store"
+        assert html_prog.headers["referrer-policy"] == "no-referrer"
         assert "completed" in html_prog.text
+        assert "width=device-width, initial-scale=1" in html_prog.text
+        assert "color-scheme:dark" in html_prog.text
+        assert "<pre>" in html_prog.text
+        assert "white-space:pre-wrap" in html_prog.text
+        assert "<ul>" not in html_prog.text
 
 
 async def test_mcp_http_health_endpoint_is_public_and_readiness_gated(

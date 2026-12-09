@@ -1204,6 +1204,16 @@ def exit_if_database_reset_required(database: str | Path) -> None:
         raise SystemExit(1)
 
 
+def read_database_revision(database: str | Path, *, timeout: float = 1.0) -> str | None:
+    """Read the Alembic revision via a short-timeout read-only SQLite connection."""
+
+    path = absolute_database_path(database)
+    if not path.is_file():
+        raise DatabaseMigrationError(f"database does not exist: {path}")
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=timeout)) as conn:
+        return _revision_label(_revisions(conn))
+
+
 def database_status(database: str | Path) -> DatabaseStatus:
     """Inspect migration state without modifying the database."""
 

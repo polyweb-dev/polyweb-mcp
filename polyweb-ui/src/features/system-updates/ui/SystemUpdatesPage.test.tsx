@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { StartUpdateResponse, SystemUpdatePlanResponse, UpdateJobRecord } from "@/domains/release"
@@ -176,5 +176,75 @@ describe("SystemUpdatesPage", () => {
     mode = "restore_only"
     await user.click(screen.getByRole("button", { name: /Check for updates/i }))
     expect(await screen.findByText(/Backup restore required/i)).toBeInTheDocument()
+  })
+
+  it("hides Update button while a server-reported job is active and polls plan updates", async () => {
+    vi.useFakeTimers()
+    try {
+      let planCalls = 0
+      installFetchStub((req) => {
+        if (req.url === "/api/v1/system/updates/plan") {
+          planCalls += 1
+          if (planCalls === 1) {
+            return ok({
+              ...PLAN_RESPONSE,
+              active_job: { ...COMPLETED_JOB, status: "migrating", events: ["Migrating step 1"] },
+            })
+          }
+          return ok({
+            ...PLAN_RESPONSE,
+            installed: { ...PLAN_RESPONSE.installed, version: "0.2.0" },
+            plan: { ...PLAN_RESPONSE.plan!, steps: [] },
+            active_job: COMPLETED_JOB,
+          })
+        }
+        return ok({}, 404)
+      })
+
+      render(<SystemUpdatesPage />)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+
+      expect(screen.getByText("Update in progress")).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: /Update to v0\.2\.0/i })).not.toBeInTheDocument()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2500)
+      })
+      expect(planCalls).toBeGreaterThanOrEqual(2)
+      expect(screen.getByText(/is up to date on the/i)).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("refreshes the upgrade plan when a polled updater job reaches a terminal status", async () => {
+    let planCalls = 0
+    installFetchStub((req) => {
+      if (req.url === "/api/v1/system/updates/plan") {
+        planCalls += 1
+        if (planCalls === 1) return ok(PLAN_RESPONSE)
+        return ok({
+          ...PLAN_RESPONSE,
+          installed: { ...PLAN_RESPONSE.installed, version: "0.2.0" },
+          plan: { ...PLAN_RESPONSE.plan!, steps: [] },
+          active_job: COMPLETED_JOB,
+        })
+      }
+      if (req.url === "/api/v1/system/updates" && req.method === "POST") return ok(STARTED_RESPONSE, 202)
+      if (req.url.startsWith("/_updater/jobs/upd-abc123")) return ok(COMPLETED_JOB)
+      return ok({}, 404)
+    })
+
+    const user = userEvent.setup()
+    render(<SystemUpdatesPage />)
+    expect(await screen.findByRole("button", { name: /Update to v0\.2\.0/i })).toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: /Update to v0\.2\.0/i }))
+    await user.click(screen.getByRole("button", { name: /Confirm update to v0\.2\.0/i }))
+
+    expect(await screen.findByText(/is up to date on the/i)).toBeInTheDocument()
+    expect(planCalls).toBeGreaterThanOrEqual(2)
   })
 })
