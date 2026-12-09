@@ -355,4 +355,63 @@ describe("KeysPoolsPage", () => {
     await waitFor(() => expect(api.pollVaultOAuth).toHaveBeenCalled())
     expect(await screen.findByText("Connected")).toBeInTheDocument()
   })
+
+  it("shows a retryable load alert on non-404 errors and reloads on Retry", async () => {
+    api.listVaultKeys.mockRejectedValueOnce(new ApiError(500, "Server error", null))
+      .mockResolvedValueOnce([key])
+    render(<KeysPoolsPage />)
+    expect(await screen.findByRole("alert")).toHaveTextContent("The keys did not load. Try again.")
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByText("Main")).toBeInTheDocument()
+  })
+
+  it("deletes and unassigns pools and disconnects OAuth keys with confirmation toasts", async () => {
+    const showToast = vi.fn()
+    const oauthKey = { ...key, id: "k-oauth", label: "Parallel OAuth", provider_type: "parallel", auth_mode: "oauth" }
+    api.listVaultKeys.mockResolvedValue([key, oauthKey])
+    api.listKeyPools.mockImplementation((id: string) => Promise.resolve(id === "k1" ? [pool] : []))
+    api.getVaultOAuth.mockResolvedValue({ status: "connected" })
+    api.deleteKeyPool.mockResolvedValue(undefined)
+    api.unassignKeyPool.mockResolvedValue(undefined)
+    api.disconnectVaultOAuth.mockResolvedValue(undefined)
+    render(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole("button", { name: "Pools of Main" }))
+    await user.click(screen.getByRole("button", { name: "Actions for Research" }))
+    await user.click(await screen.findByRole("button", { name: "Delete pool" }))
+    await user.click(within(screen.getByRole("dialog", { name: "Delete pool" })).getByRole("button", { name: "Delete pool" }))
+    await waitFor(() => expect(api.deleteKeyPool).toHaveBeenCalledWith("pool1"))
+    expect(showToast).toHaveBeenCalledWith("Pool deleted", "success")
+
+    await user.click(screen.getByRole("button", { name: "Actions for Research" }))
+    await user.click(await screen.findByRole("button", { name: "Remove from project" }))
+    await user.click(within(screen.getByRole("dialog", { name: "Remove pool from Research" })).getByRole("button", { name: "Remove from project" }))
+    await waitFor(() => expect(api.unassignKeyPool).toHaveBeenCalledWith("pool1"))
+    expect(showToast).toHaveBeenCalledWith("Pool removed from project", "success")
+
+    await user.click(screen.getByRole("button", { name: "Actions for Parallel OAuth" }))
+    await user.click(await screen.findByRole("button", { name: "Disconnect" }))
+    await user.click(within(screen.getByRole("dialog", { name: "Disconnect" })).getByRole("button", { name: "Disconnect" }))
+    await waitFor(() => expect(api.disconnectVaultOAuth).toHaveBeenCalledWith("k-oauth"))
+    expect(showToast).toHaveBeenCalledWith("Key disconnected", "success")
+  })
+
+  it("keeps the confirmation dialog open with an error when deletion fails", async () => {
+    const showToast = vi.fn()
+    api.listVaultKeys.mockResolvedValue([key])
+    api.listKeyPools.mockResolvedValue([pool])
+    api.deleteKeyPool.mockRejectedValue(new ApiError(500, "Failed", null))
+    render(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole("button", { name: "Pools of Main" }))
+    await user.click(screen.getByRole("button", { name: "Actions for Research" }))
+    await user.click(await screen.findByRole("button", { name: "Delete pool" }))
+    const dialog = screen.getByRole("dialog", { name: "Delete pool" })
+    await user.click(within(dialog).getByRole("button", { name: "Delete pool" }))
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("The change did not save. Try again")
+    expect(showToast).not.toHaveBeenCalled()
+  })
 })

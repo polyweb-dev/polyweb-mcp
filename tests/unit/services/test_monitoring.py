@@ -6,13 +6,28 @@ the legacy path only settles an ``Exception``, so it never passes ``None``.
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
-from polyweb.models.contracts import ProviderError
-from polyweb.services.monitoring import _finalize_capacity_path, _finalize_native_failure
+from polyweb.adapters.base import ProviderAdapter
+from polyweb.models.contracts import ProviderError, SearchRequest, UsageOperation
+from polyweb.models.provider_limits import (
+    AuthMode,
+    LimitCallContext,
+    LimitDeniedError,
+    LimitOperation,
+    LimitStoreUnavailable,
+    local_rate_denial,
+)
+from polyweb.services.monitoring import (
+    _admit_call,
+    _finalize_capacity_path,
+    _finalize_native_failure,
+)
+from polyweb.services.provider_limits import ProviderLimitsService
 
 PROVIDER = "tavily"
 CHARGE_DETAILS = {"native_credits": "2", "charged_document": True, "actual_usd": "0.01"}
@@ -139,3 +154,159 @@ async def test_provider_error_without_charge_details_records_no_charge(settle: S
     assert recorded_admission == admission
     assert error == provider_error
     assert _uncharged(charges)
+
+
+@dataclass
+class FakeAdapter:
+    name: str = PROVIDER
+    limit_auth_mode: AuthMode | None = None
+
+
+@dataclass
+class SpyAdmitLimits:
+    supported: bool = True
+    result: object = field(default_factory=lambda: {"admitted": True})
+    error: BaseException | None = None
+    support_checks: list[tuple[str, LimitOperation, AuthMode]] = field(default_factory=list)
+    admitted_contexts: list[LimitCallContext] = field(default_factory=list)
+
+    def supports(self, provider: str, operation: LimitOperation, auth_mode: AuthMode) -> bool:
+        self.support_checks.append((provider, operation, auth_mode))
+        return self.supported
+
+    async def admit(self, context: LimitCallContext) -> Any:
+        self.admitted_contexts.append(context)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+@pytest.mark.asyncio
+async def test_admit_call_skips_when_limits_absent_or_cost_estimate() -> None:
+    adapter = cast(ProviderAdapter, FakeAdapter())
+    limits = SpyAdmitLimits()
+
+    assert await _admit_call(None, adapter, UsageOperation.SEARCH, None) is None
+    assert (
+        await _admit_call(
+            cast(ProviderLimitsService, limits), adapter, UsageOperation.COST_ESTIMATE, None
+        )
+        is None
+    )
+    assert limits.support_checks == []
+    assert limits.admitted_contexts == []
+
+
+@pytest.mark.asyncio
+async def test_admit_call_skips_unsupported_synthetic_adapter() -> None:
+    adapter = cast(ProviderAdapter, FakeAdapter(name="synthetic"))
+    limits = SpyAdmitLimits(supported=False)
+
+    result = await _admit_call(
+        cast(ProviderLimitsService, limits), adapter, UsageOperation.SEARCH, None
+    )
+
+    assert result is None
+    assert limits.support_checks == [("synthetic", LimitOperation.SEARCH, AuthMode.KEYED)]
+    assert limits.admitted_contexts == []
+
+
+@pytest.mark.asyncio
+async def test_admit_call_builds_legacy_context_with_adapter_auth_mode() -> None:
+    adapter = cast(ProviderAdapter, FakeAdapter(name="keenable", limit_auth_mode=AuthMode.KEYLESS))
+    expected = {"admission_id": "adm-1"}
+    limits = SpyAdmitLimits(result=expected)
+    request = SearchRequest(query="polyweb")
+
+    result = await _admit_call(
+        cast(ProviderLimitsService, limits), adapter, UsageOperation.SEARCH, request
+    )
+
+    assert result is expected
+    assert len(limits.admitted_contexts) == 1
+    ctx = limits.admitted_contexts[0]
+    assert ctx.provider == "keenable"
+    assert ctx.operation is LimitOperation.SEARCH
+    assert ctx.auth_mode is AuthMode.KEYLESS
+    assert ctx.request == request
+    assert len(ctx.attempt_id) == 32
+
+
+@pytest.mark.asyncio
+async def test_admit_call_forwards_matching_context_verbatim() -> None:
+    adapter = cast(ProviderAdapter, FakeAdapter(name="tavily", limit_auth_mode=AuthMode.KEYED))
+    expected = {"admission_id": "adm-2"}
+    limits = SpyAdmitLimits(result=expected)
+    context = LimitCallContext(
+        provider="tavily",
+        operation=LimitOperation.FETCH,
+        auth_mode=AuthMode.KEYED,
+        attempt_id="attempt-123",
+        requested_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+    result = await _admit_call(
+        cast(ProviderLimitsService, limits),
+        adapter,
+        UsageOperation.FETCH,
+        None,
+        context=context,
+    )
+
+    assert result is expected
+    assert limits.admitted_contexts == [context]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "operation", "auth_mode"),
+    [
+        ("exa", LimitOperation.SEARCH, AuthMode.KEYED),
+        ("tavily", LimitOperation.FETCH, AuthMode.KEYED),
+        ("tavily", LimitOperation.SEARCH, AuthMode.KEYLESS),
+    ],
+    ids=["provider", "operation", "auth_mode"],
+)
+async def test_admit_call_rejects_mismatched_context(
+    provider: str, operation: LimitOperation, auth_mode: AuthMode
+) -> None:
+    adapter = cast(ProviderAdapter, FakeAdapter(name="tavily", limit_auth_mode=AuthMode.KEYED))
+    limits = SpyAdmitLimits()
+    mismatched = LimitCallContext(
+        provider=provider,
+        operation=operation,
+        auth_mode=auth_mode,
+        attempt_id="attempt-bad",
+        requested_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+    with pytest.raises(LimitStoreUnavailable):
+        await _admit_call(
+            cast(ProviderLimitsService, limits),
+            adapter,
+            UsageOperation.SEARCH,
+            None,
+            context=mismatched,
+        )
+
+    assert limits.admitted_contexts == []
+
+
+@pytest.mark.asyncio
+async def test_admit_call_propagates_denial_and_wraps_unexpected_store_errors() -> None:
+    adapter = cast(ProviderAdapter, FakeAdapter(name="tavily"))
+    denial = local_rate_denial("tavily", operation=LimitOperation.SEARCH, reasons=["rpm"])
+    denied_limits = SpyAdmitLimits(error=denial)
+
+    with pytest.raises(LimitDeniedError) as exc_info:
+        await _admit_call(
+            cast(ProviderLimitsService, denied_limits), adapter, UsageOperation.SEARCH, None
+        )
+    assert exc_info.value is denial
+
+    broken_limits = SpyAdmitLimits(error=RuntimeError("db locked"))
+    with pytest.raises(LimitStoreUnavailable) as store_exc:
+        await _admit_call(
+            cast(ProviderLimitsService, broken_limits), adapter, UsageOperation.SEARCH, None
+        )
+    assert isinstance(store_exc.value.__cause__, RuntimeError)

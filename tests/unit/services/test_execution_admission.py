@@ -1,26 +1,33 @@
 """Unit tests for materialized allocation rate admission."""
 
+import asyncio
+import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock, Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
+from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
 from polyweb.models.contracts import UsageOperation
 from polyweb.models.credentials import CredentialOperation
-from polyweb.models.execution_failures import ExecutionBindingMissing
+from polyweb.models.execution_failures import ExecutionBindingMissing, ExecutionQueueExpired
 from polyweb.models.provider_limits import LimitDeniedError, LimitOperation
 from polyweb.persistence.limit_repository import _strict_capacity_check
 from polyweb.persistence.pools import StoredAllocation
+from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services.execution import (
+    _ADMISSION_GATE,
     ExecutionService,
     _allocation_scope,
     _AllocationScope,
     _check_allocation_scope,
 )
+from polyweb.services.execution_authority import ExecutionAuthority
 from tests.fixtures.execution import test_attribution
 
 
@@ -131,3 +138,178 @@ def test_allocation_scope_revalidation_rejects_changed_scope() -> None:
         _check_allocation_scope(
             replace(_allocation(3), key_pool_id=key_pool_id), _AllocationScope(key_pool_id, "pool")
         )
+
+
+class _FakeReservation:
+    def __init__(self, project_id: UUID) -> None:
+        self.key = ("admission", project_id, uuid4())
+        self.released = 0
+
+    def release(self) -> None:
+        self.released += 1
+
+
+class _FakeAuthority:
+    def __init__(self, *, now_value: float = 100.0, max_wait: float = 5.0) -> None:
+        self._now = now_value
+        self.default_max_wait_seconds = max_wait
+        self.reservations: list[tuple[UUID, int, _FakeReservation]] = []
+
+    def now(self) -> float:
+        return self._now
+
+    def reserve_admission(self, *, project_id: UUID, payload_bytes: int) -> _FakeReservation:
+        reservation = _FakeReservation(project_id)
+        self.reservations.append((project_id, payload_bytes, reservation))
+        return reservation
+
+
+def _service(*, authority: _FakeAuthority | None = None) -> ExecutionService:
+    return ExecutionService(
+        repository=cast(SQLiteRepository, Mock()),
+        secret_store=cast(EncryptedDbSecretStore, Mock()),
+        authority=cast(ExecutionAuthority, authority) if authority is not None else None,
+        host_authority=authority is not None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_admitted_without_authority_sets_and_resets_gate() -> None:
+    service = _service()
+    project_id = uuid4()
+    seen_gate = None
+
+    async def op() -> str:
+        nonlocal seen_gate
+        seen_gate = _ADMISSION_GATE.get()
+        assert seen_gate is not None
+        assert seen_gate.admission_key is None
+        return "ok"
+
+    result = await service._admitted(
+        project_id,
+        op,
+        deadline=time.monotonic() + 5.0,
+        payload_bytes=64,
+    )
+
+    assert result == "ok"
+    assert seen_gate is not None and seen_gate.released is True
+    assert _ADMISSION_GATE.get() is None
+    assert not service._admission_locks[project_id].locked()
+
+
+@pytest.mark.asyncio
+async def test_admitted_contended_waiter_reserves_authority_and_releases_on_exit() -> None:
+    authority = _FakeAuthority(now_value=200.0, max_wait=5.0)
+    service = _service(authority=authority)
+    project_id = uuid4()
+    entered_first = asyncio.Event()
+    release_first = asyncio.Event()
+    observed_keys: list[object] = []
+
+    async def first_op() -> str:
+        entered_first.set()
+        await release_first.wait()
+        return "first"
+
+    async def second_op() -> str:
+        gate = _ADMISSION_GATE.get()
+        assert gate is not None
+        observed_keys.append(gate.admission_key)
+        return "second"
+
+    first_task = asyncio.create_task(
+        service._admitted(project_id, first_op, deadline=210.0, payload_bytes=32)
+    )
+    await entered_first.wait()
+    second_task = asyncio.create_task(
+        service._admitted(project_id, second_op, deadline=210.0, payload_bytes=128)
+    )
+    await asyncio.sleep(0)
+    assert len(authority.reservations) == 1
+    reserved_project, reserved_bytes, reservation = authority.reservations[0]
+    assert reserved_project == project_id
+    assert reserved_bytes == 128
+
+    release_first.set()
+    assert await first_task == "first"
+    assert await second_task == "second"
+    assert observed_keys == [reservation.key]
+    assert reservation.released >= 1
+    assert not service._admission_locks[project_id].locked()
+
+
+@pytest.mark.asyncio
+async def test_admitted_timeout_releases_reservation_and_raises_queue_expired() -> None:
+    authority = _FakeAuthority(now_value=300.0, max_wait=5.0)
+    service = _service(authority=authority)
+    project_id = uuid4()
+    held = asyncio.Event()
+    release_holder = asyncio.Event()
+
+    async def holder() -> None:
+        held.set()
+        await release_holder.wait()
+
+    holder_task = asyncio.create_task(
+        service._admitted(project_id, holder, deadline=310.0, payload_bytes=16)
+    )
+    await held.wait()
+    try:
+        with pytest.raises(ExecutionQueueExpired):
+            await service._admitted(
+                project_id,
+                AsyncMock(return_value="never"),
+                deadline=300.01,
+                payload_bytes=96,
+            )
+    finally:
+        release_holder.set()
+        await holder_task
+
+    assert len(authority.reservations) == 1
+    assert authority.reservations[0][2].released == 1
+
+
+@pytest.mark.asyncio
+async def test_admitted_cancellation_and_operation_error_always_cleanup() -> None:
+    authority = _FakeAuthority(now_value=400.0, max_wait=5.0)
+    service = _service(authority=authority)
+    project_id = uuid4()
+    held = asyncio.Event()
+    release_holder = asyncio.Event()
+
+    async def holder() -> None:
+        held.set()
+        await release_holder.wait()
+
+    holder_task = asyncio.create_task(
+        service._admitted(project_id, holder, deadline=410.0, payload_bytes=16)
+    )
+    await held.wait()
+    cancelled_task = asyncio.create_task(
+        service._admitted(
+            project_id,
+            AsyncMock(return_value="never"),
+            deadline=410.0,
+            payload_bytes=48,
+        )
+    )
+    await asyncio.sleep(0)
+    cancelled_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled_task
+    assert len(authority.reservations) == 1
+    assert authority.reservations[0][2].released == 1
+
+    release_holder.set()
+    await holder_task
+
+    async def failing_op() -> str:
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await service._admitted(project_id, failing_op, deadline=410.0, payload_bytes=16)
+    assert _ADMISSION_GATE.get() is None
+    assert not service._admission_locks[project_id].locked()
