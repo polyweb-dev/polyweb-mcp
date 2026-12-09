@@ -16,6 +16,7 @@ under its own observation scope.
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 from collections.abc import Awaitable, Callable, Sequence
@@ -160,14 +161,22 @@ class LimitSyncService:
         if not self._enabled or self._repository is None:
             return
         while not stop.is_set():
-            try:
-                await self.sync_due(self._clock())
-            except Exception:
-                logger.warning("limit sync tick failed")
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=self._interval)
-            except TimeoutError:
-                continue
+            await self._run_tick()
+            await self._wait_for_next_tick(stop)
+
+    async def _run_tick(self) -> None:
+        """Run one due-provider sync tick, keeping loop failures isolated."""
+
+        try:
+            await self.sync_due(self._clock())
+        except Exception:
+            logger.warning("limit sync tick failed")
+
+    async def _wait_for_next_tick(self, stop: asyncio.Event) -> None:
+        """Wait for either the stop event or the polling interval to elapse."""
+
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=self._interval)
 
     async def sync_due(self, now: datetime) -> list[SyncResult]:
         """Sync every provider whose next attempt instant has arrived."""

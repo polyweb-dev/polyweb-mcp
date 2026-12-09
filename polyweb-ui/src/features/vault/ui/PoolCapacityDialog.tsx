@@ -187,6 +187,114 @@ function renderOperationRates({ separate, setSeparate, selected, searchRate, set
   </div>
 }
 
+function poolSaveError(err: unknown): string {
+  if (err instanceof ApiError && err.status === 409) {
+    return /duplicate|already/i.test(err.detail)
+      ? "This project already has a pool for this provider"
+      : "The pool did not save. The pool limits are more than the key limit"
+  }
+  return "The pool did not save. Try again"
+}
+
+function invalidRateValue(value: string): boolean {
+  return value !== "" && (!Number.isInteger(Number(value)) || Number(value) < 0)
+}
+
+function activeRates(
+  rate: string,
+  separate: boolean,
+  selected: PoolOperation[],
+  rates: Record<PoolOperation, string>,
+): string[] {
+  return separate ? [rate, ...selected.map((op) => rates[op])] : [rate]
+}
+
+function hasInvalidPoolForm(form: {
+  name: string
+  hasBudget: boolean
+  budget: string
+  rate: string
+  separate: boolean
+  selected: PoolOperation[]
+  rates: Record<PoolOperation, string>
+}): boolean {
+  const rateValues = activeRates(form.rate, form.separate, form.selected, form.rates)
+  return !form.name.trim() || invalidBudget(form.hasBudget, form.budget) || rateValues.some(invalidRateValue)
+}
+
+type BudgetPeriod = "day" | "week" | "month"
+
+function buildPoolInput(form: {
+  name: string
+  pool?: KeyPool
+  projectId: string
+  rate: string
+  windowSeconds: number
+  hasBudget: boolean
+  budget: string
+  period: BudgetPeriod
+  selected: PoolOperation[]
+  separate: boolean
+  rates: Record<PoolOperation, string>
+}): KeyPoolInput {
+  return {
+    label: form.name.trim(),
+    ...(form.pool ? {} : { project_id: form.projectId }),
+    rate: { limit: form.rate === "" ? null : Number(form.rate), window_seconds: form.windowSeconds },
+    budget: !form.hasBudget || form.budget === "" ? null : { limit: Number(form.budget), period: form.period },
+    operations: form.selected,
+    operation_limits: form.separate ? operationLimits(form.pool, form.selected, form.rates, form.windowSeconds) : null,
+  }
+}
+
+function removedAssignedOperation(pool: KeyPool | undefined, selected: PoolOperation[]): PoolOperation | undefined {
+  return pool?.project_id ? pool.operations.find((op) => !selected.includes(op)) : undefined
+}
+
+async function savePoolChange(itemId: string, pool: KeyPool | undefined, payload: KeyPoolInput) {
+  if (pool) return updateKeyPool(pool.id, payload)
+  return createKeyPool(itemId, payload)
+}
+
+function renderRateAndBudgetControls({
+  item, pool, free, hasBudget, setBudgetEnabled, budget, setBudget, period, setPeriod,
+  rate, setRate, windowSeconds, setWindowSeconds, separate, setSeparate,
+  selected, searchRate, setSearchRate, fetchRate, setFetchRate,
+}: {
+  item: VaultKey
+  pool?: KeyPool
+  free: boolean
+  hasBudget: boolean
+  setBudgetEnabled: (value: boolean) => void
+  budget: string
+  setBudget: (value: string) => void
+  period: BudgetPeriod
+  setPeriod: (value: BudgetPeriod) => void
+  rate: string
+  setRate: (value: string) => void
+  windowSeconds: number
+  setWindowSeconds: (value: number) => void
+  separate: boolean
+  setSeparate: (value: boolean) => void
+  selected: PoolOperation[]
+  searchRate: string
+  setSearchRate: (value: string) => void
+  fetchRate: string
+  setFetchRate: (value: string) => void
+}) {
+  return <>
+    <div className="grid grid-cols-2 gap-3">
+      {!separate && <NumericField id="pool-rate" label="Request rate" min="0" value={rate} onChange={setRate} />}
+      <Field id="pool-window" label="Rate unit"><Select id="pool-window" value={String(windowSeconds)} onValueChange={(value) => setWindowSeconds(Number(value))}
+        options={[{ value: "1", label: "Per second" }, { value: "60", label: "Per minute" }, { value: "3600", label: "Per hour" }]} /></Field>
+    </div>
+    {separate && hasSeparateWindows(pool) &&
+      <p className="fs-hint">Existing operation limits can have different rate units. Changing the rate unit sets both</p>}
+    {supportedOperationsOf(item.provider_type).length > 1 && renderOperationRates({ separate, setSeparate, selected, searchRate, setSearchRate, fetchRate, setFetchRate })}
+    {!free && <PoolBudgetFields enabled={hasBudget} setEnabled={setBudgetEnabled} budget={budget} setBudget={setBudget} period={period} setPeriod={setPeriod} pool={pool} />}
+  </>
+}
+
 export function PoolCapacityDialog({ item, pool, projects, project: fixedProject, onClose, onSaved }: {
   item: VaultKey
   pool?: KeyPool
@@ -218,27 +326,17 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
   const [confirm, setConfirm] = useState<PoolOperation | null>(null)
   const project = eligible.find((entry) => entry.id === projectId)
   const name = poolName(label, project)
-
-  function input(): KeyPoolInput {
-    return {
-      label: name.trim(), ...(pool ? {} : { project_id: projectId }),
-      rate: { limit: rate === "" ? null : Number(rate), window_seconds: windowSeconds },
-      budget: !hasBudget || budget === "" ? null : { limit: Number(budget), period },
-      operations: selected, operation_limits: separate ? operationLimits(pool, selected, { search: searchRate, fetch: fetchRate }, windowSeconds) : null,
-    }
-  }
+  const operationRates: Record<PoolOperation, string> = { search: searchRate, fetch: fetchRate }
 
   async function save() {
     setPending(true)
     setError(null)
     try {
-      if (pool) await updateKeyPool(pool.id, input())
-      else await createKeyPool(item.id, input())
+      const payload = buildPoolInput({ name, pool, projectId, rate, windowSeconds, hasBudget, budget, period, selected, separate, rates: operationRates })
+      await savePoolChange(item.id, pool, payload)
       onSaved()
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409 && /duplicate|already/i.test(err.detail)) setError("This project already has a pool for this provider")
-      else if (err instanceof ApiError && err.status === 409) setError("The pool did not save. The pool limits are more than the key limit")
-      else setError("The pool did not save. Try again")
+      setError(poolSaveError(err))
     } finally {
       setPending(false)
       setConfirm(null)
@@ -247,13 +345,12 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    const rates = [rate, ...(separate ? selected.map((op) => op === "search" ? searchRate : fetchRate) : [])]
-    if (!name.trim() || invalidBudget(hasBudget, budget) || rates.some((value) => value !== "" && (!Number.isInteger(Number(value)) || Number(value) < 0))) {
+    if (hasInvalidPoolForm({ name, hasBudget, budget, rate, separate, selected, rates: operationRates })) {
       setError("Enter a pool name and valid limits")
       return
     }
-    const removed = pool?.project_id ? pool.operations.filter((op) => !selected.includes(op)) : []
-    if (removed[0]) setConfirm(removed[0])
+    const removed = removedAssignedOperation(pool, selected)
+    if (removed) setConfirm(removed)
     else void save()
   }
 
@@ -266,15 +363,11 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
             onProjectChange: (value) => { setProjectId(value); setLabel("") } })}
           {renderPoolName(pool, name, setLabel)}
           {renderOperations(item, selected, setSelected)}
-          <div className="grid grid-cols-2 gap-3">
-            {!separate && <NumericField id="pool-rate" label="Request rate" min="0" value={rate} onChange={setRate} />}
-            <Field id="pool-window" label="Rate unit"><Select id="pool-window" value={String(windowSeconds)} onValueChange={(value) => setWindowSeconds(Number(value))}
-              options={[{ value: "1", label: "Per second" }, { value: "60", label: "Per minute" }, { value: "3600", label: "Per hour" }]} /></Field>
-          </div>
-          {separate && hasSeparateWindows(pool) &&
-            <p className="fs-hint">Existing operation limits can have different rate units. Changing the rate unit sets both</p>}
-          {supportedOperationsOf(item.provider_type).length > 1 && renderOperationRates({ separate, setSeparate, selected, searchRate, setSearchRate, fetchRate, setFetchRate })}
-          {!free && <PoolBudgetFields enabled={hasBudget} setEnabled={setBudgetEnabled} budget={budget} setBudget={setBudget} period={period} setPeriod={setPeriod} pool={pool} />}
+          {renderRateAndBudgetControls({
+            item, pool, free, hasBudget, setBudgetEnabled, budget, setBudget, period, setPeriod,
+            rate, setRate, windowSeconds, setWindowSeconds, separate, setSeparate,
+            selected, searchRate, setSearchRate, fetchRate, setFetchRate,
+          })}
           {error && <p role="alert" className="fs-field-error">{error}</p>}
           {renderActions({ pool, pending, selected, projectId, onClose })}
         </form>

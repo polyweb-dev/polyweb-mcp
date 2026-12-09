@@ -1153,6 +1153,31 @@ def _adapter_auth_mode(adapter: ProviderAdapter) -> AuthMode:
     return mode if isinstance(mode, AuthMode) else AuthMode.KEYED
 
 
+def _resolve_attempt_context(
+    context: "LimitCallContext | None",
+    *,
+    provider: str,
+    operation: LimitOperation,
+    auth_mode: AuthMode,
+    request: SearchRequest | FetchRequest | None,
+) -> LimitCallContext:
+    """Validate a caller-supplied limit context or create a fresh legacy one."""
+
+    if context is None:
+        return LimitCallContext(
+            provider=provider,
+            operation=operation,
+            auth_mode=auth_mode,
+            attempt_id=uuid4().hex,
+            request=request,
+            requested_at=datetime.now(UTC),
+        )
+    if (context.provider, context.operation, context.auth_mode) != (provider, operation, auth_mode):
+        # Abort on a mismatched preview context; legacy owns its context.
+        raise LimitStoreUnavailable(provider)
+    return context
+
+
 async def _admit_call(
     limits: "ProviderLimitsService | None",
     adapter: ProviderAdapter,
@@ -1174,24 +1199,13 @@ async def _admit_call(
     if not limits.supports(adapter.name, limit_operation, auth_mode):
         # A synthetic adapter without a catalog record stays ungated.
         return None
-    if context is not None:
-        if (
-            context.provider != adapter.name
-            or context.operation is not limit_operation
-            or context.auth_mode is not auth_mode
-        ):
-            # Abort on a mismatched preview context; legacy owns its context.
-            raise LimitStoreUnavailable(adapter.name)
-        attempt_context: LimitCallContext = context
-    else:
-        attempt_context = LimitCallContext(
-            provider=adapter.name,
-            operation=limit_operation,
-            auth_mode=auth_mode,
-            attempt_id=uuid4().hex,
-            request=request,
-            requested_at=datetime.now(UTC),
-        )
+    attempt_context = _resolve_attempt_context(
+        context,
+        provider=adapter.name,
+        operation=limit_operation,
+        auth_mode=auth_mode,
+        request=request,
+    )
     try:
         return await limits.admit(attempt_context)
     except LimitDeniedError:
