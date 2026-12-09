@@ -5,7 +5,29 @@ labels:
 when:
   - event: manual
 
+# Incremental: fetch-baseline restores mutmut's state (mutmut-stats.json and the .meta
+# files, never mutated sources) from the newest earlier upload of this branch, else of
+# main (a run on main takes main baselines only). mutmut regenerates every mutant,
+# compares each function's source hash with the baseline and retests only mutants of
+# changed functions or of functions whose covering test files changed. The summary
+# names the baseline it started from. Caveats of an incremental run: mutmut maps tests
+# to functions only for new or edited tests, so a new function that only existing tests
+# reach (an extracted helper) counts as "no tests"; a mutant keeps its verdict when only
+# a function it calls changed; and mutmut does not retest for changes to uv.lock,
+# pyproject.toml, conftest.py or test helper modules that are not test files. After such
+# a change, and periodically on main, run the pipeline with the variable
+# API_MUTATION_FULL=true, which retests every mutant.
 steps:
+  fetch-baseline:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58
+    environment:
+      GITEA_DOWNLOAD_TOKEN:
+        from_secret: gitea_artifact_upload_token
+    commands:
+      - python scripts/ci/fetch_mutmut_baseline.py mutants
+    # Always exits 0: without a baseline mutmut tests every mutant, slower but never
+    # wrong. The step log says why no baseline was used.
+
   mutation-tests:
     image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
     environment:
@@ -34,7 +56,8 @@ steps:
           # mutant against the unit tests that cover it, with real pytest in a forked
           # process. The step limit is 115 minutes on a mutation VM; mutmut gets 100 of
           # them. On SIGINT it stops and keeps every result so far, so the report below
-          # is always written; a run cut short still fails this step.
+          # is always written; a run cut short still fails this step. The report also
+          # writes mutmut-baseline.json, from which the next run starts.
           status=0
           timeout -s INT --kill-after=120 6000 .venv/bin/mutmut run --max-children "$$(nproc)" || status=$$?
           .venv/bin/python scripts/ci/mutmut_report.py || status=1

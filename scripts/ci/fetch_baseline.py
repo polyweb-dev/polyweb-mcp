@@ -28,6 +28,7 @@ import re
 import sys
 import tempfile
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -65,13 +66,16 @@ def gitea_get(path: str, token: str, limit: int = upload_gitea.MAX_BYTES) -> byt
     return body
 
 
-def candidate_versions(versions: list[dict[str, Any]], shard: str) -> list[str]:
-    """Version names, newest first, that may hold this shard's report."""
+def candidate_versions(versions: list[dict[str, Any]], variant: str | None) -> list[str]:
+    """Version names, newest first, that may hold this variant's report.
+
+    A version without a variant may hold any; a workflow without variants passes None.
+    """
     names = []
     for entry in versions:
         name = str(entry.get("version", ""))
         match = VERSION.fullmatch(name)
-        if match and match.group("variant") in (shard, None):
+        if match and match.group("variant") in (variant, None):
             names.append(name)
     return names
 
@@ -94,19 +98,24 @@ def report_from_zip(archive: bytes, shard: str) -> bytes | None:
     return None
 
 
-def fetch(shard: str, destination: Path, token: str, get: Any = gitea_get) -> str | None:
-    """Write the newest baseline for ``shard``; return its version, or None."""
+def archives(
+    package: str, variant: str | None, token: str, get: Any = gitea_get, limit: int = MAX_DOWNLOADS
+) -> Iterator[tuple[str, bytes]]:
+    """(version, reports.zip) of the ``limit`` newest versions that may hold ``variant``."""
     owner = quote(upload_gitea.package_owner(), safe="")
-    package = quote(PACKAGE, safe="")
+    quoted = quote(package, safe="")
     query = urlencode({"page": 1, "limit": VERSIONS_PER_PAGE})
-    versions = json.loads(get(f"/api/v1/packages/{owner}/generic/{package}?{query}", token))
+    versions = json.loads(get(f"/api/v1/packages/{owner}/generic/{quoted}?{query}", token))
     if not isinstance(versions, list):
         raise GiteaError("Gitea version listing is not a list")
-    for version in candidate_versions(versions, shard)[:MAX_DOWNLOADS]:
-        archive = get(
-            f"/api/packages/{owner}/generic/{package}/{quote(version, safe='')}/reports.zip",
-            token,
-        )
+    for version in candidate_versions(versions, variant)[:limit]:
+        path = f"/api/packages/{owner}/generic/{quoted}/{quote(version, safe='')}/reports.zip"
+        yield version, get(path, token)
+
+
+def fetch(shard: str, destination: Path, token: str, get: Any = gitea_get) -> str | None:
+    """Write the newest baseline for ``shard``; return its version, or None."""
+    for version, archive in archives(PACKAGE, shard, token, get):
         report = report_from_zip(archive, shard)
         if report is None:
             continue
