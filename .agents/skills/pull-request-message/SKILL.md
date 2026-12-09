@@ -36,6 +36,7 @@ Suites at head SHA: api-unit #N, api-integration #N, api-bdd #N, api-latency #N,
 6. **Acceptance criteria** — link the task; map each AC to evidence (test name, pipeline #, or `file:line`). No task: say why and list the intended behavior. Never invent criteria.
 7. **Test evidence** — failing-before test and its failure; passing-after run; pipeline numbers. For every deleted test, name the surviving test `file::test_name` ("duplicates removed" without a survivor = coverage loss). For contract changes, assert removed fields are **absent**.
 8. **Manual / visual** — UI changes: desktop screenshots, or "not visually verified — needs owner check". For a claimed visual fix (baseline, spacing, truncation), show before/after or mark it unverified. Never claim manual testing that did not happen.
+   **Bug fixes, backend included:** reproduce the bug in the running `dev` stack (provider mock, seeded DB) *before* the fix and show it fixed *after*, following `.agents/skills/verify-polyweb` ("Before/after evidence for a PR"). Most backend bugs reach the dashboard (Playground results and errors, Activity traces, Usage and Quotas, Providers), so record them there with `control-polyweb run ... --video`. API- or MCP-only effects: the exact request and response as a transcript. Internal state only: the failing test output and the relevant rows before and after. Host media on an orphan `pr-assets/<branch-with-dashes>` branch and embed it with `https://raw.githubusercontent.com/polyweb-dev/polyweb-mcp/pr-assets/<name>/<file>` (example: PR #96). Changes that only add tests or restructure code without changing behavior: write "No user-visible change" (UI refactors still show before/after screenshots proving nothing moved).
 9. **Deferrals** — every known gap with its Plane work item ID (`POLYWEBMCP-<N>`) and one line of scope. No silent TODOs, no "tracked later" without an ID.
 10. **Out of scope** — what you deliberately did not do.
 
@@ -54,6 +55,7 @@ Do not submit while any of these is true:
 - Added/removed public fields without a contract table.
 - New required config without an upgrade note.
 - UI change with no screenshot and no explicit "unverified".
+- A bug fix without before/after evidence from the running app (or a stated reason it cannot be reproduced there).
 - A "cleanup" PR that contains features.
 - A tautological or text-count test presented as coverage.
 
@@ -93,7 +95,7 @@ Linked task: POLYWEBMCP-<N>
 - Stale runs: #N @ <sha> (why still relevant)
 
 ## Manual / visual
-<screenshots, or "not visually verified — needs owner check">
+<Before / After media (video + screenshots, or request/response transcripts), "No user-visible change", or "not visually verified — needs owner check">
 
 ## Deferrals
 - POLYWEBMCP-<N> — <scope>

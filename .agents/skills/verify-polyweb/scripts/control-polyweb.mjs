@@ -53,7 +53,7 @@ const setting = (name, fallback) => {
   return value === undefined || value === "" ? fallback : value
 }
 
-const BOOLEAN_FLAGS = new Set(["headed", "json", "no-login", "no-faults", "keep-going", "help"])
+const BOOLEAN_FLAGS = new Set(["headed", "json", "no-login", "no-faults", "keep-going", "help", "video"])
 
 function parseArgs(argv) {
   const positional = []
@@ -98,6 +98,10 @@ function buildConfig(flags) {
     slowMs: Number(flags["slow-ms"] ?? 2000),
     headed: flags.headed === true,
     json: flags.json === true,
+    // --video records each signed-in role's page as <out>/video-<role>.webm (PR before/after evidence).
+    video: flags.video === true,
+    // --timeout-ms raises every default wait (sign-in, navigation, expect) on a slow or loaded host.
+    timeoutMs: Number(flags["timeout-ms"] ?? 10_000),
   }
 }
 
@@ -579,7 +583,12 @@ class Session {
     for (const [role, entry] of this.contexts) {
       if (role !== "none") await this.saveState(role, entry.context).catch(() => {})
       await entry.context.close().catch(() => {})
+      // Playwright finishes writing a video only when its context closes.
+      const video = entry.page.video()
+      if (video) await video.saveAs(join(this.config.outDir, `video-${role}.webm`)).then(() => video.delete()).catch(() => {})
     }
+    // Videos of contexts that closed early (an expired cached session) are not evidence.
+    rmSync(join(this.config.outDir, ".video-raw"), { recursive: true, force: true })
     await this.browser?.close().catch(() => {})
     if (this.lockFile && existsSync(this.lockFile) && readFileSync(this.lockFile, "utf8") === String(process.pid)) rmSync(this.lockFile)
   }
@@ -606,8 +615,9 @@ class Session {
       baseURL: this.config.uiUrl,
       viewport: this.viewport,
       ...(storageState ? { storageState } : {}),
+      ...(this.config.video ? { recordVideo: { dir: join(this.config.outDir, ".video-raw"), size: this.viewport } } : {}),
     })
-    context.setDefaultTimeout(10_000)
+    context.setDefaultTimeout(this.config.timeoutMs)
     // Unhandled promise rejections surface as console errors with a fixed prefix.
     await context.addInitScript(() => {
       window.addEventListener("unhandledrejection", (event) => {
@@ -637,7 +647,7 @@ class Session {
       await entry.page.goto("/projects", { waitUntil: "domcontentloaded" })
       const signedIn = await entry.page
         .getByRole("heading", { name: "Projects", exact: true })
-        .waitFor({ state: "visible", timeout: 10_000 })
+        .waitFor({ state: "visible", timeout: this.config.timeoutMs })
         .then(() => true)
         .catch(() => false)
       if (signedIn && !new URL(entry.page.url()).pathname.startsWith("/login")) {
@@ -684,7 +694,7 @@ class Session {
     const page = this.contexts.get(role).page
     if (!new URL(page.url()).pathname.startsWith("/projects")) await page.goto("/projects", { waitUntil: "domcontentloaded" })
     const table = page.getByRole("table", { name: "Projects", exact: true })
-    await table.waitFor({ state: "visible", timeout: 10_000 }).catch(() => {})
+    await table.waitFor({ state: "visible", timeout: this.config.timeoutMs }).catch(() => {})
     const links = await table.getByRole("link").evaluateAll((nodes) => nodes.map((node) => ({ name: node.textContent.trim(), href: node.getAttribute("href") })))
     const map = {}
     for (const { name, href } of links) {
@@ -835,7 +845,7 @@ async function confirmUnnamed(page, snapshotLines) {
 async function runStep(session, step, ctx) {
   const kind = stepKind(step)
   const value = step[kind]
-  const timeout = step.timeout ?? 10_000
+  const timeout = step.timeout ?? session.config.timeoutMs
   const page = () => session.page
   switch (kind) {
     case "auth":
@@ -1493,6 +1503,7 @@ const USAGE = `control-polyweb ${VERSION} — drive the Polyweb dashboard and ca
   cleanup
 
 Common: --base-url URL --api-url URL --mock-url URL --headed --settle-ms 8000 --slow-ms 2000 --json
+        --video (visit, run: record <out>/video-<role>.webm) --timeout-ms 10000 (default wait; raise on a loaded host)
 Routes accept {alpha} {beta} {gamma} (seeded project ids for the current auth) and {run} (run id).
 Evidence defaults to /tmp/polyweb-verify-<timestamp>; auth state lives in /tmp/polyweb-verify-state/<ui-port>.
 `
