@@ -700,7 +700,11 @@ class DatabaseMigrationLockTimeout(DatabaseMigrationError):
 
 
 class DatabaseResetRequired(DatabaseMigrationError):
-    """Raised, before any write, for a database the alpha baseline cannot open."""
+    """Raised, before any write, for a database the schema history cannot open."""
+
+
+class DatabaseUpgradeRequired(DatabaseMigrationError):
+    """Raised when ``auto_upgrade=False`` and a known prior revision awaits migration."""
 
 
 @dataclass(frozen=True)
@@ -1151,7 +1155,7 @@ def _upgrade_existing(path: Path, revision: str, head: str) -> MigrationResult:
     return MigrationResult(path, revision, head, True)
 
 
-def upgrade_database(database: str | Path) -> MigrationResult:
+def upgrade_database(database: str | Path, *, auto_upgrade: bool = True) -> MigrationResult:
     """Create, validate or back up and upgrade a known database revision."""
 
     path = absolute_database_path(database)
@@ -1169,6 +1173,12 @@ def upgrade_database(database: str | Path) -> MigrationResult:
             return _create_baseline(path, head)
         if decision is _Decision.UPGRADE:
             assert inspection.revision is not None
+            if not auto_upgrade:
+                raise DatabaseUpgradeRequired(
+                    f"database {path} is at revision {inspection.revision}, expected {head}; "
+                    "automatic startup upgrade is disabled (POLYWEB_DB_AUTO_UPGRADE=false). "
+                    "Back up the database and encryption key, then run `polyweb-db upgrade`."
+                )
             return _upgrade_existing(path, inspection.revision, head)
         _apply_wal_mode(path)
         validate_database_schema(path)
@@ -1192,6 +1202,16 @@ def exit_if_database_reset_required(database: str | Path) -> None:
     if message is not None:
         print(message, file=sys.stderr)
         raise SystemExit(1)
+
+
+def read_database_revision(database: str | Path, *, timeout: float = 1.0) -> str | None:
+    """Read the Alembic revision via a short-timeout read-only SQLite connection."""
+
+    path = absolute_database_path(database)
+    if not path.is_file():
+        raise DatabaseMigrationError(f"database does not exist: {path}")
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=timeout)) as conn:
+        return _revision_label(_revisions(conn))
 
 
 def database_status(database: str | Path) -> DatabaseStatus:

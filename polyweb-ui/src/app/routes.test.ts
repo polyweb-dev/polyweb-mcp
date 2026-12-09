@@ -92,6 +92,13 @@ describe("canAccessRoute", () => {
     expect(canAccessRoute("settings", systemAccessFixture(["system.pools.manage"]))).toBe(false)
   })
 
+  it("opens System Updates only with system.settings.write", () => {
+    expect(canAccessRoute("updates", systemAccessFixture(SYSTEM_ADMIN_PERMISSIONS))).toBe(true)
+    expect(canAccessRoute("updates", systemAccessFixture(SETTINGS_READER_PERMISSIONS))).toBe(false)
+    expect(isGatedRoute("updates")).toBe(true)
+    expect(isInternalPath("/system/updates")).toBe(true)
+  })
+
   it("ignores project permissions that share a suffix with a system permission", () => {
     expect(canAccessRoute("settings", systemAccessFixture(["settings.read"]))).toBe(false)
   })

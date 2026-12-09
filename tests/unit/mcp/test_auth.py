@@ -233,7 +233,7 @@ def test_http_app_exposes_public_transport_without_sdk_auth() -> None:
     options = guards[0].kwargs
     assert options["verify_token"] is None
     assert options["api_key_routes"] == MCP_ROUTES
-    assert options["public_routes"] == frozenset()
+    assert options["public_routes"] == frozenset({("GET", "/health")})
 
 
 async def test_stdio_runner_allows_anonymous_tools_without_process_credential(

@@ -9,7 +9,7 @@ requires-python = ">=3.12,<3.14"
 dependencies = [
     "aiosqlite>=0.20,<1.0",
     "alembic>=1.14,<2.0",
-    "cryptography>=44,<51",
+    "cryptography>=50,<51",
     "exa-py>=2.18.1,<3",
     "fastapi>=0.141.1",
     "fastapi-users[sqlalchemy]>=15.0.5,<16",
@@ -30,6 +30,7 @@ polyweb-db = "polyweb.persistence.database_cli:main"
 polyweb-mcp = "polyweb.mcp.server:main"
 polyweb-users = "polyweb.cli.users:main"
 polyweb-secrets = "polyweb.cli.secrets:main"
+polyweb-updater = "polyweb.cli.updater:main"
 
 [dependency-groups]
 dev = [

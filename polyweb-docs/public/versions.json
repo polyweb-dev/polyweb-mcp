@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "default_base": "/",
+  "releases_url": "/releases/",
+  "versions": [
+    {
+      "id": "latest",
+      "label": "Latest (v0.1.0)",
+      "channel": "stable",
+      "base": "/"
+    },
+    {
+      "id": "beta",
+      "label": "Beta",
+      "channel": "beta",
+      "base": "/beta/"
+    },
+    {
+      "id": "nightly",
+      "label": "Nightly",
+      "channel": "nightly",
+      "base": "/nightly/"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "astro/config";
 import starlight from "@astrojs/starlight";
 
@@ -7,8 +8,6 @@ import starlight from "@astrojs/starlight";
 // UI uses 5174-5178, landing uses 5274, backend/MCP use 8000+.
 const DEFAULT_DOCS_PORT = 5284;
 
-// Read one value from the repo-root .env file. Shell environment wins:
-// export POLYWEB_DOCS_PORT=5285 to run a second copy in another worktree.
 function docsPort() {
   if (process.env.POLYWEB_DOCS_PORT) {
     return Number(process.env.POLYWEB_DOCS_PORT);
@@ -28,9 +27,63 @@ function docsPort() {
   return DEFAULT_DOCS_PORT;
 }
 
+function docsBase() {
+  const raw = (process.env.POLYWEB_DOCS_BASE || "/").trim();
+  if (!raw || raw === "/") return "/";
+  return `/${raw.replace(/^\/+|\/+$/g, "")}/`;
+}
+
+const SHARED_UNSCOPED_PREFIXES = [
+  "/releases/",
+  "/versions/",
+  "/beta/",
+  "/nightly/",
+  "/versions.json",
+  "/favicon",
+];
+
+/** Rewrite root-relative internal HTML links into the active version base (`/beta/`, `/nightly/`). */
+function scopeVersionedLinksIntegration(base) {
+  return {
+    name: "polyweb-scope-versioned-links",
+    hooks: {
+      "astro:build:done": ({ dir }) => {
+        if (base === "/") return;
+        const root = fileURLToPath(dir);
+        const rewriteDir = (current) => {
+          for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+            const full = path.join(current, entry.name);
+            if (entry.isDirectory()) {
+              rewriteDir(full);
+            } else if (entry.name.endsWith(".html")) {
+              const raw = fs.readFileSync(full, "utf8");
+              const updated = raw.replace(/href="(\/[^"]*)"/g, (match, href) => {
+                if (
+                  href.startsWith("//") ||
+                  href.startsWith(base) ||
+                  href === "/" ||
+                  SHARED_UNSCOPED_PREFIXES.some((prefix) => href.startsWith(prefix))
+                ) {
+                  return match;
+                }
+                return `href="${base}${href.slice(1)}"`;
+              });
+              if (updated !== raw) fs.writeFileSync(full, updated, "utf8");
+            }
+          }
+        };
+        rewriteDir(root);
+      },
+    },
+  };
+}
+
+const activeBase = docsBase();
+
 // https://starlight.astro.build/reference/configuration/
 export default defineConfig({
   site: "https://docs.polyweb.dev",
+  base: activeBase,
   vite: {
     build: {
       license: { fileName: "THIRD_PARTY_LICENSES.md" },
@@ -39,6 +92,7 @@ export default defineConfig({
   server: { host: "127.0.0.1", port: docsPort() },
   preview: { host: "127.0.0.1", port: docsPort() },
   integrations: [
+    scopeVersionedLinksIntegration(activeBase),
     starlight({
       title: "Polyweb",
       description:
@@ -57,6 +111,7 @@ export default defineConfig({
       ],
       components: {
         Hero: "./src/components/Hero.astro",
+        Header: "./src/components/VersionHeader.astro",
       },
       sidebar: [
         {
@@ -122,6 +177,7 @@ export default defineConfig({
         {
           label: "Reference",
           items: [
+            { label: "Release notes", slug: "releases" },
             { label: "Troubleshooting", slug: "reference/troubleshooting" },
             { label: "Security", slug: "reference/security" },
             { label: "Contributing", slug: "reference/contributing" },

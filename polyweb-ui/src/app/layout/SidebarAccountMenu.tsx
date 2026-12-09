@@ -1,9 +1,10 @@
 import { useState } from "react"
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
-import { LogOut, UserRound } from "lucide-react"
+import { BookOpen, LogOut, UserRound } from "lucide-react"
 import { Link } from "react-router"
 import { cn } from "cn"
 import { accountDisplayName, authErrorText, useAuth } from "@/domains/auth"
+import { getEmbeddedBuildInfo, resolveHelpUrl } from "@/domains/release"
 import { identityInitial } from "@/shared/lib/identity"
 import { MENU_ITEM_CLASS, MENU_SEPARATOR_CLASS } from "@/shared/ui/menuStyles"
 import { TAB_PATHS } from "../routes"
@@ -195,6 +196,19 @@ export function SidebarAccountMenu({ collapsed }: SidebarAccountMenuProps) {
               <UserRound aria-hidden="true" className="text-[var(--muted)]" strokeWidth={1.75} />
               <span>Account</span>
             </Link>
+            <a
+              href={resolveHelpUrl(getEmbeddedBuildInfo())}
+              target="_blank"
+              rel="noreferrer"
+              className={MENU_ITEM_CLASS}
+              onClick={() => setOpen(false)}
+            >
+              <BookOpen aria-hidden="true" className="text-[var(--muted)]" strokeWidth={1.75} />
+              <span>Help</span>
+              <span className="ml-auto font-mono text-[11px] text-[var(--muted)]">
+                v{getEmbeddedBuildInfo().version}
+              </span>
+            </a>
             {renderSignOutAction(pending, error, handleSignOut)}
           </PopoverPrimitive.Popup>
         </PopoverPrimitive.Positioner>

@@ -260,6 +260,14 @@ class Settings(BaseSettings):
     execution_authority_lease_seconds: float = Field(default=30.0, gt=0)
     execution_authority_recovery_seconds: float = Field(default=5.0, ge=0)
 
+    # Release, upgrade, and host-updater integration (POLYWEBMCP-102).
+    db_auto_upgrade: bool = True
+    release_channel: Literal["stable", "beta", "nightly"] = "beta"
+    release_manifest_url: str | None = None
+    updater_url: str | None = None
+    updater_hmac_secret: SecretStr | None = Field(default=None, repr=False)
+    updater_progress_base_url: str = "/_updater"
+
 
 def require_transport_port(settings: Settings, *, transport: str) -> int:
     """Return a configured transport port, or reject a start without one.

@@ -18,6 +18,7 @@ enabled credentials.
 
 import asyncio
 import logging
+import sqlite3
 import time
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
@@ -32,6 +33,11 @@ from fastapi.responses import JSONResponse, Response
 from polyweb.adapters.base import ProviderAdapter
 from polyweb.adapters.registry import close_adapters
 from polyweb.configuration.config import get_settings, require_transport_port
+from polyweb.configuration.version import (
+    current_package_version,
+    db_auto_upgrade_enabled,
+    load_build_info,
+)
 from polyweb.infrastructure.auth_asgi import (
     OPERATION_ROUTES,
     BearerAuthMiddleware,
@@ -75,10 +81,14 @@ from polyweb.models.provider_limits import (
     SyncResult,
 )
 from polyweb.models.quota_api import USDProviderLimits
+from polyweb.models.release import BuildInfo
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.database_migrations import (
+    DatabaseMigrationError,
     DatabaseResetRequired,
     exit_if_database_reset_required,
+    migration_head,
+    read_database_revision,
     upgrade_database,
 )
 from polyweb.persistence.storage import SQLiteRepository
@@ -94,6 +104,7 @@ from polyweb.routers.project_routing import register_project_routing_routes
 from polyweb.routers.projects import register_project_routes
 from polyweb.routers.retention import register_retention_routes
 from polyweb.routers.settings import register_settings_routes
+from polyweb.routers.system_updates import register_system_update_routes
 from polyweb.routers.vault_keys import router as vault_keys_router
 from polyweb.routers.vault_pools import router as vault_pools_router
 from polyweb.services.api_keys import DEFAULT_USE_RECORDER, ApiKeyVerifier
@@ -307,7 +318,10 @@ def create_app(
     # router through this composition only. An empty allowlist keeps the
     # programmatic JSON pair and Bearer refresh contract for every client.
     browser_origins = frozenset(get_settings().auth_browser_origins)
-    app = FastAPI(title="Polyweb", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Polyweb", version=current_package_version(), lifespan=lifespan)
+    app.state.ready = False
+    app.state.alembic_head = None
+    app.state.build_info = None
     app.state.repository = repository
     app.state._routes = routes
     app.state._client = client
@@ -331,6 +345,7 @@ def create_app(
     register_api_key_routes(app)
     register_settings_routes(app)
     register_retention_routes(app)
+    register_system_update_routes(app)
     register_project_credential_read_routes(app)
     app.include_router(vault_keys_router)
     app.include_router(vault_pools_router)
@@ -364,6 +379,7 @@ def _app_lifespan(
         repo: SQLiteRepository | None = app.state.repository
         stop_limits = asyncio.Event()
         auth: AuthService = app.state.auth_service
+        app.state.ready = False
         try:
             if owns_repository:
                 repo = await SQLiteRepository.open(resolve_database_path(database))
@@ -384,8 +400,13 @@ def _app_lifespan(
                 database=database,
                 stop_limits=stop_limits,
             )
+            head = await asyncio.to_thread(migration_head)
+            app.state.alembic_head = head
+            app.state.build_info = await asyncio.to_thread(load_build_info, alembic_head=head)
+            app.state.ready = True
             yield
         finally:
+            app.state.ready = False
             await _teardown_app_lifespan(
                 app,
                 repo,
@@ -516,6 +537,50 @@ def _register_operation_routes(app: FastAPI) -> None:
     app.post("/fetch", response_model=FetchResponse)(fetch)
 
 
+def _ready_json(
+    status: str, info: BuildInfo, revision: str | None, *, status_code: int
+) -> JSONResponse:
+    """Serialize one ``/health/ready`` JSON response."""
+
+    return JSONResponse(
+        content={
+            "status": status,
+            "version": info.version,
+            "git_sha": info.git_sha,
+            "channel": info.channel,
+            "alembic_revision": revision or "unversioned",
+        },
+        status_code=status_code,
+    )
+
+
+async def _health_ready_response(app: FastAPI) -> JSONResponse:
+    """Check lifespan readiness and lightweight read-only Alembic revision off-thread."""
+
+    info: BuildInfo | None = getattr(app.state, "build_info", None)
+    if info is None:
+        info = await asyncio.to_thread(load_build_info)
+    repo = getattr(app.state, "repository", None)
+    db_path = getattr(repo, "database_path", None) if repo is not None else None
+    if not getattr(app.state, "ready", False) or db_path is None:
+        return _ready_json("not_ready", info, None, status_code=503)
+    head: str | None = getattr(app.state, "alembic_head", None)
+    if head is None:
+        head = await asyncio.to_thread(migration_head)
+        app.state.alembic_head = head
+    try:
+        db_revision = await asyncio.to_thread(read_database_revision, db_path)
+    except (DatabaseMigrationError, sqlite3.Error, OSError):
+        return _ready_json("degraded", info, None, status_code=503)
+    is_ready = db_revision == head
+    return _ready_json(
+        "ready" if is_ready else "degraded",
+        info,
+        db_revision,
+        status_code=200 if is_ready else 503,
+    )
+
+
 def _register_monitoring_routes(app: FastAPI, routes: list[ProviderAdapter]) -> None:
     """Register the public health probe and the control-reader snapshots."""
 
@@ -524,6 +589,12 @@ def _register_monitoring_routes(app: FastAPI, routes: list[ProviderAdapter]) -> 
         """Return a public liveness status without account or provider data."""
 
         return {"status": "ok"}
+
+    @app.get("/health/ready")
+    async def health_ready() -> JSONResponse:
+        """Return public readiness, build identity, and verified Alembic revision."""
+
+        return await _health_ready_response(app)
 
     @app.get("/stats", response_model=StatsResponse)
     async def stats(
@@ -756,7 +827,9 @@ async def _prepare_trace_database(trace_database: Path) -> None:
     """Upgrade the trace database, logging the reset instructions when it is refused."""
 
     try:
-        await asyncio.to_thread(upgrade_database, trace_database)
+        await asyncio.to_thread(
+            upgrade_database, trace_database, auto_upgrade=db_auto_upgrade_enabled()
+        )
     except DatabaseResetRequired as error:
         logger.warning("trace database refused: %s", error)
         raise

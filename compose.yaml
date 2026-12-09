@@ -30,7 +30,7 @@ services:
       context: .
       dockerfile: Dockerfile
       target: backend
-    image: ${COMPOSE_PROJECT_NAME:-polyweb}-backend:latest
+    image: ${POLYWEB_BACKEND_IMAGE:-${COMPOSE_PROJECT_NAME:-polyweb}-backend:latest}
     restart: unless-stopped
     ports:
       - "${API_PORT:-8001}:8001"
@@ -40,12 +40,13 @@ services:
     environment:
       POLYWEB_DB: /data/polyweb.db
       POLYWEB_ENCRYPTION_KEY_FILE: /data/.secret_key
+      POLYWEB_DB_AUTO_UPGRADE: ${POLYWEB_DB_AUTO_UPGRADE:-true}
     volumes:
       - polyweb-data:/data
     healthcheck:
       test: [
         "CMD-SHELL",
-        "uv run --no-sync python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=5)\"",
+        "uv run --no-sync python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/ready', timeout=5)\"",
       ]
       interval: 30s
       timeout: 10s
@@ -57,7 +58,7 @@ services:
       context: .
       dockerfile: Dockerfile
       target: backend
-    image: ${COMPOSE_PROJECT_NAME:-polyweb}-backend:latest
+    image: ${POLYWEB_BACKEND_IMAGE:-${COMPOSE_PROJECT_NAME:-polyweb}-backend:latest}
     restart: unless-stopped
     command:
       [
@@ -80,6 +81,7 @@ services:
     environment:
       POLYWEB_DB: /data/polyweb.db
       POLYWEB_ENCRYPTION_KEY_FILE: /data/.secret_key
+      POLYWEB_DB_AUTO_UPGRADE: ${POLYWEB_DB_AUTO_UPGRADE:-true}
       POLYWEB_EXECUTION_AUTHORITY_URL: http://api:8001
       # Uncomment for stateless mode behind a proxy / multiple replicas:
       # POLYWEB_MCP_STATELESS: "true"
@@ -88,19 +90,34 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    healthcheck:
+      test: [
+        "CMD-SHELL",
+        "uv run --no-sync python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)\"",
+      ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
   ui:
     build:
       context: .
       dockerfile: Dockerfile
       target: ui
-    image: ${COMPOSE_PROJECT_NAME:-polyweb}-ui:latest
+    image: ${POLYWEB_UI_IMAGE:-${COMPOSE_PROJECT_NAME:-polyweb}-ui:latest}
     restart: unless-stopped
     ports:
       - "${UI_PORT:-3000}:80"
     depends_on:
       api:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/build-info.json >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
 volumes:
   polyweb-data:

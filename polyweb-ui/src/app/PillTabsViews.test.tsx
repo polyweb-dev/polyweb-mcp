@@ -291,7 +291,7 @@ describe("C2-REWORK AC-C2R-4: no filter/Header regression", () => {
   // filter-preservation case is RETIRED. Filter narrowing is covered by the
   // merged Settings registry suite (SettingsProviders.p1-final.test.tsx).
 
-  it("Header compatibility shim exposes seven router links and zero tab roles (now five links)", async () => {
+  it("Header compatibility shim exposes seven router links and zero tab roles (now six links)", async () => {
     const user = userEvent.setup()
 
     function LocationProbe() {
@@ -316,10 +316,10 @@ describe("C2-REWORK AC-C2R-4: no filter/Header regression", () => {
     const headerNav = screen.getByRole("navigation", { name: "Primary" })
     const links = within(headerNav).getAllByRole("link")
     expect(links.map((link) => link.getAttribute("aria-label"))).toEqual([
-      "Providers", "Quotas", "Projects", "Keys and pools", "Account",
+      "Providers", "Quotas", "Updates", "Projects", "Keys and pools", "Account",
     ])
     expect(links.map((link) => link.getAttribute("href"))).toEqual([
-      "/system/providers", "/system/quotas", "/projects", "/account/keys", "/account",
+      "/system/providers", "/system/quotas", "/system/updates", "/projects", "/account/keys", "/account",
     ])
     expect(headerNav.querySelector('a[href="/providers"]')).toBeNull()
     expect(

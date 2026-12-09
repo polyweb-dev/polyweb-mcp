@@ -15,6 +15,7 @@ import { LOGIN_PATH } from "@/shared/lib/routes"
 export type TabId =
   | "quotas"
   | "settings"
+  | "updates"
   | "projects"
   | "account"
   | "accountKeys"
@@ -22,6 +23,7 @@ export type TabId =
 export const TAB_PATHS: Record<TabId, string> = {
   quotas: "/system/quotas",
   settings: "/system/providers",
+  updates: "/system/updates",
   projects: "/projects",
   account: "/account",
   accountKeys: "/account/keys",
@@ -65,6 +67,7 @@ export interface WorkspaceRoute {
 export const workspaceRoutes: WorkspaceRoute[] = [
   { id: "quotas", path: TAB_PATHS.quotas },
   { id: "settings", path: TAB_PATHS.settings },
+  { id: "updates", path: TAB_PATHS.updates },
   { id: "projects", path: TAB_PATHS.projects },
   { id: "account", path: TAB_PATHS.account },
   { id: "accountKeys", path: TAB_PATHS.accountKeys },
@@ -84,6 +87,7 @@ const ROUTE_PERMISSIONS: Record<TabId, readonly string[] | null> = {
   accountKeys: [SYSTEM_PERMISSIONS.vaultManage],
   quotas: [SYSTEM_PERMISSIONS.settingsRead],
   settings: [SYSTEM_PERMISSIONS.settingsRead, SYSTEM_PERMISSIONS.credentialsManage],
+  updates: [SYSTEM_PERMISSIONS.settingsWrite],
 }
 
 /** Return whether one global route waits for the system access descriptor. */

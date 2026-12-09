@@ -1,0 +1,77 @@
+name: Release compatibility
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  release-compatibility:
+    name: Release compatibility
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.9"
+
+      - name: Sync backend dependencies
+        run: uv sync --frozen --group dev
+
+      - name: Verify product version sync
+        run: uv run python scripts/ci/check_version_sync.py
+
+      - name: Export PR head REST OpenAPI and MCP tool schemas
+        run: |
+          mkdir -p .tmp/compat
+          uv run python scripts/ci/check_release_compat.py export-openapi --out .tmp/compat/head-openapi.json
+          uv run python scripts/ci/check_release_compat.py export-mcp --out .tmp/compat/head-mcp.json
+
+      - name: Export base branch REST OpenAPI and MCP tool schemas
+        run: |
+          git worktree add --detach .tmp/compat-base "${{ github.event.pull_request.base.sha }}"
+          (
+            cd .tmp/compat-base
+            uv run python -c "import json; from polyweb.routers.api import create_app; print(json.dumps(create_app([]).openapi()))" > "${GITHUB_WORKSPACE}/.tmp/compat/base-openapi.json"
+            uv run python -c "import asyncio, json; from polyweb.mcp.server import create_server; tools = asyncio.run(create_server([]).list_tools()); print(json.dumps({t.name: dict(t.inputSchema) for t in tools}))" > "${GITHUB_WORKSPACE}/.tmp/compat/base-mcp.json"
+          )
+          git worktree remove --force .tmp/compat-base
+
+      - name: Write PR body for declaration check
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: printf '%s\n' "$PR_BODY" > .tmp/compat/pr-body.md
+
+      - name: Run release compatibility gate
+        env:
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          APPROVAL_FLAG=""
+          if [[ ",$PR_LABELS," == *",breaking-approved,"* ]]; then
+            APPROVAL_FLAG="--breaking-approved"
+          fi
+          uv run python scripts/ci/check_release_compat.py compare \
+            --base-openapi .tmp/compat/base-openapi.json \
+            --head-openapi .tmp/compat/head-openapi.json \
+            --base-mcp .tmp/compat/base-mcp.json \
+            --head-mcp .tmp/compat/head-mcp.json \
+            --pr-body-file .tmp/compat/pr-body.md \
+            --base-ref "${{ github.event.pull_request.base.sha }}" \
+            --head-ref "${{ github.event.pull_request.head.sha }}" \
+            $APPROVAL_FLAG
+
+      - name: Run targeted MCP and database compatibility tests
+        run: |
+          uv run pytest -q \
+            tests/unit/mcp/test_server_contracts.py \
+            tests/integration/mcp/test_auth.py \
+            tests/integration/persistence/test_database_migrations.py

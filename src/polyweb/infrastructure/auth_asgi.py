@@ -70,6 +70,7 @@ RegistrationLimit = Callable[[str], Awaitable[int | None]]
 PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         ("GET", "/health"),
+        ("GET", "/health/ready"),
         ("POST", "/auth/register"),
         ("POST", "/auth/jwt/login"),
         ("GET", "/docs"),

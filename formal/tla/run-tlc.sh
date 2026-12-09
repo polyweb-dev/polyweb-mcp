@@ -30,6 +30,7 @@ MODELS=(
   "ExecutionBudgetFailover"
   "ParallelOAuthLifecycle"
   "CircuitBreakerRateLimit"
+  "ReleaseUpdater"
 )
 
 mkdir -p "${CACHE_DIR}" "${META_ROOT}" "${REPORT_DIR}"
