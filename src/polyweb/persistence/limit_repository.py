@@ -1162,64 +1162,12 @@ class LimitRepository:
                     created=created,
                     check_concurrency=True,
                 )
-                payload = _strict_spec_payload_of(row.rate_reservations_json)
-                if payload is not None:
-                    payload["dispatch_completed"] = False
-                    row.rate_reservations_json = _strict_payload_json(payload)
-                existing_ids = (
-                    await session.scalars(
-                        select(RateAttemptRow.attempt_id)
-                        .where(RateAttemptRow.attempt_id.like(f"{attempt_id}#d%"))
-                        .distinct()
-                    )
-                ).all()
-                dispatch = len(set(existing_ids)) + 1
-                child_id = f"{attempt_id}#d{dispatch}"
-                originals = (
-                    await session.scalars(
-                        select(RateAttemptRow).where(RateAttemptRow.attempt_id == attempt_id)
-                    )
-                ).all()
-                for original in originals:
-                    started = _instant(original.attempted_at)
-                    ended = _instant(original.expires_at)
-                    seconds = (
-                        max(1, int((ended - started).total_seconds()))
-                        if started is not None and ended is not None
-                        else 1
-                    )
-                    await _insert_attempt_units(
-                        session,
-                        attempt_id=child_id,
-                        bucket_id=original.bucket_id,
-                        provider=original.provider,
-                        auth_mode=AuthMode(original.auth_mode),
-                        operation=(
-                            LimitOperation(original.operation)
-                            if original.operation is not None
-                            else None
-                        ),
-                        window_text=original.window,
-                        window_seconds=seconds,
-                        units=Decimal(original.units_text),
-                        attempted_at=created,
-                        attribution={
-                            "project_id": original.project_id,
-                            "credential_id": original.credential_id,
-                            "binding_id": original.binding_id,
-                            "upstream_pool_id": original.upstream_pool_id,
-                            "request_id": original.request_id,
-                            "actor_type": original.actor_type,
-                            "actor_id": original.actor_id,
-                        },
-                    )
+                _mark_dispatch(row, completed=False)
+                await _insert_dispatch_children(session, attempt_id=attempt_id, created=created)
                 await session.commit()
             except (OperationalError, IntegrityError) as error:
                 await session.rollback()
                 raise LimitStoreUnavailable(f"attempt:{attempt_id}") from error
-            except LimitDeniedError:
-                await session.rollback()
-                raise
             except BaseException:
                 await session.rollback()
                 raise
@@ -1246,10 +1194,7 @@ class LimitRepository:
                 await session.execute(text("BEGIN IMMEDIATE"))
                 row = await session.get(LimitAdmissionRow, attempt_id)
                 if row is not None and row.state == "reserved":
-                    payload = _strict_spec_payload_of(row.rate_reservations_json)
-                    if payload is not None:
-                        payload["dispatch_completed"] = True
-                        row.rate_reservations_json = _strict_payload_json(payload)
+                    _mark_dispatch(row, completed=True)
                 await session.commit()
             except (OperationalError, IntegrityError) as error:
                 raise LimitStoreUnavailable(f"attempt:{attempt_id}") from error
@@ -1740,6 +1685,73 @@ def _progress_from_observation(observation: RateObservation, used: Decimal) -> R
         stale=observation.stale,
         enforceable=observation.limit is not None,
     )
+
+
+def _mark_dispatch(row: LimitAdmissionRow, *, completed: bool) -> None:
+    """Record on a strict row whether its latest send still holds concurrency."""
+
+    payload = _strict_spec_payload_of(row.rate_reservations_json)
+    if payload is not None:
+        payload["dispatch_completed"] = completed
+        row.rate_reservations_json = _strict_payload_json(payload)
+
+
+async def _insert_dispatch_children(
+    session: AsyncSession, *, attempt_id: str, created: datetime
+) -> None:
+    """Debit one more send: copy each of the attempt's rate rows as ``#d<n>``.
+
+    ``n`` counts the children already written, so each retry gets its own
+    deterministic identity and a replayed insert is a no-op.
+    """
+
+    existing = await session.scalars(
+        select(RateAttemptRow.attempt_id)
+        .where(RateAttemptRow.attempt_id.like(f"{attempt_id}#d%"))
+        .distinct()
+    )
+    child_id = f"{attempt_id}#d{len(set(existing.all())) + 1}"
+    originals = await session.scalars(
+        select(RateAttemptRow).where(RateAttemptRow.attempt_id == attempt_id)
+    )
+    for original in originals.all():
+        await _insert_attempt_units(
+            session,
+            attempt_id=child_id,
+            bucket_id=original.bucket_id,
+            provider=original.provider,
+            auth_mode=AuthMode(original.auth_mode),
+            operation=None if original.operation is None else LimitOperation(original.operation),
+            window_text=original.window,
+            window_seconds=_child_dispatch_window_seconds(original),
+            units=Decimal(original.units_text),
+            attempted_at=created,
+            attribution=_dispatch_attribution(original),
+        )
+
+
+def _child_dispatch_window_seconds(original: RateAttemptRow) -> int:
+    """Return the window of one stored attempt row, at least one second."""
+
+    started = _instant(original.attempted_at)
+    ended = _instant(original.expires_at)
+    if started is None or ended is None:
+        return 1
+    return max(1, int((ended - started).total_seconds()))
+
+
+def _dispatch_attribution(original: RateAttemptRow) -> dict[str, Any]:
+    """Return the attribution columns a child dispatch row copies from its parent."""
+
+    return {
+        "project_id": original.project_id,
+        "credential_id": original.credential_id,
+        "binding_id": original.binding_id,
+        "upstream_pool_id": original.upstream_pool_id,
+        "request_id": original.request_id,
+        "actor_type": original.actor_type,
+        "actor_id": original.actor_id,
+    }
 
 
 def _rowcount(result: Any) -> int:

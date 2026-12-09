@@ -10,8 +10,9 @@ process startup time cannot make the result flaky.
 from __future__ import annotations
 
 import asyncio
+import json
 import multiprocessing
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -48,6 +49,7 @@ from polyweb.persistence.limit_repository import (
     StrictWindowSpec,
 )
 from polyweb.persistence.limit_rows import LimitAdmissionRow, RateAttemptRow
+from polyweb.persistence.limit_strict import StrictReservation
 from polyweb.persistence.pools import (
     PoolAllocationRepository,
     UpstreamPoolRepository,
@@ -585,3 +587,219 @@ def test_a4_b6_pool10_child_processes_never_over_admit(tmp_path: Path) -> None:
     assert pool_units == Decimal(str(_POOL_LIMIT))
     assert a_units == Decimal(str(_A_LIMIT))
     assert b_units == Decimal(str(_B_LIMIT))
+
+
+# ------------------------------------------------- per-dispatch retry charging
+
+
+async def _strict(
+    repo: SQLiteRepository, *, attempt_id: str, spec: StrictAttemptSpec
+) -> StrictReservation:
+    return await repo.limits.reserve_strict(
+        attempt_id=attempt_id,
+        provider="exa",
+        operation=LimitOperation.SEARCH,
+        auth_mode=_KEYED,
+        spec=spec,
+    )
+
+
+async def _admission_payload(repo: SQLiteRepository, attempt_id: str) -> dict[str, Any]:
+    async with repo.session() as session:
+        row = await session.get(LimitAdmissionRow, attempt_id)
+    assert row is not None and row.rate_reservations_json is not None
+    return json.loads(row.rate_reservations_json)
+
+
+async def _rows_of(repo: SQLiteRepository, attempt_id: str) -> list[RateAttemptRow]:
+    async with repo.session() as session:
+        rows = await session.scalars(
+            select(RateAttemptRow)
+            .where(RateAttemptRow.attempt_id == attempt_id)
+            .order_by(RateAttemptRow.bucket_id)
+        )
+        return list(rows.all())
+
+
+def _charger(reservation: StrictReservation) -> Callable[[], Awaitable[StrictReservation]]:
+    assert reservation.charge_next_dispatch is not None
+    return reservation.charge_next_dispatch
+
+
+def _completer(reservation: StrictReservation) -> Callable[[], Awaitable[None]]:
+    assert reservation.complete_dispatch is not None
+    return reservation.complete_dispatch
+
+
+_ATTRIBUTION = (
+    "provider",
+    "auth_mode",
+    "operation",
+    "unit",
+    "units_text",
+    "window",
+    "project_id",
+    "credential_id",
+    "binding_id",
+    "upstream_pool_id",
+    "request_id",
+    "actor_type",
+    "actor_id",
+)
+
+
+async def test_replayed_retry_debits_one_child_row_per_window(world: CapacityWorld) -> None:
+    """The runner's retry replays the attempt and charges ``#d<n>`` children."""
+
+    spec = replace(
+        world.spec(
+            "a1",
+            windows=(
+                StrictWindowSpec("a2:retry-hour", 3600, 10),
+                StrictWindowSpec("a2:retry", 60, 10),
+            ),
+        ),
+        request_id="req-retry",
+    )
+    first = await _strict(world.repo, attempt_id="retry", spec=spec)
+    await _completer(first)()
+    assert (await _admission_payload(world.repo, "retry"))["dispatch_completed"] is True
+
+    replay = await _strict(world.repo, attempt_id="retry", spec=spec)
+    assert replay.idempotent is True
+    charged = await _charger(replay)()
+
+    assert (charged.attempt_id, charged.bucket_ids, charged.pool_id, charged.state) == (
+        "retry",
+        ("a2:retry-hour", "a2:retry"),
+        world.pool_id,
+        "reserved",
+    )
+    assert charged.idempotent is False
+    assert (await _admission_payload(world.repo, "retry"))["dispatch_completed"] is False
+    originals = await _rows_of(world.repo, "retry")
+    children = await _rows_of(world.repo, "retry#d1")
+    assert [row.bucket_id for row in children] == ["a2:retry", "a2:retry-hour"]
+    for original, child in zip(originals, children, strict=True):
+        assert child.bucket_id == original.bucket_id
+        assert [getattr(child, name) for name in _ATTRIBUTION] == [
+            getattr(original, name) for name in _ATTRIBUTION
+        ]
+        started = datetime.fromisoformat(child.attempted_at)
+        assert started == charged.created_at
+        assert datetime.fromisoformat(child.expires_at) - started == timedelta(
+            seconds=int(original.window)
+        )
+    assert children[0].request_id == "req-retry"
+
+    await _completer(charged)()
+    await _charger(charged)()
+    assert [row.bucket_id for row in await _rows_of(world.repo, "retry#d2")] == [
+        "a2:retry",
+        "a2:retry-hour",
+    ]
+    assert await _attempt_units(world.repo, "a2:retry") == Decimal("3")
+
+
+async def test_retry_at_a_one_unit_ceiling_is_denied_before_the_send(
+    world: CapacityWorld,
+) -> None:
+    spec = world.spec("a1", windows=(StrictWindowSpec("a2:retry-ceiling", 3600, 1),))
+    reservation = await _strict(world.repo, attempt_id="ceiling", spec=spec)
+    await _completer(reservation)()
+
+    with pytest.raises(LimitDeniedError) as denial:
+        await _charger(reservation)()
+
+    assert denial.value.reasons == ["a2:retry-ceiling"]
+    assert await _rows_of(world.repo, "ceiling#d1") == []
+    assert (await _admission_payload(world.repo, "ceiling"))["dispatch_completed"] is True
+
+
+@pytest.mark.parametrize(
+    ("cap", "reason"),
+    [
+        ({"pool_max_concurrency": 1}, "pool_concurrent_cap"),
+        ({"project_max_concurrency": 1}, "project_concurrent_cap"),
+    ],
+)
+async def test_retry_waits_for_its_own_uncertain_send_and_for_other_holders(
+    world: CapacityWorld, cap: dict[str, int], reason: str
+) -> None:
+    windows = (StrictWindowSpec(f"a2:retry-{reason}", 3600, 10),)
+    spec = replace(world.spec("a1", windows=windows), **cap)
+    first = await _strict(world.repo, attempt_id=f"held-{reason}", spec=spec)
+
+    with pytest.raises(LimitDeniedError) as own:
+        await _charger(first)()
+    assert own.value.reasons == [reason]
+
+    await _completer(first)()
+    other = await _strict(world.repo, attempt_id=f"other-{reason}", spec=spec)
+    with pytest.raises(LimitDeniedError) as busy:
+        await _charger(first)()
+    assert busy.value.reasons == [reason]
+
+    await _completer(other)()
+    await _charger(first)()
+    assert len(await _rows_of(world.repo, f"held-{reason}#d1")) == 1
+
+
+async def test_retry_of_a_settled_or_unknown_attempt_is_refused(world: CapacityWorld) -> None:
+    spec = world.spec("a1", windows=(StrictWindowSpec("a2:retry-settled", 3600, 10),))
+    await _strict(world.repo, attempt_id="settled-retry", spec=spec)
+    assert await world.repo.limits.settle_strict(attempt_id="settled-retry", outcome="failed")
+
+    with pytest.raises(LimitDeniedError) as settled:
+        await world.repo.limits.charge_strict_dispatch(attempt_id="settled-retry", spec=spec)
+    with pytest.raises(LimitDeniedError) as unknown:
+        await world.repo.limits.charge_strict_dispatch(attempt_id="never-reserved", spec=spec)
+
+    assert settled.value.reasons == ["attempt_already_settled"]
+    assert settled.value.error.provider == f"pool:{world.pool_id}"
+    assert unknown.value.reasons == ["attempt_already_settled"]
+    assert unknown.value.error.provider == "attempt"
+    assert await _rows_of(world.repo, "settled-retry#d1") == []
+
+
+@pytest.mark.parametrize("seam", ["begin", "commit"])
+async def test_retry_charge_store_failure_fails_closed(world: CapacityWorld, seam: str) -> None:
+    spec = world.spec("a1", windows=(StrictWindowSpec(f"a2:retry-store-{seam}", 3600, 10),))
+    reservation = await _strict(world.repo, attempt_id=f"retry-store-{seam}", spec=spec)
+    await _completer(reservation)()
+    failing = LimitRepository(_flaky_factory(world.repo._session_factory, seam))
+
+    with pytest.raises(LimitStoreUnavailable):
+        await failing.charge_strict_dispatch(attempt_id=f"retry-store-{seam}", spec=spec)
+
+    assert await _rows_of(world.repo, f"retry-store-{seam}#d1") == []
+    payload = await _admission_payload(world.repo, f"retry-store-{seam}")
+    assert payload["dispatch_completed"] is True
+
+
+async def test_complete_dispatch_only_marks_a_reserved_strict_attempt(
+    world: CapacityWorld,
+) -> None:
+    spec = world.spec("a1", windows=(StrictWindowSpec("a2:complete", 3600, 10),))
+    await _strict(world.repo, attempt_id="complete-settled", spec=spec)
+    await world.repo.limits.settle_strict(attempt_id="complete-settled", outcome="completed")
+
+    await world.repo.limits.complete_dispatch("complete-settled")
+    await world.repo.limits.complete_dispatch("complete-unknown")
+
+    assert "dispatch_completed" not in await _admission_payload(world.repo, "complete-settled")
+    assert await world.repo.limits.get_admission("complete-unknown") is None
+
+
+@pytest.mark.parametrize("seam", ["begin", "commit"])
+async def test_complete_dispatch_store_failure_keeps_the_slot(
+    world: CapacityWorld, seam: str
+) -> None:
+    spec = world.spec("a1", windows=(StrictWindowSpec(f"a2:complete-{seam}", 3600, 10),))
+    await _strict(world.repo, attempt_id=f"complete-{seam}", spec=spec)
+    failing = LimitRepository(_flaky_factory(world.repo._session_factory, seam))
+
+    with pytest.raises(LimitStoreUnavailable):
+        await failing.complete_dispatch(f"complete-{seam}")
+
+    assert "dispatch_completed" not in await _admission_payload(world.repo, f"complete-{seam}")
