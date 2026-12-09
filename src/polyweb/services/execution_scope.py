@@ -49,7 +49,8 @@ from polyweb.persistence.fast_reads import (
     read_api_key_boundary_sync,
     read_execution_boundary_sync,
 )
-from polyweb.persistence.scoped import ProjectScopedRepository
+from polyweb.persistence.scoped import ProjectScopedRepository, ScopedProjectSettings
+from polyweb.persistence.sqlite_fast import is_unpatched_class_method, is_unpatched_method
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.persistence.transactions import begin_read_snapshot
 from polyweb.services.api_keys import (
@@ -151,6 +152,16 @@ async def resolve_execution_boundary(
     return ExecutionBoundary(context=context, trace_policy=policy)
 
 
+def _can_fast_scope(repository: SQLiteRepository) -> bool:
+    """Return whether single-hop fast boundary reads can run without bypassing spies."""
+
+    return (
+        repository.fast is not None
+        and is_unpatched_method(repository, "session", SQLiteRepository)
+        and is_unpatched_class_method(ScopedProjectSettings, "read")
+    )
+
+
 async def _resolve_execution(
     repository: SQLiteRepository | None,
     principal: HumanPrincipal | ProjectApiKeyPrincipal | None,
@@ -178,7 +189,7 @@ async def _resolve_execution(
     if project_id is None:
         raise ExecutionProjectRequired("project_id is required")
     authorization = ScopedAuthorizationService(repository)
-    if repository.fast is not None:
+    if _can_fast_scope(repository):
         return await _resolve_human_scope_fast(
             repository,
             authorization,
@@ -218,8 +229,7 @@ async def _resolve_api_key_scope(
     """Resolve one key's own project context; the stored key is authoritative."""
 
     authorization = ScopedAuthorizationService(repository)
-    fast = repository.fast
-    if fast is not None:
+    if _can_fast_scope(repository):
         return await _resolve_api_key_scope_fast(
             repository,
             authorization,

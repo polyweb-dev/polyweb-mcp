@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 from typing import cast as type_cast
 from uuid import UUID
 
@@ -1772,6 +1772,13 @@ class LimitRepository:
                 )
             views.append(_progress_from_observation(observation, used))
         return sorted(views, key=lambda view: (view.bucket_id, view.window))
+
+    _FAST_PATH_ORIGINALS: ClassVar[dict[str, object]] = {
+        "reserve_attempt": reserve_attempt,
+        "reserve_strict": reserve_strict,
+        "finalize": finalize,
+        "settle_strict": settle_strict,
+    }
 
 
 def _progress_from_observation(observation: RateObservation, used: Decimal) -> RateProgressView:

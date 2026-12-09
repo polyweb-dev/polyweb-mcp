@@ -40,7 +40,7 @@ from contextvars import ContextVar
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Protocol, cast, runtime_checkable
+from typing import Any, ClassVar, Protocol, cast, runtime_checkable
 
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor, TracerProvider
@@ -766,6 +766,10 @@ class OtelObservability:
     def shutdown(self) -> None:
         with _swallow():
             self._provider.shutdown()
+
+    _FAST_PATH_ORIGINALS: ClassVar[dict[str, object]] = {
+        "force_flush": force_flush,
+    }
 
 
 def current_observability() -> ObservabilityRuntime:

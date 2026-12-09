@@ -48,7 +48,7 @@ _PRIORITY_HIGH = 0
 _PRIORITY_NORMAL = 1
 
 _REGISTRY_LOCK = threading.Lock()
-_ACTIVE_EXECUTORS: dict[Path, list[SQLiteFastExecutor]] = {}
+_ACTIVE_EXECUTORS: dict[Path, list[weakref.ref[SQLiteFastExecutor]]] = {}
 
 
 def active_fast_executor(database_path: Path) -> SQLiteFastExecutor | None:
@@ -59,8 +59,15 @@ def active_fast_executor(database_path: Path) -> SQLiteFastExecutor | None:
         entries = _ACTIVE_EXECUTORS.get(resolved)
         if not entries:
             return None
-        for executor in reversed(entries):
-            if not executor._closed:
+        alive = [ref for ref in entries if ref() is not None]
+        if len(alive) != len(entries):
+            if alive:
+                _ACTIVE_EXECUTORS[resolved] = alive
+            else:
+                _ACTIVE_EXECUTORS.pop(resolved, None)
+        for ref in reversed(alive):
+            executor = ref()
+            if executor is not None and not executor._closed:
                 return executor
         return None
 
@@ -70,7 +77,7 @@ def _unregister_executor(resolved: Path, target_id: int) -> None:
         entries = _ACTIVE_EXECUTORS.get(resolved)
         if not entries:
             return
-        remaining = [item for item in entries if id(item) != target_id]
+        remaining = [ref for ref in entries if (obj := ref()) is not None and id(obj) != target_id]
         if remaining:
             _ACTIVE_EXECUTORS[resolved] = remaining
         else:
@@ -114,7 +121,7 @@ def _open_connection(
     else:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA synchronous = NORMAL")
-        conn.execute("PRAGMA wal_autocheckpoint = 1000")
+        conn.execute("PRAGMA wal_autocheckpoint = 8000")
         conn.execute("PRAGMA journal_size_limit = 67108864")
         conn.execute("PRAGMA foreign_keys = ON")
     return conn
@@ -255,11 +262,15 @@ def _shutdown_workers(
         with suppress(Exception):
             conn.close()
     inline_conns.clear()
-    with write_lock:
+    acquired = write_lock.acquire(timeout=2.0)
+    try:
         for conn in list(inline_write_conns.values()):
             with suppress(Exception):
                 conn.close()
         inline_write_conns.clear()
+    finally:
+        if acquired:
+            write_lock.release()
 
 
 class SQLiteFastExecutor:
@@ -280,7 +291,7 @@ class SQLiteFastExecutor:
         self._inline_conns: dict[int, sqlite3.Connection] = {}
         self._inline_write_conns: dict[int, sqlite3.Connection] = {}
         with _REGISTRY_LOCK:
-            _ACTIVE_EXECUTORS.setdefault(self._resolved, []).append(self)
+            _ACTIVE_EXECUTORS.setdefault(self._resolved, []).append(weakref.ref(self))
         self._finalizer: weakref.finalize[..., Any] = weakref.finalize(
             self,
             _shutdown_workers,
@@ -527,12 +538,39 @@ class SQLiteFastExecutor:
         )
 
 
+def _original_class_method(expected_cls: type[Any], attr: str) -> Any:
+    originals = expected_cls.__dict__.get("_FAST_PATH_ORIGINALS")
+    if isinstance(originals, dict) and attr in originals:
+        return originals[attr]
+    return expected_cls.__dict__.get(attr)
+
+
+def is_unpatched_class_method(expected_cls: type[Any], attr: str) -> bool:
+    """Return True when ``expected_cls.<attr>`` is still its original unpatched method."""
+
+    expected = _original_class_method(expected_cls, attr)
+    return expected is not None and getattr(expected_cls, attr, None) is expected
+
+
 def is_unpatched_method(obj: Any, attr: str, expected_cls: type[Any]) -> bool:
-    """Return True when ``obj.<attr>`` is the unpatched method on ``expected_cls``."""
+    """Return True when ``obj.<attr>`` is still the unpatched method on ``expected_cls``."""
 
-    return attr not in getattr(obj, "__dict__", {}) and getattr(type(obj), attr, None) is getattr(
-        expected_cls, attr
-    )
+    expected = _original_class_method(expected_cls, attr)
+    if expected is None or getattr(type(obj), attr, None) is not expected:
+        return False
+    inst_dict = getattr(obj, "__dict__", None)
+    if isinstance(inst_dict, dict) and attr in inst_dict:
+        inst_val = inst_dict[attr]
+        return (
+            getattr(inst_val, "__func__", None) is expected
+            and getattr(inst_val, "__self__", None) is obj
+        )
+    return True
 
 
-__all__ = ["SQLiteFastExecutor", "active_fast_executor", "is_unpatched_method"]
+__all__ = [
+    "SQLiteFastExecutor",
+    "active_fast_executor",
+    "is_unpatched_class_method",
+    "is_unpatched_method",
+]

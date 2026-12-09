@@ -34,7 +34,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, TypeVar
+from typing import Any, ClassVar, TypeVar
 from uuid import UUID, uuid4
 
 from polyweb.models.credentials import CredentialOperation
@@ -1615,6 +1615,11 @@ class ExecutionAuthority:
                     await session.commit()
         self._fences.clear()
         self._recovering_until.clear()
+
+    _FAST_PATH_ORIGINALS: ClassVar[dict[str, object]] = {
+        "record_dispatch": record_dispatch,
+        "resolve_dispatch": resolve_dispatch,
+    }
 
 
 __all__ = [

@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import sqlite3
 import threading
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
-from polyweb.persistence.sqlite_fast import SQLiteFastExecutor, active_fast_executor
+from polyweb.persistence.sqlite_fast import (
+    SQLiteFastExecutor,
+    active_fast_executor,
+    is_unpatched_class_method,
+    is_unpatched_method,
+)
 
 
 async def test_serialized_writer_and_concurrent_readers_converge(tmp_path: Path) -> None:
@@ -226,3 +233,37 @@ async def test_inline_write_falls_back_to_writer_thread_when_externally_locked(
         with pytest.MonkeyPatch.context():
             ext.close()
         executor.close()
+
+
+def test_is_unpatched_method_detects_class_and_instance_patches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Target:
+        def op(self) -> str:
+            return "orig"
+
+        _FAST_PATH_ORIGINALS: ClassVar[dict[str, object]] = {"op": op}
+
+    inst = _Target()
+    assert is_unpatched_method(inst, "op", _Target)
+    assert is_unpatched_class_method(_Target, "op")
+
+    monkeypatch.setattr(inst, "op", lambda: "instance-patch")
+    assert not is_unpatched_method(inst, "op", _Target)
+    assert is_unpatched_class_method(_Target, "op")
+
+    monkeypatch.undo()
+    assert is_unpatched_method(inst, "op", _Target)
+
+    monkeypatch.setattr(_Target, "op", lambda self: "class-patch")
+    assert not is_unpatched_method(inst, "op", _Target)
+    assert not is_unpatched_class_method(_Target, "op")
+
+
+def test_active_fast_executor_releases_unclosed_executor_on_gc(tmp_path: Path) -> None:
+    db = tmp_path / "gc.db"
+    executor: SQLiteFastExecutor | None = SQLiteFastExecutor(db)
+    assert active_fast_executor(db) is executor
+    executor = None
+    gc.collect()
+    assert active_fast_executor(db) is None

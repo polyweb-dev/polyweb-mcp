@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self, cast, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Self, cast, overload
 from uuid import UUID
 
 from sqlalchemy import (
@@ -919,9 +919,7 @@ class SQLiteRepository:
             upgrade_database, database_path, auto_upgrade=db_auto_upgrade_enabled()
         )
         engine = create_async_engine(
-            URL.create(drivername="sqlite+aiosqlite", database=str(database_path)),
-            pool_size=20,
-            max_overflow=30,
+            URL.create(drivername="sqlite+aiosqlite", database=str(database_path))
         )
         return cls(engine)
 
@@ -1876,3 +1874,14 @@ class SQLiteRepository:
             checked_at=datetime.fromisoformat(row.checked_at),
             message=row.message,
         )
+
+    _FAST_PATH_ORIGINALS: ClassVar[dict[str, object]] = {
+        "session": session,
+        "latest_health": latest_health,
+        "latest_health_batch": latest_health_batch,
+        "latest_quota": latest_quota,
+        "latest_quota_batch": latest_quota_batch,
+        "record_usage": record_usage,
+        "record_health": record_health,
+        "record_quota": record_quota,
+    }

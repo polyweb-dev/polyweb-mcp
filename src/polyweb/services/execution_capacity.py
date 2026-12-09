@@ -480,10 +480,14 @@ def can_fast_dispatch(seam: Any) -> bool:
             seam._authority is None
             or is_unpatched_method(seam._authority, "record_dispatch", ExecutionAuthority)
         )
+        and is_unpatched_method(seam, "_commit_budget", type(seam))
+        and is_unpatched_method(seam, "_record_dispatch", type(seam))
     )
 
 
-def _budget_inputs_for(seam: Any, current: Any) -> tuple[UUID | None, int, Any]:
+def _budget_inputs_for(
+    seam: Any, current: Any, *, price_lookup: Any = request_price
+) -> tuple[UUID | None, int, Any]:
     scope = current.allocation_scope
     if scope is None or scope.key_pool_id is None:
         return None, 0, None
@@ -498,7 +502,7 @@ def _budget_inputs_for(seam: Any, current: Any) -> tuple[UUID | None, int, Any]:
         ),
         None,
     )
-    price = None if record is None else request_price(record, seam._request)
+    price = None if record is None else price_lookup(record, seam._request)
     if price is None or price == 0:
         return None, 0, None
     return scope.key_pool_id, price_micros(price), record
@@ -532,6 +536,7 @@ async def try_fast_dispatch(
     grant: DispatchGrant | None,
     *,
     action: Any,
+    price_lookup: Any = request_price,
 ) -> tuple[bool, Any]:
     """Attempt one-commit pre-dispatch; returns ``(handled, reservation)``."""
 
@@ -553,7 +558,9 @@ async def try_fast_dispatch(
         if seam._supports_native and seam._limits is not None
         else None
     )
-    budget_pool_id, budget_cost, budget_record = _budget_inputs_for(seam, current)
+    budget_pool_id, budget_cost, budget_record = _budget_inputs_for(
+        seam, current, price_lookup=price_lookup
+    )
     dispatch_clock = (
         seam._authority.clock_now if seam._authority is not None else lambda: datetime.now(UTC)
     )

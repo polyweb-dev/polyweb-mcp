@@ -94,6 +94,12 @@ _SCHEMA: dict[str, dict[str, object]] = {
         "indexes": {
             "provider_health_provider_checked_at": ["provider", "checked_at"],
             "provider_health_credential_checked_at": ["credential_id", "checked_at"],
+            "provider_health_provider_cred_checked": [
+                "provider",
+                "credential_id",
+                "checked_at",
+                "id",
+            ],
         },
     },
 }

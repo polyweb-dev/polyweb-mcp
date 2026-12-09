@@ -7,7 +7,7 @@ import logging
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, ClassVar
 
 from sqlalchemy import delete, select
 from sqlalchemy import text as _text
@@ -185,6 +185,10 @@ class EncryptedDbSecretStore:
         """Remove any ciphertext row and upsert a delete-wins tombstone."""
 
         await tombstone_slot_in_session(session, name)
+
+    _FAST_PATH_ORIGINALS: ClassVar[dict[str, object]] = {
+        "get_in_session": get_in_session,
+    }
 
 
 async def tombstone_slot_in_session(session: AsyncSession, name: str) -> None:

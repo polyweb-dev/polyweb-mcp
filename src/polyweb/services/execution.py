@@ -40,7 +40,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy.exc import OperationalError
@@ -946,6 +946,7 @@ class ExecutionService:
             and is_unpatched_method(self._repository, "session", SQLiteRepository)
             and is_unpatched_method(self._repository, "latest_health", SQLiteRepository)
             and is_unpatched_method(self._repository, "latest_health_batch", SQLiteRepository)
+            and is_unpatched_method(self, "_health_snapshots", ExecutionService)
         )
 
     def _can_fast_read_leg(self) -> bool:
@@ -1022,8 +1023,11 @@ class ExecutionService:
         except ProviderConfigError as error:
             raise ExecutionError(str(error)) from error
         lease = await self._lease_adapter(credential, config)
-        quota_fast = not lease.prepared and is_unpatched_method(
-            self._repository, "latest_quota", SQLiteRepository
+        quota_fast = (
+            not lease.prepared
+            and is_unpatched_method(self._repository, "latest_quota", SQLiteRepository)
+            and is_unpatched_method(self._repository, "latest_quota_batch", SQLiteRepository)
+            and is_unpatched_method(self, "_leg_quota", ExecutionService)
         )
         prefetched_quota = (
             normalize_degenerate_quota(snap.quota)
@@ -2453,6 +2457,11 @@ class ExecutionService:
         )
         return cast(ResultT, response)
 
+    _FAST_PATH_ORIGINALS: ClassVar[dict[str, object]] = {
+        "_health_snapshots": _health_snapshots,
+        "_leg_quota": _leg_quota,
+    }
+
 
 class _AttemptSeam:
     """One leg's fair-queue and atomic-capacity seam for a single send."""
@@ -2713,7 +2722,11 @@ class _AttemptSeam:
                 raise ExecutionAuthorityUnavailable("the execution authority is stopped")
             if can_fast_dispatch(self):
                 handled, fast_res = await try_fast_dispatch(
-                    self, current, grant, action=_execute_action(self._operation)
+                    self,
+                    current,
+                    grant,
+                    action=_execute_action(self._operation),
+                    price_lookup=request_price,
                 )
                 if handled:
                     completed = True
@@ -2884,6 +2897,11 @@ class _AttemptSeam:
                 attempt_id=attempt_id,
                 outcome=outcome,
             )
+
+    _FAST_PATH_ORIGINALS: ClassVar[dict[str, object]] = {
+        "_commit_budget": _commit_budget,
+        "_record_dispatch": _record_dispatch,
+    }
 
 
 def _usable_selected(

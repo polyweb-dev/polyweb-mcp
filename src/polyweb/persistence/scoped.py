@@ -9,7 +9,7 @@ project outside the installation account.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -58,6 +58,10 @@ class ScopedProjectSettings:
             overrides=overrides,
             expected_revision=expected_revision,
         )
+
+    _FAST_PATH_ORIGINALS: ClassVar[dict[str, object]] = {
+        "read": read,
+    }
 
 
 class ProjectScopedRepository:

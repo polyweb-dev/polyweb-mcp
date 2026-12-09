@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from math import ceil
-from typing import Final, Literal
+from typing import ClassVar, Final, Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1728,6 +1728,11 @@ class ProviderLimitsService:
                 # ty reports Divergent for this loop over typed catalog records.
                 return record.conversion_profile  # ty: ignore[unsound-return]
         return CRDPriceProfile()
+
+    _FAST_PATH_ORIGINALS: ClassVar[dict[str, object]] = {
+        "admit_attempt": admit_attempt,
+        "record_success": record_success,
+    }
 
 
 def _is_fresh_vendor_value(pool: NativePool) -> bool:

@@ -259,7 +259,8 @@ class _CoalescedFlusher:
             if (
                 isinstance(self._runtime, OtelObservability)
                 and "force_flush" not in getattr(self._runtime, "__dict__", {})
-                and type(self._runtime).force_flush is OtelObservability.force_flush
+                and getattr(type(self._runtime), "force_flush", None)
+                is OtelObservability._FAST_PATH_ORIGINALS["force_flush"]
             ):
                 await self._runtime.aforce_flush(FLUSH_TIMEOUT_MILLIS)
             else:
