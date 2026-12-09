@@ -17,6 +17,53 @@ export interface ProjectSelectorMenuProps {
   onDismiss: () => void
 }
 
+function focusAdjacentMenuItem(menu: HTMLDivElement | null, step: 1 | -1) {
+  if (!menu) return
+  const items = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+  if (items.length === 0) return
+  const index = items.indexOf(document.activeElement as HTMLElement)
+  items[(index + step + items.length) % items.length]?.focus()
+}
+
+function handleMenuKeyDown(
+  event: KeyboardEvent<HTMLDivElement>,
+  menu: HTMLDivElement | null,
+  onDismiss: () => void
+) {
+  if (event.key === "Escape") {
+    event.preventDefault()
+    event.stopPropagation()
+    onDismiss()
+    return
+  }
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return
+  event.preventDefault()
+  focusAdjacentMenuItem(menu, event.key === "ArrowDown" ? 1 : -1)
+}
+
+function renderProjectMenuItem(
+  project: Project,
+  currentId: string | null,
+  onChoose: (projectId: string) => void
+) {
+  const current = project.id === currentId
+  return (
+    <button
+      key={project.id}
+      type="button"
+      role="menuitem"
+      title={project.name}
+      aria-current={current ? "true" : undefined}
+      onClick={() => onChoose(project.id)}
+      className={MENU_ITEM_CLASS}
+    >
+      <span className="min-w-0 flex-1 truncate">{project.name}</span>
+      {project.status === "archived" && <Tag>Archived</Tag>}
+      {current && <Check aria-hidden="true" className="text-[var(--text-strong)]" />}
+    </button>
+  )
+}
+
 /**
  * Open menu of the project selector.
  *
@@ -38,53 +85,18 @@ export function ProjectSelectorMenu({
     menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
   }, [])
 
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault()
-      event.stopPropagation()
-      onDismiss()
-      return
-    }
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return
-    event.preventDefault()
-    const items = Array.from(
-      menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []
-    )
-    if (items.length === 0) return
-    const index = items.indexOf(document.activeElement as HTMLElement)
-    const step = event.key === "ArrowDown" ? 1 : -1
-    items[(index + step + items.length) % items.length]?.focus()
-  }
-
   return (
     <div
       ref={menuRef}
       role="menu"
       aria-label="Projects"
-      onKeyDown={onKeyDown}
+      onKeyDown={(event) => handleMenuKeyDown(event, menuRef.current, onDismiss)}
       className={cn(
         "absolute z-50 mt-1 max-h-[60vh] overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--elevated)] p-1 shadow-lg",
         collapsed ? "top-0 left-14 w-64" : "right-2 left-2"
       )}
     >
-      {projects.map((project) => {
-        const current = project.id === currentId
-        return (
-          <button
-            key={project.id}
-            type="button"
-            role="menuitem"
-            title={project.name}
-            aria-current={current ? "true" : undefined}
-            onClick={() => onChoose(project.id)}
-            className={MENU_ITEM_CLASS}
-          >
-            <span className="min-w-0 flex-1 truncate">{project.name}</span>
-            {project.status === "archived" && <Tag>Archived</Tag>}
-            {current && <Check aria-hidden="true" className="text-[var(--text-strong)]" />}
-          </button>
-        )
-      })}
+      {projects.map((project) => renderProjectMenuItem(project, currentId, onChoose))}
       <div aria-hidden="true" className={MENU_SEPARATOR_CLASS} />
       <button type="button" role="menuitem" onClick={onList} className={MENU_ITEM_CLASS}>
         <LayoutList aria-hidden="true" className="text-[var(--muted)]" />

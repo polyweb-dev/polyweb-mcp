@@ -2,14 +2,19 @@ import { useEffect, useState } from "react"
 import { listProjectPools, transferProviderOwner } from "@/domains/projects"
 import type { ProjectMember, ProjectPool } from "@/domains/projects"
 import { providerIdentity } from "@/domains/providers"
-import { ApiError } from "@/shared/api/http"
 import { Button } from "@/shared/ui/button"
 import { Field } from "@/shared/ui/Field"
 import { FormActions } from "@/shared/ui/FormActions"
 import { Modal } from "@/shared/ui/Modal"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { Select } from "@/shared/ui/select"
-import { memberDetailLabel, memberSortLabel } from "../model/memberIdentity"
+import { memberDetailLabel } from "../model/memberIdentity"
+import {
+  eligibleTransferTargets,
+  initialTransferTarget,
+  poolLoadErrorMessage,
+  transferErrorMessage,
+} from "../model/transferOwnership"
 
 interface Props {
   projectId: string
@@ -39,10 +44,32 @@ function affectedPools(pools: ProjectPool[] | null, owner: string | undefined) {
   )
 }
 
+interface TransferBodyProps {
+  admins: readonly ProjectMember[]
+  selected: string
+  recipientLabel: string | undefined
+  projectName: string
+  pools: ProjectPool[] | null
+  onSelect: (userId: string) => void
+}
+
+function renderTransferBody({ admins, selected, recipientLabel, projectName, pools, onSelect }: TransferBodyProps) {
+  if (admins.length === 0) return <p>Make another member a project admin first</p>
+  return (
+    <div className="space-y-4">
+      <Field id="new-provider-owner" label="New provider owner">
+        <Select id="new-provider-owner" value={selected} onValueChange={onSelect}
+          options={admins.map((admin) => ({ value: admin.user_id, label: memberDetailLabel(admin) }))} />
+      </Field>
+      <p>{recipientLabel} becomes the provider owner of <strong className="whitespace-nowrap">{projectName}</strong></p>
+      {affectedPools(pools, recipientLabel)}
+    </div>
+  )
+}
+
 export function TransferOwnershipDialog({ projectId, projectName, members, ownerId, initialUserId, onClose, onSaved }: Props) {
-  const admins = members.filter((member) => member.user_id !== ownerId && member.account_active && member.status === "active" &&
-    member.role === "admin").sort((a, b) => memberSortLabel(a).localeCompare(memberSortLabel(b)))
-  const [selected, setSelected] = useState(initialUserId ?? admins[0]?.user_id ?? "")
+  const admins = eligibleTransferTargets(members, ownerId)
+  const [selected, setSelected] = useState(() => initialTransferTarget(admins, initialUserId))
   const [pools, setPools] = useState<ProjectPool[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
@@ -51,8 +78,7 @@ export function TransferOwnershipDialog({ projectId, projectName, members, owner
   useEffect(() => {
     const abort = new AbortController()
     void listProjectPools(projectId, abort.signal).then(setPools).catch((failure: unknown) => {
-      if (!abort.signal.aborted) setError(failure instanceof ApiError && failure.status === 404
-        ? "This action is not available yet" : "The pools did not load. Try again")
+      if (!abort.signal.aborted) setError(poolLoadErrorMessage(failure))
     })
     return () => abort.abort()
   }, [projectId])
@@ -64,25 +90,14 @@ export function TransferOwnershipDialog({ projectId, projectName, members, owner
       onSaved()
       onClose()
     } catch (failure) {
-      setError(failure instanceof ApiError && failure.status === 404 ? "This action is not available yet"
-        : failure instanceof ApiError && failure.status === 409 ? "The provider owner changed. Reload and try again"
-          : "The new provider owner must be an active project admin")
+      setError(transferErrorMessage(failure))
     } finally {
       setPending(false)
     }
   }
   return (
     <Modal isOpen onClose={onClose} title="Transfer provider ownership" maxWidth="lg">
-      {admins.length === 0 ? <p>Make another member a project admin first</p> : (
-        <div className="space-y-4">
-          <Field id="new-provider-owner" label="New provider owner">
-            <Select id="new-provider-owner" value={selected} onValueChange={setSelected}
-              options={admins.map((admin) => ({ value: admin.user_id, label: memberDetailLabel(admin) }))} />
-          </Field>
-          <p>{recipientLabel} becomes the provider owner of <strong className="whitespace-nowrap">{projectName}</strong></p>
-          {affectedPools(pools, recipientLabel)}
-        </div>
-      )}
+      {renderTransferBody({ admins, selected, recipientLabel, projectName, pools, onSelect: setSelected })}
       {error && <p role="alert" className="mt-4">{error}</p>}
       <FormActions>
         <Button variant="outline" size="form" onClick={onClose}>Cancel</Button>
