@@ -137,4 +137,44 @@ describe("SystemUpdatesPage", () => {
     )
     expect(progressAuthHeaders).toContain("Bearer tok-secret-progress")
   })
+
+  it("renders unconfigured, up-to-date, backup-restore-only, and error states cleanly", async () => {
+    let mode: "error" | "unconfigured" | "up_to_date" | "restore_only" = "error"
+    installFetchStub((req) => {
+      if (req.url === "/api/v1/system/updates/plan") {
+        if (mode === "error") return ok({ detail: "updater unreachable" }, 503)
+        if (mode === "unconfigured") {
+          return ok({ ...PLAN_RESPONSE, updater_configured: false, plan: null })
+        }
+        if (mode === "up_to_date") {
+          return ok({ ...PLAN_RESPONSE, plan: { ...PLAN_RESPONSE.plan!, steps: [] } })
+        }
+        return ok({
+          ...PLAN_RESPONSE,
+          plan: {
+            ...PLAN_RESPONSE.plan!,
+            requires_backup_restore_only: true,
+            notes: ["Use backup restore."],
+          },
+        })
+      }
+      return ok({}, 404)
+    })
+
+    const user = userEvent.setup()
+    render(<SystemUpdatesPage />)
+    expect(await screen.findByRole("alert")).toHaveTextContent(/updater unreachable/i)
+
+    mode = "unconfigured"
+    await user.click(screen.getByRole("button", { name: /Check for updates/i }))
+    expect(await screen.findByText(/Host updater not connected/i)).toBeInTheDocument()
+
+    mode = "up_to_date"
+    await user.click(screen.getByRole("button", { name: /Check for updates/i }))
+    expect(await screen.findByText(/is up to date on the/i)).toBeInTheDocument()
+
+    mode = "restore_only"
+    await user.click(screen.getByRole("button", { name: /Check for updates/i }))
+    expect(await screen.findByText(/Backup restore required/i)).toBeInTheDocument()
+  })
 })

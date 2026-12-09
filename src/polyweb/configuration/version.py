@@ -84,16 +84,23 @@ def _candidate_build_info_paths(explicit: Path | None) -> list[Path]:
     return candidates
 
 
+def _parse_build_info_file(candidate: Path) -> dict[str, str]:
+    if not candidate.is_file():
+        return {}
+    try:
+        parsed = json.loads(candidate.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {str(k): str(v) for k, v in parsed.items() if v is not None}
+
+
 def _read_baked_build_info(explicit: Path | None) -> dict[str, str]:
     for candidate in _candidate_build_info_paths(explicit):
-        if not candidate.is_file():
-            continue
-        try:
-            parsed = json.loads(candidate.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if isinstance(parsed, dict):
-            return {str(k): str(v) for k, v in parsed.items() if v is not None}
+        parsed = _parse_build_info_file(candidate)
+        if parsed:
+            return parsed
     return {}
 
 

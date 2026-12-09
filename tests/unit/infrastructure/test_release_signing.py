@@ -150,3 +150,26 @@ def test_rejects_untrusted_key_untrusted_repo_and_mutable_tag() -> None:
 
     with pytest.raises(ValueError, match="@sha256"):
         ReleaseImages(backend="ghcr.io/polyweb-dev/polyweb-backend:latest", ui=_UI_DIGEST)
+
+
+def test_keyring_from_json_loads_valid_and_rejects_malformed() -> None:
+    import json
+
+    pair = generate_hybrid_keypair("2026-json")
+    valid_json = json.dumps(
+        {
+            "keys": [
+                {
+                    "key_id": pair.key_id,
+                    "ed25519_public_pem": pair.ed25519_public_pem,
+                    "mldsa65_public_pem": pair.mldsa65_public_pem,
+                }
+            ]
+        }
+    )
+    ring = TrustedKeyRing.from_json(valid_json)
+    assert ring.get("2026-json") is not None
+    with pytest.raises(ManifestSignatureError, match="'keys' list"):
+        TrustedKeyRing.from_json("{}")
+    with pytest.raises(ManifestSignatureError, match="string 'key_id'"):
+        TrustedKeyRing.from_json('{"keys": [{"key_id": 123}]}')

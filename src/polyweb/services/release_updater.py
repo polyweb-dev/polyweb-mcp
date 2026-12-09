@@ -224,33 +224,23 @@ def _with_update(
     last_verified_schema: str | None = None,
     checkpoints: list[StepCheckpoint] | None = None,
 ) -> UpdateJobRecord:
-    events = [*job.events, f"[{_utc_now()}] {event}"] if event else list(job.events)
-    return job.model_copy(
-        update={
-            "status": status if status is not None else job.status,
-            "updated_at": _utc_now(),
-            "events": events,
-            "error": error if error is not None else job.error,
-            "may_have_admitted_writes": (
-                may_have_admitted_writes
-                if may_have_admitted_writes is not None
-                else job.may_have_admitted_writes
-            ),
-            "halt_cleared_at": (
-                halt_cleared_at if halt_cleared_at is not None else job.halt_cleared_at
-            ),
-            "current_step_index": (
-                current_step_index if current_step_index is not None else job.current_step_index
-            ),
-            "last_verified_version": last_verified_version or job.last_verified_version,
-            "last_verified_backend_image": (
-                last_verified_backend_image or job.last_verified_backend_image
-            ),
-            "last_verified_ui_image": last_verified_ui_image or job.last_verified_ui_image,
-            "last_verified_schema": last_verified_schema or job.last_verified_schema,
-            "checkpoints": checkpoints if checkpoints is not None else list(job.checkpoints),
-        }
-    )
+    updates: dict[str, object] = {"updated_at": _utc_now()}
+    if event:
+        updates["events"] = [*job.events, f"[{_utc_now()}] {event}"]
+    optional_fields: dict[str, object] = {
+        "status": status,
+        "error": error,
+        "may_have_admitted_writes": may_have_admitted_writes,
+        "halt_cleared_at": halt_cleared_at,
+        "current_step_index": current_step_index,
+        "last_verified_version": last_verified_version,
+        "last_verified_backend_image": last_verified_backend_image,
+        "last_verified_ui_image": last_verified_ui_image,
+        "last_verified_schema": last_verified_schema,
+        "checkpoints": checkpoints,
+    }
+    updates.update({k: v for k, v in optional_fields.items() if v is not None})
+    return job.model_copy(update=updates)
 
 
 def _unverified_checkpoint_for_step(job: UpdateJobRecord) -> StepCheckpoint | None:
@@ -315,6 +305,37 @@ class ReleaseUpdater:
                 )
             )
 
+    @staticmethod
+    def _validate_idempotent_replay(
+        existing: UpdateJobRecord, plan: UpgradePlan, requested_by: str, key: str
+    ) -> None:
+        if (
+            existing.requested_by != requested_by
+            or existing.target_version != plan.target_version
+            or existing.channel != plan.channel
+        ):
+            raise UpdaterConflictError(
+                f"idempotency_key {key!r} already bound to a different update request"
+            )
+
+    def _assert_can_admit(self, plan: UpgradePlan) -> None:
+        latest = self._store.load_latest()
+        if latest is not None and latest.status in ACTIVE_JOB_STATUSES:
+            raise UpdaterBusyError(f"active update job {latest.job_id} is in state {latest.status}")
+        if (
+            latest is not None
+            and latest.status == "halted_operator_required"
+            and latest.halt_cleared_at is None
+        ):
+            raise UpdaterBusyError(
+                f"deployment is halted after job {latest.job_id}; "
+                "operator must run `polyweb-updater clear-halt` before admitting new upgrades"
+            )
+        if plan.requires_backup_restore_only:
+            raise UpdaterError(
+                "upgrade plan requires an explicit backup restore instead of in-place upgrade"
+            )
+
     def create_job(
         self,
         plan: UpgradePlan,
@@ -333,34 +354,9 @@ class ReleaseUpdater:
         with self._lock.acquire():
             existing = self._store.find_by_idempotency(key)
             if existing is not None:
-                if (
-                    existing.requested_by != requested_by
-                    or existing.target_version != plan.target_version
-                    or existing.channel != plan.channel
-                ):
-                    raise UpdaterConflictError(
-                        f"idempotency_key {key!r} already bound to a different update request"
-                    )
+                self._validate_idempotent_replay(existing, plan, requested_by, key)
                 return existing, None, False
-
-            latest = self._store.load_latest()
-            if latest is not None and latest.status in ACTIVE_JOB_STATUSES:
-                raise UpdaterBusyError(
-                    f"active update job {latest.job_id} is in state {latest.status}"
-                )
-            if (
-                latest is not None
-                and latest.status == "halted_operator_required"
-                and latest.halt_cleared_at is None
-            ):
-                raise UpdaterBusyError(
-                    f"deployment is halted after job {latest.job_id}; "
-                    "operator must run `polyweb-updater clear-halt` before admitting new upgrades"
-                )
-            if plan.requires_backup_restore_only:
-                raise UpdaterError(
-                    "upgrade plan requires an explicit backup restore instead of in-place upgrade"
-                )
+            self._assert_can_admit(plan)
 
             now = _utc_now()
             job = UpdateJobRecord(
@@ -681,6 +677,34 @@ class ReleaseUpdater:
             )
         )
 
+    def _reconcile_step_verified(self, job: UpdateJobRecord) -> UpdateJobRecord:
+        if bool(job.steps) and job.current_step_index == len(job.steps) - 1:
+            try:
+                return self._finalize_verified_target(job, job.steps[-1])
+            except Exception as error:
+                return self._store.save(
+                    _with_update(
+                        job,
+                        status="halted_operator_required",
+                        error=f"final target verification failed on reconcile: {error}",
+                    )
+                )
+        return self._restart_last_verified_without_restore(
+            job,
+            f"interrupted cleanly after verified milestone {job.last_verified_version}; "
+            "database preserved at verified revision",
+        )
+
+    def _try_finalize_verifying(self, job: UpdateJobRecord) -> UpdateJobRecord | None:
+        if job.status != "verifying" or not job.steps:
+            return None
+        if job.current_step_index != len(job.steps) - 1:
+            return None
+        try:
+            return self._finalize_verified_target(job, job.steps[-1])
+        except Exception:
+            return None
+
     def reconcile_on_startup(self) -> UpdateJobRecord | None:
         """Reconcile an interrupted job strictly by durable phase and verified live state."""
 
@@ -688,7 +712,6 @@ class ReleaseUpdater:
             job = self._store.load_latest()
             if job is None or job.status not in ACTIVE_JOB_STATUSES:
                 return job
-
             if job.status in {"pending", "preflight"}:
                 return self._store.save(
                     _with_update(
@@ -698,41 +721,15 @@ class ReleaseUpdater:
                         event="Reconciled pre-cutover crash cleanly; safe to retry.",
                     )
                 )
-
             if job.status in {"quiescing", "backing_up"}:
                 return self._restart_last_verified_without_restore(
                     job, f"updater restarted during {job.status} before migration"
                 )
-
             if job.status == "step_verified":
-                is_final = bool(job.steps) and job.current_step_index == len(job.steps) - 1
-                if is_final:
-                    try:
-                        return self._finalize_verified_target(job, job.steps[-1])
-                    except Exception as error:
-                        return self._store.save(
-                            _with_update(
-                                job,
-                                status="halted_operator_required",
-                                error=f"final target verification failed on reconcile: {error}",
-                            )
-                        )
-                return self._restart_last_verified_without_restore(
-                    job,
-                    f"interrupted cleanly after verified milestone {job.last_verified_version}; "
-                    "database preserved at verified revision",
-                )
-
-            if (
-                job.status == "verifying"
-                and job.steps
-                and job.current_step_index == len(job.steps) - 1
-            ):
-                try:
-                    return self._finalize_verified_target(job, job.steps[-1])
-                except Exception:
-                    pass
-
+                return self._reconcile_step_verified(job)
+            finalized = self._try_finalize_verifying(job)
+            if finalized is not None:
+                return finalized
             checkpoint = _unverified_checkpoint_for_step(job)
             return self._rollback_step(
                 job,

@@ -66,6 +66,18 @@ class TrustedKeyRing:
     def get(self, key_id: str) -> TrustedKeyEntry | None:
         return self._keys.get(key_id)
 
+    @staticmethod
+    def _parse_entry(item: object) -> TrustedKeyEntry:
+        if not isinstance(item, dict) or not isinstance(item.get("key_id"), str):
+            raise ManifestSignatureError("each keyring entry must specify string 'key_id'")
+        ed_pem = item.get("ed25519_public_pem")
+        ml_pem = item.get("mldsa65_public_pem")
+        return TrustedKeyEntry(
+            key_id=item["key_id"],
+            ed25519_public_pem=str(ed_pem) if isinstance(ed_pem, str) else None,
+            mldsa65_public_pem=str(ml_pem) if isinstance(ml_pem, str) else None,
+        )
+
     @classmethod
     def from_json(cls, raw: str) -> TrustedKeyRing:
         """Load a keyring from JSON ``{"keys": [{"key_id": ..., "ed25519_public_pem": ...}]}``."""
@@ -73,20 +85,7 @@ class TrustedKeyRing:
         parsed = json.loads(raw)
         if not isinstance(parsed, dict) or not isinstance(parsed.get("keys"), list):
             raise ManifestSignatureError("keyring JSON must contain a 'keys' list")
-        entries: list[TrustedKeyEntry] = []
-        for item in parsed["keys"]:
-            if not isinstance(item, dict) or not isinstance(item.get("key_id"), str):
-                raise ManifestSignatureError("each keyring entry must specify string 'key_id'")
-            ed_pem = item.get("ed25519_public_pem")
-            ml_pem = item.get("mldsa65_public_pem")
-            entries.append(
-                TrustedKeyEntry(
-                    key_id=item["key_id"],
-                    ed25519_public_pem=str(ed_pem) if isinstance(ed_pem, str) else None,
-                    mldsa65_public_pem=str(ml_pem) if isinstance(ml_pem, str) else None,
-                )
-            )
-        return cls(entries)
+        return cls([cls._parse_entry(item) for item in parsed["keys"]])
 
 
 def generate_hybrid_keypair(key_id: str) -> HybridKeyPair:
@@ -175,6 +174,24 @@ def sign_payload(payload: BaseModel, keypair: HybridKeyPair) -> SignedManifestEn
     )
 
 
+def _verify_ed25519(trusted: TrustedKeyEntry, raw_sig: bytes, payload_bytes: bytes) -> None:
+    if trusted.ed25519_public_pem is None:
+        raise ManifestSignatureError(f"key {trusted.key_id!r} has no Ed25519 public key")
+    pub = serialization.load_pem_public_key(trusted.ed25519_public_pem.encode("ascii"))
+    if not isinstance(pub, ed25519.Ed25519PublicKey):
+        raise ManifestSignatureError("trusted Ed25519 public key has wrong type")
+    pub.verify(raw_sig, payload_bytes)
+
+
+def _verify_mldsa65(trusted: TrustedKeyEntry, raw_sig: bytes, payload_bytes: bytes) -> None:
+    if trusted.mldsa65_public_pem is None:
+        raise ManifestSignatureError(f"key {trusted.key_id!r} has no ML-DSA-65 public key")
+    pub = serialization.load_pem_public_key(trusted.mldsa65_public_pem.encode("ascii"))
+    if not isinstance(pub, mldsa.MLDSA65PublicKey):
+        raise ManifestSignatureError("trusted ML-DSA-65 public key has wrong type")
+    pub.verify(raw_sig, payload_bytes)
+
+
 def _verify_one_signature(
     entry: SignatureEntry, payload_bytes: bytes, keyring: TrustedKeyRing
 ) -> None:
@@ -188,19 +205,9 @@ def _verify_one_signature(
 
     try:
         if entry.alg == "ed25519":
-            if trusted.ed25519_public_pem is None:
-                raise ManifestSignatureError(f"key {entry.key_id!r} has no Ed25519 public key")
-            pub = serialization.load_pem_public_key(trusted.ed25519_public_pem.encode("ascii"))
-            if not isinstance(pub, ed25519.Ed25519PublicKey):
-                raise ManifestSignatureError("trusted Ed25519 public key has wrong type")
-            pub.verify(raw_sig, payload_bytes)
-            return
-        if trusted.mldsa65_public_pem is None:
-            raise ManifestSignatureError(f"key {entry.key_id!r} has no ML-DSA-65 public key")
-        pub_ml = serialization.load_pem_public_key(trusted.mldsa65_public_pem.encode("ascii"))
-        if not isinstance(pub_ml, mldsa.MLDSA65PublicKey):
-            raise ManifestSignatureError("trusted ML-DSA-65 public key has wrong type")
-        pub_ml.verify(raw_sig, payload_bytes)
+            _verify_ed25519(trusted, raw_sig, payload_bytes)
+        else:
+            _verify_mldsa65(trusted, raw_sig, payload_bytes)
     except InvalidSignature as error:
         raise ManifestSignatureError(
             f"{entry.alg} signature verification failed for key {entry.key_id!r}"

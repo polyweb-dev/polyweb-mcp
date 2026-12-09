@@ -177,6 +177,14 @@ async def test_api_health_ready_and_system_updates_rbac(
                         "",
                     ),
                 )
+                wired_plan = await client.get(
+                    "/api/v1/system/updates/plan",
+                    headers={"Authorization": f"Bearer {admin_token}"},
+                )
+                assert wired_plan.status_code == 200
+                assert wired_plan.json()["updater_configured"] is True
+                assert wired_plan.json()["available_version"] == "0.1.1"
+
                 started = await client.post(
                     "/api/v1/system/updates",
                     json={

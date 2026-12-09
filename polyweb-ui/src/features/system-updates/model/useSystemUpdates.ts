@@ -70,14 +70,13 @@ export function isTerminalJobStatus(status: JobStatus): boolean {
   return TERMINAL_STATUSES.has(status)
 }
 
-export function useSystemUpdates() {
+function errorMessage(reason: unknown, fallback: string): string {
+  return reason instanceof Error ? reason.message : fallback
+}
+
+function useUpdatePlanQuery(): { readonly state: UpdatesLoadState; readonly reload: () => void } {
   const [state, setState] = useState<UpdatesLoadState>({ kind: "loading" })
   const [reloadNonce, setReloadNonce] = useState(0)
-  const [starting, setStarting] = useState(false)
-  const [startError, setStartError] = useState<string | null>(null)
-  const [session, setSession] = useState<StoredProgressSession | null>(() => readStoredSession())
-  const [liveJob, setLiveJob] = useState<UpdateJobRecord | null>(null)
-  const [pollError, setPollError] = useState<string | null>(null)
 
   const reload = useCallback(() => {
     setState({ kind: "loading" })
@@ -91,14 +90,24 @@ export function useSystemUpdates() {
         if (!cancelled) setState({ kind: "ready", data })
       })
       .catch((reason: unknown) => {
-        if (cancelled) return
-        const message = reason instanceof Error ? reason.message : "Failed to load update status."
-        setState({ kind: "error", message })
+        if (!cancelled) {
+          setState({ kind: "error", message: errorMessage(reason, "Failed to load update status.") })
+        }
       })
     return () => {
       cancelled = true
     }
   }, [reloadNonce])
+
+  return { state, reload }
+}
+
+function useUpdaterProgressPolling(
+  session: StoredProgressSession | null,
+  onClearSession: () => void
+): { readonly liveJob: UpdateJobRecord | null; readonly pollError: string | null } {
+  const [liveJob, setLiveJob] = useState<UpdateJobRecord | null>(null)
+  const [pollError, setPollError] = useState<string | null>(null)
 
   useEffect(() => {
     if (session === null) return
@@ -112,15 +121,14 @@ export function useSystemUpdates() {
         setPollError(null)
         if (isTerminalJobStatus(record.status)) {
           writeStoredSession(null)
-          setSession(null)
+          onClearSession()
         }
       } catch (reason) {
-        if (cancelled) return
-        const message =
-          reason instanceof Error
-            ? reason.message
-            : "Waiting for host updater while Polyweb restarts…"
-        setPollError(message)
+        if (!cancelled) {
+          setPollError(
+            errorMessage(reason, "Waiting for host updater while Polyweb restarts…")
+          )
+        }
       }
     }
 
@@ -130,7 +138,19 @@ export function useSystemUpdates() {
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [session])
+  }, [session, onClearSession])
+
+  return { liveJob, pollError }
+}
+
+export function useSystemUpdates() {
+  const [starting, setStarting] = useState(false)
+  const [startError, setStartError] = useState<string | null>(null)
+  const [session, setSession] = useState<StoredProgressSession | null>(() => readStoredSession())
+
+  const { state, reload } = useUpdatePlanQuery()
+  const clearSession = useCallback(() => setSession(null), [])
+  const { liveJob, pollError } = useUpdaterProgressPolling(session, clearSession)
 
   const triggerUpdate = useCallback(
     async (targetVersion: string, channel?: PublishedChannel) => {
@@ -150,7 +170,7 @@ export function useSystemUpdates() {
           setSession(nextSession)
         }
       } catch (reason) {
-        setStartError(reason instanceof Error ? reason.message : "Unable to start update.")
+        setStartError(errorMessage(reason, "Unable to start update."))
       } finally {
         setStarting(false)
       }

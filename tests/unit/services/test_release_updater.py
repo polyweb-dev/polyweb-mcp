@@ -373,3 +373,239 @@ def test_refuses_in_place_job_when_backup_restore_only(tmp_path: Path) -> None:
     plan = updater.plan_upgrade(catalog).model_copy(update={"requires_backup_restore_only": True})
     with pytest.raises(UpdaterError, match="backup restore"):
         updater.create_job(plan, requested_by="admin-1")
+
+
+def test_docker_updater_inspect_and_env_override_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from polyweb.infrastructure import docker_updater
+
+    compose = tmp_path / "compose.yaml"
+    compose.write_text("services: {}\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    override = tmp_path / ".env.release"
+    override.write_text("POLYWEB_BACKEND_IMAGE=x\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="dedicated file"):
+        docker_updater.DockerComposeRuntimeBackend(
+            docker_updater.DockerUpdaterConfig(
+                compose_project="polyweb",
+                compose_file=compose,
+                database_path=tmp_path / "polyweb.db",
+                encryption_key_file=None,
+                env_override_file=tmp_path / ".env",
+            )
+        )
+
+    backend = docker_updater.DockerComposeRuntimeBackend(
+        docker_updater.DockerUpdaterConfig(
+            compose_project="polyweb",
+            compose_file=compose,
+            database_path=tmp_path / "polyweb.db",
+            encryption_key_file=None,
+            env_override_file=override,
+        )
+    )
+    cmd = backend._compose_cmd("ps")
+    assert "--env-file" in cmd and str(override) in cmd
+
+    monkeypatch.setattr(
+        docker_updater,
+        "database_status",
+        lambda _p: SimpleNamespace(current_revision="0009_usage_event_cost"),
+    )
+    probe_payload: dict[str, str] = {
+        "version": "0.1.0",
+        "channel": "beta",
+        "git_sha": "abc123",
+        "alembic_revision": "0009_usage_event_cost",
+    }
+    monkeypatch.setattr(
+        docker_updater.httpx,
+        "get",
+        lambda url, timeout=5.0: SimpleNamespace(status_code=200, json=lambda: dict(probe_payload)),
+    )
+    monkeypatch.setattr(
+        backend,
+        "_container_repo_digests",
+        lambda svc: [_img("backend" if svc == "api" else "ui", "0.1.0")],
+    )
+    observed = backend.inspect_installed()
+    assert observed.version == "0.1.0"
+    assert observed.channel == "beta"
+    assert observed.alembic_revision == "0009_usage_event_cost"
+
+    # Also exercise readiness probing, docker command runner, verify_stack, and rehearse_chain
+    probe_payload.update({"version": "0.1.1", "alembic_revision": "0010_step_one"})
+    probed = docker_updater._wait_for_json("http://127.0.0.1:8001/health/ready", timeout=1.0)
+    assert probed["version"] == "0.1.1"
+
+    docker_calls: list[list[str]] = []
+
+    def fake_run(args: list[str], **_kwargs: object) -> SimpleNamespace:
+        docker_calls.append(args)
+        if "image" in args:
+            return SimpleNamespace(
+                returncode=0,
+                stdout=f'["{_img("backend", "0.1.1")}", "{_img("ui", "0.1.1")}"]',
+                stderr="",
+            )
+        return SimpleNamespace(returncode=0, stdout="cid-123\n", stderr="")
+
+    monkeypatch.setattr(docker_updater.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        docker_updater,
+        "snapshot_database_for_rehearsal",
+        lambda _src, dst: dst / "polyweb.db",
+    )
+    monkeypatch.setattr(
+        docker_updater,
+        "database_status",
+        lambda _p: SimpleNamespace(current_revision="0010_step_one"),
+    )
+    installed, catalog = _two_step_catalog()
+    step1 = (
+        ReleaseUpdater(FakeRuntimeBackend(installed), tmp_path / "p").plan_upgrade(catalog).steps[0]
+    )
+    backend_real = docker_updater.DockerComposeRuntimeBackend(
+        docker_updater.DockerUpdaterConfig(
+            compose_project="polyweb",
+            compose_file=compose,
+            database_path=tmp_path / "polyweb.db",
+            encryption_key_file=None,
+            env_override_file=override,
+        )
+    )
+    backend_real.rehearse_chain([step1])
+    backend_real.verify_stack(step1)
+    assert any("polyweb-db" in call for call in docker_calls)
+
+
+def test_updater_cli_keygen_sign_verify_and_runtime_commands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polyweb.cli import updater as cli_updater
+
+    keys_dir = tmp_path / "keys"
+    assert cli_updater._run(["keygen", "--key-id", "2026-cli", "--out-dir", str(keys_dir)]) == 0
+
+    installed, catalog = _two_step_catalog()
+    raw_catalog = tmp_path / "channels.json"
+    signed_catalog = tmp_path / "channels.signed.json"
+    raw_catalog.write_text(catalog.model_dump_json(indent=2), encoding="utf-8")
+
+    assert (
+        cli_updater._run(
+            [
+                "sign-manifest",
+                "--manifest",
+                str(raw_catalog),
+                "--keys-dir",
+                str(keys_dir),
+                "--key-id",
+                "2026-cli",
+                "--kind",
+                "catalog",
+                "--out",
+                str(signed_catalog),
+            ]
+        )
+        == 0
+    )
+    assert (
+        cli_updater._run(
+            [
+                "verify-manifest",
+                "--envelope",
+                str(signed_catalog),
+                "--keyring",
+                str(keys_dir / "keyring.json"),
+                "--kind",
+                "catalog",
+            ]
+        )
+        == 0
+    )
+
+    fake_backend = FakeRuntimeBackend(installed)
+    state_dir = tmp_path / "state"
+    monkeypatch.setattr(
+        cli_updater, "_build_docker_updater", lambda _args: ReleaseUpdater(fake_backend, state_dir)
+    )
+    common = ["--state-dir", str(state_dir)]
+    assert (
+        cli_updater._run(
+            [
+                "plan",
+                *common,
+                "--catalog",
+                str(signed_catalog),
+                "--keyring",
+                str(keys_dir / "keyring.json"),
+            ]
+        )
+        == 0
+    )
+    assert (
+        cli_updater._run(
+            [
+                "apply",
+                *common,
+                "--catalog",
+                str(signed_catalog),
+                "--keyring",
+                str(keys_dir / "keyring.json"),
+            ]
+        )
+        == 0
+    )
+    assert cli_updater._run(["reconcile", *common]) == 0
+    assert cli_updater._run(["clear-halt", *common]) == 0
+
+    # Cover remote HTTPS catalog fetch guard and baked build-info reader
+    from types import SimpleNamespace
+
+    from polyweb.configuration.version import load_build_info
+
+    with pytest.raises(UpdaterError, match="https://"):
+        cli_updater._read_catalog_text("http://example.com/channels.signed.json")
+    monkeypatch.setattr(
+        cli_updater.httpx,
+        "get",
+        lambda _url, **_kw: SimpleNamespace(
+            text=signed_catalog.read_text(encoding="utf-8"), raise_for_status=lambda: None
+        ),
+    )
+    assert (
+        cli_updater._load_verified_catalog(
+            "https://example.com/channels.signed.json", keys_dir / "keyring.json"
+        ).channels["beta"]
+        == "0.2.0"
+    )
+
+    baked_path = tmp_path / "build-info.json"
+    baked_path.write_text(
+        '{"version": "0.1.0", "channel": "beta", "git_sha": "abc"}', encoding="utf-8"
+    )
+    assert load_build_info(build_info_path=baked_path).git_sha == "abc"
+
+    # Cover final-step verifying crash reconciliation -> completed
+    verifying_backend = FakeRuntimeBackend(installed)
+    verifying_updater = ReleaseUpdater(verifying_backend, tmp_path / "verify-reconcile")
+    vplan = verifying_updater.plan_upgrade(catalog)
+    vjob, _, _ = verifying_updater.create_job(vplan, requested_by="admin-1")
+    r2 = catalog.releases["0.2.0"]
+    verifying_backend.live = InstalledState(
+        version="0.2.0",
+        channel="beta",
+        backend_digest=r2.images.backend,
+        ui_digest=r2.images.ui,
+        alembic_revision="0011_step_two",
+    )
+    verifying_updater.store.save(
+        vjob.model_copy(update={"status": "verifying", "current_step_index": 1})
+    )
+    finalized = verifying_updater.reconcile_on_startup()
+    assert finalized is not None and finalized.status == "completed"

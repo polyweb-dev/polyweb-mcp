@@ -159,23 +159,27 @@ def test_rejects_bad_hop_edges_cycles_missing_stops_and_catalog_mismatches() -> 
         )
 
 
-def test_local_image_digest_drift_raises_digest_mismatch() -> None:
+def test_equal_version_up_to_date_and_digest_drift_rejection() -> None:
     r0 = _manifest("0.1.0", schema="0009_usage_event_cost")
-    r1 = _manifest("0.1.1", schema="0009_usage_event_cost", min_source="0.1.0")
     catalog = ChannelIndex(
         generated_at="2026-12-08T12:00:00Z",
-        channels={"stable": None, "beta": "0.1.1", "nightly": None},
-        releases={"0.1.0": r0, "0.1.1": r1},
+        channels={"stable": None, "beta": "0.1.0", "nightly": None},
+        releases={"0.1.0": r0},
     )
-    installed = InstalledState(
+    up_to_date = InstalledState(
         version="0.1.0",
         channel="beta",
-        backend_digest=_img("backend", "hand-built-local"),
+        backend_digest=r0.images.backend,
         ui_digest=r0.images.ui,
         alembic_revision="0009_usage_event_cost",
     )
+    noop = resolve_upgrade_plan(up_to_date, catalog)
+    assert noop.steps == []
+    assert noop.target_version == "0.1.0"
+
+    drifted = up_to_date.model_copy(update={"backend_digest": _img("backend", "hand-built-local")})
     with pytest.raises(UpgradePlanError) as err:
-        resolve_upgrade_plan(installed, catalog)
+        resolve_upgrade_plan(drifted, catalog)
     assert err.value.code == "DIGEST_MISMATCH"
 
 

@@ -202,6 +202,25 @@ def _verify_optional_file(
         raise DatabaseMigrationError(f"checkpoint {label} SHA-256 mismatch: {file_path}")
 
 
+def _verify_database_file(
+    directory: Path,
+    checkpoint: BackupCheckpoint,
+    expected_db_sha256: str | None,
+    expected_revision: str | None,
+) -> None:
+    db_file = _confined_file(directory, checkpoint.database_filename)
+    if not db_file.is_file():
+        raise DatabaseMigrationError(f"checkpoint database file missing: {db_file}")
+    actual_db_sha = sha256_file(db_file)
+    if actual_db_sha != checkpoint.database_sha256:
+        raise DatabaseMigrationError(f"checkpoint database SHA-256 mismatch: {db_file}")
+    if expected_db_sha256 is not None and actual_db_sha != expected_db_sha256:
+        raise DatabaseMigrationError("checkpoint database SHA-256 does not match journal record")
+    if expected_revision is not None and checkpoint.alembic_revision != expected_revision:
+        raise DatabaseMigrationError("checkpoint Alembic revision does not match journal record")
+    _check_sqlite_backup(db_file, checkpoint.alembic_revision)
+
+
 def verify_backup_checkpoint(
     backup_dir: str | Path,
     *,
@@ -222,18 +241,7 @@ def verify_backup_checkpoint(
     except Exception as error:
         raise DatabaseMigrationError(f"invalid checkpoint metadata: {error}") from error
 
-    db_file = _confined_file(directory, checkpoint.database_filename)
-    if not db_file.is_file():
-        raise DatabaseMigrationError(f"checkpoint database file missing: {db_file}")
-    actual_db_sha = sha256_file(db_file)
-    if actual_db_sha != checkpoint.database_sha256:
-        raise DatabaseMigrationError(f"checkpoint database SHA-256 mismatch: {db_file}")
-    if expected_db_sha256 is not None and actual_db_sha != expected_db_sha256:
-        raise DatabaseMigrationError("checkpoint database SHA-256 does not match journal record")
-    if expected_revision is not None and checkpoint.alembic_revision != expected_revision:
-        raise DatabaseMigrationError("checkpoint Alembic revision does not match journal record")
-    _check_sqlite_backup(db_file, checkpoint.alembic_revision)
-
+    _verify_database_file(directory, checkpoint, expected_db_sha256, expected_revision)
     _verify_optional_file(
         directory, checkpoint.key_filename, checkpoint.key_sha256, "encryption key"
     )
@@ -280,6 +288,36 @@ def _stage_optional_key_files(
     return staged_key, staged_salt
 
 
+def _cleanup_staged_files(
+    staged_db: Path,
+    staged_key: tuple[Path, Path] | None,
+    staged_salt: tuple[Path, Path] | None,
+) -> None:
+    staged_db.unlink(missing_ok=True)
+    for pair in (staged_key, staged_salt):
+        if pair is not None:
+            pair[0].unlink(missing_ok=True)
+
+
+def _commit_staged_restore(
+    staged_db: Path,
+    target_db: Path,
+    expected_db_sha: str,
+    staged_key: tuple[Path, Path] | None,
+    staged_salt: tuple[Path, Path] | None,
+) -> None:
+    _close_staging(staged_db)
+    if sha256_file(staged_db) != expected_db_sha:
+        raise DatabaseMigrationError("staged restore database SHA-256 mismatch")
+    _move_into_place(staged_db, target_db)
+    _discard_target_side_files(target_db)
+    _apply_wal_mode(target_db)
+    for pair in (staged_key, staged_salt):
+        if pair is not None:
+            os.replace(pair[0], pair[1])
+    _fsync_directory(target_db.parent)
+
+
 def restore_database_with_key(
     backup_dir: str | Path,
     database: str | Path,
@@ -308,23 +346,11 @@ def restore_database_with_key(
 
     with _ALEMBIC_THREAD_LOCK, _migration_lock(target_db):
         try:
-            _close_staging(staged_db)
-            if sha256_file(staged_db) != checkpoint.database_sha256:
-                raise DatabaseMigrationError("staged restore database SHA-256 mismatch")
-            _move_into_place(staged_db, target_db)
-            _discard_target_side_files(target_db)
-            _apply_wal_mode(target_db)
-            if staged_key is not None:
-                os.replace(staged_key[0], staged_key[1])
-            if staged_salt is not None:
-                os.replace(staged_salt[0], staged_salt[1])
-            _fsync_directory(target_db.parent)
+            _commit_staged_restore(
+                staged_db, target_db, checkpoint.database_sha256, staged_key, staged_salt
+            )
         except Exception as error:
-            staged_db.unlink(missing_ok=True)
-            if staged_key is not None:
-                staged_key[0].unlink(missing_ok=True)
-            if staged_salt is not None:
-                staged_salt[0].unlink(missing_ok=True)
+            _cleanup_staged_files(staged_db, staged_key, staged_salt)
             if isinstance(error, DatabaseMigrationError):
                 raise
             raise DatabaseMigrationError(

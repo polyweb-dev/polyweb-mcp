@@ -65,21 +65,26 @@ def _run_docker(
     return proc.stdout.strip()
 
 
+def _probe_json_once(url: str) -> tuple[dict[str, object] | None, str]:
+    try:
+        resp = httpx.get(url, timeout=5.0)
+    except Exception as error:
+        return None, str(error)
+    if resp.status_code != 200:
+        return None, f"HTTP {resp.status_code} from {url}"
+    parsed = resp.json()
+    if isinstance(parsed, dict):
+        return {str(k): v for k, v in parsed.items()}, ""
+    return None, f"non-object JSON from {url}"
+
+
 def _wait_for_json(url: str, timeout: float) -> dict[str, object]:
     deadline = time.monotonic() + timeout
     last_error = "timeout"
     while time.monotonic() < deadline:
-        try:
-            resp = httpx.get(url, timeout=5.0)
-            if resp.status_code == 200:
-                parsed = resp.json()
-                if isinstance(parsed, dict):
-                    return {str(k): v for k, v in parsed.items()}
-                last_error = f"non-object JSON from {url}"
-            else:
-                last_error = f"HTTP {resp.status_code} from {url}"
-        except Exception as error:
-            last_error = str(error)
+        payload, last_error = _probe_json_once(url)
+        if payload is not None:
+            return payload
         time.sleep(1.0)
     raise RuntimeError(f"readiness probe failed for {url}: {last_error}")
 
@@ -139,21 +144,21 @@ class DockerComposeRuntimeBackend:
                 f"service {service!r} running digests {digests} do not include {expected_image}"
             )
 
+    @staticmethod
+    def _coerce_channel(raw: object) -> ReleaseChannel:
+        text = str(raw or "beta")
+        return (
+            cast(ReleaseChannel, text) if text in {"stable", "beta", "nightly", "dev"} else "beta"
+        )
+
     def inspect_installed(self) -> InstalledState:
         db_state = database_status(self._cfg.database_path)
         ready = _wait_for_json(f"{self._cfg.api_base_url}/health/ready", timeout=10.0)
-        version = str(ready.get("version") or "")
-        raw_ch = str(ready.get("channel") or "beta")
-        channel: ReleaseChannel = (
-            cast(ReleaseChannel, raw_ch)
-            if raw_ch in {"stable", "beta", "nightly", "dev"}
-            else "beta"
-        )
         api_digests = self._container_repo_digests("api")
         ui_digests = self._container_repo_digests("ui")
         return InstalledState(
-            version=version or "0.1.0",
-            channel=channel,
+            version=str(ready.get("version") or "0.1.0"),
+            channel=self._coerce_channel(ready.get("channel")),
             backend_digest=api_digests[0] if api_digests else "",
             ui_digest=ui_digests[0] if ui_digests else "",
             alembic_revision=db_state.current_revision or "",

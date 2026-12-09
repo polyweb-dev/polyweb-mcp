@@ -131,6 +131,33 @@ def _validate_installed_consistency(installed: InstalledState, catalog: ChannelI
         )
 
 
+def _next_stop_cursor(
+    installed_ver: str,
+    cursor: str,
+    manifest: ReleaseManifest,
+    *,
+    allow_nightly_skip: bool,
+) -> str | None:
+    req_stop = manifest.upgrade.required_previous_stop
+    if req_stop is not None and compare_semver(req_stop, cursor) >= 0:
+        raise UpgradePlanError(
+            "CYCLE_DETECTED", f"required stop {req_stop} is not strictly older than {cursor}"
+        )
+    if compare_semver(installed_ver, manifest.upgrade.min_supported_source) >= 0:
+        if req_stop is None or compare_semver(installed_ver, req_stop) >= 0:
+            return None
+        if allow_nightly_skip and manifest.channel == "nightly":
+            return None
+        return req_stop
+    if req_stop is None:
+        raise UpgradePlanError(
+            "UNSUPPORTED_SOURCE",
+            f"installed version {installed_ver} is older than {cursor}'s minimum "
+            f"supported source {manifest.upgrade.min_supported_source} with no upgrade stop",
+        )
+    return req_stop
+
+
 def _walk_required_stops(
     installed_ver: str,
     target_ver: str,
@@ -139,38 +166,17 @@ def _walk_required_stops(
     allow_nightly_skip: bool,
 ) -> list[ReleaseManifest]:
     chain: list[ReleaseManifest] = []
-    cursor = target_ver
-
-    while True:
+    cursor: str | None = target_ver
+    while cursor is not None:
         manifest = catalog.releases.get(cursor)
         if manifest is None:
             raise UpgradePlanError(
                 "MISSING_STOP", f"required upgrade stop {cursor!r} is missing from the catalog"
             )
         chain.append(manifest)
-
-        req_stop = manifest.upgrade.required_previous_stop
-        if req_stop is not None and compare_semver(req_stop, cursor) >= 0:
-            raise UpgradePlanError(
-                "CYCLE_DETECTED", f"required stop {req_stop} is not strictly older than {cursor}"
-            )
-
-        if compare_semver(installed_ver, manifest.upgrade.min_supported_source) >= 0:
-            if req_stop is None or compare_semver(installed_ver, req_stop) >= 0:
-                break
-            if allow_nightly_skip and manifest.channel == "nightly":
-                break
-            cursor = req_stop
-            continue
-
-        if req_stop is None:
-            raise UpgradePlanError(
-                "UNSUPPORTED_SOURCE",
-                f"installed version {installed_ver} is older than {cursor}'s minimum "
-                f"supported source {manifest.upgrade.min_supported_source} with no upgrade stop",
-            )
-        cursor = req_stop
-
+        cursor = _next_stop_cursor(
+            installed_ver, cursor, manifest, allow_nightly_skip=allow_nightly_skip
+        )
     chain.reverse()
     return chain
 
@@ -227,16 +233,20 @@ def _validate_and_build_steps(
     return steps
 
 
+def _same_build_as_target(installed: InstalledState, target_manifest: ReleaseManifest) -> bool:
+    if installed.version.removeprefix("v") != target_manifest.version:
+        return False
+    if installed.backend_digest and installed.backend_digest != target_manifest.images.backend:
+        return False
+    return not installed.ui_digest or installed.ui_digest == target_manifest.images.ui
+
+
 def _equal_precedence_plan(
     installed: InstalledState,
     target_manifest: ReleaseManifest,
     channel: PublishedChannel,
 ) -> UpgradePlan:
-    same_backend = (
-        not installed.backend_digest or installed.backend_digest == target_manifest.images.backend
-    )
-    same_ui = not installed.ui_digest or installed.ui_digest == target_manifest.images.ui
-    if installed.version.removeprefix("v") == target_manifest.version and same_backend and same_ui:
+    if _same_build_as_target(installed, target_manifest):
         return UpgradePlan(
             installed=installed,
             target_version=target_manifest.version,
@@ -249,6 +259,32 @@ def _equal_precedence_plan(
         "DIGEST_MISMATCH",
         f"installed build {installed.version} shares SemVer precedence with "
         f"{target_manifest.version} but has different build/image digests",
+    )
+
+
+def _downgrade_plan(
+    installed: InstalledState,
+    installed_ver: str,
+    resolved_target: str,
+    effective_channel: PublishedChannel,
+) -> UpgradePlan:
+    if installed.channel == "nightly" and effective_channel in {"beta", "stable"}:
+        return UpgradePlan(
+            installed=installed,
+            target_version=resolved_target,
+            channel=effective_channel,
+            steps=[],
+            total_estimated_downtime_seconds=0,
+            requires_backup_restore_only=True,
+            notes=[
+                f"Moving from nightly {installed_ver} back to {effective_channel} "
+                f"{resolved_target} has no verified in-place downgrade path; "
+                "restore a compatible backup checkpoint instead."
+            ],
+        )
+    raise UpgradePlanError(
+        "DOWNGRADE_NOT_SUPPORTED",
+        f"target {resolved_target} is older than installed version {installed_ver}",
     )
 
 
@@ -274,26 +310,8 @@ def resolve_upgrade_plan(
         return _equal_precedence_plan(
             installed, catalog.releases[resolved_target], effective_channel
         )
-
     if cmp > 0:
-        if installed.channel == "nightly" and effective_channel in {"beta", "stable"}:
-            return UpgradePlan(
-                installed=installed,
-                target_version=resolved_target,
-                channel=effective_channel,
-                steps=[],
-                total_estimated_downtime_seconds=0,
-                requires_backup_restore_only=True,
-                notes=[
-                    f"Moving from nightly {installed_ver} back to {effective_channel} "
-                    f"{resolved_target} has no verified in-place downgrade path; "
-                    "restore a compatible backup checkpoint instead."
-                ],
-            )
-        raise UpgradePlanError(
-            "DOWNGRADE_NOT_SUPPORTED",
-            f"target {resolved_target} is older than installed version {installed_ver}",
-        )
+        return _downgrade_plan(installed, installed_ver, resolved_target, effective_channel)
 
     ordered = _walk_required_stops(
         installed_ver,

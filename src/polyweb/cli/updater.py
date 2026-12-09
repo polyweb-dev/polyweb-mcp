@@ -172,34 +172,39 @@ class _UpdaterHttpHandlers:
         except (ManifestSignatureError, UpgradePlanError, UpdaterError) as error:
             return JSONResponse({"detail": str(error)}, status_code=400)
 
+    def _find_replay_response(
+        self, actor: str, req: StartUpdateRequest
+    ) -> StartUpdateResponse | None:
+        if not req.idempotency_key:
+            return None
+        existing = self._updater.store.find_by_idempotency(req.idempotency_key)
+        if existing is None:
+            return None
+        req_target = req.target_version.removeprefix("v") if req.target_version else None
+        if (
+            existing.requested_by != actor
+            or (req.channel is not None and existing.channel != req.channel)
+            or (req_target is not None and existing.target_version != req_target)
+        ):
+            raise UpdaterConflictError(
+                f"idempotency_key {req.idempotency_key!r} already bound to a different request"
+            )
+        return StartUpdateResponse(
+            job_id=existing.job_id,
+            status=existing.status,
+            progress_token=None,
+            progress_url=f"{self._progress_base_url}/jobs/{existing.job_id}",
+            target_version=existing.target_version,
+            steps=existing.steps,
+        )
+
     async def internal_start_job(self, request: Request) -> JSONResponse:
         try:
             actor, body = await self._require_hmac(request)
             req = StartUpdateRequest.model_validate_json(body)
-            if req.idempotency_key:
-                existing = self._updater.store.find_by_idempotency(req.idempotency_key)
-                if existing is not None:
-                    req_target = (
-                        req.target_version.removeprefix("v") if req.target_version else None
-                    )
-                    if (
-                        existing.requested_by != actor
-                        or (req.channel is not None and existing.channel != req.channel)
-                        or (req_target is not None and existing.target_version != req_target)
-                    ):
-                        raise UpdaterConflictError(
-                            f"idempotency_key {req.idempotency_key!r} already bound to a "
-                            "different update request"
-                        )
-                    replay = StartUpdateResponse(
-                        job_id=existing.job_id,
-                        status=existing.status,
-                        progress_token=None,
-                        progress_url=f"{self._progress_base_url}/jobs/{existing.job_id}",
-                        target_version=existing.target_version,
-                        steps=existing.steps,
-                    )
-                    return JSONResponse(replay.model_dump(mode="json"), status_code=202)
+            replay = self._find_replay_response(actor, req)
+            if replay is not None:
+                return JSONResponse(replay.model_dump(mode="json"), status_code=202)
             catalog = self._load_catalog()
             plan = self._updater.plan_upgrade(
                 catalog, target_version=req.target_version, channel=req.channel
@@ -258,20 +263,22 @@ def build_updater_app(
     )
 
 
+def _fetch_remote_catalog(url: str) -> str:
+    parsed = urlparse(url)
+    if parsed.scheme == "http" and parsed.hostname not in {"127.0.0.1", "localhost"}:
+        raise UpdaterError("remote release catalogs must use https://")
+    try:
+        response = httpx.get(url, timeout=15.0, follow_redirects=True)
+        response.raise_for_status()
+    except httpx.HTTPError as error:
+        raise UpdaterError(f"failed to fetch signed catalog from {url}: {error}") from error
+    return response.text
+
+
 def _read_catalog_text(catalog_source: str | Path) -> str:
     raw_source = str(catalog_source)
-    parsed = urlparse(raw_source)
-    if parsed.scheme in {"https", "http"}:
-        if parsed.scheme == "http" and parsed.hostname not in {"127.0.0.1", "localhost"}:
-            raise UpdaterError("remote release catalogs must use https://")
-        try:
-            response = httpx.get(raw_source, timeout=15.0, follow_redirects=True)
-            response.raise_for_status()
-        except httpx.HTTPError as error:
-            raise UpdaterError(
-                f"failed to fetch signed catalog from {raw_source}: {error}"
-            ) from error
-        return response.text
+    if urlparse(raw_source).scheme in {"https", "http"}:
+        return _fetch_remote_catalog(raw_source)
     return Path(raw_source).read_text(encoding="utf-8")
 
 
@@ -427,31 +434,39 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _run_runtime_command(args: argparse.Namespace) -> int:
-    updater = _build_docker_updater(args)
-    if args.command == "clear-halt":
-        cleared = updater.clear_operator_halt()
-        print(cleared.model_dump_json(indent=2) if cleared else "No halted job.")
-        return 0
-    if args.command == "reconcile":
-        reconciled = updater.reconcile_on_startup()
-        print(reconciled.model_dump_json(indent=2) if reconciled else "No active job.")
-        return 1 if reconciled and reconciled.status == "halted_operator_required" else 0
+def _cmd_clear_halt(updater: ReleaseUpdater) -> int:
+    cleared = updater.clear_operator_halt()
+    print(cleared.model_dump_json(indent=2) if cleared else "No halted job.")
+    return 0
+
+
+def _cmd_reconcile(updater: ReleaseUpdater) -> int:
+    reconciled = updater.reconcile_on_startup()
+    print(reconciled.model_dump_json(indent=2) if reconciled else "No active job.")
+    return 1 if reconciled and reconciled.status == "halted_operator_required" else 0
+
+
+def _cmd_plan(updater: ReleaseUpdater, args: argparse.Namespace) -> int:
     catalog = _load_verified_catalog(args.catalog, args.keyring)
-    if args.command == "plan":
-        plan = updater.plan_upgrade(catalog, target_version=args.target, channel=args.channel)
-        print(plan.model_dump_json(indent=2))
-        return 0
-    if args.command == "apply":
-        reconciled = updater.reconcile_on_startup()
-        if reconciled and reconciled.status == "halted_operator_required":
-            print("Deployment is halted pending operator recovery.", file=sys.stderr)
-            return 1
-        plan = updater.plan_upgrade(catalog, target_version=args.target, channel=args.channel)
-        job, _, should_execute = updater.create_job(plan, requested_by=args.actor)
-        result = updater.execute_job(job.job_id) if should_execute else job
-        print(result.model_dump_json(indent=2))
-        return 0 if result.status == "completed" else 1
+    plan = updater.plan_upgrade(catalog, target_version=args.target, channel=args.channel)
+    print(plan.model_dump_json(indent=2))
+    return 0
+
+
+def _cmd_apply(updater: ReleaseUpdater, args: argparse.Namespace) -> int:
+    reconciled = updater.reconcile_on_startup()
+    if reconciled and reconciled.status == "halted_operator_required":
+        print("Deployment is halted pending operator recovery.", file=sys.stderr)
+        return 1
+    catalog = _load_verified_catalog(args.catalog, args.keyring)
+    plan = updater.plan_upgrade(catalog, target_version=args.target, channel=args.channel)
+    job, _, should_execute = updater.create_job(plan, requested_by=args.actor)
+    result = updater.execute_job(job.job_id) if should_execute else job
+    print(result.model_dump_json(indent=2))
+    return 0 if result.status == "completed" else 1
+
+
+def _cmd_serve(updater: ReleaseUpdater, args: argparse.Namespace) -> int:
     updater.reconcile_on_startup()
     import uvicorn
 
@@ -462,6 +477,18 @@ def _run_runtime_command(args: argparse.Namespace) -> int:
     )
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
+
+
+def _run_runtime_command(args: argparse.Namespace) -> int:
+    updater = _build_docker_updater(args)
+    dispatch: dict[str, Callable[[], int]] = {
+        "clear-halt": lambda: _cmd_clear_halt(updater),
+        "reconcile": lambda: _cmd_reconcile(updater),
+        "plan": lambda: _cmd_plan(updater, args),
+        "apply": lambda: _cmd_apply(updater, args),
+        "serve": lambda: _cmd_serve(updater, args),
+    }
+    return dispatch[args.command]()
 
 
 def _run(argv: list[str] | None = None) -> int:
