@@ -57,6 +57,7 @@ from polyweb.models.provider_limits import (
     UsageSyncRequest,
     native_pool_id,
 )
+from polyweb.models.provider_options import FirecrawlScrapeOptions
 
 __all__ = ["FirecrawlAdapter"]
 
@@ -89,27 +90,79 @@ def fetch_credits(pages: object = Decimal("1"), modifiers: object = 0) -> Decima
     return base + extra
 
 
-def _credit_snapshot(payload: dict[str, Any], provider: str) -> QuotaSnapshot:
-    raw_body = payload.get("data")
-    body: dict[str, Any] = raw_body if isinstance(raw_body, dict) else payload
-    remaining = parse_credit(body.get("remainingCredits"))
-    limit = parse_credit(body.get("planCredits"))
-    reset = body.get("billingPeriodEnd")
-    reset_at: datetime | None = None
-    if isinstance(reset, str):
-        try:
-            reset_at = datetime.fromisoformat(reset)
-            if reset_at.tzinfo is None:
-                reset_at = reset_at.replace(tzinfo=UTC)
-            reset_at = reset_at.astimezone(UTC)
-        except ValueError:
-            reset_at = None
+# Documented Firecrawl billing: search bills per started bundle of results and
+# then the page cost of each result it scraped; one page costs 1 credit plus
+# per-page add-ons for LLM formats and paid options.
+_SEARCH_BUNDLE_RESULTS = 10
+_SEARCH_BUNDLE_CREDITS = Decimal("2")
+_LLM_FORMATS = frozenset({"json", "question", "highlights", "audio", "video"})
+_LLM_FORMAT_CREDITS = 4
+_PAID_OPTION_CREDITS = 4
+_ZERO_DATA_RETENTION_CREDITS = 1
+
+
+def search_credits(*, results: int, scraped: int, page_credits: Decimal) -> Decimal:
+    """Credits for one search: 2 per started bundle of 10 results plus scraped pages."""
+
+    bundles = -(-results // _SEARCH_BUNDLE_RESULTS)
+    return bundles * _SEARCH_BUNDLE_CREDITS + scraped * page_credits
+
+
+def scrape_page_credits(options: FirecrawlScrapeOptions | None) -> Decimal:
+    """Credits to scrape one search result, or 0 when no content format is requested.
+
+    PDF pages are not known before the scrape, so they are not counted.
+    """
+
+    if options is None or not options.formats:
+        return Decimal("0")
+    names = {name if isinstance(name, str) else name.type for name in options.formats}
+    paid = (options.redact_pii, options.lockdown, options.check_prompt_injection)
+    modifiers = _LLM_FORMAT_CREDITS * len(names & _LLM_FORMATS)
+    modifiers += _PAID_OPTION_CREDITS * sum(bool(option) for option in paid)
+    modifiers += _ZERO_DATA_RETENTION_CREDITS * bool(options.zero_data_retention)
+    return fetch_credits(Decimal("1"), modifiers)
+
+
+def _search_page_credits(request: SearchRequest) -> Decimal:
+    return scrape_page_credits(getattr(_provider_options(request), "scrape_options", None))
+
+
+def _reported_credits(response_mapping: dict[str, Any]) -> object:
+    """The vendor's own charge, from the first of these fields that is present.
+
+    ``usage.credits``, then the envelope's ``creditsUsed``/``credits_used``,
+    then the scraped page's ``metadata.credits_used``.
+    """
+
+    usage = response_mapping.get("usage")
+    page = _as_mapping(response_mapping.get("data", response_mapping))
+    candidates = (
+        usage.get("credits") if isinstance(usage, dict) else None,
+        response_mapping.get("creditsUsed"),
+        response_mapping.get("credits_used"),
+        _as_mapping(page.get("metadata")).get("credits_used"),
+    )
+    return next((value for value in candidates if value is not None), None)
+
+
+def _remaining_credits(value: object) -> Decimal | None:
+    """Parse ``remainingCredits``; an overdrawn (negative) balance is exhausted, not unknown."""
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value < 0:
+        return Decimal("0") if math.isfinite(value) else None
+    return parse_credit(value)
+
+
+def _credit_snapshot(body: dict[str, Any], provider: str) -> QuotaSnapshot:
+    """Build the authoritative snapshot from one credit-usage body."""
+
     return QuotaSnapshot(
         provider=provider,
         source=QuotaSource.AUTHORITATIVE,
-        remaining=max(Decimal("0"), remaining) if remaining is not None else None,
-        limit=limit,
-        reset_at=reset_at,
+        remaining=_remaining_credits(body.get("remainingCredits")),
+        limit=parse_credit(body.get("planCredits")),
+        reset_at=_billing_period_end(body.get("billingPeriodEnd")),
         observed_at=datetime.now(UTC),
         unit_kind=UnitKind.CREDIT,
         display_unit="credits",
@@ -302,7 +355,9 @@ class FirecrawlAdapter(ProviderAdapter):
             results = [
                 self._normalize_result(item, source) for source, item in self._search_data(response)
             ]
-            usage = self._usage_event(response, UsageOperation.SEARCH)
+            usage = self._usage_event(
+                response, UsageOperation.SEARCH
+            ) or self._estimated_search_usage(request, results)
         except ProviderOperationError:
             raise
         except Exception:
@@ -668,13 +723,16 @@ class FirecrawlAdapter(ProviderAdapter):
                 notes="pricing unavailable on legacy SDK surface",
             )
         if isinstance(request, SearchRequest):
-            bundles = (Decimal(request.limit) + Decimal("9")) // Decimal("10")
-            units = bundles * Decimal("2")
+            units = search_credits(
+                results=request.limit,
+                scraped=request.limit,
+                page_credits=_search_page_credits(request),
+            )
             operation = UsageOperation.SEARCH
         else:
-            modifiers = Decimal(getattr(request, "pdf_pages", 0))
-            modifiers += Decimal("4") * int(bool(getattr(request, "json_extract", False)))
-            modifiers += Decimal("1") * int(bool(getattr(request, "zero_data_retention", False)))
+            modifiers = request.pdf_pages
+            modifiers += _LLM_FORMAT_CREDITS * request.json_extract
+            modifiers += _ZERO_DATA_RETENTION_CREDITS * request.zero_data_retention
             units = fetch_credits(Decimal("1"), modifiers)
             operation = UsageOperation.FETCH
         return CostEstimate(
@@ -689,32 +747,47 @@ class FirecrawlAdapter(ProviderAdapter):
         """Return an event when an envelope or scrape metadata reports credits."""
 
         response_mapping = _as_mapping(response)
-        usage = response_mapping.get("usage")
-        raw_credits = usage.get("credits") if isinstance(usage, dict) else None
-        if raw_credits is None:
-            raw_credits = response_mapping.get("creditsUsed")
-        if raw_credits is None:
-            raw_credits = response_mapping.get("credits_used")
-        data = response_mapping.get("data", response)
-        data_mapping = _as_mapping(data)
-        page_metadata = _as_mapping(data_mapping.get("metadata"))
-        if raw_credits is None:
-            raw_credits = page_metadata.get("credits_used")
+        raw_credits = _reported_credits(response_mapping)
         if raw_credits is None:
             return None
-        if isinstance(raw_credits, str):
-            raise self._error("invalid_response", "malformed usage in response") from None
-        credits = parse_credit(raw_credits)
+        # A charge must be a JSON number; text is malformed even when numeric.
+        credits = None if isinstance(raw_credits, str) else parse_credit(raw_credits)
         if credits is None:
             raise self._error("invalid_response", "malformed usage in response") from None
         return UsageEvent(
             provider=self.name,
             operation=operation,
-            units=Decimal(str(credits)),
+            units=credits,
             unit_kind=UnitKind.CREDIT,
             display_unit="credits",
             observed_at=datetime.now(UTC),
             request_id=response_mapping.get("request_id") or response_mapping.get("requestId"),
+        )
+
+    def _estimated_search_usage(
+        self, request: SearchRequest, results: list[SearchResult]
+    ) -> UsageEvent | None:
+        """Price a search whose ``creditsUsed`` the SDK's ``SearchData`` dropped.
+
+        The event is marked as an estimate. Legacy injected SDK doubles predate
+        current pricing, so they stay unpriced, as in ``estimate_cost``.
+        """
+
+        if not self._supports_credit_quota:
+            return None
+        units = search_credits(
+            results=len(results),
+            scraped=sum(result.source == "web" for result in results),
+            page_credits=_search_page_credits(request),
+        )
+        return UsageEvent(
+            provider=self.name,
+            operation=UsageOperation.SEARCH,
+            units=units,
+            unit_kind=UnitKind.CREDIT,
+            display_unit="credits",
+            observed_at=datetime.now(UTC),
+            metadata={"estimated": True, "metering_gap": True},
         )
 
     async def quota(self) -> QuotaSnapshot | None:
@@ -726,30 +799,21 @@ class FirecrawlAdapter(ProviderAdapter):
         response = await self._runner.run(
             self.name, lambda: self._quota_request(resolved.get_secret_value())
         )
-        try:
-            if response.is_error:
-                status = response.status_code
-                if status == 402:
-                    raise self._error(
-                        "quota_exhausted",
-                        "Firecrawl is out of credits. Wait until reset or upgrade.",
-                        retryable=False,
-                        status=402,
-                    ) from None
-                raise self._error(
-                    "http_error",
-                    f"HTTP {status}",
-                    retryable=status in RETRYABLE_STATUS_CODES,
-                    status=status,
-                ) from None
-            payload = response.json()
-            if not isinstance(payload, dict):
-                raise ValueError
-            return _credit_snapshot(payload, self.name)
-        except ProviderOperationError:
-            raise
-        except Exception:
-            raise self._error("invalid_response", "malformed credit usage response") from None
+        if response.is_error:
+            raise self._quota_status_error(response.status_code)
+        return _credit_snapshot(self._usage_body(response), self.name)
+
+    def _quota_status_error(self, status: int) -> ProviderOperationError:
+        """Classify a failed credit-usage poll: 402 is terminal, 429/5xx retryable."""
+
+        if status == 402:
+            return self._quota_exhausted()
+        return self._error(
+            "http_error",
+            f"HTTP {status}",
+            retryable=status in RETRYABLE_STATUS_CODES,
+            status=status,
+        )
 
     async def usage_snapshot(self, request: UsageSyncRequest) -> NativeUsageSnapshot | None:
         """Poll Firecrawl's credit usage endpoint and return a native snapshot."""
@@ -779,14 +843,12 @@ class FirecrawlAdapter(ProviderAdapter):
 
         if response.status_code == 200:
             body = self._usage_body(response)
-            remaining = parse_credit(body.get("remainingCredits"))
-            limit = parse_credit(body.get("planCredits"))
             return self._usage_snapshot_from(
                 request,
                 source="vendor_api",
                 confidence=Confidence.AUTHORITATIVE,
-                remaining=max(Decimal("0"), remaining) if remaining is not None else None,
-                allowance=limit,
+                remaining=_remaining_credits(body.get("remainingCredits")),
+                allowance=parse_credit(body.get("planCredits")),
                 reset_at=_billing_period_end(body.get("billingPeriodEnd")),
             )
 
@@ -857,12 +919,7 @@ class FirecrawlAdapter(ProviderAdapter):
     ) -> ProviderOperationError:
         status = self._status_code(exc)
         if status == 402:
-            return self._error(
-                "quota_exhausted",
-                "Firecrawl is out of credits. Wait until reset or upgrade.",
-                retryable=False,
-                status=402,
-            )
+            return self._quota_exhausted()
         if status == 408:
             if operation is UsageOperation.SEARCH:
                 return self._error(
@@ -894,6 +951,14 @@ class FirecrawlAdapter(ProviderAdapter):
         # The class name carries no payload or secret; raw exceptions are never
         # exposed.
         return self._error("firecrawl_error", type(exc).__name__)
+
+    def _quota_exhausted(self) -> ProviderOperationError:
+        return self._error(
+            "quota_exhausted",
+            "Firecrawl is out of credits. Wait until reset or upgrade.",
+            retryable=False,
+            status=402,
+        )
 
     def _status_code(self, exc: Exception) -> int | None:
         """Extract a real HTTP status from httpx or status-bearing SDK errors.
@@ -944,13 +1009,17 @@ def _plan_name(limit: Decimal | None) -> str:
 
 
 def _billing_period_end(value: object) -> datetime | None:
-    """Parse ``billingPeriodEnd`` as an aware UTC datetime, or ``None``."""
+    """Parse ``billingPeriodEnd`` as an aware UTC datetime, or ``None``.
+
+    A naive timestamp is read as UTC; text that is not ISO 8601, or whose UTC
+    conversion leaves the datetime range, is unknown rather than an error.
+    """
     if not isinstance(value, str):
         return None
     try:
         reset_at = datetime.fromisoformat(value)
-    except ValueError:
+        if reset_at.tzinfo is None:
+            reset_at = reset_at.replace(tzinfo=UTC)
+        return reset_at.astimezone(UTC)
+    except (ValueError, OverflowError):
         return None
-    if reset_at.tzinfo is None:
-        reset_at = reset_at.replace(tzinfo=UTC)
-    return reset_at.astimezone(UTC)
