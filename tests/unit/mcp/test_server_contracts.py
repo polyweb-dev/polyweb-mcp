@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
-from typing import Any, cast
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Any, Literal, cast
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -14,7 +18,11 @@ from pydantic import SecretStr
 
 import polyweb.mcp.server as mcp_server
 from polyweb.infrastructure.observability import NO_OP_OBSERVABILITY
-from polyweb.models.contracts import FetchRequest, SearchRequest
+from polyweb.mcp.auth import MCP_AUTH_ERROR, McpAuthenticationError
+from polyweb.mcp.tool_errors import McpToolError
+from polyweb.models.contracts import FetchRequest, FetchResponse, SearchRequest, SearchResponse
+from polyweb.models.execution_failures import ExecutionQueueSaturated
+from polyweb.models.provider_limits import local_rate_denial
 from polyweb.services.execution_forward import ExecutionForwardError
 
 
@@ -179,50 +187,273 @@ async def test_tool_root_flushes_after_success(monkeypatch: pytest.MonkeyPatch) 
     flush.assert_awaited_once_with(NO_OP_OBSERVABILITY)
 
 
-async def test_forward_failure_logs_and_keeps_generic_error(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    monkeypatch.setattr(mcp_server, "flush_traces", AsyncMock())
-    monkeypatch.setattr(mcp_server, "bind_execution_attribution", lambda _: None)
-    monkeypatch.setattr(mcp_server, "bind_trace_capture", lambda _: None)
-    failure = ExecutionForwardError(
-        "execution is temporarily unavailable", category="authority_unavailable"
-    )
-    failure.__cause__ = httpx.ConnectError("connection refused")
-    forwarder = MagicMock()
-    forwarder.search = AsyncMock(side_effect=failure)
-    state = cast(
-        Any, {"forwarder": forwarder, "execution": None, "observability": NO_OP_OBSERVABILITY}
-    )
-    project_id = uuid4()
-    with (
-        caplog.at_level("WARNING"),
-        pytest.raises(RuntimeError, match=r"^execution is temporarily unavailable$"),
-    ):
-        await mcp_server._tool_body(
-            state,
-            SearchRequest(query="test"),
-            root_name="test",
-            attribution=cast(Any, None),
-            trace_policy=cast(Any, None),
-            context=cast(Any, MagicMock(project_id=project_id)),
-            operation="search",
-            credential=SecretStr("pw_secret_value"),
+_CREDENTIAL = SecretStr("pw_secret_value")
+_SEARCH = SearchRequest(query="weather")
+_FETCH = FetchRequest(url="https://example.com/a")
+_USAGE = {
+    "provider": "brave",
+    "operation": "search",
+    "units": "1",
+    "observed_at": "2026-12-01T00:00:00Z",
+    "request_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "latency_ms": 42,
+}
+_SEARCH_RESPONSE = SearchResponse.model_validate(
+    {"query": "weather", "results": [], "provider": "brave", "usage": _USAGE}
+)
+_FETCH_RESPONSE = FetchResponse.model_validate(
+    {
+        "provider": "brave",
+        "document": {
+            "url": "https://example.com/a",
+            "content": "body",
+            "fetched_at": "2026-12-01T00:00:00Z",
+        },
+        "usage": {**_USAGE, "operation": "fetch"},
+    }
+)
+
+
+@dataclass
+class _Body:
+    """A tool body's collaborators: a forwarder, a local execution, a trace root."""
+
+    forwarder: MagicMock
+    execution: MagicMock
+    observability: MagicMock
+    annotated: list[tuple[Any, Any, Any]]
+    context: Any
+    attribution: Any
+
+    def state(self, *, forwarded: bool) -> Any:
+        return cast(
+            Any,
+            {
+                "forwarder": self.forwarder if forwarded else None,
+                "execution": None if forwarded else self.execution,
+                "observability": self.observability,
+            },
         )
-    assert forwarder.search.await_args.kwargs["project_id"] == project_id
-    assert "category=authority_unavailable" in caplog.text
+
+    async def call(
+        self,
+        operation: Literal["search", "fetch"],
+        *,
+        forwarded: bool,
+        credential: SecretStr | None = _CREDENTIAL,
+        deadline_ms: int | None = None,
+    ) -> dict[str, Any]:
+        request = _SEARCH if operation == "search" else _FETCH
+        return await mcp_server._tool_body(
+            self.state(forwarded=forwarded),
+            request,
+            root_name="test",
+            attribution=self.attribution,
+            trace_policy=cast(Any, None),
+            context=self.context,
+            operation=operation,
+            credential=credential,
+            deadline_ms=deadline_ms,
+        )
+
+
+@pytest.fixture
+def body(monkeypatch: pytest.MonkeyPatch) -> _Body:
+    annotated: list[tuple[Any, Any, Any]] = []
+
+    @asynccontextmanager
+    async def root(*_args: Any, **_kwargs: Any) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(mcp_server, "_tool_root", root)
+    monkeypatch.setattr(mcp_server, "_annotate_root", lambda *args: annotated.append(args))
+    forwarder = MagicMock()
+    forwarder.search = AsyncMock(return_value=_SEARCH_RESPONSE)
+    forwarder.fetch = AsyncMock(return_value=_FETCH_RESPONSE)
+    execution = MagicMock()
+    execution.search = AsyncMock(return_value=_SEARCH_RESPONSE)
+    execution.fetch = AsyncMock(return_value=_FETCH_RESPONSE)
+    observability = MagicMock()
+    observability.current_trace_id.return_value = "4bf92f3577b34da6a3ce929d0e0e4736"
+    observability.current_span_id.return_value = "00f067aa0ba902b7"
+    return _Body(
+        forwarder=forwarder,
+        execution=execution,
+        observability=observability,
+        annotated=annotated,
+        context=MagicMock(project_id=uuid4()),
+        attribution=MagicMock(name="attribution"),
+    )
+
+
+@pytest.mark.parametrize("operation", ["search", "fetch"])
+async def test_forwarded_call_carries_credential_project_trace_and_deadline(
+    body: _Body, operation: Literal["search", "fetch"]
+) -> None:
+    result = await body.call(operation, forwarded=True, deadline_ms=1_900_000_000_000)
+
+    forward = getattr(body.forwarder, operation)
+    forward.assert_awaited_once_with(
+        _SEARCH if operation == "search" else _FETCH,
+        credential=_CREDENTIAL,
+        project_id=body.context.project_id,
+        trace_id="4bf92f3577b34da6a3ce929d0e0e4736",
+        parent_span_id="00f067aa0ba902b7",
+        deadline_ms=1_900_000_000_000,
+    )
+    body.execution.search.assert_not_awaited()
+    expected = _SEARCH_RESPONSE if operation == "search" else _FETCH_RESPONSE
+    assert result == expected.model_dump(mode="json")
+    assert body.annotated == [(body.observability, forward.await_args.args[0], expected)]
+
+
+async def test_forwarded_call_without_deadline_uses_the_configured_timeout(
+    monkeypatch: pytest.MonkeyPatch, body: _Body
+) -> None:
+    settings = mcp_server.get_settings().model_copy(
+        update={"execution_forward_timeout_seconds": 12.0}
+    )
+    monkeypatch.setattr(mcp_server, "get_settings", lambda: settings)
+    before = int(time.time() * 1000)
+
+    await body.call("search", forwarded=True)
+
+    deadline_ms = body.forwarder.search.await_args.kwargs["deadline_ms"]
+    assert before + 12_000 <= deadline_ms <= int(time.time() * 1000) + 12_000
+
+
+async def test_forwarded_call_without_credential_is_rejected_before_forwarding(
+    body: _Body,
+) -> None:
+    with pytest.raises(McpAuthenticationError, match=f"^{MCP_AUTH_ERROR}$"):
+        await body.call("search", forwarded=True, credential=None)
+
+    body.forwarder.search.assert_not_awaited()
+
+
+@pytest.mark.parametrize("operation", ["search", "fetch"])
+async def test_local_call_runs_the_execution_service_with_a_monotonic_deadline(
+    body: _Body, operation: Literal["search", "fetch"]
+) -> None:
+    deadline_ms = int(time.time() * 1000) + 5_000
+    before = time.monotonic()
+
+    result = await body.call(operation, forwarded=False, deadline_ms=deadline_ms)
+
+    run = getattr(body.execution, operation)
+    run.assert_awaited_once()
+    assert run.await_args.args == (_SEARCH if operation == "search" else _FETCH,)
+    kwargs = run.await_args.kwargs
+    assert kwargs["attribution"] is body.attribution
+    assert kwargs["context"] is body.context
+    # Five seconds of epoch budget become five seconds of monotonic budget.
+    assert before + 4.9 <= kwargs["deadline"] <= time.monotonic() + 5.0
+    body.forwarder.search.assert_not_awaited()
+    expected = _SEARCH_RESPONSE if operation == "search" else _FETCH_RESPONSE
+    assert result == expected.model_dump(mode="json")
+
+
+async def test_local_call_without_deadline_runs_unbounded(body: _Body) -> None:
+    await body.call("search", forwarded=False)
+
+    assert body.execution.search.await_args.kwargs["deadline"] is None
+
+
+async def test_local_call_past_its_deadline_keeps_a_minimal_positive_budget(
+    body: _Body,
+) -> None:
+    before = time.monotonic()
+
+    await body.call("search", forwarded=False, deadline_ms=int(time.time() * 1000) - 60_000)
+
+    deadline = body.execution.search.await_args.kwargs["deadline"]
+    assert before < deadline <= time.monotonic() + 0.001
+
+
+@pytest.mark.parametrize("forwarded", [True, False], ids=["forwarded", "local"])
+async def test_tool_result_keeps_usage_request_id_and_latency(body: _Body, forwarded: bool) -> None:
+    result = await body.call("search", forwarded=forwarded)
+
+    assert result["usage"]["request_id"] == "4bf92f3577b34da6a3ce929d0e0e4736"
+    assert result["usage"]["latency_ms"] == 42
+    assert result["usage"]["units"] == "1"
+
+
+def _tool_failure(caught: pytest.ExceptionInfo[BaseException]) -> dict[str, Any]:
+    assert isinstance(caught.value, McpToolError)
+    return json.loads(str(caught.value))
+
+
+async def test_forwarded_spend_exhaustion_reaches_the_client_structured(
+    body: _Body, caplog: pytest.LogCaptureFixture
+) -> None:
+    failure = ExecutionForwardError("provider spend is exhausted", category="spend_exhausted")
+    failure.__cause__ = httpx.ConnectError("connection refused")
+    body.forwarder.search.side_effect = failure
+
+    with caplog.at_level("WARNING"), pytest.raises(McpToolError) as caught:
+        await body.call("search", forwarded=True)
+
+    assert _tool_failure(caught) == {
+        "code": "spend_exhausted",
+        "detail": "provider spend is exhausted",
+        "provider": None,
+        "retryable": False,
+        "retry_after_s": None,
+    }
+    assert "category=spend_exhausted" in caplog.text
     assert "cause=ConnectError" in caplog.text
     assert "pw_secret_value" not in caplog.text
+    assert "pw_secret_value" not in str(caught.value)
 
 
-async def test_missing_backend_logs_and_keeps_generic_error(
+async def test_forwarded_rate_limit_keeps_its_retry_after(body: _Body) -> None:
+    body.forwarder.fetch.side_effect = ExecutionForwardError(
+        "execution capacity is rate limited or its queue is full; retry after 9 seconds",
+        category="rate_limited",
+        retry_after_seconds=9,
+    )
+
+    with pytest.raises(McpToolError) as caught:
+        await body.call("fetch", forwarded=True)
+
+    payload = _tool_failure(caught)
+    assert payload["code"] == "rate_limited"
+    assert payload["retryable"] is True
+    assert payload["retry_after_s"] == 9
+
+
+async def test_local_queue_saturation_keeps_its_retry_after(body: _Body) -> None:
+    body.execution.search.side_effect = ExecutionQueueSaturated(
+        "the execution queue count bound is full", retry_after_seconds=6
+    )
+
+    with pytest.raises(McpToolError) as caught:
+        await body.call("search", forwarded=False)
+
+    assert _tool_failure(caught)["retry_after_s"] == 6
+    assert _tool_failure(caught)["code"] == "queue_saturated"
+
+
+async def test_local_provider_rate_limit_names_its_provider(body: _Body) -> None:
+    body.execution.search.side_effect = local_rate_denial("brave", retry_after_seconds=12)
+
+    with pytest.raises(McpToolError) as caught:
+        await body.call("search", forwarded=False)
+
+    payload = _tool_failure(caught)
+    assert (payload["code"], payload["provider"], payload["retry_after_s"]) == (
+        "rate_limited",
+        "brave",
+        12,
+    )
+
+
+async def test_missing_backend_is_a_structured_unavailable_error(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     state = cast(Any, {"forwarder": None, "execution": None})
-    with (
-        caplog.at_level("ERROR"),
-        pytest.raises(RuntimeError, match=r"^execution is temporarily unavailable$"),
-    ):
+    with caplog.at_level("ERROR"), pytest.raises(McpToolError) as caught:
         await mcp_server._tool_body(
             state,
             SearchRequest(query="test"),
@@ -233,4 +464,36 @@ async def test_missing_backend_logs_and_keeps_generic_error(
             operation="search",
             credential=None,
         )
+    assert _tool_failure(caught) == {
+        "code": "execution_unavailable",
+        "detail": "execution is temporarily unavailable",
+        "provider": None,
+        "retryable": True,
+        "retry_after_s": None,
+    }
     assert "no forwarder or local execution backend" in caplog.text
+
+
+async def test_trace_root_records_the_original_failure_not_its_projection(
+    monkeypatch: pytest.MonkeyPatch, body: _Body
+) -> None:
+    seen: list[BaseException] = []
+
+    @asynccontextmanager
+    async def root(*_args: Any, **_kwargs: Any) -> AsyncIterator[None]:
+        try:
+            yield
+        except BaseException as error:
+            seen.append(error)
+            raise
+
+    monkeypatch.setattr(mcp_server, "_tool_root", root)
+    failure = local_rate_denial("brave", retry_after_seconds=1)
+    body.execution.search.side_effect = failure
+
+    with pytest.raises(McpToolError) as caught:
+        await body.call("search", forwarded=False)
+
+    # The root span keeps the provider code as its error type.
+    assert seen == [failure]
+    assert caught.value.__cause__ is failure
