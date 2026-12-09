@@ -1,0 +1,6 @@
+interface:
+  display_name: "Subagents"
+  short_description: "Choose the right subagent provider, model, and effort level for delegated tasks"
+  default_prompt: "Use $subagents to choose the right subagent models and effort levels for this task."
+policy:
+  allow_implicit_invocation: false

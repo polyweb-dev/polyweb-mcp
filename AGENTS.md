@@ -30,19 +30,6 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 ## Multi-agent Workflow
 - **Iterate narrowly**: subagents run only the unit test files covering their change; run Behave only when BDD changes or at final gates; batch review feedback into one handoff with exact failing test IDs.
 
-### Subagent model choice
-Always set the effort option explicitly (`codex`: `reasoningEffort`, `claudeAgent`: `effort`, `antigravity`: `thought_level`); Codex models default to lower effort.
-
-| Model (effort) | Provider / Model ID | Use it for |
-| :--- | :--- | :--- |
-| **Codex GPT 6 Luna** (high) | `codex` / `gpt-6-luna` | Exploring the codebase and simple research: tracing code paths, web lookup, summarizing large reads, and tracking bulk CI runs. |
-| **Claude Haiku 5.5** (high) | `claudeAgent` / `claude-haiku-5-5` | Fallback for GPT 6 Luna only when Luna hits quota limits. |
-| **Claude Opus 5.5** (medium) | `claudeAgent` / `claude-opus-5-5` | **The workhorse.** Well-planned, scoped implementation; code change review; UI review; most medium-difficulty bugs. |
-| **Claude Opus 5.5** (high) | `claudeAgent` / `claude-opus-5-5` | Planning and orchestration; identifying and fixing hard bugs. |
-| **Codex GPT 6.2 Sol** (high) | `codex` / `gpt-6.2-sol` | The nitpicker for hard bugs Opus cannot find. Identifies and explains the bug; Opus fixes it. Weigh minor findings before acting. |
-| **Codex GPT 6.1 Terra** (high) | `codex` / `gpt-6.1-terra` | Computer use: test the app like a real user from feature map descriptions. |
-| **Antigravity Gemini 4 Neon** (high) | `antigravity` / `gemini-4-neon` | Hardest bugs and all ML & AI related tasks (stronger than Opus); second-opinion reviews when unsure of another model's code. |
-
 ## Worktrees, Ports & Local Stacks
 
 | Workspace | Directory | `POLYWEB_MCP_PORT` | `POLYWEB_API_PORT` | `VITE_PORT` | `POLYWEB_PROVIDER_MOCK_PORT` |
