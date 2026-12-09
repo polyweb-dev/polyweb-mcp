@@ -482,6 +482,51 @@ def _window_retry_after_sync(
     return max(1, math.ceil((ready_at - now).total_seconds()))
 
 
+def _grant_rows_current(
+    rows: Sequence[sqlite3.Row],
+    *,
+    version: int,
+    end: str,
+    amounts: dict[str, str],
+) -> bool:
+    if len(rows) != 2:
+        return False
+    return all(
+        int(row["version"]) == version
+        and str(row["period_end"]) == end
+        and str(row["granted_crd_text"]) == amounts.get(str(row["operation"]))
+        for row in rows
+    )
+
+
+def _upsert_grant_rows(
+    conn: sqlite3.Connection,
+    *,
+    provider: str,
+    auth_mode: AuthMode,
+    start: str,
+    end: str,
+    version: int,
+    amounts: dict[str, str],
+) -> None:
+    conn.executemany(
+        """
+        INSERT INTO provider_crd_grants (
+            provider, operation, auth_mode, period_start, period_end,
+            granted_crd_text, consumed_crd_text, reserved_crd_text, version
+        ) VALUES (?, ?, ?, ?, ?, ?, '0', '0', ?)
+        ON CONFLICT(provider, operation, auth_mode, period_start) DO UPDATE SET
+            period_end = excluded.period_end,
+            granted_crd_text = excluded.granted_crd_text,
+            version = excluded.version
+        """,
+        [
+            (provider, op_name, auth_mode.value, start, end, granted, version)
+            for op_name, granted in amounts.items()
+        ],
+    )
+
+
 def _budget_grants_sync(
     conn: sqlite3.Connection, provider: str, auth_mode: AuthMode, *, now: datetime
 ) -> tuple[list[sqlite3.Row], CRDGrantsSummary | None]:
@@ -503,26 +548,16 @@ def _budget_grants_sync(
         "fetch": str(config["fetch_crd_text"]),
     }
     rows = _select_grant_rows(conn, provider, auth_mode, start)
-    if len(rows) != 2 or not all(
-        int(r["version"]) == version
-        and str(r["period_end"]) == end
-        and str(r["granted_crd_text"]) == amounts.get(str(r["operation"]))
-        for r in rows
-    ):
-        for op_name, granted in amounts.items():
-            conn.execute(
-                """
-                INSERT INTO provider_crd_grants (
-                    provider, operation, auth_mode, period_start, period_end,
-                    granted_crd_text, consumed_crd_text, reserved_crd_text, version
-                ) VALUES (?, ?, ?, ?, ?, ?, '0', '0', ?)
-                ON CONFLICT(provider, operation, auth_mode, period_start) DO UPDATE SET
-                    period_end = excluded.period_end,
-                    granted_crd_text = excluded.granted_crd_text,
-                    version = excluded.version
-                """,
-                (provider, op_name, auth_mode.value, start, end, granted, version),
-            )
+    if not _grant_rows_current(rows, version=version, end=end, amounts=amounts):
+        _upsert_grant_rows(
+            conn,
+            provider=provider,
+            auth_mode=auth_mode,
+            start=start,
+            end=end,
+            version=version,
+            amounts=amounts,
+        )
         rows = _select_grant_rows(conn, provider, auth_mode, start)
     return rows, _summary_from_grant_rows(provider, auth_mode, rows)
 

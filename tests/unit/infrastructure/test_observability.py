@@ -566,3 +566,29 @@ def test_capture_policy_cannot_be_rebound_mid_trace_and_children_keep_decision()
     for span in exporter.get_finished_spans():
         assert TraceAttribute.SAMPLED not in span.attributes
         assert span.attributes[TraceAttribute.CAPTURE_PAYLOAD] is False
+
+
+def test_redact_handles_subclasses_mappings_and_custom_objects() -> None:
+    from collections import UserDict
+
+    from polyweb.infrastructure.observability import _redact
+
+    class _StrSub(str):
+        pass
+
+    class _IntSub(int):
+        pass
+
+    class _TupleSub(tuple[object, ...]):
+        pass
+
+    class _Leaf:
+        def __str__(self) -> str:
+            return "custom-leaf"
+
+    assert _redact(_StrSub("hello")) == "hello"
+    assert _redact(_IntSub(7)) == 7
+    assert _redact(UserDict({"ok": "v", "api_key": "secret-val"})) == {"ok": "v"}
+    assert _redact(_TupleSub((1, None, _Leaf()))) == [1, "custom-leaf"]
+    assert _redact(_TupleSub((1, None)), json_mode=True) == [1, None]
+    assert _redact(_Leaf()) == "custom-leaf"

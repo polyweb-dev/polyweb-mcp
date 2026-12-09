@@ -40,7 +40,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, TypeGuard, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy.exc import OperationalError
@@ -149,6 +149,7 @@ from polyweb.persistence.limit_repository import (
 )
 from polyweb.persistence.pools import (
     PoolAllocationRepository,
+    StoredPool,
     UpstreamPoolRepository,
 )
 from polyweb.persistence.projects import ProjectRepository
@@ -1149,10 +1150,8 @@ class ExecutionService:
             pool = await pools.get_pool(account_id=self._account_id, pool_id=link.pool_id)
         except ValueError as error:
             raise ExecutionError("the upstream pool declares unreadable constraints") from error
-        if pool is None or pool.status is not PoolStatus.ACTIVE:
+        if not _is_active_pool(pool):
             return None
-        if not pool.constraints_valid:
-            raise ExecutionError("the upstream pool declares unreadable constraints")
         allocation = await PoolAllocationRepository(session).get(
             project_id=context.project_id,
             pool_id=pool.id,
@@ -1302,20 +1301,9 @@ class ExecutionService:
         if not candidates:
             raise _no_eligible_provider(preference, operation)
         if preference.binding_id is not None:
-            candidates = [leg for leg in candidates if leg.binding.id == preference.binding_id]
-            if not candidates:
-                raise ExecutionBindingMissing(
-                    "the pinned binding is not enabled and usable for this project"
-                )
+            candidates = _filter_pinned_binding(candidates, preference.binding_id)
         if preference.providers and preference.mode in (RoutingMode.REQUIRE, RoutingMode.FANOUT):
-            required = set(preference.providers)
-            candidates = [leg for leg in candidates if leg.provider in required]
-            if not candidates:
-                raise ExecutionBindingMissing(
-                    "no required provider is eligible: " + ", ".join(sorted(required))
-                    if preference.mode is RoutingMode.REQUIRE
-                    else "no eligible provider is available for fanout"
-                )
+            candidates = _filter_required_providers(candidates, preference)
         return candidates
 
     def _leg_allows(
@@ -2935,6 +2923,35 @@ def _require_live_binding(
         or binding.credential_id != leg.credential.credential_id
     ):
         raise ExecutionBindingMissing("the binding is no longer enabled and usable")
+
+
+def _is_active_pool(pool: StoredPool | None) -> TypeGuard[StoredPool]:
+    if pool is None or pool.status is not PoolStatus.ACTIVE:
+        return False
+    if not pool.constraints_valid:
+        raise ExecutionError("the upstream pool declares unreadable constraints")
+    return True
+
+
+def _filter_pinned_binding(candidates: list[_Leg], binding_id: UUID) -> list[_Leg]:
+    filtered = [leg for leg in candidates if leg.binding.id == binding_id]
+    if not filtered:
+        raise ExecutionBindingMissing(
+            "the pinned binding is not enabled and usable for this project"
+        )
+    return filtered
+
+
+def _filter_required_providers(candidates: list[_Leg], preference: RoutingPreference) -> list[_Leg]:
+    required = set(preference.providers)
+    filtered = [leg for leg in candidates if leg.provider in required]
+    if not filtered:
+        raise ExecutionBindingMissing(
+            "no required provider is eligible: " + ", ".join(sorted(required))
+            if preference.mode is RoutingMode.REQUIRE
+            else "no eligible provider is available for fanout"
+        )
+    return filtered
 
 
 def _no_eligible_provider(

@@ -61,6 +61,7 @@ from polyweb.infrastructure.observability_asgi import (
     ProviderTraceMiddleware,
 )
 from polyweb.infrastructure.resilience import ProviderOperationError
+from polyweb.infrastructure.runtime_gc import freeze_startup_gc
 from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models.contracts import (
     FetchRequest,
@@ -294,6 +295,7 @@ def create_app(
     database and lifecycle.
     """
 
+    freeze_startup_gc()
     owns_client = adapters is None
     client = create_async_client() if owns_client else None
     routes = list(adapters) if adapters is not None else []
@@ -404,6 +406,8 @@ def _app_lifespan(
             head = await asyncio.to_thread(migration_head)
             app.state.alembic_head = head
             app.state.build_info = await asyncio.to_thread(load_build_info, alembic_head=head)
+            if owns_repository:
+                freeze_startup_gc(force=True)
             app.state.ready = True
             yield
         finally:

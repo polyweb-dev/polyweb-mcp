@@ -583,6 +583,22 @@ def _unique_windows(windows: Sequence[RateWindow]) -> list[RateWindow]:
     return unique
 
 
+def _latest_active_observation(
+    observations: Sequence[RateObservation],
+    window: RateWindow,
+    now: datetime,
+) -> RateObservation | None:
+    matching = [
+        obs
+        for obs in observations
+        if obs.bucket_id == window.bucket_id and obs.window is window.window
+    ]
+    observation = max(matching, key=lambda o: o.observed_at) if matching else None
+    if observation is not None and observation.reset_at is not None and observation.reset_at <= now:
+        return None
+    return observation
+
+
 def _window_capacity_from_snapshot(
     window: RateWindow,
     *,
@@ -592,33 +608,30 @@ def _window_capacity_from_snapshot(
 ) -> tuple[Decimal | None, Decimal | None, datetime | None, datetime | None]:
     """Compute ``(limit, remaining, observed_at, reset_at)`` from pre-read snapshot data."""
 
-    matching = [
-        obs
-        for obs in observations
-        if obs.bucket_id == window.bucket_id and obs.window is window.window
-    ]
-    observation = max(matching, key=lambda o: o.observed_at) if matching else None
-    if observation is not None and observation.reset_at is not None and observation.reset_at <= now:
-        observation = None
+    observation = _latest_active_observation(observations, window, now)
     used = window_used.get((window.bucket_id, window.window), Decimal("0"))
-    observed_at = observation.observed_at if observation is not None else None
-    if observation is not None and observation.remaining is not None:
-        return (
-            observation.limit if observation.limit is not None else window.limit,
-            _floored(observation.remaining - used),
-            observed_at,
-            observation.reset_at,
-        )
-    if observation is not None and observation.limit is not None:
-        return (
-            observation.limit,
-            _floored(observation.limit - used),
-            observed_at,
-            observation.reset_at,
-        )
+    if observation is not None:
+        if observation.remaining is not None:
+            limit = observation.limit if observation.limit is not None else window.limit
+            return (
+                limit,
+                _floored(observation.remaining - used),
+                observation.observed_at,
+                observation.reset_at,
+            )
+        if observation.limit is not None:
+            return (
+                observation.limit,
+                _floored(observation.limit - used),
+                observation.observed_at,
+                observation.reset_at,
+            )
+        if window.limit is None:
+            return None, None, observation.observed_at, window.reset_at
+        return window.limit, _floored(window.limit - used), observation.observed_at, window.reset_at
     if window.limit is None:
-        return (None, None, observed_at, window.reset_at)
-    return (window.limit, _floored(window.limit - used), observed_at, window.reset_at)
+        return None, None, None, window.reset_at
+    return window.limit, _floored(window.limit - used), None, window.reset_at
 
 
 def _floored(value: Decimal) -> Decimal:

@@ -433,3 +433,66 @@ async def test_pre_dispatch_atomic_rollback_and_settle_success_isolation(tmp_pat
         assert usage_rows == 1
     finally:
         await repo.close()
+
+
+async def test_budget_grants_sync_seeds_upserts_and_summarizes(tmp_path: Path) -> None:
+    from polyweb.persistence.fast_capacity import _budget_grants_sync, _summary_from_grant_rows
+
+    repo = await SQLiteRepository.open(tmp_path / "grants.db")
+    try:
+        assert repo.fast is not None
+        now = datetime(2026, 4, 15, 12, 0, tzinfo=UTC)
+
+        # Without a provider_budgets row, both rows and summary are empty/None.
+        empty_rows, empty_summary = await repo.fast.write_tx(
+            lambda conn: _budget_grants_sync(conn, "exa", AuthMode.KEYED, now=now)
+        )
+        assert empty_rows == []
+        assert empty_summary is None
+        assert _summary_from_grant_rows("exa", AuthMode.KEYED, []) is None
+
+        # Seed provider_budgets row -> _budget_grants_sync materializes both search & fetch grants.
+        await repo.fast.write_tx(
+            lambda conn: conn.execute(
+                """
+                INSERT INTO provider_budgets (
+                    provider, auth_mode, period, search_crd_text, fetch_crd_text, version
+                ) VALUES ('exa', 'keyed', 'month', '100', '50', 1)
+                """
+            )
+        )
+        rows, summary = await repo.fast.write_tx(
+            lambda conn: _budget_grants_sync(conn, "exa", AuthMode.KEYED, now=now)
+        )
+        assert len(rows) == 2
+        assert summary is not None
+        assert summary.search_granted_crd == Decimal("100")
+        assert summary.fetch_granted_crd == Decimal("50")
+        assert summary.version == 1
+
+        # Re-reading at same version hits the already-current fast branch without upserting.
+        rows2, summary2 = await repo.fast.write_tx(
+            lambda conn: _budget_grants_sync(conn, "exa", AuthMode.KEYED, now=now)
+        )
+        assert len(rows2) == 2 and summary2 is not None and summary2.version == 1
+
+        # Bumping provider_budgets version refreshes existing grant rows cleanly.
+        await repo.fast.write_tx(
+            lambda conn: conn.execute(
+                """
+                UPDATE provider_budgets
+                SET search_crd_text = '200', fetch_crd_text = '75', version = 2
+                WHERE provider = 'exa' AND auth_mode = 'keyed'
+                """
+            )
+        )
+        rows3, summary3 = await repo.fast.write_tx(
+            lambda conn: _budget_grants_sync(conn, "exa", AuthMode.KEYED, now=now)
+        )
+        assert len(rows3) == 2
+        assert summary3 is not None
+        assert summary3.search_granted_crd == Decimal("200")
+        assert summary3.fetch_granted_crd == Decimal("75")
+        assert summary3.version == 2
+    finally:
+        await repo.close()

@@ -54,6 +54,7 @@ from polyweb.infrastructure.observability import (
 )
 from polyweb.infrastructure.observability_asgi import flush_traces
 from polyweb.infrastructure.resilience import ProviderOperationError
+from polyweb.infrastructure.runtime_gc import freeze_startup_gc
 from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.infrastructure.trace_payloads import (
     _annotate_root,
@@ -933,6 +934,7 @@ def create_server(
     a tool error before any provider access.
     """
 
+    freeze_startup_gc()
     owns_client = adapters is None
     routes = list(adapters) if adapters is not None else None
     # Same ownership rule as the REST app: only a fully self-constructed server
@@ -1076,6 +1078,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         auth_service=auth_service,
         stdio_token=effective.mcp_bearer_token if stdio else None,
     )
+    freeze_startup_gc(force=True)
     if args.transport == "stdio":
         asyncio.run(run_stdio_server(server, auth_service=auth_service, settings=effective))
     else:

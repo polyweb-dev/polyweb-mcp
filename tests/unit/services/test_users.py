@@ -291,3 +291,59 @@ async def test_provision_account_propagates_library_errors() -> None:
 
         with pytest.raises(type(failure)):
             await service.provision_account("unit@example.com", SecretStr(_STRONG))
+
+
+async def test_session_jwt_strategy_resolve_covers_all_token_states() -> None:
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from fastapi_users.jwt import generate_jwt
+
+    from polyweb.services.users import AUTH_TOKEN_AUDIENCE, SessionJWTStrategy
+
+    user_id = uuid4()
+    family_id = uuid4()
+    secret = "unit-session-jwt-secret-0123456789abcdef"
+    sessions = AsyncMock()
+    strategy = SessionJWTStrategy(secret, 900, sessions=sessions)
+    manager = AsyncMock()
+
+    assert await strategy.read_token(None, manager) is None
+    assert await strategy.read_token("not-a-jwt", manager) is None
+
+    token = generate_jwt(
+        {"sub": str(user_id), "aud": [AUTH_TOKEN_AUDIENCE], "sid": str(family_id)},
+        secret,
+        900,
+    )
+
+    sessions.get_family.return_value = None
+    assert await strategy.read_principal(token, manager) is None
+
+    sessions.get_family.return_value = SimpleNamespace(
+        id=family_id, expires_at=datetime.now(UTC) + timedelta(hours=1)
+    )
+    manager.get.side_effect = exceptions.UserNotExists()
+    assert await strategy.read_token(token, manager) is None
+
+    manager.get.side_effect = None
+    manager.get.return_value = SimpleNamespace(
+        id=user_id, email="inactive@example.com", username="inactive", is_active=False
+    )
+    assert await strategy.read_token(token, manager) is None
+
+    active_user = SimpleNamespace(
+        id=user_id,
+        email="active@example.com",
+        username="active",
+        first_name="A",
+        last_name="B",
+        is_active=True,
+        is_verified=True,
+        is_superuser=False,
+    )
+    manager.get.return_value = active_user
+    assert await strategy.read_token(token, manager) is active_user
+    principal = await strategy.read_principal(token, manager)
+    assert principal is not None and principal.id == user_id and principal.session_id == family_id

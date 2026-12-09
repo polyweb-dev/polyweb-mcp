@@ -160,6 +160,21 @@ def _scrub_json_text(value: str) -> str:
         return _OMITTED_JSON
 
 
+def _redact_fallback(value: object, *, json_mode: bool) -> AttributeValue:
+    """Redact non-exact scalar/container subclasses and arbitrary leaf objects."""
+
+    if isinstance(value, str):
+        return _scrub_json_text(value)
+    if isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, Mapping):
+        return cast(AttributeValue, trace_content_attributes(value, json_mode=json_mode))
+    if isinstance(value, (list, tuple)):
+        entries = [_redact(entry, json_mode=json_mode) for entry in value]
+        return entries if json_mode else [item for item in entries if item is not None]
+    return str(value)
+
+
 def _redact(value: object, *, json_mode: bool = False) -> AttributeValue:
     """Coerce one value into a serializable, credential-free attribute value.
 
@@ -180,19 +195,10 @@ def _redact(value: object, *, json_mode: bool = False) -> AttributeValue:
             AttributeValue,
             trace_content_attributes(cast(dict[str, object], value), json_mode=json_mode),
         )
-    if value_type is list or value_type is tuple:
+    if value_type in (list, tuple):
         entries = [_redact(entry, json_mode=json_mode) for entry in cast(list[object], value)]
         return entries if json_mode else [item for item in entries if item is not None]
-    if isinstance(value, str):
-        return _scrub_json_text(value)
-    if isinstance(value, (bool, int, float)):
-        return value
-    if isinstance(value, Mapping):
-        return cast(AttributeValue, trace_content_attributes(value, json_mode=json_mode))
-    if isinstance(value, (list, tuple)):
-        entries = [_redact(entry, json_mode=json_mode) for entry in value]
-        return entries if json_mode else [item for item in entries if item is not None]
-    return str(value)
+    return _redact_fallback(value, json_mode=json_mode)
 
 
 def trace_content_attributes(

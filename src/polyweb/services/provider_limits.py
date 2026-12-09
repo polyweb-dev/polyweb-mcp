@@ -954,6 +954,73 @@ class ProviderLimitsService:
             actor_id=context.actor_id,
         )
 
+    async def _load_scoped_daily_pool(
+        self,
+        record: ProviderLimitRecord,
+        *,
+        daily_id: str,
+        scoped_daily: str,
+    ) -> NativePool | None:
+        assert self._repository is not None
+        if scoped_daily == daily_id:
+            return await self._repository.get_pool(daily_id)
+        base_daily = await self._repository.get_pool(daily_id)
+        seed = (
+            NativePool(
+                pool_id=scoped_daily,
+                provider=record.provider,
+                auth_mode=record.auth_mode,
+                native_unit=base_daily.native_unit,
+                remaining=base_daily.remaining,
+                allowance=base_daily.allowance,
+                source=base_daily.source,
+                confidence=base_daily.confidence,
+                reset_at=base_daily.reset_at,
+            )
+            if base_daily is not None
+            else NativePool(
+                pool_id=scoped_daily,
+                provider=record.provider,
+                auth_mode=record.auth_mode,
+                native_unit=record.native_unit or UnitKind.REQUEST,
+                source="credential_scope",
+                confidence=Confidence.UNKNOWN,
+            )
+        )
+        return await self._repository.ensure_pool(seed)
+
+    async def _ensure_scoped_base_pool(
+        self,
+        record: ProviderLimitRecord,
+        *,
+        base: str | None,
+        scoped: str,
+    ) -> None:
+        if scoped == base or self._repository is None:
+            return
+        await self._repository.ensure_pool(
+            NativePool(
+                pool_id=scoped,
+                provider=record.provider,
+                auth_mode=record.auth_mode,
+                native_unit=record.native_unit or UnitKind.REQUEST,
+                source="credential_scope",
+                confidence=Confidence.UNKNOWN,
+            )
+        )
+
+    @staticmethod
+    def _daily_covers_cost(
+        daily: NativePool | None,
+        record: ProviderLimitRecord,
+        request: SearchRequest | FetchRequest | None,
+    ) -> bool:
+        if daily is None:
+            return False
+        cost = request_cost_crd(record, request)
+        remaining = native_to_crd(daily, record.conversion_profile)
+        return remaining is not None and cost is not None and remaining >= cost
+
     async def _selected_pool_id(
         self,
         record: ProviderLimitRecord,
@@ -975,51 +1042,15 @@ class ProviderLimitsService:
         scoped = self._scoped_pool_id(base, record, context)
         if scoped is None or self._repository is None:
             return scoped
-        if scoped != base:
-            await self._repository.ensure_pool(
-                NativePool(
-                    pool_id=scoped,
-                    provider=record.provider,
-                    auth_mode=record.auth_mode,
-                    native_unit=record.native_unit or UnitKind.REQUEST,
-                    source="credential_scope",
-                    confidence=Confidence.UNKNOWN,
-                )
-            )
+        await self._ensure_scoped_base_pool(record, base=base, scoped=scoped)
         daily_id = self._daily_pool_id(record)
-        if daily_id is None:
+        scoped_daily = self._scoped_pool_id(daily_id, record, context) if daily_id else None
+        if daily_id is None or scoped_daily is None:
             return scoped
-        scoped_daily = self._scoped_pool_id(daily_id, record, context)
-        if scoped_daily is None:
-            return scoped
-        if scoped_daily == daily_id or self._repository is None:
-            daily = await self._repository.get_pool(daily_id) if self._repository else None
-        else:
-            base_daily = await self._repository.get_pool(daily_id)
-            daily = await self._repository.ensure_pool(
-                NativePool(
-                    pool_id=scoped_daily,
-                    provider=record.provider,
-                    auth_mode=record.auth_mode,
-                    native_unit=(
-                        base_daily.native_unit
-                        if base_daily is not None
-                        else record.native_unit or UnitKind.REQUEST
-                    ),
-                    remaining=base_daily.remaining if base_daily is not None else None,
-                    allowance=base_daily.allowance if base_daily is not None else None,
-                    source=base_daily.source if base_daily is not None else "credential_scope",
-                    confidence=(
-                        base_daily.confidence if base_daily is not None else Confidence.UNKNOWN
-                    ),
-                    reset_at=base_daily.reset_at if base_daily is not None else None,
-                )
-            )
-        cost = request_cost_crd(record, request)
-        remaining = native_to_crd(daily, record.conversion_profile) if daily is not None else None
-        if remaining is not None and cost is not None and remaining >= cost:
-            return scoped_daily
-        return scoped
+        daily = await self._load_scoped_daily_pool(
+            record, daily_id=daily_id, scoped_daily=scoped_daily
+        )
+        return scoped_daily if self._daily_covers_cost(daily, record, request) else scoped
 
     @staticmethod
     def _scoped_pool_id(
