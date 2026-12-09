@@ -11,6 +11,9 @@ branch = true
 # recovers most of them; see scripts/ci/README.md.
 concurrency = ["greenlet", "thread"]
 source_pkgs = ["polyweb"]
+# Alembic loads migration scripts by file path (not as `polyweb.*` imports),
+# so include the versions directory explicitly alongside `source_pkgs`.
+source = ["src/polyweb/persistence/migrations/versions"]
 # Store repository-relative paths so data from different CI workers, and from
 # developer checkouts, combine and map onto src/polyweb.
 relative_files = true
