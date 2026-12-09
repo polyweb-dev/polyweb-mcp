@@ -10,8 +10,10 @@ import type {
 export async function fetchUpdatePlan(
   channel?: PublishedChannel
 ): Promise<SystemUpdatePlanResponse> {
-  const query = channel ? `?channel=${encodeURIComponent(channel)}` : ""
-  return requestJson<SystemUpdatePlanResponse>(`/api/v1/system/updates/plan${query}`)
+  const path = channel
+    ? `/api/v1/system/updates/plan?channel=${encodeURIComponent(channel)}`
+    : "/api/v1/system/updates/plan"
+  return requestJson<SystemUpdatePlanResponse>(path)
 }
 
 /** Request the host updater to begin an ordered upgrade (system_admin only). */

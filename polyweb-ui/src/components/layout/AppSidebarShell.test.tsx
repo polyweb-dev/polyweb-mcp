@@ -247,7 +247,9 @@ describe("AC-SB-8d (C4): shell keeps the link+router contract", () => {
     await renderApp()
     const aside = document.querySelector("aside") as HTMLElement
     const nav = within(aside).getByRole("navigation", { name: "Primary" })
-    expect(within(nav).getAllByRole("link")).toHaveLength(EXPECTED_VIEWS.length)
+    // EXPECTED_VIEWS plus the System Updates link; its page is covered by SystemUpdatesPage.test.tsx.
+    expect(within(nav).getAllByRole("link")).toHaveLength(EXPECTED_VIEWS.length + 1)
+    expect(within(nav).getByRole("link", { name: "Updates", exact: true })).toHaveAttribute("href", "/system/updates")
     expect(within(nav).queryByRole("button")).not.toBeInTheDocument()
     expect(within(aside).queryByRole("tab")).not.toBeInTheDocument()
     expect(within(aside).queryByRole("tablist")).not.toBeInTheDocument()

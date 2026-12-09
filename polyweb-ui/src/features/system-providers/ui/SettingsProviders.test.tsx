@@ -644,7 +644,7 @@ describe("P1F-6: Providers page retired — redirect + no providers nav", () => 
     })
     const nav = screen.getByRole("navigation", { name: "Primary" })
     expect(within(nav).getAllByRole("link").map((link) => link.getAttribute("aria-label"))).toEqual([
-      "Providers", "Quotas", "Projects", "Account",
+      "Providers", "Quotas", "Updates", "Projects", "Account",
     ])
     expect(within(nav).queryByRole("link", { name: "Provider settings", exact: true })).not.toBeInTheDocument()
   })
