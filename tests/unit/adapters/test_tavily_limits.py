@@ -1,21 +1,34 @@
-"""Tavily limits unit tests: catalog shared bucket, native Credits, keyless.
+"""Tavily limits unit tests: catalog shared bucket, native Credits, keyless,
+usage tiers and plan facts from ``GET /usage``, and the vendor 402 snapshot.
 
 Parallel to tests/unit/adapters/test_brave_limits.py. Mock HTTP only, no
 vendor I/O, no database, no provider keys on the wire.
 """
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import httpx
+import pytest
 from pydantic import SecretStr
 
+from polyweb.adapters.tavily import TavilyAdapter
 from polyweb.configuration.provider_limits import (
     TAVILY_DEFAULT_BUCKET_ID,
     provider_limit_defaults,
 )
-from polyweb.models.contracts import FetchRequest, SearchRequest, UnitKind
-from polyweb.models.provider_limits import AuthMode, LimitOperation
+from polyweb.infrastructure.resilience import ProviderOperationError
+from polyweb.models.contracts import FetchRequest, QuotaSource, SearchRequest, UnitKind
+from polyweb.models.provider_limits import (
+    AuthMode,
+    Confidence,
+    FundingMode,
+    LimitOperation,
+    ResetRule,
+    TierBalance,
+    UsageSyncRequest,
+)
 from polyweb.models.tavily import TavilyExtractParams, TavilySearchParams
 from polyweb.services import credit_units as cu
 
@@ -206,3 +219,236 @@ def test_keyless_budget_is_none() -> None:
         if r.operation is LimitOperation.SEARCH and r.auth_mode is AuthMode.KEYLESS
     )
     assert cu.request_native_cost(keyless_search) is None
+
+
+# --- usage tiers, plan facts, and the vendor 402 ------------------------------
+
+_FREE_TIER = {
+    "pool_id": "tavily:keyed:free",
+    "tier": "free",
+    "native_unit": UnitKind.CREDIT,
+    "native_allowance": Decimal("1000"),
+    "reset_rule": ResetRule.MONTHLY_FIRST,
+    "funding_mode": FundingMode.RECURRING,
+    "label": "Free plan Credits (resets on the first)",
+}
+_PAID_TIER = {
+    "pool_id": "tavily:keyed:plan",
+    "tier": "paid",
+    "native_unit": UnitKind.CREDIT,
+    "reset_rule": ResetRule.MONTHLY_FIRST,
+    "funding_mode": FundingMode.RECURRING,
+    "confidence": Confidence.OBSERVED,
+    "label": "Paid plan allowance (plan dependent)",
+}
+_PAYGO_TIER = {
+    "pool_id": "tavily:keyed:paygo",
+    "tier": "paid",
+    "native_unit": UnitKind.CREDIT,
+    "native_remaining": None,
+    "native_allowance": None,
+    "reset_rule": ResetRule.NEVER,
+    "funding_mode": FundingMode.POSTPAID,
+    "label": "PAYGO access or an explicit spend cap (not stored credits)",
+}
+
+
+def _usage_adapter(payload: object, *, paygo_enabled: bool = False) -> TavilyAdapter:
+    """A keyed adapter whose ``GET /usage`` answers ``payload`` over a mock transport.
+
+    The injected SDK seam builds no adapter-owned client, so the usage client
+    is installed the way ``_build_sdk`` would have built it.
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    adapter = TavilyAdapter(
+        httpx.AsyncClient(),
+        sdk_client=_FakeSDK(),
+        api_key=SecretStr("tvly-usage"),
+        paygo_enabled=paygo_enabled,
+    )
+    adapter._owned_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return adapter
+
+
+def _usage_request() -> UsageSyncRequest:
+    return UsageSyncRequest(
+        provider="tavily", auth_mode=AuthMode.KEYED, observed_at=datetime.now(UTC)
+    )
+
+
+async def _snapshot(payload: object):
+    adapter = _usage_adapter(payload)
+    snapshot = await adapter.usage_snapshot(_usage_request())
+    assert snapshot is not None
+    return adapter, snapshot
+
+
+def _next_month_start(value: datetime) -> datetime:
+    if value.month == 12:
+        return datetime(value.year + 1, 1, 1, tzinfo=UTC)
+    return datetime(value.year, value.month + 1, 1, tzinfo=UTC)
+
+
+async def test_free_plan_carries_the_remaining_credits_in_the_free_tier() -> None:
+    _, snapshot = await _snapshot(
+        {"account": {"current_plan": "Researcher", "plan_usage": 100, "plan_limit": 1000}}
+    )
+
+    assert snapshot.tiers == [
+        TierBalance(**_FREE_TIER, native_remaining=Decimal("900"), confidence=Confidence.OBSERVED),
+        TierBalance(**_PAYGO_TIER, confidence=Confidence.UNKNOWN),
+    ]
+    assert snapshot.plan_name == "Researcher"
+    assert snapshot.tier_split_known is True
+
+
+async def test_free_plan_without_figures_keeps_the_free_tier_unknown() -> None:
+    _, snapshot = await _snapshot({"account": {"current_plan": "free"}})
+
+    assert snapshot.tiers == [
+        TierBalance(**_FREE_TIER, native_remaining=None, confidence=Confidence.UNKNOWN),
+        TierBalance(**_PAYGO_TIER, confidence=Confidence.UNKNOWN),
+    ]
+    assert snapshot.tier_split_known is False
+
+
+async def test_paid_plan_empties_the_free_tier_and_carries_the_paid_balance() -> None:
+    _, snapshot = await _snapshot(
+        {"account": {"current_plan": "bootstrap", "plan_usage": 10, "plan_limit": 4000}}
+    )
+
+    assert snapshot.tiers == [
+        TierBalance(**_FREE_TIER, native_remaining=Decimal("0"), confidence=Confidence.OBSERVED),
+        TierBalance(
+            **_PAID_TIER, native_remaining=Decimal("3990"), native_allowance=Decimal("4000")
+        ),
+        TierBalance(**_PAYGO_TIER, confidence=Confidence.UNKNOWN),
+    ]
+    assert (snapshot.remaining, snapshot.allowance) == (Decimal("3990"), Decimal("4000"))
+
+
+@pytest.mark.parametrize("field", ["paygo_usage", "paygo_limit"])
+async def test_any_paygo_figure_marks_paygo_access_observed(field: str) -> None:
+    adapter, snapshot = await _snapshot({"account": {field: 0}})
+
+    assert snapshot.tiers == [
+        TierBalance(**_FREE_TIER, native_remaining=None, confidence=Confidence.UNKNOWN),
+        TierBalance(**_PAYGO_TIER, confidence=Confidence.OBSERVED),
+    ]
+    quota = await adapter.quota()
+    assert quota is not None and quota.metadata.get("paygo_confirmed") is True
+
+
+async def test_key_figures_alone_leave_every_tier_unknown() -> None:
+    adapter, snapshot = await _snapshot({"key": {"usage": 5, "limit": 50}})
+
+    assert snapshot.tiers == [
+        TierBalance(**_FREE_TIER, native_remaining=None, confidence=Confidence.UNKNOWN),
+        TierBalance(**_PAYGO_TIER, confidence=Confidence.UNKNOWN),
+    ]
+    assert (snapshot.remaining, snapshot.allowance, snapshot.plan_name) == (
+        Decimal("45"),
+        Decimal("50"),
+        None,
+    )
+    quota = await adapter.quota()
+    assert quota is not None and "paygo_confirmed" not in quota.metadata
+
+
+async def test_non_string_plan_name_is_dropped() -> None:
+    _, snapshot = await _snapshot({"account": {"current_plan": 123, "plan_limit": 1000}})
+
+    assert snapshot.plan_name is None
+    # A 1000-Credit allowance is the documented free plan even without a name.
+    assert [tier.pool_id for tier in snapshot.tiers] == ["tavily:keyed:free", "tavily:keyed:paygo"]
+
+
+async def test_non_mapping_account_is_a_redacted_invalid_response() -> None:
+    adapter = _usage_adapter({"account": ["plan"]})
+
+    with pytest.raises(ProviderOperationError) as excinfo:
+        await adapter.usage_snapshot(_usage_request())
+
+    error = excinfo.value.error
+    assert (error.code, error.message, error.retryable) == (
+        "invalid_response",
+        "malformed usage response",
+        False,
+    )
+
+
+@pytest.mark.parametrize("status", [None, 400, 429, 432, 500])
+async def test_only_a_vendor_402_publishes_exhaustion(status: int | None) -> None:
+    adapter, _ = await _snapshot({"account": {"plan_usage": 1, "plan_limit": 1000}})
+
+    assert await adapter.quota_after_error(status) is None
+    quota = await adapter.quota()
+    assert quota is not None and quota.remaining == Decimal("999")
+
+
+async def test_keyless_402_publishes_nothing() -> None:
+    adapter, client = _keyless_adapter()
+    try:
+        assert await adapter.quota_after_error(402) is None
+        assert await adapter.quota() is None
+    finally:
+        await client.aclose()
+
+
+async def test_402_without_cache_publishes_zero_until_next_month() -> None:
+    adapter, _ = _keyed_adapter()
+
+    snapshot = await adapter.quota_after_error(402)
+
+    assert snapshot is not None
+    assert (snapshot.provider, snapshot.source) == ("tavily", QuotaSource.OBSERVED)
+    assert (snapshot.remaining, snapshot.limit) == (Decimal("0"), None)
+    assert (snapshot.unit_kind, snapshot.display_unit) == (UnitKind.CREDIT, "Credits")
+    assert snapshot.observed_at.utcoffset() == timedelta(0)
+    assert snapshot.reset_at == _next_month_start(snapshot.observed_at)
+    assert snapshot.metadata == {
+        "window": "monthly",
+        "exhaustion": True,
+        "exhaustion_status": 402,
+        "vendor_402": True,
+    }
+    assert await adapter.quota() == snapshot
+
+
+@pytest.mark.parametrize(
+    ("plan_limit", "limit"),
+    [(1000, Decimal("1000")), (1, Decimal("1")), (0, None)],
+)
+async def test_402_keeps_a_positive_cached_allowance(
+    plan_limit: int, limit: Decimal | None
+) -> None:
+    adapter, _ = await _snapshot(
+        {"account": {"current_plan": "free", "plan_usage": 0, "plan_limit": plan_limit}}
+    )
+
+    snapshot = await adapter.quota_after_error(402)
+
+    assert snapshot is not None
+    assert (snapshot.remaining, snapshot.limit) == (Decimal("0"), limit)
+    assert "paygo_confirmed" not in snapshot.metadata
+
+
+async def test_402_keeps_a_cached_paygo_confirmation() -> None:
+    adapter, _ = await _snapshot({"account": {"plan_usage": 0, "plan_limit": 4000}})
+
+    snapshot = await adapter.quota_after_error(402)
+
+    assert snapshot is not None and snapshot.metadata["paygo_confirmed"] is True
+
+
+async def test_402_reports_the_operator_paygo_confirmation() -> None:
+    adapter = TavilyAdapter(
+        httpx.AsyncClient(), sdk_client=_FakeSDK(), api_key=SecretStr("k"), paygo_enabled=True
+    )
+
+    snapshot = await adapter.quota_after_error(402)
+
+    assert snapshot is not None and snapshot.metadata["paygo_confirmed"] is True
