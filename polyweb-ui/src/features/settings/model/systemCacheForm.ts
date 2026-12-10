@@ -112,6 +112,44 @@ export function willResetVectorNamespace(
   )
 }
 
+type ProbeBuilder = (config: SystemCacheConfig, secrets: SecretDrafts) => CacheConnectionTestRequest
+
+function optionalKey<K extends string>(key: K, value: string): Partial<Record<K, string>> {
+  return value ? ({ [key]: value } as Partial<Record<K, string>>) : {}
+}
+
+const PROBE_BUILDERS: Record<CacheTestTarget, ProbeBuilder> = {
+  vector_store: (config, secrets) => ({
+    target: "vector_store",
+    backend: config.backend,
+    qdrantUrl: config.qdrantUrl,
+    qdrantCollection: config.qdrantCollection,
+    ...optionalKey("qdrantApiKey", secrets.qdrant),
+  }),
+  embedding: (config, secrets) => ({
+    target: "embedding",
+    embeddingBackend: config.embeddingBackend,
+    embeddingBaseUrl: config.embeddingBaseUrl,
+    embeddingModel: config.embeddingModel,
+    embeddingDimensions: config.embeddingDimensions,
+    ...optionalKey("embeddingApiKey", secrets.embedding),
+  }),
+  rerank: (config, secrets) => ({
+    target: "rerank",
+    rerankBackend: config.rerankBackend,
+    rerankBaseUrl: config.rerankBaseUrl,
+    rerankModel: config.rerankModel,
+    ...optionalKey("rerankApiKey", secrets.rerank),
+  }),
+  classifier: (config, secrets) => ({
+    target: "classifier",
+    classifierBackend: config.classifierBackend,
+    classifierBaseUrl: config.classifierBaseUrl,
+    classifierModel: config.classifierModel,
+    ...optionalKey("classifierApiKey", secrets.classifier),
+  }),
+}
+
 /**
  * Build a connection-test request containing ONLY the fields and draft secret
  * belonging to the probed target (never leaking sibling subsystems' draft keys).
@@ -121,41 +159,7 @@ export function buildConnectionTestRequest(
   config: SystemCacheConfig,
   secrets: SecretDrafts
 ): CacheConnectionTestRequest {
-  if (target === "vector_store") {
-    return {
-      target,
-      backend: config.backend,
-      qdrantUrl: config.qdrantUrl,
-      qdrantCollection: config.qdrantCollection,
-      ...(secrets.qdrant ? { qdrantApiKey: secrets.qdrant } : {}),
-    }
-  }
-  if (target === "embedding") {
-    return {
-      target,
-      embeddingBackend: config.embeddingBackend,
-      embeddingBaseUrl: config.embeddingBaseUrl,
-      embeddingModel: config.embeddingModel,
-      embeddingDimensions: config.embeddingDimensions,
-      ...(secrets.embedding ? { embeddingApiKey: secrets.embedding } : {}),
-    }
-  }
-  if (target === "rerank") {
-    return {
-      target,
-      rerankBackend: config.rerankBackend,
-      rerankBaseUrl: config.rerankBaseUrl,
-      rerankModel: config.rerankModel,
-      ...(secrets.rerank ? { rerankApiKey: secrets.rerank } : {}),
-    }
-  }
-  return {
-    target,
-    classifierBackend: config.classifierBackend,
-    classifierBaseUrl: config.classifierBaseUrl,
-    classifierModel: config.classifierModel,
-    ...(secrets.classifier ? { classifierApiKey: secrets.classifier } : {}),
-  }
+  return PROBE_BUILDERS[target](config, secrets)
 }
 
 export function buildSystemConfigUpdate(

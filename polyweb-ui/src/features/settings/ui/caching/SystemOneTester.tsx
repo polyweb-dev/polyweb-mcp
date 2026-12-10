@@ -17,12 +17,7 @@ const SAMPLE_QUERIES = [
   "latest kubernetes 1.32 release notes",
 ] as const
 
-/**
- * Interactive SystemOne volatility classification preview widget allowing operators
- * to test how queries map into evergreen, semi-static, dynamic, or realtime TTLs.
- */
-export function SystemOneTester({ backend }: { backend: ClassifierBackendKind }) {
-  const [query, setQuery] = useState("python asyncio gather documentation")
+function useSystemOneClassify(backend: ClassifierBackendKind) {
   const [testing, setTesting] = useState(false)
   const [result, setResult] = useState<ClassificationResult | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -51,6 +46,22 @@ export function SystemOneTester({ backend }: { backend: ClassifierBackendKind })
       if (seqRef.current === seq) setTesting(false)
     }
   }
+
+  return { testing, result, error, runClassify }
+}
+
+/**
+ * Interactive SystemOne volatility classification preview widget allowing operators
+ * to test how queries map into evergreen, semi-static, dynamic, or realtime TTLs.
+ */
+export function SystemOneTester({ backend }: { backend: ClassifierBackendKind }) {
+  const [query, setQuery] = useState("python asyncio gather documentation")
+  const { testing, result, error, runClassify } = useSystemOneClassify(backend)
+  const ttlSummary = result
+    ? result.cacheable
+      ? formatDurationSeconds(result.recommendedTtlSeconds)
+      : "Bypass"
+    : ""
 
   return (
     <div className="space-y-3 rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] p-3.5">
@@ -114,9 +125,7 @@ export function SystemOneTester({ backend }: { backend: ClassifierBackendKind })
           <span className="font-medium text-[var(--text)]">
             {formatSubCategory(result.subCategory)}
           </span>
-          <span className="tnum text-[var(--text-strong)]">
-            · TTL {result.cacheable ? formatDurationSeconds(result.recommendedTtlSeconds) : "Bypass"}
-          </span>
+          <span className="tnum text-[var(--text-strong)]">· TTL {ttlSummary}</span>
           <span className="tnum text-[var(--muted)]">
             · Confidence {Math.round(result.confidence * 100)}%
           </span>

@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { err, ok } from "@/test/fetchMock"
+import { err, installFetchStub, ok } from "@/test/fetchMock"
 import { PROJECT_ALPHA_ID } from "@/test/accessFixtures"
 import { settingsResolutionFixture } from "@/test/settingsFixtures"
 import { installWorkspaceStub, renderInProject } from "@/test/workspaceHarness"
-import { EMPTY_SECRET_DRAFTS } from "../../model/systemCacheForm"
+import { EMPTY_SECRET_DRAFTS, buildConnectionTestRequest } from "../../model/systemCacheForm"
 import { ProjectSettingsPage } from "../ProjectSettingsPage"
 import { SystemCacheClassifierAndBudgetsCard } from "./SystemCacheClassifierAndBudgetsCard"
+import { SystemOneTester } from "./SystemOneTester"
 
 const SETTINGS_URL = `/api/v1/projects/${PROJECT_ALPHA_ID}/settings`
 const METRICS_URL = `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics`
@@ -412,5 +413,111 @@ describe("ProjectSettingsPage Caching tab", () => {
     )
     expect(screen.getByText("Will clear on save")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Testing…" })).toBeDisabled()
+  })
+
+  it("builds target-scoped probe requests without leaking sibling draft keys", () => {
+    const cfg = {
+      backend: "qdrant" as const,
+      qdrantUrl: "http://127.0.0.1:6333",
+      qdrantCollection: "polyweb_vec",
+      retrievalMode: "hybrid" as const,
+      embeddingBackend: "tei" as const,
+      embeddingBaseUrl: "http://127.0.0.1:8081",
+      embeddingModel: "bge-small",
+      embeddingDimensions: 384,
+      rerankBackend: "tei" as const,
+      rerankBaseUrl: "http://127.0.0.1:8082",
+      rerankModel: "bge-reranker",
+      classifierBackend: "systemone_http" as const,
+      classifierBaseUrl: "http://127.0.0.1:8090",
+      classifierModel: "s1",
+      vaultRevision: 1,
+      lookupTimeoutMs: 500,
+      maxCacheBytes: 512 * 1024 * 1024,
+      maxEntries: 25000,
+      cleanupIntervalSeconds: 300,
+    }
+    const secrets = {
+      ...EMPTY_SECRET_DRAFTS,
+      qdrant: "qd-key",
+      embedding: "emb-key",
+      rerank: "rr-key",
+      classifier: "cls-key",
+    }
+    expect(buildConnectionTestRequest("vector_store", cfg, secrets)).toEqual({
+      target: "vector_store",
+      backend: "qdrant",
+      qdrantUrl: "http://127.0.0.1:6333",
+      qdrantCollection: "polyweb_vec",
+      qdrantApiKey: "qd-key",
+    })
+    expect(buildConnectionTestRequest("embedding", cfg, secrets)).toEqual({
+      target: "embedding",
+      embeddingBackend: "tei",
+      embeddingBaseUrl: "http://127.0.0.1:8081",
+      embeddingModel: "bge-small",
+      embeddingDimensions: 384,
+      embeddingApiKey: "emb-key",
+    })
+    expect(buildConnectionTestRequest("rerank", cfg, secrets)).toEqual({
+      target: "rerank",
+      rerankBackend: "tei",
+      rerankBaseUrl: "http://127.0.0.1:8082",
+      rerankModel: "bge-reranker",
+      rerankApiKey: "rr-key",
+    })
+    expect(buildConnectionTestRequest("classifier", cfg, EMPTY_SECRET_DRAFTS)).toEqual({
+      target: "classifier",
+      classifierBackend: "systemone_http",
+      classifierBaseUrl: "http://127.0.0.1:8090",
+      classifierModel: "s1",
+    })
+  })
+
+  it("classifies queries via SystemOneTester chip click, Enter key, Bypass result, and error state", async () => {
+    let call = 0
+    installFetchStub((req) => {
+      if (req.method === "POST" && req.url === CLASSIFY_URL) {
+        call += 1
+        if (call === 1) {
+          return ok({
+            category: "evergreen",
+            sub_category: "api_documentation",
+            recommended_ttl_seconds: 86400,
+            confidence: 0.96,
+            classifier: "systemone_mock",
+            reason: "Stable reference docs",
+            cacheable: true,
+          })
+        }
+        if (call === 2) {
+          return ok({
+            category: "realtime",
+            sub_category: "live_market_quote",
+            recommended_ttl_seconds: 0,
+            confidence: 0.99,
+            classifier: "systemone_mock",
+            reason: "Live ticker bypasses cache",
+            cacheable: false,
+          })
+        }
+        return err(502, { detail: "SystemOne unreachable" })
+      }
+      return err(404, { detail: `Unexpected ${req.method} ${req.url}` })
+    })
+    const user = userEvent.setup()
+    render(<SystemOneTester backend="systemone_mock" />)
+
+    await user.click(screen.getByRole("button", { name: "Classify" }))
+    expect(await screen.findByText(/Stable reference docs/i)).toBeInTheDocument()
+    expect(screen.getByText(/TTL 1d/i)).toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "AAPL stock price right now" }))
+    expect(await screen.findByText(/TTL Bypass/i)).toBeInTheDocument()
+
+    const input = screen.getByLabelText("Sample query for volatility classification")
+    await user.clear(input)
+    await user.type(input, "failing query{Enter}")
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Classification probe failed/i)
   })
 })
