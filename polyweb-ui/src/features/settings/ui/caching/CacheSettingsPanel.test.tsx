@@ -112,7 +112,7 @@ const SYSTEM_CONFIG_FIXTURE = {
     qdrant_configured: false,
     embedding_configured: false,
     rerank_configured: false,
-    classifier_configured: false,
+    classifier_configured: true,
   },
   namespace_reset_notice: false,
 }
@@ -256,6 +256,39 @@ describe("ProjectSettingsPage Caching tab", () => {
     ).toBeInTheDocument()
     expect(
       stub.requests.some((req) => req.method === "PUT" && req.url === SYSTEM_CONFIG_URL)
+    ).toBe(true)
+  })
+
+  it("configures remote SystemOne HTTP classifier, vault key rotation/clearing, and capacity budgets", async () => {
+    const stub = installCachingStub()
+    const user = userEvent.setup()
+    renderInProject(<ProjectSettingsPage accountId="acc" />)
+
+    await user.click(await screen.findByRole("tab", { name: "Caching" }))
+    const engineSelect = await screen.findByLabelText("Classifier engine")
+    await user.click(engineSelect)
+    await user.click(await screen.findByRole("option", { name: /SystemOne HTTP endpoint/i }))
+
+    const modelInput = await screen.findByLabelText("SystemOne model ID")
+    const urlInput = screen.getByLabelText("SystemOne HTTP endpoint")
+    await user.type(modelInput, "systemone-v2")
+    await user.type(urlInput, "http://systemone.internal:8090/classify")
+
+    const clearBoxes = screen.getAllByLabelText("Clear stored key on save")
+    expect(clearBoxes.length).toBeGreaterThanOrEqual(1)
+    await user.click(clearBoxes[0]!)
+    expect(screen.getByText("Will clear on save")).toBeInTheDocument()
+
+    const maxEntries = screen.getByLabelText("Max cached entries")
+    await user.clear(maxEntries)
+    await user.type(maxEntries, "50000")
+
+    const testButtons = screen.getAllByRole("button", { name: "Test connection" })
+    await user.click(testButtons[testButtons.length - 1]!)
+    expect(
+      stub.requests.some(
+        (req) => req.method === "POST" && req.url === TEST_CONN_URL
+      )
     ).toBe(true)
   })
 })

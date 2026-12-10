@@ -152,4 +152,56 @@ describe("toTraceResultView", () => {
     expect(second.rank).toBe(2)
     expect(first.total).toBe(2)
   })
+
+  it("projects live, cached with tier/age, and minimal cached trace result views", () => {
+    const live = toTraceResultView({
+      result: traceResult({ cached: false }),
+      rank: 1,
+      total: 1,
+      mode: "provider",
+      providerId: "exa",
+    })
+    expect(live.attributionLabel).toBe("Provider")
+    expect(live.cache).toEqual({
+      cached: false,
+      label: "Live",
+      tone: "neutral",
+      title: "Fetched live from provider",
+    })
+
+    const cached = toTraceResultView({
+      result: traceResult({
+        cached: true,
+        cacheTier: "hybrid",
+        cacheAgeSeconds: 120,
+        cachedAt: "2026-12-10T01:00:00Z",
+      }),
+      rank: 1,
+      total: 1,
+      mode: "provider",
+      providerId: "exa",
+    })
+    expect(cached.attributionLabel).toBe("Originally from")
+    expect(cached.cache).toMatchObject({
+      cached: true,
+      label: "Cached",
+      tone: "neutral",
+      cachedAt: "2026-12-10T01:00:00Z",
+    })
+    expect(cached.cache?.title).toContain("2m ago")
+
+    const minimalCached = toTraceResultView({
+      result: traceResult({ cached: true }),
+      rank: 1,
+      total: 1,
+      mode: "provider",
+      providerId: "exa",
+    })
+    expect(minimalCached.cache).toEqual({
+      cached: true,
+      label: "Cached",
+      tone: "neutral",
+      title: "Cached result",
+    })
+  })
 })

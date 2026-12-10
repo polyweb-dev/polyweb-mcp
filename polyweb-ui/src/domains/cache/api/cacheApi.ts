@@ -275,7 +275,8 @@ export async function purgeProjectCache(
   if (options.includePinned) params.set("include_pinned", "true")
   if (options.expiredOnly) params.set("expired_only", "true")
   const qs = params.toString()
-  const path = `/api/v1/projects/${encodeURIComponent(projectId)}/cache${qs ? `?${qs}` : ""}`
+  const base = `/api/v1/projects/${encodeURIComponent(projectId)}/cache`
+  const path = qs ? `${base}?${qs}` : base
   const payload = await requestJson<unknown>(path, { method: "DELETE" })
   return decodeCleanup(payload)
 }
@@ -297,7 +298,8 @@ export async function listProjectCacheEntries(
   if (options.pinnedOnly) params.set("pinned_only", "true")
   if (options.limit) params.set("limit", String(options.limit))
   const qs = params.toString()
-  const path = `/api/v1/projects/${encodeURIComponent(projectId)}/cache/entries${qs ? `?${qs}` : ""}`
+  const base = `/api/v1/projects/${encodeURIComponent(projectId)}/cache/entries`
+  const path = qs ? `${base}?${qs}` : base
   const payload = (await requestJson<unknown>(path, signal ? { signal } : {})) as Wire
   const items = Array.isArray(payload.items) ? payload.items.map(decodeEntry) : []
   return { items, total: num(payload.total, items.length) }

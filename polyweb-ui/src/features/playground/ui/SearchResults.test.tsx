@@ -186,3 +186,72 @@ describe("SearchResults View details", () => {
     expect(screen.getByText(`trace ${NEWER_TRACE_ID}`)).toBeInTheDocument()
   })
 })
+
+describe("SearchResults cache provenance telemetry", () => {
+  it("shows response-level cache badge, age, savings, and Originally from on a hybrid hit", () => {
+    const cached = {
+      ...result("brave"),
+      cache: {
+        cached: true,
+        tier: "hybrid" as const,
+        similarity: 0.96,
+        ageSeconds: 45,
+        estimatedSavingsUsd: 0.005,
+        matchedQuery: "what is rrf",
+        cachedItemCount: 1,
+        liveItemCount: 0,
+      },
+    }
+    render(
+      <SearchResults
+        controller={controller() as never}
+        renderTraceDetails={renderTraceDetails}
+        result={cached}
+      />
+    )
+    expect(screen.getByText("Originally from")).toBeInTheDocument()
+    expect(screen.getByText("Hybrid cache · 96%")).toBeInTheDocument()
+    expect(screen.getByText("45s ago")).toBeInTheDocument()
+    expect(screen.getByText("$0.0050")).toBeInTheDocument()
+  })
+
+  it("shows mixed cached/live counts and bypass tier labels without age or savings", () => {
+    const mixed = {
+      ...result("brave"),
+      cache: {
+        cached: true,
+        tier: "exact" as const,
+        cachedItemCount: 1,
+        liveItemCount: 1,
+      },
+    }
+    const { rerender } = render(
+      <SearchResults
+        controller={controller() as never}
+        renderTraceDetails={renderTraceDetails}
+        result={mixed}
+      />
+    )
+    expect(screen.getByText("Exact cache")).toBeInTheDocument()
+    expect(screen.getByText("1/2 cached")).toBeInTheDocument()
+
+    rerender(
+      <SearchResults
+        controller={controller() as never}
+        renderTraceDetails={renderTraceDetails}
+        result={{
+          ...result("brave"),
+          cache: {
+            cached: false,
+            tier: "bypass" as const,
+            bypassReason: "no_cache",
+            cachedItemCount: 0,
+            liveItemCount: 1,
+          },
+        }}
+      />
+    )
+    expect(screen.getByText("Bypassed")).toBeInTheDocument()
+    expect(screen.queryByText("Saved")).toBeNull()
+  })
+})
