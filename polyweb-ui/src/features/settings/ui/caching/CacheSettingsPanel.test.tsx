@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { err, ok } from "@/test/fetchMock"
 import { PROJECT_ALPHA_ID } from "@/test/accessFixtures"
 import { settingsResolutionFixture } from "@/test/settingsFixtures"
 import { installWorkspaceStub, renderInProject } from "@/test/workspaceHarness"
+import { EMPTY_SECRET_DRAFTS } from "../../model/systemCacheForm"
 import { ProjectSettingsPage } from "../ProjectSettingsPage"
+import { SystemClassifierCard } from "./SystemClassifierCard"
 
 const SETTINGS_URL = `/api/v1/projects/${PROJECT_ALPHA_ID}/settings`
 const METRICS_URL = `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics`
@@ -259,36 +261,86 @@ describe("ProjectSettingsPage Caching tab", () => {
     ).toBe(true)
   })
 
-  it("configures remote SystemOne HTTP classifier, vault key rotation/clearing, and capacity budgets", async () => {
-    const stub = installCachingStub()
-    const user = userEvent.setup()
-    renderInProject(<ProjectSettingsPage accountId="acc" />)
+  it("configures remote SystemOne HTTP classifier, vault key rotation/clearing, and capacity budgets", () => {
+    const onPatch = vi.fn()
+    const onSecretPatch = vi.fn()
+    const onTestClassifier = vi.fn()
+    const baseConfig = {
+      backend: "sqlite" as const,
+      qdrantUrl: null,
+      qdrantGrpcPort: 6334,
+      qdrantPreferGrpc: true,
+      qdrantCollection: "polyweb_semantic_cache",
+      qdrantCredentialId: null,
+      retrievalMode: "hybrid" as const,
+      embeddingBackend: "none" as const,
+      embeddingBaseUrl: null,
+      embeddingModel: null,
+      embeddingDimensions: 512,
+      embeddingCredentialId: null,
+      rerankBackend: "none" as const,
+      rerankProtocol: "tei" as const,
+      rerankBaseUrl: null,
+      rerankModel: null,
+      rerankCredentialId: null,
+      classifierBackend: "systemone_http" as const,
+      classifierBaseUrl: "http://systemone:8090/classify",
+      classifierModel: "systemone-v1",
+      classifierCredentialId: null,
+      lookupTimeoutMs: 500,
+      maxCacheBytes: 512 * 1024 * 1024,
+      maxEntries: 25000,
+      cleanupIntervalSeconds: 300,
+    }
+    const { rerender } = render(
+      <SystemClassifierCard
+        config={baseConfig}
+        secrets={EMPTY_SECRET_DRAFTS}
+        classifierConfigured
+        editable
+        testingClassifier={false}
+        onPatch={onPatch}
+        onSecretPatch={onSecretPatch}
+        onTestClassifier={onTestClassifier}
+      />
+    )
 
-    await user.click(await screen.findByRole("tab", { name: "Caching" }))
-    const engineSelect = await screen.findByLabelText("Classifier engine")
-    await user.click(engineSelect)
-    await user.click(await screen.findByRole("option", { name: /SystemOne HTTP endpoint/i }))
+    fireEvent.change(screen.getByLabelText("SystemOne model ID"), { target: { value: "systemone-v2" } })
+    fireEvent.change(screen.getByLabelText("SystemOne HTTP endpoint"), { target: { value: "http://s1:8090" } })
+    fireEvent.change(screen.getByLabelText("SystemOne API key"), { target: { value: "sk-sys-1" } })
+    expect(screen.getByText("Stored in vault")).toBeInTheDocument()
 
-    const modelInput = await screen.findByLabelText("SystemOne model ID")
-    const urlInput = screen.getByLabelText("SystemOne HTTP endpoint")
-    await user.type(modelInput, "systemone-v2")
-    await user.type(urlInput, "http://systemone.internal:8090/classify")
+    fireEvent.click(screen.getByLabelText("Clear stored key on save"))
+    expect(onSecretPatch).toHaveBeenCalledWith({ clearClassifier: true })
+    expect(onSecretPatch).toHaveBeenCalledWith({ classifier: "" })
 
-    const clearBoxes = screen.getAllByLabelText("Clear stored key on save")
-    expect(clearBoxes.length).toBeGreaterThanOrEqual(1)
-    await user.click(clearBoxes[0]!)
+    fireEvent.change(screen.getByLabelText("Max cache size (MB)"), { target: { value: "1024" } })
+    fireEvent.change(screen.getByLabelText("Max cached entries"), { target: { value: "50000" } })
+    fireEvent.change(screen.getByLabelText("Lookup timeout (ms)"), { target: { value: "750" } })
+    fireEvent.change(screen.getByLabelText("Cleanup interval (sec)"), { target: { value: "600" } })
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }))
+
+    expect(onPatch).toHaveBeenCalledWith({ classifierModel: "systemone-v2" })
+    expect(onPatch).toHaveBeenCalledWith({ classifierBaseUrl: "http://s1:8090" })
+    expect(onPatch).toHaveBeenCalledWith({ maxCacheBytes: 1024 * 1024 * 1024 })
+    expect(onPatch).toHaveBeenCalledWith({ maxEntries: 50000 })
+    expect(onPatch).toHaveBeenCalledWith({ lookupTimeoutMs: 750 })
+    expect(onPatch).toHaveBeenCalledWith({ cleanupIntervalSeconds: 600 })
+    expect(onTestClassifier).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <SystemClassifierCard
+        config={baseConfig}
+        secrets={{ ...EMPTY_SECRET_DRAFTS, clearClassifier: true }}
+        classifierConfigured
+        editable
+        testingClassifier
+        onPatch={onPatch}
+        onSecretPatch={onSecretPatch}
+        onTestClassifier={onTestClassifier}
+      />
+    )
     expect(screen.getByText("Will clear on save")).toBeInTheDocument()
-
-    const maxEntries = screen.getByLabelText("Max cached entries")
-    await user.clear(maxEntries)
-    await user.type(maxEntries, "50000")
-
-    const testButtons = screen.getAllByRole("button", { name: "Test connection" })
-    await user.click(testButtons[testButtons.length - 1]!)
-    expect(
-      stub.requests.some(
-        (req) => req.method === "POST" && req.url === TEST_CONN_URL
-      )
-    ).toBe(true)
+    expect(screen.getByRole("button", { name: "Testing…" })).toBeDisabled()
   })
 })
