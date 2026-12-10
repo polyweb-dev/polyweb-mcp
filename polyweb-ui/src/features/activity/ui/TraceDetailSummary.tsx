@@ -2,19 +2,15 @@ import type { ReactNode } from "react"
 import { cn } from "cn"
 import type { TraceDetail, TraceProviderAttempt } from "@/domains/activity"
 import {
-  cacheTierBadgeClass,
-  cacheTierTone,
+  CacheTierBadge,
   categoryLabel,
   formatCacheAge,
-  formatCacheTierDetail,
-  formatCacheTierLabel,
   formatUsdSavings,
   isCacheHitTier,
 } from "@/domains/cache"
 import { providerIdentity } from "@/domains/providers"
 import { formatLatency } from "@/shared/lib/formatTime"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
-import { Tag } from "@/shared/ui/Tag"
 import { TraceActorCell } from "@/domains/activity"
 import { TraceStatusPill } from "./TraceStatusPill"
 
@@ -87,13 +83,7 @@ function cacheSummaryNote(trace: TraceDetail, attempt: TraceProviderAttempt | nu
   const savings = parseSavingsUsd(trace.cacheSavingsUsd)
   return (
     <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--muted)] tnum">
-      <Tag
-        tone={cacheTierTone(tier)}
-        title={formatCacheTierDetail(tier)}
-        className={cacheTierBadgeClass(tier)}
-      >
-        {formatCacheTierLabel(tier)} cache
-      </Tag>
+      <CacheTierBadge tier={tier} withCacheWord />
       {age && <span>{age}</span>}
       {trace.cacheCategory && <span>· {categoryLabel(trace.cacheCategory)}</span>}
       {savings && <span className="text-[var(--accent-seafoam)]">· Saved {savings}</span>}

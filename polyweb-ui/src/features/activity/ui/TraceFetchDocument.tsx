@@ -1,28 +1,9 @@
 import type { TraceFetchOutput } from "@/domains/activity"
-import {
-  cacheTierBadgeClass,
-  cacheTierTone,
-  formatCacheAge,
-  formatCacheTierDetail,
-  formatCacheTierLabel,
-  isCacheHitTier,
-} from "@/domains/cache"
-import { Tag } from "@/shared/ui/Tag"
+import { CacheTierBadge, formatCacheAge, isCacheHitTier } from "@/domains/cache"
 
 function fetchCacheTag(tier: string | null | undefined) {
   if (!tier) return null
-  const label = isCacheHitTier(tier)
-    ? `${formatCacheTierLabel(tier)} cache`
-    : formatCacheTierLabel(tier)
-  return (
-    <Tag
-      tone={cacheTierTone(tier)}
-      title={formatCacheTierDetail(tier)}
-      className={cacheTierBadgeClass(tier)}
-    >
-      {label}
-    </Tag>
-  )
+  return <CacheTierBadge tier={tier} withCacheWord />
 }
 
 function fetchCacheAgeSuffix(output: TraceFetchOutput): string {

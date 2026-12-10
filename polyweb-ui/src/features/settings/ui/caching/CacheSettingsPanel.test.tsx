@@ -7,7 +7,7 @@ import { settingsResolutionFixture } from "@/test/settingsFixtures"
 import { installWorkspaceStub, renderInProject } from "@/test/workspaceHarness"
 import { EMPTY_SECRET_DRAFTS } from "../../model/systemCacheForm"
 import { ProjectSettingsPage } from "../ProjectSettingsPage"
-import { SystemClassifierCard } from "./SystemClassifierCard"
+import { SystemCacheClassifierAndBudgetsCard } from "./SystemCacheClassifierAndBudgetsCard"
 
 const SETTINGS_URL = `/api/v1/projects/${PROJECT_ALPHA_ID}/settings`
 const METRICS_URL = `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics`
@@ -26,7 +26,7 @@ const METRICS_FIXTURE = {
   hit_rate: 0.625,
   hits_by_tier: { exact: 30, hybrid: 15, url: 5 },
   bypasses_by_reason: { realtime_query: 5 },
-  estimated_savings_usd: 0.42,
+  estimated_savings_usd: "0.4200",
   quota_calls_avoided: 50,
   avg_hit_latency_ms: 4.1,
   avg_miss_latency_ms: 350,
@@ -70,7 +70,7 @@ const METRICS_FIXTURE = {
       url_hits: 2,
       misses: 10,
       bypasses: 1,
-      estimated_savings_usd: 0.2,
+      savings_usd: "0.2000",
     },
   ],
   hot_queries: [],
@@ -85,25 +85,19 @@ const SYSTEM_CONFIG_FIXTURE = {
   config: {
     backend: "qdrant",
     qdrant_url: "http://qdrant:6333",
-    qdrant_grpc_port: 6334,
-    qdrant_prefer_grpc: true,
     qdrant_collection: "polyweb_semantic_cache",
-    qdrant_credential_id: null,
     retrieval_mode: "hybrid",
     embedding_backend: "tei",
     embedding_base_url: "http://tei-embedder:8080",
     embedding_model: "jinaai/jina-embeddings-v2-small-en",
     embedding_dimensions: 512,
-    embedding_credential_id: null,
-    rerank_backend: "http",
-    rerank_protocol: "tei",
+    rerank_backend: "tei",
     rerank_base_url: "http://tei-reranker:8080",
     rerank_model: "cross-encoder/ms-marco-MiniLM-L6-v2",
-    rerank_credential_id: null,
     classifier_backend: "systemone_mock",
     classifier_base_url: null,
     classifier_model: null,
-    classifier_credential_id: null,
+    vault_revision: 1,
     lookup_timeout_ms: 500,
     max_cache_bytes: 536870912,
     max_entries: 50000,
@@ -141,7 +135,12 @@ const ENTRIES_FIXTURE = {
   ],
 }
 
-function installCachingStub() {
+interface StubOverrides {
+  systemConfigGet?: () => Response
+  systemConfigPut?: (body: Record<string, unknown>) => Response
+}
+
+function installCachingStub(overrides: StubOverrides = {}) {
   return installWorkspaceStub((req) => {
     if (req.method === "GET" && req.url === SETTINGS_URL) {
       return ok(settingsResolutionFixture({ projectId: PROJECT_ALPHA_ID }))
@@ -153,10 +152,17 @@ function installCachingStub() {
       return ok(ENTRIES_FIXTURE)
     }
     if (req.method === "GET" && req.url === SYSTEM_CONFIG_URL) {
-      return ok(SYSTEM_CONFIG_FIXTURE)
+      return overrides.systemConfigGet ? overrides.systemConfigGet() : ok(SYSTEM_CONFIG_FIXTURE)
     }
     if (req.method === "PUT" && req.url === SYSTEM_CONFIG_URL) {
-      return ok({ ...SYSTEM_CONFIG_FIXTURE, revision: 3, namespace_reset_notice: true })
+      const body = (req.body ?? {}) as Record<string, unknown>
+      if (overrides.systemConfigPut) return overrides.systemConfigPut(body)
+      return ok({
+        ...SYSTEM_CONFIG_FIXTURE,
+        revision: Number(body.expected_revision ?? 2) + 1,
+        config: body.config ?? SYSTEM_CONFIG_FIXTURE.config,
+        namespace_reset_notice: true,
+      })
     }
     if (req.method === "POST" && req.url === CLEANUP_URL) {
       return ok({
@@ -171,8 +177,9 @@ function installCachingStub() {
       })
     }
     if (req.method === "POST" && req.url === TEST_CONN_URL) {
+      const body = (req.body ?? {}) as Record<string, unknown>
       return ok({
-        target: "vector_store",
+        target: body.target ?? "vector_store",
         ok: true,
         latency_ms: 11.2,
         detail: "Qdrant healthy (1 collection)",
@@ -187,7 +194,6 @@ function installCachingStub() {
         category: "evergreen",
         sub_category: "documentation",
         recommended_ttl_seconds: 86400,
-        stale_after_seconds: 43200,
         confidence: 0.92,
         source: "systemone_mock",
         reason: "Technical reference query",
@@ -204,7 +210,7 @@ function installCachingStub() {
 afterEach(() => vi.unstubAllGlobals())
 
 describe("ProjectSettingsPage Caching tab", () => {
-  it("opens the Caching tab with metrics, entries, Qdrant config, connection test, and SystemOne tester", async () => {
+  it("opens the Caching tab with metrics, entries, target-scoped probe, and SystemOne tester", async () => {
     const stub = installCachingStub()
     const user = userEvent.setup()
     renderInProject(<ProjectSettingsPage accountId="acc" />)
@@ -230,77 +236,139 @@ describe("ProjectSettingsPage Caching tab", () => {
       ).toBe(true)
     )
 
+    // Draft a Qdrant key, then test ONLY the embedding target: Qdrant draft key must NOT be sent!
+    fireEvent.change(screen.getByLabelText("Qdrant API key"), { target: { value: "q-secret-draft" } })
     const testButtons = screen.getAllByRole("button", { name: "Test connection" })
-    await user.click(testButtons[0]!)
-    expect(await screen.findByText("Qdrant healthy (1 collection)")).toBeInTheDocument()
+    await user.click(testButtons[1]!)
+    await waitFor(() =>
+      expect(stub.requests.some((req) => req.method === "POST" && req.url === TEST_CONN_URL)).toBe(true)
+    )
+    const probeReq = stub.requests.find((req) => req.method === "POST" && req.url === TEST_CONN_URL)
+    const probeBody = probeReq?.body as Record<string, unknown>
+    expect(probeBody.target).toBe("embedding")
+    expect(probeBody.embedding_backend).toBe("tei")
+    expect(probeBody.qdrant_api_key).toBeUndefined()
+    expect(probeBody.rerank_api_key).toBeUndefined()
 
     await user.click(screen.getByRole("button", { name: "Classify" }))
     expect(await screen.findByText(/Technical reference query/)).toBeInTheDocument()
   })
 
-  it("shows namespace-reset warning and saves updated system cache infrastructure", async () => {
-    const stub = installCachingStub()
+  it("clears and retypes Dimensions to exact 768, validates bounds/collection, and recovers from 409 via Refresh", async () => {
+    let serverRev = 2
+    const stub = installCachingStub({
+      systemConfigGet: () => ok({ ...SYSTEM_CONFIG_FIXTURE, revision: serverRev }),
+      systemConfigPut: (body) => {
+        if (body.expected_revision !== serverRev) {
+          return err(409, { detail: { code: "settings_revision_conflict", message: "stale" } })
+        }
+        serverRev += 1
+        return ok({
+          ...SYSTEM_CONFIG_FIXTURE,
+          revision: serverRev,
+          config: body.config,
+          namespace_reset_notice: true,
+        })
+      },
+    })
     const user = userEvent.setup()
     renderInProject(<ProjectSettingsPage accountId="acc" />)
 
     await user.click(await screen.findByRole("tab", { name: "Caching" }))
     const dims = await screen.findByLabelText("Dimensions")
+
+    // Out-of-range value disables Save and shows inline range error
+    fireEvent.change(dims, { target: { value: "32" } })
+    expect(await screen.findByText(/Enter a whole number from 64 to 4,096/i)).toBeInTheDocument()
+
+    // Invalid empty/traversal collection name disables Save
+    const collection = screen.getByLabelText("Collection name")
+    fireEvent.change(collection, { target: { value: "../evil" } })
+    expect(await screen.findByText(/Use 1–128 letters/i)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Save infrastructure" })).toBeDisabled()
+    fireEvent.change(collection, { target: { value: "polyweb_semantic_cache" } })
+
+    // Clear and type "768" via real keyboard interaction -> must send exact 768 (NOT 512768!)
     await user.clear(dims)
     await user.type(dims, "768")
-
-    expect(
-      await screen.findByText(/isolates a fresh vector namespace/i)
-    ).toBeInTheDocument()
+    expect(await screen.findByText(/isolates a fresh vector namespace/i)).toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: "Save infrastructure" }))
-    expect(
-      await screen.findByText(/new vector namespace is active/i)
-    ).toBeInTheDocument()
-    expect(
-      stub.requests.some((req) => req.method === "PUT" && req.url === SYSTEM_CONFIG_URL)
-    ).toBe(true)
+    expect(await screen.findByText(/new vector namespace is active/i)).toBeInTheDocument()
+
+    const firstPut = stub.requests.find((req) => req.method === "PUT" && req.url === SYSTEM_CONFIG_URL)
+    const firstBody = firstPut?.body as { expected_revision: number; config: { embedding_dimensions: number } }
+    expect(firstBody.expected_revision).toBe(2)
+    expect(firstBody.config.embedding_dimensions).toBe(768)
+
+    // Simulate another admin advancing revision to 4 -> Save returns 409 -> Refresh -> retry sends rev 4!
+    serverRev = 4
+    fireEvent.change(screen.getByLabelText("Dimensions"), { target: { value: "1024" } })
+    await user.click(screen.getByRole("button", { name: "Save infrastructure" }))
+    expect(await screen.findByText(/changed in another session/i)).toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "Refresh" }))
+    await waitFor(() =>
+      expect(stub.requests.filter((r) => r.method === "GET" && r.url === SYSTEM_CONFIG_URL).length).toBeGreaterThanOrEqual(3)
+    )
+    await user.click(screen.getByRole("button", { name: "Save infrastructure" }))
+    expect(await screen.findByText(/new vector namespace is active/i)).toBeInTheDocument()
+
+    const puts = stub.requests.filter((req) => req.method === "PUT" && req.url === SYSTEM_CONFIG_URL)
+    const lastPutBody = puts.at(-1)?.body as { expected_revision: number; config: { embedding_dimensions: number } }
+    expect(lastPutBody.expected_revision).toBe(4)
+    expect(lastPutBody.config.embedding_dimensions).toBe(1024)
   })
 
-  it("configures remote SystemOne HTTP classifier, vault key rotation/clearing, and capacity budgets", () => {
+  it("shows an error alert when system cache config fails with 503 instead of admin-only copy", async () => {
+    installCachingStub({
+      systemConfigGet: () => err(503, { detail: "cache service unavailable" }),
+    })
+    const user = userEvent.setup()
+    renderInProject(<ProjectSettingsPage accountId="acc" />)
+
+    await user.click(await screen.findByRole("tab", { name: "Caching" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Could not load system cache infrastructure/i)
+    expect(screen.queryByText(/visible to system administrators/i)).toBeNull()
+  })
+
+  it("configures remote SystemOne HTTP classifier, vault key clearing, and capacity budgets", () => {
     const onPatch = vi.fn()
     const onSecretPatch = vi.fn()
+    const onFieldValidity = vi.fn()
     const onTestClassifier = vi.fn()
     const baseConfig = {
       backend: "sqlite" as const,
       qdrantUrl: null,
-      qdrantGrpcPort: 6334,
-      qdrantPreferGrpc: true,
       qdrantCollection: "polyweb_semantic_cache",
-      qdrantCredentialId: null,
       retrievalMode: "hybrid" as const,
       embeddingBackend: "none" as const,
       embeddingBaseUrl: null,
       embeddingModel: null,
       embeddingDimensions: 512,
-      embeddingCredentialId: null,
       rerankBackend: "none" as const,
-      rerankProtocol: "tei" as const,
       rerankBaseUrl: null,
       rerankModel: null,
-      rerankCredentialId: null,
       classifierBackend: "systemone_http" as const,
       classifierBaseUrl: "http://systemone:8090/classify",
       classifierModel: "systemone-v1",
-      classifierCredentialId: null,
+      vaultRevision: 1,
       lookupTimeoutMs: 500,
       maxCacheBytes: 512 * 1024 * 1024,
       maxEntries: 25000,
       cleanupIntervalSeconds: 300,
     }
     const { rerender } = render(
-      <SystemClassifierCard
+      <SystemCacheClassifierAndBudgetsCard
         config={baseConfig}
         secrets={EMPTY_SECRET_DRAFTS}
+        formKey="2:0"
         classifierConfigured
         editable
         testingClassifier={false}
         onPatch={onPatch}
         onSecretPatch={onSecretPatch}
+        onFieldValidity={onFieldValidity}
         onTestClassifier={onTestClassifier}
       />
     )
@@ -314,7 +382,7 @@ describe("ProjectSettingsPage Caching tab", () => {
     expect(onSecretPatch).toHaveBeenCalledWith({ clearClassifier: true })
     expect(onSecretPatch).toHaveBeenCalledWith({ classifier: "" })
 
-    fireEvent.change(screen.getByLabelText("Max cache size (MB)"), { target: { value: "1024" } })
+    fireEvent.change(screen.getByLabelText("Max cache size (MiB)"), { target: { value: "1024" } })
     fireEvent.change(screen.getByLabelText("Max cached entries"), { target: { value: "50000" } })
     fireEvent.change(screen.getByLabelText("Lookup timeout (ms)"), { target: { value: "750" } })
     fireEvent.change(screen.getByLabelText("Cleanup interval (sec)"), { target: { value: "600" } })
@@ -329,14 +397,16 @@ describe("ProjectSettingsPage Caching tab", () => {
     expect(onTestClassifier).toHaveBeenCalledTimes(1)
 
     rerender(
-      <SystemClassifierCard
+      <SystemCacheClassifierAndBudgetsCard
         config={baseConfig}
         secrets={{ ...EMPTY_SECRET_DRAFTS, clearClassifier: true }}
+        formKey="2:0"
         classifierConfigured
         editable
         testingClassifier
         onPatch={onPatch}
         onSecretPatch={onSecretPatch}
+        onFieldValidity={onFieldValidity}
         onTestClassifier={onTestClassifier}
       />
     )

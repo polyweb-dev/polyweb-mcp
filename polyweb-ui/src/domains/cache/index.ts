@@ -13,7 +13,6 @@ export {
 export type { CachePurgeOptions } from "./api/cacheApi"
 
 export {
-  cacheTierBadgeClass,
   cacheTierTone,
   categoryLabel,
   categoryTone,
@@ -28,6 +27,11 @@ export {
   formatUsdSavings,
   isCacheHitTier,
 } from "./model/formatters"
+
+export { CacheTierBadge } from "./ui/CacheTierBadge"
+export type { CacheTierBadgeProps } from "./ui/CacheTierBadge"
+
+export { CACHE_HIT_TIERS, CACHE_VOLATILITY_TIERS } from "./model/types"
 
 export type {
   CacheBackendKind,
@@ -53,7 +57,6 @@ export type {
   HotQueryStat,
   ItemCacheInfo,
   RerankBackendKind,
-  RerankProtocolKind,
   ResponseCacheInfo,
   SystemCacheConfig,
 } from "./model/types"

@@ -1,12 +1,12 @@
 import type { CacheSystemConfigResponse } from "@/domains/cache"
+import { isForbidden } from "@/shared/api/conflict"
 import type { ScopedResourceState } from "@/shared/lib/useScopedResource"
 import { Button } from "@/shared/ui/button"
 import { Section } from "@/shared/ui/Section"
 import { Tag } from "@/shared/ui/Tag"
 import { useSystemCacheInfraController } from "../../model/useSystemCacheInfraController"
-import { SystemClassifierCard } from "./SystemClassifierCard"
-import { SystemModelsCard } from "./SystemModelsCard"
-import { SystemVectorStoreCard } from "./SystemVectorStoreCard"
+import { SystemCacheClassifierAndBudgetsCard } from "./SystemCacheClassifierAndBudgetsCard"
+import { SystemCacheEndpointsCard } from "./SystemCacheEndpointsCard"
 
 export interface SystemCacheInfraSectionProps {
   resource: ScopedResourceState<CacheSystemConfigResponse>
@@ -14,25 +14,37 @@ export interface SystemCacheInfraSectionProps {
   onSaved: () => void
 }
 
+function loadErrorNotice(resource: ScopedResourceState<CacheSystemConfigResponse>) {
+  if (resource.status !== "error") return null
+  if (isForbidden(resource.error)) {
+    return (
+      <p className="text-[13px] text-[var(--muted)]">
+        System cache infrastructure details are visible to system administrators.
+      </p>
+    )
+  }
+  return (
+    <p role="alert" className="text-[13px] text-[var(--status-danger)]">
+      Could not load system cache infrastructure.
+    </p>
+  )
+}
+
 function statusMessages(options: {
-  status: ScopedResourceState<CacheSystemConfigResponse>["status"]
+  resource: ScopedResourceState<CacheSystemConfigResponse>
   hasLoaded: boolean
   error: string | null
   notice: string | null
 }) {
-  const { status, hasLoaded, error, notice } = options
+  const { resource, hasLoaded, error, notice } = options
   return (
     <>
-      {status === "loading" && !hasLoaded && (
+      {resource.status === "loading" && !hasLoaded && (
         <p role="status" className="text-[13px] text-[var(--muted)]">
           Loading cache infrastructure…
         </p>
       )}
-      {status === "error" && !hasLoaded && (
-        <p className="text-[13px] text-[var(--muted)]">
-          System cache infrastructure details are visible to system administrators.
-        </p>
-      )}
+      {!hasLoaded && loadErrorNotice(resource)}
       {error && (
         <p role="alert" className="text-[13px] text-[var(--status-danger)]">
           {error}
@@ -55,42 +67,40 @@ function infraCards(
   if (!loaded || !current) return null
   return (
     <div className="space-y-4">
-      <SystemVectorStoreCard
+      <SystemCacheEndpointsCard
         config={current}
         secrets={ctrl.secrets}
+        formKey={ctrl.formKey}
         qdrantConfigured={loaded.secrets.qdrantConfigured}
-        editable={canEditSystem}
-        testing={ctrl.testingTarget === "vector_store"}
-        {...(probes.vector_store !== undefined ? { probeResult: probes.vector_store } : {})}
-        onPatch={ctrl.patchConfig}
-        onSecretPatch={ctrl.patchSecrets}
-        onTest={() => void ctrl.runProbe("vector_store")}
-      />
-      <SystemModelsCard
-        config={current}
-        secrets={ctrl.secrets}
         embeddingConfigured={loaded.secrets.embeddingConfigured}
         rerankConfigured={loaded.secrets.rerankConfigured}
+        qdrantCollectionInvalid={ctrl.qdrantCollectionInvalid}
         namespaceResetWarning={ctrl.namespaceWarn}
         editable={canEditSystem}
-        testingEmbedding={ctrl.testingTarget === "embedding"}
-        testingRerank={ctrl.testingTarget === "rerank"}
+        testingVectorStore={ctrl.testingTargets.has("vector_store")}
+        testingEmbedding={ctrl.testingTargets.has("embedding")}
+        testingRerank={ctrl.testingTargets.has("rerank")}
+        {...(probes.vector_store !== undefined ? { vectorStoreProbe: probes.vector_store } : {})}
         {...(probes.embedding !== undefined ? { embeddingProbe: probes.embedding } : {})}
         {...(probes.rerank !== undefined ? { rerankProbe: probes.rerank } : {})}
         onPatch={ctrl.patchConfig}
         onSecretPatch={ctrl.patchSecrets}
+        onFieldValidity={ctrl.setFieldValidity}
+        onTestVectorStore={() => void ctrl.runProbe("vector_store")}
         onTestEmbedding={() => void ctrl.runProbe("embedding")}
         onTestRerank={() => void ctrl.runProbe("rerank")}
       />
-      <SystemClassifierCard
+      <SystemCacheClassifierAndBudgetsCard
         config={current}
         secrets={ctrl.secrets}
+        formKey={ctrl.formKey}
         classifierConfigured={loaded.secrets.classifierConfigured}
         editable={canEditSystem}
-        testingClassifier={ctrl.testingTarget === "classifier"}
+        testingClassifier={ctrl.testingTargets.has("classifier")}
         {...(probes.classifier !== undefined ? { classifierProbe: probes.classifier } : {})}
         onPatch={ctrl.patchConfig}
         onSecretPatch={ctrl.patchSecrets}
+        onFieldValidity={ctrl.setFieldValidity}
         onTestClassifier={() => void ctrl.runProbe("classifier")}
       />
     </div>
@@ -127,7 +137,12 @@ export function SystemCacheInfraSection({
             <Button type="button" size="sm" variant="outline" disabled={ctrl.saving} onClick={ctrl.reset}>
               Discard
             </Button>
-            <Button type="button" size="sm" disabled={ctrl.saving} onClick={() => void ctrl.save()}>
+            <Button
+              type="button"
+              size="sm"
+              disabled={ctrl.saving || ctrl.hasValidationErrors}
+              onClick={() => void ctrl.save()}
+            >
               {ctrl.saving ? "Saving…" : "Save infrastructure"}
             </Button>
           </div>
@@ -135,7 +150,7 @@ export function SystemCacheInfraSection({
       }
     >
       {statusMessages({
-        status: resource.status,
+        resource,
         hasLoaded: ctrl.loaded !== null,
         error: ctrl.error,
         notice: ctrl.notice,

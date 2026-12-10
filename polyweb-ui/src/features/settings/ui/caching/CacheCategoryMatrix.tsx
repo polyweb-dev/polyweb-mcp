@@ -10,13 +10,14 @@ import type { CacheCategoryStats, CachePurgeOptions, CacheVolatilityTier } from 
 import { Button } from "@/shared/ui/button"
 import { ConfirmDialog } from "@/shared/ui/ConfirmDialog"
 import { Tag } from "@/shared/ui/Tag"
+import type { CacheMutationOutcome } from "../../model/useCacheSettingsData"
 
 export interface CacheCategoryMatrixProps {
   categories: readonly CacheCategoryStats[]
   canManage: boolean
   busy: boolean
-  onRunCleanup: () => Promise<unknown>
-  onPurge: (options?: CachePurgeOptions) => Promise<unknown>
+  onRunCleanup: () => Promise<CacheMutationOutcome<unknown>>
+  onPurge: (options?: CachePurgeOptions) => Promise<CacheMutationOutcome<unknown>>
 }
 
 interface PendingAction {
@@ -84,7 +85,7 @@ function categoryRow(options: {
 
 /**
  * Volatility category breakdown with per-category clear buttons, expired-entry sweep,
- * and confirmed project cache purge.
+ * and confirmed project cache purge (keeping ConfirmDialog open on server refusal).
  */
 export function CacheCategoryMatrix({
   categories,
@@ -94,10 +95,26 @@ export function CacheCategoryMatrix({
   onPurge,
 }: CacheCategoryMatrixProps) {
   const [pending, setPending] = useState<PendingAction | null>(null)
+  const [dialogError, setDialogError] = useState<string | null>(null)
+
+  const openDialog = (action: PendingAction) => {
+    setDialogError(null)
+    setPending(action)
+  }
+
+  const closeDialog = () => {
+    setDialogError(null)
+    setPending(null)
+  }
 
   const confirmPurge = async () => {
     if (!pending) return
-    await onPurge(pending.options)
+    setDialogError(null)
+    const outcome = await onPurge(pending.options)
+    if (outcome.error !== null) {
+      setDialogError(outcome.error)
+      return
+    }
     setPending(null)
   }
 
@@ -123,7 +140,7 @@ export function CacheCategoryMatrix({
               variant="outline"
               disabled={busy}
               onClick={() =>
-                setPending({
+                openDialog({
                   title: "Purge project cache",
                   message:
                     "Remove all unpinned cached search and fetch entries for this project? Pinned entries remain protected.",
@@ -152,7 +169,7 @@ export function CacheCategoryMatrix({
         </thead>
         <tbody>
           {categories.map((row) =>
-            categoryRow({ row, canManage, busy, onRequestClear: setPending })
+            categoryRow({ row, canManage, busy, onRequestClear: openDialog })
           )}
         </tbody>
       </table>
@@ -163,8 +180,9 @@ export function CacheCategoryMatrix({
         message={pending?.message ?? ""}
         confirmLabel={pending?.confirmLabel ?? "Confirm"}
         pending={busy}
+        error={dialogError}
         onConfirm={() => void confirmPurge()}
-        onClose={() => setPending(null)}
+        onClose={closeDialog}
       />
     </div>
   )

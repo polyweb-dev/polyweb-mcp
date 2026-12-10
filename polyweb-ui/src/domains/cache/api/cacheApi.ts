@@ -1,228 +1,247 @@
 /**
- * HTTP client and wire decoders for project & system cache endpoints.
+ * HTTP client and strict wire decoders for project & system cache endpoints.
+ * Built on `@/shared/api/decode` with zero unsafe `as` casts.
  */
 import { requestJson } from "@/shared/api/client"
-import type {
-  CacheBackendKind,
-  CacheCategoryStats,
-  CacheCleanupResult,
-  CacheConnectionTestRequest,
-  CacheConnectionTestResult,
-  CacheEntriesResponse,
-  CacheEntrySummary,
-  CacheMetricsSnapshot,
-  CacheRetrievalMode,
-  CacheSecretSlotsStatus,
-  CacheSystemConfigResponse,
-  CacheSystemConfigUpdate,
-  CacheTestTarget,
-  CacheTimeBucket,
-  CacheVolatilityTier,
-  ClassificationResult,
-  ClassifierBackendKind,
-  EmbeddingBackendKind,
-  HotQueryStat,
-  RerankBackendKind,
-  RerankProtocolKind,
-  SystemCacheConfig,
+import {
+  asRecord,
+  decodeList,
+  decodeOne,
+  readEnum,
+  readFlag,
+  readString,
+  type JsonRecord,
+} from "@/shared/api/decode"
+import {
+  CACHE_BACKENDS,
+  CACHE_RETRIEVAL_MODES,
+  CACHE_TEST_TARGETS,
+  CACHE_VOLATILITY_TIERS,
+  CLASSIFIER_BACKENDS,
+  EMBEDDING_BACKENDS,
+  RERANK_BACKENDS,
+  type CacheCategoryStats,
+  type CacheCleanupResult,
+  type CacheConnectionTestRequest,
+  type CacheConnectionTestResult,
+  type CacheEntriesResponse,
+  type CacheEntrySummary,
+  type CacheMetricsSnapshot,
+  type CacheSystemConfigResponse,
+  type CacheSystemConfigUpdate,
+  type CacheTimeBucket,
+  type CacheVolatilityTier,
+  type ClassificationResult,
+  type ClassifierBackendKind,
+  type HotQueryStat,
+  type SystemCacheConfig,
 } from "../model/types"
 
-type Wire = Record<string, unknown>
-
-function num(value: unknown, fallback = 0): number {
+function readNumber(record: JsonRecord, key: string): number | null {
+  const value = record[key]
   if (typeof value === "number" && Number.isFinite(value)) return value
   if (typeof value === "string" && value.trim() !== "") {
     const parsed = Number(value)
     if (Number.isFinite(parsed)) return parsed
   }
-  return fallback
+  return null
 }
 
-function str(value: unknown, fallback = ""): string {
-  return typeof value === "string" ? value : fallback
+function numOr(record: JsonRecord, key: string, fallback = 0): number {
+  return readNumber(record, key) ?? fallback
 }
 
-function optStr(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null
+function optStr(record: JsonRecord, key: string): string | null {
+  const value = readString(record, key)
+  return value !== null && value.length > 0 ? value : null
 }
 
-function bool(value: unknown, fallback = false): boolean {
-  return typeof value === "boolean" ? value : fallback
-}
-
-function numRecord(value: unknown): Record<string, number> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {}
+function readNumRecord(record: JsonRecord, key: string): Record<string, number> {
+  const obj = asRecord(record[key])
+  if (obj === null) return {}
   const out: Record<string, number> = {}
-  for (const [k, v] of Object.entries(value as Wire)) {
-    out[k] = num(v, 0)
+  for (const [k, v] of Object.entries(obj)) {
+    const n = typeof v === "number" && Number.isFinite(v) ? v : Number(v)
+    if (Number.isFinite(n)) out[k] = n
   }
   return out
 }
 
-function decodeCategoryStats(raw: unknown): CacheCategoryStats {
-  const row = (raw ?? {}) as Wire
+function decodeCategoryStats(raw: unknown): CacheCategoryStats | null {
+  const row = asRecord(raw)
+  if (row === null) return null
+  const category = readEnum(row, "category", CACHE_VOLATILITY_TIERS)
+  if (category === null) return null
   return {
-    category: str(row.category, "semi_static") as CacheVolatilityTier,
-    entries: num(row.entries),
-    pinnedEntries: num(row.pinned_entries),
-    payloadBytes: num(row.payload_bytes),
-    hits: num(row.hits),
-    misses: num(row.misses),
-    hitRate: num(row.hit_rate),
-    avgTtlSeconds: num(row.avg_ttl_seconds),
+    category,
+    entries: numOr(row, "entries"),
+    pinnedEntries: numOr(row, "pinned_entries"),
+    payloadBytes: numOr(row, "payload_bytes"),
+    hits: numOr(row, "hits"),
+    misses: numOr(row, "misses"),
+    hitRate: numOr(row, "hit_rate"),
+    avgTtlSeconds: numOr(row, "avg_ttl_seconds"),
   }
 }
 
-function decodeTimeBucket(raw: unknown): CacheTimeBucket {
-  const row = (raw ?? {}) as Wire
+function decodeTimeBucket(raw: unknown): CacheTimeBucket | null {
+  const row = asRecord(raw)
+  if (row === null) return null
+  const bucketStart = readString(row, "bucket_start")
+  if (bucketStart === null) return null
   return {
-    bucketStart: str(row.bucket_start),
-    exactHits: num(row.exact_hits),
-    semanticHits: num(row.semantic_hits),
-    bm25Hits: num(row.bm25_hits),
-    hybridHits: num(row.hybrid_hits),
-    urlHits: num(row.url_hits),
-    misses: num(row.misses),
-    bypasses: num(row.bypasses),
-    estimatedSavingsUsd: num(row.estimated_savings_usd),
+    bucketStart,
+    exactHits: numOr(row, "exact_hits"),
+    semanticHits: numOr(row, "semantic_hits"),
+    bm25Hits: numOr(row, "bm25_hits"),
+    hybridHits: numOr(row, "hybrid_hits"),
+    urlHits: numOr(row, "url_hits"),
+    misses: numOr(row, "misses"),
+    bypasses: numOr(row, "bypasses"),
+    savingsUsd: numOr(row, "savings_usd"),
   }
 }
 
-function decodeHotQuery(raw: unknown): HotQueryStat {
-  const row = (raw ?? {}) as Wire
+function decodeHotQuery(raw: unknown): HotQueryStat | null {
+  const row = asRecord(raw)
+  if (row === null) return null
+  const queryPreview = readString(row, "query_preview")
+  if (queryPreview === null) return null
   return {
-    queryPreview: str(row.label, str(row.query_preview)),
-    operation: str(row.kind, str(row.operation, "search")),
-    provider: str(row.provider),
-    category: str(row.category, "semi_static") as CacheVolatilityTier,
-    hitCount: num(row.hit_count),
-    ageSeconds: num(row.age_seconds),
-    pinned: bool(row.pinned),
+    queryPreview,
+    operation: readString(row, "operation") ?? "search",
+    provider: readString(row, "provider") ?? "",
+    category: readEnum(row, "category", CACHE_VOLATILITY_TIERS) ?? "semi_static",
+    hitCount: numOr(row, "hit_count"),
+    lastAccessedAt: readString(row, "last_accessed_at") ?? "",
+    estimatedSavingsUsd: numOr(row, "estimated_savings_usd"),
+    pinned: readFlag(row, "pinned"),
+  }
+}
+
+function decodeMetricsRecord(raw: unknown): CacheMetricsSnapshot | null {
+  const d = asRecord(raw)
+  if (d === null) return null
+  if (readNumber(d, "total_lookups") === null || readString(d, "generated_at") === null) return null
+  return {
+    windowHours: numOr(d, "window_hours", 24),
+    totalLookups: numOr(d, "total_lookups"),
+    totalHits: numOr(d, "total_hits"),
+    totalMisses: numOr(d, "total_misses"),
+    totalBypasses: numOr(d, "total_bypasses"),
+    hitRate: numOr(d, "hit_rate"),
+    hitsByTier: readNumRecord(d, "hits_by_tier"),
+    bypassesByReason: readNumRecord(d, "bypasses_by_reason"),
+    estimatedSavingsUsd: numOr(d, "estimated_savings_usd"),
+    quotaCallsAvoided: numOr(d, "quota_calls_avoided"),
+    avgHitLatencyMs: numOr(d, "avg_hit_latency_ms"),
+    avgMissLatencyMs: numOr(d, "avg_miss_latency_ms"),
+    avgPassthroughMs: numOr(d, "avg_passthrough_ms"),
+    speedupFactor: readNumber(d, "speedup_factor"),
+    storageEntries: numOr(d, "storage_entries"),
+    storageBytes: numOr(d, "storage_bytes"),
+    maxCacheBytes: numOr(d, "max_cache_bytes", 536_870_912),
+    maxEntries: numOr(d, "max_entries", 50_000),
+    headHitShare: numOr(d, "head_hit_share"),
+    oneHitTailRatio: numOr(d, "one_hit_tail_ratio"),
+    categories: Array.isArray(d.categories) ? decodeList(d.categories, decodeCategoryStats, "categories") : [],
+    timeline: Array.isArray(d.timeline) ? decodeList(d.timeline, decodeTimeBucket, "timeline") : [],
+    hotQueries: Array.isArray(d.hot_queries) ? decodeList(d.hot_queries, decodeHotQuery, "hot queries") : [],
+    activeBackend: readEnum(d, "active_backend", CACHE_BACKENDS) ?? "sqlite",
+    activeRetrievalMode: readEnum(d, "active_retrieval_mode", CACHE_RETRIEVAL_MODES) ?? "hybrid",
+    embeddingFingerprint: optStr(d, "embedding_fingerprint"),
+    generatedAt: readString(d, "generated_at") ?? "",
   }
 }
 
 export function decodeCacheMetrics(raw: unknown): CacheMetricsSnapshot {
-  const d = (raw ?? {}) as Wire
-  const speedup = d.speedup_factor
-  return {
-    windowHours: num(d.window_hours, 24),
-    totalLookups: num(d.total_lookups),
-    totalHits: num(d.total_hits),
-    totalMisses: num(d.total_misses),
-    totalBypasses: num(d.total_bypasses),
-    hitRate: num(d.hit_rate),
-    hitsByTier: numRecord(d.hits_by_tier),
-    bypassesByReason: numRecord(d.bypasses_by_reason),
-    estimatedSavingsUsd: num(d.estimated_savings_usd),
-    quotaCallsAvoided: num(d.quota_calls_avoided),
-    avgHitLatencyMs: num(d.avg_hit_latency_ms),
-    avgMissLatencyMs: num(d.avg_miss_latency_ms),
-    avgPassthroughMs: num(d.avg_passthrough_ms),
-    speedupFactor: speedup === null || speedup === undefined ? null : num(speedup),
-    storageEntries: num(d.storage_entries),
-    storageBytes: num(d.storage_bytes),
-    maxCacheBytes: num(d.max_cache_bytes, 536_870_912),
-    maxEntries: num(d.max_entries, 50_000),
-    headHitShare: num(d.head_hit_share),
-    oneHitTailRatio: num(d.one_hit_tail_ratio),
-    categories: Array.isArray(d.categories) ? d.categories.map(decodeCategoryStats) : [],
-    timeline: Array.isArray(d.timeline) ? d.timeline.map(decodeTimeBucket) : [],
-    hotQueries: Array.isArray(d.hot_queries) ? d.hot_queries.map(decodeHotQuery) : [],
-    activeBackend: str(d.active_backend, "sqlite") as CacheBackendKind,
-    activeRetrievalMode: str(d.active_retrieval_mode, "hybrid") as CacheRetrievalMode,
-    embeddingFingerprint: optStr(d.embedding_fingerprint),
-    generatedAt: str(d.generated_at),
-  }
+  return decodeOne(raw, decodeMetricsRecord, "cache metrics")
 }
 
-function decodeEntry(raw: unknown): CacheEntrySummary {
-  const r = (raw ?? {}) as Wire
+function strOr(record: JsonRecord, key: string, fallback = ""): string {
+  return readString(record, key) ?? fallback
+}
+
+function decodeEntry(raw: unknown): CacheEntrySummary | null {
+  const r = asRecord(raw)
+  const entryId = r ? readString(r, "entry_id") : null
+  if (r === null || entryId === null) return null
   return {
-    entryId: str(r.entry_id),
+    entryId,
     kind: r.kind === "fetch" ? "fetch" : "search",
-    scope: str(r.scope),
-    provider: str(r.provider),
-    label: str(r.label),
-    category: str(r.category, "semi_static") as CacheVolatilityTier,
-    subCategory: optStr(r.sub_category),
-    pinned: bool(r.pinned),
-    hitCount: num(r.hit_count),
-    payloadBytes: num(r.payload_bytes),
-    createdAt: str(r.created_at),
-    expiresAt: str(r.expires_at),
-    lastAccessedAt: str(r.last_accessed_at),
-    ageSeconds: num(r.age_seconds),
+    scope: strOr(r, "scope"),
+    provider: strOr(r, "provider"),
+    label: strOr(r, "label"),
+    category: readEnum(r, "category", CACHE_VOLATILITY_TIERS) ?? "semi_static",
+    subCategory: optStr(r, "sub_category"),
+    pinned: readFlag(r, "pinned"),
+    hitCount: numOr(r, "hit_count"),
+    payloadBytes: numOr(r, "payload_bytes"),
+    createdAt: strOr(r, "created_at"),
+    expiresAt: strOr(r, "expires_at"),
+    lastAccessedAt: strOr(r, "last_accessed_at"),
+    ageSeconds: numOr(r, "age_seconds"),
   }
 }
 
-function decodeCleanup(raw: unknown): CacheCleanupResult {
-  const r = (raw ?? {}) as Wire
+function decodeCleanup(raw: unknown): CacheCleanupResult | null {
+  const r = asRecord(raw)
+  if (r === null || readString(r, "ran_at") === null) return null
   return {
-    expiredRemoved: num(r.expired_removed),
-    evictedRemoved: num(r.evicted_removed),
-    purgedRemoved: num(r.purged_removed),
-    vectorRemoved: num(r.vector_removed),
-    freedBytes: num(r.freed_bytes),
-    remainingEntries: num(r.remaining_entries),
-    remainingBytes: num(r.remaining_bytes),
-    ranAt: str(r.ran_at),
+    expiredRemoved: numOr(r, "expired_removed"),
+    evictedRemoved: numOr(r, "evicted_removed"),
+    purgedRemoved: numOr(r, "purged_removed"),
+    vectorRemoved: numOr(r, "vector_removed"),
+    freedBytes: numOr(r, "freed_bytes"),
+    remainingEntries: numOr(r, "remaining_entries"),
+    remainingBytes: numOr(r, "remaining_bytes"),
+    ranAt: readString(r, "ran_at") ?? "",
   }
 }
 
-function decodeSystemConfig(raw: unknown): SystemCacheConfig {
-  const c = (raw ?? {}) as Wire
+function decodeSystemConfig(raw: unknown): SystemCacheConfig | null {
+  const c = asRecord(raw)
+  if (c === null) return null
   return {
-    backend: str(c.backend, "sqlite") as CacheBackendKind,
-    qdrantUrl: optStr(c.qdrant_url),
-    qdrantGrpcPort: num(c.qdrant_grpc_port, 6334),
-    qdrantPreferGrpc: bool(c.qdrant_prefer_grpc, true),
-    qdrantCollection: str(c.qdrant_collection, "polyweb_semantic_cache"),
-    qdrantCredentialId: optStr(c.qdrant_credential_id),
-    retrievalMode: str(c.retrieval_mode, "hybrid") as CacheRetrievalMode,
-    embeddingBackend: str(c.embedding_backend, "none") as EmbeddingBackendKind,
-    embeddingBaseUrl: optStr(c.embedding_base_url),
-    embeddingModel: optStr(c.embedding_model),
-    embeddingDimensions: num(c.embedding_dimensions, 512),
-    embeddingCredentialId: optStr(c.embedding_credential_id),
-    rerankBackend: str(c.rerank_backend, "none") as RerankBackendKind,
-    rerankProtocol: str(c.rerank_protocol, "tei") as RerankProtocolKind,
-    rerankBaseUrl: optStr(c.rerank_base_url),
-    rerankModel: optStr(c.rerank_model),
-    rerankCredentialId: optStr(c.rerank_credential_id),
-    classifierBackend: str(c.classifier_backend, "heuristic") as ClassifierBackendKind,
-    classifierBaseUrl: optStr(c.classifier_base_url),
-    classifierModel: optStr(c.classifier_model),
-    classifierCredentialId: optStr(c.classifier_credential_id),
-    lookupTimeoutMs: num(c.lookup_timeout_ms, 500),
-    maxCacheBytes: num(c.max_cache_bytes, 536_870_912),
-    maxEntries: num(c.max_entries, 50_000),
-    cleanupIntervalSeconds: num(c.cleanup_interval_seconds, 300),
+    backend: readEnum(c, "backend", CACHE_BACKENDS) ?? "sqlite",
+    qdrantUrl: optStr(c, "qdrant_url"),
+    qdrantCollection: readString(c, "qdrant_collection") ?? "polyweb_semantic_cache",
+    retrievalMode: readEnum(c, "retrieval_mode", CACHE_RETRIEVAL_MODES) ?? "hybrid",
+    embeddingBackend: readEnum(c, "embedding_backend", EMBEDDING_BACKENDS) ?? "none",
+    embeddingBaseUrl: optStr(c, "embedding_base_url"),
+    embeddingModel: optStr(c, "embedding_model"),
+    embeddingDimensions: numOr(c, "embedding_dimensions", 512),
+    rerankBackend: readEnum(c, "rerank_backend", RERANK_BACKENDS) ?? "none",
+    rerankBaseUrl: optStr(c, "rerank_base_url"),
+    rerankModel: optStr(c, "rerank_model"),
+    classifierBackend: readEnum(c, "classifier_backend", CLASSIFIER_BACKENDS) ?? "heuristic",
+    classifierBaseUrl: optStr(c, "classifier_base_url"),
+    classifierModel: optStr(c, "classifier_model"),
+    vaultRevision: numOr(c, "vault_revision", 0),
+    lookupTimeoutMs: numOr(c, "lookup_timeout_ms", 500),
+    maxCacheBytes: numOr(c, "max_cache_bytes", 536_870_912),
+    maxEntries: numOr(c, "max_entries", 50_000),
+    cleanupIntervalSeconds: numOr(c, "cleanup_interval_seconds", 300),
   }
 }
 
-function encodeSystemConfig(c: SystemCacheConfig): Wire {
+function encodeSystemConfig(c: SystemCacheConfig): JsonRecord {
   return {
     backend: c.backend,
     qdrant_url: c.qdrantUrl || null,
-    qdrant_grpc_port: c.qdrantGrpcPort,
-    qdrant_prefer_grpc: c.qdrantPreferGrpc,
     qdrant_collection: c.qdrantCollection,
-    qdrant_credential_id: c.qdrantCredentialId,
     retrieval_mode: c.retrievalMode,
     embedding_backend: c.embeddingBackend,
     embedding_base_url: c.embeddingBaseUrl || null,
     embedding_model: c.embeddingModel || null,
     embedding_dimensions: c.embeddingDimensions,
-    embedding_credential_id: c.embeddingCredentialId,
     rerank_backend: c.rerankBackend,
-    rerank_protocol: c.rerankProtocol,
     rerank_base_url: c.rerankBaseUrl || null,
     rerank_model: c.rerankModel || null,
-    rerank_credential_id: c.rerankCredentialId,
     classifier_backend: c.classifierBackend,
     classifier_base_url: c.classifierBaseUrl || null,
     classifier_model: c.classifierModel || null,
-    classifier_credential_id: c.classifierCredentialId,
+    vault_revision: c.vaultRevision,
     lookup_timeout_ms: c.lookupTimeoutMs,
     max_cache_bytes: c.maxCacheBytes,
     max_entries: c.maxEntries,
@@ -230,22 +249,29 @@ function encodeSystemConfig(c: SystemCacheConfig): Wire {
   }
 }
 
-export function decodeSystemConfigResponse(raw: unknown): CacheSystemConfigResponse {
-  const d = (raw ?? {}) as Wire
-  const s = (d.secrets ?? {}) as Wire
-  const secrets: CacheSecretSlotsStatus = {
-    qdrantConfigured: bool(s.qdrant_configured),
-    embeddingConfigured: bool(s.embedding_configured),
-    rerankConfigured: bool(s.rerank_configured),
-    classifierConfigured: bool(s.classifier_configured),
-  }
+function decodeSystemConfigRecord(raw: unknown): CacheSystemConfigResponse | null {
+  const d = asRecord(raw)
+  if (d === null) return null
+  const revision = readNumber(d, "revision")
+  const config = decodeSystemConfig(d.config)
+  if (revision === null || config === null) return null
+  const s = asRecord(d.secrets) ?? {}
   return {
-    revision: num(d.revision),
-    config: decodeSystemConfig(d.config),
-    embeddingFingerprint: optStr(d.embedding_fingerprint),
-    secrets,
-    namespaceResetNotice: bool(d.namespace_reset_notice),
+    revision,
+    config,
+    embeddingFingerprint: optStr(d, "embedding_fingerprint"),
+    secrets: {
+      qdrantConfigured: readFlag(s, "qdrant_configured"),
+      embeddingConfigured: readFlag(s, "embedding_configured"),
+      rerankConfigured: readFlag(s, "rerank_configured"),
+      classifierConfigured: readFlag(s, "classifier_configured"),
+    },
+    namespaceResetNotice: readFlag(d, "namespace_reset_notice"),
   }
+}
+
+export function decodeSystemConfigResponse(raw: unknown): CacheSystemConfigResponse {
+  return decodeOne(raw, decodeSystemConfigRecord, "system cache config")
 }
 
 export async function getProjectCacheMetrics(
@@ -253,8 +279,8 @@ export async function getProjectCacheMetrics(
   windowHours = 24,
   signal?: AbortSignal
 ): Promise<CacheMetricsSnapshot> {
-  const path = `/api/v1/projects/${encodeURIComponent(projectId)}/cache/metrics?window_hours=${windowHours}`
-  const payload = await requestJson<unknown>(path, signal ? { signal } : {})
+  const base = `/api/v1/projects/${encodeURIComponent(projectId)}/cache/metrics`
+  const payload = await requestJson<unknown>(`${base}?window_hours=${windowHours}`, signal ? { signal } : {})
   return decodeCacheMetrics(payload)
 }
 
@@ -276,15 +302,14 @@ export async function purgeProjectCache(
   if (options.expiredOnly) params.set("expired_only", "true")
   const qs = params.toString()
   const base = `/api/v1/projects/${encodeURIComponent(projectId)}/cache`
-  const path = qs ? `${base}?${qs}` : base
-  const payload = await requestJson<unknown>(path, { method: "DELETE" })
-  return decodeCleanup(payload)
+  const payload = await requestJson<unknown>(qs ? `${base}?${qs}` : base, { method: "DELETE" })
+  return decodeOne(payload, decodeCleanup, "cache purge result")
 }
 
 export async function cleanupProjectCache(projectId: string): Promise<CacheCleanupResult> {
   const path = `/api/v1/projects/${encodeURIComponent(projectId)}/cache/cleanup`
   const payload = await requestJson<unknown>(path, { method: "POST" })
-  return decodeCleanup(payload)
+  return decodeOne(payload, decodeCleanup, "cache cleanup result")
 }
 
 export async function listProjectCacheEntries(
@@ -299,10 +324,13 @@ export async function listProjectCacheEntries(
   if (options.limit) params.set("limit", String(options.limit))
   const qs = params.toString()
   const base = `/api/v1/projects/${encodeURIComponent(projectId)}/cache/entries`
-  const path = qs ? `${base}?${qs}` : base
-  const payload = (await requestJson<unknown>(path, signal ? { signal } : {})) as Wire
-  const items = Array.isArray(payload.items) ? payload.items.map(decodeEntry) : []
-  return { items, total: num(payload.total, items.length) }
+  const payload = await requestJson<unknown>(qs ? `${base}?${qs}` : base, signal ? { signal } : {})
+  const record = asRecord(payload)
+  if (record === null || !Array.isArray(record.items)) {
+    throw new Error("cache entries response could not be read")
+  }
+  const items = decodeList(record.items, decodeEntry, "cache entries")
+  return { items, total: numOr(record, "total", items.length) }
 }
 
 export async function pinProjectCacheEntry(
@@ -311,10 +339,7 @@ export async function pinProjectCacheEntry(
   pinned: boolean
 ): Promise<void> {
   const path = `/api/v1/projects/${encodeURIComponent(projectId)}/cache/entries/${encodeURIComponent(entryId)}`
-  await requestJson<unknown>(path, {
-    method: "PATCH",
-    body: JSON.stringify({ pinned }),
-  })
+  await requestJson<unknown>(path, { method: "PATCH", body: JSON.stringify({ pinned }) })
 }
 
 export async function deleteProjectCacheEntry(projectId: string, entryId: string): Promise<void> {
@@ -325,17 +350,14 @@ export async function deleteProjectCacheEntry(projectId: string, entryId: string
 export async function getSystemCacheConfig(
   signal?: AbortSignal
 ): Promise<CacheSystemConfigResponse> {
-  const payload = await requestJson<unknown>(
-    "/api/v1/system/cache/config",
-    signal ? { signal } : {}
-  )
+  const payload = await requestJson<unknown>("/api/v1/system/cache/config", signal ? { signal } : {})
   return decodeSystemConfigResponse(payload)
 }
 
 export async function updateSystemCacheConfig(
   update: CacheSystemConfigUpdate
 ): Promise<CacheSystemConfigResponse> {
-  const body: Wire = {
+  const body: JsonRecord = {
     expected_revision: update.expectedRevision,
     config: encodeSystemConfig(update.config),
     clear_qdrant_api_key: Boolean(update.clearQdrantApiKey),
@@ -354,79 +376,104 @@ export async function updateSystemCacheConfig(
   return decodeSystemConfigResponse(payload)
 }
 
-const TEST_CONN_FIELD_MAP: readonly [keyof CacheConnectionTestRequest, string, boolean][] = [
-  ["backend", "backend", false],
-  ["qdrantUrl", "qdrant_url", false],
-  ["qdrantCollection", "qdrant_collection", false],
-  ["qdrantApiKey", "qdrant_api_key", true],
-  ["embeddingBackend", "embedding_backend", false],
-  ["embeddingBaseUrl", "embedding_base_url", false],
-  ["embeddingModel", "embedding_model", false],
-  ["embeddingDimensions", "embedding_dimensions", false],
-  ["embeddingApiKey", "embedding_api_key", true],
-  ["rerankBackend", "rerank_backend", false],
-  ["rerankProtocol", "rerank_protocol", false],
-  ["rerankBaseUrl", "rerank_base_url", false],
-  ["rerankModel", "rerank_model", false],
-  ["rerankApiKey", "rerank_api_key", true],
-  ["classifierBackend", "classifier_backend", false],
-  ["classifierBaseUrl", "classifier_base_url", false],
-  ["classifierModel", "classifier_model", false],
-  ["classifierApiKey", "classifier_api_key", true],
-]
+const PROBE_FIELDS_BY_TARGET: Record<
+  CacheConnectionTestRequest["target"],
+  readonly [keyof CacheConnectionTestRequest, string, boolean][]
+> = {
+  vector_store: [
+    ["backend", "backend", false],
+    ["qdrantUrl", "qdrant_url", false],
+    ["qdrantCollection", "qdrant_collection", false],
+    ["qdrantApiKey", "qdrant_api_key", true],
+  ],
+  embedding: [
+    ["embeddingBackend", "embedding_backend", false],
+    ["embeddingBaseUrl", "embedding_base_url", false],
+    ["embeddingModel", "embedding_model", false],
+    ["embeddingDimensions", "embedding_dimensions", false],
+    ["embeddingApiKey", "embedding_api_key", true],
+  ],
+  rerank: [
+    ["rerankBackend", "rerank_backend", false],
+    ["rerankBaseUrl", "rerank_base_url", false],
+    ["rerankModel", "rerank_model", false],
+    ["rerankApiKey", "rerank_api_key", true],
+  ],
+  classifier: [
+    ["classifierBackend", "classifier_backend", false],
+    ["classifierBaseUrl", "classifier_base_url", false],
+    ["classifierModel", "classifier_model", false],
+    ["classifierApiKey", "classifier_api_key", true],
+  ],
+}
 
-function encodeTestConnectionBody(req: CacheConnectionTestRequest): Wire {
-  const body: Wire = { target: req.target }
-  for (const [key, wireKey, truthyOnly] of TEST_CONN_FIELD_MAP) {
+function encodeTestConnectionBody(req: CacheConnectionTestRequest): JsonRecord {
+  const body: JsonRecord = { target: req.target }
+  for (const [key, wireKey, nonEmptyOnly] of PROBE_FIELDS_BY_TARGET[req.target]) {
     const value = req[key]
-    if (truthyOnly ? Boolean(value) : value !== undefined) {
+    if (nonEmptyOnly ? Boolean(value) : value !== undefined) {
       body[wireKey] = value
     }
   }
   return body
 }
 
-function optNum(value: unknown): number | null {
-  return value === null || value === undefined ? null : num(value)
+function decodeTestResult(raw: unknown): CacheConnectionTestResult | null {
+  const r = asRecord(raw)
+  if (r === null) return null
+  const target = readEnum(r, "target", CACHE_TEST_TARGETS)
+  if (target === null || typeof r.ok !== "boolean") return null
+  return {
+    target,
+    ok: r.ok,
+    latencyMs: numOr(r, "latency_ms"),
+    detail: readString(r, "detail") ?? "",
+    detectedDimensions: readNumber(r, "detected_dimensions"),
+    configuredDimensions: readNumber(r, "configured_dimensions"),
+    dimensionMismatch: readFlag(r, "dimension_mismatch"),
+    testedAt: readString(r, "tested_at") ?? "",
+  }
 }
 
 export async function testCacheConnection(
-  req: CacheConnectionTestRequest
+  req: CacheConnectionTestRequest,
+  signal?: AbortSignal
 ): Promise<CacheConnectionTestResult> {
-  const raw = (await requestJson<unknown>("/api/v1/system/cache/test-connection", {
+  const payload = await requestJson<unknown>("/api/v1/system/cache/test-connection", {
     method: "POST",
     body: JSON.stringify(encodeTestConnectionBody(req)),
-  })) as Wire
+    ...(signal ? { signal } : {}),
+  })
+  return decodeOne(payload, decodeTestResult, "cache connection test result")
+}
+
+function decodeClassification(raw: unknown): ClassificationResult | null {
+  const r = asRecord(raw)
+  if (r === null) return null
+  const category = readEnum(r, "category", CACHE_VOLATILITY_TIERS)
+  if (category === null) return null
   return {
-    target: str(raw.target, req.target) as CacheTestTarget,
-    ok: bool(raw.ok),
-    latencyMs: num(raw.latency_ms),
-    detail: str(raw.detail),
-    detectedDimensions: optNum(raw.detected_dimensions),
-    configuredDimensions: optNum(raw.configured_dimensions),
-    dimensionMismatch: bool(raw.dimension_mismatch),
-    testedAt: str(raw.tested_at),
+    category,
+    subCategory: readString(r, "sub_category") ?? "general",
+    recommendedTtlSeconds: numOr(r, "recommended_ttl_seconds"),
+    confidence: numOr(r, "confidence"),
+    source: readEnum(r, "source", CLASSIFIER_BACKENDS) ?? "systemone_mock",
+    reason: readString(r, "reason") ?? "",
+    cacheable: r.cacheable !== false,
   }
 }
 
 export async function classifyQuerySystemOne(
   query: string,
-  backend?: ClassifierBackendKind
+  backend?: ClassifierBackendKind,
+  signal?: AbortSignal
 ): Promise<ClassificationResult> {
-  const body: Wire = { query }
+  const body: JsonRecord = { query }
   if (backend) body.backend = backend
-  const raw = (await requestJson<unknown>("/api/v1/system/cache/systemone/classify", {
+  const payload = await requestJson<unknown>("/api/v1/system/cache/systemone/classify", {
     method: "POST",
     body: JSON.stringify(body),
-  })) as Wire
-  return {
-    category: str(raw.category, "semi_static") as CacheVolatilityTier,
-    subCategory: str(raw.sub_category, "general"),
-    recommendedTtlSeconds: num(raw.recommended_ttl_seconds),
-    staleAfterSeconds: num(raw.stale_after_seconds),
-    confidence: num(raw.confidence),
-    source: str(raw.source, "systemone_mock") as ClassifierBackendKind,
-    reason: str(raw.reason),
-    cacheable: bool(raw.cacheable, true),
-  }
+    ...(signal ? { signal } : {}),
+  })
+  return decodeOne(payload, decodeClassification, "SystemOne classification")
 }

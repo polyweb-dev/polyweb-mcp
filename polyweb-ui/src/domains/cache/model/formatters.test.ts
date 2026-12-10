@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest"
 import {
-  cacheTierBadgeClass,
   cacheTierTone,
   categoryLabel,
   categoryTone,
@@ -18,22 +17,22 @@ import {
 
 describe("cache formatters", () => {
   it("identifies hit vs non-hit cache tiers", () => {
-    for (const tier of ["exact", "semantic", "bm25", "hybrid", "url", "stale_while_revalidate"]) {
+    for (const tier of ["exact", "semantic", "bm25", "hybrid", "url"]) {
       expect(isCacheHitTier(tier)).toBe(true)
     }
     expect(isCacheHitTier("miss")).toBe(false)
     expect(isCacheHitTier("bypass")).toBe(false)
+    expect(isCacheHitTier("stale_while_revalidate")).toBe(false)
     expect(isCacheHitTier(null)).toBe(false)
     expect(isCacheHitTier(undefined)).toBe(false)
   })
 
-  it("uses unified operator vocabulary, tooltip details, tones, and layer badge classes", () => {
+  it("uses unified operator vocabulary, tooltip details, and semantic tones", () => {
     expect(formatCacheTierLabel("exact")).toBe("Exact")
     expect(formatCacheTierLabel("semantic")).toBe("Semantic")
     expect(formatCacheTierLabel("bm25")).toBe("Keyword")
     expect(formatCacheTierLabel("hybrid")).toBe("Hybrid")
     expect(formatCacheTierLabel("url")).toBe("URL")
-    expect(formatCacheTierLabel("stale_while_revalidate")).toBe("Stale")
     expect(formatCacheTierLabel("bypass")).toBe("Bypassed")
     expect(formatCacheTierLabel("miss")).toBe("Live")
 
@@ -42,7 +41,6 @@ describe("cache formatters", () => {
     expect(formatCacheTierDetail("bm25")).toContain("BM25")
     expect(formatCacheTierDetail("hybrid")).toContain("RRF")
     expect(formatCacheTierDetail("url")).toContain("L3")
-    expect(formatCacheTierDetail("stale_while_revalidate")).toContain("Stale")
     expect(formatCacheTierDetail("bypass")).toContain("bypassed")
     expect(formatCacheTierDetail("miss")).toContain("live")
 
@@ -51,25 +49,26 @@ describe("cache formatters", () => {
     expect(cacheTierTone("semantic")).toBe("accent")
     expect(cacheTierTone("hybrid")).toBe("accent")
     expect(cacheTierTone("bm25")).toBe("accent")
-    expect(cacheTierTone("stale_while_revalidate")).toBe("warning")
     expect(cacheTierTone("miss")).toBe("neutral")
-
-    expect(cacheTierBadgeClass("exact")).toContain("--accent-seafoam")
-    expect(cacheTierBadgeClass("hybrid")).toContain("--accent-cyan")
-    expect(cacheTierBadgeClass("miss")).toBe("")
   })
 
-  it("formats cache age across seconds, minutes, hours, days, and timestamps", () => {
+  it("formats cache age and guards non-finite numeric values cleanly", () => {
     expect(formatCacheAge(2)).toBe("just now")
     expect(formatCacheAge(45)).toBe("45s ago")
     expect(formatCacheAge(180)).toBe("3m ago")
     expect(formatCacheAge(3600)).toBe("1h ago")
     expect(formatCacheAge(5400)).toBe("1h 30m ago")
     expect(formatCacheAge(172800)).toBe("2d ago")
+    expect(formatCacheAge(Number.NaN)).toBe("—")
     expect(formatCacheAge(undefined, undefined)).toBe("—")
     expect(formatCacheAge(undefined, "not-a-date")).toBe("—")
     const twoMinutesAgo = new Date(Date.now() - 125_000).toISOString()
     expect(formatCacheAge(undefined, twoMinutesAgo)).toBe("2m ago")
+
+    expect(formatDurationSeconds(Number.NaN)).toBe("Off")
+    expect(formatBytes(Number.POSITIVE_INFINITY)).toBe("0 B")
+    expect(formatPercent(Number.NaN)).toBe("0.0%")
+    expect(formatUsdSavings(Number.NaN)).toBe("$0.00")
   })
 
   it("formats durations, bytes, USD savings, percents, categories, subcategories, and scopes", () => {

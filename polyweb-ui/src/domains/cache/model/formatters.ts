@@ -6,15 +6,7 @@
 import type { TagTone } from "@/shared/ui/Tag"
 import type { CacheHitTier, CacheVolatilityTier } from "./types"
 
-const HIT_TIERS = new Set<string>([
-  "exact",
-  "semantic",
-  "bm25",
-  "hybrid",
-  "url",
-  "stale_while_revalidate",
-])
-
+const HIT_TIERS = new Set<string>(["exact", "semantic", "bm25", "hybrid", "url"])
 const ACRONYMS = new Set(["api", "url", "sql", "http", "llm", "mcp", "sdk", "cli", "pdf"])
 
 export function isCacheHitTier(tier: string | null | undefined): boolean {
@@ -33,8 +25,6 @@ export function formatCacheTierLabel(tier: CacheHitTier | string): string {
       return "Hybrid"
     case "url":
       return "URL"
-    case "stale_while_revalidate":
-      return "Stale"
     case "bypass":
       return "Bypassed"
     default:
@@ -54,8 +44,6 @@ export function formatCacheTierDetail(tier: CacheHitTier | string): string {
       return "Hybrid dense + BM25 RRF cache"
     case "url":
       return "L3 canonical URL document cache"
-    case "stale_while_revalidate":
-      return "Stale cache entry served while revalidating"
     case "bypass":
       return "Cache bypassed for this request"
     default:
@@ -72,73 +60,63 @@ export function cacheTierTone(tier: CacheHitTier | string | null | undefined): T
     case "hybrid":
     case "bm25":
       return "accent"
-    case "stale_while_revalidate":
-      return "warning"
     default:
       return "neutral"
   }
 }
 
-export function cacheTierBadgeClass(tier: CacheHitTier | string | null | undefined): string {
-  switch (tier) {
-    case "exact":
-    case "url":
-      return "!border-[color-mix(in_srgb,var(--accent-seafoam)_40%,transparent)] !text-[var(--accent-seafoam)]"
-    case "semantic":
-    case "hybrid":
-    case "bm25":
-      return "!border-[color-mix(in_srgb,var(--accent-cyan)_40%,transparent)] !text-[var(--accent-cyan)]"
-    default:
-      return ""
-  }
+function resolveAgeSeconds(
+  ageSeconds: number | null | undefined,
+  cachedAt?: string | null
+): number | null {
+  if (typeof ageSeconds === "number" && Number.isFinite(ageSeconds)) return ageSeconds
+  if (!cachedAt) return null
+  const parsed = Date.parse(cachedAt)
+  return Number.isNaN(parsed) ? null : Math.max(0, Math.floor((Date.now() - parsed) / 1000))
 }
 
 export function formatCacheAge(
   ageSeconds: number | null | undefined,
   cachedAt?: string | null
 ): string {
-  let seconds = ageSeconds
-  if (seconds === undefined || seconds === null) {
-    if (!cachedAt) return "—"
-    const parsed = Date.parse(cachedAt)
-    if (Number.isNaN(parsed)) return "—"
-    seconds = Math.max(0, Math.floor((Date.now() - parsed) / 1000))
-  }
-  if (seconds < 5) return "just now"
-  if (seconds < 60) return `${seconds}s ago`
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`
-  if (seconds < 86400) {
-    const h = Math.floor(seconds / 3600)
-    const m = Math.floor((seconds % 3600) / 60)
+  const seconds = resolveAgeSeconds(ageSeconds, cachedAt)
+  if (seconds === null) return "—"
+  const safe = Math.max(0, Math.floor(seconds))
+  if (safe < 5) return "just now"
+  if (safe < 60) return `${safe}s ago`
+  if (safe < 3600) return `${Math.floor(safe / 60)}m ago`
+  if (safe < 86400) {
+    const h = Math.floor(safe / 3600)
+    const m = Math.floor((safe % 3600) / 60)
     return m > 0 ? `${h}h ${m}m ago` : `${h}h ago`
   }
-  const d = Math.floor(seconds / 86400)
-  return `${d}d ago`
+  return `${Math.floor(safe / 86400)}d ago`
 }
 
 export function formatDurationSeconds(seconds: number): string {
-  if (seconds <= 0) return "Off"
-  if (seconds < 60) return `${seconds}s`
+  if (!Number.isFinite(seconds) || seconds <= 0) return "Off"
+  if (seconds < 60) return `${Math.round(seconds)}s`
   if (seconds < 3600) return `${Math.round(seconds / 60)}m`
   if (seconds < 86400) return `${Math.round(seconds / 3600)}h`
   return `${Math.round(seconds / 86400)}d`
 }
 
 export function formatBytes(bytes: number): string {
-  if (bytes < 1000) return `${bytes} B`
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B"
+  if (bytes < 1000) return `${Math.round(bytes)} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
 export function formatUsdSavings(usd: number | null | undefined): string {
-  if (usd === undefined || usd === null || Number.isNaN(usd)) return "$0.00"
-  if (usd === 0) return "$0.00"
+  if (usd === undefined || usd === null || !Number.isFinite(usd) || usd <= 0) return "$0.00"
   if (usd < 0.01) return `$${usd.toFixed(4)}`
   return `$${usd.toFixed(2)}`
 }
 
 export function formatPercent(ratio: number): string {
+  if (!Number.isFinite(ratio)) return "0.0%"
   return `${(Math.max(0, Math.min(1, ratio)) * 100).toFixed(1)}%`
 }
 

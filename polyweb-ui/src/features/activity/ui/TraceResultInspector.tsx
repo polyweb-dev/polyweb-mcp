@@ -114,7 +114,7 @@ export function TraceResultInspector({
           metadata(
             "Cache",
             <Tag tone={view.cache.tone} title={view.cache.title}>
-              {view.cache.ageLabel ? `${view.cache.label} · ${view.cache.ageLabel}` : view.cache.label}
+              {view.cache.label}
             </Tag>,
             "shrink-0"
           )}

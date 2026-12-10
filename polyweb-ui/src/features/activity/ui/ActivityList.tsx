@@ -3,17 +3,14 @@ import { Fragment, useState } from "react"
 import { ChevronRight } from "lucide-react"
 import type { TraceSummary } from "@/domains/activity"
 import {
-  cacheTierBadgeClass,
-  cacheTierTone,
+  CacheTierBadge,
   formatCacheAge,
   formatCacheTierDetail,
-  formatCacheTierLabel,
   isCacheHitTier,
 } from "@/domains/cache"
 import { providerIdentity } from "@/domains/providers"
 import { formatDateTime, formatLatency, formatRelativeTime } from "@/shared/lib/formatTime"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
-import { Tag } from "@/shared/ui/Tag"
 import type { TraceLoadState } from "../model/useActivityController"
 import { ActivityProviderRows } from "./ActivityProviderRows"
 import { ActivityRowAction } from "./ActivityRowAction"
@@ -104,19 +101,10 @@ interface TraceRowOptions {
 
 function traceCacheTag(summary: TraceSummary): ReactNode {
   if (!isCacheHitTier(summary.cacheHitTier) || !summary.cacheHitTier) return null
-  const label = formatCacheTierLabel(summary.cacheHitTier)
   const age =
     summary.cacheAgeSeconds != null ? ` · cached ${formatCacheAge(summary.cacheAgeSeconds)}` : ""
   const tip = `${formatCacheTierDetail(summary.cacheHitTier)}${age}`
-  return (
-    <Tag
-      tone={cacheTierTone(summary.cacheHitTier)}
-      title={tip}
-      className={cacheTierBadgeClass(summary.cacheHitTier)}
-    >
-      {label}
-    </Tag>
-  )
+  return <CacheTierBadge tier={summary.cacheHitTier} title={tip} />
 }
 
 function traceRow(options: TraceRowOptions): ReactNode {

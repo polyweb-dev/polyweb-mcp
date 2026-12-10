@@ -3,11 +3,13 @@ import type {
   BackendProviderStatus,
 } from "@/domains/providers/api/wire"
 import type { BackendRoutingConfig } from "@/domains/routing/api/wire"
-import type {
-  CacheHitTier,
-  CacheVolatilityTier,
-  ItemCacheInfo,
-  ResponseCacheInfo,
+import {
+  CACHE_HIT_TIERS,
+  CACHE_VOLATILITY_TIERS,
+  type CacheHitTier,
+  type CacheVolatilityTier,
+  type ItemCacheInfo,
+  type ResponseCacheInfo,
 } from "@/domains/cache"
 import type {
   BackendFetchResponse,
@@ -76,17 +78,12 @@ function mapWaterfall(
   })
 }
 
-function mapItemCache(wire?: BackendItemCacheInfo | null): ItemCacheInfo | undefined {
-  if (!wire) return undefined
-  return {
-    cached: Boolean(wire.cached),
-    ...(wire.tier ? { tier: wire.tier as CacheHitTier } : {}),
-    ...(wire.cached_at ? { cachedAt: wire.cached_at } : {}),
-    ...(typeof wire.age_seconds === "number" ? { ageSeconds: wire.age_seconds } : {}),
-    ...(wire.category ? { category: wire.category as CacheVolatilityTier } : {}),
-    ...(typeof wire.similarity === "number" ? { similarity: wire.similarity } : {}),
-    ...(wire.matched_query ? { matchedQuery: wire.matched_query } : {}),
-  }
+function matchTier(raw: string | null | undefined): CacheHitTier | undefined {
+  return CACHE_HIT_TIERS.find((tier) => tier === raw)
+}
+
+function matchVolatility(raw: string | null | undefined): CacheVolatilityTier | undefined {
+  return CACHE_VOLATILITY_TIERS.find((tier) => tier === raw)
 }
 
 function parseOptionalNumber(raw: number | string | null | undefined): number | undefined {
@@ -98,38 +95,47 @@ function parseOptionalNumber(raw: number | string | null | undefined): number | 
   return undefined
 }
 
-function mapResponseCacheExtras(wire: BackendResponseCacheInfo): Partial<ResponseCacheInfo> {
-  const savings = parseOptionalNumber(wire.estimated_savings_usd)
-  const out: Partial<ResponseCacheInfo> = {}
-  if (wire.cached_at) out.cachedAt = wire.cached_at
-  if (typeof wire.age_seconds === "number") out.ageSeconds = wire.age_seconds
-  if (typeof wire.ttl_seconds === "number") out.ttlSeconds = wire.ttl_seconds
-  if (wire.category) out.category = wire.category as CacheVolatilityTier
-  if (typeof wire.similarity === "number") out.similarity = wire.similarity
-  return { ...out, ...mapResponseCacheTail(wire, savings) }
+function mapItemCache(wire?: BackendItemCacheInfo | null): ItemCacheInfo | undefined {
+  if (!wire) return undefined
+  const tier = matchTier(wire.tier)
+  const category = matchVolatility(wire.category)
+  return {
+    cached: Boolean(wire.cached),
+    ...(tier !== undefined ? { tier } : {}),
+    ...(wire.cached_at ? { cachedAt: wire.cached_at } : {}),
+    ...(typeof wire.age_seconds === "number" ? { ageSeconds: wire.age_seconds } : {}),
+    ...(category !== undefined ? { category } : {}),
+    ...(typeof wire.similarity === "number" ? { similarity: wire.similarity } : {}),
+    ...(wire.matched_query ? { matchedQuery: wire.matched_query } : {}),
+  }
 }
 
-function mapResponseCacheTail(
-  wire: BackendResponseCacheInfo,
-  savings: number | undefined
-): Partial<ResponseCacheInfo> {
-  const out: Partial<ResponseCacheInfo> = {}
-  if (wire.matched_query) out.matchedQuery = wire.matched_query
-  if (savings !== undefined) out.estimatedSavingsUsd = savings
-  if (wire.bypass_reason) out.bypassReason = wire.bypass_reason
-  if (wire.etag) out.etag = wire.etag
-  if (typeof wire.model_inference_ms === "number") out.modelInferenceMs = wire.model_inference_ms
-  return out
+function optionalResponseFields(wire: BackendResponseCacheInfo): Partial<ResponseCacheInfo> {
+  const category = matchVolatility(wire.category)
+  const savings = parseOptionalNumber(wire.estimated_savings_usd)
+  const entries: [keyof ResponseCacheInfo, unknown][] = [
+    ["cachedAt", wire.cached_at || undefined],
+    ["ageSeconds", typeof wire.age_seconds === "number" ? wire.age_seconds : undefined],
+    ["ttlSeconds", typeof wire.ttl_seconds === "number" ? wire.ttl_seconds : undefined],
+    ["category", category],
+    ["similarity", typeof wire.similarity === "number" ? wire.similarity : undefined],
+    ["matchedQuery", wire.matched_query || undefined],
+    ["estimatedSavingsUsd", savings],
+    ["bypassReason", wire.bypass_reason || undefined],
+    ["etag", wire.etag || undefined],
+    ["modelInferenceMs", typeof wire.model_inference_ms === "number" ? wire.model_inference_ms : undefined],
+  ]
+  return Object.fromEntries(entries.filter(([, value]) => value !== undefined))
 }
 
 function mapResponseCache(wire?: BackendResponseCacheInfo | null): ResponseCacheInfo | undefined {
   if (!wire) return undefined
   return {
     cached: Boolean(wire.cached),
-    tier: (wire.tier || "miss") as CacheHitTier,
+    tier: matchTier(wire.tier) ?? "miss",
     cachedItemCount: typeof wire.cached_item_count === "number" ? wire.cached_item_count : 0,
     liveItemCount: typeof wire.live_item_count === "number" ? wire.live_item_count : 0,
-    ...mapResponseCacheExtras(wire),
+    ...optionalResponseFields(wire),
   }
 }
 

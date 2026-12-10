@@ -1,4 +1,5 @@
 import { SYSTEM_PERMISSIONS, hasPermission, useProjects } from "@/domains/projects"
+import { Section } from "@/shared/ui/Section"
 import { useCacheSettingsData } from "../../model/useCacheSettingsData"
 import type { ProjectSettingsController } from "../../model/useProjectSettingsController"
 import { CacheEntriesSection } from "./CacheEntriesSection"
@@ -11,6 +12,38 @@ export interface CacheSettingsPanelProps {
   projectId: string
   canWriteProject: boolean
   controller: ProjectSettingsController
+}
+
+function projectPolicyBlock(
+  controller: ProjectSettingsController,
+  canWriteProject: boolean
+) {
+  if (controller.settings.status === "ready") {
+    return (
+      <ProjectCachePolicySection
+        fields={controller.settings.data.fields}
+        editable={canWriteProject}
+        controller={controller}
+      />
+    )
+  }
+  return (
+    <Section
+      title="Project cache policy"
+      description="Controls exact search and canonical URL caching, tenant scope isolation, and category TTLs for this project"
+      panel
+    >
+      {controller.settings.status === "loading" ? (
+        <p role="status" className="p-4 text-[13px] text-[var(--muted)]">
+          Loading project cache policy…
+        </p>
+      ) : (
+        <p role="alert" className="p-4 text-[13px] text-[var(--status-danger)]">
+          Could not load project cache policy.
+        </p>
+      )}
+    </Section>
+  )
 }
 
 /**
@@ -58,13 +91,7 @@ export function CacheSettingsPanel({
         onPurge={data.runPurge}
       />
 
-      {controller.settings.status === "ready" && (
-        <ProjectCachePolicySection
-          fields={controller.settings.data.fields}
-          editable={canWriteProject}
-          controller={controller}
-        />
-      )}
+      {projectPolicyBlock(controller, canWriteProject)}
 
       <CacheEntriesSection
         entries={data.entries}

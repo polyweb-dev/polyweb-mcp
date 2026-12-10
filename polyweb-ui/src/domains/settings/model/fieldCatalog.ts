@@ -92,17 +92,9 @@ export const FIELD_SPECS: Readonly<Record<string, FieldSpec>> = {
     label: "Rerank equivalence threshold",
     control: decimal(0.5, 0.99, 0.01),
   },
-  "execution.fanout_rerank_enabled": {
-    label: "Post-RRF fan-out snippet rerank",
-    control: { kind: "boolean" },
-  },
   "execution.cache_ttl_dynamic_seconds": {
     label: "Dynamic category TTL (seconds)",
     control: int(0, 86400),
-  },
-  "execution.cache_ttl_semi_static_seconds": {
-    label: "Semi-static category TTL (seconds)",
-    control: int(0, 604800),
   },
   "execution.cache_ttl_evergreen_seconds": {
     label: "Evergreen category TTL (seconds)",

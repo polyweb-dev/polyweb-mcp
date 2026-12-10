@@ -1,11 +1,8 @@
 import type { ReactNode } from "react"
 import {
-  cacheTierBadgeClass,
-  cacheTierTone,
+  CacheTierBadge,
   categoryLabel,
   formatCacheAge,
-  formatCacheTierDetail,
-  formatCacheTierLabel,
   formatUsdSavings,
 } from "@/domains/cache"
 import type { ResponseCacheInfo } from "@/domains/cache"
@@ -14,7 +11,6 @@ import { providerIdentity } from "@/domains/providers"
 import { formatLatency } from "@/shared/lib/formatTime"
 import { Button } from "@/shared/ui/button"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
-import { Tag } from "@/shared/ui/Tag"
 import { documentSizeText } from "../model/documentSize"
 
 export interface FetchResultProps {
@@ -37,17 +33,12 @@ function factRow(label: string, value: ReactNode, last = false): ReactNode {
 }
 
 function cacheSourceTag(cache: ResponseCacheInfo): ReactNode {
-  const label = cache.cached
-    ? `${formatCacheTierLabel(cache.tier)} cache`
-    : formatCacheTierLabel(cache.tier)
   return (
-    <Tag
-      tone={cacheTierTone(cache.tier)}
-      title={cache.bypassReason ?? formatCacheTierDetail(cache.tier)}
-      className={cacheTierBadgeClass(cache.tier)}
-    >
-      {label}
-    </Tag>
+    <CacheTierBadge
+      tier={cache.tier}
+      withCacheWord={cache.cached}
+      {...(cache.bypassReason !== undefined ? { title: cache.bypassReason } : {})}
+    />
   )
 }
 

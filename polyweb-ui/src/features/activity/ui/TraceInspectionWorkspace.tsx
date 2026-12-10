@@ -55,12 +55,11 @@ function searchOutput(output: TraceOutput | null): TraceSearchOutput | null {
   return output !== null && output.kind === "search_results" ? output : null
 }
 
-/** Stored output opens on Results; Timeline focuses Cache lookup on cached traces. */
+/** Stored output opens on Results; Timeline focuses the first stage with events. */
 function initialSelection(trace: TraceDetail, output: TraceOutput | null): Selection {
   const results = searchOutput(output)?.results ?? []
   const stages = selectUserTraceStages(trace.stages)
-  const cacheStage = stages.find((stage) => stage.name === "polyweb.cache.lookup")
-  const firstStage = cacheStage ?? stages.find((stage) => stage.events.length > 0) ?? stages[0]
+  const firstStage = stages.find((stage) => stage.events.length > 0) ?? stages[0]
   return {
     view: "results",
     resultIndex: results.length > 0 ? 0 : null,

@@ -254,4 +254,27 @@ describe("SearchResults cache provenance telemetry", () => {
     expect(screen.getByText("Bypassed")).toBeInTheDocument()
     expect(screen.queryByText("Saved")).toBeNull()
   })
+
+  it("renders Cache age in ResultInspector when inspecting a cached Playground result", () => {
+    const cachedItem = {
+      ...result("brave").results[0]!,
+      cache: {
+        cached: true,
+        tier: "hybrid" as const,
+        ageSeconds: 95,
+        category: "evergreen" as const,
+        similarity: 0.96,
+      },
+    }
+    const ctrl = { ...controller(), selectedResultForPreview: cachedItem }
+    render(
+      <SearchResults
+        controller={ctrl as never}
+        renderTraceDetails={renderTraceDetails}
+        result={{ ...result("brave"), results: [cachedItem] }}
+      />
+    )
+    expect(screen.getByText("Cache age")).toBeInTheDocument()
+    expect(screen.getByText("1m ago")).toBeInTheDocument()
+  })
 })

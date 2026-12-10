@@ -7,7 +7,7 @@ import type { ScopedResourceState } from "@/shared/lib/useScopedResource"
 import { Button } from "@/shared/ui/button"
 import { Section } from "@/shared/ui/Section"
 import { SegmentedControl } from "@/shared/ui/SegmentedControl"
-import type { CacheWindowHours } from "../../model/useCacheSettingsData"
+import type { CacheMutationOutcome, CacheWindowHours } from "../../model/useCacheSettingsData"
 import { CacheCategoryMatrix } from "./CacheCategoryMatrix"
 import { CacheTierBreakdown } from "./CacheTierBreakdown"
 import { CacheTimelineChart } from "./CacheTimelineChart"
@@ -31,8 +31,8 @@ export interface CacheMetricsSectionProps {
   busy: boolean
   onWindowChange: (hours: CacheWindowHours) => void
   onRefresh: () => void
-  onRunCleanup: () => Promise<unknown>
-  onPurge: (options?: CachePurgeOptions) => Promise<unknown>
+  onRunCleanup: () => Promise<CacheMutationOutcome<unknown>>
+  onPurge: (options?: CachePurgeOptions) => Promise<CacheMutationOutcome<unknown>>
 }
 
 function kpiCard(label: string, value: ReactNode, detail: ReactNode): ReactNode {

@@ -1,6 +1,6 @@
 /**
- * Pure form helpers, option catalogs, and embedding-fingerprint change detection
- * for the system-wide cache infrastructure panel.
+ * Pure form helpers, validation bounds, option catalogs, and target-scoped probe
+ * payload builders for the system-wide cache infrastructure panel.
  */
 import type {
   CacheConnectionTestRequest,
@@ -11,16 +11,32 @@ import type {
 } from "@/domains/cache"
 import type { SelectOption } from "@/shared/ui/select"
 
+export const BYTES_PER_MIB = 1024 * 1024
+
+export const QDRANT_COLLECTION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+
+export const INFRA_BOUNDS = {
+  embeddingDimensions: { min: 64, max: 4096, step: 1, integer: true },
+  maxCacheMb: { min: 1, max: 102_400, step: 16, integer: true },
+  maxEntries: { min: 100, max: 10_000_000, step: 1000, integer: true },
+  lookupTimeoutMs: { min: 20, max: 5000, step: 25, integer: true },
+  cleanupIntervalSeconds: { min: 10, max: 86_400, step: 30, integer: true },
+} as const
+
+export function isValidQdrantCollection(name: string): boolean {
+  return QDRANT_COLLECTION_RE.test(name.trim())
+}
+
 export const BACKEND_OPTIONS: SelectOption[] = [
   {
     value: "sqlite",
     label: "Embedded SQLite",
-    description: "Zero-dependency local int8 vector + FTS5 BM25 store",
+    description: "Zero-dependency local float32 vector + FTS5 BM25 store",
   },
   {
     value: "qdrant",
     label: "Qdrant (Docker / Enterprise)",
-    description: "Swappable external vector DB supporting dense + sparse hybrid",
+    description: "Swappable external vector DB over HTTP REST",
   },
 ]
 
@@ -40,14 +56,8 @@ export const EMBEDDING_BACKEND_OPTIONS: SelectOption[] = [
 
 export const RERANK_BACKEND_OPTIONS: SelectOption[] = [
   { value: "none", label: "Disabled" },
-  { value: "http", label: "HTTP endpoint", description: "TEI, Cohere v2, or OpenAI-compat judge" },
-  { value: "local", label: "Local cross-encoder", description: "Optional in-process model" },
-]
-
-export const RERANK_PROTOCOL_OPTIONS: SelectOption[] = [
-  { value: "tei", label: "Hugging Face TEI (/rerank)" },
-  { value: "cohere_v2", label: "Cohere v2 (/v2/rerank)" },
-  { value: "openai_compat", label: "OpenAI micro-LLM judge" },
+  { value: "tei", label: "Hugging Face TEI", description: "Cross-encoder /rerank endpoint" },
+  { value: "cohere_v2", label: "Cohere v2", description: "Cross-encoder /v2/rerank endpoint" },
 ]
 
 export const CLASSIFIER_BACKEND_OPTIONS: SelectOption[] = [
@@ -102,27 +112,45 @@ export function willResetVectorNamespace(
   )
 }
 
+/**
+ * Build a connection-test request containing ONLY the fields and draft secret
+ * belonging to the probed target (never leaking sibling subsystems' draft keys).
+ */
 export function buildConnectionTestRequest(
   target: CacheTestTarget,
   config: SystemCacheConfig,
   secrets: SecretDrafts
 ): CacheConnectionTestRequest {
+  if (target === "vector_store") {
+    return {
+      target,
+      backend: config.backend,
+      qdrantUrl: config.qdrantUrl,
+      qdrantCollection: config.qdrantCollection,
+      ...(secrets.qdrant ? { qdrantApiKey: secrets.qdrant } : {}),
+    }
+  }
+  if (target === "embedding") {
+    return {
+      target,
+      embeddingBackend: config.embeddingBackend,
+      embeddingBaseUrl: config.embeddingBaseUrl,
+      embeddingModel: config.embeddingModel,
+      embeddingDimensions: config.embeddingDimensions,
+      ...(secrets.embedding ? { embeddingApiKey: secrets.embedding } : {}),
+    }
+  }
+  if (target === "rerank") {
+    return {
+      target,
+      rerankBackend: config.rerankBackend,
+      rerankBaseUrl: config.rerankBaseUrl,
+      rerankModel: config.rerankModel,
+      ...(secrets.rerank ? { rerankApiKey: secrets.rerank } : {}),
+    }
+  }
   return {
     target,
-    backend: config.backend,
-    qdrantUrl: config.qdrantUrl,
-    qdrantCollection: config.qdrantCollection,
-    ...(secrets.qdrant ? { qdrantApiKey: secrets.qdrant } : {}),
-    embeddingBackend: config.embeddingBackend,
-    embeddingBaseUrl: config.embeddingBaseUrl,
-    embeddingModel: config.embeddingModel,
-    embeddingDimensions: config.embeddingDimensions,
-    ...(secrets.embedding ? { embeddingApiKey: secrets.embedding } : {}),
-    rerankBackend: config.rerankBackend,
-    rerankProtocol: config.rerankProtocol,
-    rerankBaseUrl: config.rerankBaseUrl,
-    rerankModel: config.rerankModel,
-    ...(secrets.rerank ? { rerankApiKey: secrets.rerank } : {}),
     classifierBackend: config.classifierBackend,
     classifierBaseUrl: config.classifierBaseUrl,
     classifierModel: config.classifierModel,

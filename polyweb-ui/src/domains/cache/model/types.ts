@@ -3,33 +3,44 @@
  * hit-rate telemetry, Qdrant/model infrastructure config, and SystemOne classification.
  */
 
-export type CacheHitTier =
-  | "exact"
-  | "semantic"
-  | "bm25"
-  | "hybrid"
-  | "url"
-  | "stale_while_revalidate"
-  | "miss"
-  | "bypass"
+export const CACHE_HIT_TIERS = [
+  "exact",
+  "semantic",
+  "bm25",
+  "hybrid",
+  "url",
+  "miss",
+  "bypass",
+] as const
+export type CacheHitTier = (typeof CACHE_HIT_TIERS)[number]
 
-export type CacheVolatilityTier = "realtime" | "dynamic" | "semi_static" | "evergreen"
+export const CACHE_VOLATILITY_TIERS = [
+  "realtime",
+  "dynamic",
+  "semi_static",
+  "evergreen",
+] as const
+export type CacheVolatilityTier = (typeof CACHE_VOLATILITY_TIERS)[number]
 
 export type CacheScope = "project" | "project_private_write" | "account"
 
-export type CacheBackendKind = "sqlite" | "qdrant"
+export const CACHE_BACKENDS = ["sqlite", "qdrant"] as const
+export type CacheBackendKind = (typeof CACHE_BACKENDS)[number]
 
-export type CacheRetrievalMode = "exact_only" | "bm25" | "dense" | "hybrid"
+export const CACHE_RETRIEVAL_MODES = ["exact_only", "bm25", "dense", "hybrid"] as const
+export type CacheRetrievalMode = (typeof CACHE_RETRIEVAL_MODES)[number]
 
-export type EmbeddingBackendKind = "none" | "openai_compat" | "tei" | "fastembed"
+export const EMBEDDING_BACKENDS = ["none", "openai_compat", "tei", "fastembed"] as const
+export type EmbeddingBackendKind = (typeof EMBEDDING_BACKENDS)[number]
 
-export type RerankBackendKind = "none" | "http" | "local"
+export const RERANK_BACKENDS = ["none", "tei", "cohere_v2"] as const
+export type RerankBackendKind = (typeof RERANK_BACKENDS)[number]
 
-export type RerankProtocolKind = "tei" | "cohere_v2" | "openai_compat"
+export const CLASSIFIER_BACKENDS = ["heuristic", "systemone_mock", "systemone_http"] as const
+export type ClassifierBackendKind = (typeof CLASSIFIER_BACKENDS)[number]
 
-export type ClassifierBackendKind = "heuristic" | "systemone_mock" | "systemone_http"
-
-export type CacheTestTarget = "embedding" | "rerank" | "vector_store" | "classifier"
+export const CACHE_TEST_TARGETS = ["embedding", "rerank", "vector_store", "classifier"] as const
+export type CacheTestTarget = (typeof CACHE_TEST_TARGETS)[number]
 
 export interface ItemCacheInfo {
   cached: boolean
@@ -78,7 +89,7 @@ export interface CacheTimeBucket {
   urlHits: number
   misses: number
   bypasses: number
-  estimatedSavingsUsd: number
+  savingsUsd: number
 }
 
 export interface HotQueryStat {
@@ -87,7 +98,8 @@ export interface HotQueryStat {
   provider: string
   category: CacheVolatilityTier
   hitCount: number
-  ageSeconds: number
+  lastAccessedAt: string
+  estimatedSavingsUsd: number
   pinned: boolean
 }
 
@@ -157,25 +169,19 @@ export interface CacheCleanupResult {
 export interface SystemCacheConfig {
   backend: CacheBackendKind
   qdrantUrl: string | null
-  qdrantGrpcPort: number
-  qdrantPreferGrpc: boolean
   qdrantCollection: string
-  qdrantCredentialId: string | null
   retrievalMode: CacheRetrievalMode
   embeddingBackend: EmbeddingBackendKind
   embeddingBaseUrl: string | null
   embeddingModel: string | null
   embeddingDimensions: number
-  embeddingCredentialId: string | null
   rerankBackend: RerankBackendKind
-  rerankProtocol: RerankProtocolKind
   rerankBaseUrl: string | null
   rerankModel: string | null
-  rerankCredentialId: string | null
   classifierBackend: ClassifierBackendKind
   classifierBaseUrl: string | null
   classifierModel: string | null
-  classifierCredentialId: string | null
+  vaultRevision: number
   lookupTimeoutMs: number
   maxCacheBytes: number
   maxEntries: number
@@ -222,7 +228,6 @@ export interface CacheConnectionTestRequest {
   embeddingDimensions?: number
   embeddingApiKey?: string
   rerankBackend?: RerankBackendKind
-  rerankProtocol?: RerankProtocolKind
   rerankBaseUrl?: string | null
   rerankModel?: string | null
   rerankApiKey?: string
@@ -247,7 +252,6 @@ export interface ClassificationResult {
   category: CacheVolatilityTier
   subCategory: string
   recommendedTtlSeconds: number
-  staleAfterSeconds: number
   confidence: number
   source: ClassifierBackendKind
   reason: string

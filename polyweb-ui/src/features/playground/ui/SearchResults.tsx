@@ -1,11 +1,8 @@
 import { useState } from "react"
 import type { ReactNode } from "react"
 import {
-  cacheTierBadgeClass,
-  cacheTierTone,
+  CacheTierBadge,
   formatCacheAge,
-  formatCacheTierDetail,
-  formatCacheTierLabel,
   formatUsdSavings,
   isCacheHitTier,
 } from "@/domains/cache"
@@ -18,7 +15,6 @@ import { formatLatency } from "@/shared/lib/formatTime"
 import { Button } from "@/shared/ui/button"
 import { InspectorSplitPane } from "@/shared/ui/InspectorSplitPane"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
-import { Tag } from "@/shared/ui/Tag"
 import type { RenderTraceDetails } from "../model/traceDetailsSlot"
 import type { PlaygroundController } from "../model/usePlaygroundController"
 import { usageTelemetry } from "../model/usageTelemetry"
@@ -55,14 +51,16 @@ function cacheBadgeValue(cache: ResponseCacheInfo): ReactNode {
   const isHit = cache.cached || isCacheHitTier(cache.tier)
   const mixed = cache.cachedItemCount > 0 && cache.liveItemCount > 0
   const total = cache.cachedItemCount + cache.liveItemCount
-  const label = isHit ? `${formatCacheTierLabel(cache.tier)} cache` : formatCacheTierLabel(cache.tier)
   const sim = cache.similarity !== undefined ? ` · ${Math.round(cache.similarity * 100)}%` : ""
-  const tip = cache.bypassReason ?? cache.matchedQuery ?? formatCacheTierDetail(cache.tier)
+  const tip = cache.bypassReason ?? cache.matchedQuery
   return (
     <span className="inline-flex items-center gap-1.5">
-      <Tag tone={cacheTierTone(cache.tier)} title={tip} className={cacheTierBadgeClass(cache.tier)}>
-        {label}{sim}
-      </Tag>
+      <CacheTierBadge
+        tier={cache.tier}
+        withCacheWord={isHit}
+        suffix={sim}
+        {...(tip !== undefined ? { title: tip } : {})}
+      />
       {mixed && (
         <span className="text-[12px] text-[var(--muted)]">
           {cache.cachedItemCount}/{total} cached

@@ -17,6 +17,7 @@ import {
 
 afterEach(() => vi.unstubAllGlobals())
 
+/** Matches exact Pydantic JSON serialization (including Decimal-as-string & exact keys). */
 const SAMPLE_METRICS_WIRE = {
   window_hours: 24,
   total_lookups: 120,
@@ -26,7 +27,7 @@ const SAMPLE_METRICS_WIRE = {
   hit_rate: 0.6,
   hits_by_tier: { exact: 40, hybrid: 22, url: 10 },
   bypasses_by_reason: { realtime_query: 8 },
-  estimated_savings_usd: 0.36,
+  estimated_savings_usd: "0.3600",
   quota_calls_avoided: 72,
   avg_hit_latency_ms: 4.5,
   avg_miss_latency_ms: 420.0,
@@ -60,16 +61,18 @@ const SAMPLE_METRICS_WIRE = {
       url_hits: 3,
       misses: 8,
       bypasses: 1,
-      estimated_savings_usd: 0.1,
+      savings_usd: "0.1050",
     },
   ],
   hot_queries: [
     {
-      label: "python asyncio gather",
-      kind: "search",
+      query_preview: "python asyncio gather",
+      operation: "search",
       provider: "tavily",
       category: "evergreen",
       hit_count: 14,
+      last_accessed_at: "2026-12-10T01:55:00Z",
+      estimated_savings_usd: "0.0700",
       pinned: true,
     },
   ],
@@ -84,25 +87,19 @@ const SAMPLE_SYSTEM_CONFIG_WIRE = {
   config: {
     backend: "qdrant",
     qdrant_url: "http://qdrant:6333",
-    qdrant_grpc_port: 6334,
-    qdrant_prefer_grpc: true,
     qdrant_collection: "polyweb_semantic_cache",
-    qdrant_credential_id: "cache.qdrant.api_key",
     retrieval_mode: "hybrid",
     embedding_backend: "tei",
     embedding_base_url: "http://tei-embedder:8080",
     embedding_model: "jinaai/jina-embeddings-v2-small-en",
     embedding_dimensions: 512,
-    embedding_credential_id: null,
-    rerank_backend: "http",
-    rerank_protocol: "tei",
+    rerank_backend: "tei",
     rerank_base_url: "http://tei-reranker:8080",
     rerank_model: "cross-encoder/ms-marco-MiniLM-L6-v2",
-    rerank_credential_id: null,
     classifier_backend: "systemone_mock",
     classifier_base_url: null,
     classifier_model: null,
-    classifier_credential_id: null,
+    vault_revision: 1,
     lookup_timeout_ms: 500,
     max_cache_bytes: 536870912,
     max_entries: 50000,
@@ -119,20 +116,33 @@ const SAMPLE_SYSTEM_CONFIG_WIRE = {
 }
 
 describe("cacheApi decoders and requests", () => {
-  it("decodes metrics and system config wire payloads cleanly", () => {
+  it("decodes Pydantic wire payloads including Decimal strings, savings_usd, and HotQueryStat", () => {
     const metrics = decodeCacheMetrics(SAMPLE_METRICS_WIRE)
     expect(metrics.totalHits).toBe(72)
     expect(metrics.hitRate).toBe(0.6)
+    expect(metrics.estimatedSavingsUsd).toBeCloseTo(0.36)
     expect(metrics.headHitShare).toBe(0.72)
     expect(metrics.categories[0]?.pinnedEntries).toBe(2)
     expect(metrics.timeline[0]?.hybridHits).toBe(4)
+    expect(metrics.timeline[0]?.savingsUsd).toBeCloseTo(0.105)
     expect(metrics.hotQueries[0]?.queryPreview).toBe("python asyncio gather")
+    expect(metrics.hotQueries[0]?.lastAccessedAt).toBe("2026-12-10T01:55:00Z")
+    expect(metrics.hotQueries[0]?.estimatedSavingsUsd).toBeCloseTo(0.07)
     expect(metrics.hotQueries[0]?.pinned).toBe(true)
 
     const cfg = decodeSystemConfigResponse(SAMPLE_SYSTEM_CONFIG_WIRE)
     expect(cfg.revision).toBe(3)
     expect(cfg.config.backend).toBe("qdrant")
+    expect(cfg.config.rerankBackend).toBe("tei")
+    expect(cfg.config.vaultRevision).toBe(1)
     expect(cfg.secrets.qdrantConfigured).toBe(true)
+  })
+
+  it("throws cleanly on null or malformed payloads instead of fabricating defaults", () => {
+    expect(() => decodeCacheMetrics(null)).toThrow(/cache metrics/i)
+    expect(() => decodeCacheMetrics({})).toThrow(/cache metrics/i)
+    expect(() => decodeSystemConfigResponse(null)).toThrow(/system cache config/i)
+    expect(() => decodeSystemConfigResponse({ revision: 1 })).toThrow(/system cache config/i)
   })
 
   it("calls project metrics, cleanup, purge, entry list/pin/delete endpoints", async () => {
@@ -198,7 +208,7 @@ describe("cacheApi decoders and requests", () => {
     expect(stub.requests[5]?.url).toBe("/api/v1/projects/proj-1/cache?category=dynamic")
   })
 
-  it("calls system cache config, update, connection test, and SystemOne classify", async () => {
+  it("sends target-scoped connection test payloads and handles config update & SystemOne", async () => {
     const stub = installFetchStub((req) => {
       if (req.url === "/api/v1/system/cache/config") return ok(SAMPLE_SYSTEM_CONFIG_WIRE)
       if (req.url === "/api/v1/system/cache/test-connection") {
@@ -217,7 +227,6 @@ describe("cacheApi decoders and requests", () => {
         category: "realtime",
         sub_category: "financial_price",
         recommended_ttl_seconds: 0,
-        stale_after_seconds: 0,
         confidence: 0.96,
         source: "systemone_mock",
         reason: "Live market quote",
@@ -241,9 +250,16 @@ describe("cacheApi decoders and requests", () => {
       embeddingBackend: "tei",
       embeddingBaseUrl: "http://tei:8080",
       embeddingDimensions: 512,
+      qdrantApiKey: "should-never-be-sent",
     })
     expect(probe.ok).toBe(true)
     expect(probe.detectedDimensions).toBe(512)
+    expect(stub.requests[2]?.body).toEqual({
+      target: "embedding",
+      embedding_backend: "tei",
+      embedding_base_url: "http://tei:8080",
+      embedding_dimensions: 512,
+    })
 
     const cls = await classifyQuerySystemOne("AAPL stock price", "systemone_mock")
     expect(cls.category).toBe("realtime")

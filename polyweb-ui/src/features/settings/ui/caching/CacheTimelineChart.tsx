@@ -135,7 +135,7 @@ export function CacheTimelineChart({
         </div>
       </div>
 
-      {timeline.length === 0 ? (
+      {timeline.length === 0 || rawMax === 0 ? (
         <div className="flex min-h-[152px] flex-1 items-center justify-center rounded border border-dashed border-[var(--border-subtle)] text-[12px] text-[var(--muted)]">
           No cache lookups recorded in this window yet
         </div>

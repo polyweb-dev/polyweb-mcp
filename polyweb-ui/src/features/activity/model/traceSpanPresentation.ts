@@ -13,7 +13,6 @@ export function traceSpanLabel(stage: TraceStage): string {
 }
 
 const EVENT_LABELS: Readonly<Record<string, string>> = {
-  "polyweb.cache.lookup": "Cache lookup",
   "polyweb.provider.request": "Provider request",
   "polyweb.provider.response": "Provider response",
   "polyweb.request": "Request",

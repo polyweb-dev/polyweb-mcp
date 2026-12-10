@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   categoryLabel,
   categoryTone,
@@ -26,18 +26,29 @@ export function SystemOneTester({ backend }: { backend: ClassifierBackendKind })
   const [testing, setTesting] = useState(false)
   const [result, setResult] = useState<ClassificationResult | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+  const seqRef = useRef(0)
+
+  useEffect(() => () => abortRef.current?.abort(), [])
 
   const runClassify = async (input: string) => {
     const trimmed = input.trim()
     if (!trimmed) return
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    const seq = ++seqRef.current
     setTesting(true)
     setError(null)
     try {
-      setResult(await classifyQuerySystemOne(trimmed, backend))
+      const next = await classifyQuerySystemOne(trimmed, backend, controller.signal)
+      if (seqRef.current === seq) setResult(next)
     } catch {
-      setError("Classification probe failed. Check the classifier configuration.")
+      if (seqRef.current === seq && !controller.signal.aborted) {
+        setError("Classification probe failed. Check the classifier configuration.")
+      }
     } finally {
-      setTesting(false)
+      if (seqRef.current === seq) setTesting(false)
     }
   }
 

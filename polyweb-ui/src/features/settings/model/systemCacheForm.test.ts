@@ -4,31 +4,26 @@ import {
   buildConnectionTestRequest,
   buildSystemConfigUpdate,
   EMPTY_SECRET_DRAFTS,
+  isValidQdrantCollection,
   willResetVectorNamespace,
 } from "./systemCacheForm"
 
 const BASE_CONFIG: SystemCacheConfig = {
   backend: "qdrant",
   qdrantUrl: "http://qdrant:6333",
-  qdrantGrpcPort: 6334,
-  qdrantPreferGrpc: true,
   qdrantCollection: "polyweb_semantic_cache",
-  qdrantCredentialId: null,
   retrievalMode: "hybrid",
   embeddingBackend: "tei",
   embeddingBaseUrl: "http://tei:8080",
   embeddingModel: "jina-v2-small",
   embeddingDimensions: 512,
-  embeddingCredentialId: null,
-  rerankBackend: "http",
-  rerankProtocol: "tei",
+  rerankBackend: "tei",
   rerankBaseUrl: "http://rerank:8080",
   rerankModel: "ms-marco",
-  rerankCredentialId: null,
   classifierBackend: "systemone_mock",
   classifierBaseUrl: null,
   classifierModel: null,
-  classifierCredentialId: null,
+  vaultRevision: 1,
   lookupTimeoutMs: 500,
   maxCacheBytes: 536870912,
   maxEntries: 50000,
@@ -36,6 +31,13 @@ const BASE_CONFIG: SystemCacheConfig = {
 }
 
 describe("systemCacheForm helpers", () => {
+  it("validates Qdrant collection names against backend regex", () => {
+    expect(isValidQdrantCollection("polyweb_semantic_cache")).toBe(true)
+    expect(isValidQdrantCollection("")).toBe(false)
+    expect(isValidQdrantCollection("../evil")).toBe(false)
+    expect(isValidQdrantCollection("bad?query=1")).toBe(false)
+  })
+
   it("detects embedding fingerprint changes that reset the vector namespace", () => {
     expect(willResetVectorNamespace(BASE_CONFIG, { ...BASE_CONFIG })).toBe(false)
     expect(
@@ -52,14 +54,26 @@ describe("systemCacheForm helpers", () => {
     ).toBe(false)
   })
 
-  it("builds connection probe and update payloads with optional vault keys", () => {
-    const probe = buildConnectionTestRequest("vector_store", BASE_CONFIG, {
+  it("scopes connection probe payloads strictly to the probed target", () => {
+    const allDraftSecrets = {
       ...EMPTY_SECRET_DRAFTS,
       qdrant: "q-key",
+      embedding: "emb-key",
+      rerank: "rr-key",
+      classifier: "clf-key",
+    }
+    const embedProbe = buildConnectionTestRequest("embedding", BASE_CONFIG, allDraftSecrets)
+    expect(embedProbe).toEqual({
+      target: "embedding",
+      embeddingBackend: "tei",
+      embeddingBaseUrl: "http://tei:8080",
+      embeddingModel: "jina-v2-small",
+      embeddingDimensions: 512,
+      embeddingApiKey: "emb-key",
     })
-    expect(probe.target).toBe("vector_store")
-    expect(probe.qdrantApiKey).toBe("q-key")
-    expect(probe.embeddingApiKey).toBeUndefined()
+    expect(embedProbe.qdrantApiKey).toBeUndefined()
+    expect(embedProbe.rerankApiKey).toBeUndefined()
+    expect(embedProbe.classifierApiKey).toBeUndefined()
 
     const current: CacheSystemConfigResponse = {
       revision: 7,

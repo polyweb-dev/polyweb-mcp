@@ -5,42 +5,35 @@ import type {
 } from "@/domains/cache"
 import { Button } from "@/shared/ui/button"
 import { Field } from "@/shared/ui/Field"
-import { NumericField } from "@/shared/ui/NumericField"
 import { Select } from "@/shared/ui/select"
 import { TextField } from "@/shared/ui/TextField"
-import { CLASSIFIER_BACKEND_OPTIONS } from "../../model/systemCacheForm"
+import {
+  BYTES_PER_MIB,
+  CLASSIFIER_BACKEND_OPTIONS,
+  INFRA_BOUNDS,
+} from "../../model/systemCacheForm"
 import type { SecretDrafts } from "../../model/systemCacheForm"
+import { NumberSettingControl } from "../NumberSettingControl"
 import { SystemCacheSecretSlot } from "./SystemCacheSecretSlot"
 import { SystemCacheTestBadge } from "./SystemCacheTestBadge"
 import { SystemOneTester } from "./SystemOneTester"
 
-const BYTES_PER_MIB = 1024 * 1024
-
-export interface SystemClassifierCardProps {
+export interface SystemCacheClassifierAndBudgetsCardProps {
   config: SystemCacheConfig
   secrets: SecretDrafts
+  formKey: string
   classifierConfigured: boolean
   editable: boolean
   testingClassifier: boolean
   classifierProbe?: CacheConnectionTestResult
   onPatch: (patch: Partial<SystemCacheConfig>) => void
   onSecretPatch: (patch: Partial<SecretDrafts>) => void
+  onFieldValidity: (fieldId: string, valid: boolean) => void
   onTestClassifier: () => void
 }
 
-function positiveIntPatch(
-  raw: string,
-  apply: (value: number) => void
-) {
-  const n = Number.parseInt(raw, 10)
-  if (Number.isFinite(n) && n > 0) apply(n)
-}
-
-function capacityBudgetsCard(
-  config: SystemCacheConfig,
-  editable: boolean,
-  onPatch: (patch: Partial<SystemCacheConfig>) => void
-) {
+function capacityBudgetsCard(props: SystemCacheClassifierAndBudgetsCardProps) {
+  const { config, formKey, editable, onPatch, onFieldValidity } = props
   const maxCacheMb = Math.max(1, Math.round(config.maxCacheBytes / BYTES_PER_MIB))
   return (
     <div className="fs-panel space-y-4 p-4">
@@ -53,44 +46,54 @@ function capacityBudgetsCard(
         </p>
       </div>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <NumericField
-          id="cache-max-mb"
-          label="Max cache size (MB)"
-          min={16}
-          step={16}
-          disabled={!editable}
-          value={String(maxCacheMb)}
-          onChange={(v) => positiveIntPatch(v, (mb) => onPatch({ maxCacheBytes: mb * BYTES_PER_MIB }))}
-        />
-        <NumericField
-          id="cache-max-entries"
-          label="Max cached entries"
-          min={100}
-          step={1000}
-          disabled={!editable}
-          value={String(config.maxEntries)}
-          onChange={(v) => positiveIntPatch(v, (maxEntries) => onPatch({ maxEntries }))}
-        />
-        <NumericField
-          id="cache-lookup-timeout"
-          label="Lookup timeout (ms)"
-          min={25}
-          step={25}
-          disabled={!editable}
-          value={String(config.lookupTimeoutMs)}
-          onChange={(v) => positiveIntPatch(v, (lookupTimeoutMs) => onPatch({ lookupTimeoutMs }))}
-        />
-        <NumericField
-          id="cache-cleanup-interval"
-          label="Cleanup interval (sec)"
-          min={30}
-          step={30}
-          disabled={!editable}
-          value={String(config.cleanupIntervalSeconds)}
-          onChange={(v) =>
-            positiveIntPatch(v, (cleanupIntervalSeconds) => onPatch({ cleanupIntervalSeconds }))
-          }
-        />
+        <Field id="cache-max-mb" label="Max cache size (MiB)">
+          <NumberSettingControl
+            key={`maxMb:${formKey}`}
+            id="cache-max-mb"
+            label="Max cache size (MiB)"
+            value={maxCacheMb}
+            bounds={INFRA_BOUNDS.maxCacheMb}
+            disabled={!editable}
+            onChange={(mb) => onPatch({ maxCacheBytes: mb * BYTES_PER_MIB })}
+            onValidity={(valid) => onFieldValidity("maxCacheBytes", valid)}
+          />
+        </Field>
+        <Field id="cache-max-entries" label="Max cached entries">
+          <NumberSettingControl
+            key={`maxEntries:${formKey}`}
+            id="cache-max-entries"
+            label="Max cached entries"
+            value={config.maxEntries}
+            bounds={INFRA_BOUNDS.maxEntries}
+            disabled={!editable}
+            onChange={(maxEntries) => onPatch({ maxEntries })}
+            onValidity={(valid) => onFieldValidity("maxEntries", valid)}
+          />
+        </Field>
+        <Field id="cache-lookup-timeout" label="Lookup timeout (ms)">
+          <NumberSettingControl
+            key={`timeout:${formKey}`}
+            id="cache-lookup-timeout"
+            label="Lookup timeout (ms)"
+            value={config.lookupTimeoutMs}
+            bounds={INFRA_BOUNDS.lookupTimeoutMs}
+            disabled={!editable}
+            onChange={(lookupTimeoutMs) => onPatch({ lookupTimeoutMs })}
+            onValidity={(valid) => onFieldValidity("lookupTimeoutMs", valid)}
+          />
+        </Field>
+        <Field id="cache-cleanup-interval" label="Cleanup interval (sec)">
+          <NumberSettingControl
+            key={`cleanup:${formKey}`}
+            id="cache-cleanup-interval"
+            label="Cleanup interval (sec)"
+            value={config.cleanupIntervalSeconds}
+            bounds={INFRA_BOUNDS.cleanupIntervalSeconds}
+            disabled={!editable}
+            onChange={(cleanupIntervalSeconds) => onPatch({ cleanupIntervalSeconds })}
+            onValidity={(valid) => onFieldValidity("cleanupIntervalSeconds", valid)}
+          />
+        </Field>
       </div>
     </div>
   )
@@ -98,19 +101,22 @@ function capacityBudgetsCard(
 
 /**
  * Volatility classifier (SystemOne mock / HTTP endpoint / heuristic) + capacity
- * and latency budget controls.
+ * and latency budget controls using validated NumberSettingControl inputs.
  */
-export function SystemClassifierCard({
-  config,
-  secrets,
-  classifierConfigured,
-  editable,
-  testingClassifier,
-  classifierProbe,
-  onPatch,
-  onSecretPatch,
-  onTestClassifier,
-}: SystemClassifierCardProps) {
+export function SystemCacheClassifierAndBudgetsCard(
+  props: SystemCacheClassifierAndBudgetsCardProps
+) {
+  const {
+    config,
+    secrets,
+    classifierConfigured,
+    editable,
+    testingClassifier,
+    classifierProbe,
+    onPatch,
+    onSecretPatch,
+    onTestClassifier,
+  } = props
   const showHttp = config.classifierBackend === "systemone_http"
 
   return (
@@ -186,7 +192,7 @@ export function SystemClassifierCard({
         <SystemOneTester backend={config.classifierBackend} />
       </div>
 
-      {capacityBudgetsCard(config, editable, onPatch)}
+      {capacityBudgetsCard(props)}
     </div>
   )
 }

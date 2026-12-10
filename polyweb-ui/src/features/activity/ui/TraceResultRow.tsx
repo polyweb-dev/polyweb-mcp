@@ -90,7 +90,7 @@ export function TraceResultRow({
               )}
               {view.cache !== undefined && (
                 <Tag tone={view.cache.tone} title={view.cache.title} className="tnum">
-                  {view.cache.ageLabel ? `${view.cache.label} · ${view.cache.ageLabel}` : view.cache.label}
+                  {view.cache.label}
                 </Tag>
               )}
             </span>
