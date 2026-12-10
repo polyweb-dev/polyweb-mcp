@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import cast
+from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
@@ -13,8 +14,18 @@ from polyweb.models.cache import (
     EmbeddingBackendKind,
     RerankBackendKind,
 )
-from polyweb.models.cache_admin import CacheConnectionTestRequest, CacheTestTarget
-from polyweb.models.settings import SystemCacheDefaults
+from polyweb.models.cache_admin import (
+    CacheConnectionTestRequest,
+    CacheSystemConfigUpdate,
+    CacheTestTarget,
+)
+from polyweb.models.settings import (
+    SystemCacheDefaults,
+    SystemSettingsDocument,
+    SystemSettingsUpdate,
+)
+from polyweb.models.users import UserPrincipal
+from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services import cache_admin
 from polyweb.services.cache_semantic import vault_slot_name
 from polyweb.services.cache_service import CacheService
@@ -224,3 +235,79 @@ async def test_probe_classifier_and_qdrant_missing_url() -> None:
         None,
     )
     assert ok_q is False and "Qdrant URL" in msg_q
+
+
+@pytest.mark.asyncio
+async def test_update_system_cache_config_fallback_store_rotates_and_clears_slots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    doc = SystemSettingsDocument(
+        revision=1,
+        cache=SystemCacheDefaults(
+            embedding_backend=EmbeddingBackendKind.TEI,
+            embedding_model="bge-small",
+            embedding_dimensions=384,
+            vault_revision=0,
+        ),
+    )
+
+    class _FakeSettingsService:
+        def __init__(self, _repo: object) -> None:
+            self._doc = doc
+
+        async def get_system_settings(self, _principal: UserPrincipal) -> SystemSettingsDocument:
+            return self._doc
+
+        async def update_system_settings(
+            self,
+            _principal: UserPrincipal,
+            update: SystemSettingsUpdate,
+            *,
+            bump_cache_vault_revision: bool = False,
+            before_commit: object = None,
+        ) -> SystemSettingsDocument:
+            del before_commit
+            assert update.cache is not None
+            next_vault_rev = self._doc.cache.vault_revision + (
+                1 if bump_cache_vault_revision else 0
+            )
+            self._doc = self._doc.model_copy(
+                update={
+                    "revision": self._doc.revision + 1,
+                    "cache": update.cache.model_copy(update={"vault_revision": next_vault_rev}),
+                }
+            )
+            return self._doc
+
+    monkeypatch.setattr(cache_admin, "SettingsService", _FakeSettingsService)
+    principal = UserPrincipal(
+        id=uuid4(),
+        email="admin@example.com",
+        session_id=uuid4(),
+        is_active=True,
+        is_verified=True,
+    )
+    store = _FakeSecretStore({vault_slot_name("qdrant", 0): "existing-qdrant-key"})
+    resp = await cache_admin.update_system_cache_config(
+        cast(SQLiteRepository, object()),
+        store,
+        principal,
+        CacheSystemConfigUpdate(
+            expected_revision=1,
+            config=SystemCacheDefaults(
+                embedding_backend=EmbeddingBackendKind.TEI,
+                embedding_model="bge-large",
+                embedding_dimensions=1024,
+            ),
+            embedding_api_key=SecretStr("new-embed-key"),
+            clear_rerank_api_key=True,
+        ),
+    )
+    assert resp.revision == 2
+    assert resp.config.vault_revision == 1
+    assert resp.namespace_reset_notice is True
+    assert resp.secrets.qdrant_configured is True
+    assert resp.secrets.embedding_configured is True
+    assert resp.secrets.rerank_configured is False
+    assert await store.get(vault_slot_name("qdrant", 1)) == "existing-qdrant-key"
+    assert await store.get(vault_slot_name("embedding", 1)) == "new-embed-key"

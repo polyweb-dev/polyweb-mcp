@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
@@ -180,6 +181,56 @@ async def get_system_cache_config(
     )
 
 
+def _has_secret_mutation(mutations: dict[str, tuple[str | None, bool]]) -> bool:
+    return any(new_val is not None or clear for new_val, clear in mutations.values())
+
+
+def _make_tx_vault_hook(
+    secret_store: AsyncSecretStore | None,
+    mutations: dict[str, tuple[str | None, bool]],
+) -> (
+    Callable[[AsyncSession, SystemSettingsDocument, SystemSettingsDocument | None], Awaitable[None]]
+    | None
+):
+    if not isinstance(secret_store, EncryptedDbSecretStore) or not _has_secret_mutation(mutations):
+        return None
+    db_store = secret_store
+
+    async def _before_commit(
+        session: AsyncSession,
+        saved_doc: SystemSettingsDocument,
+        prev_doc: SystemSettingsDocument | None,
+    ) -> None:
+        prev_rev = prev_doc.cache.vault_revision if prev_doc is not None else 0
+        await _apply_vault_mutations_in_session(
+            session,
+            db_store,
+            mutations,
+            prev_rev=prev_rev,
+            next_rev=saved_doc.cache.vault_revision,
+        )
+
+    return _before_commit
+
+
+async def _apply_vault_fallback_if_needed(
+    secret_store: AsyncSecretStore | None,
+    mutations: dict[str, tuple[str | None, bool]],
+    *,
+    prev_rev: int,
+    next_rev: int,
+) -> None:
+    if (
+        secret_store is None
+        or isinstance(secret_store, EncryptedDbSecretStore)
+        or not _has_secret_mutation(mutations)
+    ):
+        return
+    await _apply_vault_mutations_fallback(
+        secret_store, mutations, prev_rev=prev_rev, next_rev=next_rev
+    )
+
+
 async def update_system_cache_config(
     repository: SQLiteRepository,
     secret_store: AsyncSecretStore | None,
@@ -192,25 +243,7 @@ async def update_system_cache_config(
     current = await settings_svc.get_system_settings(principal)
     old_fp = _config_fingerprint(current.cache)
     mutations = _extract_secret_mutations(update)
-    any_secret_mutation = any(new_val is not None or clear for new_val, clear in mutations.values())
-    can_tx_vault = isinstance(secret_store, EncryptedDbSecretStore)
-    prev_vault_rev = current.cache.vault_revision
-
-    async def _before_commit(
-        session: AsyncSession,
-        saved_doc: SystemSettingsDocument,
-        prev_doc: SystemSettingsDocument | None,
-    ) -> None:
-        if not any_secret_mutation or not isinstance(secret_store, EncryptedDbSecretStore):
-            return
-        prev_rev = prev_doc.cache.vault_revision if prev_doc is not None else 0
-        await _apply_vault_mutations_in_session(
-            session,
-            secret_store,
-            mutations,
-            prev_rev=prev_rev,
-            next_rev=saved_doc.cache.vault_revision,
-        )
+    has_secrets = _has_secret_mutation(mutations)
 
     saved = await settings_svc.update_system_settings(
         principal,
@@ -222,23 +255,22 @@ async def update_system_cache_config(
             safety_limits=current.safety_limits,
             cache=update.config,
         ),
-        bump_cache_vault_revision=any_secret_mutation and secret_store is not None,
-        before_commit=_before_commit if (any_secret_mutation and can_tx_vault) else None,
+        bump_cache_vault_revision=has_secrets and secret_store is not None,
+        before_commit=_make_tx_vault_hook(secret_store, mutations),
     )
-    if any_secret_mutation and secret_store is not None and not can_tx_vault:
-        await _apply_vault_mutations_fallback(
-            secret_store,
-            mutations,
-            prev_rev=prev_vault_rev,
-            next_rev=saved.cache.vault_revision,
-        )
+    await _apply_vault_fallback_if_needed(
+        secret_store,
+        mutations,
+        prev_rev=current.cache.vault_revision,
+        next_rev=saved.cache.vault_revision,
+    )
     new_fp = _config_fingerprint(saved.cache)
     return CacheSystemConfigResponse(
         revision=saved.revision,
         config=saved.cache,
         embedding_fingerprint=new_fp,
         secrets=await _secret_slots_status(secret_store, vault_revision=saved.cache.vault_revision),
-        namespace_reset_notice=bool(old_fp and new_fp and old_fp != new_fp),
+        namespace_reset_notice=old_fp is not None and new_fp is not None and old_fp != new_fp,
     )
 
 
