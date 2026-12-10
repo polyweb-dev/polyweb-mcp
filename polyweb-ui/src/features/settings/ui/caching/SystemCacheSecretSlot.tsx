@@ -28,19 +28,23 @@ export function SystemCacheSecretSlot({
 }: SystemCacheSecretSlotProps) {
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[12px] text-[var(--muted)]">Vault credential</span>
-        {configured && !clear && <Tag tone="success">Stored in vault</Tag>}
-        {configured && clear && <Tag tone="warning">Will be cleared on save</Tag>}
+      <div className="relative">
+        <SecretInput
+          id={id}
+          label={label}
+          value={value}
+          disabled={disabled || clear}
+          placeholder={configured ? "Enter a new key to rotate…" : "Optional API key"}
+          onChange={onChange}
+        />
+        {configured && (
+          <div className="absolute right-0 top-0">
+            <Tag tone={clear ? "warning" : "success"}>
+              {clear ? "Will clear on save" : "Stored in vault"}
+            </Tag>
+          </div>
+        )}
       </div>
-      <SecretInput
-        id={id}
-        label={label}
-        value={value}
-        disabled={disabled || clear}
-        placeholder={configured ? "Enter a new key to rotate…" : "Optional API key"}
-        onChange={onChange}
-      />
       {configured && !disabled && (
         <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] text-[var(--muted)]">
           <input

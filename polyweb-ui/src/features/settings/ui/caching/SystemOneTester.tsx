@@ -4,6 +4,7 @@ import {
   categoryTone,
   classifyQuerySystemOne,
   formatDurationSeconds,
+  formatSubCategory,
 } from "@/domains/cache"
 import type { ClassificationResult, ClassifierBackendKind } from "@/domains/cache"
 import { Button } from "@/shared/ui/button"
@@ -42,11 +43,12 @@ export function SystemOneTester({ backend }: { backend: ClassifierBackendKind })
 
   return (
     <div className="space-y-3 rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] p-3.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[12px] font-medium text-[var(--text-strong)]">
+      <div className="space-y-1.5">
+        <span className="block text-[12px] font-medium text-[var(--text-strong)]">
           Test SystemOne query classification
         </span>
         <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] text-[var(--muted)]">Try:</span>
           {SAMPLE_QUERIES.map((sample) => (
             <button
               key={sample}
@@ -96,16 +98,18 @@ export function SystemOneTester({ backend }: { backend: ClassifierBackendKind })
       )}
 
       {result && (
-        <div className="flex flex-wrap items-center gap-3 rounded border border-[var(--hairline)] bg-[var(--elevated)] px-3 py-2 text-[12px]">
+        <div className="flex flex-wrap items-center gap-2.5 rounded border border-[var(--hairline)] bg-[var(--elevated)] px-3 py-2 text-[12px]">
           <Tag tone={categoryTone(result.category)}>{categoryLabel(result.category)}</Tag>
-          <span className="mono text-[var(--muted)]">{result.subCategory}</span>
+          <span className="font-medium text-[var(--text)]">
+            {formatSubCategory(result.subCategory)}
+          </span>
           <span className="tnum text-[var(--text-strong)]">
-            TTL {result.cacheable ? formatDurationSeconds(result.recommendedTtlSeconds) : "Bypass"}
+            · TTL {result.cacheable ? formatDurationSeconds(result.recommendedTtlSeconds) : "Bypass"}
           </span>
           <span className="tnum text-[var(--muted)]">
-            Confidence {Math.round(result.confidence * 100)}%
+            · Confidence {Math.round(result.confidence * 100)}%
           </span>
-          <span className="text-[var(--muted)]">{result.reason}</span>
+          <span className="text-[var(--muted)]">· {result.reason}</span>
         </div>
       )}
     </div>

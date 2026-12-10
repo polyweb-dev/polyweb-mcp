@@ -2,9 +2,11 @@ import type { ReactNode } from "react"
 import { cn } from "cn"
 import type { TraceDetail, TraceProviderAttempt } from "@/domains/activity"
 import {
+  cacheTierBadgeClass,
   cacheTierTone,
   categoryLabel,
   formatCacheAge,
+  formatCacheTierDetail,
   formatCacheTierLabel,
   formatUsdSavings,
   isCacheHitTier,
@@ -62,7 +64,14 @@ function providerCell(trace: TraceDetail, attempt: TraceProviderAttempt | null):
   const identity = providerIdentity(providerId)
   // The fanout group keeps its recorded label; it has no vendor identity.
   if (identity.id === "" || identity.id === AGGREGATED_PROVIDER) return <span>{label}</span>
-  return <ProviderBadge providerId={identity.id} name={identity.name} logoClassName="size-3.5" />
+  return (
+    <ProviderBadge
+      providerId={identity.id}
+      name={identity.name}
+      logoClassName="size-3.5"
+      className="whitespace-nowrap"
+    />
+  )
 }
 
 function parseSavingsUsd(raw: string | null | undefined): string | null {
@@ -78,10 +87,16 @@ function cacheSummaryNote(trace: TraceDetail, attempt: TraceProviderAttempt | nu
   const savings = parseSavingsUsd(trace.cacheSavingsUsd)
   return (
     <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--muted)] tnum">
-      <Tag tone={cacheTierTone(tier)}>Cached · {formatCacheTierLabel(tier)}</Tag>
-      {age && <span>Cached {age}</span>}
+      <Tag
+        tone={cacheTierTone(tier)}
+        title={formatCacheTierDetail(tier)}
+        className={cacheTierBadgeClass(tier)}
+      >
+        {formatCacheTierLabel(tier)} cache
+      </Tag>
+      {age && <span>{age}</span>}
       {trace.cacheCategory && <span>· {categoryLabel(trace.cacheCategory)}</span>}
-      {savings && <span className="text-[var(--status-healthy)]">· Saved {savings}</span>}
+      {savings && <span className="text-[var(--accent-seafoam)]">· Saved {savings}</span>}
     </div>
   )
 }

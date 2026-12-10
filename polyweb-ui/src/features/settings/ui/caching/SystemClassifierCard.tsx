@@ -46,16 +46,16 @@ function capacityBudgetsCard(
     <div className="fs-panel space-y-4 p-4">
       <div className="border-b border-[var(--hairline)] pb-3">
         <h4 className="text-[13px] font-medium text-[var(--text-strong)]">
-          Capacity, eviction, and latency budgets
+          Capacity, eviction, and timeout budgets
         </h4>
         <p className="text-[12px] text-[var(--muted)]">
-          Hard storage ceilings and fail-open lookup timeouts protecting the 30 ms pass-through budget.
+          Hard storage ceilings and fail-open lookup timeout (exact/URL pass-through stays under 30 ms while tolerating remote model calls).
         </p>
       </div>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <NumericField
           id="cache-max-mb"
-          label="Max cache size (MiB)"
+          label="Max cache size (MB)"
           min={16}
           step={16}
           disabled={!editable}

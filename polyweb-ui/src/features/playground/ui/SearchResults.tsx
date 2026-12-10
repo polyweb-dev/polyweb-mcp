@@ -1,8 +1,10 @@
 import { useState } from "react"
 import type { ReactNode } from "react"
 import {
+  cacheTierBadgeClass,
   cacheTierTone,
   formatCacheAge,
+  formatCacheTierDetail,
   formatCacheTierLabel,
   formatUsdSavings,
   isCacheHitTier,
@@ -53,11 +55,12 @@ function cacheBadgeValue(cache: ResponseCacheInfo): ReactNode {
   const isHit = cache.cached || isCacheHitTier(cache.tier)
   const mixed = cache.cachedItemCount > 0 && cache.liveItemCount > 0
   const total = cache.cachedItemCount + cache.liveItemCount
-  const label = isHit ? `Cached · ${formatCacheTierLabel(cache.tier)}` : formatCacheTierLabel(cache.tier)
+  const label = isHit ? `${formatCacheTierLabel(cache.tier)} cache` : formatCacheTierLabel(cache.tier)
   const sim = cache.similarity !== undefined ? ` · ${Math.round(cache.similarity * 100)}%` : ""
+  const tip = cache.bypassReason ?? cache.matchedQuery ?? formatCacheTierDetail(cache.tier)
   return (
     <span className="inline-flex items-center gap-1.5">
-      <Tag tone={cacheTierTone(cache.tier)} title={cache.bypassReason ?? cache.matchedQuery}>
+      <Tag tone={cacheTierTone(cache.tier)} title={tip} className={cacheTierBadgeClass(cache.tier)}>
         {label}{sim}
       </Tag>
       {mixed && (
@@ -75,9 +78,16 @@ function cacheTelemetry(cache: ResponseCacheInfo | undefined): ReactNode {
   const showSavings = cache.cached && (cache.estimatedSavingsUsd ?? 0) > 0
   return (
     <>
-      {telemetryItem("Cache", cacheBadgeValue(cache))}
-      {showAge && telemetryItem("Cached", formatCacheAge(cache.ageSeconds, cache.cachedAt))}
-      {showSavings && telemetryItem("Saved", formatUsdSavings(cache.estimatedSavingsUsd))}
+      {telemetryItem("Source", cacheBadgeValue(cache))}
+      {showAge && telemetryItem("Age", formatCacheAge(cache.ageSeconds, cache.cachedAt))}
+      {showSavings && (
+        telemetryItem(
+          "Saved",
+          <span className="text-[var(--accent-seafoam)]">
+            {formatUsdSavings(cache.estimatedSavingsUsd)}
+          </span>
+        )
+      )}
     </>
   )
 }
@@ -114,7 +124,7 @@ export function SearchResults({ controller, result: activeSearch, renderTraceDet
         <div className="flex flex-wrap items-center gap-6 sm:gap-8 tnum">
           {telemetryItem("Latency", formatLatency(activeSearch.executionTimeMs))}
           {telemetryItem(usage.label, usage.value)}
-          {telemetryItem("Resolved by", resolvedBy(activeSearch))}
+          {telemetryItem(activeSearch.cache?.cached ? "Originally from" : "Resolved by", resolvedBy(activeSearch))}
           {cacheTelemetry(activeSearch.cache)}
         </div>
 
@@ -152,6 +162,11 @@ export function SearchResults({ controller, result: activeSearch, renderTraceDet
                   isFetching={isFetching}
                   canFetch={canFetch}
                   showAttribution={showAttribution}
+                  mixedSources={Boolean(
+                    activeSearch.cache &&
+                      activeSearch.cache.cachedItemCount > 0 &&
+                      activeSearch.cache.liveItemCount > 0
+                  )}
                   onSelect={setSelectedResultForPreview}
                   onFetch={(selected) => void handleFetchResult(selected)}
                 />

@@ -233,7 +233,7 @@ describe("ProjectSettingsPage Caching tab", () => {
     expect(await screen.findByText("Qdrant healthy (1 collection)")).toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: "Classify" }))
-    expect(await screen.findByText("Technical reference query")).toBeInTheDocument()
+    expect(await screen.findByText(/Technical reference query/)).toBeInTheDocument()
   })
 
   it("shows namespace-reset warning and saves updated system cache infrastructure", async () => {

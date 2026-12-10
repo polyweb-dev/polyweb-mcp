@@ -91,8 +91,8 @@ function decodeTimeBucket(raw: unknown): CacheTimeBucket {
 function decodeHotQuery(raw: unknown): HotQueryStat {
   const row = (raw ?? {}) as Wire
   return {
-    queryPreview: str(row.query_preview),
-    operation: str(row.operation, "search"),
+    queryPreview: str(row.label, str(row.query_preview)),
+    operation: str(row.kind, str(row.operation, "search")),
     provider: str(row.provider),
     category: str(row.category, "semi_static") as CacheVolatilityTier,
     hitCount: num(row.hit_count),

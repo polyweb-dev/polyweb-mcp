@@ -13,15 +13,18 @@ export {
 export type { CachePurgeOptions } from "./api/cacheApi"
 
 export {
+  cacheTierBadgeClass,
   cacheTierTone,
   categoryLabel,
   categoryTone,
   formatBytes,
   formatCacheAge,
+  formatCacheTierDetail,
   formatCacheTierLabel,
-  formatCacheTierShort,
   formatDurationSeconds,
   formatPercent,
+  formatScopeLabel,
+  formatSubCategory,
   formatUsdSavings,
   isCacheHitTier,
 } from "./model/formatters"

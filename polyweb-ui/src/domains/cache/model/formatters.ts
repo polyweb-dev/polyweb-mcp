@@ -1,5 +1,7 @@
 /**
  * Pure formatting and label helpers for cache provenance badges, ages, and metrics.
+ * Uses one consistent operator vocabulary (Exact · URL · Semantic · Hybrid · Keyword · Live)
+ * while keeping internal labels (L1/L2/L3, RRF, BM25) in tooltips.
  */
 import type { TagTone } from "@/shared/ui/Tag"
 import type { CacheHitTier, CacheVolatilityTier } from "./types"
@@ -13,6 +15,8 @@ const HIT_TIERS = new Set<string>([
   "stale_while_revalidate",
 ])
 
+const ACRONYMS = new Set(["api", "url", "sql", "http", "llm", "mcp", "sdk", "cli", "pdf"])
+
 export function isCacheHitTier(tier: string | null | undefined): boolean {
   return typeof tier === "string" && HIT_TIERS.has(tier)
 }
@@ -20,17 +24,17 @@ export function isCacheHitTier(tier: string | null | undefined): boolean {
 export function formatCacheTierLabel(tier: CacheHitTier | string): string {
   switch (tier) {
     case "exact":
-      return "L1 exact"
+      return "Exact"
     case "semantic":
-      return "L2 semantic"
+      return "Semantic"
     case "bm25":
-      return "BM25"
+      return "Keyword"
     case "hybrid":
       return "Hybrid"
     case "url":
-      return "L3 URL"
+      return "URL"
     case "stale_while_revalidate":
-      return "Stale cache"
+      return "Stale"
     case "bypass":
       return "Bypassed"
     default:
@@ -38,22 +42,24 @@ export function formatCacheTierLabel(tier: CacheHitTier | string): string {
   }
 }
 
-export function formatCacheTierShort(tier: CacheHitTier | string): string {
+export function formatCacheTierDetail(tier: CacheHitTier | string): string {
   switch (tier) {
     case "exact":
-      return "L1"
+      return "L1 exact query cache"
     case "semantic":
-      return "L2"
+      return "L2 dense semantic embedding cache"
     case "bm25":
-      return "BM25"
+      return "BM25 lexical keyword cache"
     case "hybrid":
-      return "Hybrid"
+      return "Hybrid dense + BM25 RRF cache"
     case "url":
-      return "URL"
+      return "L3 canonical URL document cache"
     case "stale_while_revalidate":
-      return "SWR"
+      return "Stale cache entry served while revalidating"
+    case "bypass":
+      return "Cache bypassed for this request"
     default:
-      return "Live"
+      return "Fetched live from upstream provider"
   }
 }
 
@@ -70,6 +76,20 @@ export function cacheTierTone(tier: CacheHitTier | string | null | undefined): T
       return "warning"
     default:
       return "neutral"
+  }
+}
+
+export function cacheTierBadgeClass(tier: CacheHitTier | string | null | undefined): string {
+  switch (tier) {
+    case "exact":
+    case "url":
+      return "!border-[color-mix(in_srgb,var(--accent-seafoam)_40%,transparent)] !text-[var(--accent-seafoam)]"
+    case "semantic":
+    case "hybrid":
+    case "bm25":
+      return "!border-[color-mix(in_srgb,var(--accent-cyan)_40%,transparent)] !text-[var(--accent-cyan)]"
+    default:
+      return ""
   }
 }
 
@@ -105,7 +125,7 @@ export function formatDurationSeconds(seconds: number): string {
 }
 
 export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1000) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
@@ -137,12 +157,9 @@ export function categoryLabel(category: CacheVolatilityTier | string): string {
   }
 }
 
+/** Keep evergreen/semi-static quiet neutral so cache layers and status dots own color. */
 export function categoryTone(category: CacheVolatilityTier | string): TagTone {
   switch (category) {
-    case "evergreen":
-      return "success"
-    case "semi_static":
-      return "accent"
     case "dynamic":
       return "warning"
     case "realtime":
@@ -150,4 +167,22 @@ export function categoryTone(category: CacheVolatilityTier | string): TagTone {
     default:
       return "neutral"
   }
+}
+
+export function formatSubCategory(raw: string): string {
+  const words = raw.split(/[_\s-]+/).filter(Boolean)
+  if (words.length === 0) return "General"
+  return words
+    .map((word, idx) => {
+      const lower = word.toLowerCase()
+      if (ACRONYMS.has(lower)) return lower.toUpperCase()
+      return idx === 0 ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower
+    })
+    .join(" ")
+}
+
+export function formatScopeLabel(scope: string): string {
+  if (scope.startsWith("account:")) return "Account shared"
+  if (scope.startsWith("project:")) return "Project isolated"
+  return scope
 }

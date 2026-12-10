@@ -1,6 +1,13 @@
-import { Pin, PinOff, Trash2 } from "lucide-react"
-import { categoryLabel, categoryTone, formatBytes, formatCacheAge } from "@/domains/cache"
+import { Pin, Trash2 } from "lucide-react"
+import {
+  categoryLabel,
+  categoryTone,
+  formatBytes,
+  formatCacheAge,
+  formatScopeLabel,
+} from "@/domains/cache"
 import type { CacheEntriesResponse, CacheEntrySummary } from "@/domains/cache"
+import { providerIdentity } from "@/domains/providers"
 import type { ScopedResourceState } from "@/shared/lib/useScopedResource"
 import { Button } from "@/shared/ui/button"
 import { Section } from "@/shared/ui/Section"
@@ -41,25 +48,22 @@ function entryRow(options: {
   onDelete: (entryId: string) => Promise<void>
 }) {
   const { entry, canManage, busy, onTogglePin, onDelete } = options
+  const providerName = providerIdentity(entry.provider).name || entry.provider
+  const scopeLabel = formatScopeLabel(entry.scope)
   return (
     <tr key={entry.entryId}>
-      <td className="max-w-[320px]">
+      <td className="max-w-[340px]">
         <div className="flex items-center gap-1.5">
-          {entry.pinned && (
-            <Pin
-              className="size-3 shrink-0 text-[var(--accent-gold)]"
-              aria-label="Pinned"
-            />
-          )}
           <span
             className="truncate font-mono text-[12px] text-[var(--text-strong)]"
             title={entry.label}
           >
             {entry.label}
           </span>
+          {entry.pinned && <Tag tone="warning">Pinned</Tag>}
         </div>
-        <span className="text-[11px] text-[var(--muted)]">
-          {entry.provider} · {entry.scope}
+        <span className="text-[11px] text-[var(--muted)]" title={entry.scope}>
+          {providerName} · {scopeLabel}
         </span>
       </td>
       <td className="capitalize text-[var(--muted)]">{entry.kind}</td>
@@ -83,13 +87,13 @@ function entryRow(options: {
               disabled={busy}
               title={entry.pinned ? "Unpin entry" : "Pin entry to prevent eviction"}
               aria-label={entry.pinned ? `Unpin ${entry.label}` : `Pin ${entry.label}`}
+              aria-pressed={entry.pinned}
               onClick={() => void onTogglePin(entry.entryId, !entry.pinned)}
             >
-              {entry.pinned ? (
-                <PinOff className="size-3.5 text-[var(--accent-gold)]" aria-hidden="true" />
-              ) : (
-                <Pin className="size-3.5 text-[var(--muted)]" aria-hidden="true" />
-              )}
+              <Pin
+                className={`size-3.5 ${entry.pinned ? "text-[var(--accent-gold)]" : "text-[var(--muted)]"}`}
+                aria-hidden="true"
+              />
             </Button>
             <Button
               type="button"
@@ -130,11 +134,7 @@ export function CacheEntriesSection({
       description="Inspect active cached searches and fetched pages, or pin critical entries so they survive cleanup"
       actions={
         <div className="flex flex-wrap items-center gap-3">
-          <Switch
-            checked={pinnedOnly}
-            onChange={onPinnedOnlyChange}
-            label="Pinned only"
-          />
+          <Switch checked={pinnedOnly} onChange={onPinnedOnlyChange} label="Pinned only" />
           <SegmentedControl
             options={["All", "Search", "Fetch"]}
             value={KIND_TO_LABEL[kindFilter]}

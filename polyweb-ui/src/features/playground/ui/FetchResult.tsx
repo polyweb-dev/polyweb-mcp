@@ -1,8 +1,10 @@
 import type { ReactNode } from "react"
 import {
+  cacheTierBadgeClass,
   cacheTierTone,
   categoryLabel,
   formatCacheAge,
+  formatCacheTierDetail,
   formatCacheTierLabel,
   formatUsdSavings,
 } from "@/domains/cache"
@@ -34,23 +36,30 @@ function factRow(label: string, value: ReactNode, last = false): ReactNode {
   )
 }
 
+function cacheSourceTag(cache: ResponseCacheInfo): ReactNode {
+  const label = cache.cached
+    ? `${formatCacheTierLabel(cache.tier)} cache`
+    : formatCacheTierLabel(cache.tier)
+  return (
+    <Tag
+      tone={cacheTierTone(cache.tier)}
+      title={cache.bypassReason ?? formatCacheTierDetail(cache.tier)}
+      className={cacheTierBadgeClass(cache.tier)}
+    >
+      {label}
+    </Tag>
+  )
+}
+
 function fetchCacheRows(cache: ResponseCacheInfo | undefined): ReactNode {
   if (cache === undefined) return null
   const rows: { label: string; value: ReactNode }[] = [
-    {
-      label: "Cache",
-      value: (
-        <Tag tone={cacheTierTone(cache.tier)} title={cache.bypassReason}>
-          {cache.cached
-            ? `Cached · ${formatCacheTierLabel(cache.tier)}`
-            : formatCacheTierLabel(cache.tier)}
-        </Tag>
-      ),
-    },
+    { label: "Source", value: cacheSourceTag(cache) },
   ]
-  if (cache.cached && (cache.ageSeconds !== undefined || cache.cachedAt !== undefined)) {
+  const hasAge = cache.cached && (cache.ageSeconds !== undefined || cache.cachedAt !== undefined)
+  if (hasAge) {
     rows.push({
-      label: "Cache age",
+      label: "Age",
       value: (
         <span className="text-[var(--text)] tnum" title={cache.cachedAt}>
           {formatCacheAge(cache.ageSeconds, cache.cachedAt)}
@@ -68,7 +77,7 @@ function fetchCacheRows(cache: ResponseCacheInfo | undefined): ReactNode {
     rows.push({
       label: "Saved",
       value: (
-        <span className="text-[var(--status-healthy)] tnum">
+        <span className="text-[var(--accent-seafoam)] tnum">
           {formatUsdSavings(cache.estimatedSavingsUsd)}
         </span>
       ),
@@ -85,7 +94,7 @@ export function FetchResult({ result: activeFetch, copied, onCopy }: FetchResult
   const hasCache = activeFetch.cache !== undefined
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start pt-2">
-      <div className="lg:col-span-4 p-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--elevated)] space-y-4">
+      <div className="lg:col-span-4 lg:sticky lg:top-6 p-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--elevated)] space-y-4">
         <div>
           <span className="mb-1 block text-[12px] text-[var(--muted)]">Document metadata</span>
           <h3 className="text-[16px] font-medium text-[var(--text-strong)] leading-snug">

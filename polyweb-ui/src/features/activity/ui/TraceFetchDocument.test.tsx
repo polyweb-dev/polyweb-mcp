@@ -36,6 +36,6 @@ it("shows cache tier badge and age on cached fetch outputs", () => {
       }}
     />
   )
-  expect(screen.getByText("Cached · L3 URL")).toBeInTheDocument()
+  expect(screen.getByText("URL cache")).toBeInTheDocument()
   expect(screen.getByText(/Cached 3m ago/)).toBeInTheDocument()
 })

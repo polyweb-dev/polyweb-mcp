@@ -3,9 +3,11 @@ import { Fragment, useState } from "react"
 import { ChevronRight } from "lucide-react"
 import type { TraceSummary } from "@/domains/activity"
 import {
+  cacheTierBadgeClass,
   cacheTierTone,
   formatCacheAge,
-  formatCacheTierShort,
+  formatCacheTierDetail,
+  formatCacheTierLabel,
   isCacheHitTier,
 } from "@/domains/cache"
 import { providerIdentity } from "@/domains/providers"
@@ -102,42 +104,45 @@ interface TraceRowOptions {
 
 function traceCacheTag(summary: TraceSummary): ReactNode {
   if (!isCacheHitTier(summary.cacheHitTier) || !summary.cacheHitTier) return null
-  const tier = formatCacheTierShort(summary.cacheHitTier)
+  const label = formatCacheTierLabel(summary.cacheHitTier)
   const age =
-    summary.cacheAgeSeconds !== null && summary.cacheAgeSeconds !== undefined
-      ? formatCacheAge(summary.cacheAgeSeconds)
-      : null
-  const text = age ? `${tier} · ${age}` : tier
+    summary.cacheAgeSeconds != null ? ` · cached ${formatCacheAge(summary.cacheAgeSeconds)}` : ""
+  const tip = `${formatCacheTierDetail(summary.cacheHitTier)}${age}`
   return (
-    <Tag tone={cacheTierTone(summary.cacheHitTier)} title={`Served from ${tier} cache`} className="tnum">
-      {text}
+    <Tag
+      tone={cacheTierTone(summary.cacheHitTier)}
+      title={tip}
+      className={cacheTierBadgeClass(summary.cacheHitTier)}
+    >
+      {label}
     </Tag>
   )
 }
 
 function traceRow(options: TraceRowOptions): ReactNode {
   const { summary, time, expanded, panelId, onSelect, onToggleProviders } = options
+  const isCached = isCacheHitTier(summary.cacheHitTier)
   return (
     <tr onClick={() => onSelect(summary.traceId)} className="relative cursor-pointer">
       <td className="tnum whitespace-nowrap text-[var(--muted)]" title={formatDateTime(summary.startedAt)}>{time}</td>
       <td>{operationLabel(summary)}</td>
       <td className="fs-cell-strong">
-        <span className="inline-flex items-center gap-1.5">
+        <span className="inline-flex items-center gap-2">
           {summary.provider === AGGREGATED_PROVIDER &&
             providerExpander(time, expanded, panelId, () =>
               onToggleProviders(summary.traceId)
             )}
           {providerValue(summary)}
+          {traceCacheTag(summary)}
         </span>
       </td>
       <td className="text-[var(--muted)]"><TraceActorCell actor={summary.actor} /></td>
       <td>
-        <span className="inline-flex flex-wrap items-center gap-1.5">
-          <TraceStatusPill outcome={summary.outcome} />
-          {traceCacheTag(summary)}
-        </span>
+        <TraceStatusPill outcome={summary.outcome} />
       </td>
-      <td className="tnum text-right">{formatLatency(summary.durationMs)}</td>
+      <td className={`tnum text-right ${isCached ? "font-medium text-[var(--accent-seafoam)]" : ""}`}>
+        {formatLatency(summary.durationMs)}
+      </td>
       <td className="tnum text-right text-[var(--muted)]">{resultLabel(summary)}</td>
       <td className="fs-cell-actions">
         <ActivityRowAction onOpen={() => onSelect(summary.traceId)} />

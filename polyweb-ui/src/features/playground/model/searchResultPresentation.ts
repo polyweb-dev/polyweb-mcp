@@ -2,7 +2,8 @@ import {
   cacheTierTone,
   categoryLabel,
   formatCacheAge,
-  formatCacheTierShort,
+  formatCacheTierDetail,
+  formatCacheTierLabel,
 } from "@/domains/cache"
 import type { ItemCacheInfo } from "@/domains/cache"
 import type { SearchResult } from "@/domains/execution"
@@ -61,7 +62,19 @@ function optionalCacheExtras(cache: ItemCacheInfo): Partial<ResultCacheView> {
   return out
 }
 
-function toResultCacheView(cache: ItemCacheInfo | undefined): ResultCacheView | undefined {
+function buildCacheTooltip(cache: ItemCacheInfo, ageLabel?: string): string {
+  const detail = cache.tier ? formatCacheTierDetail(cache.tier) : "Cached result"
+  const parts = [detail]
+  if (cache.similarity !== undefined) parts.push(`${Math.round(cache.similarity * 100)}% match`)
+  if (ageLabel) parts.push(`cached ${ageLabel}`)
+  if (cache.matchedQuery) parts.push(`matched "${cache.matchedQuery}"`)
+  return parts.join(" · ")
+}
+
+function toResultCacheView(
+  cache: ItemCacheInfo | undefined,
+  mixedSources: boolean
+): ResultCacheView | undefined {
   if (cache === undefined) return undefined
   if (!cache.cached) {
     return {
@@ -71,20 +84,15 @@ function toResultCacheView(cache: ItemCacheInfo | undefined): ResultCacheView | 
       title: "Fetched live from upstream provider",
     }
   }
-  const tierShort = cache.tier ? formatCacheTierShort(cache.tier) : "Cache"
-  const simSuffix =
-    cache.similarity !== undefined ? ` · ${Math.round(cache.similarity * 100)}%` : ""
+  const tierLabel = cache.tier ? formatCacheTierLabel(cache.tier) : "Cache"
   const hasAge = cache.ageSeconds !== undefined || cache.cachedAt !== undefined
   const ageLabel = hasAge ? formatCacheAge(cache.ageSeconds, cache.cachedAt) : undefined
-  const titleParts = [`Served from ${tierShort} cache`]
-  if (ageLabel) titleParts.push(`cached ${ageLabel}`)
-  if (cache.matchedQuery) titleParts.push(`matched "${cache.matchedQuery}"`)
   return {
     cached: true,
-    label: `Cached · ${tierShort}${simSuffix}`,
-    tone: cacheTierTone(cache.tier),
-    title: titleParts.join(" — "),
-    ...(ageLabel !== undefined ? { ageLabel } : {}),
+    label: mixedSources ? `Cached · ${tierLabel}` : "Cached",
+    tone: mixedSources ? cacheTierTone(cache.tier) : "neutral",
+    title: buildCacheTooltip(cache, ageLabel),
+    ...(mixedSources && ageLabel !== undefined ? { ageLabel } : {}),
     ...optionalCacheExtras(cache),
   }
 }
@@ -93,15 +101,19 @@ function toResultCacheView(cache: ItemCacheInfo | undefined): ResultCacheView | 
  * Playground adapter: one execution result in the shared presentation. The
  * match score stays a percentage and the recorded published date is kept.
  */
-export function toPlaygroundResultView(result: SearchResult, showAttribution = true): SearchResultView {
-  const cache = toResultCacheView(result.cache)
+export function toPlaygroundResultView(
+  result: SearchResult,
+  showAttribution = true,
+  mixedSources = false
+): SearchResultView {
+  const cache = toResultCacheView(result.cache, mixedSources)
   return {
     id: result.id,
     title: result.title,
     url: result.url,
     snippet: plainSnippet(result.snippet),
     providers: showAttribution ? contributorsOf(result) : [],
-    attributionLabel: "Provider",
+    attributionLabel: result.cache?.cached ? "Originally from" : "Provider",
     score: { label: "Score", value: result.relevanceScore, format: "percent" },
     ...(result.publishedDate !== undefined ? {
       publishedDate: formatDate(/^\d{4}-\d{2}-\d{2}$/.test(result.publishedDate) ? `${result.publishedDate}T00:00:00` : result.publishedDate),

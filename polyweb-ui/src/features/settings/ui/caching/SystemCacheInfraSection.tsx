@@ -2,6 +2,7 @@ import type { CacheSystemConfigResponse } from "@/domains/cache"
 import type { ScopedResourceState } from "@/shared/lib/useScopedResource"
 import { Button } from "@/shared/ui/button"
 import { Section } from "@/shared/ui/Section"
+import { Tag } from "@/shared/ui/Tag"
 import { useSystemCacheInfraController } from "../../model/useSystemCacheInfraController"
 import { SystemClassifierCard } from "./SystemClassifierCard"
 import { SystemModelsCard } from "./SystemModelsCard"
@@ -111,9 +112,14 @@ export function SystemCacheInfraSection({
     <Section
       title="System cache infrastructure"
       description={
-        canEditSystem
-          ? "Shared vector store, embedding/reranking endpoints, and SystemOne classifier used across projects"
-          : "Managed by a system administrator — contact an admin to switch vector databases or model endpoints"
+        <span className="inline-flex flex-wrap items-center gap-2">
+          <Tag tone="warning">Affects all projects · System admin</Tag>
+          <span>
+            {canEditSystem
+              ? "Shared vector store, embedding/reranking endpoints, and SystemOne classifier"
+              : "Managed by a system administrator — contact an admin to change endpoints"}
+          </span>
+        </span>
       }
       actions={
         canEditSystem && ctrl.isDirty ? (

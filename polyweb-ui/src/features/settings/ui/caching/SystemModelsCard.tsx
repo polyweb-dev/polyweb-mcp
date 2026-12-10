@@ -186,8 +186,8 @@ export function SystemModelsCard(props: SystemModelsCardProps) {
   } = props
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-      <div className="fs-panel space-y-4 p-4">
+    <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-2">
+      <div className="fs-panel flex h-full flex-col gap-4 p-4">
         <div className="flex items-start justify-between gap-3 border-b border-[var(--hairline)] pb-3">
           <div>
             <h4 className="text-[13px] font-medium text-[var(--text-strong)]">Embedding model</h4>
@@ -215,7 +215,7 @@ export function SystemModelsCard(props: SystemModelsCardProps) {
         {embeddingFields(props)}
       </div>
 
-      <div className="fs-panel space-y-4 p-4">
+      <div className="fs-panel flex h-full flex-col gap-4 p-4">
         <div className="flex items-start justify-between gap-3 border-b border-[var(--hairline)] pb-3">
           <div>
             <h4 className="text-[13px] font-medium text-[var(--text-strong)]">Reranker model</h4>

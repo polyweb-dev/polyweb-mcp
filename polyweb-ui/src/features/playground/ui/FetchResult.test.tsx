@@ -122,7 +122,7 @@ describe("FetchResult", () => {
         onCopy={() => {}}
       />
     )
-    expect(screen.getByText("Cached · L3 URL")).toBeInTheDocument()
+    expect(screen.getByText("URL cache")).toBeInTheDocument()
     expect(screen.getByText("1m ago")).toBeInTheDocument()
     expect(screen.getByText("Evergreen")).toBeInTheDocument()
     expect(screen.getByText("$0.0050")).toBeInTheDocument()

@@ -23,6 +23,9 @@ const SEMANTIC_CACHE_FIELD_IDS = [
   "execution.fanout_rerank_enabled",
 ] as const
 
+const ZOOM_MIN = 0.7
+const ZOOM_SPAN = 0.3
+
 function pickFields(
   allFields: readonly SettingsField[],
   orderedIds: readonly string[]
@@ -45,34 +48,51 @@ function numericDraft(
   return typeof value === "number" && Number.isFinite(value) ? value : fallback
 }
 
-function thresholdZoneBar(similarity: number, fastAccept: number) {
+function zoomPercent(value: number): number {
+  return Math.max(0, Math.min(100, ((value - ZOOM_MIN) / ZOOM_SPAN) * 100))
+}
+
+function thresholdZoneBar(similarity: number, fastAccept: number, rerankThreshold: number) {
   const floor = Math.max(0.5, Math.min(0.99, similarity))
   const fast = Math.max(floor, Math.min(1, fastAccept))
-  const rejectPct = Math.round(((floor - 0.5) / 0.5) * 100)
-  const grayPct = Math.round(((fast - floor) / 0.5) * 100)
-  const acceptPct = Math.max(0, 100 - rejectPct - grayPct)
+  const rejectPct = zoomPercent(floor)
+  const fastPct = zoomPercent(fast)
+  const grayPct = Math.max(0, fastPct - rejectPct)
+  const acceptPct = Math.max(0, 100 - fastPct)
 
   return (
-    <div className="space-y-1.5 border-b border-[var(--hairline)] px-4 py-3">
+    <div className="space-y-2.5 border-b border-[var(--hairline)] px-4 py-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-        <span className="font-medium text-[var(--text-strong)]">Three-zone semantic matching gate</span>
+        <span className="font-medium text-[var(--text-strong)]">
+          Semantic match zones (cosine 0.70–1.00)
+        </span>
         <span className="tnum text-[var(--muted)]">
-          Reject &lt; {floor.toFixed(2)} · Rerank {floor.toFixed(2)}–{fast.toFixed(2)} · Fast-accept ≥ {fast.toFixed(2)}
+          Reject &lt; {floor.toFixed(2)} · Rerank {floor.toFixed(2)}–{fast.toFixed(2)} (gate ≥{" "}
+          {rerankThreshold.toFixed(2)}) · Fast-accept ≥ {fast.toFixed(2)}
         </span>
       </div>
-      <div className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--raised)]">
-        <div
-          style={{ width: `${rejectPct}%`, backgroundColor: "var(--border-subtle)" }}
-          title={`Reject zone (< ${floor.toFixed(2)})`}
-        />
-        <div
-          style={{ width: `${grayPct}%`, backgroundColor: "var(--accent-gold)" }}
-          title={`Gray zone verified by reranker (${floor.toFixed(2)}–${fast.toFixed(2)})`}
-        />
-        <div
-          style={{ width: `${acceptPct}%`, backgroundColor: "var(--accent-seafoam)" }}
-          title={`Fast-accept zone (≥ ${fast.toFixed(2)})`}
-        />
+
+      <div className="relative pt-1">
+        <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-[var(--raised)]">
+          <div
+            style={{ width: `${rejectPct}%`, backgroundColor: "var(--border-subtle)" }}
+            title={`Reject zone (< ${floor.toFixed(2)})`}
+          />
+          <div
+            style={{ width: `${grayPct}%`, backgroundColor: "var(--accent-gold)" }}
+            title={`Gray zone verified by reranker (${floor.toFixed(2)}–${fast.toFixed(2)}, min rerank ${rerankThreshold.toFixed(2)})`}
+          />
+          <div
+            style={{ width: `${acceptPct}%`, backgroundColor: "var(--accent-seafoam)" }}
+            title={`Fast-accept zone (≥ ${fast.toFixed(2)})`}
+          />
+        </div>
+        <div className="tnum mt-1 flex items-center justify-between text-[10px] text-[var(--muted)]">
+          <span>0.70</span>
+          <span>Floor {floor.toFixed(2)}</span>
+          <span>Fast-accept {fast.toFixed(2)}</span>
+          <span>1.00</span>
+        </div>
       </div>
     </div>
   )
@@ -100,8 +120,7 @@ function renderFieldRows(
 
 /**
  * Project-scoped cache policy controls (enablement, isolation scope, per-category
- * TTLs, and 3-zone semantic/rerank thresholds). Writes through the unified
- * project settings save bar.
+ * TTLs, and zoomed 0.70–1.00 3-zone semantic/rerank thresholds).
  */
 export function ProjectCachePolicySection({
   fields,
@@ -114,8 +133,9 @@ export function ProjectCachePolicySection({
 }) {
   const coreRows = pickFields(fields, CORE_CACHE_FIELD_IDS)
   const semanticRows = pickFields(fields, SEMANTIC_CACHE_FIELD_IDS)
-  const simFloor = numericDraft(fields, controller, "execution.cache_similarity_threshold", 0.85)
-  const fastAccept = numericDraft(fields, controller, "execution.cache_fast_accept_threshold", 0.94)
+  const simFloor = numericDraft(fields, controller, "execution.cache_similarity_threshold", 0.86)
+  const fastAccept = numericDraft(fields, controller, "execution.cache_fast_accept_threshold", 0.96)
+  const rerankGate = numericDraft(fields, controller, "execution.cache_rerank_threshold", 0.72)
 
   return (
     <div className="space-y-6">
@@ -131,10 +151,10 @@ export function ProjectCachePolicySection({
 
       <Section
         title="Semantic retrieval and reranking thresholds"
-        description="Opt-in semantic/BM25/hybrid matching backed by the system vector store, embedding model, and reranker below"
+        description="Controls how close a paraphrased query must be to reuse a cached result instead of calling an upstream provider"
         panel
       >
-        {thresholdZoneBar(simFloor, fastAccept)}
+        {thresholdZoneBar(simFloor, fastAccept, rerankGate)}
         <div className="divide-y divide-[var(--hairline)]">
           {renderFieldRows(semanticRows, editable, controller)}
         </div>

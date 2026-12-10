@@ -65,12 +65,11 @@ const SAMPLE_METRICS_WIRE = {
   ],
   hot_queries: [
     {
-      query_preview: "python asyncio gather",
-      operation: "search",
+      label: "python asyncio gather",
+      kind: "search",
       provider: "tavily",
       category: "evergreen",
       hit_count: 14,
-      age_seconds: 120,
       pinned: true,
     },
   ],
@@ -127,6 +126,7 @@ describe("cacheApi decoders and requests", () => {
     expect(metrics.headHitShare).toBe(0.72)
     expect(metrics.categories[0]?.pinnedEntries).toBe(2)
     expect(metrics.timeline[0]?.hybridHits).toBe(4)
+    expect(metrics.hotQueries[0]?.queryPreview).toBe("python asyncio gather")
     expect(metrics.hotQueries[0]?.pinned).toBe(true)
 
     const cfg = decodeSystemConfigResponse(SAMPLE_SYSTEM_CONFIG_WIRE)
