@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -171,6 +172,23 @@ class LimitAdmissionRow(Base):
         _actor_type_check("provider_limit_admissions"),
         Index("provider_limit_admissions_created_at", "created_at"),
         Index("provider_limit_admissions_upstream_pool_state", "upstream_pool_id", "state"),
+        Index(
+            "provider_limit_admissions_active_strict",
+            "upstream_pool_id",
+            "project_id",
+            sqlite_where=text(
+                "((state = 'reserved' AND "
+                "coalesce(json_extract(rate_reservations_json, '$.dispatch_completed'), 0) = 0) "
+                "OR (state = 'finalized' AND "
+                "json_extract(rate_reservations_json, '$.outcome') = 'uncertain')) "
+                "AND json_extract(rate_reservations_json, '$.kind') = 'strict'"
+            ),
+        ),
+        Index(
+            "provider_limit_admissions_pool_reserved",
+            "pool_id",
+            sqlite_where=text("state = 'reserved'"),
+        ),
     )
 
     attempt_id: Mapped[str] = mapped_column(Text, primary_key=True, nullable=True)

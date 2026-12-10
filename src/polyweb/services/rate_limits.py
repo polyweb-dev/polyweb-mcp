@@ -11,7 +11,7 @@ observation instead of replacing it, so one attempt is never counted twice.
 """
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
@@ -79,6 +79,64 @@ class RateLimitService:
         """Refresh the catalog this service enforces."""
 
         self._records = list(records)
+
+    def admit_from_snapshot(
+        self,
+        context: LimitCallContext,
+        *,
+        windows: Sequence[RateWindow],
+        observations: Sequence[RateObservation],
+        window_used: Mapping[tuple[str, RateWindowName], Decimal],
+        now: datetime,
+    ) -> RateAdmission:
+        """Pure synchronous rate decision from live snapshot rows."""
+
+        reservations: list[RateReservation] = []
+        denials: list[RateDenial] = []
+        retry_after: int | None = None
+        for window in windows:
+            if window.kind == "free_daily_allowance":
+                continue
+            limit, remaining, observed_at, reset_at = _window_capacity_from_snapshot(
+                window, observations=observations, window_used=window_used, now=now
+            )
+            if limit is None and remaining is None:
+                continue
+            available = limit if remaining is None else remaining
+            if available is not None and available < _UNITS_PER_ATTEMPT:
+                wait = _wait_seconds(window, reset_at, now, observed_at)
+                denials.append(
+                    RateDenial(
+                        bucket_id=window.bucket_id,
+                        window=window.window,
+                        limit=limit,
+                        remaining=available,
+                        reset_at=reset_at,
+                        reason="capacity",
+                    )
+                )
+                retry_after = wait if retry_after is None else min(retry_after, wait)
+                continue
+            reservations.append(
+                RateReservation(
+                    bucket_id=window.bucket_id,
+                    window=window.window,
+                    units=_UNITS_PER_ATTEMPT,
+                )
+            )
+        return RateAdmission(
+            admitted=not denials,
+            provider=context.provider,
+            auth_mode=context.auth_mode,
+            attempt_id=context.attempt_id,
+            operation=context.operation,
+            reservations=reservations if not denials else [],
+            denials=denials,
+            retry_after_seconds=retry_after,
+            source="local",
+            actor_type=context.actor_type,
+            actor_id=context.actor_id,
+        )
 
     async def admit(self, context: LimitCallContext) -> RateAdmission:
         """Decide rate capacity for one attempt without consuming anything.
@@ -523,6 +581,57 @@ def _unique_windows(windows: Sequence[RateWindow]) -> list[RateWindow]:
         seen.add(key)
         unique.append(window)
     return unique
+
+
+def _latest_active_observation(
+    observations: Sequence[RateObservation],
+    window: RateWindow,
+    now: datetime,
+) -> RateObservation | None:
+    matching = [
+        obs
+        for obs in observations
+        if obs.bucket_id == window.bucket_id and obs.window is window.window
+    ]
+    observation = max(matching, key=lambda o: o.observed_at) if matching else None
+    if observation is not None and observation.reset_at is not None and observation.reset_at <= now:
+        return None
+    return observation
+
+
+def _window_capacity_from_snapshot(
+    window: RateWindow,
+    *,
+    observations: Sequence[RateObservation],
+    window_used: Mapping[tuple[str, RateWindowName], Decimal],
+    now: datetime,
+) -> tuple[Decimal | None, Decimal | None, datetime | None, datetime | None]:
+    """Compute ``(limit, remaining, observed_at, reset_at)`` from pre-read snapshot data."""
+
+    observation = _latest_active_observation(observations, window, now)
+    used = window_used.get((window.bucket_id, window.window), Decimal("0"))
+    if observation is not None:
+        if observation.remaining is not None:
+            limit = observation.limit if observation.limit is not None else window.limit
+            return (
+                limit,
+                _floored(observation.remaining - used),
+                observation.observed_at,
+                observation.reset_at,
+            )
+        if observation.limit is not None:
+            return (
+                observation.limit,
+                _floored(observation.limit - used),
+                observation.observed_at,
+                observation.reset_at,
+            )
+        if window.limit is None:
+            return None, None, observation.observed_at, window.reset_at
+        return window.limit, _floored(window.limit - used), observation.observed_at, window.reset_at
+    if window.limit is None:
+        return None, None, None, window.reset_at
+    return window.limit, _floored(window.limit - used), None, window.reset_at
 
 
 def _floored(value: Decimal) -> Decimal:

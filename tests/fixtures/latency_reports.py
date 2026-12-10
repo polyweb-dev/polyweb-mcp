@@ -27,7 +27,7 @@ from pathlib import Path
 from tests.fixtures.latency import default_report_dir, percentile
 
 #: Acceptance budget: server-side Polyweb-added time per request at p95.
-ADDED_P95_BUDGET_MS = 150.0
+ADDED_P95_BUDGET_MS = 30.0
 
 CSV_COLUMNS: tuple[str, ...] = (
     "commit",

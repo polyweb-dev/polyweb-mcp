@@ -196,12 +196,17 @@ class KeenableAdapter(ProviderAdapter):
     def name(self) -> str:
         return _NAME
 
+    _CAPABILITIES_KEYED = ProviderCapabilities(
+        search=True, fetch=True, cost_estimate=True, quota=True
+    )
+    _CAPABILITIES_KEYLESS = ProviderCapabilities(
+        search=True, fetch=True, cost_estimate=True, quota=False
+    )
+
     @property
     def capabilities(self) -> ProviderCapabilities:
         keyed, _headers = self._auth()
-        return ProviderCapabilities(
-            search=True, fetch=True, cost_estimate=True, quota=keyed == _KEYED
-        )
+        return self._CAPABILITIES_KEYED if keyed == _KEYED else self._CAPABILITIES_KEYLESS
 
     @property
     def limit_auth_mode(self) -> AuthMode:

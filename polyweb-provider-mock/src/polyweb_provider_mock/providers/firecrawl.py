@@ -499,7 +499,12 @@ class FirecrawlPlugin(ProviderPlugin):
         if principal.keyless or account is None:
             return None
         operation = context.operation.name
-        limit = _PLAN_RATE_LIMITS.get(account.plan, {}).get(operation)
+        override = account.attributes.get(f"{operation}_per_minute")
+        limit = (
+            int(override)
+            if override is not None
+            else _PLAN_RATE_LIMITS.get(account.plan, {}).get(operation)
+        )
         if limit is None:
             return None
         spec = WindowSpec(f"firecrawl:rpm:{account.id}:{operation}", limit, _RATE_WINDOW_SECONDS)

@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 from typing import cast as type_cast
 from uuid import UUID
 
@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql.elements import ColumnElement
 
 from polyweb.models.budget_period import BudgetPeriod, window_bounds
+from polyweb.models.contracts import UnitKind
 from polyweb.models.observability import ActorType
 from polyweb.models.provider_limits import (
     AuthMode,
@@ -70,6 +71,7 @@ from polyweb.persistence.limit_ledger import (
     _insert_rate_attempt,
     _instant,
     _load_reservations,
+    _load_tiers,
     _optional_uuid,
     _pool_from_row,
     _pool_remaining,
@@ -116,6 +118,7 @@ from polyweb.persistence.limit_strict import (
 )
 from polyweb.persistence.limit_strict import StrictWindowSpec as StrictWindowSpec
 from polyweb.persistence.pools import CredentialPoolLinkRow
+from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 from polyweb.persistence.storage import _timestamp
 
 _SLOW_WINDOWS: tuple[str, ...] = ("1h", "1d")
@@ -186,8 +189,22 @@ class _SnapshotOutcome(Enum):
 class LimitRepository:
     """Own the provider-limit tables for one SQLite database."""
 
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        fast: SQLiteFastExecutor | None = None,
+    ) -> None:
         self._session_factory = session_factory
+        self._fast = fast
+
+    @property
+    def fast(self) -> SQLiteFastExecutor | None:
+        """Return the single-hop SQLite executor when bound to an open standard repository."""
+
+        if self._fast is None or self._fast.is_closed:
+            return None
+        return self._fast
 
     @asynccontextmanager
     async def session(self) -> AsyncGenerator[AsyncSession, None]:
@@ -314,14 +331,62 @@ class LimitRepository:
         if session is not None:
             row = await session.get(NativePoolRow, pool_id)
             return _pool_from_row(row) if row is not None else None
+        if self.fast is not None:
+            return await self._get_pool_fast(pool_id)
         async with self._session_factory() as own_session:
             row = await own_session.get(NativePoolRow, pool_id)
         return _pool_from_row(row) if row is not None else None
 
+    async def _get_pool_fast(self, pool_id: str) -> NativePool | None:
+        fast = self.fast
+        if fast is None:
+            return None
+
+        def _read(conn: sqlite3.Connection) -> NativePool | None:
+            row = conn.execute(
+                "SELECT pool_id, provider, auth_mode, native_unit, remaining_text, "
+                "allowance_text, actual_spend_usd_text, source, confidence, reset_at, "
+                "observed_at, version, credential_generation, next_sync_at, stale, "
+                "manual_anchor, tier_json, tier_split_known "
+                "FROM provider_native_pools WHERE pool_id = ?",
+                (pool_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return NativePool(
+                pool_id=row[0],
+                provider=row[1],
+                auth_mode=AuthMode(row[2]),
+                native_unit=UnitKind(row[3]),
+                remaining=_decimal(row[4]),
+                allowance=_decimal(row[5]),
+                actual_spend_usd=_decimal(row[6]),
+                source=row[7],
+                confidence=Confidence(row[8]),
+                reset_at=_instant(row[9]),
+                observed_at=_instant(row[10]),
+                version=int(row[11]),
+                credential_generation=int(row[12]),
+                next_sync_at=_instant(row[13]),
+                stale=bool(row[14]),
+                manual_anchor=bool(row[15]),
+                tiers=_load_tiers(row[16]),
+                tier_split_known=bool(row[17]),
+            )
+
+        return await fast.read(_read)
+
     async def ensure_pool(self, pool: NativePool) -> NativePool:
         """Create a declared pool row without touching a stored balance."""
 
+        if self.fast is not None:
+            existing_fast = await self._get_pool_fast(pool.pool_id)
+            if existing_fast is not None:
+                return existing_fast
         async with self._session_factory() as session:
+            existing = await session.get(NativePoolRow, pool.pool_id)
+            if existing is not None:
+                return _pool_from_row(existing)
             await session.execute(
                 sqlite_insert(NativePoolRow)
                 .values(**_pool_values(pool))
@@ -1362,6 +1427,8 @@ class LimitRepository:
 
         now = _timestamp(claim.now)
         expiry = _timestamp(claim.now + timedelta(seconds=claim.lease_seconds))
+        if self.fast is not None and claim.pool_id is not None:
+            return await self._claim_sync_fast(claim, now=now, expiry=expiry)
         if claim.pool_id is not None:
             statement = (
                 update(NativePoolRow)
@@ -1410,6 +1477,43 @@ class LimitRepository:
             result = await session.execute(statement)
             await session.commit()
         return bool(_rowcount(result))
+
+    async def _claim_sync_fast(self, claim: SyncClaim, *, now: str, expiry: str) -> bool:
+        """Skip write locks when a scoped pool lease is still active or not due."""
+
+        fast = self.fast
+        pool_id = claim.pool_id
+        if fast is None or pool_id is None:
+            return False
+
+        def _check_due(conn: sqlite3.Connection) -> bool:
+            row = conn.execute(
+                "SELECT lease_until, next_sync_at FROM provider_native_pools "
+                "WHERE provider = ? AND pool_id = ?",
+                (claim.provider, pool_id),
+            ).fetchone()
+            if row is None:
+                return False
+            lease_until, next_sync_at = row[0], row[1]
+            if lease_until is not None and lease_until >= now:
+                return False
+            return not (next_sync_at is not None and next_sync_at > now)
+
+        if not await fast.read(_check_due):
+            return False
+
+        def _claim(conn: sqlite3.Connection) -> bool:
+            cursor = conn.execute(
+                "UPDATE provider_native_pools "
+                "SET lease_owner = ?, lease_until = ?, next_sync_at = ? "
+                "WHERE provider = ? AND pool_id = ? "
+                "AND (lease_until IS NULL OR lease_until < ?) "
+                "AND (next_sync_at IS NULL OR next_sync_at <= ?)",
+                (claim.owner, expiry, expiry, claim.provider, pool_id, now, now),
+            )
+            return cursor.rowcount > 0
+
+        return await fast.write_tx(_claim)
 
     async def complete_sync(self, result: SyncResult, *, pool_id: str | None = None) -> None:
         """Clear the lease and store the next attempt instant and error state."""
@@ -1668,6 +1772,13 @@ class LimitRepository:
                 )
             views.append(_progress_from_observation(observation, used))
         return sorted(views, key=lambda view: (view.bucket_id, view.window))
+
+    _FAST_PATH_ORIGINALS: ClassVar[dict[str, object]] = {
+        "reserve_attempt": reserve_attempt,
+        "reserve_strict": reserve_strict,
+        "finalize": finalize,
+        "settle_strict": settle_strict,
+    }
 
 
 def _progress_from_observation(observation: RateObservation, used: Decimal) -> RateProgressView:

@@ -14,6 +14,7 @@ batch uses one short transaction with the repository's busy-timeout discipline,
 and rows are upserted by ``span_id`` so a re-export cannot duplicate a span.
 """
 
+import asyncio
 import json
 import logging
 import sqlite3
@@ -33,6 +34,7 @@ from opentelemetry.trace import SpanKind, StatusCode
 from polyweb.models.observability import (
     INTERNAL_ATTRIBUTES,
     TRACE_CONTENT_ATTRIBUTES,
+    TRACE_SAFE_EVENT_ATTRIBUTES,
     ActorType,
     TraceAttribute,
     TraceEventDetail,
@@ -44,6 +46,7 @@ from polyweb.models.observability import (
     trace_outcome_for,
 )
 from polyweb.persistence.database_migrations import absolute_database_path
+from polyweb.persistence.sqlite_fast import active_fast_executor
 from polyweb.persistence.trace_policy import METADATA_ONLY_POLICY, apply_trace_policy
 
 logger = logging.getLogger(__name__)
@@ -354,6 +357,108 @@ def _record_rows(records: Sequence[TraceSpanRecord]) -> list[dict[str, Any]]:
     return [_row(record) for record in records]
 
 
+_RESOURCE_JSON_CACHE: dict[int, tuple[weakref.ref[Any], str]] = {}
+_RESOURCE_JSON_CACHE_LIMIT = 128
+
+
+def _resource_json(span: ReadableSpan) -> str:
+    resource = getattr(span, "resource", None)
+    if resource is None:
+        return "{}"
+    key = id(resource)
+    entry = _RESOURCE_JSON_CACHE.get(key)
+    if entry is not None and entry[0]() is resource:
+        return entry[1]
+    encoded = json.dumps(_resource(span), separators=(",", ":"), allow_nan=False, default=str)
+    with suppress(TypeError):
+        if len(_RESOURCE_JSON_CACHE) >= _RESOURCE_JSON_CACHE_LIMIT:
+            _RESOURCE_JSON_CACHE.clear()
+        _RESOURCE_JSON_CACHE[key] = (weakref.ref(resource), encoded)
+    return encoded
+
+
+def _events_json_direct(span: ReadableSpan, *, captures_payload: bool) -> str:
+    raw_events = span.events
+    if not raw_events:
+        return "[]"
+    rendered: list[dict[str, Any]] = []
+    for event in raw_events:
+        raw_attrs = event.attributes or {}
+        if captures_payload:
+            attrs = {str(k): _jsonable(v) for k, v in raw_attrs.items()}
+        else:
+            attrs = {
+                str(k): _jsonable(v)
+                for k, v in raw_attrs.items()
+                if str(k) in TRACE_SAFE_EVENT_ATTRIBUTES
+            }
+        rendered.append(
+            {
+                "name": event.name,
+                "timestamp": _stored_timestamp(_timestamp(event.timestamp)),
+                "attributes": attrs,
+            }
+        )
+    return json.dumps(rendered, separators=(",", ":"), allow_nan=False, default=str)
+
+
+def _span_row_direct(span: ReadableSpan, *, captures_payload: bool) -> dict[str, Any] | None:
+    """Project one finished span straight into SQLite parameters without Pydantic round-trips."""
+
+    raw_attrs = span.attributes
+    attributes = {str(k): _jsonable(v) for k, v in raw_attrs.items()} if raw_attrs else {}
+    project_id = _uuid_attribute(attributes, TraceAttribute.PROJECT_ID)
+    actor_type = _actor_type(attributes)
+    actor_id = _uuid_attribute(attributes, TraceAttribute.ACTOR_ID)
+    if project_id is None or actor_type is None or actor_id is None:
+        return None
+    started = span.start_time or 0
+    ended = span.end_time or started
+    context = span.context
+    status = _STATUS_CODES.get(span.status.status_code, TraceStatusCode.UNSET)
+    is_root = span.parent is None
+    summary = _summary_attributes(attributes, is_root=is_root)
+    operation = _operation(summary.get("operation"))
+    filtered_attrs = {
+        key: value
+        for key, value in attributes.items()
+        if key not in INTERNAL_ATTRIBUTES
+        and not ((is_root or not captures_payload) and key in _CONTENT_ATTRIBUTES)
+    }
+    return {
+        "span_id": format(context.span_id, "016x"),
+        "trace_id": format(context.trace_id, "032x"),
+        "parent_span_id": format(span.parent.span_id, "016x") if span.parent else None,
+        "user_id": summary.get("user_id"),
+        "project_id": str(project_id),
+        "actor_type": actor_type.value,
+        "actor_id": str(actor_id),
+        "name": span.name,
+        "kind": _span_kind(span).value,
+        "started_at": _stored_timestamp(_timestamp(started)),
+        "ended_at": _stored_timestamp(_timestamp(ended)),
+        "duration_ms": _duration_ms(
+            started, ended, attributes.get(TraceAttribute.MONOTONIC_DURATION_NS)
+        ),
+        "status_code": status.value,
+        "status_message": None,
+        "outcome": _outcome(
+            status, attributes, is_root=is_root, http_status=_http_status(attributes)
+        ).value,
+        "error_type": _error_type(span),
+        "operation": operation.value if operation is not None else None,
+        "provider": _provider(attributes),
+        "input_text": summary.get("input_text") if captures_payload else None,
+        "output_json": summary.get("output_json") if captures_payload else None,
+        "result_count": summary.get("result_count"),
+        "attributes_json": json.dumps(
+            filtered_attrs, separators=(",", ":"), allow_nan=False, default=str
+        ),
+        "events_json": _events_json_direct(span, captures_payload=captures_payload),
+        "resource_json": _resource_json(span),
+    }
+
+
 def _write_rows(connection: sqlite3.Connection, rows: Sequence[dict[str, Any]]) -> None:
     """Upsert one batch in one transaction on an already-open connection."""
 
@@ -361,6 +466,11 @@ def _write_rows(connection: sqlite3.Connection, rows: Sequence[dict[str, Any]]) 
         return
     connection.executemany(_INSERT, rows)
     connection.commit()
+
+
+_DEFAULT_SPAN_RECORD = span_record
+_DEFAULT_RECORD_ROWS = _record_rows
+_DEFAULT_WRITE_ROWS = _write_rows
 
 
 def _close_connection(connection: sqlite3.Connection) -> None:
@@ -479,34 +589,12 @@ class SQLiteSpanExporter(SpanExporter):
         """
 
         try:
-            retained: list[TraceSpanRecord] = []
-            skipped = 0
-            for span in spans:
-                captures_payload = _capture_decision(span)
-                record = span_record(span)
-                if (
-                    record.project_id is None
-                    or record.actor_type is None
-                    or record.actor_id is None
-                ):
-                    skipped += 1
-                    continue
-                retained.append(
-                    record if captures_payload else apply_trace_policy(record, METADATA_ONLY_POLICY)
-                )
+            rows, skipped = self._render_rows(spans)
             if skipped:
                 logger.warning("trace export skipped %d unattributed span(s)", skipped)
-            rows = _record_rows(retained)
             if not rows:
                 return SpanExportResult.SUCCESS
-            with self._lock:
-                try:
-                    _write_rows(self._connection_locked(), rows)
-                except BaseException:
-                    # Discard the failed transaction before another batch can
-                    # use this connection and commit any of its partial rows.
-                    self._discard_connection_locked()
-                    raise
+            self._persist_rows(rows)
         except Exception as error:
             logger.warning(
                 "trace export failed for %d span(s): %s",
@@ -516,6 +604,81 @@ class SQLiteSpanExporter(SpanExporter):
             )
             return SpanExportResult.FAILURE
         return SpanExportResult.SUCCESS
+
+    async def aexport(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        """Persist one batch in a single hop on the active fast writer when available."""
+
+        if not spans:
+            return SpanExportResult.SUCCESS
+        if _write_rows is _DEFAULT_WRITE_ROWS:
+            executor = active_fast_executor(self._database)
+            if executor is not None:
+                try:
+
+                    def _render_and_write(conn: sqlite3.Connection) -> int:
+                        rows, skipped = self._render_rows(spans)
+                        if rows:
+                            conn.executemany(_INSERT, rows)
+                        return skipped
+
+                    skipped = await executor.write_tx(_render_and_write)
+                    if skipped:
+                        logger.warning("trace export skipped %d unattributed span(s)", skipped)
+                    return SpanExportResult.SUCCESS
+                except RuntimeError:
+                    pass
+                except Exception as error:
+                    logger.warning(
+                        "trace export failed for %d span(s): %s",
+                        len(spans),
+                        type(error).__name__,
+                        exc_info=False,
+                    )
+                    return SpanExportResult.FAILURE
+        return await asyncio.to_thread(self.export, spans)
+
+    @staticmethod
+    def _render_rows(spans: Sequence[ReadableSpan]) -> tuple[list[dict[str, Any]], int]:
+        if span_record is _DEFAULT_SPAN_RECORD and _record_rows is _DEFAULT_RECORD_ROWS:
+            rows: list[dict[str, Any]] = []
+            skipped = 0
+            for span in spans:
+                row = _span_row_direct(span, captures_payload=_capture_decision(span))
+                if row is None:
+                    skipped += 1
+                else:
+                    rows.append(row)
+            return rows, skipped
+        retained: list[TraceSpanRecord] = []
+        skipped = 0
+        for span in spans:
+            captures_payload = _capture_decision(span)
+            record = span_record(span)
+            if record.project_id is None or record.actor_type is None or record.actor_id is None:
+                skipped += 1
+                continue
+            retained.append(
+                record if captures_payload else apply_trace_policy(record, METADATA_ONLY_POLICY)
+            )
+        return _record_rows(retained), skipped
+
+    def _persist_rows(self, rows: Sequence[dict[str, Any]]) -> None:
+        if _write_rows is _DEFAULT_WRITE_ROWS:
+            executor = active_fast_executor(self._database)
+            if executor is not None:
+                try:
+                    executor.write_tx_sync(lambda conn: conn.executemany(_INSERT, rows))
+                    return
+                except RuntimeError:
+                    pass
+        with self._lock:
+            try:
+                _write_rows(self._connection_locked(), rows)
+            except BaseException:
+                # Discard the failed transaction before another batch can
+                # use this connection and commit any of its partial rows.
+                self._discard_connection_locked()
+                raise
 
     def shutdown(self) -> None:
         """Close the batch connection; every batch already committed."""

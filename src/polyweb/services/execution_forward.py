@@ -78,6 +78,7 @@ class ExecutionForwarder:
         self._client = client or httpx.AsyncClient(
             base_url=base_url,
             timeout=httpx.Timeout(timeout_seconds),
+            limits=httpx.Limits(max_connections=200, max_keepalive_connections=100),
         )
 
     async def search(

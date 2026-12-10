@@ -1,6 +1,6 @@
 """A3 authority routing-latency gate (TASK-000045 DoD #4).
 
-Polyweb must add under 150 ms at p95 per provider, end to end, over REST
+Polyweb must add under 30 ms at p95 per provider, end to end, over REST
 and MCP, measured in-process exactly like the A2 routing-latency harness:
 REST drives the FastAPI app through ``httpx.ASGITransport``, MCP mixes call
 ``server.call_tool`` in-process, offline instant adapters carry fake-provider
@@ -71,7 +71,7 @@ _MIXES: tuple[tuple[str, str, str, str], ...] = (
     ("mcp-inprocess", "fetch", "require", "exa"),
 )
 
-_ADDED_P95_LIMIT_MS = 150.0
+_ADDED_P95_LIMIT_MS = 30.0
 
 _REPORT_DIR = REPO_ROOT / "test_reports" / "a3-authority" / "latency"
 

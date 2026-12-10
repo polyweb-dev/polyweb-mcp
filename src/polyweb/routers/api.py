@@ -61,6 +61,7 @@ from polyweb.infrastructure.observability_asgi import (
     ProviderTraceMiddleware,
 )
 from polyweb.infrastructure.resilience import ProviderOperationError
+from polyweb.infrastructure.runtime_gc import freeze_startup_gc
 from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models.contracts import (
     FetchRequest,
@@ -294,6 +295,7 @@ def create_app(
     database and lifecycle.
     """
 
+    freeze_startup_gc()
     owns_client = adapters is None
     client = create_async_client() if owns_client else None
     routes = list(adapters) if adapters is not None else []
@@ -339,6 +341,10 @@ def create_app(
     # database is known, so tests that never enter the lifespan stay no-op.
     app.state.observability = NO_OP_OBSERVABILITY
     _add_middleware(app, browser_origins)
+    _register_exception_handlers(app)
+    # Register hot execution paths (/search, /fetch) first so Starlette matches
+    # them immediately without scanning dozens of control-plane routes.
+    _register_operation_routes(app)
     register_auth_routes(app)
     register_project_routes(app)
     register_project_routing_routes(app)
@@ -354,9 +360,6 @@ def create_app(
     register_control_routes(app)
     register_limit_routes(app)
     register_observability_routes(app)
-
-    _register_exception_handlers(app)
-    _register_operation_routes(app)
     _register_monitoring_routes(app, routes)
     return app
 
@@ -403,6 +406,8 @@ def _app_lifespan(
             head = await asyncio.to_thread(migration_head)
             app.state.alembic_head = head
             app.state.build_info = await asyncio.to_thread(load_build_info, alembic_head=head)
+            if owns_repository:
+                freeze_startup_gc(force=True)
             app.state.ready = True
             yield
         finally:
@@ -1088,6 +1093,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         create_app(),
         host=effective.api_host,
         port=require_transport_port(effective, transport="api"),
+        timeout_keep_alive=30,
+        access_log=effective.log_level.upper() in ("DEBUG", "INFO"),
     )
 
 

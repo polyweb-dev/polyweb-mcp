@@ -1173,6 +1173,40 @@ class MockStore:
             )
         )
 
+    @staticmethod
+    def _roll_fault_rules(
+        rows: Sequence[sqlite3.Row],
+        *,
+        now: datetime,
+        billable: bool,
+        rng: random.Random,
+        write_conn: sqlite3.Connection | None = None,
+    ) -> FaultPlan:
+        delay = 0.0
+        action: FaultRule | None = None
+        fired: list[str] = []
+        for rule in map(_fault, rows):
+            latency = rule.kind is FaultKind.LATENCY
+            if not rule.active(now) or (action is not None and not latency):
+                continue
+            if rule.kind is FaultKind.QUOTA_EXHAUSTED and not billable:
+                continue
+            if rng.random() >= rule.probability:
+                continue
+            if write_conn is not None and rule.remaining is not None:
+                write_conn.execute(
+                    "UPDATE fault_rules SET remaining = remaining - 1,"
+                    " enabled = CASE WHEN remaining <= 1 THEN 0 ELSE enabled END WHERE id = ?",
+                    (rule.id,),
+                )
+            fired.append(rule.label)
+            if latency:
+                ms = rule.params.ms or 0.0
+                delay += (ms + rng.uniform(0.0, rule.params.jitter_ms or 0.0)) / 1000.0
+            else:
+                action = rule
+        return FaultPlan(delay_seconds=delay, action=action, fired=tuple(fired))
+
     def draw_faults(
         self, provider: str, operation: str, *, billable: bool, rng: random.Random
     ) -> FaultPlan:
@@ -1183,37 +1217,22 @@ class MockStore:
         ``quota_exhausted`` rules apply to billed operations only.
         """
 
+        query = (
+            "SELECT * FROM fault_rules WHERE enabled = 1 AND provider IN (?, '*')"
+            " AND operation IN (?, '*') ORDER BY id"
+        )
+        with self.db.connect() as conn:
+            read_rows = conn.execute(query, (provider, operation)).fetchall()
+        if not read_rows:
+            return FaultPlan(delay_seconds=0.0, action=None, fired=())
         now = self.now()
-        delay = 0.0
-        action: FaultRule | None = None
-        fired: list[str] = []
+        if all(row["remaining"] is None for row in read_rows):
+            return self._roll_fault_rules(read_rows, now=now, billable=billable, rng=rng)
         with self.db.transaction() as conn:
-            rows = conn.execute(
-                "SELECT * FROM fault_rules WHERE enabled = 1 AND provider IN (?, '*')"
-                " AND operation IN (?, '*') ORDER BY id",
-                (provider, operation),
-            ).fetchall()
-            for rule in map(_fault, rows):
-                latency = rule.kind is FaultKind.LATENCY
-                if not rule.active(now) or (action is not None and not latency):
-                    continue
-                if rule.kind is FaultKind.QUOTA_EXHAUSTED and not billable:
-                    continue
-                if rng.random() >= rule.probability:
-                    continue
-                if rule.remaining is not None:
-                    conn.execute(
-                        "UPDATE fault_rules SET remaining = remaining - 1,"
-                        " enabled = CASE WHEN remaining <= 1 THEN 0 ELSE enabled END WHERE id = ?",
-                        (rule.id,),
-                    )
-                fired.append(rule.label)
-                if latency:
-                    ms = rule.params.ms or 0.0
-                    delay += (ms + rng.uniform(0.0, rule.params.jitter_ms or 0.0)) / 1000.0
-                else:
-                    action = rule
-        return FaultPlan(delay_seconds=delay, action=action, fired=tuple(fired))
+            rows = conn.execute(query, (provider, operation)).fetchall()
+            return self._roll_fault_rules(
+                rows, now=now, billable=billable, rng=rng, write_conn=conn
+            )
 
     # ------------------------------------------------------------- fixtures
 

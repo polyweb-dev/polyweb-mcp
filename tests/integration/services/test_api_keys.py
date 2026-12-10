@@ -811,3 +811,51 @@ async def test_denial_paths_do_not_wait_on_a_stalled_writer(
     assert time.perf_counter() - started < 1.0
     release.set()
     await DEFAULT_USE_RECORDER.drain()
+
+
+def test_use_recorder_never_leaves_uncommitted_write_lock_when_loop_pauses(
+    tmp_path: Path,
+) -> None:
+    """Stopping an event loop after ``verify()`` must never strand SQLite's write lock."""
+
+    import sqlite3
+
+    db_path = tmp_path / "recorder-lock.db"
+    loop = asyncio.new_event_loop()
+    try:
+        repo = loop.run_until_complete(SQLiteRepository.open(db_path))
+        key = loop.run_until_complete(issue_project_key(repo, prefix="lock-race"))
+        for delay_ms in (0.1, 0.3, 0.5, 0.8, 1.0, 1.5, 2.0, 2.5, 3.0):
+            reset = sqlite3.connect(db_path)
+            reset.execute("UPDATE project_api_keys SET last_used_at = NULL")
+            reset.commit()
+            reset.close()
+
+            recorder = ApiKeyUseRecorder(interval_seconds=0)
+            verifier = ApiKeyVerifier(repo, use_recorder=recorder)
+
+            async def _verify_and_pause(
+                current_verifier: ApiKeyVerifier = verifier,
+                delay: float = delay_ms / 1000.0,
+            ) -> object:
+                principal = await current_verifier.verify(key.key)
+                await asyncio.sleep(delay)
+                return principal
+
+            assert loop.run_until_complete(_verify_and_pause()) is not None
+
+            # While ``loop`` is stopped (mirrors Behave entering TestClient on another thread),
+            # another SQLite writer must never block on an uncommitted background transaction.
+            probe = sqlite3.connect(db_path, timeout=0.5)
+            try:
+                probe.execute("BEGIN IMMEDIATE")
+                probe.execute("ROLLBACK")
+            finally:
+                probe.close()
+
+            loop.run_until_complete(recorder.drain())
+        stored = loop.run_until_complete(_stored_one(repo, key))
+        assert stored.last_used_at is not None
+        loop.run_until_complete(repo.close())
+    finally:
+        loop.close()

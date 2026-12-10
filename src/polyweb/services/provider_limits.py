@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from math import ceil
-from typing import Final, Literal
+from typing import ClassVar, Final, Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -83,6 +83,11 @@ from polyweb.models.provider_limits import (
     local_rate_denial,
     native_pool_id,
     unpriced_ceiling_error,
+)
+from polyweb.persistence.fast_capacity import (
+    NativeCapacitySpec,
+    NativePrecheckInputs,
+    NativePrecheckResult,
 )
 from polyweb.persistence.limit_repository import (
     AttemptReservation,
@@ -474,6 +479,194 @@ class ProviderLimitsService:
             )
         return record, self._reservation(record, context, rate_admission, pool_id)
 
+    def build_native_capacity_spec(self, context: LimitCallContext) -> NativeCapacitySpec:
+        """Build the single-hop native gate specification for ``pre_dispatch_sync``."""
+
+        record = self._record(context.provider, context.operation, context.auth_mode)
+        base_pool_id = record.native_pool_id
+        scoped_pool_id = self._scoped_pool_id(base_pool_id, record, context)
+        base_daily_id = self._daily_pool_id(record)
+        scoped_daily_id = (
+            self._scoped_pool_id(base_daily_id, record, context)
+            if base_daily_id is not None
+            else None
+        )
+        windows = tuple(self._rates._windows(context))
+        request = _as_request(context)
+
+        def evaluate(inputs: NativePrecheckInputs) -> NativePrecheckResult:
+            return self._evaluate_native_snapshot(
+                record=record,
+                context=context,
+                request=request,
+                windows=windows,
+                scoped_pool_id=scoped_pool_id,
+                scoped_daily_id=scoped_daily_id,
+                inputs=inputs,
+            )
+
+        return NativeCapacitySpec(
+            provider=context.provider,
+            operation=context.operation,
+            auth_mode=context.auth_mode,
+            scoped_pool_id=scoped_pool_id,
+            base_pool_id=base_pool_id,
+            default_native_unit=record.native_unit or UnitKind.REQUEST,
+            scoped_daily_pool_id=scoped_daily_id,
+            base_daily_pool_id=base_daily_id,
+            rate_windows=windows,
+            evaluate=evaluate,
+        )
+
+    def _evaluate_native_snapshot(
+        self,
+        *,
+        record: ProviderLimitRecord,
+        context: LimitCallContext,
+        request: SearchRequest | FetchRequest | None,
+        windows: Sequence[RateWindow],
+        scoped_pool_id: str | None,
+        scoped_daily_id: str | None,
+        inputs: NativePrecheckInputs,
+    ) -> NativePrecheckResult:
+        """Synchronous equivalent of :meth:`_admission_candidate` for ``BEGIN IMMEDIATE``."""
+
+        rate_admission = self._rates.admit_from_snapshot(
+            context,
+            windows=windows,
+            observations=inputs.observations,
+            window_used=inputs.window_used,
+            now=inputs.now,
+        )
+        pool_id, active_pool = self._choose_snapshot_pool(
+            record,
+            request,
+            scoped_pool_id=scoped_pool_id,
+            scoped_daily_id=scoped_daily_id,
+            inputs=inputs,
+        )
+        decision, reasons = self._funds_decision_from_snapshot(
+            record,
+            request=request,
+            pool_id=pool_id,
+            active_pool=active_pool,
+            inputs=inputs,
+        )
+        if decision is _FUNDS_UNPRICED:
+            return NativePrecheckResult(
+                unpriced_error=unpriced_ceiling_error(context.provider, context.operation)
+            )
+        if decision is _FUNDS_DENIED:
+            all_reasons = [*reasons, *[d.bucket_id for d in rate_admission.denials]]
+            return NativePrecheckResult(
+                denial=local_funds_denial(
+                    context.provider,
+                    operation=context.operation,
+                    reasons=reasons,
+                    detail={"rate_denied": not rate_admission.admitted},
+                ),
+                audit_event=_denial_audit_event(context, all_reasons, refusal="funds"),
+            )
+        if not rate_admission.admitted:
+            rate_reasons = [d.bucket_id for d in rate_admission.denials]
+            return NativePrecheckResult(
+                denial=local_rate_denial(
+                    context.provider,
+                    operation=context.operation,
+                    reasons=rate_reasons,
+                    retry_after_seconds=rate_admission.retry_after_seconds,
+                ),
+                audit_event=_denial_audit_event(
+                    context,
+                    rate_reasons,
+                    refusal="rate",
+                    retry_after=rate_admission.retry_after_seconds,
+                ),
+            )
+        return NativePrecheckResult(
+            admission=self._reservation(record, context, rate_admission, pool_id)
+        )
+
+    def _choose_snapshot_pool(
+        self,
+        record: ProviderLimitRecord,
+        request: SearchRequest | FetchRequest | None,
+        *,
+        scoped_pool_id: str | None,
+        scoped_daily_id: str | None,
+        inputs: NativePrecheckInputs,
+    ) -> tuple[str | None, NativePool | None]:
+        if scoped_daily_id is not None and inputs.daily_pool is not None:
+            cost = request_cost_crd(record, request)
+            remaining = native_to_crd(inputs.daily_pool, record.conversion_profile)
+            if remaining is not None and cost is not None and remaining >= cost:
+                return scoped_daily_id, inputs.daily_pool
+        return scoped_pool_id, inputs.scoped_pool
+
+    def _funds_decision_from_snapshot(
+        self,
+        record: ProviderLimitRecord,
+        *,
+        request: SearchRequest | FetchRequest | None,
+        pool_id: str | None,
+        active_pool: NativePool | None,
+        inputs: NativePrecheckInputs,
+    ) -> tuple[str, list[str]]:
+        grant_remaining = (
+            inputs.grants.remaining(record.operation) if inputs.grants is not None else None
+        )
+        base_daily = inputs.base_daily_pool
+        daily = (
+            self._daily_view(record, grant_remaining, inputs.now, base_daily)
+            if base_daily is not None and (pool_id is None or pool_id == base_daily.pool_id)
+            else None
+        )
+        view = (
+            daily
+            if daily is not None and _covers(daily)
+            else crd_view(record, active_pool, request=request)
+        )
+        view = effective_crd(view, grant_remaining)
+        if record.provider == "tavily":
+            precheck = self._tavily_precheck_for_pool(record, view, active_pool)
+            if precheck is not None:
+                return precheck
+        if view.state is CRDState.UNMETERED:
+            return (_FUNDS_OK, [])
+        if view.state is CRDState.UNAVAILABLE:
+            return (_FUNDS_DENIED, ["unavailable"])
+        cost = view.request_cost_crd
+        if cost is None:
+            return (_FUNDS_UNPRICED, ["price_unknown"])
+        spendable = view.spendable_crd
+        if spendable is None:
+            if view.local_remaining_crd is not None and view.local_remaining_crd == 0:
+                return (_FUNDS_DENIED, ["grant_exhausted"])
+            return (_FUNDS_OK, [])
+        if spendable < cost:
+            return (_FUNDS_DENIED, ["funds_exhausted"])
+        return (_FUNDS_OK, [])
+
+    def _tavily_precheck_for_pool(
+        self, record: ProviderLimitRecord, view: CRDView, pool: NativePool | None
+    ) -> tuple[str, list[str]] | None:
+        if (
+            not record.supported
+            or not record.transport_available
+            or record.auth_mode is not AuthMode.KEYED
+            or record.native_pool_id is None
+            or pool is None
+        ):
+            return None
+        if _tavily_key_cap_zero(pool):
+            return (_FUNDS_DENIED, ["key_cap_exhausted"])
+        confirmed = self._tavily_paygo_confirmed(pool)
+        if pool.source == _TAVILY_TERMINAL_SOURCE and not confirmed:
+            return (_FUNDS_DENIED, ["credits_exhausted"])
+        if confirmed and _tavily_free_exhausted(pool, view) and self._grant_overage_allowed(view):
+            return (_FUNDS_OK, [])
+        return None
+
     async def admit_attempt(
         self, context: LimitCallContext, spec: StrictAttemptSpec | None
     ) -> AttemptReservation:
@@ -554,25 +747,17 @@ class ProviderLimitsService:
             return
         await self._repository.release(admission.attempt_id, "cancelled", refund_rate=True)
 
-    async def record_success(
+    def build_success_debit(
         self,
         admission: LimitAdmission,
         response: SearchResponse | FetchResponse,
         *,
         request: SearchRequest | FetchRequest | None = None,
-    ) -> None:
-        """Finalize one successful attempt with its actual native and CRD debit.
-
-        An attempt that drew on the estimated daily free pool records one query
-        from that pool and its priced allowance value in credit units, so the
-        daily count and the daily credit-unit value stay one counter and one
-        debit.
-        """
+    ) -> LimitDebit:
+        """Compute the exact :class:`LimitDebit` of one completed successful attempt."""
 
         record = self._record(admission.provider, admission.operation, admission.auth_mode)
         daily_tier = self._daily_tier(record)
-        # A credential/pool-scoped daily pool (``<daily>#cred:...``) is the
-        # same declared tier for this one credential instance.
         daily = (
             daily_tier is not None
             and admission.pool_id is not None
@@ -589,32 +774,42 @@ class ProviderLimitsService:
             if native_units is None:
                 native_units = request_native_cost(record, request)
             crd_debit = _debit_crd(record, native_units)
+        return LimitDebit(
+            attempt_id=admission.attempt_id,
+            provider=admission.provider,
+            operation=admission.operation,
+            auth_mode=admission.auth_mode,
+            pool_id=admission.pool_id,
+            outcome="success",
+            native_units=native_units,
+            successful_urls=_successful_urls(response),
+            actual_usd=_reported_usd(response),
+            crd_debit=crd_debit,
+            native_unit=(
+                daily_tier.native_unit if daily and daily_tier is not None else record.native_unit
+            ),
+            reason="local_success",
+        )
+
+    async def record_success(
+        self,
+        admission: LimitAdmission,
+        response: SearchResponse | FetchResponse,
+        *,
+        request: SearchRequest | FetchRequest | None = None,
+    ) -> None:
+        """Finalize one successful attempt with its actual native and CRD debit.
+
+        An attempt that drew on the estimated daily free pool records one query
+        from that pool and its priced allowance value in credit units, so the
+        daily count and the daily credit-unit value stay one counter and one
+        debit.
+        """
+
+        debit = self.build_success_debit(admission, response, request=request)
         if self._repository is None:
             return
-        await self._repository.finalize(
-            LimitDebit(
-                attempt_id=admission.attempt_id,
-                provider=admission.provider,
-                operation=admission.operation,
-                auth_mode=admission.auth_mode,
-                pool_id=admission.pool_id,
-                outcome="success",
-                native_units=native_units,
-                successful_urls=_successful_urls(response),
-                actual_usd=_reported_usd(response),
-                crd_debit=crd_debit,
-                # The admission already chose the pool, and finalize reads that
-                # pool row inside its own transaction; the unit therefore comes
-                # from the same catalog tier that declared the pool, not from a
-                # separate pre-read connection.
-                native_unit=(
-                    daily_tier.native_unit
-                    if daily and daily_tier is not None
-                    else record.native_unit
-                ),
-                reason="local_success",
-            )
-        )
+        await self._repository.finalize(debit)
 
     async def record_failure(
         self,
@@ -759,6 +954,73 @@ class ProviderLimitsService:
             actor_id=context.actor_id,
         )
 
+    async def _load_scoped_daily_pool(
+        self,
+        record: ProviderLimitRecord,
+        *,
+        daily_id: str,
+        scoped_daily: str,
+    ) -> NativePool | None:
+        assert self._repository is not None
+        if scoped_daily == daily_id:
+            return await self._repository.get_pool(daily_id)
+        base_daily = await self._repository.get_pool(daily_id)
+        seed = (
+            NativePool(
+                pool_id=scoped_daily,
+                provider=record.provider,
+                auth_mode=record.auth_mode,
+                native_unit=base_daily.native_unit,
+                remaining=base_daily.remaining,
+                allowance=base_daily.allowance,
+                source=base_daily.source,
+                confidence=base_daily.confidence,
+                reset_at=base_daily.reset_at,
+            )
+            if base_daily is not None
+            else NativePool(
+                pool_id=scoped_daily,
+                provider=record.provider,
+                auth_mode=record.auth_mode,
+                native_unit=record.native_unit or UnitKind.REQUEST,
+                source="credential_scope",
+                confidence=Confidence.UNKNOWN,
+            )
+        )
+        return await self._repository.ensure_pool(seed)
+
+    async def _ensure_scoped_base_pool(
+        self,
+        record: ProviderLimitRecord,
+        *,
+        base: str | None,
+        scoped: str,
+    ) -> None:
+        if scoped == base or self._repository is None:
+            return
+        await self._repository.ensure_pool(
+            NativePool(
+                pool_id=scoped,
+                provider=record.provider,
+                auth_mode=record.auth_mode,
+                native_unit=record.native_unit or UnitKind.REQUEST,
+                source="credential_scope",
+                confidence=Confidence.UNKNOWN,
+            )
+        )
+
+    @staticmethod
+    def _daily_covers_cost(
+        daily: NativePool | None,
+        record: ProviderLimitRecord,
+        request: SearchRequest | FetchRequest | None,
+    ) -> bool:
+        if daily is None:
+            return False
+        cost = request_cost_crd(record, request)
+        remaining = native_to_crd(daily, record.conversion_profile)
+        return remaining is not None and cost is not None and remaining >= cost
+
     async def _selected_pool_id(
         self,
         record: ProviderLimitRecord,
@@ -780,51 +1042,15 @@ class ProviderLimitsService:
         scoped = self._scoped_pool_id(base, record, context)
         if scoped is None or self._repository is None:
             return scoped
-        if scoped != base:
-            await self._repository.ensure_pool(
-                NativePool(
-                    pool_id=scoped,
-                    provider=record.provider,
-                    auth_mode=record.auth_mode,
-                    native_unit=record.native_unit or UnitKind.REQUEST,
-                    source="credential_scope",
-                    confidence=Confidence.UNKNOWN,
-                )
-            )
+        await self._ensure_scoped_base_pool(record, base=base, scoped=scoped)
         daily_id = self._daily_pool_id(record)
-        if daily_id is None:
+        scoped_daily = self._scoped_pool_id(daily_id, record, context) if daily_id else None
+        if daily_id is None or scoped_daily is None:
             return scoped
-        scoped_daily = self._scoped_pool_id(daily_id, record, context)
-        if scoped_daily is None:
-            return scoped
-        if scoped_daily == daily_id or self._repository is None:
-            daily = await self._repository.get_pool(daily_id) if self._repository else None
-        else:
-            base_daily = await self._repository.get_pool(daily_id)
-            daily = await self._repository.ensure_pool(
-                NativePool(
-                    pool_id=scoped_daily,
-                    provider=record.provider,
-                    auth_mode=record.auth_mode,
-                    native_unit=(
-                        base_daily.native_unit
-                        if base_daily is not None
-                        else record.native_unit or UnitKind.REQUEST
-                    ),
-                    remaining=base_daily.remaining if base_daily is not None else None,
-                    allowance=base_daily.allowance if base_daily is not None else None,
-                    source=base_daily.source if base_daily is not None else "credential_scope",
-                    confidence=(
-                        base_daily.confidence if base_daily is not None else Confidence.UNKNOWN
-                    ),
-                    reset_at=base_daily.reset_at if base_daily is not None else None,
-                )
-            )
-        cost = request_cost_crd(record, request)
-        remaining = native_to_crd(daily, record.conversion_profile) if daily is not None else None
-        if remaining is not None and cost is not None and remaining >= cost:
-            return scoped_daily
-        return scoped
+        daily = await self._load_scoped_daily_pool(
+            record, daily_id=daily_id, scoped_daily=scoped_daily
+        )
+        return scoped_daily if self._daily_covers_cost(daily, record, request) else scoped
 
     @staticmethod
     def _scoped_pool_id(
@@ -996,22 +1222,7 @@ class ProviderLimitsService:
         if self._repository is None:
             return
         await self._repository.record_event(
-            LimitAuditEvent(
-                event_id=uuid4().hex,
-                provider=context.provider,
-                auth_mode=context.auth_mode,
-                operation=context.operation,
-                observed_at=datetime.now(UTC),
-                source="local",
-                reason="soft_402" if refusal == "funds" else "local_rate_denial",
-                crd_debit=Decimal("0"),
-                local_attempt_id=context.attempt_id,
-                detail={
-                    "refusal": refusal,
-                    "reasons": list(reasons),
-                    "retry_after": retry_after,
-                },
-            )
+            _denial_audit_event(context, reasons, refusal=refusal, retry_after=retry_after)
         )
 
     # ----------------------------------------------------------------- views
@@ -1548,6 +1759,11 @@ class ProviderLimitsService:
                 # ty reports Divergent for this loop over typed catalog records.
                 return record.conversion_profile  # ty: ignore[unsound-return]
         return CRDPriceProfile()
+
+    _FAST_PATH_ORIGINALS: ClassVar[dict[str, object]] = {
+        "admit_attempt": admit_attempt,
+        "record_success": record_success,
+    }
 
 
 def _is_fresh_vendor_value(pool: NativePool) -> bool:
@@ -2137,6 +2353,31 @@ def _successful_urls(response: SearchResponse | FetchResponse) -> int:
     """Return one successful operation count under the single-URL contract."""
 
     return 1
+
+
+def _denial_audit_event(
+    context: LimitCallContext,
+    reasons: Sequence[str],
+    *,
+    refusal: str,
+    retry_after: int | None = None,
+) -> LimitAuditEvent:
+    return LimitAuditEvent(
+        event_id=uuid4().hex,
+        provider=context.provider,
+        auth_mode=context.auth_mode,
+        operation=context.operation,
+        observed_at=datetime.now(UTC),
+        source="local",
+        reason="soft_402" if refusal == "funds" else "local_rate_denial",
+        crd_debit=Decimal("0"),
+        local_attempt_id=context.attempt_id,
+        detail={
+            "refusal": refusal,
+            "reasons": list(reasons),
+            "retry_after": retry_after,
+        },
+    )
 
 
 def _as_request(context: LimitCallContext) -> SearchRequest | FetchRequest | None:

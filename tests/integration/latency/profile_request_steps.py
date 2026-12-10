@@ -47,9 +47,9 @@ from polyweb.configuration.config import get_settings
 from polyweb.models.observability import TraceSpanName
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.routers.api import create_app
-from polyweb.routers.control import clear_config_cache
 from polyweb.services.monitoring import clear_quota_poll_cache
 from polyweb.services.provider_limits import ProviderLimitsService
+from polyweb.services.provider_runtime import clear_config_cache
 from tests.fixtures.auth import TEMP_PASSWORD, temp_email
 from tests.fixtures.execution import seed_member_project
 from tests.fixtures.latency import (

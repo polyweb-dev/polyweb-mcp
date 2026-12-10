@@ -535,7 +535,14 @@ class ExaPlugin(ProviderPlugin):
         account = context.principal.account
         if account is None or context.principal.keyless:
             return None
-        specs = [WindowSpec(f"exa:{account.id}:{name}:second", qps, 1) for name, qps in limits]
+        specs = [
+            WindowSpec(
+                f"exa:{account.id}:{name}:second",
+                int(account.attributes.get(f"{name}_per_second", qps)),
+                1,
+            )
+            for name, qps in limits
+        ]
         refused, _ = context.admit(specs)
         if refused is None:
             return None

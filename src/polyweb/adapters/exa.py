@@ -446,9 +446,11 @@ class ExaAdapter(ProviderAdapter):
     def name(self) -> str:
         return _NAME
 
+    _CAPABILITIES = ProviderCapabilities(search=True, fetch=True, quota=True)
+
     @property
     def capabilities(self) -> ProviderCapabilities:
-        return ProviderCapabilities(search=True, fetch=True, quota=True)
+        return self._CAPABILITIES
 
     async def search(self, request: SearchRequest) -> SearchResponse:
         response = await self._runner.run(self.name, lambda: self._search_sdk(request))

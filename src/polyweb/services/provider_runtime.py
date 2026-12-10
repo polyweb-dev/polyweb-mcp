@@ -21,7 +21,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 from pydantic import SecretStr, ValidationError
@@ -44,6 +44,7 @@ from polyweb.models.contracts import (
 )
 from polyweb.models.provider_access import ALL_BITS, validate_mask
 from polyweb.models.provider_limits import ProviderObservationScope
+from polyweb.persistence.fast_reads import read_runtime_settings_sync
 from polyweb.persistence.storage import (
     QuotaWriteGuard,
     SQLiteRepository,
@@ -232,18 +233,60 @@ async def prepare_adapter_quota(
 
 # ------------------------------------------------------ configuration cache
 
+_UNSET: Final[object] = object()
 _CONFIG_CACHE: dict[tuple[int, str], ProviderConfig] = {}
 _CONFIG_STAMPS: dict[tuple[int, str], str] = {}
+_CONFIG_RAW_STAMPS: dict[tuple[int, str], str | None] = {}
 _CONFIG_VALIDATED: dict[tuple[int, str], bool] = {}
 _CACHE_PATHS: dict[int, str] = {}
 _POLICY_CACHE: dict[int, RoutingConfigResponse] = {}
 _POLICY_STAMPS: dict[int, str] = {}
+_POLICY_RAW_STAMPS: dict[int, str | None] = {}
 
 
 def _setting_stamp(value: Any) -> str:
     """Canonical value token: equivalent JSON produces equivalent configuration."""
 
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _uses_fast_setting_reads(repository: SQLiteRepository | None) -> bool:
+    return (
+        repository is not None
+        and repository.fast is not None
+        and type(repository).runtime_setting_snapshot is SQLiteRepository.runtime_setting_snapshot
+    )
+
+
+async def _durable_setting_stamp_fast(
+    repository: SQLiteRepository,
+    key: str,
+    *,
+    cached_raw: object,
+    cached_stamp: str | None,
+    strict: bool,
+) -> tuple[str | None, str | None]:
+    """Read raw ``value_json`` in one hop; reuse canonical stamp when raw bytes match."""
+
+    assert repository.fast is not None
+    try:
+        raw = await repository.fast.read(
+            lambda conn: read_runtime_settings_sync(conn, (key,)).get(key)
+        )
+    except Exception:
+        if strict:
+            raise
+        return None, None
+    if cached_stamp is not None and cached_raw is not _UNSET and raw == cached_raw:
+        return raw, cached_stamp
+    if raw is None:
+        return None, "null"
+    try:
+        return raw, _setting_stamp(json.loads(raw))
+    except Exception:
+        if strict:
+            raise
+        return None, None
 
 
 async def _durable_setting_stamp(
@@ -253,6 +296,11 @@ async def _durable_setting_stamp(
 
     if repository is None:
         return None
+    if _uses_fast_setting_reads(repository):
+        _raw, stamp = await _durable_setting_stamp_fast(
+            repository, key, cached_raw=_UNSET, cached_stamp=None, strict=strict
+        )
+        return stamp
     try:
         return _setting_stamp(await repository.runtime_setting_snapshot(key))
     except Exception:
@@ -280,14 +328,17 @@ def clear_config_cache(
         if provider is None:
             _CONFIG_CACHE.clear()
             _CONFIG_STAMPS.clear()
+            _CONFIG_RAW_STAMPS.clear()
             _CONFIG_VALIDATED.clear()
             _CACHE_PATHS.clear()
             _POLICY_CACHE.clear()
             _POLICY_STAMPS.clear()
+            _POLICY_RAW_STAMPS.clear()
         else:
             for key in [k for k in _CONFIG_CACHE if k[1] == provider]:
                 _CONFIG_CACHE.pop(key, None)
                 _CONFIG_STAMPS.pop(key, None)
+                _CONFIG_RAW_STAMPS.pop(key, None)
                 _CONFIG_VALIDATED.pop(key, None)
     else:
         repo_id = id(repository)
@@ -301,15 +352,18 @@ def clear_config_cache(
         for cached_id in repo_ids:
             _POLICY_CACHE.pop(cached_id, None)
             _POLICY_STAMPS.pop(cached_id, None)
+            _POLICY_RAW_STAMPS.pop(cached_id, None)
             if provider is None:
                 for key in [k for k in _CONFIG_CACHE if k[0] == cached_id]:
                     _CONFIG_CACHE.pop(key, None)
                     _CONFIG_STAMPS.pop(key, None)
+                    _CONFIG_RAW_STAMPS.pop(key, None)
                     _CONFIG_VALIDATED.pop(key, None)
             else:
                 key = (cached_id, provider)
                 _CONFIG_CACHE.pop(key, None)
                 _CONFIG_STAMPS.pop(key, None)
+                _CONFIG_RAW_STAMPS.pop(key, None)
                 _CONFIG_VALIDATED.pop(key, None)
 
 
@@ -595,35 +649,108 @@ async def initialize_provider_configs(repository: SQLiteRepository | None) -> No
         await _reconcile_provider_config(repository, provider)
 
 
-async def effective_config_for_name(
-    repository: SQLiteRepository | None, name: str, *, strict: bool = False
+async def effective_config_from_raw_with_stamp(
+    repository: SQLiteRepository | None,
+    name: str,
+    raw_json: str | None,
+    *,
+    strict: bool = False,
+) -> tuple[ProviderConfig, str | None]:
+    """Resolve provider config and the exact raw ``value_json`` stamp that produced it."""
+
+    cache_key = (id(repository), name)
+    if (
+        repository is not None
+        and type(repository).get_runtime_setting is SQLiteRepository.get_runtime_setting
+        and raw_json is not None
+        and _CONFIG_RAW_STAMPS.get(cache_key, _UNSET) == raw_json
+        and (not strict or _CONFIG_VALIDATED.get(cache_key, False))
+    ):
+        cached = _CONFIG_CACHE.get(cache_key)
+        if cached is not None:
+            return cached, raw_json
+    return await _effective_config_for_name_with_raw(repository, name, strict=strict)
+
+
+async def effective_config_from_raw(
+    repository: SQLiteRepository | None,
+    name: str,
+    raw_json: str | None,
+    *,
+    strict: bool = False,
 ) -> ProviderConfig:
-    """Canonical-name wrapper for request-path lookups; unknown names default."""
+    """Resolve provider config from a live snapshot's raw ``value_json`` with zero DB I/O on hit."""
+
+    config, _raw = await effective_config_from_raw_with_stamp(
+        repository, name, raw_json, strict=strict
+    )
+    return config
+
+
+async def _effective_config_for_name_with_raw(
+    repository: SQLiteRepository | None, name: str, *, strict: bool = False
+) -> tuple[ProviderConfig, str | None]:
+    """Resolve provider config alongside the exact raw JSON string read from storage."""
 
     try:
         provider = ProviderName(name)
     except ValueError:
-        return ProviderConfig()
+        return ProviderConfig(), None
+    setting_key = _provider_key(provider)
+    cache_key = (id(repository), name)
+    use_fast = _uses_fast_setting_reads(repository)
     for _ in range(8):
-        before = await _durable_setting_stamp(repository, _provider_key(provider), strict=strict)
-        cache_key = (id(repository), name)
         cached = _CONFIG_CACHE.get(cache_key)
         if strict and not _CONFIG_VALIDATED.get(cache_key, False):
             cached = None
+        if use_fast:
+            assert repository is not None
+            before_raw, before = await _durable_setting_stamp_fast(
+                repository,
+                setting_key,
+                cached_raw=_CONFIG_RAW_STAMPS.get(cache_key, _UNSET),
+                cached_stamp=_CONFIG_STAMPS.get(cache_key),
+                strict=strict,
+            )
+        else:
+            before_raw = None
+            before = await _durable_setting_stamp(repository, setting_key, strict=strict)
         if cached is not None and before is not None and _CONFIG_STAMPS.get(cache_key) == before:
-            return cached
-        value = await read_runtime_setting(repository, _provider_key(provider), strict=strict)
+            return cached, before_raw if isinstance(before_raw, str) else None
+        value = await read_runtime_setting(repository, setting_key, strict=strict)
         config = await _config_from_snapshot(repository, provider, value, strict=strict)
-        after = await _durable_setting_stamp(repository, _provider_key(provider), strict=strict)
+        if use_fast:
+            assert repository is not None
+            after_raw, after = await _durable_setting_stamp_fast(
+                repository,
+                setting_key,
+                cached_raw=_UNSET,
+                cached_stamp=None,
+                strict=strict,
+            )
+        else:
+            after_raw = None
+            after = await _durable_setting_stamp(repository, setting_key, strict=strict)
         if after is not None and _setting_stamp(value) != after:
             continue
         if repository is not None and after is not None:
             _CONFIG_CACHE[cache_key] = config
             _CONFIG_STAMPS[cache_key] = after
+            if use_fast:
+                _CONFIG_RAW_STAMPS[cache_key] = after_raw
             _CONFIG_VALIDATED[cache_key] = strict
             _remember_path(repository)
-        return config
+        return config, after_raw if isinstance(after_raw, str) else None
     raise ProviderConfigError("provider configuration changed repeatedly during lookup")
+
+
+async def effective_config_for_name(
+    repository: SQLiteRepository | None, name: str, *, strict: bool = False
+) -> ProviderConfig:
+    """Canonical-name wrapper for request-path lookups; unknown names default."""
+
+    config, _raw = await _effective_config_for_name_with_raw(repository, name, strict=strict)
+    return config
 
 
 async def persist_provider_config(
@@ -679,29 +806,68 @@ async def patch_provider_config(
     return outcome["config"]
 
 
+async def routing_policy_from_raw(
+    repository: SQLiteRepository | None,
+    raw_json: str | None,
+) -> RoutingConfigResponse:
+    """Resolve routing policy from a live snapshot's raw ``value_json`` with zero DB I/O on hit."""
+
+    repo_id = id(repository)
+    if (
+        repository is not None
+        and type(repository).get_runtime_setting is SQLiteRepository.get_runtime_setting
+        and _POLICY_RAW_STAMPS.get(repo_id, _UNSET) == raw_json
+    ):
+        cached = _POLICY_CACHE.get(repo_id)
+        if cached is not None:
+            return cached
+    return await routing_policy(repository)
+
+
 async def routing_policy(repository: SQLiteRepository | None) -> RoutingConfigResponse:
     """Return the persisted routing policy or its defaults; corrupt data defaults."""
 
+    repo_id = id(repository)
+    use_fast = _uses_fast_setting_reads(repository)
     for _ in range(8):
-        before = await _durable_setting_stamp(repository, _ROUTING_KEY)
-        cached = _POLICY_CACHE.get(id(repository))
-        if (
-            cached is not None
-            and before is not None
-            and _POLICY_STAMPS.get(id(repository)) == before
-        ):
+        if use_fast:
+            assert repository is not None
+            _before_raw, before = await _durable_setting_stamp_fast(
+                repository,
+                _ROUTING_KEY,
+                cached_raw=_POLICY_RAW_STAMPS.get(repo_id, _UNSET),
+                cached_stamp=_POLICY_STAMPS.get(repo_id),
+                strict=False,
+            )
+        else:
+            before = await _durable_setting_stamp(repository, _ROUTING_KEY)
+        cached = _POLICY_CACHE.get(repo_id)
+        if cached is not None and before is not None and _POLICY_STAMPS.get(repo_id) == before:
             return cached
         payload = await read_runtime_setting(repository, _ROUTING_KEY)
         policy = RoutingConfigResponse()
         if isinstance(payload, dict):
             with suppress(ValidationError):
                 policy = RoutingConfigResponse.model_validate(payload)
-        after = await _durable_setting_stamp(repository, _ROUTING_KEY)
+        if use_fast:
+            assert repository is not None
+            after_raw, after = await _durable_setting_stamp_fast(
+                repository,
+                _ROUTING_KEY,
+                cached_raw=_UNSET,
+                cached_stamp=None,
+                strict=False,
+            )
+        else:
+            after_raw = None
+            after = await _durable_setting_stamp(repository, _ROUTING_KEY)
         if after is not None and _setting_stamp(payload) != after:
             continue
         if repository is not None and after is not None:
-            _POLICY_CACHE[id(repository)] = policy
-            _POLICY_STAMPS[id(repository)] = after
+            _POLICY_CACHE[repo_id] = policy
+            _POLICY_STAMPS[repo_id] = after
+            if use_fast:
+                _POLICY_RAW_STAMPS[repo_id] = after_raw
             _remember_path(repository)
         return policy
     raise ProviderConfigError("routing policy changed repeatedly during lookup")
@@ -722,6 +888,7 @@ async def persist_routing_config(
     await repository.set_runtime_setting(_ROUTING_KEY, policy.model_dump(mode="json"))
     _POLICY_CACHE.pop(id(repository), None)
     _POLICY_STAMPS.pop(id(repository), None)
+    _POLICY_RAW_STAMPS.pop(id(repository), None)
 
 
 # ------------------------------------------------- background quota polling
@@ -744,7 +911,15 @@ def schedule_quota_refresh(
 
     try:
         loop = asyncio.get_running_loop()
-        task = loop.create_task(refresh_quotas(repository, adapters, scopes=scopes, limits=limits))
+        task = loop.create_task(
+            refresh_quotas(
+                repository,
+                adapters,
+                scopes=scopes,
+                limits=limits,
+                return_snapshots=False,
+            )
+        )
         _BACKGROUND_TASKS.add(task)
         task.add_done_callback(_BACKGROUND_TASKS.discard)
         return task
@@ -757,6 +932,8 @@ __all__ = [
     "build_adapter_with_secret",
     "clear_config_cache",
     "effective_config_for_name",
+    "effective_config_from_raw",
+    "effective_config_from_raw_with_stamp",
     "effective_provider_config",
     "initialize_provider_configs",
     "patch_provider_config",
@@ -765,6 +942,7 @@ __all__ = [
     "prepare_adapter_quota",
     "read_runtime_setting",
     "routing_policy",
+    "routing_policy_from_raw",
     "schedule_quota_refresh",
     "store_get",
 ]

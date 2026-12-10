@@ -33,6 +33,10 @@ MODELS=(
   "ReleaseUpdater"
 )
 
+EXTRA_MUTANTS=(
+  "ExecutionBudgetFailoverCancelMutant"
+)
+
 mkdir -p "${CACHE_DIR}" "${META_ROOT}" "${REPORT_DIR}"
 
 verify_sha256() {
@@ -297,6 +301,67 @@ for model in "${MODELS[@]}"; do
   )
 
   # 3. TLC mutation check (MUST FAIL with an invariant violation)
+  mut_log="${REPORT_DIR}/tlc-${mutant}.log"
+  mut_meta="${META_ROOT}/${mutant}"
+  rm -rf "${mut_meta}"
+  mkdir -p "${mut_meta}"
+
+  echo "[MUT ] Verifying ${mutant} FAILS as expected..."
+  m_start_ms="$(date +%s%3N)"
+  set +e
+  (
+    cd "${SCRIPT_DIR}"
+    java -XX:+UseParallelGC -cp "${JAR_PATH}" tlc2.TLC \
+      -workers auto \
+      -cleanup \
+      -metadir "${mut_meta}" \
+      -config "${mutant_cfg}" \
+      "${mutant_tla}"
+  ) > "${mut_log}" 2>&1
+  mut_rc=$?
+  set -e
+  m_end_ms="$(date +%s%3N)"
+  m_duration_ms=$((m_end_ms - m_start_ms))
+  m_states_gen="$(extract_states_generated "${mut_log}")"
+  m_states_distinct="$(extract_distinct_states "${mut_log}")"
+  m_violated_inv="$(extract_first_violated_invariant "${mut_log}")"
+
+  if [[ ${mut_rc} -ne 0 ]] && [[ -n "${m_violated_inv}" ]]; then
+    mut_status="MUTANT_KILLED"
+    m_violated_json="[\"${m_violated_inv}\"]"
+    echo "  KILLED (EXPECTED): ${mutant} caught by ${m_violated_json} (${m_states_distinct} distinct states, ${m_duration_ms}ms)"
+  else
+    mut_status="MUTANT_SURVIVED"
+    m_violated_json="[]"
+    MUTANT_SURVIVED=$((MUTANT_SURVIVED + 1))
+    echo "  FAIL: ${mutant} SURVIVED or deadlocked without invariant violation (rc=${mut_rc})!"
+    tail -n 30 "${mut_log}"
+  fi
+
+  MUTANT_JSON_ENTRIES+=(
+    "$(printf '    {"mutant": "%s", "status": "%s", "exit_code": %d, "states_generated": %s, "distinct_states": %s, "duration_ms": %d, "violated_invariants": %s, "log": "%s"}' \
+      "$(json_escape "${mutant}")" "${mut_status}" "${mut_rc}" "${m_states_gen}" "${m_states_distinct}" "${m_duration_ms}" "${m_violated_json}" "test_reports/formal-tla/tlc-${mutant}.log")"
+  )
+done
+
+for mutant in "${EXTRA_MUTANTS[@]}"; do
+  mutant_tla="${SCRIPT_DIR}/${mutant}.tla"
+  mutant_cfg="${SCRIPT_DIR}/${mutant}.cfg"
+
+  sany_log="${REPORT_DIR}/sany-${mutant}.log"
+  echo "[SANY] Checking ${mutant}.tla ..."
+  set +e
+  (cd "${SCRIPT_DIR}" && java -cp "${JAR_PATH}" tla2sany.SANY "${mutant}.tla") > "${sany_log}" 2>&1
+  sany_rc=$?
+  set -e
+  if [[ ${sany_rc} -ne 0 ]] || grep -q "Semantic errors:" "${sany_log}" || grep -q "Parse Error" "${sany_log}"; then
+    echo "  FAIL: SANY failed for ${mutant}.tla (rc=${sany_rc})"
+    cat "${sany_log}"
+    SANY_FAILURES=$((SANY_FAILURES + 1))
+  else
+    echo "  PASS: SANY clean (${mutant}.tla)"
+  fi
+
   mut_log="${REPORT_DIR}/tlc-${mutant}.log"
   mut_meta="${META_ROOT}/${mutant}"
   rm -rf "${mut_meta}"

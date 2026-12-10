@@ -202,6 +202,16 @@ def _changed_field_ids(
     return changed
 
 
+def project_trace_policy_from_stored(
+    project_stored: StoredSettings | None,
+    system_stored: StoredSettings | None,
+) -> ProjectTracePolicy:
+    """Resolve one project's trace policy from already-read settings documents."""
+
+    system, _revision = _system_document(system_stored)
+    return resolve_trace_policy(system=system, project=_project_document(project_stored))
+
+
 async def project_trace_policy_in_session(
     session: AsyncSession,
     context: ProjectContext,
@@ -221,8 +231,7 @@ async def project_trace_policy_in_session(
         .read()
     )
     system_stored = await SystemSettingsRepository(session).get(SETTINGS_NAMESPACE)
-    system, _revision = _system_document(system_stored)
-    return resolve_trace_policy(system=system, project=_project_document(stored))
+    return project_trace_policy_from_stored(stored, system_stored)
 
 
 async def project_trace_policy(
@@ -1170,5 +1179,6 @@ __all__ = [
     "SettingsStorageUnavailable",
     "SettingsValidationError",
     "project_trace_policy",
+    "project_trace_policy_from_stored",
     "resolve_settings",
 ]

@@ -614,3 +614,63 @@ async def test_window_details_recovers_after_expired_observation() -> None:
     assert len(windows) == 1
     assert windows[0].remaining == Decimal("100")
     assert windows[0].source == "local_attempts"
+
+
+def test_window_capacity_from_snapshot_branches() -> None:
+    from polyweb.services.rate_limits import _window_capacity_from_snapshot
+
+    window = RateWindow(
+        bucket_id="exa:keyed:search:requests",
+        limit=Decimal("100"),
+        window=RateWindowName.MINUTE,
+        scope="key",
+    )
+    unbounded = RateWindow.model_construct(
+        bucket_id="exa:keyed:search:unbounded",
+        limit=None,
+        window=RateWindowName.MINUTE,
+        scope="key",
+        reset_at=None,
+    )
+    used = {("exa:keyed:search:requests", RateWindowName.MINUTE): Decimal("5")}
+
+    # Active observation with explicit remaining.
+    obs_rem = RateObservation(
+        bucket_id=window.bucket_id,
+        provider="exa",
+        auth_mode=AuthMode.KEYED,
+        window=RateWindowName.MINUTE,
+        unit=RateUnit.REQUESTS,
+        limit=Decimal("80"),
+        remaining=Decimal("40"),
+        reset_at=FIXED + timedelta(seconds=30),
+        observed_at=FIXED,
+        source="vendor_headers",
+    )
+    assert _window_capacity_from_snapshot(
+        window, observations=[obs_rem], window_used=used, now=FIXED
+    ) == (Decimal("80"), Decimal("35"), FIXED, FIXED + timedelta(seconds=30))
+
+    # Active observation with limit only (remaining=None).
+    obs_lim = obs_rem.model_copy(update={"remaining": None, "limit": Decimal("60")})
+    assert _window_capacity_from_snapshot(
+        window, observations=[obs_lim], window_used=used, now=FIXED
+    ) == (Decimal("60"), Decimal("55"), FIXED, FIXED + timedelta(seconds=30))
+
+    # Active observation with neither remaining nor limit falls back to window limit / unbounded.
+    obs_empty = obs_rem.model_copy(update={"remaining": None, "limit": None})
+    assert _window_capacity_from_snapshot(
+        window, observations=[obs_empty], window_used=used, now=FIXED
+    ) == (Decimal("100"), Decimal("95"), FIXED, None)
+    obs_unbounded = obs_empty.model_copy(update={"bucket_id": unbounded.bucket_id})
+    assert _window_capacity_from_snapshot(
+        unbounded, observations=[obs_unbounded], window_used={}, now=FIXED
+    ) == (None, None, FIXED, None)
+
+    # Expired observation is ignored -> falls back to catalog window or unbounded None.
+    assert _window_capacity_from_snapshot(
+        window, observations=[obs_rem], window_used=used, now=FIXED + timedelta(seconds=60)
+    ) == (Decimal("100"), Decimal("95"), None, None)
+    assert _window_capacity_from_snapshot(
+        unbounded, observations=[], window_used={}, now=FIXED
+    ) == (None, None, None, None)

@@ -2,7 +2,7 @@
 Feature: Polyweb routing latency against live providers
   As a Polyweb operator preparing a release
   I want each real provider's time reported separately from the server-side time Polyweb adds
-  So that I can prove Polyweb adds under 150 ms at p95 on top of every live provider
+  So that I can prove Polyweb adds under 30 ms at p95 on top of every live provider
 
   # Opt-in only: the default behave run excludes @live (pyproject
   # [tool.behave] default_tags). Run with:
@@ -23,7 +23,7 @@ Feature: Polyweb routing latency against live providers
     When I send warm <operation> requests pinned to "<provider>" over <transport>
     Then every measured <operation> request is served by "<provider>"
     And provider time and server-side Polyweb-added time are reported separately
-    And the p95 server-side Polyweb-added latency is under 150 ms
+    And the p95 server-side Polyweb-added latency is under 30 ms
 
     Examples: REST
       | transport | operation | provider  |

@@ -157,14 +157,14 @@ class ScopedAuthorizationService:
         transaction is already reflected in the context.
         """
 
-        query = AuthorizationQuery(
+        query = AuthorizationQuery.model_construct(
             principal=context.principal,
             action=action,
             scope_type=ScopeType.PROJECT,
             scope_id=context.project_id,
         )
         if action_scope(action) is not ScopeType.PROJECT:
-            return AuthorizationDecision(
+            return AuthorizationDecision.model_construct(
                 allowed=False,
                 reason=(f"Action {action.value!r} requires {action_scope(action).value!r} scope"),
                 required_permission=action,

@@ -34,7 +34,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, TypeVar
+from typing import Any, ClassVar, TypeVar
 from uuid import UUID, uuid4
 
 from polyweb.models.credentials import CredentialOperation
@@ -46,7 +46,12 @@ from polyweb.models.execution_failures import (
 from polyweb.models.observability import ActorType
 from polyweb.models.provider_limits import LimitDebit
 from polyweb.models.schema_enums import AuthorityState, DispatchState
-from polyweb.persistence.execution_authority import ExecutionAuthorityRepository
+from polyweb.persistence.execution_authority import (
+    ExecutionAuthorityRepository,
+    renew_lease_sync,
+    resolve_dispatch_sync,
+)
+from polyweb.persistence.sqlite_fast import is_unpatched_class_method, is_unpatched_method
 from polyweb.persistence.storage import SQLiteRepository
 
 logger = logging.getLogger(__name__)
@@ -1128,6 +1133,9 @@ class _PoolQueue:
             self._runner.cancel()
 
 
+_DEFAULT_REPO_RENEW = ExecutionAuthorityRepository.renew
+
+
 class ExecutionAuthority:
     """The single fenced host of fair queues for one durable database."""
 
@@ -1234,6 +1242,24 @@ class ExecutionAuthority:
 
         return self._monotonic()
 
+    def clock_now(self) -> datetime:
+        """Return the authority's authoritative wall clock."""
+
+        return self._clock()
+
+    def held_fence(self, pool_id: UUID) -> tuple[str, str, int] | None:
+        """Return ``(authority_key, ledger_key, fencing_token)`` when this pool's lease is held."""
+
+        held = self._fences.get(pool_id)
+        if held is None:
+            return None
+        return self.authority_key_for(pool_id), self._authority_key, held[0]
+
+    def evict_fence(self, pool_id: UUID) -> None:
+        """Drop a fenced pool lease from the in-memory table."""
+
+        self._fences.pop(pool_id, None)
+
     async def ensure_borrowed(self, pool_id: UUID) -> None:
         """Take or confirm this pool's durable fence.
 
@@ -1245,6 +1271,13 @@ class ExecutionAuthority:
 
         if self._closed:
             raise ExecutionAuthorityUnavailable("the execution authority is stopped")
+        held = self._fences.get(pool_id)
+        if (
+            held is not None
+            and self._monotonic() < held[1]
+            and pool_id not in self._recovering_until
+        ):
+            return
         async with self._lease_lock:
             held = self._fences.get(pool_id)
             if held is not None and self._monotonic() < held[1]:
@@ -1382,14 +1415,31 @@ class ExecutionAuthority:
 
     async def _renew_one(self, pool_id: UUID, held: tuple[int, float]) -> Any | None:
         now = self._clock()
+        ttl = timedelta(seconds=self._lease_seconds)
+        authority_key = self.authority_key_for(pool_id)
         try:
+            if (
+                self._repository.fast is not None
+                and is_unpatched_method(self._repository, "session", SQLiteRepository)
+                and ExecutionAuthorityRepository.renew is _DEFAULT_REPO_RENEW
+            ):
+                return await self._repository.fast.write_tx(
+                    lambda conn: renew_lease_sync(
+                        conn,
+                        authority_key=authority_key,
+                        holder_id=self._holder_id,
+                        fencing_token=held[0],
+                        now=now,
+                        ttl=ttl,
+                    )
+                )
             async with self._repository.session() as session:
                 lease = await ExecutionAuthorityRepository(session).renew(
-                    authority_key=self.authority_key_for(pool_id),
+                    authority_key=authority_key,
                     holder_id=self._holder_id,
                     fencing_token=held[0],
                     now=now,
-                    ttl=timedelta(seconds=self._lease_seconds),
+                    ttl=ttl,
                 )
                 await session.commit()
         except Exception:
@@ -1467,13 +1517,29 @@ class ExecutionAuthority:
             if outcome == "failed"
             else DispatchState.UNCERTAIN
         )
+        now = self._clock()
         try:
+            if (
+                self._repository.fast is not None
+                and is_unpatched_method(self._repository, "session", SQLiteRepository)
+                and is_unpatched_class_method(ExecutionAuthorityRepository, "resolve_dispatch")
+            ):
+                await self._repository.fast.write_tx(
+                    lambda conn: resolve_dispatch_sync(
+                        conn,
+                        project_id=project_id,
+                        attempt_id=attempt_id,
+                        state=state,
+                        now=now,
+                    )
+                )
+                return
             async with self._repository.session() as session:
                 await ExecutionAuthorityRepository(session).resolve_dispatch(
                     project_id=project_id,
                     attempt_id=attempt_id,
                     state=state,
-                    now=self._clock(),
+                    now=now,
                 )
                 await session.commit()
         except Exception:
@@ -1566,6 +1632,11 @@ class ExecutionAuthority:
                     await session.commit()
         self._fences.clear()
         self._recovering_until.clear()
+
+    _FAST_PATH_ORIGINALS: ClassVar[dict[str, object]] = {
+        "record_dispatch": record_dispatch,
+        "resolve_dispatch": resolve_dispatch,
+    }
 
 
 __all__ = [

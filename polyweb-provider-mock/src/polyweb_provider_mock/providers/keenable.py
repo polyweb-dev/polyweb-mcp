@@ -837,7 +837,12 @@ class KeenablePlugin(ProviderPlugin):
             specs = public_windows(endpoint, _client_ip(context.request))
         else:
             account = principal.account.id if principal.account is not None else "unknown"
-            specs = [WindowSpec(f"keenable:org:{account}:second", _KEYED_PER_SECOND, 1)]
+            rate = (
+                int(principal.account.attributes.get("rate_per_second", _KEYED_PER_SECOND))
+                if principal.account is not None
+                else _KEYED_PER_SECOND
+            )
+            specs = [WindowSpec(f"keenable:org:{account}:second", rate, 1)]
         refused, windows = context.admit(specs)
         if refused is not None:
             scope = "hour" if refused.spec.seconds >= 3600 else "second"

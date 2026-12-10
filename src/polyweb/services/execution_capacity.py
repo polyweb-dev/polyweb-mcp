@@ -10,29 +10,68 @@ release a reservation that provably never reached the vendor.
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import sqlite3
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, Literal, cast
-from uuid import UUID
+from typing import Any, Literal, NoReturn, cast
+from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 
+from polyweb.configuration.provider_limits import provider_limit_defaults
+from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
+from polyweb.infrastructure.observability import current_observability
 from polyweb.models.contracts import (
     FetchResponse,
     ProviderError,
     SearchResponse,
     UsageOperation,
 )
-from polyweb.models.execution_failures import ExecutionBindingMissing, ExecutionError
-from polyweb.models.provider_limits import LimitAdmission, PoolRateConstraint
+from polyweb.models.credentials import CredentialOperation
+from polyweb.models.execution_failures import (
+    ExecutionAuthorityUnavailable,
+    ExecutionBindingMissing,
+    ExecutionError,
+    ExecutionNotPermitted,
+    ExecutionQueueExpired,
+)
+from polyweb.models.provider_limits import (
+    LimitAdmission,
+    LimitDeniedError,
+    LimitOperation,
+    PoolRateConstraint,
+)
 from polyweb.models.providers import RateConstraint
-from polyweb.persistence.limit_strict import StrictReservation
+from polyweb.persistence.fast_capacity import (
+    BudgetReserveSpec,
+    BudgetSettleSpec,
+    DispatchRecordSpec,
+    LegCheckSpec,
+    PreDispatchOutcome,
+    PreDispatchRejection,
+    PreDispatchRequest,
+    pre_dispatch_sync,
+)
+from polyweb.persistence.limit_repository import LimitRepository
+from polyweb.persistence.limit_strict import (
+    AttemptReservation,
+    StrictAttemptSpec,
+    StrictReservation,
+)
 from polyweb.persistence.pools import StoredAllocation, StoredPool
-from polyweb.services.execution_authority import DispatchGrant
-from polyweb.services.pool_budget import actual_price, failure_price, price_micros
+from polyweb.persistence.sqlite_fast import is_unpatched_method
+from polyweb.persistence.storage import SQLiteRepository
+from polyweb.services.execution_authority import DispatchGrant, ExecutionAuthority
+from polyweb.services.monitoring import add_queue_wait
+from polyweb.services.pool_budget import actual_price, failure_price, price_micros, request_price
 from polyweb.services.pool_budget import settle_actual as settle_pool_budget
+from polyweb.services.provider_limits import ProviderLimitsService
 
+logger = logging.getLogger(__name__)
 _WINDOW_NAMES: dict[str, int] = {"1s": 1, "1m": 60, "1h": 3600, "1d": 86400}
 
 
@@ -202,11 +241,14 @@ class _AttemptCapacity:
 class _GrantedReservation:
     """One reservation that also owns its fair-queue grant lifetime."""
 
-    __slots__ = ("grant", "inner")
+    __slots__ = ("dispatch_project_id", "grant", "inner")
 
-    def __init__(self, inner: Any, grant: DispatchGrant) -> None:
+    def __init__(
+        self, inner: Any, grant: DispatchGrant, *, dispatch_project_id: UUID | None = None
+    ) -> None:
         self.inner = inner
         self.grant = grant
+        self.dispatch_project_id = dispatch_project_id
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.inner, name)
@@ -308,3 +350,374 @@ async def _noop_settle(_outcome: str) -> None:
 
 async def _noop_release(_reservation: Any) -> None:
     """Nothing to release when the attempt holds no strict reservation."""
+
+
+def _budget_reservation_of(reservation: Any) -> _BudgetReservation | None:
+    inner = reservation.inner if isinstance(reservation, _GrantedReservation) else reservation
+    return inner if isinstance(inner, _BudgetReservation) else None
+
+
+def actual_budget_settle_spec(
+    reservation: Any, response: SearchResponse | FetchResponse
+) -> BudgetSettleSpec | None:
+    """Build a single-hop budget settlement spec when the reservation tracks vault-pool spend."""
+
+    budget = _budget_reservation_of(reservation)
+    if budget is None or budget.settled or budget.refunded or budget.record is None:
+        return None
+    price = actual_price(budget.record, response)
+    if price is None:
+        return None
+    return BudgetSettleSpec(
+        key_pool_id=budget.pool_id,
+        reserved_micros=budget.cost,
+        actual_micros=price_micros(price),
+        window_start=budget.window,
+    )
+
+
+def mark_budget_settled(reservation: Any) -> None:
+    """Mark an embedded vault-pool budget reservation settled after a fast commit."""
+
+    budget = _budget_reservation_of(reservation)
+    if budget is not None:
+        budget.settled = True
+
+
+def _wrap_fast_reservation(
+    *,
+    attempt_id: str,
+    outcome: PreDispatchOutcome,
+    spec: StrictAttemptSpec | None,
+    supports_native: bool,
+    repository_limits: Any,
+    budget_pool_id: UUID | None,
+    budget_cost: int,
+    budget_record: Any,
+    repository: Any,
+    grant: DispatchGrant | None,
+    dispatch_project_id: UUID | None,
+) -> Any:
+    """Wrap a :func:`pre_dispatch_sync` outcome in the exact execution reservation types."""
+
+    strict_res: StrictReservation | None = None
+    if spec is not None and outcome.created_at is not None:
+        strict_res = StrictReservation(
+            attempt_id=attempt_id,
+            bucket_ids=tuple(window.bucket_id for window in spec.windows),
+            pool_id=spec.pool_id,
+            created_at=outcome.created_at,
+            state="reserved",
+            complete_dispatch=repository_limits._dispatch_completion(attempt_id),
+            charge_next_dispatch=(
+                None
+                if outcome.admission is not None
+                else repository_limits._dispatch_charger(attempt_id=attempt_id, spec=spec)
+            ),
+        )
+    if supports_native:
+        reservation: Any = AttemptReservation(
+            attempt_id=attempt_id,
+            admission=outcome.admission,
+            strict=strict_res,
+        )
+    elif strict_res is not None:
+        reservation = _AttemptCapacity(
+            attempt_id=attempt_id,
+            admission=None,
+            strict=strict_res,
+            repository_limits=repository_limits,
+        )
+    else:
+        reservation = None
+    if budget_pool_id is not None and budget_cost > 0 and outcome.budget_window is not None:
+        reservation = _BudgetReservation(
+            reservation,
+            budget_pool_id,
+            budget_cost,
+            outcome.budget_window,
+            record=budget_record,
+            repository=repository,
+        )
+    if grant is not None and reservation is not None:
+        return _GrantedReservation(reservation, grant, dispatch_project_id=dispatch_project_id)
+    if grant is not None:
+        grant.finish()
+    return reservation
+
+
+def _raise_pre_dispatch_rejection(
+    rej: PreDispatchRejection, *, pool_id: UUID | None, authority: Any
+) -> NoReturn:
+    """Translate a persistence :class:`PreDispatchRejection` into the domain failure."""
+
+    if rej.kind == "not_permitted":
+        raise ExecutionNotPermitted(rej.message) from None
+    if rej.kind == "binding_missing":
+        raise ExecutionBindingMissing(rej.message) from None
+    if rej.kind == "queue_expired":
+        raise ExecutionQueueExpired(rej.message) from None
+    if rej.kind == "fenced" and pool_id is not None and authority is not None:
+        authority.evict_fence(pool_id)
+    raise ExecutionAuthorityUnavailable(rej.message) from None
+
+
+def can_fast_dispatch(seam: Any) -> bool:
+    """Return whether single-hop atomic pre-dispatch can run without bypassing spies."""
+
+    repo = seam._service._repository
+    repo_limits = seam._repository_limits
+    return (
+        repo.fast is not None
+        and repo_limits.fast is not None
+        and is_unpatched_method(repo, "session", SQLiteRepository)
+        and is_unpatched_method(
+            seam._service._secret_store, "get_in_session", EncryptedDbSecretStore
+        )
+        and is_unpatched_method(repo_limits, "reserve_attempt", LimitRepository)
+        and is_unpatched_method(repo_limits, "reserve_strict", LimitRepository)
+        and (
+            not seam._supports_native
+            or (
+                seam._limits is not None
+                and is_unpatched_method(seam._limits, "admit_attempt", ProviderLimitsService)
+            )
+        )
+        and (
+            seam._authority is None
+            or is_unpatched_method(seam._authority, "record_dispatch", ExecutionAuthority)
+        )
+        and is_unpatched_method(seam, "_commit_budget", type(seam))
+        and is_unpatched_method(seam, "_record_dispatch", type(seam))
+    )
+
+
+def _budget_inputs_for(
+    seam: Any, current: Any, *, price_lookup: Any = request_price
+) -> tuple[UUID | None, int, Any]:
+    scope = current.allocation_scope
+    if scope is None or scope.key_pool_id is None:
+        return None, 0, None
+    records = seam._limits.records if seam._limits is not None else provider_limit_defaults()
+    record = next(
+        (
+            item
+            for item in records
+            if item.provider == current.provider
+            and item.operation == seam._rails_context.operation
+            and item.auth_mode == seam._auth_mode
+        ),
+        None,
+    )
+    price = None if record is None else price_lookup(record, seam._request)
+    if price is None or price == 0:
+        return None, 0, None
+    return scope.key_pool_id, price_micros(price), record
+
+
+async def _fast_dispatch_spec_for(seam: Any, current: Any) -> DispatchRecordSpec | None:
+    if seam._pool_id is None or seam._authority is None:
+        return None
+    await seam._authority.ensure_borrowed(seam._pool_id)
+    fence = seam._authority.held_fence(seam._pool_id)
+    if fence is None:
+        raise ExecutionAuthorityUnavailable("the execution authority holds no live lease")
+    return DispatchRecordSpec(
+        authority_key=fence[0],
+        ledger_key=fence[1],
+        fencing_token=fence[2],
+        request_id=(current_observability().current_trace_id() or seam._attribution.project_id.hex),
+        project_id=seam._attribution.project_id,
+        pool_id=seam._pool_id,
+        operation=CredentialOperation(seam._operation.value),
+        actor_type=seam._attribution.actor_type,
+        actor_id=seam._attribution.actor_id,
+        credential_id=current.credential.credential_id,
+        binding_id=current.binding.id,
+    )
+
+
+async def _release_cancelled_fast_reservation(
+    seam: Any,
+    reservation: Any,
+    attempt_id: str,
+    dispatch_spec: DispatchRecordSpec | None,
+) -> None:
+    """Undo a committed fast pre-dispatch reservation and resolve its authority dispatch."""
+
+    try:
+        await seam.release(reservation)
+    finally:
+        if dispatch_spec is not None and seam._authority is not None:
+            if is_unpatched_method(seam._authority, "resolve_dispatch", ExecutionAuthority):
+                await seam._authority._resolve_dispatch_now(
+                    project_id=dispatch_spec.project_id,
+                    attempt_id=attempt_id,
+                    outcome="failed",
+                )
+            else:
+                await seam.resolve_dispatch(attempt_id, "failed")
+
+
+async def _cleanup_cancelled_fast_dispatch(
+    task: asyncio.Task[PreDispatchOutcome],
+    *,
+    seam: Any,
+    attempt_id: str,
+    spec: StrictAttemptSpec | None,
+    budget_pool_id: UUID | None,
+    budget_cost: int,
+    budget_record: Any,
+    dispatch_spec: DispatchRecordSpec | None,
+) -> None:
+    """Wait for an in-flight fast pre-dispatch write and release everything if it committed."""
+
+    try:
+        outcome = await task
+    except (PreDispatchRejection, sqlite3.Error, LimitDeniedError, asyncio.CancelledError):
+        return
+    except Exception:
+        logger.exception("Cancelled fast pre-dispatch failed before commit")
+        return
+    if outcome.config_drift or outcome.denial is not None:
+        return
+    reservation = _wrap_fast_reservation(
+        attempt_id=attempt_id,
+        outcome=outcome,
+        spec=spec,
+        supports_native=seam._supports_native,
+        repository_limits=seam._repository_limits,
+        budget_pool_id=budget_pool_id,
+        budget_cost=budget_cost,
+        budget_record=budget_record,
+        repository=seam._service._repository,
+        grant=None,
+        dispatch_project_id=seam._attribution.project_id if seam._pool_id is not None else None,
+    )
+    if reservation is None:
+        return
+    try:
+        await asyncio.shield(
+            _release_cancelled_fast_reservation(seam, reservation, attempt_id, dispatch_spec)
+        )
+    except Exception:
+        logger.exception("Could not release a cancelled fast pre-dispatch reservation")
+
+
+async def try_fast_dispatch(
+    seam: Any,
+    current: Any,
+    grant: DispatchGrant | None,
+    *,
+    action: Any,
+    price_lookup: Any = request_price,
+) -> tuple[bool, Any]:
+    """Attempt one-commit pre-dispatch; returns ``(handled, reservation)``."""
+
+    service = seam._service
+    assert service._repository.fast is not None
+    if not service._leg_allows(current, seam._request, seam._operation):
+        raise ExecutionBindingMissing("the provider configuration changed before dispatch")
+    expected_config_raw = current.config_raw
+    if expected_config_raw is None:
+        return False, None
+    dispatch_spec = await _fast_dispatch_spec_for(seam, current)
+    spec = service._strict_spec(current, seam._request, seam._operation, seam._attribution)
+    attempt_id = uuid4().hex
+    attempt_context = service._rails_context(
+        current, seam._request, seam._operation, seam._attribution, attempt_id=attempt_id
+    )
+    native_spec = (
+        seam._limits.build_native_capacity_spec(attempt_context)
+        if seam._supports_native and seam._limits is not None
+        else None
+    )
+    budget_pool_id, budget_cost, budget_record = _budget_inputs_for(
+        seam, current, price_lookup=price_lookup
+    )
+    dispatch_clock = (
+        seam._authority.clock_now if seam._authority is not None else lambda: datetime.now(UTC)
+    )
+    req = PreDispatchRequest(
+        attempt_id=attempt_id,
+        provider=current.provider,
+        operation=LimitOperation(seam._operation.value),
+        auth_mode=seam._auth_mode,
+        leg_check=LegCheckSpec(
+            account_id=service._account_id,
+            context=current.context,
+            expected_attribution=seam._attribution,
+            binding=current.binding,
+            operation=CredentialOperation(seam._operation.value),
+            provider=current.provider,
+            credential_id=current.credential.credential_id,
+            expected_generation=current.credential.generation,
+            expected_auth_mode=current.credential.auth_mode,
+            expected_token_generation=current.credential.token_generation,
+            expected_secret=current.credential.secret.get_secret_value(),
+            expected_pool=current.pool,
+            expected_allocation=current.allocation,
+            expected_config_raw=expected_config_raw,
+            decide_allowed=lambda live: (
+                service._authorization.decide_in_context(live, action=action).allowed
+            ),
+            decrypt_slot=service._secret_store.decrypt_slot_values,
+            deadline_passed=lambda: service._deadline_passed(seam._deadline),
+        ),
+        native_spec=native_spec,
+        strict_spec=spec,
+        budget_spec=(
+            BudgetReserveSpec(budget_pool_id, budget_cost)
+            if budget_pool_id is not None and budget_cost > 0
+            else None
+        ),
+        dispatch_spec=dispatch_spec,
+        clock=seam._limits._clock if seam._limits is not None else dispatch_clock,
+        dispatch_clock=dispatch_clock,
+    )
+    task = asyncio.create_task(
+        service._repository.fast.write_tx(lambda conn: pre_dispatch_sync(conn, req))
+    )
+    try:
+        outcome = await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await _cleanup_cancelled_fast_dispatch(
+            task,
+            seam=seam,
+            attempt_id=attempt_id,
+            spec=spec,
+            budget_pool_id=budget_pool_id,
+            budget_cost=budget_cost,
+            budget_record=budget_record,
+            dispatch_spec=dispatch_spec,
+        )
+        raise
+    except PreDispatchRejection as rej:
+        _raise_pre_dispatch_rejection(rej, pool_id=seam._pool_id, authority=seam._authority)
+    except sqlite3.Error as error:
+        raise ExecutionAuthorityUnavailable(
+            "the execution authority capacity store is unavailable"
+        ) from error
+    if outcome.config_drift:
+        return False, None
+    if grant is not None:
+        add_queue_wait(grant.queue_wait_ms)
+    if seam._authority is not None:
+        seam._authority.update_project_cap(
+            current.context.project_id, outcome.refreshed_project_cap
+        )
+    if outcome.denial is not None:
+        raise outcome.denial
+    return True, _wrap_fast_reservation(
+        attempt_id=attempt_id,
+        outcome=outcome,
+        spec=spec,
+        supports_native=seam._supports_native,
+        repository_limits=seam._repository_limits,
+        budget_pool_id=budget_pool_id,
+        budget_cost=budget_cost,
+        budget_record=budget_record,
+        repository=service._repository,
+        grant=grant,
+        dispatch_project_id=seam._attribution.project_id if seam._pool_id is not None else None,
+    )

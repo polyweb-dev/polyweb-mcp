@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.models.observability import ExecutionAttribution
 from polyweb.models.projects import (
+    DEFAULT_INSTALLATION_ACCOUNT_ID,
     ApiKeyStatus,
     HumanPrincipal,
     PermissionAction,
@@ -41,8 +42,15 @@ from polyweb.models.projects import (
     ProjectTracePolicy,
     TraceDetailPolicy,
 )
+from polyweb.models.settings import SETTINGS_NAMESPACE
 from polyweb.persistence.api_keys import ProjectApiKeyRepository, StoredApiKey
-from polyweb.persistence.scoped import ProjectScopedRepository
+from polyweb.persistence.fast_reads import (
+    FastBoundaryRead,
+    read_api_key_boundary_sync,
+    read_execution_boundary_sync,
+)
+from polyweb.persistence.scoped import ProjectScopedRepository, ScopedProjectSettings
+from polyweb.persistence.sqlite_fast import is_unpatched_class_method, is_unpatched_method
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.persistence.transactions import begin_read_snapshot
 from polyweb.services.api_keys import (
@@ -53,7 +61,10 @@ from polyweb.services.api_keys import (
     principal_for,
 )
 from polyweb.services.authorization import ScopedAuthorizationService
-from polyweb.services.settings import project_trace_policy_in_session
+from polyweb.services.settings import (
+    project_trace_policy_from_stored,
+    project_trace_policy_in_session,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +152,16 @@ async def resolve_execution_boundary(
     return ExecutionBoundary(context=context, trace_policy=policy)
 
 
+def _can_fast_scope(repository: SQLiteRepository) -> bool:
+    """Return whether single-hop fast boundary reads can run without bypassing spies."""
+
+    return (
+        repository.fast is not None
+        and is_unpatched_method(repository, "session", SQLiteRepository)
+        and is_unpatched_class_method(ScopedProjectSettings, "read")
+    )
+
+
 async def _resolve_execution(
     repository: SQLiteRepository | None,
     principal: HumanPrincipal | ProjectApiKeyPrincipal | None,
@@ -168,6 +189,15 @@ async def _resolve_execution(
     if project_id is None:
         raise ExecutionProjectRequired("project_id is required")
     authorization = ScopedAuthorizationService(repository)
+    if _can_fast_scope(repository):
+        return await _resolve_human_scope_fast(
+            repository,
+            authorization,
+            principal,
+            project_id=project_id,
+            action=action,
+            with_policy=with_policy,
+        )
     policy: ProjectTracePolicy | None = None
     async with repository.session() as session:
         await begin_read_snapshot(session)
@@ -199,6 +229,16 @@ async def _resolve_api_key_scope(
     """Resolve one key's own project context; the stored key is authoritative."""
 
     authorization = ScopedAuthorizationService(repository)
+    if _can_fast_scope(repository):
+        return await _resolve_api_key_scope_fast(
+            repository,
+            authorization,
+            principal,
+            project_id=project_id,
+            action=action,
+            now=now,
+            with_policy=with_policy,
+        )
     failure: tuple[ExecutionScopeError, str, str] | None = None
     stored: StoredApiKey | None = None
     context: ProjectContext | None = None
@@ -255,6 +295,109 @@ async def _resolve_api_key_scope(
     return context, policy
 
 
+async def _resolve_human_scope_fast(
+    repository: SQLiteRepository,
+    authorization: ScopedAuthorizationService,
+    principal: HumanPrincipal,
+    *,
+    project_id: UUID,
+    action: PermissionAction,
+    with_policy: bool,
+) -> tuple[ProjectContext, ProjectTracePolicy | None]:
+    """Single-hop live human boundary check with identical failure semantics."""
+
+    assert repository.fast is not None
+    boundary = await repository.fast.read(
+        lambda conn: read_execution_boundary_sync(
+            conn,
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            project_id=project_id,
+            principal=principal,
+            with_policy=with_policy,
+            settings_namespace=SETTINGS_NAMESPACE,
+        ),
+        snapshot=True,
+    )
+    context = boundary.context
+    if context is None:
+        raise ExecutionProjectUnavailable("project is unavailable")
+    if boundary.project_status is ProjectStatus.ARCHIVED:
+        raise ExecutionProjectArchived("project is archived")
+    if not authorization.decide_in_context(context, action=action).allowed:
+        raise ExecutionForbidden("execution is not permitted")
+    policy = _policy_from_boundary(boundary) if with_policy else None
+    return context, policy
+
+
+async def _resolve_api_key_scope_fast(
+    repository: SQLiteRepository,
+    authorization: ScopedAuthorizationService,
+    principal: ProjectApiKeyPrincipal,
+    *,
+    project_id: UUID | None,
+    action: PermissionAction,
+    now: datetime,
+    with_policy: bool,
+) -> tuple[ProjectContext, ProjectTracePolicy | None]:
+    """Single-hop live API-key boundary check with identical failure semantics."""
+
+    assert repository.fast is not None
+    boundary = await repository.fast.read(
+        lambda conn: read_api_key_boundary_sync(
+            conn,
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            principal=principal,
+            requested_project_id=project_id,
+            with_policy=with_policy,
+            settings_namespace=SETTINGS_NAMESPACE,
+            now=now,
+        ),
+        snapshot=True,
+    )
+    stored = boundary.stored_api_key
+    if stored is None:
+        raise ExecutionUnauthenticated("authentication is required")
+    status = api_key_status(stored, now)
+    if status is not ApiKeyStatus.ACTIVE:
+        DEFAULT_USE_RECORDER.schedule_denial(
+            repository, stored, action=API_KEY_AUTHENTICATION_DENIED, reason=status.value
+        )
+        raise ExecutionUnauthenticated("authentication is required")
+    if project_id is not None and project_id != stored.project_id:
+        DEFAULT_USE_RECORDER.schedule_denial(
+            repository, stored, action=API_KEY_AUTHORIZATION_DENIED, reason="wrong_project"
+        )
+        raise ExecutionProjectUnavailable("project is unavailable")
+    context = boundary.context
+    if context is None:
+        raise ExecutionProjectUnavailable("project is unavailable")
+    if boundary.project_status is ProjectStatus.ARCHIVED:
+        DEFAULT_USE_RECORDER.schedule_denial(
+            repository, stored, action=API_KEY_AUTHORIZATION_DENIED, reason="project_archived"
+        )
+        raise ExecutionProjectArchived("project is archived")
+    if not authorization.decide_in_context(context, action=action).allowed:
+        DEFAULT_USE_RECORDER.schedule_denial(
+            repository, stored, action=API_KEY_AUTHORIZATION_DENIED, reason="wrong_scope"
+        )
+        raise ExecutionForbidden("execution is not permitted")
+    policy = _policy_from_boundary(boundary) if with_policy else None
+    return context, policy
+
+
+def _policy_from_boundary(boundary: FastBoundaryRead) -> ProjectTracePolicy:
+    """Decode a single-hop boundary trace policy, failing closed on any error."""
+
+    if boundary.settings_failed:
+        logger.warning("trace policy could not be read; payload capture is suppressed")
+        return UNRESOLVED_TRACE_POLICY
+    try:
+        return project_trace_policy_from_stored(boundary.project_settings, boundary.system_settings)
+    except Exception:
+        logger.warning("trace policy could not be read; payload capture is suppressed")
+        return UNRESOLVED_TRACE_POLICY
+
+
 async def _policy_in_session(session: AsyncSession, context: ProjectContext) -> ProjectTracePolicy:
     """Read the trace policy in the live boundary transaction, failing closed."""
 
@@ -268,7 +411,7 @@ async def _policy_in_session(session: AsyncSession, context: ProjectContext) -> 
 def execution_attribution(context: ProjectContext) -> ExecutionAttribution:
     """Project a resolved context onto its telemetry ownership record."""
 
-    return ExecutionAttribution(
+    return ExecutionAttribution.model_construct(
         project_id=context.project_id,
         actor_type=context.principal.actor_type,
         actor_id=context.principal.actor_id,

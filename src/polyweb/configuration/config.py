@@ -91,8 +91,8 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     http_timeout_seconds: float = Field(default=20.0, gt=0)
     http_connect_timeout_seconds: float = Field(default=5.0, gt=0)
-    http_max_connections: int = Field(default=20, gt=0)
-    http_max_keepalive_connections: int = Field(default=10, gt=0)
+    http_max_connections: int = Field(default=200, gt=0)
+    http_max_keepalive_connections: int = Field(default=100, gt=0)
     user_agent: str = "Polyweb/0.1"
     encryption_key: SecretStr | None = Field(default=None, repr=False)
     encryption_key_file: Path = DEFAULT_KEY_FILE

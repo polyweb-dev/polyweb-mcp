@@ -71,6 +71,14 @@ from polyweb.models.provider_limits import (
 )
 from polyweb.models.quota_api import USDProviderLimits, USDUsageTotal
 from polyweb.models.users import UserPrincipal
+from polyweb.persistence.fast_capacity import (
+    QuotaWriteSpec,
+    SettleSuccessRequest,
+    UsageWriteSpec,
+    settle_success_sync,
+)
+from polyweb.persistence.limit_repository import LimitRepository
+from polyweb.persistence.sqlite_fast import is_unpatched_method
 from polyweb.persistence.storage import LegacyUsageTotal, SQLiteRepository, UsageTotal
 from polyweb.services.authorization import ScopedAuthorizationService
 from polyweb.services.control_access import require_project_permission, run_control_read
@@ -119,6 +127,32 @@ QUOTA_FAILURE_BACKOFF_SECONDS: int = 5
 _quota_poll_cache: dict[tuple[int, int, str], datetime] = {}
 _quota_failure_cache: dict[tuple[int, int, str], datetime] = {}
 _quota_poll_locks: dict[tuple[int, int, str], asyncio.Lock] = {}
+_quota_refresh_cooldown: dict[tuple[int, UUID, int], float] = {}
+_MAX_QUOTA_COOLDOWN_SECONDS: float = 15.0
+
+
+def is_quota_refresh_due(
+    repository: SQLiteRepository | None, credential_id: UUID, generation: int
+) -> bool:
+    """Return whether background quota refresh for ``(credential_id, generation)`` is due."""
+
+    if repository is None:
+        return False
+    until = _quota_refresh_cooldown.get((id(repository), credential_id, generation))
+    return until is None or time.monotonic() >= until
+
+
+def _record_quota_cooldown(
+    repository: SQLiteRepository,
+    scope: ProviderObservationScope | None,
+    seconds: float,
+) -> None:
+    if scope is None or seconds <= 0:
+        return
+    bounded = min(_MAX_QUOTA_COOLDOWN_SECONDS, seconds)
+    _quota_refresh_cooldown[(id(repository), scope.credential_id, scope.credential_generation)] = (
+        time.monotonic() + bounded
+    )
 
 
 def _quota_ttl_seconds() -> int:
@@ -149,8 +183,12 @@ def clear_quota_poll_cache(
         _quota_poll_cache.clear()
         _quota_failure_cache.clear()
         _quota_poll_locks.clear()
+        _quota_refresh_cooldown.clear()
         return
     repository_id = id(repository) if repository is not None else None
+    if repository_id is not None:
+        for cooldown_key in [k for k in _quota_refresh_cooldown if k[0] == repository_id]:
+            _quota_refresh_cooldown.pop(cooldown_key, None)
     adapter_ids = {id(adapter) for adapter in adapters}
     all_keys = set(_quota_poll_cache) | set(_quota_failure_cache) | set(_quota_poll_locks)
     keys = [
@@ -897,6 +935,7 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
     resolve_dispatch: Callable[[str, str], Awaitable[None]] | None = None,
     timing: ProviderTiming | None = None,
     pre_send: Callable[[], None] | None = None,
+    fast_resolve_dispatch: bool = False,
 ) -> ResponseT:
     """Await ``call(adapter)`` recording success and failure telemetry around it.
 
@@ -996,6 +1035,22 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
             upstream_pool_id=upstream_pool_id,
         )
         raise
+    if response is not None and await _try_fast_settle_success(
+        repository=repository,
+        adapter=adapter,
+        charger=charger,
+        limits=limits,
+        response=response,
+        request=request,
+        operation=operation,
+        attribution=attribution,
+        binding=binding,
+        latency_ms=provider_timing.latency_ms,
+        credential_id=credential_id,
+        upstream_pool_id=upstream_pool_id,
+        fast_resolve_dispatch=fast_resolve_dispatch,
+    ):
+        return response
     await _finalize_capacity_path(
         charger=charger,
         admission=admission,
@@ -1023,6 +1078,217 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
         upstream_pool_id=upstream_pool_id,
     )
     return response
+
+
+def _can_fast_settle_success(
+    *,
+    repository: SQLiteRepository | None,
+    charger: _CapacityCharger | None,
+    limits: "ProviderLimitsService | None",
+    fast_resolve_dispatch: bool,
+) -> bool:
+    if (
+        repository is None
+        or repository.fast is None
+        or charger is None
+        or not fast_resolve_dispatch
+        or len(charger._sends) != 1
+    ):
+        return False
+    send = charger._sends[0]
+    if send.finalized or send.resolved or send.outcome != "success":
+        return False
+    if not (
+        is_unpatched_method(repository, "session", SQLiteRepository)
+        and is_unpatched_method(repository, "record_usage", SQLiteRepository)
+        and is_unpatched_method(repository, "record_health", SQLiteRepository)
+        and is_unpatched_method(repository, "record_quota", SQLiteRepository)
+        and is_unpatched_method(repository.limits, "finalize", LimitRepository)
+        and is_unpatched_method(repository.limits, "settle_strict", LimitRepository)
+    ):
+        return False
+    if limits is not None:
+        from polyweb.services.provider_limits import ProviderLimitsService
+
+        if not is_unpatched_method(limits, "record_success", ProviderLimitsService):
+            return False
+    return True
+
+
+async def _compute_adapter_quota_snapshot(
+    adapter: ProviderAdapter,
+    response: SearchResponse | FetchResponse,
+    *,
+    operation: UsageOperation,
+) -> QuotaSnapshot | None:
+    method = getattr(adapter, "quota_after_success", None)
+    if not callable(method):
+        return None
+    try:
+        parameters = inspect.signature(method).parameters
+        if "operation" in parameters:
+            result = method(response, operation=operation)
+        else:
+            result = method(response)
+        snapshot = await result if inspect.isawaitable(result) else result
+        return snapshot if isinstance(snapshot, QuotaSnapshot) else None
+    except Exception:
+        logger.warning("local quota state could not be persisted")
+        return None
+
+
+def _build_usage_write_spec(
+    *,
+    response: SearchResponse | FetchResponse,
+    adapter_name: str,
+    auth_mode: AuthMode,
+    request: SearchRequest | FetchRequest | None,
+    attribution: ExecutionAttribution,
+    binding: AttemptBinding | None,
+    latency_ms: int,
+    queue_wait_ms: int | None,
+) -> UsageWriteSpec | None:
+    try:
+        usage = (
+            response.usage
+            or _estimated_gap_event(response)
+            or _catalog_fallback_event(response, auth_mode, request)
+        )
+        if usage is None:
+            return None
+        metadata = dict(usage.metadata)
+        if queue_wait_ms is not None:
+            metadata["queue_wait_ms"] = max(0, queue_wait_ms)
+        measured = usage.model_copy(
+            update={
+                "latency_ms": _measured_latency_ms(adapter_name, latency_ms),
+                "status": UsageStatus.SUCCESS,
+                "metadata": metadata,
+            }
+        )
+        return UsageWriteSpec(
+            event=measured,
+            attribution=attribution,
+            trace_id=current_observability().current_trace_id(),
+            binding=binding,
+            cost=_priced_usage(measured, auth_mode),
+        )
+    except Exception:
+        logger.warning("response telemetry could not be persisted")
+        return None
+
+
+async def _try_fast_settle_success(
+    *,
+    repository: SQLiteRepository | None,
+    adapter: ProviderAdapter,
+    charger: _CapacityCharger | None,
+    limits: "ProviderLimitsService | None",
+    response: SearchResponse | FetchResponse,
+    request: SearchRequest | FetchRequest | None,
+    operation: UsageOperation,
+    attribution: ExecutionAttribution,
+    binding: AttemptBinding | None,
+    latency_ms: int,
+    credential_id: UUID | None,
+    upstream_pool_id: UUID | None,
+    fast_resolve_dispatch: bool,
+) -> bool:
+    """Fold capacity finalize, budget settle, dispatch resolve, and telemetry into one commit."""
+
+    if not _can_fast_settle_success(
+        repository=repository,
+        charger=charger,
+        limits=limits,
+        fast_resolve_dispatch=fast_resolve_dispatch,
+    ):
+        return False
+    assert repository is not None and repository.fast is not None and charger is not None
+    from polyweb.services.execution_capacity import (
+        actual_budget_settle_spec,
+        mark_budget_settled,
+    )
+
+    send = charger._sends[0]
+    admission = getattr(send.reservation, "admission", None)
+    strict = getattr(send.reservation, "strict", None)
+    debit = (
+        limits.build_success_debit(admission, response, request=request)
+        if admission is not None and limits is not None
+        else None
+    )
+    strict_attempt_id = strict.attempt_id if debit is None and strict is not None else None
+    budget_settle = actual_budget_settle_spec(send.reservation, response)
+    dispatch_project_id = getattr(send.reservation, "dispatch_project_id", None)
+    dispatch_attempt_id = (
+        send.attempt_id if dispatch_project_id is not None and send.attempt_id else None
+    )
+    auth_mode = _adapter_auth_mode(adapter)
+    usage_spec = _build_usage_write_spec(
+        response=response,
+        adapter_name=adapter.name,
+        auth_mode=auth_mode,
+        request=request,
+        attribution=attribution,
+        binding=binding,
+        latency_ms=latency_ms,
+        queue_wait_ms=consume_queue_wait(),
+    )
+    health = ProviderHealth(
+        provider=response.provider,
+        status=HealthStatus.HEALTHY,
+        checked_at=_response_instant(response),
+        message=None,
+    )
+    quota_snapshot = await _compute_adapter_quota_snapshot(adapter, response, operation=operation)
+    quota_spec = (
+        QuotaWriteSpec(
+            snapshot=quota_snapshot,
+            credential_id=credential_id,
+            pool_id=upstream_pool_id,
+        )
+        if quota_snapshot is not None
+        else None
+    )
+    settle_req = SettleSuccessRequest(
+        now=datetime.now(UTC),
+        debit=debit,
+        strict_attempt_id=strict_attempt_id,
+        budget_settle=budget_settle,
+        dispatch_project_id=dispatch_project_id,
+        dispatch_attempt_id=dispatch_attempt_id,
+        usage=usage_spec,
+        health=health,
+        health_credential_id=binding.credential_id if binding is not None else None,
+        quota=quota_spec,
+    )
+    task = asyncio.create_task(
+        repository.fast.write_tx(lambda conn: settle_success_sync(conn, settle_req))
+    )
+    try:
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            try:
+                await task
+            except Exception:
+                logger.exception("Cancelled fast settlement failed")
+            else:
+                _mark_fast_settled(send, budget_settle, mark_budget_settled)
+            raise
+        _mark_fast_settled(send, budget_settle, mark_budget_settled)
+    finally:
+        finish = getattr(send.reservation, "finish", None)
+        if callable(finish):
+            finish()
+    return True
+
+
+def _mark_fast_settled(send: _DispatchSend, budget_settle: Any, mark_budget_settled: Any) -> None:
+    send.finalized = True
+    send.resolved = True
+    if budget_settle is not None:
+        mark_budget_settled(send.reservation)
 
 
 async def _record_success_telemetry_for(
@@ -1328,6 +1594,7 @@ async def refresh_quotas(
     now: datetime | None = None,
     scopes: Mapping[int, ProviderObservationScope] | None = None,
     limits: "ProviderLimitsService | None" = None,
+    return_snapshots: bool = True,
 ) -> list[QuotaSnapshot]:
     """Poll quota-capable adapters once per bounded TTL and persist snapshots."""
 
@@ -1350,18 +1617,37 @@ async def refresh_quotas(
                 def scoped_adapters(adapter: ProviderAdapter = adapter) -> list[ProviderAdapter]:
                     return [adapter]
 
-                await LimitSyncService(
+                sync_result = await LimitSyncService(
                     repository.limits,
                     limits,
                     scoped_adapters,
                     scope=scope,
                     quota_repository=repository,
                 ).sync_provider(adapter.name, observed_at)
+                if not return_snapshots:
+                    delay = (
+                        (sync_result.next_sync_at - observed_at).total_seconds()
+                        if sync_result.next_sync_at is not None
+                        else float(_quota_failure_backoff_seconds())
+                    )
+                    _record_quota_cooldown(repository, scope, delay)
+                    continue
                 snapshot = await repository.latest_quota(
                     adapter.name, credential_id=scope.credential_id, pool_id=scope.upstream_pool_id
                 )
             else:
-                snapshot = await _poll_one_quota(repository, adapter, force, observed_at, scope)
+                snapshot = await _poll_one_quota(
+                    repository,
+                    adapter,
+                    force,
+                    observed_at,
+                    scope,
+                    return_snapshot=return_snapshots,
+                )
+                if not return_snapshots and scope is not None:
+                    _record_quota_cooldown(
+                        repository, scope, float(_quota_failure_backoff_seconds())
+                    )
 
         except Exception:
             logger.warning("quota poll could not be completed")
@@ -1371,12 +1657,33 @@ async def refresh_quotas(
     return snapshots
 
 
+async def _cached_quota_snapshot(
+    repository: SQLiteRepository,
+    adapter: ProviderAdapter,
+    scope: ProviderObservationScope | None,
+    *,
+    return_snapshot: bool,
+) -> QuotaSnapshot | None:
+    if not return_snapshot:
+        return None
+    try:
+        if scope is None:
+            return await repository.latest_quota(adapter.name)
+        return await repository.latest_quota(
+            adapter.name, credential_id=scope.credential_id, pool_id=scope.upstream_pool_id
+        )
+    except Exception:
+        return None
+
+
 async def _poll_one_quota(
     repository: SQLiteRepository,
     adapter: ProviderAdapter,
     force: bool,
     observed_at: datetime,
     scope: ProviderObservationScope | None = None,
+    *,
+    return_snapshot: bool = True,
 ) -> QuotaSnapshot | None:
     scope_key = scope.model_dump_json() if scope is not None else ""
     cache_key = (id(repository), id(adapter), scope_key)
@@ -1389,31 +1696,17 @@ async def _poll_one_quota(
         if failure_at is not None:
             backoff = timedelta(seconds=_quota_failure_backoff_seconds())
             if observed_at - failure_at < backoff:
-                try:
-                    return (
-                        await repository.latest_quota(adapter.name)
-                        if scope is None
-                        else await repository.latest_quota(
-                            adapter.name, credential_id=credential_id, pool_id=pool_id
-                        )
-                    )
-                except Exception:
-                    return None
+                return await _cached_quota_snapshot(
+                    repository, adapter, scope, return_snapshot=return_snapshot
+                )
             _quota_failure_cache.pop(cache_key, None)
         cached_at = _quota_poll_cache.get(cache_key)
         ttl = _quota_ttl_seconds()
         within_ttl = cached_at is not None and observed_at - cached_at < timedelta(seconds=ttl)
         if within_ttl and (not force or was_running):
-            try:
-                return (
-                    await repository.latest_quota(adapter.name)
-                    if scope is None
-                    else await repository.latest_quota(
-                        adapter.name, credential_id=credential_id, pool_id=pool_id
-                    )
-                )
-            except Exception:
-                return None
+            return await _cached_quota_snapshot(
+                repository, adapter, scope, return_snapshot=return_snapshot
+            )
         try:
             snapshot = await adapter.quota()
         except Exception:
