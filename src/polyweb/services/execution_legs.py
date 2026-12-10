@@ -224,6 +224,8 @@ class _Leg:
     allocation_scope: _AllocationScope | None = None
     prefetched_quota: QuotaSnapshot | None = None
     quota_prefetched: bool = False
+    #: Raw ``provider.<name>`` value_json captured when ``config`` was resolved.
+    config_raw: str | None = None
 
     @property
     def adapter(self) -> ProviderAdapter:

@@ -267,3 +267,87 @@ def test_active_fast_executor_releases_unclosed_executor_on_gc(tmp_path: Path) -
     executor = None
     gc.collect()
     assert active_fast_executor(db) is None
+
+
+def test_writer_thread_survives_closed_event_loop_on_fallback_write(tmp_path: Path) -> None:
+    """Closing a caller's event loop before a fallback write completes must not kill the writer."""
+
+    import time
+
+    db = tmp_path / "closed-loop.db"
+    executor = SQLiteFastExecutor(db)
+    ext = sqlite3.connect(db, isolation_level=None)
+    try:
+        loop_setup = asyncio.new_event_loop()
+        try:
+            loop_setup.run_until_complete(
+                executor.write_tx(
+                    lambda conn: conn.execute("CREATE TABLE log (entry TEXT NOT NULL)")
+                )
+            )
+        finally:
+            loop_setup.close()
+
+        # Hold SQLite's write lock externally so write_tx falls back to the writer thread.
+        ext.execute("BEGIN IMMEDIATE")
+
+        loop_closed = asyncio.new_event_loop()
+
+        async def _enqueue_and_wait_for_dequeue() -> None:
+            task = asyncio.create_task(
+                executor.write_tx(
+                    lambda conn: conn.execute("INSERT INTO log (entry) VALUES ('from-closed-loop')")
+                )
+            )
+            deadline = time.monotonic() + 5.0
+            while not (
+                executor._writer and executor._write_queue.empty() and executor._write_lock.locked()
+            ):
+                assert time.monotonic() < deadline, "writer thread never dequeued fallback job"
+                await asyncio.sleep(0.005)
+            # Leave the job running on the writer thread without cancelling its future,
+            # then close the event loop before the writer calls call_soon_threadsafe.
+            del task
+
+        loop_closed.run_until_complete(_enqueue_and_wait_for_dequeue())
+        loop_closed.close()
+
+        # Release the external lock so the writer commits and resolves against the closed loop.
+        ext.execute("ROLLBACK")
+        deadline = time.monotonic() + 5.0
+        while executor._write_lock.locked():
+            assert time.monotonic() < deadline, "writer never finished blocked commit"
+            time.sleep(0.005)
+        time.sleep(0.05)
+
+        assert executor._writer and executor._writer[0].is_alive(), "writer thread died"
+
+        # A subsequent fallback write on a new loop must complete instead of hanging forever.
+        ext.execute("BEGIN IMMEDIATE")
+        loop_next = asyncio.new_event_loop()
+        try:
+
+            async def _second_fallback() -> str:
+                task = asyncio.create_task(
+                    executor.write_tx(
+                        lambda conn: (
+                            conn.execute("INSERT INTO log (entry) VALUES ('after-survival')")
+                            and "ok"
+                        )
+                    )
+                )
+                wait_until = time.monotonic() + 5.0
+                while not (executor._write_queue.empty() and executor._write_lock.locked()):
+                    assert time.monotonic() < wait_until, "second fallback never dequeued"
+                    await asyncio.sleep(0.005)
+                ext.execute("ROLLBACK")
+                return await asyncio.wait_for(task, timeout=2.0)
+
+            assert loop_next.run_until_complete(_second_fallback()) == "ok"
+        finally:
+            loop_next.close()
+    finally:
+        if ext.in_transaction:
+            ext.execute("ROLLBACK")
+        ext.close()
+        executor.close()

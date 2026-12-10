@@ -1262,19 +1262,33 @@ async def _try_fast_settle_success(
         health_credential_id=binding.credential_id if binding is not None else None,
         quota=quota_spec,
     )
+    task = asyncio.create_task(
+        repository.fast.write_tx(lambda conn: settle_success_sync(conn, settle_req))
+    )
     try:
-        await asyncio.shield(
-            repository.fast.write_tx(lambda conn: settle_success_sync(conn, settle_req))
-        )
-        send.finalized = True
-        send.resolved = True
-        if budget_settle is not None:
-            mark_budget_settled(send.reservation)
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            try:
+                await task
+            except Exception:
+                logger.exception("Cancelled fast settlement failed")
+            else:
+                _mark_fast_settled(send, budget_settle, mark_budget_settled)
+            raise
+        _mark_fast_settled(send, budget_settle, mark_budget_settled)
     finally:
         finish = getattr(send.reservation, "finish", None)
         if callable(finish):
             finish()
     return True
+
+
+def _mark_fast_settled(send: _DispatchSend, budget_settle: Any, mark_budget_settled: Any) -> None:
+    send.finalized = True
+    send.resolved = True
+    if budget_settle is not None:
+        mark_budget_settled(send.reservation)
 
 
 async def _record_success_telemetry_for(

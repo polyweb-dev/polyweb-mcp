@@ -649,22 +649,14 @@ async def initialize_provider_configs(repository: SQLiteRepository | None) -> No
         await _reconcile_provider_config(repository, provider)
 
 
-def cached_raw_config_stamp(repository: SQLiteRepository | None, name: str) -> str | None:
-    """Return the cached raw ``value_json`` string of ``provider.<name>``, if known."""
-
-    if repository is None:
-        return None
-    return _CONFIG_RAW_STAMPS.get((id(repository), name))
-
-
-async def effective_config_from_raw(
+async def effective_config_from_raw_with_stamp(
     repository: SQLiteRepository | None,
     name: str,
     raw_json: str | None,
     *,
     strict: bool = False,
-) -> ProviderConfig:
-    """Resolve provider config from a live snapshot's raw ``value_json`` with zero DB I/O on hit."""
+) -> tuple[ProviderConfig, str | None]:
+    """Resolve provider config and the exact raw ``value_json`` stamp that produced it."""
 
     cache_key = (id(repository), name)
     if (
@@ -676,19 +668,34 @@ async def effective_config_from_raw(
     ):
         cached = _CONFIG_CACHE.get(cache_key)
         if cached is not None:
-            return cached
-    return await effective_config_for_name(repository, name, strict=strict)
+            return cached, raw_json
+    return await _effective_config_for_name_with_raw(repository, name, strict=strict)
 
 
-async def effective_config_for_name(
-    repository: SQLiteRepository | None, name: str, *, strict: bool = False
+async def effective_config_from_raw(
+    repository: SQLiteRepository | None,
+    name: str,
+    raw_json: str | None,
+    *,
+    strict: bool = False,
 ) -> ProviderConfig:
-    """Canonical-name wrapper for request-path lookups; unknown names default."""
+    """Resolve provider config from a live snapshot's raw ``value_json`` with zero DB I/O on hit."""
+
+    config, _raw = await effective_config_from_raw_with_stamp(
+        repository, name, raw_json, strict=strict
+    )
+    return config
+
+
+async def _effective_config_for_name_with_raw(
+    repository: SQLiteRepository | None, name: str, *, strict: bool = False
+) -> tuple[ProviderConfig, str | None]:
+    """Resolve provider config alongside the exact raw JSON string read from storage."""
 
     try:
         provider = ProviderName(name)
     except ValueError:
-        return ProviderConfig()
+        return ProviderConfig(), None
     setting_key = _provider_key(provider)
     cache_key = (id(repository), name)
     use_fast = _uses_fast_setting_reads(repository)
@@ -698,7 +705,7 @@ async def effective_config_for_name(
             cached = None
         if use_fast:
             assert repository is not None
-            _before_raw, before = await _durable_setting_stamp_fast(
+            before_raw, before = await _durable_setting_stamp_fast(
                 repository,
                 setting_key,
                 cached_raw=_CONFIG_RAW_STAMPS.get(cache_key, _UNSET),
@@ -706,9 +713,10 @@ async def effective_config_for_name(
                 strict=strict,
             )
         else:
+            before_raw = None
             before = await _durable_setting_stamp(repository, setting_key, strict=strict)
         if cached is not None and before is not None and _CONFIG_STAMPS.get(cache_key) == before:
-            return cached
+            return cached, before_raw if isinstance(before_raw, str) else None
         value = await read_runtime_setting(repository, setting_key, strict=strict)
         config = await _config_from_snapshot(repository, provider, value, strict=strict)
         if use_fast:
@@ -732,8 +740,17 @@ async def effective_config_for_name(
                 _CONFIG_RAW_STAMPS[cache_key] = after_raw
             _CONFIG_VALIDATED[cache_key] = strict
             _remember_path(repository)
-        return config
+        return config, after_raw if isinstance(after_raw, str) else None
     raise ProviderConfigError("provider configuration changed repeatedly during lookup")
+
+
+async def effective_config_for_name(
+    repository: SQLiteRepository | None, name: str, *, strict: bool = False
+) -> ProviderConfig:
+    """Canonical-name wrapper for request-path lookups; unknown names default."""
+
+    config, _raw = await _effective_config_for_name_with_raw(repository, name, strict=strict)
+    return config
 
 
 async def persist_provider_config(
@@ -913,10 +930,10 @@ def schedule_quota_refresh(
 __all__ = [
     "_BACKGROUND_TASKS",
     "build_adapter_with_secret",
-    "cached_raw_config_stamp",
     "clear_config_cache",
     "effective_config_for_name",
     "effective_config_from_raw",
+    "effective_config_from_raw_with_stamp",
     "effective_provider_config",
     "initialize_provider_configs",
     "patch_provider_config",

@@ -10,6 +10,8 @@ release a reservation that provably never reached the vendor.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import sqlite3
 from contextlib import suppress
 from dataclasses import dataclass
@@ -37,7 +39,12 @@ from polyweb.models.execution_failures import (
     ExecutionNotPermitted,
     ExecutionQueueExpired,
 )
-from polyweb.models.provider_limits import LimitAdmission, LimitOperation, PoolRateConstraint
+from polyweb.models.provider_limits import (
+    LimitAdmission,
+    LimitDeniedError,
+    LimitOperation,
+    PoolRateConstraint,
+)
 from polyweb.models.providers import RateConstraint
 from polyweb.persistence.fast_capacity import (
     BudgetReserveSpec,
@@ -63,8 +70,8 @@ from polyweb.services.monitoring import add_queue_wait
 from polyweb.services.pool_budget import actual_price, failure_price, price_micros, request_price
 from polyweb.services.pool_budget import settle_actual as settle_pool_budget
 from polyweb.services.provider_limits import ProviderLimitsService
-from polyweb.services.provider_runtime import cached_raw_config_stamp
 
+logger = logging.getLogger(__name__)
 _WINDOW_NAMES: dict[str, int] = {"1s": 1, "1m": 60, "1h": 3600, "1d": 86400}
 
 
@@ -530,6 +537,73 @@ async def _fast_dispatch_spec_for(seam: Any, current: Any) -> DispatchRecordSpec
     )
 
 
+async def _release_cancelled_fast_reservation(
+    seam: Any,
+    reservation: Any,
+    attempt_id: str,
+    dispatch_spec: DispatchRecordSpec | None,
+) -> None:
+    """Undo a committed fast pre-dispatch reservation and resolve its authority dispatch."""
+
+    try:
+        await seam.release(reservation)
+    finally:
+        if dispatch_spec is not None and seam._authority is not None:
+            if is_unpatched_method(seam._authority, "resolve_dispatch", ExecutionAuthority):
+                await seam._authority._resolve_dispatch_now(
+                    project_id=dispatch_spec.project_id,
+                    attempt_id=attempt_id,
+                    outcome="failed",
+                )
+            else:
+                await seam.resolve_dispatch(attempt_id, "failed")
+
+
+async def _cleanup_cancelled_fast_dispatch(
+    task: asyncio.Task[PreDispatchOutcome],
+    *,
+    seam: Any,
+    attempt_id: str,
+    spec: StrictAttemptSpec | None,
+    budget_pool_id: UUID | None,
+    budget_cost: int,
+    budget_record: Any,
+    dispatch_spec: DispatchRecordSpec | None,
+) -> None:
+    """Wait for an in-flight fast pre-dispatch write and release everything if it committed."""
+
+    try:
+        outcome = await task
+    except (PreDispatchRejection, sqlite3.Error, LimitDeniedError, asyncio.CancelledError):
+        return
+    except Exception:
+        logger.exception("Cancelled fast pre-dispatch failed before commit")
+        return
+    if outcome.config_drift or outcome.denial is not None:
+        return
+    reservation = _wrap_fast_reservation(
+        attempt_id=attempt_id,
+        outcome=outcome,
+        spec=spec,
+        supports_native=seam._supports_native,
+        repository_limits=seam._repository_limits,
+        budget_pool_id=budget_pool_id,
+        budget_cost=budget_cost,
+        budget_record=budget_record,
+        repository=seam._service._repository,
+        grant=None,
+        dispatch_project_id=seam._attribution.project_id if seam._pool_id is not None else None,
+    )
+    if reservation is None:
+        return
+    try:
+        await asyncio.shield(
+            _release_cancelled_fast_reservation(seam, reservation, attempt_id, dispatch_spec)
+        )
+    except Exception:
+        logger.exception("Could not release a cancelled fast pre-dispatch reservation")
+
+
 async def try_fast_dispatch(
     seam: Any,
     current: Any,
@@ -544,7 +618,7 @@ async def try_fast_dispatch(
     assert service._repository.fast is not None
     if not service._leg_allows(current, seam._request, seam._operation):
         raise ExecutionBindingMissing("the provider configuration changed before dispatch")
-    expected_config_raw = cached_raw_config_stamp(service._repository, current.provider)
+    expected_config_raw = current.config_raw
     if expected_config_raw is None:
         return False, None
     dispatch_spec = await _fast_dispatch_spec_for(seam, current)
@@ -601,8 +675,23 @@ async def try_fast_dispatch(
         clock=seam._limits._clock if seam._limits is not None else dispatch_clock,
         dispatch_clock=dispatch_clock,
     )
+    task = asyncio.create_task(
+        service._repository.fast.write_tx(lambda conn: pre_dispatch_sync(conn, req))
+    )
     try:
-        outcome = await service._repository.fast.write_tx(lambda conn: pre_dispatch_sync(conn, req))
+        outcome = await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await _cleanup_cancelled_fast_dispatch(
+            task,
+            seam=seam,
+            attempt_id=attempt_id,
+            spec=spec,
+            budget_pool_id=budget_pool_id,
+            budget_cost=budget_cost,
+            budget_record=budget_record,
+            dispatch_spec=dispatch_spec,
+        )
+        raise
     except PreDispatchRejection as rej:
         _raise_pre_dispatch_rejection(rej, pool_id=seam._pool_id, authority=seam._authority)
     except sqlite3.Error as error:

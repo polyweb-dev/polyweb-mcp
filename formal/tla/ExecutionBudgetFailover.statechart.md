@@ -1,14 +1,14 @@
 # Execution Authority, Pool Budget Reservation & Failover Routing
 
 - **Spec:** [`formal/tla/ExecutionBudgetFailover.tla`](ExecutionBudgetFailover.tla) ([`.cfg`](ExecutionBudgetFailover.cfg))
-- **Mutant:** [`formal/tla/ExecutionBudgetFailoverMutant.tla`](ExecutionBudgetFailoverMutant.tla) ([`.cfg`](ExecutionBudgetFailoverMutant.cfg))
+- **Mutants:** [`formal/tla/ExecutionBudgetFailoverMutant.tla`](ExecutionBudgetFailoverMutant.tla) ([`.cfg`](ExecutionBudgetFailoverMutant.cfg)), [`formal/tla/ExecutionBudgetFailoverCancelMutant.tla`](ExecutionBudgetFailoverCancelMutant.tla) ([`.cfg`](ExecutionBudgetFailoverCancelMutant.cfg))
 - **Sync commit:** `47be2ef`
-- **TLC result:** `PASS` — all 6 invariants (`TypeOK`, `PoolBudgetAtomicCap`, `NoLeakedSlotOnTerminal`, `FencedAuthorityExclusion`, `NoLeakedBudgetHold`, `NativeFundsCapRespected`) verified across **5,060 distinct states** (13,340 generated) in ~2s with zero violations (covering both the atomic `pre_dispatch_sync` fast path and the multi-step fallback path); mutant **KILLED** on `PoolBudgetAtomicCap` (17 distinct states). `NativeFundsCapRespected` was previously violated at `47be2ef` and is fixed by POLYWEBMCP-74 (see below).
+- **TLC result:** `PASS` — all 7 invariants (`TypeOK`, `PoolBudgetAtomicCap`, `NoLeakedSlotOnTerminal`, `FencedAuthorityExclusion`, `NoLeakedBudgetHold`, `NativeFundsCapRespected`, `NoLeakedCapacityOnCancel`) verified across **7,871 distinct states** (19,911 generated) in ~1.8s with zero violations (covering both the atomic `pre_dispatch_sync` fast path with commit/observe/cancel split and the multi-step fallback path); mutants **KILLED** (`ExecutionBudgetFailoverMutant` on `PoolBudgetAtomicCap` in 17 distinct states; `ExecutionBudgetFailoverCancelMutant` on `NoLeakedCapacityOnCancel` in 20 distinct states). `NativeFundsCapRespected` was previously violated at `47be2ef` and is fixed by POLYWEBMCP-74 (see below).
 
 ## Covered Code
 
 - `src/polyweb/services/execution.py`: `_single` (lines 1528–1592), `_AttemptSeam._dispatch_current` (lines 2322–2368), `_reserve_current` (lines 2376–2392), `_reserve_budget` (lines 2394–2444), `_record_dispatch` (lines 2483–2498), `release` (lines 2500–2508), `_failover_leg` (lines 2583–2593)
-- `src/polyweb/services/execution_capacity.py`: `_BudgetReservation._settle_pool_price` (lines 254–264)
+- `src/polyweb/services/execution_capacity.py`: `_BudgetReservation._settle_pool_price` (lines 289–299), `try_fast_dispatch` / `_cleanup_cancelled_fast_dispatch` (shielded `write_tx` + post-commit cancellation release)
 - `src/polyweb/services/execution_authority.py`: `DispatchGrant.finish` (lines 95–108), `_PoolQueue._next_grant` (lines 820–882), `_PoolQueue.complete` (lines 1049–1055), `ExecutionAuthority.ensure_borrowed` (lines 1237–1287), `ExecutionAuthority.record_dispatch` (lines 1399–1444)
 - `src/polyweb/persistence/execution_authority.py`: `ExecutionAuthorityRepository.acquire` (lines 257–388), `record_dispatch` (lines 521–570)
 - `src/polyweb/services/pool_budget.py`: `reserve_with_window` (lines 97–143), `release` (lines 153–170), `settle_actual` (lines 78–94)
@@ -24,7 +24,9 @@ stateDiagram-v2
     [*] --> Idle
     Idle --> Granted : Fair queue grants concurrency slot
     Granted --> NativeReserved : Fallback path: native funds & strict cap reserved
-    Granted --> Dispatched : Fast path: pre_dispatch_sync atomically reserves native + budget + fenced dispatch
+    Granted --> FastCommitted : Fast path: writer thread commits pre_dispatch_sync atomically
+    FastCommitted --> Dispatched : Uncancelled caller observes committed outcome
+    FastCommitted --> Cancelled : Caller cancelled between commit and observe (shielded release + dispatch failed + slot freed)
     Granted --> Idle : Fast path: pool budget exhausted on Leg 1 (tx rolled back, failover)
     Granted --> Failed : Native denied, or fast path fenced/expired/exhausted on Leg 2 (slot freed)
     NativeReserved --> BudgetReserved : Atomic pool budget reserved (SQL upsert)
@@ -37,17 +39,19 @@ stateDiagram-v2
     Dispatched --> Failed : Vendor fails on Leg 2 (release native, free slot)
     Done --> [*]
     Failed --> [*]
+    Cancelled --> [*]
 ```
 
 ## Invariants & User Harm
 
 | Invariant | Plain-English Promise | User Harm if Broken | Status |
 | :--- | :--- | :--- | :--- |
-| `PoolBudgetAtomicCap` | Concurrent `pool_budget.reserve_with_window` reservations never exceed `key_pools.budget_limit`. | Vault pool overspends an operator's hard dollar cap under concurrent traffic. | **PASS** (verified across 5,060 states; mutant killed in 17 states) |
-| `NoLeakedSlotOnTerminal` | Every completed or failed request releases its `_PoolQueue` concurrency slot, and in-flight count never exceeds `MAX_CONCURRENCY`. | Slots leak after failures/cancellations until the pool silently deadlocks. | **PASS** |
+| `PoolBudgetAtomicCap` | Concurrent `pool_budget.reserve_with_window` reservations never exceed `key_pools.budget_limit`. | Vault pool overspends an operator's hard dollar cap under concurrent traffic. | **PASS** (verified across 7,871 states; mutant killed in 17 states) |
+| `NoLeakedSlotOnTerminal` | Every completed, failed, or cancelled request releases its `_PoolQueue` concurrency slot, and in-flight count never exceeds `MAX_CONCURRENCY`. | Slots leak after failures/cancellations until the pool silently deadlocks. | **PASS** |
 | `FencedAuthorityExclusion` | An execution authority whose lease was superseded by a newer `fencing_token` cannot record a new dispatch. | Split-brain authorities dispatch concurrently and violate shared pool fairness/caps. | **PASS** |
-| `NoLeakedBudgetHold` | No terminal request leaves an unrefunded/unsettled `_BudgetReservation` handle behind. | Pool budget silently leaks on aborted/fenced attempts. | **PASS** |
+| `NoLeakedBudgetHold` | No terminal request leaves an unrefunded/unsettled `_BudgetReservation` handle behind. | Pool budget silently leaks on aborted/fenced/cancelled attempts. | **PASS** |
 | `NativeFundsCapRespected` | Concurrent requests never overspend `NativePoolRow.remaining` (`nativeOverspend == 0`). | Requests silently exceed remaining provider credits and incur unexpected vendor overage or 402 failures. | **PASS** (fixed by POLYWEBMCP-74; was VIOLATED at `47be2ef`) |
+| `NoLeakedCapacityOnCancel` | A caller cancelled after `pre_dispatch_sync` commits on the SQLite writer thread releases its admission, pool budget hold, open authority dispatch, and concurrency slot. | Cancelled requests under SQLite write contention leak strict concurrency, native holds, budget spend, and open dispatches forever. | **PASS** (verified across 7,871 states; cancel mutant killed in 20 states) |
 
 ## Fixed Bug (TLC Shortest Counterexample at `47be2ef`)
 

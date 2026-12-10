@@ -176,16 +176,18 @@ def _resolve_future(
         return
     if loop is None:
         assert isinstance(future, concurrent.futures.Future)
-        if error is not None:
-            future.set_exception(error)
-        else:
-            future.set_result(result)
+        with suppress(concurrent.futures.InvalidStateError):
+            if error is not None:
+                future.set_exception(error)
+            else:
+                future.set_result(result)
         return
     assert isinstance(future, asyncio.Future)
-    if error is not None:
-        loop.call_soon_threadsafe(_set_exception_safe, future, error)
-    else:
-        loop.call_soon_threadsafe(_set_result_safe, future, result)
+    with suppress(RuntimeError):
+        if error is not None:
+            loop.call_soon_threadsafe(_set_exception_safe, future, error)
+        else:
+            loop.call_soon_threadsafe(_set_result_safe, future, result)
 
 
 def _set_result_safe(future: asyncio.Future[Any], result: Any) -> None:
@@ -226,9 +228,11 @@ def _worker_loop(
                 else:
                     result = _run_read_job(conn, job)
             except BaseException as error:
-                _resolve_future(job.loop, job.future, error=error)
+                with suppress(Exception):
+                    _resolve_future(job.loop, job.future, error=error)
             else:
-                _resolve_future(job.loop, job.future, result=result)
+                with suppress(Exception):
+                    _resolve_future(job.loop, job.future, result=result)
     finally:
         if conn is not None:
             with suppress(Exception):

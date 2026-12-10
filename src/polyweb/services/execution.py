@@ -250,6 +250,7 @@ from polyweb.services.provider_runtime import (
     build_adapter_with_secret,
     effective_config_for_name,
     effective_config_from_raw,
+    effective_config_from_raw_with_stamp,
     prepare_adapter_quota,
     routing_policy,
     routing_policy_from_raw,
@@ -257,6 +258,7 @@ from polyweb.services.provider_runtime import (
 )
 
 logger = logging.getLogger(__name__)
+_DEFAULT_EFFECTIVE_CONFIG_FOR_NAME = effective_config_for_name
 
 
 def _combined_sync_result(results: Sequence[SyncResult]) -> SyncResult:
@@ -957,6 +959,7 @@ class ExecutionService:
             self._repository.fast is not None
             and is_unpatched_method(self._repository, "session", SQLiteRepository)
             and is_unpatched_method(self._secret_store, "get_in_session", EncryptedDbSecretStore)
+            and effective_config_for_name is _DEFAULT_EFFECTIVE_CONFIG_FOR_NAME
         )
 
     async def _resolve_binding_fast(
@@ -1015,7 +1018,7 @@ class ExecutionService:
         if placement is None:
             return None
         try:
-            config = await effective_config_from_raw(
+            config, config_raw = await effective_config_from_raw_with_stamp(
                 self._repository,
                 credential.provider_type,
                 snap.runtime_settings.get(f"provider.{credential.provider_type}"),
@@ -1047,6 +1050,7 @@ class ExecutionService:
             allocation_scope=placement.allocation_scope,
             prefetched_quota=prefetched_quota,
             quota_prefetched=quota_fast,
+            config_raw=config_raw,
         )
 
     async def _resolve_binding(

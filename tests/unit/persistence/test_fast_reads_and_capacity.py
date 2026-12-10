@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -654,3 +656,435 @@ async def test_sync_background_writers_cover_api_key_audit_and_dispatch_resoluti
         assert row_c[0] == "completed" and row_c[1] is not None
     finally:
         await repo.close()
+
+
+async def _setup_fast_execution_fixture(
+    tmp_path: Path, name: str
+) -> tuple[SQLiteRepository, Any, Any, Any, Any, Any, Any]:
+    """Build a real file-backed ExecutionService with pooled budget, strict caps, and authority."""
+
+    from polyweb.models.contracts import SearchRequest, UsageOperation
+    from polyweb.services.execution import ExecutionService, _AttemptSeam
+    from polyweb.services.execution_authority import ExecutionAuthority
+    from polyweb.services.provider_limits import ProviderLimitsService
+
+    db_path = tmp_path / f"{name}.db"
+    repo = await SQLiteRepository.open(db_path)
+    assert repo.fast is not None
+    await initialize_provider_configs(repo)
+    store = EncryptedDbSecretStore(repo, load_secret_codec(get_settings()))
+    project = await seed_execution_project(repo)
+    await seed_latency_pools(
+        repo,
+        project_id=project.project_id,
+        actor_id=project.actor_id,
+        store=store,
+        providers=("exa",),
+        secrets={"exa": "test-exa-secret"},
+    )
+    # Enable vault-pool dollar budget, strict pool concurrency, and borrowed fair-queue dispatch,
+    # plus a native grant balance so native + strict + budget + dispatch rows are all exercised.
+    await repo.fast.write_tx(
+        lambda conn: (
+            conn.execute(
+                "UPDATE key_pools SET budget_limit = 100000000, budget_window_seconds = 2592000"
+            ),
+            conn.execute(
+                "UPDATE project_pool_allocations "
+                "SET borrow_enabled = 1, base_rate = 10, max_rate = 20, max_concurrency = 2"
+            ),
+            conn.execute(
+                """
+                INSERT INTO provider_budgets (
+                    provider, auth_mode, period, search_crd_text, fetch_crd_text, version
+                ) VALUES ('exa', 'keyed', 'month', '100', '50', 1)
+                """
+            ),
+        )
+    )
+    key = await key_for_account(repo, project.actor_id, project.project_id)
+    principal = ProjectApiKeyPrincipal(
+        api_key_id=key.api_key_id,
+        project_id=key.project_id,
+        scopes=API_KEY_SCOPES,
+    )
+    limits = ProviderLimitsService(repo.limits)
+    await limits.initialize()
+    authority = ExecutionAuthority(repo)
+    service = ExecutionService(
+        repository=repo,
+        secret_store=store,
+        limits=limits,
+        authority=authority,
+    )
+    context = await repo.fast.read(
+        lambda conn: read_project_context_sync(
+            conn,
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            project_id=key.project_id,
+            principal=principal,
+            reverify_api_key=True,
+            now=datetime.now(UTC),
+        )[0]
+    )
+    assert context is not None
+    request = SearchRequest(project_id=key.project_id, query="cancel-and-drift-probe")
+    _policy, live_ctx, project_cap, candidates = await service._ranked_candidates_fast(
+        context, request, UsageOperation.SEARCH
+    )
+    assert candidates
+    cand = candidates[0]
+    leg = await service._resolve_binding(
+        live_ctx,
+        cand.binding,
+        CredentialOperation.SEARCH,
+        providers=None,
+        project_max_concurrency=project_cap,
+        prefetched_leg=cand.prefetched_leg,
+    )
+    assert leg is not None
+    attribution = ExecutionAttribution(
+        project_id=key.project_id,
+        actor_type=principal.actor_type,
+        actor_id=principal.actor_id,
+    )
+    seam = _AttemptSeam(service, leg, request, UsageOperation.SEARCH, attribution, deadline=None)
+    return repo, service, authority, limits, leg, seam, db_path
+
+
+async def test_cancelled_fast_pre_dispatch_releases_capacity_and_finishes_grant_once(
+    tmp_path: Path,
+) -> None:
+    """Cancelling while the writer thread is blocked in pre_dispatch_sync must leak nothing."""
+
+    import time
+
+    from polyweb.services.execution_authority import DispatchGrant
+
+    repo, service, authority, _limits, leg, seam, db_path = await _setup_fast_execution_fixture(
+        tmp_path, "cancel-predispatch"
+    )
+    ext = sqlite3.connect(db_path, isolation_level=None)
+    try:
+        assert repo.fast is not None
+        assert seam._pool_id is not None
+        # Acquire the authority lease before blocking SQLite so pre_dispatch_sync itself blocks.
+        await authority.ensure_borrowed(seam._pool_id)
+
+        finish_calls = 0
+
+        def _on_finished() -> None:
+            nonlocal finish_calls
+            finish_calls += 1
+
+        grant = DispatchGrant(base=True, queue_wait_ms=0, on_finished=_on_finished)
+
+        # Hold SQLite's write lock externally so write_tx hands pre_dispatch_sync to the writer.
+        ext.execute("BEGIN IMMEDIATE")
+        dispatch_task = asyncio.create_task(seam._dispatch_current(leg, grant))
+
+        # Wait deterministically until the writer thread dequeued the job and holds _write_lock.
+        deadline = time.monotonic() + 5.0
+        while not (
+            repo.fast._writer and repo.fast._write_queue.empty() and repo.fast._write_lock.locked()
+        ):
+            assert time.monotonic() < deadline, "writer thread never dequeued pre_dispatch_sync"
+            await asyncio.sleep(0.005)
+
+        dispatch_task.cancel()
+        await asyncio.sleep(0)
+        # Release the external lock so the writer commits pre_dispatch_sync.
+        ext.execute("ROLLBACK")
+
+        with pytest.raises(asyncio.CancelledError):
+            await dispatch_task
+
+        # Ensure any still-running background writer commit has settled before asserting DB state.
+        settle_deadline = time.monotonic() + 5.0
+        while repo.fast._write_lock.locked():
+            assert time.monotonic() < settle_deadline, "writer thread never finished blocked tx"
+            await asyncio.sleep(0.005)
+
+        reserved_admissions = await repo.fast.read(
+            lambda conn: int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM provider_limit_admissions WHERE state = 'reserved'"
+                ).fetchone()[0]
+            )
+        )
+        budget_spent = await repo.fast.read(
+            lambda conn: int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(spent_micros), 0) FROM pool_budget_usage"
+                ).fetchone()[0]
+            )
+        )
+        grant_reserved = await repo.fast.read(
+            lambda conn: [
+                Decimal(str(r[0]))
+                for r in conn.execute(
+                    "SELECT reserved_crd_text FROM provider_crd_grants"
+                ).fetchall()
+            ]
+        )
+        dispatch_states = await repo.fast.read(
+            lambda conn: [
+                str(r[0]) for r in conn.execute("SELECT state FROM execution_dispatches").fetchall()
+            ]
+        )
+        rate_rows = await repo.fast.read(
+            lambda conn: int(
+                conn.execute("SELECT COUNT(*) FROM provider_rate_attempts").fetchone()[0]
+            )
+        )
+        assert reserved_admissions == 0
+        assert budget_spent == 0
+        assert all(val == Decimal("0") for val in grant_reserved)
+        assert dispatch_states == ["failed"]
+        assert rate_rows == 0
+        assert finish_calls == 1
+    finally:
+        if ext.in_transaction:
+            ext.execute("ROLLBACK")
+        ext.close()
+        leg.lease.release()
+        await service.aclose()
+        await authority.aclose()
+        await repo.close()
+
+
+async def test_cancelled_fast_settle_waits_for_commit_before_finishing_grant(
+    tmp_path: Path,
+) -> None:
+    """Cancelling during fast settle must keep the concurrency slot until the commit finishes."""
+
+    import time
+
+    from polyweb.models.contracts import SearchResponse, SearchResult, UsageOperation
+    from polyweb.services.execution_authority import DispatchGrant
+    from polyweb.services.monitoring import (
+        AttemptBinding,
+        _CapacityCharger,
+        _DispatchSend,
+        _try_fast_settle_success,
+    )
+
+    repo, service, authority, limits, leg, seam, db_path = await _setup_fast_execution_fixture(
+        tmp_path, "cancel-settle"
+    )
+    ext = sqlite3.connect(db_path, isolation_level=None)
+    try:
+        assert repo.fast is not None
+        assert seam._pool_id is not None
+        await authority.ensure_borrowed(seam._pool_id)
+
+        finish_events: list[tuple[bool, str | None]] = []
+
+        def _on_finished() -> None:
+            # Inspect durable DB state at the exact instant finish() releases the slot.
+            probe = sqlite3.connect(db_path)
+            try:
+                row = probe.execute(
+                    "SELECT state FROM provider_limit_admissions WHERE attempt_id = ?",
+                    (attempt_id,),
+                ).fetchone()
+                finish_events.append((True, None if row is None else str(row[0])))
+            finally:
+                probe.close()
+
+        grant = DispatchGrant(base=True, queue_wait_ms=0, on_finished=_on_finished)
+        reservation = await seam._dispatch_current(leg, grant)
+        attempt_id = str(reservation.attempt_id)
+
+        charger = _CapacityCharger(
+            reserve=lambda: asyncio.sleep(0),
+            settle=None,
+            release=None,
+            limits=limits,
+            request=seam._request,
+        )
+        send = _DispatchSend(reservation)
+        send.started = True
+        send.outcome = "success"
+        charger._sends.append(send)
+
+        response = SearchResponse(
+            provider="exa",
+            query="cancel-and-drift-probe",
+            results=[SearchResult(title="r", url="https://example.com", snippet="s")],
+        )
+        binding = AttemptBinding(
+            credential_id=leg.credential.credential_id,
+            binding_id=leg.binding.id,
+            pool_id=leg.pool.id if leg.pool else None,
+        )
+
+        # Hold SQLite's write lock so settle_success_sync falls back to the writer thread.
+        ext.execute("BEGIN IMMEDIATE")
+        settle_task = asyncio.create_task(
+            _try_fast_settle_success(
+                repository=repo,
+                adapter=leg.adapter,
+                charger=charger,
+                limits=limits,
+                response=response,
+                request=seam._request,
+                operation=UsageOperation.SEARCH,
+                attribution=seam._attribution,
+                binding=binding,
+                latency_ms=5,
+                credential_id=leg.credential.credential_id,
+                upstream_pool_id=leg.pool.id if leg.pool else None,
+                fast_resolve_dispatch=True,
+            )
+        )
+
+        deadline = time.monotonic() + 5.0
+        while not (
+            repo.fast._writer and repo.fast._write_queue.empty() and repo.fast._write_lock.locked()
+        ):
+            assert time.monotonic() < deadline, "writer thread never dequeued settle_success_sync"
+            await asyncio.sleep(0.005)
+
+        settle_task.cancel()
+        # Yield multiple turns while the blocker STILL prevents settle_success_sync from committing.
+        for _ in range(5):
+            await asyncio.sleep(0.01)
+
+        assert finish_events == [], "grant.finish() ran BEFORE settle_success_sync committed!"
+
+        ext.execute("ROLLBACK")
+        with pytest.raises(asyncio.CancelledError):
+            await settle_task
+
+        assert finish_events == [(True, "finalized")]
+        assert send.finalized is True
+        assert send.resolved is True
+    finally:
+        if ext.in_transaction:
+            ext.execute("ROLLBACK")
+        ext.close()
+        leg.lease.release()
+        await service.aclose()
+        await authority.aclose()
+        await repo.close()
+
+
+async def test_fast_dispatch_rejects_stale_leg_after_provider_config_change_and_cache_refresh(
+    tmp_path: Path,
+) -> None:
+    """Refreshing the global config cache after an operator change must not hide leg drift."""
+
+    from polyweb.configuration.provider_config import ProviderConfigUpdate, ProviderName
+    from polyweb.models.execution_failures import ExecutionBindingMissing
+    from polyweb.services.execution_authority import DispatchGrant
+    from polyweb.services.provider_runtime import effective_config_for_name, patch_provider_config
+
+    repo, service, authority, _limits, leg, seam, _db_path = await _setup_fast_execution_fixture(
+        tmp_path, "config-drift"
+    )
+    try:
+        assert repo.fast is not None
+        assert seam._pool_id is not None
+        await authority.ensure_borrowed(seam._pool_id)
+
+        # Operator disables search on exa AFTER the leg was planned with search enabled.
+        await patch_provider_config(
+            repo, ProviderName.EXA, ProviderConfigUpdate(search_enabled=False)
+        )
+        # Another request resolves exa's config, refreshing the process-wide cache to the new row.
+        refreshed = await effective_config_for_name(repo, "exa", strict=True)
+        assert refreshed.enable_mask == 5
+
+        grant = DispatchGrant(base=True, queue_wait_ms=0)
+        with pytest.raises(ExecutionBindingMissing, match="configuration changed"):
+            await seam._dispatch_current(leg, grant)
+
+        reserved_admissions = await repo.fast.read(
+            lambda conn: int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM provider_limit_admissions WHERE state = 'reserved'"
+                ).fetchone()[0]
+            )
+        )
+        assert reserved_admissions == 0
+    finally:
+        leg.lease.release()
+        await service.aclose()
+        await authority.aclose()
+        await repo.close()
+
+
+async def test_cleanup_cancelled_fast_dispatch_handles_uncommitted_errors_and_release_failures(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Cleanup skips release on uncommitted errors and logs/swallows release failures."""
+
+    from types import SimpleNamespace
+
+    from polyweb.persistence.fast_capacity import PreDispatchOutcome
+    from polyweb.services.execution_capacity import _cleanup_cancelled_fast_dispatch
+
+    release_calls: list[object] = []
+
+    async def _release_ok(res: object) -> None:
+        release_calls.append(res)
+
+    async def _release_boom(_res: object) -> None:
+        raise RuntimeError("release store failed")
+
+    async def _raise_rej() -> PreDispatchOutcome:
+        raise PreDispatchRejection("fenced", "lease fenced")
+
+    async def _raise_unexpected() -> PreDispatchOutcome:
+        raise RuntimeError("unexpected boom")
+
+    async def _return_drift() -> PreDispatchOutcome:
+        return PreDispatchOutcome(config_drift=True)
+
+    async def _return_committed() -> PreDispatchOutcome:
+        return PreDispatchOutcome(created_at=datetime.now(UTC))
+
+    seam = SimpleNamespace(
+        _supports_native=False,
+        _repository_limits=SimpleNamespace(
+            _dispatch_completion=lambda _aid: None,
+            _dispatch_charger=lambda **_kw: None,
+        ),
+        _service=SimpleNamespace(_repository=SimpleNamespace()),
+        _attribution=SimpleNamespace(project_id=uuid4()),
+        _pool_id=None,
+        _authority=None,
+        release=_release_ok,
+    )
+
+    for coro in (_raise_rej(), _raise_unexpected(), _return_drift()):
+        task = asyncio.create_task(coro)
+        await _cleanup_cancelled_fast_dispatch(
+            task,
+            seam=seam,
+            attempt_id="att-1",
+            spec=None,
+            budget_pool_id=None,
+            budget_cost=0,
+            budget_record=None,
+            dispatch_spec=None,
+        )
+    assert release_calls == []
+
+    # When a committed reservation fails to release, log and swallow cleanly.
+    caplog.set_level("ERROR")
+    seam.release = _release_boom
+    fake_spec = SimpleNamespace(pool_id=uuid4(), windows=())
+    committed_task = asyncio.create_task(_return_committed())
+    await _cleanup_cancelled_fast_dispatch(
+        committed_task,
+        seam=seam,
+        attempt_id="att-2",
+        spec=fake_spec,  # type: ignore[arg-type]
+        budget_pool_id=None,
+        budget_cost=0,
+        budget_record=None,
+        dispatch_spec=None,
+    )
+    assert "Could not release a cancelled fast pre-dispatch reservation" in caplog.text
