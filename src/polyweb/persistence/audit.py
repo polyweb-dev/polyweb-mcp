@@ -26,9 +26,10 @@ methods flush and never commit.
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, ClassVar
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -309,6 +310,49 @@ class AuditRepository:
         rows = await self._session.scalars(statement)
         return [_stored_system(row) for row in rows]
 
+    _FAST_PATH_ORIGINALS: ClassVar[dict[str, object]] = {
+        "append_system_event": append_system_event,
+    }
+
+
+def append_system_audit_event_sync(
+    conn: sqlite3.Connection,
+    *,
+    account_id: UUID,
+    category: AuditCategory,
+    action: str,
+    actor_type: AuditActorType,
+    actor_id: UUID | None,
+    outcome: AuditOutcome,
+    target_type: str | None = None,
+    target_id: str | None = None,
+    correlation_id: str | None = None,
+    detail: dict[str, object] | None = None,
+    occurred_at: datetime | None = None,
+) -> None:
+    """Append one installation-scope audit event inside a caller-owned transaction."""
+
+    conn.execute(
+        "INSERT INTO system_audit_events ("
+        "id, account_id, occurred_at, category, action, actor_type, actor_id, "
+        "target_type, target_id, outcome, correlation_id, detail"
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            str(uuid4()),
+            str(account_id),
+            stored_timestamp(resolve_now(occurred_at)),
+            AuditCategory(category).value,
+            action,
+            AuditActorType(actor_type).value,
+            str(actor_id) if actor_id is not None else None,
+            target_type,
+            target_id,
+            AuditOutcome(outcome).value,
+            correlation_id,
+            sanitized_metadata_json(detail or {}, strict=True),
+        ),
+    )
+
 
 __all__ = [
     "MAX_AUDIT_LIMIT",
@@ -318,4 +362,5 @@ __all__ = [
     "ProjectAuditEventRow",
     "StoredAuditEvent",
     "SystemAuditEventRow",
+    "append_system_audit_event_sync",
 ]

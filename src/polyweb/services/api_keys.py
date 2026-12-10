@@ -66,10 +66,15 @@ from polyweb.models.projects import (
 )
 from polyweb.models.schema_enums import AuditActorType, AuditCategory, AuditOutcome
 from polyweb.models.users import UserPrincipal
-from polyweb.persistence.api_keys import ProjectApiKeyRepository, StoredApiKey
-from polyweb.persistence.audit import AuditRepository
+from polyweb.persistence.api_keys import (
+    ProjectApiKeyRepository,
+    StoredApiKey,
+    record_api_key_use_sync,
+)
+from polyweb.persistence.audit import AuditRepository, append_system_audit_event_sync
 from polyweb.persistence.fast_reads import read_api_key_auth_sync
 from polyweb.persistence.projects import AccountRow, ProjectRepository, ProjectRow
+from polyweb.persistence.sqlite_fast import is_unpatched_class_method, is_unpatched_method
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.persistence.transactions import run_serialized
 from polyweb.services.authorization import (
@@ -236,6 +241,15 @@ def _expiry_detail(value: datetime | None) -> str | None:
     return None if value is None else value.astimezone(UTC).isoformat()
 
 
+def _can_fast_write(repository: object, repo_cls: type[object], method_name: str) -> bool:
+    return (
+        isinstance(repository, SQLiteRepository)
+        and repository.fast is not None
+        and is_unpatched_method(repository, "session", SQLiteRepository)
+        and is_unpatched_class_method(repo_cls, method_name)
+    )
+
+
 async def record_api_key_denial(
     repository: SQLiteRepository,
     stored: StoredApiKey,
@@ -253,6 +267,24 @@ async def record_api_key_denial(
     """
 
     try:
+        if _can_fast_write(repository, AuditRepository, "append_system_event"):
+            fast = repository.fast
+            assert fast is not None
+            await fast.write_tx(
+                lambda conn: append_system_audit_event_sync(
+                    conn,
+                    account_id=account_id,
+                    category=AuditCategory.SECURITY,
+                    action=action,
+                    actor_type=AuditActorType.PROJECT_API_KEY,
+                    actor_id=stored.id,
+                    outcome=AuditOutcome.DENIED,
+                    target_type=_TARGET_TYPE,
+                    target_id=stored.prefix,
+                    detail={"reason": reason},
+                )
+            )
+            return
         async with repository.session() as session:
             await AuditRepository(session).append_system_event(
                 account_id=account_id,
@@ -409,6 +441,18 @@ class ApiKeyUseRecorder:
         repository: SQLiteRepository, project_id: UUID, api_key_id: UUID, used_at: datetime
     ) -> None:
         try:
+            if _can_fast_write(repository, ProjectApiKeyRepository, "record_use"):
+                fast = repository.fast
+                assert fast is not None
+                await fast.write_tx(
+                    lambda conn: record_api_key_use_sync(
+                        conn,
+                        project_id=project_id,
+                        api_key_id=api_key_id,
+                        used_at=used_at,
+                    )
+                )
+                return
             async with repository.session() as session:
                 await ProjectApiKeyRepository(session).record_use(
                     project_id=project_id, api_key_id=api_key_id, used_at=used_at

@@ -21,8 +21,10 @@ methods flush and never commit.
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
+from typing import ClassVar
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -282,5 +284,32 @@ class ProjectApiKeyRepository:
         await self._session.flush()
         return bool(getattr(result, "rowcount", 0))
 
+    _FAST_PATH_ORIGINALS: ClassVar[dict[str, object]] = {
+        "record_use": record_use,
+    }
 
-__all__ = ["ProjectApiKeyRepository", "ProjectApiKeyRow", "StoredApiKey"]
+
+def record_api_key_use_sync(
+    conn: sqlite3.Connection,
+    *,
+    project_id: UUID,
+    api_key_id: UUID,
+    used_at: datetime,
+) -> bool:
+    """Stamp ``last_used_at`` monotonically inside a caller-owned transaction."""
+
+    cursor = conn.execute(
+        "UPDATE project_api_keys "
+        "SET last_used_at = max(coalesce(last_used_at, ''), ?) "
+        "WHERE id = ? AND project_id = ?",
+        (stored_timestamp(used_at), str(api_key_id), str(project_id)),
+    )
+    return bool(cursor.rowcount)
+
+
+__all__ = [
+    "ProjectApiKeyRepository",
+    "ProjectApiKeyRow",
+    "StoredApiKey",
+    "record_api_key_use_sync",
+]

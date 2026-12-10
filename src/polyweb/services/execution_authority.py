@@ -49,8 +49,9 @@ from polyweb.models.schema_enums import AuthorityState, DispatchState
 from polyweb.persistence.execution_authority import (
     ExecutionAuthorityRepository,
     renew_lease_sync,
+    resolve_dispatch_sync,
 )
-from polyweb.persistence.sqlite_fast import is_unpatched_method
+from polyweb.persistence.sqlite_fast import is_unpatched_class_method, is_unpatched_method
 from polyweb.persistence.storage import SQLiteRepository
 
 logger = logging.getLogger(__name__)
@@ -1516,13 +1517,29 @@ class ExecutionAuthority:
             if outcome == "failed"
             else DispatchState.UNCERTAIN
         )
+        now = self._clock()
         try:
+            if (
+                self._repository.fast is not None
+                and is_unpatched_method(self._repository, "session", SQLiteRepository)
+                and is_unpatched_class_method(ExecutionAuthorityRepository, "resolve_dispatch")
+            ):
+                await self._repository.fast.write_tx(
+                    lambda conn: resolve_dispatch_sync(
+                        conn,
+                        project_id=project_id,
+                        attempt_id=attempt_id,
+                        state=state,
+                        now=now,
+                    )
+                )
+                return
             async with self._repository.session() as session:
                 await ExecutionAuthorityRepository(session).resolve_dispatch(
                     project_id=project_id,
                     attempt_id=attempt_id,
                     state=state,
-                    now=self._clock(),
+                    now=now,
                 )
                 await session.commit()
         except Exception:

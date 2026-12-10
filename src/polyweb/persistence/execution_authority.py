@@ -28,7 +28,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 from uuid import UUID
 
 from sqlalchemy import (
@@ -646,6 +646,40 @@ class ExecutionAuthorityRepository:
         )
         return bool(getattr(result, "rowcount", 0))
 
+    _FAST_PATH_ORIGINALS: ClassVar[dict[str, object]] = {
+        "renew": renew,
+        "resolve_dispatch": resolve_dispatch,
+    }
+
+
+def resolve_dispatch_sync(
+    conn: sqlite3.Connection,
+    *,
+    project_id: UUID,
+    attempt_id: str,
+    state: DispatchState,
+    now: datetime,
+) -> bool:
+    """Resolve one open dispatch inside a caller-owned SQLite transaction."""
+
+    target = DispatchState(state)
+    if target is DispatchState.DISPATCHED:
+        raise ValueError("a dispatch resolves as completed, failed, or uncertain")
+    if target in _FINAL_STATES:
+        sources: tuple[str, ...] = _OPEN_STATES
+        resolved_at: str | None = stored_timestamp(now)
+    else:
+        require_aware(now)
+        sources = (DispatchState.DISPATCHED.value,)
+        resolved_at = None
+    placeholders = ", ".join("?" for _ in sources)
+    cursor = conn.execute(
+        f"UPDATE execution_dispatches SET state = ?, resolved_at = ? "
+        f"WHERE attempt_id = ? AND project_id = ? AND state IN ({placeholders})",
+        (target.value, resolved_at, attempt_id, str(project_id), *sources),
+    )
+    return bool(cursor.rowcount)
+
 
 def renew_lease_sync(
     conn: sqlite3.Connection,
@@ -706,4 +740,5 @@ __all__ = [
     "StoredDispatch",
     "StoredLease",
     "renew_lease_sync",
+    "resolve_dispatch_sync",
 ]
