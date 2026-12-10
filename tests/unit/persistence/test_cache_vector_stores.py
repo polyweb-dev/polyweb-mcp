@@ -251,5 +251,27 @@ async def test_qdrant_semantic_store_pointers_only_indexes_and_dimension_isolati
             pinned=True,
         )
         assert await store.delete_pointers(entry_ids=["exact-1"]) == 1
+        assert (
+            await store.delete_pointers(
+                category=CacheVolatilityTier.DYNAMIC,
+                expired_before_epoch=12345,
+            )
+            == 1
+        )
+        assert await store.delete_pointers() == 0
         ok, detail = await store.health_check()
         assert ok is True and "Qdrant healthy" in detail
+
+
+@pytest.mark.asyncio
+async def test_qdrant_delete_pointers_returns_zero_on_missing_collection() -> None:
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(404))
+    ) as client:
+        store = QdrantSemanticStore(
+            url="http://qdrant.local:6333",
+            collection="missing_col",
+            client=client,
+        )
+        assert await store.delete_pointers(entry_ids=["e1"]) == 0
+        assert await store.delete_pointers(category=CacheVolatilityTier.EVERGREEN) == 0

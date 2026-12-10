@@ -183,26 +183,26 @@ async def _resolve_probe_secret(
     return await secret_store.get(slot)
 
 
+def _pick[T](override: T | None, fallback: T) -> T:
+    return override if override is not None else fallback
+
+
 async def _probe_embedding(
     req: CacheConnectionTestRequest,
     saved: SystemCacheDefaults,
     secret_store: AsyncSecretStore | None,
 ) -> tuple[bool, int | None, int | None, str]:
     backend = req.embedding_backend or saved.embedding_backend
-    base_url = (
-        req.embedding_base_url if req.embedding_base_url is not None else saved.embedding_base_url
-    )
-    model = req.embedding_model if req.embedding_model is not None else saved.embedding_model
     dims = req.embedding_dimensions or saved.embedding_dimensions
     if backend is EmbeddingBackendKind.NONE:
         return False, None, dims, "Embedding backend is set to 'none'"
-    api_key = await _resolve_probe_secret(
-        req.embedding_api_key.get_secret_value() if req.embedding_api_key else None,
-        secret_store,
-        VAULT_SLOT_EMBEDDING,
-    )
+    inline_key = req.embedding_api_key.get_secret_value() if req.embedding_api_key else None
+    api_key = await _resolve_probe_secret(inline_key, secret_store, VAULT_SLOT_EMBEDDING)
     provider = build_embedding_provider(
-        backend=backend, base_url=base_url, model=model, api_key=api_key
+        backend=backend,
+        base_url=_pick(req.embedding_base_url, saved.embedding_base_url),
+        model=_pick(req.embedding_model, saved.embedding_model),
+        api_key=api_key,
     )
     if provider is None:
         return False, None, dims, "Embedding base URL is required for HTTP embedding backends"
@@ -219,18 +219,16 @@ async def _probe_rerank(
     secret_store: AsyncSecretStore | None,
 ) -> tuple[bool, str]:
     backend = req.rerank_backend or saved.rerank_backend
-    protocol = req.rerank_protocol or saved.rerank_protocol
-    base_url = req.rerank_base_url if req.rerank_base_url is not None else saved.rerank_base_url
-    model = req.rerank_model if req.rerank_model is not None else saved.rerank_model
     if backend is RerankBackendKind.NONE:
         return False, "Reranker backend is set to 'none'"
-    api_key = await _resolve_probe_secret(
-        req.rerank_api_key.get_secret_value() if req.rerank_api_key else None,
-        secret_store,
-        VAULT_SLOT_RERANK,
-    )
+    inline_key = req.rerank_api_key.get_secret_value() if req.rerank_api_key else None
+    api_key = await _resolve_probe_secret(inline_key, secret_store, VAULT_SLOT_RERANK)
     provider = build_reranker_provider(
-        backend=backend, protocol=protocol, base_url=base_url, model=model, api_key=api_key
+        backend=backend,
+        protocol=req.rerank_protocol or saved.rerank_protocol,
+        base_url=_pick(req.rerank_base_url, saved.rerank_base_url),
+        model=_pick(req.rerank_model, saved.rerank_model),
+        api_key=api_key,
     )
     if provider is None:
         return False, "Reranker base URL is required"

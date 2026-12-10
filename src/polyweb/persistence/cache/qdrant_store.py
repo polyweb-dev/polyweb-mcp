@@ -351,6 +351,17 @@ class QdrantSemanticStore:
         if resp.status_code != 404:
             resp.raise_for_status()
 
+    async def _post_delete(self, body: dict[str, Any], deleted_count: int) -> int:
+        resp = await self._client.post(
+            f"{self._url}/collections/{self._active_collection}/points/delete?wait=false",
+            json=body,
+            headers=self._headers(),
+        )
+        if resp.status_code == 404:
+            return 0
+        resp.raise_for_status()
+        return deleted_count
+
     async def delete_pointers(
         self,
         *,
@@ -359,34 +370,14 @@ class QdrantSemanticStore:
         category: CacheVolatilityTier | None = None,
         expired_before_epoch: int | None = None,
     ) -> int:
+        del scope_prefix
         if entry_ids:
             point_ids = [qdrant_point_id(key) for key in entry_ids]
-            resp = await self._client.post(
-                f"{self._url}/collections/{self._active_collection}/points/delete?wait=false",
-                json={"points": point_ids},
-                headers=self._headers(),
-            )
-            if resp.status_code == 404:
-                return 0
-            resp.raise_for_status()
-            return len(point_ids)
-        must: list[dict[str, Any]] = []
-        if category is not None:
-            must.append({"key": "category", "match": {"value": category.value}})
-        if expired_before_epoch is not None:
-            must.append({"key": "expires_at", "range": {"lte": expired_before_epoch}})
+            return await self._post_delete({"points": point_ids}, len(point_ids))
+        must = _delete_filter_clauses(category, expired_before_epoch)
         if not must:
-            del scope_prefix
             return 0
-        resp = await self._client.post(
-            f"{self._url}/collections/{self._active_collection}/points/delete?wait=false",
-            json={"filter": {"must": must}},
-            headers=self._headers(),
-        )
-        if resp.status_code == 404:
-            return 0
-        resp.raise_for_status()
-        return 1
+        return await self._post_delete({"filter": {"must": must}}, 1)
 
     async def health_check(self) -> tuple[bool, str]:
         try:
@@ -410,6 +401,18 @@ class QdrantSemanticStore:
     async def aclose(self) -> None:
         if self._owns_client:
             await self._client.aclose()
+
+
+def _delete_filter_clauses(
+    category: CacheVolatilityTier | None,
+    expired_before_epoch: int | None,
+) -> list[dict[str, Any]]:
+    must: list[dict[str, Any]] = []
+    if category is not None:
+        must.append({"key": "category", "match": {"value": category.value}})
+    if expired_before_epoch is not None:
+        must.append({"key": "expires_at", "range": {"lte": expired_before_epoch}})
+    return must
 
 
 __all__ = ["QdrantSemanticStore", "qdrant_point_id"]
