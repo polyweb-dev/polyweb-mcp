@@ -446,3 +446,28 @@ def test_quality_gate_slicing_and_per_item_provenance_stamping() -> None:
         )
         == 64
     )
+
+
+def test_classify_query_heuristic_handles_naive_and_aware_published_dates() -> None:
+    policy = EffectiveCachePolicy()
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    naive_recent = (
+        datetime(2026, 12, 9, 10, 0),
+        datetime(2026, 12, 10, 8, 0),
+    )
+    res = classify_query_heuristic(
+        "reciprocal rank fusion",
+        policy=policy,
+        published_dates=naive_recent,
+        now=now,
+    )
+    assert res.category is CacheVolatilityTier.DYNAMIC
+
+    naive_old = (datetime(2024, 1, 1, 0, 0), datetime(2024, 6, 1, 0, 0))
+    res_old = classify_query_heuristic(
+        "what is reciprocal rank fusion algorithm",
+        policy=policy,
+        published_dates=naive_old,
+        now=now,
+    )
+    assert res_old.category is CacheVolatilityTier.EVERGREEN

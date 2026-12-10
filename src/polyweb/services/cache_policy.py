@@ -357,6 +357,10 @@ def _has_tight_recency_filter(request: SearchRequest) -> bool:
     )
 
 
+def _as_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
 def classify_query_heuristic(
     query: str,
     *,
@@ -368,7 +372,7 @@ def classify_query_heuristic(
 ) -> ClassificationResult:
     """Sub-millisecond deterministic query volatility classifier."""
 
-    now = now or datetime.now(UTC)
+    now = _as_utc(now) if now is not None else datetime.now(UTC)
     if tight_recency or _REALTIME_RE.search(query):
         ttl = min(policy.cache_ttl_seconds, _REALTIME_MAX_L1_TTL_SECONDS)
         return ClassificationResult(
@@ -382,7 +386,7 @@ def classify_query_heuristic(
             cacheable=ttl > 0,
         )
     recent_cutoff = now - timedelta(days=3)
-    recent_hits = sum(1 for dt in published_dates if dt >= recent_cutoff)
+    recent_hits = sum(1 for dt in published_dates if _as_utc(dt) >= recent_cutoff)
     news_hits = sum(1 for dom in result_domains if dom.lower() in _NEWS_DOMAINS)
     if recent_hits >= 2 or news_hits >= 2 or _DYNAMIC_RE.search(query):
         ttl = min(
