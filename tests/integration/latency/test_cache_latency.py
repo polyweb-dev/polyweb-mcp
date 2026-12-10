@@ -50,6 +50,13 @@ def _p95(values: Sequence[float]) -> float:
     return ordered[idx]
 
 
+async def _drain_background(service: CacheService) -> None:
+    """Deterministically await all spawned background indexing tasks (no fixed sleep)."""
+
+    while service._background_tasks:
+        await asyncio.gather(*list(service._background_tasks), return_exceptions=True)
+
+
 class _DelayedEmbedder:
     """Deterministic unit-norm embedder simulating 35 ms model inference."""
 
@@ -287,7 +294,7 @@ async def test_semantic_hybrid_hit_passthrough_under_30ms_discounting_model_infe
         embedding_backend=EmbeddingBackendKind.TEI,
         embedding_model="mock-embed-64d",
         embedding_dimensions=64,
-        rerank_backend=RerankBackendKind.HTTP,
+        rerank_backend=RerankBackendKind.TEI,
         rerank_model="mock-rerank",
         classifier_backend=ClassifierBackendKind.SYSTEMONE_MOCK,
         cache_ttl_seconds=600,
@@ -317,8 +324,8 @@ async def test_semantic_hybrid_hit_passthrough_under_30ms_discounting_model_infe
             provider_key="tavily",
             upstream=_upstream,
         )
-        # Wait for async write-path vector indexing + SystemOne classification
-        await asyncio.sleep(0.25)
+        # Wait deterministically for background vector indexing + SystemOne classification
+        await _drain_background(service)
         assert upstream_calls == 1
 
         passthrough_times: list[float] = []
@@ -402,7 +409,7 @@ async def test_singleflight_coalesces_concurrent_semantic_lookup_and_batches_tel
         embedding_backend=EmbeddingBackendKind.TEI,
         embedding_model="mock-embed-64d",
         embedding_dimensions=64,
-        rerank_backend=RerankBackendKind.HTTP,
+        rerank_backend=RerankBackendKind.TEI,
         rerank_model="mock-rerank",
         classifier_backend=ClassifierBackendKind.SYSTEMONE_MOCK,
         cache_ttl_seconds=600,
@@ -441,8 +448,8 @@ async def test_singleflight_coalesces_concurrent_semantic_lookup_and_batches_tel
         )
         assert len(burst_miss) == 30
         assert upstream_calls == 1, f"Expected 1 upstream call, got {upstream_calls}"
-        # Wait for background indexing of the first entry
-        await asyncio.sleep(0.25)
+        # Wait deterministically for background indexing of the first entry
+        await _drain_background(service)
         pre_paraphrase_embeds = embed_calls
 
         # 2) Burst 30 identical paraphrases -> coalesced to 1 semantic lookup + 0 upstream
@@ -469,7 +476,7 @@ async def test_singleflight_coalesces_concurrent_semantic_lookup_and_batches_tel
 
         # 3) Verify batched telemetry flushes cleanly and records all 60 lookups
         await service.flush_touches()
-        metrics = await bundle.metrics.get_metrics(
+        metrics = await bundle.store.get_metrics(
             project_id=project_id,
             account_id=account_id,
             window_hours=24,

@@ -952,6 +952,365 @@ async def run_suite(
     return results
 
 
+_CACHE_PARAPHRASE_QUERIES: tuple[str, ...] = (
+    "how does reciprocal rank fusion merge search rankings",
+    "reciprocal rank fusion scoring formula explanation",
+    "explain reciprocal rank fusion in hybrid retrieval",
+    "how rrf combines dense and sparse search results",
+    "reciprocal rank fusion algorithm overview",
+    "what is the reciprocal rank fusion formula for ranking",
+    "how does rrf combine multiple ranked retrieval lists",
+    "hybrid search ranking fusion with reciprocal rank fusion",
+    "guide to reciprocal rank fusion in information retrieval",
+    "how reciprocal rank fusion ranks documents across retrievers",
+    "reciprocal rank fusion method for combining search scores",
+    "understanding reciprocal rank fusion in hybrid search",
+    "reciprocal rank fusion score calculation walkthrough",
+    "why use reciprocal rank fusion for hybrid retrieval",
+    "reciprocal rank fusion ranking mechanics summary",
+    "combining bm25 and vector results using reciprocal rank fusion",
+)
+
+
+async def _mock_log_count(mock: httpx.AsyncClient) -> int:
+    resp = await mock.get("/_mock/log")
+    resp.raise_for_status()
+    data = resp.json()
+    entries = data.get("entries") if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        raise RuntimeError(f"Unexpected /_mock/log payload shape: {type(entries).__name__}")
+    return len(entries)
+
+
+async def _cache_rest_call(
+    client: httpx.AsyncClient,
+    *,
+    path: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    require_cached: bool = True,
+) -> Sample:
+    t0 = time.perf_counter()
+    try:
+        resp = await client.post(path, headers=headers, json=payload)
+        wall_ms = (time.perf_counter() - t0) * 1000.0
+        trace_id = resp.headers.get("x-trace-id")
+        if resp.status_code != 200:
+            return Sample(
+                ok=False,
+                status=str(resp.status_code),
+                wall_ms=wall_ms,
+                provider_ms=None,
+                added_ms=None,
+                trace_id=trace_id,
+                error=resp.text[:240],
+            )
+        body = resp.json()
+        cache_info = body.get("cache") or {}
+        is_cached = bool(cache_info.get("cached"))
+        infer_ms = float(cache_info.get("model_inference_ms") or 0.0)
+        tier = str(cache_info.get("tier") or "unknown")
+        ok = (not require_cached) or is_cached
+        return Sample(
+            ok=ok,
+            status=f"200:{tier}",
+            wall_ms=wall_ms,
+            provider_ms=infer_ms,
+            added_ms=max(0.0, wall_ms - infer_ms),
+            trace_id=trace_id,
+            provider=body.get("provider"),
+            error="" if ok else f"expected cache hit, got tier={tier}",
+        )
+    except Exception as exc:
+        return Sample(
+            ok=False,
+            status=type(exc).__name__,
+            wall_ms=(time.perf_counter() - t0) * 1000.0,
+            provider_ms=None,
+            added_ms=None,
+            error=str(exc)[:240],
+        )
+
+
+async def _restore_cache_configs(
+    api: httpx.AsyncClient,
+    *,
+    admin_hdr: dict[str, str],
+    alpha_pid: str,
+    orig_sys_cfg: dict[str, Any],
+    orig_proj_settings: dict[str, Any],
+) -> None:
+    cur_sys = await api.get("/api/v1/system/cache/config", headers=admin_hdr)
+    if cur_sys.status_code == 200:
+        rev = cur_sys.json()["revision"]
+        await api.put(
+            "/api/v1/system/cache/config",
+            headers=admin_hdr,
+            json={"expected_revision": rev, "config": orig_sys_cfg},
+        )
+    cur_proj = await api.get(f"/api/v1/projects/{alpha_pid}/settings", headers=admin_hdr)
+    if cur_proj.status_code == 200:
+        proj_rev = cur_proj.json()["revision"]
+        await api.put(
+            f"/api/v1/projects/{alpha_pid}/settings",
+            headers=admin_hdr,
+            json={
+                "expected_revision": proj_rev,
+                "routing": orig_proj_settings.get("routing"),
+                "execution": orig_proj_settings.get("execution"),
+                "trace": orig_proj_settings.get("trace"),
+                "safety_limits": orig_proj_settings.get("safety_limits"),
+            },
+        )
+    await api.delete(
+        f"/api/v1/projects/{alpha_pid}/cache",
+        headers=admin_hdr,
+        params={"include_pinned": "true"},
+    )
+
+
+async def run_cache_suite(
+    manifest: dict[str, Any],
+    *,
+    concurrencies: Sequence[int],
+    requests_per_wave: int,
+    qdrant_url: str | None,
+    embed_url: str | None,
+    rerank_url: str | None,
+    embed_dims: int,
+) -> list[ScenarioResult]:
+    """Run tiered caching load waves with mock-routing verification and config restoration."""
+
+    api_url = manifest["api_url"]
+    mock_url = manifest["mock_url"]
+    alpha_pid = manifest["alpha_project_id"]
+    admin_hdr = {"Authorization": f"Bearer {manifest['user_tokens'][0]['access_token']}"}
+    alpha_keys = [{"Authorization": f"Bearer {k}"} for k in manifest["alpha_api_keys"]]
+    limits = httpx.Limits(max_connections=300, max_keepalive_connections=150)
+
+    results: list[ScenarioResult] = []
+    async with (
+        httpx.AsyncClient(base_url=mock_url, limits=limits, timeout=httpx.Timeout(30.0)) as mock,
+        httpx.AsyncClient(base_url=api_url, limits=limits, timeout=httpx.Timeout(30.0)) as api,
+    ):
+        await _set_mock_latency(mock, 0.0)
+        # Safety check: verify API actually routes upstream search calls to provider-mock.
+        before_mock = await _mock_log_count(mock)
+        probe = await api.post(
+            "/search",
+            headers=alpha_keys[0],
+            json={
+                "project_id": alpha_pid,
+                "query": f"cache mock routing probe {uuid4().hex[:10]}",
+                "routing": {"mode": "require", "providers": ["tavily"]},
+            },
+        )
+        probe.raise_for_status()
+        if await _mock_log_count(mock) <= before_mock:
+            raise RuntimeError(
+                "Seed search did not hit provider-mock /_mock/log; "
+                "aborting to protect live providers."
+            )
+
+        sys_resp = await api.get("/api/v1/system/cache/config", headers=admin_hdr)
+        sys_resp.raise_for_status()
+        orig_sys_doc = sys_resp.json()
+        orig_sys_cfg = dict(orig_sys_doc["config"])
+        proj_resp = await api.get(f"/api/v1/projects/{alpha_pid}/settings", headers=admin_hdr)
+        proj_resp.raise_for_status()
+        orig_proj_settings = proj_resp.json()
+
+        try:
+            sys_cfg = dict(orig_sys_cfg)
+            sys_cfg.update(
+                {
+                    "backend": "qdrant" if qdrant_url else "sqlite",
+                    "qdrant_url": qdrant_url,
+                    "embedding_backend": "tei" if embed_url else "none",
+                    "embedding_base_url": embed_url,
+                    "embedding_dimensions": embed_dims,
+                    "rerank_backend": "tei" if rerank_url else "none",
+                    "rerank_base_url": rerank_url,
+                    "classifier_backend": "systemone_mock",
+                    "lookup_timeout_ms": 2500 if embed_url else 500,
+                }
+            )
+            upd_sys = await api.put(
+                "/api/v1/system/cache/config",
+                headers=admin_hdr,
+                json={"expected_revision": orig_sys_doc["revision"], "config": sys_cfg},
+            )
+            upd_sys.raise_for_status()
+
+            proj_exec = dict(orig_proj_settings.get("execution") or {})
+            proj_exec.update(
+                {
+                    "cache_enabled": True,
+                    "cache_semantic_enabled": bool(embed_url),
+                    "cache_retrieval_mode": "hybrid" if embed_url else "exact_only",
+                    "cache_similarity_threshold": 0.75,
+                    "cache_fast_accept_threshold": 0.94,
+                    "cache_rerank_verify": bool(rerank_url),
+                    "cache_rerank_threshold": 0.50,
+                    "cache_ttl_seconds": 3600,
+                }
+            )
+            upd_proj = await api.put(
+                f"/api/v1/projects/{alpha_pid}/settings",
+                headers=admin_hdr,
+                json={
+                    "expected_revision": orig_proj_settings["revision"],
+                    "routing": orig_proj_settings.get("routing"),
+                    "execution": proj_exec,
+                    "trace": orig_proj_settings.get("trace"),
+                    "safety_limits": orig_proj_settings.get("safety_limits"),
+                },
+            )
+            upd_proj.raise_for_status()
+
+            # Seed L1 search and L3 fetch entries.
+            l1_query = f"what is reciprocal rank fusion algorithm {uuid4().hex[:8]}"
+            l3_url = f"https://docs.example.com/cache-loadtest-{uuid4().hex[:8]}"
+            seed_s = await api.post(
+                "/search",
+                headers=alpha_keys[0],
+                json={
+                    "project_id": alpha_pid,
+                    "query": l1_query,
+                    "routing": {"mode": "require", "providers": ["tavily"]},
+                },
+            )
+            seed_s.raise_for_status()
+            seed_f = await api.post(
+                "/fetch",
+                headers=alpha_keys[0],
+                json={
+                    "project_id": alpha_pid,
+                    "url": l3_url,
+                    "routing": {"mode": "require", "providers": ["tavily"]},
+                },
+            )
+            seed_f.raise_for_status()
+
+            cache_concs = [c for c in concurrencies if c <= 100] or [1, 25, 50]
+            if 1 not in cache_concs:
+                cache_concs = [1, *cache_concs]
+            for conc in cache_concs:
+                total = 40 if conc == 1 else max(requests_per_wave, conc * 2)
+                results.append(
+                    await run_wave(
+                        f"cache L1 exact search c={conc}",
+                        total=total,
+                        concurrency=conc,
+                        make_call=lambda i, _q=l1_query: _cache_rest_call(
+                            api,
+                            path="/search",
+                            headers=alpha_keys[i % len(alpha_keys)],
+                            payload={
+                                "project_id": alpha_pid,
+                                "query": _q,
+                                "routing": {"mode": "require", "providers": ["tavily"]},
+                            },
+                        ),
+                    )
+                )
+                results.append(
+                    await run_wave(
+                        f"cache L3 URL fetch c={conc}",
+                        total=total,
+                        concurrency=conc,
+                        make_call=lambda i, _u=l3_url: _cache_rest_call(
+                            api,
+                            path="/fetch",
+                            headers=alpha_keys[i % len(alpha_keys)],
+                            payload={
+                                "project_id": alpha_pid,
+                                "url": _u,
+                                "routing": {"mode": "require", "providers": ["tavily"]},
+                            },
+                        ),
+                    )
+                )
+
+            # 50-way singleflight stampede burst on one cold query -> exactly 1 upstream mock call.
+            await _set_mock_latency(mock, 80.0)
+            sf_before = await _mock_log_count(mock)
+            sf_query = f"singleflight stampede burst {uuid4().hex[:10]}"
+            results.append(
+                await run_wave(
+                    "cache singleflight 50-way burst",
+                    total=50,
+                    concurrency=50,
+                    warmup=0,
+                    make_call=lambda i, _q=sf_query: _cache_rest_call(
+                        api,
+                        path="/search",
+                        headers=alpha_keys[i % len(alpha_keys)],
+                        payload={
+                            "project_id": alpha_pid,
+                            "query": _q,
+                            "routing": {"mode": "require", "providers": ["tavily"]},
+                        },
+                        require_cached=False,
+                    ),
+                )
+            )
+            await _set_mock_latency(mock, 0.0)
+            sf_upstream = await _mock_log_count(mock) - sf_before
+            if sf_upstream != 1:
+                raise RuntimeError(
+                    f"Singleflight burst expected 1 upstream mock call, observed {sf_upstream}"
+                )
+
+            if embed_url:
+                anchor = "what is reciprocal rank fusion algorithm in hybrid search"
+                seed_sem = await api.post(
+                    "/search",
+                    headers=alpha_keys[0],
+                    json={
+                        "project_id": alpha_pid,
+                        "query": anchor,
+                        "routing": {"mode": "require", "providers": ["tavily"]},
+                    },
+                )
+                seed_sem.raise_for_status()
+                await asyncio.sleep(0.5)
+                for conc in (1, 10, 25):
+                    total = len(_CACHE_PARAPHRASE_QUERIES) if conc == 1 else max(60, conc * 3)
+                    results.append(
+                        await run_wave(
+                            f"cache L2 semantic/hybrid diverse c={conc}",
+                            total=total,
+                            concurrency=conc,
+                            warmup=2,
+                            make_call=lambda i: _cache_rest_call(
+                                api,
+                                path="/search",
+                                headers=alpha_keys[i % len(alpha_keys)],
+                                payload={
+                                    "project_id": alpha_pid,
+                                    "query": _CACHE_PARAPHRASE_QUERIES[
+                                        i % len(_CACHE_PARAPHRASE_QUERIES)
+                                    ],
+                                    "routing": {"mode": "require", "providers": ["tavily"]},
+                                },
+                                require_cached=False,
+                            ),
+                        )
+                    )
+        finally:
+            await _set_mock_latency(mock, 0.0)
+            await _restore_cache_configs(
+                api,
+                admin_hdr=admin_hdr,
+                alpha_pid=alpha_pid,
+                orig_sys_cfg=orig_sys_cfg,
+                orig_proj_settings=orig_proj_settings,
+            )
+
+    return results
+
+
 def _serializable_result(result: ScenarioResult) -> dict[str, Any]:
     return {
         "name": result.name,
@@ -997,6 +1356,32 @@ def main() -> int:
     )
     parser.add_argument("--skip-mcp", action="store_true")
     parser.add_argument(
+        "--cache",
+        action="store_true",
+        help="run tiered caching load waves (L1, L3, singleflight, optional L2 semantic/hybrid)",
+    )
+    parser.add_argument(
+        "--qdrant-url",
+        default=None,
+        help="optional Qdrant HTTP URL for --cache mode (e.g. http://127.0.0.1:6333)",
+    )
+    parser.add_argument(
+        "--embed-url",
+        default=None,
+        help="optional TEI embedding HTTP URL for --cache mode (e.g. http://127.0.0.1:8081)",
+    )
+    parser.add_argument(
+        "--rerank-url",
+        default=None,
+        help="optional TEI reranker HTTP URL for --cache mode (e.g. http://127.0.0.1:8082)",
+    )
+    parser.add_argument(
+        "--embed-dims",
+        type=int,
+        default=384,
+        help="embedding vector dimensions for --cache mode",
+    )
+    parser.add_argument(
         "--max-added-p95-ms",
         type=float,
         default=None,
@@ -1015,17 +1400,30 @@ def main() -> int:
     fetch_providers = [p.strip() for p in args.fetch_providers.split(",") if p.strip()]
     concurrencies = [int(c.strip()) for c in args.concurrencies.split(",") if c.strip()]
 
-    results = asyncio.run(
-        run_suite(
-            manifest,
-            providers=providers,
-            fetch_providers=fetch_providers,
-            concurrencies=concurrencies,
-            requests_per_wave=args.requests,
-            include_mcp=not args.skip_mcp,
-            upstream_delay_ms=args.upstream_delay_ms,
+    if args.cache:
+        results = asyncio.run(
+            run_cache_suite(
+                manifest,
+                concurrencies=concurrencies,
+                requests_per_wave=args.requests,
+                qdrant_url=args.qdrant_url,
+                embed_url=args.embed_url,
+                rerank_url=args.rerank_url,
+                embed_dims=args.embed_dims,
+            )
         )
-    )
+    else:
+        results = asyncio.run(
+            run_suite(
+                manifest,
+                providers=providers,
+                fetch_providers=fetch_providers,
+                concurrencies=concurrencies,
+                requests_per_wave=args.requests,
+                include_mcp=not args.skip_mcp,
+                upstream_delay_ms=args.upstream_delay_ms,
+            )
+        )
 
     stack_script = Path(__file__).resolve().parent / "stack_loadtest.sh"
     results, table_counts = _hydrate_trace_timings(stack_script, results)

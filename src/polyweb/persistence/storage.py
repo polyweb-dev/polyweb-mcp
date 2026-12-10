@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import math
+import sqlite3
 import unicodedata
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -35,6 +36,7 @@ from sqlalchemy import (
 from sqlalchemy import cast as sa_cast
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Row
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -918,6 +920,92 @@ def _notify_setting_changed(repo: Any, key: str) -> None:
             listener(repo, key)
 
 
+@dataclass(frozen=True)
+class UsageBatchEntry:
+    """One usage row queued for batched persistence via ``record_usage_batch``."""
+
+    event: UsageEvent
+    attribution: ExecutionAttribution
+    trace_id: str | None = None
+    credential_id: UUID | None = None
+    binding_id: UUID | None = None
+    pool_id: UUID | None = None
+    cost: UsageCost | None = None
+
+
+_INSERT_USAGE_SQL = """
+INSERT INTO usage_events (
+    provider, operation, units, observed_at, request_id, metadata,
+    latency_ms, status, unit_kind, project_id, actor_type, actor_id,
+    trace_id, credential_id, binding_id, pool_id, cost_usd, cost_source
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+
+def _usage_row_values(entry: UsageBatchEntry) -> dict[str, Any]:
+    event = entry.event
+    return {
+        "provider": event.provider,
+        "operation": event.operation.value,
+        "units": str(event.units),
+        "observed_at": _timestamp(event.observed_at),
+        "request_id": event.request_id,
+        "metadata_json": sanitized_metadata_json(event.metadata),
+        "latency_ms": event.latency_ms,
+        "status": event.status.value,
+        "unit_kind": event.unit_kind.value if event.unit_kind is not None else None,
+        "project_id": str(entry.attribution.project_id),
+        "actor_type": entry.attribution.actor_type.value,
+        "actor_id": str(entry.attribution.actor_id),
+        "trace_id": entry.trace_id,
+        "credential_id": _optional_id(entry.credential_id),
+        "binding_id": _optional_id(entry.binding_id),
+        "pool_id": _optional_id(entry.pool_id),
+        "cost_usd": str(entry.cost.usd) if entry.cost is not None else None,
+        "cost_source": entry.cost.source.value if entry.cost is not None else None,
+    }
+
+
+def _usage_row_tuple(entry: UsageBatchEntry) -> tuple[Any, ...]:
+    vals = _usage_row_values(entry)
+    return (
+        vals["provider"],
+        vals["operation"],
+        vals["units"],
+        vals["observed_at"],
+        vals["request_id"],
+        vals["metadata_json"],
+        vals["latency_ms"],
+        vals["status"],
+        vals["unit_kind"],
+        vals["project_id"],
+        vals["actor_type"],
+        vals["actor_id"],
+        vals["trace_id"],
+        vals["credential_id"],
+        vals["binding_id"],
+        vals["pool_id"],
+        vals["cost_usd"],
+        vals["cost_source"],
+    )
+
+
+def _insert_usage_batch_sync(conn: sqlite3.Connection, entries: Sequence[UsageBatchEntry]) -> int:
+    """Persist a batch of usage rows with per-row savepoints; return count of failed rows."""
+
+    failed = 0
+    for entry in entries:
+        conn.execute("SAVEPOINT sp_usage_batch")
+        try:
+            conn.execute(_INSERT_USAGE_SQL, _usage_row_tuple(entry))
+            conn.execute("RELEASE SAVEPOINT sp_usage_batch")
+        except sqlite3.Error:
+            conn.execute("ROLLBACK TO SAVEPOINT sp_usage_batch")
+            conn.execute("RELEASE SAVEPOINT sp_usage_batch")
+            failed += 1
+    return failed
+
+
 class SQLiteRepository:
     """Persist shared operational models without provider-specific dependencies."""
 
@@ -1326,27 +1414,47 @@ class SQLiteRepository:
         async with self._session_factory() as session:
             await session.execute(
                 insert(UsageEventRow).values(
-                    provider=event.provider,
-                    operation=event.operation.value,
-                    units=str(event.units),
-                    observed_at=_timestamp(event.observed_at),
-                    request_id=event.request_id,
-                    metadata_json=sanitized_metadata_json(event.metadata),
-                    latency_ms=event.latency_ms,
-                    status=event.status.value,
-                    unit_kind=event.unit_kind.value if event.unit_kind is not None else None,
-                    project_id=str(attribution.project_id),
-                    actor_type=attribution.actor_type.value,
-                    actor_id=str(attribution.actor_id),
-                    trace_id=trace_id,
-                    credential_id=_optional_id(credential_id),
-                    binding_id=_optional_id(binding_id),
-                    pool_id=_optional_id(pool_id),
-                    cost_usd=str(cost.usd) if cost is not None else None,
-                    cost_source=cost.source.value if cost is not None else None,
+                    **_usage_row_values(
+                        UsageBatchEntry(
+                            event=event,
+                            attribution=attribution,
+                            trace_id=trace_id,
+                            credential_id=credential_id,
+                            binding_id=binding_id,
+                            pool_id=pool_id,
+                            cost=cost,
+                        )
+                    )
                 )
             )
             await session.commit()
+
+    async def record_usage_batch(self, entries: Sequence[UsageBatchEntry]) -> int:
+        """Append usage rows in one transaction with per-row savepoint isolation.
+
+        Uses the single-hop ``SQLiteFastExecutor`` when available and falls back
+        to an async SQLAlchemy session otherwise. Returns the number of rows
+        whose savepoint rolled back (e.g., deleted project FK) while sibling
+        rows still committed.
+        """
+
+        if not entries:
+            return 0
+        fast = self.fast
+        if fast is not None:
+            return await fast.write_tx(lambda conn: _insert_usage_batch_sync(conn, entries))
+        failed = 0
+        async with self._session_factory() as session:
+            for entry in entries:
+                try:
+                    async with session.begin_nested():
+                        await session.execute(
+                            insert(UsageEventRow).values(**_usage_row_values(entry))
+                        )
+                except SQLAlchemyError:
+                    failed += 1
+            await session.commit()
+        return failed
 
     async def list_provider_usage(
         self,

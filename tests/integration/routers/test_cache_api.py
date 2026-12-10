@@ -875,6 +875,7 @@ async def test_project_cleanup_tenant_isolation_tier_422_and_rest_trace_parity(
             cache_svc = app.state.execution.cache
             assert cache_svc is not None
             await asyncio.gather(*list(cache_svc._background_tasks), return_exceptions=True)
+            await cache_svc.flush_touches()
             app.state.observability.force_flush()
             traces_res = await client.get(
                 f"/api/v1/projects/{proj_a}/traces",
