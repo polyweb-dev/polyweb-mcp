@@ -128,6 +128,13 @@ class TraceAttribute:
     CAPTURE_PAYLOAD: Final[str] = "polyweb.trace.capture_payload"
     #: Reserved legacy key; untrusted callers cannot inject it.
     SAMPLED: Final[str] = "polyweb.trace.sampled"
+    # Tiered cache observability attributes (POLYWEBMCP-104).
+    CACHE_HIT_TIER: Final[str] = "polyweb.cache.hit_tier"
+    CACHE_CACHED_AT: Final[str] = "polyweb.cache.cached_at"
+    CACHE_AGE_SECONDS: Final[str] = "polyweb.cache.age_seconds"
+    CACHE_CATEGORY: Final[str] = "polyweb.cache.category"
+    CACHE_SAVINGS_USD: Final[str] = "polyweb.cache.savings_usd"
+    CACHE_SIMILARITY: Final[str] = "polyweb.cache.similarity"
 
 
 OWNERSHIP_ATTRIBUTES: Final[frozenset[str]] = frozenset(
@@ -189,6 +196,7 @@ class TraceSpanName:
     """Stable, low-cardinality child span names (never contain data)."""
 
     BACKEND: Final[str] = "polyweb.backend"
+    CACHE_LOOKUP: Final[str] = "polyweb.cache.lookup"
     ROUTE: Final[str] = "polyweb.route"
     PROVIDER: Final[str] = "polyweb.provider"
     PROVIDER_HTTP: Final[str] = "polyweb.provider.http"
@@ -219,6 +227,7 @@ _ROOT_STAGES: Final[dict[str, str]] = {
 
 _STAGES: Final[dict[str, str]] = {
     TraceSpanName.BACKEND: "Backend handling",
+    TraceSpanName.CACHE_LOOKUP: "Cache lookup",
     TraceSpanName.ROUTE: "Route selection",
     TraceSpanName.PROVIDER: "Provider request",
     TraceSpanName.PROVIDER_HTTP: "Provider HTTP call",
@@ -251,6 +260,10 @@ class TraceSearchResult(ContractModel):
     snippet: str = ""
     source: str | None = None
     score: float | None = None
+    cached: bool | None = None
+    cache_tier: str | None = None
+    cached_at: AwareDatetime | None = None
+    cache_age_seconds: int | None = Field(default=None, ge=0)
 
 
 class TraceSearchOutput(ContractModel):
@@ -259,6 +272,10 @@ class TraceSearchOutput(ContractModel):
     kind: Literal["search_results"] = "search_results"
     query: str
     results: list[TraceSearchResult] = Field(default_factory=list)
+    cache_hit_tier: str | None = None
+    cached_at: AwareDatetime | None = None
+    cache_age_seconds: int | None = Field(default=None, ge=0)
+    cache_category: str | None = None
 
 
 class TraceFetchOutput(ContractModel):
@@ -270,6 +287,10 @@ class TraceFetchOutput(ContractModel):
     content: str = ""
     content_length: int = Field(default=0, ge=0)
     truncated: bool = False
+    cache_hit_tier: str | None = None
+    cached_at: AwareDatetime | None = None
+    cache_age_seconds: int | None = Field(default=None, ge=0)
+    cache_category: str | None = None
 
 
 TraceOutput = Annotated[
@@ -357,6 +378,11 @@ class TraceSummary(ContractModel):
     outcome: TraceOutcome
     result_count: int | None = None
     error: TraceError | None = None
+    cache_hit_tier: str | None = None
+    cached_at: AwareDatetime | None = None
+    cache_age_seconds: int | None = Field(default=None, ge=0)
+    cache_category: str | None = None
+    cache_savings_usd: str | None = None
 
 
 class TraceDetail(TraceSummary):

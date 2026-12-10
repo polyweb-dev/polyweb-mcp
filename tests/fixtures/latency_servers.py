@@ -769,11 +769,12 @@ class RoutingLatencyHarness:
         timer = target.timer
         assert timer is not None
         self._pace(provider)
+        nonce = f"{target.transport}-{provider}-{phase}-{index}-{uuid4().hex[:8]}"
         if target.transport == "rest":
-            call = self._rest_call(target, operation, provider)
+            call = self._rest_call(target, operation, provider, nonce=nonce)
             path = f"/{operation}"
         else:
-            call = self._mcp_call(target, operation, provider)
+            call = self._mcp_call(target, operation, provider, nonce=nonce)
             path = STREAMABLE_HTTP_PATH
         target.clock.reset()
         target.selects[0] = 0
@@ -820,21 +821,26 @@ class RoutingLatencyHarness:
                 time.sleep(remaining)
         self._last_sent[provider] = time.monotonic()
 
-    def _payload(self, target: _Target, operation: str, provider: str) -> dict[str, Any]:
+    def _payload(
+        self, target: _Target, operation: str, provider: str, *, nonce: str
+    ) -> dict[str, Any]:
         if operation == "search":
-            payload = search_payload("require", [provider], project_id=target.project_id)
+            payload = search_payload(
+                "require", [provider], project_id=target.project_id, nonce=nonce
+            )
             payload.update(self._search_extra)
             return payload
         payload = fetch_payload("require", [provider], project_id=target.project_id)
-        payload["url"] = self._fetch_url
+        sep = "&" if "?" in self._fetch_url else "?"
+        payload["url"] = f"{self._fetch_url}{sep}probe={nonce}"
         return payload
 
     def _rest_call(
-        self, target: _Target, operation: str, provider: str
+        self, target: _Target, operation: str, provider: str, *, nonce: str
     ) -> Callable[[], Awaitable[Callable[[], str]]]:
         client = self._client()
         url = f"{target.base_url}/{operation}"
-        payload = self._payload(target, operation, provider)
+        payload = self._payload(target, operation, provider, nonce=nonce)
         headers = self._rest_headers
 
         async def call() -> Callable[[], str]:
@@ -844,12 +850,12 @@ class RoutingLatencyHarness:
         return call
 
     def _mcp_call(
-        self, target: _Target, operation: str, provider: str
+        self, target: _Target, operation: str, provider: str, *, nonce: str
     ) -> Callable[[], Awaitable[Callable[[], str]]]:
         session = self._mcp_session
         if session is None:
             raise RuntimeError("the MCP client session is not open")
-        arguments = {"request": self._payload(target, operation, provider)}
+        arguments = {"request": self._payload(target, operation, provider, nonce=nonce)}
 
         async def call() -> Callable[[], str]:
             result = await session.call_tool(operation, arguments)

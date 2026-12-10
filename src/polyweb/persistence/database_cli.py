@@ -7,7 +7,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-from polyweb.configuration.database import DB_ENV_VAR, DEFAULT_DB_FILENAME, resolve_database_path
+from polyweb.configuration.database import (
+    DB_ENV_VAR,
+    DEFAULT_DB_FILENAME,
+    resolve_cache_database_path,
+    resolve_database_path,
+)
+from polyweb.persistence.cache.sqlite_schema import ensure_cache_database
 from polyweb.persistence.database_backup import (
     backup_database_with_key,
     rehearse_database_upgrade,
@@ -114,6 +120,8 @@ def _upgrade(database: Path) -> int:
         print(f"Schema: upgraded ({result.previous_revision} -> {result.current_revision})")
     else:
         print("Schema: already current")
+    cache_path = ensure_cache_database(resolve_cache_database_path(result.database))
+    print(f"Cache DB: {cache_path}")
     return 0
 
 

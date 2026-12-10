@@ -113,6 +113,47 @@ def _should_project_payload(observability: ObservabilityRuntime) -> bool:
     return True
 
 
+def _cache_root_attributes(response: SearchResponse | FetchResponse) -> dict[str, object]:
+    """Extract low-cardinality cache metadata attributes from a response."""
+
+    cache = response.cache
+    if cache is None:
+        return {}
+    attrs: dict[str, object] = {TraceAttribute.CACHE_HIT_TIER: cache.tier.value}
+    if cache.cached_at is not None:
+        attrs[TraceAttribute.CACHE_CACHED_AT] = cache.cached_at.isoformat()
+    if cache.age_seconds is not None:
+        attrs[TraceAttribute.CACHE_AGE_SECONDS] = cache.age_seconds
+    if cache.category is not None:
+        attrs[TraceAttribute.CACHE_CATEGORY] = cache.category.value
+    if cache.estimated_savings_usd is not None:
+        attrs[TraceAttribute.CACHE_SAVINGS_USD] = str(cache.estimated_savings_usd)
+    if cache.similarity is not None:
+        attrs[TraceAttribute.CACHE_SIMILARITY] = cache.similarity
+    return attrs
+
+
+def _search_result_trace_item(result: Any) -> dict[str, Any]:
+    """Serialize one search result (including per-item cache provenance) for trace output."""
+
+    item: dict[str, Any] = {
+        "title": result.title,
+        "url": str(result.url),
+        "snippet": result.snippet,
+        "source": result.source,
+        "score": result.score,
+    }
+    if result.cache is not None:
+        item["cached"] = result.cache.cached
+        if result.cache.tier is not None:
+            item["cache_tier"] = result.cache.tier.value
+        if result.cache.cached_at is not None:
+            item["cached_at"] = result.cache.cached_at.isoformat()
+        if result.cache.age_seconds is not None:
+            item["cache_age_seconds"] = result.cache.age_seconds
+    return item
+
+
 def _annotate_search_root(
     observability: ObservabilityRuntime, request: SearchRequest, response: SearchResponse
 ) -> None:
@@ -124,22 +165,22 @@ def _annotate_search_root(
         TraceAttribute.REQUEST_LIMIT: request.limit,
         TraceAttribute.RESPONSE_RESULT_COUNT: len(response.results),
         TraceAttribute.RESPONSE_PARTIAL: any(item.error for item in response.waterfall),
+        **_cache_root_attributes(response),
     }
     if _should_project_payload(observability):
-        output_dict = {
+        output_dict: dict[str, Any] = {
             "kind": "search_results",
             "query": response.query,
-            "results": [
-                {
-                    "title": result.title,
-                    "url": str(result.url),
-                    "snippet": result.snippet,
-                    "source": result.source,
-                    "score": result.score,
-                }
-                for result in response.results
-            ],
+            "results": [_search_result_trace_item(result) for result in response.results],
         }
+        if response.cache is not None:
+            output_dict["cache_hit_tier"] = response.cache.tier.value
+            if response.cache.cached_at is not None:
+                output_dict["cached_at"] = response.cache.cached_at.isoformat()
+            if response.cache.age_seconds is not None:
+                output_dict["cache_age_seconds"] = response.cache.age_seconds
+            if response.cache.category is not None:
+                output_dict["cache_category"] = response.cache.category.value
         attributes[TraceAttribute.REQUEST_QUERY] = request.query
         attributes[TraceAttribute.RESPONSE_OUTPUT_JSON] = scrubbed_json_dumps(output_dict)
     observability.annotate_root(attributes)
@@ -156,10 +197,11 @@ def _annotate_fetch_root(
         TraceAttribute.REQUEST_LIMIT: request.max_chars,
         TraceAttribute.RESPONSE_RESULT_COUNT: 1,
         TraceAttribute.RESPONSE_PARTIAL: False,
+        **_cache_root_attributes(response),
     }
     if _should_project_payload(observability):
         document = response.document
-        output_dict = {
+        output_dict: dict[str, Any] = {
             "kind": "fetch_document",
             "url": str(document.url),
             "title": document.title,
@@ -167,6 +209,14 @@ def _annotate_fetch_root(
             "content_length": len(document.content),
             "truncated": bool(document.metadata.get("truncated")),
         }
+        if response.cache is not None:
+            output_dict["cache_hit_tier"] = response.cache.tier.value
+            if response.cache.cached_at is not None:
+                output_dict["cached_at"] = response.cache.cached_at.isoformat()
+            if response.cache.age_seconds is not None:
+                output_dict["cache_age_seconds"] = response.cache.age_seconds
+            if response.cache.category is not None:
+                output_dict["cache_category"] = response.cache.category.value
         attributes[TraceAttribute.REQUEST_URL] = str(request.url)
         attributes[TraceAttribute.RESPONSE_OUTPUT_JSON] = scrubbed_json_dumps(output_dict)
     observability.annotate_root(attributes)

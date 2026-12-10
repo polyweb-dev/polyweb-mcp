@@ -451,7 +451,7 @@ async def test_a3_rest_and_mcp_authority_latency(
             async def rest_search_require() -> None:
                 response = await client.post(
                     "/search",
-                    json=search_payload("require", ["exa"], project_id=pid),
+                    json=search_payload("require", ["exa"], project_id=pid, nonce=uuid4().hex[:12]),
                     headers=headers,
                 )
                 response.raise_for_status()
@@ -459,7 +459,7 @@ async def test_a3_rest_and_mcp_authority_latency(
             async def rest_search_auto() -> None:
                 response = await client.post(
                     "/search",
-                    json=search_payload("auto", None, project_id=pid),
+                    json=search_payload("auto", None, project_id=pid, nonce=uuid4().hex[:12]),
                     headers=headers,
                 )
                 response.raise_for_status()
@@ -468,7 +468,7 @@ async def test_a3_rest_and_mcp_authority_latency(
                 response = await client.post(
                     "/fetch",
                     headers=headers,
-                    json=fetch_payload("require", ["exa"], project_id=pid),
+                    json=fetch_payload("require", ["exa"], project_id=pid, nonce=uuid4().hex[:12]),
                 )
                 response.raise_for_status()
 
@@ -516,18 +516,31 @@ async def test_a3_rest_and_mcp_authority_latency(
         async def mcp_search_require() -> None:
             await server.call_tool(
                 "search",
-                {"request": search_payload("require", ["exa"], project_id=pid_mcp)},
+                {
+                    "request": search_payload(
+                        "require", ["exa"], project_id=pid_mcp, nonce=uuid4().hex[:12]
+                    )
+                },
             )
 
         async def mcp_search_auto() -> None:
             await server.call_tool(
-                "search", {"request": search_payload("auto", None, project_id=pid_mcp)}
+                "search",
+                {
+                    "request": search_payload(
+                        "auto", None, project_id=pid_mcp, nonce=uuid4().hex[:12]
+                    )
+                },
             )
 
         async def mcp_fetch_require() -> None:
             await server.call_tool(
                 "fetch",
-                {"request": fetch_payload("require", ["exa"], project_id=pid_mcp)},
+                {
+                    "request": fetch_payload(
+                        "require", ["exa"], project_id=pid_mcp, nonce=uuid4().hex[:12]
+                    )
+                },
             )
 
         for transport_name, operation, mode, providers in _MIXES:

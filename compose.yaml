@@ -39,6 +39,7 @@ services:
         required: false
     environment:
       POLYWEB_DB: /data/polyweb.db
+      POLYWEB_CACHE_DB: /data/polyweb-cache.db
       POLYWEB_ENCRYPTION_KEY_FILE: /data/.secret_key
       POLYWEB_DB_AUTO_UPGRADE: ${POLYWEB_DB_AUTO_UPGRADE:-true}
     volumes:
@@ -80,6 +81,7 @@ services:
         required: false
     environment:
       POLYWEB_DB: /data/polyweb.db
+      POLYWEB_CACHE_DB: /data/polyweb-cache.db
       POLYWEB_ENCRYPTION_KEY_FILE: /data/.secret_key
       POLYWEB_DB_AUTO_UPGRADE: ${POLYWEB_DB_AUTO_UPGRADE:-true}
       POLYWEB_EXECUTION_AUTHORITY_URL: http://api:8001

@@ -38,6 +38,7 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from polyweb.models.cache import EffectiveCachePolicy
 from polyweb.models.projects import (
     DEFAULT_INSTALLATION_ACCOUNT_ID,
     CredentialOwnerScope,
@@ -79,6 +80,7 @@ from polyweb.models.settings import (
     SettingsFieldSpec,
     SystemSettingsDocument,
     SystemSettingsUpdate,
+    resolve_cache_policy,
     resolve_trace_policy,
     settings_field,
 )
@@ -133,7 +135,7 @@ def _override_document(document: ProjectSettingsDocument) -> dict[str, Any]:
 def _upgrade_stored_document(stored: StoredSettings, *, system: bool) -> dict[str, Any]:
     """Upgrade historical settings without accepting obsolete API fields."""
 
-    if stored.schema_version not in (1, 2, SETTINGS_SCHEMA_VERSION):
+    if stored.schema_version not in (1, 2, 3, SETTINGS_SCHEMA_VERSION):
         raise SettingsCorrupt("stored settings use an unsupported schema")
     document = dict(stored.document)
     if stored.schema_version == 1 and isinstance(document.get("trace"), dict):
@@ -210,6 +212,33 @@ def project_trace_policy_from_stored(
 
     system, _revision = _system_document(system_stored)
     return resolve_trace_policy(system=system, project=_project_document(project_stored))
+
+
+def project_cache_policy_from_stored(
+    project_stored: StoredSettings | None,
+    system_stored: StoredSettings | None,
+) -> EffectiveCachePolicy:
+    """Resolve one project's effective cache policy from already-read settings documents."""
+
+    system, _revision = _system_document(system_stored)
+    return resolve_cache_policy(system=system, project=_project_document(project_stored))
+
+
+async def project_cache_policy_in_session(
+    session: AsyncSession,
+    context: ProjectContext,
+    *,
+    account_id: UUID = DEFAULT_INSTALLATION_ACCOUNT_ID,
+) -> EffectiveCachePolicy:
+    """Resolve one authorized project's cache policy inside a caller-owned session."""
+
+    stored = (
+        await ProjectScopedRepository(session, context=context, account_id=account_id)
+        .settings(SETTINGS_NAMESPACE)
+        .read()
+    )
+    system_stored = await SystemSettingsRepository(session).get(SETTINGS_NAMESPACE)
+    return project_cache_policy_from_stored(stored, system_stored)
 
 
 async def project_trace_policy_in_session(
@@ -503,6 +532,7 @@ class SettingsService:
                 execution=update.execution,
                 trace=update.trace,
                 safety_limits=update.safety_limits,
+                cache=update.cache,
                 revision=current_revision + 1,
             )
             applied = await repository.compare_and_set(

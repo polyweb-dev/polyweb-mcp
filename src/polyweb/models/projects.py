@@ -29,6 +29,7 @@ from pydantic import (
     model_validator,
 )
 
+from polyweb.models.cache import CacheScope
 from polyweb.models.contracts import ContractModel, FallbackPolicy
 from polyweb.models.observability import ActorType
 from polyweb.models.project_permissions import DEVELOPER_BITS, STANDARD, validate_permission_bits
@@ -1025,11 +1026,12 @@ class RoutingSettings(ContractModel):
 
 
 class ExecutionSettings(ContractModel):
-    """Typed execution limits and timeouts.
+    """Typed execution limits, timeouts, and per-project caching policies.
 
     Every field distinguishes inheritance (``None``) from an explicit value.
     ``False`` disables caching and ``0`` disables caching for zero seconds; both
-    are real project choices. Numeric safety ceilings are applied by resolution.
+    are real project choices. Numeric safety ceilings and scope governance
+    ceilings are applied by resolution.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -1038,6 +1040,17 @@ class ExecutionSettings(ContractModel):
     default_timeout_seconds: float | None = Field(default=None, ge=1.0, le=300)
     max_fanout_concurrency: int | None = Field(default=None, ge=1, le=20)
     cache_ttl_seconds: int | None = Field(default=None, ge=0, le=86400)
+    fetch_cache_ttl_seconds: int | None = Field(default=None, ge=0, le=86400)
+    cache_scope: CacheScope | None = None
+    cache_semantic_enabled: bool | None = None
+    cache_similarity_threshold: float | None = Field(default=None, ge=0.5, le=0.99)
+    cache_fast_accept_threshold: float | None = Field(default=None, ge=0.8, le=1.0)
+    cache_rerank_verify: bool | None = None
+    cache_rerank_threshold: float | None = Field(default=None, ge=0.5, le=0.99)
+    fanout_rerank_enabled: bool | None = None
+    cache_ttl_dynamic_seconds: int | None = Field(default=None, ge=0, le=86400)
+    cache_ttl_semi_static_seconds: int | None = Field(default=None, ge=0, le=604800)
+    cache_ttl_evergreen_seconds: int | None = Field(default=None, ge=0, le=2592000)
 
 
 class TraceSettings(ContractModel):

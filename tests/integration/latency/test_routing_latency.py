@@ -657,7 +657,7 @@ async def test_rest_search_latency(
             async def _require_search() -> None:
                 response = await client.post(
                     "/search",
-                    json=search_payload("require", ["exa"], project_id=pid),
+                    json=search_payload("require", ["exa"], project_id=pid, nonce=uuid4().hex[:12]),
                     headers=headers,
                 )
                 response.raise_for_status()
@@ -665,7 +665,7 @@ async def test_rest_search_latency(
             async def _auto_search() -> None:
                 response = await client.post(
                     "/search",
-                    json=search_payload("auto", None, project_id=pid),
+                    json=search_payload("auto", None, project_id=pid, nonce=uuid4().hex[:12]),
                     headers=headers,
                 )
                 response.raise_for_status()
@@ -673,7 +673,13 @@ async def test_rest_search_latency(
             async def _fanout_search() -> None:
                 response = await client.post(
                     "/search",
-                    json=search_payload("fanout", ["exa", "tavily"], fanout=True, project_id=pid),
+                    json=search_payload(
+                        "fanout",
+                        ["exa", "tavily"],
+                        fanout=True,
+                        project_id=pid,
+                        nonce=uuid4().hex[:12],
+                    ),
                     headers=headers,
                 )
                 response.raise_for_status()
@@ -785,13 +791,15 @@ async def test_rest_fetch_latency(
                 response = await client.post(
                     "/fetch",
                     headers=headers,
-                    json=fetch_payload("require", ["exa"], project_id=pid),
+                    json=fetch_payload("require", ["exa"], project_id=pid, nonce=uuid4().hex[:12]),
                 )
                 response.raise_for_status()
 
             async def _auto_fetch() -> None:
                 response = await client.post(
-                    "/fetch", headers=headers, json=fetch_payload("auto", None, project_id=pid)
+                    "/fetch",
+                    headers=headers,
+                    json=fetch_payload("auto", None, project_id=pid, nonce=uuid4().hex[:12]),
                 )
                 response.raise_for_status()
 
@@ -860,12 +868,17 @@ async def test_mcp_search_latency(
         async def _require_search() -> None:
             await server.call_tool(
                 "search",
-                {"request": search_payload("require", ["exa"], project_id=pid)},
+                {
+                    "request": search_payload(
+                        "require", ["exa"], project_id=pid, nonce=uuid4().hex[:12]
+                    )
+                },
             )
 
         async def _auto_search() -> None:
             await server.call_tool(
-                "search", {"request": search_payload("auto", None, project_id=pid)}
+                "search",
+                {"request": search_payload("auto", None, project_id=pid, nonce=uuid4().hex[:12])},
             )
 
         async def _fanout_search() -> None:
@@ -873,7 +886,11 @@ async def test_mcp_search_latency(
                 "search",
                 {
                     "request": search_payload(
-                        "fanout", ["exa", "tavily"], fanout=True, project_id=pid
+                        "fanout",
+                        ["exa", "tavily"],
+                        fanout=True,
+                        project_id=pid,
+                        nonce=uuid4().hex[:12],
                     )
                 },
             )
@@ -961,12 +978,17 @@ async def test_mcp_fetch_latency(
         async def _require_fetch() -> None:
             await server.call_tool(
                 "fetch",
-                {"request": fetch_payload("require", ["exa"], project_id=pid)},
+                {
+                    "request": fetch_payload(
+                        "require", ["exa"], project_id=pid, nonce=uuid4().hex[:12]
+                    )
+                },
             )
 
         async def _auto_fetch() -> None:
             await server.call_tool(
-                "fetch", {"request": fetch_payload("auto", None, project_id=pid)}
+                "fetch",
+                {"request": fetch_payload("auto", None, project_id=pid, nonce=uuid4().hex[:12])},
             )
 
         await _run_mix(
