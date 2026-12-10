@@ -1,3 +1,4 @@
+import type { ItemCacheInfo, ResponseCacheInfo } from "@/domains/cache";
 import type { UnitKind } from "@/shared/api/units";
 
 export interface SearchRequest {
@@ -19,6 +20,7 @@ export interface SearchResult {
   publishedDate?: string;
   rawMetadata?: Record<string, unknown>;
   sources?: string[];
+  cache?: ItemCacheInfo;
 }
 
 export interface ProviderWaterfallItem {
@@ -51,6 +53,7 @@ export interface SearchResponse {
    * sent none. Absent on results persisted before the field existed.
    */
   traceId?: string | null;
+  cache?: ResponseCacheInfo;
 }
 
 export interface FetchRequest {
@@ -80,4 +83,5 @@ export interface FetchResponse {
   costEstimateCredits: number;
   executionTimeMs: number;
   timestamp: string;
+  cache?: ResponseCacheInfo;
 }

@@ -1,4 +1,5 @@
 import type { TraceEvent } from "@/domains/activity"
+import { categoryLabel, formatCacheAge, formatCacheTierLabel } from "@/domains/cache"
 
 interface TraceAttributeFact {
   label: string
@@ -21,11 +22,43 @@ function booleanText(value: unknown): string | null {
   return typeof value === "boolean" ? (value ? "Yes" : "No") : null
 }
 
+function cacheTierText(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? formatCacheTierLabel(value) : null
+}
+
+function cacheAgeText(value: unknown): string | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? formatCacheAge(value)
+    : null
+}
+
+function cacheCategoryText(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? categoryLabel(value) : null
+}
+
+function similarityText(value: unknown): string | null {
+  return typeof value === "number" && Number.isFinite(value)
+    ? `${Math.round(value * 100)}%`
+    : null
+}
+
+function millisText(value: unknown): string | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? `${value.toFixed(1)} ms`
+    : null
+}
+
 const FACTS = [
   { key: "result_count", label: "Results", format: count },
   { key: "content_length", label: "Content length", format: contentSize },
   { key: "pdf_pages", label: "PDF pages", format: count },
   { key: "enhanced", label: "Enhanced", format: booleanText },
+  { key: "polyweb.cache.tier", label: "Cache tier", format: cacheTierText },
+  { key: "polyweb.cache.age_seconds", label: "Cache age", format: cacheAgeText },
+  { key: "polyweb.cache.category", label: "Category", format: cacheCategoryText },
+  { key: "polyweb.cache.similarity", label: "Similarity", format: similarityText },
+  { key: "polyweb.cache.model_inference_ms", label: "Model inference", format: millisText },
+  { key: "polyweb.cache.passthrough_ms", label: "Polyweb pass-through", format: millisText },
 ] as const
 
 type FactKey = (typeof FACTS)[number]["key"]

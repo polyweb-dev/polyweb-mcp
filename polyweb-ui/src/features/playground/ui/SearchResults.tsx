@@ -1,5 +1,13 @@
 import { useState } from "react"
 import type { ReactNode } from "react"
+import {
+  cacheTierTone,
+  formatCacheAge,
+  formatCacheTierLabel,
+  formatUsdSavings,
+  isCacheHitTier,
+} from "@/domains/cache"
+import type { ResponseCacheInfo } from "@/domains/cache"
 import { searchTraceRef } from "@/domains/execution"
 import type { SearchResponse, SearchTraceRef } from "@/domains/execution"
 import { getProviderPrices, providerIdentity } from "@/domains/providers"
@@ -8,6 +16,7 @@ import { formatLatency } from "@/shared/lib/formatTime"
 import { Button } from "@/shared/ui/button"
 import { InspectorSplitPane } from "@/shared/ui/InspectorSplitPane"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
+import { Tag } from "@/shared/ui/Tag"
 import type { RenderTraceDetails } from "../model/traceDetailsSlot"
 import type { PlaygroundController } from "../model/usePlaygroundController"
 import { usageTelemetry } from "../model/usageTelemetry"
@@ -38,6 +47,39 @@ function resolvedBy(search: SearchResponse): ReactNode {
   }
   const identity = providerIdentity(search.selectedProviderId)
   return <ProviderBadge providerId={identity.id} name={identity.name} logoClassName="size-3.5" />
+}
+
+function cacheBadgeValue(cache: ResponseCacheInfo): ReactNode {
+  const isHit = cache.cached || isCacheHitTier(cache.tier)
+  const mixed = cache.cachedItemCount > 0 && cache.liveItemCount > 0
+  const total = cache.cachedItemCount + cache.liveItemCount
+  const label = isHit ? `Cached · ${formatCacheTierLabel(cache.tier)}` : formatCacheTierLabel(cache.tier)
+  const sim = cache.similarity !== undefined ? ` · ${Math.round(cache.similarity * 100)}%` : ""
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <Tag tone={cacheTierTone(cache.tier)} title={cache.bypassReason ?? cache.matchedQuery}>
+        {label}{sim}
+      </Tag>
+      {mixed && (
+        <span className="text-[12px] text-[var(--muted)]">
+          {cache.cachedItemCount}/{total} cached
+        </span>
+      )}
+    </span>
+  )
+}
+
+function cacheTelemetry(cache: ResponseCacheInfo | undefined): ReactNode {
+  if (cache === undefined) return null
+  const showAge = cache.cached && (cache.ageSeconds !== undefined || cache.cachedAt !== undefined)
+  const showSavings = cache.cached && (cache.estimatedSavingsUsd ?? 0) > 0
+  return (
+    <>
+      {telemetryItem("Cache", cacheBadgeValue(cache))}
+      {showAge && telemetryItem("Cached", formatCacheAge(cache.ageSeconds, cache.cachedAt))}
+      {showSavings && telemetryItem("Saved", formatUsdSavings(cache.estimatedSavingsUsd))}
+    </>
+  )
 }
 
 /** Widescreen search results: telemetry bar with View details, list + inspector. */
@@ -73,6 +115,7 @@ export function SearchResults({ controller, result: activeSearch, renderTraceDet
           {telemetryItem("Latency", formatLatency(activeSearch.executionTimeMs))}
           {telemetryItem(usage.label, usage.value)}
           {telemetryItem("Resolved by", resolvedBy(activeSearch))}
+          {cacheTelemetry(activeSearch.cache)}
         </div>
 
         <Button

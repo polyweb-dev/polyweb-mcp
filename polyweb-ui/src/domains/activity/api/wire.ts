@@ -35,6 +35,11 @@ export interface BackendTraceSummary {
   outcome: BackendTraceOutcome
   result_count: number | null
   error: BackendTraceError | null
+  cache_hit_tier?: string | null
+  cached_at?: string | null
+  cache_age_seconds?: number | null
+  cache_category?: string | null
+  cache_savings_usd?: string | number | null
 }
 
 export interface BackendTraceSearchResult {
@@ -43,12 +48,20 @@ export interface BackendTraceSearchResult {
   snippet: string
   source: string | null
   score: number | null
+  cached?: boolean | null
+  cache_tier?: string | null
+  cached_at?: string | null
+  cache_age_seconds?: number | null
 }
 
 export interface BackendTraceSearchOutput {
   kind: "search_results"
   query: string
   results: BackendTraceSearchResult[]
+  cache_hit_tier?: string | null
+  cached_at?: string | null
+  cache_age_seconds?: number | null
+  cache_category?: string | null
 }
 
 export interface BackendTraceFetchOutput {
@@ -58,6 +71,10 @@ export interface BackendTraceFetchOutput {
   content: string
   content_length: number
   truncated: boolean
+  cache_hit_tier?: string | null
+  cached_at?: string | null
+  cache_age_seconds?: number | null
+  cache_category?: string | null
 }
 
 /** Tagged union: a future operation adds one member and one tag value. */

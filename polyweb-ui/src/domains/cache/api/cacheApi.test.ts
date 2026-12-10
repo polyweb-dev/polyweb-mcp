@@ -1,0 +1,252 @@
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { installFetchStub, ok } from "@/test/fetchMock"
+import {
+  classifyQuerySystemOne,
+  cleanupProjectCache,
+  decodeCacheMetrics,
+  decodeSystemConfigResponse,
+  deleteProjectCacheEntry,
+  getProjectCacheMetrics,
+  getSystemCacheConfig,
+  listProjectCacheEntries,
+  pinProjectCacheEntry,
+  purgeProjectCache,
+  testCacheConnection,
+  updateSystemCacheConfig,
+} from "./cacheApi"
+
+afterEach(() => vi.unstubAllGlobals())
+
+const SAMPLE_METRICS_WIRE = {
+  window_hours: 24,
+  total_lookups: 120,
+  total_hits: 72,
+  total_misses: 40,
+  total_bypasses: 8,
+  hit_rate: 0.6,
+  hits_by_tier: { exact: 40, hybrid: 22, url: 10 },
+  bypasses_by_reason: { realtime_query: 8 },
+  estimated_savings_usd: 0.36,
+  quota_calls_avoided: 72,
+  avg_hit_latency_ms: 4.5,
+  avg_miss_latency_ms: 420.0,
+  avg_passthrough_ms: 6.2,
+  speedup_factor: 67.7,
+  storage_entries: 45,
+  storage_bytes: 524288,
+  max_cache_bytes: 536870912,
+  max_entries: 50000,
+  head_hit_share: 0.72,
+  one_hit_tail_ratio: 0.28,
+  categories: [
+    {
+      category: "evergreen",
+      entries: 30,
+      pinned_entries: 2,
+      payload_bytes: 300000,
+      hits: 55,
+      misses: 10,
+      hit_rate: 0.846,
+      avg_ttl_seconds: 86400,
+    },
+  ],
+  timeline: [
+    {
+      bucket_start: "2026-12-10T01:00:00Z",
+      exact_hits: 10,
+      semantic_hits: 2,
+      bm25_hits: 1,
+      hybrid_hits: 4,
+      url_hits: 3,
+      misses: 8,
+      bypasses: 1,
+      estimated_savings_usd: 0.1,
+    },
+  ],
+  hot_queries: [
+    {
+      query_preview: "python asyncio gather",
+      operation: "search",
+      provider: "tavily",
+      category: "evergreen",
+      hit_count: 14,
+      age_seconds: 120,
+      pinned: true,
+    },
+  ],
+  active_backend: "qdrant",
+  active_retrieval_mode: "hybrid",
+  embedding_fingerprint: "tei:jina-v2-small:512",
+  generated_at: "2026-12-10T02:00:00Z",
+}
+
+const SAMPLE_SYSTEM_CONFIG_WIRE = {
+  revision: 3,
+  config: {
+    backend: "qdrant",
+    qdrant_url: "http://qdrant:6333",
+    qdrant_grpc_port: 6334,
+    qdrant_prefer_grpc: true,
+    qdrant_collection: "polyweb_semantic_cache",
+    qdrant_credential_id: "cache.qdrant.api_key",
+    retrieval_mode: "hybrid",
+    embedding_backend: "tei",
+    embedding_base_url: "http://tei-embedder:8080",
+    embedding_model: "jinaai/jina-embeddings-v2-small-en",
+    embedding_dimensions: 512,
+    embedding_credential_id: null,
+    rerank_backend: "http",
+    rerank_protocol: "tei",
+    rerank_base_url: "http://tei-reranker:8080",
+    rerank_model: "cross-encoder/ms-marco-MiniLM-L6-v2",
+    rerank_credential_id: null,
+    classifier_backend: "systemone_mock",
+    classifier_base_url: null,
+    classifier_model: null,
+    classifier_credential_id: null,
+    lookup_timeout_ms: 500,
+    max_cache_bytes: 536870912,
+    max_entries: 50000,
+    cleanup_interval_seconds: 300,
+  },
+  embedding_fingerprint: "tei:jinaai/jina-embeddings-v2-small-en:512",
+  secrets: {
+    qdrant_configured: true,
+    embedding_configured: false,
+    rerank_configured: false,
+    classifier_configured: false,
+  },
+  namespace_reset_notice: false,
+}
+
+describe("cacheApi decoders and requests", () => {
+  it("decodes metrics and system config wire payloads cleanly", () => {
+    const metrics = decodeCacheMetrics(SAMPLE_METRICS_WIRE)
+    expect(metrics.totalHits).toBe(72)
+    expect(metrics.hitRate).toBe(0.6)
+    expect(metrics.headHitShare).toBe(0.72)
+    expect(metrics.categories[0]?.pinnedEntries).toBe(2)
+    expect(metrics.timeline[0]?.hybridHits).toBe(4)
+    expect(metrics.hotQueries[0]?.pinned).toBe(true)
+
+    const cfg = decodeSystemConfigResponse(SAMPLE_SYSTEM_CONFIG_WIRE)
+    expect(cfg.revision).toBe(3)
+    expect(cfg.config.backend).toBe("qdrant")
+    expect(cfg.secrets.qdrantConfigured).toBe(true)
+  })
+
+  it("calls project metrics, cleanup, purge, entry list/pin/delete endpoints", async () => {
+    const stub = installFetchStub((req) => {
+      if (req.url.includes("/cache/metrics")) return ok(SAMPLE_METRICS_WIRE)
+      if (req.url.includes("/cache/entries/e-1")) return ok({ deleted: true, pinned: true })
+      if (req.url.includes("/cache/entries")) {
+        return ok({
+          total: 1,
+          items: [
+            {
+              entry_id: "e-1",
+              kind: "search",
+              scope: "project",
+              provider: "tavily",
+              label: "python asyncio",
+              category: "evergreen",
+              sub_category: "documentation",
+              pinned: false,
+              hit_count: 5,
+              payload_bytes: 2048,
+              created_at: "2026-12-10T01:00:00Z",
+              expires_at: "2026-12-11T01:00:00Z",
+              last_accessed_at: "2026-12-10T01:30:00Z",
+              age_seconds: 1800,
+            },
+          ],
+        })
+      }
+      return ok({
+        expired_removed: 2,
+        evicted_removed: 0,
+        purged_removed: 1,
+        vector_removed: 1,
+        freed_bytes: 4096,
+        remaining_entries: 10,
+        remaining_bytes: 20480,
+        ran_at: "2026-12-10T02:00:00Z",
+      })
+    })
+
+    const m = await getProjectCacheMetrics("proj-1", 168)
+    expect(m.activeBackend).toBe("qdrant")
+    expect(stub.requests[0]?.url).toBe("/api/v1/projects/proj-1/cache/metrics?window_hours=168")
+
+    const list = await listProjectCacheEntries("proj-1", { kind: "search", pinnedOnly: true, limit: 25 })
+    expect(list.items[0]?.entryId).toBe("e-1")
+    expect(stub.requests[1]?.url).toContain("kind=search")
+    expect(stub.requests[1]?.url).toContain("pinned_only=true")
+
+    await pinProjectCacheEntry("proj-1", "e-1", true)
+    expect(stub.requests[2]?.method).toBe("PATCH")
+    expect(stub.requests[2]?.body).toEqual({ pinned: true })
+
+    await deleteProjectCacheEntry("proj-1", "e-1")
+    expect(stub.requests[3]?.method).toBe("DELETE")
+
+    const swept = await cleanupProjectCache("proj-1")
+    expect(swept.expiredRemoved).toBe(2)
+
+    const purged = await purgeProjectCache("proj-1", { category: "dynamic", includePinned: false })
+    expect(purged.purgedRemoved).toBe(1)
+    expect(stub.requests[5]?.url).toBe("/api/v1/projects/proj-1/cache?category=dynamic")
+  })
+
+  it("calls system cache config, update, connection test, and SystemOne classify", async () => {
+    const stub = installFetchStub((req) => {
+      if (req.url === "/api/v1/system/cache/config") return ok(SAMPLE_SYSTEM_CONFIG_WIRE)
+      if (req.url === "/api/v1/system/cache/test-connection") {
+        return ok({
+          target: "embedding",
+          ok: true,
+          latency_ms: 42.1,
+          detail: "TEI healthy",
+          detected_dimensions: 512,
+          configured_dimensions: 512,
+          dimension_mismatch: false,
+          tested_at: "2026-12-10T02:00:00Z",
+        })
+      }
+      return ok({
+        category: "realtime",
+        sub_category: "financial_price",
+        recommended_ttl_seconds: 0,
+        stale_after_seconds: 0,
+        confidence: 0.96,
+        source: "systemone_mock",
+        reason: "Live market quote",
+        cacheable: false,
+      })
+    })
+
+    const cfg = await getSystemCacheConfig()
+    expect(cfg.config.embeddingDimensions).toBe(512)
+
+    await updateSystemCacheConfig({
+      expectedRevision: 3,
+      config: cfg.config,
+      qdrantApiKey: "secret-qdrant-key",
+    })
+    expect(stub.requests[1]?.method).toBe("PUT")
+    expect((stub.requests[1]?.body as Record<string, unknown>).qdrant_api_key).toBe("secret-qdrant-key")
+
+    const probe = await testCacheConnection({
+      target: "embedding",
+      embeddingBackend: "tei",
+      embeddingBaseUrl: "http://tei:8080",
+      embeddingDimensions: 512,
+    })
+    expect(probe.ok).toBe(true)
+    expect(probe.detectedDimensions).toBe(512)
+
+    const cls = await classifyQuerySystemOne("AAPL stock price", "systemone_mock")
+    expect(cls.category).toBe("realtime")
+    expect(cls.cacheable).toBe(false)
+  })
+})

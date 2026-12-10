@@ -1,9 +1,18 @@
 import type { ReactNode } from "react"
+import {
+  cacheTierTone,
+  categoryLabel,
+  formatCacheAge,
+  formatCacheTierLabel,
+  formatUsdSavings,
+} from "@/domains/cache"
+import type { ResponseCacheInfo } from "@/domains/cache"
 import type { FetchResponse } from "@/domains/execution"
 import { providerIdentity } from "@/domains/providers"
 import { formatLatency } from "@/shared/lib/formatTime"
 import { Button } from "@/shared/ui/button"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
+import { Tag } from "@/shared/ui/Tag"
 import { documentSizeText } from "../model/documentSize"
 
 export interface FetchResultProps {
@@ -16,6 +25,7 @@ export interface FetchResultProps {
 function factRow(label: string, value: ReactNode, last = false): ReactNode {
   return (
     <div
+      key={label}
       className={`flex items-center justify-between py-1.5 ${last ? "" : "border-b border-[var(--border-subtle)]"}`}
     >
       <span>{label}</span>
@@ -24,11 +34,55 @@ function factRow(label: string, value: ReactNode, last = false): ReactNode {
   )
 }
 
+function fetchCacheRows(cache: ResponseCacheInfo | undefined): ReactNode {
+  if (cache === undefined) return null
+  const rows: { label: string; value: ReactNode }[] = [
+    {
+      label: "Cache",
+      value: (
+        <Tag tone={cacheTierTone(cache.tier)} title={cache.bypassReason}>
+          {cache.cached
+            ? `Cached · ${formatCacheTierLabel(cache.tier)}`
+            : formatCacheTierLabel(cache.tier)}
+        </Tag>
+      ),
+    },
+  ]
+  if (cache.cached && (cache.ageSeconds !== undefined || cache.cachedAt !== undefined)) {
+    rows.push({
+      label: "Cache age",
+      value: (
+        <span className="text-[var(--text)] tnum" title={cache.cachedAt}>
+          {formatCacheAge(cache.ageSeconds, cache.cachedAt)}
+        </span>
+      ),
+    })
+  }
+  if (cache.category !== undefined) {
+    rows.push({
+      label: "Category",
+      value: <span className="text-[var(--text)]">{categoryLabel(cache.category)}</span>,
+    })
+  }
+  if (cache.cached && (cache.estimatedSavingsUsd ?? 0) > 0) {
+    rows.push({
+      label: "Saved",
+      value: (
+        <span className="text-[var(--status-healthy)] tnum">
+          {formatUsdSavings(cache.estimatedSavingsUsd)}
+        </span>
+      ),
+    })
+  }
+  return rows.map((row, idx) => factRow(row.label, row.value, idx === rows.length - 1))
+}
+
 /** Fetch result: document facts beside the parsed markdown document. */
 export function FetchResult({ result: activeFetch, copied, onCopy }: FetchResultProps) {
   // The wire name holds the raw provider value ("you"). The catalog name is the
   // display name, and `providerIdentity` resolves the alias plus the logo key.
   const provider = providerIdentity(activeFetch.document.providerId)
+  const hasCache = activeFetch.cache !== undefined
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start pt-2">
       <div className="lg:col-span-4 p-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--elevated)] space-y-4">
@@ -70,8 +124,9 @@ export function FetchResult({ result: activeFetch, copied, onCopy }: FetchResult
           {factRow(
             "Latency",
             <span className="text-[var(--text)] tnum">{formatLatency(activeFetch.executionTimeMs)}</span>,
-            true
+            !hasCache
           )}
+          {fetchCacheRows(activeFetch.cache)}
         </div>
       </div>
 

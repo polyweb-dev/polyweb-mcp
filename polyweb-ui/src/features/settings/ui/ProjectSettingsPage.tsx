@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react"
+import { useSearchParams } from "react-router"
 import {
   PROJECT_PERMISSIONS,
   hasPermission,
@@ -7,18 +8,33 @@ import {
 } from "@/domains/projects"
 import { Button } from "@/shared/ui/button"
 import { PageHeader } from "@/shared/ui/PageHeader"
+import { PillTabs } from "@/shared/ui/PillTabs"
+import { PillTabsList } from "@/shared/ui/PillTabsList"
+import { PillTabsPanel } from "@/shared/ui/PillTabsPanel"
 import {
   SETTINGS_CONFLICT,
   useProjectSettingsController,
 } from "../model/useProjectSettingsController"
 import type { ProjectSettingsController } from "../model/useProjectSettingsController"
 import { VISIBLE_SECTIONS } from "../model/visibleSections"
+import { CacheSettingsPanel } from "./caching/CacheSettingsPanel"
 import { CopySettingsDialog } from "./CopySettingsDialog"
 import { SettingsSaveBar } from "./SettingsSaveBar"
 import { SettingsSection } from "./SettingsSection"
 
 const READ_ONLY_NOTE = "Ask a project admin to change this"
 const NOTE_CLASS = "text-[13px] text-[var(--muted)]"
+
+const SETTINGS_TABS = [
+  { value: "trace", label: "Trace policy" },
+  { value: "caching", label: "Caching" },
+] as const
+
+type SettingsTab = (typeof SETTINGS_TABS)[number]["value"]
+
+function resolveTab(raw: string | null): SettingsTab {
+  return raw === "caching" ? "caching" : "trace"
+}
 
 /** The loaded sections, or the loading or failure note in their place. */
 function settingsBody(controller: ProjectSettingsController, canWrite: boolean) {
@@ -47,14 +63,15 @@ function settingsBody(controller: ProjectSettingsController, canWrite: boolean) 
 /**
  * Settings of one project (`settings.read`, gated by the shell).
  *
- * Only the sections dispatch applies are shown (`VISIBLE_SECTIONS`). Fields
- * are editable only with `settings.write` and where the system allows an
- * override; one save bar writes every change at once. Copy needs
- * `settings.copy` and `settings.write`.
+ * Exposes Trace policy (default) and Caching (hit-rate analytics, TTL & semantic
+ * thresholds, cached entry inspection, and system cache infrastructure) under
+ * one project settings surface.
  */
 export function ProjectSettingsPage({ accountId }: { accountId: string }) {
   const { projectId, accessState } = useProjectScope()
   const { projects } = useProjects()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeTab = resolveTab(searchParams.get("tab"))
   const access = accessState.status === "ready" ? accessState.data : null
   const canWrite = hasPermission(access, PROJECT_PERMISSIONS.settingsWrite)
   const canCopy = canWrite && hasPermission(access, PROJECT_PERMISSIONS.settingsCopy)
@@ -63,11 +80,27 @@ export function ProjectSettingsPage({ accountId }: { accountId: string }) {
   const sources = useMemo(() => projects.filter((project) => project.id !== projectId), [projects, projectId])
   const copyTarget = useMemo(() => ({ projectId, onApplied: controller.replace }), [projectId, controller.replace])
 
+  const handleTabChange = (next: string) => {
+    const resolved = resolveTab(next)
+    const params = new URLSearchParams(searchParams)
+    if (resolved === "trace") {
+      params.delete("tab")
+    } else {
+      params.set("tab", resolved)
+    }
+    setSearchParams(params, { replace: true })
+  }
+
   return (
     <section className="flex flex-1 flex-col space-y-6">
       <PageHeader
         title="Settings"
-        description={<>What this project stores for each call{!canWrite && <> · <span>{READ_ONLY_NOTE}</span></>}</>}
+        description={
+          <>
+            Trace retention and tiered caching controls for this project
+            {!canWrite && <> · <span>{READ_ONLY_NOTE}</span></>}
+          </>
+        }
         {...(canCopy
           ? {
               actions: (
@@ -88,7 +121,27 @@ export function ProjectSettingsPage({ accountId }: { accountId: string }) {
       {controller.message !== null && <p role="alert" className="text-[13px] text-[var(--status-danger)]">{controller.message}</p>}
       {controller.notice !== null && <p role="status" className="text-[13px] text-[var(--text)]">{controller.notice}</p>}
 
-      {settingsBody(controller, canWrite)}
+      <PillTabs
+        options={SETTINGS_TABS}
+        ariaLabel="Project settings sections"
+        idPrefix="project-settings"
+        value={activeTab}
+        onValueChange={handleTabChange}
+        className="space-y-6"
+      >
+        <PillTabsList />
+        <PillTabsPanel value="trace">
+          {settingsBody(controller, canWrite)}
+        </PillTabsPanel>
+        <PillTabsPanel value="caching">
+          <CacheSettingsPanel
+            accountId={accountId}
+            projectId={projectId}
+            canWriteProject={canWrite}
+            controller={controller}
+          />
+        </PillTabsPanel>
+      </PillTabs>
 
       <SettingsSaveBar
         changeCount={controller.changeCount}

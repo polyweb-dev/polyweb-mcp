@@ -3,6 +3,7 @@ import type { ReactNode } from "react"
 import type { TraceSearchResult } from "@/domains/activity"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { ResultScore } from "@/shared/ui/ResultScore"
+import { Tag } from "@/shared/ui/Tag"
 import { plainTraceSnippet, toTraceResultView } from "../model/traceResultPresentation"
 import type { RankingMode } from "./TraceRankingExplanation"
 import { TraceRankingExplanation } from "./TraceRankingExplanation"
@@ -109,6 +110,14 @@ export function TraceResultInspector({
       <dl className="flex min-w-0 flex-wrap items-start justify-between gap-x-6 gap-y-3">
         {metadata(view.attributionLabel, attribution(view), "min-w-0 flex-1")}
         {view.score.value !== null && metadata(view.score.label, scoreValue, "shrink-0 text-right")}
+        {view.cache !== undefined &&
+          metadata(
+            "Cache",
+            <Tag tone={view.cache.tone} title={view.cache.title}>
+              {view.cache.ageLabel ? `${view.cache.label} · ${view.cache.ageLabel}` : view.cache.label}
+            </Tag>,
+            "shrink-0"
+          )}
       </dl>
 
       <section className="min-w-0 space-y-1">

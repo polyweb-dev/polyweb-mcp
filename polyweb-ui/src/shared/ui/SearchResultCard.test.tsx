@@ -112,4 +112,23 @@ describe("SearchResultCard", () => {
     expect(screen.getByText("Distributed consensus explained")).toBeInTheDocument()
     expect(screen.queryByText("2024-05-01")).not.toBeInTheDocument()
   })
+
+  it("renders per-item cache provenance badge with cache age when present", () => {
+    render(
+      <SearchResultCard
+        result={cardResult({
+          cache: {
+            cached: true,
+            label: "Cached · L2 · 95%",
+            ageLabel: "2m ago",
+            tone: "accent",
+            title: "Served from L2 cache",
+          },
+        })}
+        selected={false}
+        onSelect={() => {}}
+      />
+    )
+    expect(screen.getByText("Cached · L2 · 95% · 2m ago")).toBeInTheDocument()
+  })
 })

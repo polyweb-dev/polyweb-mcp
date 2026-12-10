@@ -3,7 +3,8 @@ import { ExternalLink } from "lucide-react"
 import { ProviderBadge } from "./ProviderBadge"
 import { ResultScore } from "./ResultScore"
 import { hasRecordedScore } from "./searchResultView"
-import type { SearchResultView } from "./searchResultView"
+import type { ResultCacheView, SearchResultView } from "./searchResultView"
+import { Tag } from "./Tag"
 
 export interface SearchResultInspectorProps {
   result: SearchResultView | null
@@ -63,6 +64,35 @@ function rankLine(result: SearchResultView): ReactNode {
   )
 }
 
+function cacheRows(cache: ResultCacheView | undefined): ReactNode {
+  if (cache === undefined) return null
+  return (
+    <>
+      {metaRow("Cache", <Tag tone={cache.tone} title={cache.title}>{cache.label}</Tag>)}
+      {cache.ageLabel !== undefined &&
+        metaRow("Cache age", <span title={cache.cachedAt}>{cache.ageLabel}</span>)}
+      {cache.categoryLabel !== undefined && metaRow("Category", cache.categoryLabel)}
+      {cache.similarity !== undefined &&
+        metaRow("Similarity", `${Math.round(cache.similarity * 100)}%`)}
+    </>
+  )
+}
+
+function matchedQueryRow(cache: ResultCacheView | undefined): ReactNode {
+  if (!cache?.matchedQuery) return null
+  return (
+    <div className="min-w-0 space-y-1">
+      <span className="block text-[12px] text-[var(--muted)]">Matched cached query</span>
+      <p
+        className="mono truncate rounded border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-[12px] text-[var(--text)]"
+        title={cache.matchedQuery}
+      >
+        {cache.matchedQuery}
+      </p>
+    </div>
+  )
+}
+
 /**
  * Side inspector for one selected result in either feature. The recorded
  * metadata (rank, attribution, score, target host) comes first, so a long
@@ -107,7 +137,10 @@ export function SearchResultInspector({
         {hasRecordedScore(result.score)
           ? metaRow(result.score.label, <ResultScore score={result.score} />)
           : null}
+        {cacheRows(result.cache)}
       </dl>
+
+      {matchedQueryRow(result.cache)}
 
       <div className="min-w-0 space-y-1">
         <span className="block text-[12px] text-[var(--muted)]">Target URL</span>

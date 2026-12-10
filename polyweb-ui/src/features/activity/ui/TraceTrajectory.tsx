@@ -6,6 +6,7 @@ import {
   type TraceLatencySummary,
   type TraceStage,
 } from "@/domains/activity"
+import { isCacheHitTier } from "@/domains/cache"
 import { providerIdentity } from "@/domains/providers"
 import { formatLatency } from "@/shared/lib/formatTime"
 import {
@@ -19,14 +20,17 @@ export interface TraceTrajectoryProps {
   stages: readonly TraceStage[]
   totalMs: number
   selectedSpanId: string | null
+  cacheHitTier?: string | null
   onSelect: (spanId: string) => void
 }
 
 const PROVIDER_SPAN_NAME = "polyweb.provider"
+const CACHE_SPAN_NAME = "polyweb.cache.lookup"
 const AGGREGATED_PROVIDER = "aggregated"
 const TOTAL_SPAN_NAMES: readonly string[] = ["POST /search", "POST /fetch"]
-/** One accent for provider time; Polyweb's own stages sit in a neutral step. */
+/** One accent for provider time; cache lookup gets seafoam; Polyweb stages stay neutral. */
 const TRACK_COLOR = "var(--accent-cyan)"
+const CACHE_COLOR = "var(--accent-seafoam)"
 const PROCESSING_COLOR = "color-mix(in srgb, var(--text) 38%, transparent)"
 const ERROR_COLOR = "var(--status-danger)"
 
@@ -84,6 +88,7 @@ function rowLabel(stage: TraceStage): ReactNode {
 function trackColor(stage: TraceStage): string {
   if (stage.outcome === "error") return ERROR_COLOR
   if (stage.name === PROVIDER_SPAN_NAME) return TRACK_COLOR
+  if (stage.name === CACHE_SPAN_NAME) return CACHE_COLOR
   return PROCESSING_COLOR
 }
 
@@ -103,11 +108,17 @@ function summaryCell(label: string, milliseconds: number): ReactNode {
  * before, between, and after the provider calls, and how much of it provider
  * time covered. It never claims low overhead — the recorded numbers decide.
  */
-function latencySummary(summary: TraceLatencySummary, hasAttempts: boolean): ReactNode {
+function latencySummary(
+  summary: TraceLatencySummary,
+  hasAttempts: boolean,
+  cacheHitTier?: string | null
+): ReactNode {
   if (!hasAttempts) {
     return (
       <p className="text-[12px] text-[var(--muted)]">
-        Provider phases were not recorded for this trace
+        {isCacheHitTier(cacheHitTier)
+          ? "Served from cache — no upstream provider call"
+          : "Provider phases were not recorded for this trace"}
       </p>
     )
   }
@@ -149,6 +160,7 @@ export function TraceTrajectory({
   stages,
   totalMs,
   selectedSpanId,
+  cacheHitTier,
   onSelect,
 }: TraceTrajectoryProps) {
   const visible = useMemo(() => selectUserTraceStages(stages), [stages])
@@ -162,7 +174,7 @@ export function TraceTrajectory({
     // ruler stays visible on it. `h-full` falls back to content height when a
     // parent has none, and the row floor keeps that fallback usable.
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-2">
-      {latencySummary(summary, attempts.length > 0)}
+      {latencySummary(summary, attempts.length > 0, cacheHitTier)}
       <div className="min-h-[4rem] min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
         <div className="min-w-0 pr-3 py-2">
           <LatencyWaterfall

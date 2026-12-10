@@ -19,3 +19,23 @@ it("keeps embedded HTML and script links inert", () => {
   expect(screen.queryByRole("img")).toBeNull()
   expect(screen.getByText((_, element) => element?.tagName === "PRE" && element.textContent === content)).toBeInTheDocument()
 })
+
+it("shows cache tier badge and age on cached fetch outputs", () => {
+  render(
+    <TraceFetchDocument
+      input="https://example.com"
+      output={{
+        kind: "fetch_document",
+        title: "Cached doc",
+        url: "https://example.com",
+        content: "Body",
+        contentLength: 4,
+        truncated: false,
+        cacheHitTier: "url",
+        cacheAgeSeconds: 180,
+      }}
+    />
+  )
+  expect(screen.getByText("Cached · L3 URL")).toBeInTheDocument()
+  expect(screen.getByText(/Cached 3m ago/)).toBeInTheDocument()
+})

@@ -2,9 +2,16 @@ import type { ReactNode } from "react"
 import { Fragment, useState } from "react"
 import { ChevronRight } from "lucide-react"
 import type { TraceSummary } from "@/domains/activity"
+import {
+  cacheTierTone,
+  formatCacheAge,
+  formatCacheTierShort,
+  isCacheHitTier,
+} from "@/domains/cache"
 import { providerIdentity } from "@/domains/providers"
 import { formatDateTime, formatLatency, formatRelativeTime } from "@/shared/lib/formatTime"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
+import { Tag } from "@/shared/ui/Tag"
 import type { TraceLoadState } from "../model/useActivityController"
 import { ActivityProviderRows } from "./ActivityProviderRows"
 import { ActivityRowAction } from "./ActivityRowAction"
@@ -93,6 +100,21 @@ interface TraceRowOptions {
   onToggleProviders: (traceId: string) => void
 }
 
+function traceCacheTag(summary: TraceSummary): ReactNode {
+  if (!isCacheHitTier(summary.cacheHitTier) || !summary.cacheHitTier) return null
+  const tier = formatCacheTierShort(summary.cacheHitTier)
+  const age =
+    summary.cacheAgeSeconds !== null && summary.cacheAgeSeconds !== undefined
+      ? formatCacheAge(summary.cacheAgeSeconds)
+      : null
+  const text = age ? `${tier} · ${age}` : tier
+  return (
+    <Tag tone={cacheTierTone(summary.cacheHitTier)} title={`Served from ${tier} cache`} className="tnum">
+      {text}
+    </Tag>
+  )
+}
+
 function traceRow(options: TraceRowOptions): ReactNode {
   const { summary, time, expanded, panelId, onSelect, onToggleProviders } = options
   return (
@@ -110,7 +132,10 @@ function traceRow(options: TraceRowOptions): ReactNode {
       </td>
       <td className="text-[var(--muted)]"><TraceActorCell actor={summary.actor} /></td>
       <td>
-        <TraceStatusPill outcome={summary.outcome} />
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          <TraceStatusPill outcome={summary.outcome} />
+          {traceCacheTag(summary)}
+        </span>
       </td>
       <td className="tnum text-right">{formatLatency(summary.durationMs)}</td>
       <td className="tnum text-right text-[var(--muted)]">{resultLabel(summary)}</td>

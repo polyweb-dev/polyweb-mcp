@@ -215,6 +215,7 @@ function timelineView({ trace, selection, onSelectSpan }: SelectionPaneOptions) 
             stages={trace.stages}
             totalMs={trace.totalMs}
             selectedSpanId={selection.spanId}
+            cacheHitTier={trace.cacheHitTier}
             onSelect={onSelectSpan}
           />
         </section>

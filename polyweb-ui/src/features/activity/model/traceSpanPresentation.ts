@@ -2,6 +2,7 @@ import type { TraceStage } from "@/domains/activity"
 
 /** Use the backend's stage label, with a readable fallback for generic labels. */
 export function traceSpanLabel(stage: TraceStage): string {
+  if (stage.name === "polyweb.cache.lookup") return "Cache lookup"
   const recordedLabel = stage.label.trim()
   if (recordedLabel === "Route selection") return "Provider selection"
   if (recordedLabel !== "" && recordedLabel !== "Stage") return recordedLabel
@@ -12,6 +13,7 @@ export function traceSpanLabel(stage: TraceStage): string {
 }
 
 const EVENT_LABELS: Readonly<Record<string, string>> = {
+  "polyweb.cache.lookup": "Cache lookup",
   "polyweb.provider.request": "Provider request",
   "polyweb.provider.response": "Provider response",
   "polyweb.request": "Request",
