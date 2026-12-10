@@ -1,35 +1,62 @@
-"""Project-scoped and account-scoped cache purge, cleanup, and metrics HTTP routes.
+"""Project-scoped and system-scoped cache management, config, entries, and metrics routes.
 
 Thin transport layer only: authorization delegates to
 :class:`~polyweb.services.authorization.ScopedAuthorizationService` via
-:mod:`polyweb.services.control_access`, and all cache mutations run through the
-shared :class:`~polyweb.services.cache_service.CacheService`.
+:mod:`polyweb.services.control_access`, and all cache mutations run through
+:class:`~polyweb.services.cache_service.CacheService` and
+:mod:`polyweb.services.cache_admin`.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models.cache import (
     CacheCleanupResult,
     CacheMetricsSnapshot,
     CacheVolatilityTier,
+    ClassificationResult,
     EffectiveCachePolicy,
 )
-from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID, PermissionAction
+from polyweb.models.cache_admin import (
+    CacheConnectionTestRequest,
+    CacheConnectionTestResult,
+    CacheEntriesResponse,
+    CacheEntryPinUpdate,
+    CacheSystemConfigResponse,
+    CacheSystemConfigUpdate,
+    SystemOneClassifyRequest,
+)
+from polyweb.models.projects import (
+    DEFAULT_INSTALLATION_ACCOUNT_ID,
+    PermissionAction,
+    ProjectSettingsDocument,
+)
 from polyweb.models.users import UserPrincipal
+from polyweb.persistence.settings import SystemSettingsRepository
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.routers.auth import current_principal
 from polyweb.services.authorization import ScopedAuthorizationService, system_query
+from polyweb.services.cache_admin import (
+    classify_query_interactive,
+    get_system_cache_config,
+    test_cache_connection,
+    update_system_cache_config,
+)
 from polyweb.services.cache_policy import embedding_fingerprint
 from polyweb.services.cache_service import CacheService
 from polyweb.services.control_access import require_project_permission, run_control_read
-from polyweb.services.settings import project_cache_policy_in_session
+from polyweb.services.settings import (
+    _system_document,
+    project_cache_policy_in_session,
+    resolve_cache_policy,
+)
 
 _Principal = Annotated[UserPrincipal, Depends(current_principal)]
 _PurgeTier = Literal["search", "exact", "semantic", "fetch", "url"]
@@ -47,6 +74,13 @@ def _cache_and_repo(request: Request) -> tuple[CacheService, SQLiteRepository]:
             detail="cache service is not configured",
         )
     return cache, repo
+
+
+def _secret_store(request: Request) -> AsyncSecretStore | None:
+    store = getattr(request.app.state, "secret_store", None)
+    if store is not None and callable(getattr(store, "get", None)):
+        return cast(AsyncSecretStore, store)
+    return None
 
 
 async def _require_project_access(
@@ -81,13 +115,17 @@ async def _require_system_access(
     await run_control_read(repo, op)
 
 
-def register_cache_routes(app: FastAPI) -> None:
-    """Register cache purge, cleanup, and metrics routes on ``app``."""
+async def _system_effective_policy(repo: SQLiteRepository) -> EffectiveCachePolicy:
+    async def op(session: AsyncSession) -> EffectiveCachePolicy:
+        stored = await SystemSettingsRepository(session).get("projects")
+        system_doc, _ = _system_document(stored)
+        return resolve_cache_policy(system=system_doc, project=ProjectSettingsDocument())
 
-    @app.delete(
-        "/api/v1/projects/{project_id}/cache",
-        response_model=CacheCleanupResult,
-    )
+    return await run_control_read(repo, op)
+
+
+def _register_project_cache_routes(app: FastAPI) -> None:
+    @app.delete("/api/v1/projects/{project_id}/cache", response_model=CacheCleanupResult)
     async def purge_project_cache(
         request: Request,
         principal: _Principal,
@@ -111,36 +149,7 @@ def register_cache_routes(app: FastAPI) -> None:
             expired_only=expired_only,
         )
 
-    @app.delete(
-        "/api/v1/account/cache",
-        response_model=CacheCleanupResult,
-    )
-    async def purge_account_cache(
-        request: Request,
-        principal: _Principal,
-        category: CacheVolatilityTier | None = None,
-        tier: _PurgeTier | None = None,
-        url_prefix: str | None = None,
-        include_pinned: bool = False,
-        expired_only: bool = False,
-    ) -> CacheCleanupResult:
-        """Purge cached entries across the installation account (system admin only)."""
-
-        cache, repo = _cache_and_repo(request)
-        await _require_system_access(repo, principal, PermissionAction.SYSTEM_SETTINGS_WRITE)
-        return await cache.purge(
-            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
-            category=category,
-            tier=tier,
-            url_prefix=url_prefix,
-            include_pinned=include_pinned,
-            expired_only=expired_only,
-        )
-
-    @app.post(
-        "/api/v1/projects/{project_id}/cache/cleanup",
-        response_model=CacheCleanupResult,
-    )
+    @app.post("/api/v1/projects/{project_id}/cache/cleanup", response_model=CacheCleanupResult)
     async def cleanup_project_cache(
         request: Request,
         principal: _Principal,
@@ -167,10 +176,7 @@ def register_cache_routes(app: FastAPI) -> None:
             account_id=account_id,
         )
 
-    @app.get(
-        "/api/v1/projects/{project_id}/cache/metrics",
-        response_model=CacheMetricsSnapshot,
-    )
+    @app.get("/api/v1/projects/{project_id}/cache/metrics", response_model=CacheMetricsSnapshot)
     async def get_project_cache_metrics(
         request: Request,
         principal: _Principal,
@@ -195,8 +201,7 @@ def register_cache_routes(app: FastAPI) -> None:
         policy, account_id = await run_control_read(repo, _load_policy)
         await cache.flush_touches()
         fp = embedding_fingerprint(
-            model_id=policy.embedding_model,
-            dimensions=policy.embedding_dimensions,
+            model_id=policy.embedding_model, dimensions=policy.embedding_dimensions
         )
         return await cache.bundle.store.get_metrics(
             project_id=project_id,
@@ -209,6 +214,202 @@ def register_cache_routes(app: FastAPI) -> None:
             embedding_fingerprint=fp,
             now=datetime.now(UTC),
         )
+
+
+def _register_project_cache_entry_routes(app: FastAPI) -> None:
+    @app.get("/api/v1/projects/{project_id}/cache/entries", response_model=CacheEntriesResponse)
+    async def list_project_cache_entries(
+        request: Request,
+        principal: _Principal,
+        project_id: UUID,
+        category: CacheVolatilityTier | None = None,
+        kind: str | None = None,
+        pinned_only: bool = False,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    ) -> CacheEntriesResponse:
+        """List active cached entries for inspection and pinning."""
+
+        cache, repo = _cache_and_repo(request)
+        await _require_project_access(repo, principal, project_id, PermissionAction.SETTINGS_READ)
+        await cache.flush_touches()
+        items = await cache.bundle.metrics.list_entries(
+            project_id=project_id,
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            category=category,
+            kind=kind,
+            pinned_only=pinned_only,
+            limit=limit,
+            now=datetime.now(UTC),
+        )
+        return CacheEntriesResponse(items=items, total=len(items))
+
+    @app.patch("/api/v1/projects/{project_id}/cache/entries/{entry_id}")
+    async def pin_project_cache_entry(
+        request: Request,
+        principal: _Principal,
+        project_id: UUID,
+        entry_id: str,
+        body: CacheEntryPinUpdate,
+    ) -> dict[str, object]:
+        """Pin or unpin one cached entry to protect it from capacity eviction."""
+
+        cache, repo = _cache_and_repo(request)
+        await _require_project_access(repo, principal, project_id, PermissionAction.SETTINGS_WRITE)
+        updated = await cache.bundle.metrics.set_entry_pinned(
+            entry_id=entry_id,
+            project_id=project_id,
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            pinned=body.pinned,
+        )
+        if not updated:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="cache entry not found"
+            )
+        return {"entry_id": entry_id, "pinned": body.pinned}
+
+    @app.delete("/api/v1/projects/{project_id}/cache/entries/{entry_id}")
+    async def delete_project_cache_entry(
+        request: Request,
+        principal: _Principal,
+        project_id: UUID,
+        entry_id: str,
+    ) -> dict[str, object]:
+        """Delete one cached entry and its vector pointer."""
+
+        cache, repo = _cache_and_repo(request)
+        await _require_project_access(repo, principal, project_id, PermissionAction.SETTINGS_WRITE)
+        removed = await cache.delete_entry(
+            entry_id=entry_id,
+            project_id=project_id,
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+        )
+        if not removed:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="cache entry not found"
+            )
+        return {"entry_id": entry_id, "deleted": True}
+
+
+def _register_system_cache_routes(app: FastAPI) -> None:
+    @app.delete("/api/v1/account/cache", response_model=CacheCleanupResult)
+    async def purge_account_cache(
+        request: Request,
+        principal: _Principal,
+        category: CacheVolatilityTier | None = None,
+        tier: str | None = None,
+        url_prefix: str | None = None,
+        include_pinned: bool = False,
+        expired_only: bool = False,
+    ) -> CacheCleanupResult:
+        """Purge cached entries across the installation account (system admin only)."""
+
+        cache, repo = _cache_and_repo(request)
+        await _require_system_access(repo, principal, PermissionAction.SYSTEM_SETTINGS_WRITE)
+        return await cache.purge(
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            category=category,
+            tier=tier,
+            url_prefix=url_prefix,
+            include_pinned=include_pinned,
+            expired_only=expired_only,
+        )
+
+    @app.get("/api/v1/system/cache/config", response_model=CacheSystemConfigResponse)
+    async def get_system_cache_configuration(
+        request: Request,
+        principal: _Principal,
+    ) -> CacheSystemConfigResponse:
+        """Return system cache storage/model/classifier settings and vault key slot presence."""
+
+        _cache, repo = _cache_and_repo(request)
+        return await get_system_cache_config(repo, _secret_store(request), principal)
+
+    @app.put("/api/v1/system/cache/config", response_model=CacheSystemConfigResponse)
+    async def put_system_cache_configuration(
+        request: Request,
+        principal: _Principal,
+        body: CacheSystemConfigUpdate,
+    ) -> CacheSystemConfigResponse:
+        """Update system cache storage/model/classifier settings and encrypted vault keys."""
+
+        _cache, repo = _cache_and_repo(request)
+        return await update_system_cache_config(repo, _secret_store(request), principal, body)
+
+    @app.post("/api/v1/system/cache/test-connection", response_model=CacheConnectionTestResult)
+    async def test_system_cache_connection(
+        request: Request,
+        principal: _Principal,
+        body: CacheConnectionTestRequest,
+    ) -> CacheConnectionTestResult:
+        """Validate reachability, auth, latency, and dimensions for a cache subsystem."""
+
+        cache, repo = _cache_and_repo(request)
+        await _require_system_access(repo, principal, PermissionAction.SYSTEM_SETTINGS_WRITE)
+        return await test_cache_connection(repo, cache, _secret_store(request), principal, body)
+
+    @app.post("/api/v1/system/cache/systemone/classify", response_model=ClassificationResult)
+    async def classify_with_systemone(
+        request: Request,
+        principal: _Principal,
+        body: SystemOneClassifyRequest,
+    ) -> ClassificationResult:
+        """Run the SystemOne mock or configured volatility classifier on a sample query."""
+
+        del principal
+        _cache, repo = _cache_and_repo(request)
+        return await classify_query_interactive(
+            repo,
+            _secret_store(request),
+            query=body.query,
+            backend_override=body.backend,
+        )
+
+    @app.get("/api/v1/system/cache/metrics", response_model=CacheMetricsSnapshot)
+    async def get_system_cache_metrics(
+        request: Request,
+        principal: _Principal,
+        window_hours: Annotated[int, Query(ge=1, le=720)] = 24,
+    ) -> CacheMetricsSnapshot:
+        """Return installation-wide cache metrics across all projects (system admin only)."""
+
+        cache, repo = _cache_and_repo(request)
+        await _require_system_access(repo, principal, PermissionAction.SYSTEM_SETTINGS_READ)
+        policy = await _system_effective_policy(repo)
+        await cache.flush_touches()
+        fp = embedding_fingerprint(
+            model_id=policy.embedding_model, dimensions=policy.embedding_dimensions
+        )
+        return await cache.bundle.metrics.get_metrics(
+            project_id=None,
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            window_hours=window_hours,
+            max_cache_bytes=policy.max_cache_bytes,
+            max_entries=policy.max_entries,
+            active_backend=policy.backend,
+            active_retrieval_mode=policy.retrieval_mode,
+            embedding_fingerprint=fp,
+            now=datetime.now(UTC),
+        )
+
+    @app.post("/api/v1/system/cache/cleanup", response_model=CacheCleanupResult)
+    async def cleanup_system_cache(
+        request: Request,
+        principal: _Principal,
+    ) -> CacheCleanupResult:
+        """Run one installation-wide expired + value-aware cleanup sweep (system admin only)."""
+
+        cache, repo = _cache_and_repo(request)
+        await _require_system_access(repo, principal, PermissionAction.SYSTEM_SETTINGS_WRITE)
+        policy = await _system_effective_policy(repo)
+        return await cache.run_cleanup(policy=policy)
+
+
+def register_cache_routes(app: FastAPI) -> None:
+    """Register project-scoped and system-scoped cache HTTP routes on ``app``."""
+
+    _register_project_cache_routes(app)
+    _register_project_cache_entry_routes(app)
+    _register_system_cache_routes(app)
 
 
 __all__ = ["register_cache_routes"]

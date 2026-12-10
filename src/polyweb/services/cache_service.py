@@ -148,19 +148,73 @@ class CacheService:
         self._exact_touches: dict[str, tuple[datetime, int]] = {}
         self._doc_touches: dict[str, tuple[datetime, int]] = {}
         self._last_touch_flush = time.monotonic()
+        self._sweeper_task: asyncio.Task[None] | None = None
         self._closed = False
 
     @property
     def bundle(self) -> CacheStoreBundle:
         return self._bundle
 
+    @property
+    def semantic(self) -> SemanticEngineHook | None:
+        return self._semantic
+
     def set_semantic_engine(self, engine: SemanticEngineHook | None) -> None:
         self._semantic = engine
+
+    def start_periodic_cleanup(
+        self,
+        policy_loader: Callable[[], Awaitable[EffectiveCachePolicy]],
+    ) -> None:
+        """Start one lightweight background cleanup loop if not already running."""
+
+        if self._sweeper_task is not None and not self._sweeper_task.done():
+            return
+
+        async def _loop() -> None:
+            while not self._closed:
+                interval = 300
+                try:
+                    policy = await policy_loader()
+                    interval = max(10, policy.cleanup_interval_seconds)
+                except Exception:
+                    policy = EffectiveCachePolicy()
+                await asyncio.sleep(interval)
+                if self._closed:
+                    break
+                with suppress(Exception):
+                    await self.run_cleanup(policy=policy)
+
+        self._sweeper_task = asyncio.create_task(_loop(), name="polyweb-cache-sweeper")
+
+    async def delete_entry(
+        self,
+        *,
+        entry_id: str,
+        project_id: UUID | None,
+        account_id: UUID,
+    ) -> bool:
+        """Delete one cached entry and its vector pointer, if any."""
+
+        removed = await self._bundle.metrics.delete_entry(
+            entry_id=entry_id,
+            project_id=project_id,
+            account_id=account_id,
+        )
+        if removed and self._semantic is not None:
+            with suppress(Exception):
+                await self._semantic.delete_exact_keys([entry_id])
+        return removed
 
     async def aclose(self) -> None:
         """Drain singleflight flights, background tasks, and touches before closing stores."""
 
         self._closed = True
+        if self._sweeper_task is not None:
+            self._sweeper_task.cancel()
+            with suppress(Exception, asyncio.CancelledError):
+                await self._sweeper_task
+            self._sweeper_task = None
         with suppress(Exception):
             await self._singleflight.aclose()
         tasks = list(self._background_tasks)

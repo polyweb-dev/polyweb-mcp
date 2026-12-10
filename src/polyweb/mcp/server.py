@@ -186,7 +186,7 @@ async def _start_injected_limits(state: _ServerState, routes: Sequence[ProviderA
                 repository=repository,
                 secret_store=store,
                 limits=state["limits"],
-                cache=build_execution_cache(repository),
+                cache=build_execution_cache(repository, secret_store=store),
             )
     elif state["execution"] is not None:
         state["execution"].set_limits(state["limits"])
@@ -358,7 +358,7 @@ async def _open_generation(
             secret_store=store,
             client=client,
             limits=state["limits"],
-            cache=build_execution_cache(repository),
+            cache=build_execution_cache(repository, secret_store=store),
         )
     # The trace runtime belongs to this generation, so it is built only after
     # the repository that owns the trace table is open and migrated.
@@ -797,7 +797,7 @@ def _local_execution(
             repository=repository,
             secret_store=encrypted_store,
             host_authority=True,
-            cache=build_execution_cache(repository),
+            cache=build_execution_cache(repository, secret_store=encrypted_store),
         )
     return None
 

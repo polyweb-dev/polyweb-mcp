@@ -121,5 +121,44 @@ services:
       retries: 5
       start_period: 10s
 
+  # Opt-in external Qdrant vector DB for enterprise/semantic caching:
+  #   docker compose --profile qdrant up -d
+  qdrant:
+    image: qdrant/qdrant:v1.13.4
+    profiles: ["qdrant"]
+    restart: unless-stopped
+    ports:
+      - "${QDRANT_PORT:-6333}:6333"
+      - "${QDRANT_GRPC_PORT:-6334}:6334"
+    volumes:
+      - polyweb-qdrant:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Opt-in local OpenAI-compatible CPU embedding + reranker server:
+  #   docker compose --profile embeddings up -d
+  embeddings:
+    image: michaelfeil/infinity:0.0.76
+    profiles: ["embeddings"]
+    restart: unless-stopped
+    command:
+      [
+        "v2",
+        "--model-id",
+        "${POLYWEB_EMBEDDING_MODEL:-jinaai/jina-embeddings-v2-small-en}",
+        "--port",
+        "7997",
+      ]
+    ports:
+      - "${EMBEDDINGS_PORT:-7997}:7997"
+    volumes:
+      - polyweb-embeddings:/app/.cache
+
 volumes:
   polyweb-data:
+  polyweb-qdrant:
+  polyweb-embeddings:
