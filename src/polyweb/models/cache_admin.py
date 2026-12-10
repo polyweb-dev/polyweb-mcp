@@ -5,16 +5,15 @@ from __future__ import annotations
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from polyweb.models.cache import (
     CacheBackendKind,
     CacheEntrySummary,
-    CacheRetrievalMode,
     ClassifierBackendKind,
     EmbeddingBackendKind,
     RerankBackendKind,
-    RerankProtocolKind,
+    validate_cache_endpoint_url,
 )
 from polyweb.models.settings import SystemCacheDefaults
 
@@ -74,7 +73,12 @@ class CacheConnectionTestRequest(_AdminBaseModel):
     target: CacheTestTarget
     backend: CacheBackendKind | None = None
     qdrant_url: str | None = None
-    qdrant_collection: str | None = None
+    qdrant_collection: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+    )
     qdrant_api_key: SecretStr | None = None
     embedding_backend: EmbeddingBackendKind | None = None
     embedding_base_url: str | None = None
@@ -82,7 +86,6 @@ class CacheConnectionTestRequest(_AdminBaseModel):
     embedding_dimensions: int | None = Field(default=None, ge=64, le=4096)
     embedding_api_key: SecretStr | None = None
     rerank_backend: RerankBackendKind | None = None
-    rerank_protocol: RerankProtocolKind | None = None
     rerank_base_url: str | None = None
     rerank_model: str | None = None
     rerank_api_key: SecretStr | None = None
@@ -90,7 +93,17 @@ class CacheConnectionTestRequest(_AdminBaseModel):
     classifier_base_url: str | None = None
     classifier_model: str | None = None
     classifier_api_key: SecretStr | None = None
-    retrieval_mode: CacheRetrievalMode | None = None
+
+    @field_validator(
+        "qdrant_url",
+        "embedding_base_url",
+        "rerank_base_url",
+        "classifier_base_url",
+        mode="after",
+    )
+    @classmethod
+    def _validate_endpoint_urls(cls, value: str | None) -> str | None:
+        return validate_cache_endpoint_url(value)
 
 
 class CacheConnectionTestResult(_AdminBaseModel):

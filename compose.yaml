@@ -128,8 +128,7 @@ services:
     profiles: ["qdrant"]
     restart: unless-stopped
     ports:
-      - "${QDRANT_PORT:-6333}:6333"
-      - "${QDRANT_GRPC_PORT:-6334}:6334"
+      - "127.0.0.1:${QDRANT_PORT:-6333}:6333"
     volumes:
       - polyweb-qdrant:/qdrant/storage
     healthcheck:
@@ -139,7 +138,7 @@ services:
       retries: 5
       start_period: 10s
 
-  # Opt-in local OpenAI-compatible CPU embedding + reranker server:
+  # Opt-in local OpenAI-compatible CPU embedding server:
   #   docker compose --profile embeddings up -d
   embeddings:
     image: michaelfeil/infinity:0.0.76
@@ -154,9 +153,15 @@ services:
         "7997",
       ]
     ports:
-      - "${EMBEDDINGS_PORT:-7997}:7997"
+      - "127.0.0.1:${EMBEDDINGS_PORT:-7997}:7997"
     volumes:
       - polyweb-embeddings:/app/.cache
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/7997'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
 volumes:
   polyweb-data:

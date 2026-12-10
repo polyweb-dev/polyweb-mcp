@@ -44,12 +44,13 @@ from polyweb.persistence.storage import SQLiteRepository
 from polyweb.routers.auth import current_principal
 from polyweb.services.authorization import ScopedAuthorizationService, system_query
 from polyweb.services.cache_admin import (
+    CacheClassifierError,
     classify_query_interactive,
     get_system_cache_config,
     test_cache_connection,
     update_system_cache_config,
 )
-from polyweb.services.cache_policy import embedding_fingerprint
+from polyweb.services.cache_semantic import effective_cache_fingerprint
 from polyweb.services.cache_service import CacheService
 from polyweb.services.control_access import require_project_permission, run_control_read
 from polyweb.services.settings import (
@@ -140,6 +141,7 @@ def _register_project_cache_routes(app: FastAPI) -> None:
 
         cache, repo = _cache_and_repo(request)
         await _require_project_access(repo, principal, project_id, PermissionAction.SETTINGS_WRITE)
+        policy = await _system_effective_policy(repo)
         return await cache.purge(
             project_id=project_id,
             category=category,
@@ -147,6 +149,7 @@ def _register_project_cache_routes(app: FastAPI) -> None:
             url_prefix=url_prefix,
             include_pinned=include_pinned,
             expired_only=expired_only,
+            policy=policy,
         )
 
     @app.post("/api/v1/projects/{project_id}/cache/cleanup", response_model=CacheCleanupResult)
@@ -200,9 +203,7 @@ def _register_project_cache_routes(app: FastAPI) -> None:
 
         policy, account_id = await run_control_read(repo, _load_policy)
         await cache.flush_touches()
-        fp = embedding_fingerprint(
-            model_id=policy.embedding_model, dimensions=policy.embedding_dimensions
-        )
+        fp = effective_cache_fingerprint(policy)
         return await cache.bundle.store.get_metrics(
             project_id=project_id,
             account_id=account_id,
@@ -232,7 +233,7 @@ def _register_project_cache_entry_routes(app: FastAPI) -> None:
         cache, repo = _cache_and_repo(request)
         await _require_project_access(repo, principal, project_id, PermissionAction.SETTINGS_READ)
         await cache.flush_touches()
-        items = await cache.bundle.metrics.list_entries(
+        items = await cache.bundle.store.list_entries(
             project_id=project_id,
             account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
             category=category,
@@ -255,7 +256,7 @@ def _register_project_cache_entry_routes(app: FastAPI) -> None:
 
         cache, repo = _cache_and_repo(request)
         await _require_project_access(repo, principal, project_id, PermissionAction.SETTINGS_WRITE)
-        updated = await cache.bundle.metrics.set_entry_pinned(
+        updated = await cache.bundle.store.set_entry_pinned(
             entry_id=entry_id,
             project_id=project_id,
             account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
@@ -278,10 +279,12 @@ def _register_project_cache_entry_routes(app: FastAPI) -> None:
 
         cache, repo = _cache_and_repo(request)
         await _require_project_access(repo, principal, project_id, PermissionAction.SETTINGS_WRITE)
+        policy = await _system_effective_policy(repo)
         removed = await cache.delete_entry(
             entry_id=entry_id,
             project_id=project_id,
             account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            policy=policy,
         )
         if not removed:
             raise HTTPException(
@@ -296,7 +299,7 @@ def _register_system_cache_routes(app: FastAPI) -> None:
         request: Request,
         principal: _Principal,
         category: CacheVolatilityTier | None = None,
-        tier: str | None = None,
+        tier: _PurgeTier | None = None,
         url_prefix: str | None = None,
         include_pinned: bool = False,
         expired_only: bool = False,
@@ -305,6 +308,7 @@ def _register_system_cache_routes(app: FastAPI) -> None:
 
         cache, repo = _cache_and_repo(request)
         await _require_system_access(repo, principal, PermissionAction.SYSTEM_SETTINGS_WRITE)
+        policy = await _system_effective_policy(repo)
         return await cache.purge(
             account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
             category=category,
@@ -312,6 +316,7 @@ def _register_system_cache_routes(app: FastAPI) -> None:
             url_prefix=url_prefix,
             include_pinned=include_pinned,
             expired_only=expired_only,
+            policy=policy,
         )
 
     @app.get("/api/v1/system/cache/config", response_model=CacheSystemConfigResponse)
@@ -355,14 +360,20 @@ def _register_system_cache_routes(app: FastAPI) -> None:
     ) -> ClassificationResult:
         """Run the SystemOne mock or configured volatility classifier on a sample query."""
 
-        del principal
         _cache, repo = _cache_and_repo(request)
-        return await classify_query_interactive(
-            repo,
-            _secret_store(request),
-            query=body.query,
-            backend_override=body.backend,
-        )
+        try:
+            return await classify_query_interactive(
+                repo,
+                _secret_store(request),
+                principal,
+                query=body.query,
+                backend_override=body.backend,
+            )
+        except CacheClassifierError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=str(exc),
+            ) from exc
 
     @app.get("/api/v1/system/cache/metrics", response_model=CacheMetricsSnapshot)
     async def get_system_cache_metrics(
@@ -376,10 +387,8 @@ def _register_system_cache_routes(app: FastAPI) -> None:
         await _require_system_access(repo, principal, PermissionAction.SYSTEM_SETTINGS_READ)
         policy = await _system_effective_policy(repo)
         await cache.flush_touches()
-        fp = embedding_fingerprint(
-            model_id=policy.embedding_model, dimensions=policy.embedding_dimensions
-        )
-        return await cache.bundle.metrics.get_metrics(
+        fp = effective_cache_fingerprint(policy)
+        return await cache.bundle.store.get_metrics(
             project_id=None,
             account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
             window_hours=window_hours,

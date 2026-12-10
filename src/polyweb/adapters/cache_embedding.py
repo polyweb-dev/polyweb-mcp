@@ -18,33 +18,63 @@ import httpx
 
 from polyweb.models.cache import EmbeddingBackendKind
 
+DEFAULT_FASTEMBED_MODEL = "BAAI/bge-small-en-v1.5"
+
+
+def effective_embedding_model(
+    backend: EmbeddingBackendKind,
+    model: str | None,
+) -> str | None:
+    """Return the effective model identifier used for vector-space fingerprinting."""
+
+    cleaned = model.strip() if model else ""
+    if cleaned:
+        return cleaned
+    if backend is EmbeddingBackendKind.TEI:
+        return "default"
+    if backend is EmbeddingBackendKind.FASTEMBED:
+        return DEFAULT_FASTEMBED_MODEL
+    return None
+
 
 def l2_normalize(vector: Sequence[float]) -> list[float]:
-    """L2-normalize a vector to unit length so dot product equals cosine similarity."""
+    """Validate finiteness and L2-normalize ``vector`` to unit length."""
 
-    norm = math.sqrt(sum(val * val for val in vector))
-    if norm <= 1e-12:
-        return [0.0 for _ in vector]
+    floats = [float(val) for val in vector]
+    if not all(math.isfinite(val) for val in floats):
+        raise ValueError("embedding vector contains non-finite values (NaN or Inf)")
+    norm = math.sqrt(math.sumprod(floats, floats))
+    if not math.isfinite(norm) or norm <= 1e-12:
+        return [0.0 for _ in floats]
     inv = 1.0 / norm
-    return [float(val) * inv for val in vector]
+    return [val * inv for val in floats]
 
 
 def slice_and_normalize(vector: Sequence[float], *, dimensions: int | None) -> list[float]:
-    """Apply optional Matryoshka (MRL) prefix slicing followed by mandatory L2 normalization."""
+    """Validate shape/finiteness, apply optional MRL prefix slice, and L2-normalize."""
 
     raw = list(vector)
+    if dimensions is not None and len(raw) < dimensions:
+        raise ValueError(
+            f"embedding vector has {len(raw)} dimensions, fewer than configured {dimensions}"
+        )
     if dimensions is not None and 0 < dimensions < len(raw):
         raw = raw[:dimensions]
     return l2_normalize(raw)
 
 
+def _openai_embeddings_url(base_url: str) -> str:
+    trimmed = base_url.rstrip("/")
+    if trimmed.endswith("/embeddings"):
+        return trimmed
+    if trimmed.endswith("/v1"):
+        return f"{trimmed}/embeddings"
+    return f"{trimmed}/v1/embeddings"
+
+
 @runtime_checkable
 class EmbeddingProvider(Protocol):
     """Provider-neutral embedding interface for semantic caching."""
-
-    async def embed_batch(
-        self, texts: Sequence[str], *, dimensions: int | None = None
-    ) -> list[list[float]]: ...
 
     async def embed_one(self, text: str, *, dimensions: int | None = None) -> list[float]: ...
 
@@ -87,11 +117,7 @@ class HttpEmbeddingAdapter:
     async def _embed_openai_compat(
         self, texts: Sequence[str], *, dimensions: int | None
     ) -> list[list[float]]:
-        url = (
-            self._base_url
-            if self._base_url.endswith("/embeddings")
-            else f"{self._base_url}/v1/embeddings"
-        )
+        url = _openai_embeddings_url(self._base_url)
         payload: dict[str, Any] = {"input": list(texts)}
         if self._model:
             payload["model"] = self._model
@@ -124,20 +150,18 @@ class HttpEmbeddingAdapter:
         if not texts:
             return []
         if self._backend is EmbeddingBackendKind.TEI:
-            return await self._embed_tei(texts)
-        return await self._embed_openai_compat(texts, dimensions=dimensions)
-
-    async def embed_batch(
-        self, texts: Sequence[str], *, dimensions: int | None = None
-    ) -> list[list[float]]:
-        raw = await self.embed_raw(texts, dimensions=dimensions)
-        return [slice_and_normalize(vec, dimensions=dimensions) for vec in raw]
+            raw = await self._embed_tei(texts)
+        else:
+            raw = await self._embed_openai_compat(texts, dimensions=dimensions)
+        if len(raw) != len(texts):
+            raise ValueError(
+                f"embedding server returned {len(raw)} vectors for {len(texts)} inputs"
+            )
+        return raw
 
     async def embed_one(self, text: str, *, dimensions: int | None = None) -> list[float]:
-        batch = await self.embed_batch([text], dimensions=dimensions)
-        if not batch:
-            raise ValueError("embedding server returned an empty vector list")
-        return batch[0]
+        raw = await self.embed_raw([text], dimensions=dimensions)
+        return slice_and_normalize(raw[0], dimensions=dimensions)
 
     async def probe(
         self, *, configured_dimensions: int | None = None
@@ -146,6 +170,7 @@ class HttpEmbeddingAdapter:
             vectors = await self.embed_raw(["polyweb cache probe"], dimensions=None)
             if not vectors or not vectors[0]:
                 return False, None, "Embedding server returned an empty vector"
+            l2_normalize(vectors[0])
             detected = len(vectors[0])
             if configured_dimensions is not None and detected < configured_dimensions:
                 return (
@@ -171,7 +196,7 @@ class HttpEmbeddingAdapter:
 class FastEmbedAdapter:
     """Optional local ONNX CPU embedding adapter backed by ``fastembed``."""
 
-    def __init__(self, *, model: str = "BAAI/bge-small-en-v1.5") -> None:
+    def __init__(self, *, model: str = DEFAULT_FASTEMBED_MODEL) -> None:
         self._model_name = model
         self._model: Any = None
 
@@ -187,24 +212,15 @@ class FastEmbedAdapter:
             self._model = fastembed.TextEmbedding(model_name=self._model_name)
         return self._model
 
-    async def embed_batch(
-        self, texts: Sequence[str], *, dimensions: int | None = None
-    ) -> list[list[float]]:
-        if not texts:
-            return []
-
-        def _run() -> list[list[float]]:
+    async def embed_one(self, text: str, *, dimensions: int | None = None) -> list[float]:
+        def _run() -> list[float]:
             model = self._load()
-            return [
-                slice_and_normalize([float(x) for x in vec], dimensions=dimensions)
-                for vec in model.embed(list(texts))
-            ]
+            vectors = list(model.embed([text]))
+            if len(vectors) != 1:
+                raise ValueError("fastembed returned unexpected vector count")
+            return slice_and_normalize([float(x) for x in vectors[0]], dimensions=dimensions)
 
         return await asyncio.to_thread(_run)
-
-    async def embed_one(self, text: str, *, dimensions: int | None = None) -> list[float]:
-        batch = await self.embed_batch([text], dimensions=dimensions)
-        return batch[0]
 
     async def probe(
         self, *, configured_dimensions: int | None = None
@@ -240,7 +256,7 @@ def build_embedding_provider(
     if backend is EmbeddingBackendKind.NONE:
         return None
     if backend is EmbeddingBackendKind.FASTEMBED:
-        return FastEmbedAdapter(model=model or "BAAI/bge-small-en-v1.5")
+        return FastEmbedAdapter(model=model or DEFAULT_FASTEMBED_MODEL)
     if not base_url:
         return None
     return HttpEmbeddingAdapter(
@@ -254,10 +270,12 @@ def build_embedding_provider(
 
 
 __all__ = [
+    "DEFAULT_FASTEMBED_MODEL",
     "EmbeddingProvider",
     "FastEmbedAdapter",
     "HttpEmbeddingAdapter",
     "build_embedding_provider",
+    "effective_embedding_model",
     "l2_normalize",
     "slice_and_normalize",
 ]

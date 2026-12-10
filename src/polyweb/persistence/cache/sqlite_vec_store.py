@@ -1,9 +1,10 @@
-"""Embedded SQLite int8 scalar-quantized vector store implementing SemanticCacheStore.
+"""Embedded SQLite float32 vector store implementing SemanticCacheStore.
 
-Stores pointers-only quantized vectors in the ``semantic_vectors`` table of
-``polyweb-cache.db`` with zero external infrastructure or binary dependencies.
-Ideal for single-node local/small deployments and unit/integration testing;
-enterprise deployments swap in :class:`QdrantSemanticStore` via config.
+Stores pointers-only L2-normalized ``array('f')`` vectors in ``semantic_vectors``
+of ``polyweb-cache.db`` and scores candidates via C-level ``math.sumprod()`` with
+zero external dependencies. Atomic existence checks against ``exact_search_cache``
+inside ``write_tx`` prevent orphan resurrection after purges and preserve live
+``pinned`` flags.
 """
 
 from __future__ import annotations
@@ -11,9 +12,8 @@ from __future__ import annotations
 import array
 import math
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import Any
 
 from polyweb.models.cache import (
     CacheBackendKind,
@@ -24,70 +24,145 @@ from polyweb.models.cache import (
 from polyweb.persistence.cache.sqlite_schema import ensure_cache_database
 from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 
+_SQLITE_IN_CHUNK = 400
 
-def quantize_int8(vector: Sequence[float]) -> tuple[bytes, float]:
-    """Symmetric int8 scalar quantization of a unit-normalized float vector."""
+
+def _chunks(items: Sequence[str], size: int = _SQLITE_IN_CHUNK) -> Iterator[Sequence[str]]:
+    for idx in range(0, len(items), size):
+        yield items[idx : idx + size]
+
+
+def encode_normalized_f32(vector: Sequence[float]) -> bytes:
+    """Validate finiteness, L2-normalize, and pack into IEEE-754 float32 bytes."""
 
     if not vector:
-        return b"", 1.0
-    max_abs = max(abs(float(v)) for v in vector)
-    scale = max_abs / 127.0 if max_abs > 1e-12 else 1.0
-    inv = 1.0 / scale
-    arr = array.array("b", (max(-127, min(127, round(float(v) * inv))) for v in vector))
-    return arr.tobytes(), float(scale)
+        return b""
+    floats = [float(v) for v in vector]
+    if not all(math.isfinite(v) for v in floats):
+        raise ValueError("vector contains non-finite values (NaN or Inf)")
+    norm = math.sqrt(math.sumprod(floats, floats))
+    if not math.isfinite(norm) or norm <= 1e-12:
+        return array.array("f", (0.0 for _ in floats)).tobytes()
+    inv = 1.0 / norm
+    return array.array("f", (v * inv for v in floats)).tobytes()
 
 
-def _cosine_with_quantized(
-    query_vec: Sequence[float],
-    query_norm: float,
-    blob: bytes,
-    scale: float,
-) -> float:
-    if not blob or query_norm <= 1e-12:
+def _prepare_unit_query(dense_vector: Sequence[float]) -> array.array[float] | None:
+    if not dense_vector:
+        return None
+    floats = [float(v) for v in dense_vector]
+    if not all(math.isfinite(v) for v in floats):
+        return None
+    norm = math.sqrt(math.sumprod(floats, floats))
+    if not math.isfinite(norm) or norm <= 1e-12:
+        return None
+    inv = 1.0 / norm
+    return array.array("f", (v * inv for v in floats))
+
+
+def _cosine_f32(query_unit: array.array[float], blob: bytes) -> float:
+    if not blob:
         return 0.0
-    stored = array.array("b")
+    stored = array.array("f")
     stored.frombytes(blob)
-    if len(stored) != len(query_vec):
+    if len(stored) != len(query_unit):
         return 0.0
-    dot = 0.0
-    stored_sq = 0.0
-    for q_val, s_int in zip(query_vec, stored, strict=True):
-        s_val = s_int * scale
-        dot += q_val * s_val
-        stored_sq += s_val * s_val
-    if stored_sq <= 1e-12:
+    dot = math.sumprod(query_unit, stored)
+    if not math.isfinite(dot):
         return 0.0
-    return max(-1.0, min(1.0, dot / (query_norm * math.sqrt(stored_sq))))
+    return max(-1.0, min(1.0, dot))
 
 
 def _upsert_vector_sync(
     conn: sqlite3.Connection,
     pointer: SemanticPointer,
     blob: bytes,
-    scale: float,
     dimensions: int,
 ) -> None:
+    """Upsert vector only if matching ``(cache_key, created_at)`` still exists in L1.
+
+    Copying live ``e.pinned`` from ``exact_search_cache`` inside the same write
+    transaction prevents both orphan resurrection after purge and stale ``pinned``
+    clobbering.
+    """
+
+    if pointer.created_at_epoch > 0:
+        conn.execute(
+            """
+            INSERT INTO semantic_vectors (
+                entry_id, exact_key, scope, context_hash, embedding_fingerprint,
+                normalized_query, raw_query, category, pinned, created_at, expires_at,
+                dimensions, vector_f32
+            )
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, e.pinned, e.created_at, ?, ?, ?
+            FROM exact_search_cache e
+            WHERE e.cache_key = ? AND e.created_at = ?
+            ON CONFLICT(entry_id) DO UPDATE SET
+                exact_key = excluded.exact_key,
+                scope = excluded.scope,
+                context_hash = excluded.context_hash,
+                embedding_fingerprint = excluded.embedding_fingerprint,
+                normalized_query = excluded.normalized_query,
+                raw_query = excluded.raw_query,
+                category = excluded.category,
+                pinned = excluded.pinned,
+                created_at = excluded.created_at,
+                expires_at = excluded.expires_at,
+                dimensions = excluded.dimensions,
+                vector_f32 = excluded.vector_f32
+            WHERE semantic_vectors.created_at <= excluded.created_at
+            """,
+            (
+                pointer.entry_id,
+                pointer.exact_key,
+                pointer.scope,
+                pointer.context_hash,
+                pointer.embedding_fingerprint,
+                pointer.normalized_query,
+                pointer.raw_query,
+                pointer.category.value,
+                pointer.expires_at_epoch,
+                dimensions,
+                sqlite3.Binary(blob),
+                pointer.exact_key,
+                pointer.created_at_epoch,
+            ),
+        )
+        return
     conn.execute(
         """
-        INSERT OR REPLACE INTO semantic_vectors (
-            entry_id, exact_key, scope, filter_hash, embedding_fingerprint,
-            normalized_query, raw_query, category, pinned, expires_at,
-            dimensions, scale, vector_int8
+        INSERT INTO semantic_vectors (
+            entry_id, exact_key, scope, context_hash, embedding_fingerprint,
+            normalized_query, raw_query, category, pinned, created_at, expires_at,
+            dimensions, vector_f32
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(entry_id) DO UPDATE SET
+            exact_key = excluded.exact_key,
+            scope = excluded.scope,
+            context_hash = excluded.context_hash,
+            embedding_fingerprint = excluded.embedding_fingerprint,
+            normalized_query = excluded.normalized_query,
+            raw_query = excluded.raw_query,
+            category = excluded.category,
+            pinned = MAX(semantic_vectors.pinned, excluded.pinned),
+            created_at = excluded.created_at,
+            expires_at = excluded.expires_at,
+            dimensions = excluded.dimensions,
+            vector_f32 = excluded.vector_f32
         """,
         (
             pointer.entry_id,
             pointer.exact_key,
             pointer.scope,
-            pointer.filter_hash,
+            pointer.context_hash,
             pointer.embedding_fingerprint,
             pointer.normalized_query,
             pointer.raw_query,
             pointer.category.value,
             int(pointer.pinned),
+            pointer.created_at_epoch,
             pointer.expires_at_epoch,
             dimensions,
-            scale,
             sqlite3.Binary(blob),
         ),
     )
@@ -97,33 +172,33 @@ def _query_vectors_sync(
     conn: sqlite3.Connection,
     *,
     scopes: Sequence[str],
-    filter_hash: str,
+    context_hash: str,
     embedding_fingerprint: str,
     dense_vector: Sequence[float],
     now_epoch: int,
     limit: int,
     min_score: float,
 ) -> list[SemanticMatch]:
-    if not scopes or not dense_vector:
+    q_unit = _prepare_unit_query(dense_vector)
+    if not scopes or q_unit is None:
         return []
     placeholders = ",".join("?" for _ in scopes)
     rows = conn.execute(
         f"""
-        SELECT entry_id, exact_key, scope, normalized_query, raw_query, category,
-               scale, vector_int8
+        SELECT entry_id, exact_key, scope, normalized_query, raw_query, category, vector_f32
         FROM semantic_vectors
         WHERE scope IN ({placeholders})
-          AND filter_hash = ?
+          AND context_hash = ?
           AND embedding_fingerprint = ?
           AND dimensions = ?
+          AND category != 'realtime'
           AND expires_at > ?
         """,
-        (*scopes, filter_hash, embedding_fingerprint, len(dense_vector), now_epoch),
+        (*scopes, context_hash, embedding_fingerprint, len(q_unit), now_epoch),
     ).fetchall()
-    q_norm = math.sqrt(sum(v * v for v in dense_vector))
     scored: list[SemanticMatch] = []
     for row in rows:
-        score = _cosine_with_quantized(dense_vector, q_norm, bytes(row[7]), float(row[6]))
+        score = _cosine_f32(q_unit, bytes(row[6]))
         if score >= min_score:
             scored.append(
                 SemanticMatch(
@@ -140,34 +215,19 @@ def _query_vectors_sync(
     return scored[: max(1, limit)]
 
 
-def _delete_vectors_sync(
-    conn: sqlite3.Connection,
-    *,
-    entry_ids: Sequence[str] | None,
-    scope_prefix: str | None,
-    category: CacheVolatilityTier | None,
-    expired_before_epoch: int | None,
-) -> int:
-    clauses: list[str] = []
-    params: list[Any] = []
-    if entry_ids:
-        placeholders = ",".join("?" for _ in entry_ids)
-        clauses.append(f"(entry_id IN ({placeholders}) OR exact_key IN ({placeholders}))")
-        params.extend(entry_ids)
-        params.extend(entry_ids)
-    if scope_prefix:
-        clauses.append("scope LIKE ?")
-        params.append(f"{scope_prefix}%")
-    if category is not None:
-        clauses.append("category = ?")
-        params.append(category.value)
-    if expired_before_epoch is not None:
-        clauses.append("expires_at <= ?")
-        params.append(expired_before_epoch)
-    if not clauses:
+def _delete_vectors_by_keys_sync(conn: sqlite3.Connection, entry_ids: Sequence[str]) -> int:
+    if not entry_ids:
         return 0
-    cur = conn.execute(f"DELETE FROM semantic_vectors WHERE {' AND '.join(clauses)}", params)
-    return max(0, cur.rowcount)
+    total = 0
+    for chunk in _chunks(entry_ids):
+        placeholders = ",".join("?" for _ in chunk)
+        cur = conn.execute(
+            f"DELETE FROM semantic_vectors "
+            f"WHERE entry_id IN ({placeholders}) OR exact_key IN ({placeholders})",
+            (*chunk, *chunk),
+        )
+        total += max(0, cur.rowcount)
+    return total
 
 
 class SQLiteVectorStore:
@@ -195,36 +255,27 @@ class SQLiteVectorStore:
         pointer: SemanticPointer,
         *,
         dense_vector: Sequence[float],
-        sparse_indices: Sequence[int] | None = None,
-        sparse_values: Sequence[float] | None = None,
     ) -> None:
-        del sparse_indices, sparse_values
-        blob, scale = quantize_int8(dense_vector)
+        blob = encode_normalized_f32(dense_vector)
         dims = len(dense_vector)
-        await self._executor.write_tx(
-            lambda conn: _upsert_vector_sync(conn, pointer, blob, scale, dims)
-        )
+        await self._executor.write_tx(lambda conn: _upsert_vector_sync(conn, pointer, blob, dims))
 
     async def query_similar(
         self,
         *,
         scopes: Sequence[str],
-        filter_hash: str,
+        context_hash: str,
         embedding_fingerprint: str,
         dense_vector: Sequence[float],
         now_epoch: int,
         limit: int = 5,
         min_score: float = 0.80,
-        sparse_indices: Sequence[int] | None = None,
-        sparse_values: Sequence[float] | None = None,
-        hybrid: bool = False,
     ) -> list[SemanticMatch]:
-        del sparse_indices, sparse_values, hybrid
         return await self._executor.read(
             lambda conn: _query_vectors_sync(
                 conn,
                 scopes=scopes,
-                filter_hash=filter_hash,
+                context_hash=context_hash,
                 embedding_fingerprint=embedding_fingerprint,
                 dense_vector=dense_vector,
                 now_epoch=now_epoch,
@@ -233,47 +284,9 @@ class SQLiteVectorStore:
             )
         )
 
-    async def update_pointer_metadata(
-        self,
-        *,
-        entry_id: str,
-        category: CacheVolatilityTier,
-        expires_at_epoch: int,
-        pinned: bool | None = None,
-    ) -> None:
-        def _update(conn: sqlite3.Connection) -> None:
-            if pinned is None:
-                conn.execute(
-                    "UPDATE semantic_vectors SET category = ?, expires_at = ? "
-                    "WHERE entry_id = ? OR exact_key = ?",
-                    (category.value, expires_at_epoch, entry_id, entry_id),
-                )
-            else:
-                conn.execute(
-                    "UPDATE semantic_vectors SET category = ?, expires_at = ?, pinned = ? "
-                    "WHERE entry_id = ? OR exact_key = ?",
-                    (category.value, expires_at_epoch, int(pinned), entry_id, entry_id),
-                )
-
-        await self._executor.write_tx(_update)
-
-    async def delete_pointers(
-        self,
-        *,
-        entry_ids: Sequence[str] | None = None,
-        scope_prefix: str | None = None,
-        category: CacheVolatilityTier | None = None,
-        expired_before_epoch: int | None = None,
-    ) -> int:
-        return await self._executor.write_tx(
-            lambda conn: _delete_vectors_sync(
-                conn,
-                entry_ids=entry_ids,
-                scope_prefix=scope_prefix,
-                category=category,
-                expired_before_epoch=expired_before_epoch,
-            )
-        )
+    async def delete_by_keys(self, entry_ids: Sequence[str]) -> int:
+        keys = list(entry_ids)
+        return await self._executor.write_tx(lambda conn: _delete_vectors_by_keys_sync(conn, keys))
 
     async def health_check(self) -> tuple[bool, str]:
         try:
@@ -291,4 +304,4 @@ class SQLiteVectorStore:
             self._executor.close()
 
 
-__all__ = ["SQLiteVectorStore", "quantize_int8"]
+__all__ = ["SQLiteVectorStore", "encode_normalized_f32"]

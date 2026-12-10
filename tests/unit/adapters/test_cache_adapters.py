@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -18,6 +19,7 @@ from polyweb.adapters.cache_embedding import (
     FastEmbedAdapter,
     HttpEmbeddingAdapter,
     build_embedding_provider,
+    effective_embedding_model,
     l2_normalize,
     slice_and_normalize,
 )
@@ -28,11 +30,10 @@ from polyweb.models.cache import (
     EffectiveCachePolicy,
     EmbeddingBackendKind,
     RerankBackendKind,
-    RerankProtocolKind,
 )
 
 
-def test_l2_normalize_and_mrl_slicing() -> None:
+def test_l2_normalize_mrl_slicing_and_non_finite_rejection() -> None:
     unit = l2_normalize([3.0, 4.0])
     assert unit == pytest.approx([0.6, 0.8])
     assert l2_normalize([0.0, 0.0]) == [0.0, 0.0]
@@ -42,49 +43,65 @@ def test_l2_normalize_and_mrl_slicing() -> None:
     assert math.isclose(sum(v * v for v in sliced), 1.0, rel_tol=1e-6)
     assert sliced == pytest.approx([0.6, 0.8])
 
+    with pytest.raises(ValueError, match="non-finite"):
+        l2_normalize([1.0, float("nan")])
+    with pytest.raises(ValueError, match="non-finite"):
+        l2_normalize([float("inf"), 0.0])
+    with pytest.raises(ValueError, match="fewer than configured"):
+        slice_and_normalize([1.0, 2.0], dimensions=4)
+
+    assert effective_embedding_model(EmbeddingBackendKind.TEI, None) == "default"
+    assert effective_embedding_model(EmbeddingBackendKind.TEI, "  ") == "default"
+    assert effective_embedding_model(EmbeddingBackendKind.TEI, "bge-small") == "bge-small"
+    assert effective_embedding_model(EmbeddingBackendKind.OPENAI_COMPAT, None) is None
+
 
 @pytest.mark.asyncio
-async def test_http_embedding_adapter_openai_tei_and_probe() -> None:
+async def test_http_embedding_adapter_openai_tei_url_normalization_and_validation() -> None:
     seen_paths: list[str] = []
     seen_auth: list[str | None] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
         seen_paths.append(req.url.path)
         seen_auth.append(req.headers.get("Authorization"))
+        body = json.loads(req.content)
         if req.url.path == "/v1/embeddings":
+            if body.get("input") == ["nan-query"]:
+                return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0, 0.0]}]})
+            if body.get("input") == ["short-count"]:
+                return httpx.Response(200, json={"data": []})
             return httpx.Response(
                 200,
-                json={
-                    "data": [
-                        {"index": 1, "embedding": [0.0, 3.0, 4.0, 0.0]},
-                        {"index": 0, "embedding": [3.0, 4.0, 0.0, 0.0]},
-                    ]
-                },
+                json={"data": [{"index": 0, "embedding": [3.0, 4.0, 0.0, 0.0]}]},
             )
         if req.url.path == "/embed":
             return httpx.Response(200, json=[[1.0, 2.0, 2.0, 0.0]])
         return httpx.Response(404)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        oai = HttpEmbeddingAdapter(
+        # Base URL ending in /v1 must NOT double to /v1/v1/embeddings.
+        oai_v1 = HttpEmbeddingAdapter(
             backend=EmbeddingBackendKind.OPENAI_COMPAT,
-            base_url="http://embed.local",
+            base_url="http://embed.local/v1",
             model="jina-v2-small",
             api_key="secret-embed",
             client=client,
         )
-        vecs = await oai.embed_batch(["first", "second"], dimensions=2)
-        assert len(vecs) == 2
-        assert vecs[0] == pytest.approx([0.6, 0.8])
+        vec = await oai_v1.embed_one("first", dimensions=2)
+        assert vec == pytest.approx([0.6, 0.8])
+        assert seen_paths[-1] == "/v1/embeddings"
         assert seen_auth[-1] == "Bearer secret-embed"
 
-        ok_match, detected, detail = await oai.probe(configured_dimensions=4)
+        with pytest.raises(ValueError, match="returned 0 vectors"):
+            await oai_v1.embed_one("short-count", dimensions=2)
+
+        ok_match, detected, detail = await oai_v1.probe(configured_dimensions=4)
         assert ok_match is True and detected == 4 and "4d" in detail
 
-        ok_mrl, detected_mrl, detail_mrl = await oai.probe(configured_dimensions=2)
+        ok_mrl, detected_mrl, detail_mrl = await oai_v1.probe(configured_dimensions=2)
         assert ok_mrl is True and detected_mrl == 4 and "MRL" in detail_mrl
 
-        ok_too_big, detected_big, _ = await oai.probe(configured_dimensions=8)
+        ok_too_big, detected_big, _ = await oai_v1.probe(configured_dimensions=8)
         assert ok_too_big is False and detected_big == 4
 
         tei = HttpEmbeddingAdapter(
@@ -107,12 +124,17 @@ async def test_http_embedding_adapter_openai_tei_and_probe() -> None:
 
 
 @pytest.mark.asyncio
-async def test_http_reranker_adapter_tei_cohere_openai_and_symmetric_equivalence() -> None:
+async def test_http_reranker_adapter_tei_cohere_v2_url_join_nan_and_symmetric() -> None:
+    seen_paths: list[str] = []
+
     def handler(req: httpx.Request) -> httpx.Response:
+        seen_paths.append(req.url.path)
         body = json.loads(req.content)
         if req.url.path == "/rerank":
-            # Deliberately asymmetric: q1 -> q2 = 0.95, q2 -> q1 = 0.72.
             q = body["query"]
+            if q == "nan-check":
+                # Simulate raw non-finite float string parsed as NaN in JSON extensions or extreme
+                return httpx.Response(200, content=b'[{"index": 0, "score": NaN}]')
             if q.startswith("short"):
                 return httpx.Response(200, json=[{"index": 0, "score": 0.95}])
             if len(body["texts"]) == 2:
@@ -122,44 +144,35 @@ async def test_http_reranker_adapter_tei_cohere_openai_and_symmetric_equivalence
             return httpx.Response(200, json=[{"index": 0, "score": 0.72}])
         if req.url.path == "/v2/rerank":
             return httpx.Response(200, json={"results": [{"index": 0, "relevance_score": 0.88}]})
-        if req.url.path == "/v1/chat/completions":
-            return httpx.Response(200, json={"choices": [{"message": {"content": "YES"}}]})
         return httpx.Response(404)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         tei = HttpRerankerAdapter(
-            protocol=RerankProtocolKind.TEI,
+            backend=RerankBackendKind.TEI,
             base_url="http://rerank.local",
             api_key="rk",
             client=client,
         )
-        # Symmetric min(0.95, 0.72) == 0.72!
         assert await tei.score_equivalence("short query", "longer specific query") == pytest.approx(
             0.72
         )
+        assert await tei.score_pairs("nan-check", ["doc"]) == [0.0]
         ok, detail = await tei.probe()
         assert ok is True and "tei" in detail
 
+        # Base URL ending in /v2 must NOT double to /v2/v2/rerank.
         cohere = HttpRerankerAdapter(
-            protocol=RerankProtocolKind.COHERE_V2,
-            base_url="http://rerank.local",
+            backend=RerankBackendKind.COHERE_V2,
+            base_url="http://rerank.local/v2",
             model="rerank-v3.5",
             client=client,
         )
         assert await cohere.score_pairs("q", ["doc"]) == pytest.approx([0.88])
-
-        judge = HttpRerankerAdapter(
-            protocol=RerankProtocolKind.OPENAI_COMPAT,
-            base_url="http://rerank.local",
-            model="gpt-4o-mini",
-            client=client,
-        )
-        assert await judge.score_pairs("q1", ["q2"]) == [1.0]
+        assert seen_paths[-1] == "/v2/rerank"
 
     assert (
         build_reranker_provider(
             backend=RerankBackendKind.NONE,
-            protocol=RerankProtocolKind.TEI,
             base_url="http://x",
             model=None,
         )
@@ -168,26 +181,40 @@ async def test_http_reranker_adapter_tei_cohere_openai_and_symmetric_equivalence
 
 
 @pytest.mark.asyncio
-async def test_systemone_mock_and_http_classifiers() -> None:
+async def test_systemone_mock_and_http_classifiers_clamping_and_fail_closed() -> None:
     policy = EffectiveCachePolicy()
-    market = classify_systemone_mock("AAPL stock price", policy=policy)
-    assert market.category is CacheVolatilityTier.REALTIME
-    assert market.sub_category == "market_quotes"
+    now = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
 
-    weather = classify_systemone_mock("weather in Berlin today", policy=policy)
-    assert weather.category is CacheVolatilityTier.REALTIME
-    assert weather.sub_category == "weather_live"
-
-    rel = classify_systemone_mock("Python 3.13 release notes", policy=policy)
-    assert rel.category is CacheVolatilityTier.DYNAMIC
-    assert rel.sub_category == "software_releases"
-
-    algo = classify_systemone_mock("what is reciprocal rank fusion", policy=policy)
-    assert algo.category is CacheVolatilityTier.EVERGREEN
-    assert algo.sub_category == "reference_and_algorithms"
-
-    docs = classify_systemone_mock("configure sqlite wal mode", policy=policy)
-    assert docs.category is CacheVolatilityTier.SEMI_STATIC
+    assert (
+        classify_systemone_mock("AAPL stock price", policy=policy).category
+        is CacheVolatilityTier.REALTIME
+    )
+    # Bare weather query (without "today") must still be REALTIME.
+    assert (
+        classify_systemone_mock("what is the weather in paris", policy=policy).category
+        is CacheVolatilityTier.REALTIME
+    )
+    assert (
+        classify_systemone_mock("Python 3.13 release notes", policy=policy).category
+        is CacheVolatilityTier.DYNAMIC
+    )
+    assert (
+        classify_systemone_mock("what is reciprocal rank fusion", policy=policy).category
+        is CacheVolatilityTier.EVERGREEN
+    )
+    assert (
+        classify_systemone_mock("configure sqlite wal mode", policy=policy).category
+        is CacheVolatilityTier.SEMI_STATIC
+    )
+    # Dynamic result signals (recent published dates / news domains) clamp evergreen to DYNAMIC.
+    news_clamped = classify_systemone_mock(
+        "what is the new policy change",
+        policy=policy,
+        published_dates=(now - timedelta(hours=2), now - timedelta(hours=5)),
+        result_domains=("reuters.com", "bbc.com"),
+        now=now,
+    )
+    assert news_clamped.category is CacheVolatilityTier.DYNAMIC
 
     mock_clf = SystemOneMockClassifier()
     ok_mock, detail_mock = await mock_clf.probe()
@@ -195,6 +222,14 @@ async def test_systemone_mock_and_http_classifiers() -> None:
 
     def handler(req: httpx.Request) -> httpx.Response:
         assert req.url.path == "/classify"
+        body = json.loads(req.content)
+        if body["query"] == "unknown-cat":
+            return httpx.Response(200, json={"category": "made_up_tier", "confidence": 0.9})
+        if body["query"] == "not-cacheable":
+            return httpx.Response(
+                200,
+                json={"category": "evergreen", "recommended_ttl_seconds": 3600, "cacheable": False},
+            )
         return httpx.Response(
             200,
             json={
@@ -215,12 +250,23 @@ async def test_systemone_mock_and_http_classifiers() -> None:
         )
         res = await http_clf.classify("nba score", policy=policy)
         assert res.category is CacheVolatilityTier.REALTIME
-        assert res.recommended_ttl_seconds <= 120  # Realtime cap enforced!
+        assert res.recommended_ttl_seconds <= 120
         assert res.source is ClassifierBackendKind.SYSTEMONE_HTTP
+
+        unknown = await http_clf.classify("unknown-cat", policy=policy)
+        assert unknown.category is CacheVolatilityTier.DYNAMIC
+
+        uncacheable = await http_clf.classify("not-cacheable", policy=policy)
+        assert uncacheable.cacheable is False
+        assert uncacheable.recommended_ttl_seconds == 0
+
         ok_http, _ = await http_clf.probe()
         assert ok_http is True
 
     assert build_query_classifier(backend=ClassifierBackendKind.HEURISTIC) is None
+    assert (
+        build_query_classifier(backend=ClassifierBackendKind.SYSTEMONE_HTTP, base_url=None) is None
+    )
     assert isinstance(
         build_query_classifier(backend=ClassifierBackendKind.SYSTEMONE_MOCK),
         SystemOneMockClassifier,

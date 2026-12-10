@@ -2,21 +2,19 @@
 
 Speaks Qdrant v1.13+ Universal Query REST API over persistent async ``httpx``
 with zero mandatory extra client libraries. Supports:
-- Named ``dense`` (Cosine + int8 scalar quantization in RAM) + ``sparse`` (IDF BM25)
-  vectors for native dense AND hybrid RRF retrieval.
+- Named ``dense`` (Cosine + int8 scalar quantization in RAM) vector retrieval.
 - Multi-tenant ``is_tenant: true`` keyword index on ``scope`` plus strict payload
-  isolation on ``filter_hash``, ``embedding_fingerprint``, ``category``, and
+  isolation on ``context_hash``, ``embedding_fingerprint``, ``category``, and
   ``expires_at`` (integer range).
 - Pointers-only payloads (never stores raw search snippets or PII in Qdrant).
-- Automatic dimension-qualified collection isolation when switching embedding
-  dimensions so live model changes never collide with older collections.
 """
 
 from __future__ import annotations
 
 import asyncio
+import math
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import httpx
@@ -30,6 +28,12 @@ from polyweb.models.cache import (
 
 _QDRANT_POINT_NAMESPACE = uuid.UUID("6e679b0b-8c53-4c5c-96f6-4c4bc0b44e01")
 _HNSW_EF_QUERY = 64
+_DELETE_CHUNK = 400
+
+
+def _chunks(items: Sequence[str], size: int = _DELETE_CHUNK) -> Iterator[Sequence[str]]:
+    for idx in range(0, len(items), size):
+        yield items[idx : idx + size]
 
 
 def qdrant_point_id(exact_key: str) -> str:
@@ -41,17 +45,20 @@ def qdrant_point_id(exact_key: str) -> str:
 def _qdrant_filter(
     *,
     scopes: Sequence[str],
-    filter_hash: str,
+    context_hash: str,
     embedding_fingerprint: str,
     now_epoch: int,
 ) -> dict[str, Any]:
     return {
         "must": [
             {"key": "scope", "match": {"any": list(scopes)}},
-            {"key": "filter_hash", "match": {"value": filter_hash}},
+            {"key": "context_hash", "match": {"value": context_hash}},
             {"key": "embedding_fingerprint", "match": {"value": embedding_fingerprint}},
             {"key": "expires_at", "range": {"gt": now_epoch}},
-        ]
+        ],
+        "must_not": [
+            {"key": "category", "match": {"value": CacheVolatilityTier.REALTIME.value}},
+        ],
     }
 
 
@@ -62,11 +69,6 @@ def _collection_spec(dimensions: int) -> dict[str, Any]:
                 "size": dimensions,
                 "distance": "Cosine",
                 "on_disk": False,
-            }
-        },
-        "sparse_vectors": {
-            "sparse": {
-                "modifier": "idf",
             }
         },
         "hnsw_config": {
@@ -97,12 +99,23 @@ def _extract_dense_size(collection_info: dict[str, Any]) -> int | None:
     return None
 
 
+def _clamp_cosine(raw: Any) -> float | None:
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val):
+        return None
+    return max(0.0, min(1.0, val))
+
+
 def _parse_matches(points: Sequence[dict[str, Any]]) -> list[SemanticMatch]:
     matches: list[SemanticMatch] = []
     for pt in points:
         payload = pt.get("payload") or {}
         exact_key = payload.get("exact_key")
-        if not exact_key:
+        score = _clamp_cosine(pt.get("score", 0.0))
+        if not exact_key or score is None:
             continue
         raw_cat = str(payload.get("category", CacheVolatilityTier.SEMI_STATIC.value))
         category = (
@@ -110,14 +123,16 @@ def _parse_matches(points: Sequence[dict[str, Any]]) -> list[SemanticMatch]:
             if raw_cat in {t.value for t in CacheVolatilityTier}
             else CacheVolatilityTier.SEMI_STATIC
         )
+        norm_q = str(payload.get("normalized_query", ""))
+        raw_q = str(payload.get("raw_query") or norm_q)
         matches.append(
             SemanticMatch(
                 entry_id=str(payload.get("entry_id") or pt.get("id")),
                 exact_key=str(exact_key),
                 scope=str(payload.get("scope", "")),
-                normalized_query=str(payload.get("normalized_query", "")),
-                raw_query=str(payload.get("normalized_query", "")),
-                score=float(pt.get("score", 0.0)),
+                normalized_query=norm_q,
+                raw_query=raw_q,
+                score=score,
                 category=category,
             )
         )
@@ -137,8 +152,7 @@ class QdrantSemanticStore:
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self._url = url.rstrip("/")
-        self._base_collection = collection.strip() or "polyweb_semantic_cache"
-        self._active_collection = self._base_collection
+        self._collection = collection.strip() or "polyweb_semantic_cache"
         self._api_key = api_key
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
@@ -154,7 +168,7 @@ class QdrantSemanticStore:
 
     @property
     def active_collection(self) -> str:
-        return self._active_collection
+        return self._collection
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -168,7 +182,7 @@ class QdrantSemanticStore:
                 "field_name": "scope",
                 "field_schema": {"type": "keyword", "is_tenant": True},
             },
-            {"field_name": "filter_hash", "field_schema": "keyword"},
+            {"field_name": "context_hash", "field_schema": "keyword"},
             {"field_name": "embedding_fingerprint", "field_schema": "keyword"},
             {"field_name": "category", "field_schema": "keyword"},
             {"field_name": "exact_key", "field_schema": "keyword"},
@@ -199,26 +213,21 @@ class QdrantSemanticStore:
         async with self._ready_lock:
             if self._ready_dims == dimensions:
                 return
-            target = self._base_collection
             info = await self._client.get(
-                f"{self._url}/collections/{target}", headers=self._headers()
+                f"{self._url}/collections/{self._collection}", headers=self._headers()
             )
             if info.status_code == 200:
                 existing_dims = _extract_dense_size(info.json())
                 if existing_dims is not None and existing_dims != dimensions:
-                    target = f"{self._base_collection}_d{dimensions}"
-                    sub_info = await self._client.get(
-                        f"{self._url}/collections/{target}", headers=self._headers()
+                    raise ValueError(
+                        f"Qdrant collection {self._collection!r} has {existing_dims}d vectors, "
+                        f"which does not match configured {dimensions}d; switch collection name "
+                        "or recreate the collection"
                     )
-                    if sub_info.status_code == 404:
-                        await self._ensure_collection(target, dimensions)
-                    elif sub_info.status_code != 200:
-                        sub_info.raise_for_status()
             elif info.status_code == 404:
-                await self._ensure_collection(target, dimensions)
+                await self._ensure_collection(self._collection, dimensions)
             else:
                 info.raise_for_status()
-            self._active_collection = target
             self._ready_dims = dimensions
 
     async def upsert_pointer(
@@ -226,35 +235,31 @@ class QdrantSemanticStore:
         pointer: SemanticPointer,
         *,
         dense_vector: Sequence[float],
-        sparse_indices: Sequence[int] | None = None,
-        sparse_values: Sequence[float] | None = None,
     ) -> None:
         if not dense_vector:
             return
-        await self.ensure_ready(dimensions=len(dense_vector))
-        vectors: dict[str, Any] = {"dense": [float(v) for v in dense_vector]}
-        if sparse_indices and sparse_values:
-            vectors["sparse"] = {
-                "indices": [int(i) for i in sparse_indices],
-                "values": [float(v) for v in sparse_values],
-            }
+        vec = [float(v) for v in dense_vector]
+        if not all(math.isfinite(v) for v in vec):
+            raise ValueError("dense vector contains non-finite values")
+        await self.ensure_ready(dimensions=len(vec))
         point = {
             "id": qdrant_point_id(pointer.exact_key),
-            "vector": vectors,
+            "vector": {"dense": vec},
             "payload": {
                 "entry_id": pointer.entry_id,
                 "exact_key": pointer.exact_key,
                 "scope": pointer.scope,
-                "filter_hash": pointer.filter_hash,
+                "context_hash": pointer.context_hash,
                 "embedding_fingerprint": pointer.embedding_fingerprint,
                 "normalized_query": pointer.normalized_query,
+                "raw_query": pointer.raw_query,
                 "category": pointer.category.value,
                 "pinned": pointer.pinned,
                 "expires_at": pointer.expires_at_epoch,
             },
         }
         resp = await self._client.put(
-            f"{self._url}/collections/{self._active_collection}/points?wait=false",
+            f"{self._url}/collections/{self._collection}/points?wait=false",
             json={"points": [point]},
             headers=self._headers(),
         )
@@ -264,62 +269,36 @@ class QdrantSemanticStore:
         self,
         *,
         scopes: Sequence[str],
-        filter_hash: str,
+        context_hash: str,
         embedding_fingerprint: str,
         dense_vector: Sequence[float],
         now_epoch: int,
         limit: int = 5,
         min_score: float = 0.80,
-        sparse_indices: Sequence[int] | None = None,
-        sparse_values: Sequence[float] | None = None,
-        hybrid: bool = False,
     ) -> list[SemanticMatch]:
         if not scopes or not dense_vector:
             return []
-        await self.ensure_ready(dimensions=len(dense_vector))
+        vec = [float(v) for v in dense_vector]
+        if not all(math.isfinite(v) for v in vec):
+            return []
+        await self.ensure_ready(dimensions=len(vec))
         flt = _qdrant_filter(
             scopes=scopes,
-            filter_hash=filter_hash,
+            context_hash=context_hash,
             embedding_fingerprint=embedding_fingerprint,
             now_epoch=now_epoch,
         )
-        dense_list = [float(v) for v in dense_vector]
-        if hybrid and sparse_indices and sparse_values:
-            body: dict[str, Any] = {
-                "prefetch": [
-                    {
-                        "query": dense_list,
-                        "using": "dense",
-                        "filter": flt,
-                        "limit": max(10, limit * 3),
-                        "params": {"hnsw_ef": _HNSW_EF_QUERY},
-                    },
-                    {
-                        "query": {
-                            "indices": [int(i) for i in sparse_indices],
-                            "values": [float(v) for v in sparse_values],
-                        },
-                        "using": "sparse",
-                        "filter": flt,
-                        "limit": max(10, limit * 3),
-                    },
-                ],
-                "query": {"fusion": "rrf"},
-                "limit": max(1, limit),
-                "with_payload": True,
-            }
-        else:
-            body = {
-                "query": dense_list,
-                "using": "dense",
-                "filter": flt,
-                "limit": max(1, limit),
-                "score_threshold": min_score,
-                "params": {"hnsw_ef": _HNSW_EF_QUERY},
-                "with_payload": True,
-            }
+        body = {
+            "query": vec,
+            "using": "dense",
+            "filter": flt,
+            "limit": max(1, limit),
+            "score_threshold": min_score,
+            "params": {"hnsw_ef": _HNSW_EF_QUERY},
+            "with_payload": True,
+        }
         resp = await self._client.post(
-            f"{self._url}/collections/{self._active_collection}/points/query",
+            f"{self._url}/collections/{self._collection}/points/query",
             json=body,
             headers=self._headers(),
         )
@@ -327,92 +306,49 @@ class QdrantSemanticStore:
         points = resp.json().get("result", {}).get("points", [])
         return _parse_matches(points)
 
-    async def update_pointer_metadata(
-        self,
-        *,
-        entry_id: str,
-        category: CacheVolatilityTier,
-        expires_at_epoch: int,
-        pinned: bool | None = None,
-    ) -> None:
-        if self._ready_dims is None:
-            return
-        payload: dict[str, Any] = {
-            "category": category.value,
-            "expires_at": expires_at_epoch,
-        }
-        if pinned is not None:
-            payload["pinned"] = pinned
-        resp = await self._client.post(
-            f"{self._url}/collections/{self._active_collection}/points/payload?wait=false",
-            json={"payload": payload, "points": [qdrant_point_id(entry_id)]},
-            headers=self._headers(),
-        )
-        if resp.status_code != 404:
+    async def delete_by_keys(self, entry_ids: Sequence[str]) -> int:
+        if not entry_ids:
+            return 0
+        total = 0
+        for chunk in _chunks(entry_ids):
+            point_ids = [qdrant_point_id(key) for key in chunk]
+            resp = await self._client.post(
+                f"{self._url}/collections/{self._collection}/points/delete?wait=false",
+                json={"points": point_ids},
+                headers=self._headers(),
+            )
+            if resp.status_code == 404:
+                return total
             resp.raise_for_status()
-
-    async def _post_delete(self, body: dict[str, Any], deleted_count: int) -> int:
-        resp = await self._client.post(
-            f"{self._url}/collections/{self._active_collection}/points/delete?wait=false",
-            json=body,
-            headers=self._headers(),
-        )
-        if resp.status_code == 404:
-            return 0
-        resp.raise_for_status()
-        return deleted_count
-
-    async def delete_pointers(
-        self,
-        *,
-        entry_ids: Sequence[str] | None = None,
-        scope_prefix: str | None = None,
-        category: CacheVolatilityTier | None = None,
-        expired_before_epoch: int | None = None,
-    ) -> int:
-        del scope_prefix
-        if entry_ids:
-            point_ids = [qdrant_point_id(key) for key in entry_ids]
-            return await self._post_delete({"points": point_ids}, len(point_ids))
-        must = _delete_filter_clauses(category, expired_before_epoch)
-        if not must:
-            return 0
-        return await self._post_delete({"filter": {"must": must}}, 1)
+            total += len(point_ids)
+        return total
 
     async def health_check(self) -> tuple[bool, str]:
         try:
             resp = await self._client.get(f"{self._url}/healthz", headers=self._headers())
             resp.raise_for_status()
             col = await self._client.get(
-                f"{self._url}/collections/{self._active_collection}", headers=self._headers()
+                f"{self._url}/collections/{self._collection}", headers=self._headers()
             )
             if col.status_code == 200:
                 pts = col.json().get("result", {}).get("points_count", 0)
                 dims = _extract_dense_size(col.json())
                 return (
                     True,
-                    f"Qdrant healthy (collection={self._active_collection}, "
-                    f"dims={dims}, points={pts})",
+                    f"Qdrant healthy (collection={self._collection}, dims={dims}, points={pts})",
                 )
-            return True, f"Qdrant healthy (collection={self._active_collection} not created yet)"
+            if col.status_code == 404:
+                return True, f"Qdrant healthy (collection={self._collection} not created yet)"
+            return (
+                False,
+                f"Qdrant collection check failed with HTTP {col.status_code}",
+            )
         except Exception as exc:
             return False, f"Qdrant probe failed: {type(exc).__name__}: {exc}"
 
     async def aclose(self) -> None:
         if self._owns_client:
             await self._client.aclose()
-
-
-def _delete_filter_clauses(
-    category: CacheVolatilityTier | None,
-    expired_before_epoch: int | None,
-) -> list[dict[str, Any]]:
-    must: list[dict[str, Any]] = []
-    if category is not None:
-        must.append({"key": "category", "match": {"value": category.value}})
-    if expired_before_epoch is not None:
-        must.append({"key": "expires_at", "range": {"lte": expired_before_epoch}})
-    return must
 
 
 __all__ = ["QdrantSemanticStore", "qdrant_point_id"]

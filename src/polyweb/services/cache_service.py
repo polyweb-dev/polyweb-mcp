@@ -193,17 +193,18 @@ class CacheService:
         entry_id: str,
         project_id: UUID | None,
         account_id: UUID,
+        policy: EffectiveCachePolicy | None = None,
     ) -> bool:
         """Delete one cached entry and its vector pointer, if any."""
 
-        removed = await self._bundle.metrics.delete_entry(
+        removed = await self._store.delete_entry(
             entry_id=entry_id,
             project_id=project_id,
             account_id=account_id,
         )
         if removed and self._semantic is not None:
             with suppress(Exception):
-                await self._semantic.delete_exact_keys([entry_id])
+                await self._semantic.delete_exact_keys([entry_id], policy=policy)
         return removed
 
     async def aclose(self) -> None:

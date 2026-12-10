@@ -12,11 +12,11 @@ from polyweb.models.cache import (
     ClassifierBackendKind,
     EmbeddingBackendKind,
     RerankBackendKind,
-    RerankProtocolKind,
 )
 from polyweb.models.cache_admin import CacheConnectionTestRequest, CacheTestTarget
 from polyweb.models.settings import SystemCacheDefaults
 from polyweb.services import cache_admin
+from polyweb.services.cache_semantic import vault_slot_name
 from polyweb.services.cache_service import CacheService
 
 
@@ -65,7 +65,7 @@ class _StubRerankProvider:
 async def test_probe_embedding_covers_none_missing_url_and_healthy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    saved = SystemCacheDefaults()
+    saved = SystemCacheDefaults(vault_revision=2, embedding_base_url="http://tei:8081")
     ok_none, det_none, cfg_none, msg_none = await cache_admin._probe_embedding(
         CacheConnectionTestRequest(target=CacheTestTarget.EMBEDDING),
         saved,
@@ -82,7 +82,7 @@ async def test_probe_embedding_covers_none_missing_url_and_healthy(
             embedding_backend=EmbeddingBackendKind.TEI,
             embedding_base_url=None,
         ),
-        saved,
+        SystemCacheDefaults(),
         _FakeSecretStore(),
     )
     assert ok_missing is False
@@ -106,7 +106,7 @@ async def test_probe_embedding_covers_none_missing_url_and_healthy(
             embedding_api_key=SecretStr(" inline-key "),
         ),
         saved,
-        _FakeSecretStore({cache_admin.VAULT_SLOT_EMBEDDING: "vault-key"}),
+        _FakeSecretStore({vault_slot_name("embedding", 2): "vault-key"}),
     )
     assert (ok_live, detected, dims, detail) == (True, 512, 512, "TEI healthy")
     assert captured["api_key"] == "inline-key"
@@ -114,10 +114,10 @@ async def test_probe_embedding_covers_none_missing_url_and_healthy(
 
 
 @pytest.mark.asyncio
-async def test_probe_rerank_covers_none_missing_url_and_healthy(
+async def test_probe_rerank_covers_none_missing_url_same_origin_and_override_isolation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    saved = SystemCacheDefaults()
+    saved = SystemCacheDefaults(vault_revision=3, rerank_base_url="http://rerank:8082")
     ok_none, msg_none = await cache_admin._probe_rerank(
         CacheConnectionTestRequest(target=CacheTestTarget.RERANK),
         saved,
@@ -128,11 +128,10 @@ async def test_probe_rerank_covers_none_missing_url_and_healthy(
     ok_missing, msg_missing = await cache_admin._probe_rerank(
         CacheConnectionTestRequest(
             target=CacheTestTarget.RERANK,
-            rerank_backend=RerankBackendKind.HTTP,
-            rerank_protocol=RerankProtocolKind.TEI,
+            rerank_backend=RerankBackendKind.TEI,
             rerank_base_url=None,
         ),
-        saved,
+        SystemCacheDefaults(),
         _FakeSecretStore(),
     )
     assert ok_missing is False and "base URL" in msg_missing
@@ -145,20 +144,35 @@ async def test_probe_rerank_covers_none_missing_url_and_healthy(
         return stub
 
     monkeypatch.setattr(cache_admin, "build_reranker_provider", _fake_build)
+    store = _FakeSecretStore({vault_slot_name("rerank", 3): "vault-rerank-key"})
+
+    # Same origin reuses stored vault key
     ok_live, detail = await cache_admin._probe_rerank(
         CacheConnectionTestRequest(
             target=CacheTestTarget.RERANK,
-            rerank_backend=RerankBackendKind.HTTP,
-            rerank_protocol=RerankProtocolKind.COHERE_V2,
-            rerank_base_url="http://rerank:8082",
+            rerank_backend=RerankBackendKind.COHERE_V2,
+            rerank_base_url="http://rerank:8082/v2",
             rerank_model="ms-marco",
         ),
         saved,
-        _FakeSecretStore({cache_admin.VAULT_SLOT_RERANK: "vault-rerank-key"}),
+        store,
     )
     assert (ok_live, detail) == (True, "TEI reranker healthy")
     assert captured["api_key"] == "vault-rerank-key"
     assert stub.closed is True
+
+    # Different origin MUST NOT receive stored vault key
+    captured.clear()
+    await cache_admin._probe_rerank(
+        CacheConnectionTestRequest(
+            target=CacheTestTarget.RERANK,
+            rerank_backend=RerankBackendKind.COHERE_V2,
+            rerank_base_url="http://other-host:8082/v2",
+        ),
+        saved,
+        store,
+    )
+    assert captured["api_key"] is None
 
 
 @pytest.mark.asyncio
@@ -183,6 +197,17 @@ async def test_probe_classifier_and_qdrant_missing_url() -> None:
         None,
     )
     assert ok_m is True and "SystemOne" in msg_m
+
+    ok_http_blank, msg_http_blank = await cache_admin._probe_classifier(
+        CacheConnectionTestRequest(
+            target=CacheTestTarget.CLASSIFIER,
+            classifier_backend=ClassifierBackendKind.SYSTEMONE_HTTP,
+            classifier_base_url=None,
+        ),
+        saved,
+        None,
+    )
+    assert ok_http_blank is False and "base URL" in msg_http_blank
 
     class _DummyCache:
         class bundle:

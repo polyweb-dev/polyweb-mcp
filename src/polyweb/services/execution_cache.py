@@ -29,11 +29,13 @@ from polyweb.models.contracts import (
 from polyweb.models.credentials import CredentialOperation
 from polyweb.models.execution_failures import ExecutionError
 from polyweb.models.observability import ExecutionAttribution
-from polyweb.models.projects import ProjectContext
+from polyweb.models.projects import ProjectContext, ProjectSettingsDocument
 from polyweb.persistence.cache.factory import open_sqlite_cache_bundle
+from polyweb.persistence.settings import SystemSettingsRepository
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services.cache_semantic import SemanticCacheEngine
 from polyweb.services.cache_service import CacheService
+from polyweb.services.settings import _system_document, resolve_cache_policy
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +66,18 @@ def build_execution_cache(
     except (OSError, sqlite3.Error, ValueError) as exc:
         logger.warning("cache.open.failed_open path=%s error=%s", cache_path, exc)
         return None
-    semantic = SemanticCacheEngine(bundle, secret_store=secret_store)
+
+    async def _load_system_policy() -> EffectiveCachePolicy:
+        async with repository.session() as session:
+            stored = await SystemSettingsRepository(session).get("projects")
+        system_doc, _ = _system_document(stored)
+        return resolve_cache_policy(system=system_doc, project=ProjectSettingsDocument())
+
+    semantic = SemanticCacheEngine(
+        bundle,
+        secret_store=secret_store,
+        policy_loader=_load_system_policy,
+    )
     return CacheService(bundle, repository=repository, semantic_engine=semantic)
 
 
@@ -212,27 +225,13 @@ async def run_cached_search(
     provider_key, plan = await _verified_plan(execution, request, UsageOperation.SEARCH, context)
     if provider_key is None:
         return await upstream(plan)
-
-    async def _upstream_with_rerank() -> SearchResponse:
-        resp = await upstream(plan)
-        if (
-            cache_policy.fanout_rerank_enabled
-            and (request.fanout or request.routing.mode is RoutingMode.FANOUT)
-            and isinstance(cache.semantic, SemanticCacheEngine)
-        ):
-            reranked = await cache.semantic.rerank_results(
-                request.query, resp.results, policy=cache_policy
-            )
-            return resp.model_copy(update={"results": reranked})
-        return resp
-
     return await cache.execute_search(
         request,
         policy=cache_policy,
         account_id=execution._account_id,
         attribution=attribution,
         provider_key=provider_key,
-        upstream=_upstream_with_rerank,
+        upstream=lambda: upstream(plan),
     )
 
 

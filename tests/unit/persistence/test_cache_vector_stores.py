@@ -1,19 +1,26 @@
-"""Unit tests for pluggable vector stores (SQLiteVectorStore, QdrantSemanticStore) & sparse BM25."""
+"""Unit tests for pluggable vector stores (SQLiteVectorStore and QdrantSemanticStore)."""
 
 from __future__ import annotations
 
 import json
 import math
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import pytest
 
-from polyweb.models.cache import CacheBackendKind, CacheVolatilityTier, SemanticPointer
+from polyweb.models.cache import (
+    CacheBackendKind,
+    CacheVolatilityTier,
+    ExactCacheEntry,
+    SemanticPointer,
+)
+from polyweb.persistence.cache.factory import open_sqlite_cache_bundle
 from polyweb.persistence.cache.qdrant_store import QdrantSemanticStore, qdrant_point_id
-from polyweb.persistence.cache.sparse_encoding import encode_sparse_terms
-from polyweb.persistence.cache.sqlite_vec_store import SQLiteVectorStore, quantize_int8
+from polyweb.persistence.cache.sqlite_vec_store import encode_normalized_f32
 
 
 def _unit_vec(a: float, b: float, c: float = 0.0, d: float = 0.0) -> list[float]:
@@ -21,115 +28,186 @@ def _unit_vec(a: float, b: float, c: float = 0.0, d: float = 0.0) -> list[float]
     return [a / norm, b / norm, c / norm, d / norm]
 
 
-def test_sparse_encoding_is_deterministic_and_filters_stopwords() -> None:
-    idx1, val1 = encode_sparse_terms("How does the Reciprocal Rank Fusion algorithm work?")
-    idx2, val2 = encode_sparse_terms("reciprocal rank fusion algorithm work how does")
-    assert idx1 == idx2
-    assert val1 == pytest.approx(val2)
-    assert len(idx1) >= 4
-    assert encode_sparse_terms("   ") == ([], [])
+def _make_exact(
+    *,
+    key: str,
+    scope: str,
+    query: str,
+    created_at: datetime,
+    expires_at: datetime,
+    context_hash: str = "ctx-1",
+    pinned: bool = False,
+) -> ExactCacheEntry:
+    return ExactCacheEntry(
+        cache_key=key,
+        scope=scope,
+        project_id=uuid4(),
+        account_id=uuid4(),
+        operation="search",
+        provider="exa",
+        normalized_query=query.lower(),
+        raw_query=query,
+        context_hash=context_hash,
+        cached_limit=5,
+        payload_json="{}",
+        payload_bytes=2,
+        category=CacheVolatilityTier.EVERGREEN,
+        pinned=pinned,
+        created_at=created_at,
+        expires_at=expires_at,
+        last_accessed_at=created_at,
+    )
 
 
 @pytest.mark.asyncio
-async def test_sqlite_vector_store_isolation_quantization_and_lifecycle(tmp_path: Path) -> None:
-    blob, scale = quantize_int8(_unit_vec(1.0, 0.0))
-    assert len(blob) == 4 and scale > 0
+async def test_sqlite_vector_store_f32_sumprod_isolation_version_guard_and_nan(
+    tmp_path: Path,
+) -> None:
+    blob = encode_normalized_f32(_unit_vec(1.0, 0.0))
+    assert len(blob) == 16  # 4 float32s
+    with pytest.raises(ValueError, match="non-finite"):
+        encode_normalized_f32([1.0, float("nan"), 0.0, 0.0])
 
-    store = SQLiteVectorStore(tmp_path / "vec-cache.db")
+    bundle = open_sqlite_cache_bundle(tmp_path / "vec-cache.db")
+    assert bundle.semantic is not None
+    vec_store = bundle.semantic
+    now = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
+    created_epoch = int(now.timestamp())
+    future_epoch = int((now + timedelta(hours=2)).timestamp())
     try:
-        assert store.backend_kind is CacheBackendKind.SQLITE
+        assert vec_store.backend_kind is CacheBackendKind.SQLITE
+
+        # Seed backing L1 entries so version-guarded upsert succeeds and preserves pinned.
+        await bundle.store.put_exact(
+            _make_exact(
+                key="k1",
+                scope="project:alpha",
+                query="Reciprocal Rank Fusion",
+                created_at=now,
+                expires_at=now + timedelta(hours=2),
+                pinned=True,
+            )
+        )
+        await bundle.store.put_exact(
+            _make_exact(
+                key="k2",
+                scope="project:beta",
+                query="Reciprocal Rank Fusion",
+                created_at=now,
+                expires_at=now + timedelta(hours=2),
+            )
+        )
+
         p1 = SemanticPointer(
             entry_id="k1",
             exact_key="k1",
             scope="project:alpha",
-            filter_hash="fh-1",
+            context_hash="ctx-1",
             embedding_fingerprint="fp-512",
             normalized_query="reciprocal rank fusion",
             raw_query="Reciprocal Rank Fusion",
             category=CacheVolatilityTier.EVERGREEN,
-            expires_at_epoch=2_000_000_000,
+            created_at_epoch=created_epoch,
+            expires_at_epoch=future_epoch,
         )
         p2 = SemanticPointer(
             entry_id="k2",
             exact_key="k2",
             scope="project:beta",
-            filter_hash="fh-1",
+            context_hash="ctx-1",
             embedding_fingerprint="fp-512",
             normalized_query="reciprocal rank fusion",
             raw_query="Reciprocal Rank Fusion",
             category=CacheVolatilityTier.EVERGREEN,
-            expires_at_epoch=2_000_000_000,
+            created_at_epoch=created_epoch,
+            expires_at_epoch=future_epoch,
         )
-        p_expired = SemanticPointer(
-            entry_id="k3",
-            exact_key="k3",
+        # Orphan pointer whose L1 key does not exist must be silently skipped (NoOrphanVector)!
+        p_orphan = SemanticPointer(
+            entry_id="k-purged",
+            exact_key="k-purged",
             scope="project:alpha",
-            filter_hash="fh-1",
+            context_hash="ctx-1",
             embedding_fingerprint="fp-512",
-            normalized_query="expired query",
-            raw_query="expired query",
-            category=CacheVolatilityTier.DYNAMIC,
-            expires_at_epoch=100,
+            normalized_query="purged query",
+            raw_query="purged query",
+            category=CacheVolatilityTier.EVERGREEN,
+            created_at_epoch=created_epoch,
+            expires_at_epoch=future_epoch,
         )
-        await store.upsert_pointer(p1, dense_vector=_unit_vec(0.95, 0.31))
-        await store.upsert_pointer(p2, dense_vector=_unit_vec(0.95, 0.31))
-        await store.upsert_pointer(p_expired, dense_vector=_unit_vec(0.95, 0.31))
+        await vec_store.upsert_pointer(p1, dense_vector=_unit_vec(0.95, 0.31))
+        await vec_store.upsert_pointer(p2, dense_vector=_unit_vec(0.95, 0.31))
+        await vec_store.upsert_pointer(p_orphan, dense_vector=_unit_vec(0.95, 0.31))
 
-        # Only project:alpha non-expired matches with matching fingerprint & filter_hash
-        hits = await store.query_similar(
+        # Only project:alpha matches with matching fingerprint & context_hash; orphan never stored.
+        hits = await vec_store.query_similar(
             scopes=("project:alpha",),
-            filter_hash="fh-1",
+            context_hash="ctx-1",
             embedding_fingerprint="fp-512",
             dense_vector=_unit_vec(0.96, 0.28),
-            now_epoch=1_000_000,
+            now_epoch=created_epoch + 10,
             min_score=0.90,
         )
         assert [h.exact_key for h in hits] == ["k1"]
         assert hits[0].score > 0.98
+        assert hits[0].raw_query == "Reciprocal Rank Fusion"
 
-        # Different embedding fingerprint is completely isolated
+        # Non-finite query vector never scores 1.0 (returns empty).
         assert (
-            await store.query_similar(
+            await vec_store.query_similar(
                 scopes=("project:alpha",),
-                filter_hash="fh-1",
+                context_hash="ctx-1",
+                embedding_fingerprint="fp-512",
+                dense_vector=[float("nan"), 0.0, 0.0, 0.0],
+                now_epoch=created_epoch + 10,
+                min_score=0.50,
+            )
+            == []
+        )
+
+        # Different context_hash and embedding_fingerprint are isolated.
+        assert (
+            await vec_store.query_similar(
+                scopes=("project:alpha",),
+                context_hash="ctx-other",
+                embedding_fingerprint="fp-512",
+                dense_vector=_unit_vec(0.96, 0.28),
+                now_epoch=created_epoch + 10,
+                min_score=0.80,
+            )
+            == []
+        )
+        assert (
+            await vec_store.query_similar(
+                scopes=("project:alpha",),
+                context_hash="ctx-1",
                 embedding_fingerprint="fp-other",
                 dense_vector=_unit_vec(0.96, 0.28),
-                now_epoch=1_000_000,
+                now_epoch=created_epoch + 10,
                 min_score=0.80,
             )
             == []
         )
 
-        # Metadata update & delete
-        await store.update_pointer_metadata(
-            entry_id="k1",
-            category=CacheVolatilityTier.DYNAMIC,
-            expires_at_epoch=1_500_000,
-            pinned=True,
-        )
-        ok, detail = await store.health_check()
-        assert ok is True and "3 pointers" in detail
+        ok, detail = await vec_store.health_check()
+        assert ok is True and "2 pointers" in detail
 
-        removed = await store.delete_pointers(entry_ids=["k1"])
+        # Chunked delete handles > 400 keys cleanly.
+        bulk_keys = ["k1"] + [f"nonexistent-{i}" for i in range(450)]
+        removed = await vec_store.delete_by_keys(bulk_keys)
         assert removed == 1
-        removed_exp = await store.delete_pointers(expired_before_epoch=500)
-        assert removed_exp == 1
     finally:
-        await store.aclose()
+        await bundle.aclose()
 
 
 @pytest.mark.asyncio
-async def test_qdrant_semantic_store_pointers_only_indexes_and_dimension_isolation() -> None:
-    collections: dict[str, dict[str, Any]] = {
-        # Pre-existing collection with 384d to test automatic _d512 namespace isolation!
-        "polyweb_semantic_cache": {
-            "config": {"params": {"vectors": {"dense": {"size": 384}}}},
-            "points_count": 10,
-        }
-    }
+async def test_qdrant_semantic_store_clamps_scores_rejects_dim_mismatch_and_chunks_deletes() -> (
+    None
+):
+    collections: dict[str, dict[str, Any]] = {}
     created_indexes: list[tuple[str, str]] = []
     upserted_points: list[dict[str, Any]] = []
-    query_bodies: list[dict[str, Any]] = []
+    delete_batches: list[list[str]] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
         path = req.url.path
@@ -155,8 +233,6 @@ async def test_qdrant_semantic_store_pointers_only_indexes_and_dimension_isolati
             collections[col] = {"config": {"params": body}, "points_count": 0}
             return httpx.Response(200, json={"result": True})
         if req.method == "POST" and path.endswith("/points/query"):
-            body = json.loads(req.content)
-            query_bodies.append(body)
             return httpx.Response(
                 200,
                 json={
@@ -164,12 +240,14 @@ async def test_qdrant_semantic_store_pointers_only_indexes_and_dimension_isolati
                         "points": [
                             {
                                 "id": qdrant_point_id("exact-1"),
-                                "score": 0.97,
+                                # Float32 cosine overshoot > 1.0 must clamp cleanly to 1.0!
+                                "score": 1.0000004,
                                 "payload": {
                                     "entry_id": "exact-1",
                                     "exact_key": "exact-1",
                                     "scope": "account:1",
                                     "normalized_query": "reciprocal rank fusion",
+                                    "raw_query": "Reciprocal Rank Fusion",
                                     "category": "evergreen",
                                 },
                             }
@@ -177,9 +255,9 @@ async def test_qdrant_semantic_store_pointers_only_indexes_and_dimension_isolati
                     }
                 },
             )
-        if req.method == "POST" and (
-            path.endswith("/points/payload") or path.endswith("/points/delete")
-        ):
+        if req.method == "POST" and path.endswith("/points/delete"):
+            body = json.loads(req.content)
+            delete_batches.append(body["points"])
             return httpx.Response(200, json={"result": {"status": "acknowledged"}})
         return httpx.Response(404)
 
@@ -195,7 +273,7 @@ async def test_qdrant_semantic_store_pointers_only_indexes_and_dimension_isolati
             entry_id="exact-1",
             exact_key="exact-1",
             scope="account:1",
-            filter_hash="fh-1",
+            context_hash="ctx-1",
             embedding_fingerprint="fp-512",
             normalized_query="reciprocal rank fusion",
             raw_query="Reciprocal Rank Fusion",
@@ -203,75 +281,71 @@ async def test_qdrant_semantic_store_pointers_only_indexes_and_dimension_isolati
             expires_at_epoch=2_000_000_000,
         )
         vec_4d = _unit_vec(1.0, 0.0)
-        idx, vals = encode_sparse_terms("reciprocal rank fusion")
-        await store.upsert_pointer(ptr, dense_vector=vec_4d, sparse_indices=idx, sparse_values=vals)
+        await store.upsert_pointer(ptr, dense_vector=vec_4d)
 
-        # Switched transparently to polyweb_semantic_cache_d4 because existing was 384d!
-        assert store.active_collection == "polyweb_semantic_cache_d4"
-        assert ("polyweb_semantic_cache_d4", "scope") in created_indexes
-        assert ("polyweb_semantic_cache_d4", "embedding_fingerprint") in created_indexes
+        assert store.active_collection == "polyweb_semantic_cache"
+        assert ("polyweb_semantic_cache", "scope") in created_indexes
+        assert ("polyweb_semantic_cache", "context_hash") in created_indexes
+        assert ("polyweb_semantic_cache", "embedding_fingerprint") in created_indexes
 
-        # Verify pointers-only payload (no raw snippets or response blobs!)
+        # Pointers-only payload (no raw snippets, no dead sparse vectors)
         assert len(upserted_points) == 1
-        payload_keys = set(upserted_points[0]["payload"])
-        assert "payload_json" not in payload_keys
-        assert "snippets" not in payload_keys
-        assert "sparse" in upserted_points[0]["vector"]
+        assert "payload_json" not in upserted_points[0]["payload"]
+        assert "sparse" not in upserted_points[0]["vector"]
+        assert upserted_points[0]["payload"]["context_hash"] == "ctx-1"
+        assert upserted_points[0]["payload"]["raw_query"] == "Reciprocal Rank Fusion"
 
-        # Dense query
+        # Cosine overshoot 1.0000004 clamped to 1.0 without validation error.
         matches = await store.query_similar(
             scopes=("account:1",),
-            filter_hash="fh-1",
+            context_hash="ctx-1",
             embedding_fingerprint="fp-512",
             dense_vector=vec_4d,
             now_epoch=100,
             min_score=0.85,
-            hybrid=False,
         )
-        assert len(matches) == 1 and matches[0].exact_key == "exact-1"
+        assert len(matches) == 1
+        assert matches[0].exact_key == "exact-1"
+        assert matches[0].score == 1.0
+        assert matches[0].raw_query == "Reciprocal Rank Fusion"
 
-        # Hybrid RRF query
-        hybrid_matches = await store.query_similar(
-            scopes=("account:1",),
-            filter_hash="fh-1",
-            embedding_fingerprint="fp-512",
-            dense_vector=vec_4d,
-            now_epoch=100,
-            sparse_indices=idx,
-            sparse_values=vals,
-            hybrid=True,
+        # Dimension mismatch raises clear ValueError instead of silently forking collection.
+        mismatch_store = QdrantSemanticStore(
+            url="http://qdrant.local:6333",
+            collection="polyweb_semantic_cache",
+            client=client,
         )
-        assert len(hybrid_matches) == 1
-        assert query_bodies[-1]["query"] == {"fusion": "rrf"}
+        with pytest.raises(ValueError, match="does not match configured"):
+            await mismatch_store.ensure_ready(dimensions=384)
 
-        await store.update_pointer_metadata(
-            entry_id="exact-1",
-            category=CacheVolatilityTier.SEMI_STATIC,
-            expires_at_epoch=2_500_000_000,
-            pinned=True,
-        )
-        assert await store.delete_pointers(entry_ids=["exact-1"]) == 1
-        assert (
-            await store.delete_pointers(
-                category=CacheVolatilityTier.DYNAMIC,
-                expired_before_epoch=12345,
-            )
-            == 1
-        )
-        assert await store.delete_pointers() == 0
+        # Chunked delete_by_keys splits > 400 IDs into multiple requests.
+        assert await store.delete_by_keys([f"k-{i}" for i in range(450)]) == 450
+        assert len(delete_batches) == 2
+        assert len(delete_batches[0]) == 400 and len(delete_batches[1]) == 50
+
         ok, detail = await store.health_check()
         assert ok is True and "Qdrant healthy" in detail
 
 
 @pytest.mark.asyncio
-async def test_qdrant_delete_pointers_returns_zero_on_missing_collection() -> None:
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda _req: httpx.Response(404))
-    ) as client:
-        store = QdrantSemanticStore(
-            url="http://qdrant.local:6333",
-            collection="missing_col",
-            client=client,
-        )
-        assert await store.delete_pointers(entry_ids=["e1"]) == 0
-        assert await store.delete_pointers(category=CacheVolatilityTier.EVERGREEN) == 0
+async def test_qdrant_health_check_fails_on_401_403_500_and_passes_on_404() -> None:
+    for status_code, expect_ok in ((404, True), (401, False), (403, False), (500, False)):
+
+        def handler(req: httpx.Request, code: int = status_code) -> httpx.Response:
+            if req.url.path == "/healthz":
+                return httpx.Response(200, text="ok")
+            return httpx.Response(code)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            store = QdrantSemanticStore(
+                url="http://qdrant.local:6333",
+                collection="polyweb_semantic_cache",
+                client=client,
+            )
+            ok, _detail = await store.health_check()
+            assert ok is expect_ok, f"expected ok={expect_ok} for HTTP {status_code}"
+            if status_code == 404:
+                assert await store.delete_by_keys(["e1"]) == 0
+            else:
+                with pytest.raises(httpx.HTTPStatusError):
+                    await store.delete_by_keys(["e1"])

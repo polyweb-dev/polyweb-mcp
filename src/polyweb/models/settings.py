@@ -31,6 +31,7 @@ from polyweb.models.cache import (
     EffectiveCachePolicy,
     EmbeddingBackendKind,
     RerankBackendKind,
+    validate_cache_endpoint_url,
 )
 from polyweb.models.contracts import ContractModel, FallbackPolicy
 from polyweb.models.projects import (
@@ -561,6 +562,17 @@ class SystemCacheDefaults(ContractModel):
     max_cache_bytes: int = Field(default=536_870_912, ge=1_048_576, le=107_374_182_400)
     max_entries: int = Field(default=50_000, ge=100, le=10_000_000)
     cleanup_interval_seconds: int = Field(default=300, ge=10, le=86400)
+
+    @field_validator(
+        "qdrant_url",
+        "embedding_base_url",
+        "rerank_base_url",
+        "classifier_base_url",
+        mode="after",
+    )
+    @classmethod
+    def _validate_endpoint_urls(cls, value: str | None) -> str | None:
+        return validate_cache_endpoint_url(value)
 
 
 class SystemTraceDefaults(ContractModel):

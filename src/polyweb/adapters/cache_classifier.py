@@ -8,9 +8,10 @@ targeted categorical cleanup and TTL governance.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Protocol, runtime_checkable
 
 import httpx
@@ -42,8 +43,7 @@ _SYSTEMONE_RULES: Final[
         CacheVolatilityTier.REALTIME,
         0.96,
         re.compile(
-            r"\b(?:weather\s+(?:in|for|today|tomorrow)|temperature\s+in|"
-            r"forecast\s+(?:in|for|today)|air\s+quality\s+index)\b",
+            r"\b(?:weather|temperature|forecast|air\s+quality\s+index|current\s+time)\b",
             re.IGNORECASE,
         ),
         "Meteorological conditions are highly time-sensitive",
@@ -106,17 +106,49 @@ _SYSTEMONE_RULES: Final[
     ),
 )
 
+_NEWS_DOMAINS: Final[frozenset[str]] = frozenset(
+    {
+        "reuters.com",
+        "apnews.com",
+        "bloomberg.com",
+        "cnbc.com",
+        "bbc.com",
+        "cnn.com",
+        "theverge.com",
+        "techcrunch.com",
+        "wsj.com",
+        "ft.com",
+    }
+)
 _REALTIME_CAP_SECONDS: Final[int] = 120
 
 
+def _as_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
 def _ttl_for_tier(tier: CacheVolatilityTier, policy: EffectiveCachePolicy) -> int:
+    base = max(0, policy.cache_ttl_seconds)
     if tier is CacheVolatilityTier.REALTIME:
-        return min(policy.cache_ttl_seconds, _REALTIME_CAP_SECONDS)
+        return min(base, _REALTIME_CAP_SECONDS)
     if tier is CacheVolatilityTier.DYNAMIC:
-        return policy.cache_ttl_dynamic_seconds
+        return min(base, policy.cache_ttl_dynamic_seconds)
     if tier is CacheVolatilityTier.EVERGREEN:
-        return policy.cache_ttl_evergreen_seconds
-    return policy.cache_ttl_semi_static_seconds
+        return 0 if base <= 0 else max(base, policy.cache_ttl_evergreen_seconds)
+    return base
+
+
+def _has_dynamic_result_signals(
+    published_dates: Sequence[datetime],
+    result_domains: Sequence[str],
+    *,
+    now: datetime | None = None,
+) -> bool:
+    ref = _as_utc(now) if now is not None else datetime.now(UTC)
+    recent_cutoff = ref - timedelta(days=3)
+    recent_hits = sum(1 for dt in published_dates if _as_utc(dt) >= recent_cutoff)
+    news_hits = sum(1 for dom in result_domains if dom.lower() in _NEWS_DOMAINS)
+    return recent_hits >= 2 or news_hits >= 2
 
 
 def classify_systemone_mock(
@@ -124,6 +156,9 @@ def classify_systemone_mock(
     *,
     policy: EffectiveCachePolicy,
     tight_recency: bool = False,
+    published_dates: Sequence[datetime] = (),
+    result_domains: Sequence[str] = (),
+    now: datetime | None = None,
 ) -> ClassificationResult:
     """Deterministic SystemOne mock classifier suitable for CPU-only VPS deployments."""
 
@@ -133,32 +168,53 @@ def classify_systemone_mock(
             category=CacheVolatilityTier.REALTIME,
             sub_category="recency_filter",
             recommended_ttl_seconds=ttl,
-            stale_after_seconds=ttl,
             confidence=0.98,
             source=ClassifierBackendKind.SYSTEMONE_MOCK,
             reason="Explicit tight recency/news filter clamps persistence to realtime",
+            cacheable=ttl > 0,
         )
+    dynamic_signals = _has_dynamic_result_signals(published_dates, result_domains, now=now)
     for sub_cat, tier, confidence, pattern, reason in _SYSTEMONE_RULES:
-        if pattern.search(query):
-            ttl = _ttl_for_tier(tier, policy)
-            return ClassificationResult(
-                category=tier,
-                sub_category=sub_cat,
-                recommended_ttl_seconds=ttl,
-                stale_after_seconds=max(0, int(ttl * 0.75)),
-                confidence=confidence,
-                source=ClassifierBackendKind.SYSTEMONE_MOCK,
-                reason=reason,
-            )
+        if not pattern.search(query):
+            continue
+        # Never extend a result-verified dynamic breaking-news query to semi_static/evergreen.
+        if dynamic_signals and tier in (
+            CacheVolatilityTier.SEMI_STATIC,
+            CacheVolatilityTier.EVERGREEN,
+        ):
+            tier = CacheVolatilityTier.DYNAMIC
+            sub_cat = "news_or_recent_results"
+            reason = "Recent publication dates or news sources clamp persistence to dynamic"
+        ttl = _ttl_for_tier(tier, policy)
+        return ClassificationResult(
+            category=tier,
+            sub_category=sub_cat,
+            recommended_ttl_seconds=ttl,
+            confidence=confidence,
+            source=ClassifierBackendKind.SYSTEMONE_MOCK,
+            reason=reason,
+            cacheable=ttl > 0,
+        )
+    if dynamic_signals:
+        ttl = _ttl_for_tier(CacheVolatilityTier.DYNAMIC, policy)
+        return ClassificationResult(
+            category=CacheVolatilityTier.DYNAMIC,
+            sub_category="news_or_recent_results",
+            recommended_ttl_seconds=ttl,
+            confidence=0.84,
+            source=ClassifierBackendKind.SYSTEMONE_MOCK,
+            reason="Recent publication dates or news sources clamp persistence to dynamic",
+            cacheable=ttl > 0,
+        )
     ttl = _ttl_for_tier(CacheVolatilityTier.SEMI_STATIC, policy)
     return ClassificationResult(
         category=CacheVolatilityTier.SEMI_STATIC,
         sub_category="general_knowledge",
         recommended_ttl_seconds=ttl,
-        stale_after_seconds=max(0, int(ttl * 0.75)),
         confidence=0.72,
         source=ClassifierBackendKind.SYSTEMONE_MOCK,
         reason="Default semi-static persistence for general informational query",
+        cacheable=ttl > 0,
     )
 
 
@@ -193,8 +249,13 @@ class SystemOneMockClassifier:
         published_dates: Sequence[datetime] = (),
         result_domains: Sequence[str] = (),
     ) -> ClassificationResult:
-        del published_dates, result_domains
-        return classify_systemone_mock(query, policy=policy, tight_recency=tight_recency)
+        return classify_systemone_mock(
+            query,
+            policy=policy,
+            tight_recency=tight_recency,
+            published_dates=published_dates,
+            result_domains=result_domains,
+        )
 
     async def probe(self) -> tuple[bool, str]:
         sample = classify_systemone_mock(
@@ -210,7 +271,7 @@ class SystemOneMockClassifier:
 
 
 class SystemOneHttpClassifier:
-    """External HTTP SystemOne endpoint client with fail-open fallback to SystemOne mock."""
+    """External HTTP SystemOne endpoint client with strict policy clamping."""
 
     def __init__(
         self,
@@ -262,26 +323,29 @@ class SystemOneHttpClassifier:
         resp = await self._client.post(self._endpoint(), json=payload, headers=self._headers())
         resp.raise_for_status()
         body = resp.json()
-        raw_cat = str(body.get("category", CacheVolatilityTier.SEMI_STATIC.value)).lower()
+        raw_cat = str(body.get("category", "")).strip().lower()
+        # Fail closed to DYNAMIC on unknown categories instead of long semi-static TTLs.
         tier = (
             CacheVolatilityTier(raw_cat)
             if raw_cat in {t.value for t in CacheVolatilityTier}
-            else CacheVolatilityTier.SEMI_STATIC
+            else CacheVolatilityTier.DYNAMIC
         )
-        default_ttl = _ttl_for_tier(tier, policy)
-        ttl = int(body.get("recommended_ttl_seconds", default_ttl))
-        if tier is CacheVolatilityTier.REALTIME:
-            ttl = min(ttl, _REALTIME_CAP_SECONDS)
-        stale = int(body.get("stale_after_seconds", max(0, int(ttl * 0.75))))
+        cacheable = bool(body.get("cacheable", True))
+        tier_cap = _ttl_for_tier(tier, policy)
+        raw_ttl = body.get("recommended_ttl_seconds")
+        ttl = min(max(0, int(raw_ttl)), tier_cap) if isinstance(raw_ttl, (int, float)) else tier_cap
+        if not cacheable:
+            ttl = 0
+        raw_conf = float(body.get("confidence", 0.85))
+        conf = raw_conf if math.isfinite(raw_conf) else 0.0
         return ClassificationResult(
             category=tier,
             sub_category=str(body.get("sub_category", "systemone")),
-            recommended_ttl_seconds=max(0, ttl),
-            stale_after_seconds=max(0, stale),
-            confidence=min(1.0, max(0.0, float(body.get("confidence", 0.85)))),
+            recommended_ttl_seconds=ttl,
+            confidence=min(1.0, max(0.0, conf)),
             source=ClassifierBackendKind.SYSTEMONE_HTTP,
             reason=str(body.get("reason", "Classified by SystemOne HTTP endpoint")),
-            cacheable=bool(body.get("cacheable", True)),
+            cacheable=cacheable and ttl > 0,
         )
 
     async def probe(self) -> tuple[bool, str]:
@@ -307,14 +371,14 @@ def build_query_classifier(
     timeout_seconds: float = 3.0,
     client: httpx.AsyncClient | None = None,
 ) -> QueryClassifier | None:
-    """Build the configured query classifier, or ``None`` for built-in heuristic mode."""
+    """Build the configured query classifier, or ``None`` if disabled/unconfigured."""
 
     if backend is ClassifierBackendKind.HEURISTIC:
         return None
     if backend is ClassifierBackendKind.SYSTEMONE_MOCK:
         return SystemOneMockClassifier()
     if not base_url:
-        return SystemOneMockClassifier()
+        return None
     return SystemOneHttpClassifier(
         base_url=base_url,
         model=model,
