@@ -37,9 +37,11 @@ from polyweb.models.provider_options import (
     ParallelFetchPolicy,
     SearchProviderOptions,
     TinyfishFetchOptions,
+    TinyfishSearchOptions,
     YouExtractionOptions,
     YouSearchOptions,
 )
+from polyweb.models.tavily import TavilySearchParams
 from polyweb.services.cache_policy import (
     classify_query_heuristic,
     document_fetch_key,
@@ -319,6 +321,46 @@ def test_volatility_classification_clamps_realtime_and_disables_semantic() -> No
 )
 def test_stage2_lexical_and_entity_guard(q1: str, q2: str, expected: bool) -> None:
     assert passes_lexical_entity_guard(q1, q2) is expected
+
+
+def test_tight_recency_filters_clamp_to_realtime_across_providers() -> None:
+    policy = EffectiveCachePolicy(cache_enabled=True, cache_ttl_seconds=600)
+    acct, proj = uuid4(), uuid4()
+    tight_requests = [
+        SearchRequest(
+            query="python release",
+            provider_options=SearchProviderOptions(brave=BraveSearchOptions(freshness="pd")),
+        ),
+        SearchRequest(
+            query="python release",
+            provider_options=SearchProviderOptions(exa=ExaSearchOptions(category="news")),
+        ),
+        SearchRequest(
+            query="python release",
+            provider_options=SearchProviderOptions(
+                firecrawl=FirecrawlSearchOptions(sources=["news"])
+            ),
+        ),
+        SearchRequest(
+            query="python release",
+            provider_options=SearchProviderOptions(
+                tinyfish=TinyfishSearchOptions(recency_minutes=60)
+            ),
+        ),
+        SearchRequest(
+            query="python release",
+            provider_options=SearchProviderOptions(tavily=TavilySearchParams(topic="news")),
+        ),
+        SearchRequest(
+            query="python release",
+            provider_options=SearchProviderOptions(you=YouSearchOptions(freshness="day")),
+        ),
+    ]
+    for req in tight_requests:
+        dec = evaluate_search_policy(req, policy=policy, account_id=acct, project_id=proj)
+        assert dec.category is CacheVolatilityTier.REALTIME
+        assert dec.effective_ttl_seconds == 120
+        assert dec.allow_semantic is False
 
 
 def test_quality_gate_slicing_and_per_item_provenance_stamping() -> None:

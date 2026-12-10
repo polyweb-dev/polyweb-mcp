@@ -8,7 +8,13 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
-from polyweb.models.cache import CacheHitTier, CacheScope, EffectiveCachePolicy
+from polyweb.models.cache import (
+    CacheHitTier,
+    CachePolicyDecision,
+    CacheScope,
+    DocumentCacheEntry,
+    EffectiveCachePolicy,
+)
 from polyweb.models.contracts import (
     FetchedDocument,
     FetchRequest,
@@ -228,3 +234,61 @@ async def test_cache_service_fails_open_when_store_errors(tmp_path: Path) -> Non
         assert resp.results
     finally:
         await svc.aclose()
+
+
+async def test_document_satisfies_request_checks_max_chars_max_age_and_etag(
+    tmp_path: Path,
+) -> None:
+    from polyweb.models.provider_options import FetchProviderOptions, TinyfishFetchOptions
+    from polyweb.services.cache_service import _document_satisfies_request
+
+    del tmp_path
+    now = datetime(2026, 12, 10, 12, 5, 0, tzinfo=UTC)
+    created = now - timedelta(seconds=120)
+    entry = DocumentCacheEntry(
+        cache_key="doc-1",
+        scope="proj:1",
+        project_id=uuid4(),
+        account_id=uuid4(),
+        canonical_url="https://example.com/doc",
+        extraction_profile_hash="h",
+        provider="exa",
+        max_chars=500,
+        payload_json="{}",
+        payload_bytes=2,
+        etag='"v1"',
+        created_at=created,
+        expires_at=now + timedelta(seconds=600),
+        last_accessed_at=created,
+    )
+    decision = CachePolicyDecision(allow_read=True, allow_write=True)
+    # Needs more chars than cached -> miss
+    assert (
+        _document_satisfies_request(
+            entry, FetchRequest(url="https://example.com/doc", max_chars=1000), decision, now
+        )
+        is False
+    )
+    # Caller max_age exceeded -> miss
+    stale_decision = CachePolicyDecision(
+        allow_read=True, allow_write=True, caller_max_age_seconds=60
+    )
+    assert (
+        _document_satisfies_request(
+            entry, FetchRequest(url="https://example.com/doc", max_chars=200), stale_decision, now
+        )
+        is False
+    )
+    # ETag mismatch -> miss; ETag match -> hit
+    mismatch_req = FetchRequest(
+        url="https://example.com/doc",
+        max_chars=200,
+        provider_options=FetchProviderOptions(tinyfish=TinyfishFetchOptions(if_none_match='"v2"')),
+    )
+    match_req = FetchRequest(
+        url="https://example.com/doc",
+        max_chars=200,
+        provider_options=FetchProviderOptions(tinyfish=TinyfishFetchOptions(if_none_match='"v1"')),
+    )
+    assert _document_satisfies_request(entry, mismatch_req, decision, now) is False
+    assert _document_satisfies_request(entry, match_req, decision, now) is True

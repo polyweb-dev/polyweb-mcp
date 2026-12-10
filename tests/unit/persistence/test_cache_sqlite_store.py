@@ -211,6 +211,47 @@ async def test_sqlite_cache_categorical_purge_pinning_eviction_and_metrics(tmp_p
         assert purged_cnt == 1
         assert await store.get_exact_by_key(cache_key="pinned-evergreen", now=now) is not None
 
+        # Pin/unpin, entry listing filters, and single-entry delete
+        assert (
+            await store.set_entry_pinned(
+                entry_id="pinned-evergreen", project_id=proj, account_id=acct, pinned=False
+            )
+            is True
+        )
+        assert (
+            await store.set_entry_pinned(
+                entry_id="pinned-evergreen", project_id=proj, account_id=acct, pinned=True
+            )
+            is True
+        )
+        all_entries = await store.list_entries(
+            project_id=proj,
+            account_id=acct,
+            category=CacheVolatilityTier.EVERGREEN,
+            kind=None,
+            pinned_only=True,
+            limit=10,
+            now=now,
+        )
+        assert len(all_entries) == 1
+        assert all_entries[0].entry_id == "pinned-evergreen"
+        assert (
+            await store.list_entries(
+                project_id=proj,
+                account_id=acct,
+                category=None,
+                kind="unknown",
+                pinned_only=False,
+                limit=10,
+                now=now,
+            )
+            == []
+        )
+        assert (
+            await store.delete_entry(entry_id="missing-key", project_id=proj, account_id=acct)
+            is False
+        )
+
         # Record events and read metrics snapshot
         await store.record_event(
             CacheEventRecord(

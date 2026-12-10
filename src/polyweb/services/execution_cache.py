@@ -57,36 +57,43 @@ def build_execution_cache(repository: SQLiteRepository | None) -> CacheService |
     return CacheService(bundle, repository=repository)
 
 
-async def _verified_provider_key(
+async def _verified_plan(
     execution: Any,
     request: SearchRequest | FetchRequest,
     operation: UsageOperation,
     context: ProjectContext,
-) -> str:
-    """Verify live project authorization + usable bindings and return provider scope key."""
+) -> tuple[str | None, Any]:
+    """Verify live authorization + usable, enabled bindings once and return ``(key, plan)``.
 
+    Returns ``(None, plan)`` when no bound provider currently allows ``operation``
+    so the caller falls straight through to ``ExecutionService``'s canonical error
+    path. Returning ``plan`` avoids repeating the route-plan / health read on a
+    cache miss.
+    """
+
+    is_fanout = isinstance(request, SearchRequest) and (
+        request.fanout or request.routing.mode is RoutingMode.FANOUT
+    )
     if execution._can_fast_read_plan():
-        _policy, _ctx, _cap, candidates = await execution._ranked_candidates_fast(
-            context, request, operation
+        plan = await execution._ranked_candidates_fast(
+            context, request, operation, prefetch_all=is_fanout
         )
+        candidates = plan[3]
     else:
         from polyweb.services.provider_runtime import routing_policy
 
         policy = await routing_policy(execution._repository)
-        _ctx, _cap, candidates = await execution._ranked_candidates(
+        live, cap, candidates = await execution._ranked_candidates(
             context, request, operation, policy
         )
-    if not candidates:
-        from polyweb.services.execution_legs import _no_candidates_error
-
-        raise _no_candidates_error(request)
-    is_fanout = isinstance(request, SearchRequest) and (
-        request.fanout or request.routing.mode is RoutingMode.FANOUT
-    )
+        plan = (policy, live, cap, candidates)
+    eligible = [candidate for candidate in candidates if candidate.config.allows(operation)]
+    if not eligible:
+        return None, plan
     if is_fanout:
-        providers = ",".join(sorted({candidate.provider for candidate in candidates}))
-        return f"fanout:{providers}"
-    return str(candidates[0].provider)
+        providers = ",".join(sorted({candidate.provider for candidate in eligible}))
+        return f"fanout:{providers}", plan
+    return str(eligible[0].provider), plan
 
 
 async def run_cached_search(
@@ -97,18 +104,20 @@ async def run_cached_search(
     attribution: ExecutionAttribution,
     context: ProjectContext,
     cache_policy: EffectiveCachePolicy,
-    upstream: Callable[[], Awaitable[SearchResponse]],
+    upstream: Callable[[Any], Awaitable[SearchResponse]],
 ) -> SearchResponse:
     """Execute one search through L1/L2 cache after verifying live project bindings."""
 
-    provider_key = await _verified_provider_key(execution, request, UsageOperation.SEARCH, context)
+    provider_key, plan = await _verified_plan(execution, request, UsageOperation.SEARCH, context)
+    if provider_key is None:
+        return await upstream(plan)
     return await cache.execute_search(
         request,
         policy=cache_policy,
         account_id=execution._account_id,
         attribution=attribution,
         provider_key=provider_key,
-        upstream=upstream,
+        upstream=lambda: upstream(plan),
     )
 
 
@@ -120,18 +129,20 @@ async def run_cached_fetch(
     attribution: ExecutionAttribution,
     context: ProjectContext,
     cache_policy: EffectiveCachePolicy,
-    upstream: Callable[[], Awaitable[FetchResponse]],
+    upstream: Callable[[Any], Awaitable[FetchResponse]],
 ) -> FetchResponse:
     """Execute one fetch through L3 URL cache after verifying live project bindings."""
 
-    provider_key = await _verified_provider_key(execution, request, UsageOperation.FETCH, context)
+    provider_key, plan = await _verified_plan(execution, request, UsageOperation.FETCH, context)
+    if provider_key is None:
+        return await upstream(plan)
     return await cache.execute_fetch(
         request,
         policy=cache_policy,
         account_id=execution._account_id,
         attribution=attribution,
         provider_key=provider_key,
-        upstream=upstream,
+        upstream=lambda: upstream(plan),
     )
 
 

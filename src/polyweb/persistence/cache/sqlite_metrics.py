@@ -375,6 +375,30 @@ def collect_metrics_sync(
     )
 
 
+def _entry_select_parts(
+    pred: str, params: list[Any], kind: str | None
+) -> tuple[list[str], list[Any]]:
+    tables = (
+        ("search", "exact_search_cache", "raw_query"),
+        ("fetch", "document_fetch_cache", "canonical_url"),
+    )
+    queries: list[str] = []
+    q_params: list[Any] = []
+    for item_kind, table, label_col in tables:
+        if kind not in (None, item_kind):
+            continue
+        queries.append(
+            f"""
+            SELECT cache_key AS entry_id, '{item_kind}' AS kind, scope, provider,
+                   {label_col} AS label, category, sub_category, pinned, hit_count,
+                   payload_bytes, created_at, expires_at, last_accessed_at
+            FROM {table} WHERE {pred}
+            """
+        )
+        q_params.extend(params)
+    return queries, q_params
+
+
 def list_entries_sync(
     conn: sqlite3.Connection,
     *,
@@ -389,37 +413,14 @@ def list_entries_sync(
     """List active cached search and fetch entries ordered by hit count & recency."""
 
     where_sql, base_params = _scope_clause(project_id, account_id)
-    now_epoch = int(now.timestamp())
     clauses = [where_sql, "expires_at > ?"]
-    params: list[Any] = [*base_params, now_epoch]
+    params: list[Any] = [*base_params, int(now.timestamp())]
     if category is not None:
         clauses.append("category = ?")
         params.append(category.value)
     if pinned_only:
         clauses.append("pinned = 1")
-    pred = " AND ".join(clauses)
-    queries: list[str] = []
-    q_params: list[Any] = []
-    if kind in (None, "search"):
-        queries.append(
-            f"""
-            SELECT cache_key AS entry_id, 'search' AS kind, scope, provider,
-                   raw_query AS label, category, sub_category, pinned, hit_count,
-                   payload_bytes, created_at, expires_at, last_accessed_at
-            FROM exact_search_cache WHERE {pred}
-            """
-        )
-        q_params.extend(params)
-    if kind in (None, "fetch"):
-        queries.append(
-            f"""
-            SELECT cache_key AS entry_id, 'fetch' AS kind, scope, provider,
-                   canonical_url AS label, category, sub_category, pinned, hit_count,
-                   payload_bytes, created_at, expires_at, last_accessed_at
-            FROM document_fetch_cache WHERE {pred}
-            """
-        )
-        q_params.extend(params)
+    queries, q_params = _entry_select_parts(" AND ".join(clauses), params, kind)
     if not queries:
         return []
     union_sql = " UNION ALL ".join(queries)

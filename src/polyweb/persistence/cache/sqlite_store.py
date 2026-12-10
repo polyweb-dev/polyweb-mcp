@@ -587,27 +587,11 @@ class SQLiteCacheStore:
         account_id: UUID,
         pinned: bool,
     ) -> bool:
-        where_col = "project_id = ?" if project_id is not None else "account_id = ?"
-        owner_val = str(project_id if project_id is not None else account_id)
-        flag = 1 if pinned else 0
-
-        def _write(conn: sqlite3.Connection) -> bool:
-            c1 = conn.execute(
-                f"UPDATE exact_search_cache SET pinned = ? WHERE cache_key = ? AND {where_col}",
-                (flag, entry_id, owner_val),
-            )
-            c2 = conn.execute(
-                f"UPDATE document_fetch_cache SET pinned = ? WHERE cache_key = ? AND {where_col}",
-                (flag, entry_id, owner_val),
-            )
-            if c1.rowcount:
-                conn.execute(
-                    "UPDATE semantic_vectors SET pinned = ? WHERE exact_key = ?",
-                    (flag, entry_id),
-                )
-            return bool(c1.rowcount or c2.rowcount)
-
-        return await self._executor.write_tx(_write)
+        where_col, owner_val = _owner_predicate(project_id, account_id)
+        flag = int(pinned)
+        return await self._executor.write_tx(
+            lambda conn: _set_entry_pinned_sync(conn, entry_id, where_col, owner_val, flag)
+        )
 
     async def delete_entry(
         self,
@@ -652,6 +636,35 @@ class SQLiteCacheStore:
                 batch_size=batch_size,
             )
         )
+
+
+def _owner_predicate(project_id: UUID | None, account_id: UUID) -> tuple[str, str]:
+    if project_id is not None:
+        return "project_id = ?", str(project_id)
+    return "account_id = ?", str(account_id)
+
+
+def _set_entry_pinned_sync(
+    conn: sqlite3.Connection,
+    entry_id: str,
+    where_col: str,
+    owner_val: str,
+    flag: int,
+) -> bool:
+    c1 = conn.execute(
+        f"UPDATE exact_search_cache SET pinned = ? WHERE cache_key = ? AND {where_col}",
+        (flag, entry_id, owner_val),
+    )
+    c2 = conn.execute(
+        f"UPDATE document_fetch_cache SET pinned = ? WHERE cache_key = ? AND {where_col}",
+        (flag, entry_id, owner_val),
+    )
+    if c1.rowcount:
+        conn.execute(
+            "UPDATE semantic_vectors SET pinned = ? WHERE exact_key = ?",
+            (flag, entry_id),
+        )
+    return bool(c1.rowcount or c2.rowcount)
 
 
 __all__ = ["SQLiteCacheStore"]

@@ -1095,6 +1095,14 @@ def _extract_last_modified(response: FetchResponse) -> str | None:
     return str(val) if isinstance(val, str) and val else None
 
 
+def _etag_mismatch(request: FetchRequest, cached_etag: str | None) -> bool:
+    opts = request.provider_options
+    if opts is None or opts.tinyfish is None:
+        return False
+    requested = opts.tinyfish.if_none_match
+    return bool(requested and cached_etag and requested != cached_etag)
+
+
 def _document_satisfies_request(
     entry: DocumentCacheEntry,
     request: FetchRequest,
@@ -1105,18 +1113,10 @@ def _document_satisfies_request(
         request.max_chars is None or request.max_chars > entry.max_chars
     ):
         return False
-    if decision.caller_max_age_seconds is not None:
-        age = compute_age_seconds(entry.created_at, now)
-        if age > decision.caller_max_age_seconds:
-            return False
-    opts = request.provider_options
-    return not (
-        opts is not None
-        and opts.tinyfish is not None
-        and opts.tinyfish.if_none_match
-        and entry.etag
-        and opts.tinyfish.if_none_match != entry.etag
-    )
+    max_age = decision.caller_max_age_seconds
+    if max_age is not None and compute_age_seconds(entry.created_at, now) > max_age:
+        return False
+    return not _etag_mismatch(request, entry.etag)
 
 
 __all__ = [

@@ -125,7 +125,6 @@ from polyweb.models.provider_limits import (
     AuthMode,
     LimitCallContext,
     LimitDeniedError,
-    LimitOperation,
     LimitStoreUnavailable,
     ProviderObservationScope,
     SyncResult,
@@ -197,6 +196,7 @@ from polyweb.services.execution_legs import (
     _annotate_attempt_identity,
     _annotate_results,
     _Candidate,
+    _combined_sync_result,
     _config_fingerprint,
     _escapes_fanout,
     _execute_action,
@@ -210,6 +210,7 @@ from polyweb.services.execution_legs import (
     _is_active_pool,
     _Leg,
     _LegChain,
+    _limit_operation,
     _material_from_fast_leg,
     _no_candidates_error,
     _no_eligible_provider,
@@ -265,24 +266,6 @@ from polyweb.services.provider_runtime import (
 
 logger = logging.getLogger(__name__)
 _DEFAULT_EFFECTIVE_CONFIG_FOR_NAME = effective_config_for_name
-
-
-def _combined_sync_result(results: Sequence[SyncResult]) -> SyncResult:
-    """Fold per-credential syncs into the provider result: synced wins, then failed."""
-
-    for status in ("synced", "failed"):
-        matching = [result for result in results if result.status == status]
-        if matching:
-            return matching[0].model_copy(
-                update={"changed": any(result.changed for result in matching)}
-            )
-    return results[0]
-
-
-def _limit_operation(operation: UsageOperation) -> LimitOperation:
-    """Return the limit-catalog operation of a usage operation."""
-
-    return LimitOperation(operation.value)
 
 
 class ExecutionService:
@@ -575,12 +558,16 @@ class ExecutionService:
         deadline = self._logical_deadline(deadline)
         budget_token = set_retry_budget(RetryBudget(1))
 
-        async def run() -> SearchResponse:
+        async def run(precomputed_plan: Any = None) -> SearchResponse:
             observability = current_observability()
             with observability.span(TraceSpanName.BACKEND, attributes=_request_attributes(request)):
                 if request.fanout or request.routing.mode is RoutingMode.FANOUT:
                     return await self._fanout_search(
-                        request, attribution=attribution, context=context, deadline=deadline
+                        request,
+                        attribution=attribution,
+                        context=context,
+                        deadline=deadline,
+                        precomputed_plan=precomputed_plan,
                     )
                 return cast(
                     SearchResponse,
@@ -590,13 +577,14 @@ class ExecutionService:
                         attribution=attribution,
                         context=context,
                         deadline=deadline,
+                        precomputed_plan=precomputed_plan,
                     ),
                 )
 
-        async def admitted_upstream() -> SearchResponse:
+        async def admitted_upstream(precomputed_plan: Any = None) -> SearchResponse:
             return await self._admitted(
                 context.project_id,
-                run,
+                lambda: run(precomputed_plan),
                 deadline=deadline,
                 payload_bytes=len(request.model_dump_json().encode("utf-8")),
             )
@@ -632,7 +620,7 @@ class ExecutionService:
         deadline = self._logical_deadline(deadline)
         budget_token = set_retry_budget(RetryBudget(1))
 
-        async def run() -> FetchResponse:
+        async def run(precomputed_plan: Any = None) -> FetchResponse:
             observability = current_observability()
             with observability.span(TraceSpanName.BACKEND, attributes=_request_attributes(request)):
                 return cast(
@@ -643,13 +631,14 @@ class ExecutionService:
                         attribution=attribution,
                         context=context,
                         deadline=deadline,
+                        precomputed_plan=precomputed_plan,
                     ),
                 )
 
-        async def admitted_upstream() -> FetchResponse:
+        async def admitted_upstream(precomputed_plan: Any = None) -> FetchResponse:
             return await self._admitted(
                 context.project_id,
-                run,
+                lambda: run(precomputed_plan),
                 deadline=deadline,
                 payload_bytes=len(request.model_dump_json().encode("utf-8")),
             )
@@ -1736,6 +1725,8 @@ class ExecutionService:
         attribution: ExecutionAttribution,
         context: ProjectContext,
         deadline: float | None = None,
+        precomputed_plan: tuple[RoutingConfigResponse, ProjectContext, int | None, list[_Candidate]]
+        | None = None,
     ) -> SearchResponse | FetchResponse:
         """Run one dispatched attempt chain over the project's bindings.
 
@@ -1749,7 +1740,9 @@ class ExecutionService:
         re-raises unchanged after failure telemetry.
         """
 
-        if self._can_fast_read_plan():
+        if precomputed_plan is not None:
+            policy, context, project_cap, candidates = precomputed_plan
+        elif self._can_fast_read_plan():
             policy, context, project_cap, candidates = await self._ranked_candidates_fast(
                 context, request, operation
             )
@@ -2108,15 +2101,30 @@ class ExecutionService:
 
     # ------------------------------------------------------ fanout semantics
 
+    async def _fanout_plan(
+        self,
+        fanout_request: SearchRequest,
+        context: ProjectContext,
+        precomputed_plan: tuple[RoutingConfigResponse, ProjectContext, int | None, list[_Candidate]]
+        | None,
+    ) -> tuple[RoutingConfigResponse, ProjectContext, int | None, list[_Candidate]]:
+        if precomputed_plan is not None:
+            return precomputed_plan
+        return await self._ranked_candidates_fast(
+            context, fanout_request, UsageOperation.SEARCH, prefetch_all=True
+        )
+
     async def _prepare_fanout_fast(
         self,
         fanout_request: SearchRequest,
         context: ProjectContext,
+        precomputed_plan: tuple[RoutingConfigResponse, ProjectContext, int | None, list[_Candidate]]
+        | None = None,
     ) -> tuple[list[_Leg], list[_Leg]]:
         """Resolve and filter all fanout legs in one SQLite read hop."""
 
-        _policy, live, project_cap, ranked = await self._ranked_candidates_fast(
-            context, fanout_request, UsageOperation.SEARCH, prefetch_all=True
+        _policy, live, project_cap, ranked = await self._fanout_plan(
+            fanout_request, context, precomputed_plan
         )
         all_legs: list[_Leg] = []
         candidates: list[_Leg] = []
@@ -2184,6 +2192,7 @@ class ExecutionService:
         attribution: ExecutionAttribution,
         context: ProjectContext,
         deadline: float | None = None,
+        precomputed_plan: Any = None,
     ) -> SearchResponse:
         """Execute concurrent search across every eligible leg and fuse results.
 
@@ -2203,7 +2212,9 @@ class ExecutionService:
         )
         if self._can_fast_read_plan() and self._can_fast_read_leg():
             with observable.span(TraceSpanName.ROUTE, attributes=_request_attributes(request)):
-                legs, candidates = await self._prepare_fanout_fast(fanout_request, context)
+                legs, candidates = await self._prepare_fanout_fast(
+                    fanout_request, context, precomputed_plan
+                )
         else:
             legs = await self._usable_legs(
                 context, CredentialOperation.SEARCH, providers=self._provider_subset(request)

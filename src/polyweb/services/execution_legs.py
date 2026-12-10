@@ -60,7 +60,7 @@ from polyweb.models.projects import (
     ProjectContext,
     ProjectStatus,
 )
-from polyweb.models.provider_limits import LimitDeniedError, SyncResult
+from polyweb.models.provider_limits import LimitDeniedError, LimitOperation, SyncResult
 from polyweb.models.schema_enums import PoolStatus
 from polyweb.persistence.bindings import StoredBinding
 from polyweb.persistence.fast_reads import FastLegSnapshot
@@ -1060,3 +1060,21 @@ def _no_candidates_error(request: SearchRequest | FetchRequest) -> ExecutionBind
     if routing.mode is RoutingMode.REQUIRE and routing.providers:
         return ExecutionBindingMissing(missing_pool_detail(routing.providers))
     return ExecutionBindingMissing(missing_pool_detail(()))
+
+
+def _combined_sync_result(results: Sequence[SyncResult]) -> SyncResult:
+    """Fold per-credential syncs into the provider result: synced wins, then failed."""
+
+    for status in ("synced", "failed"):
+        matching = [result for result in results if result.status == status]
+        if matching:
+            return matching[0].model_copy(
+                update={"changed": any(result.changed for result in matching)}
+            )
+    return results[0]
+
+
+def _limit_operation(operation: UsageOperation) -> LimitOperation:
+    """Return the limit-catalog operation of a usage operation."""
+
+    return LimitOperation(operation.value)

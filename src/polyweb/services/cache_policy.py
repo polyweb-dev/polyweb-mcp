@@ -317,30 +317,44 @@ def _search_read_bypass_reason(request: SearchRequest) -> str | None:
     return None
 
 
+def _firecrawl_has_news_source(firecrawl: Any) -> bool:
+    if firecrawl is None or not firecrawl.sources:
+        return False
+    return any((src if isinstance(src, str) else src.type) == "news" for src in firecrawl.sources)
+
+
+def _tinyfish_has_tight_recency(tinyfish: Any) -> bool:
+    if tinyfish is None:
+        return False
+    return bool(
+        tinyfish.domain_type == "news"
+        or (tinyfish.recency_minutes is not None and tinyfish.recency_minutes <= 1440)
+    )
+
+
+def _tavily_has_tight_recency(tavily: Any) -> bool:
+    if tavily is None:
+        return False
+    return bool(
+        getattr(tavily, "topic", None) == "news"
+        or getattr(tavily, "time_range", None) in ("day", "d")
+    )
+
+
 def _has_tight_recency_filter(request: SearchRequest) -> bool:
     opts = request.provider_options
     if opts is None:
         return False
-    if opts.brave is not None and opts.brave.freshness in ("pd", "day", "hour"):
-        return True
-    if opts.exa is not None and opts.exa.category == "news":
-        return True
-    if opts.firecrawl is not None and opts.firecrawl.sources:
-        for src in opts.firecrawl.sources:
-            src_type = src if isinstance(src, str) else src.type
-            if src_type == "news":
-                return True
-    if opts.tinyfish is not None and (
-        opts.tinyfish.domain_type == "news"
-        or (opts.tinyfish.recency_minutes is not None and opts.tinyfish.recency_minutes <= 1440)
-    ):
-        return True
-    if opts.tavily is not None and (
-        getattr(opts.tavily, "topic", None) == "news"
-        or getattr(opts.tavily, "time_range", None) in ("day", "d")
-    ):
-        return True
-    return bool(opts.you is not None and opts.you.freshness in ("day", "hour"))
+    return any(
+        (
+            opts.brave is not None and opts.brave.freshness in ("pd", "day", "hour"),
+            opts.exa is not None and opts.exa.category == "news",
+            _firecrawl_has_news_source(opts.firecrawl),
+            _tinyfish_has_tight_recency(opts.tinyfish),
+            _tavily_has_tight_recency(opts.tavily),
+            opts.you is not None and opts.you.freshness in ("day", "hour"),
+        )
+    )
 
 
 def classify_query_heuristic(
