@@ -1295,3 +1295,82 @@ async def test_miss_lookup_ms_excludes_upstream_follower_infer_ms_bounded_and_si
         assert span_names.count(TraceSpanName.CACHE_LOOKUP) == 2
     finally:
         await svc.aclose()
+
+
+async def test_double_checked_l1_recheck_prevents_second_upstream_after_slow_l2(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
+    acct, proj = uuid4(), uuid4()
+    attr = ExecutionAttribution(project_id=proj, actor_type=ActorType.HUMAN, actor_id=uuid4())
+    bundle = open_sqlite_cache_bundle(tmp_path / "dcl.db")
+    upstream_calls = 0
+
+    class _PopulateL1DuringL2(SemanticEngineHook):
+        async def lookup(
+            self,
+            *,
+            request: SearchRequest,
+            policy: EffectiveCachePolicy,
+            decision: CachePolicyDecision,
+            context_hash: str,
+            now: datetime,
+        ) -> tuple[SemanticLookupOutcome | None, float]:
+            from polyweb.services.cache_policy import exact_search_key, normalize_query
+
+            key = exact_search_key(
+                scope=decision.write_scope,
+                normalized_query=normalize_query(request.query),
+                context_hash=context_hash,
+            )
+            payload = _search_response(request.query, count=2).model_dump_json()
+            await bundle.store.put_exact(
+                ExactCacheEntry(
+                    cache_key=key,
+                    scope=decision.write_scope,
+                    project_id=proj,
+                    account_id=acct,
+                    operation=UsageOperation.SEARCH.value,
+                    provider="exa",
+                    normalized_query=normalize_query(request.query),
+                    raw_query=request.query,
+                    context_hash=context_hash,
+                    cached_limit=5,
+                    payload_json=payload,
+                    payload_bytes=len(payload),
+                    category=CacheVolatilityTier.SEMI_STATIC,
+                    created_at=now,
+                    expires_at=now + timedelta(minutes=10),
+                    last_accessed_at=now,
+                )
+            )
+            return None, 4.0
+
+    svc = CacheService(bundle, semantic_engine=_PopulateL1DuringL2(), clock=lambda: now)
+    policy = EffectiveCachePolicy(
+        cache_enabled=True,
+        cache_semantic_enabled=True,
+        retrieval_mode=CacheRetrievalMode.HYBRID,
+        lookup_timeout_ms=2000,
+    )
+
+    async def _should_not_run() -> SearchResponse:
+        nonlocal upstream_calls
+        upstream_calls += 1
+        return _search_response("unexpected upstream", count=1)
+
+    try:
+        resp = await svc.execute_search(
+            SearchRequest(query="late burst arrival", limit=2),
+            policy=policy,
+            account_id=acct,
+            attribution=attr,
+            provider_key="exa",
+            upstream=_should_not_run,
+        )
+        assert upstream_calls == 0
+        assert resp.cache is not None
+        assert resp.cache.cached is True
+        assert resp.cache.tier is CacheHitTier.EXACT
+    finally:
+        await svc.aclose()

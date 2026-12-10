@@ -379,13 +379,73 @@ class CacheService:
         if hit_response is not None:
             return hit_response
 
+        return await self._execute_search_miss(
+            request=request,
+            policy=policy,
+            decision=decision,
+            keys_by_scope=keys_by_scope,
+            write_key=write_key,
+            norm_q=norm_q,
+            ctx_hash=ctx_hash,
+            account_id=account_id,
+            attribution=attribution,
+            now=now,
+            lookup_ms=lookup_ms,
+            infer_ms=infer_ms,
+            upstream=upstream,
+        )
+
+    async def _recheck_l1_exact(
+        self,
+        *,
+        scopes: tuple[str, ...],
+        keys_by_scope: dict[str, str],
+        now: datetime,
+        min_limit: int,
+    ) -> ExactCacheEntry | None:
+        try:
+            entry = await self._store.get_exact(
+                scopes=scopes, cache_key_by_scope=keys_by_scope, now=now
+            )
+        except Exception:
+            logger.warning("search cache L1 re-check failed; failing open", exc_info=True)
+            return None
+        if entry is not None and entry.cached_limit >= min_limit:
+            return entry
+        return None
+
+    async def _execute_search_miss(
+        self,
+        *,
+        request: SearchRequest,
+        policy: EffectiveCachePolicy,
+        decision: CachePolicyDecision,
+        keys_by_scope: dict[str, str],
+        write_key: str,
+        norm_q: str,
+        ctx_hash: str,
+        account_id: UUID,
+        attribution: ExecutionAttribution,
+        now: datetime,
+        lookup_ms: float,
+        infer_ms: float,
+        upstream: Callable[[], Awaitable[SearchResponse]],
+    ) -> SearchResponse:
         # Scope singleflight by project_id so projects never share upstream errors
-        # or credential/quota billing under CacheScope.ACCOUNT. Write-through and
-        # miss telemetry run inside the flight so leader cancellation never drops
-        # cache writes while followers wait.
+        # or credential/quota billing under CacheScope.ACCOUNT. Re-check L1 inside
+        # the flight (double-checked locking) so late arrivals that spent time in
+        # L2 never fire a second upstream call after an earlier flight wrote L1.
         flight_key = f"search:{attribution.project_id}:{write_key}:{request.limit}"
 
-        async def _run_flight() -> tuple[SearchResponse, bool]:
+        async def _run_flight() -> ExactCacheEntry | tuple[SearchResponse, bool]:
+            recheck = await self._recheck_l1_exact(
+                scopes=decision.read_scopes,
+                keys_by_scope=keys_by_scope,
+                now=now,
+                min_limit=request.limit,
+            )
+            if recheck is not None:
+                return recheck
             u0 = time.perf_counter()
             raw = await upstream()
             upstream_ms = (time.perf_counter() - u0) * 1000.0
@@ -406,7 +466,21 @@ class CacheService:
             )
             return raw, cacheable
 
-        (raw_response, cacheable), coalesced = await self._singleflight.do(flight_key, _run_flight)
+        flight_out, coalesced = await self._singleflight.do(flight_key, _run_flight)
+        if isinstance(flight_out, ExactCacheEntry):
+            return self._materialize_search_hit(
+                entry=flight_out,
+                request=request,
+                tier=CacheHitTier.EXACT,
+                similarity=None,
+                now=now,
+                lookup_ms=lookup_ms,
+                infer_ms=infer_ms,
+                account_id=account_id,
+                attribution=attribution,
+                coalesced=coalesced,
+            )
+        raw_response, cacheable = flight_out
 
         if coalesced and cacheable:
             return self._finish_search_hit(

@@ -972,14 +972,16 @@ _CACHE_PARAPHRASE_QUERIES: tuple[str, ...] = (
 )
 
 
-async def _mock_log_count(mock: httpx.AsyncClient) -> int:
+async def _mock_log_count(mock: httpx.AsyncClient, *, path: str | None = None) -> int:
     resp = await mock.get("/_mock/log")
     resp.raise_for_status()
     data = resp.json()
     entries = data.get("entries") if isinstance(data, dict) else data
     if not isinstance(entries, list):
         raise RuntimeError(f"Unexpected /_mock/log payload shape: {type(entries).__name__}")
-    return len(entries)
+    if path is None:
+        return len(entries)
+    return sum(1 for item in entries if isinstance(item, dict) and item.get("path") == path)
 
 
 async def _cache_rest_call(
@@ -1032,6 +1034,16 @@ async def _cache_rest_call(
         )
 
 
+def _orig_execution_overrides(proj_doc: dict[str, Any]) -> dict[str, Any] | None:
+    out: dict[str, Any] = {}
+    for item in proj_doc.get("overrides") or ():
+        if isinstance(item, dict):
+            path = str(item.get("field_path") or "")
+            if path.startswith("execution."):
+                out[path.removeprefix("execution.")] = item.get("value")
+    return out or None
+
+
 async def _restore_cache_configs(
     api: httpx.AsyncClient,
     *,
@@ -1050,16 +1062,13 @@ async def _restore_cache_configs(
         )
     cur_proj = await api.get(f"/api/v1/projects/{alpha_pid}/settings", headers=admin_hdr)
     if cur_proj.status_code == 200:
-        proj_rev = cur_proj.json()["revision"]
+        proj_rev = cur_proj.json()["project_revision"]
         await api.put(
             f"/api/v1/projects/{alpha_pid}/settings",
             headers=admin_hdr,
             json={
                 "expected_revision": proj_rev,
-                "routing": orig_proj_settings.get("routing"),
-                "execution": orig_proj_settings.get("execution"),
-                "trace": orig_proj_settings.get("trace"),
-                "safety_limits": orig_proj_settings.get("safety_limits"),
+                "execution": _orig_execution_overrides(orig_proj_settings),
             },
         )
     await api.delete(
@@ -1095,7 +1104,7 @@ async def run_cache_suite(
     ):
         await _set_mock_latency(mock, 0.0)
         # Safety check: verify API actually routes upstream search calls to provider-mock.
-        before_mock = await _mock_log_count(mock)
+        before_mock = await _mock_log_count(mock, path="/search")
         probe = await api.post(
             "/search",
             headers=alpha_keys[0],
@@ -1106,7 +1115,7 @@ async def run_cache_suite(
             },
         )
         probe.raise_for_status()
-        if await _mock_log_count(mock) <= before_mock:
+        if await _mock_log_count(mock, path="/search") <= before_mock:
             raise RuntimeError(
                 "Seed search did not hit provider-mock /_mock/log; "
                 "aborting to protect live providers."
@@ -1126,6 +1135,7 @@ async def run_cache_suite(
                 {
                     "backend": "qdrant" if qdrant_url else "sqlite",
                     "qdrant_url": qdrant_url,
+                    "retrieval_mode": "hybrid" if embed_url else "exact_only",
                     "embedding_backend": "tei" if embed_url else "none",
                     "embedding_base_url": embed_url,
                     "embedding_dimensions": embed_dims,
@@ -1142,28 +1152,20 @@ async def run_cache_suite(
             )
             upd_sys.raise_for_status()
 
-            proj_exec = dict(orig_proj_settings.get("execution") or {})
-            proj_exec.update(
-                {
-                    "cache_enabled": True,
-                    "cache_semantic_enabled": bool(embed_url),
-                    "cache_retrieval_mode": "hybrid" if embed_url else "exact_only",
-                    "cache_similarity_threshold": 0.75,
-                    "cache_fast_accept_threshold": 0.94,
-                    "cache_rerank_verify": bool(rerank_url),
-                    "cache_rerank_threshold": 0.50,
-                    "cache_ttl_seconds": 3600,
-                }
-            )
             upd_proj = await api.put(
                 f"/api/v1/projects/{alpha_pid}/settings",
                 headers=admin_hdr,
                 json={
-                    "expected_revision": orig_proj_settings["revision"],
-                    "routing": orig_proj_settings.get("routing"),
-                    "execution": proj_exec,
-                    "trace": orig_proj_settings.get("trace"),
-                    "safety_limits": orig_proj_settings.get("safety_limits"),
+                    "expected_revision": orig_proj_settings["project_revision"],
+                    "execution": {
+                        "cache_enabled": True,
+                        "cache_semantic_enabled": bool(embed_url),
+                        "cache_similarity_threshold": 0.75,
+                        "cache_fast_accept_threshold": 0.94,
+                        "cache_rerank_verify": bool(rerank_url),
+                        "cache_rerank_threshold": 0.50,
+                        "cache_ttl_seconds": 3600,
+                    },
                 },
             )
             upd_proj.raise_for_status()
@@ -1234,7 +1236,7 @@ async def run_cache_suite(
 
             # 50-way singleflight stampede burst on one cold query -> exactly 1 upstream mock call.
             await _set_mock_latency(mock, 80.0)
-            sf_before = await _mock_log_count(mock)
+            sf_before = await _mock_log_count(mock, path="/search")
             sf_query = f"singleflight stampede burst {uuid4().hex[:10]}"
             results.append(
                 await run_wave(
@@ -1256,7 +1258,7 @@ async def run_cache_suite(
                 )
             )
             await _set_mock_latency(mock, 0.0)
-            sf_upstream = await _mock_log_count(mock) - sf_before
+            sf_upstream = await _mock_log_count(mock, path="/search") - sf_before
             if sf_upstream != 1:
                 raise RuntimeError(
                     f"Singleflight burst expected 1 upstream mock call, observed {sf_upstream}"
