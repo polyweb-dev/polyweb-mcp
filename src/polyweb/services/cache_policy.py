@@ -57,14 +57,27 @@ _ERROR_CODE_RE = re.compile(
     r"\b(?:0x[0-9a-f]+|HTTP\s*[45]\d{2}|[45]\d{2}\s+error)\b",
     re.IGNORECASE,
 )
-_POSIX_ERRNO_RE = re.compile(r"\b(?:E[A-Z]{4,}|ERR_[A-Z0-9_]+)\b")
+# Match standard POSIX errno names and ERR_* identifiers case-insensitively so
+# lowercased queries (e.g. "econnrefused") match uppercase ("ECONNREFUSED")
+# without treating normal English words like "example" as error codes.
+_POSIX_ERRNO_RE = re.compile(
+    r"\b(?:ERR_[A-Z0-9_]+|E(?:"
+    r"CONNREFUSED|CONNRESET|CONNABORTED|TIMEDOUT|ADDRINUSE|ADDRNOTAVAIL|"
+    r"HOSTUNREACH|HOSTDOWN|NETUNREACH|NETDOWN|NETRESET|PIPE|AGAIN|WOULDBLOCK|"
+    r"ACCES|PERM|NOENT|EXIST|INVAL|ISCONN|NOTCONN|NOMEM|NOSPC|MFILE|NFILE|"
+    r"PROTO|PROTONOSUPPORT|FAULT|INTR|BUSY|ROFS|LOOP|NAMETOOLONG|NOTDIR|"
+    r"ISDIR|NOTEMPTY|SRCH|CHILD|DEADLK|NOSYS|BADF|IO|NXIO|2BIG|NOEXEC|"
+    r"NOTSOCK|DESTADDRREQ|MSGSIZE|OPNOTSUPP|AFNOSUPPORT|ALREADY|INPROGRESS"
+    r"))\b",
+    re.IGNORECASE,
+)
 _NEGATION_TOKENS: Final[frozenset[str]] = frozenset(
     {"not", "without", "no", "disable", "disabled", "exclude", "except", "never", "non", "avoid"}
 )
 _REALTIME_RE = re.compile(
     r"\b(?:today|tonight|right\s+now|breaking\s+news|latest\s+news|live\s+score|"
-    r"stock\s+price|share\s+price|crypto\s+price|weather\s+(?:in|for)|current\s+price|"
-    r"exchange\s+rate|live\s+updates?|happening\s+now)\b",
+    r"stock\s+price|share\s+price|crypto\s+price|weather|forecast|temperature|"
+    r"current\s+price|current\s+time|exchange\s+rate|live\s+updates?|happening\s+now)\b",
     re.IGNORECASE,
 )
 _DYNAMIC_RE = re.compile(
@@ -149,15 +162,37 @@ def _strip_bypass_only_search_opts(opts_dump: dict[str, Any]) -> dict[str, Any]:
         brave = dict(cleaned["brave"])
         brave.pop("no_cache", None)
         cleaned["brave"] = brave
+    if isinstance(cleaned.get("exa"), dict):
+        exa = dict(cleaned["exa"])
+        if isinstance(exa.get("contents"), dict):
+            contents = dict(exa["contents"])
+            contents.pop("max_age_hours", None)
+            exa["contents"] = contents
+        cleaned["exa"] = exa
+    if isinstance(cleaned.get("parallel"), dict):
+        parallel = dict(cleaned["parallel"])
+        if isinstance(parallel.get("advanced_settings"), dict):
+            adv = dict(parallel["advanced_settings"])
+            if isinstance(adv.get("fetch_policy"), dict):
+                fp = dict(adv["fetch_policy"])
+                fp.pop("disable_cache_fallback", None)
+                adv["fetch_policy"] = fp
+            parallel["advanced_settings"] = adv
+        cleaned["parallel"] = parallel
     return cleaned
 
 
-def search_filter_hash(
+def search_context_hash(
     request: SearchRequest,
     *,
     provider_key: str,
 ) -> str:
-    """Canonical hash of all search filtering/scoping parameters (excluding ``limit``)."""
+    """Unified canonical hash of search filters, response shape, and provider routing.
+
+    Excludes ``limit`` (for L1 superset slicing) and read-bypass-only flags so
+    L1 exact and L2 semantic/BM25 lookups enforce identical binding, routing,
+    shape, and filter isolation.
+    """
 
     opts = (
         _strip_bypass_only_search_opts(
@@ -166,53 +201,37 @@ def search_filter_hash(
         if request.provider_options is not None
         else {}
     )
+    is_fanout = request.fanout or request.routing.mode.value == "fanout"
     payload = {
         "provider_key": provider_key,
         "mode": request.mode,
+        "extra_bundles": request.extra_bundles,
         "language": request.language.lower() if request.language else None,
         "country_code": request.country_code.upper() if request.country_code else None,
         "domains": sorted(d.strip().lower() for d in request.domains if d.strip()),
-        "fanout": request.fanout or request.routing.mode.value == "fanout",
+        "fanout": is_fanout,
+        "routing_mode": "fanout" if is_fanout else request.routing.mode.value,
+        "providers": sorted(request.routing.providers),
+        "binding_id": str(request.routing.binding_id) if request.routing.binding_id else None,
         "provider_options": opts,
     }
     return _sha256_hex(_canonical_json(payload))
-
-
-def search_shape_hash(request: SearchRequest) -> str:
-    """Canonical hash of response-shaping parameters."""
-
-    payload = {"extra_bundles": request.extra_bundles, "mode": request.mode}
-    return _sha256_hex(_canonical_json(payload))[:16]
-
-
-def search_routing_hash(request: SearchRequest, *, provider_key: str) -> str:
-    """Canonical hash of effective provider routing for DSG provider isolation."""
-
-    payload = {
-        "provider_key": provider_key,
-        "routing_mode": request.routing.mode.value,
-        "providers": sorted(request.routing.providers),
-        "binding_id": str(request.routing.binding_id) if request.routing.binding_id else None,
-    }
-    return _sha256_hex(_canonical_json(payload))[:16]
 
 
 def exact_search_key(
     *,
     scope: str,
     normalized_query: str,
-    filter_hash: str,
-    shape_hash: str,
-    routing_hash: str,
+    context_hash: str,
 ) -> str:
     """Compute the L1 exact search cache key."""
 
-    raw = f"{scope}|search|{normalized_query}|{filter_hash}|{shape_hash}|{routing_hash}"
+    raw = f"{scope}|search|{normalized_query}|{context_hash}"
     return _sha256_hex(raw)
 
 
 def fetch_extraction_profile_hash(request: FetchRequest, *, provider_key: str) -> str:
-    """Canonical hash of fetch extraction options (excluding ``max_chars`` and bypass flags)."""
+    """Canonical hash of fetch extraction & routing options (excluding ``max_chars``/bypass)."""
 
     opts = (
         request.provider_options.model_dump(mode="json", exclude_none=True)
@@ -233,6 +252,9 @@ def fetch_extraction_profile_hash(request: FetchRequest, *, provider_key: str) -
             opts[section] = sub
     payload = {
         "provider_key": provider_key,
+        "routing_mode": request.routing.mode.value,
+        "providers": sorted(request.routing.providers),
+        "binding_id": str(request.routing.binding_id) if request.routing.binding_id else None,
         "json_extract": request.json_extract,
         "enhanced": request.enhanced,
         "pdf_pages": request.pdf_pages,
@@ -370,16 +392,21 @@ def classify_query_heuristic(
     result_domains: tuple[str, ...] = (),
     now: datetime | None = None,
 ) -> ClassificationResult:
-    """Sub-millisecond deterministic query volatility classifier."""
+    """Sub-millisecond deterministic query volatility classifier.
+
+    Maintains monotonic TTL ordering:
+    ``REALTIME (<= 120s) <= DYNAMIC (<= cache_ttl_seconds) <= SEMI_STATIC (cache_ttl_seconds)
+    <= EVERGREEN``.
+    """
 
     now = _as_utc(now) if now is not None else datetime.now(UTC)
+    base_ttl = max(0, policy.cache_ttl_seconds)
     if tight_recency or _REALTIME_RE.search(query):
-        ttl = min(policy.cache_ttl_seconds, _REALTIME_MAX_L1_TTL_SECONDS)
+        ttl = min(base_ttl, _REALTIME_MAX_L1_TTL_SECONDS)
         return ClassificationResult(
             category=CacheVolatilityTier.REALTIME,
             sub_category="live_or_recency_query",
             recommended_ttl_seconds=ttl,
-            stale_after_seconds=ttl // 2,
             confidence=0.92,
             source=ClassifierBackendKind.HEURISTIC,
             reason="Explicit recency filter or real-time query trigger detected.",
@@ -389,39 +416,35 @@ def classify_query_heuristic(
     recent_hits = sum(1 for dt in published_dates if _as_utc(dt) >= recent_cutoff)
     news_hits = sum(1 for dom in result_domains if dom.lower() in _NEWS_DOMAINS)
     if recent_hits >= 2 or news_hits >= 2 or _DYNAMIC_RE.search(query):
-        ttl = min(
-            policy.cache_ttl_dynamic_seconds,
-            max(policy.cache_ttl_seconds, policy.cache_ttl_dynamic_seconds),
-        )
+        ttl = min(base_ttl, policy.cache_ttl_dynamic_seconds)
         return ClassificationResult(
             category=CacheVolatilityTier.DYNAMIC,
             sub_category="news_or_release",
             recommended_ttl_seconds=ttl,
-            stale_after_seconds=ttl // 2,
             confidence=0.84,
             source=ClassifierBackendKind.HEURISTIC,
             reason="Recent publication timestamps, news sources, or release/pricing keywords.",
+            cacheable=ttl > 0,
         )
     if _EVERGREEN_RE.search(query):
-        ttl = policy.cache_ttl_evergreen_seconds
+        ttl = 0 if base_ttl <= 0 else max(base_ttl, policy.cache_ttl_evergreen_seconds)
         return ClassificationResult(
             category=CacheVolatilityTier.EVERGREEN,
             sub_category="reference_or_concept",
             recommended_ttl_seconds=ttl,
-            stale_after_seconds=ttl // 2,
             confidence=0.85,
             source=ClassifierBackendKind.HEURISTIC,
             reason="Reference, conceptual, algorithmic, or historical query pattern.",
+            cacheable=ttl > 0,
         )
-    ttl = policy.cache_ttl_seconds
     return ClassificationResult(
         category=CacheVolatilityTier.SEMI_STATIC,
         sub_category="general_web",
-        recommended_ttl_seconds=ttl,
-        stale_after_seconds=ttl // 2,
+        recommended_ttl_seconds=base_ttl,
         confidence=0.72,
         source=ClassifierBackendKind.HEURISTIC,
         reason="General commercial/documentation web query.",
+        cacheable=base_ttl > 0,
     )
 
 
@@ -512,6 +535,8 @@ def _fetch_read_bypass_reason(request: FetchRequest, caller_max_age: int | None)
         return None
     if opts.keenable is not None and opts.keenable.live is True:
         return "caller:keenable_live"
+    if opts.tinyfish is not None and opts.tinyfish.if_modified_since:
+        return "caller:if_modified_since"
     if (
         opts.parallel is not None
         and opts.parallel.advanced_settings is not None
@@ -721,9 +746,7 @@ __all__ = [
     "normalize_query",
     "passes_lexical_entity_guard",
     "resolve_scope_keys",
-    "search_filter_hash",
-    "search_routing_hash",
-    "search_shape_hash",
+    "search_context_hash",
     "slice_fetch_response",
     "slice_search_response",
     "stamp_fetch_cache_info",

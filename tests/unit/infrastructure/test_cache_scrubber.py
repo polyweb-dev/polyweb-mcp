@@ -39,6 +39,11 @@ def test_detect_sensitive_text_flags_secrets_pii_and_private_hosts(
 def test_detect_sensitive_text_allows_normal_queries_and_non_luhn_numbers() -> None:
     assert detect_sensitive_text("python 3.12 asyncio taskgroup tutorial") is None
     assert detect_sensitive_text("order reference 1234567890123456") is None
+    # Non-Luhn ID before a real Luhn credit card must still catch the card via finditer.
+    assert (
+        detect_sensitive_text("order 1234567890123456 card 4532 0151 1283 0366")
+        == "pii:credit_card"
+    )
 
 
 @pytest.mark.parametrize(
@@ -49,6 +54,8 @@ def test_detect_sensitive_text_allows_normal_queries_and_non_luhn_numbers() -> N
         ("http://169.254.169.254/latest/meta-data", "sensitive:private_host"),
         ("https://db.corp.internal/status", "sensitive:private_host"),
         ("https://example.com/search?api_key=abcdef1234567890", "sensitive:generic_api_key"),
+        ("https://example.com/users/alice%40example.com/profile", "pii:email"),
+        ("https://example.com/docs#api_key%3Dabcdef1234567890", "sensitive:generic_api_key"),
         ("https://docs.python.org/3/library/asyncio.html", None),
     ],
 )
@@ -80,8 +87,14 @@ def test_detect_soft_block_content() -> None:
     assert detect_soft_block_content("Real article body about Qdrant HNSW quantization.") is None
 
 
-def test_detect_sensitive_items_allows_public_emails_but_blocks_tokens() -> None:
+def test_detect_sensitive_items_allows_public_emails_but_blocks_tokens_and_private_hosts() -> None:
     assert detect_sensitive_items(["Contact press@example.org for media inquiries"]) is None
     assert (
         detect_sensitive_items(["Leaked key: AKIAIOSFODNN7EXAMPLE"]) == "sensitive:aws_access_key"
+    )
+    assert (
+        detect_sensitive_items(["Visit http://10.0.0.5/internal-api"]) == "sensitive:private_host"
+    )
+    assert (
+        detect_sensitive_items(["See wiki.corp.internal for details"]) == "sensitive:internal_host"
     )

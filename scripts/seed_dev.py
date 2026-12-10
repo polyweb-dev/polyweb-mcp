@@ -42,7 +42,6 @@ from polyweb.models.cache import (
     CacheRetrievalMode,
     EmbeddingBackendKind,
     RerankBackendKind,
-    RerankProtocolKind,
 )
 from polyweb.models.project_permissions import STANDARD
 from polyweb.models.projects import (
@@ -328,8 +327,7 @@ async def seed_cache_settings(
         ),
         embedding_base_url=embedding_base_url,
         embedding_model=embedding_model,
-        rerank_backend=RerankBackendKind.HTTP if rerank_base_url else RerankBackendKind.NONE,
-        rerank_protocol=RerankProtocolKind.TEI,
+        rerank_backend=RerankBackendKind.TEI if rerank_base_url else RerankBackendKind.NONE,
         rerank_base_url=rerank_base_url,
         rerank_model=rerank_model,
     )
@@ -381,10 +379,10 @@ async def seed_database(
         await seed_cache_settings(
             repository,
             database,
-            qdrant_url=qdrant_url or settings.qdrant_url,
-            embedding_base_url=embedding_base_url or settings.embedding_base_url,
+            qdrant_url=qdrant_url,
+            embedding_base_url=embedding_base_url,
             embedding_model=embedding_model,
-            rerank_base_url=rerank_base_url or settings.rerank_base_url,
+            rerank_base_url=rerank_base_url,
             rerank_model=rerank_model,
         )
         return [project for project, _ in projects]

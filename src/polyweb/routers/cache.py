@@ -9,7 +9,7 @@ shared :class:`~polyweb.services.cache_service.CacheService`.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
@@ -32,6 +32,7 @@ from polyweb.services.control_access import require_project_permission, run_cont
 from polyweb.services.settings import project_cache_policy_in_session
 
 _Principal = Annotated[UserPrincipal, Depends(current_principal)]
+_PurgeTier = Literal["search", "exact", "semantic", "fetch", "url"]
 
 
 def _cache_and_repo(request: Request) -> tuple[CacheService, SQLiteRepository]:
@@ -92,7 +93,7 @@ def register_cache_routes(app: FastAPI) -> None:
         principal: _Principal,
         project_id: UUID,
         category: CacheVolatilityTier | None = None,
-        tier: str | None = None,
+        tier: _PurgeTier | None = None,
         url_prefix: str | None = None,
         include_pinned: bool = False,
         expired_only: bool = False,
@@ -118,7 +119,7 @@ def register_cache_routes(app: FastAPI) -> None:
         request: Request,
         principal: _Principal,
         category: CacheVolatilityTier | None = None,
-        tier: str | None = None,
+        tier: _PurgeTier | None = None,
         url_prefix: str | None = None,
         include_pinned: bool = False,
         expired_only: bool = False,
@@ -149,7 +150,7 @@ def register_cache_routes(app: FastAPI) -> None:
 
         cache, repo = _cache_and_repo(request)
 
-        async def _load_policy(session: AsyncSession) -> EffectiveCachePolicy:
+        async def _load_policy(session: AsyncSession) -> tuple[EffectiveCachePolicy, UUID]:
             ctx = await require_project_permission(
                 session,
                 ScopedAuthorizationService(repo),
@@ -157,10 +158,14 @@ def register_cache_routes(app: FastAPI) -> None:
                 project_id,
                 PermissionAction.SETTINGS_WRITE,
             )
-            return await project_cache_policy_in_session(session, ctx)
+            return await project_cache_policy_in_session(session, ctx), ctx.account_id
 
-        policy = await run_control_read(repo, _load_policy)
-        return await cache.run_cleanup(policy=policy)
+        policy, account_id = await run_control_read(repo, _load_policy)
+        return await cache.run_cleanup(
+            policy=policy,
+            project_id=project_id,
+            account_id=account_id,
+        )
 
     @app.get(
         "/api/v1/projects/{project_id}/cache/metrics",
@@ -192,7 +197,7 @@ def register_cache_routes(app: FastAPI) -> None:
             model_id=policy.embedding_model,
             dimensions=policy.embedding_dimensions,
         )
-        return await cache.bundle.metrics.get_metrics(
+        return await cache.bundle.store.get_metrics(
             project_id=project_id,
             account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
             window_hours=window_hours,

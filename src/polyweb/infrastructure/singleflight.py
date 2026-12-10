@@ -3,14 +3,16 @@
 When N concurrent callers miss on the same cache key simultaneously, only the
 first caller (the leader) executes the upstream provider work; all other
 waiters share its result. If one waiter cancels, the leader keeps running for
-the remaining waiters. Only when *every* waiter has cancelled does the leader
-cancel cleanly.
+the remaining waiters. When *every* waiter has cancelled, the underlying flight
+task is cancelled and drained cleanly so shielded capacity cleanup completes
+before callers exit or services close.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -26,12 +28,7 @@ class SingleFlightCoalescer:
 
     def __init__(self) -> None:
         self._flights: dict[str, _Flight] = {}
-
-    @property
-    def in_flight_count(self) -> int:
-        """Return the number of distinct keys currently executing."""
-
-        return len(self._flights)
+        self._all_tasks: set[asyncio.Task[Any]] = set()
 
     async def do[T](
         self,
@@ -45,18 +42,26 @@ class SingleFlightCoalescer:
         """
 
         existing = self._flights.get(key)
-        coalesced = existing is not None
-        if existing is None:
-            flight = _Flight(task=asyncio.create_task(self._run(fn)))
+        if existing is not None and not existing.task.done():
+            flight = existing
+            coalesced = True
+        else:
+            task: asyncio.Task[Any] = asyncio.create_task(self._run(fn))
+            flight = _Flight(task=task)
             self._flights[key] = flight
+            self._all_tasks.add(task)
+            coalesced = False
 
-            def _cleanup(_finished: asyncio.Task[Any]) -> None:
+            def _cleanup(finished: asyncio.Task[Any]) -> None:
                 if self._flights.get(key) is flight:
                     self._flights.pop(key, None)
+                self._all_tasks.discard(finished)
+                if not finished.cancelled():
+                    # Retrieve any unhandled exception so asyncio never logs
+                    # "Task exception was never retrieved" when waiters leave.
+                    finished.exception()
 
-            flight.task.add_done_callback(_cleanup)
-        else:
-            flight = existing
+            task.add_done_callback(_cleanup)
 
         flight.waiters += 1
         try:
@@ -64,10 +69,27 @@ class SingleFlightCoalescer:
             return cast(T, result), coalesced
         finally:
             flight.waiters -= 1
-            if flight.waiters <= 0 and not flight.task.done():
-                flight.task.cancel()
+            if flight.waiters <= 0:
                 if self._flights.get(key) is flight:
                     self._flights.pop(key, None)
+                if not flight.task.done():
+                    flight.task.cancel()
+                    # Wait for the cancelled flight's shielded cleanup to finish
+                    # so no orphaned capacity reservation outlives this call.
+                    with suppress(BaseException):
+                        await flight.task
+
+    async def aclose(self) -> None:
+        """Cancel and await all active or cancelling flights before shutdown."""
+
+        self._flights.clear()
+        tasks = list(self._all_tasks)
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._all_tasks.clear()
 
     @staticmethod
     async def _run[T](fn: Callable[[], Awaitable[T]]) -> T:

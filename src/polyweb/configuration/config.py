@@ -271,10 +271,6 @@ class Settings(BaseSettings):
     # Tiered search & fetch caching runtime controls (POLYWEBMCP-104).
     cache_enabled: bool = True
     cache_db: Path | None = None
-    qdrant_url: str | None = None
-    embedding_base_url: str | None = None
-    rerank_base_url: str | None = None
-    classifier_base_url: str | None = None
 
 
 def require_transport_port(settings: Settings, *, transport: str) -> int:

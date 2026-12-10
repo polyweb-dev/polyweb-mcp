@@ -711,6 +711,7 @@ class OtelObservability:
         ) as span:
             handle: SpanHandle = _OtelSpan(span)
             token = _ROOT_SPAN.set(handle) if kind is SpanKindName.SERVER else None
+            exc_token = None
             started_ns = time.perf_counter_ns()
             try:
                 yield handle
@@ -729,7 +730,7 @@ class OtelObservability:
                     if cell is not None:
                         cell[0] = True
                     else:
-                        _EXCEPTION_RECORDED.set([True])
+                        exc_token = _EXCEPTION_RECORDED.set([True])
                 raise
             finally:
                 # Set directly on the SDK span: the facade strips internal keys
@@ -737,6 +738,8 @@ class OtelObservability:
                 span.set_attribute(
                     TraceAttribute.MONOTONIC_DURATION_NS, time.perf_counter_ns() - started_ns
                 )
+                if exc_token is not None:
+                    _EXCEPTION_RECORDED.reset(exc_token)
                 if token is not None:
                     _ROOT_SPAN.reset(token)
 

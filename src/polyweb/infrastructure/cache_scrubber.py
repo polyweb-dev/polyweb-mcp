@@ -11,7 +11,7 @@ import ipaddress
 import re
 from collections.abc import Sequence
 from typing import Final
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 # High-confidence secret / credential patterns.
 _SECRET_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
@@ -114,12 +114,10 @@ def is_private_or_internal_host(host: str | None) -> bool:
 
 def _match_pii(text: str) -> str | None:
     for reason, pattern in _PII_PATTERNS:
-        match = pattern.search(text)
-        if match is None:
-            continue
-        if reason == "credit_card" and not _passes_luhn(re.sub(r"\D", "", match.group(0))):
-            continue
-        return f"pii:{reason}"
+        for match in pattern.finditer(text):
+            if reason == "credit_card" and not _passes_luhn(re.sub(r"\D", "", match.group(0))):
+                continue
+            return f"pii:{reason}"
     return None
 
 
@@ -151,7 +149,13 @@ def detect_sensitive_url(url: str) -> str | None:
         return "sensitive:url_userinfo"
     if is_private_or_internal_host(parsed.hostname):
         return "sensitive:private_host"
-    return detect_sensitive_text(parsed.query)
+    for part in (parsed.path, parsed.query, parsed.fragment):
+        if not part:
+            continue
+        reason = detect_sensitive_text(part) or detect_sensitive_text(unquote_plus(part))
+        if reason is not None:
+            return reason
+    return None
 
 
 def detect_soft_block_content(content: str, *, title: str | None = None) -> str | None:
@@ -167,7 +171,7 @@ def detect_soft_block_content(content: str, *, title: str | None = None) -> str 
 
 
 def detect_sensitive_items(texts: Sequence[str]) -> str | None:
-    """Scan a sequence of response snippets/URLs for secrets before writing to cache."""
+    """Scan a sequence of response snippets/URLs for secrets or private hosts before caching."""
 
     for text in texts:
         # Only inspect credentials/private hosts in response snippets; public web
@@ -175,6 +179,9 @@ def detect_sensitive_items(texts: Sequence[str]) -> str | None:
         for reason, pattern in _SECRET_PATTERNS:
             if pattern.search(text):
                 return f"sensitive:{reason}"
+        private_reason = _match_private_url(text)
+        if private_reason is not None:
+            return private_reason
     return None
 
 

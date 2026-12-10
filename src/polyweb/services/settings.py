@@ -502,6 +502,13 @@ class SettingsService:
         self,
         actor: UserPrincipal,
         update: SystemSettingsUpdate,
+        *,
+        bump_cache_vault_revision: bool = False,
+        before_commit: Callable[
+            [AsyncSession, SystemSettingsDocument, SystemSettingsDocument | None],
+            Awaitable[None],
+        ]
+        | None = None,
     ) -> SystemSettingsDocument:
         """Replace system defaults and safety limits at one expected revision."""
 
@@ -527,12 +534,15 @@ class SettingsService:
                 # A replacement must stay possible when the old document cannot
                 # be read; the audit still records the write.
                 current = None
+            prev_vault_rev = current.cache.vault_revision if current is not None else 0
+            next_vault_rev = prev_vault_rev + 1 if bump_cache_vault_revision else prev_vault_rev
+            cache_doc = update.cache.model_copy(update={"vault_revision": next_vault_rev})
             document = SystemSettingsDocument(
                 routing=update.routing,
                 execution=update.execution,
                 trace=update.trace,
                 safety_limits=update.safety_limits,
-                cache=update.cache,
+                cache=cache_doc,
                 revision=current_revision + 1,
             )
             applied = await repository.compare_and_set(
@@ -546,6 +556,8 @@ class SettingsService:
             )
             if not applied:
                 raise SettingsRevisionConflict()
+            if before_commit is not None:
+                await before_commit(session, document, current)
             await record_system_event(
                 session,
                 account_id=self._account_id,

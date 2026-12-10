@@ -18,12 +18,14 @@ from polyweb.models.contracts import (
     FetchedDocument,
     FetchRequest,
     FetchResponse,
+    RoutingPreference,
     SearchRequest,
     SearchResponse,
     SearchResult,
 )
 from polyweb.models.provider_options import (
     BraveSearchOptions,
+    ExaContentsOptions,
     ExaFetchOptions,
     ExaSearchOptions,
     FetchProviderOptions,
@@ -35,6 +37,8 @@ from polyweb.models.provider_options import (
     ParallelExtractSettings,
     ParallelFetchOptions,
     ParallelFetchPolicy,
+    ParallelSearchOptions,
+    ParallelSearchSettings,
     SearchProviderOptions,
     TinyfishFetchOptions,
     TinyfishSearchOptions,
@@ -55,7 +59,7 @@ from polyweb.services.cache_policy import (
     normalize_query,
     passes_lexical_entity_guard,
     resolve_scope_keys,
-    search_filter_hash,
+    search_context_hash,
     slice_fetch_response,
     slice_search_response,
     stamp_fetch_cache_info,
@@ -63,15 +67,67 @@ from polyweb.services.cache_policy import (
 )
 
 
-def test_query_normalization_and_filter_hash_exclude_limit_for_superset_slicing() -> None:
+def test_query_normalization_and_context_hash_isolate_shape_routing_and_strip_bypasses() -> None:
     assert normalize_query("  What IS   Qdrant HNSW?? ") == "what is qdrant hnsw"
     req_5 = SearchRequest(query="qdrant", limit=5, domains=("b.com", "a.com"), language="EN")
     req_10 = SearchRequest(query="qdrant", limit=10, domains=("a.com", "b.com"), language="en")
-    assert search_filter_hash(req_5, provider_key="exa") == search_filter_hash(
+    assert search_context_hash(req_5, provider_key="exa") == search_context_hash(
         req_10, provider_key="exa"
     )
-    assert search_filter_hash(req_5, provider_key="exa") != search_filter_hash(
+    assert search_context_hash(req_5, provider_key="exa") != search_context_hash(
         req_5, provider_key="tavily"
+    )
+    # Unified context hash isolates extra_bundles and binding_id (fixes L2 cross-hit)
+    b1, b2 = uuid4(), uuid4()
+    req_extra = SearchRequest(query="qdrant", extra_bundles=True)
+    assert search_context_hash(req_5, provider_key="exa") != search_context_hash(
+        req_extra, provider_key="exa"
+    )
+    req_b1 = SearchRequest(query="qdrant", routing=RoutingPreference(binding_id=b1))
+    req_b2 = SearchRequest(query="qdrant", routing=RoutingPreference(binding_id=b2))
+    assert search_context_hash(req_b1, provider_key="exa") != search_context_hash(
+        req_b2, provider_key="exa"
+    )
+    # Bypass-only search options are stripped from context hash
+    req_exa_base = SearchRequest(
+        query="qdrant",
+        provider_options=SearchProviderOptions(exa=ExaSearchOptions(contents=ExaContentsOptions())),
+    )
+    req_exa_bypass = SearchRequest(
+        query="qdrant",
+        provider_options=SearchProviderOptions(
+            exa=ExaSearchOptions(contents=ExaContentsOptions(max_age_hours=0))
+        ),
+    )
+    assert search_context_hash(req_exa_base, provider_key="exa") == search_context_hash(
+        req_exa_bypass, provider_key="exa"
+    )
+    req_par_base = SearchRequest(
+        query="qdrant",
+        provider_options=SearchProviderOptions(
+            parallel=ParallelSearchOptions(
+                advanced_settings=ParallelSearchSettings(fetch_policy=ParallelFetchPolicy())
+            )
+        ),
+    )
+    req_par_bypass = SearchRequest(
+        query="qdrant",
+        provider_options=SearchProviderOptions(
+            parallel=ParallelSearchOptions(
+                advanced_settings=ParallelSearchSettings(
+                    fetch_policy=ParallelFetchPolicy(disable_cache_fallback=True)
+                )
+            )
+        ),
+    )
+    assert search_context_hash(req_par_base, provider_key="parallel") == search_context_hash(
+        req_par_bypass, provider_key="parallel"
+    )
+    # Fetch extraction profile hash isolates pinned binding_id
+    f_b1 = FetchRequest(url="https://example.com", routing=RoutingPreference(binding_id=b1))
+    f_b2 = FetchRequest(url="https://example.com", routing=RoutingPreference(binding_id=b2))
+    assert fetch_extraction_profile_hash(f_b1, provider_key="exa") != fetch_extraction_profile_hash(
+        f_b2, provider_key="exa"
     )
 
 
@@ -274,6 +330,20 @@ def test_fetch_hard_and_read_bypasses_and_max_age() -> None:
     )
     assert not d_ttl0.allow_read and d_ttl0.allow_write
 
+    d_ims = evaluate_fetch_policy(
+        FetchRequest(
+            url="https://example.com/a",
+            providerOptions=FetchProviderOptions(
+                tinyfish=TinyfishFetchOptions(if_modified_since="Wed, 21 Oct 2026 07:28:00 GMT")
+            ),
+        ),
+        policy=policy,
+        account_id=acct,
+        project_id=proj,
+    )
+    assert not d_ims.allow_read and d_ims.allow_write
+    assert d_ims.bypass_reason == "caller:if_modified_since"
+
 
 def test_volatility_classification_clamps_realtime_and_disables_semantic() -> None:
     acct, proj = uuid4(), uuid4()
@@ -291,6 +361,16 @@ def test_volatility_classification_clamps_realtime_and_disables_semantic() -> No
     assert d_rt.effective_ttl_seconds <= 120
     assert d_rt.allow_semantic is False
 
+    d_weather = evaluate_search_policy(
+        SearchRequest(query="what is the weather"),
+        policy=policy,
+        account_id=acct,
+        project_id=proj,
+    )
+    assert d_weather.category is CacheVolatilityTier.REALTIME
+    assert d_weather.effective_ttl_seconds <= 120
+    assert d_weather.allow_semantic is False
+
     now = datetime.now(UTC)
     c_dyn = classify_query_heuristic(
         "qdrant release notes",
@@ -299,6 +379,13 @@ def test_volatility_classification_clamps_realtime_and_disables_semantic() -> No
         now=now,
     )
     assert c_dyn.category is CacheVolatilityTier.DYNAMIC
+    assert c_dyn.recommended_ttl_seconds <= policy.cache_ttl_seconds
+
+    # Even if cache_ttl_dynamic_seconds > cache_ttl_seconds, DYNAMIC never exceeds SEMI_STATIC
+    inverted_policy = EffectiveCachePolicy(cache_ttl_seconds=300, cache_ttl_dynamic_seconds=1800)
+    c_dyn_clamped = classify_query_heuristic("latest pricing changes", policy=inverted_policy)
+    assert c_dyn_clamped.category is CacheVolatilityTier.DYNAMIC
+    assert c_dyn_clamped.recommended_ttl_seconds == 300
 
     c_ever = classify_query_heuristic("what is reciprocal rank fusion algorithm", policy=policy)
     assert c_ever.category is CacheVolatilityTier.EVERGREEN
@@ -315,6 +402,8 @@ def test_volatility_classification_clamps_realtime_and_disables_semantic() -> No
         ('"exact phrase" search', '"other phrase" search', False),
         ("HTTP 429 retry logic", "HTTP 503 retry logic", False),
         ("fix ECONNREFUSED on redis", "fix ETIMEDOUT on redis", False),
+        ("fix ECONNREFUSED on redis", "fix econnrefused on redis", True),
+        ("fix ECONNREFUSED on redis", "fix connection issue on redis", False),
         ("how does reciprocal rank fusion work", "explain reciprocal rank fusion", True),
         ("python 3.12 asyncio guide", "asyncio tutorial for python 3.12", True),
     ],
@@ -429,9 +518,7 @@ def test_quality_gate_slicing_and_per_item_provenance_stamping() -> None:
     assert stamped_doc.cache.age_seconds == 45
 
     # Exact keys are deterministic
-    k1 = exact_search_key(
-        scope="account:1", normalized_query="hi", filter_hash="f", shape_hash="s", routing_hash="r"
-    )
+    k1 = exact_search_key(scope="account:1", normalized_query="hi", context_hash="ctx1")
     assert len(k1) == 64
     f_hash = fetch_extraction_profile_hash(
         FetchRequest(url="https://example.com"), provider_key="exa"

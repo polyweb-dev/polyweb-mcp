@@ -27,7 +27,6 @@ async def test_singleflight_coalesces_concurrent_identical_keys() -> None:
     t2 = asyncio.create_task(coalescer.do("k1", work))
     t3 = asyncio.create_task(coalescer.do("k1", work))
     await asyncio.sleep(0)
-    assert coalescer.in_flight_count == 1
     release.set()
 
     r1, c1 = await t1
@@ -36,7 +35,6 @@ async def test_singleflight_coalesces_concurrent_identical_keys() -> None:
     assert calls == 1
     assert (r1, r2, r3) == ("shared-value", "shared-value", "shared-value")
     assert (c1, c2, c3) == (False, True, True)
-    assert coalescer.in_flight_count == 0
 
 
 async def test_singleflight_keeps_leader_running_when_one_waiter_cancels() -> None:
@@ -62,20 +60,21 @@ async def test_singleflight_keeps_leader_running_when_one_waiter_cancels() -> No
     result, coalesced = await t2
     assert result == "ok"
     assert coalesced is True
-    assert coalescer.in_flight_count == 0
 
 
-async def test_singleflight_cancels_leader_when_all_waiters_cancel() -> None:
+async def test_singleflight_drains_shielded_cleanup_when_all_waiters_cancel() -> None:
     coalescer = SingleFlightCoalescer()
     started = asyncio.Event()
-    cancelled = asyncio.Event()
+    cleanup_done = asyncio.Event()
 
     async def work() -> str:
         started.set()
         try:
             await asyncio.sleep(30)
         except asyncio.CancelledError:
-            cancelled.set()
+            # Simulate shielded capacity release that must finish before exit.
+            await asyncio.sleep(0.02)
+            cleanup_done.set()
             raise
         return "never"
 
@@ -84,11 +83,33 @@ async def test_singleflight_cancels_leader_when_all_waiters_cancel() -> None:
     t1.cancel()
     with pytest.raises(asyncio.CancelledError):
         await t1
-    await asyncio.wait_for(cancelled.wait(), timeout=1.0)
-    assert coalescer.in_flight_count == 0
+    assert cleanup_done.is_set() is True
 
 
-async def test_singleflight_propagates_errors_and_clears_slot() -> None:
+async def test_singleflight_aclose_cancels_and_drains_active_flights() -> None:
+    coalescer = SingleFlightCoalescer()
+    started = asyncio.Event()
+    cleaned_up = False
+
+    async def work() -> str:
+        nonlocal cleaned_up
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        finally:
+            await asyncio.sleep(0.01)
+            cleaned_up = True
+        return "never"
+
+    waiter = asyncio.create_task(coalescer.do("k-close", work))
+    await started.wait()
+    await coalescer.aclose()
+    assert cleaned_up is True
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+
+
+async def test_singleflight_propagates_errors_and_never_joins_done_flight() -> None:
     coalescer = SingleFlightCoalescer()
     calls = 0
 
@@ -105,7 +126,6 @@ async def test_singleflight_propagates_errors_and_clears_slot() -> None:
     )
     assert calls == 1
     assert all(isinstance(r, ValueError) for r in results)
-    assert coalescer.in_flight_count == 0
 
     async def succeed() -> str:
         return "recovered"

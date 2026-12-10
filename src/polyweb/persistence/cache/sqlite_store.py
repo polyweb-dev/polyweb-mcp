@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -31,6 +31,7 @@ from polyweb.models.cache import (
 from polyweb.persistence.cache.sqlite_metrics import (
     collect_metrics_sync,
     insert_cache_event_sync,
+    insert_cache_events_batch_sync,
     list_entries_sync,
     sweep_cache_sync,
 )
@@ -42,10 +43,16 @@ from polyweb.persistence.cache.sqlite_schema import (
 from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 
 _FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+_SQLITE_IN_CHUNK = 500
 
 
-def _dt(epoch: int | None) -> datetime | None:
-    return None if epoch is None else datetime.fromtimestamp(epoch, tz=UTC)
+def _chunks(items: Sequence[str], size: int = _SQLITE_IN_CHUNK) -> Iterator[Sequence[str]]:
+    for idx in range(0, len(items), size):
+        yield items[idx : idx + size]
+
+
+def _escape_like_prefix(prefix: str) -> str:
+    return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
 def _category(raw: str | None) -> CacheVolatilityTier:
@@ -65,9 +72,7 @@ def _row_to_exact(row: sqlite3.Row) -> ExactCacheEntry:
         provider=str(row["provider"]),
         normalized_query=str(row["normalized_query"]),
         raw_query=str(row["raw_query"]),
-        filter_hash=str(row["filter_hash"]),
-        shape_hash=str(row["shape_hash"]),
-        routing_hash=str(row["routing_hash"]),
+        context_hash=str(row["context_hash"]),
         cached_limit=int(row["cached_limit"]),
         payload_json=decompress_payload(bytes(row["payload_blob"])),
         payload_bytes=int(row["payload_bytes"]),
@@ -76,7 +81,6 @@ def _row_to_exact(row: sqlite3.Row) -> ExactCacheEntry:
         pinned=bool(row["pinned"]),
         created_at=datetime.fromtimestamp(int(row["created_at"]), tz=UTC),
         expires_at=datetime.fromtimestamp(int(row["expires_at"]), tz=UTC),
-        stale_at=_dt(row["stale_at"]),
         last_accessed_at=datetime.fromtimestamp(int(row["last_accessed_at"]), tz=UTC),
         hit_count=int(row["hit_count"]),
         estimated_unit_cost_usd=Decimal(str(row["estimated_unit_cost_usd"] or "0")),
@@ -96,13 +100,11 @@ def _row_to_document(row: sqlite3.Row) -> DocumentCacheEntry:
         payload_json=decompress_payload(bytes(row["payload_blob"])),
         payload_bytes=int(row["payload_bytes"]),
         etag=row["etag"],
-        last_modified=row["last_modified"],
         category=_category(row["category"]),
         sub_category=row["sub_category"],
         pinned=bool(row["pinned"]),
         created_at=datetime.fromtimestamp(int(row["created_at"]), tz=UTC),
         expires_at=datetime.fromtimestamp(int(row["expires_at"]), tz=UTC),
-        stale_at=_dt(row["stale_at"]),
         last_accessed_at=datetime.fromtimestamp(int(row["last_accessed_at"]), tz=UTC),
         hit_count=int(row["hit_count"]),
         estimated_unit_cost_usd=Decimal(str(row["estimated_unit_cost_usd"] or "0")),
@@ -141,8 +143,8 @@ def _purge_where(
         clauses.append("category = ?")
         params.append(category.value)
     if url_prefix:
-        clauses.append("canonical_url LIKE ?")
-        params.append(f"{url_prefix}%")
+        clauses.append("canonical_url LIKE ? ESCAPE '\\'")
+        params.append(_escape_like_prefix(url_prefix))
     if not include_pinned:
         clauses.append("pinned = 0")
     if expired_only and now is not None:
@@ -155,6 +157,8 @@ class SQLiteCacheStore:
     """Dedicated ``polyweb-cache.db`` store for exact, document, BM25, and metrics."""
 
     def __init__(self, database_path: Path) -> None:
+        if str(database_path) == ":memory:":
+            raise ValueError("SQLiteCacheStore requires a filesystem path (cannot use ':memory:')")
         self._path = ensure_cache_database(database_path)
         self._executor = SQLiteFastExecutor(self._path)
 
@@ -212,6 +216,23 @@ class SQLiteCacheStore:
 
         return await self._executor.read(_read, priority=True)
 
+    async def exact_entry_matches_version(
+        self,
+        *,
+        cache_key: str,
+        created_at_epoch: int,
+    ) -> bool:
+        """Return whether ``cache_key`` currently exists with the exact ``created_at``."""
+
+        def _read(conn: sqlite3.Connection) -> bool:
+            row = conn.execute(
+                "SELECT 1 FROM exact_search_cache WHERE cache_key = ? AND created_at = ?",
+                (cache_key, created_at_epoch),
+            ).fetchone()
+            return row is not None
+
+        return await self._executor.read(_read)
+
     async def put_exact(self, entry: ExactCacheEntry) -> None:
         blob = compress_payload(entry.payload_json)
         pbytes = len(blob)
@@ -219,13 +240,50 @@ class SQLiteCacheStore:
         def _write(conn: sqlite3.Connection) -> None:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO exact_search_cache (
+                INSERT INTO exact_search_cache (
                     cache_key, scope, project_id, account_id, operation, provider,
-                    normalized_query, raw_query, filter_hash, shape_hash, routing_hash,
+                    normalized_query, raw_query, context_hash,
                     cached_limit, payload_blob, payload_bytes, category, sub_category,
-                    pinned, created_at, expires_at, stale_at, last_accessed_at,
+                    pinned, created_at, expires_at, last_accessed_at,
                     hit_count, estimated_unit_cost_usd
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    scope = excluded.scope,
+                    project_id = excluded.project_id,
+                    account_id = excluded.account_id,
+                    operation = excluded.operation,
+                    provider = excluded.provider,
+                    normalized_query = excluded.normalized_query,
+                    raw_query = excluded.raw_query,
+                    context_hash = excluded.context_hash,
+                    cached_limit = CASE
+                        WHEN exact_search_cache.expires_at <= excluded.created_at
+                          OR excluded.cached_limit >= exact_search_cache.cached_limit
+                        THEN excluded.cached_limit
+                        ELSE exact_search_cache.cached_limit
+                    END,
+                    payload_blob = CASE
+                        WHEN exact_search_cache.expires_at <= excluded.created_at
+                          OR excluded.cached_limit >= exact_search_cache.cached_limit
+                        THEN excluded.payload_blob
+                        ELSE exact_search_cache.payload_blob
+                    END,
+                    payload_bytes = CASE
+                        WHEN exact_search_cache.expires_at <= excluded.created_at
+                          OR excluded.cached_limit >= exact_search_cache.cached_limit
+                        THEN excluded.payload_bytes
+                        ELSE exact_search_cache.payload_bytes
+                    END,
+                    category = excluded.category,
+                    sub_category = excluded.sub_category,
+                    pinned = MAX(exact_search_cache.pinned, excluded.pinned),
+                    created_at = excluded.created_at,
+                    expires_at = excluded.expires_at,
+                    last_accessed_at = MAX(
+                        exact_search_cache.last_accessed_at, excluded.last_accessed_at
+                    ),
+                    hit_count = exact_search_cache.hit_count,
+                    estimated_unit_cost_usd = excluded.estimated_unit_cost_usd
                 """,
                 (
                     entry.cache_key,
@@ -236,9 +294,7 @@ class SQLiteCacheStore:
                     entry.provider,
                     entry.normalized_query,
                     entry.raw_query,
-                    entry.filter_hash,
-                    entry.shape_hash,
-                    entry.routing_hash,
+                    entry.context_hash,
                     entry.cached_limit,
                     blob,
                     pbytes,
@@ -247,7 +303,6 @@ class SQLiteCacheStore:
                     1 if entry.pinned else 0,
                     int(entry.created_at.timestamp()),
                     int(entry.expires_at.timestamp()),
-                    int(entry.stale_at.timestamp()) if entry.stale_at else None,
                     int(entry.last_accessed_at.timestamp()),
                     entry.hit_count,
                     str(entry.estimated_unit_cost_usd),
@@ -256,10 +311,10 @@ class SQLiteCacheStore:
             conn.execute("DELETE FROM exact_search_fts WHERE cache_key = ?", (entry.cache_key,))
             conn.execute(
                 """
-                INSERT INTO exact_search_fts (cache_key, scope, filter_hash, normalized_query)
+                INSERT INTO exact_search_fts (cache_key, scope, context_hash, normalized_query)
                 VALUES (?, ?, ?, ?)
                 """,
-                (entry.cache_key, entry.scope, entry.filter_hash, entry.normalized_query),
+                (entry.cache_key, entry.scope, entry.context_hash, entry.normalized_query),
             )
 
         await self._executor.write_tx(_write)
@@ -271,32 +326,52 @@ class SQLiteCacheStore:
         category: CacheVolatilityTier,
         sub_category: str | None,
         expires_at: datetime,
-        stale_at: datetime | None,
+        expected_created_at: datetime | None = None,
     ) -> bool:
         def _write(conn: sqlite3.Connection) -> bool:
-            cur = conn.execute(
-                """
-                UPDATE exact_search_cache
-                SET category = ?, sub_category = ?, expires_at = ?, stale_at = ?
-                WHERE cache_key = ?
-                """,
-                (
-                    category.value,
-                    sub_category,
-                    int(expires_at.timestamp()),
-                    int(stale_at.timestamp()) if stale_at else None,
-                    cache_key,
-                ),
-            )
-            conn.execute(
-                """
-                UPDATE semantic_vectors
-                SET category = ?, expires_at = ?
-                WHERE exact_key = ?
-                """,
-                (category.value, int(expires_at.timestamp()), cache_key),
-            )
-            return bool(cur.rowcount)
+            if expected_created_at is not None:
+                cur = conn.execute(
+                    """
+                    UPDATE exact_search_cache
+                    SET category = ?, sub_category = ?, expires_at = ?
+                    WHERE cache_key = ? AND created_at = ?
+                    """,
+                    (
+                        category.value,
+                        sub_category,
+                        int(expires_at.timestamp()),
+                        cache_key,
+                        int(expected_created_at.timestamp()),
+                    ),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    UPDATE exact_search_cache
+                    SET category = ?, sub_category = ?, expires_at = ?
+                    WHERE cache_key = ?
+                    """,
+                    (
+                        category.value,
+                        sub_category,
+                        int(expires_at.timestamp()),
+                        cache_key,
+                    ),
+                )
+            if not cur.rowcount:
+                return False
+            if category is CacheVolatilityTier.REALTIME:
+                conn.execute("DELETE FROM semantic_vectors WHERE exact_key = ?", (cache_key,))
+            else:
+                conn.execute(
+                    """
+                    UPDATE semantic_vectors
+                    SET category = ?, expires_at = ?
+                    WHERE exact_key = ?
+                    """,
+                    (category.value, int(expires_at.timestamp()), cache_key),
+                )
+            return True
 
         return await self._executor.write_tx(_write)
 
@@ -347,9 +422,14 @@ class SQLiteCacheStore:
             keys = [str(r["cache_key"]) for r in rows]
             freed = sum(int(r["payload_bytes"]) for r in rows)
             conn.execute(f"DELETE FROM exact_search_cache WHERE {where_sql}", params)
-            placeholders = ",".join("?" for _ in keys)
-            conn.execute(f"DELETE FROM exact_search_fts WHERE cache_key IN ({placeholders})", keys)
-            conn.execute(f"DELETE FROM semantic_vectors WHERE exact_key IN ({placeholders})", keys)
+            for chunk in _chunks(keys):
+                placeholders = ",".join("?" for _ in chunk)
+                conn.execute(
+                    f"DELETE FROM exact_search_fts WHERE cache_key IN ({placeholders})", chunk
+                )
+                conn.execute(
+                    f"DELETE FROM semantic_vectors WHERE exact_key IN ({placeholders})", chunk
+                )
             return len(keys), freed, keys
 
         return await self._executor.write_tx(_write)
@@ -387,13 +467,34 @@ class SQLiteCacheStore:
         def _write(conn: sqlite3.Connection) -> None:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO document_fetch_cache (
+                INSERT INTO document_fetch_cache (
                     cache_key, scope, project_id, account_id, provider, canonical_url,
                     extraction_profile_hash, max_chars, payload_blob, payload_bytes,
-                    etag, last_modified, category, sub_category, pinned, created_at,
-                    expires_at, stale_at, last_accessed_at, hit_count,
+                    etag, category, sub_category, pinned, created_at,
+                    expires_at, last_accessed_at, hit_count,
                     estimated_unit_cost_usd
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    scope = excluded.scope,
+                    project_id = excluded.project_id,
+                    account_id = excluded.account_id,
+                    provider = excluded.provider,
+                    canonical_url = excluded.canonical_url,
+                    extraction_profile_hash = excluded.extraction_profile_hash,
+                    max_chars = excluded.max_chars,
+                    payload_blob = excluded.payload_blob,
+                    payload_bytes = excluded.payload_bytes,
+                    etag = excluded.etag,
+                    category = excluded.category,
+                    sub_category = excluded.sub_category,
+                    pinned = MAX(document_fetch_cache.pinned, excluded.pinned),
+                    created_at = excluded.created_at,
+                    expires_at = excluded.expires_at,
+                    last_accessed_at = MAX(
+                        document_fetch_cache.last_accessed_at, excluded.last_accessed_at
+                    ),
+                    hit_count = document_fetch_cache.hit_count,
+                    estimated_unit_cost_usd = excluded.estimated_unit_cost_usd
                 """,
                 (
                     entry.cache_key,
@@ -407,13 +508,11 @@ class SQLiteCacheStore:
                     blob,
                     pbytes,
                     entry.etag,
-                    entry.last_modified,
                     entry.category.value,
                     entry.sub_category,
                     1 if entry.pinned else 0,
                     int(entry.created_at.timestamp()),
                     int(entry.expires_at.timestamp()),
-                    int(entry.stale_at.timestamp()) if entry.stale_at else None,
                     int(entry.last_accessed_at.timestamp()),
                     entry.hit_count,
                     str(entry.estimated_unit_cost_usd),
@@ -480,7 +579,7 @@ class SQLiteCacheStore:
         self,
         *,
         scopes: Sequence[str],
-        filter_hash: str,
+        context_hash: str,
         query: str,
         now: datetime,
         limit: int = 5,
@@ -500,12 +599,13 @@ class SQLiteCacheStore:
                 JOIN exact_search_cache e ON e.cache_key = f.cache_key
                 WHERE exact_search_fts MATCH ?
                   AND e.scope IN ({placeholders})
-                  AND e.filter_hash = ?
+                  AND e.context_hash = ?
+                  AND e.category != 'realtime'
                   AND e.expires_at > ?
                 ORDER BY rank_score ASC
                 LIMIT ?
                 """,
-                (expr, *scopes, filter_hash, now_epoch, max(1, min(limit, 20))),
+                (expr, *scopes, context_hash, now_epoch, max(1, min(limit, 20))),
             ).fetchall()
             # SQLite bm25() returns negative scores (closer to -inf is better).
             return [
@@ -526,6 +626,12 @@ class SQLiteCacheStore:
 
     async def record_event(self, event: CacheEventRecord) -> None:
         await self._executor.write_tx(lambda conn: insert_cache_event_sync(conn, event))
+
+    async def record_events_batch(self, events: Sequence[CacheEventRecord]) -> None:
+        if not events:
+            return
+        batch = list(events)
+        await self._executor.write_tx(lambda conn: insert_cache_events_batch_sync(conn, batch))
 
     async def get_metrics(
         self,
@@ -600,8 +706,7 @@ class SQLiteCacheStore:
         project_id: UUID | None,
         account_id: UUID,
     ) -> bool:
-        where_col = "project_id = ?" if project_id is not None else "account_id = ?"
-        owner_val = str(project_id if project_id is not None else account_id)
+        where_col, owner_val = _owner_predicate(project_id, account_id)
 
         def _write(conn: sqlite3.Connection) -> bool:
             c1 = conn.execute(
@@ -625,6 +730,8 @@ class SQLiteCacheStore:
         now: datetime,
         max_cache_bytes: int,
         max_entries: int,
+        project_id: UUID | None = None,
+        account_id: UUID | None = None,
         batch_size: int = 500,
     ) -> tuple[CacheCleanupResult, list[str]]:
         return await self._executor.write_tx(
@@ -633,6 +740,8 @@ class SQLiteCacheStore:
                 now=now,
                 max_cache_bytes=max_cache_bytes,
                 max_entries=max_entries,
+                project_id=project_id,
+                account_id=account_id,
                 batch_size=batch_size,
             )
         )

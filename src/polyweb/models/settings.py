@@ -31,7 +31,6 @@ from polyweb.models.cache import (
     EffectiveCachePolicy,
     EmbeddingBackendKind,
     RerankBackendKind,
-    RerankProtocolKind,
 )
 from polyweb.models.contracts import ContractModel, FallbackPolicy
 from polyweb.models.projects import (
@@ -236,35 +235,15 @@ SETTINGS_FIELD_CATALOG: Final[tuple[SettingsFieldSpec, ...]] = (
         description="Minimum symmetric reranker equivalence score required for a gray-zone hit.",
     ),
     SettingsFieldSpec(
-        field_id="execution.fanout_rerank_enabled",
-        section="execution",
-        attribute="fanout_rerank_enabled",
-        policy=SettingsFieldPolicy.PROJECT_OVERRIDE,
-        kind=SettingsFieldKind.BOOLEAN,
-        default=False,
-        description="Run post-RRF snippet reranking on multi-provider fanout search results.",
-    ),
-    SettingsFieldSpec(
         field_id="execution.cache_ttl_dynamic_seconds",
         section="execution",
         attribute="cache_ttl_dynamic_seconds",
         policy=SettingsFieldPolicy.PROJECT_OVERRIDE,
         kind=SettingsFieldKind.INTEGER,
-        default=1800,
+        default=180,
         minimum=0,
         maximum=86400,
-        description="TTL for dynamic queries (news, releases, pricing).",
-    ),
-    SettingsFieldSpec(
-        field_id="execution.cache_ttl_semi_static_seconds",
-        section="execution",
-        attribute="cache_ttl_semi_static_seconds",
-        policy=SettingsFieldPolicy.PROJECT_OVERRIDE,
-        kind=SettingsFieldKind.INTEGER,
-        default=43200,
-        minimum=0,
-        maximum=604800,
-        description="TTL for semi-static queries (docs, products, companies).",
+        description="Upper TTL cap for dynamic queries (news, releases, pricing).",
     ),
     SettingsFieldSpec(
         field_id="execution.cache_ttl_evergreen_seconds",
@@ -355,26 +334,6 @@ SETTINGS_FIELD_CATALOG: Final[tuple[SettingsFieldSpec, ...]] = (
         description="Qdrant HTTP endpoint URL when cache.backend is qdrant.",
     ),
     SettingsFieldSpec(
-        field_id="cache.qdrant_grpc_port",
-        section="cache",
-        attribute="qdrant_grpc_port",
-        policy=SettingsFieldPolicy.SYSTEM_ONLY,
-        kind=SettingsFieldKind.INTEGER,
-        default=6334,
-        minimum=1,
-        maximum=65535,
-        description="Qdrant gRPC port used when prefer_grpc is enabled.",
-    ),
-    SettingsFieldSpec(
-        field_id="cache.qdrant_prefer_grpc",
-        section="cache",
-        attribute="qdrant_prefer_grpc",
-        policy=SettingsFieldPolicy.SYSTEM_ONLY,
-        kind=SettingsFieldKind.BOOLEAN,
-        default=True,
-        description="Connect to Qdrant over gRPC when qdrant-client is available.",
-    ),
-    SettingsFieldSpec(
         field_id="cache.qdrant_collection",
         section="cache",
         attribute="qdrant_collection",
@@ -382,15 +341,6 @@ SETTINGS_FIELD_CATALOG: Final[tuple[SettingsFieldSpec, ...]] = (
         kind=SettingsFieldKind.STRING,
         default="polyweb_semantic_cache",
         description="Qdrant collection name storing semantic pointers.",
-    ),
-    SettingsFieldSpec(
-        field_id="cache.qdrant_credential_id",
-        section="cache",
-        attribute="qdrant_credential_id",
-        policy=SettingsFieldPolicy.SYSTEM_ONLY,
-        kind=SettingsFieldKind.STRING,
-        default=None,
-        description="Vault secret slot reference for an external Qdrant API key.",
     ),
     SettingsFieldSpec(
         field_id="cache.retrieval_mode",
@@ -440,31 +390,13 @@ SETTINGS_FIELD_CATALOG: Final[tuple[SettingsFieldSpec, ...]] = (
         description="Target embedding vector dimensionality (MRL slice if smaller).",
     ),
     SettingsFieldSpec(
-        field_id="cache.embedding_credential_id",
-        section="cache",
-        attribute="embedding_credential_id",
-        policy=SettingsFieldPolicy.SYSTEM_ONLY,
-        kind=SettingsFieldKind.STRING,
-        default=None,
-        description="Vault secret slot reference for the embedding provider API key.",
-    ),
-    SettingsFieldSpec(
         field_id="cache.rerank_backend",
         section="cache",
         attribute="rerank_backend",
         policy=SettingsFieldPolicy.SYSTEM_ONLY,
         kind=SettingsFieldKind.ENUM,
         default=RerankBackendKind.NONE,
-        description="Reranker backend (none, http, local).",
-    ),
-    SettingsFieldSpec(
-        field_id="cache.rerank_protocol",
-        section="cache",
-        attribute="rerank_protocol",
-        policy=SettingsFieldPolicy.SYSTEM_ONLY,
-        kind=SettingsFieldKind.ENUM,
-        default=RerankProtocolKind.TEI,
-        description="HTTP rerank wire protocol (tei, cohere_v2, openai_compat).",
+        description="Reranker HTTP protocol backend (none, tei, cohere_v2).",
     ),
     SettingsFieldSpec(
         field_id="cache.rerank_base_url",
@@ -483,15 +415,6 @@ SETTINGS_FIELD_CATALOG: Final[tuple[SettingsFieldSpec, ...]] = (
         kind=SettingsFieldKind.STRING,
         default=None,
         description="Model identifier sent to the reranking server.",
-    ),
-    SettingsFieldSpec(
-        field_id="cache.rerank_credential_id",
-        section="cache",
-        attribute="rerank_credential_id",
-        policy=SettingsFieldPolicy.SYSTEM_ONLY,
-        kind=SettingsFieldKind.STRING,
-        default=None,
-        description="Vault secret slot reference for the rerank provider API key.",
     ),
     SettingsFieldSpec(
         field_id="cache.classifier_backend",
@@ -519,15 +442,6 @@ SETTINGS_FIELD_CATALOG: Final[tuple[SettingsFieldSpec, ...]] = (
         kind=SettingsFieldKind.STRING,
         default=None,
         description="Model identifier sent to the SystemOne classifier.",
-    ),
-    SettingsFieldSpec(
-        field_id="cache.classifier_credential_id",
-        section="cache",
-        attribute="classifier_credential_id",
-        policy=SettingsFieldPolicy.SYSTEM_ONLY,
-        kind=SettingsFieldKind.STRING,
-        default=None,
-        description="Vault secret slot reference for the SystemOne API key.",
     ),
     SettingsFieldSpec(
         field_id="cache.lookup_timeout_ms",
@@ -614,9 +528,7 @@ class SystemExecutionDefaults(ContractModel):
     cache_fast_accept_threshold: float = Field(default=0.96, ge=0.8, le=1.0)
     cache_rerank_verify: bool = True
     cache_rerank_threshold: float = Field(default=0.90, ge=0.5, le=0.99)
-    fanout_rerank_enabled: bool = False
-    cache_ttl_dynamic_seconds: int = Field(default=1800, ge=0, le=86400)
-    cache_ttl_semi_static_seconds: int = Field(default=43200, ge=0, le=604800)
+    cache_ttl_dynamic_seconds: int = Field(default=180, ge=0, le=86400)
     cache_ttl_evergreen_seconds: int = Field(default=604800, ge=0, le=2592000)
 
 
@@ -627,25 +539,24 @@ class SystemCacheDefaults(ContractModel):
 
     backend: CacheBackendKind = CacheBackendKind.SQLITE
     qdrant_url: str | None = None
-    qdrant_grpc_port: int = Field(default=6334, ge=1, le=65535)
-    qdrant_prefer_grpc: bool = True
-    qdrant_collection: str = Field(default="polyweb_semantic_cache", min_length=1, max_length=128)
-    qdrant_credential_id: str | None = None
+    qdrant_collection: str = Field(
+        default="polyweb_semantic_cache",
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+    )
     retrieval_mode: CacheRetrievalMode = CacheRetrievalMode.HYBRID
     embedding_backend: EmbeddingBackendKind = EmbeddingBackendKind.NONE
     embedding_base_url: str | None = None
     embedding_model: str | None = None
     embedding_dimensions: int = Field(default=512, ge=64, le=4096)
-    embedding_credential_id: str | None = None
     rerank_backend: RerankBackendKind = RerankBackendKind.NONE
-    rerank_protocol: RerankProtocolKind = RerankProtocolKind.TEI
     rerank_base_url: str | None = None
     rerank_model: str | None = None
-    rerank_credential_id: str | None = None
     classifier_backend: ClassifierBackendKind = ClassifierBackendKind.HEURISTIC
     classifier_base_url: str | None = None
     classifier_model: str | None = None
-    classifier_credential_id: str | None = None
+    vault_revision: int = Field(default=0, ge=0)
     lookup_timeout_ms: int = Field(default=500, ge=20, le=5000)
     max_cache_bytes: int = Field(default=536_870_912, ge=1_048_576, le=107_374_182_400)
     max_entries: int = Field(default=50_000, ge=100, le=10_000_000)
@@ -956,12 +867,8 @@ def resolve_cache_policy(
         ),
         cache_rerank_verify=_override(syse.cache_rerank_verify, prje.cache_rerank_verify),
         cache_rerank_threshold=_override(syse.cache_rerank_threshold, prje.cache_rerank_threshold),
-        fanout_rerank_enabled=_override(syse.fanout_rerank_enabled, prje.fanout_rerank_enabled),
         cache_ttl_dynamic_seconds=_override(
             syse.cache_ttl_dynamic_seconds, prje.cache_ttl_dynamic_seconds
-        ),
-        cache_ttl_semi_static_seconds=_override(
-            syse.cache_ttl_semi_static_seconds, prje.cache_ttl_semi_static_seconds
         ),
         cache_ttl_evergreen_seconds=_override(
             syse.cache_ttl_evergreen_seconds, prje.cache_ttl_evergreen_seconds

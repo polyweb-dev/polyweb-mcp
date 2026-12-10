@@ -1,10 +1,11 @@
 """Tiered search & fetch cache orchestration service (L1 exact, L2 hook, L3 URL).
 
-Sits inside ``ExecutionService`` after live AuthN/AuthZ and binding verification
-and *before* the ``ExecutionAuthority`` queue and ``LimitRepository`` budget
-debit. Cache hits debit zero upstream quota and zero USD, record a 0-unit
-``UsageEvent(unit_kind=FREE)`` with ``estimated_savings_usd``, emit an OTel
-``polyweb.cache.lookup`` span, and fail open on any cache store error or timeout.
+Sits inside ``ExecutionService`` after live AuthN/AuthZ and binding/usability
+verification and *before* the ``ExecutionAuthority`` queue and
+``LimitRepository`` budget debit. Cache hits debit zero upstream quota and zero
+USD, record a 0-unit ``UsageEvent(unit_kind=FREE)`` with ``trace_id`` and
+``estimated_savings_usd``, emit an OTel ``polyweb.cache.lookup`` span, and fail
+open on any cache store error or timeout.
 """
 
 from __future__ import annotations
@@ -65,9 +66,7 @@ from polyweb.services.cache_policy import (
     is_cacheable_fetch_response,
     is_cacheable_search_response,
     normalize_query,
-    search_filter_hash,
-    search_routing_hash,
-    search_shape_hash,
+    search_context_hash,
     slice_fetch_response,
     slice_search_response,
     stamp_fetch_cache_info,
@@ -100,10 +99,10 @@ class SemanticEngineHook:
         request: SearchRequest,
         policy: EffectiveCachePolicy,
         decision: CachePolicyDecision,
-        filter_hash: str,
+        context_hash: str,
         now: datetime,
     ) -> tuple[SemanticLookupOutcome | None, float]:
-        del request, policy, decision, filter_hash, now
+        del request, policy, decision, context_hash, now
         return None, 0.0
 
     async def index_entry(
@@ -115,8 +114,13 @@ class SemanticEngineHook:
     ) -> None:
         del entry, policy, response
 
-    async def delete_exact_keys(self, exact_keys: list[str]) -> int:
-        del exact_keys
+    async def delete_exact_keys(
+        self,
+        exact_keys: list[str],
+        *,
+        policy: EffectiveCachePolicy | None = None,
+    ) -> int:
+        del exact_keys, policy
         return 0
 
     async def aclose(self) -> None:
@@ -135,6 +139,7 @@ class CacheService:
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._bundle = bundle
+        self._store = bundle.store
         self._repository = repository
         self._semantic = semantic_engine
         self._clock = clock or (lambda: datetime.now(UTC))
@@ -153,11 +158,11 @@ class CacheService:
         self._semantic = engine
 
     async def aclose(self) -> None:
-        """Flush buffered hit touches, drain background writes, and close stores."""
+        """Drain singleflight flights, background tasks, and touches before closing stores."""
 
         self._closed = True
         with suppress(Exception):
-            await self.flush_touches()
+            await self._singleflight.aclose()
         tasks = list(self._background_tasks)
         if tasks:
             done, pending = await asyncio.wait(tasks, timeout=2.0)
@@ -165,6 +170,8 @@ class CacheService:
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
+        with suppress(Exception):
+            await self.flush_touches()
         if self._semantic is not None:
             with suppress(Exception):
                 await self._semantic.aclose()
@@ -190,21 +197,22 @@ class CacheService:
         )
         if not decision.allow_read and not decision.allow_write:
             response = await upstream()
-            self._schedule_event(
-                CacheEventRecord(
-                    project_id=attribution.project_id,
-                    account_id=account_id,
-                    operation=UsageOperation.SEARCH.value,
-                    provider=response.provider,
-                    tier=CacheHitTier.BYPASS,
-                    hit=False,
-                    bypass_reason=decision.bypass_reason,
-                    category=decision.category,
-                    lookup_ms=0.0,
-                    observed_at=now,
+            if policy.cache_enabled:
+                self._schedule_event(
+                    CacheEventRecord(
+                        project_id=attribution.project_id,
+                        account_id=account_id,
+                        operation=UsageOperation.SEARCH.value,
+                        provider=response.provider,
+                        tier=CacheHitTier.BYPASS,
+                        hit=False,
+                        bypass_reason=decision.bypass_reason,
+                        category=decision.category,
+                        lookup_ms=0.0,
+                        observed_at=now,
+                    )
                 )
-            )
-            return stamp_search_cache_info(
+            stamped = stamp_search_cache_info(
                 response,
                 cached=False,
                 tier=CacheHitTier.BYPASS,
@@ -212,28 +220,51 @@ class CacheService:
                 category=decision.category,
                 bypass_reason=decision.bypass_reason,
             )
+            _annotate_root(current_observability(), request, stamped)
+            return stamped
 
         norm_q = normalize_query(request.query)
-        f_hash = search_filter_hash(request, provider_key=provider_key)
-        s_hash = search_shape_hash(request)
-        r_hash = search_routing_hash(request, provider_key=provider_key)
+        ctx_hash = search_context_hash(request, provider_key=provider_key)
         keys_by_scope = {
-            scope: exact_search_key(
-                scope=scope,
-                normalized_query=norm_q,
-                filter_hash=f_hash,
-                shape_hash=s_hash,
-                routing_hash=r_hash,
-            )
+            scope: exact_search_key(scope=scope, normalized_query=norm_q, context_hash=ctx_hash)
             for scope in decision.read_scopes
         }
         write_key = exact_search_key(
-            scope=decision.write_scope,
-            normalized_query=norm_q,
-            filter_hash=f_hash,
-            shape_hash=s_hash,
-            routing_hash=r_hash,
+            scope=decision.write_scope, normalized_query=norm_q, context_hash=ctx_hash
         )
+
+        # Callers requesting fresh reads (no_cache / max_age=0 / live) never
+        # join singleflight so they always execute fresh upstream I/O.
+        if not decision.allow_read:
+            u0 = time.perf_counter()
+            raw_response = await upstream()
+            upstream_ms = (time.perf_counter() - u0) * 1000.0
+            await self._finalize_search_upstream(
+                request=request,
+                raw_response=raw_response,
+                policy=policy,
+                decision=decision,
+                write_key=write_key,
+                norm_q=norm_q,
+                context_hash=ctx_hash,
+                account_id=account_id,
+                attribution=attribution,
+                now=now,
+                lookup_ms=0.0,
+                infer_ms=0.0,
+                upstream_ms=upstream_ms,
+            )
+            stamped = stamp_search_cache_info(
+                raw_response,
+                cached=False,
+                tier=CacheHitTier.BYPASS,
+                now=now,
+                ttl_seconds=decision.effective_ttl_seconds,
+                category=decision.category,
+                bypass_reason=decision.bypass_reason,
+            )
+            _annotate_root(current_observability(), request, stamped)
+            return stamped
 
         t0 = time.perf_counter()
         hit_response, infer_ms = await self._lookup_search(
@@ -241,7 +272,7 @@ class CacheService:
             policy=policy,
             decision=decision,
             keys_by_scope=keys_by_scope,
-            filter_hash=f_hash,
+            context_hash=ctx_hash,
             now=now,
             account_id=account_id,
             attribution=attribution,
@@ -250,24 +281,82 @@ class CacheService:
         if hit_response is not None:
             return hit_response
 
-        # Single-flight coalescing prevents concurrent misses from stampeding upstream.
-        flight_key = f"search:{write_key}:{request.limit}"
-        u0 = time.perf_counter()
-        raw_response, coalesced = await self._singleflight.do(flight_key, upstream)
-        upstream_ms = (time.perf_counter() - u0) * 1000.0
+        # Scope singleflight by project_id so projects never share upstream errors
+        # or credential/quota billing under CacheScope.ACCOUNT. Write-through and
+        # miss telemetry run inside the flight so leader cancellation never drops
+        # cache writes while followers wait.
+        flight_key = f"search:{attribution.project_id}:{write_key}:{request.limit}"
 
-        if coalesced:
-            return self._build_coalesced_search_response(
-                raw_response,
+        async def _run_flight() -> tuple[SearchResponse, bool]:
+            u0 = time.perf_counter()
+            raw = await upstream()
+            upstream_ms = (time.perf_counter() - u0) * 1000.0
+            cacheable = await self._finalize_search_upstream(
                 request=request,
+                raw_response=raw,
+                policy=policy,
                 decision=decision,
-                now=now,
+                write_key=write_key,
+                norm_q=norm_q,
+                context_hash=ctx_hash,
                 account_id=account_id,
                 attribution=attribution,
+                now=now,
                 lookup_ms=lookup_ms,
                 infer_ms=infer_ms,
+                upstream_ms=upstream_ms,
+            )
+            return raw, cacheable
+
+        (raw_response, cacheable), coalesced = await self._singleflight.do(flight_key, _run_flight)
+
+        if coalesced and cacheable:
+            return self._finish_search_hit(
+                sliced=slice_search_response(raw_response, limit=request.limit),
+                request=request,
+                tier=CacheHitTier.EXACT,
+                cached_at=now,
+                ttl_seconds=decision.effective_ttl_seconds,
+                category=decision.category,
+                savings=_estimate_response_cost_usd(raw_response),
+                now=now,
+                lookup_ms=lookup_ms,
+                infer_ms=infer_ms,
+                account_id=account_id,
+                attribution=attribution,
+                coalesced=True,
             )
 
+        stamped = stamp_search_cache_info(
+            slice_search_response(raw_response, limit=request.limit) if coalesced else raw_response,
+            cached=False,
+            tier=CacheHitTier.MISS,
+            now=now,
+            ttl_seconds=decision.effective_ttl_seconds,
+            category=decision.category,
+            bypass_reason=decision.bypass_reason,
+            model_inference_ms=round(infer_ms, 3) if infer_ms > 0 else None,
+        )
+        _annotate_root(current_observability(), request, stamped)
+        return stamped
+
+    async def _finalize_search_upstream(
+        self,
+        *,
+        request: SearchRequest,
+        raw_response: SearchResponse,
+        policy: EffectiveCachePolicy,
+        decision: CachePolicyDecision,
+        write_key: str,
+        norm_q: str,
+        context_hash: str,
+        account_id: UUID,
+        attribution: ExecutionAttribution,
+        now: datetime,
+        lookup_ms: float,
+        infer_ms: float,
+        upstream_ms: float,
+    ) -> bool:
         self._schedule_event(
             CacheEventRecord(
                 project_id=attribution.project_id,
@@ -285,7 +374,8 @@ class CacheService:
                 observed_at=now,
             )
         )
-        if decision.allow_write and is_cacheable_search_response(raw_response):
+        cacheable = decision.allow_write and is_cacheable_search_response(raw_response)
+        if cacheable:
             await self._write_search_entry(
                 request=request,
                 response=raw_response,
@@ -293,23 +383,12 @@ class CacheService:
                 decision=decision,
                 write_key=write_key,
                 norm_q=norm_q,
-                filter_hash=f_hash,
-                shape_hash=s_hash,
-                routing_hash=r_hash,
+                context_hash=context_hash,
                 account_id=account_id,
                 attribution=attribution,
                 now=now,
             )
-        return stamp_search_cache_info(
-            raw_response,
-            cached=False,
-            tier=CacheHitTier.MISS if decision.allow_read else CacheHitTier.BYPASS,
-            now=now,
-            ttl_seconds=decision.effective_ttl_seconds,
-            category=decision.category,
-            bypass_reason=decision.bypass_reason,
-            model_inference_ms=round(infer_ms, 3) if infer_ms > 0 else None,
-        )
+        return cacheable
 
     async def _lookup_search(
         self,
@@ -318,13 +397,11 @@ class CacheService:
         policy: EffectiveCachePolicy,
         decision: CachePolicyDecision,
         keys_by_scope: dict[str, str],
-        filter_hash: str,
+        context_hash: str,
         now: datetime,
         account_id: UUID,
         attribution: ExecutionAttribution,
     ) -> tuple[SearchResponse | None, float]:
-        if not decision.allow_read:
-            return None, 0.0
         obs = current_observability()
         infer_ms = 0.0
         timeout_s = max(0.02, policy.lookup_timeout_ms / 1000.0)
@@ -332,14 +409,14 @@ class CacheService:
             t0 = time.perf_counter()
             try:
                 async with asyncio.timeout(timeout_s):
-                    entry = await self._bundle.exact.get_exact(
+                    entry = await self._store.get_exact(
                         scopes=decision.read_scopes,
                         cache_key_by_scope=keys_by_scope,
                         now=now,
                     )
                     if entry is not None and entry.cached_limit >= request.limit:
                         lookup_ms = (time.perf_counter() - t0) * 1000.0
-                        resp = await self._materialize_search_hit(
+                        resp = self._materialize_search_hit(
                             entry=entry,
                             request=request,
                             tier=CacheHitTier.EXACT,
@@ -356,12 +433,12 @@ class CacheService:
                             request=request,
                             policy=policy,
                             decision=decision,
-                            filter_hash=filter_hash,
+                            context_hash=context_hash,
                             now=now,
                         )
                         if outcome is not None and outcome.entry.cached_limit >= request.limit:
                             lookup_ms = (time.perf_counter() - t0) * 1000.0
-                            resp = await self._materialize_search_hit(
+                            resp = self._materialize_search_hit(
                                 entry=outcome.entry,
                                 request=request,
                                 tier=outcome.tier,
@@ -382,7 +459,7 @@ class CacheService:
                 logger.warning("search cache lookup failed; failing open", exc_info=True)
         return None, infer_ms
 
-    async def _materialize_search_hit(
+    def _materialize_search_hit(
         self,
         *,
         entry: ExactCacheEntry,
@@ -396,47 +473,72 @@ class CacheService:
         attribution: ExecutionAttribution,
     ) -> SearchResponse:
         stored = SearchResponse.model_validate_json(entry.payload_json)
-        sliced = slice_search_response(stored, limit=request.limit)
-        savings = entry.estimated_unit_cost_usd
-        age_s = compute_age_seconds(entry.created_at, now)
-        ttl_s = max(0, int((entry.expires_at - entry.created_at).total_seconds()))
-        hit_usage = UsageEvent(
-            provider=stored.provider,
-            operation=UsageOperation.SEARCH,
-            units=Decimal("0"),
-            unit_kind=UnitKind.FREE,
-            display_unit="free",
-            observed_at=now,
-            latency_ms=round(lookup_ms),
-            status=UsageStatus.SUCCESS,
-            metadata={
-                "cached": True,
-                "cache_hit_tier": tier.value,
-                "cache_age_seconds": age_s,
-                "cache_category": entry.category.value,
-                "estimated_savings_usd": str(savings),
-            },
+        self._buffer_exact_touch(entry.cache_key, now)
+        return self._finish_search_hit(
+            sliced=slice_search_response(stored, limit=request.limit),
+            request=request,
+            tier=tier,
+            cached_at=entry.created_at,
+            ttl_seconds=max(0, int((entry.expires_at - entry.created_at).total_seconds())),
+            category=entry.category,
+            savings=entry.estimated_unit_cost_usd,
+            now=now,
+            lookup_ms=lookup_ms,
+            infer_ms=infer_ms,
+            account_id=account_id,
+            attribution=attribution,
+            similarity=similarity,
+            matched_query=entry.raw_query if tier is not CacheHitTier.EXACT else None,
+            clear_waterfall=True,
         )
+
+    def _finish_search_hit(
+        self,
+        *,
+        sliced: SearchResponse,
+        request: SearchRequest,
+        tier: CacheHitTier,
+        cached_at: datetime,
+        ttl_seconds: int,
+        category: CacheVolatilityTier,
+        savings: Decimal,
+        now: datetime,
+        lookup_ms: float,
+        infer_ms: float,
+        account_id: UUID,
+        attribution: ExecutionAttribution,
+        similarity: float | None = None,
+        matched_query: str | None = None,
+        coalesced: bool = False,
+        clear_waterfall: bool = False,
+    ) -> SearchResponse:
+        hit_usage = _build_hit_usage(
+            provider=sliced.provider,
+            operation=UsageOperation.SEARCH,
+            tier=tier,
+            category=category,
+            age_seconds=compute_age_seconds(cached_at, now),
+            savings=savings,
+            lookup_ms=lookup_ms,
+            now=now,
+            coalesced=coalesced,
+        )
+        updates: dict[str, Any] = {"query": request.query, "usage": hit_usage}
+        if clear_waterfall:
+            updates["waterfall"] = []
         stamped = stamp_search_cache_info(
-            sliced.model_copy(
-                update={
-                    "query": request.query,
-                    "usage": hit_usage,
-                    "waterfall": [],
-                }
-            ),
+            sliced.model_copy(update=updates),
             cached=True,
             tier=tier,
             now=now,
-            cached_at=entry.created_at,
-            ttl_seconds=ttl_s,
-            category=entry.category,
+            cached_at=cached_at,
+            ttl_seconds=ttl_seconds,
+            category=category,
             similarity=similarity,
-            matched_query=entry.raw_query if tier is not CacheHitTier.EXACT else None,
+            matched_query=matched_query,
             estimated_savings_usd=savings,
             model_inference_ms=round(infer_ms, 3) if infer_ms > 0 else None,
         )
-        self._buffer_exact_touch(entry.cache_key, now)
         self._schedule_hit_telemetry(
             usage=hit_usage,
             attribution=attribution,
@@ -444,73 +546,10 @@ class CacheService:
                 project_id=attribution.project_id,
                 account_id=account_id,
                 operation=UsageOperation.SEARCH.value,
-                provider=stored.provider,
+                provider=sliced.provider,
                 tier=tier,
                 hit=True,
-                category=entry.category,
-                lookup_ms=round(lookup_ms, 3),
-                model_inference_ms=round(infer_ms, 3),
-                estimated_savings_usd=savings,
-                query_preview=request.query[:120],
-                observed_at=now,
-            ),
-        )
-        _annotate_root(current_observability(), request, stamped)
-        return stamped
-
-    def _build_coalesced_search_response(
-        self,
-        raw_response: SearchResponse,
-        *,
-        request: SearchRequest,
-        decision: CachePolicyDecision,
-        now: datetime,
-        account_id: UUID,
-        attribution: ExecutionAttribution,
-        lookup_ms: float,
-        infer_ms: float,
-    ) -> SearchResponse:
-        savings = _estimate_response_cost_usd(raw_response)
-        hit_usage = UsageEvent(
-            provider=raw_response.provider,
-            operation=UsageOperation.SEARCH,
-            units=Decimal("0"),
-            unit_kind=UnitKind.FREE,
-            display_unit="free",
-            observed_at=now,
-            latency_ms=round(lookup_ms),
-            status=UsageStatus.SUCCESS,
-            metadata={
-                "cached": True,
-                "coalesced": True,
-                "cache_hit_tier": CacheHitTier.EXACT.value,
-                "estimated_savings_usd": str(savings),
-            },
-        )
-        stamped = stamp_search_cache_info(
-            slice_search_response(raw_response, limit=request.limit).model_copy(
-                update={"query": request.query, "usage": hit_usage}
-            ),
-            cached=True,
-            tier=CacheHitTier.EXACT,
-            now=now,
-            cached_at=now,
-            ttl_seconds=decision.effective_ttl_seconds,
-            category=decision.category,
-            estimated_savings_usd=savings,
-            model_inference_ms=round(infer_ms, 3) if infer_ms > 0 else None,
-        )
-        self._schedule_hit_telemetry(
-            usage=hit_usage,
-            attribution=attribution,
-            event=CacheEventRecord(
-                project_id=attribution.project_id,
-                account_id=account_id,
-                operation=UsageOperation.SEARCH.value,
-                provider=raw_response.provider,
-                tier=CacheHitTier.EXACT,
-                hit=True,
-                category=decision.category,
+                category=category,
                 lookup_ms=round(lookup_ms, 3),
                 model_inference_ms=round(infer_ms, 3),
                 estimated_savings_usd=savings,
@@ -541,21 +580,22 @@ class CacheService:
         )
         if not decision.allow_read and not decision.allow_write:
             response = await upstream()
-            self._schedule_event(
-                CacheEventRecord(
-                    project_id=attribution.project_id,
-                    account_id=account_id,
-                    operation=UsageOperation.FETCH.value,
-                    provider=response.provider,
-                    tier=CacheHitTier.BYPASS,
-                    hit=False,
-                    bypass_reason=decision.bypass_reason,
-                    category=decision.category,
-                    lookup_ms=0.0,
-                    observed_at=now,
+            if policy.cache_enabled:
+                self._schedule_event(
+                    CacheEventRecord(
+                        project_id=attribution.project_id,
+                        account_id=account_id,
+                        operation=UsageOperation.FETCH.value,
+                        provider=response.provider,
+                        tier=CacheHitTier.BYPASS,
+                        hit=False,
+                        bypass_reason=decision.bypass_reason,
+                        category=decision.category,
+                        lookup_ms=0.0,
+                        observed_at=now,
+                    )
                 )
-            )
-            return stamp_fetch_cache_info(
+            stamped = stamp_fetch_cache_info(
                 response,
                 cached=False,
                 tier=CacheHitTier.BYPASS,
@@ -563,6 +603,8 @@ class CacheService:
                 category=decision.category,
                 bypass_reason=decision.bypass_reason,
             )
+            _annotate_root(current_observability(), request, stamped)
+            return stamped
 
         canon_url = canonical_fetch_url(request)
         profile_hash = fetch_extraction_profile_hash(request, provider_key=provider_key)
@@ -578,6 +620,36 @@ class CacheService:
             extraction_profile_hash=profile_hash,
         )
 
+        if not decision.allow_read:
+            u0 = time.perf_counter()
+            raw_response = await upstream()
+            upstream_ms = (time.perf_counter() - u0) * 1000.0
+            await self._finalize_fetch_upstream(
+                request=request,
+                raw_response=raw_response,
+                decision=decision,
+                write_key=write_key,
+                canonical_url=canon_url,
+                profile_hash=profile_hash,
+                account_id=account_id,
+                attribution=attribution,
+                now=now,
+                lookup_ms=0.0,
+                upstream_ms=upstream_ms,
+            )
+            stamped = stamp_fetch_cache_info(
+                raw_response,
+                cached=False,
+                tier=CacheHitTier.BYPASS,
+                now=now,
+                ttl_seconds=decision.effective_ttl_seconds,
+                category=decision.category,
+                bypass_reason=decision.bypass_reason,
+                etag=_extract_etag(raw_response),
+            )
+            _annotate_root(current_observability(), request, stamped)
+            return stamped
+
         t0 = time.perf_counter()
         hit = await self._lookup_fetch(
             request=request,
@@ -592,23 +664,76 @@ class CacheService:
         if hit is not None:
             return hit
 
-        flight_key = f"fetch:{write_key}:{request.max_chars or 'full'}"
-        u0 = time.perf_counter()
-        raw_response, coalesced = await self._singleflight.do(flight_key, upstream)
-        upstream_ms = (time.perf_counter() - u0) * 1000.0
+        flight_key = f"fetch:{attribution.project_id}:{write_key}:{request.max_chars or 'full'}"
 
-        if coalesced:
-            return self._build_coalesced_fetch_response(
-                raw_response,
+        async def _run_flight() -> tuple[FetchResponse, bool]:
+            u0 = time.perf_counter()
+            raw = await upstream()
+            upstream_ms = (time.perf_counter() - u0) * 1000.0
+            cacheable = await self._finalize_fetch_upstream(
                 request=request,
+                raw_response=raw,
                 decision=decision,
-                canon_url=canon_url,
-                now=now,
+                write_key=write_key,
+                canonical_url=canon_url,
+                profile_hash=profile_hash,
                 account_id=account_id,
                 attribution=attribution,
+                now=now,
                 lookup_ms=lookup_ms,
+                upstream_ms=upstream_ms,
+            )
+            return raw, cacheable
+
+        (raw_response, cacheable), coalesced = await self._singleflight.do(flight_key, _run_flight)
+
+        if coalesced and cacheable:
+            return self._finish_fetch_hit(
+                sliced=slice_fetch_response(raw_response, max_chars=request.max_chars),
+                request=request,
+                cached_at=now,
+                ttl_seconds=decision.effective_ttl_seconds,
+                category=decision.category,
+                savings=_estimate_response_cost_usd(raw_response),
+                etag=_extract_etag(raw_response),
+                canonical_url=canon_url,
+                now=now,
+                lookup_ms=lookup_ms,
+                account_id=account_id,
+                attribution=attribution,
+                coalesced=True,
             )
 
+        stamped = stamp_fetch_cache_info(
+            slice_fetch_response(raw_response, max_chars=request.max_chars)
+            if coalesced
+            else raw_response,
+            cached=False,
+            tier=CacheHitTier.MISS,
+            now=now,
+            ttl_seconds=decision.effective_ttl_seconds,
+            category=decision.category,
+            bypass_reason=decision.bypass_reason,
+            etag=_extract_etag(raw_response),
+        )
+        _annotate_root(current_observability(), request, stamped)
+        return stamped
+
+    async def _finalize_fetch_upstream(
+        self,
+        *,
+        request: FetchRequest,
+        raw_response: FetchResponse,
+        decision: CachePolicyDecision,
+        write_key: str,
+        canonical_url: str,
+        profile_hash: str,
+        account_id: UUID,
+        attribution: ExecutionAttribution,
+        now: datetime,
+        lookup_ms: float,
+        upstream_ms: float,
+    ) -> bool:
         self._schedule_event(
             CacheEventRecord(
                 project_id=attribution.project_id,
@@ -621,94 +746,24 @@ class CacheService:
                 category=decision.category,
                 lookup_ms=round(lookup_ms, 3),
                 upstream_ms=round(upstream_ms, 3),
-                query_preview=canon_url[:120],
+                query_preview=canonical_url[:120],
                 observed_at=now,
             )
         )
-        if decision.allow_write and is_cacheable_fetch_response(raw_response):
+        cacheable = decision.allow_write and is_cacheable_fetch_response(raw_response)
+        if cacheable:
             await self._write_fetch_entry(
                 request=request,
                 response=raw_response,
                 decision=decision,
                 write_key=write_key,
-                canonical_url=canon_url,
+                canonical_url=canonical_url,
                 profile_hash=profile_hash,
                 account_id=account_id,
                 attribution=attribution,
                 now=now,
             )
-        return stamp_fetch_cache_info(
-            raw_response,
-            cached=False,
-            tier=CacheHitTier.MISS if decision.allow_read else CacheHitTier.BYPASS,
-            now=now,
-            ttl_seconds=decision.effective_ttl_seconds,
-            category=decision.category,
-            bypass_reason=decision.bypass_reason,
-            etag=_extract_etag(raw_response),
-        )
-
-    def _build_coalesced_fetch_response(
-        self,
-        raw_response: FetchResponse,
-        *,
-        request: FetchRequest,
-        decision: CachePolicyDecision,
-        canon_url: str,
-        now: datetime,
-        account_id: UUID,
-        attribution: ExecutionAttribution,
-        lookup_ms: float,
-    ) -> FetchResponse:
-        savings = _estimate_response_cost_usd(raw_response)
-        hit_usage = UsageEvent(
-            provider=raw_response.provider,
-            operation=UsageOperation.FETCH,
-            units=Decimal("0"),
-            unit_kind=UnitKind.FREE,
-            display_unit="free",
-            observed_at=now,
-            latency_ms=round(lookup_ms),
-            status=UsageStatus.SUCCESS,
-            metadata={
-                "cached": True,
-                "coalesced": True,
-                "cache_hit_tier": CacheHitTier.URL.value,
-                "estimated_savings_usd": str(savings),
-            },
-        )
-        stamped = stamp_fetch_cache_info(
-            slice_fetch_response(raw_response, max_chars=request.max_chars).model_copy(
-                update={"usage": hit_usage}
-            ),
-            cached=True,
-            tier=CacheHitTier.URL,
-            now=now,
-            cached_at=now,
-            ttl_seconds=decision.effective_ttl_seconds,
-            category=decision.category,
-            estimated_savings_usd=savings,
-            etag=_extract_etag(raw_response),
-        )
-        self._schedule_hit_telemetry(
-            usage=hit_usage,
-            attribution=attribution,
-            event=CacheEventRecord(
-                project_id=attribution.project_id,
-                account_id=account_id,
-                operation=UsageOperation.FETCH.value,
-                provider=raw_response.provider,
-                tier=CacheHitTier.URL,
-                hit=True,
-                category=decision.category,
-                lookup_ms=round(lookup_ms, 3),
-                estimated_savings_usd=savings,
-                query_preview=canon_url[:120],
-                observed_at=now,
-            ),
-        )
-        _annotate_root(current_observability(), request, stamped)
-        return stamped
+        return cacheable
 
     async def _lookup_fetch(
         self,
@@ -721,15 +776,13 @@ class CacheService:
         account_id: UUID,
         attribution: ExecutionAttribution,
     ) -> FetchResponse | None:
-        if not decision.allow_read:
-            return None
         obs = current_observability()
         timeout_s = max(0.02, policy.lookup_timeout_ms / 1000.0)
         with obs.span(TraceSpanName.CACHE_LOOKUP, attributes={"polyweb.operation.name": "fetch"}):
             t0 = time.perf_counter()
             try:
                 async with asyncio.timeout(timeout_s):
-                    entry = await self._bundle.documents.get_document(
+                    entry = await self._store.get_document(
                         scopes=decision.read_scopes,
                         cache_key_by_scope=keys_by_scope,
                         now=now,
@@ -739,9 +792,19 @@ class CacheService:
                     if not _document_satisfies_request(entry, request, decision, now):
                         return None
                     lookup_ms = (time.perf_counter() - t0) * 1000.0
-                    return self._materialize_fetch_hit(
-                        entry=entry,
+                    stored = FetchResponse.model_validate_json(entry.payload_json)
+                    self._buffer_doc_touch(entry.cache_key, now)
+                    return self._finish_fetch_hit(
+                        sliced=slice_fetch_response(stored, max_chars=request.max_chars),
                         request=request,
+                        cached_at=entry.created_at,
+                        ttl_seconds=max(
+                            0, int((entry.expires_at - entry.created_at).total_seconds())
+                        ),
+                        category=entry.category,
+                        savings=entry.estimated_unit_cost_usd,
+                        etag=entry.etag,
+                        canonical_url=entry.canonical_url,
                         now=now,
                         lookup_ms=lookup_ms,
                         account_id=account_id,
@@ -756,50 +819,45 @@ class CacheService:
                 logger.warning("fetch cache lookup failed; failing open", exc_info=True)
         return None
 
-    def _materialize_fetch_hit(
+    def _finish_fetch_hit(
         self,
         *,
-        entry: DocumentCacheEntry,
+        sliced: FetchResponse,
         request: FetchRequest,
+        cached_at: datetime,
+        ttl_seconds: int,
+        category: CacheVolatilityTier,
+        savings: Decimal,
+        etag: str | None,
+        canonical_url: str,
         now: datetime,
         lookup_ms: float,
         account_id: UUID,
         attribution: ExecutionAttribution,
+        coalesced: bool = False,
     ) -> FetchResponse:
-        stored = FetchResponse.model_validate_json(entry.payload_json)
-        sliced = slice_fetch_response(stored, max_chars=request.max_chars)
-        savings = entry.estimated_unit_cost_usd
-        age_s = compute_age_seconds(entry.created_at, now)
-        ttl_s = max(0, int((entry.expires_at - entry.created_at).total_seconds()))
-        hit_usage = UsageEvent(
-            provider=stored.provider,
+        hit_usage = _build_hit_usage(
+            provider=sliced.provider,
             operation=UsageOperation.FETCH,
-            units=Decimal("0"),
-            unit_kind=UnitKind.FREE,
-            display_unit="free",
-            observed_at=now,
-            latency_ms=round(lookup_ms),
-            status=UsageStatus.SUCCESS,
-            metadata={
-                "cached": True,
-                "cache_hit_tier": CacheHitTier.URL.value,
-                "cache_age_seconds": age_s,
-                "cache_category": entry.category.value,
-                "estimated_savings_usd": str(savings),
-            },
+            tier=CacheHitTier.URL,
+            category=category,
+            age_seconds=compute_age_seconds(cached_at, now),
+            savings=savings,
+            lookup_ms=lookup_ms,
+            now=now,
+            coalesced=coalesced,
         )
         stamped = stamp_fetch_cache_info(
             sliced.model_copy(update={"usage": hit_usage}),
             cached=True,
             tier=CacheHitTier.URL,
             now=now,
-            cached_at=entry.created_at,
-            ttl_seconds=ttl_s,
-            category=entry.category,
+            cached_at=cached_at,
+            ttl_seconds=ttl_seconds,
+            category=category,
             estimated_savings_usd=savings,
-            etag=entry.etag,
+            etag=etag,
         )
-        self._buffer_doc_touch(entry.cache_key, now)
         self._schedule_hit_telemetry(
             usage=hit_usage,
             attribution=attribution,
@@ -807,13 +865,13 @@ class CacheService:
                 project_id=attribution.project_id,
                 account_id=account_id,
                 operation=UsageOperation.FETCH.value,
-                provider=stored.provider,
+                provider=sliced.provider,
                 tier=CacheHitTier.URL,
                 hit=True,
-                category=entry.category,
+                category=category,
                 lookup_ms=round(lookup_ms, 3),
                 estimated_savings_usd=savings,
-                query_preview=entry.canonical_url[:120],
+                query_preview=canonical_url[:120],
                 observed_at=now,
             ),
         )
@@ -832,6 +890,7 @@ class CacheService:
         url_prefix: str | None = None,
         include_pinned: bool = False,
         expired_only: bool = False,
+        policy: EffectiveCachePolicy | None = None,
     ) -> CacheCleanupResult:
         """Purge cached entries matching scope/category/tier/url filters."""
 
@@ -842,7 +901,7 @@ class CacheService:
         removed_docs = 0
         freed_docs = 0
         if tier in (None, "search", "exact", "semantic"):
-            removed_exact, freed_exact, exact_keys = await self._bundle.exact.purge_exact(
+            removed_exact, freed_exact, exact_keys = await self._store.purge_exact(
                 project_id=project_id,
                 account_id=account_id,
                 category=category,
@@ -851,7 +910,7 @@ class CacheService:
                 now=now,
             )
         if tier in (None, "fetch", "url"):
-            removed_docs, freed_docs = await self._bundle.documents.purge_documents(
+            removed_docs, freed_docs = await self._store.purge_documents(
                 project_id=project_id,
                 account_id=account_id,
                 category=category,
@@ -863,7 +922,7 @@ class CacheService:
         vec_removed = 0
         if exact_keys and self._semantic is not None:
             with suppress(Exception):
-                vec_removed = await self._semantic.delete_exact_keys(exact_keys)
+                vec_removed = await self._semantic.delete_exact_keys(exact_keys, policy=policy)
         return CacheCleanupResult(
             purged_removed=removed_exact + removed_docs,
             vector_removed=vec_removed,
@@ -871,19 +930,27 @@ class CacheService:
             ran_at=now,
         )
 
-    async def run_cleanup(self, *, policy: EffectiveCachePolicy) -> CacheCleanupResult:
+    async def run_cleanup(
+        self,
+        *,
+        policy: EffectiveCachePolicy,
+        project_id: UUID | None = None,
+        account_id: UUID | None = None,
+    ) -> CacheCleanupResult:
         """Run one bounded expired + value-aware capacity eviction sweep."""
 
         now = self._clock()
-        result, removed_keys = await self._bundle.metrics.sweep(
+        result, removed_keys = await self._store.sweep(
             now=now,
             max_cache_bytes=policy.max_cache_bytes,
             max_entries=policy.max_entries,
+            project_id=project_id,
+            account_id=account_id,
         )
         vec_removed = 0
         if removed_keys and self._semantic is not None:
             with suppress(Exception):
-                vec_removed = await self._semantic.delete_exact_keys(removed_keys)
+                vec_removed = await self._semantic.delete_exact_keys(removed_keys, policy=policy)
         if vec_removed:
             return result.model_copy(update={"vector_removed": vec_removed})
         return result
@@ -898,10 +965,10 @@ class CacheService:
         self._last_touch_flush = time.monotonic()
         if exact_batch:
             with suppress(Exception):
-                await self._bundle.exact.touch_exact_batch(exact_batch)
+                await self._store.touch_exact_batch(exact_batch)
         if doc_batch:
             with suppress(Exception):
-                await self._bundle.documents.touch_document_batch(doc_batch)
+                await self._store.touch_document_batch(doc_batch)
 
     def _buffer_exact_touch(self, key: str, now: datetime) -> None:
         prev = self._exact_touches.get(key)
@@ -914,6 +981,8 @@ class CacheService:
         self._maybe_schedule_touch_flush()
 
     def _maybe_schedule_touch_flush(self) -> None:
+        if self._closed:
+            return
         total = len(self._exact_touches) + len(self._doc_touches)
         elapsed = time.monotonic() - self._last_touch_flush
         if total >= _TOUCH_BATCH_MAX or elapsed >= _TOUCH_FLUSH_INTERVAL_SECONDS:
@@ -921,8 +990,10 @@ class CacheService:
 
     def _schedule_event(self, event: CacheEventRecord) -> None:
         async def _write() -> None:
-            with suppress(Exception):
-                await self._bundle.metrics.record_event(event)
+            try:
+                await self._store.record_event(event)
+            except Exception:
+                logger.warning("cache.event_write_failed", exc_info=True)
 
         self._spawn(_write())
 
@@ -933,16 +1004,23 @@ class CacheService:
         attribution: ExecutionAttribution,
         event: CacheEventRecord,
     ) -> None:
+        trace_id = current_observability().current_trace_id()
+
         async def _record() -> None:
-            with suppress(Exception):
-                await self._bundle.metrics.record_event(event)
+            try:
+                await self._store.record_event(event)
+            except Exception:
+                logger.warning("cache.hit_event_write_failed", exc_info=True)
             if self._repository is not None:
-                with suppress(Exception):
+                try:
                     await self._repository.record_usage(
                         usage,
                         attribution=attribution,
+                        trace_id=trace_id,
                         cost=UsageCost(usd=Decimal("0"), source=CostSource.ESTIMATED),
                     )
+                except Exception:
+                    logger.warning("cache.hit_usage_write_failed", exc_info=True)
 
         self._spawn(_record())
 
@@ -955,14 +1033,11 @@ class CacheService:
         decision: CachePolicyDecision,
         write_key: str,
         norm_q: str,
-        filter_hash: str,
-        shape_hash: str,
-        routing_hash: str,
+        context_hash: str,
         account_id: UUID,
         attribution: ExecutionAttribution,
         now: datetime,
     ) -> None:
-        # Refine volatility using returned publication dates and domains (zero network cost).
         pub_dates = tuple(r.published_at for r in response.results if r.published_at is not None)
         domains = tuple(
             (urlsplit(str(r.url)).hostname or "").removeprefix("www.") for r in response.results
@@ -988,9 +1063,7 @@ class CacheService:
             provider=response.provider,
             normalized_query=norm_q,
             raw_query=request.query,
-            filter_hash=filter_hash,
-            shape_hash=shape_hash,
-            routing_hash=routing_hash,
+            context_hash=context_hash,
             cached_limit=request.limit,
             payload_json=clean_payload,
             payload_bytes=len(clean_payload.encode("utf-8")),
@@ -999,14 +1072,13 @@ class CacheService:
             pinned=False,
             created_at=now,
             expires_at=now + timedelta(seconds=ttl_s),
-            stale_at=now + timedelta(seconds=refined.stale_after_seconds),
             last_accessed_at=now,
             hit_count=0,
             estimated_unit_cost_usd=_estimate_response_cost_usd(response),
         )
         try:
             async with asyncio.timeout(0.05):
-                await self._bundle.exact.put_exact(entry)
+                await self._store.put_exact(entry)
         except Exception:
             logger.warning("L1 search cache write-through failed; continuing", exc_info=True)
             return
@@ -1051,19 +1123,17 @@ class CacheService:
             payload_json=clean_payload,
             payload_bytes=len(clean_payload.encode("utf-8")),
             etag=_extract_etag(response),
-            last_modified=_extract_last_modified(response),
             category=decision.category,
             pinned=False,
             created_at=now,
             expires_at=now + timedelta(seconds=ttl_s),
-            stale_at=now + timedelta(seconds=ttl_s // 2),
             last_accessed_at=now,
             hit_count=0,
             estimated_unit_cost_usd=_estimate_response_cost_usd(response),
         )
         try:
             async with asyncio.timeout(0.05):
-                await self._bundle.documents.put_document(entry)
+                await self._store.put_document(entry)
         except Exception:
             logger.warning("L3 fetch cache write-through failed; continuing", exc_info=True)
 
@@ -1074,6 +1144,40 @@ class CacheService:
         task: asyncio.Task[Any] = asyncio.create_task(coro)
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
+
+
+def _build_hit_usage(
+    *,
+    provider: str,
+    operation: UsageOperation,
+    tier: CacheHitTier,
+    category: CacheVolatilityTier,
+    age_seconds: int,
+    savings: Decimal,
+    lookup_ms: float,
+    now: datetime,
+    coalesced: bool = False,
+) -> UsageEvent:
+    metadata: dict[str, Any] = {
+        "cached": True,
+        "cache_hit_tier": tier.value,
+        "cache_age_seconds": age_seconds,
+        "cache_category": category.value,
+        "estimated_savings_usd": str(savings),
+    }
+    if coalesced:
+        metadata["coalesced"] = True
+    return UsageEvent(
+        provider=provider,
+        operation=operation,
+        units=Decimal("0"),
+        unit_kind=UnitKind.FREE,
+        display_unit="free",
+        observed_at=now,
+        latency_ms=round(lookup_ms),
+        status=UsageStatus.SUCCESS,
+        metadata=metadata,
+    )
 
 
 def _estimate_response_cost_usd(response: SearchResponse | FetchResponse) -> Decimal:
@@ -1089,18 +1193,14 @@ def _extract_etag(response: FetchResponse) -> str | None:
     return str(val) if isinstance(val, str) and val else None
 
 
-def _extract_last_modified(response: FetchResponse) -> str | None:
-    meta = response.document.metadata
-    val = meta.get("last_modified") or meta.get("Last-Modified")
-    return str(val) if isinstance(val, str) and val else None
-
-
 def _etag_mismatch(request: FetchRequest, cached_etag: str | None) -> bool:
     opts = request.provider_options
     if opts is None or opts.tinyfish is None:
         return False
     requested = opts.tinyfish.if_none_match
-    return bool(requested and cached_etag and requested != cached_etag)
+    if not requested:
+        return False
+    return cached_etag is None or requested != cached_etag
 
 
 def _document_satisfies_request(

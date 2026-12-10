@@ -1,12 +1,14 @@
 """Synchronous SQLite aggregation, entry browsing, and sweeping for ``polyweb-cache.db``.
 
-Each function operates inside a single ``SQLiteFastExecutor`` hop so metrics,
-entry inspection, and bounded cleanup stay deterministic and fast.
+All metrics use SQL ``GROUP BY`` queries inside a single ``SQLiteFastExecutor``
+hop rather than loading event/cache rows into Python, and cleanup sweeps enforce
+strict tenant scoping when triggered from a project route.
 """
 
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -18,7 +20,6 @@ from polyweb.models.cache import (
     CacheCleanupResult,
     CacheEntrySummary,
     CacheEventRecord,
-    CacheHitTier,
     CacheMetricsSnapshot,
     CacheRetrievalMode,
     CacheTimeBucket,
@@ -26,6 +27,14 @@ from polyweb.models.cache import (
     HotQueryStat,
     compute_age_seconds,
 )
+
+_SQLITE_IN_CHUNK = 500
+_EVENT_RETENTION_DAYS = 30
+
+
+def _chunks(items: Sequence[str], size: int = _SQLITE_IN_CHUNK) -> Iterator[Sequence[str]]:
+    for idx in range(0, len(items), size):
+        yield items[idx : idx + size]
 
 
 def _epoch_to_dt(epoch: int) -> datetime:
@@ -39,44 +48,65 @@ def _safe_category(raw: str | None) -> CacheVolatilityTier:
         return CacheVolatilityTier.SEMI_STATIC
 
 
-def _safe_decimal(raw: str | None) -> Decimal:
-    if not raw:
+def _safe_decimal(raw: Any) -> Decimal:
+    if raw is None or raw == "":
         return Decimal("0")
     try:
-        value = Decimal(raw)
+        value = Decimal(str(raw))
         return value if value.is_finite() and value >= 0 else Decimal("0")
     except ArithmeticError:
         return Decimal("0")
 
 
+def _decimal_from_real(raw: float) -> Decimal:
+    if raw <= 0.0:
+        return Decimal("0")
+    text = f"{raw:.6f}".rstrip("0").rstrip(".") or "0"
+    return _safe_decimal(text)
+
+
+_INSERT_EVENT_SQL = """
+INSERT INTO cache_events (
+    project_id, account_id, operation, provider, tier, hit,
+    bypass_reason, category, lookup_ms, model_inference_ms,
+    upstream_ms, estimated_savings_usd, query_preview, observed_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+
+def _event_row_tuple(event: CacheEventRecord) -> tuple[Any, ...]:
+    return (
+        str(event.project_id),
+        str(event.account_id),
+        event.operation,
+        event.provider,
+        event.tier.value,
+        1 if event.hit else 0,
+        event.bypass_reason,
+        event.category.value if event.category is not None else None,
+        event.lookup_ms,
+        event.model_inference_ms,
+        event.upstream_ms,
+        str(event.estimated_savings_usd),
+        event.query_preview[:160] if event.query_preview else None,
+        int(event.observed_at.timestamp()),
+    )
+
+
 def insert_cache_event_sync(conn: sqlite3.Connection, event: CacheEventRecord) -> None:
     """Persist one cache telemetry event row."""
 
-    conn.execute(
-        """
-        INSERT INTO cache_events (
-            project_id, account_id, operation, provider, tier, hit,
-            bypass_reason, category, lookup_ms, model_inference_ms,
-            upstream_ms, estimated_savings_usd, query_preview, observed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            str(event.project_id),
-            str(event.account_id),
-            event.operation,
-            event.provider,
-            event.tier.value,
-            1 if event.hit else 0,
-            event.bypass_reason,
-            event.category.value if event.category is not None else None,
-            event.lookup_ms,
-            event.model_inference_ms,
-            event.upstream_ms,
-            str(event.estimated_savings_usd),
-            event.query_preview[:160] if event.query_preview else None,
-            int(event.observed_at.timestamp()),
-        ),
-    )
+    conn.execute(_INSERT_EVENT_SQL, _event_row_tuple(event))
+
+
+def insert_cache_events_batch_sync(
+    conn: sqlite3.Connection, events: Sequence[CacheEventRecord]
+) -> None:
+    """Persist a batch of cache telemetry event rows in one SQLite transaction."""
+
+    if not events:
+        return
+    conn.executemany(_INSERT_EVENT_SQL, [_event_row_tuple(e) for e in events])
 
 
 def _scope_clause(project_id: UUID | None, account_id: UUID) -> tuple[str, tuple[str, ...]]:
@@ -85,118 +115,158 @@ def _scope_clause(project_id: UUID | None, account_id: UUID) -> tuple[str, tuple
     return "account_id = ?", (str(account_id),)
 
 
-def _aggregate_events_sync(
+def _aggregate_events_sql(
     conn: sqlite3.Connection,
     *,
     where_sql: str,
     params: tuple[Any, ...],
     since_epoch: int,
 ) -> dict[str, Any]:
-    rows = conn.execute(
+    """Compute event summary counts, latencies, savings, and breakdowns via SQL GROUP BY."""
+
+    base_params = (*params, since_epoch)
+    totals = conn.execute(
         f"""
-        SELECT tier, hit, bypass_reason, category, lookup_ms, model_inference_ms,
-               upstream_ms, estimated_savings_usd, observed_at
+        SELECT
+            COALESCE(SUM(CASE WHEN hit = 1 THEN 1 ELSE 0 END), 0) AS total_hits,
+            COALESCE(SUM(CASE WHEN hit = 0 AND tier = 'bypass' THEN 1 ELSE 0 END), 0)
+                AS total_bypasses,
+            COALESCE(SUM(CASE WHEN hit = 0 AND tier != 'bypass' THEN 1 ELSE 0 END), 0)
+                AS total_misses,
+            AVG(CASE WHEN hit = 1 THEN lookup_ms END) AS avg_hit_ms,
+            AVG(CASE WHEN hit = 0 AND tier != 'bypass' AND upstream_ms IS NOT NULL
+                     THEN upstream_ms END) AS avg_miss_ms,
+            AVG(MAX(0.0, lookup_ms - model_inference_ms)) AS avg_passthrough_ms,
+            COALESCE(SUM(CASE WHEN hit = 1
+                              THEN CAST(estimated_savings_usd AS REAL) ELSE 0.0 END), 0.0)
+                AS total_savings
         FROM cache_events
         WHERE {where_sql} AND observed_at >= ?
-        ORDER BY observed_at ASC
         """,
-        (*params, since_epoch),
-    ).fetchall()
-    hits_by_tier: dict[str, int] = {}
-    bypasses_by_reason: dict[str, int] = {}
+        base_params,
+    ).fetchone()
+
+    hits_by_tier: dict[str, int] = {
+        str(r["tier"]): int(r["cnt"])
+        for r in conn.execute(
+            f"""
+            SELECT tier, COUNT(*) AS cnt
+            FROM cache_events
+            WHERE {where_sql} AND observed_at >= ? AND hit = 1
+            GROUP BY tier
+            """,
+            base_params,
+        ).fetchall()
+    }
+    bypasses_by_reason: dict[str, int] = {
+        str(r["reason"]): int(r["cnt"])
+        for r in conn.execute(
+            f"""
+            SELECT COALESCE(bypass_reason, 'policy') AS reason, COUNT(*) AS cnt
+            FROM cache_events
+            WHERE {where_sql} AND observed_at >= ? AND hit = 0 AND tier = 'bypass'
+            GROUP BY reason
+            """,
+            base_params,
+        ).fetchall()
+    }
     cat_hits: dict[str, int] = {}
     cat_misses: dict[str, int] = {}
-    savings = Decimal("0")
-    total_hits = 0
-    total_misses = 0
-    total_bypasses = 0
-    hit_latencies: list[float] = []
-    miss_latencies: list[float] = []
-    passthrough_latencies: list[float] = []
-    for row in rows:
-        tier = str(row["tier"])
-        cat = str(row["category"] or CacheVolatilityTier.SEMI_STATIC.value)
-        lookup_ms = float(row["lookup_ms"] or 0.0)
-        infer_ms = float(row["model_inference_ms"] or 0.0)
-        passthrough_latencies.append(max(0.0, lookup_ms - infer_ms))
-        if row["hit"]:
-            total_hits += 1
-            hits_by_tier[tier] = hits_by_tier.get(tier, 0) + 1
-            cat_hits[cat] = cat_hits.get(cat, 0) + 1
-            hit_latencies.append(lookup_ms)
-            savings += _safe_decimal(row["estimated_savings_usd"])
-        elif tier == CacheHitTier.BYPASS.value:
-            total_bypasses += 1
-            reason = str(row["bypass_reason"] or "policy")
-            bypasses_by_reason[reason] = bypasses_by_reason.get(reason, 0) + 1
-        else:
-            total_misses += 1
-            cat_misses[cat] = cat_misses.get(cat, 0) + 1
-            if row["upstream_ms"] is not None:
-                miss_latencies.append(float(row["upstream_ms"]))
+    for row in conn.execute(
+        f"""
+        SELECT COALESCE(category, 'semi_static') AS cat,
+               SUM(CASE WHEN hit = 1 THEN 1 ELSE 0 END) AS hits,
+               SUM(CASE WHEN hit = 0 AND tier != 'bypass' THEN 1 ELSE 0 END) AS misses
+        FROM cache_events
+        WHERE {where_sql} AND observed_at >= ?
+        GROUP BY cat
+        """,
+        base_params,
+    ).fetchall():
+        cat = str(row["cat"])
+        if row["hits"]:
+            cat_hits[cat] = int(row["hits"])
+        if row["misses"]:
+            cat_misses[cat] = int(row["misses"])
+
+    savings_raw = float(totals["total_savings"]) if totals else 0.0
+    savings = _decimal_from_real(savings_raw)
     return {
-        "rows": rows,
-        "total_hits": total_hits,
-        "total_misses": total_misses,
-        "total_bypasses": total_bypasses,
+        "total_hits": int(totals["total_hits"]) if totals else 0,
+        "total_misses": int(totals["total_misses"]) if totals else 0,
+        "total_bypasses": int(totals["total_bypasses"]) if totals else 0,
+        "avg_hit_ms": round(float(totals["avg_hit_ms"]), 2)
+        if totals and totals["avg_hit_ms"] is not None
+        else 0.0,
+        "avg_miss_ms": round(float(totals["avg_miss_ms"]), 2)
+        if totals and totals["avg_miss_ms"] is not None
+        else 0.0,
+        "avg_passthrough_ms": round(float(totals["avg_passthrough_ms"]), 2)
+        if totals and totals["avg_passthrough_ms"] is not None
+        else 0.0,
         "hits_by_tier": hits_by_tier,
         "bypasses_by_reason": bypasses_by_reason,
         "cat_hits": cat_hits,
         "cat_misses": cat_misses,
         "savings": savings,
-        "hit_latencies": hit_latencies,
-        "miss_latencies": miss_latencies,
-        "passthrough_latencies": passthrough_latencies,
     }
 
 
-def _build_timeline(
-    rows: list[sqlite3.Row], *, window_hours: int, now: datetime
+def _timeline_sql(
+    conn: sqlite3.Connection,
+    *,
+    where_sql: str,
+    params: tuple[Any, ...],
+    since_epoch: int,
+    window_hours: int,
+    now: datetime,
 ) -> list[CacheTimeBucket]:
     bucket_seconds = 3600 if window_hours <= 48 else 86400
-    buckets: dict[int, dict[str, Any]] = {}
-    for row in rows:
-        obs = int(row["observed_at"])
-        key = (obs // bucket_seconds) * bucket_seconds
-        entry = buckets.setdefault(
-            key,
-            {
-                "exact": 0,
-                "semantic": 0,
-                "bm25": 0,
-                "hybrid": 0,
-                "url": 0,
-                "misses": 0,
-                "bypasses": 0,
-                "savings": Decimal("0"),
-            },
-        )
-        tier = str(row["tier"])
-        if row["hit"]:
-            if tier in entry:
-                entry[tier] += 1
-            entry["savings"] += _safe_decimal(row["estimated_savings_usd"])
-        elif tier == CacheHitTier.BYPASS.value:
-            entry["bypasses"] += 1
-        else:
-            entry["misses"] += 1
+    rows = conn.execute(
+        f"""
+        SELECT
+            (observed_at / ?) * ? AS bucket_epoch,
+            SUM(CASE WHEN hit = 1 AND tier = 'exact' THEN 1 ELSE 0 END) AS exact_hits,
+            SUM(CASE WHEN hit = 1 AND tier = 'semantic' THEN 1 ELSE 0 END) AS semantic_hits,
+            SUM(CASE WHEN hit = 1 AND tier = 'bm25' THEN 1 ELSE 0 END) AS bm25_hits,
+            SUM(CASE WHEN hit = 1 AND tier = 'hybrid' THEN 1 ELSE 0 END) AS hybrid_hits,
+            SUM(CASE WHEN hit = 1 AND tier = 'url' THEN 1 ELSE 0 END) AS url_hits,
+            SUM(CASE WHEN hit = 0 AND tier != 'bypass' THEN 1 ELSE 0 END) AS misses,
+            SUM(CASE WHEN hit = 0 AND tier = 'bypass' THEN 1 ELSE 0 END) AS bypasses,
+            COALESCE(SUM(CASE WHEN hit = 1
+                              THEN CAST(estimated_savings_usd AS REAL) ELSE 0.0 END), 0.0)
+                AS savings_usd
+        FROM cache_events
+        WHERE {where_sql} AND observed_at >= ?
+        GROUP BY bucket_epoch
+        ORDER BY bucket_epoch ASC
+        """,
+        (bucket_seconds, bucket_seconds, *params, since_epoch),
+    ).fetchall()
     out: list[CacheTimeBucket] = []
-    for bucket_epoch in sorted(buckets):
-        data = buckets[bucket_epoch]
-        hits = data["exact"] + data["semantic"] + data["bm25"] + data["hybrid"] + data["url"]
-        denom = hits + data["misses"]
+    for row in rows:
+        exact = int(row["exact_hits"] or 0)
+        semantic = int(row["semantic_hits"] or 0)
+        bm25 = int(row["bm25_hits"] or 0)
+        hybrid = int(row["hybrid_hits"] or 0)
+        url = int(row["url_hits"] or 0)
+        misses = int(row["misses"] or 0)
+        bypasses = int(row["bypasses"] or 0)
+        hits = exact + semantic + bm25 + hybrid + url
+        denom = hits + misses
+        sav = float(row["savings_usd"] or 0.0)
         out.append(
             CacheTimeBucket(
-                bucket_start=_epoch_to_dt(bucket_epoch),
-                exact_hits=data["exact"],
-                semantic_hits=data["semantic"],
-                bm25_hits=data["bm25"],
-                hybrid_hits=data["hybrid"],
-                url_hits=data["url"],
-                misses=data["misses"],
-                bypasses=data["bypasses"],
+                bucket_start=_epoch_to_dt(int(row["bucket_epoch"])),
+                exact_hits=exact,
+                semantic_hits=semantic,
+                bm25_hits=bm25,
+                hybrid_hits=hybrid,
+                url_hits=url,
+                misses=misses,
+                bypasses=bypasses,
                 hit_rate=round(hits / denom, 4) if denom > 0 else 0.0,
-                savings_usd=data["savings"],
+                savings_usd=_decimal_from_real(sav),
             )
         )
     if not out:
@@ -204,7 +274,7 @@ def _build_timeline(
     return out
 
 
-def _storage_breakdown_sync(
+def _storage_breakdown_sql(
     conn: sqlite3.Connection,
     *,
     where_sql: str,
@@ -220,30 +290,39 @@ def _storage_breakdown_sync(
     for table in ("exact_search_cache", "document_fetch_cache"):
         rows = conn.execute(
             f"""
-            SELECT category, pinned, payload_bytes, hit_count, (expires_at - created_at) AS ttl_s
+            SELECT
+                COALESCE(category, 'semi_static') AS cat,
+                COUNT(*) AS entries,
+                COALESCE(SUM(CASE WHEN pinned != 0 THEN 1 ELSE 0 END), 0) AS pinned_entries,
+                COALESCE(SUM(payload_bytes), 0) AS total_bytes,
+                COALESCE(SUM(MAX(0, expires_at - created_at)), 0) AS ttl_sum,
+                COALESCE(SUM(hit_count), 0) AS total_hits,
+                COALESCE(SUM(CASE WHEN hit_count >= 2 THEN hit_count ELSE 0 END), 0)
+                    AS multi_hits,
+                COALESCE(SUM(CASE WHEN hit_count <= 1 THEN 1 ELSE 0 END), 0)
+                    AS one_hit_cnt
             FROM {table}
             WHERE {where_sql} AND expires_at > ?
+            GROUP BY cat
             """,
             (*params, now_epoch),
         ).fetchall()
         for row in rows:
-            total_entries += 1
-            pbytes = int(row["payload_bytes"])
-            hits = int(row["hit_count"])
+            cnt = int(row["entries"] or 0)
+            pbytes = int(row["total_bytes"] or 0)
+            total_entries += cnt
             total_bytes += pbytes
-            all_entry_hits += hits
-            if hits >= 2:
-                multi_hit_hits += hits
-            elif hits <= 1:
-                one_hit_entries += 1
-            cat = str(row["category"] or CacheVolatilityTier.SEMI_STATIC.value)
+            all_entry_hits += int(row["total_hits"] or 0)
+            multi_hit_hits += int(row["multi_hits"] or 0)
+            one_hit_entries += int(row["one_hit_cnt"] or 0)
+            cat = str(row["cat"])
             bucket = cat_store.setdefault(
                 cat, {"entries": 0, "pinned": 0, "bytes": 0, "ttl_sum": 0}
             )
-            bucket["entries"] += 1
-            bucket["pinned"] += 1 if row["pinned"] else 0
+            bucket["entries"] += cnt
+            bucket["pinned"] += int(row["pinned_entries"] or 0)
             bucket["bytes"] += pbytes
-            bucket["ttl_sum"] += max(0, int(row["ttl_s"] or 0))
+            bucket["ttl_sum"] += int(row["ttl_sum"] or 0)
     head_share = round(multi_hit_hits / all_entry_hits, 4) if all_entry_hits > 0 else 0.0
     tail_ratio = round(one_hit_entries / total_entries, 4) if total_entries > 0 else 0.0
     return cat_store, total_entries, total_bytes, head_share, tail_ratio
@@ -307,8 +386,8 @@ def collect_metrics_sync(
     where_sql, params = _scope_clause(project_id, account_id)
     now_epoch = int(now.timestamp())
     since_epoch = int((now - timedelta(hours=window_hours)).timestamp())
-    agg = _aggregate_events_sync(conn, where_sql=where_sql, params=params, since_epoch=since_epoch)
-    cat_store, total_entries, total_bytes, head_share, tail_ratio = _storage_breakdown_sync(
+    agg = _aggregate_events_sql(conn, where_sql=where_sql, params=params, since_epoch=since_epoch)
+    cat_store, total_entries, total_bytes, head_share, tail_ratio = _storage_breakdown_sql(
         conn, where_sql=where_sql, params=params, now_epoch=now_epoch
     )
     categories: list[CacheCategoryStats] = []
@@ -335,12 +414,9 @@ def collect_metrics_sync(
     total_bypasses = agg["total_bypasses"]
     total_lookups = total_hits + total_misses + total_bypasses
     cacheable_lookups = total_hits + total_misses
-    hit_lats = agg["hit_latencies"]
-    miss_lats = agg["miss_latencies"]
-    pt_lats = agg["passthrough_latencies"]
-    avg_hit = round(sum(hit_lats) / len(hit_lats), 2) if hit_lats else 0.0
-    avg_miss = round(sum(miss_lats) / len(miss_lats), 2) if miss_lats else 0.0
-    avg_pt = round(sum(pt_lats) / len(pt_lats), 2) if pt_lats else 0.0
+    avg_hit = agg["avg_hit_ms"]
+    avg_miss = agg["avg_miss_ms"]
+    avg_pt = agg["avg_passthrough_ms"]
     speedup = round(avg_miss / avg_hit, 1) if avg_hit > 0 and avg_miss > 0 else None
     return CacheMetricsSnapshot(
         window_hours=window_hours,
@@ -364,7 +440,14 @@ def collect_metrics_sync(
         head_hit_share=head_share,
         one_hit_tail_ratio=tail_ratio,
         categories=categories,
-        timeline=_build_timeline(agg["rows"], window_hours=window_hours, now=now),
+        timeline=_timeline_sql(
+            conn,
+            where_sql=where_sql,
+            params=params,
+            since_epoch=since_epoch,
+            window_hours=window_hours,
+            now=now,
+        ),
         hot_queries=_hot_queries_sync(
             conn, where_sql=where_sql, params=params, now_epoch=now_epoch
         ),
@@ -452,31 +535,49 @@ def list_entries_sync(
 def _delete_exact_keys_sync(conn: sqlite3.Connection, keys: list[str]) -> int:
     if not keys:
         return 0
-    placeholders = ",".join("?" for _ in keys)
-    row = conn.execute(
-        "SELECT COALESCE(SUM(payload_bytes), 0) AS total "
-        f"FROM exact_search_cache WHERE cache_key IN ({placeholders})",
-        keys,
-    ).fetchone()
-    freed = int(row["total"]) if row is not None else 0
-    conn.execute(f"DELETE FROM exact_search_cache WHERE cache_key IN ({placeholders})", keys)
-    conn.execute(f"DELETE FROM exact_search_fts WHERE cache_key IN ({placeholders})", keys)
-    conn.execute(f"DELETE FROM semantic_vectors WHERE exact_key IN ({placeholders})", keys)
+    freed = 0
+    for chunk in _chunks(keys):
+        placeholders = ",".join("?" for _ in chunk)
+        row = conn.execute(
+            "SELECT COALESCE(SUM(payload_bytes), 0) AS total "
+            f"FROM exact_search_cache WHERE cache_key IN ({placeholders})",
+            chunk,
+        ).fetchone()
+        freed += int(row["total"]) if row is not None else 0
+        conn.execute(f"DELETE FROM exact_search_cache WHERE cache_key IN ({placeholders})", chunk)
+        conn.execute(f"DELETE FROM exact_search_fts WHERE cache_key IN ({placeholders})", chunk)
+        conn.execute(f"DELETE FROM semantic_vectors WHERE exact_key IN ({placeholders})", chunk)
     return freed
 
 
 def _delete_doc_keys_sync(conn: sqlite3.Connection, keys: list[str]) -> int:
     if not keys:
         return 0
-    placeholders = ",".join("?" for _ in keys)
-    row = conn.execute(
-        "SELECT COALESCE(SUM(payload_bytes), 0) AS total "
-        f"FROM document_fetch_cache WHERE cache_key IN ({placeholders})",
-        keys,
-    ).fetchone()
-    freed = int(row["total"]) if row is not None else 0
-    conn.execute(f"DELETE FROM document_fetch_cache WHERE cache_key IN ({placeholders})", keys)
+    freed = 0
+    for chunk in _chunks(keys):
+        placeholders = ",".join("?" for _ in chunk)
+        row = conn.execute(
+            "SELECT COALESCE(SUM(payload_bytes), 0) AS total "
+            f"FROM document_fetch_cache WHERE cache_key IN ({placeholders})",
+            chunk,
+        ).fetchone()
+        freed += int(row["total"]) if row is not None else 0
+        conn.execute(f"DELETE FROM document_fetch_cache WHERE cache_key IN ({placeholders})", chunk)
     return freed
+
+
+def _sweep_tenant_filter(
+    project_id: UUID | None, account_id: UUID | None
+) -> tuple[str, tuple[Any, ...]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if project_id is not None:
+        clauses.append("project_id = ?")
+        params.append(str(project_id))
+    if account_id is not None:
+        clauses.append("account_id = ?")
+        params.append(str(account_id))
+    return (" AND ".join(clauses) if clauses else "1 = 1"), tuple(params)
 
 
 def sweep_cache_sync(
@@ -485,23 +586,29 @@ def sweep_cache_sync(
     now: datetime,
     max_cache_bytes: int,
     max_entries: int,
+    project_id: UUID | None = None,
+    account_id: UUID | None = None,
     batch_size: int = 500,
 ) -> tuple[CacheCleanupResult, list[str]]:
-    """Bounded expired + value-aware capacity eviction sweep (protects pinned & head entries)."""
+    """Bounded expired + value-aware capacity eviction sweep (strictly tenant-scoped when set)."""
 
     now_epoch = int(now.timestamp())
+    tenant_sql, tenant_params = _sweep_tenant_filter(project_id, account_id)
+
     expired_exact = [
         str(r["cache_key"])
         for r in conn.execute(
-            "SELECT cache_key FROM exact_search_cache WHERE expires_at <= ? LIMIT ?",
-            (now_epoch, batch_size),
+            f"SELECT cache_key FROM exact_search_cache "
+            f"WHERE {tenant_sql} AND expires_at <= ? LIMIT ?",
+            (*tenant_params, now_epoch, batch_size),
         ).fetchall()
     ]
     expired_docs = [
         str(r["cache_key"])
         for r in conn.execute(
-            "SELECT cache_key FROM document_fetch_cache WHERE expires_at <= ? LIMIT ?",
-            (now_epoch, batch_size),
+            f"SELECT cache_key FROM document_fetch_cache "
+            f"WHERE {tenant_sql} AND expires_at <= ? LIMIT ?",
+            (*tenant_params, now_epoch, batch_size),
         ).fetchall()
     ]
     freed_bytes = _delete_exact_keys_sync(conn, expired_exact) + _delete_doc_keys_sync(
@@ -510,16 +617,29 @@ def sweep_cache_sync(
     expired_removed = len(expired_exact) + len(expired_docs)
     removed_exact_keys = list(expired_exact)
 
-    # Check remaining size/count and perform value-aware eviction of unpinned
-    # cold tail entries (hit_count ASC, last_accessed_at ASC) if over budget.
+    # Prune aged cache_events rows so telemetry storage stays bounded over time.
+    event_cutoff = int((now - timedelta(days=_EVENT_RETENTION_DAYS)).timestamp())
+    conn.execute(
+        f"DELETE FROM cache_events WHERE {tenant_sql} AND observed_at < ?",
+        (*tenant_params, event_cutoff),
+    )
+    # On global sweeps, also prune any orphaned SQLite vector rows whose L1 entry is gone.
+    if project_id is None and account_id is None:
+        conn.execute(
+            "DELETE FROM semantic_vectors "
+            "WHERE exact_key NOT IN (SELECT cache_key FROM exact_search_cache)"
+        )
+
     totals = conn.execute(
-        """
+        f"""
         SELECT
-            (SELECT COUNT(*) FROM exact_search_cache)
-            + (SELECT COUNT(*) FROM document_fetch_cache) AS entries,
-            (SELECT COALESCE(SUM(payload_bytes), 0) FROM exact_search_cache)
-            + (SELECT COALESCE(SUM(payload_bytes), 0) FROM document_fetch_cache) AS total_bytes
-        """
+            (SELECT COUNT(*) FROM exact_search_cache WHERE {tenant_sql})
+            + (SELECT COUNT(*) FROM document_fetch_cache WHERE {tenant_sql}) AS entries,
+            (SELECT COALESCE(SUM(payload_bytes), 0) FROM exact_search_cache WHERE {tenant_sql})
+            + (SELECT COALESCE(SUM(payload_bytes), 0)
+               FROM document_fetch_cache WHERE {tenant_sql}) AS total_bytes
+        """,
+        (*tenant_params, *tenant_params, *tenant_params, *tenant_params),
     ).fetchone()
     remaining_entries = int(totals["entries"]) if totals else 0
     remaining_bytes = int(totals["total_bytes"]) if totals else 0
@@ -528,16 +648,16 @@ def sweep_cache_sync(
         over_count = max(1, remaining_entries - max_entries)
         evict_limit = min(batch_size, max(over_count, 100))
         victims = conn.execute(
-            """
+            f"""
             SELECT cache_key, 'search' AS kind, hit_count, last_accessed_at, payload_bytes
-            FROM exact_search_cache WHERE pinned = 0
+            FROM exact_search_cache WHERE {tenant_sql} AND pinned = 0
             UNION ALL
             SELECT cache_key, 'fetch' AS kind, hit_count, last_accessed_at, payload_bytes
-            FROM document_fetch_cache WHERE pinned = 0
+            FROM document_fetch_cache WHERE {tenant_sql} AND pinned = 0
             ORDER BY hit_count ASC, last_accessed_at ASC
             LIMIT ?
             """,
-            (evict_limit,),
+            (*tenant_params, *tenant_params, evict_limit),
         ).fetchall()
         evict_exact: list[str] = []
         evict_docs: list[str] = []
@@ -570,6 +690,7 @@ def sweep_cache_sync(
 __all__ = [
     "collect_metrics_sync",
     "insert_cache_event_sync",
+    "insert_cache_events_batch_sync",
     "list_entries_sync",
     "sweep_cache_sync",
 ]

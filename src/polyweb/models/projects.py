@@ -1047,9 +1047,7 @@ class ExecutionSettings(ContractModel):
     cache_fast_accept_threshold: float | None = Field(default=None, ge=0.8, le=1.0)
     cache_rerank_verify: bool | None = None
     cache_rerank_threshold: float | None = Field(default=None, ge=0.5, le=0.99)
-    fanout_rerank_enabled: bool | None = None
     cache_ttl_dynamic_seconds: int | None = Field(default=None, ge=0, le=86400)
-    cache_ttl_semi_static_seconds: int | None = Field(default=None, ge=0, le=604800)
     cache_ttl_evergreen_seconds: int | None = Field(default=None, ge=0, le=2592000)
 
 

@@ -55,30 +55,35 @@ def test_catalog_publishes_consistent_defaults_and_resolution_rules() -> None:
         "system.max_trace_retention_days",
         "cache.backend",
         "cache.qdrant_url",
-        "cache.qdrant_grpc_port",
-        "cache.qdrant_prefer_grpc",
         "cache.qdrant_collection",
-        "cache.qdrant_credential_id",
         "cache.retrieval_mode",
         "cache.embedding_backend",
         "cache.embedding_base_url",
         "cache.embedding_model",
         "cache.embedding_dimensions",
-        "cache.embedding_credential_id",
         "cache.rerank_backend",
-        "cache.rerank_protocol",
         "cache.rerank_base_url",
         "cache.rerank_model",
-        "cache.rerank_credential_id",
         "cache.classifier_backend",
         "cache.classifier_base_url",
         "cache.classifier_model",
-        "cache.classifier_credential_id",
         "cache.lookup_timeout_ms",
         "cache.max_cache_bytes",
         "cache.max_entries",
         "cache.cleanup_interval_seconds",
     }
+    for removed_field in (
+        "cache.qdrant_grpc_port",
+        "cache.qdrant_prefer_grpc",
+        "cache.qdrant_credential_id",
+        "cache.embedding_credential_id",
+        "cache.rerank_protocol",
+        "cache.rerank_credential_id",
+        "cache.classifier_credential_id",
+        "execution.fanout_rerank_enabled",
+        "execution.cache_ttl_semi_static_seconds",
+    ):
+        assert removed_field not in policies
     assert {
         field_id
         for field_id, policy in policies.items()

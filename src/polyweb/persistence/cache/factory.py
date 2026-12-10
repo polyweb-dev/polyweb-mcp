@@ -1,4 +1,4 @@
-"""Factory composing the active pluggable cache store bundle."""
+"""Factory composing the active cache store bundle."""
 
 from __future__ import annotations
 
@@ -16,13 +16,7 @@ def open_sqlite_cache_bundle(
     """Open the dedicated ``polyweb-cache.db`` store and wrap it in a bundle."""
 
     store = SQLiteCacheStore(database_path)
-    return CacheStoreBundle(
-        exact=store,
-        documents=store,
-        sparse=store,
-        metrics=store,
-        semantic=semantic_store,
-    )
+    return CacheStoreBundle(store=store, semantic=semantic_store)
 
 
 __all__ = ["open_sqlite_cache_bundle"]

@@ -95,19 +95,11 @@ class EmbeddingBackendKind(StrEnum):
 
 
 class RerankBackendKind(StrEnum):
-    """Pluggable reranker / equivalence verifier backend."""
+    """Pluggable HTTP reranker / equivalence verifier backend."""
 
     NONE = "none"
-    HTTP = "http"
-    LOCAL = "local"
-
-
-class RerankProtocolKind(StrEnum):
-    """HTTP wire protocol spoken by an external reranker service."""
-
     TEI = "tei"
     COHERE_V2 = "cohere_v2"
-    OPENAI_COMPAT = "openai_compat"
 
 
 class ClassifierBackendKind(StrEnum):
@@ -125,8 +117,6 @@ class ItemCacheInfo(_CacheBaseModel):
     explicitly states whether it was served from cache, from which tier, and
     how old the cached entry is.
     """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     cached: bool
     tier: CacheHitTier | None = None
@@ -154,8 +144,6 @@ class ItemCacheInfo(_CacheBaseModel):
 
 class ResponseCacheInfo(_CacheBaseModel):
     """Response-level cache provenance for SearchResponse and FetchResponse."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     cached: bool
     tier: CacheHitTier
@@ -195,8 +183,6 @@ class ResponseCacheInfo(_CacheBaseModel):
 class EffectiveCachePolicy(_CacheBaseModel):
     """Resolved per-request cache policy combining system and project settings."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
     cache_enabled: bool = True
     cache_ttl_seconds: int = Field(default=300, ge=0, le=86400)
     fetch_cache_ttl_seconds: int = Field(default=3600, ge=0, le=86400)
@@ -206,33 +192,25 @@ class EffectiveCachePolicy(_CacheBaseModel):
     cache_fast_accept_threshold: float = Field(default=0.96, ge=0.8, le=1.0)
     cache_rerank_verify: bool = True
     cache_rerank_threshold: float = Field(default=0.90, ge=0.5, le=0.99)
-    fanout_rerank_enabled: bool = False
-    cache_ttl_dynamic_seconds: int = Field(default=1800, ge=0, le=86400)
-    cache_ttl_semi_static_seconds: int = Field(default=43200, ge=0, le=604800)
+    cache_ttl_dynamic_seconds: int = Field(default=180, ge=0, le=86400)
     cache_ttl_evergreen_seconds: int = Field(default=604800, ge=0, le=2592000)
 
     # System-owned infrastructure configuration
     backend: CacheBackendKind = CacheBackendKind.SQLITE
     qdrant_url: str | None = None
-    qdrant_grpc_port: int = Field(default=6334, ge=1, le=65535)
-    qdrant_prefer_grpc: bool = True
     qdrant_collection: str = "polyweb_semantic_cache"
-    qdrant_credential_id: str | None = None
     retrieval_mode: CacheRetrievalMode = CacheRetrievalMode.HYBRID
     embedding_backend: EmbeddingBackendKind = EmbeddingBackendKind.NONE
     embedding_base_url: str | None = None
     embedding_model: str | None = None
     embedding_dimensions: int = Field(default=512, ge=64, le=4096)
-    embedding_credential_id: str | None = None
     rerank_backend: RerankBackendKind = RerankBackendKind.NONE
-    rerank_protocol: RerankProtocolKind = RerankProtocolKind.TEI
     rerank_base_url: str | None = None
     rerank_model: str | None = None
-    rerank_credential_id: str | None = None
     classifier_backend: ClassifierBackendKind = ClassifierBackendKind.HEURISTIC
     classifier_base_url: str | None = None
     classifier_model: str | None = None
-    classifier_credential_id: str | None = None
+    vault_revision: int = Field(default=0, ge=0)
     lookup_timeout_ms: int = Field(default=500, ge=20, le=5000)
     max_cache_bytes: int = Field(default=536_870_912, ge=1_048_576)
     max_entries: int = Field(default=50_000, ge=100)
@@ -241,8 +219,6 @@ class EffectiveCachePolicy(_CacheBaseModel):
 
 class CachePolicyDecision(_CacheBaseModel):
     """Result of evaluating compliance, bypass, scoping, and TTL rules for a request."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     allow_read: bool
     allow_write: bool
@@ -258,8 +234,6 @@ class CachePolicyDecision(_CacheBaseModel):
 class ExactCacheEntry(_CacheBaseModel):
     """Stored L1 exact search cache record."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
     cache_key: str
     scope: str
     project_id: UUID
@@ -268,9 +242,7 @@ class ExactCacheEntry(_CacheBaseModel):
     provider: str
     normalized_query: str
     raw_query: str
-    filter_hash: str
-    shape_hash: str
-    routing_hash: str
+    context_hash: str
     cached_limit: int = Field(ge=1)
     payload_json: str
     payload_bytes: int = Field(ge=0)
@@ -279,7 +251,6 @@ class ExactCacheEntry(_CacheBaseModel):
     pinned: bool = False
     created_at: AwareDatetime
     expires_at: AwareDatetime
-    stale_at: AwareDatetime | None = None
     last_accessed_at: AwareDatetime
     hit_count: int = Field(default=0, ge=0)
     estimated_unit_cost_usd: Decimal = Field(default=Decimal("0"), ge=0)
@@ -287,8 +258,6 @@ class ExactCacheEntry(_CacheBaseModel):
 
 class DocumentCacheEntry(_CacheBaseModel):
     """Stored L3 canonical URL/document fetch cache record."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     cache_key: str
     scope: str
@@ -301,13 +270,11 @@ class DocumentCacheEntry(_CacheBaseModel):
     payload_json: str
     payload_bytes: int = Field(ge=0)
     etag: str | None = None
-    last_modified: str | None = None
     category: CacheVolatilityTier = CacheVolatilityTier.SEMI_STATIC
     sub_category: str | None = None
     pinned: bool = False
     created_at: AwareDatetime
     expires_at: AwareDatetime
-    stale_at: AwareDatetime | None = None
     last_accessed_at: AwareDatetime
     hit_count: int = Field(default=0, ge=0)
     estimated_unit_cost_usd: Decimal = Field(default=Decimal("0"), ge=0)
@@ -316,24 +283,21 @@ class DocumentCacheEntry(_CacheBaseModel):
 class SemanticPointer(_CacheBaseModel):
     """Pointers-only record stored in the vector backend (never duplicates payload)."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
     entry_id: str
     exact_key: str
     scope: str
-    filter_hash: str
+    context_hash: str
     embedding_fingerprint: str
     normalized_query: str
     raw_query: str
     category: CacheVolatilityTier = CacheVolatilityTier.SEMI_STATIC
     pinned: bool = False
+    created_at_epoch: int = 0
     expires_at_epoch: int
 
 
 class SemanticMatch(_CacheBaseModel):
-    """One candidate returned by dense vector or hybrid search."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    """One candidate returned by dense vector search."""
 
     entry_id: str
     exact_key: str
@@ -341,14 +305,11 @@ class SemanticMatch(_CacheBaseModel):
     normalized_query: str
     raw_query: str
     score: float
-    retrieval_tier: CacheHitTier = CacheHitTier.SEMANTIC
     category: CacheVolatilityTier = CacheVolatilityTier.SEMI_STATIC
 
 
 class SparseMatch(_CacheBaseModel):
     """One candidate returned by lexical BM25 / sparse keyword retrieval."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     exact_key: str
     scope: str
@@ -360,8 +321,6 @@ class SparseMatch(_CacheBaseModel):
 
 class CacheEventRecord(_CacheBaseModel):
     """One lookup/write telemetry event persisted for hit-rate & savings metrics."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     project_id: UUID
     account_id: UUID
@@ -382,8 +341,6 @@ class CacheEventRecord(_CacheBaseModel):
 class CacheCleanupResult(_CacheBaseModel):
     """Summary of one cache purge or background cleanup/eviction run."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
     expired_removed: int = Field(default=0, ge=0)
     evicted_removed: int = Field(default=0, ge=0)
     purged_removed: int = Field(default=0, ge=0)
@@ -396,8 +353,6 @@ class CacheCleanupResult(_CacheBaseModel):
 
 class CacheEntrySummary(_CacheBaseModel):
     """Safe summary row of one cached entry for UI browsing and pinning."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     entry_id: str
     kind: str  # "search" | "fetch"
@@ -418,8 +373,6 @@ class CacheEntrySummary(_CacheBaseModel):
 class CacheCategoryStats(_CacheBaseModel):
     """Per-volatility-category entry, storage, and hit-rate metrics."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
     category: CacheVolatilityTier
     entries: int = Field(default=0, ge=0)
     pinned_entries: int = Field(default=0, ge=0)
@@ -432,8 +385,6 @@ class CacheCategoryStats(_CacheBaseModel):
 
 class CacheTimeBucket(_CacheBaseModel):
     """One hourly/daily telemetry bucket for cache hit-rate & savings trends."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     bucket_start: AwareDatetime
     exact_hits: int = Field(default=0, ge=0)
@@ -450,8 +401,6 @@ class CacheTimeBucket(_CacheBaseModel):
 class HotQueryStat(_CacheBaseModel):
     """One frequently reused head query or URL surfaced in metrics."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
     label: str
     kind: str
     provider: str
@@ -464,8 +413,6 @@ class HotQueryStat(_CacheBaseModel):
 
 class CacheMetricsSnapshot(_CacheBaseModel):
     """Comprehensive project or system cache telemetry & intelligence view."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     window_hours: int = Field(default=24, ge=1)
     total_lookups: int = Field(default=0, ge=0)
@@ -499,12 +446,9 @@ class CacheMetricsSnapshot(_CacheBaseModel):
 class ClassificationResult(_CacheBaseModel):
     """Structured volatility classification from heuristic or SystemOne endpoint."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
     category: CacheVolatilityTier
     sub_category: str
     recommended_ttl_seconds: int = Field(ge=0)
-    stale_after_seconds: int = Field(ge=0)
     confidence: float = Field(ge=0.0, le=1.0)
     source: ClassifierBackendKind
     reason: str
@@ -541,7 +485,6 @@ __all__ = [
     "HotQueryStat",
     "ItemCacheInfo",
     "RerankBackendKind",
-    "RerankProtocolKind",
     "ResponseCacheInfo",
     "SemanticMatch",
     "SemanticPointer",

@@ -350,6 +350,14 @@ class ExecutionService:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        # Drain in-flight cache singleflight/background tasks BEFORE closing
+        # authority, adapters, and HTTP client so cancelled upstream dispatches
+        # can complete shielded capacity release cleanly.
+        cache = self._cache
+        self._cache = None
+        if cache is not None:
+            with suppress(Exception):
+                await cache.aclose()
         authority = self._authority
         self._authority = None
         if authority is not None:
@@ -360,11 +368,6 @@ class ExecutionService:
         if self._owns_client and client is not None:
             with suppress(Exception):
                 await client.aclose()
-        cache = self._cache
-        self._cache = None
-        if cache is not None:
-            with suppress(Exception):
-                await cache.aclose()
 
     @property
     def cache(self) -> CacheService | None:

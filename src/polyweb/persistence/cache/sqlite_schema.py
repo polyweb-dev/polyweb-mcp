@@ -34,9 +34,7 @@ _SCHEMA_STATEMENTS: Final[tuple[str, ...]] = (
         provider TEXT NOT NULL,
         normalized_query TEXT NOT NULL,
         raw_query TEXT NOT NULL,
-        filter_hash TEXT NOT NULL,
-        shape_hash TEXT NOT NULL,
-        routing_hash TEXT NOT NULL,
+        context_hash TEXT NOT NULL,
         cached_limit INTEGER NOT NULL,
         payload_blob BLOB NOT NULL,
         payload_bytes INTEGER NOT NULL,
@@ -45,7 +43,6 @@ _SCHEMA_STATEMENTS: Final[tuple[str, ...]] = (
         pinned INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL,
-        stale_at INTEGER,
         last_accessed_at INTEGER NOT NULL,
         hit_count INTEGER NOT NULL DEFAULT 0,
         estimated_unit_cost_usd TEXT NOT NULL DEFAULT '0'
@@ -61,8 +58,8 @@ _SCHEMA_STATEMENTS: Final[tuple[str, ...]] = (
         "ON exact_search_cache(account_id, category, pinned)"
     ),
     (
-        "CREATE INDEX IF NOT EXISTS idx_exact_filter "
-        "ON exact_search_cache(filter_hash, scope, expires_at)"
+        "CREATE INDEX IF NOT EXISTS idx_exact_context "
+        "ON exact_search_cache(context_hash, scope, expires_at)"
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_exact_evict "
@@ -73,7 +70,7 @@ _SCHEMA_STATEMENTS: Final[tuple[str, ...]] = (
     CREATE VIRTUAL TABLE IF NOT EXISTS exact_search_fts USING fts5(
         cache_key UNINDEXED,
         scope UNINDEXED,
-        filter_hash UNINDEXED,
+        context_hash UNINDEXED,
         normalized_query,
         tokenize = 'porter unicode61'
     )
@@ -91,13 +88,11 @@ _SCHEMA_STATEMENTS: Final[tuple[str, ...]] = (
         payload_blob BLOB NOT NULL,
         payload_bytes INTEGER NOT NULL,
         etag TEXT,
-        last_modified TEXT,
         category TEXT NOT NULL DEFAULT 'semi_static',
         sub_category TEXT,
         pinned INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL,
-        stale_at INTEGER,
         last_accessed_at INTEGER NOT NULL,
         hit_count INTEGER NOT NULL DEFAULT 0,
         estimated_unit_cost_usd TEXT NOT NULL DEFAULT '0'
@@ -119,21 +114,21 @@ _SCHEMA_STATEMENTS: Final[tuple[str, ...]] = (
         entry_id TEXT PRIMARY KEY,
         exact_key TEXT NOT NULL,
         scope TEXT NOT NULL,
-        filter_hash TEXT NOT NULL,
+        context_hash TEXT NOT NULL,
         embedding_fingerprint TEXT NOT NULL,
         normalized_query TEXT NOT NULL,
         raw_query TEXT NOT NULL,
         category TEXT NOT NULL DEFAULT 'semi_static',
         pinned INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL DEFAULT 0,
         expires_at INTEGER NOT NULL,
         dimensions INTEGER NOT NULL,
-        scale REAL NOT NULL,
-        vector_int8 BLOB NOT NULL
+        vector_f32 BLOB NOT NULL
     )
     """,
     (
         "CREATE INDEX IF NOT EXISTS idx_semvec_lookup "
-        "ON semantic_vectors(scope, filter_hash, embedding_fingerprint, expires_at)"
+        "ON semantic_vectors(scope, context_hash, embedding_fingerprint, expires_at)"
     ),
     "CREATE INDEX IF NOT EXISTS idx_semvec_exact ON semantic_vectors(exact_key)",
     "CREATE INDEX IF NOT EXISTS idx_semvec_expires ON semantic_vectors(expires_at)",
@@ -164,6 +159,7 @@ _SCHEMA_STATEMENTS: Final[tuple[str, ...]] = (
         "CREATE INDEX IF NOT EXISTS idx_cache_events_acct_time "
         "ON cache_events(account_id, observed_at)"
     ),
+    "CREATE INDEX IF NOT EXISTS idx_cache_events_observed ON cache_events(observed_at)",
 )
 
 
@@ -200,8 +196,9 @@ def init_cache_schema_on_connection(conn: sqlite3.Connection) -> None:
 def ensure_cache_database(database_path: Path) -> Path:
     """Create or upgrade ``polyweb-cache.db`` idempotently and return its path."""
 
-    if str(database_path) != ":memory:":
-        database_path.parent.mkdir(parents=True, exist_ok=True)
+    if str(database_path) == ":memory:":
+        raise ValueError("polyweb-cache.db requires a filesystem path (cannot use ':memory:')")
+    database_path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(database_path, timeout=30.0)) as conn:
         init_cache_schema_on_connection(conn)
         conn.commit()

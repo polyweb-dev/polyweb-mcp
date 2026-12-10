@@ -479,8 +479,6 @@ async def test_seed_dev_initializes_cache_database_and_system_cache_settings(
     import importlib.util
 
     monkeypatch.setenv("POLYWEB_ENCRYPTION_KEY", "seed-dev-cache-test-passphrase")
-    monkeypatch.setenv("POLYWEB_EMBEDDING_BASE_URL", "http://127.0.0.1:8081")
-    monkeypatch.setenv("POLYWEB_RERANK_BASE_URL", "http://127.0.0.1:8082")
     get_settings.cache_clear()
 
     spec = importlib.util.spec_from_file_location("seed_dev_mod", Path("scripts/seed_dev.py"))
@@ -516,8 +514,391 @@ async def test_seed_dev_initializes_cache_database_and_system_cache_settings(
         assert stored.schema_version == 4
         assert stored.document["cache"]["embedding_backend"] == "openai_compat"
         assert stored.document["cache"]["embedding_base_url"] == "http://127.0.0.1:8081"
-        assert stored.document["cache"]["rerank_backend"] == "http"
+        assert stored.document["cache"]["rerank_backend"] == "tei"
         assert stored.document["cache"]["rerank_base_url"] == "http://127.0.0.1:8082"
     finally:
         await repo.close()
+        get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_cache_verified_plan_enforces_live_pool_secret_binding_and_fanout_providers(
+    tmp_path: Path, auth_secret: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Warm cache must still fail closed on paused pool, revoked secret, OAuth, or bad binding."""
+
+    from uuid import uuid4
+
+    del auth_secret
+    clear_config_cache()
+    clear_quota_poll_cache()
+    monkeypatch.setenv("POLYWEB_ENCRYPTION_KEY", "test-cache-plan-passphrase")
+    monkeypatch.delenv("POLYWEB_CACHE_DB", raising=False)
+    monkeypatch.setenv("POLYWEB_CACHE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    db_path = tmp_path / "cache-plan.db"
+    repository = await SQLiteRepository.open(db_path)
+    exa_adapter = _make_search_adapter("exa")
+    tavily_adapter = _make_search_adapter("tavily")
+    try:
+        await seed_repository(repository, ["exa", "tavily"])
+        await lift_repository_rate_windows(repository, ["exa", "tavily"])
+        store = EncryptedDbSecretStore(repository, load_secret_codec(get_settings()))
+        secrets: dict[str, str] = {}
+        install_adapter_map(monkeypatch, [exa_adapter, tavily_adapter], secrets=secrets)
+        app = create_app([exa_adapter, tavily_adapter], repository=repository, secret_store=store)
+
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test",
+            ) as client,
+        ):
+            admin_row = await create_temp_user(
+                repository, temp_email("cache-plan-admin"), system_admin=True
+            )
+            headers = await _login_headers(client, admin_row.email)
+            seeded = await seed_execution_project(repository, user_id=admin_row.id)
+            project_id = seeded.project_id
+            await seed_latency_pools(
+                repository,
+                project_id=project_id,
+                actor_id=admin_row.id,
+                store=store,
+                providers=("exa", "tavily"),
+                secrets=secrets,
+            )
+
+            # 1) fanout=True + routing.providers=["tavily"] (default mode="auto") must ONLY
+            # dispatch tavily, never exa, and cache under fanout:tavily.
+            r_fan1 = await client.post(
+                "/search",
+                headers=headers,
+                json={
+                    "query": "what is fanout provider filtering algorithm",
+                    "limit": 3,
+                    "fanout": True,
+                    "project_id": str(project_id),
+                    "routing": {"providers": ["tavily"]},
+                },
+            )
+            assert r_fan1.status_code == 200, r_fan1.text
+            assert tavily_adapter.search_calls == 1
+            assert exa_adapter.search_calls == 0
+
+            r_fan2 = await client.post(
+                "/search",
+                headers=headers,
+                json={
+                    "query": "what is fanout provider filtering algorithm",
+                    "limit": 3,
+                    "fanout": True,
+                    "project_id": str(project_id),
+                    "routing": {"providers": ["tavily"]},
+                },
+            )
+            assert r_fan2.status_code == 200, r_fan2.text
+            assert r_fan2.json()["cache"]["cached"] is True
+            assert tavily_adapter.search_calls == 1
+            assert exa_adapter.search_calls == 0
+
+            # 2) Warm single-provider cache on exa, then verify foreign/missing binding_id -> 503
+            r_warm = await client.post(
+                "/search",
+                headers=headers,
+                json={
+                    "query": "what is consistent hashing algorithm",
+                    "limit": 2,
+                    "project_id": str(project_id),
+                    "routing": {"mode": "require", "providers": ["exa"]},
+                },
+            )
+            assert r_warm.status_code == 200, r_warm.text
+            assert exa_adapter.search_calls == 1
+
+            bad_binding = await client.post(
+                "/search",
+                headers=headers,
+                json={
+                    "query": "what is consistent hashing algorithm",
+                    "limit": 2,
+                    "project_id": str(project_id),
+                    "routing": {
+                        "mode": "require",
+                        "providers": ["exa"],
+                        "binding_id": str(uuid4()),
+                    },
+                },
+            )
+            assert bad_binding.status_code == 503
+            assert exa_adapter.search_calls == 1
+
+            # 3) Disabled pool must fail closed (503) even with warm L1 cache
+            async with repository.session() as session:
+                await session.execute(
+                    text(
+                        "UPDATE upstream_quota_pools SET status = 'disabled' "
+                        "WHERE provider_type = 'exa'"
+                    )
+                )
+                await session.commit()
+            clear_config_cache(repository)
+
+            paused_res = await client.post(
+                "/search",
+                headers=headers,
+                json={
+                    "query": "what is consistent hashing algorithm",
+                    "limit": 2,
+                    "project_id": str(project_id),
+                    "routing": {"mode": "require", "providers": ["exa"]},
+                },
+            )
+            assert paused_res.status_code == 503
+            assert exa_adapter.search_calls == 1
+
+            # Reactivate pool, then tombstone exa secret -> fail closed (503)
+            from uuid import UUID
+
+            from polyweb.services.credentials import credential_secret_slot
+
+            async with repository.session() as session:
+                await session.execute(
+                    text(
+                        "UPDATE upstream_quota_pools SET status = 'active' "
+                        "WHERE provider_type = 'exa'"
+                    )
+                )
+                row = (
+                    await session.execute(
+                        text(
+                            "SELECT id, generation FROM provider_credentials "
+                            "WHERE provider_type = 'exa' LIMIT 1"
+                        )
+                    )
+                ).fetchone()
+                assert row is not None
+                slot_name = credential_secret_slot(UUID(str(row[0])), int(row[1]))
+                await store.tombstone_in_session(session, slot_name)
+                await session.commit()
+            clear_config_cache(repository)
+
+            tombstoned_res = await client.post(
+                "/search",
+                headers=headers,
+                json={
+                    "query": "what is consistent hashing algorithm",
+                    "limit": 2,
+                    "project_id": str(project_id),
+                    "routing": {"mode": "require", "providers": ["exa"]},
+                },
+            )
+            assert tombstoned_res.status_code == 503
+            assert exa_adapter.search_calls == 1
+
+            # 4) Disconnected OAuth credential -> fail closed (503) on warm tavily cache
+            r_t_warm = await client.post(
+                "/search",
+                headers=headers,
+                json={
+                    "query": "what is paxos consensus algorithm",
+                    "limit": 2,
+                    "project_id": str(project_id),
+                    "routing": {"mode": "require", "providers": ["tavily"]},
+                },
+            )
+            assert r_t_warm.status_code == 200
+            async with repository.session() as session:
+                await session.execute(
+                    text(
+                        "UPDATE provider_credentials "
+                        "SET auth_mode = 'oauth', created_by = :uid "
+                        "WHERE provider_type = 'tavily'"
+                    ),
+                    {"uid": str(admin_row.id)},
+                )
+                await session.commit()
+            clear_config_cache(repository)
+
+            oauth_disc_res = await client.post(
+                "/search",
+                headers=headers,
+                json={
+                    "query": "what is paxos consensus algorithm",
+                    "limit": 2,
+                    "project_id": str(project_id),
+                    "routing": {"mode": "require", "providers": ["tavily"]},
+                },
+            )
+            assert oauth_disc_res.status_code == 503
+    finally:
+        await drain_background_tasks()
+        clear_config_cache()
+        clear_quota_poll_cache()
+        await repository.close()
+        get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_project_cleanup_tenant_isolation_tier_422_and_rest_trace_parity(
+    tmp_path: Path, auth_secret: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Project cleanup cannot touch sibling projects, invalid tier -> 422, REST misses trace."""
+
+    del auth_secret
+    clear_config_cache()
+    clear_quota_poll_cache()
+    monkeypatch.setenv("POLYWEB_ENCRYPTION_KEY", "test-cache-iso-passphrase")
+    monkeypatch.delenv("POLYWEB_CACHE_DB", raising=False)
+    monkeypatch.setenv("POLYWEB_CACHE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    db_path = tmp_path / "cache-iso.db"
+    repository = await SQLiteRepository.open(db_path)
+    adapter = _make_search_adapter("exa")
+    try:
+        await seed_repository(repository, ["exa"])
+        await lift_repository_rate_windows(repository, ["exa"])
+        store = EncryptedDbSecretStore(repository, load_secret_codec(get_settings()))
+        secrets: dict[str, str] = {}
+        install_adapter_map(monkeypatch, [adapter], secrets=secrets)
+        app = create_app([adapter], repository=repository, secret_store=store)
+
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test",
+            ) as client,
+        ):
+            admin_row = await create_temp_user(
+                repository, temp_email("cache-iso-admin"), system_admin=True
+            )
+            headers = await _login_headers(client, admin_row.email)
+            proj_a = (
+                await seed_execution_project(repository, user_id=admin_row.id, name="Project A")
+            ).project_id
+            proj_b = (
+                await seed_execution_project(repository, user_id=admin_row.id, name="Project B")
+            ).project_id
+            secrets_a: dict[str, str] = {}
+            secrets_b: dict[str, str] = {}
+            install_adapter_map(monkeypatch, [adapter], secrets=secrets_a)
+            install_adapter_map(monkeypatch, [adapter], secrets=secrets_b)
+            await seed_latency_pools(
+                repository,
+                project_id=proj_a,
+                actor_id=admin_row.id,
+                store=store,
+                providers=("exa",),
+                secrets=secrets_a,
+            )
+            await seed_latency_pools(
+                repository,
+                project_id=proj_b,
+                actor_id=admin_row.id,
+                store=store,
+                providers=("exa",),
+                secrets=secrets_b,
+            )
+
+            # Warm cache in Project A (miss) and Project B (miss with different query)
+            miss_a = await client.post(
+                "/search",
+                headers=headers,
+                json={
+                    "query": "what is btree indexing algorithm",
+                    "limit": 2,
+                    "project_id": str(proj_a),
+                    "routing": {"mode": "require", "providers": ["exa"]},
+                },
+            )
+            assert miss_a.status_code == 200 and miss_a.json()["cache"]["tier"] == "miss"
+
+            hit_a = await client.post(
+                "/search",
+                headers=headers,
+                json={
+                    "query": "what is btree indexing algorithm",
+                    "limit": 2,
+                    "project_id": str(proj_a),
+                    "routing": {"mode": "require", "providers": ["exa"]},
+                },
+            )
+            assert hit_a.status_code == 200 and hit_a.json()["cache"]["tier"] == "exact"
+
+            bypass_a = await client.post(
+                "/search",
+                headers=headers,
+                json={
+                    "query": "user alice@example.com private query",
+                    "limit": 2,
+                    "project_id": str(proj_a),
+                    "routing": {"mode": "require", "providers": ["exa"]},
+                },
+            )
+            assert bypass_a.status_code == 200 and bypass_a.json()["cache"]["tier"] == "bypass"
+
+            miss_b = await client.post(
+                "/search",
+                headers=headers,
+                json={
+                    "query": "what is lsm tree compaction algorithm",
+                    "limit": 2,
+                    "project_id": str(proj_b),
+                    "routing": {"mode": "require", "providers": ["exa"]},
+                },
+            )
+            assert miss_b.status_code == 200
+
+            # Project A cleanup must count ONLY Project A's entries (1), never Project B's
+            clean_a = await client.post(
+                f"/api/v1/projects/{proj_a}/cache/cleanup",
+                headers=headers,
+            )
+            assert clean_a.status_code == 200
+            assert clean_a.json()["remaining_entries"] == 1
+
+            # Unknown tier query param returns HTTP 422
+            bad_tier = await client.delete(
+                f"/api/v1/projects/{proj_a}/cache",
+                params={"tier": "bogus_tier"},
+                headers=headers,
+            )
+            assert bad_tier.status_code == 422
+
+            # Flush traces & background cache telemetry; verify REST miss/bypass root span parity
+            # and trace_id populated on cache-hit usage_events.
+            await drain_background_tasks()
+            cache_svc = app.state.execution.cache
+            assert cache_svc is not None
+            await asyncio.gather(*list(cache_svc._background_tasks), return_exceptions=True)
+            app.state.observability.force_flush()
+            traces_res = await client.get(
+                f"/api/v1/projects/{proj_a}/traces",
+                headers=headers,
+            )
+            assert traces_res.status_code == 200
+            tiers = {item.get("cache_hit_tier") for item in traces_res.json()["items"]}
+            assert {"miss", "exact", "bypass"} <= tiers
+
+            async with repository.session() as session:
+                hit_rows = (
+                    await session.execute(
+                        text(
+                            "SELECT trace_id, unit_kind FROM usage_events "
+                            "WHERE project_id = :pid AND unit_kind = 'FREE'"
+                        ),
+                        {"pid": str(proj_a)},
+                    )
+                ).fetchall()
+            assert len(hit_rows) >= 1
+            assert any(row[0] is not None for row in hit_rows)
+    finally:
+        await drain_background_tasks()
+        clear_config_cache()
+        clear_quota_poll_cache()
+        await repository.close()
         get_settings.cache_clear()

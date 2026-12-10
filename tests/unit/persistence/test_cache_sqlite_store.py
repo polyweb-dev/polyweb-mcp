@@ -7,6 +7,8 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
+
 from polyweb.models.cache import (
     CacheBackendKind,
     CacheEventRecord,
@@ -26,13 +28,14 @@ def _make_exact(
     project_id,
     account_id,
     query: str,
-    filter_hash: str = "fh1",
+    context_hash: str = "fh1",
     category: CacheVolatilityTier = CacheVolatilityTier.SEMI_STATIC,
     pinned: bool = False,
     now: datetime,
     ttl_seconds: int = 300,
     hit_count: int = 0,
     payload_size: int = 128,
+    cached_limit: int = 10,
 ) -> ExactCacheEntry:
     payload = '{"query":"' + query + '","pad":"' + ("x" * payload_size) + '"}'
     return ExactCacheEntry(
@@ -44,17 +47,14 @@ def _make_exact(
         provider="exa",
         normalized_query=query.lower(),
         raw_query=query,
-        filter_hash=filter_hash,
-        shape_hash="sh1",
-        routing_hash="rh1",
-        cached_limit=10,
+        context_hash=context_hash,
+        cached_limit=cached_limit,
         payload_json=payload,
         payload_bytes=len(payload),
         category=category,
         pinned=pinned,
         created_at=now,
         expires_at=now + timedelta(seconds=ttl_seconds),
-        stale_at=now + timedelta(seconds=ttl_seconds // 2),
         last_accessed_at=now,
         hit_count=hit_count,
         estimated_unit_cost_usd=Decimal("0.005"),
@@ -90,10 +90,10 @@ async def test_sqlite_cache_exact_document_bm25_and_expiry(tmp_path: Path) -> No
         )
         assert expired is None
 
-        # FTS5 BM25 lexical search finds the active entry within filter_hash + scope
+        # FTS5 BM25 lexical search finds the active entry within context_hash + scope
         matches = await store.search_bm25(
             scopes=(scope,),
-            filter_hash="fh1",
+            context_hash="fh1",
             query="qdrant bm25",
             now=now + timedelta(seconds=10),
         )
@@ -101,11 +101,36 @@ async def test_sqlite_cache_exact_document_bm25_and_expiry(tmp_path: Path) -> No
         assert matches[0].exact_key == "k1"
         assert matches[0].bm25_score > 0.0
 
-        # Different filter_hash isolates BM25 candidates
+        # Different context_hash isolates BM25 candidates
         other_fh = await store.search_bm25(
-            scopes=(scope,), filter_hash="fh2", query="qdrant bm25", now=now + timedelta(seconds=10)
+            scopes=(scope,),
+            context_hash="fh2",
+            query="qdrant bm25",
+            now=now + timedelta(seconds=10),
         )
         assert other_fh == []
+
+        # REALTIME entries are excluded from BM25 fuzzy retrieval
+        await store.put_exact(
+            _make_exact(
+                key="k-rt",
+                scope=scope,
+                project_id=proj,
+                account_id=acct,
+                query="qdrant realtime bm25 live",
+                context_hash="fh1",
+                category=CacheVolatilityTier.REALTIME,
+                now=now,
+                ttl_seconds=120,
+            )
+        )
+        rt_matches = await store.search_bm25(
+            scopes=(scope,),
+            context_hash="fh1",
+            query="realtime live",
+            now=now + timedelta(seconds=5),
+        )
+        assert rt_matches == []
 
         # L3 Document put/get
         doc = DocumentCacheEntry(
@@ -297,5 +322,155 @@ async def test_sqlite_cache_categorical_purge_pinning_eviction_and_metrics(tmp_p
         assert metrics.hit_rate == 0.5
         assert metrics.estimated_savings_usd == Decimal("0.005")
         assert metrics.speedup_factor is not None and metrics.speedup_factor > 100.0
+    finally:
+        await store.aclose()
+
+
+async def test_sqlite_cache_preserves_pinned_and_hit_count_chunks_purge_and_scopes_sweep(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="filesystem path"):
+        SQLiteCacheStore(Path(":memory:"))
+
+    store = SQLiteCacheStore(tmp_path / "polyweb-cache-reg.db")
+    now = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
+    acct, proj_a, proj_b = uuid4(), uuid4(), uuid4()
+    scope_a = f"project:{acct}:{proj_a}"
+    scope_b = f"project:{acct}:{proj_b}"
+    try:
+        # 1) Refresh via put_exact preserves pinned=True, hit_count, and superset cached_limit
+        await store.put_exact(
+            _make_exact(
+                key="pin-keep",
+                scope=scope_a,
+                project_id=proj_a,
+                account_id=acct,
+                query="pinned query",
+                pinned=True,
+                hit_count=5,
+                cached_limit=10,
+                now=now,
+                ttl_seconds=600,
+            )
+        )
+        await store.put_exact(
+            _make_exact(
+                key="pin-keep",
+                scope=scope_a,
+                project_id=proj_a,
+                account_id=acct,
+                query="pinned query",
+                pinned=False,
+                hit_count=0,
+                cached_limit=3,
+                now=now + timedelta(seconds=30),
+                ttl_seconds=600,
+            )
+        )
+        refreshed = await store.get_exact_by_key(
+            cache_key="pin-keep", now=now + timedelta(seconds=35)
+        )
+        assert refreshed is not None
+        assert refreshed.pinned is True
+        assert refreshed.hit_count == 5
+        assert refreshed.cached_limit == 10
+
+        # 2) url_prefix escapes LIKE wildcards (% and _)
+        for key, url in (
+            ("d-pct", "https://example.com/100%/guide"),
+            ("d-other", "https://example.com/100abc/guide"),
+        ):
+            await store.put_document(
+                DocumentCacheEntry(
+                    cache_key=key,
+                    scope=scope_a,
+                    project_id=proj_a,
+                    account_id=acct,
+                    provider="exa",
+                    canonical_url=url,
+                    extraction_profile_hash="ep",
+                    payload_json='{"ok":true}',
+                    payload_bytes=11,
+                    created_at=now,
+                    expires_at=now + timedelta(seconds=600),
+                    last_accessed_at=now,
+                )
+            )
+        purged_docs, _ = await store.purge_documents(
+            project_id=proj_a, url_prefix="https://example.com/100%"
+        )
+        assert purged_docs == 1
+        assert (
+            await store.get_document(
+                scopes=(scope_a,), cache_key_by_scope={scope_a: "d-other"}, now=now
+            )
+            is not None
+        )
+
+        # 3) Project-scoped sweep only evicts & counts proj_a, never proj_b
+        await store.put_exact(
+            _make_exact(
+                key="proj-b-entry",
+                scope=scope_b,
+                project_id=proj_b,
+                account_id=acct,
+                query="project b private query",
+                now=now - timedelta(seconds=500),
+                ttl_seconds=60,  # expired, owned by proj_b
+            )
+        )
+        await store.put_exact(
+            _make_exact(
+                key="proj-b-live",
+                scope=scope_b,
+                project_id=proj_b,
+                account_id=acct,
+                query="project b live query",
+                now=now,
+                ttl_seconds=600,
+            )
+        )
+        # Old cache_events (>30d) for proj_a get pruned on sweep, proj_b kept untouched
+        await store.record_event(
+            CacheEventRecord(
+                project_id=proj_a,
+                account_id=acct,
+                operation="search",
+                provider="exa",
+                tier=CacheHitTier.MISS,
+                hit=False,
+                lookup_ms=1.0,
+                observed_at=now - timedelta(days=45),
+            )
+        )
+        sweep_a, _ = await store.sweep(
+            now=now,
+            max_cache_bytes=10_000_000,
+            max_entries=100,
+            project_id=proj_a,
+            account_id=acct,
+        )
+        assert sweep_a.expired_removed == 0
+        assert sweep_a.remaining_entries == 2  # pin-keep + d-other only (not proj_b)
+        assert await store.get_exact_by_key(cache_key="proj-b-live", now=now) is not None
+
+        # 4) purge_exact chunks >1,000 keys cleanly (no too-many-SQL-variables error)
+        for i in range(1100):
+            await store.put_exact(
+                _make_exact(
+                    key=f"bulk-{i}",
+                    scope=scope_b,
+                    project_id=proj_b,
+                    account_id=acct,
+                    query=f"bulk query {i}",
+                    now=now,
+                    ttl_seconds=600,
+                )
+            )
+        purged_cnt, _freed, purged_keys = await store.purge_exact(
+            project_id=proj_b, include_pinned=True
+        )
+        assert purged_cnt >= 1100
+        assert len(purged_keys) == purged_cnt
     finally:
         await store.aclose()
