@@ -268,6 +268,24 @@ class Settings(BaseSettings):
     updater_hmac_secret: SecretStr | None = Field(default=None, repr=False)
     updater_progress_base_url: str = "/_updater"
 
+    # Tiered search & fetch caching runtime controls (POLYWEBMCP-104).
+    cache_enabled: bool = True
+    cache_db: str | None = None
+
+    @field_validator("cache_db", mode="before")
+    @classmethod
+    def _normalize_cache_db(cls, value: Any) -> str | None:
+        """Normalize blank values to unset, accept Path inputs, and reject mocks/NUL."""
+
+        if value is None:
+            return None
+        if not issubclass(type(value), (str, Path)):
+            raise ValueError("POLYWEB_CACHE_DB must be a path string")
+        raw = str(value)
+        if "\x00" in raw:
+            raise ValueError("POLYWEB_CACHE_DB must not contain NUL bytes")
+        return raw.strip() or None
+
 
 def require_transport_port(settings: Settings, *, transport: str) -> int:
     """Return a configured transport port, or reject a start without one.
