@@ -938,7 +938,12 @@ async def test_secret_delete_ejects_global_adapter_and_keeps_project_credential(
             )
             == "project-only-key"
         )
-        assert client.post("/search", json=payload, headers=headers).status_code == 200
+        assert (
+            client.post(
+                "/search", json={**payload, "query": "test query 2"}, headers=headers
+            ).status_code
+            == 200
+        )
         assert adapter.search_calls == 2
         assert client.delete("/api/v1/providers/exa/secret", headers=headers).status_code == 404
         assert (
@@ -1016,7 +1021,9 @@ async def test_secret_delete_keenable_reverts_to_keyless_mode(
             json={"label": "free-tier", "project_id": pid, "operations": ["search"]},
         )
         assert pool.status_code == 201, pool.text
-        response = client.post("/search", headers=headers, json=payload)
+        response = client.post(
+            "/search", headers=headers, json={**payload, "query": "bound-keyless"}
+        )
         assert response.status_code == 200, response.text
         assert adapter.search_calls == 2
         unassigned = client.post(
@@ -1027,7 +1034,12 @@ async def test_secret_delete_keenable_reverts_to_keyless_mode(
         assert adapter.search_calls == 2
         _create_bound_provider(client, pid, "keenable", "keenable-key-rotated", headers)
         install_adapter_map(monkeypatch, [adapter], secrets={"keenable": "keenable-key-rotated"})
-        assert client.post("/search", headers=headers, json=payload).status_code == 200
+        assert (
+            client.post(
+                "/search", headers=headers, json={**payload, "query": "bound-rotated"}
+            ).status_code
+            == 200
+        )
         assert adapter.search_calls == 3
 
 

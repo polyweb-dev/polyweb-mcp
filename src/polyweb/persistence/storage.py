@@ -610,6 +610,21 @@ _SUMMARY_COLUMNS = (
     TraceSpanRow.result_count,
     TraceSpanRow.status_message,
     TraceSpanRow.error_type,
+    func.json_extract(TraceSpanRow.attributes_json, '$."polyweb.cache.hit_tier"').label(
+        "cache_hit_tier"
+    ),
+    func.json_extract(TraceSpanRow.attributes_json, '$."polyweb.cache.cached_at"').label(
+        "cache_cached_at"
+    ),
+    func.json_extract(TraceSpanRow.attributes_json, '$."polyweb.cache.age_seconds"').label(
+        "cache_age_seconds"
+    ),
+    func.json_extract(TraceSpanRow.attributes_json, '$."polyweb.cache.category"').label(
+        "cache_category"
+    ),
+    func.json_extract(TraceSpanRow.attributes_json, '$."polyweb.cache.savings_usd"').label(
+        "cache_savings_usd"
+    ),
 )
 
 
@@ -659,6 +674,60 @@ def _trace_actor_type(raw: str | None) -> ActorType | None:
         return None
 
 
+def _parse_iso_optional(raw: object) -> datetime | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def _trace_cache_fields(attributes_json: str | None) -> dict[str, Any]:
+    """Extract optional cache summary fields from a root span's attributes JSON."""
+
+    if not attributes_json or "polyweb.cache." not in attributes_json:
+        return {}
+    try:
+        attrs = json.loads(attributes_json)
+    except ValueError:
+        return {}
+    if not isinstance(attrs, dict):
+        return {}
+    candidates: dict[str, Any] = {
+        "cache_hit_tier": attrs.get("polyweb.cache.hit_tier"),
+        "cached_at": _parse_iso_optional(attrs.get("polyweb.cache.cached_at")),
+        "cache_age_seconds": attrs.get("polyweb.cache.age_seconds"),
+        "cache_category": attrs.get("polyweb.cache.category"),
+        "cache_savings_usd": attrs.get("polyweb.cache.savings_usd"),
+    }
+    age = candidates["cache_age_seconds"]
+    if not isinstance(age, int) or isinstance(age, bool) or age < 0:
+        candidates["cache_age_seconds"] = None
+    return {k: v for k, v in candidates.items() if v is not None}
+
+
+def _trace_cache_fields_from_row(row: Any) -> dict[str, Any]:
+    """Read projected cache summary columns (or parse ``attributes_json`` for detail rows)."""
+
+    if hasattr(row, "cache_hit_tier"):
+        raw_age = getattr(row, "cache_age_seconds", None)
+        age = (
+            raw_age
+            if isinstance(raw_age, int) and not isinstance(raw_age, bool) and raw_age >= 0
+            else None
+        )
+        candidates: dict[str, Any] = {
+            "cache_hit_tier": getattr(row, "cache_hit_tier", None),
+            "cached_at": _parse_iso_optional(getattr(row, "cache_cached_at", None)),
+            "cache_age_seconds": age,
+            "cache_category": getattr(row, "cache_category", None),
+            "cache_savings_usd": getattr(row, "cache_savings_usd", None),
+        }
+        return {k: v for k, v in candidates.items() if v is not None}
+    return _trace_cache_fields(getattr(row, "attributes_json", None))
+
+
 def _trace_summary(
     row: Any, profile: TraceProfile | None = None, key: tuple[str, str] | None = None
 ) -> TraceSummary:
@@ -670,6 +739,7 @@ def _trace_summary(
     actors never receive one, so a key is never labeled as a human.
     """
 
+    cache_fields = _trace_cache_fields_from_row(row)
     return TraceSummary(
         trace_id=str(row.trace_id),
         user_id=row.user_id,
@@ -687,6 +757,7 @@ def _trace_summary(
         outcome=_trace_outcome(str(row.outcome)),
         result_count=row.result_count,
         error=trace_error(row.status_message, row.error_type),
+        **cache_fields,
     )
 
 

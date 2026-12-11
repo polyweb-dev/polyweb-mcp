@@ -17,6 +17,7 @@ from pydantic import (
     model_validator,
 )
 
+from polyweb.models.cache import ItemCacheInfo, ResponseCacheInfo
 from polyweb.models.provider_access import ALL_BITS
 from polyweb.models.provider_options import FetchProviderOptions, SearchProviderOptions
 
@@ -101,6 +102,14 @@ class SearchResult(ContractModel):
     score: float | None = Field(default=None, ge=0, le=1)
     metadata: dict[str, Any] = Field(default_factory=dict)
     sources: list[str] = Field(default_factory=list)
+    cache: ItemCacheInfo | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_optional_cache(self, handler: Any) -> Any:
+        payload = handler(self)
+        if self.cache is None:
+            payload.pop("cache", None)
+        return payload
 
 
 class ProviderTraceItem(ContractModel):
@@ -125,12 +134,15 @@ class SearchResponse(ContractModel):
     participating_providers: list[str] = Field(default_factory=list)
     waterfall: list[ProviderTraceItem] = Field(default_factory=list)
     provider_metadata: dict[str, Any] | None = None
+    cache: ResponseCacheInfo | None = None
 
     @model_serializer(mode="wrap")
     def _serialize_provider_metadata(self, handler: Any) -> Any:
         payload = handler(self)
         if self.provider_metadata is None:
             payload.pop("provider_metadata", None)
+        if self.cache is None:
+            payload.pop("cache", None)
         return payload
 
 
@@ -162,12 +174,15 @@ class FetchResponse(ContractModel):
     usage: "UsageEvent | None" = None
     usage_gap: dict[str, Any] | None = Field(default=None, exclude=True)
     provider_metadata: dict[str, Any] | None = None
+    cache: ResponseCacheInfo | None = None
 
     @model_serializer(mode="wrap")
     def _serialize_provider_metadata(self, handler: Any) -> Any:
         payload = handler(self)
         if self.provider_metadata is None:
             payload.pop("provider_metadata", None)
+        if self.cache is None:
+            payload.pop("cache", None)
         return payload
 
 

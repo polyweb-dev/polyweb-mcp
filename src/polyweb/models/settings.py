@@ -22,6 +22,16 @@ from uuid import UUID
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
+from polyweb.models.cache import (
+    CACHE_SCOPE_CONSTRAINT_ORDER,
+    CacheBackendKind,
+    CacheRetrievalMode,
+    CacheScope,
+    ClassifierBackendKind,
+    EffectiveCachePolicy,
+    EmbeddingBackendKind,
+    RerankBackendKind,
+)
 from polyweb.models.contracts import ContractModel, FallbackPolicy
 from polyweb.models.projects import (
     TRACE_DETAIL_CONSTRAINT_ORDER,
@@ -39,7 +49,7 @@ from polyweb.models.projects import (
 SETTINGS_NAMESPACE: Final[str] = "projects"
 
 #: Version of the typed settings schema stored with every document.
-SETTINGS_SCHEMA_VERSION: Final[int] = 3
+SETTINGS_SCHEMA_VERSION: Final[int] = 4
 
 
 class SettingsFieldKind(StrEnum):
@@ -49,6 +59,7 @@ class SettingsFieldKind(StrEnum):
     INTEGER = "integer"
     NUMBER = "number"
     BOOLEAN = "boolean"
+    STRING = "string"
     STRING_LIST = "string_list"
 
 
@@ -146,7 +157,104 @@ SETTINGS_FIELD_CATALOG: Final[tuple[SettingsFieldSpec, ...]] = (
         default=300,
         minimum=0,
         maximum=86400,
-        description="Cache lifetime; an explicit zero disables reuse for this project.",
+        description="Default L1 search cache lifetime; zero disables search caching.",
+    ),
+    SettingsFieldSpec(
+        field_id="execution.fetch_cache_ttl_seconds",
+        section="execution",
+        attribute="fetch_cache_ttl_seconds",
+        policy=SettingsFieldPolicy.PROJECT_OVERRIDE,
+        kind=SettingsFieldKind.INTEGER,
+        default=3600,
+        minimum=0,
+        maximum=86400,
+        description="L3 canonical URL fetch cache lifetime; zero disables fetch caching.",
+    ),
+    SettingsFieldSpec(
+        field_id="execution.cache_scope",
+        section="execution",
+        attribute="cache_scope",
+        policy=SettingsFieldPolicy.SYSTEM_CONSTRAINED,
+        kind=SettingsFieldKind.ENUM,
+        default=CacheScope.ACCOUNT,
+        constraint_order=CACHE_SCOPE_CONSTRAINT_ORDER,
+        description=(
+            "Cache isolation scope. The system value is the broadest sharing allowed; "
+            "a project may choose a stricter scope."
+        ),
+    ),
+    SettingsFieldSpec(
+        field_id="execution.cache_semantic_enabled",
+        section="execution",
+        attribute="cache_semantic_enabled",
+        policy=SettingsFieldPolicy.PROJECT_OVERRIDE,
+        kind=SettingsFieldKind.BOOLEAN,
+        default=False,
+        description="Enable opt-in L2 semantic / hybrid search cache lookups.",
+    ),
+    SettingsFieldSpec(
+        field_id="execution.cache_similarity_threshold",
+        section="execution",
+        attribute="cache_similarity_threshold",
+        policy=SettingsFieldPolicy.PROJECT_OVERRIDE,
+        kind=SettingsFieldKind.NUMBER,
+        default=0.86,
+        minimum=0.5,
+        maximum=0.99,
+        description="Minimum vector similarity score to consider an L2 cache candidate.",
+    ),
+    SettingsFieldSpec(
+        field_id="execution.cache_fast_accept_threshold",
+        section="execution",
+        attribute="cache_fast_accept_threshold",
+        policy=SettingsFieldPolicy.PROJECT_OVERRIDE,
+        kind=SettingsFieldKind.NUMBER,
+        default=0.96,
+        minimum=0.8,
+        maximum=1.0,
+        description="Similarity score at or above which an L2 match skips rerank verification.",
+    ),
+    SettingsFieldSpec(
+        field_id="execution.cache_rerank_verify",
+        section="execution",
+        attribute="cache_rerank_verify",
+        policy=SettingsFieldPolicy.PROJECT_OVERRIDE,
+        kind=SettingsFieldKind.BOOLEAN,
+        default=True,
+        description="Verify gray-zone L2 semantic cache matches with the configured reranker.",
+    ),
+    SettingsFieldSpec(
+        field_id="execution.cache_rerank_threshold",
+        section="execution",
+        attribute="cache_rerank_threshold",
+        policy=SettingsFieldPolicy.PROJECT_OVERRIDE,
+        kind=SettingsFieldKind.NUMBER,
+        default=0.90,
+        minimum=0.5,
+        maximum=0.99,
+        description="Minimum symmetric reranker equivalence score required for a gray-zone hit.",
+    ),
+    SettingsFieldSpec(
+        field_id="execution.cache_ttl_dynamic_seconds",
+        section="execution",
+        attribute="cache_ttl_dynamic_seconds",
+        policy=SettingsFieldPolicy.PROJECT_OVERRIDE,
+        kind=SettingsFieldKind.INTEGER,
+        default=180,
+        minimum=0,
+        maximum=86400,
+        description="Upper TTL cap for dynamic queries (news, releases, pricing).",
+    ),
+    SettingsFieldSpec(
+        field_id="execution.cache_ttl_evergreen_seconds",
+        section="execution",
+        attribute="cache_ttl_evergreen_seconds",
+        policy=SettingsFieldPolicy.PROJECT_OVERRIDE,
+        kind=SettingsFieldKind.INTEGER,
+        default=604800,
+        minimum=0,
+        maximum=2592000,
+        description="TTL for evergreen queries (reference facts, algorithms, RFCs).",
     ),
     SettingsFieldSpec(
         field_id="trace.detail",
@@ -207,6 +315,178 @@ SETTINGS_FIELD_CATALOG: Final[tuple[SettingsFieldSpec, ...]] = (
         maximum=365,
         description="System ceiling for a project's trace retention window.",
     ),
+    SettingsFieldSpec(
+        field_id="cache.backend",
+        section="cache",
+        attribute="backend",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.ENUM,
+        default=CacheBackendKind.SQLITE,
+        description="Active vector/cache storage backend (sqlite or qdrant).",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.qdrant_url",
+        section="cache",
+        attribute="qdrant_url",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.STRING,
+        default=None,
+        description="Qdrant HTTP endpoint URL when cache.backend is qdrant.",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.qdrant_collection",
+        section="cache",
+        attribute="qdrant_collection",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.STRING,
+        default="polyweb_semantic_cache",
+        description="Qdrant collection name storing semantic pointers.",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.retrieval_mode",
+        section="cache",
+        attribute="retrieval_mode",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.ENUM,
+        default=CacheRetrievalMode.HYBRID,
+        description="L2 retrieval strategy: exact_only, dense, bm25, or hybrid (RRF).",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.embedding_backend",
+        section="cache",
+        attribute="embedding_backend",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.ENUM,
+        default=EmbeddingBackendKind.NONE,
+        description="Embedding backend protocol (none, openai_compat, tei, fastembed).",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.embedding_base_url",
+        section="cache",
+        attribute="embedding_base_url",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.STRING,
+        default=None,
+        description="Base URL for the configured HTTP embedding server.",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.embedding_model",
+        section="cache",
+        attribute="embedding_model",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.STRING,
+        default=None,
+        description="Model identifier sent to the embedding server.",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.embedding_dimensions",
+        section="cache",
+        attribute="embedding_dimensions",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.INTEGER,
+        default=512,
+        minimum=64,
+        maximum=4096,
+        description="Target embedding vector dimensionality (MRL slice if smaller).",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.rerank_backend",
+        section="cache",
+        attribute="rerank_backend",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.ENUM,
+        default=RerankBackendKind.NONE,
+        description="Reranker HTTP protocol backend (none, tei, cohere_v2).",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.rerank_base_url",
+        section="cache",
+        attribute="rerank_base_url",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.STRING,
+        default=None,
+        description="Base URL for the configured HTTP reranking server.",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.rerank_model",
+        section="cache",
+        attribute="rerank_model",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.STRING,
+        default=None,
+        description="Model identifier sent to the reranking server.",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.classifier_backend",
+        section="cache",
+        attribute="classifier_backend",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.ENUM,
+        default=ClassifierBackendKind.HEURISTIC,
+        description="Volatility classifier backend (heuristic, systemone_mock, systemone_http).",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.classifier_base_url",
+        section="cache",
+        attribute="classifier_base_url",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.STRING,
+        default=None,
+        description="Base URL for an external SystemOne classification endpoint.",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.classifier_model",
+        section="cache",
+        attribute="classifier_model",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.STRING,
+        default=None,
+        description="Model identifier sent to the SystemOne classifier.",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.lookup_timeout_ms",
+        section="cache",
+        attribute="lookup_timeout_ms",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.INTEGER,
+        default=500,
+        minimum=20,
+        maximum=5000,
+        description="Fail-open timeout budget for semantic cache lookups in milliseconds.",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.max_cache_bytes",
+        section="cache",
+        attribute="max_cache_bytes",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.INTEGER,
+        default=536_870_912,
+        minimum=1_048_576,
+        maximum=107_374_182_400,
+        description="Maximum stored cache payload bytes before capacity eviction.",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.max_entries",
+        section="cache",
+        attribute="max_entries",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.INTEGER,
+        default=50_000,
+        minimum=100,
+        maximum=10_000_000,
+        description="Maximum cached entries before value-aware eviction runs.",
+    ),
+    SettingsFieldSpec(
+        field_id="cache.cleanup_interval_seconds",
+        section="cache",
+        attribute="cleanup_interval_seconds",
+        policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        kind=SettingsFieldKind.INTEGER,
+        default=300,
+        minimum=10,
+        maximum=86400,
+        description="Background expired-entry sweep interval in seconds.",
+    ),
 )
 
 _SETTINGS_FIELDS_BY_ID: Final[dict[str, SettingsFieldSpec]] = {
@@ -241,6 +521,46 @@ class SystemExecutionDefaults(ContractModel):
     default_timeout_seconds: float = Field(default=30.0, ge=1.0, le=300)
     max_fanout_concurrency: int = Field(default=5, ge=1, le=20)
     cache_ttl_seconds: int = Field(default=300, ge=0, le=86400)
+    fetch_cache_ttl_seconds: int = Field(default=3600, ge=0, le=86400)
+    cache_scope: CacheScope = CacheScope.ACCOUNT
+    cache_semantic_enabled: bool = False
+    cache_similarity_threshold: float = Field(default=0.86, ge=0.5, le=0.99)
+    cache_fast_accept_threshold: float = Field(default=0.96, ge=0.8, le=1.0)
+    cache_rerank_verify: bool = True
+    cache_rerank_threshold: float = Field(default=0.90, ge=0.5, le=0.99)
+    cache_ttl_dynamic_seconds: int = Field(default=180, ge=0, le=86400)
+    cache_ttl_evergreen_seconds: int = Field(default=604800, ge=0, le=2592000)
+
+
+class SystemCacheDefaults(ContractModel):
+    """System-owned caching backend, embedding, rerank, and classifier settings."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    backend: CacheBackendKind = CacheBackendKind.SQLITE
+    qdrant_url: str | None = None
+    qdrant_collection: str = Field(
+        default="polyweb_semantic_cache",
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+    )
+    retrieval_mode: CacheRetrievalMode = CacheRetrievalMode.HYBRID
+    embedding_backend: EmbeddingBackendKind = EmbeddingBackendKind.NONE
+    embedding_base_url: str | None = None
+    embedding_model: str | None = None
+    embedding_dimensions: int = Field(default=512, ge=64, le=4096)
+    rerank_backend: RerankBackendKind = RerankBackendKind.NONE
+    rerank_base_url: str | None = None
+    rerank_model: str | None = None
+    classifier_backend: ClassifierBackendKind = ClassifierBackendKind.HEURISTIC
+    classifier_base_url: str | None = None
+    classifier_model: str | None = None
+    vault_revision: int = Field(default=0, ge=0)
+    lookup_timeout_ms: int = Field(default=500, ge=20, le=5000)
+    max_cache_bytes: int = Field(default=536_870_912, ge=1_048_576, le=107_374_182_400)
+    max_entries: int = Field(default=50_000, ge=100, le=10_000_000)
+    cleanup_interval_seconds: int = Field(default=300, ge=10, le=86400)
 
 
 class SystemTraceDefaults(ContractModel):
@@ -270,6 +590,7 @@ class SystemSettingsPayload(ContractModel):
     execution: SystemExecutionDefaults = Field(default_factory=SystemExecutionDefaults)
     trace: SystemTraceDefaults = Field(default_factory=SystemTraceDefaults)
     safety_limits: SystemSafetyLimits = Field(default_factory=SystemSafetyLimits)
+    cache: SystemCacheDefaults = Field(default_factory=SystemCacheDefaults)
 
     @model_validator(mode="after")
     def _defaults_fit_safety_limits(self) -> SystemSettingsPayload:
@@ -475,11 +796,11 @@ class SettingsCopyResult(SettingsCopyPlan):
     audit_event_id: UUID
 
 
-def _constrained_enum(
-    system_value: TraceDetailPolicy,
-    override: TraceDetailPolicy | None,
+def _constrained_enum_value[EnumT: StrEnum](
+    system_value: EnumT,
+    override: EnumT | None,
     order: tuple[str, ...],
-) -> tuple[TraceDetailPolicy, bool]:
+) -> tuple[EnumT, bool]:
     """Return the stricter of the system ceiling and the project override."""
 
     if override is None:
@@ -499,7 +820,7 @@ def resolve_trace_policy(
     overrides, and system ceilings as the settings API.
     """
 
-    detail, _detail_constrained = _constrained_enum(
+    detail, _detail_constrained = _constrained_enum_value(
         system.trace.detail, project.trace.detail, TRACE_DETAIL_CONSTRAINT_ORDER
     )
     retention_days = project.trace.retention_days
@@ -510,6 +831,49 @@ def resolve_trace_policy(
             if retention_days is not None
             else None
         ),
+    )
+
+
+def _override[T](system_value: T, project_value: T | None) -> T:
+    """Return ``project_value`` when explicitly overridden, else ``system_value``."""
+
+    return system_value if project_value is None else project_value
+
+
+def resolve_cache_policy(
+    *, system: SystemSettingsDocument, project: ProjectSettingsDocument
+) -> EffectiveCachePolicy:
+    """Resolve one project's effective cache policy from validated settings documents."""
+
+    syse = system.execution
+    prje = project.execution
+    sysc = system.cache
+    scope, _constrained = _constrained_enum_value(
+        syse.cache_scope, prje.cache_scope, CACHE_SCOPE_CONSTRAINT_ORDER
+    )
+    return EffectiveCachePolicy(
+        cache_enabled=_override(syse.cache_enabled, prje.cache_enabled),
+        cache_ttl_seconds=_override(syse.cache_ttl_seconds, prje.cache_ttl_seconds),
+        fetch_cache_ttl_seconds=_override(
+            syse.fetch_cache_ttl_seconds, prje.fetch_cache_ttl_seconds
+        ),
+        cache_scope=scope,
+        cache_semantic_enabled=_override(syse.cache_semantic_enabled, prje.cache_semantic_enabled),
+        cache_similarity_threshold=_override(
+            syse.cache_similarity_threshold, prje.cache_similarity_threshold
+        ),
+        cache_fast_accept_threshold=_override(
+            syse.cache_fast_accept_threshold, prje.cache_fast_accept_threshold
+        ),
+        cache_rerank_verify=_override(syse.cache_rerank_verify, prje.cache_rerank_verify),
+        cache_rerank_threshold=_override(syse.cache_rerank_threshold, prje.cache_rerank_threshold),
+        cache_ttl_dynamic_seconds=_override(
+            syse.cache_ttl_dynamic_seconds, prje.cache_ttl_dynamic_seconds
+        ),
+        cache_ttl_evergreen_seconds=_override(
+            syse.cache_ttl_evergreen_seconds, prje.cache_ttl_evergreen_seconds
+        ),
+        **sysc.model_dump(),
     )
 
 
@@ -536,6 +900,7 @@ __all__ = [
     "SettingsFieldKind",
     "SettingsFieldPolicy",
     "SettingsFieldSpec",
+    "SystemCacheDefaults",
     "SystemExecutionDefaults",
     "SystemRoutingDefaults",
     "SystemSafetyLimits",
@@ -543,6 +908,7 @@ __all__ = [
     "SystemSettingsPayload",
     "SystemSettingsUpdate",
     "SystemTraceDefaults",
+    "resolve_cache_policy",
     "resolve_trace_policy",
     "settings_field",
 ]

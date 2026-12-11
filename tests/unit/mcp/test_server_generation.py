@@ -25,6 +25,7 @@ class _Generation:
     client: MagicMock
     store: MagicMock
     limits: MagicMock
+    cache: MagicMock
     execution: MagicMock
     execution_service: MagicMock
     observability: object
@@ -82,6 +83,8 @@ def generation(monkeypatch: pytest.MonkeyPatch) -> _Generation:
     monkeypatch.setattr(mcp_server, "LimitSyncService", lambda *_args: MagicMock(name="sync"))
     execution = MagicMock(name="execution")
     execution.aclose = AsyncMock()
+    cache = MagicMock(name="cache")
+    monkeypatch.setattr(mcp_server, "build_execution_cache", MagicMock(return_value=cache))
     execution_service = MagicMock(return_value=execution)
     monkeypatch.setattr(mcp_server, "ExecutionService", execution_service)
     observability = object()
@@ -99,6 +102,7 @@ def generation(monkeypatch: pytest.MonkeyPatch) -> _Generation:
         client=client,
         store=store,
         limits=limits,
+        cache=cache,
         execution=execution,
         execution_service=execution_service,
         observability=observability,
@@ -134,6 +138,7 @@ async def test_owned_generation_opens_its_repository_and_publishes_every_cell(
         secret_store=generation.store,
         client=generation.client,
         limits=generation.limits,
+        cache=generation.cache,
     )
     # The trace runtime writes into the repository the generation just opened.
     assert state["observability"] is generation.observability
@@ -325,7 +330,9 @@ def test_local_execution_needs_repository_store_and_a_local_topology(
 ) -> None:
     service = MagicMock(name="execution")
     execution_type = MagicMock(return_value=service)
+    fake_cache = MagicMock(name="cache")
     monkeypatch.setattr(mcp_server, "ExecutionService", execution_type)
+    monkeypatch.setattr(mcp_server, "build_execution_cache", MagicMock(return_value=fake_cache))
     repository = MagicMock(spec=SQLiteRepository) if has_repository else None
     store = MagicMock(spec=EncryptedDbSecretStore) if has_store else None
 
@@ -334,7 +341,10 @@ def test_local_execution_needs_repository_store_and_a_local_topology(
     assert (built is service) is hosts
     if hosts:
         execution_type.assert_called_once_with(
-            repository=repository, secret_store=store, host_authority=True
+            repository=repository,
+            secret_store=store,
+            host_authority=True,
+            cache=fake_cache,
         )
     else:
         execution_type.assert_not_called()

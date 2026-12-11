@@ -4,6 +4,14 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from polyweb.models.cache import (
+    CacheBackendKind,
+    CacheRetrievalMode,
+    CacheScope,
+    ClassifierBackendKind,
+    EmbeddingBackendKind,
+    RerankBackendKind,
+)
 from polyweb.models.contracts import FallbackPolicy
 from polyweb.models.projects import (
     ExecutionSettings,
@@ -161,18 +169,45 @@ def test_resolution_without_stored_documents_uses_catalog_defaults() -> None:
         "execution.default_timeout_seconds": 30.0,
         "execution.max_fanout_concurrency": 5,
         "execution.cache_ttl_seconds": 300,
+        "execution.fetch_cache_ttl_seconds": 3600,
+        "execution.cache_scope": CacheScope.ACCOUNT.value,
+        "execution.cache_semantic_enabled": False,
+        "execution.cache_similarity_threshold": 0.86,
+        "execution.cache_fast_accept_threshold": 0.96,
+        "execution.cache_rerank_verify": True,
+        "execution.cache_rerank_threshold": 0.90,
+        "execution.cache_ttl_dynamic_seconds": 180,
+        "execution.cache_ttl_evergreen_seconds": 604800,
         "trace.detail": "full",
         "trace.retention_days": None,
         "system.max_timeout_seconds": 300.0,
         "system.max_fanout_concurrency": 20,
         "system.max_trace_retention_days": 365,
+        "cache.backend": CacheBackendKind.SQLITE.value,
+        "cache.qdrant_url": None,
+        "cache.qdrant_collection": "polyweb_semantic_cache",
+        "cache.retrieval_mode": CacheRetrievalMode.HYBRID.value,
+        "cache.embedding_backend": EmbeddingBackendKind.NONE.value,
+        "cache.embedding_base_url": None,
+        "cache.embedding_model": None,
+        "cache.embedding_dimensions": 512,
+        "cache.rerank_backend": RerankBackendKind.NONE.value,
+        "cache.rerank_base_url": None,
+        "cache.rerank_model": None,
+        "cache.classifier_backend": ClassifierBackendKind.HEURISTIC.value,
+        "cache.classifier_base_url": None,
+        "cache.classifier_model": None,
+        "cache.lookup_timeout_ms": 500,
+        "cache.max_cache_bytes": 536_870_912,
+        "cache.max_entries": 50_000,
+        "cache.cleanup_interval_seconds": 300,
     }
     assert set(resolution.provenance_by_field.values()) == {SettingsProvenance.SYSTEM_DEFAULT}
     assert all(field.constraint_applied is False for field in resolution.fields.values())
     assert all(
         field.override_allowed is False
         for field in resolution.fields.values()
-        if field.field_name.startswith("system.")
+        if field.field_name.startswith(("system.", "cache."))
     )
     assert resolution.overrides == {}
 

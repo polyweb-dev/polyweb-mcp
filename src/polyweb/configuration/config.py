@@ -268,6 +268,10 @@ class Settings(BaseSettings):
     updater_hmac_secret: SecretStr | None = Field(default=None, repr=False)
     updater_progress_base_url: str = "/_updater"
 
+    # Tiered search & fetch caching runtime controls (POLYWEBMCP-104).
+    cache_enabled: bool = True
+    cache_db: Path | None = None
+
 
 def require_transport_port(settings: Settings, *, transport: str) -> int:
     """Return a configured transport port, or reject a start without one.

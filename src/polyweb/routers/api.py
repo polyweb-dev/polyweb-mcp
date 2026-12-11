@@ -63,6 +63,7 @@ from polyweb.infrastructure.observability_asgi import (
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.runtime_gc import freeze_startup_gc
 from polyweb.infrastructure.secrets import AsyncSecretStore
+from polyweb.models.cache import EffectiveCachePolicy
 from polyweb.models.contracts import (
     FetchRequest,
     FetchResponse,
@@ -96,6 +97,7 @@ from polyweb.persistence.storage import SQLiteRepository
 from polyweb.routers.api_keys import register_api_key_routes
 from polyweb.routers.auth import register_auth_routes, require_control_reader
 from polyweb.routers.bindings import register_binding_routes
+from polyweb.routers.cache import register_cache_routes
 from polyweb.routers.control import register_control_routes
 from polyweb.routers.credentials import register_project_credential_read_routes
 from polyweb.routers.limits import limit_denial_response, register_limit_routes
@@ -118,6 +120,7 @@ from polyweb.services.execution import (
     ExecutionService,
     _terminal_out_of_credits,
 )
+from polyweb.services.execution_cache import build_execution_cache
 from polyweb.services.execution_scope import (
     ExecutionForbidden,
     ExecutionProjectArchived,
@@ -255,6 +258,7 @@ async def _teardown_app_lifespan(
     # race a closing database.
     execution = app.state.execution
     app.state.execution = None
+    app.state.cache = None
     if execution is not None:
         await execution.aclose()
     # Queued API key bookkeeping (use stamps, denial events) finishes before
@@ -334,6 +338,7 @@ def create_app(
     app.state.limits_sync = None
     app.state._limits_task = None
     app.state.execution = None
+    app.state.cache = None
     app.state.auth_service = accounts
     app.state._owns_auth_service = owns_auth_service
     app.state.auth_browser_origins = browser_origins
@@ -350,6 +355,7 @@ def create_app(
     register_project_routing_routes(app)
     register_api_key_routes(app)
     register_settings_routes(app)
+    register_cache_routes(app)
     register_retention_routes(app)
     register_system_update_routes(app)
     register_project_credential_read_routes(app)
@@ -506,7 +512,7 @@ def _register_operation_routes(app: FastAPI) -> None:
         deadline = _request_deadline(http_request)
         try:
             async with asyncio.timeout(max(0.001, deadline - time.monotonic())):
-                attribution, context = await _resolve_execution(
+                attribution, context, cache_policy = await _resolve_execution(
                     app, request.project_id, PermissionAction.SEARCH_EXECUTE
                 )
                 return await _search_route(
@@ -515,6 +521,7 @@ def _register_operation_routes(app: FastAPI) -> None:
                     attribution=attribution,
                     context=context,
                     deadline=deadline,
+                    cache_policy=cache_policy,
                 )
         except TimeoutError as error:
             raise _deadline_expired() from error
@@ -525,7 +532,7 @@ def _register_operation_routes(app: FastAPI) -> None:
         deadline = _request_deadline(http_request)
         try:
             async with asyncio.timeout(max(0.001, deadline - time.monotonic())):
-                attribution, context = await _resolve_execution(
+                attribution, context, cache_policy = await _resolve_execution(
                     app, request.project_id, PermissionAction.FETCH_EXECUTE
                 )
                 return await _fetch_route(
@@ -534,6 +541,7 @@ def _register_operation_routes(app: FastAPI) -> None:
                     attribution=attribution,
                     context=context,
                     deadline=deadline,
+                    cache_policy=cache_policy,
                 )
         except TimeoutError as error:
             raise _deadline_expired() from error
@@ -648,6 +656,7 @@ async def _search_route(
     attribution: ExecutionAttribution,
     context: ProjectContext,
     deadline: float | None = None,
+    cache_policy: EffectiveCachePolicy | None = None,
 ) -> SearchResponse:
     """REST search body: the shared execution service with one mapping layer."""
 
@@ -658,7 +667,11 @@ async def _search_route(
         raise HTTPException(status_code=503, detail="execution is temporarily unavailable")
     try:
         return await execution.search(
-            request, attribution=attribution, context=context, deadline=deadline
+            request,
+            attribution=attribution,
+            context=context,
+            deadline=deadline,
+            cache_policy=cache_policy,
         )
     except ExecutionAllFailed as error:
         raise HTTPException(status_code=500, detail=error.detail) from error
@@ -684,6 +697,7 @@ async def _fetch_route(
     attribution: ExecutionAttribution,
     context: ProjectContext,
     deadline: float | None = None,
+    cache_policy: EffectiveCachePolicy | None = None,
 ) -> FetchResponse | JSONResponse:
     """REST fetch body: the shared execution service with one mapping layer."""
 
@@ -692,7 +706,11 @@ async def _fetch_route(
         raise HTTPException(status_code=503, detail="execution is temporarily unavailable")
     try:
         return await execution.fetch(
-            request, attribution=attribution, context=context, deadline=deadline
+            request,
+            attribution=attribution,
+            context=context,
+            deadline=deadline,
+            cache_policy=cache_policy,
         )
     except ExecutionRequestInvalid as error:
         raise HTTPException(status_code=422, detail=error.detail) from error
@@ -742,11 +760,14 @@ async def _compose_runtime_generation(
     if isinstance(repo, SQLiteRepository) and isinstance(
         app.state.secret_store, EncryptedDbSecretStore
     ):
+        cache = build_execution_cache(repo)
+        app.state.cache = cache
         app.state.execution = ExecutionService(
             repository=repo,
             secret_store=app.state.secret_store,
             client=app.state._client if owns_client else None,
             limits=app.state.limits,
+            cache=cache,
         )
     trace_database = _trace_database(repo, database)
     if trace_database is not None and not isinstance(repo, SQLiteRepository):
@@ -920,7 +941,7 @@ def _execution_scope_http_error(error: ExecutionScopeError) -> HTTPException:
 
 async def _resolve_execution(
     app: FastAPI, project_id: Any, action: PermissionAction
-) -> tuple[ExecutionAttribution, ProjectContext]:
+) -> tuple[ExecutionAttribution, ProjectContext, EffectiveCachePolicy]:
     """Resolve the request's execution scope and bind its trusted telemetry.
 
     This is the first step of every provider-executing route — before route
@@ -949,7 +970,7 @@ async def _resolve_execution(
     attribution = execution_attribution(boundary.context)
     bind_execution_attribution(attribution)
     bind_trace_capture(boundary.trace_policy)
-    return attribution, boundary.context
+    return attribution, boundary.context, boundary.cache_policy
 
 
 def _provider_operation_error(request: Request, exc: Exception) -> Response:

@@ -23,13 +23,14 @@ execution writes.
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Final
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from polyweb.models.cache import EffectiveCachePolicy
 from polyweb.models.observability import ExecutionAttribution
 from polyweb.models.projects import (
     DEFAULT_INSTALLATION_ACCOUNT_ID,
@@ -62,6 +63,8 @@ from polyweb.services.api_keys import (
 )
 from polyweb.services.authorization import ScopedAuthorizationService
 from polyweb.services.settings import (
+    project_cache_policy_from_stored,
+    project_cache_policy_in_session,
     project_trace_policy_from_stored,
     project_trace_policy_in_session,
 )
@@ -71,6 +74,10 @@ logger = logging.getLogger(__name__)
 #: Fail-closed payload capture when durable trace settings cannot be read.
 UNRESOLVED_TRACE_POLICY: Final[ProjectTracePolicy] = ProjectTracePolicy(
     detail=TraceDetailPolicy.METADATA,
+)
+#: Fail-closed cache policy when durable cache settings cannot be read.
+UNRESOLVED_CACHE_POLICY: Final[EffectiveCachePolicy] = EffectiveCachePolicy(
+    cache_enabled=False,
 )
 
 
@@ -108,10 +115,11 @@ def _utc_now() -> datetime:
 
 @dataclass(frozen=True)
 class ExecutionBoundary:
-    """One request's live project context and its immutable trace policy."""
+    """One request's live project context and its immutable trace & cache policies."""
 
     context: ProjectContext
     trace_policy: ProjectTracePolicy
+    cache_policy: EffectiveCachePolicy = field(default_factory=EffectiveCachePolicy)
 
 
 async def resolve_execution_boundary(
@@ -140,7 +148,7 @@ async def resolve_execution_boundary(
     (sampled out, metadata-only) so optional capture never becomes permissive.
     """
 
-    context, policy = await _resolve_execution(
+    context, policy, cache_policy = await _resolve_execution(
         repository,
         principal,
         project_id=project_id,
@@ -149,7 +157,11 @@ async def resolve_execution_boundary(
         with_policy=True,
     )
     assert policy is not None
-    return ExecutionBoundary(context=context, trace_policy=policy)
+    return ExecutionBoundary(
+        context=context,
+        trace_policy=policy,
+        cache_policy=cache_policy or UNRESOLVED_CACHE_POLICY,
+    )
 
 
 def _can_fast_scope(repository: SQLiteRepository) -> bool:
@@ -170,7 +182,7 @@ async def _resolve_execution(
     action: PermissionAction,
     clock: Callable[[], datetime] | None,
     with_policy: bool,
-) -> tuple[ProjectContext, ProjectTracePolicy | None]:
+) -> tuple[ProjectContext, ProjectTracePolicy | None, EffectiveCachePolicy | None]:
     """Resolve one request's context and (optionally) trace policy."""
 
     if principal is None:
@@ -199,6 +211,7 @@ async def _resolve_execution(
             with_policy=with_policy,
         )
     policy: ProjectTracePolicy | None = None
+    cache_policy: EffectiveCachePolicy | None = None
     async with repository.session() as session:
         await begin_read_snapshot(session)
         context = await authorization.resolve_project_context_in_session(
@@ -214,7 +227,8 @@ async def _resolve_execution(
             raise ExecutionForbidden("execution is not permitted")
         if with_policy:
             policy = await _policy_in_session(session, context)
-    return context, policy
+            cache_policy = await _cache_policy_in_session(session, context)
+    return context, policy, cache_policy
 
 
 async def _resolve_api_key_scope(
@@ -225,7 +239,7 @@ async def _resolve_api_key_scope(
     action: PermissionAction,
     now: datetime,
     with_policy: bool,
-) -> tuple[ProjectContext, ProjectTracePolicy | None]:
+) -> tuple[ProjectContext, ProjectTracePolicy | None, EffectiveCachePolicy | None]:
     """Resolve one key's own project context; the stored key is authoritative."""
 
     authorization = ScopedAuthorizationService(repository)
@@ -243,6 +257,7 @@ async def _resolve_api_key_scope(
     stored: StoredApiKey | None = None
     context: ProjectContext | None = None
     policy: ProjectTracePolicy | None = None
+    cache_policy: EffectiveCachePolicy | None = None
     async with repository.session() as session:
         await begin_read_snapshot(session)
         stored = await ProjectApiKeyRepository(session).get(
@@ -287,12 +302,13 @@ async def _resolve_api_key_scope(
                     )
                 elif with_policy:
                     policy = await _policy_in_session(session, context)
+                    cache_policy = await _cache_policy_in_session(session, context)
     if failure is not None:
         error, event, reason = failure
         DEFAULT_USE_RECORDER.schedule_denial(repository, stored, action=event, reason=reason)
         raise error
     assert context is not None
-    return context, policy
+    return context, policy, cache_policy
 
 
 async def _resolve_human_scope_fast(
@@ -303,7 +319,7 @@ async def _resolve_human_scope_fast(
     project_id: UUID,
     action: PermissionAction,
     with_policy: bool,
-) -> tuple[ProjectContext, ProjectTracePolicy | None]:
+) -> tuple[ProjectContext, ProjectTracePolicy | None, EffectiveCachePolicy | None]:
     """Single-hop live human boundary check with identical failure semantics."""
 
     assert repository.fast is not None
@@ -326,7 +342,8 @@ async def _resolve_human_scope_fast(
     if not authorization.decide_in_context(context, action=action).allowed:
         raise ExecutionForbidden("execution is not permitted")
     policy = _policy_from_boundary(boundary) if with_policy else None
-    return context, policy
+    cache_policy = _cache_policy_from_boundary(boundary) if with_policy else None
+    return context, policy, cache_policy
 
 
 async def _resolve_api_key_scope_fast(
@@ -338,7 +355,7 @@ async def _resolve_api_key_scope_fast(
     action: PermissionAction,
     now: datetime,
     with_policy: bool,
-) -> tuple[ProjectContext, ProjectTracePolicy | None]:
+) -> tuple[ProjectContext, ProjectTracePolicy | None, EffectiveCachePolicy | None]:
     """Single-hop live API-key boundary check with identical failure semantics."""
 
     assert repository.fast is not None
@@ -382,7 +399,8 @@ async def _resolve_api_key_scope_fast(
         )
         raise ExecutionForbidden("execution is not permitted")
     policy = _policy_from_boundary(boundary) if with_policy else None
-    return context, policy
+    cache_policy = _cache_policy_from_boundary(boundary) if with_policy else None
+    return context, policy, cache_policy
 
 
 def _policy_from_boundary(boundary: FastBoundaryRead) -> ProjectTracePolicy:
@@ -398,6 +416,18 @@ def _policy_from_boundary(boundary: FastBoundaryRead) -> ProjectTracePolicy:
         return UNRESOLVED_TRACE_POLICY
 
 
+def _cache_policy_from_boundary(boundary: FastBoundaryRead) -> EffectiveCachePolicy:
+    """Decode a single-hop boundary cache policy, failing closed on any error."""
+
+    if boundary.settings_failed:
+        return UNRESOLVED_CACHE_POLICY
+    try:
+        return project_cache_policy_from_stored(boundary.project_settings, boundary.system_settings)
+    except Exception:
+        logger.warning("cache policy could not be read; caching disabled for request")
+        return UNRESOLVED_CACHE_POLICY
+
+
 async def _policy_in_session(session: AsyncSession, context: ProjectContext) -> ProjectTracePolicy:
     """Read the trace policy in the live boundary transaction, failing closed."""
 
@@ -406,6 +436,18 @@ async def _policy_in_session(session: AsyncSession, context: ProjectContext) -> 
     except Exception:
         logger.warning("trace policy could not be read; payload capture is suppressed")
         return UNRESOLVED_TRACE_POLICY
+
+
+async def _cache_policy_in_session(
+    session: AsyncSession, context: ProjectContext
+) -> EffectiveCachePolicy:
+    """Read the cache policy in the live boundary transaction, failing closed."""
+
+    try:
+        return await project_cache_policy_in_session(session, context)
+    except Exception:
+        logger.warning("cache policy could not be read; caching disabled for request")
+        return UNRESOLVED_CACHE_POLICY
 
 
 def execution_attribution(context: ProjectContext) -> ExecutionAttribution:

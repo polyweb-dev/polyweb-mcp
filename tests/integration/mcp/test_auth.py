@@ -260,7 +260,7 @@ async def test_same_jwt_permits_rest_and_direct_tool_calls(
             repository, key.project_id, key.owner.id, [adapter], monkeypatch
         )
         rest = client.post(
-            "/search", json=_search(pid, "same key")["request"], headers=key.headers()
+            "/search", json=_search(pid, "same key rest")["request"], headers=key.headers()
         )
         assert rest.status_code == 200
         pair = register_and_login(client, temp_email("mcp-human"))
@@ -271,7 +271,7 @@ async def test_same_jwt_permits_rest_and_direct_tool_calls(
         auth_service=http_jwt_service(repository),
         stdio_token=key.key,
     )
-    payload = _direct_payload(await server.call_tool("search", _search(pid, "same key")))
+    payload = _direct_payload(await server.call_tool("search", _search(pid, "same key mcp")))
     assert payload["provider"] == "stubby"
     assert adapter.search_calls == 2
 
@@ -873,8 +873,12 @@ async def test_http_tool_call_does_not_verify_the_key_a_second_time(
             ClientSession(read, write) as session,
         ):
             await session.initialize()
-            first = _tool_payload(await session.call_tool("search", _search(str(key.project_id))))
-            second = _tool_payload(await session.call_tool("search", _search(str(key.project_id))))
+            first = _tool_payload(
+                await session.call_tool("search", _search(str(key.project_id), "once-1"))
+            )
+            second = _tool_payload(
+                await session.call_tool("search", _search(str(key.project_id), "once-2"))
+            )
     assert first["provider"] == second["provider"] == "stubby"
     assert adapter.search_calls == 2
     assert guard_runs, "the guard never verified the key"

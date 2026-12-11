@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
+from polyweb.models.cache import CacheScope
 from polyweb.models.contracts import FallbackPolicy
 from polyweb.models.projects import (
     TRACE_DETAIL_CONSTRAINT_ORDER,
@@ -29,6 +30,7 @@ from polyweb.models.settings import (
     SystemSettingsDocument,
     SystemSettingsPayload,
     SystemTraceDefaults,
+    resolve_cache_policy,
     resolve_trace_policy,
 )
 
@@ -39,7 +41,7 @@ def test_catalog_publishes_consistent_defaults_and_resolution_rules() -> None:
     field_ids = [spec.field_id for spec in SETTINGS_FIELD_CATALOG]
     assert len(field_ids) == len(set(field_ids))
     assert SETTINGS_NAMESPACE == "projects"
-    assert SETTINGS_SCHEMA_VERSION == 3
+    assert SETTINGS_SCHEMA_VERSION == 4
 
     system = SystemSettingsDocument(revision=0)
     policies = {spec.field_id: spec.policy for spec in SETTINGS_FIELD_CATALOG}
@@ -51,7 +53,37 @@ def test_catalog_publishes_consistent_defaults_and_resolution_rules() -> None:
         "system.max_timeout_seconds",
         "system.max_fanout_concurrency",
         "system.max_trace_retention_days",
+        "cache.backend",
+        "cache.qdrant_url",
+        "cache.qdrant_collection",
+        "cache.retrieval_mode",
+        "cache.embedding_backend",
+        "cache.embedding_base_url",
+        "cache.embedding_model",
+        "cache.embedding_dimensions",
+        "cache.rerank_backend",
+        "cache.rerank_base_url",
+        "cache.rerank_model",
+        "cache.classifier_backend",
+        "cache.classifier_base_url",
+        "cache.classifier_model",
+        "cache.lookup_timeout_ms",
+        "cache.max_cache_bytes",
+        "cache.max_entries",
+        "cache.cleanup_interval_seconds",
     }
+    for removed_field in (
+        "cache.qdrant_grpc_port",
+        "cache.qdrant_prefer_grpc",
+        "cache.qdrant_credential_id",
+        "cache.embedding_credential_id",
+        "cache.rerank_protocol",
+        "cache.rerank_credential_id",
+        "cache.classifier_credential_id",
+        "execution.fanout_rerank_enabled",
+        "execution.cache_ttl_semi_static_seconds",
+    ):
+        assert removed_field not in policies
     assert {
         field_id
         for field_id, policy in policies.items()
@@ -59,6 +91,7 @@ def test_catalog_publishes_consistent_defaults_and_resolution_rules() -> None:
     } == {
         "execution.default_timeout_seconds",
         "execution.max_fanout_concurrency",
+        "execution.cache_scope",
         "trace.detail",
         "trace.retention_days",
     }
@@ -344,3 +377,31 @@ def test_copy_request_rejects_repeated_fields() -> None:
     )
     assert request.mode is SettingsCopyMode.OVERRIDES_ONLY
     assert request.fields is None
+
+
+def test_resolve_cache_policy_enforces_system_scope_ceiling() -> None:
+    """Projects may narrow cache_scope below system ceiling, never widen it."""
+
+    strict_system = SystemSettingsDocument(
+        revision=0,
+        execution=SystemExecutionDefaults(cache_scope=CacheScope.PROJECT),
+    )
+    widening = resolve_cache_policy(
+        system=strict_system,
+        project=ProjectSettingsDocument(
+            execution=ExecutionSettings(cache_scope=CacheScope.ACCOUNT),
+        ),
+    )
+    assert widening.cache_scope is CacheScope.PROJECT
+
+    account_system = SystemSettingsDocument(
+        revision=0,
+        execution=SystemExecutionDefaults(cache_scope=CacheScope.ACCOUNT),
+    )
+    narrowed = resolve_cache_policy(
+        system=account_system,
+        project=ProjectSettingsDocument(
+            execution=ExecutionSettings(cache_scope=CacheScope.PROJECT_PRIVATE_WRITE),
+        ),
+    )
+    assert narrowed.cache_scope is CacheScope.PROJECT_PRIVATE_WRITE

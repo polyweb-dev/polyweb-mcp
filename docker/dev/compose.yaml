@@ -47,6 +47,7 @@ services:
   api:
     environment: &mock-environment
       POLYWEB_DB: /data/polyweb.mock-dev.db
+      POLYWEB_CACHE_DB: /data/polyweb.mock-dev-cache.db
       POLYWEB_PROVIDER_MOCK_URL: http://provider-mock:8212
       POLYWEB_EXA_API_KEY: ""
       POLYWEB_FIRECRAWL_API_KEY: ""

@@ -530,9 +530,9 @@ def test_human_session_executes_by_membership_without_any_key(world: _World) -> 
     )
     assert added.status_code == 201
 
-    for headers in (owner_headers, member_headers):
+    for idx, headers in enumerate((owner_headers, member_headers), start=1):
         ok = world.client.post(
-            "/search", json={"query": "browser", "project_id": str(pid)}, headers=headers
+            "/search", json={"query": f"browser-{idx}", "project_id": str(pid)}, headers=headers
         )
         assert ok.status_code == 200
     assert world.adapter.search_calls == 2

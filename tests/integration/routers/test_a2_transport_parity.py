@@ -227,12 +227,12 @@ async def test_rest_and_mcp_stdio_and_http_share_decisions_and_verified_attribut
 
             before = {row[0] for row in _usage(database)}
             single = await client.post(
-                "/search", json={"project_id": pid, "query": "parity"}, headers=forged_headers
+                "/search", json={"project_id": pid, "query": "parity-rest"}, headers=forged_headers
             )
             assert single.status_code == 200, single.text
             fanout = await client.post(
                 "/search",
-                json={"project_id": pid, "query": "parity-fanout", "fanout": True},
+                json={"project_id": pid, "query": "parity-fanout-rest", "fanout": True},
                 headers=forged_headers,
             )
             assert fanout.status_code == 200, fanout.text
@@ -247,10 +247,10 @@ async def test_rest_and_mcp_stdio_and_http_share_decisions_and_verified_attribut
     )
     before = {row[0] for row in _usage(database)}
     stdio_single = await stdio.call_tool(
-        "search", {"request": {"project_id": pid, "query": "parity"}}
+        "search", {"request": {"project_id": pid, "query": "parity-stdio"}}
     )
     await stdio.call_tool(
-        "search", {"request": {"project_id": pid, "query": "parity-fanout", "fanout": True}}
+        "search", {"request": {"project_id": pid, "query": "parity-fanout-stdio", "fanout": True}}
     )
     transcripts["stdio"] = [row for row in _usage(database) if row[0] not in before]
 
@@ -272,11 +272,12 @@ async def test_rest_and_mcp_stdio_and_http_share_decisions_and_verified_attribut
         ):
             await session.initialize()
             http_single = await session.call_tool(
-                "search", {"request": {"project_id": pid, "query": "parity"}}
+                "search", {"request": {"project_id": pid, "query": "parity-http"}}
             )
             assert http_single.isError is not True
             http_fanout = await session.call_tool(
-                "search", {"request": {"project_id": pid, "query": "parity-fanout", "fanout": True}}
+                "search",
+                {"request": {"project_id": pid, "query": "parity-fanout-http", "fanout": True}},
             )
             assert http_fanout.isError is not True
     transcripts["http"] = [row for row in _usage(database) if row[0] not in before]

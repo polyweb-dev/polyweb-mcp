@@ -488,7 +488,9 @@ _CURRENT_RUNTIME: ContextVar[ObservabilityRuntime] = ContextVar(
     "polyweb_observability_runtime", default=NO_OP_OBSERVABILITY
 )
 _ROOT_SPAN: ContextVar[SpanHandle | None] = ContextVar("polyweb_root_span", default=None)
-_EXCEPTION_RECORDED: ContextVar[bool] = ContextVar("polyweb_exception_recorded", default=False)
+_EXCEPTION_RECORDED: ContextVar[list[bool] | None] = ContextVar(
+    "polyweb_exception_recorded", default=None
+)
 
 
 class _AttributionCell:
@@ -709,6 +711,7 @@ class OtelObservability:
         ) as span:
             handle: SpanHandle = _OtelSpan(span)
             token = _ROOT_SPAN.set(handle) if kind is SpanKindName.SERVER else None
+            exc_token = None
             started_ns = time.perf_counter_ns()
             try:
                 yield handle
@@ -719,11 +722,15 @@ class OtelObservability:
                 # The innermost span records the standard ``exception`` event;
                 # the spans the failure propagates through are marked ERROR with
                 # ``error.type`` but do not duplicate the event.
-                if _EXCEPTION_RECORDED.get():
+                cell = _EXCEPTION_RECORDED.get()
+                if cell is not None and cell[0]:
                     handle.mark_error(error)
                 else:
                     handle.record_exception(error)
-                    _EXCEPTION_RECORDED.set(True)
+                    if cell is not None:
+                        cell[0] = True
+                    else:
+                        exc_token = _EXCEPTION_RECORDED.set([True])
                 raise
             finally:
                 # Set directly on the SDK span: the facade strips internal keys
@@ -731,6 +738,8 @@ class OtelObservability:
                 span.set_attribute(
                     TraceAttribute.MONOTONIC_DURATION_NS, time.perf_counter_ns() - started_ns
                 )
+                if exc_token is not None:
+                    _EXCEPTION_RECORDED.reset(exc_token)
                 if token is not None:
                     _ROOT_SPAN.reset(token)
 
@@ -794,7 +803,7 @@ def use_observability(runtime: ObservabilityRuntime) -> Generator[None, None, No
     """Bind ``runtime`` for the duration of the current request."""
 
     runtime_token = _CURRENT_RUNTIME.set(runtime)
-    exception_token = _EXCEPTION_RECORDED.set(False)
+    exception_token = _EXCEPTION_RECORDED.set([False])
     attribution_token = _ATTRIBUTION_CELL.set(_AttributionCell())
     try:
         yield

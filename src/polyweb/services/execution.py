@@ -40,7 +40,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, ClassVar, TypeGuard, cast
+from typing import Any, ClassVar, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy.exc import OperationalError
@@ -72,6 +72,7 @@ from polyweb.infrastructure.trace_payloads import (
     _operation_name,
     _request_attributes,
 )
+from polyweb.models.cache import EffectiveCachePolicy
 from polyweb.models.contracts import (
     AGGREGATED_PROVIDER,
     FallbackPolicy,
@@ -82,7 +83,6 @@ from polyweb.models.contracts import (
     QuotaSnapshot,
     RoutingConfigResponse,
     RoutingMode,
-    RoutingPreference,
     SearchRequest,
     SearchResponse,
     UsageEvent,
@@ -100,7 +100,6 @@ from polyweb.models.execution_failures import (
     ExecutionQueueExpired,
     ExecutionRequestInvalid,
     ExecutionStorageUnavailable,
-    missing_pool_detail,
 )
 from polyweb.models.observability import (
     TRACE_EVENT_PROVIDER_REQUEST,
@@ -126,7 +125,6 @@ from polyweb.models.provider_limits import (
     AuthMode,
     LimitCallContext,
     LimitDeniedError,
-    LimitOperation,
     LimitStoreUnavailable,
     ProviderObservationScope,
     SyncResult,
@@ -149,7 +147,6 @@ from polyweb.persistence.limit_repository import (
 )
 from polyweb.persistence.pools import (
     PoolAllocationRepository,
-    StoredPool,
     UpstreamPoolRepository,
 )
 from polyweb.persistence.projects import ProjectRepository
@@ -159,6 +156,7 @@ from polyweb.persistence.transactions import begin_read_snapshot
 from polyweb.services.aggregation import reciprocal_rank_fusion
 from polyweb.services.api_keys import api_key_status, principal_for
 from polyweb.services.authorization import ScopedAuthorizationService
+from polyweb.services.cache_service import CacheService
 from polyweb.services.credentials import (
     CredentialService,
     CredentialStorageUnavailable,
@@ -171,6 +169,7 @@ from polyweb.services.execution_authority import (
     ExecutionAuthority,
     QueuePolicy,
 )
+from polyweb.services.execution_cache import run_cached_fetch, run_cached_search
 from polyweb.services.execution_capacity import (
     _allocation_scope,
     _attempt_id,
@@ -197,6 +196,7 @@ from polyweb.services.execution_legs import (
     _annotate_attempt_identity,
     _annotate_results,
     _Candidate,
+    _combined_sync_result,
     _config_fingerprint,
     _escapes_fanout,
     _execute_action,
@@ -204,16 +204,23 @@ from polyweb.services.execution_legs import (
     _fanout_outcomes,
     _fanout_waterfall,
     _fast_usable_bindings,
+    _filter_pinned_binding,
+    _filter_required_providers,
     _handled_outcome,
+    _is_active_pool,
     _Leg,
     _LegChain,
+    _limit_operation,
     _material_from_fast_leg,
+    _no_candidates_error,
+    _no_eligible_provider,
     _operation_code,
     _placement_from_fast_leg,
     _provider_request_event_for_span,
     _provider_response_event_for_span,
     _release_admission_reservation,
     _release_legs,
+    _require_live_binding,
     _sync_skipped,
     _terminal_out_of_credits,
     _validate_fast_leg_context,
@@ -261,24 +268,6 @@ logger = logging.getLogger(__name__)
 _DEFAULT_EFFECTIVE_CONFIG_FOR_NAME = effective_config_for_name
 
 
-def _combined_sync_result(results: Sequence[SyncResult]) -> SyncResult:
-    """Fold per-credential syncs into the provider result: synced wins, then failed."""
-
-    for status in ("synced", "failed"):
-        matching = [result for result in results if result.status == status]
-        if matching:
-            return matching[0].model_copy(
-                update={"changed": any(result.changed for result in matching)}
-            )
-    return results[0]
-
-
-def _limit_operation(operation: UsageOperation) -> LimitOperation:
-    """Return the limit-catalog operation of a usage operation."""
-
-    return LimitOperation(operation.value)
-
-
 class ExecutionService:
     """The one execution path shared by REST and MCP."""
 
@@ -297,6 +286,7 @@ class ExecutionService:
         host_authority: bool = True,
         retry_backoff: Callable[[], float] | None = None,
         retry_sleep: Callable[[float], Awaitable[None]] | None = None,
+        cache: CacheService | None = None,
     ) -> None:
         self._repository = repository
         self._secret_store = secret_store
@@ -343,6 +333,7 @@ class ExecutionService:
         self._quota_tasks: set[asyncio.Task[Any]] = set()
         self._quota_inflight: set[tuple[UUID, int]] = set()
         self._owns_client = client is None
+        self._cache = cache
         self._closed = False
         # The observability argument exists for compositions that pre-build a
         # runtime; every span call resolves the active runtime per request, so
@@ -359,6 +350,14 @@ class ExecutionService:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        # Drain in-flight cache singleflight/background tasks BEFORE closing
+        # authority, adapters, and HTTP client so cancelled upstream dispatches
+        # can complete shielded capacity release cleanly.
+        cache = self._cache
+        self._cache = None
+        if cache is not None:
+            with suppress(Exception):
+                await cache.aclose()
         authority = self._authority
         self._authority = None
         if authority is not None:
@@ -369,6 +368,12 @@ class ExecutionService:
         if self._owns_client and client is not None:
             with suppress(Exception):
                 await client.aclose()
+
+    @property
+    def cache(self) -> CacheService | None:
+        """Tiered search/fetch cache service, if attached."""
+
+        return self._cache
 
     @property
     def credentials(self) -> CredentialService:
@@ -545,6 +550,7 @@ class ExecutionService:
         attribution: ExecutionAttribution,
         context: ProjectContext,
         deadline: float | None = None,
+        cache_policy: EffectiveCachePolicy | None = None,
     ) -> SearchResponse:
         """Execute one search request inside the verified ``context``.
 
@@ -555,12 +561,16 @@ class ExecutionService:
         deadline = self._logical_deadline(deadline)
         budget_token = set_retry_budget(RetryBudget(1))
 
-        async def run() -> SearchResponse:
+        async def run(precomputed_plan: Any = None) -> SearchResponse:
             observability = current_observability()
             with observability.span(TraceSpanName.BACKEND, attributes=_request_attributes(request)):
                 if request.fanout or request.routing.mode is RoutingMode.FANOUT:
                     return await self._fanout_search(
-                        request, attribution=attribution, context=context, deadline=deadline
+                        request,
+                        attribution=attribution,
+                        context=context,
+                        deadline=deadline,
+                        precomputed_plan=precomputed_plan,
                     )
                 return cast(
                     SearchResponse,
@@ -570,16 +580,30 @@ class ExecutionService:
                         attribution=attribution,
                         context=context,
                         deadline=deadline,
+                        precomputed_plan=precomputed_plan,
                     ),
                 )
 
-        try:
+        async def admitted_upstream(precomputed_plan: Any = None) -> SearchResponse:
             return await self._admitted(
                 context.project_id,
-                run,
+                lambda: run(precomputed_plan),
                 deadline=deadline,
                 payload_bytes=len(request.model_dump_json().encode("utf-8")),
             )
+
+        try:
+            if self._cache is not None and cache_policy is not None:
+                return await run_cached_search(
+                    self,
+                    self._cache,
+                    request,
+                    attribution=attribution,
+                    context=context,
+                    cache_policy=cache_policy,
+                    upstream=admitted_upstream,
+                )
+            return await admitted_upstream()
         finally:
             reset_retry_budget(budget_token)
 
@@ -590,6 +614,7 @@ class ExecutionService:
         attribution: ExecutionAttribution,
         context: ProjectContext,
         deadline: float | None = None,
+        cache_policy: EffectiveCachePolicy | None = None,
     ) -> FetchResponse:
         """Execute one fetch request inside the verified ``context``."""
 
@@ -598,7 +623,7 @@ class ExecutionService:
         deadline = self._logical_deadline(deadline)
         budget_token = set_retry_budget(RetryBudget(1))
 
-        async def run() -> FetchResponse:
+        async def run(precomputed_plan: Any = None) -> FetchResponse:
             observability = current_observability()
             with observability.span(TraceSpanName.BACKEND, attributes=_request_attributes(request)):
                 return cast(
@@ -609,16 +634,30 @@ class ExecutionService:
                         attribution=attribution,
                         context=context,
                         deadline=deadline,
+                        precomputed_plan=precomputed_plan,
                     ),
                 )
 
-        try:
+        async def admitted_upstream(precomputed_plan: Any = None) -> FetchResponse:
             return await self._admitted(
                 context.project_id,
-                run,
+                lambda: run(precomputed_plan),
                 deadline=deadline,
                 payload_bytes=len(request.model_dump_json().encode("utf-8")),
             )
+
+        try:
+            if self._cache is not None and cache_policy is not None:
+                return await run_cached_fetch(
+                    self,
+                    self._cache,
+                    request,
+                    attribution=attribution,
+                    context=context,
+                    cache_policy=cache_policy,
+                    upstream=admitted_upstream,
+                )
+            return await admitted_upstream()
         finally:
             reset_retry_budget(budget_token)
 
@@ -1689,6 +1728,8 @@ class ExecutionService:
         attribution: ExecutionAttribution,
         context: ProjectContext,
         deadline: float | None = None,
+        precomputed_plan: tuple[RoutingConfigResponse, ProjectContext, int | None, list[_Candidate]]
+        | None = None,
     ) -> SearchResponse | FetchResponse:
         """Run one dispatched attempt chain over the project's bindings.
 
@@ -1702,7 +1743,9 @@ class ExecutionService:
         re-raises unchanged after failure telemetry.
         """
 
-        if self._can_fast_read_plan():
+        if precomputed_plan is not None:
+            policy, context, project_cap, candidates = precomputed_plan
+        elif self._can_fast_read_plan():
             policy, context, project_cap, candidates = await self._ranked_candidates_fast(
                 context, request, operation
             )
@@ -2061,15 +2104,30 @@ class ExecutionService:
 
     # ------------------------------------------------------ fanout semantics
 
+    async def _fanout_plan(
+        self,
+        fanout_request: SearchRequest,
+        context: ProjectContext,
+        precomputed_plan: tuple[RoutingConfigResponse, ProjectContext, int | None, list[_Candidate]]
+        | None,
+    ) -> tuple[RoutingConfigResponse, ProjectContext, int | None, list[_Candidate]]:
+        if precomputed_plan is not None:
+            return precomputed_plan
+        return await self._ranked_candidates_fast(
+            context, fanout_request, UsageOperation.SEARCH, prefetch_all=True
+        )
+
     async def _prepare_fanout_fast(
         self,
         fanout_request: SearchRequest,
         context: ProjectContext,
+        precomputed_plan: tuple[RoutingConfigResponse, ProjectContext, int | None, list[_Candidate]]
+        | None = None,
     ) -> tuple[list[_Leg], list[_Leg]]:
         """Resolve and filter all fanout legs in one SQLite read hop."""
 
-        _policy, live, project_cap, ranked = await self._ranked_candidates_fast(
-            context, fanout_request, UsageOperation.SEARCH, prefetch_all=True
+        _policy, live, project_cap, ranked = await self._fanout_plan(
+            fanout_request, context, precomputed_plan
         )
         all_legs: list[_Leg] = []
         candidates: list[_Leg] = []
@@ -2137,6 +2195,7 @@ class ExecutionService:
         attribution: ExecutionAttribution,
         context: ProjectContext,
         deadline: float | None = None,
+        precomputed_plan: Any = None,
     ) -> SearchResponse:
         """Execute concurrent search across every eligible leg and fuse results.
 
@@ -2156,7 +2215,9 @@ class ExecutionService:
         )
         if self._can_fast_read_plan() and self._can_fast_read_leg():
             with observable.span(TraceSpanName.ROUTE, attributes=_request_attributes(request)):
-                legs, candidates = await self._prepare_fanout_fast(fanout_request, context)
+                legs, candidates = await self._prepare_fanout_fast(
+                    fanout_request, context, precomputed_plan
+                )
         else:
             legs = await self._usable_legs(
                 context, CredentialOperation.SEARCH, providers=self._provider_subset(request)
@@ -2913,70 +2974,6 @@ def _usable_selected(
     if providers is not None and usable.provider_type not in providers:
         return False
     return adapter_factory(usable.provider_type) is not None
-
-
-def _require_live_binding(
-    binding: StoredBinding | None, leg: _Leg, operation: CredentialOperation
-) -> None:
-    """Refuse a binding that changed revision, credential, or operations since planning."""
-
-    if (
-        binding is None
-        or operation not in binding.enabled_operations
-        or binding.version != leg.binding.version
-        or binding.credential_id != leg.credential.credential_id
-    ):
-        raise ExecutionBindingMissing("the binding is no longer enabled and usable")
-
-
-def _is_active_pool(pool: StoredPool | None) -> TypeGuard[StoredPool]:
-    if pool is None or pool.status is not PoolStatus.ACTIVE:
-        return False
-    if not pool.constraints_valid:
-        raise ExecutionError("the upstream pool declares unreadable constraints")
-    return True
-
-
-def _filter_pinned_binding(candidates: list[_Leg], binding_id: UUID) -> list[_Leg]:
-    filtered = [leg for leg in candidates if leg.binding.id == binding_id]
-    if not filtered:
-        raise ExecutionBindingMissing(
-            "the pinned binding is not enabled and usable for this project"
-        )
-    return filtered
-
-
-def _filter_required_providers(candidates: list[_Leg], preference: RoutingPreference) -> list[_Leg]:
-    required = set(preference.providers)
-    filtered = [leg for leg in candidates if leg.provider in required]
-    if not filtered:
-        raise ExecutionBindingMissing(
-            "no required provider is eligible: " + ", ".join(sorted(required))
-            if preference.mode is RoutingMode.REQUIRE
-            else "no eligible provider is available for fanout"
-        )
-    return filtered
-
-
-def _no_eligible_provider(
-    preference: RoutingPreference, operation: UsageOperation
-) -> ExecutionBindingMissing:
-    """Build the planner refusal when no candidate leg survives the filters."""
-
-    return ExecutionBindingMissing(
-        "no required provider is eligible: " + ", ".join(sorted(preference.providers))
-        if preference.mode is RoutingMode.REQUIRE and preference.providers
-        else f"no eligible provider is available for {operation.value}"
-    )
-
-
-def _no_candidates_error(request: SearchRequest | FetchRequest) -> ExecutionBindingMissing:
-    """Build the refusal for a project with no enabled, usable binding to rank."""
-
-    routing = request.routing
-    if routing.mode is RoutingMode.REQUIRE and routing.providers:
-        return ExecutionBindingMissing(missing_pool_detail(routing.providers))
-    return ExecutionBindingMissing(missing_pool_detail(()))
 
 
 __all__ = [

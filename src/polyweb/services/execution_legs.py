@@ -18,7 +18,7 @@ from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol, cast
+from typing import Any, Protocol, TypeGuard, cast
 from uuid import UUID
 
 from pydantic import SecretStr
@@ -39,6 +39,7 @@ from polyweb.models.contracts import (
     ProviderTraceItem,
     QuotaSnapshot,
     RoutingMode,
+    RoutingPreference,
     SearchRequest,
     SearchResponse,
     UsageOperation,
@@ -59,7 +60,7 @@ from polyweb.models.projects import (
     ProjectContext,
     ProjectStatus,
 )
-from polyweb.models.provider_limits import LimitDeniedError, SyncResult
+from polyweb.models.provider_limits import LimitDeniedError, LimitOperation, SyncResult
 from polyweb.models.schema_enums import PoolStatus
 from polyweb.persistence.bindings import StoredBinding
 from polyweb.persistence.fast_reads import FastLegSnapshot
@@ -995,3 +996,85 @@ def _provider_response_event_for_span(response: SearchResponse | FetchResponse) 
         "content_length": content_length,
         "content_truncated": content_length > 1000,
     }
+
+
+def _require_live_binding(
+    binding: StoredBinding | None, leg: _Leg, operation: CredentialOperation
+) -> None:
+    """Refuse a binding that changed revision, credential, or operations since planning."""
+
+    if (
+        binding is None
+        or operation not in binding.enabled_operations
+        or binding.version != leg.binding.version
+        or binding.credential_id != leg.credential.credential_id
+    ):
+        raise ExecutionBindingMissing("the binding is no longer enabled and usable")
+
+
+def _is_active_pool(pool: StoredPool | None) -> TypeGuard[StoredPool]:
+    if pool is None or pool.status is not PoolStatus.ACTIVE:
+        return False
+    if not pool.constraints_valid:
+        raise ExecutionError("the upstream pool declares unreadable constraints")
+    return True
+
+
+def _filter_pinned_binding(candidates: list[_Leg], binding_id: UUID) -> list[_Leg]:
+    filtered = [leg for leg in candidates if leg.binding.id == binding_id]
+    if not filtered:
+        raise ExecutionBindingMissing(
+            "the pinned binding is not enabled and usable for this project"
+        )
+    return filtered
+
+
+def _filter_required_providers(candidates: list[_Leg], preference: RoutingPreference) -> list[_Leg]:
+    required = set(preference.providers)
+    filtered = [leg for leg in candidates if leg.provider in required]
+    if not filtered:
+        raise ExecutionBindingMissing(
+            "no required provider is eligible: " + ", ".join(sorted(required))
+            if preference.mode is RoutingMode.REQUIRE
+            else "no eligible provider is available for fanout"
+        )
+    return filtered
+
+
+def _no_eligible_provider(
+    preference: RoutingPreference, operation: UsageOperation
+) -> ExecutionBindingMissing:
+    """Build the planner refusal when no candidate leg survives the filters."""
+
+    return ExecutionBindingMissing(
+        "no required provider is eligible: " + ", ".join(sorted(preference.providers))
+        if preference.mode is RoutingMode.REQUIRE and preference.providers
+        else f"no eligible provider is available for {operation.value}"
+    )
+
+
+def _no_candidates_error(request: SearchRequest | FetchRequest) -> ExecutionBindingMissing:
+    """Build the refusal for a project with no enabled, usable binding to rank."""
+
+    routing = request.routing
+    if routing.mode is RoutingMode.REQUIRE and routing.providers:
+        return ExecutionBindingMissing(missing_pool_detail(routing.providers))
+    return ExecutionBindingMissing(missing_pool_detail(()))
+
+
+def _combined_sync_result(results: Sequence[SyncResult]) -> SyncResult:
+    """Fold per-credential syncs into the provider result: synced wins, then failed."""
+
+    for status in ("synced", "failed"):
+        matching = [result for result in results if result.status == status]
+        if matching:
+            return matching[0].model_copy(
+                update={"changed": any(result.changed for result in matching)}
+            )
+    return results[0]
+
+
+def _limit_operation(operation: UsageOperation) -> LimitOperation:
+    """Return the limit-catalog operation of a usage operation."""
+
+    return LimitOperation(operation.value)

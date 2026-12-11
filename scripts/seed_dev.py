@@ -29,12 +29,19 @@ from dotenv import dotenv_values
 from pydantic import SecretStr
 
 from polyweb.configuration.config import Settings
+from polyweb.configuration.database import resolve_cache_database_path
 from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore, load_secret_codec
 from polyweb.infrastructure.secrets import (
     KEYLESS_PROVIDER_TYPES,
     PROVIDER_ENV_VARS,
     ProviderName,
     provider_env_var_names,
+)
+from polyweb.models.cache import (
+    CacheBackendKind,
+    CacheRetrievalMode,
+    EmbeddingBackendKind,
+    RerankBackendKind,
 )
 from polyweb.models.project_permissions import STANDARD
 from polyweb.models.projects import (
@@ -45,10 +52,18 @@ from polyweb.models.projects import (
     ProjectMemberAdd,
     ProjectRead,
 )
+from polyweb.models.settings import (
+    SETTINGS_NAMESPACE,
+    SETTINGS_SCHEMA_VERSION,
+    SystemCacheDefaults,
+    SystemSettingsPayload,
+)
 from polyweb.models.users import UserPrincipal
+from polyweb.persistence.cache.sqlite_schema import ensure_cache_database
 from polyweb.persistence.credentials import CredentialRepository
 from polyweb.persistence.key_pools import KeyPoolRepository, KeyPoolValues
 from polyweb.persistence.projects import ProjectRepository
+from polyweb.persistence.settings import SystemSettingsRepository
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services.credentials import credential_secret_slot
 from polyweb.services.pool_materializer import materialize_pools
@@ -288,6 +303,49 @@ async def _seed_pool(
         await session.commit()
 
 
+async def seed_cache_settings(
+    repository: SQLiteRepository,
+    database: Path,
+    *,
+    qdrant_url: str | None = None,
+    embedding_base_url: str | None = None,
+    embedding_model: str | None = None,
+    rerank_base_url: str | None = None,
+    rerank_model: str | None = None,
+) -> Path:
+    """Initialize companion ``polyweb-cache.db`` and persist baseline cache settings."""
+
+    cache_db = ensure_cache_database(resolve_cache_database_path(database))
+    cache_defaults = SystemCacheDefaults(
+        backend=CacheBackendKind.QDRANT if qdrant_url else CacheBackendKind.SQLITE,
+        qdrant_url=qdrant_url,
+        retrieval_mode=(
+            CacheRetrievalMode.HYBRID if embedding_base_url else CacheRetrievalMode.EXACT_ONLY
+        ),
+        embedding_backend=(
+            EmbeddingBackendKind.OPENAI_COMPAT if embedding_base_url else EmbeddingBackendKind.NONE
+        ),
+        embedding_base_url=embedding_base_url,
+        embedding_model=embedding_model,
+        rerank_backend=RerankBackendKind.TEI if rerank_base_url else RerankBackendKind.NONE,
+        rerank_base_url=rerank_base_url,
+        rerank_model=rerank_model,
+    )
+    payload = SystemSettingsPayload(cache=cache_defaults)
+    async with repository.session() as session:
+        repo = SystemSettingsRepository(session)
+        existing = await repo.get(SETTINGS_NAMESPACE)
+        if existing is None:
+            await repo.compare_and_set(
+                namespace=SETTINGS_NAMESPACE,
+                schema_version=SETTINGS_SCHEMA_VERSION,
+                document=payload.model_dump(mode="json"),
+                expected_revision=0,
+            )
+            await session.commit()
+    return cache_db
+
+
 async def seed_database(
     database: Path,
     settings: Settings,
@@ -295,6 +353,11 @@ async def seed_database(
     password: SecretStr,
     *,
     mock: bool = False,
+    qdrant_url: str | None = None,
+    embedding_base_url: str | None = None,
+    embedding_model: str | None = None,
+    rerank_base_url: str | None = None,
+    rerank_model: str | None = None,
 ) -> list[ProjectRead]:
     """Seed only a new dev database; errors leave it available for diagnosis/removal.
 
@@ -313,6 +376,15 @@ async def seed_database(
         await seed_providers(repository, settings, users, projects, keys)
         if mock:
             await seed_keyless_providers(repository, settings, users, projects)
+        await seed_cache_settings(
+            repository,
+            database,
+            qdrant_url=qdrant_url,
+            embedding_base_url=embedding_base_url,
+            embedding_model=embedding_model,
+            rerank_base_url=rerank_base_url,
+            rerank_model=rerank_model,
+        )
         return [project for project, _ in projects]
 
 
@@ -333,6 +405,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         metavar="ORIGIN",
         help="seed the running provider mock and import its fake keys, never real ones",
     )
+    parser.add_argument("--qdrant-url", default=None, help="optional Qdrant URL to seed")
+    parser.add_argument("--embedding-url", default=None, help="optional embedding server URL")
+    parser.add_argument("--embedding-model", default=None, help="optional embedding model ID")
+    parser.add_argument("--rerank-url", default=None, help="optional reranker server URL")
+    parser.add_argument("--rerank-model", default=None, help="optional reranker model ID")
     args = parser.parse_args(argv)
     mock = args.keys_from_mock is not None
     database = args.database or Path(MOCK_DEV_DATABASE if mock else DEV_DATABASE)
@@ -357,7 +434,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             else read_provider_keys(args.env_file)
         )
         settings = Settings(_env_file=env_file)
-        projects = asyncio.run(seed_database(database, settings, keys, password, mock=mock))
+        projects = asyncio.run(
+            seed_database(
+                database,
+                settings,
+                keys,
+                password,
+                mock=mock,
+                qdrant_url=args.qdrant_url,
+                embedding_base_url=args.embedding_url,
+                embedding_model=args.embedding_model,
+                rerank_base_url=args.rerank_url,
+                rerank_model=args.rerank_model,
+            )
+        )
     except (FileExistsError, ValueError) as error:
         # Validation exceptions can include input; only print our own safe path errors.
         if type(error) in (FileExistsError, ValueError):
