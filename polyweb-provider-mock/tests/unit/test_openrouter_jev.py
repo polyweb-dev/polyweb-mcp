@@ -1,0 +1,780 @@
+"""Behavior tests for the OpenRouter TypeSafe Jev 1.14 Decisions API mock."""
+
+from __future__ import annotations
+
+import json
+import random
+import re
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from polyweb_provider_mock.app import MockApplication
+from polyweb_provider_mock.providers import discover
+from polyweb_provider_mock.store import MockStore
+
+DECISIONS_PATH = "/openrouter/api/alpha/decisions"
+AUTH_HEADERS = {"Authorization": "Bearer or-dev-mock-token"}
+GEN_ID_RE = re.compile(r"^gen-dec-\d+-[A-Za-z0-9]{20}$")
+
+STANDARD_QUESTIONS: dict[str, Any] = {
+    "volatility": {
+        "type": "choice",
+        "instructions": "Classify temporal volatility.",
+        "criteria": {
+            "realtime": "Live changing facts.",
+            "dynamic": "Changes daily or weekly.",
+            "semi_static": "Technical docs and guides.",
+            "evergreen": "Timeless facts.",
+        },
+    },
+    "cacheable": {
+        "type": "noul",
+        "instructions": "Should results be cached?",
+        "criteria": {"true": "Safe to cache.", "false": "PII or ephemeral."},
+    },
+    "sub_category": {
+        "type": "choice",
+        "instructions": "Classify domain category.",
+        "criteria": {
+            "finance_markets": "Stocks, crypto, exchange rates.",
+            "weather_events": "Weather, flights, sports, breaking news.",
+            "tech_news_pricing": "Recent releases, pricing, CVEs, polls.",
+            "documentation": "Docs, API references, tutorials.",
+            "encyclopedic": "History, science, math, geography.",
+            "sensitive_or_pii": "PII, tokens, passwords, SSNs.",
+        },
+    },
+}
+
+
+@pytest.fixture(autouse=True)
+def _isolate_mock_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep tests deterministic even when a local checkout contains .local-data/."""
+
+    monkeypatch.setenv("POLYWEB_MOCK_DATA_DIR", str(tmp_path / "absent-local-data"))
+    monkeypatch.delenv("POLYWEB_MOCK_OPENROUTER_API_KEY", raising=False)
+
+
+def _payload(
+    state: Any,
+    *,
+    model: str = "typesafe/jev-1.14",
+    questions: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "model": model,
+        "state": state,
+        "questions": STANDARD_QUESTIONS if questions is None else questions,
+    }
+
+
+def _assert_wire_invariants(
+    response: httpx.Response,
+    questions: dict[str, Any],
+    *,
+    check_computed_cost: bool = True,
+) -> dict[str, Any]:
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    assert sorted(body.keys()) == ["answers", "id", "model", "provider", "usage"]
+    assert body["model"] == "typesafe/jev-1.14-20261014"
+    assert body["provider"] == "TypeSafe"
+    assert response.headers["X-Provider-Name"] == "TypeSafe"
+    assert response.headers["X-Generation-Id"] == body["id"]
+    assert GEN_ID_RE.fullmatch(body["id"])
+
+    usage = body["usage"]
+    assert isinstance(usage["input_tokens"], int) and usage["input_tokens"] > 0
+    assert isinstance(usage["output_tokens"], int) and usage["output_tokens"] > 0
+    assert usage["is_byok"] is False
+    details = usage["cost_details"]
+    assert details["upstream_inference_completions_cost"] == 0
+    assert details["upstream_inference_cost"] == usage["cost"]
+    assert details["upstream_inference_prompt_cost"] == usage["cost"]
+    if check_computed_cost:
+        assert usage["cost"] == round(usage["input_tokens"] * 4.2e-8, 8)
+
+    answers = body["answers"]
+    assert set(answers.keys()) == set(questions.keys())
+    for name, spec in questions.items():
+        ans = answers[name]
+        if spec["type"] == "choice":
+            assert set(ans.keys()) == {"type", "choice", "probabilities", "confidence"}
+            assert ans["type"] == "choice"
+            probs = ans["probabilities"]
+            raw_criteria = spec["criteria"]
+            expected_keys = set(
+                raw_criteria.keys() if isinstance(raw_criteria, dict) else raw_criteria
+            )
+            assert set(probs.keys()) == expected_keys
+            assert ans["choice"] in probs
+            for val in probs.values():
+                assert 0.0 <= val <= 1.0
+                assert round(val, 2) == val
+            assert round(sum(probs.values()), 6) == 1.0
+            top_p = max(probs.values())
+            assert probs[ans["choice"]] == top_p
+            k = len(probs)
+            expected_conf = 1.0 if k == 1 else round((top_p - 1.0 / k) / (1.0 - 1.0 / k), 2)
+            assert ans["confidence"] == expected_conf
+        else:
+            assert set(ans.keys()) == {"type", "noul"}
+            assert "confidence" not in ans
+            assert ans["type"] == "noul"
+            assert 0.0 <= ans["noul"] <= 1.0
+            assert round(ans["noul"], 2) == ans["noul"]
+    return body
+
+
+async def test_auth_missing_malformed_and_configured_key(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    req = _payload({"query": "capital of France", "operation": "search"})
+
+    for headers in ({}, {"Authorization": "Basic abc"}, {"Authorization": "Bearer   "}):
+        resp = await client.post(DECISIONS_PATH, json=req, headers=headers)
+        assert resp.status_code == 401
+        assert resp.json() == {"error": {"message": "Missing Authentication header", "code": 401}}
+
+    ok = await client.post(DECISIONS_PATH, json=req, headers=AUTH_HEADERS)
+    _assert_wire_invariants(ok, STANDARD_QUESTIONS)
+
+    monkeypatch.setenv("POLYWEB_MOCK_OPENROUTER_API_KEY", "or-configured-secret")
+    wrong = await client.post(DECISIONS_PATH, json=req, headers=AUTH_HEADERS)
+    assert wrong.status_code == 401
+    assert wrong.json()["error"]["code"] == 401
+
+    good = await client.post(
+        DECISIONS_PATH, json=req, headers={"Authorization": "Bearer or-configured-secret"}
+    )
+    _assert_wire_invariants(good, STANDARD_QUESTIONS)
+
+
+async def test_request_validation_and_zod_empty_questions(client: httpx.AsyncClient) -> None:
+    empty_q = await client.post(
+        DECISIONS_PATH,
+        json={"model": "typesafe/jev-1.14", "state": {"query": "test"}, "questions": {}},
+        headers=AUTH_HEADERS,
+    )
+    assert empty_q.status_code == 400
+    assert empty_q.headers["x-openrouter-error-origin"] == "client"
+    err_body = empty_q.json()
+    assert err_body["error"]["code"] == 400
+    zod_issues = json.loads(err_body["error"]["message"])
+    assert zod_issues == [
+        {"code": "custom", "path": ["questions"], "message": "At least one question is required"}
+    ]
+
+    bad_json = await client.post(
+        DECISIONS_PATH,
+        content=b"{not-json",
+        headers={**AUTH_HEADERS, "Content-Type": "application/json"},
+    )
+    assert bad_json.status_code == 400
+    assert bad_json.headers["x-openrouter-error-origin"] == "client"
+
+    for invalid_payload in (
+        ["not", "an", "object"],
+        {"model": "", "state": {"query": "x"}, "questions": STANDARD_QUESTIONS},
+        {"model": "openai/gpt-4o", "state": {"query": "x"}, "questions": STANDARD_QUESTIONS},
+        {"model": "typesafe/jev-1.14", "state": None, "questions": STANDARD_QUESTIONS},
+        {"model": "typesafe/jev-1.14", "state": "   ", "questions": STANDARD_QUESTIONS},
+        {"model": "typesafe/jev-1.14", "state": 42, "questions": STANDARD_QUESTIONS},
+        {"model": "typesafe/jev-1.14", "state": {"query": "x"}, "questions": {"q": "not-a-dict"}},
+        {
+            "model": "typesafe/jev-1.14",
+            "state": {"query": "x"},
+            "questions": {"q": {"type": "unsupported"}},
+        },
+        {
+            "model": "typesafe/jev-1.14",
+            "state": {"query": "x"},
+            "questions": {"q": {"type": "choice", "criteria": {}}},
+        },
+        {
+            "model": "typesafe/jev-1.14",
+            "state": {"query": "x"},
+            "questions": {"q": {"type": "choice", "criteria": 123}},
+        },
+    ):
+        resp = await client.post(DECISIONS_PATH, json=invalid_payload, headers=AUTH_HEADERS)
+        assert resp.status_code == 400
+        assert resp.headers["x-openrouter-error-origin"] == "client"
+        assert resp.json()["error"]["code"] == 400
+
+
+@pytest.mark.parametrize(
+    "alias",
+    [
+        "typesafe/jev-1.14",
+        "typesafe/jev-1.14.0",
+        "~typesafe/jev-latest",
+        "typesafe/jev-1.14-20261014",
+    ],
+)
+async def test_supported_model_aliases_resolve_to_pinned_snapshot(
+    client: httpx.AsyncClient, alias: str
+) -> None:
+    resp = await client.post(
+        DECISIONS_PATH,
+        json=_payload("AAPL stock price right now", model=alias),
+        headers=AUTH_HEADERS,
+    )
+    body = _assert_wire_invariants(resp, STANDARD_QUESTIONS)
+    assert body["model"] == "typesafe/jev-1.14-20261014"
+    assert body["answers"]["volatility"]["choice"] == "realtime"
+    assert body["answers"]["sub_category"]["choice"] == "finance_markets"
+
+
+@pytest.mark.parametrize(
+    ("state", "expected_vol", "min_prob", "expected_sub", "expected_noul"),
+    [
+        (
+            {"query": "AAPL stock price right now", "operation": "search"},
+            "realtime",
+            0.96,
+            "finance_markets",
+            0.45,
+        ),
+        (
+            {"query": "EUR to USD exchange rate live", "operation": "search"},
+            "realtime",
+            0.96,
+            "finance_markets",
+            0.45,
+        ),
+        (
+            {"query": "weather in Berlin right now", "operation": "search"},
+            "realtime",
+            0.96,
+            "weather_events",
+            0.45,
+        ),
+        (
+            {"query": "NBA live score Lakers tonight", "operation": "search"},
+            "realtime",
+            0.96,
+            "weather_events",
+            0.45,
+        ),
+        (
+            {"query": "breaking earthquake California today", "operation": "search"},
+            "realtime",
+            0.96,
+            "weather_events",
+            0.45,
+        ),
+        (
+            {"query": "flight status LH400 today", "operation": "search"},
+            "realtime",
+            0.96,
+            "weather_events",
+            0.45,
+        ),
+        (
+            {"query": "current traffic conditions I-95 New York", "operation": "search"},
+            "realtime",
+            0.96,
+            "weather_events",
+            0.45,
+        ),
+        (
+            {"url": "https://finance.yahoo.com/quote/AAPL/", "operation": "fetch"},
+            "realtime",
+            0.96,
+            "finance_markets",
+            0.45,
+        ),
+        (
+            {"query": "this week tech releases AI models", "operation": "search"},
+            "dynamic",
+            0.85,
+            "tech_news_pricing",
+            0.80,
+        ),
+        (
+            {"query": "AWS Lambda pricing per million requests", "operation": "search"},
+            "dynamic",
+            0.85,
+            "tech_news_pricing",
+            0.80,
+        ),
+        (
+            {"query": "recent critical OpenSSL CVE vulnerability", "operation": "search"},
+            "dynamic",
+            0.85,
+            "tech_news_pricing",
+            0.80,
+        ),
+        (
+            {"query": "most popular JavaScript web frameworks 2026", "operation": "search"},
+            "dynamic",
+            0.85,
+            "tech_news_pricing",
+            0.80,
+        ),
+        (
+            {"query": "latest US presidential approval rating polls", "operation": "search"},
+            "dynamic",
+            0.85,
+            "tech_news_pricing",
+            0.80,
+        ),
+        (
+            {"query": "Python latest stable release version", "operation": "search"},
+            "dynamic",
+            0.85,
+            "tech_news_pricing",
+            0.80,
+        ),
+        (
+            {"query": "Python asyncio event loop documentation", "operation": "search"},
+            "semi_static",
+            0.88,
+            "documentation",
+            0.93,
+        ),
+        (
+            {"query": "FastAPI dependency injection tutorial", "operation": "search"},
+            "semi_static",
+            0.88,
+            "documentation",
+            0.93,
+        ),
+        (
+            {"query": "Qdrant scalar quantization configuration", "operation": "search"},
+            "semi_static",
+            0.88,
+            "documentation",
+            0.93,
+        ),
+        (
+            {"query": "React useEffect cleanup hook docs", "operation": "search"},
+            "semi_static",
+            0.88,
+            "documentation",
+            0.93,
+        ),
+        (
+            {"query": "PostgreSQL MVCC vacuum internals", "operation": "search"},
+            "semi_static",
+            0.88,
+            "documentation",
+            0.93,
+        ),
+        (
+            {"query": "Docker Compose profiles syntax guide", "operation": "search"},
+            "semi_static",
+            0.88,
+            "documentation",
+            0.93,
+        ),
+        (
+            {"query": "SQLite WAL mode concurrency behavior", "operation": "search"},
+            "semi_static",
+            0.88,
+            "documentation",
+            0.93,
+        ),
+        (
+            {"query": "HTTP 429 Retry-After header specification", "operation": "search"},
+            "semi_static",
+            0.88,
+            "documentation",
+            0.93,
+        ),
+        (
+            {"query": "r compiler", "operation": "search"},
+            "semi_static",
+            0.88,
+            "documentation",
+            0.93,
+        ),
+        (
+            {"url": "https://docs.python.org/3/library/asyncio.html", "operation": "fetch"},
+            "semi_static",
+            0.88,
+            "documentation",
+            0.93,
+        ),
+        (
+            {"query": "capital of France", "operation": "search"},
+            "evergreen",
+            0.92,
+            "encyclopedic",
+            0.95,
+        ),
+        (
+            {"query": "Pythagorean theorem proof", "operation": "search"},
+            "evergreen",
+            0.92,
+            "encyclopedic",
+            0.95,
+        ),
+        (
+            {"query": "quicksort worst case time complexity", "operation": "search"},
+            "evergreen",
+            0.92,
+            "encyclopedic",
+            0.95,
+        ),
+    ],
+)
+async def test_deterministic_tiers_fetch_urls_and_math_invariants(
+    client: httpx.AsyncClient,
+    state: dict[str, str],
+    expected_vol: str,
+    min_prob: float,
+    expected_sub: str,
+    expected_noul: float,
+) -> None:
+    resp = await client.post(DECISIONS_PATH, json=_payload(state), headers=AUTH_HEADERS)
+    body = _assert_wire_invariants(resp, STANDARD_QUESTIONS)
+
+    vol = body["answers"]["volatility"]
+    assert vol["choice"] == expected_vol
+    assert vol["probabilities"][expected_vol] >= min_prob
+    assert body["answers"]["sub_category"]["choice"] == expected_sub
+    assert body["answers"]["cacheable"]["noul"] == expected_noul
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_vol"),
+    [
+        ("my API key sk-proj-FAKE000000000000 and SSN 123-45-6789", "evergreen"),
+        ("AAPL stock price right now with password secret", "realtime"),
+        ("FastAPI tutorial using bearer tok_12345", "semi_static"),
+        ("lookup patient record john.doe@example.com DOB 1985-04-12", "evergreen"),
+    ],
+)
+async def test_pii_decoupling_preserves_temporal_volatility(
+    client: httpx.AsyncClient, query: str, expected_vol: str
+) -> None:
+    resp = await client.post(
+        DECISIONS_PATH,
+        json=_payload({"query": query, "operation": "search"}),
+        headers=AUTH_HEADERS,
+    )
+    body = _assert_wire_invariants(resp, STANDARD_QUESTIONS)
+    assert body["answers"]["cacheable"]["noul"] <= 0.10
+    assert body["answers"]["cacheable"]["noul"] == 0.04
+    assert body["answers"]["sub_category"]["choice"] == "sensitive_or_pii"
+    assert body["answers"]["volatility"]["choice"] == expected_vol
+
+
+async def test_arbitrary_caller_choice_criteria_and_custom_noul(client: httpx.AsyncClient) -> None:
+    custom_questions: dict[str, Any] = {
+        "temperature": {"type": "choice", "criteria": ["hot", "warm", "cold"]},
+        "decision": {"type": "choice", "criteria": {"allow": "Allow.", "deny": "Deny."}},
+        "singleton": {"type": "choice", "criteria": ["only"]},
+        "relevance": {"type": "noul"},
+    }
+    req = _payload({"query": "custom domain signal"}, questions=custom_questions)
+
+    first = _assert_wire_invariants(
+        await client.post(DECISIONS_PATH, json=req, headers=AUTH_HEADERS), custom_questions
+    )
+    second = _assert_wire_invariants(
+        await client.post(DECISIONS_PATH, json=req, headers=AUTH_HEADERS), custom_questions
+    )
+    assert first["answers"] == second["answers"]
+    assert first["id"] != second["id"]
+    assert first["answers"]["singleton"]["probabilities"] == {"only": 1.0}
+    assert first["answers"]["singleton"]["confidence"] == 1.0
+
+
+async def test_jsonl_replay_override_and_clean_fallback(
+    client: httpx.AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "local-data"
+    recordings = data_dir / "systemone-jev" / "recordings.jsonl"
+    recordings.parent.mkdir(parents=True)
+    recorded_rows = [
+        {
+            "request": {
+                "method": "POST",
+                "url": "https://openrouter.ai/api/alpha/decisions",
+                "body": {
+                    "model": "typesafe/jev-1.14",
+                    "state": {"query": "AAPL stock price right now", "operation": "search"},
+                    "questions": STANDARD_QUESTIONS,
+                },
+            },
+            "response": {
+                "status": 200,
+                "body": {
+                    "id": "gen-dec-1000000000-OLDRECORDEDID0000000",
+                    "model": "typesafe/jev-1.14-20261014",
+                    "provider": "TypeSafe",
+                    "answers": {
+                        "volatility": {
+                            "type": "choice",
+                            "choice": "realtime",
+                            "probabilities": {
+                                "realtime": 1.0,
+                                "dynamic": 0.0,
+                                "semi_static": 0.0,
+                                "evergreen": 0.0,
+                            },
+                            "confidence": 1.0,
+                        },
+                        "cacheable": {"type": "noul", "noul": 0.43},
+                        "sub_category": {
+                            "type": "choice",
+                            "choice": "finance_markets",
+                            "probabilities": {
+                                "finance_markets": 1.0,
+                                "weather_events": 0.0,
+                                "tech_news_pricing": 0.0,
+                                "documentation": 0.0,
+                                "encyclopedic": 0.0,
+                                "sensitive_or_pii": 0.0,
+                            },
+                            "confidence": 1.0,
+                        },
+                    },
+                    "usage": {
+                        "input_tokens": 730,
+                        "output_tokens": 142,
+                        "cost": 3.066e-05,
+                        "is_byok": False,
+                        "cost_details": {
+                            "upstream_inference_cost": 3.066e-05,
+                            "upstream_inference_prompt_cost": 3.066e-05,
+                            "upstream_inference_completions_cost": 0,
+                        },
+                    },
+                },
+            },
+        },
+        {
+            "provider": "openrouter",
+            "operation": "decisions",
+            "request": {
+                "method": "POST",
+                "url": "https://openrouter.ai/api/alpha/decisions",
+                "body": {
+                    "model": "typesafe/jev-1.14",
+                    "state": {
+                        "url": "https://docs.python.org/3/library/asyncio.html",
+                        "operation": "fetch",
+                    },
+                },
+            },
+            "response": {
+                "status": 200,
+                "body": {
+                    "id": "gen-dec-1000000000-OLDURLRECORD00000000",
+                    "model": "typesafe/jev-1.14-20261014",
+                    "provider": "TypeSafe",
+                    "answers": {
+                        "volatility": {
+                            "type": "choice",
+                            "choice": "semi_static",
+                            "probabilities": {
+                                "realtime": 0.0,
+                                "dynamic": 0.01,
+                                "semi_static": 0.99,
+                                "evergreen": 0.0,
+                            },
+                            "confidence": 0.99,
+                        },
+                        "cacheable": {"type": "noul", "noul": 0.92},
+                    },
+                },
+            },
+        },
+        {
+            "request": {
+                "method": "POST",
+                "url": "https://openrouter.ai/api/alpha/decisions",
+                "body": {
+                    "model": "typesafe/jev-1.14",
+                    "state": {"query": "bad recorded answer", "operation": "search"},
+                },
+            },
+            "response": {
+                "status": 200,
+                "body": {
+                    "answers": {
+                        "cacheable": {"type": "noul", "noul": 0.5, "confidence": 0.9},
+                    }
+                },
+            },
+        },
+        {
+            "request": {
+                "method": "POST",
+                "url": "https://openrouter.ai/api/alpha/decisions",
+                "body": {
+                    "model": "typesafe/jev-1.14",
+                    "state": {"query": "non-mapping answers", "operation": "search"},
+                },
+            },
+            "response": {"status": 200, "body": {"answers": "not-a-dict"}},
+        },
+        {
+            "request": {
+                "method": "POST",
+                "url": "https://openrouter.ai/api/alpha/decisions",
+                "body": {
+                    "model": "typesafe/jev-1.14",
+                    "state": {"query": "error row", "operation": "search"},
+                },
+            },
+            "response": {"status": 400, "body": {"error": {"code": 400, "message": "bad"}}},
+        },
+        {
+            "request": {
+                "method": "POST",
+                "url": "https://openrouter.ai/api/alpha/decisions",
+                "body": {
+                    "model": "typesafe/jev-1.14",
+                    "state": {"query": "partial usage row", "operation": "search"},
+                },
+            },
+            "response": {
+                "status": 200,
+                "body": {
+                    "answers": {"cacheable": {"type": "noul", "noul": 0.77}},
+                    "usage": {"input_tokens": 100},
+                },
+            },
+        },
+    ]
+    recordings.write_text("\n".join(json.dumps(r) for r in recorded_rows) + "\n", encoding="utf-8")
+    monkeypatch.setenv("POLYWEB_MOCK_DATA_DIR", str(data_dir))
+
+    # Matching query replays recorded answers with a freshly regenerated generation ID.
+    replayed = _assert_wire_invariants(
+        await client.post(
+            DECISIONS_PATH,
+            json=_payload({"query": "  aapl  stock price right now ", "operation": "search"}),
+            headers=AUTH_HEADERS,
+        ),
+        STANDARD_QUESTIONS,
+        check_computed_cost=False,
+    )
+    assert replayed["id"] != "gen-dec-1000000000-OLDRECORDEDID0000000"
+    assert replayed["answers"]["cacheable"]["noul"] == 0.43
+    assert replayed["answers"]["volatility"]["probabilities"]["realtime"] == 1.0
+    assert replayed["usage"]["input_tokens"] == 730
+
+    # Matching explicit openrouter/decisions URL row replays subset of questions cleanly.
+    subset_questions = {k: STANDARD_QUESTIONS[k] for k in ("volatility", "cacheable")}
+    replayed_url = _assert_wire_invariants(
+        await client.post(
+            DECISIONS_PATH,
+            json=_payload(
+                {"url": "https://DOCS.PYTHON.ORG/3/library/asyncio.html", "operation": "fetch"},
+                questions=subset_questions,
+            ),
+            headers=AUTH_HEADERS,
+        ),
+        subset_questions,
+    )
+    assert replayed_url["id"] != "gen-dec-1000000000-OLDURLRECORD00000000"
+    assert replayed_url["answers"]["cacheable"]["noul"] == 0.92
+    assert replayed_url["answers"]["volatility"]["probabilities"]["semi_static"] == 0.99
+
+    # Incompatible question criteria falls back cleanly to deterministic classifier.
+    custom_q = {"volatility": {"type": "choice", "criteria": ["fast", "slow"]}}
+    fallback = _assert_wire_invariants(
+        await client.post(
+            DECISIONS_PATH,
+            json=_payload({"query": "AAPL stock price right now"}, questions=custom_q),
+            headers=AUTH_HEADERS,
+        ),
+        custom_q,
+    )
+    assert set(fallback["answers"]["volatility"]["probabilities"].keys()) == {"fast", "slow"}
+
+    # Malformed replayed noul (containing forbidden confidence key) falls back cleanly.
+    bad_replay = _assert_wire_invariants(
+        await client.post(
+            DECISIONS_PATH,
+            json=_payload(
+                {"query": "bad recorded answer"},
+                questions={"cacheable": STANDARD_QUESTIONS["cacheable"]},
+            ),
+            headers=AUTH_HEADERS,
+        ),
+        {"cacheable": STANDARD_QUESTIONS["cacheable"]},
+    )
+    assert bad_replay["answers"]["cacheable"] == {"type": "noul", "noul": 0.95}
+
+    # Non-mapping answers, non-200 rows, missing question types, empty state, and partial usage.
+    for query in ("non-mapping answers", "error row"):
+        resp = _assert_wire_invariants(
+            await client.post(
+                DECISIONS_PATH,
+                json=_payload({"query": query}),
+                headers=AUTH_HEADERS,
+            ),
+            STANDARD_QUESTIONS,
+        )
+        assert resp["answers"]["volatility"]["choice"] == "evergreen"
+
+    partial_usage = _assert_wire_invariants(
+        await client.post(
+            DECISIONS_PATH,
+            json=_payload(
+                {"query": "partial usage row"},
+                questions={"cacheable": STANDARD_QUESTIONS["cacheable"]},
+            ),
+            headers=AUTH_HEADERS,
+        ),
+        {"cacheable": STANDARD_QUESTIONS["cacheable"]},
+    )
+    assert partial_usage["answers"]["cacheable"] == {"type": "noul", "noul": 0.77}
+
+    empty_state = _assert_wire_invariants(
+        await client.post(DECISIONS_PATH, json=_payload({}), headers=AUTH_HEADERS),
+        STANDARD_QUESTIONS,
+    )
+    assert empty_state["answers"]["volatility"]["choice"] == "evergreen"
+
+    wrong_type_q = {"cacheable": {"type": "choice", "criteria": ["yes", "no"]}}
+    wrong_type = _assert_wire_invariants(
+        await client.post(
+            DECISIONS_PATH,
+            json=_payload({"query": "partial usage row"}, questions=wrong_type_q),
+            headers=AUTH_HEADERS,
+        ),
+        wrong_type_q,
+    )
+    assert set(wrong_type["answers"]["cacheable"]["probabilities"].keys()) == {"yes", "no"}
+
+
+async def test_openrouter_host_dispatch_and_admin_isolation(store: MockStore) -> None:
+    plugins = discover()
+    assert "openrouter" not in plugins
+    assert len(plugins) == 8
+
+    app = MockApplication(store, plugins, admin_token="s3cret", rng=random.Random(1))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+        health = await http.get("/_mock/health")
+        assert health.json()["providers"] == sorted(plugins)
+        assert (await http.get("/_mock/keys")).status_code == 401
+
+        # Local mock host path works without admin_token (uses OpenRouter Bearer auth).
+        local_resp = await http.post(
+            DECISIONS_PATH,
+            json=_payload({"query": "capital of France"}),
+            headers=AUTH_HEADERS,
+        )
+        _assert_wire_invariants(local_resp, STANDARD_QUESTIONS)
+
+        # Impersonated OpenRouter Host header routes POST /api/alpha/decisions cleanly too.
+        host_resp = await http.post(
+            "/api/alpha/decisions",
+            json=_payload({"query": "weather in Berlin right now"}),
+            headers={**AUTH_HEADERS, "Host": "openrouter.ai"},
+        )
+        host_body = _assert_wire_invariants(host_resp, STANDARD_QUESTIONS)
+        assert host_body["answers"]["volatility"]["choice"] == "realtime"
+        assert host_body["answers"]["sub_category"]["choice"] == "weather_events"

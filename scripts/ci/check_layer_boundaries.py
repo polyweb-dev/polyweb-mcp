@@ -11,7 +11,8 @@ and imports go downward only:
 
 `polyweb_provider_mock` (`polyweb-provider-mock/src/polyweb_provider_mock`) has
 foundation modules (models, settings, windows, content, corpus, db, access, faults)
-below store, pipeline, scenarios, providers, admin, app, server, and cli.
+below store, pipeline, scenarios, providers, openrouter_jev, admin, app, server,
+and cli.
 
 Rules (each violation names one):
 
@@ -22,11 +23,12 @@ Rules (each violation names one):
     vendor-isolation     polyweb: adapters and persistence do not import each
                          other, and infrastructure does not import adapters
     mock-foundations     mock: foundation modules import no store, pipeline,
-                         scenarios, providers, admin, app, server, or cli
+                         scenarios, providers, openrouter_jev, admin, app,
+                         server, or cli
     plugin-isolation     mock: providers/ imports no app, admin, server, cli,
-                         pipeline, or scenarios, and no other named plugin
-                         (only base, _exa_firecrawl_common, _parallel_account,
-                         or the providers package root)
+                         pipeline, scenarios, or openrouter_jev, and no other
+                         named plugin (only base, _exa_firecrawl_common,
+                         _parallel_account, or the providers package root)
     unlayered-package    every subpackage or top-level module has a layer
 
 Every import counts: module level, function local, under `TYPE_CHECKING`,
@@ -78,9 +80,21 @@ MOCK_FOUNDATIONS = frozenset(
     {"models", "settings", "windows", "content", "corpus", "db", "access", "faults"}
 )
 MOCK_UPPER = frozenset(
-    {"store", "pipeline", "scenarios", "providers", "admin", "app", "server", "cli"}
+    {
+        "store",
+        "pipeline",
+        "scenarios",
+        "providers",
+        "openrouter_jev",
+        "admin",
+        "app",
+        "server",
+        "cli",
+    }
 )
-MOCK_PLUGIN_FORBIDDEN = frozenset({"app", "admin", "server", "cli", "pipeline", "scenarios"})
+MOCK_PLUGIN_FORBIDDEN = frozenset(
+    {"app", "admin", "server", "cli", "pipeline", "scenarios", "openrouter_jev"}
+)
 MOCK_SHARED_PROVIDER_MODULES = frozenset({"base", "_exa_firecrawl_common", "_parallel_account"})
 
 RULES: dict[str, str] = {
@@ -94,11 +108,12 @@ RULES: dict[str, str] = {
     ),
     "mock-foundations": (
         "polyweb_provider_mock: models, settings, windows, content, corpus, db, access, and "
-        "faults import no store, pipeline, scenarios, providers, admin, app, server, or cli"
+        "faults import no store, pipeline, scenarios, providers, openrouter_jev, admin, app, "
+        "server, or cli"
     ),
     "plugin-isolation": (
         "polyweb_provider_mock: providers/ imports no app, admin, server, cli, "
-        "pipeline, or scenarios, and no other named plugin (only base, "
+        "pipeline, scenarios, or openrouter_jev, and no other named plugin (only base, "
         "_exa_firecrawl_common, _parallel_account, or the providers package root)"
     ),
     "unlayered-package": "every subpackage or top-level module is assigned to a layer",
