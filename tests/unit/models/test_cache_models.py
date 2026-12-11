@@ -245,8 +245,15 @@ def test_storage_policy_metrics_and_classification_models() -> None:
     acct_id = uuid4()
 
     decision = CachePolicyDecision(allow_read=True, allow_write=True, effective_ttl_seconds=300)
+    assert decision.allow_upstream is True
+    assert decision.cache_mode is CacheMode.AUTO
     assert decision.category is CacheVolatilityTier.SEMI_STATIC
     assert decision.read_scopes == ()
+    cached_decision = CachePolicyDecision(
+        allow_read=True, allow_write=False, allow_upstream=False, cache_mode=CacheMode.CACHED
+    )
+    assert cached_decision.allow_upstream is False
+    assert cached_decision.cache_mode is CacheMode.CACHED
 
     exact = ExactCacheEntry(
         cache_key="k1",

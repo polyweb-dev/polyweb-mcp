@@ -158,6 +158,8 @@ class EffectiveCachePolicy(_CacheBaseModel):
 class CachePolicyDecision(_CacheBaseModel):
     allow_read: bool
     allow_write: bool
+    allow_upstream: bool = True
+    cache_mode: CacheMode = CacheMode.AUTO
     bypass_reason: str | None = None
     effective_ttl_seconds: int = Field(default=0, ge=0)
     allow_semantic: bool = False
