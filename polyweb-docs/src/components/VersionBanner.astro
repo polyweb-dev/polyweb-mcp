@@ -1,0 +1,54 @@
+---
+// Override of Starlight's Banner: renders a standard Starlight banner above
+// main content for preview (/beta/, /nightly/) and archived (/versions/*) builds
+// without altering the fixed-height header.
+import DefaultBanner from "@astrojs/starlight/components/Banner.astro";
+
+const rawBase = import.meta.env.BASE_URL || "/";
+const currentBase = rawBase.endsWith("/") ? rawBase : `${rawBase}/`;
+const buildVersion = process.env.POLYWEB_DOCS_VERSION || "0.1.0";
+const shortSha = (process.env.POLYWEB_DOCS_SHA || "").slice(0, 7);
+
+let versionNotice: string | null = null;
+if (currentBase === "/nightly/") {
+  const shaPart = shortSha ? ` (${shortSha})` : "";
+  versionNotice = `You are viewing the Nightly docs built from main${shaPart}.`;
+} else if (currentBase === "/beta/") {
+  const shaPart = shortSha ? ` (${shortSha})` : "";
+  versionNotice = `You are viewing the Beta preview docs for v${buildVersion}${shaPart}.`;
+} else if (currentBase.startsWith("/versions/")) {
+  const line = currentBase.slice("/versions/".length).replace(/\/+$/, "");
+  versionNotice = `You are viewing archived docs for ${line || `v${buildVersion}`}.`;
+}
+---
+
+{
+  versionNotice && (
+    <div class="sl-banner polyweb-version-banner" data-pagefind-ignore>
+      <span>{versionNotice}</span>{" "}
+      <a href="/">Switch to latest</a>
+      {" · "}
+      <a href="/releases/">Release notes</a>
+    </div>
+  )
+}
+<DefaultBanner />
+
+<style>
+  @layer starlight.core {
+    .polyweb-version-banner {
+      --__sl-banner-text: var(--sl-color-banner-text, var(--sl-color-text-invert));
+      padding: var(--sl-nav-pad-y) var(--sl-nav-pad-x);
+      background-color: var(--sl-color-banner-bg, var(--sl-color-bg-accent));
+      color: var(--__sl-banner-text);
+      line-height: var(--sl-line-height-headings);
+      text-align: center;
+      text-wrap: balance;
+      box-shadow: var(--sl-shadow-sm);
+    }
+    .polyweb-version-banner a {
+      color: var(--__sl-banner-text);
+      font-weight: 600;
+    }
+  }
+</style>

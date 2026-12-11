@@ -1,0 +1,210 @@
+---
+import { Icon } from "@astrojs/starlight/components";
+
+const rawBase = import.meta.env.BASE_URL || "/";
+const currentBase = rawBase.endsWith("/") ? rawBase : `${rawBase}/`;
+const buildVersion = process.env.POLYWEB_DOCS_VERSION || "0.1.0";
+
+function fallbackLabel(base: string, version: string): string {
+  if (base === "/nightly/") return "Nightly (main)";
+  if (base === "/beta/") return `Beta (v${version})`;
+  if (base.startsWith("/versions/")) {
+    const line = base.slice("/versions/".length).replace(/\/+$/, "");
+    return line || `v${version}`;
+  }
+  return `v${version}`;
+}
+---
+
+<polyweb-version-select data-current-base={currentBase}>
+  <label>
+    <span class="sr-only">Documentation version</span>
+    <Icon name="code-branch" class="icon label-icon" />
+    <select autocomplete="off" aria-label="Documentation version">
+      <option value={currentBase} selected>
+        {fallbackLabel(currentBase, buildVersion)}
+      </option>
+    </select>
+    <Icon name="down-caret" class="icon caret" />
+  </label>
+</polyweb-version-select>
+
+<script>
+  interface VersionEntry {
+    id: string;
+    label: string;
+    base: string;
+    channel?: string;
+  }
+
+  let versionsPromise: Promise<VersionEntry[] | null> | null = null;
+
+  function loadVersions(): Promise<VersionEntry[] | null> {
+    if (!versionsPromise) {
+      versionsPromise = fetch("/versions.json", { cache: "no-store" })
+        .then(async (response) => {
+          if (!response.ok) return null;
+          const data = await response.json();
+          return Array.isArray(data?.versions) && data.versions.length > 0
+            ? (data.versions as VersionEntry[])
+            : null;
+        })
+        .catch(() => null);
+    }
+    return versionsPromise;
+  }
+
+  function resolveActiveBase(
+    versions: VersionEntry[],
+    fallbackBase: string,
+    pathname: string,
+  ): string {
+    const normalized = pathname.endsWith("/") ? pathname : `${pathname}/`;
+    let matched: string | null = null;
+    for (const entry of versions) {
+      if (
+        normalized.startsWith(entry.base) &&
+        (matched === null || entry.base.length > matched.length)
+      ) {
+        matched = entry.base;
+      }
+    }
+    return matched ?? fallbackBase;
+  }
+
+  class PolywebVersionSelect extends HTMLElement {
+    constructor() {
+      super();
+      const select = this.querySelector("select");
+      if (!(select instanceof HTMLSelectElement)) return;
+      const buildBase = this.getAttribute("data-current-base") || "/";
+      let activeBase = buildBase;
+      let loadedVersions: VersionEntry[] = [];
+
+      const syncSelection = () => {
+        if (loadedVersions.length === 0) return;
+        activeBase = resolveActiveBase(
+          loadedVersions,
+          buildBase,
+          window.location.pathname,
+        );
+        select.value = activeBase;
+      };
+
+      void loadVersions().then((versions) => {
+        if (!versions) return;
+        loadedVersions = versions;
+        activeBase = resolveActiveBase(
+          versions,
+          buildBase,
+          window.location.pathname,
+        );
+        select.innerHTML = "";
+        for (const entry of versions) {
+          const opt = document.createElement("option");
+          opt.value = entry.base;
+          opt.textContent = entry.label;
+          if (entry.base === activeBase) {
+            opt.selected = true;
+            opt.defaultSelected = true;
+          }
+          select.appendChild(opt);
+        }
+      });
+
+      select.addEventListener("change", async () => {
+        const targetBase = select.value;
+        if (!targetBase || targetBase === activeBase) return;
+        const path = window.location.pathname;
+        const normalized = path.endsWith("/") ? path : `${path}/`;
+        const relative = normalized.startsWith(activeBase)
+          ? normalized.slice(activeBase.length)
+          : "";
+        const candidate = `${targetBase}${relative.replace(/^\/+/, "")}`;
+        try {
+          const probe = await fetch(candidate, { method: "HEAD" });
+          window.location.assign(probe.ok ? candidate : targetBase);
+        } catch {
+          window.location.assign(targetBase);
+        }
+      });
+
+      window.addEventListener("pageshow", (event) => {
+        if (!event.persisted) return;
+        syncSelection();
+      });
+    }
+  }
+
+  if (!customElements.get("polyweb-version-select")) {
+    customElements.define("polyweb-version-select", PolywebVersionSelect);
+  }
+</script>
+
+<style>
+  @layer starlight.core {
+    label {
+      --sl-label-icon-size: 0.875rem;
+      --sl-caret-size: 1.25rem;
+      --sl-inline-padding: 0.5rem;
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 0.25rem;
+      color: var(--sl-color-gray-2);
+    }
+
+    label:hover {
+      color: var(--sl-color-white);
+    }
+
+    .icon {
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      pointer-events: none;
+    }
+
+    select {
+      border: 0;
+      padding-block: 0.625rem;
+      padding-inline: calc(
+          var(--sl-label-icon-size) + var(--sl-inline-padding) + 0.25rem
+        )
+        calc(var(--sl-caret-size) + var(--sl-inline-padding) + 0.25rem);
+      margin-inline: calc(var(--sl-inline-padding) * -1);
+      width: auto;
+      max-width: 15rem;
+      background-color: transparent;
+      text-overflow: ellipsis;
+      color: inherit;
+      cursor: pointer;
+      appearance: none;
+    }
+
+    /* :global(option) is required because options are hydrated dynamically from /versions.json
+       without Astro's compile-time scope class. */
+    select :global(option) {
+      background-color: var(--sl-color-bg-nav);
+      color: var(--sl-color-gray-1);
+    }
+
+    @media (min-width: 50rem) {
+      select {
+        font-size: var(--sl-text-sm);
+      }
+    }
+  }
+
+  @layer starlight.components {
+    .label-icon {
+      font-size: var(--sl-label-icon-size);
+      inset-inline-start: 0;
+    }
+
+    .caret {
+      font-size: var(--sl-caret-size);
+      inset-inline-end: 0;
+    }
+  }
+</style>
