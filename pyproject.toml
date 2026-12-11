@@ -142,6 +142,7 @@ include = [
     "scripts/ci/backend_coverage.py",
     "scripts/ci/check_file_length.py",
     "scripts/ci/check_layer_boundaries.py",
+    "scripts/ci/check_pr_size.py",
 ]
 
 [tool.ty.analysis]

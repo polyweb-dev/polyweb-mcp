@@ -84,6 +84,7 @@ flag existing code too; fix violations in their own PRs, do not raise a threshol
 | `api-unit` | `ty check src` and `ty check` for the four CI scripts | `ty.txt`, `ty-ci-scripts.txt` |
 | `api-unit` | `check_file_length.py` (3000 lines per production module) | `python-file-lengths.txt`, `python-file-lengths.json` |
 | `api-unit` | `check_layer_boundaries.py` (package import rules for `polyweb` and `polyweb_provider_mock`) | `python-layer-boundaries.txt`, `python-layer-boundaries.json` |
+| `api-unit` | `check_pr_size.py` (500-line cap on development code diff vs `PR_SIZE_BASE`, skipped on `main`) | `pr-size.txt`, `pr-size.json` |
 | `provider-mock` | `check_layer_boundaries.py --package polyweb_provider_mock` | `python-layer-boundaries-provider-mock.txt`, `python-layer-boundaries-provider-mock.json` |
 | `api-unit` | `unittest` of `scripts/ci/test_*.py` | `ci-script-tests.txt` |
 | `ui-quality` | `pnpm depcruise`, `pnpm knip` | `ui-depcruise.txt`, `ui-knip.txt` |
@@ -97,7 +98,7 @@ flag existing code too; fix violations in their own PRs, do not raise a threshol
 ### Python type policy
 
 Both Python packages pin ty to version 1.0.0. Each `pyproject.toml` sets the Python target to 3.12.
-The root scope contains `src` and four CI scripts: `upload_gitea.py`, `backend_coverage.py`, `check_file_length.py`, and `check_layer_boundaries.py`.
+The root scope contains `src` and five CI scripts: `upload_gitea.py`, `backend_coverage.py`, `check_file_length.py`, `check_layer_boundaries.py`, and `check_pr_size.py`.
 The mock scope contains its `src` directory. Tests remain outside the strict type scope.
 
 ty checks generic arguments, dynamic decorator returns, possibly unresolved references, and returns that contain `Any` or `Unknown`.
@@ -130,6 +131,23 @@ uv run --no-sync python scripts/ci/check_file_length.py --exclude 'src/polyweb/a
 `--exclude` takes an `fnmatch` pattern on the repository-relative POSIX path and may repeat.
 The JSON report has `max_lines`, `files_checked`, `violation_count`, and `violations`
 (`path`, `lines`, `excess`). Exit status: 0 clean, 1 at least one violation, 2 usage error.
+
+### PR size
+
+`check_pr_size.py` checks `git diff --numstat --find-renames <base>...<head>` and enforces a
+500-line cap (`added + deleted`) on development code changes only. Tests (`tests/**`,
+`*/tests/**`, `polyweb-ui/src/test/**`, `formal/**`, `*.test.*`, `*.spec.*`, `test_*.py`,
+`*.feature`), docs (`polyweb-docs/**`, `docs/**`, `*.md`, `*.mdx`, legal notices, agent skills),
+and generated/binary files (`uv.lock`, `pnpm-lock.yaml`, snapshots, binaries) are reported in
+their own buckets and excluded from the cap. It runs inside `.woodpecker/api-unit.yaml`
+(skipping `main`; override base with `PR_SIZE_BASE` and allow large diffs with
+`PR_SIZE_ALLOW_LARGE=1`).
+
+```bash
+uv run --no-sync python scripts/ci/check_pr_size.py --base origin/main --head HEAD
+```
+
+Exit status: 0 within limit (or `--allow-large`), 1 over limit, 2 usage or git error.
 
 ### Layer boundaries
 

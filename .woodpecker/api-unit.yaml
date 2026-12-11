@@ -58,7 +58,7 @@ steps:
           check ty-ci-scripts test_reports/lint/ty-ci-scripts.txt \
             uv run --no-sync ty check \
             scripts/ci/upload_gitea.py scripts/ci/backend_coverage.py scripts/ci/check_file_length.py \
-            scripts/ci/check_layer_boundaries.py
+            scripts/ci/check_layer_boundaries.py scripts/ci/check_pr_size.py
           # 3000-line cap on production modules; Alembic revisions and tests are excluded.
           check file-length test_reports/lint/python-file-lengths.txt \
             uv run --no-sync python scripts/ci/check_file_length.py \
@@ -67,6 +67,18 @@ steps:
           check layer-boundaries test_reports/lint/python-layer-boundaries.txt \
             uv run --no-sync python scripts/ci/check_layer_boundaries.py \
             --json-out test_reports/lint/python-layer-boundaries.json
+          # 500-line cap on development code diff (tests, docs, and lockfiles excluded).
+          if [ "$${CI_COMMIT_BRANCH:-}" != "main" ]; then
+            command -v git >/dev/null || (apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates > /dev/null)
+            pr_size_flags="--fetch-base"
+            if [ "$${PR_SIZE_ALLOW_LARGE:-0}" = "1" ]; then
+              pr_size_flags="$$pr_size_flags --allow-large"
+            fi
+            check pr-size test_reports/lint/pr-size.txt \
+              uv run --no-sync python scripts/ci/check_pr_size.py \
+              --base "origin/$${PR_SIZE_BASE:-main}" --head HEAD \
+              --json-out test_reports/lint/pr-size.json $$pr_size_flags
+          fi
           check ci-script-tests test_reports/lint/ci-script-tests.txt \
             uv run --no-sync python -m unittest discover -s scripts/ci -p "test_*.py"
           # Coverage reports go to coverage/backend/unit, also after test failures.
