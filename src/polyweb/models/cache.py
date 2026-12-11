@@ -1,0 +1,434 @@
+"""Pure Pydantic contracts for Polyweb's tiered search and fetch caching."""
+
+from __future__ import annotations
+
+import socket
+from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
+from ipaddress import IPv4Address, IPv6Address, IPv6Network, ip_address
+from typing import Any, Final
+from urllib.parse import urlsplit
+from uuid import UUID
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_serializer
+
+
+class _CacheBaseModel(BaseModel):
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", str_strip_whitespace=True, populate_by_name=True
+    )
+
+
+class _OmitNoneModel(_CacheBaseModel):
+    @model_serializer(mode="wrap")
+    def _omit_none(self, handler: Any) -> Any:
+        return {key: value for key, value in handler(self).items() if value is not None}
+
+
+class CacheMode(StrEnum):
+    """Per-request cache execution mode: auto (read/write), live (bypass), cached (cache-only)."""
+
+    AUTO = "auto"
+    LIVE = "live"
+    CACHED = "cached"
+
+
+class CacheHitTier(StrEnum):
+    EXACT = "exact"
+    SEMANTIC = "semantic"
+    BM25 = "bm25"
+    HYBRID = "hybrid"
+    URL = "url"
+    MISS = "miss"
+    BYPASS = "bypass"
+
+
+class CacheScope(StrEnum):
+    PROJECT = "project"
+    PROJECT_PRIVATE_WRITE = "project_private_write"
+    ACCOUNT = "account"
+
+
+CACHE_SCOPE_CONSTRAINT_ORDER: Final[tuple[str, ...]] = tuple(scope.value for scope in CacheScope)
+
+
+class CacheVolatilityTier(StrEnum):
+    REALTIME = "realtime"
+    DYNAMIC = "dynamic"
+    SEMI_STATIC = "semi_static"
+    EVERGREEN = "evergreen"
+
+
+class CacheBackendKind(StrEnum):
+    SQLITE = "sqlite"
+    QDRANT = "qdrant"
+
+
+class CacheRetrievalMode(StrEnum):
+    EXACT_ONLY = "exact_only"
+    DENSE = "dense"
+    BM25 = "bm25"
+    HYBRID = "hybrid"
+
+
+class EmbeddingBackendKind(StrEnum):
+    NONE = "none"
+    OPENAI_COMPAT = "openai_compat"
+    TEI = "tei"
+    FASTEMBED = "fastembed"
+
+
+class RerankBackendKind(StrEnum):
+    NONE = "none"
+    TEI = "tei"
+    COHERE_V2 = "cohere_v2"
+
+
+class ClassifierBackendKind(StrEnum):
+    HEURISTIC = "heuristic"
+    SYSTEMONE_MOCK = "systemone_mock"
+    SYSTEMONE_HTTP = "systemone_http"
+
+
+class _CacheProvenanceBase(_OmitNoneModel):
+    cached: bool
+    cached_at: AwareDatetime | None = None
+    age_seconds: int | None = Field(default=None, ge=0)
+    category: CacheVolatilityTier | None = None
+    similarity: float | None = Field(default=None, ge=0.0, le=1.0)
+    matched_query: str | None = None
+
+
+class ItemCacheInfo(_CacheProvenanceBase):
+    tier: CacheHitTier | None = None
+
+
+class ResponseCacheInfo(_CacheProvenanceBase):
+    tier: CacheHitTier
+    ttl_seconds: int | None = Field(default=None, ge=0)
+    cached_item_count: int = Field(default=0, ge=0)
+    live_item_count: int = Field(default=0, ge=0)
+    estimated_savings_usd: Decimal | None = Field(default=None, ge=0)
+    bypass_reason: str | None = None
+    etag: str | None = None
+    model_inference_ms: float | None = Field(default=None, ge=0.0)
+
+
+class EffectiveCachePolicy(_CacheBaseModel):
+    cache_enabled: bool = True
+    cache_ttl_seconds: int = Field(default=300, ge=0, le=86400)
+    fetch_cache_ttl_seconds: int = Field(default=3600, ge=0, le=86400)
+    cache_scope: CacheScope = CacheScope.ACCOUNT
+    cache_semantic_enabled: bool = False
+    cache_similarity_threshold: float = Field(default=0.86, ge=0.5, le=0.99)
+    cache_fast_accept_threshold: float = Field(default=0.96, ge=0.8, le=1.0)
+    cache_rerank_verify: bool = True
+    cache_rerank_threshold: float = Field(default=0.90, ge=0.5, le=0.99)
+    cache_ttl_dynamic_seconds: int = Field(default=180, ge=0, le=86400)
+    cache_ttl_evergreen_seconds: int = Field(default=604800, ge=0, le=2592000)
+    backend: CacheBackendKind = CacheBackendKind.SQLITE
+    qdrant_url: str | None = None
+    qdrant_collection: str = "polyweb_semantic_cache"
+    retrieval_mode: CacheRetrievalMode = CacheRetrievalMode.HYBRID
+    embedding_backend: EmbeddingBackendKind = EmbeddingBackendKind.NONE
+    embedding_base_url: str | None = None
+    embedding_model: str | None = None
+    embedding_dimensions: int = Field(default=512, ge=64, le=4096)
+    rerank_backend: RerankBackendKind = RerankBackendKind.NONE
+    rerank_base_url: str | None = None
+    rerank_model: str | None = None
+    classifier_backend: ClassifierBackendKind = ClassifierBackendKind.HEURISTIC
+    classifier_base_url: str | None = None
+    classifier_model: str | None = None
+    vault_revision: int = Field(default=0, ge=0)
+    lookup_timeout_ms: int = Field(default=500, ge=20, le=5000)
+    max_cache_bytes: int = Field(default=536_870_912, ge=1_048_576)
+    max_entries: int = Field(default=50_000, ge=100)
+    cleanup_interval_seconds: int = Field(default=300, ge=10, le=86400)
+
+    @field_validator(
+        "qdrant_url", "embedding_base_url", "rerank_base_url", "classifier_base_url", mode="before"
+    )
+    @classmethod
+    def _validate_endpoint_urls(cls, value: object) -> object:
+        return validate_cache_endpoint_url(value) if isinstance(value, str) else value
+
+
+class CachePolicyDecision(_CacheBaseModel):
+    allow_read: bool
+    allow_write: bool
+    bypass_reason: str | None = None
+    effective_ttl_seconds: int = Field(default=0, ge=0)
+    allow_semantic: bool = False
+    category: CacheVolatilityTier = CacheVolatilityTier.SEMI_STATIC
+    read_scopes: tuple[str, ...] = ()
+    write_scope: str = ""
+    caller_max_age_seconds: int | None = None
+
+
+class _CacheEntryMetaBase(_CacheBaseModel):
+    scope: str
+    provider: str
+    payload_bytes: int = Field(ge=0)
+    sub_category: str | None = None
+    created_at: AwareDatetime
+    expires_at: AwareDatetime
+    last_accessed_at: AwareDatetime
+
+
+class _StoredCacheEntryBase(_CacheEntryMetaBase):
+    cache_key: str
+    project_id: UUID
+    account_id: UUID
+    payload_json: str
+    category: CacheVolatilityTier = CacheVolatilityTier.SEMI_STATIC
+    pinned: bool = False
+    hit_count: int = Field(default=0, ge=0)
+    estimated_unit_cost_usd: Decimal = Field(default=Decimal("0"), ge=0)
+
+
+class ExactCacheEntry(_StoredCacheEntryBase):
+    operation: str
+    normalized_query: str
+    raw_query: str
+    context_hash: str
+    cached_limit: int = Field(ge=1)
+    entry_version: int = Field(default=1, ge=1)
+
+
+class DocumentCacheEntry(_StoredCacheEntryBase):
+    canonical_url: str
+    extraction_profile_hash: str
+    max_chars: int | None = None
+    etag: str | None = None
+
+
+class _SemanticQueryRef(_CacheBaseModel):
+    exact_key: str
+    scope: str
+    normalized_query: str
+    raw_query: str
+    category: CacheVolatilityTier = CacheVolatilityTier.SEMI_STATIC
+
+
+class SemanticPointer(_SemanticQueryRef):
+    entry_id: str
+    context_hash: str
+    embedding_fingerprint: str
+    pinned: bool = False
+    entry_version: int = Field(default=1, ge=1)
+    created_at_epoch: int = 0
+    expires_at_epoch: int
+
+
+class SemanticMatch(_SemanticQueryRef):
+    entry_id: str
+    score: float
+
+
+class SparseMatch(_SemanticQueryRef):
+    bm25_score: float
+
+
+class CacheEventRecord(_CacheBaseModel):
+    project_id: UUID
+    account_id: UUID
+    operation: str
+    provider: str | None = None
+    tier: CacheHitTier
+    hit: bool
+    bypass_reason: str | None = None
+    category: CacheVolatilityTier | None = None
+    lookup_ms: float = Field(default=0.0, ge=0.0)
+    model_inference_ms: float = Field(default=0.0, ge=0.0)
+    upstream_ms: float | None = Field(default=None, ge=0.0)
+    estimated_savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
+    query_preview: str | None = None
+    observed_at: AwareDatetime
+
+
+class CacheCleanupResult(_CacheBaseModel):
+    expired_removed: int = Field(default=0, ge=0)
+    evicted_removed: int = Field(default=0, ge=0)
+    purged_removed: int = Field(default=0, ge=0)
+    vector_removed: int = Field(default=0, ge=0)
+    freed_bytes: int = Field(default=0, ge=0)
+    remaining_entries: int = Field(default=0, ge=0)
+    remaining_bytes: int = Field(default=0, ge=0)
+    ran_at: AwareDatetime
+
+
+class CacheEntrySummary(_CacheEntryMetaBase):
+    entry_id: str
+    kind: str
+    label: str
+    category: CacheVolatilityTier
+    pinned: bool
+    hit_count: int = Field(ge=0)
+    age_seconds: int = Field(ge=0)
+
+
+class CacheCategoryStats(_CacheBaseModel):
+    category: CacheVolatilityTier
+    entries: int = Field(default=0, ge=0)
+    pinned_entries: int = Field(default=0, ge=0)
+    payload_bytes: int = Field(default=0, ge=0)
+    hits: int = Field(default=0, ge=0)
+    misses: int = Field(default=0, ge=0)
+    hit_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    avg_ttl_seconds: int = Field(default=0, ge=0)
+
+
+class CacheTimeBucket(_CacheBaseModel):
+    bucket_start: AwareDatetime
+    exact_hits: int = Field(default=0, ge=0)
+    semantic_hits: int = Field(default=0, ge=0)
+    bm25_hits: int = Field(default=0, ge=0)
+    hybrid_hits: int = Field(default=0, ge=0)
+    url_hits: int = Field(default=0, ge=0)
+    misses: int = Field(default=0, ge=0)
+    bypasses: int = Field(default=0, ge=0)
+    hit_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
+
+
+class HotQueryStat(_CacheBaseModel):
+    label: str
+    kind: str
+    provider: str
+    category: CacheVolatilityTier
+    hit_count: int = Field(ge=0)
+    pinned: bool = False
+    estimated_savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
+    last_accessed_at: AwareDatetime
+
+
+class CacheMetricsSnapshot(_CacheBaseModel):
+    window_hours: int = Field(default=24, ge=1)
+    total_lookups: int = Field(default=0, ge=0)
+    total_hits: int = Field(default=0, ge=0)
+    total_misses: int = Field(default=0, ge=0)
+    total_bypasses: int = Field(default=0, ge=0)
+    hit_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    hits_by_tier: dict[str, int] = Field(default_factory=dict)
+    bypasses_by_reason: dict[str, int] = Field(default_factory=dict)
+    estimated_savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
+    quota_calls_avoided: int = Field(default=0, ge=0)
+    avg_hit_latency_ms: float = Field(default=0.0, ge=0.0)
+    avg_miss_latency_ms: float = Field(default=0.0, ge=0.0)
+    avg_passthrough_ms: float = Field(default=0.0, ge=0.0)
+    speedup_factor: float | None = Field(default=None, ge=0.0)
+    storage_entries: int = Field(default=0, ge=0)
+    storage_bytes: int = Field(default=0, ge=0)
+    max_cache_bytes: int = Field(default=536_870_912, ge=0)
+    max_entries: int = Field(default=50_000, ge=0)
+    head_hit_share: float = Field(default=0.0, ge=0.0, le=1.0)
+    one_hit_tail_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    categories: list[CacheCategoryStats] = Field(default_factory=list)
+    timeline: list[CacheTimeBucket] = Field(default_factory=list)
+    hot_queries: list[HotQueryStat] = Field(default_factory=list)
+    active_backend: CacheBackendKind = CacheBackendKind.SQLITE
+    active_retrieval_mode: CacheRetrievalMode = CacheRetrievalMode.EXACT_ONLY
+    embedding_fingerprint: str | None = None
+    generated_at: AwareDatetime
+
+
+class ClassificationResult(_CacheBaseModel):
+    category: CacheVolatilityTier
+    sub_category: str
+    recommended_ttl_seconds: int = Field(ge=0)
+    confidence: float = Field(ge=0.0, le=1.0)
+    source: ClassifierBackendKind
+    reason: str
+    cacheable: bool = True
+
+
+_METADATA_HOSTS: Final[frozenset[str]] = frozenset(
+    {"metadata.google.internal", "metadata.goog", "instance-data"}
+)
+_METADATA_HOST_SUFFIXES: Final[tuple[str, ...]] = (".metadata.google.internal", ".metadata.goog")
+_BLOCKED_IMDS_IPS: Final[frozenset[IPv4Address | IPv6Address]] = frozenset(
+    {IPv4Address("100.100.100.200"), IPv6Address("fd00:ec2::254")}
+)
+_EMBEDDED_IPV4_PREFIXES: Final[tuple[IPv6Network, ...]] = tuple(
+    IPv6Network(prefix) for prefix in ("64:ff9b::/96", "::ffff:0:0:0/96", "::/96")
+)
+
+
+def _parse_ip_literal(host: str) -> IPv4Address | IPv6Address | None:
+    try:
+        addr = ip_address(host)
+    except ValueError:
+        try:
+            return IPv4Address(socket.inet_aton(host))
+        except OSError:
+            return None
+    if not isinstance(addr, IPv6Address):
+        return addr
+    if embedded := addr.ipv4_mapped or addr.sixtofour:
+        return embedded
+    if not (addr.is_loopback or addr.is_unspecified) and any(
+        addr in net for net in _EMBEDDED_IPV4_PREFIXES
+    ):
+        return IPv4Address(int(addr) & 0xFFFFFFFF)
+    return addr
+
+
+def _check_endpoint_ip(addr: IPv4Address | IPv6Address, *, allow_private: bool) -> None:
+    if addr.is_link_local or addr.is_unspecified or addr.is_multicast or addr in _BLOCKED_IMDS_IPS:
+        raise ValueError("link-local, multicast, unspecified, or metadata IPs are not allowed")
+    if not allow_private and not addr.is_global:
+        raise ValueError("private or non-global IP addresses are not allowed for cache endpoints")
+
+
+def _check_endpoint_host(host: str, *, allow_private: bool) -> None:
+    if host in _METADATA_HOSTS or host.endswith(_METADATA_HOST_SUFFIXES):
+        raise ValueError("cloud metadata hosts are not allowed for cache endpoints")
+    addr = _parse_ip_literal(host)
+    if addr is not None:
+        _check_endpoint_ip(addr, allow_private=allow_private)
+    elif not allow_private and (
+        host == "localhost" or host.endswith(".localhost") or "." not in host
+    ):
+        raise ValueError("private or local hosts are not allowed for cache endpoints")
+
+
+def _split_and_check_syntax(cleaned: str) -> str:
+    try:
+        parsed = urlsplit(cleaned)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("cache endpoint URL is invalid") from exc
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError("cache endpoint URL must use http or https scheme")
+    if "@" in parsed.netloc:
+        raise ValueError("cache endpoint URL must not include userinfo credentials")
+    if port == 0 or parsed.netloc.endswith(":"):
+        raise ValueError("cache endpoint URL port must be between 1 and 65535")
+    if "%" in parsed.netloc:
+        raise ValueError("cache endpoint URL must not contain IPv6 zone IDs or percent-encoding")
+    host = (parsed.hostname or "").strip().strip("[]").rstrip(".").lower()
+    if not host:
+        raise ValueError("cache endpoint URL must include a hostname")
+    return host
+
+
+def validate_cache_endpoint_url(value: str | None, *, allow_private: bool = True) -> str | None:
+    """Validate a cache service URL against SSRF, IMDS, credential leaks, and URL smuggling."""
+    if value is None:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        raise ValueError("cache endpoint URL must not contain control characters")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if any(ch.isspace() or ch in "?#\\" for ch in cleaned):
+        raise ValueError("cache endpoint URL must not include whitespace, query, or fragment")
+    _check_endpoint_host(_split_and_check_syntax(cleaned), allow_private=allow_private)
+    return cleaned.rstrip("/")
+
+
+def compute_age_seconds(cached_at: datetime, now: datetime) -> int:
+    """Return non-negative whole-second age of a cached timestamp."""
+    return max(0, int((now - cached_at).total_seconds()))
