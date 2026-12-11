@@ -1,9 +1,4 @@
-"""SQLite WAL schema and initialization for sibling ``polyweb-cache.db``.
-
-Keeps cache writes off ``polyweb.db``'s serialized auth/vault/budget writes.
-``exact_search_cache`` and ``semantic_vectors`` include monotonic ``entry_version``
-columns so CAS operations never collide within the same integer second.
-"""
+"""SQLite WAL schema and initialization for sibling ``polyweb-cache.db``."""
 
 from __future__ import annotations
 
@@ -12,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Final
 
-from polyweb.configuration.database import is_real_database_path
+from polyweb.configuration.database import normalize_real_database_path
 
 CACHE_SCHEMA_VERSION: Final[int] = 1
 
@@ -37,7 +32,7 @@ _TABLE_STATEMENTS: Final[tuple[str, ...]] = (
         category TEXT NOT NULL DEFAULT 'semi_static',
         sub_category TEXT,
         pinned INTEGER NOT NULL DEFAULT 0,
-        entry_version INTEGER NOT NULL DEFAULT 1,
+        entry_version INTEGER NOT NULL DEFAULT 1 CHECK (entry_version >= 1),
         created_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL,
         last_accessed_at INTEGER NOT NULL,
@@ -82,7 +77,7 @@ _TABLE_STATEMENTS: Final[tuple[str, ...]] = (
         raw_query TEXT NOT NULL,
         category TEXT NOT NULL DEFAULT 'semi_static',
         pinned INTEGER NOT NULL DEFAULT 0,
-        entry_version INTEGER NOT NULL DEFAULT 1,
+        entry_version INTEGER NOT NULL DEFAULT 1 CHECK (entry_version >= 1),
         created_at INTEGER NOT NULL DEFAULT 0,
         expires_at INTEGER NOT NULL,
         dimensions INTEGER NOT NULL,
@@ -132,44 +127,48 @@ _INDEX_SPECS: Final[tuple[tuple[str, str, str], ...]] = (
 )
 
 
-def _record_schema_version(conn: sqlite3.Connection) -> None:
+def _validate_existing_schema_version(conn: sqlite3.Connection) -> None:
+    has_meta = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cache_meta'"
+    ).fetchone()
+    if has_meta is None:
+        return
     row = conn.execute("SELECT value FROM cache_meta WHERE key = 'schema_version'").fetchone()
-    if row is not None:
-        try:
-            stored = int(row[0])
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"Invalid cache schema_version value: {row[0]!r}") from exc
-        if stored > CACHE_SCHEMA_VERSION:
-            raise ValueError(
-                f"Cache schema version {stored} is newer than supported "
-                f"version {CACHE_SCHEMA_VERSION}"
-            )
+    if row is None:
+        return
+    try:
+        stored = int(row[0])
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid cache schema_version value: {row[0]!r}") from exc
+    if stored < 1:
+        raise ValueError(f"Invalid cache schema_version value: {row[0]!r}")
+    if stored > CACHE_SCHEMA_VERSION:
+        raise ValueError(
+            f"Cache schema version {stored} is newer than supported version {CACHE_SCHEMA_VERSION}"
+        )
+
+
+def _init_cache_schema_on_connection(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA busy_timeout = 5000")
+    _validate_existing_schema_version(conn)
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA temp_store = MEMORY")
+    for statement in _TABLE_STATEMENTS:
+        conn.execute(statement)
+    for index_name, table_name, columns in _INDEX_SPECS:
+        conn.execute(f"CREATE INDEX IF NOT EXISTS {index_name} ON {table_name}({columns})")
     conn.execute(
         "INSERT OR REPLACE INTO cache_meta (key, value) VALUES ('schema_version', ?)",
         (str(CACHE_SCHEMA_VERSION),),
     )
 
 
-def _init_cache_schema_on_connection(conn: sqlite3.Connection) -> None:
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute("PRAGMA synchronous = NORMAL")
-    conn.execute("PRAGMA busy_timeout = 5000")
-    conn.execute("PRAGMA temp_store = MEMORY")
-    for statement in _TABLE_STATEMENTS:
-        conn.execute(statement)
-    for index_name, table_name, columns in _INDEX_SPECS:
-        conn.execute(f"CREATE INDEX IF NOT EXISTS {index_name} ON {table_name}({columns})")
-    _record_schema_version(conn)
-
-
-def ensure_cache_database(database_path: Path) -> Path:
+def ensure_cache_database(database_path: Path | str) -> Path:
     """Create or verify ``polyweb-cache.db`` idempotently and return its path."""
-
-    if not is_real_database_path(database_path):
-        raise ValueError(
-            f"polyweb-cache.db requires a valid filesystem path, got {database_path!r}"
-        )
-    resolved = Path(database_path)
+    resolved = normalize_real_database_path(database_path)
+    if resolved is None:
+        raise ValueError(f"polyweb-cache.db requires a valid filesystem path: {database_path!r}")
     if resolved.exists() and resolved.is_dir():
         raise ValueError(f"polyweb-cache.db path must be a file, not a directory: {resolved}")
     resolved.parent.mkdir(parents=True, exist_ok=True)

@@ -54,17 +54,42 @@ def test_settings_cache_db_normalizes_blank_and_path_values() -> None:
     assert Settings(_env_file=None, cache_db=Path("/tmp/my-cache.db")).cache_db == (
         "/tmp/my-cache.db"
     )
+    assert Settings(_env_file=None, cache_db="~/sub/cache.db").cache_db == "~/sub/cache.db"
     assert Settings(_env_file=None, cache_db=":memory:").cache_db == ":memory:"
+    assert (
+        Settings(_env_file=None, cache_db="file::memory:?cache=shared").cache_db
+        == "file::memory:?cache=shared"
+    )
+    assert (
+        Settings(_env_file=None, cache_db="file:mem?mode=memory").cache_db == "file:mem?mode=memory"
+    )
 
 
 @pytest.mark.parametrize(
     "bad_value",
     [
         pytest.param("bad\x00cache.db", id="nul-byte"),
+        pytest.param("file::memory:\x00", id="uri-memory-nul"),
         pytest.param(123, id="int"),
         pytest.param(MagicMock(), id="magicmock"),
         pytest.param(MagicMock(spec=Path), id="magicmock-spec-path"),
         pytest.param(MagicMock(spec=str), id="magicmock-spec-str"),
+        pytest.param(Path(""), id="path-empty"),
+        pytest.param("/tmp/dir/", id="trailing-slash"),
+        pytest.param("/tmp/dir/ ", id="trailing-slash-space"),
+        pytest.param("C:\\data\\", id="trailing-backslash"),
+        pytest.param(".", id="dot"),
+        pytest.param("..", id="dotdot"),
+        pytest.param("/tmp/dir/.", id="trailing-dot"),
+        pytest.param("/tmp/dir/..", id="trailing-dotdot"),
+        pytest.param("file:/tmp/foo.db", id="file-uri"),
+        pytest.param("file:/tmp/foo.db?mode=rwc", id="file-uri-rwc"),
+        pytest.param("file:///tmp/foo.db", id="file-uri-triple-slash"),
+        pytest.param("/tmp/foo.db-wal", id="wal-sidecar"),
+        pytest.param("/tmp/foo.db-shm", id="shm-sidecar"),
+        pytest.param("/tmp/FOO.DB-WAL", id="wal-sidecar-upper"),
+        pytest.param("~", id="bare-tilde"),
+        pytest.param("~/", id="tilde-slash"),
     ],
 )
 def test_settings_cache_db_rejects_invalid_values(bad_value: object) -> None:
@@ -107,7 +132,20 @@ def test_is_real_database_path_accepts_real_filesystem_paths(candidate: object) 
         pytest.param(Path(".."), id="path-dotdot"),
         pytest.param(Path("/"), id="path-root"),
         pytest.param("/tmp/dir/", id="trailing-slash"),
+        pytest.param("/tmp/dir/ ", id="trailing-slash-space"),
         pytest.param("C:\\data\\", id="trailing-backslash"),
+        pytest.param("C:\\data\\ ", id="trailing-backslash-space"),
+        pytest.param("/tmp/foo/.", id="trailing-dot"),
+        pytest.param("/tmp/foo/..", id="trailing-dotdot"),
+        pytest.param("C:\\foo\\.", id="trailing-backslash-dot"),
+        pytest.param("C:\\foo\\..", id="trailing-backslash-dotdot"),
+        pytest.param("/tmp/foo.db-wal", id="wal-sidecar"),
+        pytest.param("/tmp/foo.db-shm", id="shm-sidecar"),
+        pytest.param("/tmp/FOO.DB-WAL", id="wal-sidecar-upper"),
+        pytest.param("/tmp/FOO.DB-SHM", id="shm-sidecar-upper"),
+        pytest.param("~", id="bare-tilde"),
+        pytest.param(" ~ ", id="spaced-tilde"),
+        pytest.param("~/", id="tilde-slash"),
         pytest.param("bad\x00path.db", id="str-nul"),
         pytest.param(Path("bad\x00path.db"), id="path-nul"),
         pytest.param(":memory:", id="str-memory"),
@@ -116,6 +154,11 @@ def test_is_real_database_path_accepts_real_filesystem_paths(candidate: object) 
         pytest.param("file::memory:", id="uri-memory"),
         pytest.param("file::memory:?cache=shared", id="uri-memory-shared"),
         pytest.param("file:memdb1?mode=memory&cache=shared", id="uri-mode-memory"),
+        pytest.param("file:/tmp/foo.db?mode=rwc", id="uri-rwc"),
+        pytest.param("file:///tmp/foo.db", id="uri-triple-slash"),
+        pytest.param("file:foo.db?cache=shared", id="uri-relative"),
+        pytest.param("file:", id="uri-bare"),
+        pytest.param("FILE:/tmp/foo.db", id="uri-upper"),
         pytest.param(123, id="int"),
         pytest.param(["polyweb.db"], id="list"),
         pytest.param(MagicMock(), id="magicmock"),
@@ -257,3 +300,55 @@ def test_rb_bug_1_rejects_mock_and_invalid_candidates_without_filesystem_leaks(
         is None
     )
     assert list(workdir.iterdir()) == []
+
+
+def test_resolve_cache_database_path_strips_expands_tilde_and_rejects_cwd_traps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv(CACHE_DB_ENV_VAR, raising=False)
+
+    assert resolve_cache_database_path(Path(f"  {tmp_path}/app.db  ")) == (
+        tmp_path / "app-cache.db"
+    )
+    assert (
+        resolve_cache_database_path(
+            tmp_path / "app.db",
+            explicit_cache_database=Path(f"  {tmp_path}/custom-cache.db  "),
+        )
+        == tmp_path / "custom-cache.db"
+    )
+    assert resolve_cache_database_path("~/sub/app.db") == home / "sub" / "app-cache.db"
+    assert resolve_cache_database_path(Path("~/sub/app.db")) == home / "sub" / "app-cache.db"
+    assert (
+        resolve_cache_database_path(
+            tmp_path / "app.db",
+            explicit_cache_database="~/sub/cache.db",
+        )
+        == home / "sub" / "cache.db"
+    )
+
+    traps: tuple[object, ...] = (
+        "file:/tmp/foo.db?mode=rwc",
+        Path("file:/tmp/foo.db?mode=rwc"),
+        f"{tmp_path}/ ",
+        Path(f"{tmp_path}/ "),
+        f"{tmp_path}/.",
+        f"{tmp_path}/..",
+        f"{tmp_path}/foo.db-wal",
+        f"{tmp_path}/foo.db-shm",
+        "~",
+        Path("~"),
+    )
+    for trap in traps:
+        assert resolve_cache_database_path(trap) is None, f"primary trap accepted: {trap!r}"
+        assert (
+            resolve_cache_database_path(tmp_path / "app.db", explicit_cache_database=trap) is None
+        ), f"explicit trap accepted: {trap!r}"
+
+    assert list(cwd.iterdir()) == []

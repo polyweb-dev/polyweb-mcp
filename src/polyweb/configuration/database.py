@@ -53,52 +53,63 @@ def resolve_database_path(database: str | Path | None = None) -> Path:
     return Path(DEFAULT_DB_FILENAME)
 
 
-def _is_memory_database_spec(text: str) -> bool:
+_INVALID_PATH_SUFFIXES: tuple[str, ...] = ("/", "\\", "/.", "\\.", "/..", "\\..")
+
+
+def is_memory_database_spec(text: str) -> bool:
+    """Return whether a stripped SQLite target names an in-memory database."""
     lowered = text.lower()
-    return lowered == ":memory:" or (
-        lowered.startswith("file:") and (":memory:" in lowered or "mode=memory" in lowered)
+    return "\x00" not in text and (
+        lowered == ":memory:"
+        or (lowered.startswith("file:") and (":memory:" in lowered or "mode=memory" in lowered))
     )
+
+
+def _is_rejected_path_text(stripped: str) -> bool:
+    lowered = stripped.lower()
+    return (
+        lowered == ":memory:"
+        or lowered.startswith("file:")
+        or lowered.endswith(("-wal", "-shm"))
+        or stripped in {".", "..", "~"}
+        or stripped.endswith(_INVALID_PATH_SUFFIXES)
+    )
+
+
+def normalize_real_database_path(candidate: object) -> Path | None:
+    """Validate and normalize a filesystem SQLite DB path, or return ``None``."""
+    if not issubclass(type(candidate), (str, Path)):
+        return None
+    raw = str(candidate)
+    stripped = raw.strip()
+    if not stripped or "\x00" in raw or _is_rejected_path_text(stripped):
+        return None
+    return Path(stripped).expanduser()
 
 
 def is_real_database_path(candidate: object) -> TypeGuard[str | Path]:
     """Return whether ``candidate`` is a real filesystem SQLite database path."""
-
-    if not issubclass(type(candidate), (str, Path)):
-        return False
-    raw = str(candidate)
-    stripped = raw.strip()
-    if not stripped or "\x00" in raw or _is_memory_database_spec(stripped):
-        return False
-    return not raw.endswith(("/", "\\")) and Path(stripped).name not in {"", ".", ".."}
-
-
-def _validated_path(candidate: object) -> Path | None:
-    if not is_real_database_path(candidate):
-        return None
-    return candidate if isinstance(candidate, Path) else Path(candidate.strip())
-
-
-def _configured_cache_override() -> str | None:
-    from_env = os.environ.get(CACHE_DB_ENV_VAR, "").strip()
-    return from_env or _environment_file_value(CACHE_DB_ENV_VAR)
+    return normalize_real_database_path(candidate) is not None
 
 
 def resolve_cache_database_path(
-    primary_database: object = None,
-    *,
-    explicit_cache_database: object = None,
+    primary_database: object = None, *, explicit_cache_database: object = None
 ) -> Path | None:
     """Return the sibling cache DB path, or ``None`` for memory/invalid targets."""
-
-    validated_primary = _validated_path(primary_database) if primary_database is not None else None
-    if primary_database is not None and validated_primary is None:
+    primary = (
+        normalize_real_database_path(primary_database) if primary_database is not None else None
+    )
+    if primary_database is not None and primary is None:
         return None
     if explicit_cache_database is not None:
-        return _validated_path(explicit_cache_database)
-    if (configured := _configured_cache_override()) is not None:
-        return _validated_path(configured)
-    if validated_primary is not None:
-        return validated_primary.with_name(f"{validated_primary.stem or 'polyweb'}-cache.db")
+        return normalize_real_database_path(explicit_cache_database)
+    configured = os.environ.get(CACHE_DB_ENV_VAR, "").strip() or _environment_file_value(
+        CACHE_DB_ENV_VAR
+    )
+    if configured is not None:
+        return normalize_real_database_path(configured)
+    if primary is not None:
+        return primary.with_name(f"{primary.stem}-cache.db")
     return Path(DEFAULT_CACHE_DB_FILENAME)
 
 
@@ -107,7 +118,9 @@ __all__ = [
     "DB_ENV_VAR",
     "DEFAULT_CACHE_DB_FILENAME",
     "DEFAULT_DB_FILENAME",
+    "is_memory_database_spec",
     "is_real_database_path",
+    "normalize_real_database_path",
     "resolve_cache_database_path",
     "resolve_database_path",
 ]

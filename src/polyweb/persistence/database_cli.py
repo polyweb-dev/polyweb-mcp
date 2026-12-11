@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
@@ -110,19 +111,20 @@ def _status(database: Path) -> int:
 def _init_cache_if_enabled(primary_database: Path) -> None:
     """Initialize the sibling cache database when caching is enabled."""
 
-    settings = Settings()
-    if not settings.cache_enabled:
-        print("Cache DB: skipped (POLYWEB_CACHE_ENABLED=false)")
-        return
-    cache_path = resolve_cache_database_path(
-        primary_database,
-        explicit_cache_database=settings.cache_db,
-    )
-    if cache_path is None:
-        print("Cache DB: skipped (in-memory or non-file database)")
-        return
-    initialized = ensure_cache_database(cache_path)
-    print(f"Cache DB: {initialized}")
+    try:
+        settings = Settings()
+        if not settings.cache_enabled:
+            print("Cache DB: skipped (POLYWEB_CACHE_ENABLED=false)")
+            return
+        cache_path = resolve_cache_database_path(
+            primary_database, explicit_cache_database=settings.cache_db
+        )
+        if cache_path is None:
+            print("Cache DB: skipped (in-memory or non-file database)")
+            return
+        print(f"Cache DB: {ensure_cache_database(cache_path)}")
+    except (ValueError, OSError, sqlite3.Error) as error:
+        raise DatabaseMigrationError(f"Cache DB initialization failed: {error}") from error
 
 
 def _upgrade(database: Path) -> int:
