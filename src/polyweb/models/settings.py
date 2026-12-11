@@ -17,11 +17,23 @@ overrides and never collapse into inheritance.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any, Final
+from typing import Any, Final, get_args
 from uuid import UUID
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
+from polyweb.models.cache import (
+    CACHE_SCOPE_CONSTRAINT_ORDER,
+    CacheBackendKind,
+    CacheRetrievalMode,
+    CacheScope,
+    ClassifierBackendKind,
+    EffectiveCachePolicy,
+    EmbeddingBackendKind,
+    RerankBackendKind,
+    validate_cache_endpoint_url,
+    validate_threshold_order,
+)
 from polyweb.models.contracts import ContractModel, FallbackPolicy
 from polyweb.models.projects import (
     TRACE_DETAIL_CONSTRAINT_ORDER,
@@ -39,7 +51,7 @@ from polyweb.models.projects import (
 SETTINGS_NAMESPACE: Final[str] = "projects"
 
 #: Version of the typed settings schema stored with every document.
-SETTINGS_SCHEMA_VERSION: Final[int] = 3
+SETTINGS_SCHEMA_VERSION: Final[int] = 4
 
 
 class SettingsFieldKind(StrEnum):
@@ -49,6 +61,7 @@ class SettingsFieldKind(StrEnum):
     INTEGER = "integer"
     NUMBER = "number"
     BOOLEAN = "boolean"
+    STRING = "string"
     STRING_LIST = "string_list"
 
 
@@ -82,8 +95,8 @@ class SettingsFieldSpec(ContractModel):
     description: str = ""
 
 
-#: Ordered catalog used by storage validation, resolution, and API responses.
-SETTINGS_FIELD_CATALOG: Final[tuple[SettingsFieldSpec, ...]] = (
+#: Core catalog entries before model-derived cache fields are spliced in.
+_CORE_SETTINGS_FIELD_CATALOG: Final[tuple[SettingsFieldSpec, ...]] = (
     SettingsFieldSpec(
         field_id="routing.fallback_policy",
         section="routing",
@@ -146,7 +159,7 @@ SETTINGS_FIELD_CATALOG: Final[tuple[SettingsFieldSpec, ...]] = (
         default=300,
         minimum=0,
         maximum=86400,
-        description="Cache lifetime; an explicit zero disables reuse for this project.",
+        description="Default L1 search cache lifetime; zero disables search caching.",
     ),
     SettingsFieldSpec(
         field_id="trace.detail",
@@ -209,19 +222,6 @@ SETTINGS_FIELD_CATALOG: Final[tuple[SettingsFieldSpec, ...]] = (
     ),
 )
 
-_SETTINGS_FIELDS_BY_ID: Final[dict[str, SettingsFieldSpec]] = {
-    spec.field_id: spec for spec in SETTINGS_FIELD_CATALOG
-}
-
-
-def settings_field(field_id: str) -> SettingsFieldSpec:
-    """Return one catalog field or raise a caller-facing validation error."""
-
-    spec = _SETTINGS_FIELDS_BY_ID.get(field_id)
-    if spec is None:
-        raise ValueError(f"unknown settings field {field_id!r}")
-    return spec
-
 
 class SystemRoutingDefaults(ContractModel):
     """Non-null system routing defaults."""
@@ -241,6 +241,195 @@ class SystemExecutionDefaults(ContractModel):
     default_timeout_seconds: float = Field(default=30.0, ge=1.0, le=300)
     max_fanout_concurrency: int = Field(default=5, ge=1, le=20)
     cache_ttl_seconds: int = Field(default=300, ge=0, le=86400)
+    fetch_cache_ttl_seconds: int = Field(default=3600, ge=0, le=86400)
+    cache_scope: CacheScope = CacheScope.ACCOUNT
+    cache_semantic_enabled: bool = False
+    cache_similarity_threshold: float = Field(default=0.86, ge=0.5, le=0.99)
+    cache_fast_accept_threshold: float = Field(default=0.96, ge=0.8, le=1.0)
+    cache_rerank_verify: bool = True
+    cache_rerank_threshold: float = Field(default=0.90, ge=0.5, le=0.99)
+    cache_ttl_dynamic_seconds: int = Field(default=180, ge=0, le=86400)
+    cache_ttl_evergreen_seconds: int = Field(default=604800, ge=0, le=2592000)
+
+    @model_validator(mode="after")
+    def _validate_threshold_order(self) -> SystemExecutionDefaults:
+        validate_threshold_order(self.cache_similarity_threshold, self.cache_fast_accept_threshold)
+        return self
+
+
+class SystemCacheDefaults(ContractModel):
+    """System-owned caching backend, embedding, rerank, and classifier settings."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    backend: CacheBackendKind = CacheBackendKind.SQLITE
+    qdrant_url: str | None = None
+    qdrant_collection: str = Field(
+        default="polyweb_semantic_cache",
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+    )
+    retrieval_mode: CacheRetrievalMode = CacheRetrievalMode.HYBRID
+    embedding_backend: EmbeddingBackendKind = EmbeddingBackendKind.NONE
+    embedding_base_url: str | None = None
+    embedding_model: str | None = None
+    embedding_dimensions: int = Field(default=512, ge=64, le=4096)
+    rerank_backend: RerankBackendKind = RerankBackendKind.NONE
+    rerank_base_url: str | None = None
+    rerank_model: str | None = None
+    classifier_backend: ClassifierBackendKind = ClassifierBackendKind.HEURISTIC
+    classifier_base_url: str | None = None
+    classifier_model: str | None = None
+    vault_revision: int = Field(default=0, ge=0)
+    lookup_timeout_ms: int = Field(default=500, ge=20, le=5000)
+    max_cache_bytes: int = Field(default=536_870_912, ge=1_048_576, le=107_374_182_400)
+    max_entries: int = Field(default=50_000, ge=100, le=10_000_000)
+    cleanup_interval_seconds: int = Field(default=300, ge=10, le=86400)
+
+    @field_validator(
+        "qdrant_url",
+        "embedding_base_url",
+        "rerank_base_url",
+        "classifier_base_url",
+        mode="before",
+    )
+    @classmethod
+    def _validate_endpoint_urls(cls, value: object) -> object:
+        return validate_cache_endpoint_url(value) if isinstance(value, str) else value
+
+
+_SCALAR_FIELD_KINDS: Final[dict[type, SettingsFieldKind]] = {
+    bool: SettingsFieldKind.BOOLEAN,
+    int: SettingsFieldKind.INTEGER,
+    float: SettingsFieldKind.NUMBER,
+    str: SettingsFieldKind.STRING,
+}
+
+_EXEC_CACHE_DESCRIPTIONS: Final[dict[str, str]] = {
+    "fetch_cache_ttl_seconds": (
+        "L3 canonical URL fetch cache lifetime; zero disables fetch caching."
+    ),
+    "cache_scope": (
+        "Cache isolation scope. The system value is the broadest sharing allowed; "
+        "a project may choose a stricter scope."
+    ),
+    "cache_semantic_enabled": "Enable opt-in L2 semantic / hybrid search cache lookups.",
+    "cache_similarity_threshold": (
+        "Minimum vector similarity score to consider an L2 cache candidate."
+    ),
+    "cache_fast_accept_threshold": (
+        "Similarity score at or above which an L2 match skips rerank verification."
+    ),
+    "cache_rerank_verify": (
+        "Verify gray-zone L2 semantic cache matches with the configured reranker."
+    ),
+    "cache_rerank_threshold": (
+        "Minimum symmetric reranker equivalence score required for a gray-zone hit."
+    ),
+    "cache_ttl_dynamic_seconds": "Upper TTL cap for dynamic queries (news, releases, pricing).",
+    "cache_ttl_evergreen_seconds": (
+        "TTL for evergreen queries (reference facts, algorithms, RFCs)."
+    ),
+}
+
+_SYSTEM_CACHE_DESCRIPTIONS: Final[dict[str, str]] = {
+    "backend": "Active vector/cache storage backend (sqlite or qdrant).",
+    "qdrant_url": "Qdrant HTTP endpoint URL when cache.backend is qdrant.",
+    "qdrant_collection": "Qdrant collection name storing semantic pointers.",
+    "retrieval_mode": "L2 retrieval strategy: exact_only, dense, bm25, or hybrid (RRF).",
+    "embedding_backend": "Embedding backend protocol (none, openai_compat, tei, fastembed).",
+    "embedding_base_url": "Base URL for the configured HTTP embedding server.",
+    "embedding_model": "Model identifier sent to the embedding server.",
+    "embedding_dimensions": "Target embedding vector dimensionality (MRL slice if smaller).",
+    "rerank_backend": "Reranker HTTP protocol backend (none, tei, cohere_v2).",
+    "rerank_base_url": "Base URL for the configured HTTP reranking server.",
+    "rerank_model": "Model identifier sent to the reranking server.",
+    "classifier_backend": (
+        "Volatility classifier backend (heuristic, systemone_mock, systemone_http)."
+    ),
+    "classifier_base_url": "Base URL for an external SystemOne classification endpoint.",
+    "classifier_model": "Model identifier sent to the SystemOne classifier.",
+    "lookup_timeout_ms": "Fail-open timeout budget for semantic cache lookups in milliseconds.",
+    "max_cache_bytes": "Maximum stored cache payload bytes before capacity eviction.",
+    "max_entries": "Maximum cached entries before value-aware eviction runs.",
+    "cleanup_interval_seconds": "Background expired-entry sweep interval in seconds.",
+}
+
+
+def _field_kind(annotation: Any) -> SettingsFieldKind:
+    args = [arg for arg in get_args(annotation) if arg is not type(None)]
+    base = args[0] if args else annotation
+    if isinstance(base, type) and issubclass(base, StrEnum):
+        return SettingsFieldKind.ENUM
+    return _SCALAR_FIELD_KINDS[base]
+
+
+def _specs_from_model(
+    model_cls: type[ContractModel],
+    *,
+    section: str,
+    default_policy: SettingsFieldPolicy,
+    descriptions: dict[str, str],
+    policies: dict[str, SettingsFieldPolicy] | None = None,
+    orders: dict[str, tuple[str, ...]] | None = None,
+) -> tuple[SettingsFieldSpec, ...]:
+    specs: list[SettingsFieldSpec] = []
+    for attr, description in descriptions.items():
+        info = model_cls.model_fields[attr]
+        specs.append(
+            SettingsFieldSpec(
+                field_id=f"{section}.{attr}",
+                section=section,
+                attribute=attr,
+                policy=(policies or {}).get(attr, default_policy),
+                kind=_field_kind(info.annotation),
+                default=info.default,
+                minimum=next((m.ge for m in info.metadata if hasattr(m, "ge")), None),
+                maximum=next((m.le for m in info.metadata if hasattr(m, "le")), None),
+                constraint_order=(orders or {}).get(attr),
+                description=description,
+            )
+        )
+    return tuple(specs)
+
+
+_EXECUTION_END = next(
+    idx for idx, spec in enumerate(_CORE_SETTINGS_FIELD_CATALOG) if spec.section == "trace"
+)
+
+#: Ordered catalog used by storage validation, resolution, and API responses.
+SETTINGS_FIELD_CATALOG: Final[tuple[SettingsFieldSpec, ...]] = (
+    *_CORE_SETTINGS_FIELD_CATALOG[:_EXECUTION_END],
+    *_specs_from_model(
+        SystemExecutionDefaults,
+        section="execution",
+        default_policy=SettingsFieldPolicy.PROJECT_OVERRIDE,
+        descriptions=_EXEC_CACHE_DESCRIPTIONS,
+        policies={"cache_scope": SettingsFieldPolicy.SYSTEM_CONSTRAINED},
+        orders={"cache_scope": CACHE_SCOPE_CONSTRAINT_ORDER},
+    ),
+    *_CORE_SETTINGS_FIELD_CATALOG[_EXECUTION_END:],
+    *_specs_from_model(
+        SystemCacheDefaults,
+        section="cache",
+        default_policy=SettingsFieldPolicy.SYSTEM_ONLY,
+        descriptions=_SYSTEM_CACHE_DESCRIPTIONS,
+    ),
+)
+
+_SETTINGS_FIELDS_BY_ID: Final[dict[str, SettingsFieldSpec]] = {
+    spec.field_id: spec for spec in SETTINGS_FIELD_CATALOG
+}
+
+
+def settings_field(field_id: str) -> SettingsFieldSpec:
+    """Return one catalog field or raise a caller-facing validation error."""
+
+    spec = _SETTINGS_FIELDS_BY_ID.get(field_id)
+    if spec is None:
+        raise ValueError(f"unknown settings field {field_id!r}")
+    return spec
 
 
 class SystemTraceDefaults(ContractModel):
@@ -270,6 +459,7 @@ class SystemSettingsPayload(ContractModel):
     execution: SystemExecutionDefaults = Field(default_factory=SystemExecutionDefaults)
     trace: SystemTraceDefaults = Field(default_factory=SystemTraceDefaults)
     safety_limits: SystemSafetyLimits = Field(default_factory=SystemSafetyLimits)
+    cache: SystemCacheDefaults = Field(default_factory=SystemCacheDefaults)
 
     @model_validator(mode="after")
     def _defaults_fit_safety_limits(self) -> SystemSettingsPayload:
@@ -475,11 +665,11 @@ class SettingsCopyResult(SettingsCopyPlan):
     audit_event_id: UUID
 
 
-def _constrained_enum(
-    system_value: TraceDetailPolicy,
-    override: TraceDetailPolicy | None,
+def _constrained_enum_value[EnumT: StrEnum](
+    system_value: EnumT,
+    override: EnumT | None,
     order: tuple[str, ...],
-) -> tuple[TraceDetailPolicy, bool]:
+) -> tuple[EnumT, bool]:
     """Return the stricter of the system ceiling and the project override."""
 
     if override is None:
@@ -499,7 +689,7 @@ def resolve_trace_policy(
     overrides, and system ceilings as the settings API.
     """
 
-    detail, _detail_constrained = _constrained_enum(
+    detail, _detail_constrained = _constrained_enum_value(
         system.trace.detail, project.trace.detail, TRACE_DETAIL_CONSTRAINT_ORDER
     )
     retention_days = project.trace.retention_days
@@ -510,6 +700,52 @@ def resolve_trace_policy(
             if retention_days is not None
             else None
         ),
+    )
+
+
+def _override[T](system_value: T, project_value: T | None) -> T:
+    """Return ``project_value`` when explicitly overridden, else ``system_value``."""
+
+    return system_value if project_value is None else project_value
+
+
+def resolve_cache_policy(
+    *,
+    system: SystemSettingsDocument,
+    project: ProjectSettingsDocument,
+    runtime_cache_enabled: bool = True,
+) -> EffectiveCachePolicy:
+    """Resolve one project's effective cache policy from validated settings documents."""
+
+    syse = system.execution
+    prje = project.execution
+    scope, _constrained = _constrained_enum_value(
+        syse.cache_scope, prje.cache_scope, CACHE_SCOPE_CONSTRAINT_ORDER
+    )
+    similarity = _override(syse.cache_similarity_threshold, prje.cache_similarity_threshold)
+    fast_accept = max(
+        _override(syse.cache_fast_accept_threshold, prje.cache_fast_accept_threshold),
+        similarity,
+    )
+    return EffectiveCachePolicy(
+        cache_enabled=runtime_cache_enabled and _override(syse.cache_enabled, prje.cache_enabled),
+        cache_ttl_seconds=_override(syse.cache_ttl_seconds, prje.cache_ttl_seconds),
+        fetch_cache_ttl_seconds=_override(
+            syse.fetch_cache_ttl_seconds, prje.fetch_cache_ttl_seconds
+        ),
+        cache_scope=scope,
+        cache_semantic_enabled=_override(syse.cache_semantic_enabled, prje.cache_semantic_enabled),
+        cache_similarity_threshold=similarity,
+        cache_fast_accept_threshold=fast_accept,
+        cache_rerank_verify=_override(syse.cache_rerank_verify, prje.cache_rerank_verify),
+        cache_rerank_threshold=_override(syse.cache_rerank_threshold, prje.cache_rerank_threshold),
+        cache_ttl_dynamic_seconds=_override(
+            syse.cache_ttl_dynamic_seconds, prje.cache_ttl_dynamic_seconds
+        ),
+        cache_ttl_evergreen_seconds=_override(
+            syse.cache_ttl_evergreen_seconds, prje.cache_ttl_evergreen_seconds
+        ),
+        **system.cache.model_dump(),
     )
 
 
@@ -536,6 +772,7 @@ __all__ = [
     "SettingsFieldKind",
     "SettingsFieldPolicy",
     "SettingsFieldSpec",
+    "SystemCacheDefaults",
     "SystemExecutionDefaults",
     "SystemRoutingDefaults",
     "SystemSafetyLimits",
@@ -543,6 +780,7 @@ __all__ = [
     "SystemSettingsPayload",
     "SystemSettingsUpdate",
     "SystemTraceDefaults",
+    "resolve_cache_policy",
     "resolve_trace_policy",
     "settings_field",
 ]

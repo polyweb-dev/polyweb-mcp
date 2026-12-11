@@ -4,6 +4,17 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pytest
+
+from polyweb.configuration.config import Settings
+from polyweb.models.cache import (
+    CacheBackendKind,
+    CacheRetrievalMode,
+    CacheScope,
+    ClassifierBackendKind,
+    EmbeddingBackendKind,
+    RerankBackendKind,
+)
 from polyweb.models.contracts import FallbackPolicy
 from polyweb.models.projects import (
     ExecutionSettings,
@@ -20,7 +31,14 @@ from polyweb.models.settings import (
     resolve_trace_policy,
 )
 from polyweb.persistence.settings import StoredSettings
-from polyweb.services.settings import _project_document, _system_document, resolve_settings
+from polyweb.services.settings import (
+    SettingsCorrupt,
+    _project_document,
+    _system_document,
+    project_cache_policy_from_stored,
+    resolve_effective_cache_policy,
+    resolve_settings,
+)
 
 
 def test_legacy_routing_fields_are_stripped_for_versions_one_and_two() -> None:
@@ -154,6 +172,7 @@ def test_resolution_without_stored_documents_uses_catalog_defaults() -> None:
 
     assert resolution.system_revision == 0
     assert resolution.project_revision == 0
+    assert resolution.schema_version == 4
     assert resolution.effective_settings == {
         "routing.fallback_policy": FallbackPolicy.CHAINED.value,
         "routing.max_attempts": 3,
@@ -161,18 +180,45 @@ def test_resolution_without_stored_documents_uses_catalog_defaults() -> None:
         "execution.default_timeout_seconds": 30.0,
         "execution.max_fanout_concurrency": 5,
         "execution.cache_ttl_seconds": 300,
+        "execution.fetch_cache_ttl_seconds": 3600,
+        "execution.cache_scope": CacheScope.ACCOUNT.value,
+        "execution.cache_semantic_enabled": False,
+        "execution.cache_similarity_threshold": 0.86,
+        "execution.cache_fast_accept_threshold": 0.96,
+        "execution.cache_rerank_verify": True,
+        "execution.cache_rerank_threshold": 0.90,
+        "execution.cache_ttl_dynamic_seconds": 180,
+        "execution.cache_ttl_evergreen_seconds": 604800,
         "trace.detail": "full",
         "trace.retention_days": None,
         "system.max_timeout_seconds": 300.0,
         "system.max_fanout_concurrency": 20,
         "system.max_trace_retention_days": 365,
+        "cache.backend": CacheBackendKind.SQLITE.value,
+        "cache.qdrant_url": None,
+        "cache.qdrant_collection": "polyweb_semantic_cache",
+        "cache.retrieval_mode": CacheRetrievalMode.HYBRID.value,
+        "cache.embedding_backend": EmbeddingBackendKind.NONE.value,
+        "cache.embedding_base_url": None,
+        "cache.embedding_model": None,
+        "cache.embedding_dimensions": 512,
+        "cache.rerank_backend": RerankBackendKind.NONE.value,
+        "cache.rerank_base_url": None,
+        "cache.rerank_model": None,
+        "cache.classifier_backend": ClassifierBackendKind.HEURISTIC.value,
+        "cache.classifier_base_url": None,
+        "cache.classifier_model": None,
+        "cache.lookup_timeout_ms": 500,
+        "cache.max_cache_bytes": 536_870_912,
+        "cache.max_entries": 50_000,
+        "cache.cleanup_interval_seconds": 300,
     }
     assert set(resolution.provenance_by_field.values()) == {SettingsProvenance.SYSTEM_DEFAULT}
     assert all(field.constraint_applied is False for field in resolution.fields.values())
     assert all(
         field.override_allowed is False
         for field in resolution.fields.values()
-        if field.field_name.startswith("system.")
+        if field.field_name.startswith(("system.", "cache."))
     )
     assert resolution.overrides == {}
 
@@ -300,3 +346,277 @@ def test_legacy_system_metadata_default_upgrades_but_project_override_survives()
         )
     )
     assert resolve_trace_policy(system=current, project=inherited).detail == "metadata"
+
+
+def test_v3_documents_upgrade_losslessly_and_idempotently_to_v4() -> None:
+    """Persisted v3 system and project docs preserve v3 values and fill v4 defaults."""
+
+    v3_system_payload = {
+        "routing": {"fallback_policy": "first_only", "max_attempts": 4},
+        "execution": {
+            "cache_enabled": True,
+            "default_timeout_seconds": 45.0,
+            "max_fanout_concurrency": 6,
+            "cache_ttl_seconds": 600,
+        },
+        "trace": {"detail": "metadata"},
+        "safety_limits": {
+            "max_timeout_seconds": 120.0,
+            "max_fanout_concurrency": 8,
+            "max_trace_retention_days": 90,
+        },
+    }
+    v3_system_stored = StoredSettings(
+        namespace="projects", schema_version=3, revision=5, document=v3_system_payload
+    )
+    upgraded_sys, rev = _system_document(v3_system_stored)
+    assert rev == 5
+    assert upgraded_sys.routing.fallback_policy is FallbackPolicy.FIRST_ONLY
+    assert upgraded_sys.routing.max_attempts == 4
+    assert upgraded_sys.execution.cache_ttl_seconds == 600
+    assert upgraded_sys.execution.fetch_cache_ttl_seconds == 3600
+    assert upgraded_sys.execution.cache_scope is CacheScope.ACCOUNT
+    assert upgraded_sys.execution.cache_semantic_enabled is False
+    assert upgraded_sys.cache.backend is CacheBackendKind.SQLITE
+    assert upgraded_sys.cache.vault_revision == 0
+    assert "cache" not in v3_system_payload  # input dict not mutated
+
+    # Idempotency: re-reading serialized v4 document produces identical result.
+    reparsed_sys, _ = _system_document(
+        StoredSettings(
+            namespace="projects",
+            schema_version=4,
+            revision=5,
+            document=upgraded_sys.model_dump(mode="json", exclude={"revision"}),
+        )
+    )
+    assert reparsed_sys == upgraded_sys
+
+    v3_project_stored = StoredSettings(
+        namespace="projects",
+        schema_version=3,
+        revision=2,
+        document={"execution": {"cache_ttl_seconds": 120, "cache_enabled": False}},
+    )
+    upgraded_prj = _project_document(v3_project_stored)
+    assert upgraded_prj.execution.cache_ttl_seconds == 120
+    assert upgraded_prj.execution.cache_enabled is False
+    assert upgraded_prj.execution.cache_scope is None
+    assert upgraded_prj.execution.fetch_cache_ttl_seconds is None
+
+    reparsed_prj = _project_document(
+        StoredSettings(
+            namespace="projects",
+            schema_version=4,
+            revision=2,
+            document=upgraded_prj.model_dump(mode="json", exclude={"revision"}, exclude_none=True),
+        )
+    )
+    assert reparsed_prj == upgraded_prj
+
+
+@pytest.mark.parametrize("bad_version", [0, -1, 5, 99])
+def test_unsupported_schema_versions_are_rejected(bad_version: int) -> None:
+    """Unknown or future schema versions raise SettingsCorrupt on system and project docs."""
+
+    stored = StoredSettings(
+        namespace="projects", schema_version=bad_version, revision=1, document={}
+    )
+    with pytest.raises(SettingsCorrupt, match="unsupported schema"):
+        _system_document(stored)
+    with pytest.raises(SettingsCorrupt, match="unsupported schema"):
+        _project_document(stored)
+
+
+def test_corrupted_v4_cache_settings_raise_settings_corrupt() -> None:
+    """Stored v4 docs with SSRF endpoint URLs or inverted thresholds fail closed."""
+
+    ssrf_stored = StoredSettings(
+        namespace="projects",
+        schema_version=4,
+        revision=1,
+        document={"cache": {"qdrant_url": "http://169.254.169.254/latest/meta-data"}},
+    )
+    with pytest.raises(SettingsCorrupt, match="invalid"):
+        _system_document(ssrf_stored)
+
+    inverted_stored = StoredSettings(
+        namespace="projects",
+        schema_version=4,
+        revision=1,
+        document={
+            "execution": {
+                "cache_similarity_threshold": 0.95,
+                "cache_fast_accept_threshold": 0.85,
+            }
+        },
+    )
+    with pytest.raises(SettingsCorrupt, match="invalid"):
+        _system_document(inverted_stored)
+
+
+@pytest.mark.parametrize(
+    ("system_scope", "project_scope", "expected_scope", "expected_provenance", "constrained"),
+    [
+        (CacheScope.PROJECT, None, "project", SettingsProvenance.SYSTEM_DEFAULT, False),
+        (
+            CacheScope.PROJECT,
+            CacheScope.PROJECT,
+            "project",
+            SettingsProvenance.PROJECT_OVERRIDE,
+            False,
+        ),
+        (
+            CacheScope.PROJECT,
+            CacheScope.PROJECT_PRIVATE_WRITE,
+            "project",
+            SettingsProvenance.SYSTEM_CONSTRAINED,
+            True,
+        ),
+        (
+            CacheScope.PROJECT,
+            CacheScope.ACCOUNT,
+            "project",
+            SettingsProvenance.SYSTEM_CONSTRAINED,
+            True,
+        ),
+        (
+            CacheScope.PROJECT_PRIVATE_WRITE,
+            None,
+            "project_private_write",
+            SettingsProvenance.SYSTEM_DEFAULT,
+            False,
+        ),
+        (
+            CacheScope.PROJECT_PRIVATE_WRITE,
+            CacheScope.PROJECT,
+            "project",
+            SettingsProvenance.PROJECT_OVERRIDE,
+            False,
+        ),
+        (
+            CacheScope.PROJECT_PRIVATE_WRITE,
+            CacheScope.PROJECT_PRIVATE_WRITE,
+            "project_private_write",
+            SettingsProvenance.PROJECT_OVERRIDE,
+            False,
+        ),
+        (
+            CacheScope.PROJECT_PRIVATE_WRITE,
+            CacheScope.ACCOUNT,
+            "project_private_write",
+            SettingsProvenance.SYSTEM_CONSTRAINED,
+            True,
+        ),
+        (CacheScope.ACCOUNT, None, "account", SettingsProvenance.SYSTEM_DEFAULT, False),
+        (
+            CacheScope.ACCOUNT,
+            CacheScope.PROJECT,
+            "project",
+            SettingsProvenance.PROJECT_OVERRIDE,
+            False,
+        ),
+        (
+            CacheScope.ACCOUNT,
+            CacheScope.PROJECT_PRIVATE_WRITE,
+            "project_private_write",
+            SettingsProvenance.PROJECT_OVERRIDE,
+            False,
+        ),
+        (
+            CacheScope.ACCOUNT,
+            CacheScope.ACCOUNT,
+            "account",
+            SettingsProvenance.PROJECT_OVERRIDE,
+            False,
+        ),
+    ],
+)
+def test_resolve_settings_enforces_cache_scope_narrowing_matrix(
+    system_scope: CacheScope,
+    project_scope: CacheScope | None,
+    expected_scope: str,
+    expected_provenance: SettingsProvenance,
+    constrained: bool,
+) -> None:
+    """resolve_settings records exact scope, provenance, safety limit, and constraint flag."""
+
+    res = resolve_settings(
+        system=SystemSettingsDocument(
+            revision=1, execution=SystemExecutionDefaults(cache_scope=system_scope)
+        ),
+        system_revision=1,
+        project=ProjectSettingsDocument(
+            revision=1, execution=ExecutionSettings(cache_scope=project_scope)
+        ),
+        project_revision=1,
+        project_id=uuid4(),
+    )
+    field = res.fields["execution.cache_scope"]
+    assert res.effective_settings["execution.cache_scope"] == expected_scope
+    assert field.provenance is expected_provenance
+    assert field.constraint_applied is constrained
+    assert field.system_safety_limit == system_scope.value
+
+
+def test_resolve_effective_cache_policy_and_from_stored_respect_kill_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Effective cache policy honors Settings.cache_enabled and partial overrides."""
+
+    system = SystemSettingsDocument(
+        revision=2,
+        execution=SystemExecutionDefaults(
+            cache_enabled=True,
+            cache_scope=CacheScope.PROJECT_PRIVATE_WRITE,
+            cache_similarity_threshold=0.92,
+            cache_fast_accept_threshold=0.96,
+        ),
+    )
+    project = ProjectSettingsDocument(
+        revision=1,
+        execution=ExecutionSettings(
+            cache_enabled=True,
+            cache_scope=CacheScope.ACCOUNT,
+            cache_fast_accept_threshold=0.88,
+        ),
+    )
+
+    killed = resolve_effective_cache_policy(
+        system=system,
+        project=project,
+        runtime_settings=Settings(cache_enabled=False),
+    )
+    assert killed.cache_enabled is False
+    assert killed.cache_scope is CacheScope.PROJECT_PRIVATE_WRITE
+    assert killed.cache_similarity_threshold == 0.92
+    assert killed.cache_fast_accept_threshold == 0.92
+
+    monkeypatch.setattr(
+        "polyweb.services.settings.get_settings",
+        lambda: Settings(cache_enabled=False),
+    )
+    from_stored_killed = project_cache_policy_from_stored(
+        StoredSettings(
+            namespace="projects",
+            schema_version=3,
+            revision=1,
+            document={"execution": {"cache_enabled": True}},
+        ),
+        StoredSettings(
+            namespace="projects",
+            schema_version=3,
+            revision=1,
+            document={"execution": {"cache_enabled": True, "cache_ttl_seconds": 120}},
+        ),
+    )
+    assert from_stored_killed.cache_enabled is False
+    assert from_stored_killed.cache_ttl_seconds == 120
+
+    monkeypatch.setattr(
+        "polyweb.services.settings.get_settings",
+        lambda: Settings(cache_enabled=True),
+    )
+    from_stored_enabled = project_cache_policy_from_stored(None, None)
+    assert from_stored_enabled.cache_enabled is True
+    assert from_stored_enabled.cache_scope is CacheScope.ACCOUNT

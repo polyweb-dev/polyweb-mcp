@@ -7,6 +7,15 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
+from polyweb.models.cache import (
+    CACHE_SCOPE_CONSTRAINT_ORDER,
+    CacheBackendKind,
+    CacheRetrievalMode,
+    CacheScope,
+    ClassifierBackendKind,
+    EmbeddingBackendKind,
+    RerankBackendKind,
+)
 from polyweb.models.contracts import FallbackPolicy
 from polyweb.models.projects import (
     TRACE_DETAIL_CONSTRAINT_ORDER,
@@ -24,11 +33,13 @@ from polyweb.models.settings import (
     SettingsCopyMode,
     SettingsCopyRequest,
     SettingsFieldPolicy,
+    SystemCacheDefaults,
     SystemExecutionDefaults,
     SystemSafetyLimits,
     SystemSettingsDocument,
     SystemSettingsPayload,
     SystemTraceDefaults,
+    resolve_cache_policy,
     resolve_trace_policy,
 )
 
@@ -39,7 +50,7 @@ def test_catalog_publishes_consistent_defaults_and_resolution_rules() -> None:
     field_ids = [spec.field_id for spec in SETTINGS_FIELD_CATALOG]
     assert len(field_ids) == len(set(field_ids))
     assert SETTINGS_NAMESPACE == "projects"
-    assert SETTINGS_SCHEMA_VERSION == 3
+    assert SETTINGS_SCHEMA_VERSION == 4
 
     system = SystemSettingsDocument(revision=0)
     policies = {spec.field_id: spec.policy for spec in SETTINGS_FIELD_CATALOG}
@@ -51,7 +62,37 @@ def test_catalog_publishes_consistent_defaults_and_resolution_rules() -> None:
         "system.max_timeout_seconds",
         "system.max_fanout_concurrency",
         "system.max_trace_retention_days",
+        "cache.backend",
+        "cache.qdrant_url",
+        "cache.qdrant_collection",
+        "cache.retrieval_mode",
+        "cache.embedding_backend",
+        "cache.embedding_base_url",
+        "cache.embedding_model",
+        "cache.embedding_dimensions",
+        "cache.rerank_backend",
+        "cache.rerank_base_url",
+        "cache.rerank_model",
+        "cache.classifier_backend",
+        "cache.classifier_base_url",
+        "cache.classifier_model",
+        "cache.lookup_timeout_ms",
+        "cache.max_cache_bytes",
+        "cache.max_entries",
+        "cache.cleanup_interval_seconds",
     }
+    for removed_field in (
+        "cache.qdrant_grpc_port",
+        "cache.qdrant_prefer_grpc",
+        "cache.qdrant_credential_id",
+        "cache.embedding_credential_id",
+        "cache.rerank_protocol",
+        "cache.rerank_credential_id",
+        "cache.classifier_credential_id",
+        "execution.fanout_rerank_enabled",
+        "execution.cache_ttl_semi_static_seconds",
+    ):
+        assert removed_field not in policies
     assert {
         field_id
         for field_id, policy in policies.items()
@@ -59,6 +100,7 @@ def test_catalog_publishes_consistent_defaults_and_resolution_rules() -> None:
     } == {
         "execution.default_timeout_seconds",
         "execution.max_fanout_concurrency",
+        "execution.cache_scope",
         "trace.detail",
         "trace.retention_days",
     }
@@ -344,3 +386,195 @@ def test_copy_request_rejects_repeated_fields() -> None:
     )
     assert request.mode is SettingsCopyMode.OVERRIDES_ONLY
     assert request.fields is None
+
+
+def test_cache_scope_catalog_spec_uses_constraint_order() -> None:
+    """execution.cache_scope publishes SYSTEM_CONSTRAINED policy and canonical order."""
+
+    by_id = {spec.field_id: spec for spec in SETTINGS_FIELD_CATALOG}
+    scope_spec = by_id["execution.cache_scope"]
+    assert scope_spec.policy is SettingsFieldPolicy.SYSTEM_CONSTRAINED
+    assert scope_spec.constraint_order == CACHE_SCOPE_CONSTRAINT_ORDER
+    assert scope_spec.default is CacheScope.ACCOUNT
+
+
+def test_system_execution_defaults_enforce_threshold_order() -> None:
+    """SystemExecutionDefaults rejects fast_accept < similarity via shared validator."""
+
+    valid_equal = SystemExecutionDefaults(
+        cache_similarity_threshold=0.90, cache_fast_accept_threshold=0.90
+    )
+    assert valid_equal.cache_similarity_threshold == 0.90
+    assert valid_equal.cache_fast_accept_threshold == 0.90
+
+    with pytest.raises(ValidationError, match="cache_fast_accept_threshold"):
+        SystemExecutionDefaults(cache_similarity_threshold=0.95, cache_fast_accept_threshold=0.88)
+    with pytest.raises(ValidationError, match="cache_fast_accept_threshold"):
+        SystemExecutionDefaults(cache_similarity_threshold=0.98)
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    ["qdrant_url", "embedding_base_url", "rerank_base_url", "classifier_base_url"],
+)
+@pytest.mark.parametrize(
+    "attack_url",
+    [
+        "https://user:pass@qdrant.example.com",
+        "http://metadata.google\u3002internal/computeMetadata/v1",
+        "http://169.254\u3002169.254/latest/meta-data",
+        "http://[64:ff9b::169.254.169.254]/",
+        "http://[64:ff9b:1::169.254.169.254]/",
+        "http://[2001:0000:4136:e378:8000:63bf:5601:5601]/",
+        "http://[fe80::1%eth0]:6333",
+        "http://[fe80::1%25eth0]:6333",
+        "http://127.0.0.1:6333\r\n",
+        "\nhttp://127.0.0.1:6333",
+        "http://127.0.0.1:6333\t",
+        "http://127.0.0.1:6333\u2028",
+        "http://127.0.0.1:6333\u2029",
+    ],
+)
+def test_system_cache_defaults_rejects_sec13_urls_before_stripping(
+    field_name: str, attack_url: str
+) -> None:
+    """SEC-13 URL vectors (including control chars) fail at the settings boundary."""
+
+    with pytest.raises(ValidationError):
+        SystemCacheDefaults.model_validate({field_name: attack_url})
+
+
+def test_system_cache_defaults_normalizes_valid_urls_and_enforces_bounds() -> None:
+    """Valid URLs normalize cleanly; blanks become None; invalid types and bounds fail."""
+
+    cfg = SystemCacheDefaults(
+        backend=CacheBackendKind.QDRANT,
+        qdrant_url="https://qdrant.local:6333/",
+        qdrant_collection="custom_cache-1.0",
+        retrieval_mode=CacheRetrievalMode.DENSE,
+        embedding_backend=EmbeddingBackendKind.TEI,
+        embedding_base_url="   ",
+        rerank_backend=RerankBackendKind.COHERE_V2,
+        rerank_base_url="",
+        classifier_backend=ClassifierBackendKind.SYSTEMONE_HTTP,
+        classifier_base_url="http://127.0.0.1:8085/",
+    )
+    assert cfg.qdrant_url == "https://qdrant.local:6333"
+    assert cfg.embedding_base_url is None
+    assert cfg.rerank_base_url is None
+    assert cfg.classifier_base_url == "http://127.0.0.1:8085"
+
+    with pytest.raises(ValidationError):
+        SystemCacheDefaults.model_validate({"qdrant_url": 12345})
+    with pytest.raises(ValidationError):
+        SystemCacheDefaults(qdrant_collection="../bad")
+    with pytest.raises(ValidationError):
+        SystemCacheDefaults(embedding_dimensions=32)
+    with pytest.raises(ValidationError):
+        SystemCacheDefaults(vault_revision=-1)
+
+
+@pytest.mark.parametrize(
+    ("system_scope", "project_scope", "expected_scope"),
+    [
+        (CacheScope.PROJECT, None, CacheScope.PROJECT),
+        (CacheScope.PROJECT, CacheScope.PROJECT, CacheScope.PROJECT),
+        (CacheScope.PROJECT, CacheScope.PROJECT_PRIVATE_WRITE, CacheScope.PROJECT),
+        (CacheScope.PROJECT, CacheScope.ACCOUNT, CacheScope.PROJECT),
+        (CacheScope.PROJECT_PRIVATE_WRITE, None, CacheScope.PROJECT_PRIVATE_WRITE),
+        (CacheScope.PROJECT_PRIVATE_WRITE, CacheScope.PROJECT, CacheScope.PROJECT),
+        (
+            CacheScope.PROJECT_PRIVATE_WRITE,
+            CacheScope.PROJECT_PRIVATE_WRITE,
+            CacheScope.PROJECT_PRIVATE_WRITE,
+        ),
+        (CacheScope.PROJECT_PRIVATE_WRITE, CacheScope.ACCOUNT, CacheScope.PROJECT_PRIVATE_WRITE),
+        (CacheScope.ACCOUNT, None, CacheScope.ACCOUNT),
+        (CacheScope.ACCOUNT, CacheScope.PROJECT, CacheScope.PROJECT),
+        (CacheScope.ACCOUNT, CacheScope.PROJECT_PRIVATE_WRITE, CacheScope.PROJECT_PRIVATE_WRITE),
+        (CacheScope.ACCOUNT, CacheScope.ACCOUNT, CacheScope.ACCOUNT),
+    ],
+)
+def test_resolve_cache_policy_enforces_full_scope_narrowing_matrix(
+    system_scope: CacheScope,
+    project_scope: CacheScope | None,
+    expected_scope: CacheScope,
+) -> None:
+    """Projects may narrow cache_scope below system ceiling, never widen it."""
+
+    policy = resolve_cache_policy(
+        system=SystemSettingsDocument(
+            revision=1, execution=SystemExecutionDefaults(cache_scope=system_scope)
+        ),
+        project=ProjectSettingsDocument(execution=ExecutionSettings(cache_scope=project_scope)),
+    )
+    assert policy.cache_scope is expected_scope
+
+
+def test_resolve_cache_policy_clamps_inverted_partial_threshold_overrides() -> None:
+    """Partial project threshold overrides cannot invert similarity > fast_accept."""
+
+    # System similarity=0.92, project only lowers fast_accept=0.88 -> clamps fast_accept up to 0.92.
+    low_fast = resolve_cache_policy(
+        system=SystemSettingsDocument(
+            revision=1,
+            execution=SystemExecutionDefaults(
+                cache_similarity_threshold=0.92, cache_fast_accept_threshold=0.96
+            ),
+        ),
+        project=ProjectSettingsDocument(
+            execution=ExecutionSettings(cache_fast_accept_threshold=0.88)
+        ),
+    )
+    assert low_fast.cache_similarity_threshold == 0.92
+    assert low_fast.cache_fast_accept_threshold == 0.92
+
+    # System fast_accept=0.90, project only raises similarity=0.95 -> clamps fast_accept up to 0.95.
+    high_sim = resolve_cache_policy(
+        system=SystemSettingsDocument(
+            revision=1,
+            execution=SystemExecutionDefaults(
+                cache_similarity_threshold=0.86, cache_fast_accept_threshold=0.90
+            ),
+        ),
+        project=ProjectSettingsDocument(
+            execution=ExecutionSettings(cache_similarity_threshold=0.95)
+        ),
+    )
+    assert high_sim.cache_similarity_threshold == 0.95
+    assert high_sim.cache_fast_accept_threshold == 0.95
+
+
+def test_resolve_cache_policy_honors_runtime_kill_switch_and_system_cache_fields() -> None:
+    """Kill switch disables caching; false/zero and system cache fields propagate."""
+
+    system = SystemSettingsDocument(
+        revision=2,
+        execution=SystemExecutionDefaults(cache_enabled=True, cache_ttl_seconds=600),
+        cache=SystemCacheDefaults(
+            backend=CacheBackendKind.QDRANT,
+            qdrant_url="https://qdrant.local:6333/",
+            vault_revision=3,
+            lookup_timeout_ms=250,
+        ),
+    )
+    project = ProjectSettingsDocument(
+        execution=ExecutionSettings(
+            cache_enabled=True,
+            cache_ttl_seconds=0,
+            fetch_cache_ttl_seconds=0,
+            cache_semantic_enabled=True,
+        )
+    )
+
+    killed = resolve_cache_policy(system=system, project=project, runtime_cache_enabled=False)
+    assert killed.cache_enabled is False
+    assert killed.vault_revision == 3
+    assert killed.qdrant_url == "https://qdrant.local:6333"
+    assert killed.lookup_timeout_ms == 250
+
+    enabled = resolve_cache_policy(system=system, project=project, runtime_cache_enabled=True)
+    assert enabled.cache_enabled is True
+    assert enabled.cache_ttl_seconds == 0
+    assert enabled.fetch_cache_ttl_seconds == 0
+    assert enabled.cache_semantic_enabled is True
