@@ -376,7 +376,7 @@ class CacheService:
         )
         cacheable = decision.allow_write and is_cacheable_search_response(raw_response)
         if cacheable:
-            await self._write_search_entry(
+            return await self._write_search_entry(
                 request=request,
                 response=raw_response,
                 policy=policy,
@@ -388,7 +388,7 @@ class CacheService:
                 attribution=attribution,
                 now=now,
             )
-        return cacheable
+        return False
 
     async def _lookup_search(
         self,
@@ -1037,7 +1037,7 @@ class CacheService:
         account_id: UUID,
         attribution: ExecutionAttribution,
         now: datetime,
-    ) -> None:
+    ) -> bool:
         pub_dates = tuple(r.published_at for r in response.results if r.published_at is not None)
         domains = tuple(
             (urlsplit(str(r.url)).hostname or "").removeprefix("www.") for r in response.results
@@ -1052,7 +1052,7 @@ class CacheService:
         )
         ttl_s = refined.recommended_ttl_seconds
         if ttl_s <= 0:
-            return
+            return False
         clean_payload = response.model_copy(update={"cache": None}).model_dump_json()
         entry = ExactCacheEntry(
             cache_key=write_key,
@@ -1078,10 +1078,10 @@ class CacheService:
         )
         try:
             async with asyncio.timeout(0.05):
-                await self._store.put_exact(entry)
+                await self._store.put_exact(entry, replace=not decision.allow_read)
         except Exception:
             logger.warning("L1 search cache write-through failed; continuing", exc_info=True)
-            return
+            return False
 
         if self._semantic is not None and refined.category is not CacheVolatilityTier.REALTIME:
             semantic = self._semantic
@@ -1093,6 +1093,7 @@ class CacheService:
                     logger.warning("L2 semantic indexing failed; ignoring", exc_info=True)
 
             self._spawn(_index())
+        return True
 
     async def _write_fetch_entry(
         self,

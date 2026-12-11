@@ -472,5 +472,67 @@ async def test_sqlite_cache_preserves_pinned_and_hit_count_chunks_purge_and_scop
         )
         assert purged_cnt >= 1100
         assert len(purged_keys) == purged_cnt
+
+        # 5) put_exact smaller-limit write preserves existing unexpired larger-limit payload AND
+        #    metadata (created_at/expires_at/provider/category); replace=True replaces both while
+        #    preserving pinned & hit_count.
+        base_entry = _make_exact(
+            key="limit-guard-key",
+            scope=scope_a,
+            project_id=proj_a,
+            account_id=acct,
+            query="limit guard query",
+            now=now,
+            ttl_seconds=600,
+        ).model_copy(
+            update={
+                "cached_limit": 10,
+                "payload_json": '{"results": 10}',
+                "provider": "tavily",
+                "category": CacheVolatilityTier.EVERGREEN,
+                "pinned": True,
+                "hit_count": 7,
+            }
+        )
+        await store.put_exact(base_entry)
+        smaller_later = base_entry.model_copy(
+            update={
+                "cached_limit": 5,
+                "payload_json": '{"results": 5}',
+                "provider": "brave",
+                "category": CacheVolatilityTier.DYNAMIC,
+                "created_at": now + timedelta(seconds=120),
+                "expires_at": now + timedelta(seconds=1200),
+                "pinned": False,
+                "hit_count": 0,
+            }
+        )
+        await store.put_exact(smaller_later, replace=False)
+        kept = await store.get_exact_by_key(
+            cache_key="limit-guard-key", now=now + timedelta(seconds=120)
+        )
+        assert kept is not None
+        assert kept.cached_limit == 10
+        assert kept.payload_json == '{"results": 10}'
+        assert kept.created_at == now
+        assert kept.expires_at == now + timedelta(seconds=600)
+        assert kept.provider == "tavily"
+        assert kept.category is CacheVolatilityTier.EVERGREEN
+        assert kept.pinned is True
+        assert kept.hit_count == 7
+
+        await store.put_exact(smaller_later, replace=True)
+        replaced = await store.get_exact_by_key(
+            cache_key="limit-guard-key", now=now + timedelta(seconds=120)
+        )
+        assert replaced is not None
+        assert replaced.cached_limit == 5
+        assert replaced.payload_json == '{"results": 5}'
+        assert replaced.created_at == now + timedelta(seconds=120)
+        assert replaced.expires_at == now + timedelta(seconds=1200)
+        assert replaced.provider == "brave"
+        assert replaced.category is CacheVolatilityTier.DYNAMIC
+        assert replaced.pinned is True
+        assert replaced.hit_count == 7
     finally:
         await store.aclose()

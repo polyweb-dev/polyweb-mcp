@@ -88,26 +88,17 @@ def test_query_normalization_and_context_hash_isolate_shape_routing_and_strip_by
     assert search_context_hash(req_b1, provider_key="exa") != search_context_hash(
         req_b2, provider_key="exa"
     )
-    # Bypass-only search options are stripped from context hash
-    req_exa_base = SearchRequest(
+    # Bypass-only search options strip cleanly and prune empty wrapper dicts so they
+    # hash identically to provider_options=None
+    req_none = SearchRequest(query="qdrant")
+    req_brave_bypass = SearchRequest(
         query="qdrant",
-        provider_options=SearchProviderOptions(exa=ExaSearchOptions(contents=ExaContentsOptions())),
+        provider_options=SearchProviderOptions(brave=BraveSearchOptions(no_cache=True)),
     )
     req_exa_bypass = SearchRequest(
         query="qdrant",
         provider_options=SearchProviderOptions(
             exa=ExaSearchOptions(contents=ExaContentsOptions(max_age_hours=0))
-        ),
-    )
-    assert search_context_hash(req_exa_base, provider_key="exa") == search_context_hash(
-        req_exa_bypass, provider_key="exa"
-    )
-    req_par_base = SearchRequest(
-        query="qdrant",
-        provider_options=SearchProviderOptions(
-            parallel=ParallelSearchOptions(
-                advanced_settings=ParallelSearchSettings(fetch_policy=ParallelFetchPolicy())
-            )
         ),
     )
     req_par_bypass = SearchRequest(
@@ -120,15 +111,45 @@ def test_query_normalization_and_context_hash_isolate_shape_routing_and_strip_by
             )
         ),
     )
-    assert search_context_hash(req_par_base, provider_key="parallel") == search_context_hash(
+    assert search_context_hash(req_none, provider_key="brave") == search_context_hash(
+        req_brave_bypass, provider_key="brave"
+    )
+    assert search_context_hash(req_none, provider_key="exa") == search_context_hash(
+        req_exa_bypass, provider_key="exa"
+    )
+    assert search_context_hash(req_none, provider_key="parallel") == search_context_hash(
         req_par_bypass, provider_key="parallel"
     )
-    # Fetch extraction profile hash isolates pinned binding_id
+    # Fetch extraction profile hash isolates pinned binding_id and strips Parallel/Keenable/
+    # Firecrawl bypass-only flags down to exact equality with provider_options=None
+    f_none = FetchRequest(url="https://example.com")
     f_b1 = FetchRequest(url="https://example.com", routing=RoutingPreference(binding_id=b1))
     f_b2 = FetchRequest(url="https://example.com", routing=RoutingPreference(binding_id=b2))
     assert fetch_extraction_profile_hash(f_b1, provider_key="exa") != fetch_extraction_profile_hash(
         f_b2, provider_key="exa"
     )
+    f_par_bypass = FetchRequest(
+        url="https://example.com",
+        provider_options=FetchProviderOptions(
+            parallel=ParallelFetchOptions(
+                advanced_settings=ParallelExtractSettings(
+                    fetch_policy=ParallelFetchPolicy(
+                        max_age_seconds=600, disable_cache_fallback=True
+                    )
+                )
+            )
+        ),
+    )
+    f_keen_bypass = FetchRequest(
+        url="https://example.com",
+        provider_options=FetchProviderOptions(keenable=KeenableFetchOptions(live=True)),
+    )
+    assert fetch_extraction_profile_hash(
+        f_none, provider_key="parallel"
+    ) == fetch_extraction_profile_hash(f_par_bypass, provider_key="parallel")
+    assert fetch_extraction_profile_hash(
+        f_none, provider_key="keenable"
+    ) == fetch_extraction_profile_hash(f_keen_bypass, provider_key="keenable")
 
 
 def test_embedding_fingerprint_isolates_model_and_dimensions() -> None:

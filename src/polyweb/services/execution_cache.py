@@ -26,7 +26,7 @@ from polyweb.models.contracts import (
     UsageOperation,
 )
 from polyweb.models.credentials import CredentialOperation
-from polyweb.models.execution_failures import ExecutionBindingMissing, ExecutionError
+from polyweb.models.execution_failures import ExecutionError
 from polyweb.models.observability import ExecutionAttribution
 from polyweb.models.projects import ProjectContext
 from polyweb.persistence.cache.factory import open_sqlite_cache_bundle
@@ -86,8 +86,6 @@ async def _candidate_is_usable(
         if leg is None:
             return False
         return bool(execution._leg_allows(leg, plan_request, operation))
-    except (ExecutionBindingMissing, ExecutionError):
-        return False
     finally:
         if leg is not None:
             leg.lease.release()
@@ -177,15 +175,18 @@ async def _verified_plan(
     if not eligible:
         return None, plan
 
-    provider_key = await _usable_provider_key(
-        execution,
-        eligible=eligible,
-        live=live,
-        project_cap=project_cap,
-        plan_request=plan_request,
-        operation=operation,
-        is_fanout=is_fanout,
-    )
+    try:
+        provider_key = await _usable_provider_key(
+            execution,
+            eligible=eligible,
+            live=live,
+            project_cap=project_cap,
+            plan_request=plan_request,
+            operation=operation,
+            is_fanout=is_fanout,
+        )
+    except ExecutionError:
+        return None, plan
     return provider_key, plan
 
 

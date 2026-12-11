@@ -181,7 +181,7 @@ def register_cache_routes(app: FastAPI) -> None:
 
         cache, repo = _cache_and_repo(request)
 
-        async def _load_policy(session: AsyncSession) -> EffectiveCachePolicy:
+        async def _load_policy(session: AsyncSession) -> tuple[EffectiveCachePolicy, UUID]:
             ctx = await require_project_permission(
                 session,
                 ScopedAuthorizationService(repo),
@@ -189,9 +189,10 @@ def register_cache_routes(app: FastAPI) -> None:
                 project_id,
                 PermissionAction.SETTINGS_READ,
             )
-            return await project_cache_policy_in_session(session, ctx)
+            policy = await project_cache_policy_in_session(session, ctx)
+            return policy, ctx.account_id
 
-        policy = await run_control_read(repo, _load_policy)
+        policy, account_id = await run_control_read(repo, _load_policy)
         await cache.flush_touches()
         fp = embedding_fingerprint(
             model_id=policy.embedding_model,
@@ -199,7 +200,7 @@ def register_cache_routes(app: FastAPI) -> None:
         )
         return await cache.bundle.store.get_metrics(
             project_id=project_id,
-            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            account_id=account_id,
             window_hours=window_hours,
             max_cache_bytes=policy.max_cache_bytes,
             max_entries=policy.max_entries,

@@ -121,11 +121,26 @@ def _match_pii(text: str) -> str | None:
     return None
 
 
+def _clean_matched_url(raw: str) -> str:
+    cleaned = raw.rstrip(".,;:!?)")
+    while cleaned.endswith("]") and cleaned.count("]") > cleaned.count("["):
+        cleaned = cleaned[:-1].rstrip(".,;:!?)")
+    return cleaned
+
+
+def _safe_url_hostname(url: str) -> str | None:
+    try:
+        return urlsplit(url).hostname
+    except ValueError:
+        return None
+
+
 def _match_private_url(text: str) -> str | None:
     if _INLINE_INTERNAL_HOST_RE.search(text):
         return "sensitive:internal_host"
     for url_match in _URL_RE.finditer(text):
-        if is_private_or_internal_host(urlsplit(url_match.group(0)).hostname):
+        cleaned = _clean_matched_url(url_match.group(0))
+        if is_private_or_internal_host(_safe_url_hostname(cleaned)):
             return "sensitive:private_host"
     return None
 
@@ -144,10 +159,16 @@ def detect_sensitive_text(text: str) -> str | None:
 def detect_sensitive_url(url: str) -> str | None:
     """Return a reason code if ``url`` targets a private/internal host or embeds credentials."""
 
-    parsed = urlsplit(url)
-    if parsed.username is not None or parsed.password is not None:
+    try:
+        parsed = urlsplit(url)
+        hostname = parsed.hostname
+        username = parsed.username
+        password = parsed.password
+    except ValueError:
+        return None
+    if username is not None or password is not None:
         return "sensitive:url_userinfo"
-    if is_private_or_internal_host(parsed.hostname):
+    if is_private_or_internal_host(hostname):
         return "sensitive:private_host"
     for part in (parsed.path, parsed.query, parsed.fragment):
         if not part:

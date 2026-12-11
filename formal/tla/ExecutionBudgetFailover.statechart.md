@@ -2,7 +2,7 @@
 
 - **Spec:** [`formal/tla/ExecutionBudgetFailover.tla`](ExecutionBudgetFailover.tla) ([`.cfg`](ExecutionBudgetFailover.cfg))
 - **Mutants:** [`formal/tla/ExecutionBudgetFailoverMutant.tla`](ExecutionBudgetFailoverMutant.tla) ([`.cfg`](ExecutionBudgetFailoverMutant.cfg)), [`formal/tla/ExecutionBudgetFailoverCancelMutant.tla`](ExecutionBudgetFailoverCancelMutant.tla) ([`.cfg`](ExecutionBudgetFailoverCancelMutant.cfg)), [`formal/tla/ExecutionBudgetFailoverCacheMutant.tla`](ExecutionBudgetFailoverCacheMutant.tla) ([`.cfg`](ExecutionBudgetFailoverCacheMutant.cfg))
-- **Sync commit:** `feat/caching-1-foundation`
+- **Sync commit:** `41b7a385` (PR #125)
 - **TLC result:** `PASS` — all 8 invariants (`TypeOK`, `PoolBudgetAtomicCap`, `NoLeakedSlotOnTerminal`, `FencedAuthorityExclusion`, `NoLeakedBudgetHold`, `NativeFundsCapRespected`, `NoLeakedCapacityOnCancel`, `NoCacheHitOnInactiveOrRevoked`) verified across **25,994 distinct states** (78,594 generated) in ~2.1s with zero violations (covering atomic `pre_dispatch_sync` fast path, fallback path, pre-admission cache live usability verification, and singleflight shutdown ordering); mutants **KILLED** (`ExecutionBudgetFailoverMutant` on `PoolBudgetAtomicCap` in 17 states; `ExecutionBudgetFailoverCancelMutant` on `NoLeakedCapacityOnCancel` in 20 states; `ExecutionBudgetFailoverCacheMutant` on `NoCacheHitOnInactiveOrRevoked` in 10 states).
 
 ## Covered Code
@@ -46,7 +46,7 @@ stateDiagram-v2
 
 | Invariant | Plain-English Promise | User Harm if Broken | Status |
 | :--- | :--- | :--- | :--- |
-| `PoolBudgetAtomicCap` | Concurrent `pool_budget.reserve_with_window` reservations never exceed `key_pools.budget_limit`. | Vault pool overspends an operator's hard dollar cap under concurrent traffic. | **PASS** (verified across 7,871 states; mutant killed in 17 states) |
+| `PoolBudgetAtomicCap` | Concurrent `pool_budget.reserve_with_window` reservations never exceed `key_pools.budget_limit`. | Vault pool overspends an operator's hard dollar cap under concurrent traffic. | **PASS** (verified across 25,994 states; mutant killed in 17 states) |
 | `NoLeakedSlotOnTerminal` | Every completed, failed, or cancelled request releases its `_PoolQueue` concurrency slot, and in-flight count never exceeds `MAX_CONCURRENCY`. | Slots leak after failures/cancellations until the pool silently deadlocks. | **PASS** |
 | `FencedAuthorityExclusion` | An execution authority whose lease was superseded by a newer `fencing_token` cannot record a new dispatch. | Split-brain authorities dispatch concurrently and violate shared pool fairness/caps. | **PASS** |
 | `NoLeakedBudgetHold` | No terminal request leaves an unrefunded/unsettled `_BudgetReservation` handle behind. | Pool budget silently leaks on aborted/fenced/cancelled attempts. | **PASS** |

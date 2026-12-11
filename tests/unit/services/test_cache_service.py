@@ -601,3 +601,65 @@ async def test_cache_service_leader_cancel_writes_l1_cross_project_isolated_and_
         assert metrics.total_lookups == 0
     finally:
         await svc.aclose()
+
+
+async def test_verified_plan_fails_closed_when_rank1_raises_execution_error() -> None:
+    from types import SimpleNamespace
+
+    from polyweb.models.execution_failures import ExecutionError
+    from polyweb.services.execution_cache import _verified_plan
+
+    rank1_id, rank2_id = uuid4(), uuid4()
+    resolved_ids: list[object] = []
+
+    class _FakeConfig:
+        def allows(self, _op: object) -> bool:
+            return True
+
+    cand1 = SimpleNamespace(
+        provider="brave",
+        binding=SimpleNamespace(id=rank1_id),
+        config=_FakeConfig(),
+        credential_generation=1,
+        prefetched_leg=None,
+    )
+    cand2 = SimpleNamespace(
+        provider="tavily",
+        binding=SimpleNamespace(id=rank2_id),
+        config=_FakeConfig(),
+        credential_generation=1,
+        prefetched_leg=None,
+    )
+    ctx = SimpleNamespace(project_id=uuid4(), account_id=uuid4())
+
+    class _FakeExecution:
+        def _can_fast_read_plan(self) -> bool:
+            return True
+
+        async def _ranked_candidates_fast(
+            self, _ctx: object, _req: object, _op: object, *, prefetch_all: bool = False
+        ) -> tuple[object, object, None, list[object]]:
+            del prefetch_all
+            return object(), ctx, None, [cand1, cand2]
+
+        async def _resolve_leg(
+            self, _live: object, binding: object, *_args: object, **_kwargs: object
+        ) -> object:
+            resolved_ids.append(getattr(binding, "id", None))
+            if getattr(binding, "id", None) == rank1_id:
+                raise ExecutionError("unreadable pool constraints")
+            return SimpleNamespace(lease=SimpleNamespace(release=lambda: None))
+
+        def _leg_allows(self, _leg: object, _req: object, _op: object) -> bool:
+            return True
+
+    key, _plan = await _verified_plan(
+        _FakeExecution(),
+        SearchRequest(query="fail closed test"),
+        UsageOperation.SEARCH,
+        ctx,  # type: ignore[arg-type]
+    )
+    assert key is None
+    assert resolved_ids == [rank1_id], (
+        "Must fail closed on rank-1 ExecutionError, not skip to rank-2"
+    )

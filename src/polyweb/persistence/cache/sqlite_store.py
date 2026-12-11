@@ -233,7 +233,7 @@ class SQLiteCacheStore:
 
         return await self._executor.read(_read)
 
-    async def put_exact(self, entry: ExactCacheEntry) -> None:
+    async def put_exact(self, entry: ExactCacheEntry, *, replace: bool = False) -> None:
         blob = compress_payload(entry.payload_json)
         pbytes = len(blob)
 
@@ -256,24 +256,9 @@ class SQLiteCacheStore:
                     normalized_query = excluded.normalized_query,
                     raw_query = excluded.raw_query,
                     context_hash = excluded.context_hash,
-                    cached_limit = CASE
-                        WHEN exact_search_cache.expires_at <= excluded.created_at
-                          OR excluded.cached_limit >= exact_search_cache.cached_limit
-                        THEN excluded.cached_limit
-                        ELSE exact_search_cache.cached_limit
-                    END,
-                    payload_blob = CASE
-                        WHEN exact_search_cache.expires_at <= excluded.created_at
-                          OR excluded.cached_limit >= exact_search_cache.cached_limit
-                        THEN excluded.payload_blob
-                        ELSE exact_search_cache.payload_blob
-                    END,
-                    payload_bytes = CASE
-                        WHEN exact_search_cache.expires_at <= excluded.created_at
-                          OR excluded.cached_limit >= exact_search_cache.cached_limit
-                        THEN excluded.payload_bytes
-                        ELSE exact_search_cache.payload_bytes
-                    END,
+                    cached_limit = excluded.cached_limit,
+                    payload_blob = excluded.payload_blob,
+                    payload_bytes = excluded.payload_bytes,
                     category = excluded.category,
                     sub_category = excluded.sub_category,
                     pinned = MAX(exact_search_cache.pinned, excluded.pinned),
@@ -284,6 +269,9 @@ class SQLiteCacheStore:
                     ),
                     hit_count = exact_search_cache.hit_count,
                     estimated_unit_cost_usd = excluded.estimated_unit_cost_usd
+                WHERE ? = 1
+                   OR exact_search_cache.expires_at <= excluded.created_at
+                   OR excluded.cached_limit >= exact_search_cache.cached_limit
                 """,
                 (
                     entry.cache_key,
@@ -306,6 +294,7 @@ class SQLiteCacheStore:
                     int(entry.last_accessed_at.timestamp()),
                     entry.hit_count,
                     str(entry.estimated_unit_cost_usd),
+                    1 if replace else 0,
                 ),
             )
             conn.execute("DELETE FROM exact_search_fts WHERE cache_key = ?", (entry.cache_key,))

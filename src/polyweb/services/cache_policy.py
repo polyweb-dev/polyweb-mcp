@@ -156,6 +156,18 @@ def resolve_scope_keys(
     return (acct_scope,), acct_scope
 
 
+def _prune_empty_dicts(value: Any) -> Any:
+    if not isinstance(value, dict):
+        return value
+    pruned: dict[str, Any] = {}
+    for key, item in value.items():
+        cleaned = _prune_empty_dicts(item)
+        if isinstance(cleaned, dict) and not cleaned:
+            continue
+        pruned[key] = cleaned
+    return pruned
+
+
 def _strip_bypass_only_search_opts(opts_dump: dict[str, Any]) -> dict[str, Any]:
     cleaned = dict(opts_dump)
     if isinstance(cleaned.get("brave"), dict):
@@ -179,7 +191,7 @@ def _strip_bypass_only_search_opts(opts_dump: dict[str, Any]) -> dict[str, Any]:
                 adv["fetch_policy"] = fp
             parallel["advanced_settings"] = adv
         cleaned["parallel"] = parallel
-    return cleaned
+    return _prune_empty_dicts(cleaned)
 
 
 def search_context_hash(
@@ -196,7 +208,9 @@ def search_context_hash(
 
     opts = (
         _strip_bypass_only_search_opts(
-            request.provider_options.model_dump(mode="json", exclude_none=True)
+            request.provider_options.model_dump(
+                mode="json", exclude_none=True, exclude_defaults=True
+            )
         )
         if request.provider_options is not None
         else {}
@@ -234,7 +248,7 @@ def fetch_extraction_profile_hash(request: FetchRequest, *, provider_key: str) -
     """Canonical hash of fetch extraction & routing options (excluding ``max_chars``/bypass)."""
 
     opts = (
-        request.provider_options.model_dump(mode="json", exclude_none=True)
+        request.provider_options.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
         if request.provider_options is not None
         else {}
     )
@@ -250,6 +264,18 @@ def fetch_extraction_profile_hash(request: FetchRequest, *, provider_key: str) -
             for key in drop_keys:
                 sub.pop(key, None)
             opts[section] = sub
+    if isinstance(opts.get("parallel"), dict):
+        parallel = dict(opts["parallel"])
+        if isinstance(parallel.get("advanced_settings"), dict):
+            adv = dict(parallel["advanced_settings"])
+            if isinstance(adv.get("fetch_policy"), dict):
+                fp = dict(adv["fetch_policy"])
+                fp.pop("max_age_seconds", None)
+                fp.pop("disable_cache_fallback", None)
+                adv["fetch_policy"] = fp
+            parallel["advanced_settings"] = adv
+        opts["parallel"] = parallel
+    opts = _prune_empty_dicts(opts)
     payload = {
         "provider_key": provider_key,
         "routing_mode": request.routing.mode.value,

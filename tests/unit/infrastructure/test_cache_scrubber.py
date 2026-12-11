@@ -98,3 +98,12 @@ def test_detect_sensitive_items_allows_public_emails_but_blocks_tokens_and_priva
     assert (
         detect_sensitive_items(["See wiki.corp.internal for details"]) == "sensitive:internal_host"
     )
+    # Bracketed / placeholder URLs must never raise ValueError (HTTP 500 regression)
+    assert detect_sensitive_items(["Reference [https://example.com] for docs."]) is None
+    assert detect_sensitive_items(["Template https://[your-host]:8080/api endpoint"]) is None
+    assert detect_sensitive_items(["Local [https://127.0.0.1] link"]) == "sensitive:private_host"
+    assert (
+        detect_sensitive_items(["IPv6 [http://[::1]:8080/status] check"])
+        == "sensitive:private_host"
+    )
+    assert detect_sensitive_url("https://[your-host]:8080/api") is None
