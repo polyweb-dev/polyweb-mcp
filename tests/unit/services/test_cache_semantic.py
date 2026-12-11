@@ -608,3 +608,106 @@ def test_fuse_dense_and_bm25_promotes_consensus_candidates() -> None:
     assert fused[0].from_dense and fused[0].from_bm25
     assert fused[0].dense_score == pytest.approx(0.90)
     assert fused[0].raw_query == "Beta"
+
+
+@pytest.mark.asyncio
+async def test_bm25_only_strict_tokens_and_uncacheable_reclassification_deletes_l1(
+    tmp_path: Path,
+) -> None:
+    from polyweb.models.cache import ClassificationResult
+
+    bundle = open_sqlite_cache_bundle(tmp_path / "bm25-strict.db")
+    now = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
+    scope = "account:1"
+
+    class _UncacheableClassifier:
+        async def classify(
+            self,
+            query: str,
+            *,
+            policy: EffectiveCachePolicy,
+            tight_recency: bool = False,
+            published_dates: Sequence[datetime] = (),
+            result_domains: Sequence[str] = (),
+        ) -> ClassificationResult:
+            del policy, tight_recency, published_dates, result_domains
+            if query == "ephemeral secret token":
+                return ClassificationResult(
+                    category=CacheVolatilityTier.REALTIME,
+                    sub_category="ephemeral",
+                    recommended_ttl_seconds=0,
+                    confidence=0.99,
+                    source=ClassifierBackendKind.SYSTEMONE_HTTP,
+                    reason="uncacheable",
+                    cacheable=False,
+                )
+            return ClassificationResult(
+                category=CacheVolatilityTier.EVERGREEN,
+                sub_category="reference",
+                recommended_ttl_seconds=3600,
+                confidence=0.95,
+                source=ClassifierBackendKind.SYSTEMONE_MOCK,
+                reason="ok",
+                cacheable=True,
+            )
+
+        async def probe(self) -> tuple[bool, str]:
+            return True, "ok"
+
+        async def aclose(self) -> None:
+            return None
+
+    engine = SemanticCacheEngine(bundle, classifier_override=_UncacheableClassifier())
+    bm25_policy = EffectiveCachePolicy(
+        cache_enabled=True,
+        cache_semantic_enabled=True,
+        retrieval_mode=CacheRetrievalMode.BM25,
+        classifier_backend=ClassifierBackendKind.SYSTEMONE_HTTP,
+        cache_rerank_verify=False,
+    )
+    decision = CachePolicyDecision(
+        allow_read=True,
+        allow_write=True,
+        allow_semantic=True,
+        read_scopes=(scope,),
+        write_scope=scope,
+    )
+    try:
+        for key, query in (
+            ("k-vit-c", "vitamin c benefits"),
+            ("k-who-eiffel", "who built the eiffel tower"),
+            ("k-tokyo", "東京 python"),
+            ("k-uncacheable", "ephemeral secret token"),
+        ):
+            entry = _exact_entry(key=key, scope=scope, query=query, now=now)
+            await bundle.store.put_exact(entry)
+            await engine.index_entry(
+                entry=entry, policy=bm25_policy, response=_sample_response(query)
+            )
+
+        # Single-letter tokens, interrogatives, and non-ASCII terms must NEVER collide in BM25!
+        for incoming in (
+            "vitamin d benefits",
+            "when was the eiffel tower built",
+            "大阪 python",
+        ):
+            hit, _ = await engine.lookup(
+                request=SearchRequest(query=incoming, limit=3),
+                policy=bm25_policy,
+                decision=decision,
+                context_hash="ctx-1",
+                now=now,
+            )
+            assert hit is None, f"unexpected BM25 collision for {incoming!r}"
+
+        # Uncacheable reclassification physically removes the L1 row from SQLite!
+        assert await bundle.store.get_exact_by_key(cache_key="k-uncacheable", now=now) is None
+        assert (
+            await bundle.store.exact_entry_matches_version(
+                cache_key="k-uncacheable", created_at_epoch=int(now.timestamp())
+            )
+            is False
+        )
+    finally:
+        await engine.aclose()
+        await bundle.aclose()

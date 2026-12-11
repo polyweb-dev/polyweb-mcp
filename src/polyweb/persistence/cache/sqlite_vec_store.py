@@ -61,12 +61,10 @@ def _prepare_unit_query(dense_vector: Sequence[float]) -> array.array[float] | N
 
 
 def _cosine_f32(query_unit: array.array[float], blob: bytes) -> float:
-    if not blob:
+    if not blob or len(blob) != len(query_unit) * query_unit.itemsize:
         return 0.0
     stored = array.array("f")
     stored.frombytes(blob)
-    if len(stored) != len(query_unit):
-        return 0.0
     dot = math.sumprod(query_unit, stored)
     if not math.isfinite(dot):
         return 0.0

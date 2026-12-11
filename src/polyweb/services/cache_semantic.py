@@ -78,7 +78,7 @@ _MAX_SECRET_CACHE: Final[int] = 64
 
 VAULT_SERVICES: Final[tuple[str, ...]] = ("qdrant", "embedding", "rerank", "classifier")
 
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_TOKEN_RE = re.compile(r"[^\W_]+")
 _STOPWORDS: Final[frozenset[str]] = frozenset(
     {
         "a",
@@ -98,7 +98,7 @@ _STOPWORDS: Final[frozenset[str]] = frozenset(
         "from",
         "has",
         "have",
-        "how",
+        "i",
         "in",
         "is",
         "it",
@@ -118,11 +118,7 @@ _STOPWORDS: Final[frozenset[str]] = frozenset(
         "we",
         "were",
         "what",
-        "when",
-        "where",
         "which",
-        "who",
-        "why",
         "will",
         "with",
         "would",
@@ -143,11 +139,7 @@ def vault_slot_name(service: str, vault_revision: int) -> str:
 def _content_tokens(text: str) -> frozenset[str]:
     """Return stopword-stripped content tokens for strict BM25-only equivalence."""
 
-    return frozenset(
-        tok
-        for tok in _TOKEN_RE.findall(text.lower())
-        if tok not in _STOPWORDS and (len(tok) >= 2 or tok.isdigit())
-    )
+    return frozenset(tok for tok in _TOKEN_RE.findall(text.lower()) if tok not in _STOPWORDS)
 
 
 @dataclass(frozen=True)
@@ -586,11 +578,13 @@ class SemanticCacheEngine(SemanticEngineHook):
             )
 
         if not result.cacheable or ttl_seconds <= 0:
-            category = CacheVolatilityTier.REALTIME
-            new_expires = entry.created_at
-        else:
-            new_expires = entry.created_at + timedelta(seconds=ttl_seconds)
+            deleted = await self._bundle.store.delete_exact_if_version(
+                cache_key=entry.cache_key,
+                expected_created_at=entry.created_at,
+            )
+            return CacheVolatilityTier.REALTIME, entry.created_at, deleted
 
+        new_expires = entry.created_at + timedelta(seconds=ttl_seconds)
         updated = await self._bundle.store.update_exact_classification(
             cache_key=entry.cache_key,
             category=category,

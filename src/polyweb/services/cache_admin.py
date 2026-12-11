@@ -507,7 +507,7 @@ async def classify_query_interactive(
         raise CacheClassifierError("SystemOne HTTP base URL is not configured")
     try:
         return await clf.classify(query, policy=policy)
-    except (httpx.HTTPError, ValueError) as exc:
+    except (httpx.HTTPError, ValueError, TypeError) as exc:
         raise CacheClassifierError(f"SystemOne HTTP classifier failed: {exc}") from exc
     finally:
         await clf.aclose()

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import math
+import threading
 from collections.abc import Sequence
 from typing import Any, Protocol, runtime_checkable
 
@@ -199,17 +200,21 @@ class FastEmbedAdapter:
     def __init__(self, *, model: str = DEFAULT_FASTEMBED_MODEL) -> None:
         self._model_name = model
         self._model: Any = None
+        self._load_lock = threading.Lock()
 
     def _load(self) -> Any:
-        if self._model is None:
-            try:
-                fastembed = importlib.import_module("fastembed")
-            except ImportError as exc:
-                raise RuntimeError(
-                    "fastembed is not installed; install with "
-                    "`uv pip install polyweb[semantic-cache]`"
-                ) from exc
-            self._model = fastembed.TextEmbedding(model_name=self._model_name)
+        if self._model is not None:
+            return self._model
+        with self._load_lock:
+            if self._model is None:
+                try:
+                    fastembed = importlib.import_module("fastembed")
+                except ImportError as exc:
+                    raise RuntimeError(
+                        "fastembed is not installed; install with "
+                        "`uv pip install polyweb[semantic-cache]`"
+                    ) from exc
+                self._model = fastembed.TextEmbedding(model_name=self._model_name)
         return self._model
 
     async def embed_one(self, text: str, *, dimensions: int | None = None) -> list[float]:
@@ -239,7 +244,8 @@ class FastEmbedAdapter:
             return False, None, f"FastEmbed probe failed: {type(exc).__name__}: {exc}"
 
     async def aclose(self) -> None:
-        self._model = None
+        with self._load_lock:
+            self._model = None
 
 
 def build_embedding_provider(

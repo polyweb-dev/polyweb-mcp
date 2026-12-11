@@ -23,6 +23,7 @@ CONSTANTS
     MaxRev      \* 2
 
 Urls == {"u1", "u2"}
+Modes == {"rotate", "clear", "noop_meta"}
 KeyOf(u) == IF u = "u1" THEN "k1" ELSE "k2"
 
 VARIABLES
@@ -33,11 +34,16 @@ VARIABLES
     actorPhase,                \* [Actors -> {"idle", "read", "done", "denied", "conflict"}]
     actorReadRev,              \* [Actors -> 0..MaxRev]
     actorTargetUrl,            \* [Actors -> {"u1", "u2"}]
+    actorMode,                 \* [Actors -> {"rotate", "clear", "noop_meta"}]
+    readerPhase,               \* {"idle", "loaded"}
+    readerUrl,                 \* {"u1", "u2"}
+    readerVaultRev,            \* 0..MaxRev
     endpointMismatchObserved,  \* BOOLEAN
     unauthorizedVaultWrite     \* BOOLEAN
 
 vars == <<settingsRev, settingsUrl, settingsVaultRev, vaultSlots,
-          actorPhase, actorReadRev, actorTargetUrl,
+          actorPhase, actorReadRev, actorTargetUrl, actorMode,
+          readerPhase, readerUrl, readerVaultRev,
           endpointMismatchObserved, unauthorizedVaultWrite>>
 
 TypeOK ==
@@ -48,6 +54,10 @@ TypeOK ==
     /\ actorPhase \in [Actors -> {"idle", "read", "done", "denied", "conflict"}]
     /\ actorReadRev \in [Actors -> 0..MaxRev]
     /\ actorTargetUrl \in [Actors -> Urls]
+    /\ actorMode \in [Actors -> Modes]
+    /\ readerPhase \in {"idle", "loaded"}
+    /\ readerUrl \in Urls
+    /\ readerVaultRev \in 0..MaxRev
     /\ endpointMismatchObserved \in BOOLEAN
     /\ unauthorizedVaultWrite \in BOOLEAN
 
@@ -59,52 +69,87 @@ Init ==
     /\ actorPhase = [a \in Actors |-> "idle"]
     /\ actorReadRev = [a \in Actors |-> 0]
     /\ actorTargetUrl = [a \in Actors |-> "u1"]
+    /\ actorMode = [a \in Actors |-> "rotate"]
+    /\ readerPhase = "idle"
+    /\ readerUrl = "u1"
+    /\ readerVaultRev = 0
     /\ endpointMismatchObserved = FALSE
     /\ unauthorizedVaultWrite = FALSE
 
 \* Actor reads current system settings document (SYSTEM_SETTINGS_READ allowed for all actors).
-ActorRead(a, targetUrl) ==
+ActorRead(a, targetUrl, mode) ==
     /\ actorPhase[a] = "idle"
     /\ targetUrl \in Urls
+    /\ mode \in Modes
     /\ actorReadRev' = [actorReadRev EXCEPT ![a] = settingsRev]
     /\ actorTargetUrl' = [actorTargetUrl EXCEPT ![a] = targetUrl]
+    /\ actorMode' = [actorMode EXCEPT ![a] = mode]
     /\ actorPhase' = [actorPhase EXCEPT ![a] = "read"]
     /\ UNCHANGED <<settingsRev, settingsUrl, settingsVaultRev, vaultSlots,
+                   readerPhase, readerUrl, readerVaultRev,
                    endpointMismatchObserved, unauthorizedVaultWrite>>
 
 \* Single atomic BEGIN IMMEDIATE transaction:
 \*   1) Check SYSTEM_SETTINGS_WRITE authz (readonly -> 403, zero mutations)
 \*   2) Check expected_revision == settingsRev (stale -> 409, zero mutations)
-\*   3) Bump settingsRev + settingsVaultRev, write new immutable vault slot
+\*   3) Apply one of:
+\*      - rotate: bump settingsRev + settingsVaultRev, set settingsUrl, write immutable slot
+\*      - clear (clear_*_api_key=TRUE): bump settingsRev + settingsVaultRev, leave new slot "none"
+\*      - noop_meta (non-secret edit): bump settingsRev only, keep settingsUrl & settingsVaultRev
 ActorCommitAtomic(a) ==
     /\ actorPhase[a] = "read"
     /\ IF a = "readonly"
        THEN /\ actorPhase' = [actorPhase EXCEPT ![a] = "denied"]
             /\ UNCHANGED <<settingsRev, settingsUrl, settingsVaultRev, vaultSlots,
-                           actorReadRev, actorTargetUrl,
+                           actorReadRev, actorTargetUrl, actorMode,
+                           readerPhase, readerUrl, readerVaultRev,
                            endpointMismatchObserved, unauthorizedVaultWrite>>
        ELSE IF actorReadRev[a] # settingsRev \/ settingsRev = MaxRev
             THEN /\ actorPhase' = [actorPhase EXCEPT ![a] = "conflict"]
                  /\ UNCHANGED <<settingsRev, settingsUrl, settingsVaultRev, vaultSlots,
-                                actorReadRev, actorTargetUrl,
+                                actorReadRev, actorTargetUrl, actorMode,
+                                readerPhase, readerUrl, readerVaultRev,
                                 endpointMismatchObserved, unauthorizedVaultWrite>>
             ELSE LET nextRev == settingsRev + 1
                      nextVRev == settingsVaultRev + 1
-                     u == actorTargetUrl[a] IN
+                     u == actorTargetUrl[a]
+                     m == actorMode[a] IN
                  /\ settingsRev' = nextRev
-                 /\ settingsVaultRev' = nextVRev
-                 /\ settingsUrl' = u
-                 /\ vaultSlots' = [vaultSlots EXCEPT ![nextVRev] = KeyOf(u)]
+                 /\ IF m = "rotate"
+                    THEN /\ settingsVaultRev' = nextVRev
+                         /\ settingsUrl' = u
+                         /\ vaultSlots' = [vaultSlots EXCEPT ![nextVRev] = KeyOf(u)]
+                    ELSE IF m = "clear"
+                         THEN /\ settingsVaultRev' = nextVRev
+                              /\ settingsUrl' = u
+                              /\ vaultSlots' = [vaultSlots EXCEPT ![nextVRev] = "none"]
+                         ELSE /\ UNCHANGED <<settingsVaultRev, settingsUrl, vaultSlots>>
                  /\ actorPhase' = [actorPhase EXCEPT ![a] = "done"]
-                 /\ UNCHANGED <<actorReadRev, actorTargetUrl,
+                 /\ UNCHANGED <<actorReadRev, actorTargetUrl, actorMode,
+                                readerPhase, readerUrl, readerVaultRev,
                                 endpointMismatchObserved, unauthorizedVaultWrite>>
 
-\* Runtime reader loads (settingsUrl, settingsVaultRev) and fetches immutable slot.
-ReaderLookup ==
-    LET key == vaultSlots[settingsVaultRev] IN
-    /\ endpointMismatchObserved' = (endpointMismatchObserved \/ key # KeyOf(settingsUrl))
+\* Split runtime reader step 1: read (settingsUrl, settingsVaultRev) snapshot.
+\* Admins may concurrently rotate or clear secrets before ReaderFetchSlot runs!
+ReaderReadSettings ==
+    /\ readerPhase = "idle"
+    /\ readerPhase' = "loaded"
+    /\ readerUrl' = settingsUrl
+    /\ readerVaultRev' = settingsVaultRev
     /\ UNCHANGED <<settingsRev, settingsUrl, settingsVaultRev, vaultSlots,
-                   actorPhase, actorReadRev, actorTargetUrl, unauthorizedVaultWrite>>
+                   actorPhase, actorReadRev, actorTargetUrl, actorMode,
+                   endpointMismatchObserved, unauthorizedVaultWrite>>
+
+\* Split runtime reader step 2: fetch immutable revision-scoped slot captured earlier.
+ReaderFetchSlot ==
+    /\ readerPhase = "loaded"
+    /\ LET key == vaultSlots[readerVaultRev] IN
+       endpointMismatchObserved' =
+           (endpointMismatchObserved \/ (key # "none" /\ key # KeyOf(readerUrl)))
+    /\ readerPhase' = "idle"
+    /\ UNCHANGED <<settingsRev, settingsUrl, settingsVaultRev, vaultSlots,
+                   actorPhase, actorReadRev, actorTargetUrl, actorMode,
+                   readerUrl, readerVaultRev, unauthorizedVaultWrite>>
 
 \* Connection probe with arbitrary URL: only sends stored key when origin matches saved settingsUrl.
 ProbeEndpoint(probeUrl) ==
@@ -113,16 +158,19 @@ ProbeEndpoint(probeUrl) ==
        endpointMismatchObserved' =
            (endpointMismatchObserved \/ (sentKey # "none" /\ sentKey # KeyOf(probeUrl)))
     /\ UNCHANGED <<settingsRev, settingsUrl, settingsVaultRev, vaultSlots,
-                   actorPhase, actorReadRev, actorTargetUrl, unauthorizedVaultWrite>>
+                   actorPhase, actorReadRev, actorTargetUrl, actorMode,
+                   readerPhase, readerUrl, readerVaultRev, unauthorizedVaultWrite>>
 
 Done ==
     /\ \A a \in Actors : actorPhase[a] \in {"done", "denied", "conflict"}
+    /\ readerPhase = "idle"
     /\ UNCHANGED vars
 
 Next ==
-    \/ \E a \in Actors, u \in Urls : ActorRead(a, u)
+    \/ \E a \in Actors, u \in Urls, m \in Modes : ActorRead(a, u, m)
     \/ \E a \in Actors : ActorCommitAtomic(a)
-    \/ ReaderLookup
+    \/ ReaderReadSettings
+    \/ ReaderFetchSlot
     \/ \E u \in Urls : ProbeEndpoint(u)
     \/ Done
 
@@ -132,10 +180,10 @@ Spec == Init /\ [][Next]_vars
 \* Invariants
 \* ---------------------------------------------------------------------------
 
-\* INV-1: Active settingsVaultRev always resolves to the key matching settingsUrl
+\* INV-1: Active settingsVaultRev always resolves to the key matching settingsUrl (or "none" after clear)
 \* and is never tombstoned or desynced by a 409 CAS conflict.
 NoVaultDesyncOnCASConflict ==
-    /\ vaultSlots[settingsVaultRev] = KeyOf(settingsUrl)
+    /\ vaultSlots[settingsVaultRev] \in {KeyOf(settingsUrl), "none"}
     /\ vaultSlots[settingsVaultRev] # "tombstone"
 
 \* INV-2: Read-only actor never mutates any vault slot.

@@ -30,6 +30,7 @@ from polyweb.models.cache import (
     EffectiveCachePolicy,
     EmbeddingBackendKind,
     RerankBackendKind,
+    validate_cache_endpoint_url,
 )
 
 
@@ -271,3 +272,56 @@ async def test_systemone_mock_and_http_classifiers_clamping_and_fail_closed() ->
         build_query_classifier(backend=ClassifierBackendKind.SYSTEMONE_MOCK),
         SystemOneMockClassifier,
     )
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://2852039166/latest/meta-data",
+        "http://0xa9fea9fe/latest/meta-data",
+        "http://169.254.43518/latest/meta-data",
+        "http://[::ffff:169.254.169.254]/latest/meta-data",
+        "http://0/status",
+        "http://qdrant:99999",
+        "http://qdrant:6333?token=abc",
+        "http://qdrant:6333#section",
+    ],
+)
+def test_validate_cache_endpoint_url_rejects_alternate_ipv4_ssrf_port_query_and_fragment(
+    bad_url: str,
+) -> None:
+    with pytest.raises(ValueError):
+        validate_cache_endpoint_url(bad_url)
+
+
+def test_validate_cache_endpoint_url_allows_valid_local_and_remote_endpoints() -> None:
+    assert validate_cache_endpoint_url("http://127.0.0.1:6333") == "http://127.0.0.1:6333"
+    assert validate_cache_endpoint_url("http://[::1]:8081") == "http://[::1]:8081"
+    assert validate_cache_endpoint_url("http://qdrant:6333") == "http://qdrant:6333"
+    assert validate_cache_endpoint_url("https://api.openai.com/v1") == "https://api.openai.com/v1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw_body",
+    [
+        b"[]",
+        b"null",
+        b'{"category": "evergreen", "confidence": null}',
+        b'{"category": "evergreen", "confidence": true}',
+        b'{"category": "evergreen", "confidence": NaN}',
+        b'{"category": "evergreen", "recommended_ttl_seconds": true}',
+        b'{"category": "evergreen", "recommended_ttl_seconds": Infinity}',
+        b'{"category": "evergreen", "recommended_ttl_seconds": "bad"}',
+    ],
+)
+async def test_systemone_http_classifier_rejects_malformed_json_with_value_error(
+    raw_body: bytes,
+) -> None:
+    def handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=raw_body, headers={"Content-Type": "application/json"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        clf = SystemOneHttpClassifier(base_url="http://systemone.local", client=client)
+        with pytest.raises(ValueError):
+            await clf.classify("test query", policy=EffectiveCachePolicy())

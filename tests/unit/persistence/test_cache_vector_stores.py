@@ -20,7 +20,7 @@ from polyweb.models.cache import (
 )
 from polyweb.persistence.cache.factory import open_sqlite_cache_bundle
 from polyweb.persistence.cache.qdrant_store import QdrantSemanticStore, qdrant_point_id
-from polyweb.persistence.cache.sqlite_vec_store import encode_normalized_f32
+from polyweb.persistence.cache.sqlite_vec_store import _cosine_f32, encode_normalized_f32
 
 
 def _unit_vec(a: float, b: float, c: float = 0.0, d: float = 0.0) -> list[float]:
@@ -196,6 +196,13 @@ async def test_sqlite_vector_store_f32_sumprod_isolation_version_guard_and_nan(
         bulk_keys = ["k1"] + [f"nonexistent-{i}" for i in range(450)]
         removed = await vec_store.delete_by_keys(bulk_keys)
         assert removed == 1
+
+        # Corrupt/truncated blob length returns 0.0 instead of raising ValueError in array.frombytes
+        import array
+
+        query_unit = array.array("f", _unit_vec(1.0, 0.0))
+        assert _cosine_f32(query_unit, b"\x00\x01\x02") == 0.0
+        assert _cosine_f32(query_unit, b"") == 0.0
     finally:
         await bundle.aclose()
 

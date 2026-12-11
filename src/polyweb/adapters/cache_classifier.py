@@ -270,6 +270,25 @@ class SystemOneMockClassifier:
         return None
 
 
+def _parse_classifier_ttl(raw_ttl: object, *, tier_cap: int) -> int:
+    if raw_ttl is None:
+        return tier_cap
+    if isinstance(raw_ttl, bool) or not isinstance(raw_ttl, (int, float)):
+        raise ValueError("SystemOne HTTP recommended_ttl_seconds must be a finite number")
+    if not math.isfinite(raw_ttl):
+        raise ValueError("SystemOne HTTP recommended_ttl_seconds must be finite")
+    return min(max(0, int(raw_ttl)), tier_cap)
+
+
+def _parse_classifier_confidence(raw_conf: object) -> float:
+    if isinstance(raw_conf, bool) or not isinstance(raw_conf, (int, float)):
+        raise ValueError("SystemOne HTTP confidence must be a finite number")
+    val = float(raw_conf)
+    if not math.isfinite(val):
+        raise ValueError("SystemOne HTTP confidence must be finite")
+    return min(1.0, max(0.0, val))
+
+
 class SystemOneHttpClassifier:
     """External HTTP SystemOne endpoint client with strict policy clamping."""
 
@@ -323,6 +342,8 @@ class SystemOneHttpClassifier:
         resp = await self._client.post(self._endpoint(), json=payload, headers=self._headers())
         resp.raise_for_status()
         body = resp.json()
+        if not isinstance(body, dict):
+            raise ValueError("SystemOne HTTP response must be a JSON object")
         raw_cat = str(body.get("category", "")).strip().lower()
         # Fail closed to DYNAMIC on unknown categories instead of long semi-static TTLs.
         tier = (
@@ -332,17 +353,15 @@ class SystemOneHttpClassifier:
         )
         cacheable = bool(body.get("cacheable", True))
         tier_cap = _ttl_for_tier(tier, policy)
-        raw_ttl = body.get("recommended_ttl_seconds")
-        ttl = min(max(0, int(raw_ttl)), tier_cap) if isinstance(raw_ttl, (int, float)) else tier_cap
+        ttl = _parse_classifier_ttl(body.get("recommended_ttl_seconds"), tier_cap=tier_cap)
         if not cacheable:
             ttl = 0
-        raw_conf = float(body.get("confidence", 0.85))
-        conf = raw_conf if math.isfinite(raw_conf) else 0.0
+        conf = _parse_classifier_confidence(body.get("confidence", 0.85))
         return ClassificationResult(
             category=tier,
             sub_category=str(body.get("sub_category", "systemone")),
             recommended_ttl_seconds=ttl,
-            confidence=min(1.0, max(0.0, conf)),
+            confidence=conf,
             source=ClassifierBackendKind.SYSTEMONE_HTTP,
             reason=str(body.get("reason", "Classified by SystemOne HTTP endpoint")),
             cacheable=cacheable and ttl > 0,
