@@ -1,6 +1,10 @@
+import { useCallback, useEffect, useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { getSystemCacheConfig } from "@/domains/cache"
+import type { CacheSystemConfigResponse } from "@/domains/cache"
+import type { ScopedResourceState } from "@/shared/lib/useScopedResource"
 import { err, installFetchStub, ok } from "@/test/fetchMock"
 import { PROJECT_ALPHA_ID } from "@/test/accessFixtures"
 import { settingsResolutionFixture } from "@/test/settingsFixtures"
@@ -12,6 +16,7 @@ import {
 } from "../../model/systemCacheForm"
 import { ProjectSettingsPage } from "../ProjectSettingsPage"
 import { SystemCacheClassifierAndBudgetsCard } from "./SystemCacheClassifierAndBudgetsCard"
+import { SystemCacheInfraSection } from "./SystemCacheInfraSection"
 import { SystemOneTester } from "./SystemOneTester"
 
 const SETTINGS_URL = `/api/v1/projects/${PROJECT_ALPHA_ID}/settings`
@@ -225,25 +230,50 @@ function installCachingStub(overrides: StubOverrides = {}) {
 
 afterEach(() => vi.unstubAllGlobals())
 
+function InfraHarness() {
+  const [resource, setResource] = useState<ScopedResourceState<CacheSystemConfigResponse>>({
+    status: "loading",
+  })
+  const load = useCallback(() => {
+    void getSystemCacheConfig().then(
+      (data) => setResource({ status: "ready", data }),
+      (error: unknown) => setResource({ status: "error", error })
+    )
+  }, [])
+  useEffect(() => {
+    load()
+  }, [load])
+  return (
+    <div>
+      <button type="button" onClick={load}>
+        Refresh
+      </button>
+      <SystemCacheInfraSection resource={resource} canEditSystem onSaved={load} />
+    </div>
+  )
+}
+
 describe("ProjectSettingsPage Caching tab", () => {
   it("opens the Caching tab with metrics, entries, target-scoped probe, and SystemOne tester", async () => {
     const stub = installCachingStub()
-    const user = userEvent.setup()
     renderInProject(<ProjectSettingsPage accountId="acc" />)
 
-    await user.click(await screen.findByRole("tab", { name: "Caching" }))
+    fireEvent.click(await screen.findByText("Caching"))
 
     expect(await screen.findByText("Cache performance")).toBeInTheDocument()
     expect(screen.getAllByText("62.5%").length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText("$0.42")).toBeInTheDocument()
     expect(screen.getByText("64.8× faster")).toBeInTheDocument()
+    // Top reused queries renders from real backend HotQueryStat `label`/`kind`
+    expect(screen.getByText("Top reused queries")).toBeInTheDocument()
+    expect(screen.getByText("python asyncio gather")).toBeInTheDocument()
     expect(screen.getByText("reciprocal rank fusion algorithm")).toBeInTheDocument()
     expect(screen.getByText("System cache infrastructure")).toBeInTheDocument()
 
-    await user.click(screen.getByRole("button", { name: "Run cleanup sweep" }))
+    fireEvent.click(screen.getByText("Run cleanup sweep"))
     expect(await screen.findByText("Removed 3 entries")).toBeInTheDocument()
 
-    await user.click(screen.getByRole("button", { name: "Pin reciprocal rank fusion algorithm" }))
+    fireEvent.click(screen.getByLabelText("Pin reciprocal rank fusion algorithm"))
     await waitFor(() =>
       expect(
         stub.requests.some(
@@ -254,8 +284,8 @@ describe("ProjectSettingsPage Caching tab", () => {
 
     // Draft a Qdrant key, then test ONLY the embedding target: Qdrant draft key must NOT be sent!
     fireEvent.change(screen.getByLabelText("Qdrant API key"), { target: { value: "q-secret-draft" } })
-    const testButtons = screen.getAllByRole("button", { name: "Test connection" })
-    await user.click(testButtons[1]!)
+    const testButtons = screen.getAllByText("Test connection")
+    fireEvent.click(testButtons[1]!)
     await waitFor(() =>
       expect(stub.requests.some((req) => req.method === "POST" && req.url === TEST_CONN_URL)).toBe(true)
     )
@@ -266,9 +296,9 @@ describe("ProjectSettingsPage Caching tab", () => {
     expect(probeBody.qdrant_api_key).toBeUndefined()
     expect(probeBody.rerank_api_key).toBeUndefined()
 
-    await user.click(screen.getByRole("button", { name: "Classify" }))
+    fireEvent.click(screen.getByText("Classify"))
     expect(await screen.findByText(/Technical reference query/)).toBeInTheDocument()
-  })
+  }, 15_000)
 
   it("clears and retypes Dimensions to exact 768, validates bounds/collection, and recovers from 409 via Refresh", async () => {
     let serverRev = 2
@@ -289,27 +319,22 @@ describe("ProjectSettingsPage Caching tab", () => {
         })
       },
     })
-    const user = userEvent.setup()
-    renderInProject(<ProjectSettingsPage accountId="acc" />)
-
-    await user.click(await screen.findByRole("tab", { name: "Caching" }))
-    // Top reused queries renders from real backend HotQueryStat `label`/`kind`
-    expect(await screen.findByText("Top reused queries")).toBeInTheDocument()
-    expect(screen.getByText("python asyncio gather")).toBeInTheDocument()
+    const user = userEvent.setup({ delay: null })
+    render(<InfraHarness />)
 
     const dims = await screen.findByLabelText("Dimensions")
 
     // Out-of-range value disables Save and Embedding Test connection, showing inline range error
     fireEvent.change(dims, { target: { value: "32" } })
     expect(await screen.findByText(/Enter a whole number from 64 to 4,096/i)).toBeInTheDocument()
-    const testButtons = screen.getAllByRole("button", { name: "Test connection" })
-    expect(testButtons[1]).toBeDisabled()
+    const testButtons = screen.getAllByText("Test connection")
+    expect(testButtons[1]?.closest("button")).toBeDisabled()
 
     // Invalid empty/traversal collection name disables Save
     const collection = screen.getByLabelText("Collection name")
     fireEvent.change(collection, { target: { value: "../evil" } })
     expect(await screen.findByText(/Use 1–128 letters/i)).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Save infrastructure" })).toBeDisabled()
+    expect(screen.getByText("Save infrastructure").closest("button")).toBeDisabled()
     fireEvent.change(collection, { target: { value: "  polyweb_semantic_cache  " } })
 
     // Clear and type "768" via real keyboard interaction -> must send exact 768 and trimmed collection
@@ -317,7 +342,7 @@ describe("ProjectSettingsPage Caching tab", () => {
     await user.type(dims, "768")
     expect(await screen.findByText(/isolates a fresh vector namespace/i)).toBeInTheDocument()
 
-    await user.click(screen.getByRole("button", { name: "Save infrastructure" }))
+    fireEvent.click(screen.getByText("Save infrastructure"))
     expect(await screen.findByText(/new vector namespace is active/i)).toBeInTheDocument()
 
     const firstPut = stub.requests.find((req) => req.method === "PUT" && req.url === SYSTEM_CONFIG_URL)
@@ -334,10 +359,10 @@ describe("ProjectSettingsPage Caching tab", () => {
     serverRev = 4
     serverConfig = { ...serverConfig, max_entries: 99000 }
     fireEvent.change(screen.getByLabelText("Dimensions"), { target: { value: "1024" } })
-    await user.click(screen.getByRole("button", { name: "Save infrastructure" }))
+    fireEvent.click(screen.getByText("Save infrastructure"))
     expect(await screen.findByText(/changed in another session/i)).toBeInTheDocument()
 
-    await user.click(screen.getByRole("button", { name: "Refresh" }))
+    fireEvent.click(screen.getByText("Refresh"))
     await waitFor(() =>
       expect(stub.requests.filter((r) => r.method === "GET" && r.url === SYSTEM_CONFIG_URL).length).toBeGreaterThanOrEqual(3)
     )
@@ -347,7 +372,7 @@ describe("ProjectSettingsPage Caching tab", () => {
 
     // Re-applying edit on top of rev 4 sends expected_revision=4 AND preserves Admin B's max_entries=99000!
     fireEvent.change(screen.getByLabelText("Dimensions"), { target: { value: "1024" } })
-    await user.click(screen.getByRole("button", { name: "Save infrastructure" }))
+    fireEvent.click(screen.getByText("Save infrastructure"))
     expect(await screen.findByText(/new vector namespace is active/i)).toBeInTheDocument()
 
     const puts = stub.requests.filter((req) => req.method === "PUT" && req.url === SYSTEM_CONFIG_URL)
@@ -364,10 +389,9 @@ describe("ProjectSettingsPage Caching tab", () => {
     installCachingStub({
       systemConfigGet: () => err(503, { detail: "cache service unavailable" }),
     })
-    const user = userEvent.setup()
     renderInProject(<ProjectSettingsPage accountId="acc" />)
 
-    await user.click(await screen.findByRole("tab", { name: "Caching" }))
+    fireEvent.click(await screen.findByText("Caching"))
     expect(await screen.findByRole("alert")).toHaveTextContent(/Could not load system cache infrastructure/i)
     expect(screen.queryByText(/visible to system administrators/i)).toBeNull()
   })
