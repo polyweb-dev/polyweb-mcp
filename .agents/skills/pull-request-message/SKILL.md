@@ -13,7 +13,12 @@ The reviewer blocks on missing or wrong *evidence and description*, not only on 
 2. Scope numbers: `git diff --stat origin/main...HEAD`. Group the files by area.
 3. Pipeline numbers: trigger each suite that applies (`api-unit`, `api-integration`, `api-bdd`, `api-latency`, `ui-quality`, `ui-bdd`, and for the areas they cover `ui-bombadil`, `formal-tla`, `code-quality-crap`, `provider-mock`) for this branch per `.agents/skills/woodpecker-ci` (always pass `workflow`). Runs must be on the head SHA; if you push again, re-run the suites.
 4. Acceptance criteria: read the linked work item in Plane through the Executor MCP (`plane` integration, `tools.plane.*` in `execute`). Copy the ACs. Do not add or change criteria.
-5. Write the body to a file. Set it with `gh pr create --body-file <file>` or `gh pr edit <n> --body-file <file>`.
+5. Write the body to a file and verify the mandatory **Release compatibility declaration** lines locally before opening or editing any PR targeting `main` (enforced by `.github/workflows/release-compatibility.yml` and `scripts/ci/check_release_compat.py`):
+   ```bash
+   uv run python -c 'from pathlib import Path; from scripts.ci.check_release_compat import parse_pr_declaration; d, e = parse_pr_declaration(Path("<file>").read_text()); assert not e, e; print(d)'
+   ```
+   When changing REST routes (`/search`, `/fetch`, `/api/v1/`), MCP tool schemas, or Alembic migrations, also inspect `scripts/ci/check_release_compat.py compare`.
+6. Set the body with `gh pr create --body-file <file>` or `gh pr edit <n> --body-file <file>`.
 
 ## Header block (first lines of the body)
 
@@ -21,11 +26,16 @@ The reviewer blocks on missing or wrong *evidence and description*, not only on 
 Head SHA: <40-char sha>    Base: <sha> (<branch>)
 Linked task: POLYWEBMCP-<N>   (or "none — <reason>")
 Suites at head SHA: api-unit #N, api-integration #N, api-bdd #N, api-latency #N, ui-quality #N
+
+Release impact: none|fix|feature|breaking
+Affected surfaces: dashboard, rest_api, mcp, database, configuration, docs, none
+Upgrade and docs impact: <summary or none>
 ```
 
 - List only the suites that apply. Every number must be for the head SHA.
 - An older run: label it `stale @ <sha>` and say why it is still relevant.
 - No head-SHA run = the PR is blocked, whatever the code quality.
+- **Release compatibility declaration** (`scripts/ci/check_release_compat.py`): all three lines are mandatory on every PR. `Release impact:` must be a single lowercase token (`none`, `fix`, `feature`, or `breaking`) with no trailing commentary; `Affected surfaces:` lists one or more comma- or space-separated tokens from `dashboard`, `rest_api`, `mcp`, `database`, `configuration`, `docs`, `none`; `Upgrade and docs impact:` is non-empty text (or `none` if N/A). Breaking REST/MCP changes also require the `breaking-approved` PR label, and published Alembic migrations are append-only.
 
 ## Section rules (2–10; the header is 1; add a one-paragraph Summary first)
 
@@ -36,7 +46,31 @@ Suites at head SHA: api-unit #N, api-integration #N, api-bdd #N, api-latency #N,
 6. **Acceptance criteria** — link the task; map each AC to evidence (test name, pipeline #, or `file:line`). No task: say why and list the intended behavior. Never invent criteria.
 7. **Test evidence** — failing-before test and its failure; passing-after run; pipeline numbers. For every deleted test, name the surviving test `file::test_name` ("duplicates removed" without a survivor = coverage loss). For contract changes, assert removed fields are **absent**.
 8. **Manual / visual** — UI changes: desktop screenshots, or "not visually verified — needs owner check". For a claimed visual fix (baseline, spacing, truncation), show before/after or mark it unverified. Never claim manual testing that did not happen.
-   **Bug fixes, backend included:** reproduce the bug in the running `dev` stack (provider mock, seeded DB) *before* the fix and show it fixed *after*, following `.agents/skills/verify-polyweb` ("Before/after evidence for a PR"). Most backend bugs reach the dashboard (Playground results and errors, Activity traces, Usage and Quotas, Providers), so record them there with `control-polyweb run ... --video`. API- or MCP-only effects: the exact request and response as a transcript. Internal state only: the failing test output and the relevant rows before and after. Host media on an orphan `pr-assets/<branch-with-dashes>` branch and embed it with `https://raw.githubusercontent.com/polyweb-dev/polyweb-mcp/pr-assets/<name>/<file>` (example: PR #96). Changes that only add tests or restructure code without changing behavior: write "No user-visible change" (UI refactors still show before/after screenshots proving nothing moved).
+   **Bug fixes, backend included:** reproduce the bug in the running `dev` stack (provider mock, seeded DB) *before* the fix and show it fixed *after*, following `.agents/skills/verify-polyweb/SKILL.md` ("Before/after evidence for a PR"). Most backend bugs reach the dashboard (Playground results and errors, Activity traces, Usage and Quotas, Providers), so record them there with `control-polyweb run ... --video`. API- or MCP-only effects: the exact request and response as a transcript. Internal state only: the failing test output and the relevant rows before and after. Changes that only add tests or restructure code without changing behavior: write "No user-visible change" (UI refactors still show before/after screenshots proving nothing moved).
+
+   **Media capture & `pr-assets` publishing workflow** (see `.agents/skills/verify-polyweb/SKILL.md` to start the worktree `dev` stack and Vite server):
+   ```bash
+   # 1. Capture PNG screenshots and WebM video (< 10 MB) against the worktree dev stack:
+   alias control-polyweb="$PWD/.agents/skills/verify-polyweb/scripts/control-polyweb.mjs"
+   control-polyweb visit '/p/{alpha}/activity' --auth admin --viewport 1440x900 --out /tmp/pr-media
+   control-polyweb run steps.json --video --out /tmp/pr-media
+
+   # 2. Publish onto an orphan pr-assets/<branch-with-dashes> branch via a temp worktree
+   #    (never switches or dirties the feature branch):
+   NAME="<branch-with-dashes>"
+   git worktree add --orphan -b "pr-assets/$NAME" "/tmp/pr-assets-$NAME"
+   # If pr-assets/$NAME already exists, run instead: git worktree add "/tmp/pr-assets-$NAME" "pr-assets/$NAME"
+   cp /tmp/pr-media/*.png /tmp/pr-media/*.webm "/tmp/pr-assets-$NAME/"
+   git -C "/tmp/pr-assets-$NAME" add .
+   git -C "/tmp/pr-assets-$NAME" commit -m "Add PR media for $NAME"
+   git -C "/tmp/pr-assets-$NAME" push -u origin "pr-assets/$NAME"
+   git worktree remove "/tmp/pr-assets-$NAME"
+   ```
+   Embed in the PR body (matching PR #96; GitHub Markdown does not render raw `.webm` inside `![]()`, so link videos as bullets):
+   ```markdown
+   ![Caption](https://raw.githubusercontent.com/polyweb-dev/polyweb-mcp/pr-assets/<name>/<file>.png)
+   - Video proof: [<label>.webm](https://raw.githubusercontent.com/polyweb-dev/polyweb-mcp/pr-assets/<name>/<file>.webm)
+   ```
 9. **Deferrals** — every known gap with its Plane work item ID (`POLYWEBMCP-<N>`) and one line of scope. No silent TODOs, no "tracked later" without an ID.
 10. **Out of scope** — what you deliberately did not do.
 
@@ -49,6 +83,7 @@ One concern per PR. If a PR mixes dead-code removal with features or contract ch
 Do not submit while any of these is true:
 
 - "Behaviour is unchanged" when behavior changed.
+- Missing or invalid `Release impact`, `Affected surfaces`, or `Upgrade and docs impact` declaration lines, or a failing GitHub `Release compatibility` check (`scripts/ci/check_release_compat.py`).
 - CI numbers from a different SHA.
 - New lint, file-length, or CRAP violations introduced by the PR (existing ones are listed in the CI reports; do not add to them).
 - Deleted tests without a named survivor.
@@ -65,6 +100,10 @@ Do not submit while any of these is true:
 Head SHA: <40-char sha>    Base: <sha> (<branch>)
 Linked task: POLYWEBMCP-<N>   (or "none — <reason>")
 Suites at head SHA: api-unit #N, api-integration #N, api-bdd #N, api-latency #N, ui-quality #N
+
+Release impact: none|fix|feature|breaking
+Affected surfaces: dashboard, rest_api, mcp, database, configuration, docs, none
+Upgrade and docs impact: <summary or none>
 
 ## Summary
 <one paragraph: what this PR does and why>

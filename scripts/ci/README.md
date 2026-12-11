@@ -198,29 +198,33 @@ violation, 2 usage error (missing package folder, unparsable file).
 `code-quality-crap` is a manual workflow (`size: standard`, GCP) that scores every function
 with CRAP = CC² × (1 − coverage)³ + CC through [crapper](https://github.com/unclebob/crapper),
 pinned in the `crapper` dependency group. Crapper scores Python and TypeScript/TSX/JavaScript,
-so the workflow reports both trees:
+so the workflow reports the backend, the UI, and the provider mock:
 
 1. `ui-coverage` (Node 24) runs `pnpm test:coverage --coverage.reportOnFailure=true`, which
    writes `polyweb-ui/coverage/lcov.info`. Its log is `test_reports/crap/ui-coverage.log`.
-2. `crap-report` installs git (uv needs it to fetch crapper and dryer), runs `uv sync --frozen --group crapper --group dryer`,
-   the unit and the integration suites through `backend_coverage.py run unit|integration`
-   (same bounds as `api-unit` and `api-integration`), then `backend_coverage.py combine combined`.
-   It runs `crapper --use-existing-coverage src/polyweb` and
-   `crapper --root polyweb-ui --use-existing-coverage src`, and summarizes each snapshot with
-   `scripts/crap_report.py --threshold 30 --check --json-out ...`. It also runs advisory
+2. `crap-report` installs git (uv needs it to fetch crapper and dryer), runs `uv sync --frozen --group crapper --group dryer`
+   and `uv sync --frozen --project polyweb-provider-mock`, runs the backend unit and integration
+   suites through `backend_coverage.py run unit|integration` (same bounds as `api-unit` and
+   `api-integration`), combines them with `backend_coverage.py combine combined`, and runs the
+   provider-mock pytest suite through `polyweb-provider-mock/scripts/coverage.py run` (which also
+   copies its LCOV to `polyweb-provider-mock/coverage/lcov.info`). It runs
+   `crapper --use-existing-coverage src/polyweb`,
+   `crapper --root polyweb-ui --use-existing-coverage src`, and
+   `crapper --root polyweb-provider-mock --use-existing-coverage src`, summarizing each snapshot
+   with `scripts/crap_report.py --threshold 30 --check --json-out ...`. It also runs advisory
    [dryer](https://github.com/unclebob/dryer) duplication scans (`--min-lines 10 --min-nodes 40 --threshold 0.85`)
-   on `src/polyweb` and `polyweb-ui/src`; dryer never fails the workflow. Its log is `code-quality-crap.log`.
+   on `src/polyweb`, `polyweb-ui/src`, and `polyweb-provider-mock/src`; dryer never fails the workflow. Its log is `code-quality-crap.log`.
 
 Every stage runs even if an earlier one failed. The step fails when a stage failed or any
-function scores above 30. If the UI LCOV file is missing, the UI report is skipped (every
-function would otherwise score 0% coverage) and the step fails.
+function scores above 30. If the UI or provider-mock LCOV file is missing, that report is skipped
+(every function would otherwise score 0% coverage) and the step fails.
 
 | File in `test_reports/crap/` | Contents |
 | :--- | :--- |
-| `crapper-backend.txt`, `crapper-ui.txt` | Crapper's full table, worst first |
-| `backend-crap.txt`, `ui-crap.txt` | Functions above 30, then functions without a score |
-| `backend-crap.json`, `ui-crap.json` | The same as JSON: `threshold`, `functions`, `above_threshold`, `unscored` |
-| `dry-backend.txt`, `dry-ui.txt` | Advisory structural-duplication candidates from `dryer` (`--min-lines 10 --min-nodes 40 --threshold 0.85`) |
+| `crapper-backend.txt`, `crapper-ui.txt`, `crapper-provider-mock.txt` | Crapper's full table, worst first |
+| `backend-crap.txt`, `ui-crap.txt`, `provider-mock-crap.txt` | Functions above 30, then functions without a score |
+| `backend-crap.json`, `ui-crap.json`, `provider-mock-crap.json` | The same as JSON: `threshold`, `functions`, `above_threshold`, `unscored` |
+| `dry-backend.txt`, `dry-ui.txt`, `dry-provider-mock.txt` | Advisory structural-duplication candidates from `dryer` (`--min-lines 10 --min-nodes 40 --threshold 0.85`) |
 | `summary.txt` | Failed stages, if any |
 
 `scripts/crap_report.py` reads `.metrics/crap.edn` by default. It is a PEP 723 script

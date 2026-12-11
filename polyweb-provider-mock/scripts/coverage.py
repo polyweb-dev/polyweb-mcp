@@ -13,6 +13,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE_ROOT = PROJECT_ROOT.parent
 REPORT_ROOT = WORKSPACE_ROOT / "coverage" / "backend" / "provider-mock"
+CRAPPER_LCOV = PROJECT_ROOT / "coverage" / "lcov.info"
 CONFIG = PROJECT_ROOT / "coverage.toml"
 
 
@@ -45,6 +46,8 @@ def write_reports(env: dict[str, str]) -> int:
         status = coverage(env, *args)
         if status != 0:
             return status
+    CRAPPER_LCOV.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(REPORT_ROOT / "coverage.lcov", CRAPPER_LCOV)
     total = next(
         (
             line
@@ -61,6 +64,7 @@ def run(command: Sequence[str]) -> int:
     if not command:
         raise ValueError("run needs a command")
     shutil.rmtree(REPORT_ROOT, ignore_errors=True)
+    CRAPPER_LCOV.unlink(missing_ok=True)
     REPORT_ROOT.mkdir(parents=True)
     env = dict(os.environ)
     env["COVERAGE_RCFILE"] = str(CONFIG)
