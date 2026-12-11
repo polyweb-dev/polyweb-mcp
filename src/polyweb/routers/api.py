@@ -760,7 +760,11 @@ async def _compose_runtime_generation(
     if isinstance(repo, SQLiteRepository) and isinstance(
         app.state.secret_store, EncryptedDbSecretStore
     ):
-        cache = build_execution_cache(repo)
+        cache = build_execution_cache(repo, secret_store=app.state.secret_store)
+        if cache is not None:
+            from polyweb.routers.cache import _system_effective_policy
+
+            cache.start_periodic_cleanup(lambda: _system_effective_policy(repo))
         app.state.cache = cache
         app.state.execution = ExecutionService(
             repository=repo,

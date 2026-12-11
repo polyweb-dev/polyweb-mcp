@@ -364,6 +364,27 @@ class SQLiteCacheStore:
 
         return await self._executor.write_tx(_write)
 
+    async def delete_exact_if_version(
+        self,
+        *,
+        cache_key: str,
+        expected_created_at: datetime,
+    ) -> bool:
+        """Delete one exact entry + FTS/SQLite vectors only if ``created_at`` matches."""
+
+        def _write(conn: sqlite3.Connection) -> bool:
+            cur = conn.execute(
+                "DELETE FROM exact_search_cache WHERE cache_key = ? AND created_at = ?",
+                (cache_key, int(expected_created_at.timestamp())),
+            )
+            if not cur.rowcount:
+                return False
+            conn.execute("DELETE FROM exact_search_fts WHERE cache_key = ?", (cache_key,))
+            conn.execute("DELETE FROM semantic_vectors WHERE exact_key = ?", (cache_key,))
+            return True
+
+        return await self._executor.write_tx(_write)
+
     async def touch_exact_batch(self, touches: Sequence[tuple[str, datetime, int]]) -> None:
         if not touches:
             return

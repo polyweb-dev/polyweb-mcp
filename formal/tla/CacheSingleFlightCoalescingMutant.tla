@@ -65,7 +65,7 @@ Init ==
 \* BROKEN MUTANT: enters singleflight even when ~allowRead[c] and across projects
 StartOrJoinFlight(c) ==
     /\ callerPhase[c] = "idle"
-    /\ IF flightState = "none"
+    /\ IF flightState \in {"none", "done"} /\ flightWaiters = {}
        THEN /\ flightLeader' = c
             /\ flightWaiters' = {c}
             /\ flightState' = "upstream"

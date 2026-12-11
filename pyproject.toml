@@ -24,6 +24,11 @@ dependencies = [
     "tavily-python>=0.7.27,<0.8",
 ]
 
+[project.optional-dependencies]
+semantic-cache = [
+    "fastembed>=0.4,<1.0",
+]
+
 [project.scripts]
 polyweb-api = "polyweb.routers.api:main"
 polyweb-db = "polyweb.persistence.database_cli:main"

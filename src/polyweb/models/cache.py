@@ -8,10 +8,13 @@ report, and metrics snapshot is typed here.
 
 from __future__ import annotations
 
+import ipaddress
+import socket
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Final
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_serializer
@@ -455,6 +458,67 @@ class ClassificationResult(_CacheBaseModel):
     cacheable: bool = True
 
 
+_METADATA_HOSTS: Final[frozenset[str]] = frozenset(
+    {
+        "169.254.169.254",
+        "metadata.google.internal",
+        "metadata.goog",
+        "instance-data",
+        "fd00:ec2::254",
+    }
+)
+
+
+def _parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            return ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped
+    return addr
+
+
+def validate_cache_endpoint_url(value: str | None) -> str | None:
+    """Validate an admin-configured cache service URL against SSRF to cloud metadata.
+
+    Allows ``http`` / ``https`` endpoints on localhost, Docker service hostnames,
+    RFC1918 LAN hosts, and public hosts while rejecting non-HTTP schemes,
+    missing hosts, invalid ports, query strings/fragments, link-local addresses
+    (``169.254.0.0/16``, ``fe80::/10``, including decimal/hex/shorthand IPv4 and
+    IPv4-mapped IPv6 literals), and cloud metadata endpoints (AWS/GCP/Azure IMDS).
+    """
+
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    try:
+        parsed = urlsplit(cleaned)
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("cache endpoint URL is invalid") from exc
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError("cache endpoint URL must use http or https scheme")
+    if parsed.query or parsed.fragment:
+        raise ValueError("cache endpoint URL must not include a query string or fragment")
+    host = (parsed.hostname or "").strip().strip("[]").rstrip(".").lower()
+    if not host:
+        raise ValueError("cache endpoint URL must include a hostname")
+    if host in _METADATA_HOSTS:
+        raise ValueError("cloud metadata hosts are not allowed for cache endpoints")
+    addr = _parse_ip_literal(host)
+    if addr is None:
+        return cleaned
+    if addr.is_link_local or addr == ipaddress.ip_address("fd00:ec2::254") or addr.is_unspecified:
+        raise ValueError("link-local and metadata IP addresses are not allowed for cache endpoints")
+    return cleaned
+
+
 def compute_age_seconds(cached_at: datetime, now: datetime) -> int:
     """Return non-negative whole-second age of a cached timestamp."""
 
@@ -490,4 +554,5 @@ __all__ = [
     "SemanticPointer",
     "SparseMatch",
     "compute_age_seconds",
+    "validate_cache_endpoint_url",
 ]

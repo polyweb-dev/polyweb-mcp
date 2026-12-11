@@ -16,6 +16,7 @@ from typing import Any
 
 from polyweb.configuration.config import get_settings
 from polyweb.configuration.database import resolve_cache_database_path
+from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models.cache import EffectiveCachePolicy
 from polyweb.models.contracts import (
     FetchRequest,
@@ -28,16 +29,23 @@ from polyweb.models.contracts import (
 from polyweb.models.credentials import CredentialOperation
 from polyweb.models.execution_failures import ExecutionError
 from polyweb.models.observability import ExecutionAttribution
-from polyweb.models.projects import ProjectContext
+from polyweb.models.projects import ProjectContext, ProjectSettingsDocument
 from polyweb.persistence.cache.factory import open_sqlite_cache_bundle
+from polyweb.persistence.settings import SystemSettingsRepository
 from polyweb.persistence.storage import SQLiteRepository
+from polyweb.services.cache_semantic import SemanticCacheEngine
 from polyweb.services.cache_service import CacheService
+from polyweb.services.settings import _system_document, resolve_cache_policy
 
 logger = logging.getLogger(__name__)
 
 
-def build_execution_cache(repository: SQLiteRepository | None) -> CacheService | None:
-    """Create a ``polyweb-cache.db``-backed ``CacheService`` when caching is enabled."""
+def build_execution_cache(
+    repository: SQLiteRepository | None,
+    *,
+    secret_store: AsyncSecretStore | None = None,
+) -> CacheService | None:
+    """Create a ``polyweb-cache.db``-backed ``CacheService`` with semantic/SystemOne hook."""
 
     if repository is None:
         return None
@@ -58,7 +66,19 @@ def build_execution_cache(repository: SQLiteRepository | None) -> CacheService |
     except (OSError, sqlite3.Error, ValueError) as exc:
         logger.warning("cache.open.failed_open path=%s error=%s", cache_path, exc)
         return None
-    return CacheService(bundle, repository=repository)
+
+    async def _load_system_policy() -> EffectiveCachePolicy:
+        async with repository.session() as session:
+            stored = await SystemSettingsRepository(session).get("projects")
+        system_doc, _ = _system_document(stored)
+        return resolve_cache_policy(system=system_doc, project=ProjectSettingsDocument())
+
+    semantic = SemanticCacheEngine(
+        bundle,
+        secret_store=secret_store,
+        policy_loader=_load_system_policy,
+    )
+    return CacheService(bundle, repository=repository, semantic_engine=semantic)
 
 
 async def _candidate_is_usable(
