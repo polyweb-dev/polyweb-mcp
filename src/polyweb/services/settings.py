@@ -83,6 +83,7 @@ from polyweb.models.settings import (
     SystemCacheDefaults,
     SystemSettingsDocument,
     SystemSettingsUpdate,
+    reconcile_cache_fast_accept,
     resolve_cache_policy,
     resolve_trace_policy,
     settings_field,
@@ -269,17 +270,28 @@ async def project_cache_policy_in_session(
     )
 
 
+def _stored_vault_revision(stored: StoredSettings | None) -> int:
+    """Recover a valid non-negative ``cache.vault_revision`` from a raw stored document."""
+
+    cache = stored.document.get("cache") if stored is not None else None
+    raw = cache.get("vault_revision") if isinstance(cache, dict) else None
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0 else 0
+
+
 def _next_system_cache(
     current: SystemSettingsDocument | None,
+    stored: StoredSettings | None,
     incoming: SystemCacheDefaults,
     *,
     bump_vault_revision: bool,
-) -> SystemCacheDefaults:
-    """Compute the durable cache sub-document with server-owned monotonic ``vault_revision``."""
+) -> tuple[SystemCacheDefaults, int]:
+    """Compute durable cache defaults and previous server-owned ``vault_revision``."""
 
-    prev_rev = current.cache.vault_revision if current is not None else 0
+    prev_rev = (
+        current.cache.vault_revision if current is not None else _stored_vault_revision(stored)
+    )
     next_rev = prev_rev + 1 if bump_vault_revision else prev_rev
-    return incoming.model_copy(update={"vault_revision": next_rev})
+    return incoming.model_copy(update={"vault_revision": next_rev}), prev_rev
 
 
 async def project_trace_policy_in_session(
@@ -407,6 +419,38 @@ class _ResolutionCache:
 _RESOLUTION_CACHE = _ResolutionCache()
 
 
+def _reconcile_cache_thresholds(
+    fields: dict[str, SettingsFieldResolution],
+    effective_settings: dict[str, Any],
+    provenance_by_field: dict[str, SettingsProvenance],
+) -> None:
+    """Keep resolved fast_accept >= similarity on partial threshold overrides."""
+
+    similarity = fields["execution.cache_similarity_threshold"]
+    fast_accept = fields["execution.cache_fast_accept_threshold"]
+    reconciled, clamped = reconcile_cache_fast_accept(
+        similarity.effective_value, fast_accept.effective_value
+    )
+    if not clamped:
+        return
+    system_floor = similarity.provenance is not SettingsProvenance.PROJECT_OVERRIDE
+    provenance = (
+        SettingsProvenance.SYSTEM_CONSTRAINED
+        if system_floor
+        else SettingsProvenance.PROJECT_OVERRIDE
+    )
+    fields[fast_accept.field_name] = fast_accept.model_copy(
+        update={
+            "effective_value": reconciled,
+            "provenance": provenance,
+            "source_scope": SettingsScope.SYSTEM if system_floor else SettingsScope.PROJECT,
+            "constraint_applied": system_floor,
+        }
+    )
+    effective_settings[fast_accept.field_name] = reconciled
+    provenance_by_field[fast_accept.field_name] = provenance
+
+
 def resolve_settings(
     *,
     system: SystemSettingsDocument,
@@ -490,6 +534,7 @@ def resolve_settings(
         effective_settings[spec.field_id] = json_effective
         provenance_by_field[spec.field_id] = provenance
 
+    _reconcile_cache_thresholds(fields, effective_settings, provenance_by_field)
     return SettingsResolution(
         namespace=SETTINGS_NAMESPACE,
         fields=fields,
@@ -575,8 +620,8 @@ class SettingsService:
                 # A replacement must stay possible when the old document cannot
                 # be read; the audit still records the write.
                 current = None
-            cache_doc = _next_system_cache(
-                current, update.cache, bump_vault_revision=bump_cache_vault_revision
+            cache_doc, prev_vault_revision = _next_system_cache(
+                current, stored, update.cache, bump_vault_revision=bump_cache_vault_revision
             )
             document = SystemSettingsDocument(
                 routing=update.routing,
@@ -599,6 +644,9 @@ class SettingsService:
                 raise SettingsRevisionConflict()
             if before_commit is not None:
                 await before_commit(session, document, current)
+            changed_fields = _changed_field_ids(current, document)
+            if document.cache.vault_revision != prev_vault_revision:
+                changed_fields.append("cache.vault_revision")
             await record_system_event(
                 session,
                 account_id=self._account_id,
@@ -608,7 +656,7 @@ class SettingsService:
                 target_id=SETTINGS_NAMESPACE,
                 detail={
                     "revision": document.revision,
-                    "fields": _changed_field_ids(current, document),
+                    "fields": changed_fields,
                 },
             )
             return document

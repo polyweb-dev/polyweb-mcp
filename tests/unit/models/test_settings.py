@@ -474,6 +474,57 @@ def test_system_cache_defaults_normalizes_valid_urls_and_enforces_bounds() -> No
         SystemCacheDefaults(vault_revision=-1)
 
 
+@pytest.mark.parametrize("field_name", ["embedding_model", "rerank_model", "classifier_model"])
+@pytest.mark.parametrize(
+    "bad_model",
+    [
+        "model\r\ninjected",
+        "\nmodel",
+        "model\t",
+        " \t ",
+        "model\x00name",
+        "model\x7fname",
+        "model\x80name",
+        "model\x85name",
+        "model\x9fname",
+        "model\u2028name",
+        "model\u2029name",
+        "a" * 257,
+        12345,
+    ],
+)
+def test_system_cache_defaults_rejects_invalid_model_identifiers(
+    field_name: str, bad_model: object
+) -> None:
+    """Model identifiers reject control characters (pre-strip), >256 chars, and non-strings."""
+
+    with pytest.raises(ValidationError):
+        SystemCacheDefaults.model_validate({field_name: bad_model})
+
+
+def test_system_cache_defaults_normalizes_valid_and_blank_model_identifiers() -> None:
+    """Valid model IDs up to 256 chars strip cleanly; empty/blank normalize to None."""
+
+    exact_max = "m" * 256
+    cfg = SystemCacheDefaults(
+        embedding_model="  sentence-transformers/all-MiniLM-L6-v2  ",
+        rerank_model="   ",
+        classifier_model="",
+    )
+    assert cfg.embedding_model == "sentence-transformers/all-MiniLM-L6-v2"
+    assert cfg.rerank_model is None
+    assert cfg.classifier_model is None
+
+    maxed = SystemCacheDefaults(
+        embedding_model=exact_max,
+        rerank_model=f"  {exact_max}  ",
+        classifier_model="typesafe/jev-1.14-20261014",
+    )
+    assert maxed.embedding_model == exact_max
+    assert maxed.rerank_model == exact_max
+    assert maxed.classifier_model == "typesafe/jev-1.14-20261014"
+
+
 @pytest.mark.parametrize(
     ("system_scope", "project_scope", "expected_scope"),
     [

@@ -24,15 +24,18 @@ from polyweb.models.projects import (
     SettingsScope,
 )
 from polyweb.models.settings import (
+    SystemCacheDefaults,
     SystemExecutionDefaults,
     SystemRoutingDefaults,
     SystemSafetyLimits,
     SystemSettingsDocument,
+    resolve_cache_policy,
     resolve_trace_policy,
 )
 from polyweb.persistence.settings import StoredSettings
 from polyweb.services.settings import (
     SettingsCorrupt,
+    _next_system_cache,
     _project_document,
     _system_document,
     project_cache_policy_from_stored,
@@ -620,3 +623,157 @@ def test_resolve_effective_cache_policy_and_from_stored_respect_kill_switch(
     from_stored_enabled = project_cache_policy_from_stored(None, None)
     assert from_stored_enabled.cache_enabled is True
     assert from_stored_enabled.cache_scope is CacheScope.ACCOUNT
+
+
+def test_resolve_settings_reconciles_partial_threshold_overrides_with_cache_policy() -> None:
+    """resolve_settings matches resolve_cache_policy on both partial-override directions."""
+
+    # Direction A: system (0.92, 0.96) + project override fast_accept=0.88 -> clamped to 0.92.
+    sys_a = SystemSettingsDocument(
+        revision=1,
+        execution=SystemExecutionDefaults(
+            cache_similarity_threshold=0.92,
+            cache_fast_accept_threshold=0.96,
+        ),
+    )
+    prj_a = ProjectSettingsDocument(
+        revision=1,
+        execution=ExecutionSettings(cache_fast_accept_threshold=0.88),
+    )
+    res_a = resolve_settings(
+        system=sys_a,
+        system_revision=1,
+        project=prj_a,
+        project_revision=1,
+        project_id=uuid4(),
+    )
+    pol_a = resolve_cache_policy(system=sys_a, project=prj_a)
+    assert res_a.effective_settings["execution.cache_similarity_threshold"] == 0.92
+    assert (
+        res_a.effective_settings["execution.cache_fast_accept_threshold"]
+        == pol_a.cache_fast_accept_threshold
+        == 0.92
+    )
+    fast_a = res_a.fields["execution.cache_fast_accept_threshold"]
+    assert fast_a.effective_value == 0.92
+    assert fast_a.project_override == 0.88
+    assert fast_a.system_default == 0.96
+    assert fast_a.provenance is SettingsProvenance.SYSTEM_CONSTRAINED
+    assert fast_a.source_scope is SettingsScope.SYSTEM
+    assert fast_a.constraint_applied is True
+    assert res_a.provenance_by_field["execution.cache_fast_accept_threshold"] is (
+        SettingsProvenance.SYSTEM_CONSTRAINED
+    )
+    assert res_a.overrides["execution.cache_fast_accept_threshold"] == 0.88
+
+    # Direction B: system (0.86, 0.90) + project override similarity=0.95 -> lifted to 0.95.
+    sys_b = SystemSettingsDocument(
+        revision=1,
+        execution=SystemExecutionDefaults(
+            cache_similarity_threshold=0.86,
+            cache_fast_accept_threshold=0.90,
+        ),
+    )
+    prj_b = ProjectSettingsDocument(
+        revision=1,
+        execution=ExecutionSettings(cache_similarity_threshold=0.95),
+    )
+    res_b = resolve_settings(
+        system=sys_b,
+        system_revision=1,
+        project=prj_b,
+        project_revision=1,
+        project_id=uuid4(),
+    )
+    pol_b = resolve_cache_policy(system=sys_b, project=prj_b)
+    assert res_b.effective_settings["execution.cache_similarity_threshold"] == 0.95
+    assert (
+        res_b.effective_settings["execution.cache_fast_accept_threshold"]
+        == pol_b.cache_fast_accept_threshold
+        == 0.95
+    )
+    fast_b = res_b.fields["execution.cache_fast_accept_threshold"]
+    assert fast_b.effective_value == 0.95
+    assert fast_b.project_override is None
+    assert fast_b.system_default == 0.90
+    assert fast_b.provenance is SettingsProvenance.PROJECT_OVERRIDE
+    assert fast_b.source_scope is SettingsScope.PROJECT
+    assert fast_b.constraint_applied is False
+    assert res_b.provenance_by_field["execution.cache_fast_accept_threshold"] is (
+        SettingsProvenance.PROJECT_OVERRIDE
+    )
+    assert "execution.cache_fast_accept_threshold" not in res_b.overrides
+    assert res_b.overrides["execution.cache_similarity_threshold"] == 0.95
+
+
+def test_next_system_cache_recovers_monotonic_vault_revision_from_corrupt_stored_doc() -> None:
+    """When current is None (corrupt doc), valid non-negative int vault_revision survives."""
+
+    valid_current = SystemSettingsDocument(revision=2, cache=SystemCacheDefaults(vault_revision=4))
+    kept, prev = _next_system_cache(
+        valid_current,
+        None,
+        SystemCacheDefaults(vault_revision=999),
+        bump_vault_revision=False,
+    )
+    assert (kept.vault_revision, prev) == (4, 4)
+
+    bumped, prev_b = _next_system_cache(
+        valid_current,
+        None,
+        SystemCacheDefaults(vault_revision=0),
+        bump_vault_revision=True,
+    )
+    assert (bumped.vault_revision, prev_b) == (5, 4)
+
+    corrupt_stored = StoredSettings(
+        namespace="projects",
+        schema_version=4,
+        revision=3,
+        document={"routing": {"max_attempts": 999}, "cache": {"vault_revision": 2}},
+    )
+    repaired_keep, prev_keep = _next_system_cache(
+        None, corrupt_stored, SystemCacheDefaults(), bump_vault_revision=False
+    )
+    assert (repaired_keep.vault_revision, prev_keep) == (2, 2)
+
+    repaired_bump, prev_bump = _next_system_cache(
+        None, corrupt_stored, SystemCacheDefaults(), bump_vault_revision=True
+    )
+    assert (repaired_bump.vault_revision, prev_bump) == (3, 2)
+
+    # Zero is valid; bool, negative, non-int, non-dict cache, or missing stored fall back to 0.
+    zero_stored = StoredSettings(
+        namespace="projects",
+        schema_version=4,
+        revision=1,
+        document={"cache": {"vault_revision": 0}},
+    )
+    assert (
+        _next_system_cache(None, zero_stored, SystemCacheDefaults(), bump_vault_revision=True)[
+            0
+        ].vault_revision
+        == 1
+    )
+
+    for bad_doc in (
+        {},
+        {"cache": "bad"},
+        {"cache": {"vault_revision": True}},
+        {"cache": {"vault_revision": False}},
+        {"cache": {"vault_revision": -1}},
+        {"cache": {"vault_revision": "2"}},
+        {"cache": {"vault_revision": 2.5}},
+    ):
+        bad_stored = StoredSettings(
+            namespace="projects", schema_version=4, revision=1, document=bad_doc
+        )
+        res, prev_bad = _next_system_cache(
+            None, bad_stored, SystemCacheDefaults(), bump_vault_revision=False
+        )
+        assert (res.vault_revision, prev_bad) == (0, 0)
+
+    res_none, prev_none = _next_system_cache(
+        None, None, SystemCacheDefaults(), bump_vault_revision=True
+    )
+    assert (res_none.vault_revision, prev_none) == (1, 0)

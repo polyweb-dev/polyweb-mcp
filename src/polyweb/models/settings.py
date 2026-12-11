@@ -273,14 +273,14 @@ class SystemCacheDefaults(ContractModel):
     retrieval_mode: CacheRetrievalMode = CacheRetrievalMode.HYBRID
     embedding_backend: EmbeddingBackendKind = EmbeddingBackendKind.NONE
     embedding_base_url: str | None = None
-    embedding_model: str | None = None
+    embedding_model: str | None = Field(default=None, max_length=256)
     embedding_dimensions: int = Field(default=512, ge=64, le=4096)
     rerank_backend: RerankBackendKind = RerankBackendKind.NONE
     rerank_base_url: str | None = None
-    rerank_model: str | None = None
+    rerank_model: str | None = Field(default=None, max_length=256)
     classifier_backend: ClassifierBackendKind = ClassifierBackendKind.HEURISTIC
     classifier_base_url: str | None = None
-    classifier_model: str | None = None
+    classifier_model: str | None = Field(default=None, max_length=256)
     vault_revision: int = Field(default=0, ge=0)
     lookup_timeout_ms: int = Field(default=500, ge=20, le=5000)
     max_cache_bytes: int = Field(default=536_870_912, ge=1_048_576, le=107_374_182_400)
@@ -297,6 +297,15 @@ class SystemCacheDefaults(ContractModel):
     @classmethod
     def _validate_endpoint_urls(cls, value: object) -> object:
         return validate_cache_endpoint_url(value) if isinstance(value, str) else value
+
+    @field_validator("embedding_model", "rerank_model", "classifier_model", mode="before")
+    @classmethod
+    def _validate_model_ids(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch in "\u2028\u2029" for ch in value):
+            raise ValueError("cache model identifier must not contain control characters")
+        return value.strip() or None
 
 
 _SCALAR_FIELD_KINDS: Final[dict[type, SettingsFieldKind]] = {
@@ -709,6 +718,12 @@ def _override[T](system_value: T, project_value: T | None) -> T:
     return system_value if project_value is None else project_value
 
 
+def reconcile_cache_fast_accept(similarity: float, fast_accept: float) -> tuple[float, bool]:
+    """Clamp ``fast_accept`` up to ``similarity`` so partial overrides never invert."""
+
+    return (similarity, True) if fast_accept < similarity else (fast_accept, False)
+
+
 def resolve_cache_policy(
     *,
     system: SystemSettingsDocument,
@@ -723,9 +738,9 @@ def resolve_cache_policy(
         syse.cache_scope, prje.cache_scope, CACHE_SCOPE_CONSTRAINT_ORDER
     )
     similarity = _override(syse.cache_similarity_threshold, prje.cache_similarity_threshold)
-    fast_accept = max(
-        _override(syse.cache_fast_accept_threshold, prje.cache_fast_accept_threshold),
+    fast_accept, _clamped = reconcile_cache_fast_accept(
         similarity,
+        _override(syse.cache_fast_accept_threshold, prje.cache_fast_accept_threshold),
     )
     return EffectiveCachePolicy(
         cache_enabled=runtime_cache_enabled and _override(syse.cache_enabled, prje.cache_enabled),
@@ -780,6 +795,7 @@ __all__ = [
     "SystemSettingsPayload",
     "SystemSettingsUpdate",
     "SystemTraceDefaults",
+    "reconcile_cache_fast_accept",
     "resolve_cache_policy",
     "resolve_trace_policy",
     "settings_field",

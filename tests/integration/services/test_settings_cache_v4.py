@@ -11,7 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.configuration.config import Settings
 from polyweb.models.cache import CacheBackendKind, CacheScope
-from polyweb.models.projects import ExecutionSettings
+from polyweb.models.projects import (
+    ExecutionSettings,
+    ProjectCreate,
+    SettingsProvenance,
+    SettingsScope,
+)
 from polyweb.models.settings import (
     COPY_FIELD_SYSTEM_ONLY,
     SETTINGS_NAMESPACE,
@@ -33,6 +38,7 @@ from polyweb.services.authorization import (
 )
 from polyweb.services.projects import ProjectService
 from polyweb.services.settings import (
+    _RESOLUTION_CACHE,
     SettingsRevisionConflict,
     SettingsService,
     SettingsValidationError,
@@ -342,8 +348,6 @@ async def test_settings_copy_rejects_system_only_cache_fields_and_inverted_merge
 ) -> None:
     """cache.* fields are SYSTEM_ONLY on copy; inverted threshold merges fail cleanly."""
 
-    from polyweb.models.projects import ProjectCreate
-
     boot = await bootstrap_fresh_alpha(tmp_path / "settings-cache-copy.db")
     try:
         admin = temp_principal(boot.admin_user)
@@ -409,5 +413,303 @@ async def test_settings_copy_rejects_system_only_cache_fields_and_inverted_merge
                     fields=("execution.cache_fast_accept_threshold",),
                 ),
             )
+    finally:
+        await boot.repository.close()
+
+
+@pytest.mark.asyncio
+async def test_partial_threshold_overrides_reconcile_in_get_settings_and_effective_snapshot_copy(
+    tmp_path: Path,
+) -> None:
+    """Both partial-override directions reconcile in get_project_settings and EFFECTIVE_SNAPSHOT."""
+
+    boot = await bootstrap_fresh_alpha(tmp_path / "settings-threshold-reconcile-copy.db")
+    try:
+        admin = temp_principal(boot.admin_user)
+        source_id = boot.default_project.id
+        service = SettingsService(boot.repository)
+        target_a = await ProjectService(boot.repository).create_project(
+            admin,
+            ProjectCreate(name="Target A", slug="target-a", initial_admin_user_id=admin.id),
+        )
+        target_b = await ProjectService(boot.repository).create_project(
+            admin,
+            ProjectCreate(name="Target B", slug="target-b", initial_admin_user_id=admin.id),
+        )
+
+        # Direction A: system (0.92, 0.96) + source override fast_accept=0.88 -> effective 0.92.
+        await service.update_system_settings(
+            admin,
+            SystemSettingsUpdate(
+                expected_revision=0,
+                execution=SystemExecutionDefaults(
+                    cache_similarity_threshold=0.92,
+                    cache_fast_accept_threshold=0.96,
+                ),
+            ),
+        )
+        await service.update_project_settings(
+            admin,
+            source_id,
+            ProjectSettingsUpdate(
+                expected_revision=0,
+                execution=ExecutionSettings(cache_fast_accept_threshold=0.88),
+            ),
+        )
+        resolved_a = await service.get_project_settings(admin, source_id)
+        assert resolved_a.effective_settings["execution.cache_similarity_threshold"] == 0.92
+        assert resolved_a.effective_settings["execution.cache_fast_accept_threshold"] == 0.92
+        field_a = resolved_a.fields["execution.cache_fast_accept_threshold"]
+        assert field_a.project_override == 0.88
+        assert field_a.provenance is SettingsProvenance.SYSTEM_CONSTRAINED
+        assert field_a.source_scope is SettingsScope.SYSTEM
+        assert field_a.constraint_applied is True
+
+        req_a = SettingsCopyRequest(
+            source_project_id=source_id,
+            expected_source_revision=1,
+            expected_target_revision=0,
+            expected_system_revision=1,
+            mode=SettingsCopyMode.EFFECTIVE_SNAPSHOT,
+        )
+        preview_a = await service.preview_copy(admin, target_a.id, req_a)
+        assert preview_a.effective_snapshot["execution.cache_fast_accept_threshold"] == 0.92
+        applied_a = await service.apply_copy(admin, target_a.id, req_a)
+        assert applied_a.target.effective_settings["execution.cache_similarity_threshold"] == 0.92
+        assert applied_a.target.effective_settings["execution.cache_fast_accept_threshold"] == 0.92
+        authz = ScopedAuthorizationService(boot.repository)
+        ctx_a = await authz.resolve_project_context(human_principal(admin), target_a.id)
+        assert ctx_a is not None
+        async with boot.repository.session() as session:
+            pol_a = await project_cache_policy_in_session(session, ctx_a)
+        assert (pol_a.cache_similarity_threshold, pol_a.cache_fast_accept_threshold) == (0.92, 0.92)
+
+        # Direction B: system (0.86, 0.90) + source override similarity=0.95 -> effective 0.95.
+        await service.update_system_settings(
+            admin,
+            SystemSettingsUpdate(
+                expected_revision=1,
+                execution=SystemExecutionDefaults(
+                    cache_similarity_threshold=0.86,
+                    cache_fast_accept_threshold=0.90,
+                ),
+            ),
+        )
+        await service.update_project_settings(
+            admin,
+            source_id,
+            ProjectSettingsUpdate(
+                expected_revision=1,
+                execution=ExecutionSettings(
+                    cache_similarity_threshold=0.95,
+                    cache_fast_accept_threshold=None,
+                ),
+            ),
+        )
+        resolved_b = await service.get_project_settings(admin, source_id)
+        assert resolved_b.effective_settings["execution.cache_similarity_threshold"] == 0.95
+        assert resolved_b.effective_settings["execution.cache_fast_accept_threshold"] == 0.95
+        field_b = resolved_b.fields["execution.cache_fast_accept_threshold"]
+        assert field_b.project_override is None
+        assert field_b.provenance is SettingsProvenance.PROJECT_OVERRIDE
+        assert field_b.source_scope is SettingsScope.PROJECT
+        assert field_b.constraint_applied is False
+
+        req_b = SettingsCopyRequest(
+            source_project_id=source_id,
+            expected_source_revision=2,
+            expected_target_revision=0,
+            expected_system_revision=2,
+            mode=SettingsCopyMode.EFFECTIVE_SNAPSHOT,
+        )
+        preview_b = await service.preview_copy(admin, target_b.id, req_b)
+        assert preview_b.effective_snapshot["execution.cache_fast_accept_threshold"] == 0.95
+        applied_b = await service.apply_copy(admin, target_b.id, req_b)
+        assert applied_b.target.effective_settings["execution.cache_similarity_threshold"] == 0.95
+        assert applied_b.target.effective_settings["execution.cache_fast_accept_threshold"] == 0.95
+        ctx_b = await authz.resolve_project_context(human_principal(admin), target_b.id)
+        assert ctx_b is not None
+        async with boot.repository.session() as session:
+            pol_b = await project_cache_policy_in_session(session, ctx_b)
+        assert (pol_b.cache_similarity_threshold, pol_b.cache_fast_accept_threshold) == (0.95, 0.95)
+    finally:
+        await boot.repository.close()
+
+
+@pytest.mark.asyncio
+async def test_corrupt_system_settings_repair_preserves_monotonic_vault_revision(
+    tmp_path: Path,
+) -> None:
+    """Repairing a partially corrupt system_settings row never resets valid vault_revision."""
+
+    boot = await bootstrap_fresh_alpha(tmp_path / "settings-corrupt-vault-rev.db")
+    try:
+        admin = temp_principal(boot.admin_user)
+        service = SettingsService(boot.repository)
+
+        # Seed corrupt unrelated field (routing.max_attempts=999) with valid vault_revision=2.
+        async with boot.repository.session() as session:
+            assert await SystemSettingsRepository(session).compare_and_set(
+                namespace=SETTINGS_NAMESPACE,
+                schema_version=SETTINGS_SCHEMA_VERSION,
+                document={"routing": {"max_attempts": 999}, "cache": {"vault_revision": 2}},
+                expected_revision=0,
+            )
+            await session.commit()
+
+        # Repair without bump preserves vault_revision=2 (never resets to 0).
+        repaired_keep = await service.update_system_settings(
+            admin,
+            SystemSettingsUpdate(expected_revision=1),
+            bump_cache_vault_revision=False,
+        )
+        assert repaired_keep.revision == 2
+        assert repaired_keep.cache.vault_revision == 2
+
+        # Re-seed corrupt row at rev=2 with vault_revision=2; repair with bump -> 3 (never 1).
+        async with boot.repository.session() as session:
+            assert await SystemSettingsRepository(session).compare_and_set(
+                namespace=SETTINGS_NAMESPACE,
+                schema_version=SETTINGS_SCHEMA_VERSION,
+                document={"routing": {"max_attempts": 999}, "cache": {"vault_revision": 2}},
+                expected_revision=2,
+            )
+            await session.commit()
+
+        repaired_bump = await service.update_system_settings(
+            admin,
+            SystemSettingsUpdate(expected_revision=3),
+            bump_cache_vault_revision=True,
+        )
+        assert repaired_bump.revision == 4
+        assert repaired_bump.cache.vault_revision == 3
+
+        # Corrupt non-int/bool/negative vault_revision gracefully falls back to 0.
+        rev = 4
+        for bad_cache in (
+            {"vault_revision": True},
+            {"vault_revision": False},
+            {"vault_revision": -3},
+            {"vault_revision": "2"},
+            {"vault_revision": 2.5},
+            "not-a-dict",
+        ):
+            async with boot.repository.session() as session:
+                assert await SystemSettingsRepository(session).compare_and_set(
+                    namespace=SETTINGS_NAMESPACE,
+                    schema_version=SETTINGS_SCHEMA_VERSION,
+                    document={"routing": {"max_attempts": 999}, "cache": bad_cache},
+                    expected_revision=rev,
+                )
+                await session.commit()
+            rev += 1
+            fallback = await service.update_system_settings(
+                admin,
+                SystemSettingsUpdate(expected_revision=rev),
+                bump_cache_vault_revision=False,
+            )
+            rev += 1
+            assert fallback.revision == rev
+            assert fallback.cache.vault_revision == 0
+    finally:
+        await boot.repository.close()
+
+
+@pytest.mark.asyncio
+async def test_secret_only_vault_bump_audit_and_resolution_cache_rollback_consistency(
+    tmp_path: Path,
+) -> None:
+    """Zero-diff vault bump audits cache.vault_revision; failed hook keeps cache unpoisoned."""
+
+    boot = await bootstrap_fresh_alpha(tmp_path / "settings-audit-and-cache.db")
+    try:
+        admin = temp_principal(boot.admin_user)
+        project_id = boot.default_project.id
+        service = SettingsService(boot.repository)
+
+        initial = await service.update_system_settings(
+            admin,
+            SystemSettingsUpdate(
+                expected_revision=0,
+                cache=SystemCacheDefaults(lookup_timeout_ms=250),
+            ),
+            bump_cache_vault_revision=False,
+        )
+        assert initial.revision == 1
+        assert initial.cache.vault_revision == 0
+
+        # Non-bump edit must not report cache.vault_revision in audit detail.
+        async with boot.repository.session() as session:
+            events_initial = await AuditRepository(session).list_system_events(
+                account_id=boot.account_id
+            )
+        assert "cache.vault_revision" not in events_initial[0].detail["fields"]
+
+        # Secret-only rotation with zero payload diff bumps revision, vault_revision, runs hook,
+        # and records cache.vault_revision in audit detail["fields"].
+        hook_ran: list[int] = []
+
+        async def _record_hook(
+            _session: AsyncSession,
+            saved: SystemSettingsDocument,
+            _prev: SystemSettingsDocument | None,
+        ) -> None:
+            hook_ran.append(saved.cache.vault_revision)
+
+        rotated = await service.update_system_settings(
+            admin,
+            SystemSettingsUpdate(
+                expected_revision=1,
+                routing=initial.routing,
+                execution=initial.execution,
+                trace=initial.trace,
+                safety_limits=initial.safety_limits,
+                cache=initial.cache,
+            ),
+            bump_cache_vault_revision=True,
+            before_commit=_record_hook,
+        )
+        assert rotated.revision == 2
+        assert rotated.cache.vault_revision == 1
+        assert hook_ran == [1]
+        async with boot.repository.session() as session:
+            events_rotated = await AuditRepository(session).list_system_events(
+                account_id=boot.account_id
+            )
+        assert events_rotated[0].detail == {
+            "revision": 2,
+            "fields": ["cache.vault_revision"],
+        }
+
+        # Populate _RESOLUTION_CACHE before a failing before_commit rollback.
+        before_res = await service.get_project_settings(admin, project_id)
+        assert before_res.system_revision == 2
+        assert before_res.effective_settings["cache.lookup_timeout_ms"] == 250
+
+        async def _abort(
+            _session: AsyncSession,
+            _saved: SystemSettingsDocument,
+            _prev: SystemSettingsDocument | None,
+        ) -> None:
+            raise RuntimeError("abort before commit")
+
+        with pytest.raises(RuntimeError, match="abort before commit"):
+            await service.update_system_settings(
+                admin,
+                SystemSettingsUpdate(
+                    expected_revision=2,
+                    cache=rotated.cache.model_copy(update={"lookup_timeout_ms": 900}),
+                ),
+                bump_cache_vault_revision=True,
+                before_commit=_abort,
+            )
+
+        # Cached read and uncached DB read both match pre-rollback state.
+        after_cached = await service.get_project_settings(admin, project_id)
+        assert after_cached.system_revision == 2
+        assert after_cached.effective_settings["cache.lookup_timeout_ms"] == 250
+        _RESOLUTION_CACHE.clear()
+        after_fresh = await service.get_project_settings(admin, project_id)
+        assert after_fresh == after_cached
     finally:
         await boot.repository.close()
