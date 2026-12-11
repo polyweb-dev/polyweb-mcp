@@ -60,7 +60,7 @@ Seeded keys are fake but match each provider's real format (`tvly-dev-mock...`,
 | `POLYWEB_PROVIDER_MOCK_RANDOM_SEED` | unset | repeatable fault probabilities and jitter |
 | `POLYWEB_PROVIDER_MOCK_PUBLIC_URL` | unset | browser origin for links the mock hands out, such as the Parallel device page (the dev stack sets `http://127.0.0.1:<mock port>`); unset uses the listening address |
 | `POLYWEB_MOCK_DATA_DIR` | `<repo>/.local-data` | gitignored root directory for local provider and classifier replay corpora |
-| `POLYWEB_RECORDINGS_DIR` | unset | overrides contract recordings root (falls back to `<POLYWEB_MOCK_DATA_DIR>/provider-recordings` if non-empty, then `tests/contract/recordings`) |
+| `POLYWEB_RECORDINGS_DIR` | unset | overrides contract recordings root (falls back per-provider to `<POLYWEB_MOCK_DATA_DIR>/provider-recordings/<provider>` when containing `*.json` recordings, then `tests/contract/recordings`) |
 
 ## Local replay corpora (`.local-data/`)
 

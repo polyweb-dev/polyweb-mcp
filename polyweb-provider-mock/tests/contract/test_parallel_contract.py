@@ -23,7 +23,7 @@ from polyweb_provider_mock.store import MockStore
 from tests._support.shape import assert_same_shape
 
 _RECORDINGS = sorted(
-    (resolve_recordings_dir(Path(__file__).parent / "recordings") / "parallel").glob("*.json")
+    resolve_recordings_dir(Path(__file__).parent / "recordings", provider="parallel").glob("*.json")
 )
 _FORWARDED = {"content-type", "user-agent", "accept"}
 _HEX_ID = re.compile(r"^[0-9a-f]{32}$")

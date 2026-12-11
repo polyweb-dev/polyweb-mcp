@@ -21,7 +21,7 @@ from polyweb_provider_mock.store import MockStore
 from tests._support.shape import assert_same_shape
 
 _RECORDINGS = sorted(
-    (resolve_recordings_dir(Path(__file__).parent / "recordings") / "tavily").glob("*.json")
+    resolve_recordings_dir(Path(__file__).parent / "recordings", provider="tavily").glob("*.json")
 )
 _FORWARDED = {"content-type", "x-client-source", "x-tavily-access-mode", "user-agent"}
 _IMPORTANT = ("content-type", "content-security-policy")

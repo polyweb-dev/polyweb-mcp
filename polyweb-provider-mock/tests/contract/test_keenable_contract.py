@@ -20,7 +20,7 @@ from polyweb_provider_mock.corpus import resolve_recordings_dir
 from tests._support.shape import assert_same_shape
 
 _RECORDINGS = sorted(
-    (resolve_recordings_dir(Path(__file__).parent / "recordings") / "keenable").glob("*.json")
+    resolve_recordings_dir(Path(__file__).parent / "recordings", provider="keenable").glob("*.json")
 )
 _FORWARDED = {"content-type", "x-keenable-title", "user-agent", "accept"}
 _RATE_HEADERS = ("x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset")

@@ -19,7 +19,7 @@ from polyweb_provider_mock.corpus import resolve_recordings_dir
 from polyweb_provider_mock.store import MockStore
 from tests._support.shape import assert_same_shape
 
-_RECORDINGS_DIR = resolve_recordings_dir(Path(__file__).parent / "recordings") / "firecrawl"
+_RECORDINGS_DIR = resolve_recordings_dir(Path(__file__).parent / "recordings", provider="firecrawl")
 _RECORDINGS = sorted(_RECORDINGS_DIR.glob("*.json"))
 _WRONG_KEY = "fc-00000000000000000000000000000000"
 _PRESENCE = ("www-authenticate", "x-response-time", "access-control-allow-origin", "retry-after")

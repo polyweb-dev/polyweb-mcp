@@ -21,7 +21,7 @@ from polyweb_provider_mock.store import MockStore
 from tests._support.shape import assert_same_shape
 
 _RECORDINGS = sorted(
-    (resolve_recordings_dir(Path(__file__).parent / "recordings") / "you").glob("*.json")
+    resolve_recordings_dir(Path(__file__).parent / "recordings", provider="you").glob("*.json")
 )
 _WRONG_KEY = "ydc-sk-0000000000000000000000000000000000000000000000000000000000"
 #: Headers whose presence must match the recording (their values are random IDs).

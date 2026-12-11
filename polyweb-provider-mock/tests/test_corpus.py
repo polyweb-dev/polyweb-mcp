@@ -166,10 +166,10 @@ def test_jsonl_loader_handles_provider_responses_and_jev_recording_schemas(
                 "note": "docs query",
                 "request": {
                     "method": "POST",
-                    "url": "https://openrouter.ai/api/v1/chat/completions",
+                    "url": "https://openrouter.ai/api/alpha/decisions",
                     "headers": {"content-type": "application/json"},
                     "body": {
-                        "model": "systemone/jev-1.14",
+                        "model": "typesafe/jev-1.14",
                         "state": {
                             "operation": "search",
                             "query": "  RFC 9110 HTTP   semantics ",
@@ -186,7 +186,17 @@ def test_jsonl_loader_handles_provider_responses_and_jev_recording_schemas(
                     "status": 200,
                     "headers": {"content-type": "application/json"},
                     "latency_ms": 310.4,
-                    "body": {"cacheable": True, "volatility": "low", "sub_category": "standards"},
+                    "body": {
+                        "id": "dec-synthetic-001",
+                        "provider": "openrouter",
+                        "model": "typesafe/jev-1.14",
+                        "answers": {
+                            "cacheable": True,
+                            "volatility": "low",
+                            "sub_category": "standards",
+                        },
+                        "usage": {"prompt_tokens": 42, "completion_tokens": 18, "total_tokens": 60},
+                    },
                 },
             }
         ],
@@ -212,7 +222,13 @@ def test_jsonl_loader_handles_provider_responses_and_jev_recording_schemas(
     jev_hit = loader.find_match("systemone-jev", "classify", "rfc 9110 http semantics")
     assert jev_hit is not None
     assert jev_hit.status_code == 200
-    assert jev_hit.payload == {"cacheable": True, "volatility": "low", "sub_category": "standards"}
+    assert jev_hit.payload == {
+        "id": "dec-synthetic-001",
+        "provider": "openrouter",
+        "model": "typesafe/jev-1.14",
+        "answers": {"cacheable": True, "volatility": "low", "sub_category": "standards"},
+        "usage": {"prompt_tokens": 42, "completion_tokens": 18, "total_tokens": 60},
+    }
 
 
 def test_jsonl_loader_fails_open_on_missing_directory_and_corrupt_lines(tmp_path: Path) -> None:
@@ -337,3 +353,282 @@ def test_normalize_corpus_key_distinguishes_urls_from_queries() -> None:
     )
     assert normalize_corpus_key("classify", "  Weather  Tokyo ") == "weather tokyo"
     assert normalize_corpus_key("search", "   ") == ""
+
+
+def test_malformed_ipv6_urls_fail_open_in_key_normalization_jsonl_and_find_match(
+    tmp_path: Path,
+) -> None:
+    assert normalize_corpus_key("search", "  http://[bad  ") == "http://[bad"
+    assert normalize_corpus_key("fetch", "  http://[invalid ") == "http://[invalid"
+    assert normalize_corpus_key("classify", " https://a]b/foo ") == "https://a]b/foo"
+
+    _write_jsonl(
+        tmp_path / "malformed_urls.jsonl",
+        [
+            {
+                "provider": "tavily",
+                "operation": "search",
+                "key": "http://[bad",
+                "status_code": 200,
+                "payload": {"kind": "bad-search"},
+            },
+            {
+                "provider": "tavily",
+                "operation": "search",
+                "key": "healthy query",
+                "status_code": 200,
+                "payload": {"kind": "healthy"},
+            },
+            {
+                "provider": "tavily",
+                "operation": "fetch",
+                "url": "http://[invalid",
+                "status_code": 200,
+                "payload": {"kind": "bad-fetch"},
+            },
+        ],
+    )
+
+    loader = JsonlReplayCorpusLoader(tmp_path)
+    search_records = loader.load_records("tavily", "search")
+    assert [r.key for r in search_records] == ["http://[bad", "healthy query"]
+    bad_search = loader.find_match("tavily", "search", "HTTP://[BAD")
+    assert bad_search is not None and bad_search.payload == {"kind": "bad-search"}
+    assert loader.find_match("tavily", "search", "http://[:::1") is None
+
+    bad_fetch = loader.find_match("tavily", "fetch", "http://[invalid")
+    assert bad_fetch is not None and bad_fetch.payload == {"kind": "bad-fetch"}
+    assert loader.find_match("tavily", "fetch", "https://a]b/foo") is None
+
+
+def test_jsonl_loader_ignores_symlinks_escaping_data_dir_and_broken_symlinks(
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path / "outside"
+    _write_jsonl(
+        outside / "secret.jsonl",
+        [
+            {
+                "provider": "tavily",
+                "operation": "search",
+                "key": "escaped secret",
+                "status_code": 200,
+                "payload": {"secret": True},
+            }
+        ],
+    )
+
+    data_dir = tmp_path / "corpus"
+    _write_jsonl(
+        data_dir / "inside.jsonl",
+        [
+            {
+                "provider": "tavily",
+                "operation": "search",
+                "key": "inside record",
+                "status_code": 200,
+                "payload": {"inside": True},
+            }
+        ],
+    )
+    (data_dir / "escape.jsonl").symlink_to(outside / "secret.jsonl")
+    (data_dir / "broken.jsonl").symlink_to(tmp_path / "does-not-exist.jsonl")
+    (data_dir / "loop.jsonl").symlink_to(data_dir / "loop.jsonl")
+
+    loader = JsonlReplayCorpusLoader(data_dir)
+    records = loader.load_records("tavily", "search")
+    assert [r.key for r in records] == ["inside record"]
+    assert loader.find_match("tavily", "search", "escaped secret") is None
+
+    # Legitimate symlinked data_dir root (e.g., shared .local-data across worktrees) still works,
+    # while external symlinks inside it remain blocked.
+    linked_root = tmp_path / "shared-local-data"
+    linked_root.symlink_to(data_dir)
+    linked_loader = JsonlReplayCorpusLoader(linked_root)
+    assert [r.key for r in linked_loader.load_records("tavily", "search")] == ["inside record"]
+    assert linked_loader.find_match("tavily", "search", "escaped secret") is None
+
+
+def test_jsonl_loader_parses_jev_rows_with_explicit_provider_and_operation(tmp_path: Path) -> None:
+    _write_jsonl(
+        tmp_path / "jev_explicit.jsonl",
+        [
+            {
+                "provider": "openrouter",
+                "operation": "decisions",
+                "recorded_at": "2026-12-11T12:00:00Z",
+                "request": {
+                    "method": "POST",
+                    "url": "https://openrouter.ai/api/alpha/decisions",
+                    "body": {
+                        "model": "typesafe/jev-1.14",
+                        "state": {"operation": "search", "query": "  DNS   TTL  ", "url": None},
+                    },
+                },
+                "response": {
+                    "status": 200,
+                    "body": {
+                        "id": "dec-explicit-1",
+                        "provider": "openrouter",
+                        "model": "typesafe/jev-1.14",
+                        "answers": {"cacheable": True, "volatility": "medium"},
+                    },
+                },
+            }
+        ],
+    )
+
+    loader = JsonlReplayCorpusLoader(tmp_path)
+    records = loader.load_records("openrouter", "decisions")
+    assert len(records) == 1
+    assert records[0].provider == "openrouter"
+    assert records[0].operation == "decisions"
+    assert records[0].key == "dns ttl"
+    assert records[0].status_code == 200
+    assert records[0].recorded_at == "2026-12-11T12:00:00Z"
+    assert loader.find_match("openrouter", "decisions", "dns ttl") == records[0]
+
+
+def test_jsonl_loader_falls_back_when_status_code_is_explicitly_null(tmp_path: Path) -> None:
+    _write_jsonl(
+        tmp_path / "null_status.jsonl",
+        [
+            {
+                "provider": "tavily",
+                "operation": "search",
+                "query": "capture fallback",
+                "status_code": None,
+                "http_captures": [{"status_code": 200, "raw_body": {"source": "capture"}}],
+            },
+            {
+                "provider": "tavily",
+                "operation": "search",
+                "key": "status field fallback",
+                "status_code": None,
+                "status": 201,
+                "payload": {"source": "status-field"},
+            },
+            {
+                "provider": "tavily",
+                "operation": "search",
+                "query": "error fallback",
+                "status_code": None,
+                "status": 503,
+                "error": "upstream_unavailable",
+            },
+        ],
+    )
+
+    loader = JsonlReplayCorpusLoader(tmp_path)
+    capture_hit = loader.find_match("tavily", "search", "capture fallback")
+    assert capture_hit is not None
+    assert capture_hit.status_code == 200
+    assert capture_hit.payload == {"source": "capture"}
+
+    status_hit = loader.find_match("tavily", "search", "status field fallback")
+    assert status_hit is not None
+    assert status_hit.status_code == 201
+    assert status_hit.payload == {"source": "status-field"}
+
+    error_hit = loader.find_match("tavily", "search", "error fallback")
+    assert error_hit is not None
+    assert error_hit.status_code == 503
+    assert error_hit.payload == {"error": "upstream_unavailable"}
+
+
+def test_resolve_recordings_dir_ignores_empty_subdirs_dotfiles_and_supports_per_provider_override(
+    tmp_path: Path,
+) -> None:
+    default_dir = tmp_path / "checked-in"
+    (default_dir / "tavily").mkdir(parents=True)
+    (default_dir / "tavily" / "default.json").write_text("{}", encoding="utf-8")
+    (default_dir / "exa").mkdir(parents=True)
+    (default_dir / "exa" / "default.json").write_text("{}", encoding="utf-8")
+
+    mock_data = tmp_path / "local-data"
+    local_recordings = mock_data / "provider-recordings"
+    local_recordings.mkdir(parents=True)
+    env = {"POLYWEB_MOCK_DATA_DIR": str(mock_data)}
+
+    # Dotfiles alone do not trigger a local override.
+    (local_recordings / ".gitkeep").write_text("", encoding="utf-8")
+    assert resolve_recordings_dir(default_dir, env) == default_dir
+    assert resolve_recordings_dir(default_dir, env, provider="tavily") == default_dir / "tavily"
+
+    # Empty provider subdirectories or dotfiles inside them do not trigger a local override.
+    (local_recordings / "tavily").mkdir()
+    (local_recordings / "tavily" / ".DS_Store").write_text("", encoding="utf-8")
+    assert resolve_recordings_dir(default_dir, env) == default_dir
+    assert resolve_recordings_dir(default_dir, env, provider="tavily") == default_dir / "tavily"
+    assert resolve_recordings_dir(default_dir, env, provider="exa") == default_dir / "exa"
+
+    # A single-provider override only overrides that provider; other providers stay on default_dir.
+    (local_recordings / "tavily" / "override.json").write_text("{}", encoding="utf-8")
+    assert (
+        resolve_recordings_dir(default_dir, env, provider="tavily") == local_recordings / "tavily"
+    )
+    assert resolve_recordings_dir(default_dir, env, provider="exa") == default_dir / "exa"
+
+    # Explicit POLYWEB_RECORDINGS_DIR overrides both root and per-provider resolution.
+    explicit = tmp_path / "explicit"
+    explicit_env = {**env, "POLYWEB_RECORDINGS_DIR": str(explicit)}
+    assert resolve_recordings_dir(default_dir, explicit_env, provider="exa") == explicit / "exa"
+
+
+def test_find_match_streams_and_exits_early_before_opening_later_files(
+    tmp_path: Path, monkeypatch
+) -> None:
+    first = tmp_path / "01_first.jsonl"
+    second = tmp_path / "02_second.jsonl"
+    _write_jsonl(
+        first,
+        [
+            {
+                "provider": "tavily",
+                "operation": "search",
+                "key": "early hit",
+                "status_code": 200,
+                "payload": {"file": 1},
+            },
+            {
+                "provider": "tavily",
+                "operation": "search",
+                "key": "second line",
+                "status_code": 200,
+                "payload": {"file": 1, "line": 2},
+            },
+        ],
+    )
+    _write_jsonl(
+        second,
+        [
+            {
+                "provider": "tavily",
+                "operation": "search",
+                "key": "later file",
+                "status_code": 200,
+                "payload": {"file": 2},
+            }
+        ],
+    )
+
+    opened: list[Path] = []
+    tracked = {first.resolve(), second.resolve()}
+    real_open = Path.open
+
+    def tracking_open(self: Path, *args: object, **kwargs: object):
+        resolved = self.resolve()
+        if resolved in tracked:
+            opened.append(resolved)
+        return real_open(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "open", tracking_open)
+
+    loader = JsonlReplayCorpusLoader(tmp_path)
+    hit = loader.find_match("tavily", "search", "early hit")
+    assert hit is not None and hit.payload == {"file": 1}
+    assert opened == [first.resolve()]
+
+    all_records = loader.load_records("tavily", "search")
+    assert len(all_records) == 3
+    assert second.resolve() in opened

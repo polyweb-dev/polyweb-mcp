@@ -17,8 +17,13 @@ import pytest
 from polyweb_provider_mock.corpus import resolve_recordings_dir
 from tests._support.scrub import scrub_recording, unscrubbed
 
-_ROOT = resolve_recordings_dir(Path(__file__).parent / "recordings")
-_ALL = sorted(_ROOT.glob("*/*.json"))
+_DEFAULT_ROOT = Path(__file__).parent / "recordings"
+_PROVIDERS = sorted(path.name for path in _DEFAULT_ROOT.iterdir() if path.is_dir())
+_ALL = sorted(
+    path
+    for provider in _PROVIDERS
+    for path in resolve_recordings_dir(_DEFAULT_ROOT, provider=provider).glob("*.json")
+)
 _MISSING_KEY = [
     path for path in _ALL if "__missing_key" in path.stem or "__missing_bearer" in path.stem
 ]

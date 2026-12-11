@@ -24,7 +24,7 @@ from polyweb_provider_mock.store import MockStore
 from tests._support.shape import assert_same_shape
 
 _RECORDINGS = sorted(
-    (resolve_recordings_dir(Path(__file__).parent / "recordings") / "brave").glob("*.json")
+    resolve_recordings_dir(Path(__file__).parent / "recordings", provider="brave").glob("*.json")
 )
 _WRONG_KEY = "BSA0000000000000000000000000000"
 _RATE_HEADERS = ("x-ratelimit-limit", "x-ratelimit-policy", "x-ratelimit-remaining")

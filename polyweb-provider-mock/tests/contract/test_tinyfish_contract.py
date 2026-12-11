@@ -28,7 +28,7 @@ from polyweb_provider_mock.store import MockStore
 from tests._support.shape import assert_same_shape
 
 _RECORDINGS = sorted(
-    (resolve_recordings_dir(Path(__file__).parent / "recordings") / "tinyfish").glob("*.json")
+    resolve_recordings_dir(Path(__file__).parent / "recordings", provider="tinyfish").glob("*.json")
 )
 _FORWARDED = {"content-type", "user-agent", "accept"}
 _WRONG_KEY = "mockbogus0000000000000000000000000000000"
