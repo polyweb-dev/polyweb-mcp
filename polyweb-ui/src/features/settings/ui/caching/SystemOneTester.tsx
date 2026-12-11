@@ -90,6 +90,7 @@ export function SystemOneTester({ backend }: { backend: ClassifierBackendKind })
       <div className="flex items-center gap-2">
         <input
           type="text"
+          maxLength={2000}
           aria-label="Sample query for volatility classification"
           value={query}
           onChange={(event) => setQuery(event.target.value)}

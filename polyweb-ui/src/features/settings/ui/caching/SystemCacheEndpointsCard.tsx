@@ -31,6 +31,7 @@ export interface SystemCacheEndpointsCardProps {
   embeddingConfigured: boolean
   rerankConfigured: boolean
   qdrantCollectionInvalid: boolean
+  embeddingDimensionsInvalid: boolean
   namespaceResetWarning: boolean
   editable: boolean
   testingVectorStore: boolean
@@ -257,7 +258,16 @@ function vectorStorePanel(props: SystemCacheEndpointsCardProps) {
 }
 
 function embeddingPanel(props: SystemCacheEndpointsCardProps) {
-  const { config, namespaceResetWarning, editable, testingEmbedding, embeddingProbe, onPatch, onTestEmbedding } = props
+  const {
+    config,
+    embeddingDimensionsInvalid,
+    namespaceResetWarning,
+    editable,
+    testingEmbedding,
+    embeddingProbe,
+    onPatch,
+    onTestEmbedding,
+  } = props
   return (
     <div className="fs-panel flex h-full flex-col gap-4 p-4">
       <div className="flex items-start justify-between gap-3 border-b border-[var(--hairline)] pb-3">
@@ -268,7 +278,13 @@ function embeddingPanel(props: SystemCacheEndpointsCardProps) {
           </p>
         </div>
         {editable && config.embeddingBackend !== "none" && (
-          <Button type="button" size="sm" variant="outline" disabled={testingEmbedding} onClick={onTestEmbedding}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={testingEmbedding || embeddingDimensionsInvalid}
+            onClick={onTestEmbedding}
+          >
             {testingEmbedding ? "Testing…" : "Test connection"}
           </Button>
         )}

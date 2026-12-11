@@ -66,8 +66,8 @@ const SAMPLE_METRICS_WIRE = {
   ],
   hot_queries: [
     {
-      query_preview: "python asyncio gather",
-      operation: "search",
+      label: "python asyncio gather",
+      kind: "search",
       provider: "tavily",
       category: "evergreen",
       hit_count: 14,
@@ -126,9 +126,17 @@ describe("cacheApi decoders and requests", () => {
     expect(metrics.timeline[0]?.hybridHits).toBe(4)
     expect(metrics.timeline[0]?.savingsUsd).toBeCloseTo(0.105)
     expect(metrics.hotQueries[0]?.queryPreview).toBe("python asyncio gather")
+    expect(metrics.hotQueries[0]?.operation).toBe("search")
     expect(metrics.hotQueries[0]?.lastAccessedAt).toBe("2026-12-10T01:55:00Z")
     expect(metrics.hotQueries[0]?.estimatedSavingsUsd).toBeCloseTo(0.07)
     expect(metrics.hotQueries[0]?.pinned).toBe(true)
+
+    // Rows missing backend `label` (e.g. legacy `query_preview`) are dropped safely
+    const dropped = decodeCacheMetrics({
+      ...SAMPLE_METRICS_WIRE,
+      hot_queries: [{ query_preview: "legacy wrong key", hit_count: 5 }],
+    })
+    expect(dropped.hotQueries).toEqual([])
 
     const cfg = decodeSystemConfigResponse(SAMPLE_SYSTEM_CONFIG_WIRE)
     expect(cfg.revision).toBe(3)
@@ -239,11 +247,16 @@ describe("cacheApi decoders and requests", () => {
 
     await updateSystemCacheConfig({
       expectedRevision: 3,
-      config: cfg.config,
+      config: { ...cfg.config, qdrantCollection: "  polyweb_semantic_cache  " },
       qdrantApiKey: "secret-qdrant-key",
     })
     expect(stub.requests[1]?.method).toBe("PUT")
-    expect((stub.requests[1]?.body as Record<string, unknown>).qdrant_api_key).toBe("secret-qdrant-key")
+    const putBody = stub.requests[1]?.body as {
+      qdrant_api_key: string
+      config: { qdrant_collection: string }
+    }
+    expect(putBody.qdrant_api_key).toBe("secret-qdrant-key")
+    expect(putBody.config.qdrant_collection).toBe("polyweb_semantic_cache")
 
     const probe = await testCacheConnection({
       target: "embedding",

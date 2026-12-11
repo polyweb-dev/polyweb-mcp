@@ -105,11 +105,11 @@ function decodeTimeBucket(raw: unknown): CacheTimeBucket | null {
 function decodeHotQuery(raw: unknown): HotQueryStat | null {
   const row = asRecord(raw)
   if (row === null) return null
-  const queryPreview = readString(row, "query_preview")
+  const queryPreview = readString(row, "label")
   if (queryPreview === null) return null
   return {
     queryPreview,
-    operation: readString(row, "operation") ?? "search",
+    operation: readString(row, "kind") ?? "search",
     provider: readString(row, "provider") ?? "",
     category: readEnum(row, "category", CACHE_VOLATILITY_TIERS) ?? "semi_static",
     hitCount: numOr(row, "hit_count"),
@@ -229,7 +229,7 @@ function encodeSystemConfig(c: SystemCacheConfig): JsonRecord {
   return {
     backend: c.backend,
     qdrant_url: c.qdrantUrl || null,
-    qdrant_collection: c.qdrantCollection,
+    qdrant_collection: c.qdrantCollection.trim(),
     retrieval_mode: c.retrievalMode,
     embedding_backend: c.embeddingBackend,
     embedding_base_url: c.embeddingBaseUrl || null,
@@ -410,7 +410,9 @@ const PROBE_FIELDS_BY_TARGET: Record<
 function encodeTestConnectionBody(req: CacheConnectionTestRequest): JsonRecord {
   const body: JsonRecord = { target: req.target }
   for (const [key, wireKey, nonEmptyOnly] of PROBE_FIELDS_BY_TARGET[req.target]) {
-    const value = req[key]
+    const rawValue = req[key]
+    const value =
+      key === "qdrantCollection" && typeof rawValue === "string" ? rawValue.trim() : rawValue
     if (nonEmptyOnly ? Boolean(value) : value !== undefined) {
       body[wireKey] = value
     }

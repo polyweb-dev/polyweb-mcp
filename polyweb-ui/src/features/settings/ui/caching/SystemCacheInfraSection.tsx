@@ -75,6 +75,7 @@ function infraCards(
         embeddingConfigured={loaded.secrets.embeddingConfigured}
         rerankConfigured={loaded.secrets.rerankConfigured}
         qdrantCollectionInvalid={ctrl.qdrantCollectionInvalid}
+        embeddingDimensionsInvalid={ctrl.embeddingDimensionsInvalid}
         namespaceResetWarning={ctrl.namespaceWarn}
         editable={canEditSystem}
         testingVectorStore={ctrl.testingTargets.has("vector_store")}

@@ -17,10 +17,18 @@ import {
 } from "./systemCacheForm"
 import type { SecretDrafts } from "./systemCacheForm"
 
-interface SavedSnapshot {
-  data: CacheSystemConfigResponse
-  /** Resource data reference active at save time; invalidated on any reload. */
+interface BoundValue<T> {
+  value: T
+  /** Resource data reference active when written; automatically invalidated on reload. */
   against: CacheSystemConfigResponse | null
+}
+
+function resolveBound<T>(
+  snap: BoundValue<T> | null,
+  resourceData: CacheSystemConfigResponse | null,
+  fallback: T
+): T {
+  return snap !== null && snap.against === resourceData ? snap.value : fallback
 }
 
 function isConfigDirty(
@@ -45,6 +53,23 @@ function saveErrorText(err: unknown): string {
   return "Could not save cache infrastructure settings."
 }
 
+function hasOtherInvalidField(invalidFields: Record<string, boolean>): boolean {
+  return Object.entries(invalidFields).some(([key, invalid]) => invalid && key !== "embeddingDimensions")
+}
+
+function isEmbeddingDimensionsInvalid(
+  current: SystemCacheConfig | null,
+  invalidFields: Record<string, boolean>
+): boolean {
+  return Boolean(current && current.embeddingBackend !== "none" && invalidFields.embeddingDimensions)
+}
+
+function isQdrantCollectionInvalid(current: SystemCacheConfig | null): boolean {
+  return Boolean(
+    current && current.backend === "qdrant" && !isValidQdrantCollection(current.qdrantCollection)
+  )
+}
+
 function deriveInfraFlags(options: {
   loaded: CacheSystemConfigResponse | null
   current: SystemCacheConfig | null
@@ -55,13 +80,19 @@ function deriveInfraFlags(options: {
   const { loaded, current, secrets, invalidFields, resetGeneration } = options
   const isDirty = isConfigDirty(loaded, current, secrets)
   const namespaceWarn = Boolean(loaded && current && willResetVectorNamespace(loaded.config, current))
-  const qdrantCollectionInvalid = Boolean(
-    current && current.backend === "qdrant" && !isValidQdrantCollection(current.qdrantCollection)
-  )
+  const qdrantCollectionInvalid = isQdrantCollectionInvalid(current)
+  const embeddingDimensionsInvalid = isEmbeddingDimensionsInvalid(current, invalidFields)
   const hasValidationErrors =
-    qdrantCollectionInvalid || Object.values(invalidFields).some(Boolean)
+    qdrantCollectionInvalid || embeddingDimensionsInvalid || hasOtherInvalidField(invalidFields)
   const formKey = `${loaded?.revision ?? "none"}:${resetGeneration}`
-  return { isDirty, namespaceWarn, qdrantCollectionInvalid, hasValidationErrors, formKey }
+  return {
+    isDirty,
+    namespaceWarn,
+    qdrantCollectionInvalid,
+    embeddingDimensionsInvalid,
+    hasValidationErrors,
+    formKey,
+  }
 }
 
 function useProbeRunner(onError: (msg: string | null) => void) {
@@ -107,54 +138,67 @@ export function useSystemCacheInfraController(options: {
   onSaved: () => void
 }) {
   const { resource, onSaved } = options
-  const [savedSnapshot, setSavedSnapshot] = useState<SavedSnapshot | null>(null)
-  const [draftOverride, setDraftOverride] = useState<SystemCacheConfig | null>(null)
-  const [secrets, setSecrets] = useState<SecretDrafts>(EMPTY_SECRET_DRAFTS)
-  const [invalidFields, setInvalidFields] = useState<Record<string, boolean>>({})
+  const [savedSnapshot, setSavedSnapshot] = useState<BoundValue<CacheSystemConfigResponse> | null>(null)
+  const [draftSnapshot, setDraftSnapshot] = useState<BoundValue<SystemCacheConfig> | null>(null)
+  const [secretsSnapshot, setSecretsSnapshot] = useState<BoundValue<SecretDrafts> | null>(null)
+  const [invalidSnapshot, setInvalidSnapshot] = useState<BoundValue<Record<string, boolean>> | null>(
+    null
+  )
   const [resetGeneration, setResetGeneration] = useState(0)
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const probeState = useProbeRunner(setError)
+  const [errorSnapshot, setErrorSnapshot] = useState<BoundValue<string> | null>(null)
 
   const resourceData = resource.status === "ready" ? resource.data : null
-  const loaded =
-    savedSnapshot !== null && savedSnapshot.against === resourceData
-      ? savedSnapshot.data
-      : resourceData
+  const loaded = resolveBound(savedSnapshot, resourceData, resourceData)
+  const draftOverride = resolveBound<SystemCacheConfig | null>(draftSnapshot, resourceData, null)
+  const secrets = resolveBound(secretsSnapshot, resourceData, EMPTY_SECRET_DRAFTS)
+  const invalidFields = resolveBound<Record<string, boolean>>(invalidSnapshot, resourceData, {})
+  const error = resolveBound<string | null>(errorSnapshot, resourceData, null)
+
+  const setBoundError = (msg: string | null) => {
+    setErrorSnapshot(msg === null ? null : { value: msg, against: resourceData })
+  }
+  const probeState = useProbeRunner(setBoundError)
+
   const current = draftOverride ?? loaded?.config ?? null
   const flags = deriveInfraFlags({ loaded, current, secrets, invalidFields, resetGeneration })
 
-  const setFieldValidity = useCallback((fieldId: string, valid: boolean) => {
-    setInvalidFields((prev) =>
-      Boolean(prev[fieldId]) === !valid ? prev : { ...prev, [fieldId]: !valid }
-    )
-  }, [])
+  const setFieldValidity = useCallback(
+    (fieldId: string, valid: boolean) => {
+      setInvalidSnapshot((prev) => {
+        const base = prev !== null && prev.against === resourceData ? prev.value : {}
+        if (Boolean(base[fieldId]) === !valid) return prev
+        return { value: { ...base, [fieldId]: !valid }, against: resourceData }
+      })
+    },
+    [resourceData]
+  )
 
   const patchConfig = (patch: Partial<SystemCacheConfig>) => {
     if (!current) return
     setNotice(null)
-    setError(null)
-    setDraftOverride({ ...current, ...patch })
+    setErrorSnapshot(null)
+    setDraftSnapshot({ value: { ...current, ...patch }, against: resourceData })
   }
 
   const patchSecrets = (patch: Partial<SecretDrafts>) => {
     setNotice(null)
-    setError(null)
-    setSecrets((prev) => ({ ...prev, ...patch }))
+    setErrorSnapshot(null)
+    setSecretsSnapshot({ value: { ...secrets, ...patch }, against: resourceData })
   }
 
   const save = async () => {
     if (saving || !loaded || !current || !flags.isDirty || flags.hasValidationErrors) return
     setSaving(true)
-    setError(null)
+    setErrorSnapshot(null)
     setNotice(null)
     try {
       const updated = await updateSystemCacheConfig(buildSystemConfigUpdate(loaded, current, secrets))
-      setSavedSnapshot({ data: updated, against: resourceData })
-      setDraftOverride(null)
-      setSecrets(EMPTY_SECRET_DRAFTS)
-      setInvalidFields({})
+      setSavedSnapshot({ value: updated, against: resourceData })
+      setDraftSnapshot(null)
+      setSecretsSnapshot(null)
+      setInvalidSnapshot(null)
       setNotice(
         updated.namespaceResetNotice
           ? "Cache infrastructure saved. A new vector namespace is active for the updated embedding model."
@@ -162,18 +206,18 @@ export function useSystemCacheInfraController(options: {
       )
       onSaved()
     } catch (err) {
-      setError(saveErrorText(err))
+      setErrorSnapshot({ value: saveErrorText(err), against: resourceData })
     } finally {
       setSaving(false)
     }
   }
 
   const reset = () => {
-    setDraftOverride(null)
-    setSecrets(EMPTY_SECRET_DRAFTS)
-    setInvalidFields({})
+    setDraftSnapshot(null)
+    setSecretsSnapshot(null)
+    setInvalidSnapshot(null)
     setResetGeneration((prev) => prev + 1)
-    setError(null)
+    setErrorSnapshot(null)
     setNotice(null)
   }
 

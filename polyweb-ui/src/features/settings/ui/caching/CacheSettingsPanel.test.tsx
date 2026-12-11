@@ -5,7 +5,11 @@ import { err, installFetchStub, ok } from "@/test/fetchMock"
 import { PROJECT_ALPHA_ID } from "@/test/accessFixtures"
 import { settingsResolutionFixture } from "@/test/settingsFixtures"
 import { installWorkspaceStub, renderInProject } from "@/test/workspaceHarness"
-import { EMPTY_SECRET_DRAFTS, buildConnectionTestRequest } from "../../model/systemCacheForm"
+import {
+  EMPTY_SECRET_DRAFTS,
+  buildConnectionTestRequest,
+  buildSystemConfigUpdate,
+} from "../../model/systemCacheForm"
 import { ProjectSettingsPage } from "../ProjectSettingsPage"
 import { SystemCacheClassifierAndBudgetsCard } from "./SystemCacheClassifierAndBudgetsCard"
 import { SystemOneTester } from "./SystemOneTester"
@@ -74,7 +78,18 @@ const METRICS_FIXTURE = {
       savings_usd: "0.2000",
     },
   ],
-  hot_queries: [],
+  hot_queries: [
+    {
+      label: "python asyncio gather",
+      kind: "search",
+      provider: "tavily",
+      category: "evergreen",
+      hit_count: 14,
+      last_accessed_at: "2026-12-10T01:55:00Z",
+      estimated_savings_usd: "0.0700",
+      pinned: true,
+    },
+  ],
   active_backend: "qdrant",
   active_retrieval_mode: "hybrid",
   embedding_fingerprint: "tei:jina-v2:512",
@@ -257,17 +272,19 @@ describe("ProjectSettingsPage Caching tab", () => {
 
   it("clears and retypes Dimensions to exact 768, validates bounds/collection, and recovers from 409 via Refresh", async () => {
     let serverRev = 2
+    let serverConfig = { ...SYSTEM_CONFIG_FIXTURE.config }
     const stub = installCachingStub({
-      systemConfigGet: () => ok({ ...SYSTEM_CONFIG_FIXTURE, revision: serverRev }),
+      systemConfigGet: () => ok({ ...SYSTEM_CONFIG_FIXTURE, revision: serverRev, config: serverConfig }),
       systemConfigPut: (body) => {
         if (body.expected_revision !== serverRev) {
           return err(409, { detail: { code: "settings_revision_conflict", message: "stale" } })
         }
         serverRev += 1
+        serverConfig = body.config as typeof serverConfig
         return ok({
           ...SYSTEM_CONFIG_FIXTURE,
           revision: serverRev,
-          config: body.config,
+          config: serverConfig,
           namespace_reset_notice: true,
         })
       },
@@ -276,20 +293,26 @@ describe("ProjectSettingsPage Caching tab", () => {
     renderInProject(<ProjectSettingsPage accountId="acc" />)
 
     await user.click(await screen.findByRole("tab", { name: "Caching" }))
+    // Top reused queries renders from real backend HotQueryStat `label`/`kind`
+    expect(await screen.findByText("Top reused queries")).toBeInTheDocument()
+    expect(screen.getByText("python asyncio gather")).toBeInTheDocument()
+
     const dims = await screen.findByLabelText("Dimensions")
 
-    // Out-of-range value disables Save and shows inline range error
+    // Out-of-range value disables Save and Embedding Test connection, showing inline range error
     fireEvent.change(dims, { target: { value: "32" } })
     expect(await screen.findByText(/Enter a whole number from 64 to 4,096/i)).toBeInTheDocument()
+    const testButtons = screen.getAllByRole("button", { name: "Test connection" })
+    expect(testButtons[1]).toBeDisabled()
 
     // Invalid empty/traversal collection name disables Save
     const collection = screen.getByLabelText("Collection name")
     fireEvent.change(collection, { target: { value: "../evil" } })
     expect(await screen.findByText(/Use 1–128 letters/i)).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Save infrastructure" })).toBeDisabled()
-    fireEvent.change(collection, { target: { value: "polyweb_semantic_cache" } })
+    fireEvent.change(collection, { target: { value: "  polyweb_semantic_cache  " } })
 
-    // Clear and type "768" via real keyboard interaction -> must send exact 768 (NOT 512768!)
+    // Clear and type "768" via real keyboard interaction -> must send exact 768 and trimmed collection
     await user.clear(dims)
     await user.type(dims, "768")
     expect(await screen.findByText(/isolates a fresh vector namespace/i)).toBeInTheDocument()
@@ -298,12 +321,18 @@ describe("ProjectSettingsPage Caching tab", () => {
     expect(await screen.findByText(/new vector namespace is active/i)).toBeInTheDocument()
 
     const firstPut = stub.requests.find((req) => req.method === "PUT" && req.url === SYSTEM_CONFIG_URL)
-    const firstBody = firstPut?.body as { expected_revision: number; config: { embedding_dimensions: number } }
+    const firstBody = firstPut?.body as {
+      expected_revision: number
+      config: { embedding_dimensions: number; qdrant_collection: string }
+    }
     expect(firstBody.expected_revision).toBe(2)
     expect(firstBody.config.embedding_dimensions).toBe(768)
+    expect(firstBody.config.qdrant_collection).toBe("polyweb_semantic_cache")
 
-    // Simulate another admin advancing revision to 4 -> Save returns 409 -> Refresh -> retry sends rev 4!
+    // Simulate Admin B advancing revision to 4 with max_entries: 99000 -> Admin A's Save returns 409
+    // -> Refresh clears stale draft + 409 banner and loads rev 4's max_entries: 99000 cleanly!
     serverRev = 4
+    serverConfig = { ...serverConfig, max_entries: 99000 }
     fireEvent.change(screen.getByLabelText("Dimensions"), { target: { value: "1024" } })
     await user.click(screen.getByRole("button", { name: "Save infrastructure" }))
     expect(await screen.findByText(/changed in another session/i)).toBeInTheDocument()
@@ -312,13 +341,23 @@ describe("ProjectSettingsPage Caching tab", () => {
     await waitFor(() =>
       expect(stub.requests.filter((r) => r.method === "GET" && r.url === SYSTEM_CONFIG_URL).length).toBeGreaterThanOrEqual(3)
     )
+    expect(screen.queryByText(/changed in another session/i)).toBeNull()
+    expect(screen.getByLabelText("Max cached entries")).toHaveValue(99000)
+    expect(screen.getByLabelText("Dimensions")).toHaveValue(768)
+
+    // Re-applying edit on top of rev 4 sends expected_revision=4 AND preserves Admin B's max_entries=99000!
+    fireEvent.change(screen.getByLabelText("Dimensions"), { target: { value: "1024" } })
     await user.click(screen.getByRole("button", { name: "Save infrastructure" }))
     expect(await screen.findByText(/new vector namespace is active/i)).toBeInTheDocument()
 
     const puts = stub.requests.filter((req) => req.method === "PUT" && req.url === SYSTEM_CONFIG_URL)
-    const lastPutBody = puts.at(-1)?.body as { expected_revision: number; config: { embedding_dimensions: number } }
+    const lastPutBody = puts.at(-1)?.body as {
+      expected_revision: number
+      config: { embedding_dimensions: number; max_entries: number }
+    }
     expect(lastPutBody.expected_revision).toBe(4)
     expect(lastPutBody.config.embedding_dimensions).toBe(1024)
+    expect(lastPutBody.config.max_entries).toBe(99000)
   })
 
   it("shows an error alert when system cache config fails with 503 instead of admin-only copy", async () => {
@@ -444,13 +483,44 @@ describe("ProjectSettingsPage Caching tab", () => {
       rerank: "rr-key",
       classifier: "cls-key",
     }
-    expect(buildConnectionTestRequest("vector_store", cfg, secrets)).toEqual({
+    expect(
+      buildConnectionTestRequest("vector_store", { ...cfg, qdrantCollection: "  polyweb_vec  " }, secrets)
+    ).toEqual({
       target: "vector_store",
       backend: "qdrant",
       qdrantUrl: "http://127.0.0.1:6333",
       qdrantCollection: "polyweb_vec",
       qdrantApiKey: "qd-key",
     })
+    // Switching backend to sqlite omits hidden/invalid Qdrant fields from probe and falls back safely on save!
+    expect(
+      buildConnectionTestRequest(
+        "vector_store",
+        { ...cfg, backend: "sqlite", qdrantCollection: "../evil" },
+        secrets
+      )
+    ).toEqual({
+      target: "vector_store",
+      backend: "sqlite",
+    })
+    expect(
+      buildSystemConfigUpdate(
+        {
+          revision: 2,
+          config: cfg,
+          embeddingFingerprint: null,
+          secrets: {
+            qdrantConfigured: false,
+            embeddingConfigured: false,
+            rerankConfigured: false,
+            classifierConfigured: false,
+          },
+          namespaceResetNotice: false,
+        },
+        { ...cfg, backend: "sqlite", qdrantCollection: "../evil" },
+        EMPTY_SECRET_DRAFTS
+      ).config.qdrantCollection
+    ).toBe("polyweb_vec")
     expect(buildConnectionTestRequest("embedding", cfg, secrets)).toEqual({
       target: "embedding",
       embeddingBackend: "tei",
@@ -485,7 +555,7 @@ describe("ProjectSettingsPage Caching tab", () => {
             sub_category: "api_documentation",
             recommended_ttl_seconds: 86400,
             confidence: 0.96,
-            classifier: "systemone_mock",
+            source: "systemone_mock",
             reason: "Stable reference docs",
             cacheable: true,
           })
@@ -496,7 +566,7 @@ describe("ProjectSettingsPage Caching tab", () => {
             sub_category: "live_market_quote",
             recommended_ttl_seconds: 0,
             confidence: 0.99,
-            classifier: "systemone_mock",
+            source: "systemone_mock",
             reason: "Live ticker bypasses cache",
             cacheable: false,
           })

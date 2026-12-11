@@ -119,13 +119,19 @@ function optionalKey<K extends string>(key: K, value: string): Partial<Record<K,
 }
 
 const PROBE_BUILDERS: Record<CacheTestTarget, ProbeBuilder> = {
-  vector_store: (config, secrets) => ({
-    target: "vector_store",
-    backend: config.backend,
-    qdrantUrl: config.qdrantUrl,
-    qdrantCollection: config.qdrantCollection,
-    ...optionalKey("qdrantApiKey", secrets.qdrant),
-  }),
+  vector_store: (config, secrets) =>
+    config.backend === "qdrant"
+      ? {
+          target: "vector_store",
+          backend: "qdrant",
+          qdrantUrl: config.qdrantUrl,
+          qdrantCollection: config.qdrantCollection.trim(),
+          ...optionalKey("qdrantApiKey", secrets.qdrant),
+        }
+      : {
+          target: "vector_store",
+          backend: "sqlite",
+        },
   embedding: (config, secrets) => ({
     target: "embedding",
     embeddingBackend: config.embeddingBackend,
@@ -167,9 +173,14 @@ export function buildSystemConfigUpdate(
   draft: SystemCacheConfig,
   secrets: SecretDrafts
 ): CacheSystemConfigUpdate {
+  const trimmedCollection = draft.qdrantCollection.trim()
+  const qdrantCollection =
+    draft.backend === "sqlite" && !isValidQdrantCollection(trimmedCollection)
+      ? current.config.qdrantCollection.trim()
+      : trimmedCollection
   return {
     expectedRevision: current.revision,
-    config: draft,
+    config: { ...draft, qdrantCollection },
     ...(secrets.qdrant ? { qdrantApiKey: secrets.qdrant } : {}),
     clearQdrantApiKey: secrets.clearQdrant,
     ...(secrets.embedding ? { embeddingApiKey: secrets.embedding } : {}),
