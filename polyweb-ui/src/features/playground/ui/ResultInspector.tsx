@@ -5,6 +5,8 @@ import { toPlaygroundResultView } from "../model/searchResultPresentation"
 /** Live result inspector: a thin adapter to the shared inspector. */
 export function ResultInspector({ result }: { result: SearchResult | null }) {
   return (
-    <SearchResultInspector result={result === null ? null : toPlaygroundResultView(result)} />
+    <SearchResultInspector
+      result={result === null ? null : toPlaygroundResultView(result, true, true)}
+    />
   )
 }

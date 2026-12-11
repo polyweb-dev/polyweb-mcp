@@ -134,4 +134,27 @@ describe("SearchResultInspector", () => {
     expect(opener).toHaveAttribute("href", url)
     expect(screen.queryByTitle("Open source")).not.toBeInTheDocument()
   })
+
+  it("displays cache provenance rows and matched cached query when present", () => {
+    render(
+      <SearchResultInspector
+        result={inspectorResult({
+          cache: {
+            cached: true,
+            label: "Cached · Hybrid · 96%",
+            ageLabel: "3m ago",
+            tone: "accent",
+            categoryLabel: "Evergreen",
+            similarity: 0.96,
+            matchedQuery: "what is reciprocal rank fusion",
+          },
+        })}
+      />
+    )
+    expect(screen.getByText("Cached · Hybrid · 96%")).toBeInTheDocument()
+    expect(screen.getByText("3m ago")).toBeInTheDocument()
+    expect(screen.getByText("Evergreen")).toBeInTheDocument()
+    expect(screen.getByText("96%")).toBeInTheDocument()
+    expect(screen.getByText("what is reciprocal rank fusion")).toBeInTheDocument()
+  })
 })

@@ -38,6 +38,11 @@ export interface TraceSummary {
   resultCount: number | null
   error: TraceError | null
   actor: TraceActor
+  cacheHitTier?: string | null
+  cachedAt?: string | null
+  cacheAgeSeconds?: number | null
+  cacheCategory?: string | null
+  cacheSavingsUsd?: string | null
 }
 
 export interface TraceSearchResult {
@@ -46,12 +51,20 @@ export interface TraceSearchResult {
   snippet: string
   source: string | null
   score: number | null
+  cached?: boolean
+  cacheTier?: string | null
+  cachedAt?: string | null
+  cacheAgeSeconds?: number | null
 }
 
 export interface TraceSearchOutput {
   kind: "search_results"
   query: string
   results: TraceSearchResult[]
+  cacheHitTier?: string | null
+  cachedAt?: string | null
+  cacheAgeSeconds?: number | null
+  cacheCategory?: string | null
 }
 
 export interface TraceFetchOutput {
@@ -61,6 +74,10 @@ export interface TraceFetchOutput {
   content: string
   contentLength: number
   truncated: boolean
+  cacheHitTier?: string | null
+  cachedAt?: string | null
+  cacheAgeSeconds?: number | null
+  cacheCategory?: string | null
 }
 
 /** Tagged union: a future operation adds one member and one tag value. */

@@ -28,9 +28,23 @@ const int = (min: number, max: number): FieldControl => ({
   step: 1,
 })
 
+const decimal = (min: number, max: number, step = 0.01): FieldControl => ({
+  kind: "number",
+  integer: false,
+  min,
+  max,
+  step,
+})
+
 export const DETAIL_OPTIONS: readonly EnumOption[] = [
   { value: "metadata", label: "Metadata only" },
   { value: "full", label: "Full requests" },
+]
+
+export const CACHE_SCOPE_OPTIONS: readonly EnumOption[] = [
+  { value: "project", label: "Project isolated" },
+  { value: "project_private_write", label: "Read shared, write private" },
+  { value: "account", label: "Account shared" },
 ]
 
 /** Editable fields by catalog id, in catalog order. */
@@ -53,6 +67,39 @@ export const FIELD_SPECS: Readonly<Record<string, FieldSpec>> = {
   },
   "execution.max_fanout_concurrency": { label: "Fan-out concurrency", control: int(1, 20) },
   "execution.cache_ttl_seconds": { label: "Cache lifetime (seconds)", control: int(0, 86400) },
+  "execution.fetch_cache_ttl_seconds": {
+    label: "Fetch cache lifetime (seconds)",
+    control: int(0, 86400),
+  },
+  "execution.cache_scope": {
+    label: "Cache isolation scope",
+    control: { kind: "enum", options: CACHE_SCOPE_OPTIONS },
+  },
+  "execution.cache_semantic_enabled": { label: "Semantic & hybrid cache", control: { kind: "boolean" } },
+  "execution.cache_similarity_threshold": {
+    label: "Similarity floor",
+    control: decimal(0.5, 0.99, 0.01),
+  },
+  "execution.cache_fast_accept_threshold": {
+    label: "Fast-accept threshold",
+    control: decimal(0.8, 1.0, 0.01),
+  },
+  "execution.cache_rerank_verify": {
+    label: "Verify gray-zone matches with reranker",
+    control: { kind: "boolean" },
+  },
+  "execution.cache_rerank_threshold": {
+    label: "Rerank equivalence threshold",
+    control: decimal(0.5, 0.99, 0.01),
+  },
+  "execution.cache_ttl_dynamic_seconds": {
+    label: "Dynamic category TTL (seconds)",
+    control: int(0, 86400),
+  },
+  "execution.cache_ttl_evergreen_seconds": {
+    label: "Evergreen category TTL (seconds)",
+    control: int(0, 2592000),
+  },
   "trace.detail": { label: "Payload detail", control: { kind: "enum", options: DETAIL_OPTIONS } },
   "trace.retention_days": { label: "Retention", control: int(1, 365) },
 }

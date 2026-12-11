@@ -1,6 +1,7 @@
 import type { TraceSearchResult } from "@/domains/activity"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { ResultScore } from "@/shared/ui/ResultScore"
+import { Tag } from "@/shared/ui/Tag"
 import { plainTraceSnippet, toTraceResultView } from "../model/traceResultPresentation"
 import type { RankingMode } from "./TraceRankingExplanation"
 
@@ -86,6 +87,11 @@ export function TraceResultRow({
                 </>
               ) : (
                 <span className="shrink-0">Source not recorded</span>
+              )}
+              {view.cache !== undefined && (
+                <Tag tone={view.cache.tone} title={view.cache.title} className="tnum">
+                  {view.cache.label}
+                </Tag>
               )}
             </span>
             <span className="shrink-0 text-[11px] text-[var(--text-strong)]">

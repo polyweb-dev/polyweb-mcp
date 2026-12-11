@@ -33,6 +33,13 @@ describe("disabledOptionReason", () => {
   it("leaves unrelated settings unconstrained", () => {
     expect(disabledOptionReason(field("execution.cache_enabled"), "full")).toBeNull()
   })
+
+  it("enforces system ceiling on execution.cache_scope", () => {
+    const scopeField = field("execution.cache_scope", { systemLimit: "project" })
+    expect(disabledOptionReason(scopeField, "project")).toBeNull()
+    expect(disabledOptionReason(scopeField, "account")).toContain("system")
+    expect(disabledOptionReason(scopeField, "project_private_write")).toContain("system")
+  })
 })
 
 describe("numericMax", () => {

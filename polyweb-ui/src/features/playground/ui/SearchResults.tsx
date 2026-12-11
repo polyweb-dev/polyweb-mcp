@@ -1,5 +1,12 @@
 import { useState } from "react"
 import type { ReactNode } from "react"
+import {
+  CacheTierBadge,
+  formatCacheAge,
+  formatUsdSavings,
+  isCacheHitTier,
+} from "@/domains/cache"
+import type { ResponseCacheInfo } from "@/domains/cache"
 import { searchTraceRef } from "@/domains/execution"
 import type { SearchResponse, SearchTraceRef } from "@/domains/execution"
 import { getProviderPrices, providerIdentity } from "@/domains/providers"
@@ -40,6 +47,49 @@ function resolvedBy(search: SearchResponse): ReactNode {
   return <ProviderBadge providerId={identity.id} name={identity.name} logoClassName="size-3.5" />
 }
 
+function cacheBadgeValue(cache: ResponseCacheInfo): ReactNode {
+  const isHit = cache.cached || isCacheHitTier(cache.tier)
+  const mixed = cache.cachedItemCount > 0 && cache.liveItemCount > 0
+  const total = cache.cachedItemCount + cache.liveItemCount
+  const sim = cache.similarity !== undefined ? ` · ${Math.round(cache.similarity * 100)}%` : ""
+  const tip = cache.bypassReason ?? cache.matchedQuery
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <CacheTierBadge
+        tier={cache.tier}
+        withCacheWord={isHit}
+        suffix={sim}
+        {...(tip !== undefined ? { title: tip } : {})}
+      />
+      {mixed && (
+        <span className="text-[12px] text-[var(--muted)]">
+          {cache.cachedItemCount}/{total} cached
+        </span>
+      )}
+    </span>
+  )
+}
+
+function cacheTelemetry(cache: ResponseCacheInfo | undefined): ReactNode {
+  if (cache === undefined) return null
+  const showAge = cache.cached && (cache.ageSeconds !== undefined || cache.cachedAt !== undefined)
+  const showSavings = cache.cached && (cache.estimatedSavingsUsd ?? 0) > 0
+  return (
+    <>
+      {telemetryItem("Source", cacheBadgeValue(cache))}
+      {showAge && telemetryItem("Age", formatCacheAge(cache.ageSeconds, cache.cachedAt))}
+      {showSavings && (
+        telemetryItem(
+          "Saved",
+          <span className="text-[var(--accent-seafoam)]">
+            {formatUsdSavings(cache.estimatedSavingsUsd)}
+          </span>
+        )
+      )}
+    </>
+  )
+}
+
 /** Widescreen search results: telemetry bar with View details, list + inspector. */
 export function SearchResults({ controller, result: activeSearch, renderTraceDetails }: SearchResultsProps) {
   // The open popup keeps the trace of the result the user clicked, even when
@@ -72,7 +122,8 @@ export function SearchResults({ controller, result: activeSearch, renderTraceDet
         <div className="flex flex-wrap items-center gap-6 sm:gap-8 tnum">
           {telemetryItem("Latency", formatLatency(activeSearch.executionTimeMs))}
           {telemetryItem(usage.label, usage.value)}
-          {telemetryItem("Resolved by", resolvedBy(activeSearch))}
+          {telemetryItem(activeSearch.cache?.cached ? "Originally from" : "Resolved by", resolvedBy(activeSearch))}
+          {cacheTelemetry(activeSearch.cache)}
         </div>
 
         <Button
@@ -109,6 +160,11 @@ export function SearchResults({ controller, result: activeSearch, renderTraceDet
                   isFetching={isFetching}
                   canFetch={canFetch}
                   showAttribution={showAttribution}
+                  mixedSources={Boolean(
+                    activeSearch.cache &&
+                      activeSearch.cache.cachedItemCount > 0 &&
+                      activeSearch.cache.liveItemCount > 0
+                  )}
                   onSelect={setSelectedResultForPreview}
                   onFetch={(selected) => void handleFetchResult(selected)}
                 />

@@ -55,7 +55,7 @@ function searchOutput(output: TraceOutput | null): TraceSearchOutput | null {
   return output !== null && output.kind === "search_results" ? output : null
 }
 
-/** Stored output opens on Results; absent output opens on the compact summary. */
+/** Stored output opens on Results; Timeline focuses the first stage with events. */
 function initialSelection(trace: TraceDetail, output: TraceOutput | null): Selection {
   const results = searchOutput(output)?.results ?? []
   const stages = selectUserTraceStages(trace.stages)
@@ -215,6 +215,7 @@ function timelineView({ trace, selection, onSelectSpan }: SelectionPaneOptions) 
             stages={trace.stages}
             totalMs={trace.totalMs}
             selectedSpanId={selection.spanId}
+            cacheHitTier={trace.cacheHitTier}
             onSelect={onSelectSpan}
           />
         </section>

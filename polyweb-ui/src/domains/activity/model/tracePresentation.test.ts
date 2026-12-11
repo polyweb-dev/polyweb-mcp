@@ -112,6 +112,22 @@ describe("selectUserTraceStages", () => {
       "polyweb.provider",
     ])
   })
+
+  it("retains polyweb.cache.lookup right after the root request span", () => {
+    const input = [
+      stage({ name: "polyweb.backend", label: "Backend handling", offsetMs: 12 }),
+      stage({ name: "polyweb.cache.lookup", label: "Cache lookup", offsetMs: 1 }),
+      stage({ name: "polyweb.route", label: "Route selection", offsetMs: 3 }),
+      stage({ name: "POST /search", label: "Search request", offsetMs: 0 }),
+    ]
+
+    expect(selectUserTraceStages(input).map((row) => row.name)).toEqual([
+      "POST /search",
+      "polyweb.cache.lookup",
+      "polyweb.route",
+      "polyweb.backend",
+    ])
+  })
 })
 
 describe("deriveTraceLatencySummary", () => {

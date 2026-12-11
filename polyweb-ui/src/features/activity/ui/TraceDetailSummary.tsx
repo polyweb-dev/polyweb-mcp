@@ -1,6 +1,13 @@
 import type { ReactNode } from "react"
 import { cn } from "cn"
 import type { TraceDetail, TraceProviderAttempt } from "@/domains/activity"
+import {
+  CacheTierBadge,
+  categoryLabel,
+  formatCacheAge,
+  formatUsdSavings,
+  isCacheHitTier,
+} from "@/domains/cache"
 import { providerIdentity } from "@/domains/providers"
 import { formatLatency } from "@/shared/lib/formatTime"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
@@ -53,7 +60,35 @@ function providerCell(trace: TraceDetail, attempt: TraceProviderAttempt | null):
   const identity = providerIdentity(providerId)
   // The fanout group keeps its recorded label; it has no vendor identity.
   if (identity.id === "" || identity.id === AGGREGATED_PROVIDER) return <span>{label}</span>
-  return <ProviderBadge providerId={identity.id} name={identity.name} logoClassName="size-3.5" />
+  return (
+    <ProviderBadge
+      providerId={identity.id}
+      name={identity.name}
+      logoClassName="size-3.5"
+      className="whitespace-nowrap"
+    />
+  )
+}
+
+function parseSavingsUsd(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  const num = Number(raw)
+  return Number.isFinite(num) && num > 0 ? formatUsdSavings(num) : null
+}
+
+function cacheSummaryNote(trace: TraceDetail, attempt: TraceProviderAttempt | null): ReactNode {
+  const tier = trace.cacheHitTier
+  if (attempt !== null || !tier || !isCacheHitTier(tier)) return null
+  const age = trace.cacheAgeSeconds != null ? formatCacheAge(trace.cacheAgeSeconds) : null
+  const savings = parseSavingsUsd(trace.cacheSavingsUsd)
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--muted)] tnum">
+      <CacheTierBadge tier={tier} withCacheWord />
+      {age && <span>{age}</span>}
+      {trace.cacheCategory && <span>· {categoryLabel(trace.cacheCategory)}</span>}
+      {savings && <span className="text-[var(--accent-seafoam)]">· Saved {savings}</span>}
+    </div>
+  )
 }
 
 /**
@@ -73,7 +108,7 @@ export function TraceDetailSummary({
 }) {
   const results = attempt === null ? trace.resultCount : attempt.resultCount
   return (
-    <div className="min-w-0 space-y-1">
+    <div className="min-w-0 space-y-1.5">
       <dl className="grid min-w-0 grid-cols-2 overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--elevated)] divide-x divide-y divide-[var(--muted)] sm:grid-cols-3 sm:divide-y-0 lg:grid-cols-5 lg:divide-y-0">
         {cell("Status", <TraceStatusPill outcome={attempt?.outcome ?? trace.outcome} />, 0)}
         {cell("Provider", providerCell(trace, attempt), 1)}
@@ -85,6 +120,7 @@ export function TraceDetailSummary({
         )}
         {cell("Results", results === null ? "—" : String(results), 4)}
       </dl>
+      {cacheSummaryNote(trace, attempt)}
       {attempt !== null && (
         <p className="text-[12px] text-[var(--muted)]">
           Showing this provider's response; the timeline covers the whole trace

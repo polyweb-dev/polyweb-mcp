@@ -96,4 +96,56 @@ describe("toPlaygroundResultView", () => {
       { id: "tavily", name: "Tavily" },
     ])
   })
+
+  it("maps live, homogeneous cached, minimal cached, and mixed-source item cache provenance", () => {
+    const liveView = toPlaygroundResultView(
+      playgroundResult({ cache: { cached: false } })
+    )
+    expect(liveView.cache).toEqual({
+      cached: false,
+      label: "Live",
+      tone: "neutral",
+      title: "Fetched live from upstream provider",
+    })
+    expect(liveView.attributionLabel).toBe("Provider")
+
+    const cachedItem = playgroundResult({
+      cache: {
+        cached: true,
+        tier: "hybrid",
+        ageSeconds: 120,
+        cachedAt: "2026-12-10T01:00:00Z",
+        category: "evergreen",
+        similarity: 0.94,
+        matchedQuery: "reciprocal rank fusion",
+      },
+    })
+    const homogeneous = toPlaygroundResultView(cachedItem, true, false)
+    expect(homogeneous.attributionLabel).toBe("Originally from")
+    expect(homogeneous.cache).toMatchObject({
+      cached: true,
+      label: "Cached",
+      tone: "neutral",
+      categoryLabel: "Evergreen",
+      similarity: 0.94,
+      matchedQuery: "reciprocal rank fusion",
+    })
+    expect(homogeneous.cache?.ageLabel).toBeUndefined()
+    expect(homogeneous.cache?.title).toContain("94% match")
+    expect(homogeneous.cache?.title).toContain('matched "reciprocal rank fusion"')
+
+    const mixed = toPlaygroundResultView(cachedItem, true, true)
+    expect(mixed.cache).toMatchObject({
+      cached: true,
+      label: "Cached · Hybrid",
+      ageLabel: "2m ago",
+    })
+
+    const minimal = toPlaygroundResultView(playgroundResult({ cache: { cached: true } }), true, true)
+    expect(minimal.cache).toMatchObject({
+      cached: true,
+      label: "Cached · Cache",
+      title: "Cached result",
+    })
+  })
 })

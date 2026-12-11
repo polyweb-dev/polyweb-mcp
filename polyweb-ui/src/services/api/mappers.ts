@@ -3,8 +3,18 @@ import type {
   BackendProviderStatus,
 } from "@/domains/providers/api/wire"
 import type { BackendRoutingConfig } from "@/domains/routing/api/wire"
+import {
+  CACHE_HIT_TIERS,
+  CACHE_VOLATILITY_TIERS,
+  type CacheHitTier,
+  type CacheVolatilityTier,
+  type ItemCacheInfo,
+  type ResponseCacheInfo,
+} from "@/domains/cache"
 import type {
   BackendFetchResponse,
+  BackendItemCacheInfo,
+  BackendResponseCacheInfo,
   BackendSearchResponse,
 } from "@/domains/execution/api/wire"
 import type {
@@ -68,6 +78,100 @@ function mapWaterfall(
   })
 }
 
+function matchTier(raw: string | null | undefined): CacheHitTier | undefined {
+  return CACHE_HIT_TIERS.find((tier) => tier === raw)
+}
+
+function matchVolatility(raw: string | null | undefined): CacheVolatilityTier | undefined {
+  return CACHE_VOLATILITY_TIERS.find((tier) => tier === raw)
+}
+
+function parseOptionalNumber(raw: number | string | null | undefined): number | undefined {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : undefined
+  if (typeof raw === "string" && raw.trim() !== "") {
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) ? parsed : undefined
+  }
+  return undefined
+}
+
+function mapItemCache(wire?: BackendItemCacheInfo | null): ItemCacheInfo | undefined {
+  if (!wire) return undefined
+  const tier = matchTier(wire.tier)
+  const category = matchVolatility(wire.category)
+  return {
+    cached: Boolean(wire.cached),
+    ...(tier !== undefined ? { tier } : {}),
+    ...(wire.cached_at ? { cachedAt: wire.cached_at } : {}),
+    ...(typeof wire.age_seconds === "number" ? { ageSeconds: wire.age_seconds } : {}),
+    ...(category !== undefined ? { category } : {}),
+    ...(typeof wire.similarity === "number" ? { similarity: wire.similarity } : {}),
+    ...(wire.matched_query ? { matchedQuery: wire.matched_query } : {}),
+  }
+}
+
+function optionalResponseFields(wire: BackendResponseCacheInfo): Partial<ResponseCacheInfo> {
+  const category = matchVolatility(wire.category)
+  const savings = parseOptionalNumber(wire.estimated_savings_usd)
+  const entries: [keyof ResponseCacheInfo, unknown][] = [
+    ["cachedAt", wire.cached_at || undefined],
+    ["ageSeconds", typeof wire.age_seconds === "number" ? wire.age_seconds : undefined],
+    ["ttlSeconds", typeof wire.ttl_seconds === "number" ? wire.ttl_seconds : undefined],
+    ["category", category],
+    ["similarity", typeof wire.similarity === "number" ? wire.similarity : undefined],
+    ["matchedQuery", wire.matched_query || undefined],
+    ["estimatedSavingsUsd", savings],
+    ["bypassReason", wire.bypass_reason || undefined],
+    ["etag", wire.etag || undefined],
+    ["modelInferenceMs", typeof wire.model_inference_ms === "number" ? wire.model_inference_ms : undefined],
+  ]
+  return Object.fromEntries(entries.filter(([, value]) => value !== undefined))
+}
+
+function mapResponseCache(wire?: BackendResponseCacheInfo | null): ResponseCacheInfo | undefined {
+  if (!wire) return undefined
+  return {
+    cached: Boolean(wire.cached),
+    tier: matchTier(wire.tier) ?? "miss",
+    cachedItemCount: typeof wire.cached_item_count === "number" ? wire.cached_item_count : 0,
+    liveItemCount: typeof wire.live_item_count === "number" ? wire.live_item_count : 0,
+    ...optionalResponseFields(wire),
+  }
+}
+
+function itemRawSources(
+  wireProvider: string,
+  result: BackendSearchResponse["results"][number]
+): string[] {
+  if (Array.isArray(result.metadata?.sources)) return result.metadata.sources as string[]
+  return result.sources ?? [wireProvider]
+}
+
+function mapSearchResultItem(
+  wireProvider: string,
+  result: BackendSearchResponse["results"][number],
+  index: number
+) {
+  const rawSources = itemRawSources(wireProvider, result)
+  const primarySource = rawSources[0] ?? wireProvider
+  const itemProviderId = toUiId(wireProvider === "aggregated" ? primarySource : wireProvider)
+  const fallbackName = rawSources.length > 1 ? rawSources.join(", ") : wireProvider
+  const cache = mapItemCache(result.cache)
+  return {
+    id: `${wireProvider}-${index}`,
+    providerId: itemProviderId,
+    providerName: result.source ?? fallbackName,
+    title: result.title,
+    url: result.url,
+    snippet: result.snippet,
+    relevanceScore: result.score ?? 0,
+    ...(result.published_at ? { publishedDate: result.published_at.slice(0, 10) } : {}),
+    rawMetadata: result.metadata,
+    sources: rawSources.map(toUiId),
+    ...(cache !== undefined ? { cache } : {}),
+  }
+}
+
 export function mapSearchResponse(
   wire: BackendSearchResponse,
   options: {
@@ -79,25 +183,9 @@ export function mapSearchResponse(
   const providerId = toUiId(wire.provider)
   const cost = parseUnits(wire.usage?.units)
   const latency = wire.usage?.latency_ms ?? options.wallClockMs
-  const results = wire.results.map((result, index) => {
-    const rawSources = Array.isArray(result.metadata?.sources)
-      ? (result.metadata.sources as string[])
-      : (result.sources ?? [wire.provider])
-    const primarySource = rawSources[0] ?? wire.provider
-    const itemProviderId = toUiId(wire.provider === "aggregated" ? primarySource : wire.provider)
-    return {
-      id: `${wire.provider}-${index}`,
-      providerId: itemProviderId,
-      providerName: result.source ?? (rawSources.length > 1 ? rawSources.join(", ") : wire.provider),
-      title: result.title,
-      url: result.url,
-      snippet: result.snippet,
-      relevanceScore: result.score ?? 0,
-      ...(result.published_at ? { publishedDate: result.published_at.slice(0, 10) } : {}),
-      rawMetadata: result.metadata,
-      sources: rawSources.map(toUiId),
-    }
-  })
+  const results = wire.results.map((result, index) =>
+    mapSearchResultItem(wire.provider, result, index)
+  )
   const providerName = providerDisplayName(providerId, options.catalogNameOf)
 
   const waterfall = mapWaterfall(
@@ -126,6 +214,7 @@ export function mapSearchResponse(
     ...usageUnit(wire.usage),
     timestamp: wire.usage?.observed_at ?? new Date().toISOString(),
     traceId: options.traceId ?? null,
+    ...(wire.cache ? { cache: mapResponseCache(wire.cache) } : {}),
   }
 }
 
@@ -163,6 +252,7 @@ export function mapFetchResponse(
     costEstimateCredits: parseUnits(wire.usage?.units),
     executionTimeMs,
     timestamp,
+    ...(wire.cache ? { cache: mapResponseCache(wire.cache) } : {}),
   }
 }
 

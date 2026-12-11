@@ -103,4 +103,28 @@ describe("FetchResult", () => {
     expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument()
     expect(screen.getByText(/# Parity/)).toBeInTheDocument()
   })
+
+  it("renders L3 URL cache provenance, age, category, and savings rows", () => {
+    render(
+      <FetchResult
+        result={fetchResponse({
+          cache: {
+            cached: true,
+            tier: "url",
+            ageSeconds: 90,
+            category: "evergreen",
+            cachedItemCount: 1,
+            liveItemCount: 0,
+            estimatedSavingsUsd: 0.005,
+          },
+        })}
+        copied={false}
+        onCopy={() => {}}
+      />
+    )
+    expect(screen.getByText("URL cache")).toBeInTheDocument()
+    expect(screen.getByText("1m ago")).toBeInTheDocument()
+    expect(screen.getByText("Evergreen")).toBeInTheDocument()
+    expect(screen.getByText("$0.0050")).toBeInTheDocument()
+  })
 })

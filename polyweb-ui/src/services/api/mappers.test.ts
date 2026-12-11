@@ -872,3 +872,127 @@ describe("mapDashboardUsage (canonical units)", () => {
     expect(events[1].displayUnit).toBe("requests")
   })
 })
+
+describe("cache provenance wire mappers", () => {
+  it("maps full response and per-item cache provenance on search responses", () => {
+    const base = searchResponseFixture()
+    const baseResults = base.results as Record<string, unknown>[]
+    const mapped = mapSearchResponse(
+      {
+        ...base,
+        results: [
+          {
+            ...baseResults[0],
+            cache: {
+              cached: true,
+              tier: "hybrid",
+              cached_at: "2026-12-10T01:00:00Z",
+              age_seconds: 65,
+              category: "evergreen",
+              similarity: 0.96,
+              matched_query: "what is rrf",
+            },
+          },
+          {
+            ...baseResults[1],
+            cache: { cached: false },
+          },
+        ],
+        cache: {
+          cached: true,
+          tier: "hybrid",
+          cached_at: "2026-12-10T01:00:00Z",
+          age_seconds: 65,
+          ttl_seconds: 86400,
+          category: "evergreen",
+          similarity: 0.96,
+          matched_query: "what is rrf",
+          cached_item_count: 1,
+          live_item_count: 1,
+          estimated_savings_usd: "0.005",
+          bypass_reason: null,
+          etag: '"v1"',
+          model_inference_ms: 41.2,
+        },
+      } as never,
+      { wallClockMs: 50, catalogNameOf }
+    )
+
+    expect(mapped.cache).toEqual({
+      cached: true,
+      tier: "hybrid",
+      cachedAt: "2026-12-10T01:00:00Z",
+      ageSeconds: 65,
+      ttlSeconds: 86400,
+      category: "evergreen",
+      similarity: 0.96,
+      matchedQuery: "what is rrf",
+      cachedItemCount: 1,
+      liveItemCount: 1,
+      estimatedSavingsUsd: 0.005,
+      etag: '"v1"',
+      modelInferenceMs: 41.2,
+    })
+    expect(mapped.results[0].cache).toEqual({
+      cached: true,
+      tier: "hybrid",
+      cachedAt: "2026-12-10T01:00:00Z",
+      ageSeconds: 65,
+      category: "evergreen",
+      similarity: 0.96,
+      matchedQuery: "what is rrf",
+    })
+    expect(mapped.results[1].cache).toEqual({ cached: false })
+  })
+
+  it("handles numeric, empty, invalid savings and bypass metadata on fetch cache responses", () => {
+    const base = fetchResponseFixture()
+    const bypassed = mapFetchResponse(
+      {
+        ...base,
+        cache: {
+          cached: false,
+          tier: "bypass",
+          bypass_reason: "zero_data_retention",
+          estimated_savings_usd: 0.01,
+        },
+      } as never,
+      { wallClockMs: 40 }
+    )
+    expect(bypassed.cache).toEqual({
+      cached: false,
+      tier: "bypass",
+      cachedItemCount: 0,
+      liveItemCount: 0,
+      bypassReason: "zero_data_retention",
+      estimatedSavingsUsd: 0.01,
+    })
+
+    const badNums = mapFetchResponse(
+      {
+        ...base,
+        cache: {
+          cached: false,
+          tier: "",
+          estimated_savings_usd: "not-a-number",
+        },
+      } as never,
+      { wallClockMs: 40 }
+    )
+    expect(badNums.cache?.tier).toBe("miss")
+    expect(badNums.cache?.estimatedSavingsUsd).toBeUndefined()
+
+    const infiniteNum = mapFetchResponse(
+      {
+        ...base,
+        cache: {
+          cached: false,
+          tier: "miss",
+          estimated_savings_usd: Number.POSITIVE_INFINITY,
+        },
+      } as never,
+      { wallClockMs: 40 }
+    )
+    expect(infiniteNum.cache?.estimatedSavingsUsd).toBeUndefined()
+  })
+})

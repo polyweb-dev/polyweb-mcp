@@ -9,6 +9,8 @@ export type {
 } from "./model/types";
 export type {
   BackendUsageStatus,
+  BackendItemCacheInfo,
+  BackendResponseCacheInfo,
   BackendSearchRequest,
   BackendSearchResult,
   BackendUsageEvent,

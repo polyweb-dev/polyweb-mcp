@@ -2,7 +2,8 @@ import type { ReactNode } from "react"
 import { cn } from "cn"
 import { ProviderBadge } from "./ProviderBadge"
 import { ResultScore } from "./ResultScore"
-import type { SearchResultView } from "./searchResultView"
+import type { ResultCacheView, SearchResultView } from "./searchResultView"
+import { Tag } from "./Tag"
 
 export interface SearchResultCardProps {
   result: SearchResultView
@@ -48,6 +49,16 @@ function providerSummary(result: SearchResultView): ReactNode {
   )
 }
 
+function cacheBadge(cache: ResultCacheView | undefined): ReactNode {
+  if (cache === undefined) return null
+  const text = cache.ageLabel ? `${cache.label} · ${cache.ageLabel}` : cache.label
+  return (
+    <Tag tone={cache.tone} title={cache.title} className="tnum">
+      {text}
+    </Tag>
+  )
+}
+
 export function SearchResultCard({
   result,
   selected,
@@ -74,6 +85,7 @@ export function SearchResultCard({
         </p>
         <div className="flex flex-wrap items-center gap-3 pt-1 text-[12px] text-[var(--muted)]">
           {providerSummary(result)}
+          {cacheBadge(result.cache)}
           <ResultScore score={result.score} />
           {result.publishedDate !== undefined && (
             <span className="tnum">{result.publishedDate}</span>

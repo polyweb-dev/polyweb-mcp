@@ -1,6 +1,7 @@
 import type { TraceSearchResult } from "@/domains/activity"
+import { formatCacheAge, formatCacheTierDetail } from "@/domains/cache"
 import { providerIdentity, type ProviderIdentity } from "@/domains/providers"
-import type { SearchResultView } from "@/shared/ui/searchResultView"
+import type { ResultCacheView, SearchResultView } from "@/shared/ui/searchResultView"
 
 export interface TraceResultViewOptions {
   result: TraceSearchResult
@@ -56,6 +57,23 @@ function scopedIdentities(providerId: string | null): ProviderIdentity[] {
   return identity.id === "" ? [] : [identity]
 }
 
+function traceResultCacheView(result: TraceSearchResult): ResultCacheView | undefined {
+  if (result.cached === undefined) return undefined
+  if (!result.cached) {
+    return { cached: false, label: "Live", tone: "neutral", title: "Fetched live from provider" }
+  }
+  const detail = result.cacheTier ? formatCacheTierDetail(result.cacheTier) : "Cached result"
+  const hasAge = result.cacheAgeSeconds != null || result.cachedAt != null
+  const ageLabel = hasAge ? formatCacheAge(result.cacheAgeSeconds, result.cachedAt) : undefined
+  return {
+    cached: true,
+    label: "Cached",
+    tone: "neutral",
+    title: ageLabel ? `${detail} · ${ageLabel}` : detail,
+    ...(result.cachedAt ? { cachedAt: result.cachedAt } : {}),
+  }
+}
+
 /**
  * Activity adapter: one recorded trace result in the shared presentation. The
  * rank and the recorded order are the identity, never the URL. A missing score
@@ -63,6 +81,7 @@ function scopedIdentities(providerId: string | null): ProviderIdentity[] {
  */
 export function toTraceResultView(options: TraceResultViewOptions): SearchResultView {
   const { result, rank, total, mode, providerId } = options
+  const cache = traceResultCacheView(result)
   return {
     id: String(rank),
     title: result.title,
@@ -70,9 +89,10 @@ export function toTraceResultView(options: TraceResultViewOptions): SearchResult
     snippet: result.snippet,
     providers:
       mode === "fusion" ? contributorIdentities(result.source) : scopedIdentities(providerId),
-    attributionLabel: ATTRIBUTION_LABELS[mode],
+    attributionLabel: result.cached ? "Originally from" : ATTRIBUTION_LABELS[mode],
     score: { label: SCORE_LABELS[mode], value: result.score, format: "decimal" },
     rank,
     total,
+    ...(cache !== undefined ? { cache } : {}),
   }
 }

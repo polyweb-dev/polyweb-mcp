@@ -30,6 +30,19 @@ export interface ResultProviderView {
   name: string
 }
 
+/** Per-item cache provenance shown on search result cards and inspectors. */
+export interface ResultCacheView {
+  cached: boolean
+  label: string
+  ageLabel?: string
+  tone: "neutral" | "success" | "warning" | "danger" | "accent"
+  title?: string
+  categoryLabel?: string
+  similarity?: number
+  matchedQuery?: string
+  cachedAt?: string
+}
+
 /** One ranked result, ready for the shared card and the shared inspector. */
 export interface SearchResultView {
   id: string
@@ -43,4 +56,5 @@ export interface SearchResultView {
   rank?: number
   total?: number
   publishedDate?: string
+  cache?: ResultCacheView
 }

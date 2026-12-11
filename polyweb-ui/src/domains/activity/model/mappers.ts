@@ -133,6 +133,21 @@ export function traceProviderLabel(provider: string | null): string {
   return providerLabel(provider)
 }
 
+function summaryCacheMeta(record: Record<string, unknown>) {
+  const cacheHitTier = asString(record.cache_hit_tier)
+  const cachedAt = asTimestamp(record.cached_at)
+  const cacheAgeSeconds = asCount(record.cache_age_seconds)
+  const cacheCategory = asString(record.cache_category)
+  const cacheSavingsUsd = asString(record.cache_savings_usd)
+  return {
+    ...(cacheHitTier !== null ? { cacheHitTier } : {}),
+    ...(cachedAt !== null ? { cachedAt } : {}),
+    ...(cacheAgeSeconds !== null ? { cacheAgeSeconds } : {}),
+    ...(cacheCategory !== null ? { cacheCategory } : {}),
+    ...(cacheSavingsUsd !== null ? { cacheSavingsUsd } : {}),
+  }
+}
+
 /** Decode one list row; `null` means the payload was not a usable summary. */
 export function mapTraceSummary(payload: unknown): TraceSummary | null {
   const record = asRecord(payload)
@@ -154,6 +169,7 @@ export function mapTraceSummary(payload: unknown): TraceSummary | null {
     resultCount: asCount(record.result_count),
     error: asError(record.error),
     actor: mapTraceActor(record),
+    ...summaryCacheMeta(record),
   }
 }
 
@@ -183,6 +199,33 @@ export function mapTraceList(payload: unknown): TraceSummary[] {
   return summaries
 }
 
+function decodeItemCacheFields(record: Record<string, unknown>) {
+  const itemCached = typeof record.cached === "boolean" ? record.cached : undefined
+  const itemTier = asString(record.cache_tier)
+  const itemCachedAt = asTimestamp(record.cached_at)
+  const itemAge = asCount(record.cache_age_seconds)
+  return {
+    ...(itemCached !== undefined ? { cached: itemCached } : {}),
+    ...(itemTier !== null ? { cacheTier: itemTier } : {}),
+    ...(itemCachedAt !== null ? { cachedAt: itemCachedAt } : {}),
+    ...(itemAge !== null ? { cacheAgeSeconds: itemAge } : {}),
+  }
+}
+
+function decodeOneSearchResult(item: unknown): TraceSearchResult | null {
+  const record = asRecord(item)
+  const url = asString(record?.url)
+  if (record === null || url === null) return null
+  return {
+    title: asString(record.title) ?? url,
+    url,
+    snippet: asString(record.snippet) ?? "",
+    source: asString(record.source),
+    score: typeof record.score === "number" ? record.score : null,
+    ...decodeItemCacheFields(record),
+  }
+}
+
 /**
  * Safe decoder for a list of normalized search results. Shared by the root
  * output and by per-provider response events so both keep the same validation
@@ -192,28 +235,35 @@ export function decodeSearchResults(value: unknown): TraceSearchResult[] {
   if (!Array.isArray(value)) return []
   const results: TraceSearchResult[] = []
   for (const item of value) {
-    const record = asRecord(item)
-    const url = asString(record?.url)
-    if (record === null || url === null) continue
-    results.push({
-      title: asString(record.title) ?? url,
-      url,
-      snippet: asString(record.snippet) ?? "",
-      source: asString(record.source),
-      score: typeof record.score === "number" ? record.score : null,
-    })
+    const decoded = decodeOneSearchResult(item)
+    if (decoded !== null) results.push(decoded)
   }
   return results
+}
+
+function outputCacheMeta(record: Record<string, unknown>) {
+  const cacheHitTier = asString(record.cache_hit_tier)
+  const cachedAt = asTimestamp(record.cached_at)
+  const cacheAgeSeconds = asCount(record.cache_age_seconds)
+  const cacheCategory = asString(record.cache_category)
+  return {
+    ...(cacheHitTier !== null ? { cacheHitTier } : {}),
+    ...(cachedAt !== null ? { cachedAt } : {}),
+    ...(cacheAgeSeconds !== null ? { cacheAgeSeconds } : {}),
+    ...(cacheCategory !== null ? { cacheCategory } : {}),
+  }
 }
 
 function mapOutput(value: unknown): TraceOutput | null {
   const record = asRecord(value)
   if (record === null) return null
+  const cacheMeta = outputCacheMeta(record)
   if (record.kind === "search_results") {
     return {
       kind: "search_results",
       query: asString(record.query) ?? "",
       results: decodeSearchResults(record.results),
+      ...cacheMeta,
     }
   }
   if (record.kind === "fetch_document") {
@@ -225,6 +275,7 @@ function mapOutput(value: unknown): TraceOutput | null {
       content,
       contentLength: asCount(record.content_length) ?? content.length,
       truncated: record.truncated === true,
+      ...cacheMeta,
     }
   }
   return null

@@ -41,6 +41,33 @@ export interface BackendSearchRequest {
   fanout?: boolean
 }
 
+export interface BackendItemCacheInfo {
+  cached: boolean
+  tier?: string | null
+  cached_at?: string | null
+  age_seconds?: number | null
+  category?: string | null
+  similarity?: number | null
+  matched_query?: string | null
+}
+
+export interface BackendResponseCacheInfo {
+  cached: boolean
+  tier: string
+  cached_at?: string | null
+  age_seconds?: number | null
+  ttl_seconds?: number | null
+  category?: string | null
+  similarity?: number | null
+  matched_query?: string | null
+  cached_item_count?: number
+  live_item_count?: number
+  estimated_savings_usd?: string | number | null
+  bypass_reason?: string | null
+  etag?: string | null
+  model_inference_ms?: number | null
+}
+
 export interface BackendSearchResult {
   title: string
   url: string
@@ -50,6 +77,7 @@ export interface BackendSearchResult {
   score: number | null
   metadata: Record<string, unknown>
   sources?: string[]
+  cache?: BackendItemCacheInfo | null
 }
 
 export interface BackendUsageEvent {
@@ -83,6 +111,7 @@ export interface BackendSearchResponse {
   participating_providers?: string[]
   waterfall?: BackendProviderTraceItem[]
   provider_metadata?: Record<string, unknown> | null
+  cache?: BackendResponseCacheInfo | null
 }
 
 export interface BackendFetchRequest {
@@ -108,4 +137,5 @@ export interface BackendFetchResponse {
   document: BackendFetchedDocument
   usage: BackendUsageEvent | null
   provider_metadata?: Record<string, unknown> | null
+  cache?: BackendResponseCacheInfo | null
 }

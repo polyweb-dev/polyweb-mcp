@@ -15,11 +15,12 @@ import type { TraceProviderAttempt, TraceStage } from "./types"
 const USER_STAGE_ORDER: ReadonlyMap<string, number> = new Map([
   ["POST /search", 0],
   ["POST /fetch", 0],
-  ["polyweb.route", 1],
-  ["polyweb.backend", 2],
-  ["polyweb.provider", 3],
-  ["polyweb.results", 4],
-  ["polyweb.response", 5],
+  ["polyweb.cache.lookup", 1],
+  ["polyweb.route", 2],
+  ["polyweb.backend", 3],
+  ["polyweb.provider", 4],
+  ["polyweb.results", 5],
+  ["polyweb.response", 6],
 ])
 
 interface OrderedStage {
