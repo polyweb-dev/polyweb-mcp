@@ -1,6 +1,8 @@
 ---
 // Override of Starlight's Hero: same copy and buttons, but the right-hand
 // slot renders the live architecture diagram instead of a (resized) image.
+// Delegate 404 pages back to Starlight's default Hero so they stay clean.
+import DefaultHero from "@astrojs/starlight/components/Hero.astro";
 import DraftContentNotice from "virtual:starlight/components/DraftContentNotice";
 import { LinkButton } from "@astrojs/starlight/components";
 import Architecture from "./Architecture.astro";
@@ -8,32 +10,40 @@ import Architecture from "./Architecture.astro";
 // Starlight's own id for the page title (skip-link and heading anchors use it).
 const PAGE_TITLE_ID = "_top";
 
-const { data } = Astro.locals.starlightRoute.entry;
+const { entry } = Astro.locals.starlightRoute;
+const { data } = entry;
+const isNotFound = entry.id === "404" || entry.id.endsWith("/404");
 const { title = data.title, tagline, actions = [] } = data.hero || {};
 ---
 
-<div class="hero">
-  <div class="diagram"><Architecture /></div>
-  <div class="sl-flex stack">
-    <div class="sl-flex copy">
-      <h1 id={PAGE_TITLE_ID} data-page-title set:html={title} />
-      {data.draft && <DraftContentNotice />}
-      {tagline && <div class="tagline" set:html={tagline} />}
-    </div>
-    {actions.length > 0 && (
-      <div class="sl-flex actions">
-        {actions.map(
-          ({ attrs: { class: className, ...attrs } = {}, icon, link: href, text, variant }) => (
-            <LinkButton {href} {variant} icon={icon?.name} class:list={[className]} {...attrs}>
-              {text}
-              {icon?.html && <Fragment set:html={icon.html} />}
-            </LinkButton>
-          ),
+{
+  isNotFound ? (
+    <DefaultHero />
+  ) : (
+    <div class="hero">
+      <div class="diagram"><Architecture /></div>
+      <div class="sl-flex stack">
+        <div class="sl-flex copy">
+          <h1 id={PAGE_TITLE_ID} data-page-title set:html={title} />
+          {data.draft && <DraftContentNotice />}
+          {tagline && <div class="tagline" set:html={tagline} />}
+        </div>
+        {actions.length > 0 && (
+          <div class="sl-flex actions">
+            {actions.map(
+              ({ attrs: { class: className, ...attrs } = {}, icon, link: href, text, variant }) => (
+                <LinkButton {href} {variant} icon={icon?.name} class:list={[className]} {...attrs}>
+                  {text}
+                  {icon?.html && <Fragment set:html={icon.html} />}
+                </LinkButton>
+              ),
+            )}
+          </div>
         )}
       </div>
-    )}
-  </div>
-</div>
+    </div>
+  )
+}
 
 <style>
   @layer starlight.core {

@@ -112,6 +112,8 @@ export default defineConfig({
       components: {
         Hero: "./src/components/Hero.astro",
         Header: "./src/components/VersionHeader.astro",
+        MobileMenuFooter: "./src/components/MobileMenuFooter.astro",
+        Banner: "./src/components/VersionBanner.astro",
       },
       sidebar: [
         {
