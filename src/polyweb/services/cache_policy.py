@@ -96,13 +96,18 @@ def resolve_scope_keys(
     *, scope: CacheScope, account_id: UUID, project_id: UUID
 ) -> tuple[tuple[str, ...], str]:
     """Return ``(read_scopes_in_priority_order, write_scope)`` with tenant isolation."""
+    if not isinstance(account_id, UUID) or not isinstance(project_id, UUID):
+        raise TypeError("account_id and project_id must be UUID instances")
+    resolved_scope = CacheScope(scope)
     proj_scope = f"project:{account_id}:{project_id}"
     acct_scope = f"account:{account_id}"
-    if scope is CacheScope.PROJECT:
+    if resolved_scope == CacheScope.PROJECT:
         return (proj_scope,), proj_scope
-    if scope is CacheScope.PROJECT_PRIVATE_WRITE:
+    if resolved_scope == CacheScope.PROJECT_PRIVATE_WRITE:
         return (proj_scope, acct_scope), proj_scope
-    return (acct_scope,), acct_scope
+    if resolved_scope == CacheScope.ACCOUNT:
+        return (acct_scope,), acct_scope
+    raise ValueError(f"unsupported cache scope: {resolved_scope!r}")
 
 
 def _strip_path(mapping: dict[str, Any], path: tuple[str, ...]) -> tuple[dict[str, Any], bool]:
@@ -188,7 +193,7 @@ def _exa_max_age(contents: po.ExaContentsOptions | None) -> int | None:
 
 def _fc_max_age(scrape: po.FirecrawlScrapeOptions | None) -> int | None:
     age = scrape.max_age if scrape is not None else None
-    return None if age is None else (age // 1000 if age > 86400 else age)
+    return None if age is None else age // 1000
 
 
 def _parallel_fp(parallel: _ParallelOpts) -> po.ParallelFetchPolicy | None:
@@ -215,17 +220,26 @@ def _firecrawl_scrape_hard_bypass(scrape: po.FirecrawlScrapeOptions) -> str | No
     return None
 
 
+def _firecrawl_search_hard_bypass(fc: po.FirecrawlSearchOptions | None) -> str | None:
+    if fc is None:
+        return None
+    if fc.enterprise and "zdr" in fc.enterprise:
+        return "compliance:zdr"
+    return _firecrawl_scrape_hard_bypass(fc.scrape_options) if fc.scrape_options else None
+
+
 def _search_provider_hard_bypass(opts: po.SearchProviderOptions | None) -> str | None:
     if opts is None:
         return None
     exa = opts.exa
     if exa and "hipaa" in (exa.compliance, exa.contents.compliance if exa.contents else None):
         return "compliance:hipaa"
-    if (fc := opts.firecrawl) is None:
-        return None
-    if fc.enterprise and "zdr" in fc.enterprise:
-        return "compliance:zdr"
-    return _firecrawl_scrape_hard_bypass(fc.scrape_options) if fc.scrape_options else None
+    if fc_reason := _firecrawl_search_hard_bypass(opts.firecrawl):
+        return fc_reason
+    # source="fetch" bypasses reads and stays in context_hash; hard-bypass avoids dead writes.
+    if opts.you and opts.you.extraction and opts.you.extraction.source == "fetch":
+        return "caller:you_live_fetch"
+    return None
 
 
 def _search_hard_bypass_reason(request: SearchRequest, policy: EffectiveCachePolicy) -> str | None:
@@ -254,9 +268,6 @@ def _search_read_bypass_reason(opts: po.SearchProviderOptions | None) -> str | N
         return None
     if opts.brave is not None and opts.brave.no_cache is True:
         return "caller:no_cache"
-    ext = opts.you.extraction if opts.you is not None else None
-    if ext is not None and ext.source == "fetch":
-        return "caller:you_live_fetch"
     return "caller:disable_cache_fallback" if _parallel_disables_cache(opts.parallel) else None
 
 
@@ -343,7 +354,7 @@ def _finalize_decision(
         effective_ttl_seconds=ttl,
         allow_semantic=allow_read and allow_semantic,
         category=category,
-        read_scopes=read_scopes,
+        read_scopes=read_scopes if allow_read else (),
         write_scope=write_scope if allow_write else "",
         caller_max_age_seconds=max_age,
     )

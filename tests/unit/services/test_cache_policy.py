@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+from enum import StrEnum
+from typing import Any, cast
 from uuid import uuid4
+
+import pytest
 
 from polyweb.models.cache import (
     CacheMode,
@@ -153,6 +158,62 @@ def test_resolve_scope_keys_enforces_tenant_and_project_isolation() -> None:
     )
     assert p1_write != p2_write
     assert p1_read[1] == p2_read[1] == f"account:{acct_a}"
+
+
+def test_resolve_scope_keys_normalizes_strings_and_rejects_invalid_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    acct, proj = uuid4(), uuid4()
+
+    # Raw StrEnum values must normalize to their exact scope, NEVER widen to ACCOUNT.
+    assert resolve_scope_keys(scope=cast(Any, "project"), account_id=acct, project_id=proj) == (
+        (f"project:{acct}:{proj}",),
+        f"project:{acct}:{proj}",
+    )
+    assert resolve_scope_keys(
+        scope=cast(Any, "project_private_write"), account_id=acct, project_id=proj
+    ) == (
+        (f"project:{acct}:{proj}", f"account:{acct}"),
+        f"project:{acct}:{proj}",
+    )
+    assert resolve_scope_keys(scope=cast(Any, "account"), account_id=acct, project_id=proj) == (
+        (f"account:{acct}",),
+        f"account:{acct}",
+    )
+
+    # Unknown / invalid scopes must fail closed with ValueError (never default to ACCOUNT).
+    for bad_scope in ("global", "typo", "", None, 123):
+        with pytest.raises(ValueError):
+            resolve_scope_keys(scope=cast(Any, bad_scope), account_id=acct, project_id=proj)
+
+    # Non-UUID account_id / project_id (including delimiter-injection strings) must raise TypeError.
+    for bad_acct, bad_proj in (
+        ("a:b", "c"),
+        ("a", "b:c"),
+        (str(acct), proj),
+        (acct, str(proj)),
+        (None, proj),
+        (acct, 123),
+    ):
+        with pytest.raises(TypeError, match="UUID"):
+            resolve_scope_keys(
+                scope=CacheScope.PROJECT,
+                account_id=cast(Any, bad_acct),
+                project_id=cast(Any, bad_proj),
+            )
+
+    # Future unexpected CacheScope enum member must fail closed with ValueError.
+    class _ExtendedCacheScope(StrEnum):
+        PROJECT = "project"
+        PROJECT_PRIVATE_WRITE = "project_private_write"
+        ACCOUNT = "account"
+        ORG = "org"
+
+    monkeypatch.setattr("polyweb.services.cache_policy.CacheScope", _ExtendedCacheScope)
+    with pytest.raises(ValueError, match="unsupported cache scope"):
+        resolve_scope_keys(
+            scope=cast(Any, _ExtendedCacheScope.ORG), account_id=acct, project_id=proj
+        )
 
 
 def test_search_context_hash_and_exact_key_invariance_and_isolation() -> None:
@@ -705,6 +766,18 @@ def test_evaluate_search_policy_auto_mode_hard_and_read_bypasses() -> None:
             policy,
             "stateful_fetch",
         ),
+        (
+            SearchRequest(
+                query="rust docs",
+                provider_options=SearchProviderOptions(
+                    you=YouSearchOptions(
+                        extraction=YouExtractionOptions(mode="full_page", source="fetch")
+                    )
+                ),
+            ),
+            policy,
+            "caller:you_live_fetch",
+        ),
     ]
     for req, pol, expected_reason in hard_cases:
         dec = evaluate_search_policy(req, policy=pol, account_id=acct, project_id=proj)
@@ -764,18 +837,6 @@ def test_evaluate_search_policy_auto_mode_hard_and_read_bypasses() -> None:
             SearchRequest(
                 query="rust docs",
                 provider_options=SearchProviderOptions(
-                    you=YouSearchOptions(
-                        extraction=YouExtractionOptions(mode="full_page", source="fetch")
-                    )
-                ),
-            ),
-            "caller:you_live_fetch",
-            None,
-        ),
-        (
-            SearchRequest(
-                query="rust docs",
-                provider_options=SearchProviderOptions(
                     parallel=ParallelSearchOptions(
                         advanced_settings=ParallelSearchSettings(
                             fetch_policy=ParallelFetchPolicy(disable_cache_fallback=True)
@@ -816,6 +877,8 @@ def test_evaluate_search_policy_auto_mode_hard_and_read_bypasses() -> None:
         assert dec.allow_upstream is True
         assert dec.allow_semantic is False
         assert dec.bypass_reason == expected_reason
+        assert dec.read_scopes == ()
+        assert dec.write_scope == f"project:{acct}:{proj}"
         assert dec.caller_max_age_seconds == expected_age
 
     # Positive caller_max_age_seconds chooses the tightest constraint across providers
@@ -1142,6 +1205,8 @@ def test_evaluate_fetch_policy_auto_live_and_cached_modes() -> None:
         assert dec.allow_write is True
         assert dec.allow_upstream is True
         assert dec.bypass_reason == expected_reason
+        assert dec.read_scopes == ()
+        assert dec.write_scope == f"project:{acct}:{proj}"
         assert dec.caller_max_age_seconds == expected_age
 
     # Positive caller_max_age_seconds across providers (Firecrawl ms/s, You, TinyFish, Exa)
@@ -1171,7 +1236,7 @@ def test_evaluate_fetch_policy_auto_live_and_cached_modes() -> None:
         FetchRequest(
             url="https://example.com/a",
             provider_options=FetchProviderOptions(
-                firecrawl=FirecrawlFetchOptions(max_age=90),
+                firecrawl=FirecrawlFetchOptions(max_age=90_000),
                 exa=ExaFetchOptions(max_age_hours=-1),
             ),
         ),
@@ -1294,3 +1359,252 @@ def test_evaluate_fetch_policy_auto_live_and_cached_modes() -> None:
         assert dec.bypass_reason == expected_reason
         assert dec.read_scopes == ()
         assert dec.write_scope == ""
+
+
+def test_firecrawl_max_age_converts_milliseconds_monotonically_without_cliff() -> None:
+    acct, proj = uuid4(), uuid4()
+    policy = EffectiveCachePolicy(cache_enabled=True, cache_ttl_seconds=300)
+    expected_ms_to_s = (
+        (0, 0),
+        (500, 0),
+        (999, 0),
+        (1_000, 1),
+        (5_000, 5),
+        (60_000, 60),
+        (86_400, 86),
+        (86_401, 86),
+        (3_600_000, 3_600),
+    )
+
+    fetch_ages: list[int] = []
+    search_ages: list[int] = []
+    for raw_ms, expected_s in expected_ms_to_s:
+        d_fetch = evaluate_fetch_policy(
+            FetchRequest(
+                url="https://example.com/a",
+                provider_options=FetchProviderOptions(
+                    firecrawl=FirecrawlFetchOptions(max_age=raw_ms)
+                ),
+            ),
+            policy=policy,
+            account_id=acct,
+            project_id=proj,
+        )
+        d_search = evaluate_search_policy(
+            SearchRequest(
+                query="rust docs",
+                provider_options=SearchProviderOptions(
+                    firecrawl=FirecrawlSearchOptions(
+                        scrape_options=FirecrawlScrapeOptions(max_age=raw_ms)
+                    )
+                ),
+            ),
+            policy=policy,
+            account_id=acct,
+            project_id=proj,
+        )
+        for dec in (d_fetch, d_search):
+            assert dec.caller_max_age_seconds == expected_s
+            assert dec.allow_write is True
+            assert dec.allow_upstream is True
+            if expected_s == 0:
+                assert dec.allow_read is False
+                assert dec.bypass_reason == "caller:max_age_zero"
+            else:
+                assert dec.allow_read is True
+                assert dec.bypass_reason is None
+        assert d_fetch.caller_max_age_seconds is not None
+        assert d_search.caller_max_age_seconds is not None
+        fetch_ages.append(d_fetch.caller_max_age_seconds)
+        search_ages.append(d_search.caller_max_age_seconds)
+
+    assert fetch_ages == sorted(fetch_ages)
+    assert search_ages == sorted(search_ages)
+
+
+def test_you_extraction_source_fetch_is_hard_bypass_and_other_you_options_stay_cacheable() -> None:
+    acct, proj = uuid4(), uuid4()
+    policy = EffectiveCachePolicy(cache_enabled=True, cache_ttl_seconds=300)
+
+    req_live = SearchRequest(
+        query="rust docs",
+        provider_options=SearchProviderOptions(
+            you=YouSearchOptions(extraction=YouExtractionOptions(mode="full_page", source="fetch"))
+        ),
+    )
+    d_auto = evaluate_search_policy(req_live, policy=policy, account_id=acct, project_id=proj)
+    assert d_auto.allow_read is False
+    assert d_auto.allow_write is False
+    assert d_auto.allow_upstream is True
+    assert d_auto.bypass_reason == "caller:you_live_fetch"
+    assert d_auto.read_scopes == ()
+    assert d_auto.write_scope == ""
+
+    d_cached = evaluate_search_policy(
+        req_live.model_copy(update={"cache_mode": CacheMode.CACHED}),
+        policy=policy,
+        account_id=acct,
+        project_id=proj,
+    )
+    assert d_cached.allow_read is False
+    assert d_cached.allow_write is False
+    assert d_cached.allow_upstream is False
+    assert d_cached.bypass_reason == "caller:you_live_fetch"
+
+    for you_opts in (
+        YouSearchOptions(country="US"),
+        YouSearchOptions(extraction=YouExtractionOptions(mode="full_page", source="cache")),
+        YouSearchOptions(extraction=YouExtractionOptions(mode="full_page", source="blend")),
+    ):
+        dec = evaluate_search_policy(
+            SearchRequest(query="rust docs", provider_options=SearchProviderOptions(you=you_opts)),
+            policy=policy,
+            account_id=acct,
+            project_id=proj,
+        )
+        assert dec.allow_read is True
+        assert dec.allow_write is True
+        assert dec.bypass_reason is None
+
+
+def test_cached_mode_with_project_private_write_preserves_scope_order_without_writes() -> None:
+    acct, proj = uuid4(), uuid4()
+    policy = EffectiveCachePolicy(
+        cache_enabled=True,
+        cache_semantic_enabled=True,
+        cache_ttl_seconds=300,
+        fetch_cache_ttl_seconds=1800,
+        cache_scope=CacheScope.PROJECT_PRIVATE_WRITE,
+    )
+    expected_reads = (f"project:{acct}:{proj}", f"account:{acct}")
+
+    d_search = evaluate_search_policy(
+        SearchRequest(query="python asyncio", cache_mode=CacheMode.CACHED),
+        policy=policy,
+        account_id=acct,
+        project_id=proj,
+    )
+    assert d_search.allow_read is True
+    assert d_search.allow_write is False
+    assert d_search.allow_upstream is False
+    assert d_search.cache_mode is CacheMode.CACHED
+    assert d_search.read_scopes == expected_reads
+    assert d_search.write_scope == ""
+
+    d_fetch = evaluate_fetch_policy(
+        FetchRequest(url="https://example.com/guide", cache_mode=CacheMode.CACHED),
+        policy=policy,
+        account_id=acct,
+        project_id=proj,
+    )
+    assert d_fetch.allow_read is True
+    assert d_fetch.allow_write is False
+    assert d_fetch.allow_upstream is False
+    assert d_fetch.cache_mode is CacheMode.CACHED
+    assert d_fetch.read_scopes == expected_reads
+    assert d_fetch.write_scope == ""
+
+
+def test_policy_and_hashing_never_mutate_caller_provider_options() -> None:
+    acct, proj = uuid4(), uuid4()
+    policy = EffectiveCachePolicy(cache_enabled=True, cache_ttl_seconds=300)
+
+    raw_search_opts: dict[str, Any] = {
+        "exa": {
+            "output_schema": {"type": "object", "required": ["title"]},
+            "contents": {"text": {}, "max_age_hours": 0},
+        },
+        "firecrawl": {
+            "scrape_options": {"formats": ["markdown"], "redact_pii": {}, "max_age": 60_000}
+        },
+        "parallel": {
+            "advanced_settings": {
+                "fetch_policy": {"max_age_seconds": 600, "disable_cache_fallback": True}
+            }
+        },
+    }
+    raw_fetch_opts: dict[str, Any] = {
+        "firecrawl": {
+            "formats": [{"type": "json", "schema": {"type": "object", "required": ["id"]}}],
+            "redact_pii": {},
+            "max_age": 60_000,
+        },
+        "parallel": {
+            "advanced_settings": {
+                "fetch_policy": {"max_age_seconds": 600, "disable_cache_fallback": True},
+                "full_content": {},
+            }
+        },
+    }
+    search_snapshot = deepcopy(raw_search_opts)
+    fetch_snapshot = deepcopy(raw_fetch_opts)
+
+    search_req = SearchRequest.model_validate(
+        {"query": "qdrant", "provider_options": raw_search_opts}
+    )
+    fetch_req = FetchRequest.model_validate(
+        {"url": "https://example.com/doc", "provider_options": raw_fetch_opts}
+    )
+    search_dump_before = deepcopy(search_req.model_dump())
+    fetch_dump_before = deepcopy(fetch_req.model_dump())
+
+    search_context_hash(search_req, provider_key="firecrawl")
+    evaluate_search_policy(search_req, policy=policy, account_id=acct, project_id=proj)
+    fetch_extraction_profile_hash(fetch_req, provider_key="firecrawl")
+    evaluate_fetch_policy(fetch_req, policy=policy, account_id=acct, project_id=proj)
+
+    assert raw_search_opts == search_snapshot
+    assert raw_fetch_opts == fetch_snapshot
+    assert search_req.model_dump() == search_dump_before
+    assert fetch_req.model_dump() == fetch_dump_before
+
+
+def test_firecrawl_empty_actions_and_headers_preserved_without_stateful_bypass() -> None:
+    acct, proj = uuid4(), uuid4()
+    policy = EffectiveCachePolicy(cache_enabled=True, fetch_cache_ttl_seconds=3600)
+
+    f_none = FetchRequest(url="https://example.com")
+    f_empty_fc = FetchRequest(
+        url="https://example.com",
+        provider_options=FetchProviderOptions(firecrawl=FirecrawlFetchOptions()),
+    )
+    f_empty_actions = FetchRequest(
+        url="https://example.com",
+        provider_options=FetchProviderOptions(firecrawl=FirecrawlFetchOptions(actions=())),
+    )
+    f_empty_actions_max_age = FetchRequest(
+        url="https://example.com",
+        provider_options=FetchProviderOptions(
+            firecrawl=FirecrawlFetchOptions(actions=(), max_age=0)
+        ),
+    )
+    f_empty_headers = FetchRequest(
+        url="https://example.com",
+        provider_options=FetchProviderOptions(firecrawl=FirecrawlFetchOptions(headers={})),
+    )
+    f_empty_headers_max_age = FetchRequest(
+        url="https://example.com",
+        provider_options=FetchProviderOptions(
+            firecrawl=FirecrawlFetchOptions(headers={}, max_age=0)
+        ),
+    )
+
+    h_none = fetch_extraction_profile_hash(f_none, provider_key="firecrawl")
+    h_empty_fc = fetch_extraction_profile_hash(f_empty_fc, provider_key="firecrawl")
+    h_actions = fetch_extraction_profile_hash(f_empty_actions, provider_key="firecrawl")
+    h_headers = fetch_extraction_profile_hash(f_empty_headers, provider_key="firecrawl")
+    assert len({h_none, h_empty_fc, h_actions, h_headers}) == 4
+    assert (
+        fetch_extraction_profile_hash(f_empty_actions_max_age, provider_key="firecrawl")
+        == h_actions
+    )
+    assert (
+        fetch_extraction_profile_hash(f_empty_headers_max_age, provider_key="firecrawl")
+        == h_headers
+    )
+
+    for req in (f_empty_actions, f_empty_headers):
+        dec = evaluate_fetch_policy(req, policy=policy, account_id=acct, project_id=proj)
+        assert dec.allow_read is True
+        assert dec.allow_write is True
+        assert dec.bypass_reason is None
