@@ -10,7 +10,7 @@ and imports go downward only:
     0 foundations   models, configuration, and the package root `polyweb`
 
 `polyweb_provider_mock` (`polyweb-provider-mock/src/polyweb_provider_mock`) has
-foundation modules (models, settings, windows, content, db, access, faults)
+foundation modules (models, settings, windows, content, corpus, db, access, faults)
 below store, pipeline, scenarios, providers, admin, app, server, and cli.
 
 Rules (each violation names one):
@@ -74,7 +74,9 @@ BACKEND_HORIZONTAL_FORBIDDEN = frozenset(
     {("adapters", "persistence"), ("persistence", "adapters"), ("infrastructure", "adapters")}
 )
 
-MOCK_FOUNDATIONS = frozenset({"models", "settings", "windows", "content", "db", "access", "faults"})
+MOCK_FOUNDATIONS = frozenset(
+    {"models", "settings", "windows", "content", "corpus", "db", "access", "faults"}
+)
 MOCK_UPPER = frozenset(
     {"store", "pipeline", "scenarios", "providers", "admin", "app", "server", "cli"}
 )
@@ -91,7 +93,7 @@ RULES: dict[str, str] = {
         "does not import adapters"
     ),
     "mock-foundations": (
-        "polyweb_provider_mock: models, settings, windows, content, db, access, and "
+        "polyweb_provider_mock: models, settings, windows, content, corpus, db, access, and "
         "faults import no store, pipeline, scenarios, providers, admin, app, server, or cli"
     ),
     "plugin-isolation": (

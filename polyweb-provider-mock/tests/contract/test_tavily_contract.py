@@ -16,10 +16,13 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
+from polyweb_provider_mock.corpus import resolve_recordings_dir
 from polyweb_provider_mock.store import MockStore
 from tests._support.shape import assert_same_shape
 
-_RECORDINGS = sorted((Path(__file__).parent / "recordings" / "tavily").glob("*.json"))
+_RECORDINGS = sorted(
+    (resolve_recordings_dir(Path(__file__).parent / "recordings") / "tavily").glob("*.json")
+)
 _FORWARDED = {"content-type", "x-client-source", "x-tavily-access-mode", "user-agent"}
 _IMPORTANT = ("content-type", "content-security-policy")
 _WRONG_KEY = "tvly-dev-0000000000000000000000000000000"

@@ -14,9 +14,10 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
+from polyweb_provider_mock.corpus import resolve_recordings_dir
 from tests._support.scrub import scrub_recording, unscrubbed
 
-_ROOT = Path(__file__).parent / "recordings"
+_ROOT = resolve_recordings_dir(Path(__file__).parent / "recordings")
 _ALL = sorted(_ROOT.glob("*/*.json"))
 _MISSING_KEY = [
     path for path in _ALL if "__missing_key" in path.stem or "__missing_bearer" in path.stem

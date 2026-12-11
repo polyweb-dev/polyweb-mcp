@@ -59,6 +59,26 @@ Seeded keys are fake but match each provider's real format (`tvly-dev-mock...`,
 | `POLYWEB_PROVIDER_MOCK_AUTO_SEED` | on | seed a database that was never seeded |
 | `POLYWEB_PROVIDER_MOCK_RANDOM_SEED` | unset | repeatable fault probabilities and jitter |
 | `POLYWEB_PROVIDER_MOCK_PUBLIC_URL` | unset | browser origin for links the mock hands out, such as the Parallel device page (the dev stack sets `http://127.0.0.1:<mock port>`); unset uses the listening address |
+| `POLYWEB_MOCK_DATA_DIR` | `<repo>/.local-data` | gitignored root directory for local provider and classifier replay corpora |
+| `POLYWEB_RECORDINGS_DIR` | unset | overrides contract recordings root (falls back to `<POLYWEB_MOCK_DATA_DIR>/provider-recordings` if non-empty, then `tests/contract/recordings`) |
+
+## Local replay corpora (`.local-data/`)
+
+Large live provider and classifier captures stay out of Git in the gitignored
+`.local-data/` directory until a future ClickHouse store replaces local JSONL
+files behind `polyweb_provider_mock.corpus.ReplayCorpusLoader`:
+
+```text
+.local-data/
+  cache-corpora/provider_responses.jsonl   # recorded provider search/fetch exchanges
+  systemone-jev/recordings.jsonl           # recorded OpenRouter Jev 1.14 classifier calls
+  provider-recordings/<provider>/*.json    # optional local override for contract fixtures
+```
+
+`JsonlReplayCorpusLoader` reads `*.jsonl` under `POLYWEB_MOCK_DATA_DIR` and
+fails open (returning `()` / `None`) when `.local-data/` is absent or a line is
+malformed, so CI runs deterministically with synthetic content and the checked-in
+scrubbed fixtures in `tests/contract/recordings/`.
 
 ## How routing works
 

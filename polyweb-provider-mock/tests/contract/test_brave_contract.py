@@ -19,10 +19,13 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
+from polyweb_provider_mock.corpus import resolve_recordings_dir
 from polyweb_provider_mock.store import MockStore
 from tests._support.shape import assert_same_shape
 
-_RECORDINGS = sorted((Path(__file__).parent / "recordings" / "brave").glob("*.json"))
+_RECORDINGS = sorted(
+    (resolve_recordings_dir(Path(__file__).parent / "recordings") / "brave").glob("*.json")
+)
 _WRONG_KEY = "BSA0000000000000000000000000000"
 _RATE_HEADERS = ("x-ratelimit-limit", "x-ratelimit-policy", "x-ratelimit-remaining")
 _PRESENCE = (*_RATE_HEADERS, "x-ratelimit-reset", "retry-after", "server-timing", "vary")

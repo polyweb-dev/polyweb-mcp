@@ -170,7 +170,7 @@ the package root `polyweb/__init__.py`) 0.
 | `transport-isolation` | `polyweb` | `routers`, `mcp`, and `cli` importing each other |
 | `pure-models` | `polyweb` | `models` or the package root importing anything except `models` |
 | `vendor-isolation` | `polyweb` | `adapters` and `persistence` importing each other; `infrastructure` importing `adapters` |
-| `mock-foundations` | mock | `models`, `settings`, `windows`, `content`, `db`, `access`, `faults` importing `store`, `pipeline`, `scenarios`, `providers`, `admin`, `app`, `server`, or `cli` |
+| `mock-foundations` | mock | `models`, `settings`, `windows`, `content`, `corpus`, `db`, `access`, `faults` importing `store`, `pipeline`, `scenarios`, `providers`, `admin`, `app`, `server`, or `cli` |
 | `plugin-isolation` | mock | `providers/` importing `app`, `admin`, `server`, `cli`, `pipeline`, or `scenarios`, or a named plugin other than itself (`base`, `_exa_firecrawl_common`, `_parallel_account`, and the `providers` package root are shared) |
 | `unlayered-package` | both | a top-level subpackage or module with no layer in the script, and imports of one |
 

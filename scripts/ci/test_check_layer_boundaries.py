@@ -30,6 +30,7 @@ MOCK_MODULES = (
     "settings",
     "windows",
     "content",
+    "corpus",
     "db",
     "access",
     "faults",
@@ -228,6 +229,7 @@ class LayerBoundaryTests(unittest.TestCase):
         self.mock("models.py", "from polyweb_provider_mock.store import MockStore\n")
         self.mock("faults.py", "from . import pipeline\n")
         self.mock("db.py", "from polyweb_provider_mock.providers import base\n")
+        self.mock("corpus.py", "from polyweb_provider_mock.content import normalize_query\n")
         self.mock("windows.py", "from polyweb_provider_mock.content import x\n")
         self.mock("store.py", "from polyweb_provider_mock.providers.base import ProviderPlugin\n")
         self.assertEqual(
@@ -242,6 +244,11 @@ class LayerBoundaryTests(unittest.TestCase):
                 (f"{MOCK_DIR}/faults.py", 1, "mock-foundations", "polyweb_provider_mock.pipeline"),
                 (f"{MOCK_DIR}/models.py", 1, "mock-foundations", "polyweb_provider_mock.store"),
             ],
+        )
+        self.mock("corpus.py", "from polyweb_provider_mock.app import create_app\n")
+        self.assertIn(
+            (f"{MOCK_DIR}/corpus.py", 1, "mock-foundations", "polyweb_provider_mock.app"),
+            self.violations("--package", "polyweb_provider_mock"),
         )
 
     def test_mock_plugins_import_no_entry_point_or_other_plugin(self) -> None:
