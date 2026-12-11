@@ -108,6 +108,10 @@ The docs server reads `POLYWEB_DOCS_PORT` and defaults to port 5284. The landing
 
 Write in plain second person, put the commands first, and keep one fact in one place. Do not paste real keys or `Authorization` values into any page.
 
+## Licensing
+
+Polyweb's original application code, documentation, and Polyweb-authored skills use the Apache License 2.0 (`LICENSE`). By submitting a pull request, you agree that your contribution is licensed under Apache-2.0 in accordance with Section 5 of `LICENSE`. Third-party bundled skills and dependencies retain their own licenses as documented in `LICENSING.md` and `THIRD_PARTY_NOTICES.md`.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |

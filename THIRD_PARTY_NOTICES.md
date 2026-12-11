@@ -62,9 +62,20 @@ The application dependency audit does not clear an unspecified base image.
 
 ## Bundled skills
 
-Bundled skills and their resources have separate terms. See
-[LICENSING.md](LICENSING.md). Their license inventory remains separate from the
-application dependency audit.
+Original Polyweb skills under `.agents/skills/` use the repository's Apache-2.0
+license (see [LICENSING.md](LICENSING.md)). The third-party skills below retain
+their own upstream licenses and copyright notices; keep each skill's `LICENSE`
+file with the skill when you distribute it.
+
+### Anthropic frontend-design skill
+
+`.agents/skills/frontend-design/` comes from
+[anthropics/skills](https://github.com/anthropics/skills/tree/main/skills/frontend-design)
+(`skills/frontend-design`).
+
+It uses the Apache License, Version 2.0. The skill directory contains a verbatim
+copy of the upstream `LICENSE.txt` as `LICENSE`. Keep that file with the skill
+when you distribute it.
 
 ### Cursor pstack skills
 
@@ -81,6 +92,17 @@ They use the MIT License, Copyright (c) 2026 Lauren Tan. Each skill directory
 contains a verbatim copy of the upstream `pstack/LICENSE` file. Keep that file
 with the skill when you distribute it.
 
+### Simplified Technical English skill
+
+`.agents/skills/simplified-technical-english/` comes from
+[danyuchn/asd-ste100-skill](https://github.com/danyuchn/asd-ste100-skill).
+
+The skill text uses the MIT License, Copyright (c) 2026 Dustin Yuchen Teng. The
+skill directory contains a verbatim copy of the upstream `LICENSE` file. Per
+upstream `SKILL.md`, `references/word-list.md` comes from the ASD-STE100
+dictionary (ASD-STE100 Issue 7), which is the property of ASD. Keep the
+`LICENSE` file and attribution notice with the skill when you distribute it.
+
 ### Uncle Bob ub-mode skill
 
 `.agents/skills/ub-mode/` is a verbatim copy of `SKILL.md` and `LICENSE` from
@@ -90,3 +112,14 @@ with the skill when you distribute it.
 It uses the MIT License, Copyright (c) 2026 Robert C. Martin. Keep the `LICENSE`
 file with the skill when you distribute it. Do not edit the skill in place; put
 project-specific guidance in `AGENTS.md` so the copy stays in sync with upstream.
+
+### Unslop skill
+
+`.agents/skills/unslop/` comes from
+[heydamir/unslop](https://github.com/heydamir/unslop)
+([heydamir.design/unslop](https://heydamir.design/unslop)), created by Damir
+Sokolovsky (`@heydamir`).
+
+It uses the Creative Commons Attribution 4.0 International License (CC-BY-4.0).
+The skill directory contains a verbatim copy of the upstream `LICENSE` file.
+Keep the `LICENSE` file and creator attribution in any copy or adaptation.
