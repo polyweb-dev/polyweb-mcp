@@ -6,29 +6,20 @@ import socket
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
-from ipaddress import IPv4Address, IPv6Address, IPv6Network, ip_address
+from ipaddress import IPv4Address, IPv6Address, IPv6Network, ip_address, ip_network
 from typing import Any, Final
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_serializer
+import pydantic
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 
 class _CacheBaseModel(BaseModel):
-    model_config = ConfigDict(
-        frozen=True, extra="forbid", str_strip_whitespace=True, populate_by_name=True
-    )
-
-
-class _OmitNoneModel(_CacheBaseModel):
-    @model_serializer(mode="wrap")
-    def _omit_none(self, handler: Any) -> Any:
-        return {key: value for key, value in handler(self).items() if value is not None}
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
 
 
 class CacheMode(StrEnum):
-    """Per-request cache execution mode: auto (read/write), live (bypass), cached (cache-only)."""
-
     AUTO = "auto"
     LIVE = "live"
     CACHED = "cached"
@@ -91,13 +82,17 @@ class ClassifierBackendKind(StrEnum):
     SYSTEMONE_HTTP = "systemone_http"
 
 
-class _CacheProvenanceBase(_OmitNoneModel):
+class _CacheProvenanceBase(_CacheBaseModel):
     cached: bool
     cached_at: AwareDatetime | None = None
     age_seconds: int | None = Field(default=None, ge=0)
     category: CacheVolatilityTier | None = None
     similarity: float | None = Field(default=None, ge=0.0, le=1.0)
     matched_query: str | None = None
+
+    @pydantic.model_serializer(mode="wrap")
+    def _omit_none(self, handler: Any) -> Any:
+        return {key: value for key, value in handler(self).items() if value is not None}
 
 
 class ItemCacheInfo(_CacheProvenanceBase):
@@ -147,12 +142,17 @@ class EffectiveCachePolicy(_CacheBaseModel):
     max_entries: int = Field(default=50_000, ge=100)
     cleanup_interval_seconds: int = Field(default=300, ge=10, le=86400)
 
-    @field_validator(
+    @pydantic.field_validator(
         "qdrant_url", "embedding_base_url", "rerank_base_url", "classifier_base_url", mode="before"
     )
     @classmethod
     def _validate_endpoint_urls(cls, value: object) -> object:
         return validate_cache_endpoint_url(value) if isinstance(value, str) else value
+
+    @pydantic.model_validator(mode="after")
+    def _validate_threshold_order(self) -> EffectiveCachePolicy:
+        validate_threshold_order(self.cache_similarity_threshold, self.cache_fast_accept_threshold)
+        return self
 
 
 class CachePolicyDecision(_CacheBaseModel):
@@ -164,7 +164,7 @@ class CachePolicyDecision(_CacheBaseModel):
     category: CacheVolatilityTier = CacheVolatilityTier.SEMI_STATIC
     read_scopes: tuple[str, ...] = ()
     write_scope: str = ""
-    caller_max_age_seconds: int | None = None
+    caller_max_age_seconds: int | None = Field(default=None, ge=0)
 
 
 class _CacheEntryMetaBase(_CacheBaseModel):
@@ -200,7 +200,7 @@ class ExactCacheEntry(_StoredCacheEntryBase):
 class DocumentCacheEntry(_StoredCacheEntryBase):
     canonical_url: str
     extraction_profile_hash: str
-    max_chars: int | None = None
+    max_chars: int | None = Field(default=None, ge=1)
     etag: str | None = None
 
 
@@ -344,84 +344,85 @@ class ClassificationResult(_CacheBaseModel):
     cacheable: bool = True
 
 
-_METADATA_HOSTS: Final[frozenset[str]] = frozenset(
-    {"metadata.google.internal", "metadata.goog", "instance-data"}
-)
-_METADATA_HOST_SUFFIXES: Final[tuple[str, ...]] = (".metadata.google.internal", ".metadata.goog")
-_BLOCKED_IMDS_IPS: Final[frozenset[IPv4Address | IPv6Address]] = frozenset(
-    {IPv4Address("100.100.100.200"), IPv6Address("fd00:ec2::254")}
-)
-_EMBEDDED_IPV4_PREFIXES: Final[tuple[IPv6Network, ...]] = tuple(
-    IPv6Network(prefix) for prefix in ("64:ff9b::/96", "::ffff:0:0:0/96", "::/96")
-)
+def validate_threshold_order(similarity: float | None, fast_accept: float | None) -> None:
+    if similarity is not None and fast_accept is not None and fast_accept < similarity:
+        raise ValueError("cache_fast_accept_threshold must be >= cache_similarity_threshold")
 
 
-def _parse_ip_literal(host: str) -> IPv4Address | IPv6Address | None:
+_METADATA_HOSTS = "metadata.google.internal metadata.goog instance-data instance-data.ec2.internal"
+_METADATA_SUFFIXES: Final = tuple(f".{h}" for h in _METADATA_HOSTS.split())
+_BLOCKED_CIDRS = "0.0.0.0/8 100.100.100.200/32 255.255.255.255/32 fd00:ec2::254/128"
+_BLOCKED_NETS: Final = tuple(ip_network(c) for c in _BLOCKED_CIDRS.split())
+_EMBEDDED_V4_CIDRS = "64:ff9b::/96 64:ff9b:1::/48 ::ffff:0:0:0/96 ::/96"
+_EMBEDDED_V4: Final = tuple(IPv6Network(p) for p in _EMBEDDED_V4_CIDRS.split())
+
+
+def _ipv6_endpoint_ips(addr: IPv6Address) -> tuple[IPv4Address | IPv6Address, ...]:
+    if embedded := addr.ipv4_mapped or addr.sixtofour:
+        return (embedded,)
+    if addr.teredo is not None:
+        return (addr, *addr.teredo)
+    if not (addr.is_loopback or addr.is_unspecified) and any(addr in n for n in _EMBEDDED_V4):
+        return (addr, IPv4Address(int(addr) & 0xFFFFFFFF))
+    return (addr,)
+
+
+def _extract_endpoint_ips(host: str) -> tuple[IPv4Address | IPv6Address, ...]:
     try:
         addr = ip_address(host)
     except ValueError:
         try:
-            return IPv4Address(socket.inet_aton(host))
+            return (IPv4Address(socket.inet_aton(host)),)
         except OSError:
-            return None
-    if not isinstance(addr, IPv6Address):
-        return addr
-    if embedded := addr.ipv4_mapped or addr.sixtofour:
-        return embedded
-    if not (addr.is_loopback or addr.is_unspecified) and any(
-        addr in net for net in _EMBEDDED_IPV4_PREFIXES
-    ):
-        return IPv4Address(int(addr) & 0xFFFFFFFF)
-    return addr
+            return ()
+    return _ipv6_endpoint_ips(addr) if isinstance(addr, IPv6Address) else (addr,)
 
 
 def _check_endpoint_ip(addr: IPv4Address | IPv6Address, *, allow_private: bool) -> None:
-    if addr.is_link_local or addr.is_unspecified or addr.is_multicast or addr in _BLOCKED_IMDS_IPS:
-        raise ValueError("link-local, multicast, unspecified, or metadata IPs are not allowed")
+    is_special = addr.is_link_local or addr.is_unspecified or addr.is_multicast
+    if is_special or any(addr in net for net in _BLOCKED_NETS):
+        raise ValueError("link-local, multicast, unspecified, broadcast, or metadata IP blocked")
     if not allow_private and not addr.is_global:
         raise ValueError("private or non-global IP addresses are not allowed for cache endpoints")
 
 
 def _check_endpoint_host(host: str, *, allow_private: bool) -> None:
-    if host in _METADATA_HOSTS or host.endswith(_METADATA_HOST_SUFFIXES):
+    if f".{host}".endswith(_METADATA_SUFFIXES):
         raise ValueError("cloud metadata hosts are not allowed for cache endpoints")
-    addr = _parse_ip_literal(host)
-    if addr is not None:
-        _check_endpoint_ip(addr, allow_private=allow_private)
-    elif not allow_private and (
-        host == "localhost" or host.endswith(".localhost") or "." not in host
-    ):
+    if ips := _extract_endpoint_ips(host):
+        for addr in ips:
+            _check_endpoint_ip(addr, allow_private=allow_private)
+    elif not allow_private and ("." not in host or f".{host}".endswith(".localhost")):
         raise ValueError("private or local hosts are not allowed for cache endpoints")
 
 
+def _normalize_host(raw_host: str) -> str:
+    if not raw_host.isascii():
+        raw_host = raw_host.encode("idna").decode("ascii")
+    host = raw_host.rstrip(".").lower()
+    if not host or any(ch.isspace() or ch in "?#\\/@%" for ch in host):
+        raise ValueError("cache endpoint URL hostname is invalid")
+    return host
+
+
 def _split_and_check_syntax(cleaned: str) -> str:
-    try:
-        parsed = urlsplit(cleaned)
-        port = parsed.port
-    except ValueError as exc:
-        raise ValueError("cache endpoint URL is invalid") from exc
+    parsed = urlsplit(cleaned)
     if parsed.scheme.lower() not in ("http", "https"):
         raise ValueError("cache endpoint URL must use http or https scheme")
-    if "@" in parsed.netloc:
-        raise ValueError("cache endpoint URL must not include userinfo credentials")
-    if port == 0 or parsed.netloc.endswith(":"):
+    if "@" in parsed.netloc or "%" in parsed.netloc:
+        raise ValueError("cache endpoint URL must not include userinfo or percent-encoding")
+    if parsed.port == 0 or parsed.netloc.endswith(":"):
         raise ValueError("cache endpoint URL port must be between 1 and 65535")
-    if "%" in parsed.netloc:
-        raise ValueError("cache endpoint URL must not contain IPv6 zone IDs or percent-encoding")
-    host = (parsed.hostname or "").strip().strip("[]").rstrip(".").lower()
-    if not host:
-        raise ValueError("cache endpoint URL must include a hostname")
-    return host
+    return _normalize_host((parsed.hostname or "").strip().strip("[]"))
 
 
 def validate_cache_endpoint_url(value: str | None, *, allow_private: bool = True) -> str | None:
     """Validate a cache service URL against SSRF, IMDS, credential leaks, and URL smuggling."""
     if value is None:
         return None
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+    if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch in "\u2028\u2029" for ch in value):
         raise ValueError("cache endpoint URL must not contain control characters")
-    cleaned = value.strip()
-    if not cleaned:
+    if not (cleaned := value.strip()):
         return None
     if any(ch.isspace() or ch in "?#\\" for ch in cleaned):
         raise ValueError("cache endpoint URL must not include whitespace, query, or fragment")

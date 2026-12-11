@@ -44,13 +44,6 @@ class ContractModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, populate_by_name=True)
 
 
-def _omit_null(payload: dict[str, Any], *keys: str) -> dict[str, Any]:
-    for key in keys:
-        if payload.get(key) is None:
-            payload.pop(key, None)
-    return payload
-
-
 class RoutingMode(StrEnum):
     AUTO = "auto"
     PREFER = "prefer"
@@ -114,7 +107,10 @@ class SearchResult(ContractModel):
 
     @model_serializer(mode="wrap")
     def _serialize_optional_cache(self, handler: Any) -> Any:
-        return _omit_null(handler(self), "cache")
+        payload = handler(self)
+        if self.cache is None:
+            payload.pop("cache", None)
+        return payload
 
 
 class ProviderTraceItem(ContractModel):
@@ -143,7 +139,12 @@ class SearchResponse(ContractModel):
 
     @model_serializer(mode="wrap")
     def _serialize_provider_metadata(self, handler: Any) -> Any:
-        return _omit_null(handler(self), "provider_metadata", "cache")
+        payload = handler(self)
+        if self.provider_metadata is None:
+            payload.pop("provider_metadata", None)
+        if self.cache is None:
+            payload.pop("cache", None)
+        return payload
 
 
 class FetchRequest(ContractModel):
@@ -179,7 +180,12 @@ class FetchResponse(ContractModel):
 
     @model_serializer(mode="wrap")
     def _serialize_provider_metadata(self, handler: Any) -> Any:
-        return _omit_null(handler(self), "provider_metadata", "cache")
+        payload = handler(self)
+        if self.provider_metadata is None:
+            payload.pop("provider_metadata", None)
+        if self.cache is None:
+            payload.pop("cache", None)
+        return payload
 
 
 class UsageOperation(StrEnum):

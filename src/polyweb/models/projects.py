@@ -29,7 +29,7 @@ from pydantic import (
     model_validator,
 )
 
-from polyweb.models.cache import CacheScope
+from polyweb.models.cache import CacheScope, validate_threshold_order
 from polyweb.models.contracts import ContractModel, FallbackPolicy
 from polyweb.models.observability import ActorType
 from polyweb.models.project_permissions import DEVELOPER_BITS, STANDARD, validate_permission_bits
@@ -1048,6 +1048,11 @@ class ExecutionSettings(ContractModel):
     cache_rerank_threshold: float | None = Field(default=None, ge=0.5, le=0.99)
     cache_ttl_dynamic_seconds: int | None = Field(default=None, ge=0, le=86400)
     cache_ttl_evergreen_seconds: int | None = Field(default=None, ge=0, le=2592000)
+
+    @model_validator(mode="after")
+    def _validate_threshold_order(self) -> "ExecutionSettings":
+        validate_threshold_order(self.cache_similarity_threshold, self.cache_fast_accept_threshold)
+        return self
 
 
 class TraceSettings(ContractModel):

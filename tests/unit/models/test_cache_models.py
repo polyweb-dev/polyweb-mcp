@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
@@ -631,3 +632,196 @@ def test_observability_and_project_execution_cache_fields() -> None:
         ExecutionSettings(cache_fast_accept_threshold=0.79)
     with pytest.raises(ValidationError):
         ExecutionSettings(cache_ttl_evergreen_seconds=2_592_001)
+
+
+@pytest.mark.parametrize(
+    ("attack_url", "expected_httpx_host"),
+    [
+        ("http://169.254\u3002169.254/latest/meta-data", b"169.254.169.254"),
+        ("http://169\uff0e254\uff0e169\uff0e254/latest/meta-data", b"169.254.169.254"),
+        ("http://169\uff61254\uff61169\uff61254/latest/meta-data", b"169.254.169.254"),
+        ("http://169.254.169.254\u3002/latest/meta-data", b"169.254.169.254."),
+        ("http://metadata.google\u3002internal/computeMetadata/v1", b"metadata.google.internal"),
+        ("http://metadata.google.internal\u3002/computeMetadata/v1", b"metadata.google.internal."),
+        ("http://metadata\uff61goog/computeMetadata/v1", b"metadata.goog"),
+        (
+            "http://instance-data\u3002ec2\u3002internal/latest/meta-data",
+            b"instance-data.ec2.internal",
+        ),
+        ("http://100.100.100\u3002200/latest/meta-data", b"100.100.100.200"),
+        ("http://0.0.0\u30020:6333", b"0.0.0.0"),
+        ("http://0251.0376\u30020251.0376/latest/meta-data", b"0251.0376.0251.0376"),
+        (
+            "http://\uff11\uff16\uff19\uff0e\uff12\uff15\uff14\uff0e\uff11\uff16\uff19\uff0e\uff12\uff15\uff14/latest",
+            None,
+        ),
+        ("http://\uff4d\uff45\uff54\uff41\uff44\uff41\uff54\uff41.google.internal/v1", None),
+        ("http://169.254.169.254\uff3cexample.com", None),
+        ("http://a\u00a8b/v1", None),
+        ("http://\u3002/v1", None),
+        ("http://a\u3002\u3002b/v1", None),
+    ],
+)
+def test_validate_cache_endpoint_url_blocks_idna_dot_separator_and_unicode_bypass(
+    attack_url: str, expected_httpx_host: bytes | None
+) -> None:
+    if expected_httpx_host is not None:
+        assert httpx.URL(attack_url).raw_host == expected_httpx_host
+    with pytest.raises(ValueError):
+        validate_cache_endpoint_url(attack_url, allow_private=True)
+    with pytest.raises(ValueError):
+        validate_cache_endpoint_url(attack_url, allow_private=False)
+
+
+@pytest.mark.parametrize(
+    "private_unicode_url",
+    [
+        "http://127.0.0\u30021:6333",
+        "http://10.0.0\u30021:6333",
+        "http://sub.localhost\u3002:6333",
+        "http://qdrant\u3002:6333",
+        "http://\uff4c\uff4f\uff43\uff41\uff4c\uff48\uff4f\uff53\uff54:8082",
+    ],
+)
+def test_validate_cache_endpoint_url_allow_private_false_blocks_unicode_private_hosts(
+    private_unicode_url: str,
+) -> None:
+    with pytest.raises(ValueError):
+        validate_cache_endpoint_url(private_unicode_url, allow_private=False)
+
+
+def test_validate_cache_endpoint_url_allows_valid_public_idn() -> None:
+    assert (
+        validate_cache_endpoint_url("https://m\u00fcnchen.de/v1/") == "https://m\u00fcnchen.de/v1"
+    )
+    assert (
+        validate_cache_endpoint_url("https://m\u00fcnchen.de/v1", allow_private=False)
+        == "https://m\u00fcnchen.de/v1"
+    )
+
+
+@pytest.mark.parametrize(
+    "tunnel_url",
+    [
+        "http://[64:ff9b:1::169.254.169.254]",
+        "http://[64:ff9b:1:cafe::169.254.169.254]",
+        "http://[64:ff9b:1::100.100.100.200]",
+        "http://[2001:0000:4136:e378:8000:63bf:5601:5601]",  # Teredo client 169.254.169.254
+        "http://[2001:0000:a9fe:a9fe:8000:63bf:f7f7:f7f7]",  # Teredo server 169.254.169.254
+        "http://[2001:0000:4136:e378:8000:63bf:9b9b:9b37]",  # Teredo client 100.100.100.200
+    ],
+)
+def test_validate_cache_endpoint_url_blocks_rfc8215_nat64_and_teredo_imds(
+    tunnel_url: str,
+) -> None:
+    with pytest.raises(ValueError):
+        validate_cache_endpoint_url(tunnel_url, allow_private=True)
+    with pytest.raises(ValueError):
+        validate_cache_endpoint_url(tunnel_url, allow_private=False)
+
+
+def test_validate_cache_endpoint_url_handles_non_imds_nat64_and_teredo_by_privacy_mode() -> None:
+    local_nat64 = "http://[64:ff9b:1::10.0.0.5]:6333"
+    public_teredo = "http://[2001:0000:4136:e378:8000:63bf:f7f7:f7f7]:6333"
+    assert validate_cache_endpoint_url(local_nat64, allow_private=True) == local_nat64
+    assert validate_cache_endpoint_url(public_teredo, allow_private=True) == public_teredo
+    with pytest.raises(ValueError):
+        validate_cache_endpoint_url(local_nat64, allow_private=False)
+    with pytest.raises(ValueError):
+        validate_cache_endpoint_url(public_teredo, allow_private=False)
+
+
+def test_semantic_threshold_ordering_invariant() -> None:
+    with pytest.raises(ValidationError):
+        EffectiveCachePolicy(cache_similarity_threshold=0.95, cache_fast_accept_threshold=0.80)
+    with pytest.raises(ValidationError):
+        EffectiveCachePolicy(cache_similarity_threshold=0.98)
+    equal_policy = EffectiveCachePolicy(
+        cache_similarity_threshold=0.90, cache_fast_accept_threshold=0.90
+    )
+    assert equal_policy.cache_fast_accept_threshold == 0.90
+    ordered_policy = EffectiveCachePolicy(
+        cache_similarity_threshold=0.85, cache_fast_accept_threshold=0.95
+    )
+    assert ordered_policy.cache_fast_accept_threshold == 0.95
+
+    with pytest.raises(ValidationError):
+        ExecutionSettings(cache_similarity_threshold=0.95, cache_fast_accept_threshold=0.80)
+    assert (
+        ExecutionSettings(
+            cache_similarity_threshold=0.90, cache_fast_accept_threshold=0.90
+        ).cache_fast_accept_threshold
+        == 0.90
+    )
+    assert ExecutionSettings(cache_similarity_threshold=0.95).cache_fast_accept_threshold is None
+    assert ExecutionSettings(cache_fast_accept_threshold=0.80).cache_similarity_threshold is None
+
+
+@pytest.mark.parametrize(
+    "hardened_attack_url",
+    [
+        "\x85http://qdrant:6333",
+        "http://qdrant:6333\x85",
+        "http://qdrant:6333/\x80",
+        "http://qdrant:6333/\x9f",
+        "\u2028http://qdrant:6333",
+        "http://qdrant:6333\u2029",
+        "http://instance-data.ec2.internal/latest/meta-data",
+        "http://instance-data.ec2.internal./latest/meta-data",
+        "http://sub.instance-data.ec2.internal/latest/meta-data",
+        "http://foo.instance-data/latest/meta-data",
+        "http://foo.instance-data./latest/meta-data",
+        "http://0.0.0.1:6333",
+        "http://0.1:6333",
+        "http://0.255.255.255:6333",
+        "http://255.255.255.255:6333",
+        "http://0xffffffff:6333",
+        "http://[::ffff:0.0.0.1]:6333",
+        "http://[::ffff:255.255.255.255]:6333",
+    ],
+)
+def test_validate_cache_endpoint_url_blocks_c1_controls_ec2_aliases_and_nonroutable_ipv4(
+    hardened_attack_url: str,
+) -> None:
+    with pytest.raises(ValueError):
+        validate_cache_endpoint_url(hardened_attack_url, allow_private=True)
+
+
+def test_document_max_chars_and_caller_max_age_lower_bounds() -> None:
+    now = _aware()
+    later = _aware(300)
+    base_doc = dict(
+        cache_key="d2",
+        scope="project:1",
+        project_id=uuid4(),
+        account_id=uuid4(),
+        provider="firecrawl",
+        canonical_url="https://example.com/b",
+        extraction_profile_hash="ep2",
+        payload_json="{}",
+        payload_bytes=2,
+        created_at=now,
+        expires_at=later,
+        last_accessed_at=now,
+    )
+    assert DocumentCacheEntry(**base_doc, max_chars=None).max_chars is None
+    assert DocumentCacheEntry(**base_doc, max_chars=1).max_chars == 1
+    with pytest.raises(ValidationError):
+        DocumentCacheEntry(**base_doc, max_chars=0)
+    with pytest.raises(ValidationError):
+        DocumentCacheEntry(**base_doc, max_chars=-5)
+
+    assert (
+        CachePolicyDecision(
+            allow_read=True, allow_write=True, caller_max_age_seconds=0
+        ).caller_max_age_seconds
+        == 0
+    )
+    assert (
+        CachePolicyDecision(
+            allow_read=True, allow_write=True, caller_max_age_seconds=None
+        ).caller_max_age_seconds
+        is None
+    )
+    with pytest.raises(ValidationError):
+        CachePolicyDecision(allow_read=True, allow_write=True, caller_max_age_seconds=-1)
