@@ -93,15 +93,15 @@ class SingleFlightCoalescer:
                 await flight.task
 
     async def aclose(self) -> None:
-        """Cancel and await all active or cancelling flights before shutdown."""
+        """Cancel and drain all active or cancelling flights until idle."""
 
-        self._flights.clear()
-        tasks = list(self._all_tasks)
-        for task in tasks:
-            task.cancel()
-        if tasks:
+        while self._all_tasks:
+            self._flights.clear()
+            tasks = tuple(self._all_tasks)
+            for task in tasks:
+                task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-        self._all_tasks.clear()
+            self._all_tasks.difference_update(tasks)
 
     @staticmethod
     async def _run[T](fn: Callable[[], Awaitable[T]]) -> T:

@@ -3,7 +3,7 @@
 - **Spec:** [`formal/tla/CacheSingleFlightCoalescing.tla`](CacheSingleFlightCoalescing.tla) ([`.cfg`](CacheSingleFlightCoalescing.cfg))
 - **Mutant:** [`formal/tla/CacheSingleFlightCoalescingMutant.tla`](CacheSingleFlightCoalescingMutant.tla) ([`.cfg`](CacheSingleFlightCoalescingMutant.cfg))
 - **Covered Code:**
-  - `src/polyweb/infrastructure/singleflight.py`: `SingleFlightCoalescer.do`, `SingleFlightCoalescer.aclose`
+  - `src/polyweb/infrastructure/singleflight.py`: `SingleFlightCoalescer.do` (leader/follower coalescing, cancellation, and cleanup; `SingleFlightCoalescer.aclose` shutdown draining is verified by unit tests)
   - Downstream `CacheService` singleflight protocol contract (PR 11): bypass skipping, project-scoped `flight_key`, in-flight write-through, and uncacheable follower handling
 
 ## Statechart

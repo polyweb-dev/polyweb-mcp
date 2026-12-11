@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from polyweb.infrastructure.cache_scrubber import (
@@ -17,6 +19,8 @@ from polyweb.infrastructure.cache_scrubber import (
     ("text", "expected"),
     [
         ("Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9_abcdef", "sensitive:bearer_token"),
+        ("Bearer dGVzdHRva2VuMTI=", "sensitive:bearer_token"),
+        ("Bearer abcdefghijklmn==", "sensitive:bearer_token"),
         ("sk-proj-1234567890abcdefghijklmnop", "sensitive:openai_key"),
         ("sk-1234567890abcdefghijklmnop", "sensitive:openai_key"),
         ("AKIAIOSFODNN7EXAMPLE", "sensitive:aws_access_key"),
@@ -38,11 +42,14 @@ from polyweb.infrastructure.cache_scrubber import (
         ("card 4532 0151 1283 0366", "pii:credit_card"),
         ("query corp.internal wiki docs", "sensitive:internal_host"),
         ("ping nas.lan dashboard", "sensitive:internal_host"),
+        ("connect to api.localhost", "sensitive:internal_host"),
+        ("connect to app.home.arpa", "sensitive:internal_host"),
         ("check http://192.168.1.50/admin", "sensitive:private_host"),
         ("check http://10.0.0.1:8080/metrics", "sensitive:private_host"),
         ("fetch http://169.254.169.254/latest/meta-data", "sensitive:private_host"),
         ("visit http://localhost:3000/api", "sensitive:private_host"),
         ("ipv6 http://[::1]:8080/status", "sensitive:private_host"),
+        ("zone http://[fe80::1%25en0%25extra]/status", "sensitive:private_host"),
         ("creds http://user:pass@example.com/private", "sensitive:url_userinfo"),
     ],
 )
@@ -62,6 +69,7 @@ def test_detect_sensitive_text_allows_safe_queries_and_non_luhn_numbers() -> Non
         detect_sensitive_text("See (https://en.wikipedia.org/wiki/Python_(programming_language)).")
         is None
     )
+    assert detect_sensitive_text("See api.localhost.example.com for docs") is None
     # Non-Luhn ID before a real Luhn credit card must still catch the card via finditer.
     assert (
         detect_sensitive_text("order 1234567890123456 card 4532 0151 1283 0366")
@@ -86,6 +94,14 @@ def test_detect_sensitive_text_allows_safe_queries_and_non_luhn_numbers() -> Non
         ("Check (http://10.0.0.1).", "sensitive:private_host"),
         ("Local [https://127.0.0.1] link", "sensitive:private_host"),
         ("IPv6 [http://[::1]:8080/status] check", "sensitive:private_host"),
+        ("**http://10.0.0.1**", "sensitive:private_host"),
+        ("_http://10.0.0.1_", "sensitive:private_host"),
+        ("~http://10.0.0.1~", "sensitive:private_host"),
+        ("|http://10.0.0.1|", "sensitive:private_host"),
+        ("|http://10.0.0.1|next|", "sensitive:private_host"),
+        ("{http://10.0.0.1}", "sensitive:private_host"),
+        ("https://example.com/a_b~c", None),
+        ("https://example.com/users/{id}", None),
         ("[https://example.com](https://example.com)", None),
     ],
 )
@@ -107,6 +123,18 @@ def test_sec06_markdown_autolinks_do_not_corrupt_host_or_userinfo_extraction(
         ("http://[fd00:ec2::254]/latest/meta-data", "sensitive:private_host"),
         ("http://100.100.100.200/latest/meta-data", "sensitive:private_host"),
         ("http://[::ffff:169.254.169.254]/latest", "sensitive:private_host"),
+        ("http://0177.0.0.1/admin", "sensitive:private_host"),
+        ("http://2130706433/admin", "sensitive:private_host"),
+        ("http://0x7f000001/admin", "sensitive:private_host"),
+        ("http://127.1/admin", "sensitive:private_host"),
+        ("http://169.254\u3002169.254/latest/meta-data", "sensitive:private_host"),
+        ("http://localhost\u3002/api", "sensitive:private_host"),
+        ("http://db\u3002internal/status", "sensitive:private_host"),
+        ("http://[64:ff9b::169.254.169.254]/latest", "sensitive:private_host"),
+        ("http://[64:ff9b:1::169.254.169.254]/latest", "sensitive:private_host"),
+        ("http://[::ffff:0:10.0.0.1]/admin", "sensitive:private_host"),
+        ("http://[2001:0:4136:e378:8000:63bf:5601:5601]/latest", "sensitive:private_host"),
+        ("http://[fe80::1%25en0%25extra]/", "sensitive:private_host"),
         ("http://metadata.goog/computeMetadata/v1/", "sensitive:private_host"),
         ("https://db.corp.internal/status", "sensitive:private_host"),
         ("https://example.com/search?api_key=abcdef1234567890", "sensitive:generic_api_key"),
@@ -150,8 +178,13 @@ def test_sec06_malformed_ipv6_urlsplit_error_falls_back_to_raw_and_unquoted_scan
         ("", False),
         ("   ", False),
         ("[]", False),
+        (".", False),
         ("localhost", True),
         ("LOCALHOST.", True),
+        ("localhost\u3002", True),
+        ("db\u3002internal", True),
+        ("db\u3002\u3002internal", True),
+        ("münchen.de", False),
         ("metadata.goog", True),
         ("instance-data", True),
         ("service.local", True),
@@ -161,16 +194,33 @@ def test_sec06_malformed_ipv6_urlsplit_error_falls_back_to_raw_and_unquoted_scan
         ("172.16.0.1", True),
         ("192.168.1.1", True),
         ("127.0.0.1", True),
+        ("0177.0.0.1", True),
+        ("2130706433", True),
+        ("0x7f000001", True),
+        ("0x7f.0.0.1", True),
+        ("127.1", True),
+        ("0", True),
+        ("0.1.2.3", True),
         ("169.254.169.254", True),
+        ("169.254\u3002169.254", True),
         ("100.64.0.1", True),
         ("100.100.100.200", True),
         ("0.0.0.0", True),
+        ("255.255.255.255", True),
         ("224.0.0.1", True),
         ("::1", True),
         ("[::1]", True),
         ("fe80::1", True),
+        ("[fe80::1%25en0%25extra]", True),
         ("fd00:ec2::254", True),
         ("::ffff:127.0.0.1", True),
+        ("[64:ff9b::169.254.169.254]", True),
+        ("[64:ff9b:1::169.254.169.254]", True),
+        ("[::ffff:0:10.0.0.1]", True),
+        ("::10.0.0.1", True),
+        ("2001:0:4136:e378:8000:63bf:5601:5601", True),
+        ("2001:0:a9fe:a9fe:8000:63bf:f7f7:f7f7", True),
+        ("2002:0a00:0001::1", True),
         ("ff02::1", True),
         ("8.8.8.8", False),
         ("2606:4700:4700::1111", False),
@@ -198,7 +248,56 @@ def test_detect_soft_block_content() -> None:
         detect_soft_block_content("Loading...", title="Attention Required! | Cloudflare")
         == "quality:soft_block"
     )
+    assert (
+        detect_soft_block_content("Access Denied\nRay ID 123\nError 1020") == "quality:soft_block"
+    )
+    assert (
+        detect_soft_block_content("Automated requests detected; solve CAPTCHA")
+        == "quality:soft_block"
+    )
+    assert (
+        detect_soft_block_content("DataDome protection triggered\nComplete captcha")
+        == "quality:soft_block"
+    )
+    assert detect_soft_block_content("Blocked by PerimeterX security") == "quality:soft_block"
+    assert detect_soft_block_content("Just a moment while loading articles.") is None
     assert detect_soft_block_content("Real article body about Qdrant HNSW quantization.") is None
+
+
+@pytest.mark.parametrize(
+    ("label", "fn"),
+    [
+        ("inline_host_and_email_dots_20kb", lambda: detect_sensitive_text("a" + ".a" * 10_000)),
+        ("inline_host_and_email_dots_50kb", lambda: detect_sensitive_text("a" + ".a" * 25_000)),
+        ("email_at_dots_50kb", lambda: detect_sensitive_text("a@" + "a." * 25_000 + "!")),
+        (
+            "url_unbalanced_parens_50kb",
+            lambda: detect_sensitive_text("http://e.com/" + ")" * 50_000),
+        ),
+        (
+            "url_unbalanced_brackets_50kb",
+            lambda: detect_sensitive_text("http://e.com/" + "]" * 50_000),
+        ),
+        (
+            "url_alternating_punct_50kb",
+            lambda: detect_sensitive_text("http://e.com/" + ")." * 25_000),
+        ),
+        (
+            "soft_block_just_a_moment_title_49kb",
+            lambda: detect_soft_block_content("hello", title="just a moment " * 3_500),
+        ),
+        (
+            "soft_block_datadome_title_50kb",
+            lambda: detect_soft_block_content("hello", title="datadome " * 5_500),
+        ),
+    ],
+)
+def test_scrubber_adversarial_payloads_complete_in_linear_time(label: str, fn) -> None:
+    started = time.perf_counter()
+    result = fn()
+    elapsed = time.perf_counter() - started
+    assert result is None
+    assert elapsed < 0.5, f"{label} took {elapsed:.3f}s (expected < 0.5s)"
 
 
 def test_detect_sensitive_items_allows_public_emails_but_blocks_secrets_and_private_urls() -> None:

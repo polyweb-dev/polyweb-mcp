@@ -64,7 +64,7 @@ Check whether your change modifies any of the covered files or functions below (
 ### 5. `CacheSingleFlightCoalescing` (`formal/tla/CacheSingleFlightCoalescing.tla`)
 - **Statechart:** `formal/tla/CacheSingleFlightCoalescing.statechart.md`
 - **Mutant:** `formal/tla/CacheSingleFlightCoalescingMutant.tla` (`NoBypassCoalesce` / `NoDroppedWriteThroughOnLeaderCancel`)
-- **Covered files & functions:** `src/polyweb/infrastructure/singleflight.py` (`SingleFlightCoalescer.do`, `SingleFlightCoalescer.aclose`) and downstream `CacheService` singleflight protocol contract.
+- **Covered files & functions:** `src/polyweb/infrastructure/singleflight.py` (`SingleFlightCoalescer.do` leader/follower coalescing, cancellation, and cleanup; `SingleFlightCoalescer.aclose` drain behavior is verified by unit tests) and downstream `CacheService` singleflight protocol contract.
 
 ## How to Run
 

@@ -7,15 +7,20 @@ CAPTCHA/challenge pages can never enter the cache.
 
 from __future__ import annotations
 
-import ipaddress
 import re
 from collections.abc import Sequence
+from ipaddress import IPv4Address, IPv6Address
 from typing import Final
 from urllib.parse import SplitResult, unquote_plus, urlsplit
 
+from polyweb.models.cache import _BLOCKED_NETS, _extract_endpoint_ips
+
 # High-confidence secret / credential patterns.
 _SECRET_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
-    ("bearer_token", re.compile(r"\bbearer\s+[A-Za-z0-9._~+/=-]{16,}\b", re.IGNORECASE)),
+    (
+        "bearer_token",
+        re.compile(r"\bbearer\s+[A-Za-z0-9._~+/=-]{16,}(?![A-Za-z0-9._~+/=-])", re.IGNORECASE),
+    ),
     ("openai_key", re.compile(r"\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b")),
     ("aws_access_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b")),
@@ -37,16 +42,19 @@ _SECRET_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
 
 # High-confidence PII patterns.
 _PII_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
-    ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
+    (
+        "email",
+        re.compile(
+            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,16}[A-Za-z]{2,63}\b"
+        ),
+    ),
     ("ssn", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
     ("credit_card", re.compile(r"\b(?:\d[ -]*?){13,19}\b")),
 )
 
 # Private / internal / metadata hosts that should never be cached.
-_INTERNAL_EXACT_HOSTS: Final[frozenset[str]] = frozenset(
-    {"localhost", "metadata.goog", "instance-data"}
-)
-_INTERNAL_HOST_SUFFIXES: Final[tuple[str, ...]] = (
+_INTERNAL_EXACT_HOSTS: Final = frozenset({"localhost", "metadata.goog", "instance-data"})
+_INTERNAL_HOST_SUFFIXES: Final = (
     ".internal",
     ".local",
     ".localhost",
@@ -56,36 +64,45 @@ _INTERNAL_HOST_SUFFIXES: Final[tuple[str, ...]] = (
     ".intranet",
 )
 
-# Stop before Markdown link/reference boundaries (`](`, `][`, `)(`), backticks,
-# and nested `http(s)://` URLs so bare-origin autolinks like
+# Stop before Markdown link/reference/table boundaries (`](`, `][`, `)(`, `|`),
+# backticks, and nested `http(s)://` URLs so bare-origin autolinks like
 # `[http://10.0.0.1](http://10.0.0.1)` never corrupt host/userinfo parsing.
 _URL_RE: Final[re.Pattern[str]] = re.compile(
-    r"https?://(?:(?!https?://|\]\(|\]\[|\)\()[^\s'\"<>`])+",
+    r"https?://(?:(?!https?://|\]\(|\]\[|\)\()[^\s'\"<>`|])+",
     re.IGNORECASE,
+)
+_INTERNAL_SUFFIX_RE_PART: Final[str] = "|".join(
+    re.escape(suffix.lstrip(".")) for suffix in _INTERNAL_HOST_SUFFIXES
 )
 _INLINE_INTERNAL_HOST_RE: Final[re.Pattern[str]] = re.compile(
-    r"\b[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9-]+)*\.(?:internal|local|corp|lan|intranet)\b",
+    rf"(?<![a-z0-9.-])[a-z0-9](?:[a-z0-9-]{{0,61}}[a-z0-9])?(?:\.[a-z0-9-]+)*"
+    rf"\.(?:{_INTERNAL_SUFFIX_RE_PART})(?![a-z0-9-]|\.[a-z0-9])",
     re.IGNORECASE,
 )
-_TRAILING_PUNCT: Final[str] = ".,;:!?"
-_UNBALANCED_CLOSERS: Final[tuple[tuple[str, str], ...]] = (("(", ")"), ("[", "]"))
+_TRAILING_PUNCT: Final[frozenset[str]] = frozenset(".,;:!?*_~")
+_CLOSER_TO_OPENER: Final[dict[str, str]] = {")": "(", "]": "[", "}": "{"}
 
-# Soft-block / CAPTCHA / anti-bot HTML markers.
+# Soft-block / CAPTCHA / anti-bot HTML markers (linear single-pass patterns and
+# ordered two-term pairs without backtracking `.*` quantifiers).
 _SOFT_BLOCK_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
-    re.compile(r"\bjust a moment\b.*\bcloudflare\b", re.IGNORECASE | re.DOTALL),
     re.compile(r"\bverify you are human\b", re.IGNORECASE),
     re.compile(r"\bplease enable javascript and cookies\b", re.IGNORECASE),
     re.compile(r"\battention required!\s*\|\s*cloudflare\b", re.IGNORECASE),
-    re.compile(r"\bg-recaptcha\b|\bh-captcha\b|\bcf-turnstile\b", re.IGNORECASE),
-    re.compile(r"\baccess denied\b.*\berror\s*(?:1020|1015|403)\b", re.IGNORECASE | re.DOTALL),
-    re.compile(r"\bautomated requests?\b.*\bcaptcha\b", re.IGNORECASE | re.DOTALL),
-    re.compile(r"\bperimeterx\b|\bdatadome\b.*\bcaptcha\b", re.IGNORECASE | re.DOTALL),
+    re.compile(r"\bg-recaptcha\b|\bh-captcha\b|\bcf-turnstile\b|\bperimeterx\b", re.IGNORECASE),
+)
+_SOFT_BLOCK_PAIRS: Final[tuple[tuple[re.Pattern[str], re.Pattern[str]], ...]] = tuple(
+    (re.compile(first, re.IGNORECASE), re.compile(second, re.IGNORECASE))
+    for first, second in (
+        (r"\bjust a moment\b", r"\bcloudflare\b"),
+        (r"\baccess denied\b", r"\berror\s*(?:1020|1015|403)\b"),
+        (r"\bautomated requests?\b", r"\bcaptcha\b"),
+        (r"\bdatadome\b", r"\bcaptcha\b"),
+    )
 )
 
 
 def _passes_luhn(digits: str) -> bool:
     """Return whether a 13-19 digit string passes the Luhn checksum."""
-
     total = 0
     parity = len(digits) % 2
     for idx, ch in enumerate(digits):
@@ -98,21 +115,32 @@ def _passes_luhn(digits: str) -> bool:
     return total % 10 == 0
 
 
-def is_private_or_internal_host(host: str | None) -> bool:
-    """Return whether ``host`` is loopback, RFC1918, link-local, or an internal suffix."""
+def _normalize_host(host: str) -> str | None:
+    cleaned = host.strip().strip("[]").split("%", 1)[0]
+    if not cleaned:
+        return None
+    if not cleaned.isascii():
+        cleaned = cleaned.encode("idna").decode("ascii")
+    return cleaned.rstrip(".").lower() or None
 
+
+def _is_blocked_ip(addr: IPv4Address | IPv6Address) -> bool:
+    return not addr.is_global or addr.is_multicast or any(addr in net for net in _BLOCKED_NETS)
+
+
+def is_private_or_internal_host(host: str | None) -> bool:
+    """Return whether ``host`` is loopback, RFC1918, link-local, IMDS, or an internal suffix."""
     if not host:
         return False
-    cleaned = host.strip().strip("[]").rstrip(".").lower()
-    if not cleaned:
+    try:
+        cleaned = _normalize_host(host)
+    except UnicodeError:
+        return True
+    if cleaned is None:
         return False
     if cleaned in _INTERNAL_EXACT_HOSTS or cleaned.endswith(_INTERNAL_HOST_SUFFIXES):
         return True
-    try:
-        addr = ipaddress.ip_address(cleaned)
-    except ValueError:
-        return False
-    return not addr.is_global or addr.is_multicast
+    return any(_is_blocked_ip(addr) for addr in _extract_endpoint_ips(cleaned))
 
 
 def _match_secret(text: str) -> str | None:
@@ -131,23 +159,34 @@ def _match_pii(text: str) -> str | None:
     return None
 
 
-def _strip_unbalanced_closer(text: str) -> str | None:
-    for opener, closer in _UNBALANCED_CLOSERS:
-        if text.endswith(closer) and text.count(closer) > text.count(opener):
-            return text[:-1].rstrip(_TRAILING_PUNCT)
-    return None
-
-
 def _clean_matched_url(raw: str) -> str:
-    cleaned = raw.rstrip(_TRAILING_PUNCT)
-    while (trimmed := _strip_unbalanced_closer(cleaned)) is not None:
-        cleaned = trimmed
-    return cleaned
+    excess = {
+        closer: raw.count(closer) - raw.count(opener)
+        for closer, opener in _CLOSER_TO_OPENER.items()
+    }
+    end = len(raw)
+    while end and ((ch := raw[end - 1]) in _TRAILING_PUNCT or excess.get(ch, 0) > 0):
+        if ch in excess:
+            excess[ch] -= 1
+        end -= 1
+    return raw[:end]
 
 
-def _malformed_url_userinfo(url: str) -> str | None:
+def _extract_malformed_host(authority: str) -> str:
+    if authority.startswith("[") and "]" in authority:
+        return authority[1 : authority.index("]")]
+    return authority.rsplit(":", 1)[0]
+
+
+def _malformed_url_authority(url: str) -> str | None:
     authority = re.split(r"[/?#]", url.split("//", 1)[-1], maxsplit=1)[0]
-    return "sensitive:url_userinfo" if "@" in authority else None
+    if "@" in authority:
+        return "sensitive:url_userinfo"
+    return (
+        "sensitive:private_host"
+        if is_private_or_internal_host(_extract_malformed_host(authority))
+        else None
+    )
 
 
 def _check_parsed_authority(parsed: SplitResult) -> str | None:
@@ -162,7 +201,7 @@ def _inspect_url_authority(url: str) -> str | None:
     try:
         return _check_parsed_authority(urlsplit(url))
     except ValueError:
-        return _malformed_url_userinfo(url)
+        return _malformed_url_authority(url)
 
 
 def _match_embedded_url(text: str) -> str | None:
@@ -183,7 +222,6 @@ def _detect_text_or_unquoted(text: str) -> str | None:
 
 def detect_sensitive_text(text: str) -> str | None:
     """Return a reason code if ``text`` contains secrets, PII, or private hosts."""
-
     if not text:
         return None
     return _match_secret(text) or _match_embedded_url(text) or _match_pii(text)
@@ -191,12 +229,11 @@ def detect_sensitive_text(text: str) -> str | None:
 
 def detect_sensitive_url(url: str) -> str | None:
     """Return a reason code if ``url`` targets a private/internal host or embeds credentials."""
-
     try:
         parsed = urlsplit(url)
         authority_reason = _check_parsed_authority(parsed)
     except ValueError:
-        return _malformed_url_userinfo(url) or _detect_text_or_unquoted(url)
+        return _malformed_url_authority(url) or _detect_text_or_unquoted(url)
     if authority_reason is not None:
         return authority_reason
     for part in (parsed.path, parsed.query, parsed.fragment):
@@ -205,21 +242,26 @@ def detect_sensitive_url(url: str) -> str | None:
     return None
 
 
+def _matches_soft_block(text: str) -> bool:
+    if any(pattern.search(text) for pattern in _SOFT_BLOCK_PATTERNS):
+        return True
+    return any(
+        (first_match := first.search(text)) is not None
+        and second.search(text, first_match.end()) is not None
+        for first, second in _SOFT_BLOCK_PAIRS
+    )
+
+
 def detect_soft_block_content(content: str, *, title: str | None = None) -> str | None:
     """Return a reason code if fetched/extracted text looks like a CAPTCHA or bot block."""
-
     if not content.strip():
         return "quality:empty_content"
-    combined = f"{title or ''}\n{content[:4000]}"
-    for pattern in _SOFT_BLOCK_PATTERNS:
-        if pattern.search(combined):
-            return "quality:soft_block"
-    return None
+    combined = f"{(title or '')[:512]}\n{content[:4000]}"
+    return "quality:soft_block" if _matches_soft_block(combined) else None
 
 
 def detect_sensitive_items(texts: Sequence[str]) -> str | None:
     """Scan a sequence of response snippets/URLs for secrets or private hosts before caching."""
-
     for text in texts:
         # Only inspect credentials/private hosts in response snippets; public web
         # pages often legitimately contain public contact emails.

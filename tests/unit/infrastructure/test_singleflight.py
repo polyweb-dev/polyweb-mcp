@@ -305,3 +305,58 @@ async def test_singleflight_aclose_cancels_and_drains_active_flights_and_handles
     assert cleaned_up is True
     with pytest.raises(asyncio.CancelledError):
         await waiter
+
+
+async def test_singleflight_aclose_drains_flight_started_during_cleanup() -> None:
+    coalescer = SingleFlightCoalescer()
+    w1_started = asyncio.Event()
+    w1_in_cleanup = asyncio.Event()
+    release_w1_cleanup = asyncio.Event()
+    w2_started = asyncio.Event()
+    w1_cleaned = False
+    w2_cleaned = False
+
+    async def work1() -> str:
+        nonlocal w1_cleaned
+        w1_started.set()
+        try:
+            await asyncio.sleep(30)
+        finally:
+            w1_in_cleanup.set()
+            await release_w1_cleanup.wait()
+            w1_cleaned = True
+        return "never"
+
+    async def work2() -> str:
+        nonlocal w2_cleaned
+        w2_started.set()
+        try:
+            await asyncio.sleep(30)
+        finally:
+            w2_cleaned = True
+        return "never"
+
+    w1 = asyncio.create_task(coalescer.do("k-close-1", work1))
+    await w1_started.wait()
+
+    close_task = asyncio.create_task(coalescer.aclose())
+    await w1_in_cleanup.wait()
+
+    # Launch a new flight while aclose() is suspended awaiting w1's cleanup.
+    w2 = asyncio.create_task(coalescer.do("k-close-2", work2))
+    await w2_started.wait()
+    release_w1_cleanup.set()
+
+    await asyncio.wait_for(close_task, timeout=1.0)
+    assert w1_cleaned is True
+    assert w2_cleaned is True
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(w1, timeout=0.5)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(w2, timeout=0.5)
+
+    # Coalescer remains usable after drain.
+    async def after_close() -> str:
+        return "ok-after-close"
+
+    assert await coalescer.do("k-after-close", after_close) == ("ok-after-close", False)

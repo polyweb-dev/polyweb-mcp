@@ -5,8 +5,9 @@
 
   Covered source files:
     - src/polyweb/infrastructure/singleflight.py
-        SingleFlightCoalescer.do (ignores done flights, awaits shielded cleanup on
-        all-waiter cancel), SingleFlightCoalescer.aclose
+        SingleFlightCoalescer.do (leader/follower coalescing, ignores done flights,
+        awaits shielded cleanup on all-waiter cancel; shutdown draining in
+        SingleFlightCoalescer.aclose is verified by unit tests rather than TLC)
     - Downstream CacheService contract (PR 11, src/polyweb/services/cache_service.py):
         CacheService.execute_search / execute_fetch:
           * Never enters singleflight when ~decision.allow_read
