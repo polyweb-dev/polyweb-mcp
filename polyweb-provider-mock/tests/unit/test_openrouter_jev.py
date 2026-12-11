@@ -12,6 +12,13 @@ import httpx
 import pytest
 
 from polyweb_provider_mock.app import MockApplication
+from polyweb_provider_mock.corpus import ReplayCorpusRecord
+from polyweb_provider_mock.openrouter_jev import (
+    _evaluate,
+    _parse_request,
+    _ParsedRequest,
+    build_openrouter_jev_app,
+)
 from polyweb_provider_mock.providers import discover
 from polyweb_provider_mock.store import MockStore
 
@@ -95,7 +102,7 @@ def _assert_wire_invariants(
     assert details["upstream_inference_cost"] == usage["cost"]
     assert details["upstream_inference_prompt_cost"] == usage["cost"]
     if check_computed_cost:
-        assert usage["cost"] == round(usage["input_tokens"] * 4.2e-8, 8)
+        assert usage["cost"] == round(usage["input_tokens"] * 4.2e-8, 9)
 
     answers = body["answers"]
     assert set(answers.keys()) == set(questions.keys())
@@ -656,7 +663,6 @@ async def test_jsonl_replay_override_and_clean_fallback(
             headers=AUTH_HEADERS,
         ),
         STANDARD_QUESTIONS,
-        check_computed_cost=False,
     )
     assert replayed["id"] != "gen-dec-1000000000-OLDRECORDEDID0000000"
     assert replayed["answers"]["cacheable"]["noul"] == 0.43
@@ -778,3 +784,375 @@ async def test_openrouter_host_dispatch_and_admin_isolation(store: MockStore) ->
         host_body = _assert_wire_invariants(host_resp, STANDARD_QUESTIONS)
         assert host_body["answers"]["volatility"]["choice"] == "realtime"
         assert host_body["answers"]["sub_category"]["choice"] == "weather_events"
+
+
+async def test_auth_non_ascii_bearer_and_whitespace_api_key(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    req = _payload({"query": "capital of France", "operation": "search"})
+    monkeypatch.setenv("POLYWEB_MOCK_OPENROUTER_API_KEY", "or-configured-secret")
+
+    non_ascii = await client.post(
+        DECISIONS_PATH,
+        json=req,
+        headers=[(b"authorization", b"Bearer caf\xe9")],
+    )
+    assert non_ascii.status_code == 401
+    assert non_ascii.json() == {"error": {"message": "Invalid Authentication header", "code": 401}}
+
+    # Whitespace-only direct api_key behaves like unset; padded api_key is stripped uniformly.
+    monkeypatch.delenv("POLYWEB_MOCK_OPENROUTER_API_KEY", raising=False)
+    blank_app = build_openrouter_jev_app(api_key="   ")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=blank_app), base_url="http://localhost"
+    ) as http:
+        _assert_wire_invariants(
+            await http.post(DECISIONS_PATH, json=req, headers=AUTH_HEADERS), STANDARD_QUESTIONS
+        )
+
+    padded_app = build_openrouter_jev_app(api_key="  or-direct-secret  ")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=padded_app), base_url="http://localhost"
+    ) as http:
+        bad = await http.post(
+            DECISIONS_PATH, json=req, headers=[(b"authorization", b"Bearer caf\xe9")]
+        )
+        assert bad.status_code == 401
+        good = await http.post(
+            DECISIONS_PATH, json=req, headers={"Authorization": "Bearer or-direct-secret"}
+        )
+        _assert_wire_invariants(good, STANDARD_QUESTIONS)
+
+
+@pytest.mark.parametrize("raw_body", [b"\xff\xfe\xfd", b"\x80"])
+async def test_invalid_utf8_request_body_returns_400(
+    client: httpx.AsyncClient, raw_body: bytes
+) -> None:
+    resp = await client.post(
+        DECISIONS_PATH,
+        content=raw_body,
+        headers={**AUTH_HEADERS, "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 400
+    assert resp.headers["x-openrouter-error-origin"] == "client"
+    assert resp.json() == {"error": {"message": "Invalid JSON request body", "code": 400}}
+
+
+async def test_deterministic_cost_preserves_nine_decimal_places(
+    client: httpx.AsyncClient,
+) -> None:
+    # Choose a payload whose input_tokens % 5 != 0 so the 9th decimal digit is non-zero.
+    found_ninth_digit = False
+    for pad in range(5):
+        resp = await client.post(
+            DECISIONS_PATH,
+            json=_payload({"query": f"capital of France {'x' * pad}", "operation": "search"}),
+            headers=AUTH_HEADERS,
+        )
+        body = _assert_wire_invariants(resp, STANDARD_QUESTIONS)
+        tokens = body["usage"]["input_tokens"]
+        if tokens % 5 != 0:
+            found_ninth_digit = True
+            assert body["usage"]["cost"] == round(tokens * 4.2e-8, 9)
+            assert body["usage"]["cost"] != round(tokens * 4.2e-8, 8)
+            break
+    assert found_ninth_digit
+
+
+def _corrupt_jsonl_row(query: str, body: dict[str, Any]) -> str:
+    return json.dumps(
+        {
+            "request": {
+                "method": "POST",
+                "url": "https://openrouter.ai/api/alpha/decisions",
+                "body": {"model": "typesafe/jev-1.14", "state": {"query": query}},
+            },
+            "response": {"status": 200, "body": body},
+        },
+        allow_nan=True,
+    )
+
+
+async def test_corrupt_jsonl_recordings_fail_open_without_500(
+    client: httpx.AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "corrupt-local-data"
+    recordings = data_dir / "systemone-jev" / "recordings.jsonl"
+    recordings.parent.mkdir(parents=True)
+
+    valid_choice = {
+        "type": "choice",
+        "choice": "evergreen",
+        "probabilities": {"realtime": 0.0, "dynamic": 0.0, "semi_static": 0.0, "evergreen": 1.0},
+        "confidence": 1.0,
+    }
+    valid_usage: dict[str, Any] = {
+        "input_tokens": 700,
+        "output_tokens": 96,
+        "cost": 2.94e-05,
+        "is_byok": False,
+        "cost_details": {
+            "upstream_inference_cost": 2.94e-05,
+            "upstream_inference_prompt_cost": 2.94e-05,
+            "upstream_inference_completions_cost": 0,
+        },
+    }
+
+    bad_answer_cases: list[tuple[str, dict[str, Any]]] = [
+        (
+            "nan prob row",
+            {
+                "volatility": {
+                    **valid_choice,
+                    "probabilities": {
+                        "realtime": float("nan"),
+                        "dynamic": 0.0,
+                        "semi_static": 0.0,
+                        "evergreen": 1.0,
+                    },
+                }
+            },
+        ),
+        (
+            "inf prob row",
+            {
+                "volatility": {
+                    **valid_choice,
+                    "probabilities": {
+                        "realtime": float("inf"),
+                        "dynamic": 0.0,
+                        "semi_static": 0.0,
+                        "evergreen": 0.0,
+                    },
+                }
+            },
+        ),
+        ("nan conf row", {"volatility": {**valid_choice, "confidence": float("nan")}}),
+        ("huge conf row", {"volatility": {**valid_choice, "confidence": 99.0}}),
+        (
+            "str prob row",
+            {
+                "volatility": {
+                    **valid_choice,
+                    "probabilities": {
+                        "realtime": "corrupt",
+                        "dynamic": 0.0,
+                        "semi_static": 0.0,
+                        "evergreen": 1.0,
+                    },
+                }
+            },
+        ),
+        (
+            "bool prob row",
+            {
+                "volatility": {
+                    **valid_choice,
+                    "probabilities": {
+                        "realtime": True,
+                        "dynamic": False,
+                        "semi_static": False,
+                        "evergreen": False,
+                    },
+                }
+            },
+        ),
+        (
+            "out of range prob row",
+            {
+                "volatility": {
+                    **valid_choice,
+                    "probabilities": {
+                        "realtime": -0.1,
+                        "dynamic": 0.0,
+                        "semi_static": 0.0,
+                        "evergreen": 1.1,
+                    },
+                }
+            },
+        ),
+        ("nan noul row", {"cacheable": {"type": "noul", "noul": float("nan")}}),
+        ("inf noul row", {"cacheable": {"type": "noul", "noul": float("inf")}}),
+        ("bool noul row", {"cacheable": {"type": "noul", "noul": True}}),
+    ]
+
+    bad_usage_cases: list[tuple[str, dict[str, Any]]] = [
+        (
+            "bad input tokens type",
+            {"input_tokens": "bad", "cost_details": {"upstream_inference_completions_cost": 0}},
+        ),
+        ("bool input tokens", {**valid_usage, "input_tokens": True}),
+        ("neg input tokens", {**valid_usage, "input_tokens": -1}),
+        ("float output tokens", {**valid_usage, "output_tokens": 1.5}),
+        ("nan cost", {**valid_usage, "cost": float("nan")}),
+        ("inf cost", {**valid_usage, "cost": float("inf")}),
+        ("neg cost", {**valid_usage, "cost": -0.01}),
+        ("str is_byok", {**valid_usage, "is_byok": "false"}),
+        (
+            "inf detail cost",
+            {
+                **valid_usage,
+                "cost_details": {
+                    **valid_usage["cost_details"],
+                    "upstream_inference_cost": float("inf"),
+                },
+            },
+        ),
+        (
+            "nan detail prompt cost",
+            {
+                **valid_usage,
+                "cost_details": {
+                    **valid_usage["cost_details"],
+                    "upstream_inference_prompt_cost": float("nan"),
+                },
+            },
+        ),
+        (
+            "neg detail comp cost",
+            {
+                **valid_usage,
+                "cost_details": {
+                    **valid_usage["cost_details"],
+                    "upstream_inference_completions_cost": -1,
+                },
+            },
+        ),
+    ]
+
+    lines = [_corrupt_jsonl_row(q, {"answers": ans}) for q, ans in bad_answer_cases]
+    lines.extend(
+        _corrupt_jsonl_row(
+            q,
+            {"answers": {"cacheable": {"type": "noul", "noul": 0.73}}, "usage": bad_usage},
+        )
+        for q, bad_usage in bad_usage_cases
+    )
+    lines.append(
+        _corrupt_jsonl_row(
+            "stray keys row",
+            {
+                "answers": {
+                    "volatility": {**valid_choice, "leaked": float("nan")},
+                    "cacheable": {"type": "noul", "noul": 0.66, "extra": float("inf")},
+                },
+                "usage": {**valid_usage, "extra_usage": float("nan")},
+            },
+        )
+    )
+    recordings.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    monkeypatch.setenv("POLYWEB_MOCK_DATA_DIR", str(data_dir))
+
+    for query, ans in bad_answer_cases:
+        q_name = next(iter(ans))
+        subset = {q_name: STANDARD_QUESTIONS[q_name]}
+        resp = await client.post(
+            DECISIONS_PATH, json=_payload({"query": query}, questions=subset), headers=AUTH_HEADERS
+        )
+        body = _assert_wire_invariants(resp, subset)
+        if q_name == "cacheable":
+            assert body["answers"]["cacheable"] == {"type": "noul", "noul": 0.95}
+        else:
+            assert body["answers"]["volatility"]["probabilities"]["evergreen"] == 0.96
+
+    cacheable_only = {"cacheable": STANDARD_QUESTIONS["cacheable"]}
+    for query, _ in bad_usage_cases:
+        resp = await client.post(
+            DECISIONS_PATH,
+            json=_payload({"query": query}, questions=cacheable_only),
+            headers=AUTH_HEADERS,
+        )
+        body = _assert_wire_invariants(resp, cacheable_only, check_computed_cost=True)
+        assert body["answers"]["cacheable"] == {"type": "noul", "noul": 0.73}
+
+    stray_q = {k: STANDARD_QUESTIONS[k] for k in ("volatility", "cacheable")}
+    stray_resp = await client.post(
+        DECISIONS_PATH,
+        json=_payload({"query": "stray keys row"}, questions=stray_q),
+        headers=AUTH_HEADERS,
+    )
+    stray_body = _assert_wire_invariants(stray_resp, stray_q)
+    assert stray_body["answers"]["cacheable"] == {"type": "noul", "noul": 0.66}
+    assert set(stray_body["usage"].keys()) == {
+        "input_tokens",
+        "output_tokens",
+        "cost",
+        "is_byok",
+        "cost_details",
+    }
+
+
+async def test_replay_mutation_does_not_corrupt_cached_corpus() -> None:
+    record = ReplayCorpusRecord(
+        provider="systemone-jev",
+        operation="classify",
+        key="capital of france",
+        status_code=200,
+        payload={
+            "answers": {
+                "volatility": {
+                    "type": "choice",
+                    "choice": "evergreen",
+                    "probabilities": {
+                        "realtime": 0.0,
+                        "dynamic": 0.0,
+                        "semi_static": 0.0,
+                        "evergreen": 1.0,
+                    },
+                    "confidence": 1.0,
+                },
+                "cacheable": {"type": "noul", "noul": 0.91},
+            },
+            "usage": {
+                "input_tokens": 710,
+                "output_tokens": 96,
+                "cost": 2.982e-05,
+                "is_byok": False,
+                "cost_details": {
+                    "upstream_inference_cost": 2.982e-05,
+                    "upstream_inference_prompt_cost": 2.982e-05,
+                    "upstream_inference_completions_cost": 0,
+                },
+            },
+        },
+    )
+
+    class _InMemoryLoader:
+        def load_records(self, provider: str, operation: str) -> tuple[ReplayCorpusRecord, ...]:
+            if (provider, operation) == ("systemone-jev", "classify"):
+                return (record,)
+            return ()
+
+        def find_match(self, provider: str, operation: str, key: str) -> ReplayCorpusRecord | None:
+            if (provider, operation) == ("systemone-jev", "classify") and (
+                key == "capital of France"
+            ):
+                return record
+            return None
+
+    loader = _InMemoryLoader()
+    subset = {k: STANDARD_QUESTIONS[k] for k in ("volatility", "cacheable")}
+    req_payload = _payload({"query": "capital of France"}, questions=subset)
+    parsed = _parse_request(req_payload)
+    assert isinstance(parsed, _ParsedRequest)
+
+    # Mutate returned replay dicts in place and confirm the cached record & next replay stay intact.
+    answers, usage = _evaluate(parsed, 128, loader)
+    answers["volatility"]["probabilities"]["evergreen"] = 0.0
+    answers["cacheable"]["noul"] = 0.0
+    usage["cost_details"]["upstream_inference_cost"] = 999.0
+
+    assert record.payload["answers"]["volatility"]["probabilities"]["evergreen"] == 1.0
+    assert record.payload["answers"]["cacheable"]["noul"] == 0.91
+    assert record.payload["usage"]["cost_details"]["upstream_inference_cost"] == 2.982e-05
+
+    app = build_openrouter_jev_app(corpus=loader)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+    ) as http:
+        replayed = _assert_wire_invariants(
+            await http.post(DECISIONS_PATH, json=req_payload, headers=AUTH_HEADERS), subset
+        )
+        assert replayed["answers"]["volatility"]["probabilities"]["evergreen"] == 1.0
+        assert replayed["answers"]["cacheable"]["noul"] == 0.91
+        assert replayed["usage"]["cost_details"]["upstream_inference_cost"] == 2.982e-05
