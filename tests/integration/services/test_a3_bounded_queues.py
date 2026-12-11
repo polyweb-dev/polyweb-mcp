@@ -805,7 +805,7 @@ async def test_authority_bytes_bound_is_authority_wide_across_pools(
             AllocationSpec(label="B", base_rate=6, borrow_max=10, weight=6, max_concurrency=1),
         ),
     )
-    world = await build_authority_world(tmp_path, monkeypatch, spec=spec, default_max_bytes=700)
+    world = await build_authority_world(tmp_path, monkeypatch, spec=spec, default_max_bytes=740)
     extra_secret = f"fake-{PROVIDER}-x-{uuid4().hex[:8]}"
     extra_adapter = RecordingAdapter(PROVIDER)
     settle_retired: list[asyncio.Task[Any]] = []
@@ -887,7 +887,7 @@ async def test_authority_bytes_bound_is_authority_wide_across_pools(
         await world.wait_queued("A", 1)
         big_request = world.request("A", tag="a1", query=heavy, routing=first_pool_routing)
         big_bytes = len(big_request.model_dump_json().encode("utf-8"))
-        assert 0 < big_bytes <= 700, "the heavy request must fit the per-queue bound alone"
+        assert 0 < big_bytes <= 740, "the heavy request must fit the per-queue bound alone"
 
         # The second pool carries its own in-flight head through the pinned
         # extra binding, so heavy A submissions land there deterministically.
@@ -900,8 +900,8 @@ async def test_authority_bytes_bound_is_authority_wide_across_pools(
         heavy_second = "z" * 60
         heavy_request = world.request("A", tag="b1", query=heavy_second, routing=routing_second)
         heavy_bytes = len(heavy_request.model_dump_json().encode("utf-8"))
-        assert 0 < heavy_bytes <= 700, "the second pool's payload must fit its queue alone"
-        assert big_bytes + heavy_bytes > 700, (
+        assert 0 < heavy_bytes <= 740, "the second pool's payload must fit its queue alone"
+        assert big_bytes + heavy_bytes > 740, (
             "the two pools' queued payloads must exceed the authority-wide budget"
         )
         overflow = world.submit("A", "b1", query=heavy_second, routing=routing_second)
@@ -913,7 +913,7 @@ async def test_authority_bytes_bound_is_authority_wide_across_pools(
         small_bytes = len(
             world.request("A", tag="b2", routing=routing_second).model_dump_json().encode("utf-8")
         )
-        assert big_bytes + small_bytes <= 700 < big_bytes + heavy_bytes
+        assert big_bytes + small_bytes <= 740 < big_bytes + heavy_bytes
         assert not small[0].done(), "the small submission must remain queued"
         drainer_retired = list(settle_retired)
     finally:
