@@ -1,11 +1,11 @@
 ---
 name: verify-polyweb-formal
-description: "Run and maintain Polyweb's TLA+ formal verification suite covering execution authority, pool/native budget reservation & failover, Parallel OAuth device flow & refresh CAS, and circuit breaker & rate-limit cooldown state machines. Use whenever editing execution.py, execution_capacity.py, execution_authority.py, pool_budget.py, limit_repository.py, limit_strict.py, parallel_oauth.py, oauth_flow_guard.py, credential_oauth.py, oauth_grants.py, resilience.py, or rate_limits.py."
+description: "Run and maintain Polyweb's TLA+ formal verification suite covering execution authority, pool/native budget reservation & failover, singleflight request coalescing, Parallel OAuth device flow & refresh CAS, circuit breaker & rate-limit cooldown, and release updater state machines. Use whenever editing execution.py, execution_capacity.py, execution_authority.py, pool_budget.py, limit_repository.py, limit_strict.py, singleflight.py, parallel_oauth.py, oauth_flow_guard.py, credential_oauth.py, oauth_grants.py, resilience.py, rate_limits.py, or system_updates.py."
 ---
 
 # Verify Polyweb Formal Models (TLA+ / TLC)
 
-This project-local skill formally model-checks Polyweb's three highest-risk concurrent and stateful control paths using TLA+ and TLC (`tla2tools.jar` `v1.7.4`, SHA256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`).
+This project-local skill formally model-checks Polyweb's five highest-risk concurrent and stateful control paths (plus 6 paired mutants) using TLA+ and TLC (`tla2tools.jar` `v1.7.4`, SHA256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`).
 
 Read every TLC result (passing state graphs and failing shortest counterexample traces) alongside the plain-English Mermaid diagrams in `formal/tla/*.statechart.md` so operators and reviewers can act on findings without learning TLA+. (Upstream `pstack/skills/statechart` is not vendored in this repo to avoid ~10.6k lines of vendored TypeScript/Lean scripts; install it from `github.com/cursor/plugins` if you want automated `.tla` → Mermaid generation.) To bring these models back into sync after merges or edits that skipped this skill, run `/maintain-formal-verification-skill`.
 
@@ -57,6 +57,15 @@ Check whether your change modifies any of the covered files or functions below (
   - `src/polyweb/persistence/limit_repository.py`: `_native_rate_denial` (L2476–2551)
 - **Bounds & assumptions:** 3 symmetric workers (`w1`, `w2`, `w3` under `SYMMETRY WorkerPerms`), `THRESHOLD = 2`, `CB_COOLDOWN = 1`, `RL_COOLDOWN = 1`, `MAX_CALLS = 2`, `MAX_TIME = 2`. Assumes `async with self._lock` serializes `_CircuitBreaker` methods and `ResilientRunner.run` always executes its `finally: breaker.release(probe)`. Excludes jitter math, HTTP-date `Retry-After` parsing, and `RetryBudget` sharing.
 
+### 4. `ReleaseUpdater` (`formal/tla/ReleaseUpdater.tla`)
+- **Statechart:** `formal/tla/ReleaseUpdater.statechart.md`
+- **Mutant:** `formal/tla/ReleaseUpdaterMutant.tla` (`NoAutoRestoreAfterExposure`)
+
+### 5. `CacheSingleFlightCoalescing` (`formal/tla/CacheSingleFlightCoalescing.tla`)
+- **Statechart:** `formal/tla/CacheSingleFlightCoalescing.statechart.md`
+- **Mutant:** `formal/tla/CacheSingleFlightCoalescingMutant.tla` (`NoBypassCoalesce` / `NoDroppedWriteThroughOnLeaderCancel`)
+- **Covered files & functions:** `src/polyweb/infrastructure/singleflight.py` (`SingleFlightCoalescer.do`, `SingleFlightCoalescer.aclose`) and downstream `CacheService` singleflight protocol contract.
+
 ## How to Run
 
 ### Locally via Docker (when Java is not installed on the host)
@@ -73,7 +82,7 @@ bash formal/tla/run-tlc.sh
 Trigger the manual workflow `.woodpecker/formal-tla.yaml` (`workflow: "formal-tla"`). Reports and counterexample logs are written to `test_reports/formal-tla/` (including `summary.json`, `sany-*.log`, `tlc-*.log`, and `tlc-*-violation-*.log`) and uploaded to Gitea as package `polyweb-formal-tla`.
 
 ### Exit Codes of `formal/tla/run-tlc.sh`
-- `0`: All SANY checks passed, all 3 mutants were killed, zero unexpected invariant violations occurred, and every tracked open finding under `formal/tla/known-findings/<Model>.<Invariant>.txt` still matches reality (no stale xfail markers).
+- `0`: All SANY checks passed, all 6 mutants were killed, zero unexpected invariant violations occurred, and every tracked open finding under `formal/tla/known-findings/<Model>.<Invariant>.txt` still matches reality (no stale xfail markers).
 - `1`: SANY passed and all mutants were killed, **and** either an untracked invariant was violated (regression) or a tracked marker in `formal/tla/known-findings/` now passes (strict xpass — delete that marker file in the PR that fixes the bug so it can never regress).
 - `2`: SANY syntax/semantic failure, TLC runtime/deadlock error, or a mutant survived (the check lost its ability to fail).
 
