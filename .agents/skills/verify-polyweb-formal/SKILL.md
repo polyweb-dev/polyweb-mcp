@@ -1,16 +1,16 @@
 ---
 name: verify-polyweb-formal
-description: "Run and maintain Polyweb's TLA+ formal verification suite covering execution authority, pool/native budget reservation & failover, Parallel OAuth device flow & refresh CAS, and circuit breaker & rate-limit cooldown state machines. Use whenever editing execution.py, execution_capacity.py, execution_authority.py, pool_budget.py, limit_repository.py, limit_strict.py, parallel_oauth.py, oauth_flow_guard.py, credential_oauth.py, oauth_grants.py, resilience.py, or rate_limits.py."
+description: "Run and maintain Polyweb's TLA+ formal verification suite covering execution authority, pool/native budget reservation & failover, tiered caching (singleflight coalescing, telemetry flush lifecycle, multi-store L1/L2 lifecycle, atomic admin vault CAS), Parallel OAuth device flow & refresh CAS, circuit breaker & rate-limit cooldown, and release updater state machines. Use whenever editing execution.py, execution_cache.py, execution_capacity.py, execution_authority.py, pool_budget.py, limit_repository.py, limit_strict.py, cache_service.py, cache_semantic.py, cache_admin.py, singleflight.py, parallel_oauth.py, oauth_flow_guard.py, credential_oauth.py, oauth_grants.py, resilience.py, rate_limits.py, or system_updates.py."
 ---
 
 # Verify Polyweb Formal Models (TLA+ / TLC)
 
-This project-local skill formally model-checks Polyweb's three highest-risk concurrent and stateful control paths using TLA+ and TLC (`tla2tools.jar` `v1.7.4`, SHA256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`).
+This project-local skill formally model-checks Polyweb's eight highest-risk concurrent and stateful control paths (plus 13 paired mutants) using TLA+ and TLC (`tla2tools.jar` `v1.7.4`, SHA256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`).
 
 Read every TLC result (passing state graphs and failing shortest counterexample traces) alongside the plain-English Mermaid diagrams in `formal/tla/*.statechart.md` so operators and reviewers can act on findings without learning TLA+. (Upstream `pstack/skills/statechart` is not vendored in this repo to avoid ~10.6k lines of vendored TypeScript/Lean scripts; install it from `github.com/cursor/plugins` if you want automated `.tla` → Mermaid generation.) To bring these models back into sync after merges or edits that skipped this skill, run `/maintain-formal-verification-skill`.
 
-- **Sync commit:** `47be2ef`
-- **Rule:** Advance the sync commit above **only** after inspecting every diff to the covered files since `47be2ef`, confirming that every model action still matches one indivisible step in the real Python code, and re-running the verification suite.
+- **Sync baseline:** `feat/caching-4-loadtest-verification` (all 8 models + 13 mutants verified via `formal/tla/run-tlc.sh`; core execution/OAuth/resilience baseline audited since `47be2ef`, caching models added in PRs `#125`–`#128`).
+- **Rule:** Advance the sync commit above **only** after inspecting every diff to the covered files, confirming that every model action still matches one indivisible step in the real Python code, and re-running the verification suite.
 
 ## When to Use TLA+ vs. Lean 4 vs. Property-Based / Runtime Verification
 
@@ -25,8 +25,9 @@ Check whether your change modifies any of the covered files or functions below (
 
 ### 1. `ExecutionBudgetFailover` (`formal/tla/ExecutionBudgetFailover.tla`)
 - **Statechart:** `formal/tla/ExecutionBudgetFailover.statechart.md`
-- **Mutant:** `formal/tla/ExecutionBudgetFailoverMutant.tla` (splits atomic `reserve_with_window` SQL upsert into non-atomic check-then-act TOCTOU)
+- **Mutants:** `formal/tla/ExecutionBudgetFailoverMutant.tla` (`PoolBudgetAtomicCap`), `formal/tla/ExecutionBudgetFailoverCancelMutant.tla` (`NoLeakedCapacityOnCancel`), and `formal/tla/ExecutionBudgetFailoverCacheMutant.tla` (`NoCacheHitOnInactiveOrRevoked`).
 - **Covered files & functions:**
+  - `src/polyweb/services/execution_cache.py`: `_verified_plan`, `_usable_provider_key`, `_candidate_is_usable` (pre-execution cache eligibility gate)
   - `src/polyweb/services/execution.py`: `_single` (L1528–1592), `_AttemptSeam._dispatch_current` (L2322–2368), `_reserve_current` (L2376–2392), `_reserve_budget` (L2394–2444), `_record_dispatch` (L2483–2498), `release` (L2500–2508), `_failover_leg` (L2583–2593)
   - `src/polyweb/services/execution_capacity.py`: `_BudgetReservation._settle_pool_price` (L254–264)
   - `src/polyweb/services/execution_authority.py`: `DispatchGrant.finish` (L95–108), `_PoolQueue._next_grant` (L820–882), `_PoolQueue.complete` (L1049–1055), `ExecutionAuthority.ensure_borrowed` (L1237–1287), `ExecutionAuthority.record_dispatch` (L1399–1444)
@@ -57,6 +58,30 @@ Check whether your change modifies any of the covered files or functions below (
   - `src/polyweb/persistence/limit_repository.py`: `_native_rate_denial` (L2476–2551)
 - **Bounds & assumptions:** 3 symmetric workers (`w1`, `w2`, `w3` under `SYMMETRY WorkerPerms`), `THRESHOLD = 2`, `CB_COOLDOWN = 1`, `RL_COOLDOWN = 1`, `MAX_CALLS = 2`, `MAX_TIME = 2`. Assumes `async with self._lock` serializes `_CircuitBreaker` methods and `ResilientRunner.run` always executes its `finally: breaker.release(probe)`. Excludes jitter math, HTTP-date `Retry-After` parsing, and `RetryBudget` sharing.
 
+### 4. `ReleaseUpdater` (`formal/tla/ReleaseUpdater.tla`)
+- **Statechart:** `formal/tla/ReleaseUpdater.statechart.md`
+- **Mutant:** `formal/tla/ReleaseUpdaterMutant.tla` (`NoAutoRestoreAfterExposure`)
+
+### 5. `CacheSingleFlightCoalescing` (`formal/tla/CacheSingleFlightCoalescing.tla`)
+- **Statechart:** `formal/tla/CacheSingleFlightCoalescing.statechart.md`
+- **Mutants:** `formal/tla/CacheSingleFlightCoalescingMutant.tla` (`NoBypassCoalesce`), `formal/tla/CacheSingleFlightL2PolicyMutant.tla` (`NoCrossPolicyCoalesce`)
+- **Covered files & functions:** `src/polyweb/infrastructure/singleflight.py` (`SingleFlightCoalescer.do`, `aclose`), `src/polyweb/services/cache_service.py` (`execute_search`, `_lookup_semantic_coalesced`, `_l2_flight_key`, `_recheck_l1_exact`, `_execute_search_miss`, `execute_fetch`, `_finalize_search_upstream`, `_finalize_fetch_upstream`).
+
+### 6. `CacheTelemetryFlushLifecycle` (`formal/tla/CacheTelemetryFlushLifecycle.tla`)
+- **Statechart:** `formal/tla/CacheTelemetryFlushLifecycle.statechart.md`
+- **Mutants:** `formal/tla/CacheTelemetryFlushLifecycleMutant.tla` (`NoLostTelemetryOnClose`), `formal/tla/CacheTelemetryFlushUnlockMutant.tla` (`NoStaleReadAfterFlush`)
+- **Covered files & functions:** `src/polyweb/services/cache_service.py` (`_enqueue_flush`, `_telemetry_flush_loop`, `_flush_locked`, `flush_touches`, `aclose`), `src/polyweb/persistence/storage.py` (`SQLiteRepository.record_usage_batch`), `src/polyweb/persistence/cache/sqlite_store.py` (`record_events_batch`, `touch_exact_batch`, `touch_document_batch`).
+
+### 7. `CacheMultiStoreLifecycle` (`formal/tla/CacheMultiStoreLifecycle.tla`)
+- **Statechart:** `formal/tla/CacheMultiStoreLifecycle.statechart.md`
+- **Mutants:** `formal/tla/CacheMultiStoreLifecycleMutant.tla` (`NoOrphanVectorAfterPurge`), `formal/tla/CacheMultiStoreConfigSwapMutant.tla` (`NoUseAfterCloseOnConfigSwap`)
+- **Covered files & functions:** `src/polyweb/services/cache_semantic.py` (`index_entry`, `_reclassify_async`, `delete_exact_keys`, `aclose`), `src/polyweb/persistence/cache/sqlite_store.py`, `src/polyweb/persistence/cache/sqlite_vec_store.py`, `src/polyweb/persistence/cache/qdrant_store.py`.
+
+### 8. `CacheAdminVaultCAS` (`formal/tla/CacheAdminVaultCAS.tla`)
+- **Statechart:** `formal/tla/CacheAdminVaultCAS.statechart.md`
+- **Mutant:** `formal/tla/CacheAdminVaultCASMutant.tla` (`NoVaultDesyncOnCASConflict`)
+- **Covered files & functions:** `src/polyweb/services/cache_admin.py` (`update_system_cache_config`, `_resolve_probe_secret`), `src/polyweb/services/settings.py` (`update_system_settings` atomic `before_commit`), `src/polyweb/services/cache_semantic.py` (`vault_slot_name`, `_secret`).
+
 ## How to Run
 
 ### Locally via Docker (when Java is not installed on the host)
@@ -73,7 +98,7 @@ bash formal/tla/run-tlc.sh
 Trigger the manual workflow `.woodpecker/formal-tla.yaml` (`workflow: "formal-tla"`). Reports and counterexample logs are written to `test_reports/formal-tla/` (including `summary.json`, `sany-*.log`, `tlc-*.log`, and `tlc-*-violation-*.log`) and uploaded to Gitea as package `polyweb-formal-tla`.
 
 ### Exit Codes of `formal/tla/run-tlc.sh`
-- `0`: All SANY checks passed, all 3 mutants were killed, zero unexpected invariant violations occurred, and every tracked open finding under `formal/tla/known-findings/<Model>.<Invariant>.txt` still matches reality (no stale xfail markers).
+- `0`: All SANY checks passed, all 13 mutants were killed, zero unexpected invariant violations occurred, and every tracked open finding under `formal/tla/known-findings/<Model>.<Invariant>.txt` still matches reality (no stale xfail markers).
 - `1`: SANY passed and all mutants were killed, **and** either an untracked invariant was violated (regression) or a tracked marker in `formal/tla/known-findings/` now passes (strict xpass — delete that marker file in the PR that fixes the bug so it can never regress).
 - `2`: SANY syntax/semantic failure, TLC runtime/deadlock error, or a mutant survived (the check lost its ability to fail).
 

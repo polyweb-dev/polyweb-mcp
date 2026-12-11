@@ -54,7 +54,7 @@ from polyweb.models.observability import (
 )
 from polyweb.models.provider_limits import AuthMode
 from polyweb.persistence.cache.protocols import CacheStoreBundle
-from polyweb.persistence.storage import SQLiteRepository
+from polyweb.persistence.storage import SQLiteRepository, UsageBatchEntry
 from polyweb.services.cache_policy import (
     canonical_fetch_url,
     classify_query_heuristic,
@@ -76,8 +76,45 @@ from polyweb.services.usage_cost import usage_cost
 
 logger = logging.getLogger(__name__)
 
-_TOUCH_FLUSH_INTERVAL_SECONDS = 5.0
-_TOUCH_BATCH_MAX = 64
+_TELEMETRY_FLUSH_INTERVAL_SECONDS = 0.05
+_TELEMETRY_BATCH_MAX = 64
+_MAX_PENDING_TELEMETRY = 4096
+
+
+@dataclass(frozen=True)
+class _TelemetrySnapshot:
+    exact_touches: list[tuple[str, datetime, int]]
+    doc_touches: list[tuple[str, datetime, int]]
+    events: list[CacheEventRecord]
+    usage: list[UsageBatchEntry]
+
+    def is_empty(self) -> bool:
+        return not (self.exact_touches or self.doc_touches or self.events or self.usage)
+
+
+@dataclass(frozen=True)
+class _RecheckHit:
+    entry: ExactCacheEntry
+    stored: SearchResponse
+
+
+def _l2_flight_key(
+    *,
+    project_id: UUID,
+    write_key: str,
+    decision: CachePolicyDecision,
+    policy: EffectiveCachePolicy,
+    limit: int,
+) -> str:
+    scopes = ",".join(decision.read_scopes)
+    return (
+        f"l2:{project_id}:{write_key}:{scopes}:{limit}:{decision.caller_max_age_seconds}:"
+        f"{policy.retrieval_mode.value}:{policy.cache_similarity_threshold}:"
+        f"{policy.cache_fast_accept_threshold}:{int(policy.cache_rerank_verify)}:"
+        f"{policy.cache_rerank_threshold}:{policy.embedding_backend.value}:"
+        f"{policy.embedding_model}:{policy.embedding_dimensions}:"
+        f"{policy.rerank_backend.value}:{policy.rerank_model}:{policy.backend.value}"
+    )
 
 
 @dataclass(frozen=True)
@@ -147,7 +184,12 @@ class CacheService:
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._exact_touches: dict[str, tuple[datetime, int]] = {}
         self._doc_touches: dict[str, tuple[datetime, int]] = {}
-        self._last_touch_flush = time.monotonic()
+        self._pending_events: list[CacheEventRecord] = []
+        self._pending_usage: list[UsageBatchEntry] = []
+        self._flush_lock = asyncio.Lock()
+        self._flush_wakeup = asyncio.Event()
+        self._flush_task: asyncio.Task[None] | None = None
+        self._flush_scheduled = False
         self._sweeper_task: asyncio.Task[None] | None = None
         self._closed = False
 
@@ -208,7 +250,7 @@ class CacheService:
         return removed
 
     async def aclose(self) -> None:
-        """Drain singleflight flights, background tasks, and touches before closing stores."""
+        """Drain singleflight, background tasks, and telemetry batches before closing stores."""
 
         self._closed = True
         if self._sweeper_task is not None:
@@ -225,6 +267,14 @@ class CacheService:
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
+        # Wake (never cancel) any active flush loop so an in-flight DB commit
+        # finishes cleanly without dropping a popped batch.
+        self._flush_wakeup.set()
+        flush_task = self._flush_task
+        if flush_task is not None:
+            with suppress(Exception):
+                await flush_task
+            self._flush_task = None
         with suppress(Exception):
             await self.flush_touches()
         if self._semantic is not None:
@@ -321,28 +371,97 @@ class CacheService:
             _annotate_root(current_observability(), request, stamped)
             return stamped
 
-        t0 = time.perf_counter()
-        hit_response, infer_ms = await self._lookup_search(
+        hit_response, lookup_ms, infer_ms = await self._lookup_search(
             request=request,
             policy=policy,
             decision=decision,
             keys_by_scope=keys_by_scope,
+            write_key=write_key,
             context_hash=ctx_hash,
             now=now,
             account_id=account_id,
             attribution=attribution,
         )
-        lookup_ms = (time.perf_counter() - t0) * 1000.0
         if hit_response is not None:
             return hit_response
 
-        # Scope singleflight by project_id so projects never share upstream errors
-        # or credential/quota billing under CacheScope.ACCOUNT. Write-through and
-        # miss telemetry run inside the flight so leader cancellation never drops
-        # cache writes while followers wait.
-        flight_key = f"search:{attribution.project_id}:{write_key}:{request.limit}"
+        return await self._execute_search_miss(
+            request=request,
+            policy=policy,
+            decision=decision,
+            keys_by_scope=keys_by_scope,
+            write_key=write_key,
+            norm_q=norm_q,
+            ctx_hash=ctx_hash,
+            account_id=account_id,
+            attribution=attribution,
+            now=now,
+            lookup_ms=lookup_ms,
+            infer_ms=infer_ms,
+            upstream=upstream,
+        )
 
-        async def _run_flight() -> tuple[SearchResponse, bool]:
+    async def _recheck_l1_exact(
+        self,
+        *,
+        scopes: tuple[str, ...],
+        keys_by_scope: dict[str, str],
+        now: datetime,
+        min_limit: int,
+        timeout_ms: int,
+    ) -> _RecheckHit | None:
+        timeout_s = max(0.02, timeout_ms / 1000.0)
+        try:
+            async with asyncio.timeout(timeout_s):
+                entry = await self._store.get_exact(
+                    scopes=scopes, cache_key_by_scope=keys_by_scope, now=now
+                )
+            if entry is None or entry.cached_limit < min_limit:
+                return None
+            return _RecheckHit(
+                entry=entry,
+                stored=SearchResponse.model_validate_json(entry.payload_json),
+            )
+        except Exception:
+            logger.warning("search cache L1 re-check failed; failing open", exc_info=True)
+            return None
+
+    async def _execute_search_miss(
+        self,
+        *,
+        request: SearchRequest,
+        policy: EffectiveCachePolicy,
+        decision: CachePolicyDecision,
+        keys_by_scope: dict[str, str],
+        write_key: str,
+        norm_q: str,
+        ctx_hash: str,
+        account_id: UUID,
+        attribution: ExecutionAttribution,
+        now: datetime,
+        lookup_ms: float,
+        infer_ms: float,
+        upstream: Callable[[], Awaitable[SearchResponse]],
+    ) -> SearchResponse:
+        # Scope singleflight by project_id + read_scopes so projects never share
+        # upstream errors, credential/quota billing, or wider read scopes under
+        # CacheScope.ACCOUNT. Re-check L1 inside the flight (double-checked locking)
+        # so late arrivals that spent time in L2 never fire a second upstream call.
+        read_scopes_key = ",".join(decision.read_scopes)
+        flight_key = (
+            f"search:{attribution.project_id}:{read_scopes_key}:{write_key}:{request.limit}"
+        )
+
+        async def _run_flight() -> _RecheckHit | tuple[SearchResponse, bool]:
+            recheck = await self._recheck_l1_exact(
+                scopes=decision.read_scopes,
+                keys_by_scope=keys_by_scope,
+                now=now,
+                min_limit=request.limit,
+                timeout_ms=policy.lookup_timeout_ms,
+            )
+            if recheck is not None:
+                return recheck
             u0 = time.perf_counter()
             raw = await upstream()
             upstream_ms = (time.perf_counter() - u0) * 1000.0
@@ -363,7 +482,27 @@ class CacheService:
             )
             return raw, cacheable
 
-        (raw_response, cacheable), coalesced = await self._singleflight.do(flight_key, _run_flight)
+        flight_out, coalesced = await self._singleflight.do(flight_key, _run_flight)
+        if isinstance(flight_out, _RecheckHit):
+            entry = flight_out.entry
+            self._buffer_exact_touch(entry.cache_key, now)
+            return self._finish_search_hit(
+                sliced=slice_search_response(flight_out.stored, limit=request.limit),
+                request=request,
+                tier=CacheHitTier.EXACT,
+                cached_at=entry.created_at,
+                ttl_seconds=max(0, int((entry.expires_at - entry.created_at).total_seconds())),
+                category=entry.category,
+                savings=entry.estimated_unit_cost_usd,
+                now=now,
+                lookup_ms=lookup_ms,
+                infer_ms=infer_ms,
+                account_id=account_id,
+                attribution=attribution,
+                coalesced=coalesced,
+                clear_waterfall=True,
+            )
+        raw_response, cacheable = flight_out
 
         if coalesced and cacheable:
             return self._finish_search_hit(
@@ -452,13 +591,15 @@ class CacheService:
         policy: EffectiveCachePolicy,
         decision: CachePolicyDecision,
         keys_by_scope: dict[str, str],
+        write_key: str,
         context_hash: str,
         now: datetime,
         account_id: UUID,
         attribution: ExecutionAttribution,
-    ) -> tuple[SearchResponse | None, float]:
+    ) -> tuple[SearchResponse | None, float, float]:
         obs = current_observability()
         infer_ms = 0.0
+        lookup_ms = 0.0
         timeout_s = max(0.02, policy.lookup_timeout_ms / 1000.0)
         with obs.span(TraceSpanName.CACHE_LOOKUP, attributes={"polyweb.operation.name": "search"}):
             t0 = time.perf_counter()
@@ -469,50 +610,112 @@ class CacheService:
                         cache_key_by_scope=keys_by_scope,
                         now=now,
                     )
+                    l1_ms = (time.perf_counter() - t0) * 1000.0
+                    lookup_ms = l1_ms
                     if entry is not None and entry.cached_limit >= request.limit:
-                        lookup_ms = (time.perf_counter() - t0) * 1000.0
                         resp = self._materialize_search_hit(
                             entry=entry,
                             request=request,
                             tier=CacheHitTier.EXACT,
                             similarity=None,
                             now=now,
-                            lookup_ms=lookup_ms,
+                            lookup_ms=l1_ms,
                             infer_ms=0.0,
                             account_id=account_id,
                             attribution=attribution,
                         )
-                        return resp, 0.0
-                    if decision.allow_semantic and self._semantic is not None:
-                        outcome, infer_ms = await self._semantic.lookup(
+                        return resp, l1_ms, 0.0
+                    if (
+                        decision.allow_read
+                        and decision.allow_semantic
+                        and self._semantic is not None
+                    ):
+                        return await self._lookup_semantic_coalesced(
                             request=request,
                             policy=policy,
                             decision=decision,
+                            write_key=write_key,
                             context_hash=context_hash,
                             now=now,
+                            t0=t0,
+                            l1_ms=l1_ms,
+                            account_id=account_id,
+                            attribution=attribution,
                         )
-                        if outcome is not None and outcome.entry.cached_limit >= request.limit:
-                            lookup_ms = (time.perf_counter() - t0) * 1000.0
-                            resp = self._materialize_search_hit(
-                                entry=outcome.entry,
-                                request=request,
-                                tier=outcome.tier,
-                                similarity=outcome.similarity,
-                                now=now,
-                                lookup_ms=lookup_ms,
-                                infer_ms=infer_ms,
-                                account_id=account_id,
-                                attribution=attribution,
-                            )
-                            return resp, infer_ms
             except TimeoutError:
+                lookup_ms = (time.perf_counter() - t0) * 1000.0
                 logger.warning(
                     "search cache lookup timed out after %d ms; failing open",
                     policy.lookup_timeout_ms,
                 )
             except Exception:
+                lookup_ms = (time.perf_counter() - t0) * 1000.0
                 logger.warning("search cache lookup failed; failing open", exc_info=True)
-        return None, infer_ms
+        return None, lookup_ms, infer_ms
+
+    async def _lookup_semantic_coalesced(
+        self,
+        *,
+        request: SearchRequest,
+        policy: EffectiveCachePolicy,
+        decision: CachePolicyDecision,
+        write_key: str,
+        context_hash: str,
+        now: datetime,
+        t0: float,
+        l1_ms: float,
+        account_id: UUID,
+        attribution: ExecutionAttribution,
+    ) -> tuple[SearchResponse | None, float, float]:
+        semantic = self._semantic
+        if semantic is None or not (decision.allow_read and decision.allow_semantic):
+            return None, l1_ms, 0.0
+        l2_key = _l2_flight_key(
+            project_id=attribution.project_id,
+            write_key=write_key,
+            decision=decision,
+            policy=policy,
+            limit=request.limit,
+        )
+
+        async def _run_l2() -> tuple[SemanticLookupOutcome | None, float]:
+            return await semantic.lookup(
+                request=request,
+                policy=policy,
+                decision=decision,
+                context_hash=context_hash,
+                now=now,
+            )
+
+        (outcome, leader_infer_ms), l2_coalesced = await self._singleflight.do(l2_key, _run_l2)
+        post_t0 = time.perf_counter()
+        caller_infer_ms = 0.0 if l2_coalesced else leader_infer_ms
+        if (
+            outcome is not None
+            and decision.allow_read
+            and decision.allow_semantic
+            and outcome.entry.cached_limit >= request.limit
+        ):
+            lookup_ms = (
+                l1_ms + (time.perf_counter() - post_t0) * 1000.0
+                if l2_coalesced
+                else (time.perf_counter() - t0) * 1000.0
+            )
+            resp = self._materialize_search_hit(
+                entry=outcome.entry,
+                request=request,
+                tier=outcome.tier,
+                similarity=outcome.similarity,
+                now=now,
+                lookup_ms=lookup_ms,
+                infer_ms=caller_infer_ms,
+                account_id=account_id,
+                attribution=attribution,
+                coalesced=l2_coalesced,
+            )
+            return resp, lookup_ms, caller_infer_ms
+        lookup_ms = l1_ms if l2_coalesced else (time.perf_counter() - t0) * 1000.0
+        return None, lookup_ms, caller_infer_ms
 
     def _materialize_search_hit(
         self,
@@ -526,6 +729,7 @@ class CacheService:
         infer_ms: float,
         account_id: UUID,
         attribution: ExecutionAttribution,
+        coalesced: bool = False,
     ) -> SearchResponse:
         stored = SearchResponse.model_validate_json(entry.payload_json)
         self._buffer_exact_touch(entry.cache_key, now)
@@ -544,6 +748,7 @@ class CacheService:
             attribution=attribution,
             similarity=similarity,
             matched_query=entry.raw_query if tier is not CacheHitTier.EXACT else None,
+            coalesced=coalesced,
             clear_waterfall=True,
         )
 
@@ -1011,46 +1216,125 @@ class CacheService:
         return result
 
     async def flush_touches(self) -> None:
-        """Flush buffered hit counts & access timestamps in one batch transaction."""
+        """Wait for any in-flight flush and durably commit all buffered telemetry & touches."""
 
-        exact_batch = [(k, ts, cnt) for k, (ts, cnt) in self._exact_touches.items()]
-        doc_batch = [(k, ts, cnt) for k, (ts, cnt) in self._doc_touches.items()]
+        await self._flush_locked()
+
+    def _pending_count(self) -> int:
+        return (
+            len(self._exact_touches)
+            + len(self._doc_touches)
+            + len(self._pending_events)
+            + len(self._pending_usage)
+        )
+
+    def _snapshot_pending_telemetry(self) -> _TelemetrySnapshot:
+        snap = _TelemetrySnapshot(
+            exact_touches=[(k, ts, cnt) for k, (ts, cnt) in self._exact_touches.items()],
+            doc_touches=[(k, ts, cnt) for k, (ts, cnt) in self._doc_touches.items()],
+            events=list(self._pending_events),
+            usage=list(self._pending_usage),
+        )
         self._exact_touches.clear()
         self._doc_touches.clear()
-        self._last_touch_flush = time.monotonic()
-        if exact_batch:
-            with suppress(Exception):
-                await self._store.touch_exact_batch(exact_batch)
-        if doc_batch:
-            with suppress(Exception):
-                await self._store.touch_document_batch(doc_batch)
+        self._pending_events.clear()
+        self._pending_usage.clear()
+        return snap
 
-    def _buffer_exact_touch(self, key: str, now: datetime) -> None:
-        prev = self._exact_touches.get(key)
-        self._exact_touches[key] = (now, (prev[1] if prev else 0) + 1)
-        self._maybe_schedule_touch_flush()
+    async def _persist_telemetry_snapshot(self, snap: _TelemetrySnapshot) -> None:
+        if snap.exact_touches:
+            try:
+                await self._store.touch_exact_batch(snap.exact_touches)
+            except Exception:
+                logger.warning("cache.exact_touch_batch_failed", exc_info=True)
+        if snap.doc_touches:
+            try:
+                await self._store.touch_document_batch(snap.doc_touches)
+            except Exception:
+                logger.warning("cache.doc_touch_batch_failed", exc_info=True)
+        if snap.events:
+            try:
+                await self._store.record_events_batch(snap.events)
+            except Exception:
+                logger.warning("cache.event_batch_write_failed", exc_info=True)
+        if snap.usage and self._repository is not None:
+            try:
+                failed = await self._repository.record_usage_batch(snap.usage)
+                if failed > 0:
+                    logger.warning(
+                        "cache.hit_usage_batch_partial_failure failed=%d total=%d",
+                        failed,
+                        len(snap.usage),
+                    )
+            except Exception:
+                logger.warning("cache.hit_usage_batch_write_failed", exc_info=True)
 
-    def _buffer_doc_touch(self, key: str, now: datetime) -> None:
-        prev = self._doc_touches.get(key)
-        self._doc_touches[key] = (now, (prev[1] if prev else 0) + 1)
-        self._maybe_schedule_touch_flush()
+    async def _flush_locked(self) -> None:
+        async with self._flush_lock:
+            snap = self._snapshot_pending_telemetry()
+            if snap.is_empty():
+                return
+            await self._persist_telemetry_snapshot(snap)
 
-    def _maybe_schedule_touch_flush(self) -> None:
+    async def _telemetry_flush_loop(self) -> None:
+        try:
+            while True:
+                self._flush_wakeup.clear()
+                pending = self._pending_count()
+                if pending == 0:
+                    return
+                if pending < _TELEMETRY_BATCH_MAX and not self._closed:
+                    with suppress(TimeoutError):
+                        async with asyncio.timeout(_TELEMETRY_FLUSH_INTERVAL_SECONDS):
+                            await self._flush_wakeup.wait()
+                await self._flush_locked()
+                if self._closed and self._pending_count() == 0:
+                    return
+        finally:
+            self._flush_scheduled = False
+            if self._flush_task is asyncio.current_task():
+                self._flush_task = None
+
+    def _enqueue_flush(self) -> None:
         if self._closed:
             return
-        total = len(self._exact_touches) + len(self._doc_touches)
-        elapsed = time.monotonic() - self._last_touch_flush
-        if total >= _TOUCH_BATCH_MAX or elapsed >= _TOUCH_FLUSH_INTERVAL_SECONDS:
-            self._spawn(self.flush_touches())
+        if self._pending_count() >= _TELEMETRY_BATCH_MAX:
+            self._flush_wakeup.set()
+        if not self._flush_scheduled and (self._flush_task is None or self._flush_task.done()):
+            self._flush_scheduled = True
+            self._flush_task = asyncio.create_task(
+                self._telemetry_flush_loop(),
+                name="polyweb-cache-telemetry-flush",
+            )
+
+    def _buffer_exact_touch(self, key: str, now: datetime) -> None:
+        if self._closed:
+            return
+        if key not in self._exact_touches and len(self._exact_touches) >= _MAX_PENDING_TELEMETRY:
+            logger.warning("cache.exact_touch_buffer_full; dropping touch")
+            return
+        prev = self._exact_touches.get(key)
+        self._exact_touches[key] = (now, (prev[1] if prev else 0) + 1)
+        self._enqueue_flush()
+
+    def _buffer_doc_touch(self, key: str, now: datetime) -> None:
+        if self._closed:
+            return
+        if key not in self._doc_touches and len(self._doc_touches) >= _MAX_PENDING_TELEMETRY:
+            logger.warning("cache.doc_touch_buffer_full; dropping touch")
+            return
+        prev = self._doc_touches.get(key)
+        self._doc_touches[key] = (now, (prev[1] if prev else 0) + 1)
+        self._enqueue_flush()
 
     def _schedule_event(self, event: CacheEventRecord) -> None:
-        async def _write() -> None:
-            try:
-                await self._store.record_event(event)
-            except Exception:
-                logger.warning("cache.event_write_failed", exc_info=True)
-
-        self._spawn(_write())
+        if self._closed:
+            return
+        if len(self._pending_events) >= _MAX_PENDING_TELEMETRY:
+            logger.warning("cache.event_buffer_full; dropping event")
+            return
+        self._pending_events.append(event)
+        self._enqueue_flush()
 
     def _schedule_hit_telemetry(
         self,
@@ -1059,25 +1343,25 @@ class CacheService:
         attribution: ExecutionAttribution,
         event: CacheEventRecord,
     ) -> None:
-        trace_id = current_observability().current_trace_id()
-
-        async def _record() -> None:
-            try:
-                await self._store.record_event(event)
-            except Exception:
-                logger.warning("cache.hit_event_write_failed", exc_info=True)
-            if self._repository is not None:
-                try:
-                    await self._repository.record_usage(
-                        usage,
+        if self._closed:
+            return
+        if len(self._pending_events) < _MAX_PENDING_TELEMETRY:
+            self._pending_events.append(event)
+        else:
+            logger.warning("cache.event_buffer_full; dropping hit event")
+        if self._repository is not None:
+            if len(self._pending_usage) < _MAX_PENDING_TELEMETRY:
+                self._pending_usage.append(
+                    UsageBatchEntry(
+                        event=usage,
                         attribution=attribution,
-                        trace_id=trace_id,
+                        trace_id=current_observability().current_trace_id(),
                         cost=UsageCost(usd=Decimal("0"), source=CostSource.ESTIMATED),
                     )
-                except Exception:
-                    logger.warning("cache.hit_usage_write_failed", exc_info=True)
-
-        self._spawn(_record())
+                )
+            else:
+                logger.warning("cache.usage_buffer_full; dropping hit usage")
+        self._enqueue_flush()
 
     async def _write_search_entry(
         self,

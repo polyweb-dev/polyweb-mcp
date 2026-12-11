@@ -29,6 +29,7 @@ JAR_PATH="${CACHE_DIR}/tla2tools-${TLA2TOOLS_VERSION}.jar"
 MODELS=(
   "ExecutionBudgetFailover"
   "CacheSingleFlightCoalescing"
+  "CacheTelemetryFlushLifecycle"
   "CacheMultiStoreLifecycle"
   "CacheAdminVaultCAS"
   "ParallelOAuthLifecycle"
@@ -39,6 +40,8 @@ MODELS=(
 EXTRA_MUTANTS=(
   "ExecutionBudgetFailoverCancelMutant"
   "ExecutionBudgetFailoverCacheMutant"
+  "CacheSingleFlightL2PolicyMutant"
+  "CacheTelemetryFlushUnlockMutant"
   "CacheMultiStoreConfigSwapMutant"
 )
 
