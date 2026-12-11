@@ -11,8 +11,7 @@
 EXTENDS Naturals
 
 CONSTANTS
-    MAX_EVENTS,
-    BATCH_MAX
+    MAX_EVENTS
 
 VARIABLES
     emittedCount,

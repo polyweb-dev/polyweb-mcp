@@ -25,8 +25,7 @@
 EXTENDS Naturals
 
 CONSTANTS
-    MAX_EVENTS,     \* e.g. 3
-    BATCH_MAX       \* e.g. 2
+    MAX_EVENTS      \* e.g. 3
 
 VARIABLES
     emittedCount,        \* 0..MAX_EVENTS: total events emitted while open

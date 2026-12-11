@@ -1070,7 +1070,23 @@ async def test_l2_singleflight_isolates_no_cache_and_cross_project_semantic_poli
         )
         await asyncio.wait_for(l2_entered.wait(), timeout=2.0)
 
-        # 1) Concurrent brave.no_cache=True caller MUST bypass L2 & hit upstream
+        # 1) Concurrent Project B with cache_semantic_enabled=False under ACCOUNT scope
+        #    MUST NOT coalesce onto Project A's paused L2 flight (hits upstream & writes L1).
+        proj_b_resp = await svc.execute_search(
+            SearchRequest(query="shared paraphrase query", limit=2),
+            policy=sem_off,
+            account_id=acct,
+            attribution=attr_b,
+            provider_key="brave",
+            upstream=_fresh_upstream,
+        )
+        assert proj_b_resp.cache is not None
+        assert proj_b_resp.cache.cached is False
+        assert proj_b_resp.cache.tier is CacheHitTier.MISS
+        assert upstream_calls == 1
+
+        # 2) Concurrent brave.no_cache=True caller MUST bypass BOTH the freshly written
+        #    L1 entry and Project A's paused L2 flight, calling upstream directly.
         no_cache_resp = await svc.execute_search(
             SearchRequest(
                 query="shared paraphrase query",
@@ -1086,21 +1102,6 @@ async def test_l2_singleflight_isolates_no_cache_and_cross_project_semantic_poli
         assert no_cache_resp.cache is not None
         assert no_cache_resp.cache.cached is False
         assert no_cache_resp.cache.tier is CacheHitTier.BYPASS
-        assert upstream_calls == 1
-
-        # 2) Concurrent Project B with cache_semantic_enabled=False under ACCOUNT scope
-        #    MUST NOT coalesce onto Project A's L2 flight
-        proj_b_resp = await svc.execute_search(
-            SearchRequest(query="shared paraphrase query", limit=2),
-            policy=sem_off,
-            account_id=acct,
-            attribution=attr_b,
-            provider_key="brave",
-            upstream=_fresh_upstream,
-        )
-        assert proj_b_resp.cache is not None
-        assert proj_b_resp.cache.cached is False
-        assert proj_b_resp.cache.tier is CacheHitTier.MISS
         assert upstream_calls == 2
 
         l2_release.set()
@@ -1293,6 +1294,44 @@ async def test_miss_lookup_ms_excludes_upstream_follower_infer_ms_bounded_and_si
         assert (follower_resp.cache.model_inference_ms or 0.0) <= follower_wall
         # 2 requests -> 2 CACHE_LOOKUP spans total (exactly 1 per request, never 2 per request)
         assert span_names.count(TraceSpanName.CACHE_LOOKUP) == 2
+    finally:
+        await svc.aclose()
+
+
+async def test_recheck_l1_exact_corrupt_json_fails_open_to_upstream(tmp_path: Path) -> None:
+    svc = CacheService(open_sqlite_cache_bundle(tmp_path / "recheck-corrupt.db"))
+    try:
+        project_id = uuid4()
+        account_id = uuid4()
+        now = datetime(2026, 12, 11, 12, 0, 0, tzinfo=UTC)
+        corrupt_entry = ExactCacheEntry(
+            cache_key="k-corrupt",
+            scope=f"project:{project_id}",
+            project_id=project_id,
+            account_id=account_id,
+            operation="search",
+            provider="tavily",
+            normalized_query="corrupt payload test",
+            raw_query="corrupt payload test",
+            context_hash="ctx-1",
+            cached_limit=5,
+            payload_json="{not-valid-json",
+            payload_bytes=15,
+            category=CacheVolatilityTier.SEMI_STATIC,
+            created_at=now,
+            expires_at=now + timedelta(hours=1),
+            last_accessed_at=now,
+        )
+        await svc.bundle.store.put_exact(corrupt_entry)
+
+        recheck = await svc._recheck_l1_exact(
+            scopes=(f"project:{project_id}",),
+            keys_by_scope={f"project:{project_id}": "k-corrupt"},
+            now=now,
+            min_limit=3,
+            timeout_ms=500,
+        )
+        assert recheck is None
     finally:
         await svc.aclose()
 

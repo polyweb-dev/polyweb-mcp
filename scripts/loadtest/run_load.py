@@ -972,16 +972,30 @@ _CACHE_PARAPHRASE_QUERIES: tuple[str, ...] = (
 )
 
 
-async def _mock_log_count(mock: httpx.AsyncClient, *, path: str | None = None) -> int:
-    resp = await mock.get("/_mock/log")
+async def _mock_log_entries(mock: httpx.AsyncClient, *, limit: int = 1000) -> list[dict[str, Any]]:
+    resp = await mock.get("/_mock/log", params={"limit": limit})
     resp.raise_for_status()
     data = resp.json()
     entries = data.get("entries") if isinstance(data, dict) else data
     if not isinstance(entries, list):
         raise RuntimeError(f"Unexpected /_mock/log payload shape: {type(entries).__name__}")
-    if path is None:
-        return len(entries)
-    return sum(1 for item in entries if isinstance(item, dict) and item.get("path") == path)
+    return [item for item in entries if isinstance(item, dict)]
+
+
+async def _mock_log_max_id(mock: httpx.AsyncClient) -> int:
+    entries = await _mock_log_entries(mock)
+    return max((int(item.get("id") or 0) for item in entries), default=0)
+
+
+async def _mock_log_count_since(
+    mock: httpx.AsyncClient, *, after_id: int, path: str | None = None
+) -> int:
+    entries = await _mock_log_entries(mock)
+    return sum(
+        1
+        for item in entries
+        if int(item.get("id") or 0) > after_id and (path is None or item.get("path") == path)
+    )
 
 
 async def _cache_rest_call(
@@ -1035,12 +1049,14 @@ async def _cache_rest_call(
 
 
 def _orig_execution_overrides(proj_doc: dict[str, Any]) -> dict[str, Any] | None:
-    out: dict[str, Any] = {}
-    for item in proj_doc.get("overrides") or ():
-        if isinstance(item, dict):
-            path = str(item.get("field_path") or "")
-            if path.startswith("execution."):
-                out[path.removeprefix("execution.")] = item.get("value")
+    raw = proj_doc.get("overrides")
+    if not isinstance(raw, dict):
+        return None
+    out = {
+        key.removeprefix("execution."): value
+        for key, value in raw.items()
+        if isinstance(key, str) and key.startswith("execution.")
+    }
     return out or None
 
 
@@ -1053,29 +1069,40 @@ async def _restore_cache_configs(
     orig_proj_settings: dict[str, Any],
 ) -> None:
     cur_sys = await api.get("/api/v1/system/cache/config", headers=admin_hdr)
-    if cur_sys.status_code == 200:
-        rev = cur_sys.json()["revision"]
-        await api.put(
-            "/api/v1/system/cache/config",
-            headers=admin_hdr,
-            json={"expected_revision": rev, "config": orig_sys_cfg},
-        )
+    cur_sys.raise_for_status()
+    rev = cur_sys.json()["revision"]
+    sys_put = await api.put(
+        "/api/v1/system/cache/config",
+        headers=admin_hdr,
+        json={"expected_revision": rev, "config": orig_sys_cfg},
+    )
+    sys_put.raise_for_status()
+
     cur_proj = await api.get(f"/api/v1/projects/{alpha_pid}/settings", headers=admin_hdr)
-    if cur_proj.status_code == 200:
-        proj_rev = cur_proj.json()["project_revision"]
-        await api.put(
+    cur_proj.raise_for_status()
+    proj_rev = cur_proj.json()["project_revision"]
+    reset_put = await api.put(
+        f"/api/v1/projects/{alpha_pid}/settings",
+        headers=admin_hdr,
+        json={"expected_revision": proj_rev, "execution": None},
+    )
+    reset_put.raise_for_status()
+    orig_overrides = _orig_execution_overrides(orig_proj_settings)
+    if orig_overrides:
+        next_rev = reset_put.json()["project_revision"]
+        reapply_put = await api.put(
             f"/api/v1/projects/{alpha_pid}/settings",
             headers=admin_hdr,
-            json={
-                "expected_revision": proj_rev,
-                "execution": _orig_execution_overrides(orig_proj_settings),
-            },
+            json={"expected_revision": next_rev, "execution": orig_overrides},
         )
-    await api.delete(
+        reapply_put.raise_for_status()
+
+    del_resp = await api.delete(
         f"/api/v1/projects/{alpha_pid}/cache",
         headers=admin_hdr,
         params={"include_pinned": "true"},
     )
+    del_resp.raise_for_status()
 
 
 async def run_cache_suite(
@@ -1104,7 +1131,7 @@ async def run_cache_suite(
     ):
         await _set_mock_latency(mock, 0.0)
         # Safety check: verify API actually routes upstream search calls to provider-mock.
-        before_mock = await _mock_log_count(mock, path="/search")
+        before_mock_id = await _mock_log_max_id(mock)
         probe = await api.post(
             "/search",
             headers=alpha_keys[0],
@@ -1115,7 +1142,7 @@ async def run_cache_suite(
             },
         )
         probe.raise_for_status()
-        if await _mock_log_count(mock, path="/search") <= before_mock:
+        if await _mock_log_count_since(mock, after_id=before_mock_id, path="/search") <= 0:
             raise RuntimeError(
                 "Seed search did not hit provider-mock /_mock/log; "
                 "aborting to protect live providers."
@@ -1236,7 +1263,7 @@ async def run_cache_suite(
 
             # 50-way singleflight stampede burst on one cold query -> exactly 1 upstream mock call.
             await _set_mock_latency(mock, 80.0)
-            sf_before = await _mock_log_count(mock, path="/search")
+            sf_before_id = await _mock_log_max_id(mock)
             sf_query = f"singleflight stampede burst {uuid4().hex[:10]}"
             results.append(
                 await run_wave(
@@ -1258,7 +1285,7 @@ async def run_cache_suite(
                 )
             )
             await _set_mock_latency(mock, 0.0)
-            sf_upstream = await _mock_log_count(mock, path="/search") - sf_before
+            sf_upstream = await _mock_log_count_since(mock, after_id=sf_before_id, path="/search")
             if sf_upstream != 1:
                 raise RuntimeError(
                     f"Singleflight burst expected 1 upstream mock call, observed {sf_upstream}"

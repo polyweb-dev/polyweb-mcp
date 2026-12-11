@@ -92,6 +92,12 @@ class _TelemetrySnapshot:
         return not (self.exact_touches or self.doc_touches or self.events or self.usage)
 
 
+@dataclass(frozen=True)
+class _RecheckHit:
+    entry: ExactCacheEntry
+    stored: SearchResponse
+
+
 def _l2_flight_key(
     *,
     project_id: UUID,
@@ -402,17 +408,23 @@ class CacheService:
         keys_by_scope: dict[str, str],
         now: datetime,
         min_limit: int,
-    ) -> ExactCacheEntry | None:
+        timeout_ms: int,
+    ) -> _RecheckHit | None:
+        timeout_s = max(0.02, timeout_ms / 1000.0)
         try:
-            entry = await self._store.get_exact(
-                scopes=scopes, cache_key_by_scope=keys_by_scope, now=now
+            async with asyncio.timeout(timeout_s):
+                entry = await self._store.get_exact(
+                    scopes=scopes, cache_key_by_scope=keys_by_scope, now=now
+                )
+            if entry is None or entry.cached_limit < min_limit:
+                return None
+            return _RecheckHit(
+                entry=entry,
+                stored=SearchResponse.model_validate_json(entry.payload_json),
             )
         except Exception:
             logger.warning("search cache L1 re-check failed; failing open", exc_info=True)
             return None
-        if entry is not None and entry.cached_limit >= min_limit:
-            return entry
-        return None
 
     async def _execute_search_miss(
         self,
@@ -431,18 +443,22 @@ class CacheService:
         infer_ms: float,
         upstream: Callable[[], Awaitable[SearchResponse]],
     ) -> SearchResponse:
-        # Scope singleflight by project_id so projects never share upstream errors
-        # or credential/quota billing under CacheScope.ACCOUNT. Re-check L1 inside
-        # the flight (double-checked locking) so late arrivals that spent time in
-        # L2 never fire a second upstream call after an earlier flight wrote L1.
-        flight_key = f"search:{attribution.project_id}:{write_key}:{request.limit}"
+        # Scope singleflight by project_id + read_scopes so projects never share
+        # upstream errors, credential/quota billing, or wider read scopes under
+        # CacheScope.ACCOUNT. Re-check L1 inside the flight (double-checked locking)
+        # so late arrivals that spent time in L2 never fire a second upstream call.
+        read_scopes_key = ",".join(decision.read_scopes)
+        flight_key = (
+            f"search:{attribution.project_id}:{read_scopes_key}:{write_key}:{request.limit}"
+        )
 
-        async def _run_flight() -> ExactCacheEntry | tuple[SearchResponse, bool]:
+        async def _run_flight() -> _RecheckHit | tuple[SearchResponse, bool]:
             recheck = await self._recheck_l1_exact(
                 scopes=decision.read_scopes,
                 keys_by_scope=keys_by_scope,
                 now=now,
                 min_limit=request.limit,
+                timeout_ms=policy.lookup_timeout_ms,
             )
             if recheck is not None:
                 return recheck
@@ -467,18 +483,24 @@ class CacheService:
             return raw, cacheable
 
         flight_out, coalesced = await self._singleflight.do(flight_key, _run_flight)
-        if isinstance(flight_out, ExactCacheEntry):
-            return self._materialize_search_hit(
-                entry=flight_out,
+        if isinstance(flight_out, _RecheckHit):
+            entry = flight_out.entry
+            self._buffer_exact_touch(entry.cache_key, now)
+            return self._finish_search_hit(
+                sliced=slice_search_response(flight_out.stored, limit=request.limit),
                 request=request,
                 tier=CacheHitTier.EXACT,
-                similarity=None,
+                cached_at=entry.created_at,
+                ttl_seconds=max(0, int((entry.expires_at - entry.created_at).total_seconds())),
+                category=entry.category,
+                savings=entry.estimated_unit_cost_usd,
                 now=now,
                 lookup_ms=lookup_ms,
                 infer_ms=infer_ms,
                 account_id=account_id,
                 attribution=attribution,
                 coalesced=coalesced,
+                clear_waterfall=True,
             )
         raw_response, cacheable = flight_out
 
