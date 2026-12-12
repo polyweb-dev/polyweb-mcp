@@ -40,8 +40,8 @@ adapters/  persistence/  infrastructure/
 The same script checks the mock in the `provider-mock` workflow (`--package polyweb_provider_mock`):
 
 - `package-isolation`: the mock never imports `polyweb`.
-- `mock-foundations`: `models`, `settings`, `windows`, `content`, `db`, `access`, and `faults` never import `store`, `pipeline`, `scenarios`, `providers`, `admin`, `app`, `server`, or `cli`.
-- `plugin-isolation`: modules in `providers/` never import `app`, `admin`, `server`, `cli`, `pipeline`, or `scenarios`, and never another named plugin. Shared code goes in `providers/base.py` or a `providers/_<shared>.py` helper listed in the script (`_exa_firecrawl_common`, `_parallel_account`); `providers/__init__.py` discovers plugins dynamically.
+- `mock-foundations`: `models`, `settings`, `windows`, `content`, `corpus`, `db`, `access`, and `faults` never import `store`, `pipeline`, `scenarios`, `providers`, `openrouter_jev`, `admin`, `app`, `server`, or `cli`.
+- `plugin-isolation`: modules in `providers/` never import `app`, `admin`, `server`, `cli`, `pipeline`, `scenarios`, or `openrouter_jev`, and never another named plugin. Shared code goes in `providers/base.py` or a `providers/_<shared>.py` helper listed in the script (`_exa_firecrawl_common`, `_parallel_account`); `providers/__init__.py` discovers plugins dynamically.
 - `unlayered-package`: a new top-level mock module must be added to the script's foundation or upper set.
 
 ## Test placement

@@ -59,6 +59,27 @@ Seeded keys are fake but match each provider's real format (`tvly-dev-mock...`,
 | `POLYWEB_PROVIDER_MOCK_AUTO_SEED` | on | seed a database that was never seeded |
 | `POLYWEB_PROVIDER_MOCK_RANDOM_SEED` | unset | repeatable fault probabilities and jitter |
 | `POLYWEB_PROVIDER_MOCK_PUBLIC_URL` | unset | browser origin for links the mock hands out, such as the Parallel device page (the dev stack sets `http://127.0.0.1:<mock port>`); unset uses the listening address |
+| `POLYWEB_MOCK_DATA_DIR` | `<repo>/.local-data` | gitignored root directory for local provider and classifier replay corpora |
+| `POLYWEB_RECORDINGS_DIR` | unset | overrides contract recordings root (falls back per-provider to `<POLYWEB_MOCK_DATA_DIR>/provider-recordings/<provider>` when containing `*.json` recordings, then `tests/contract/recordings`) |
+| `POLYWEB_MOCK_OPENROUTER_API_KEY` | unset | optional expected Bearer token for `POST /openrouter/api/alpha/decisions` (unset accepts any non-empty Bearer token) |
+
+## Local replay corpora (`.local-data/`)
+
+Large live provider and classifier captures stay out of Git in the gitignored
+`.local-data/` directory until a future ClickHouse store replaces local JSONL
+files behind `polyweb_provider_mock.corpus.ReplayCorpusLoader`:
+
+```text
+.local-data/
+  cache-corpora/provider_responses.jsonl   # recorded provider search/fetch exchanges
+  systemone-jev/recordings.jsonl           # recorded OpenRouter Jev 1.14 classifier calls
+  provider-recordings/<provider>/*.json    # optional local override for contract fixtures
+```
+
+`JsonlReplayCorpusLoader` reads `*.jsonl` under `POLYWEB_MOCK_DATA_DIR` and
+fails open (returning `()` / `None`) when `.local-data/` is absent or a line is
+malformed, so CI runs deterministically with synthetic content and the checked-in
+scrubbed fixtures in `tests/contract/recordings/`.
 
 ## How routing works
 
@@ -77,8 +98,11 @@ Seeded keys are fake but match each provider's real format (`tvly-dev-mock...`,
    the provider plugin that claims the host; an operation can be scoped to
    one host (Tinyfish serves search and fetch on `/` of two hosts). The mock's
    own names (`localhost`, `127.0.0.1`, `::1`, `0.0.0.0`, `provider-mock`,
-   `polyweb-provider-mock`, the bind host) reach the `/_mock` admin API and
-   `/_mock/health`. Any other host gets `421 Misdirected Request`.
+   `polyweb-provider-mock`, the bind host) reach the `/_mock` admin API,
+   `/_mock/health`, and `POST /openrouter/api/alpha/decisions` (also served at
+   `POST /api/alpha/decisions` for `Host: openrouter.ai` without modifying the
+   8 search/fetch plugins in `providers.discover()`). Any other host gets
+   `421 Misdirected Request`.
 3. **Headers.** uvicorn sends no `Server` header; each plugin sends the
    provider's recorded one (`cloudflare`, `awselb/2.0`, `uvicorn`, ...) or none.
 

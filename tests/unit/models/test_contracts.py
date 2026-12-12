@@ -4,6 +4,7 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
+from polyweb.models.cache import CacheMode
 from polyweb.models.contracts import (
     FetchRequest,
     ManualQuota,
@@ -26,6 +27,8 @@ def test_search_request_defaults_are_stable() -> None:
     assert request.limit == 10
     assert request.routing.mode is RoutingMode.AUTO
     assert request.routing.allow_fallback is True
+    assert request.cache_mode is CacheMode.AUTO
+    assert FetchRequest(url="https://example.com").cache_mode is CacheMode.AUTO
 
 
 def test_provider_options_are_optional_ordered_after_routing_and_use_public_alias() -> None:

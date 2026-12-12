@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from polyweb.configuration.database import is_memory_database_spec, is_real_database_path
 from polyweb.configuration.origins import normalize_origin
 from polyweb.models.projects import ProjectRolloutState
 
@@ -267,6 +268,25 @@ class Settings(BaseSettings):
     updater_url: str | None = None
     updater_hmac_secret: SecretStr | None = Field(default=None, repr=False)
     updater_progress_base_url: str = "/_updater"
+
+    # Tiered search & fetch caching runtime controls (POLYWEBMCP-104).
+    cache_enabled: bool = True
+    cache_db: str | None = None
+
+    @field_validator("cache_db", mode="before")
+    @classmethod
+    def _normalize_cache_db(cls, value: Any) -> str | None:
+        """Normalize blank values to unset and validate cache DB path syntax."""
+        if value is None:
+            return None
+        if not issubclass(type(value), (str, Path)):
+            raise ValueError("POLYWEB_CACHE_DB must be a path string")
+        stripped = str(value).strip()
+        if not stripped:
+            return None
+        if is_memory_database_spec(stripped) or is_real_database_path(stripped):
+            return stripped
+        raise ValueError(f"POLYWEB_CACHE_DB must be a valid database file path, got {value!r}")
 
 
 def require_transport_port(settings: Settings, *, transport: str) -> int:

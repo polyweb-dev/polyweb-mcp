@@ -1,6 +1,7 @@
 # CRAP scores (CRAP = CC^2 * (1 - coverage)^3 + CC) and advisory structural
-# duplication reports for the backend and the UI.
-# Backend coverage is unit + integration combined; UI coverage is Vitest LCOV.
+# duplication reports for the backend, the UI, and the provider mock.
+# Backend coverage is unit + integration combined; UI coverage is Vitest LCOV;
+# provider-mock coverage is polyweb-provider-mock pytest LCOV.
 # Crapper (group `crapper`) and Dryer (group `dryer`) both handle Python and
 # TypeScript/TSX. Dryer is advisory and never fails the workflow.
 # See scripts/ci/README.md (CRAP scores).
@@ -51,6 +52,7 @@ steps:
           apt-get install -y -qq --no-install-recommends git ca-certificates > /dev/null
           test -f .env || cp .env.example .env
           uv sync --frozen --group crapper --group dryer
+          uv sync --frozen --project polyweb-provider-mock
           mkdir -p test_reports/crap
           # Every stage runs, also after an earlier one fails: a failed test still
           # leaves coverage, so the scores are still written. The step fails at the
@@ -92,6 +94,17 @@ steps:
             # Without LCOV every UI function would score 0% coverage; skip instead.
             failed="$$failed ui-crap(no polyweb-ui/coverage/lcov.info)"
           fi
+          stage provider-mock-tests uv run --no-sync --project polyweb-provider-mock \
+            python polyweb-provider-mock/scripts/coverage.py run -- \
+            bash -c "cd polyweb-provider-mock && timeout -s ABRT -k 30 600 uv run --no-sync pytest -q -n auto --junitxml=../test_reports/junit/crap-provider-mock.xml"
+          if [ -f polyweb-provider-mock/coverage/lcov.info ]; then
+            # --root polyweb-provider-mock: crapper reads polyweb-provider-mock/coverage/lcov.info
+            # and writes polyweb-provider-mock/.metrics/crap.edn.
+            stage provider-mock-crapper bash -c "uv run --no-sync crapper --root polyweb-provider-mock --use-existing-coverage src > test_reports/crap/crapper-provider-mock.txt"
+            stage provider-mock-crap bash -o pipefail -c "uv run --script scripts/crap_report.py polyweb-provider-mock/.metrics/crap.edn --threshold 30 --check --json-out test_reports/crap/provider-mock-crap.json | tee test_reports/crap/provider-mock-crap.txt"
+          else
+            failed="$$failed provider-mock-crap(no polyweb-provider-mock/coverage/lcov.info)"
+          fi
           # Advisory structural duplication reports (never fail the workflow).
           echo "== advisory backend-dryer"
           uv run --no-sync dryer --min-lines 10 --min-nodes 40 --threshold 0.85 src/polyweb \
@@ -101,6 +114,10 @@ steps:
           uv run --no-sync dryer --min-lines 10 --min-nodes 40 --threshold 0.85 polyweb-ui/src \
             > test_reports/crap/dry-ui.txt \
             || echo "== advisory ui-dryer exited non-zero (ignored)"
+          echo "== advisory provider-mock-dryer"
+          uv run --no-sync dryer --min-lines 10 --min-nodes 40 --threshold 0.85 polyweb-provider-mock/src \
+            > test_reports/crap/dry-provider-mock.txt \
+            || echo "== advisory provider-mock-dryer exited non-zero (ignored)"
           if [ -n "$$failed" ]; then
             echo "Failed stages:$$failed" | tee test_reports/crap/summary.txt
             exit 1

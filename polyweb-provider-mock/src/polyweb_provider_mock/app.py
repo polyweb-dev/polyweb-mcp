@@ -14,6 +14,7 @@ from collections.abc import Mapping
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from polyweb_provider_mock.admin import build_admin_app
+from polyweb_provider_mock.openrouter_jev import OPENROUTER_HOST, build_openrouter_jev_app
 from polyweb_provider_mock.pipeline import TRANSPORT_STATE_KEY, build_provider_app
 from polyweb_provider_mock.providers import discover
 from polyweb_provider_mock.providers.base import ProviderPlugin
@@ -62,18 +63,29 @@ class MockApplication:
         self.plugins = dict(plugins)
         self.admin_hosts = admin_hosts
         self.admin: ASGIApp = build_admin_app(store, self.plugins, admin_token=admin_token)
+        self.openrouter: ASGIApp = build_openrouter_jev_app()
         generator = rng or random.Random()
         self.routes: dict[str, ASGIApp] = {}
         for plugin in self.plugins.values():
             for host in plugin.hosts:
                 self.routes[host] = build_provider_app(plugin, store, generator, host)
+        self.routes.setdefault(OPENROUTER_HOST, self.openrouter)
+
+    def _target(self, scope: Scope, host: str) -> ASGIApp | None:
+        if host in self.routes:
+            return self.routes[host]
+        if host not in self.admin_hosts:
+            return None
+        if scope["type"] == "http" and scope.get("path", "").startswith("/openrouter/"):
+            return self.openrouter
+        return self.admin
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
             await self._lifespan(receive, send)
             return
         host = request_host(scope)
-        target = self.routes.get(host) or (self.admin if host in self.admin_hosts else None)
+        target = self._target(scope, host)
         if scope["type"] == "http":
             # uvicorn passes a bound ``send`` of its request cycle; its
             # transport lets a connection_drop fault abort the TCP connection.

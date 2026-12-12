@@ -501,3 +501,76 @@ async def test_each_host_serves_only_its_own_paths(
     assert (on_admin.status_code, on_admin.json()) == (404, {"error": "Not Found"})
     assert (on_api.status_code, on_api.json()["tag"]) == (404, "NOT_FOUND")
     assert (unknown.status_code, unknown.json()["tag"]) == (404, "NOT_FOUND")
+
+
+async def test_usage_faults_use_the_admin_error_envelope(
+    client: httpx.AsyncClient, store: MockStore
+) -> None:
+    service = {**_ADMIN, "x-api-key": _key(store, "service")}
+    path = _usage_path(_key(store))
+    cases: list[tuple[FaultKind, dict[str, int], int, str, str | None]] = [
+        (FaultKind.AUTH_INVALID, {}, 401, "Unauthorized", None),
+        (FaultKind.RATE_LIMIT, {"retry_after": 7}, 429, "Too many requests", "7"),
+        (FaultKind.HTTP_ERROR, {"status": 402}, 402, "Payment Required", None),
+        (FaultKind.HTTP_ERROR, {"status": 400}, 400, "Invalid API key ID format.", None),
+        (FaultKind.OUTAGE, {}, 503, "Service Unavailable", None),
+        (FaultKind.HTTP_ERROR, {"status": 500}, 500, "Failed to fetch usage data", None),
+    ]
+    for kind, params, status, error, retry_after in cases:
+        store.clear_faults()
+        store.add_fault(FaultSpec(provider="exa", kind=kind, params=FaultParams(**params)))
+        response = await client.get(path, headers=service)
+        assert response.status_code == status
+        assert list(response.json()) == ["error"] and error in response.json()["error"]
+        assert response.headers.get("retry-after") == retry_after
+
+
+async def test_contents_fixtures_and_crawl_failures(
+    client: httpx.AsyncClient, store: MockStore, headers: dict[str, str]
+) -> None:
+    list_url = "https://list-fixture.example.net/doc"
+    single_url = "https://single-fixture.example.net/doc"
+    bad_url = "https://dead.invalid/missing"
+    store.save_fixture(
+        "exa", "contents", list_url, {"results": [{"url": list_url, "title": "List"}]}
+    )
+    store.save_fixture("exa", "contents", single_url, {"url": single_url, "title": "Single"})
+
+    response = await client.post(
+        "/contents", json={"urls": [list_url, single_url, bad_url], "text": True}, headers=headers
+    )
+    body = response.json()
+    assert response.status_code == 200
+    assert [(r["url"], r["title"]) for r in body["results"]] == [
+        (list_url, "List"),
+        (single_url, "Single"),
+    ]
+    by_id = {entry["id"]: entry for entry in body["statuses"]}
+    assert by_id[list_url]["status"] == by_id[single_url]["status"] == "success"
+    assert by_id[bad_url]["status"] == "error" and by_id[bad_url]["error"]["httpStatusCode"] == 404
+
+
+async def test_search_output_schema_synthesizes_all_json_schema_types(
+    client: httpx.AsyncClient, headers: dict[str, str]
+) -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "nullable_str": {"type": ["null", "string"]},
+            "choice": {"type": "string", "enum": ["alpha", "beta"]},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "count": {"type": "integer"},
+            "active": {"type": "boolean"},
+        },
+    }
+    response = await client.post(
+        "/search", json={**_SEARCH, "outputSchema": schema}, headers=headers
+    )
+    content_obj = response.json()["output"]["content"]
+    assert response.status_code == 200
+    assert isinstance(content_obj["nullable_str"], str) and content_obj["nullable_str"].endswith(
+        "."
+    )
+    assert content_obj["choice"] == "alpha"
+    assert isinstance(content_obj["tags"], list) and len(content_obj["tags"]) == 1
+    assert isinstance(content_obj["count"], int) and content_obj["active"] is True

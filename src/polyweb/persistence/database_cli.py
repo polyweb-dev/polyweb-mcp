@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
 
-from polyweb.configuration.database import DB_ENV_VAR, DEFAULT_DB_FILENAME, resolve_database_path
+from polyweb.configuration.config import Settings
+from polyweb.configuration.database import (
+    DB_ENV_VAR,
+    DEFAULT_DB_FILENAME,
+    resolve_cache_database_path,
+    resolve_database_path,
+)
+from polyweb.persistence.cache import ensure_cache_database
 from polyweb.persistence.database_backup import (
     backup_database_with_key,
     rehearse_database_upgrade,
@@ -100,6 +108,25 @@ def _status(database: Path) -> int:
     return 1
 
 
+def _init_cache_if_enabled(primary_database: Path) -> None:
+    """Initialize the sibling cache database when caching is enabled."""
+
+    try:
+        settings = Settings()
+        if not settings.cache_enabled:
+            print("Cache DB: skipped (POLYWEB_CACHE_ENABLED=false)")
+            return
+        cache_path = resolve_cache_database_path(
+            primary_database, explicit_cache_database=settings.cache_db
+        )
+        if cache_path is None:
+            print("Cache DB: skipped (in-memory or non-file database)")
+            return
+        print(f"Cache DB: {ensure_cache_database(cache_path)}")
+    except (ValueError, OSError, sqlite3.Error) as error:
+        raise DatabaseMigrationError(f"Cache DB initialization failed: {error}") from error
+
+
 def _upgrade(database: Path) -> int:
     try:
         result = upgrade_database(database, auto_upgrade=True)
@@ -114,6 +141,7 @@ def _upgrade(database: Path) -> int:
         print(f"Schema: upgraded ({result.previous_revision} -> {result.current_revision})")
     else:
         print("Schema: already current")
+    _init_cache_if_enabled(result.database)
     return 0
 
 

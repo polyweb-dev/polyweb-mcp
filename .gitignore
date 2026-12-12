@@ -40,3 +40,5 @@ bug-reports/
 /polyweb-ui/.vitest/
 # mutmut working copy (pyproject.toml [tool.mutmut])
 mutants/
+# Local provider & SystemOne Jev replay corpora (until future ClickHouse migration)
+.local-data/

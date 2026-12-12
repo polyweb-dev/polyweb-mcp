@@ -16,10 +16,13 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
+from polyweb_provider_mock.corpus import resolve_recordings_dir
 from polyweb_provider_mock.store import MockStore
 from tests._support.shape import assert_same_shape
 
-_RECORDINGS = sorted((Path(__file__).parent / "recordings" / "exa").glob("*.json"))
+_RECORDINGS = sorted(
+    resolve_recordings_dir(Path(__file__).parent / "recordings", provider="exa").glob("*.json")
+)
 _WRONG_KEY = "00000000-0000-4000-8000-000000000000"
 #: Headers whose presence must match the recording; values are per request.
 _PRESENCE = (

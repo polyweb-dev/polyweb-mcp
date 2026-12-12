@@ -35,9 +35,12 @@ from enum import StrEnum
 from typing import Any, Final, TypeVar
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from polyweb.configuration.config import Settings, get_settings
+from polyweb.models.cache import EffectiveCachePolicy
 from polyweb.models.projects import (
     DEFAULT_INSTALLATION_ACCOUNT_ID,
     CredentialOwnerScope,
@@ -77,8 +80,11 @@ from polyweb.models.settings import (
     SettingsCopyResult,
     SettingsFieldPolicy,
     SettingsFieldSpec,
+    SystemCacheDefaults,
     SystemSettingsDocument,
     SystemSettingsUpdate,
+    reconcile_cache_fast_accept,
+    resolve_cache_policy,
     resolve_trace_policy,
     settings_field,
 )
@@ -133,7 +139,7 @@ def _override_document(document: ProjectSettingsDocument) -> dict[str, Any]:
 def _upgrade_stored_document(stored: StoredSettings, *, system: bool) -> dict[str, Any]:
     """Upgrade historical settings without accepting obsolete API fields."""
 
-    if stored.schema_version not in (1, 2, SETTINGS_SCHEMA_VERSION):
+    if stored.schema_version not in (1, 2, 3, SETTINGS_SCHEMA_VERSION):
         raise SettingsCorrupt("stored settings use an unsupported schema")
     document = dict(stored.document)
     if stored.schema_version == 1 and isinstance(document.get("trace"), dict):
@@ -210,6 +216,82 @@ def project_trace_policy_from_stored(
 
     system, _revision = _system_document(system_stored)
     return resolve_trace_policy(system=system, project=_project_document(project_stored))
+
+
+def resolve_effective_cache_policy(
+    *,
+    system: SystemSettingsDocument,
+    project: ProjectSettingsDocument,
+    runtime_settings: Settings | None = None,
+) -> EffectiveCachePolicy:
+    """Resolve one project's effective cache policy, honoring ``Settings.cache_enabled``."""
+
+    cfg = get_settings() if runtime_settings is None else runtime_settings
+    return resolve_cache_policy(
+        system=system,
+        project=project,
+        runtime_cache_enabled=cfg.cache_enabled,
+    )
+
+
+def project_cache_policy_from_stored(
+    project_stored: StoredSettings | None,
+    system_stored: StoredSettings | None,
+    *,
+    runtime_settings: Settings | None = None,
+) -> EffectiveCachePolicy:
+    """Resolve one project's effective cache policy from already-read settings documents."""
+
+    system, _revision = _system_document(system_stored)
+    return resolve_effective_cache_policy(
+        system=system,
+        project=_project_document(project_stored),
+        runtime_settings=runtime_settings,
+    )
+
+
+async def project_cache_policy_in_session(
+    session: AsyncSession,
+    context: ProjectContext,
+    *,
+    account_id: UUID = DEFAULT_INSTALLATION_ACCOUNT_ID,
+    runtime_settings: Settings | None = None,
+) -> EffectiveCachePolicy:
+    """Resolve one authorized project's cache policy inside a caller-owned session."""
+
+    stored = (
+        await ProjectScopedRepository(session, context=context, account_id=account_id)
+        .settings(SETTINGS_NAMESPACE)
+        .read()
+    )
+    system_stored = await SystemSettingsRepository(session).get(SETTINGS_NAMESPACE)
+    return project_cache_policy_from_stored(
+        stored, system_stored, runtime_settings=runtime_settings
+    )
+
+
+def _stored_vault_revision(stored: StoredSettings | None) -> int:
+    """Recover a valid non-negative ``cache.vault_revision`` from a raw stored document."""
+
+    cache = stored.document.get("cache") if stored is not None else None
+    raw = cache.get("vault_revision") if isinstance(cache, dict) else None
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0 else 0
+
+
+def _next_system_cache(
+    current: SystemSettingsDocument | None,
+    stored: StoredSettings | None,
+    incoming: SystemCacheDefaults,
+    *,
+    bump_vault_revision: bool,
+) -> tuple[SystemCacheDefaults, int]:
+    """Compute durable cache defaults and previous server-owned ``vault_revision``."""
+
+    prev_rev = (
+        current.cache.vault_revision if current is not None else _stored_vault_revision(stored)
+    )
+    next_rev = prev_rev + 1 if bump_vault_revision else prev_rev
+    return incoming.model_copy(update={"vault_revision": next_rev}), prev_rev
 
 
 async def project_trace_policy_in_session(
@@ -337,6 +419,38 @@ class _ResolutionCache:
 _RESOLUTION_CACHE = _ResolutionCache()
 
 
+def _reconcile_cache_thresholds(
+    fields: dict[str, SettingsFieldResolution],
+    effective_settings: dict[str, Any],
+    provenance_by_field: dict[str, SettingsProvenance],
+) -> None:
+    """Keep resolved fast_accept >= similarity on partial threshold overrides."""
+
+    similarity = fields["execution.cache_similarity_threshold"]
+    fast_accept = fields["execution.cache_fast_accept_threshold"]
+    reconciled, clamped = reconcile_cache_fast_accept(
+        similarity.effective_value, fast_accept.effective_value
+    )
+    if not clamped:
+        return
+    system_floor = similarity.provenance is not SettingsProvenance.PROJECT_OVERRIDE
+    provenance = (
+        SettingsProvenance.SYSTEM_CONSTRAINED
+        if system_floor
+        else SettingsProvenance.PROJECT_OVERRIDE
+    )
+    fields[fast_accept.field_name] = fast_accept.model_copy(
+        update={
+            "effective_value": reconciled,
+            "provenance": provenance,
+            "source_scope": SettingsScope.SYSTEM if system_floor else SettingsScope.PROJECT,
+            "constraint_applied": system_floor,
+        }
+    )
+    effective_settings[fast_accept.field_name] = reconciled
+    provenance_by_field[fast_accept.field_name] = provenance
+
+
 def resolve_settings(
     *,
     system: SystemSettingsDocument,
@@ -420,6 +534,7 @@ def resolve_settings(
         effective_settings[spec.field_id] = json_effective
         provenance_by_field[spec.field_id] = provenance
 
+    _reconcile_cache_thresholds(fields, effective_settings, provenance_by_field)
     return SettingsResolution(
         namespace=SETTINGS_NAMESPACE,
         fields=fields,
@@ -473,6 +588,13 @@ class SettingsService:
         self,
         actor: UserPrincipal,
         update: SystemSettingsUpdate,
+        *,
+        bump_cache_vault_revision: bool = False,
+        before_commit: Callable[
+            [AsyncSession, SystemSettingsDocument, SystemSettingsDocument | None],
+            Awaitable[None],
+        ]
+        | None = None,
     ) -> SystemSettingsDocument:
         """Replace system defaults and safety limits at one expected revision."""
 
@@ -498,11 +620,15 @@ class SettingsService:
                 # A replacement must stay possible when the old document cannot
                 # be read; the audit still records the write.
                 current = None
+            cache_doc, prev_vault_revision = _next_system_cache(
+                current, stored, update.cache, bump_vault_revision=bump_cache_vault_revision
+            )
             document = SystemSettingsDocument(
                 routing=update.routing,
                 execution=update.execution,
                 trace=update.trace,
                 safety_limits=update.safety_limits,
+                cache=cache_doc,
                 revision=current_revision + 1,
             )
             applied = await repository.compare_and_set(
@@ -516,6 +642,11 @@ class SettingsService:
             )
             if not applied:
                 raise SettingsRevisionConflict()
+            if before_commit is not None:
+                await before_commit(session, document, current)
+            changed_fields = _changed_field_ids(current, document)
+            if document.cache.vault_revision != prev_vault_revision:
+                changed_fields.append("cache.vault_revision")
             await record_system_event(
                 session,
                 account_id=self._account_id,
@@ -525,7 +656,7 @@ class SettingsService:
                 target_id=SETTINGS_NAMESPACE,
                 detail={
                     "revision": document.revision,
-                    "fields": _changed_field_ids(current, document),
+                    "fields": changed_fields,
                 },
             )
             return document
@@ -943,7 +1074,10 @@ class SettingsService:
         values.pop("revision")
         for field in fields:
             values[field.section][field.attribute] = field.value
-        return ProjectSettingsDocument.model_validate(values)
+        try:
+            return ProjectSettingsDocument.model_validate(values)
+        except ValidationError as error:
+            raise SettingsValidationError(str(error)) from error
 
     async def _binding_plan(
         self,
@@ -1121,7 +1255,10 @@ class SettingsService:
         values = current.model_dump()
         for field in patch.model_fields_set:
             values[field] = getattr(patch, field)
-        return ExecutionSettings.model_validate(values)
+        try:
+            return ExecutionSettings.model_validate(values)
+        except ValidationError as error:
+            raise SettingsValidationError(str(error)) from error
 
     @staticmethod
     def _merge_trace(current: TraceSettings, patch: TraceSettings) -> TraceSettings:
@@ -1178,7 +1315,11 @@ __all__ = [
     "SettingsServiceError",
     "SettingsStorageUnavailable",
     "SettingsValidationError",
+    "project_cache_policy_from_stored",
+    "project_cache_policy_in_session",
     "project_trace_policy",
     "project_trace_policy_from_stored",
+    "resolve_cache_policy",
+    "resolve_effective_cache_policy",
     "resolve_settings",
 ]

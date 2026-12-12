@@ -30,12 +30,14 @@ MOCK_MODULES = (
     "settings",
     "windows",
     "content",
+    "corpus",
     "db",
     "access",
     "faults",
     "store",
     "pipeline",
     "scenarios",
+    "openrouter_jev",
     "admin",
     "app",
     "server",
@@ -228,6 +230,7 @@ class LayerBoundaryTests(unittest.TestCase):
         self.mock("models.py", "from polyweb_provider_mock.store import MockStore\n")
         self.mock("faults.py", "from . import pipeline\n")
         self.mock("db.py", "from polyweb_provider_mock.providers import base\n")
+        self.mock("corpus.py", "from polyweb_provider_mock.content import normalize_query\n")
         self.mock("windows.py", "from polyweb_provider_mock.content import x\n")
         self.mock("store.py", "from polyweb_provider_mock.providers.base import ProviderPlugin\n")
         self.assertEqual(
@@ -243,6 +246,21 @@ class LayerBoundaryTests(unittest.TestCase):
                 (f"{MOCK_DIR}/models.py", 1, "mock-foundations", "polyweb_provider_mock.store"),
             ],
         )
+        self.mock("corpus.py", "from polyweb_provider_mock.openrouter_jev import OPENROUTER_HOST\n")
+        self.assertIn(
+            (
+                f"{MOCK_DIR}/corpus.py",
+                1,
+                "mock-foundations",
+                "polyweb_provider_mock.openrouter_jev",
+            ),
+            self.violations("--package", "polyweb_provider_mock"),
+        )
+        self.mock("corpus.py", "from polyweb_provider_mock.app import create_app\n")
+        self.assertIn(
+            (f"{MOCK_DIR}/corpus.py", 1, "mock-foundations", "polyweb_provider_mock.app"),
+            self.violations("--package", "polyweb_provider_mock"),
+        )
 
     def test_mock_plugins_import_no_entry_point_or_other_plugin(self) -> None:
         self.mock(
@@ -254,7 +272,8 @@ class LayerBoundaryTests(unittest.TestCase):
             "from polyweb_provider_mock.store import MockStore\n"
             "from polyweb_provider_mock.providers import tavily\n"
             "from .. import app\n"
-            "from polyweb_provider_mock.scenarios import apply\n",
+            "from polyweb_provider_mock.scenarios import apply\n"
+            "from polyweb_provider_mock.openrouter_jev import build_openrouter_jev_app\n",
         )
         self.mock("providers/__init__.py", "import polyweb_provider_mock.providers.exa\n")
         self.assertEqual(
@@ -283,6 +302,12 @@ class LayerBoundaryTests(unittest.TestCase):
                     8,
                     "plugin-isolation",
                     "polyweb_provider_mock.scenarios",
+                ),
+                (
+                    f"{MOCK_DIR}/providers/exa.py",
+                    9,
+                    "plugin-isolation",
+                    "polyweb_provider_mock.openrouter_jev",
                 ),
             ],
         )

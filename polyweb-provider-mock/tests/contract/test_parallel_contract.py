@@ -18,10 +18,13 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
+from polyweb_provider_mock.corpus import resolve_recordings_dir
 from polyweb_provider_mock.store import MockStore
 from tests._support.shape import assert_same_shape
 
-_RECORDINGS = sorted((Path(__file__).parent / "recordings" / "parallel").glob("*.json"))
+_RECORDINGS = sorted(
+    resolve_recordings_dir(Path(__file__).parent / "recordings", provider="parallel").glob("*.json")
+)
 _FORWARDED = {"content-type", "user-agent", "accept"}
 _HEX_ID = re.compile(r"^[0-9a-f]{32}$")
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")

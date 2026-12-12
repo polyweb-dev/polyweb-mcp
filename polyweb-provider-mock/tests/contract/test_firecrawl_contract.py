@@ -15,10 +15,12 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
+from polyweb_provider_mock.corpus import resolve_recordings_dir
 from polyweb_provider_mock.store import MockStore
 from tests._support.shape import assert_same_shape
 
-_RECORDINGS = sorted((Path(__file__).parent / "recordings" / "firecrawl").glob("*.json"))
+_RECORDINGS_DIR = resolve_recordings_dir(Path(__file__).parent / "recordings", provider="firecrawl")
+_RECORDINGS = sorted(_RECORDINGS_DIR.glob("*.json"))
 _WRONG_KEY = "fc-00000000000000000000000000000000"
 _PRESENCE = ("www-authenticate", "x-response-time", "access-control-allow-origin", "retry-after")
 
@@ -79,7 +81,7 @@ async def test_mock_matches_recorded_exchange(
 async def test_bad_format_union_lists_every_format_branch(
     client: httpx.AsyncClient, store: MockStore
 ) -> None:
-    path = Path(__file__).parent / "recordings" / "firecrawl" / "scrape__bad_format.json"
+    path = _RECORDINGS_DIR / "scrape__bad_format.json"
     recorded = json.loads(path.read_text(encoding="utf-8"))["response_body"]
     key = next(item.key for item in store.keys("firecrawl") if item.label == "default")
 

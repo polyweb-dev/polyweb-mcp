@@ -431,3 +431,29 @@ async def test_missing_field_fault_removes_what_the_adapter_needs(
         assert payload and all("markdown" not in page for page in payload)
     else:
         assert "attributes" not in payload["data"]
+
+
+async def test_balance_api_errors_use_the_edge_detail_envelope(
+    client: httpx.AsyncClient, store: MockStore, api: dict[str, str]
+) -> None:
+    cases: list[
+        tuple[tuple[FaultKind, dict[str, int]] | None, dict[str, str] | None, int, str, str | None]
+    ] = [
+        (None, API, 401, "API key is required", None),
+        (None, {**API, "X-API-Key": "ydc-sk-wrong"}, 401, "Invalid or expired API key", None),
+        ((FaultKind.HTTP_ERROR, {"status": 403}), None, 403, "Missing required scopes", None),
+        ((FaultKind.RATE_LIMIT, {"retry_after": 4}), None, 429, "Too Many Requests", "4"),
+        ((FaultKind.HTTP_ERROR, {"status": 402}), None, 402, "Insufficient credits", None),
+        ((FaultKind.HTTP_ERROR, {"status": 400}), None, 400, "Bad Request", None),
+        ((FaultKind.OUTAGE, {}), None, 503, "Service Unavailable", None),
+        ((FaultKind.HTTP_ERROR, {"status": 500}), None, 500, "Internal Server Error", None),
+    ]
+    for fault, headers_override, status, detail, retry_after in cases:
+        store.clear_faults()
+        if fault is not None:
+            store.add_fault(
+                FaultSpec(provider="you", kind=fault[0], params=FaultParams(**fault[1]))
+            )
+        response = await client.get("/v1/billing/account_balance", headers=headers_override or api)
+        assert (response.status_code, response.json()) == (status, {"detail": detail})
+        assert response.headers.get("retry-after") == retry_after
