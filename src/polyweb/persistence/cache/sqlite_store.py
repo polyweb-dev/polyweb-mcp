@@ -4,7 +4,7 @@ import logging
 import re
 import sqlite3
 import zlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -12,6 +12,7 @@ from typing import Any, Final
 
 from polyweb.models import cache as cm
 from polyweb.persistence.cache.protocols import ExactPutResult
+from polyweb.persistence.cache.sqlite_metrics import SQLiteCacheMetrics
 from polyweb.persistence.cache.sqlite_schema import ensure_cache_database
 from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 
@@ -153,8 +154,6 @@ class SQLiteCacheStore:
     """Dedicated ``polyweb-cache.db`` store for L1 exact, FTS5 BM25, and L3 URL fetch."""
 
     def __init__(self, database_path: Path | str) -> None:
-        from polyweb.persistence.cache.sqlite_metrics import SQLiteCacheMetrics
-
         self.database_path = ensure_cache_database(database_path)
         self.executor = SQLiteFastExecutor(self.database_path)
         self.metrics = SQLiteCacheMetrics(self.executor)
@@ -362,7 +361,7 @@ class SQLiteCacheStore:
 
         return await self.executor.write_tx(_write)
 
-    async def record_events_batch(self, events: Sequence[cm.CacheEventRecord]) -> int:
+    async def record_events_batch(self, events: Iterable[cm.CacheEventRecord]) -> int:
         return await self.metrics.record_events_batch(events)
 
     async def get_metrics_snapshot(

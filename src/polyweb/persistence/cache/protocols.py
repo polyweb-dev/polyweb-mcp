@@ -1,6 +1,6 @@
 """Typed persistence protocols and return contracts for Polyweb's tiered cache."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol, runtime_checkable
@@ -114,7 +114,7 @@ class SemanticCacheStore(Protocol):
 class CacheMetricsStore(Protocol):
     """Contract for batched cache event ingestion and SQL GROUP BY metrics snapshots."""
 
-    async def record_events_batch(self, events: Sequence[cm.CacheEventRecord]) -> int: ...
+    async def record_events_batch(self, events: Iterable[cm.CacheEventRecord]) -> int: ...
     async def get_metrics_snapshot(
         self,
         *,

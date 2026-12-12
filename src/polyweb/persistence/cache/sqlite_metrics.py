@@ -4,31 +4,69 @@ from __future__ import annotations
 
 import math
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
 
 from polyweb.models import cache as cm
-from polyweb.persistence.cache.sqlite_store import _category, _epoch_seconds, _positive_int
 from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 
 type _SqlPred = tuple[str, tuple[Any, ...]]
 
+_MIN_SQLITE_INT: Final[int] = -(1 << 63)
+_MAX_SQLITE_INT: Final[int] = (1 << 63) - 1
+_MIN_EPOCH: Final[int] = -62_135_596_800
+_MAX_EPOCH: Final[int] = 253_402_300_799
 _HIT_TIERS: Final[tuple[str, ...]] = ("bm25", "exact", "hybrid", "semantic", "url")
+_HIT_SQL: Final[str] = f"hit = 1 AND tier IN ({', '.join(f'{t!r}' for t in _HIT_TIERS)})"
+_MISS_SQL: Final[str] = "hit = 0 AND tier != 'bypass'"
+_BYPASS_SQL: Final[str] = "hit = 0 AND tier = 'bypass'"
 _EV_COLS: Final[tuple[str, ...]] = tuple(cm.CacheEventRecord.model_fields)
 _INSERT_EVENT_SQL: Final[str] = (
     f"INSERT INTO cache_events ({', '.join(_EV_COLS)}) "
     f"VALUES ({', '.join(f':{col}' for col in _EV_COLS)})"
 )
 _SAVINGS_SQL: Final[str] = (
-    "COALESCE(SUM(CASE WHEN hit = 1 AND CAST(estimated_savings_usd AS REAL) > 0.0 "
+    f"COALESCE(SUM(CASE WHEN {_HIT_SQL} AND CAST(estimated_savings_usd AS REAL) > 0.0 "
+    "AND CAST(estimated_savings_usd AS REAL) < 9e999 "
     "THEN CAST(estimated_savings_usd AS REAL) ELSE 0.0 END), 0.0)"
+)
+_BUCKET_FLOOR_SQL: Final[str] = (
+    "CASE WHEN observed_at >= 0 OR observed_at % ? = 0 "
+    "THEN (observed_at / ?) * ? ELSE ((observed_at / ?) - 1) * ? END"
 )
 
 
 def _ratio(num: int, denom: int) -> float:
     return round(num / denom, 4) if denom else 0.0
+
+
+def _category(raw: str | None) -> cm.CacheVolatilityTier:
+    try:
+        return cm.CacheVolatilityTier(raw or "")
+    except ValueError:
+        return cm.CacheVolatilityTier.SEMI_STATIC
+
+
+def _to_utc(value: datetime, name: str) -> datetime:
+    if not isinstance(value, datetime):
+        raise TypeError(f"{name} must be a timezone-aware datetime")
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware")
+    return value.astimezone(UTC)
+
+
+def _utc_from_epoch(raw: Any) -> datetime:
+    return datetime.fromtimestamp(max(_MIN_EPOCH, min(_MAX_EPOCH, int(raw))), tz=UTC)
+
+
+def _positive_int(value: int, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer")
+    if value < 1 or value > _MAX_SQLITE_INT:
+        raise ValueError(f"{name} must be between 1 and {_MAX_SQLITE_INT}")
+    return value
 
 
 def _safe_decimal(raw: Any) -> Decimal:
@@ -61,7 +99,7 @@ def _validate_scope(scope: str | None) -> str | None:
     return cleaned
 
 
-def _event_scope_predicate(scope: str | None) -> _SqlPred:
+def _scope_predicate(scope: str | None) -> _SqlPred:
     if scope is None:
         return "1 = 1", ()
     parts = scope.split(":")
@@ -74,14 +112,26 @@ def _event_scope_predicate(scope: str | None) -> _SqlPred:
     return "1 = 0", ()
 
 
+def _validate_event_numbers(event: cm.CacheEventRecord) -> None:
+    for field in ("lookup_ms", "model_inference_ms", "upstream_ms"):
+        val = getattr(event, field)
+        if val is not None and (not math.isfinite(val) or val < 0.0):
+            raise ValueError(f"{field} must be finite and >= 0")
+    if not event.estimated_savings_usd.is_finite() or event.estimated_savings_usd < 0:
+        raise ValueError("estimated_savings_usd must be finite and >= 0")
+
+
 def _event_row_params(event: cm.CacheEventRecord) -> dict[str, Any]:
     if not isinstance(event, cm.CacheEventRecord):
         raise TypeError("events must contain CacheEventRecord instances")
+    if event.hit is not (event.tier.value in _HIT_TIERS):
+        raise ValueError(f"hit={event.hit} contradicts tier={event.tier.value!r}")
+    _validate_event_numbers(event)
     return {
         **event.model_dump(mode="json"),
         "hit": int(event.hit),
         "query_preview": event.query_preview[:160] if event.query_preview else None,
-        "observed_at": _epoch_seconds(event.observed_at),
+        "observed_at": int(event.observed_at.astimezone(UTC).timestamp()),
     }
 
 
@@ -91,17 +141,17 @@ def _timeline_buckets(
     where, params = win
     tier_sums = ", ".join(f"SUM(hit = 1 AND tier = '{t}') AS {t}_hits" for t in _HIT_TIERS)
     sql = (
-        f"SELECT (observed_at / ?) * ? AS bucket_epoch, {tier_sums}, "
-        "SUM(hit = 0 AND tier != 'bypass') AS misses, "
-        f"SUM(hit = 0 AND tier = 'bypass') AS bypasses, {_SAVINGS_SQL} AS savings_usd "
+        f"SELECT {_BUCKET_FLOOR_SQL} AS bucket_epoch, {tier_sums}, "
+        f"SUM({_MISS_SQL}) AS misses, SUM({_BYPASS_SQL}) AS bypasses, "
+        f"{_SAVINGS_SQL} AS savings_usd "
         f"FROM cache_events WHERE {where} GROUP BY bucket_epoch ORDER BY bucket_epoch ASC"
     )
     buckets: list[cm.CacheTimeBucket] = []
-    for row in conn.execute(sql, (bucket_s, bucket_s, *params)):
+    for row in conn.execute(sql, ((bucket_s,) * 5) + params):
         counts: dict[str, Any] = {f"{t}_hits": int(row[f"{t}_hits"] or 0) for t in _HIT_TIERS}
         hits, misses = sum(counts.values()), int(row["misses"] or 0)
         counts.update(
-            bucket_start=datetime.fromtimestamp(int(row["bucket_epoch"]), tz=UTC),
+            bucket_start=_utc_from_epoch(row["bucket_epoch"]),
             misses=misses,
             bypasses=int(row["bypasses"] or 0),
             hit_rate=_ratio(hits, hits + misses),
@@ -110,8 +160,24 @@ def _timeline_buckets(
         buckets.append(cm.CacheTimeBucket.model_validate(counts))
     if not buckets:
         aligned = (now_epoch // bucket_s) * bucket_s
-        buckets.append(cm.CacheTimeBucket(bucket_start=datetime.fromtimestamp(aligned, tz=UTC)))
+        buckets.append(cm.CacheTimeBucket(bucket_start=_utc_from_epoch(aligned)))
     return buckets
+
+
+def _bucket_totals(buckets: list[cm.CacheTimeBucket]) -> dict[str, Any]:
+    by_tier = {t: n for t in _HIT_TIERS if (n := sum(getattr(b, f"{t}_hits") for b in buckets))}
+    hits, misses = sum(by_tier.values()), sum(b.misses for b in buckets)
+    bypasses, cacheable = sum(b.bypasses for b in buckets), hits + misses
+    return {
+        "total_lookups": cacheable + bypasses,
+        "total_hits": hits,
+        "total_misses": misses,
+        "total_bypasses": bypasses,
+        "hit_rate": _ratio(hits, cacheable),
+        "hits_by_tier": by_tier,
+        "estimated_savings_usd": sum((b.savings_usd for b in buckets), Decimal("0")),
+        "quota_calls_avoided": hits,
+    }
 
 
 def _event_summary(
@@ -119,60 +185,55 @@ def _event_summary(
 ) -> tuple[dict[str, Any], dict[str, tuple[int, int]]]:
     where, params = win
     lat_sql = (
-        "SELECT AVG(CASE WHEN hit = 1 THEN lookup_ms END), "
-        "AVG(CASE WHEN hit = 0 AND tier != 'bypass' THEN upstream_ms END), "
-        f"AVG(MAX(0.0, lookup_ms - model_inference_ms)), {_SAVINGS_SQL} "
+        f"SELECT AVG(CASE WHEN {_HIT_SQL} AND lookup_ms >= 0.0 AND lookup_ms < 9e999 "
+        "THEN lookup_ms END), "
+        f"AVG(CASE WHEN {_MISS_SQL} AND upstream_ms >= 0.0 AND upstream_ms < 9e999 "
+        "THEN upstream_ms END), "
+        f"AVG(CASE WHEN ({_HIT_SQL} OR hit = 0) AND lookup_ms >= 0.0 AND lookup_ms < 9e999 "
+        "AND model_inference_ms >= 0.0 AND model_inference_ms < 9e999 "
+        "THEN MAX(0.0, lookup_ms - model_inference_ms) END) "
         f"FROM cache_events WHERE {where}"
     )
     lat = conn.execute(lat_sql, params).fetchone()
     avg_hit, avg_miss = _round_ms(lat[0]), _round_ms(lat[1])
     bypass_sql = (
         "SELECT COALESCE(NULLIF(bypass_reason, ''), 'policy'), COUNT(*) FROM cache_events "
-        f"WHERE {where} AND hit = 0 AND tier = 'bypass' GROUP BY 1 ORDER BY 1 ASC"
+        f"WHERE {where} AND {_BYPASS_SQL} GROUP BY 1 ORDER BY 1 ASC"
     )
     cat_sql = (
-        "SELECT COALESCE(category, 'semi_static'), COALESCE(SUM(hit = 1), 0), "
-        f"COALESCE(SUM(hit = 0 AND tier != 'bypass'), 0) FROM cache_events WHERE {where} GROUP BY 1"
+        f"SELECT COALESCE(category, 'semi_static'), COALESCE(SUM({_HIT_SQL}), 0), "
+        f"COALESCE(SUM({_MISS_SQL}), 0) FROM cache_events WHERE {where} GROUP BY 1"
     )
     cat_events: dict[str, tuple[int, int]] = {}
     for raw_cat, cat_h, cat_m in conn.execute(cat_sql, params):
         key = _category(raw_cat).value
         prev_h, prev_m = cat_events.get(key, (0, 0))
         cat_events[key] = (prev_h + int(cat_h), prev_m + int(cat_m))
-    by_tier = {t: n for t in _HIT_TIERS if (n := sum(getattr(b, f"{t}_hits") for b in buckets))}
-    hits, misses = sum(by_tier.values()), sum(b.misses for b in buckets)
-    bypasses, cacheable = sum(b.bypasses for b in buckets), hits + misses
-    snap: dict[str, Any] = {
-        "total_lookups": cacheable + bypasses,
-        "total_hits": hits,
-        "total_misses": misses,
-        "total_bypasses": bypasses,
-        "hit_rate": _ratio(hits, cacheable),
-        "hits_by_tier": by_tier,
-        "bypasses_by_reason": {str(r[0]): int(r[1]) for r in conn.execute(bypass_sql, params)},
-        "estimated_savings_usd": _real_to_decimal(lat[3]),
-        "quota_calls_avoided": hits,
-        "avg_hit_latency_ms": avg_hit,
-        "avg_miss_latency_ms": avg_miss,
-        "avg_passthrough_ms": _round_ms(lat[2]),
-        "speedup_factor": round(avg_miss / avg_hit, 1) if avg_hit and avg_miss else None,
-    }
+    snap = _bucket_totals(buckets)
+    snap.update(
+        bypasses_by_reason={str(r[0]): int(r[1]) for r in conn.execute(bypass_sql, params)},
+        avg_hit_latency_ms=avg_hit,
+        avg_miss_latency_ms=avg_miss,
+        avg_passthrough_ms=_round_ms(lat[2]),
+        speedup_factor=round(avg_miss / avg_hit, 1) if avg_hit and avg_miss else None,
+    )
     return snap, cat_events
 
 
 def _populate_storage(
     conn: sqlite3.Connection,
-    entry_pred: _SqlPred,
+    scope_pred: _SqlPred,
     now_epoch: int,
     cat_events: dict[str, tuple[int, int]],
     snap: dict[str, Any],
 ) -> None:
-    where, params = entry_pred
+    where, params = scope_pred
     cols = "category, pinned, payload_bytes, expires_at, created_at, hit_count"
     sql = (
         "SELECT COALESCE(category, 'semi_static'), COUNT(*), COALESCE(SUM(pinned != 0), 0), "
-        "COALESCE(SUM(payload_bytes), 0), COALESCE(SUM(MAX(0, expires_at - created_at)), 0), "
-        "COALESCE(SUM(hit_count), 0), "
+        "COALESCE(SUM(MAX(0, payload_bytes)), 0), "
+        "COALESCE(SUM(MAX(0, expires_at - created_at)), 0), "
+        "COALESCE(SUM(MAX(0, hit_count)), 0), "
         "COALESCE(SUM(CASE WHEN hit_count >= 2 THEN hit_count ELSE 0 END), 0), "
         "COALESCE(SUM(hit_count <= 1), 0) FROM ("
         f"SELECT {cols} FROM exact_search_cache WHERE {where} AND expires_at > ? UNION ALL "
@@ -208,9 +269,9 @@ def _populate_storage(
 
 
 def _hot_queries(
-    conn: sqlite3.Connection, entry_pred: _SqlPred, now_epoch: int, top_n: int
+    conn: sqlite3.Connection, scope_pred: _SqlPred, now_epoch: int, top_n: int
 ) -> list[cm.HotQueryStat]:
-    where, params = entry_pred
+    where, params = scope_pred
     cols = "provider, category, hit_count, pinned, estimated_unit_cost_usd, last_accessed_at"
     sql = (
         f"SELECT cache_key, 'search' AS kind, raw_query AS label, {cols} "
@@ -228,7 +289,7 @@ def _hot_queries(
             hit_count=int(r["hit_count"]),
             pinned=bool(r["pinned"]),
             estimated_savings_usd=_safe_decimal(r["estimated_unit_cost_usd"]) * int(r["hit_count"]),
-            last_accessed_at=datetime.fromtimestamp(int(r["last_accessed_at"]), tz=UTC),
+            last_accessed_at=_utc_from_epoch(r["last_accessed_at"]),
         )
         for r in conn.execute(sql, (*params, now_epoch, *params, now_epoch, top_n))
     ]
@@ -240,13 +301,15 @@ class SQLiteCacheMetrics:
     def __init__(self, executor: SQLiteFastExecutor) -> None:
         self._executor = executor
 
-    async def record_events_batch(self, events: Sequence[cm.CacheEventRecord]) -> int:
+    async def record_events_batch(self, events: Iterable[cm.CacheEventRecord]) -> int:
         """Insert a batch of cache events in a single transaction; lock-free no-op if empty."""
-        if isinstance(events, (str, bytes, bytearray)):
-            raise TypeError("events must be a sequence of CacheEventRecord, not str or bytes")
-        if not events:
-            return 0
+        if isinstance(events, (str, bytes, bytearray, memoryview, Mapping)) or not isinstance(
+            events, Iterable
+        ):
+            raise TypeError("events must be an iterable of CacheEventRecord")
         rows = [_event_row_params(event) for event in events]
+        if not rows:
+            return 0
         await self._executor.write_tx(lambda conn: conn.executemany(_INSERT_EVENT_SQL, rows))
         return len(rows)
 
@@ -260,25 +323,27 @@ class SQLiteCacheMetrics:
         now: datetime | None = None,
     ) -> cm.CacheMetricsSnapshot:
         """Compute a lock-free WAL-snapshot metrics summary using pure SQL GROUP BY."""
-        resolved_now = datetime.now(UTC) if now is None else now
-        now_epoch, clean_scope = _epoch_seconds(resolved_now), _validate_scope(scope)
+        now_utc = datetime.now(UTC) if now is None else _to_utc(now, "now")
+        now_epoch, clean_scope = int(now_utc.timestamp()), _validate_scope(scope)
         window_s = _positive_int(window_seconds, "window_seconds")
         bucket_s = _positive_int(bucket_seconds, "bucket_seconds")
         top_n = _positive_int(top_queries, "top_queries")
-        ep: _SqlPred = ("1 = 1", ()) if clean_scope is None else ("scope = ?", (clean_scope,))
-        ev_w, ev_p = _event_scope_predicate(clean_scope)
-        win_args = (*ev_p, now_epoch - window_s, now_epoch)
-        win: _SqlPred = (f"{ev_w} AND observed_at BETWEEN ? AND ?", win_args)
+        if (window_start := now_epoch - window_s) < _MIN_SQLITE_INT:
+            raise ValueError("window_seconds exceeds 64-bit SQLite timestamp range")
+        scope_pred = _scope_predicate(clean_scope)
+        sc_w, sc_p = scope_pred
+        win_args = (*sc_p, window_start, now_epoch)
+        win: _SqlPred = (f"{sc_w} AND observed_at BETWEEN ? AND ?", win_args)
 
         def _read(conn: sqlite3.Connection) -> cm.CacheMetricsSnapshot:
             buckets = _timeline_buckets(conn, win, now_epoch, bucket_s)
             snap, cat_events = _event_summary(conn, win, buckets)
-            _populate_storage(conn, ep, now_epoch, cat_events, snap)
+            _populate_storage(conn, scope_pred, now_epoch, cat_events, snap)
             snap.update(
                 window_hours=max(1, (window_s + 3599) // 3600),
                 timeline=buckets,
-                hot_queries=_hot_queries(conn, ep, now_epoch, top_n),
-                generated_at=resolved_now,
+                hot_queries=_hot_queries(conn, scope_pred, now_epoch, top_n),
+                generated_at=now_utc,
             )
             return cm.CacheMetricsSnapshot.model_validate(snap)
 

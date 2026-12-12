@@ -6,7 +6,7 @@ import asyncio
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, closing
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -18,14 +18,11 @@ from polyweb.models import cache as cm
 from polyweb.persistence.cache import CacheMetricsStore, SQLiteCacheMetrics, SQLiteCacheStore
 
 BASE_NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
+PRE_1970 = datetime(1969, 12, 31, 23, 59, 50, tzinfo=UTC)
+INF, MAX_I = float("inf"), (1 << 63) - 1
 HT, VT = cm.CacheHitTier, cm.CacheVolatilityTier
-_KEYS = {
-    "cat": "category",
-    "ms": "lookup_ms",
-    "inf": "model_inference_ms",
-    "up": "upstream_ms",
-    "prev": "query_preview",
-}
+_K = {"cat": "category", "ms": "lookup_ms", "inf": "model_inference_ms", "up": "upstream_ms"}
+_EX = {"operation": "search", "provider": "exa", "context_hash": "ctx-1", "cached_limit": 10}
 
 
 class _Tenant:
@@ -39,7 +36,7 @@ class _Tenant:
         ts = BASE_NOW - timedelta(seconds=60)
         ttl = int(kw.pop("ttl", 300 if kind == "exact" else 600))
         cost = Decimal(str(kw.pop("cost", "0.005" if kind == "exact" else "0.002")))
-        data = {
+        base: dict[str, Any] = {
             "cache_key": key,
             "scope": kw.pop("scope", self.scope),
             "project_id": self.proj,
@@ -54,33 +51,28 @@ class _Tenant:
         }
         if kind == "doc":
             url = label or f"https://example.com/{key}"
-            return cm.DocumentCacheEntry(
-                **data, provider="firecrawl", canonical_url=url, extraction_profile_hash="ep-1"
-            )
+            doc = {"provider": "firecrawl", "canonical_url": url, "extraction_profile_hash": "ep-1"}
+            return cm.DocumentCacheEntry(**base, **doc)
         q = label or f"query {key}"
-        return cm.ExactCacheEntry(
-            **data,
-            operation="search",
-            provider="exa",
-            normalized_query=q.lower(),
-            raw_query=q,
-            context_hash="ctx-1",
-            cached_limit=10,
-        )
+        return cm.ExactCacheEntry(**base, **_EX, normalized_query=q.lower(), raw_query=q)
 
     def ev(self, tier: cm.CacheHitTier, hit: bool, dt: int = -30, **kw: Any) -> cm.CacheEventRecord:
-        mapped = {_KEYS.get(k, k): v for k, v in kw.items()}
+        m = {_K.get(k, k): v for k, v in kw.items()}
+        op, prov = ("fetch", None) if tier is HT.URL else ("search", "exa")
         return cm.CacheEventRecord(
             project_id=self.proj,
             account_id=self.acct,
-            operation="fetch" if tier is HT.URL else "search",
-            provider=None if tier is HT.URL else "exa",
+            operation=op,
+            provider=prov,
             tier=tier,
             hit=hit,
-            estimated_savings_usd=Decimal(str(mapped.pop("usd", "0"))),
-            observed_at=BASE_NOW + timedelta(seconds=dt),
-            **mapped,
+            estimated_savings_usd=Decimal(str(m.pop("usd", "0"))),
+            observed_at=m.pop("at", BASE_NOW + timedelta(seconds=dt)),
+            **m,
         )
+
+
+_T = _Tenant()
 
 
 @asynccontextmanager
@@ -92,40 +84,42 @@ async def _open_store(db_path: Path) -> AsyncIterator[SQLiteCacheStore]:
         await store.aclose()
 
 
-def _sql(db_path: Path, stmt: str) -> Any:
+def _sql(db_path: Path, stmt: str, params: tuple[Any, ...] = ()) -> Any:
     with closing(sqlite3.connect(db_path)) as conn:
-        row = conn.execute(stmt).fetchone()
+        row = conn.execute(stmt, params).fetchone()
         conn.commit()
         return row
 
 
 async def test_empty_snapshot_noop_batch_and_lock_free_reads(tmp_path: Path) -> None:
     db_path = tmp_path / "empty.db"
+    ist_now = BASE_NOW.astimezone(timezone(timedelta(hours=5, minutes=30)))
     async with _open_store(db_path) as store:
         assert isinstance(store, CacheMetricsStore)
-        assert isinstance(store.metrics, (SQLiteCacheMetrics, CacheMetricsStore))
+        assert isinstance(store.metrics, SQLiteCacheMetrics)
         with closing(sqlite3.connect(db_path, isolation_level=None)) as ext:
             ext.execute("BEGIN IMMEDIATE")
             try:
                 assert await asyncio.wait_for(store.record_events_batch([]), 0.5) == 0
+                assert await asyncio.wait_for(store.record_events_batch(e for e in ()), 0.5) == 0
                 snap = await asyncio.wait_for(
-                    store.get_metrics_snapshot(now=BASE_NOW, bucket_seconds=900), 0.5
+                    store.get_metrics_snapshot(now=ist_now, bucket_seconds=900), 0.5
                 )
                 wall = await asyncio.wait_for(store.get_metrics_snapshot(), 0.5)
             finally:
                 ext.execute("ROLLBACK")
         assert (snap.window_hours, snap.total_lookups, snap.hit_rate) == (24, 0, 0.0)
-        assert snap.hits_by_tier == {} and snap.bypasses_by_reason == {}
+        assert snap.hits_by_tier == {} and snap.bypasses_by_reason == {} and snap.hot_queries == []
         assert snap.estimated_savings_usd == Decimal("0") and snap.speedup_factor is None
-        assert snap.storage_entries == 0 and snap.storage_bytes == 0 and snap.hot_queries == []
-        assert len(snap.categories) == 4 and all(c.entries == 0 for c in snap.categories)
-        assert len(snap.timeline) == 1 and snap.timeline[0].bucket_start == BASE_NOW
-        assert snap.generated_at == BASE_NOW and wall.generated_at.tzinfo is not None
+        assert (snap.storage_entries, snap.storage_bytes) == (0, 0)
+        assert snap.generated_at == BASE_NOW and snap.generated_at.tzinfo is UTC
+        assert wall.generated_at.tzinfo is UTC and len(snap.timeline) == 1
+        assert snap.timeline[0].bucket_start == BASE_NOW and len(snap.categories) == 4
+        assert all(c.entries == 0 for c in snap.categories)
 
 
 async def test_batch_events_sql_groupby_snapshot_buckets_and_window_bounds(tmp_path: Path) -> None:
-    db_path = tmp_path / "metrics.db"
-    t = _Tenant()
+    db_path, t = tmp_path / "metrics.db", _Tenant()
     async with _open_store(db_path) as store:
         for e in (
             t.entry("exact", "k-ev", category=VT.EVERGREEN, pinned=True, ttl=600, hit_count=3),
@@ -135,16 +129,13 @@ async def test_batch_events_sql_groupby_snapshot_buckets_and_window_bounds(tmp_p
         ):
             await store.put_exact(e)
         await store.put_document(t.entry("doc", "d-url", category=VT.SEMI_STATIC, ttl=900))
-        _sql(
-            db_path,
-            "UPDATE exact_search_cache SET category='bogus', estimated_unit_cost_usd='bad' "
-            "WHERE cache_key='k-bad'",
-        )
-        ev = t.ev
+        q = "UPDATE exact_search_cache SET category='bogus', estimated_unit_cost_usd='bad'"
+        _sql(db_path, f"{q} WHERE cache_key='k-bad'")
+        ev, long_q = t.ev, "q" * 200
         events = [
             ev(HT.EXACT, True, -7201),
             ev(HT.EXACT, True, 1),
-            ev(HT.EXACT, True, -7200, cat=VT.EVERGREEN, ms=4.0, usd="0.005", prev="q" * 200),
+            ev(HT.EXACT, True, -7200, cat=VT.EVERGREEN, ms=4.0, usd="0.005", query_preview=long_q),
             ev(HT.SEMANTIC, True, -6600, cat=VT.EVERGREEN, ms=12.0, inf=8.0, usd="0.0025"),
             ev(HT.BM25, True, -1800, cat=VT.DYNAMIC, ms=6.0, usd="0.001"),
             ev(HT.HYBRID, True, -1740, cat=VT.DYNAMIC, ms=10.0, inf=4.0, usd="0.0015"),
@@ -155,12 +146,11 @@ async def test_batch_events_sql_groupby_snapshot_buckets_and_window_bounds(tmp_p
             ev(HT.BYPASS, False, -1800, bypass_reason=None, ms=2.0),
         ]
         assert await store.record_events_batch(events) == 11
-        snap = await store.get_metrics_snapshot(
-            window_seconds=7200, bucket_seconds=3600, now=BASE_NOW
-        )
+        snap = await store.get_metrics_snapshot(window_seconds=7200, now=BASE_NOW)
         assert (snap.window_hours, snap.total_lookups, snap.total_hits) == (2, 9, 5)
         assert (snap.total_misses, snap.total_bypasses, snap.quota_calls_avoided) == (2, 2, 5)
         assert snap.hit_rate == round(5 / 7, 4) and snap.estimated_savings_usd == Decimal("0.012")
+        assert sum((b.savings_usd for b in snap.timeline), Decimal("0")) == Decimal("0.012")
         assert snap.hits_by_tier == {"bm25": 1, "exact": 1, "hybrid": 1, "semantic": 1, "url": 1}
         assert snap.bypasses_by_reason == {"compliance:zdr": 1, "policy": 1}
         assert (snap.avg_hit_latency_ms, snap.avg_miss_latency_ms) == (8.0, 200.0)
@@ -175,10 +165,8 @@ async def test_batch_events_sql_groupby_snapshot_buckets_and_window_bounds(tmp_p
         assert (snap.timeline[0].exact_hits, snap.timeline[0].misses) == (1, 1)
         assert (snap.timeline[1].bm25_hits, snap.timeline[1].bypasses) == (1, 2)
         assert (snap.timeline[2].url_hits, snap.timeline[2].savings_usd) == (1, Decimal("0.002"))
-        row = _sql(
-            db_path, "SELECT query_preview FROM cache_events WHERE query_preview IS NOT NULL"
-        )
-        assert len(row[0]) == 160
+        qp = _sql(db_path, "SELECT query_preview FROM cache_events WHERE query_preview IS NOT NULL")
+        assert len(qp[0]) == 160
 
 
 async def test_bug08_hot_queries_excludes_zero_hits_and_orders_deterministically(
@@ -197,19 +185,19 @@ async def test_bug08_hot_queries_excludes_zero_hits_and_orders_deterministically
         ):
             await store.put_exact(e)
         await store.put_document(t.entry("doc", "d-zero", "https://example.com/zero", hit_count=0))
-        await store.put_document(
-            t.entry("doc", "d-new", "https://example.com/hot", accessed=t_new, hit_count=2)
-        )
+        d_new = t.entry("doc", "d-new", "https://example.com/hot", accessed=t_new, hit_count=2)
+        await store.put_document(d_new)
         q = "UPDATE exact_search_cache SET estimated_unit_cost_usd='-5' WHERE cache_key='k-low'"
         _sql(db_path, q)
         hot = (await store.get_metrics_snapshot(now=BASE_NOW, top_queries=10)).hot_queries
-        assert [(h.label, h.kind, h.hit_count) for h in hot] == [
+        exp = [
             ("top query", "search", 5),
             ("https://example.com/hot", "fetch", 2),
             ("tie a", "search", 2),
             ("tie b", "search", 2),
             ("low neg cost", "search", 1),
         ]
+        assert [(h.label, h.kind, h.hit_count) for h in hot] == exp
         assert hot[0].pinned is True and hot[0].estimated_savings_usd == Decimal("0.05")
         assert hot[-1].estimated_savings_usd == Decimal("0")
         top2 = (await store.get_metrics_snapshot(now=BASE_NOW, top_queries=2)).hot_queries
@@ -217,54 +205,113 @@ async def test_bug08_hot_queries_excludes_zero_hits_and_orders_deterministically
 
 
 async def test_tenant_scope_isolation_project_account_global_and_unknown(tmp_path: Path) -> None:
-    db_path = tmp_path / "tenants.db"
-    t_a1, t_b = _Tenant(), _Tenant()
+    db_path, t_a1, t_b, t_c = tmp_path / "tenants.db", _Tenant(), _Tenant(), _Tenant()
     t_a2, acct_a = _Tenant(acct=t_a1.acct, two_part=True), f"account:{t_a1.acct}"
+    a2_full = f"project:{t_a1.acct}:{t_a2.proj}"
     async with _open_store(db_path) as store:
         for e in (
-            t_a1.entry("exact", "k-a1", "tenant a1", hit_count=2),
-            t_a2.entry("exact", "k-a2", "tenant a2", hit_count=2),
-            t_a1.entry("exact", "k-acct", "acct a shared", scope=acct_a, hit_count=2),
-            t_b.entry("exact", "k-b", "tenant b", hit_count=2),
+            t_a1.entry("exact", "k-a1", "a1", hit_count=2),
+            t_a2.entry("exact", "k-a2", "a2", scope=a2_full, hit_count=2),
+            t_a1.entry("exact", "k-acct", "acct-a", scope=acct_a, hit_count=2),
+            t_b.entry("exact", "k-b", "b", hit_count=2),
+            t_c.entry("exact", "k-bad", "bad-sc", scope="custom:unknown", hit_count=2),
+            t_c.entry("exact", "k-ws", "ws-sc", scope="project:a b:c", hit_count=2),
         ):
             await store.put_exact(e)
         evs = [t_a1.ev(HT.EXACT, True), t_a2.ev(HT.SEMANTIC, True), t_b.ev(HT.MISS, False, up=50.0)]
         await store.record_events_batch(evs)
-        for scope, expected, exp_hot in (
-            (t_a1.scope, (1, 0, 1), ["tenant a1"]),
-            (t_a2.scope, (1, 0, 1), ["tenant a2"]),
-            (acct_a, (2, 0, 1), ["acct a shared"]),
-            (f"  {t_b.scope}  ", (0, 1, 1), ["tenant b"]),
-            ("custom:unknown", (0, 0, 0), []),
-            ("project:a b:c", (0, 0, 0), []),
-            (None, (2, 1, 4), ["acct a shared", "tenant a1", "tenant a2", "tenant b"]),
-        ):
+        bad = (
+            f"project:{t_b.acct}:{t_a1.proj}",
+            "custom:unknown",
+            "project:a b:c",
+            "project:a:b:c",
+        )
+        cases = [
+            (t_a1.scope, (1, 0, 2), ["a1", "acct-a"]),
+            (t_a2.scope, (1, 0, 1), ["a2"]),
+            (acct_a, (2, 0, 3), ["a1", "a2", "acct-a"]),
+            (f"  {t_b.scope}  ", (0, 1, 1), ["b"]),
+            (None, (2, 1, 6), ["a1", "a2", "acct-a", "b", "bad-sc", "ws-sc"]),
+            *((s, (0, 0, 0), []) for s in (*bad, "account:a:b")),
+        ]
+        for scope, expected, exp_hot in cases:
             snap = await store.get_metrics_snapshot(scope=scope, now=BASE_NOW)
             assert (snap.total_hits, snap.total_misses, snap.storage_entries) == expected
             assert sorted(h.label for h in snap.hot_queries) == exp_hot
 
 
+async def test_pre1970_floor_buckets_and_corrupt_rows_resilience(tmp_path: Path) -> None:
+    db_path, t = tmp_path / "corrupt.db", _Tenant()
+    p, a, ts = str(t.proj), str(t.acct), int(BASE_NOW.timestamp()) - 10
+    t70 = datetime(1970, 1, 1, 0, 0, 10, tzinfo=UTC)
+    async with _open_store(db_path) as store:
+        evs = (t.ev(HT.EXACT, True, at=PRE_1970), t.ev(HT.EXACT, True, at=t70))
+        assert await store.record_events_batch(e for e in evs) == 2
+        s70 = await store.get_metrics_snapshot(now=t70 + timedelta(seconds=50), window_seconds=3600)
+        assert [(b.bucket_start.year, b.bucket_start.hour) for b in s70.timeline] == [
+            (1969, 23),
+            (1970, 0),
+        ]
+        s69 = await store.get_metrics_snapshot(
+            now=PRE_1970 - timedelta(minutes=9), window_seconds=60
+        )
+        assert s69.timeline[0].bucket_start == datetime(1969, 12, 31, 23, 0, tzinfo=UTC)
+        await store.put_exact(t.entry("exact", "k-ok", category=VT.EVERGREEN, hit_count=3))
+        await store.put_exact(t.entry("exact", "k-neg", category=VT.REALTIME, hit_count=1))
+        q = "UPDATE exact_search_cache SET payload_bytes=-50, hit_count=-3 WHERE cache_key='k-neg'"
+        _sql(db_path, q)
+        ev1 = t.ev(HT.EXACT, True, cat=VT.EVERGREEN, ms=4.0, usd="0.003")
+        await store.record_events_batch([ev1, t.ev(HT.MISS, False, ms=6.0, up=200.0)])
+        cols = (
+            "project_id,account_id,operation,tier,hit,category,lookup_ms,"
+            "model_inference_ms,upstream_ms,estimated_savings_usd,observed_at"
+        )
+        ins = f"INSERT INTO cache_events ({cols}) VALUES ({','.join('?' * 11)})"
+        for row in (
+            (p, a, "search", "exact", 1, "dynamic", 9e999, 9e999, None, "1e309", ts),
+            (p, a, "search", "miss", 0, "dynamic", 9e999, 0.0, 9e999, "0", ts),
+            (p, a, "search", "miss", 1, "evergreen", 999.0, 0.0, None, "99.0", ts),
+        ):
+            _sql(db_path, ins, row)
+        snap = await store.get_metrics_snapshot(now=BASE_NOW)
+        cats = {c.category: c for c in snap.categories}
+        lats = (snap.avg_hit_latency_ms, snap.avg_miss_latency_ms, snap.avg_passthrough_ms)
+        assert lats == (4.0, 200.0, 5.0) and snap.estimated_savings_usd == Decimal("0.003")
+        assert cats[VT.EVERGREEN].hits == 1 and cats[VT.REALTIME].payload_bytes == 0
+        assert snap.head_hit_share == 1.0
+
+
+_INT_K = ("window_seconds", "bucket_seconds", "top_queries")
+_BAD_BOUNDS = [*({k: v} for k in _INT_K for v in (0, 2**63)), {"bucket_seconds": -5}]
+_INF_USD = _T.ev(HT.EXACT, True).model_copy(update={"estimated_savings_usd": Decimal("Infinity")})
+_BAD_INF = [
+    *([_T.ev(HT.EXACT, True, **{k: INF})] for k in ("ms", "inf")),
+    [_T.ev(HT.MISS, False, up=INF)],
+    [_INF_USD],
+]
+
+
 @pytest.mark.parametrize(
-    ("call", "exc_type", "pattern"),
+    ("kind", "args", "exc_type", "pattern"),
     [
-        (lambda s: s.get_metrics_snapshot(window_seconds=True), TypeError, "integer"),
-        (lambda s: s.get_metrics_snapshot(window_seconds=0), ValueError, ">= 1"),
-        (lambda s: s.get_metrics_snapshot(bucket_seconds=False), TypeError, "integer"),
-        (lambda s: s.get_metrics_snapshot(bucket_seconds=-5), ValueError, ">= 1"),
-        (lambda s: s.get_metrics_snapshot(top_queries=True), TypeError, "integer"),
-        (lambda s: s.get_metrics_snapshot(top_queries=0), ValueError, ">= 1"),
-        (lambda s: s.get_metrics_snapshot(scope=""), ValueError, "non-empty"),
-        (lambda s: s.get_metrics_snapshot(scope="   "), ValueError, "non-empty"),
-        (lambda s: s.get_metrics_snapshot(scope=123), TypeError, "string or None"),
-        (lambda s: s.get_metrics_snapshot(now=datetime(2026, 12, 10, 12, 0)), ValueError, "aware"),
-        (lambda s: s.record_events_batch("raw"), TypeError, "not str or bytes"),
-        (lambda s: s.record_events_batch(b"raw"), TypeError, "not str or bytes"),
-        (lambda s: s.record_events_batch(["not-an-event"]), TypeError, "CacheEventRecord"),
+        ("snap", [{k: True} for k in _INT_K], TypeError, "integer"),
+        ("snap", _BAD_BOUNDS, ValueError, "between 1"),
+        ("snap", [{"window_seconds": MAX_I, "now": PRE_1970}], ValueError, "64-bit"),
+        ("snap", [{"scope": ""}, {"scope": "   "}], ValueError, "non-empty"),
+        ("snap", [{"scope": 123}], TypeError, "string or None"),
+        ("snap", [{"now": "2026-12-10T12:00:00Z"}, {"now": 12345}], TypeError, "datetime"),
+        ("snap", [{"now": datetime(2026, 12, 10, 12, 0)}], ValueError, "aware"),
+        ("batch", [None, 0, False, 0.0, {}, memoryview(b""), "raw", b"raw"], TypeError, "iterable"),
+        ("batch", [["not-an-event"]], TypeError, "CacheEventRecord"),
+        ("batch", _BAD_INF, ValueError, "finite"),
+        ("batch", [[_T.ev(HT.MISS, True)], [_T.ev(HT.EXACT, False)]], ValueError, "contradicts"),
     ],
 )
 async def test_boundary_validation_rejects_invalid_inputs(
-    tmp_path: Path, call: Any, exc_type: type[Exception], pattern: str
+    tmp_path: Path, kind: str, args: list[Any], exc_type: type[Exception], pattern: str
 ) -> None:
     async with _open_store(tmp_path / "bounds.db") as store:
-        with pytest.raises(exc_type, match=pattern):
-            await call(store)
+        for arg in args:
+            fn = store.get_metrics_snapshot if kind == "snap" else store.record_events_batch
+            with pytest.raises(exc_type, match=pattern):
+                await (fn(**arg) if kind == "snap" else fn(arg))
