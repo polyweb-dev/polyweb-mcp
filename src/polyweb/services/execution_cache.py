@@ -159,15 +159,19 @@ async def _prepare_cache_dispatch(
     request: ct.SearchRequest | ct.FetchRequest,
     operation: ct.UsageOperation,
     context: ProjectContext,
-    cache_policy: EffectiveCachePolicy,
-) -> tuple[CacheService, str, legs.ExecutionPlan | None] | None:
+    cache_policy: EffectiveCachePolicy | None,
+) -> tuple[CacheService, str, legs.ExecutionPlan | None, EffectiveCachePolicy] | None:
     """Verify live usability before cache lookup; ``CacheMode.CACHED`` never falls through."""
     mode = request.cache_mode
+    if cache_policy is None:
+        if mode is not CacheMode.CACHED:
+            return None
+        cache_policy = EffectiveCachePolicy(cache_enabled=False)
     if mode is not CacheMode.CACHED:
         if cache is None:
             return None
         if mode is CacheMode.LIVE or not cache_policy.cache_enabled:
-            return cache, "", None
+            return cache, "", None, cache_policy
     plan_request, is_fanout = legs.normalize_plan_request(request)
     plan = await host.plan_execution(plan_request, operation, context, prefetch_all=is_fanout)
     provider_key = await legs.verify_pre_admission_usability(
@@ -175,7 +179,7 @@ async def _prepare_cache_dispatch(
     )
     if cache is None:
         raise _cache_only_miss_error(operation, cache_policy)
-    return cache, provider_key, plan
+    return cache, provider_key, plan, cache_policy
 
 
 async def run_cached_search(
@@ -185,7 +189,7 @@ async def run_cached_search(
     *,
     attribution: ExecutionAttribution,
     context: ProjectContext,
-    cache_policy: EffectiveCachePolicy,
+    cache_policy: EffectiveCachePolicy | None,
     upstream: SearchUpstream,
     now: datetime | None = None,
 ) -> ct.SearchResponse:
@@ -195,10 +199,10 @@ async def run_cached_search(
     )
     if prepared is None:
         return await upstream(None)
-    active_cache, provider_key, plan = prepared
+    active_cache, provider_key, plan, effective_policy = prepared
     return await active_cache.execute_search(
         request,
-        policy=cache_policy,
+        policy=effective_policy,
         account_id=host.account_id,
         attribution=attribution,
         provider_key=provider_key,
@@ -214,7 +218,7 @@ async def run_cached_fetch(
     *,
     attribution: ExecutionAttribution,
     context: ProjectContext,
-    cache_policy: EffectiveCachePolicy,
+    cache_policy: EffectiveCachePolicy | None,
     upstream: FetchUpstream,
     now: datetime | None = None,
 ) -> ct.FetchResponse:
@@ -226,10 +230,10 @@ async def run_cached_fetch(
     )
     if prepared is None:
         return await upstream(None)
-    active_cache, provider_key, plan = prepared
+    active_cache, provider_key, plan, effective_policy = prepared
     return await active_cache.execute_fetch(
         request,
-        policy=cache_policy,
+        policy=effective_policy,
         account_id=host.account_id,
         attribution=attribution,
         provider_key=provider_key,

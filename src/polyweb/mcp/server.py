@@ -70,6 +70,7 @@ from polyweb.mcp.auth import (
     tool_credential,
 )
 from polyweb.mcp.tool_errors import deadline_expired_error, tool_error, unavailable_error
+from polyweb.models.cache import EffectiveCachePolicy
 from polyweb.models.contracts import (
     FetchRequest,
     FetchResponse,
@@ -87,6 +88,7 @@ from polyweb.models.provider_limits import LimitDeniedError
 from polyweb.persistence.database_migrations import exit_if_database_reset_required
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services.api_keys import DEFAULT_USE_RECORDER
+from polyweb.services.cache_runtime import CacheOnlyMissError
 from polyweb.services.execution import (
     ExecutionError,
     ExecutionService,
@@ -433,6 +435,13 @@ async def _close_traces(state: _ServerState) -> None:
     await asyncio.to_thread(runtime.shutdown)
 
 
+async def _close_injected(state: _ServerState) -> None:
+    await _close_traces(state)
+    if (execution := state["execution"]) is not None:
+        state["execution"] = None
+        await execution.aclose()
+
+
 #: Trace closers of injected compositions, keyed by their server. An injected
 #: runtime lives as long as its owner's repository, so only the owner closes it.
 _INJECTED_TRACE_CLOSERS: weakref.WeakKeyDictionary[FastMCP, Callable[[], Awaitable[None]]] = (
@@ -527,6 +536,7 @@ async def _local_call(
     attribution: ExecutionAttribution,
     context: ProjectContext,
     deadline_ms: int | None,
+    cache_policy: EffectiveCachePolicy | None = None,
 ) -> SearchResponse | FetchResponse:
     """Run one call on the in-process execution authority."""
 
@@ -537,9 +547,14 @@ async def _local_call(
             attribution=attribution,
             context=context,
             deadline=deadline,
+            cache_policy=cache_policy,
         )
     return await execution.fetch(
-        cast(FetchRequest, request), attribution=attribution, context=context, deadline=deadline
+        cast(FetchRequest, request),
+        attribution=attribution,
+        context=context,
+        deadline=deadline,
+        cache_policy=cache_policy,
     )
 
 
@@ -554,6 +569,7 @@ async def _tool_body(
     operation: Literal["search", "fetch"],
     credential: SecretStr | None,
     deadline_ms: int | None = None,
+    cache_policy: EffectiveCachePolicy | None = None,
 ) -> dict[str, Any]:
     """Run one tool body around its root span over the shared execution path.
 
@@ -595,6 +611,8 @@ async def _tool_body(
                     deadline_ms=deadline_ms,
                 )
             else:
+                if state.get("limits") is not None:
+                    cast(ExecutionService, execution).start()
                 response = await _local_call(
                     cast(ExecutionService, execution),
                     request,
@@ -602,6 +620,7 @@ async def _tool_body(
                     attribution=attribution,
                     context=context,
                     deadline_ms=deadline_ms,
+                    cache_policy=cache_policy,
                 )
             _annotate_root(observability, request, response)
     except ExecutionForwardError as error:
@@ -611,7 +630,7 @@ async def _tool_body(
             type(error.__cause__).__name__ if error.__cause__ else None,
         )
         raise tool_error(error) from error
-    except (ExecutionError, LimitDeniedError, ProviderOperationError) as error:
+    except (ExecutionError, LimitDeniedError, ProviderOperationError, CacheOnlyMissError) as error:
         raise tool_error(error) from error
     return response.model_dump(mode="json")
 
@@ -632,7 +651,7 @@ def _register_tools(
         request: SearchRequest | FetchRequest,
         action: PermissionAction,
         ctx: Context | None,  # ty: ignore[missing-type-argument]
-    ) -> tuple[ExecutionAttribution, ProjectTracePolicy, ProjectContext]:
+    ) -> tuple[ExecutionAttribution, ProjectTracePolicy, ProjectContext, EffectiveCachePolicy]:
         """Take this call's verified key principal and resolve its scope before routing.
 
         Runs on every tool call, so a persistent session is rechecked each time:
@@ -653,7 +672,8 @@ def _register_tools(
             )
         except ExecutionScopeError as error:
             raise _execution_tool_error(error) from error
-        return execution_attribution(boundary.context), boundary.trace_policy, boundary.context
+        pc = boundary.context
+        return execution_attribution(pc), boundary.trace_policy, pc, boundary.cache_policy
 
     @server.tool()
     async def search(
@@ -664,7 +684,8 @@ def _register_tools(
         {"mode": "require" or "prefer", "providers": ["keenable"]}.
 
         Recency is provider-specific under providerOptions, e.g. {"tavily": {"time_range": "week"}}
-        or {"tinyfish": {"recency_minutes": 60}}. Unknown request fields are rejected.
+        or {"tinyfish": {"recency_minutes": 60}}. Set cache_mode to "auto" (default), "live", or
+        "cached". Unknown request fields are rejected.
         Example arguments: {"request": {"query": "weather"}}
         """
         deadline_ms = deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
@@ -672,7 +693,7 @@ def _register_tools(
             async with asyncio.timeout(
                 max(0.001, (deadline_ms - int(time.time() * 1000)) / 1000.0)
             ):
-                attribution, trace_policy, context = await _resolve_scope(
+                attribution, trace_policy, context, cache_policy = await _resolve_scope(
                     request, PermissionAction.SEARCH_EXECUTE, ctx
                 )
         except TimeoutError as error:
@@ -687,6 +708,7 @@ def _register_tools(
             operation="search",
             credential=tool_credential(ctx, stdio_key=stdio_key),
             deadline_ms=deadline_ms,
+            cache_policy=cache_policy,
         )
 
     @server.tool()
@@ -697,7 +719,8 @@ def _register_tools(
         """Fetch a URL. Select providers with routing:
         {"mode": "require" or "prefer", "providers": ["keenable"]}.
 
-        Provider-specific options belong under providerOptions. Unknown request fields are rejected.
+        Provider-specific options belong under providerOptions. Set cache_mode to "auto" (default),
+        "live", or "cached". Unknown request fields are rejected.
         Example arguments: {"request": {"url": "https://example.com"}}
         """
         deadline_ms = deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
@@ -705,7 +728,7 @@ def _register_tools(
             async with asyncio.timeout(
                 max(0.001, (deadline_ms - int(time.time() * 1000)) / 1000.0)
             ):
-                attribution, trace_policy, context = await _resolve_scope(
+                attribution, trace_policy, context, cache_policy = await _resolve_scope(
                     request, PermissionAction.FETCH_EXECUTE, ctx
                 )
         except TimeoutError as error:
@@ -720,6 +743,7 @@ def _register_tools(
             operation="fetch",
             credential=tool_credential(ctx, stdio_key=stdio_key),
             deadline_ms=deadline_ms,
+            cache_policy=cache_policy,
         )
 
     # FastMCP's argument model remains the validation authority. Only its
@@ -1007,7 +1031,7 @@ def create_server(
         stdio_key=stdio_token,
     )
     if not owns_client:
-        _INJECTED_TRACE_CLOSERS[server] = lambda: _close_traces(state)
+        _INJECTED_TRACE_CLOSERS[server] = lambda: _close_injected(state)
 
     return server
 

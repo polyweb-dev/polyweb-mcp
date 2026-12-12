@@ -14,6 +14,7 @@ distinct from an authority outage.
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 from uuid import UUID
@@ -236,9 +237,7 @@ class ExecutionForwarder:
                 retry_after_seconds=retry_after,
             )
         if response.status_code >= 500:
-            raise ExecutionForwardError(
-                "execution is temporarily unavailable", category="authority_unavailable"
-            )
+            _raise_server_refusal(response)
         if response.status_code >= 400:
             raise ExecutionForwardError(
                 "execution request was rejected", category="request_rejected"
@@ -262,6 +261,33 @@ def _retry_after_seconds(response: httpx.Response) -> int | None:
     except (TypeError, ValueError, OverflowError):
         return None
     return value if value >= 1 else None
+
+
+_CACHE_REASON_RE = re.compile(r"[a-z0-9_]+(?::[a-z0-9_]+)?")
+
+
+def _cache_only_miss_detail(response: httpx.Response) -> str | None:
+    """Reconstruct a caller-safe cache-only miss message from an allowlisted 504 envelope."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    if not isinstance(body, dict) or body.get("code") != "cache_only_miss":
+        return None
+    op, reason = body.get("operation"), body.get("bypass_reason")
+    ok = isinstance(reason, str) and len(reason) <= 64 and _CACHE_REASON_RE.fullmatch(reason)
+    if op in ("search", "fetch") and ok:
+        return f"Cache-only {op} miss (cached: {reason})"
+    return "Cache-only miss (cached)"
+
+
+def _raise_server_refusal(response: httpx.Response) -> None:
+    """Raise a safe category for 5xx responses, preserving cache-only 504 misses."""
+    if response.status_code == 504 and (detail := _cache_only_miss_detail(response)) is not None:
+        raise ExecutionForwardError(detail, category="cache_only_miss")
+    raise ExecutionForwardError(
+        "execution is temporarily unavailable", category="authority_unavailable"
+    )
 
 
 def _capacity_category(response: httpx.Response) -> tuple[str, str | None]:

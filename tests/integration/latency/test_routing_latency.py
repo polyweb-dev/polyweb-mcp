@@ -655,28 +655,17 @@ async def test_rest_search_latency(
             )
 
             async def _require_search() -> None:
-                response = await client.post(
-                    "/search",
-                    json=search_payload("require", ["exa"], project_id=pid),
-                    headers=headers,
-                )
-                response.raise_for_status()
+                body = search_payload("require", ["exa"], project_id=pid, nonce=uuid4().hex[:12])
+                (await client.post("/search", json=body, headers=headers)).raise_for_status()
 
             async def _auto_search() -> None:
-                response = await client.post(
-                    "/search",
-                    json=search_payload("auto", None, project_id=pid),
-                    headers=headers,
-                )
-                response.raise_for_status()
+                body = search_payload("auto", None, project_id=pid, nonce=uuid4().hex[:12])
+                (await client.post("/search", json=body, headers=headers)).raise_for_status()
 
             async def _fanout_search() -> None:
-                response = await client.post(
-                    "/search",
-                    json=search_payload("fanout", ["exa", "tavily"], fanout=True, project_id=pid),
-                    headers=headers,
-                )
-                response.raise_for_status()
+                n = uuid4().hex[:12]
+                body = search_payload("fanout", ["exa", "tavily"], True, pid, nonce=n)
+                (await client.post("/search", json=body, headers=headers)).raise_for_status()
 
             await _run_mix(
                 latency_rows,
@@ -782,18 +771,12 @@ async def test_rest_fetch_latency(
             )
 
             async def _require_fetch() -> None:
-                response = await client.post(
-                    "/fetch",
-                    headers=headers,
-                    json=fetch_payload("require", ["exa"], project_id=pid),
-                )
-                response.raise_for_status()
+                body = fetch_payload("require", ["exa"], project_id=pid, nonce=uuid4().hex[:12])
+                (await client.post("/fetch", headers=headers, json=body)).raise_for_status()
 
             async def _auto_fetch() -> None:
-                response = await client.post(
-                    "/fetch", headers=headers, json=fetch_payload("auto", None, project_id=pid)
-                )
-                response.raise_for_status()
+                body = fetch_payload("auto", None, project_id=pid, nonce=uuid4().hex[:12])
+                (await client.post("/fetch", headers=headers, json=body)).raise_for_status()
 
             for mode, providers, call in (
                 ("require", "exa", _require_fetch),
@@ -858,25 +841,16 @@ async def test_mcp_search_latency(
         commit = git_commit()
 
         async def _require_search() -> None:
-            await server.call_tool(
-                "search",
-                {"request": search_payload("require", ["exa"], project_id=pid)},
-            )
+            req = search_payload("require", ["exa"], project_id=pid, nonce=uuid4().hex[:12])
+            await server.call_tool("search", {"request": req})
 
         async def _auto_search() -> None:
-            await server.call_tool(
-                "search", {"request": search_payload("auto", None, project_id=pid)}
-            )
+            req = search_payload("auto", None, project_id=pid, nonce=uuid4().hex[:12])
+            await server.call_tool("search", {"request": req})
 
         async def _fanout_search() -> None:
-            await server.call_tool(
-                "search",
-                {
-                    "request": search_payload(
-                        "fanout", ["exa", "tavily"], fanout=True, project_id=pid
-                    )
-                },
-            )
+            req = search_payload("fanout", ["exa", "tavily"], True, pid, nonce=uuid4().hex[:12])
+            await server.call_tool("search", {"request": req})
 
         await _run_mix(
             latency_rows,
@@ -959,15 +933,12 @@ async def test_mcp_fetch_latency(
         commit = git_commit()
 
         async def _require_fetch() -> None:
-            await server.call_tool(
-                "fetch",
-                {"request": fetch_payload("require", ["exa"], project_id=pid)},
-            )
+            req = fetch_payload("require", ["exa"], project_id=pid, nonce=uuid4().hex[:12])
+            await server.call_tool("fetch", {"request": req})
 
         async def _auto_fetch() -> None:
-            await server.call_tool(
-                "fetch", {"request": fetch_payload("auto", None, project_id=pid)}
-            )
+            req = fetch_payload("auto", None, project_id=pid, nonce=uuid4().hex[:12])
+            await server.call_tool("fetch", {"request": req})
 
         await _run_mix(
             latency_rows,

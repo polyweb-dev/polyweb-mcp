@@ -232,11 +232,13 @@ async def test_injected_repository_mcp_runs_admission_like_rest(
                 )
                 body = {
                     "project_id": pid,
-                    "query": "admission probe",
+                    "query": "admission probe 1",
                     "routing": {"mode": "require", "providers": ["exa"]},
                 }
                 first = await client.post("/search", json=body, headers=headers)
-                second = await client.post("/search", json=body, headers=headers)
+                second = await client.post(
+                    "/search", json={**body, "query": "admission probe 2"}, headers=headers
+                )
         assert first.status_code == 200
         assert second.status_code == 429
         assert second.json()["detail"]["code"] == LOCAL_RATE_DENIAL_CODE
@@ -255,16 +257,17 @@ async def test_injected_repository_mcp_runs_admission_like_rest(
         request = {
             "request": {
                 "project_id": mcp_pid,
-                "query": "admission probe",
+                "query": "admission probe 1",
                 "routing": {"mode": "require", "providers": ["exa"]},
             }
         }
+        request_2 = {"request": {**request["request"], "query": "admission probe 2"}}
         before = set(asyncio.all_tasks())
         async with server._mcp_server.lifespan(server):
             allowed = await server.call_tool("search", request)
             assert isinstance(allowed, tuple)
             with pytest.raises(ToolError, match="local rate window"):
-                await server.call_tool("search", request)
+                await server.call_tool("search", request_2)
         assert mcp_adapter.search_calls == 1
         # The last session exit stopped the limit schedule task.
         assert set(asyncio.all_tasks()) == before
@@ -363,19 +366,18 @@ async def test_injected_last_exit_stop_cannot_wipe_a_session_entering_meanwhile(
     second_entered = False
     try:
         await first.__aenter__()
-        request = {"request": {"project_id": pid, "query": "race"}}
-        await server.call_tool("search", request)
+        await server.call_tool("search", {"request": {"project_id": pid, "query": "race-1"}})
         exiting = asyncio.create_task(first.__aexit__(None, None, None))
         await asyncio.wait_for(started.wait(), 5)
         assert not exiting.done()
         await second.__aenter__()
         second_entered = True
-        await server.call_tool("search", request)
+        await server.call_tool("search", {"request": {"project_id": pid, "query": "race-2"}})
         assert calls[0] is not calls[1]
         release.set()
         await asyncio.wait_for(exiting, 5)
         assert closed == [calls[0]]
-        await server.call_tool("search", request)
+        await server.call_tool("search", {"request": {"project_id": pid, "query": "race-3"}})
         assert calls[2] is calls[1]
         await second.__aexit__(None, None, None)
         second_entered = False

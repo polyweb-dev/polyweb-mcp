@@ -16,7 +16,7 @@ import hashlib
 from collections.abc import Callable, Coroutine, Sequence
 from contextlib import suppress
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol, cast, runtime_checkable
 from uuid import UUID
@@ -40,6 +40,7 @@ from polyweb.models.contracts import (
     QuotaSnapshot,
     RoutingConfigResponse,
     RoutingMode,
+    RoutingPreference,
     SearchRequest,
     SearchResponse,
     UsageOperation,
@@ -282,6 +283,7 @@ class _LegChain:
         operation: UsageOperation,
         context: ProjectContext,
         project_max_concurrency: int | None,
+        verified_blocked: dict[UUID, bool] | None = None,
     ) -> None:
         self._service = service
         self._candidates = list(candidates)
@@ -290,6 +292,7 @@ class _LegChain:
         self._operation = operation
         self._context = context
         self._project_max_concurrency = project_max_concurrency
+        self._verified_blocked: dict[UUID, bool] = verified_blocked or {}
         self._legs: list[_Leg] = []
         self._prefetch: asyncio.Task[_Leg | None] | None = None
         self.resolved = 0
@@ -327,7 +330,7 @@ class _LegChain:
                 leg.lease.release()
                 continue
             self.pinned_capable += 1
-            if await service._candidate_blocked(leg, candidate.health):
+            if await _is_blocked(self._verified_blocked, service, leg, candidate.health):
                 leg.lease.release()
                 continue
             self._legs.append(leg)
@@ -1013,6 +1016,14 @@ class ExecutionPlan:
     context: ProjectContext
     project_max_concurrency: int | None
     candidates: tuple[_Candidate, ...]
+    verified_blocked: dict[UUID, bool] = field(default_factory=dict)
+
+
+async def _is_blocked(
+    verified: dict[UUID, bool], resolver: _LegResolver, leg: _Leg, health: ProviderHealth | None
+) -> bool:
+    cached = verified.get(leg.binding_id)
+    return cached if cached is not None else await resolver._candidate_blocked(leg, health)
 
 
 @runtime_checkable
@@ -1115,12 +1126,56 @@ async def _check_candidate_usability(
     if leg is None:
         return False, None
     try:
-        usable = resolver.leg_allows(
-            leg, request, operation
-        ) and not await resolver.candidate_blocked(leg, candidate.health)
-        return True, (leg.provider if usable else None)
+        if not resolver.leg_allows(leg, request, operation):
+            return True, None
+        blocked = await resolver.candidate_blocked(leg, candidate.health)
+        plan.verified_blocked[candidate.binding.id] = blocked
+        return True, (None if blocked else leg.provider)
     finally:
         leg.lease.release()
+
+
+def _require_live_binding(
+    binding: StoredBinding | None, leg: _Leg, operation: CredentialOperation
+) -> None:
+    """Refuse a binding that changed revision, credential, or operations since planning."""
+    if (
+        binding is None
+        or operation not in binding.enabled_operations
+        or binding.version != leg.binding.version
+        or binding.credential_id != leg.credential.credential_id
+    ):
+        raise ExecutionBindingMissing("the binding is no longer enabled and usable")
+
+
+def _filter_pinned_binding(candidates: list[_Leg], binding_id: UUID) -> list[_Leg]:
+    filtered = [leg for leg in candidates if leg.binding.id == binding_id]
+    if not filtered:
+        raise ExecutionBindingMissing(_PINNED_BINDING_DETAIL)
+    return filtered
+
+
+def _filter_required_providers(candidates: list[_Leg], preference: RoutingPreference) -> list[_Leg]:
+    required = set(preference.providers)
+    filtered = [leg for leg in candidates if leg.provider in required]
+    if not filtered:
+        raise ExecutionBindingMissing(
+            "no required provider is eligible: " + ", ".join(sorted(required))
+            if preference.mode is RoutingMode.REQUIRE
+            else "no eligible provider is available for fanout"
+        )
+    return filtered
+
+
+def _no_eligible_provider(
+    preference: RoutingPreference, operation: UsageOperation
+) -> ExecutionBindingMissing:
+    """Build the planner refusal when no candidate leg survives the filters."""
+    return ExecutionBindingMissing(
+        "no required provider is eligible: " + ", ".join(sorted(preference.providers))
+        if preference.mode is RoutingMode.REQUIRE and preference.providers
+        else f"no eligible provider is available for {operation.value}"
+    )
 
 
 async def verify_pre_admission_usability(

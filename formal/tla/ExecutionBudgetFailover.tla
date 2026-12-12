@@ -74,11 +74,16 @@ VARIABLES
     reqBudgetHeld,    \* TRUE while _BudgetReservation holds REQ_COST (not yet refunded/settled)
     dispatchOpen,     \* TRUE while execution_dispatches row is in state = 'dispatched'
     reqLeg,           \* 1 = primary leg, 2 = failover leg (execution.py:1564-1592)
-    staleDispatchOk   \* TRUE if a request with stale fencing token ever recorded a dispatch
+    staleDispatchOk,  \* TRUE if a request with stale fencing token ever recorded a dispatch
+    bindingUsable,    \* TRUE while pool/OAuth/secret/binding usable (execution_cache.py)
+    cachePopulated,   \* TRUE when a warm L1/L3 cache entry exists for the request
+    staleCacheHit     \* TRUE if a cache hit ever succeeded while ~bindingUsable
+
+cacheVars == <<bindingUsable, cachePopulated, staleCacheHit>>
 
 vars == <<now, fenceToken, inflightSlots, poolSpent, nativeRemaining, nativeOverspend,
           admState, admExpiresAt, reqPhase, reqToken, reqHoldsSlot, reqBudgetHeld,
-          dispatchOpen, reqLeg, staleDispatchOk>>
+          dispatchOpen, reqLeg, staleDispatchOk, bindingUsable, cachePopulated, staleCacheHit>>
 
 Phases == {
     "idle",
@@ -87,10 +92,13 @@ Phases == {
     "budget_reserved", \* pool_budget.reserve_with_window committed (execution.py:2334)
     "fast_committed",  \* Writer thread committed pre_dispatch_sync; caller has not observed outcome yet
     "dispatched",      \* ExecutionAuthority.record_dispatch committed; vendor I/O in flight (execution.py:2343)
+    "cache_hit",       \* Returned warm L1/L3 cache hit pre-admission with zero capacity/budget use
     "done",            \* Succeeded and settled
     "failed",          \* Exhausted/denied/aborted cleanly
     "cancelled"        \* Cancelled after fast pre-dispatch commit and cleaned up via shielded release
 }
+
+TerminalPhases == {"cache_hit", "done", "failed", "cancelled"}
 
 TypeOK ==
     /\ now \in 0..MAX_TIME
@@ -108,6 +116,7 @@ TypeOK ==
     /\ dispatchOpen \in [Requests -> BOOLEAN]
     /\ reqLeg \in [Requests -> 1..2]
     /\ staleDispatchOk \in BOOLEAN
+    /\ bindingUsable \in BOOLEAN /\ cachePopulated \in BOOLEAN /\ staleCacheHit \in BOOLEAN
 
 Init ==
     /\ now = 0
@@ -125,6 +134,7 @@ Init ==
     /\ dispatchOpen = [r \in Requests |-> FALSE]
     /\ reqLeg = [r \in Requests |-> 1]
     /\ staleDispatchOk = FALSE
+    /\ bindingUsable = TRUE /\ cachePopulated \in BOOLEAN /\ staleCacheHit = FALSE
 
 \* Helper: active native reservations counted by _native_funds_denial
 \* REAL CODE (src/polyweb/persistence/limit_repository.py:2576-2584):
@@ -139,22 +149,42 @@ ActiveNativeReservedExcluding(self) ==
 SlotsHeldByRequests ==
     Cardinality({r \in Requests : reqHoldsSlot[r]})
 
-\* ---------------------------------------------------------------------------
-\* Actions
-\* ---------------------------------------------------------------------------
+\* --- Pre-Admission Cache & Usability Verification Actions (execution_cache.py) ---
+
+RevokeOrPauseBinding ==
+    /\ bindingUsable /\ bindingUsable' = FALSE
+    /\ UNCHANGED <<now, fenceToken, inflightSlots, poolSpent, nativeRemaining, nativeOverspend,
+                   admState, admExpiresAt, reqPhase, reqToken, reqHoldsSlot, reqBudgetHeld,
+                   dispatchOpen, reqLeg, staleDispatchOk, cachePopulated, staleCacheHit>>
+
+\* run_cached_search/fetch verifies live usability pre-admission; warm hit incurs zero capacity cost.
+CacheHitVerified(r) ==
+    /\ reqPhase[r] = "idle" /\ reqLeg[r] = 1 /\ cachePopulated /\ bindingUsable
+    /\ admState[r] = "none" /\ ~reqHoldsSlot[r] /\ ~reqBudgetHeld[r] /\ ~dispatchOpen[r]
+    /\ reqPhase' = [reqPhase EXCEPT ![r] = "cache_hit"]
+    /\ UNCHANGED <<now, fenceToken, inflightSlots, poolSpent, nativeRemaining, nativeOverspend,
+                   admState, admExpiresAt, reqToken, reqHoldsSlot, reqBudgetHeld, dispatchOpen,
+                   reqLeg, staleDispatchOk, cacheVars>>
+
+BindingCheckFailClosed(r) ==
+    /\ reqPhase[r] = "idle" /\ ~bindingUsable
+    /\ reqPhase' = [reqPhase EXCEPT ![r] = "failed"]
+    /\ UNCHANGED <<now, fenceToken, inflightSlots, poolSpent, nativeRemaining, nativeOverspend,
+                   admState, admExpiresAt, reqToken, reqHoldsSlot, reqBudgetHeld, dispatchOpen,
+                   reqLeg, staleDispatchOk, cacheVars>>
 
 \* Step 1: ExecutionAuthority.dispatch + _PoolQueue._next_grant
 \* (execution_authority.py:1515-1531, 862-882)
 \* Acquires fair-queue concurrency slot and caches current fencing token.
 AcquireGrant(r) ==
-    /\ reqPhase[r] = "idle"
+    /\ reqPhase[r] = "idle" /\ bindingUsable
     /\ inflightSlots < MAX_CONCURRENCY
     /\ inflightSlots' = inflightSlots + 1
     /\ reqHoldsSlot' = [reqHoldsSlot EXCEPT ![r] = TRUE]
     /\ reqToken' = [reqToken EXCEPT ![r] = fenceToken]
     /\ reqPhase' = [reqPhase EXCEPT ![r] = "granted"]
     /\ UNCHANGED <<now, fenceToken, poolSpent, nativeRemaining, nativeOverspend,
-                   admState, admExpiresAt, reqBudgetHeld, dispatchOpen, reqLeg, staleDispatchOk>>
+                   admState, admExpiresAt, reqBudgetHeld, dispatchOpen, reqLeg, staleDispatchOk, cacheVars>>
 
 \* Step 2a: _AttemptSeam._reserve_current -> LimitRepository.reserve_attempt (SUCCEEDS)
 \* (execution.py:2333, limit_repository.py:865-906, 2554-2587)
@@ -166,7 +196,7 @@ ReserveNativeOk(r) ==
     /\ admExpiresAt' = [admExpiresAt EXCEPT ![r] = now + LEASE_TICKS]
     /\ reqPhase' = [reqPhase EXCEPT ![r] = "native_reserved"]
     /\ UNCHANGED <<now, fenceToken, inflightSlots, poolSpent, nativeRemaining, nativeOverspend,
-                   reqToken, reqHoldsSlot, reqBudgetHeld, dispatchOpen, reqLeg, staleDispatchOk>>
+                   reqToken, reqHoldsSlot, reqBudgetHeld, dispatchOpen, reqLeg, staleDispatchOk, cacheVars>>
 
 \* Step 2b: _AttemptSeam._reserve_current -> _native_funds_denial DENIES
 \* Releases DispatchGrant slot via _dispatch_current finally (execution.py:2365-2368).
@@ -177,7 +207,7 @@ ReserveNativeDenied(r) ==
     /\ reqHoldsSlot' = [reqHoldsSlot EXCEPT ![r] = FALSE]
     /\ reqPhase' = [reqPhase EXCEPT ![r] = "failed"]
     /\ UNCHANGED <<now, fenceToken, poolSpent, nativeRemaining, nativeOverspend,
-                   admState, admExpiresAt, reqToken, reqBudgetHeld, dispatchOpen, reqLeg, staleDispatchOk>>
+                   admState, admExpiresAt, reqToken, reqBudgetHeld, dispatchOpen, reqLeg, staleDispatchOk, cacheVars>>
 
 \* Step 3a: _AttemptSeam._reserve_budget -> pool_budget.reserve_with_window (SUCCEEDS)
 \* (execution.py:2334, 2394-2450; pool_budget.py:97-143)
@@ -189,7 +219,7 @@ ReservePoolBudgetOk(r) ==
     /\ reqBudgetHeld' = [reqBudgetHeld EXCEPT ![r] = TRUE]
     /\ reqPhase' = [reqPhase EXCEPT ![r] = "budget_reserved"]
     /\ UNCHANGED <<now, fenceToken, inflightSlots, nativeRemaining, nativeOverspend,
-                   admState, admExpiresAt, reqToken, reqHoldsSlot, dispatchOpen, reqLeg, staleDispatchOk>>
+                   admState, admExpiresAt, reqToken, reqHoldsSlot, dispatchOpen, reqLeg, staleDispatchOk, cacheVars>>
 
 \* Step 3b: _AttemptSeam._reserve_budget -> pool_budget exhausted (DENIED)
 \* Raises LimitDeniedError(budget_exhausted); _dispatch_current except BaseException releases
@@ -207,7 +237,7 @@ ReservePoolBudgetDenied(r) ==
        ELSE /\ reqLeg' = reqLeg
             /\ reqPhase' = [reqPhase EXCEPT ![r] = "failed"]
     /\ UNCHANGED <<now, fenceToken, poolSpent, nativeRemaining, nativeOverspend,
-                   admExpiresAt, reqToken, reqBudgetHeld, dispatchOpen, staleDispatchOk>>
+                   admExpiresAt, reqToken, reqBudgetHeld, dispatchOpen, staleDispatchOk, cacheVars>>
 
 \* Step 4a: _AttemptSeam._record_dispatch -> ExecutionAuthorityRepository.record_dispatch (SUCCEEDS)
 \* (execution.py:2343, persistence/execution_authority.py:561-570)
@@ -218,8 +248,7 @@ RecordDispatchOk(r) ==
     /\ dispatchOpen' = [dispatchOpen EXCEPT ![r] = TRUE]
     /\ reqPhase' = [reqPhase EXCEPT ![r] = "dispatched"]
     /\ UNCHANGED <<now, fenceToken, inflightSlots, poolSpent, nativeRemaining, nativeOverspend,
-                   admState, admExpiresAt, reqToken, reqHoldsSlot, reqBudgetHeld,
-                   reqLeg, staleDispatchOk>>
+                   admState, admExpiresAt, reqToken, reqHoldsSlot, reqBudgetHeld, reqLeg, staleDispatchOk, cacheVars>>
 
 \* Step 4b: _AttemptSeam._record_dispatch -> FENCED (or deadline passed pre-send)
 \* (execution.py:2338-2368, 2500-2508)
@@ -236,7 +265,7 @@ RecordDispatchFencedOrExpired(r) ==
     /\ reqHoldsSlot' = [reqHoldsSlot EXCEPT ![r] = FALSE]
     /\ reqPhase' = [reqPhase EXCEPT ![r] = "failed"]
     /\ UNCHANGED <<now, fenceToken, nativeRemaining, nativeOverspend,
-                   admExpiresAt, reqToken, dispatchOpen, reqLeg, staleDispatchOk>>
+                   admExpiresAt, reqToken, dispatchOpen, reqLeg, staleDispatchOk, cacheVars>>
 
 \* Step 4c-1 (Fast Path, commit): writer thread commits fast_capacity.pre_dispatch_sync
 \* in ONE BEGIN IMMEDIATE transaction (persistence/fast_capacity.py:pre_dispatch_sync).
@@ -255,7 +284,7 @@ PreDispatchAtomicCommit(r) ==
     /\ dispatchOpen' = [dispatchOpen EXCEPT ![r] = TRUE]
     /\ reqPhase' = [reqPhase EXCEPT ![r] = "fast_committed"]
     /\ UNCHANGED <<now, fenceToken, inflightSlots, nativeRemaining, nativeOverspend,
-                   reqToken, reqHoldsSlot, reqLeg, staleDispatchOk>>
+                   reqToken, reqHoldsSlot, reqLeg, staleDispatchOk, cacheVars>>
 
 \* Step 4c-2 (Fast Path, observe): uncancelled caller observes committed PreDispatchOutcome
 \* and proceeds to invoke the provider adapter (services/execution_capacity.py:try_fast_dispatch).
@@ -264,7 +293,7 @@ PreDispatchAtomicObserveOk(r) ==
     /\ reqPhase' = [reqPhase EXCEPT ![r] = "dispatched"]
     /\ UNCHANGED <<now, fenceToken, inflightSlots, poolSpent, nativeRemaining, nativeOverspend,
                    admState, admExpiresAt, reqToken, reqHoldsSlot, reqBudgetHeld,
-                   dispatchOpen, reqLeg, staleDispatchOk>>
+                   dispatchOpen, reqLeg, staleDispatchOk, cacheVars>>
 
 \* Step 4c-3 (Fast Path, cancel between commit and observe): caller is cancelled while awaiting
 \* shielded write_tx; waits for commit, runs shielded seam.release + resolve_dispatch("failed"),
@@ -281,7 +310,7 @@ PreDispatchAtomicCancelled(r) ==
     /\ reqHoldsSlot' = [reqHoldsSlot EXCEPT ![r] = FALSE]
     /\ reqPhase' = [reqPhase EXCEPT ![r] = "cancelled"]
     /\ UNCHANGED <<now, fenceToken, nativeRemaining, nativeOverspend,
-                   admExpiresAt, reqToken, reqLeg, staleDispatchOk>>
+                   admExpiresAt, reqToken, reqLeg, staleDispatchOk, cacheVars>>
 
 \* Step 4d (Fast Path): fast_capacity.pre_dispatch_sync DENIED on pool budget exhaustion
 \* Raises LimitDeniedError inside BEGIN IMMEDIATE -> SQLite rolls back native admission
@@ -299,7 +328,7 @@ PreDispatchAtomicBudgetExhausted(r) ==
        ELSE /\ reqLeg' = reqLeg
             /\ reqPhase' = [reqPhase EXCEPT ![r] = "failed"]
     /\ UNCHANGED <<now, fenceToken, poolSpent, nativeRemaining, nativeOverspend,
-                   admState, admExpiresAt, reqToken, reqBudgetHeld, dispatchOpen, staleDispatchOk>>
+                   admState, admExpiresAt, reqToken, reqBudgetHeld, dispatchOpen, staleDispatchOk, cacheVars>>
 
 \* Step 4e (Fast Path): fast_capacity.pre_dispatch_sync FENCED or DEADLINE EXPIRED
 \* Raises PreDispatchRejection inside BEGIN IMMEDIATE -> SQLite rolls back native admission
@@ -311,7 +340,7 @@ PreDispatchAtomicFencedOrExpired(r) ==
     /\ reqHoldsSlot' = [reqHoldsSlot EXCEPT ![r] = FALSE]
     /\ reqPhase' = [reqPhase EXCEPT ![r] = "failed"]
     /\ UNCHANGED <<now, fenceToken, poolSpent, nativeRemaining, nativeOverspend,
-                   admState, admExpiresAt, reqToken, reqBudgetHeld, dispatchOpen, reqLeg, staleDispatchOk>>
+                   admState, admExpiresAt, reqToken, reqBudgetHeld, dispatchOpen, reqLeg, staleDispatchOk, cacheVars>>
 
 \* Step 5a: Vendor call SUCCEEDS -> LimitRepository.finalize + settle_pool_actual + grant.finish
 \* (monitoring.py:675-694, limit_repository.py:683-744, pool_budget.py:78-94)
@@ -331,7 +360,8 @@ VendorSuccess(r) ==
     /\ inflightSlots' = inflightSlots - 1
     /\ reqHoldsSlot' = [reqHoldsSlot EXCEPT ![r] = FALSE]
     /\ reqPhase' = [reqPhase EXCEPT ![r] = "done"]
-    /\ UNCHANGED <<now, fenceToken, poolSpent, admExpiresAt, reqToken, reqLeg, staleDispatchOk>>
+    /\ cachePopulated' = TRUE
+    /\ UNCHANGED <<now, fenceToken, poolSpent, admExpiresAt, reqToken, reqLeg, staleDispatchOk, bindingUsable, staleCacheHit>>
 
 \* Step 5b: Vendor call FAILS (ProviderOperationError) -> finalize failure + failover if leg 1
 \* (execution.py:1577-1591, execution_capacity.py:249-264; monitoring.py:696-707; limit_repository.py:746-794)
@@ -352,7 +382,7 @@ VendorFailAndFailover(r) ==
        ELSE /\ reqLeg' = reqLeg
             /\ reqPhase' = [reqPhase EXCEPT ![r] = "failed"]
     /\ UNCHANGED <<now, fenceToken, poolSpent, nativeRemaining, nativeOverspend,
-                   admExpiresAt, reqToken, staleDispatchOk>>
+                   admExpiresAt, reqToken, staleDispatchOk, cacheVars>>
 
 \* Environment Step: Authority takeover increments fencing_token
 \* (persistence/execution_authority.py:347)
@@ -361,7 +391,7 @@ AuthorityTakeover ==
     /\ fenceToken' = fenceToken + 1
     /\ UNCHANGED <<now, inflightSlots, poolSpent, nativeRemaining, nativeOverspend,
                    admState, admExpiresAt, reqPhase, reqToken, reqHoldsSlot, reqBudgetHeld,
-                   dispatchOpen, reqLeg, staleDispatchOk>>
+                   dispatchOpen, reqLeg, staleDispatchOk, cacheVars>>
 
 \* Environment Step: Clock advances by 1 tick
 TickClock ==
@@ -369,14 +399,17 @@ TickClock ==
     /\ now' = now + 1
     /\ UNCHANGED <<fenceToken, inflightSlots, poolSpent, nativeRemaining, nativeOverspend,
                    admState, admExpiresAt, reqPhase, reqToken, reqHoldsSlot, reqBudgetHeld,
-                   dispatchOpen, reqLeg, staleDispatchOk>>
+                   dispatchOpen, reqLeg, staleDispatchOk, cacheVars>>
 
 \* Stuttering terminal action so valid end states do not trigger TLC deadlock
 Done ==
-    /\ \A r \in Requests : reqPhase[r] \in {"done", "failed", "cancelled"}
+    /\ \A r \in Requests : reqPhase[r] \in TerminalPhases
     /\ UNCHANGED vars
 
 Next ==
+    \/ RevokeOrPauseBinding
+    \/ \E r \in Requests : CacheHitVerified(r)
+    \/ \E r \in Requests : BindingCheckFailClosed(r)
     \/ \E r \in Requests : AcquireGrant(r)
     \/ \E r \in Requests : ReserveNativeOk(r)
     \/ \E r \in Requests : ReserveNativeDenied(r)
@@ -410,7 +443,7 @@ PoolBudgetAtomicCap ==
 NoLeakedSlotOnTerminal ==
     /\ inflightSlots = SlotsHeldByRequests
     /\ inflightSlots <= MAX_CONCURRENCY
-    /\ \A r \in Requests : reqPhase[r] \in {"done", "failed", "cancelled"} => ~reqHoldsSlot[r]
+    /\ \A r \in Requests : reqPhase[r] \in TerminalPhases => ~reqHoldsSlot[r]
 
 \* INV-3 (HOLDS in real code): A fenced authority token can never record a dispatch.
 FencedAuthorityExclusion ==
@@ -418,7 +451,7 @@ FencedAuthorityExclusion ==
 
 \* INV-4 (HOLDS in real code): Pool budget spend never goes negative or leaks an unrefunded hold on failure.
 NoLeakedBudgetHold ==
-    \A r \in Requests : reqPhase[r] \in {"done", "failed", "cancelled"} => ~reqBudgetHeld[r]
+    \A r \in Requests : reqPhase[r] \in TerminalPhases => ~reqBudgetHeld[r]
 
 \* INV-5 (HOLDS in real code since the POLYWEBMCP-74 fix):
 \* Strict native funds balance must never be overspent by concurrent requests.
@@ -437,5 +470,15 @@ NoLeakedCapacityOnCancel ==
             /\ ~reqBudgetHeld[r]
             /\ admState[r] # "reserved"
             /\ ~dispatchOpen[r]
+
+\* INV-7: A warm cache hit never succeeds when the pool/binding is revoked.
+NoCacheHitOnInactiveOrRevoked == ~staleCacheHit
+
+\* INV-8: Pre-admission cache hits incur zero LimitRepository/pool_budget debits or slot holds.
+CacheHitZeroCapacityCost ==
+    /\ \A r \in Requests : reqPhase[r] = "cache_hit" =>
+        admState[r] = "none" /\ ~reqHoldsSlot[r] /\ ~reqBudgetHeld[r] /\ ~dispatchOpen[r] /\ reqLeg[r] = 1
+    /\ (\A r \in Requests : reqPhase[r] \in {"idle", "cache_hit"} /\ reqLeg[r] = 1) =>
+        poolSpent = 0 /\ nativeRemaining = NATIVE_CAP /\ inflightSlots = 0
 
 =============================================================================

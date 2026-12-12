@@ -79,6 +79,11 @@ _LIST_ITEM_KEYS = {
     "outcome",
     "result_count",
     "error",
+    "cache_hit_tier",
+    "cached_at",
+    "cache_age_seconds",
+    "cache_category",
+    "cache_savings_usd",
 }
 
 
@@ -322,6 +327,7 @@ def _assert_hierarchy(context: Any, root_name: str, *, expect_adapter_children: 
 
     root_children = [span for span in spans if span["parent_span_id"] == root["span_id"]]
     assert {span["name"] for span in root_children} == {
+        "polyweb.cache.lookup",
         "polyweb.backend",
         "polyweb.response",
     }, repr([(span["name"], span["parent_span_id"]) for span in root_children])
