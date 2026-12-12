@@ -120,6 +120,8 @@ async def test_overflow_coalescing_and_optional_sinks() -> None:
     async with CacheTelemetryBatcher(event_sink=sink, flush_interval_seconds=60.0) as ev_only:
         assert not ev_only.record_usage(_use(9)) and not ev_only.record_exact_touch("k9", T0)
         assert ev_only.record_event(_ev(9)) and ev_only.drop_stats.total == 0
+    async with CacheTelemetryBatcher(touch_sink=sink, flush_interval_seconds=60.0) as touch_only:
+        assert touch_only.record_exact_touch("k0", T0)
     assert not CacheTelemetryBatcher().record_event(_ev(9)) and len(sink.out["events"]) == 2
 
 

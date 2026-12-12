@@ -782,9 +782,9 @@ async def test_touch_batch_and_telemetry_batcher_real_sqlite_integration(tmp_pat
         assert isinstance(repo, ct.UsageBatchSink)
         attr = await seed_execution_project(repo)
         fx.proj, fx.proj_scope = attr.project_id, f"project:{fx.acct}:{attr.project_id}"
-        for key, ttl in (("ex-live", 300), ("ex-exp", 10)):
-            await store.put_exact(fx.exact(key, ttl_seconds=ttl))
-            await store.put_document(fx.doc(key.replace("ex", "doc"), ttl_seconds=ttl))
+        for suffix, ttl in (("live", 300), ("exp", 10)):
+            await store.put_exact(fx.exact(f"ex-{suffix}", ttl_seconds=ttl))
+            await store.put_document(fx.doc(f"doc-{suffix}", ttl_seconds=ttl))
 
         naive, k, t0 = datetime(2026, 12, 10, 12, 1, 0), "ex-live", BASE_NOW
         with closing(sqlite3.connect(db_path, isolation_level=None)) as ext:
@@ -793,7 +793,7 @@ async def test_touch_batch_and_telemetry_batcher_real_sqlite_integration(tmp_pat
                 assert (
                     await store.touch_exact_batch({}) == 0 == await store.touch_document_batch({})
                 )
-                for bad in ("x", {1: (1, t0)}, {k: (1,)}, {k: (True, t0)}, {k: (1, "x")}):
+                for bad in ("x", {1: (1, t0)}, {k: "x"}, {k: (1,)}, {k: (True, t0)}, {k: (1, "x")}):
                     with pytest.raises(TypeError):
                         await store.touch_exact_batch(bad)
                 for bad in ({" ": (1, t0)}, {k: (0, t0)}, {k: (1 << 63, t0)}, {k: (1, naive)}):
