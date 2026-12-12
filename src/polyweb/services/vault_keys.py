@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 import httpx
@@ -402,8 +404,9 @@ class VaultOAuthService(CredentialOAuthService):
         owner_id: UUID,
         *,
         http_client: httpx.AsyncClient | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
-        super().__init__(repository, secret_store, http_client=http_client)
+        super().__init__(repository, secret_store, http_client=http_client, clock=clock)
         self._owner_id = owner_id
 
     async def poll(

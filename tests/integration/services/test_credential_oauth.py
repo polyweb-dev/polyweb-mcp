@@ -108,8 +108,11 @@ class _World:
             self.boot.repository, self.store, http_client=self.http, clock=lambda: self.clock[0]
         )
 
-    def credentials(self) -> CredentialService:
-        return CredentialService(self.boot.repository, self.store)
+    def credentials(self, *, with_http: bool = False) -> CredentialService:
+        client = self.http if with_http else None
+        return CredentialService(
+            self.boot.repository, self.store, http_client=client, clock=lambda: self.clock[0]
+        )
 
     def vault_oauth(self) -> VaultOAuthService:
         service = VaultOAuthService(
@@ -248,7 +251,7 @@ async def _live_oauth_slots(world: _World, credential_id: UUID) -> dict[str, str
 async def _vault_grant(world: _World, credential_id: UUID) -> CredentialOAuthGrantRow:
     async with world.repository.session() as session:
         grant = await session.get(CredentialOAuthGrantRow, str(credential_id))
-        assert grant is not None
+        assert isinstance(grant, CredentialOAuthGrantRow)
         return grant
 
 
@@ -761,3 +764,76 @@ async def test_oauth_audit_lands_in_the_credential_owner_scope(world: _World) ->
     for row in system_rows:
         if row["target_id"] == str(private.id):
             assert str(row["actor_id"]) == str(world.initiator.id)
+
+
+async def _vault_oauth_key(world: _World, label: str) -> VaultKeyDetails:
+    """Create a connected balance-only Parallel OAuth vault key that sits in no pool."""
+
+    key = await VaultKeyService(world.repository, world.store).create(
+        world.initiator,
+        VaultKeyCreate(provider_type="parallel", label=label, auth_mode=CredentialAuthMode.OAUTH),
+    )
+    await _connect(world, world.initiator, _SYSTEM, key.id)
+    return key
+
+
+async def _polled_tokens(world: _World, credential_id: UUID) -> list[tuple[str, int | None]]:
+    """Resolve one key the way the balance poll does and return its token material."""
+
+    materials = await world.credentials(with_http=True).system_materials(
+        "parallel", credential_id=credential_id
+    )
+    return [(item.secret.get_secret_value(), item.token_generation) for item in materials]
+
+
+@pytest.mark.asyncio
+async def test_balance_poll_refreshes_a_near_expiry_token_and_persists_it(world: _World) -> None:
+    """TASK-000069 AC #1, #3: the balance poll refreshes a token inside the skew and stores it."""
+
+    key = await _vault_oauth_key(world, "parallel-refresh-ac1")
+    initial_token = world.vendor.access_tokens[-1]
+    # The fake vendor issues 3600 s tokens; 50 s are left, inside the 60 s refresh skew.
+    world.clock[0] = world.clock[0] + timedelta(seconds=3550)
+
+    polled = await _polled_tokens(world, key.id)
+
+    assert world.vendor.token_calls.count("refresh") == 1
+    new_token = world.vendor.access_tokens[-1]
+    assert new_token != initial_token
+    assert polled == [(new_token, (await _vault_grant(world, key.id)).token_generation)]
+    slots = await _live_oauth_slots(world, key.id)
+    assert new_token in slots.values()
+    assert initial_token not in slots.values()
+    status = await world.vault_oauth().status(world.initiator, _SYSTEM, key.id)
+    assert status.status is OAuthGrantStatus.CONNECTED
+
+
+@pytest.mark.asyncio
+async def test_balance_poll_keeps_a_fresh_token_without_refreshing(world: _World) -> None:
+    """A token outside the refresh skew is used as is; no vendor refresh call is made."""
+
+    key = await _vault_oauth_key(world, "parallel-refresh-fresh")
+    token = world.vendor.access_tokens[-1]
+
+    polled = await _polled_tokens(world, key.id)
+
+    assert [value for value, _ in polled] == [token]
+    assert "refresh" not in world.vendor.token_calls
+
+
+@pytest.mark.asyncio
+async def test_failed_refresh_marks_credential_with_visible_status(world: _World) -> None:
+    """TASK-000069 AC #2: a rejected refresh skips the key and marks it refresh_failed."""
+
+    key = await _vault_oauth_key(world, "parallel-refresh-ac2")
+    world.clock[0] = world.clock[0] + timedelta(hours=2)
+    world.vendor.reject_refreshes = 1
+
+    assert await _polled_tokens(world, key.id) == []
+
+    status = await world.vault_oauth().status(world.initiator, _SYSTEM, key.id)
+    assert status.status is OAuthGrantStatus.REFRESH_FAILED
+    assert status.last_error_code == "invalid_grant"
+    # A later poll does not retry a failed grant; the owner must reconnect.
+    assert await _polled_tokens(world, key.id) == []
+    assert world.vendor.token_calls.count("refresh") == 1

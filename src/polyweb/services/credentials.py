@@ -29,12 +29,14 @@ performs the live actor permission check.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Final, TypeVar
 from uuid import UUID
 
+import httpx
 from pydantic import SecretStr
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -83,9 +85,12 @@ from polyweb.services.authorization import (
     project_query,
     system_query,
 )
+from polyweb.services.parallel_oauth import REFRESH_SKEW_SECONDS
 from polyweb.services.projects import ProjectsRolloutGate
 
 _T = TypeVar("_T")
+
+logger = logging.getLogger(__name__)
 
 #: Audit actions of credential and grant lifecycle events.
 CREDENTIAL_CREATED: Final[str] = "credential.created"
@@ -214,6 +219,8 @@ class CredentialService:
         account_id: UUID = DEFAULT_INSTALLATION_ACCOUNT_ID,
         rollout_state: ProjectRolloutState = ProjectRolloutState.PROJECTS_PREVIEW,
         max_write_attempts: int = 5,
+        http_client: httpx.AsyncClient | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._repository = repository
         self._secret_store = secret_store
@@ -221,6 +228,8 @@ class CredentialService:
         self._rollout = ProjectsRolloutGate(rollout_state)
         self._authorization = ScopedAuthorizationService(repository, account_id=account_id)
         self._max_write_attempts = max(1, max_write_attempts)
+        self._http_client = http_client
+        self._clock = clock or (lambda: datetime.now(UTC))
 
     def require_rollout_management(self) -> None:
         """Enforce the configured projects rollout gate for execution resolution."""
@@ -515,6 +524,7 @@ class CredentialService:
 
         self._rollout.require_management()
         resolved: list[ResolvedCredential] = []
+        refresh_due: list[tuple[CredentialInstanceRead, UUID]] = []
         try:
             async with self._repository.session() as session:
                 await begin_read_snapshot(session)
@@ -526,9 +536,22 @@ class CredentialService:
                     credential = entry.credential
                     if credential_id is not None and credential.id != credential_id:
                         continue
+                    if await self._oauth_refresh_due(session, credential):
+                        refresh_due.append((credential, entry.owner_user_id))
+                        continue
                     resolved_item = await self.load_credential_material(session, credential)
                     if resolved_item is not None:
                         resolved.append(resolved_item)
+            # A refresh writes in its own transactions, so it runs only after the
+            # read snapshot above is closed and never nests a second connection.
+            for credential, owner_id in refresh_due:
+                if not await self._refresh_vault_oauth(credential, owner_id):
+                    continue
+                async with self._repository.session() as session:
+                    await begin_read_snapshot(session)
+                    resolved_item = await self.load_credential_material(session, credential)
+                if resolved_item is not None:
+                    resolved.append(resolved_item)
         except OperationalError as error:
             raise CredentialStorageUnavailable("the credential store is unavailable") from error
         return resolved
@@ -577,12 +600,60 @@ class CredentialService:
         )
         if grant is None or grant.status is not OAuthGrantStatus.CONNECTED:
             return None
-        if grant.access_expires_at is not None and grant.access_expires_at <= datetime.now(UTC):
+        if grant.access_expires_at is not None and grant.access_expires_at <= self._clock():
             return None
         token = await self._secret_store.get_in_session(
             session, oauth_secret_slot(credential.id, "access", grant.token_generation)
         )
         return None if token is None else (token, grant.token_generation)
+
+    async def _oauth_refresh_due(
+        self, session: AsyncSession, credential: CredentialInstanceRead
+    ) -> bool:
+        """Return whether a connected OAuth grant's access token is within the refresh skew."""
+
+        if credential.auth_mode != CredentialAuthMode.OAUTH.value:
+            return False
+        grant = await CredentialOAuthGrantRepository(session).get(
+            credential_id=credential.id,
+            owner_scope=credential.owner_scope,
+            owner_project_id=credential.owner_project_id,
+        )
+        if grant is None or grant.status is not OAuthGrantStatus.CONNECTED:
+            return False
+        skew = timedelta(seconds=REFRESH_SKEW_SECONDS)
+        return grant.access_expires_at is not None and grant.access_expires_at <= (
+            self._clock() + skew
+        )
+
+    async def _refresh_vault_oauth(
+        self, credential: CredentialInstanceRead, owner_id: UUID
+    ) -> bool:
+        """Refresh one vault OAuth grant outside any read session; return whether it succeeded.
+
+        The vault service finds the key through its owner, as the device flow
+        does. ``refresh`` owns its write transactions and marks the grant
+        ``refresh_failed`` with the vendor error code when the vendor rejects the
+        refresh token, so the failure stays visible on the key.
+        """
+
+        # Local import: vault_keys imports this module.
+        from polyweb.services.credential_oauth import OAuthTarget
+        from polyweb.services.vault_keys import VaultOAuthService
+
+        service = VaultOAuthService(
+            self._repository,
+            self._secret_store,
+            owner_id,
+            http_client=self._http_client,
+            clock=self._clock,
+        )
+        try:
+            status = await service.refresh(OAuthTarget(), credential.id)
+        except Exception:
+            logger.warning("OAuth token refresh failed for credential %s", credential.id)
+            return False
+        return status.status is OAuthGrantStatus.CONNECTED
 
     # ------------------------------------------------------------------
     # Shared helpers
