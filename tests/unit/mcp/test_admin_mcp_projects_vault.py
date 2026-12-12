@@ -19,6 +19,8 @@ from polyweb.mcp.admin_policy import (
     register_admin_tool,
 )
 from polyweb.mcp.admin_server import AdminMcpConfig, create_admin_server
+from polyweb.mcp.admin_tools_projects import register_project_tools
+from polyweb.mcp.admin_tools_vault import register_vault_tools
 
 _URL, _TS = "http://127.0.0.1:8001", "2026-01-01T00:00:00Z"
 _JWT, _RAW = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig", "fs_live_issuedsecret_" + "a" * 32
@@ -92,7 +94,9 @@ async def _check_extra_safety():
 
 
 async def test_registration_policy_schemas_and_annotations():
-    s_all = create_admin_server(AdminMcpConfig(policy=AdminMcpPolicy(allow_secret_writes=True)))
+    regs = (register_project_tools, register_vault_tools)
+    p_sw = AdminMcpPolicy(allow_secret_writes=True)
+    s_all = create_admin_server(AdminMcpConfig(policy=p_sw, tool_registrars=regs))
     tools = {t.name: t for t in await s_all.list_tools()}
     mgr = {t.name: t for t in s_all._tool_manager.list_tools()}
     assert len(_SPEC) == 40 and set(tools) == _CORE | {n for n, _, _ in _SPEC}
@@ -123,7 +127,9 @@ async def test_registration_policy_schemas_and_annotations():
     ps = ({}, {"allow_destructive": False, "allow_secret_writes": True})
     ps = (*ps, {"read_only": True, "allow_secret_writes": True}, {"toolsets": tset})
     for kw, want in zip(ps, (set(tools) - sw, nd_w, ro_w, ts_w), strict=True):
-        s_pol = create_admin_server(AdminMcpConfig(policy=AdminMcpPolicy(**kw)))
+        s_pol = create_admin_server(
+            AdminMcpConfig(policy=AdminMcpPolicy(**kw), tool_registrars=regs)
+        )
         assert {t.name for t in await s_pol.list_tools()} == want
     await _check_extra_safety()
 

@@ -15,6 +15,7 @@ from polyweb.configuration.version import current_package_version
 from polyweb.infrastructure import client_credentials as creds
 from polyweb.mcp import admin_auth as auth
 from polyweb.mcp import admin_policy as pol
+from polyweb.mcp.admin_tools_ops import register_ops_tools
 from polyweb.mcp.admin_tools_projects import register_project_tools
 from polyweb.mcp.admin_tools_vault import register_vault_tools
 from polyweb.services.admin_client import AdminApiClient
@@ -24,7 +25,11 @@ type ToolRegistrar = Callable[[FastMCP, auth.AdminMcpRuntime, pol.AdminMcpPolicy
 type _ReadFn = Callable[[AdminApiClient], Awaitable[Any]]
 type _Cli = tuple[int | None, AdminMcpConfig]
 _EP = "POLYWEB_ADMIN_MCP_"
-DEFAULT_TOOL_REGISTRARS: tuple[ToolRegistrar, ...] = (register_project_tools, register_vault_tools)
+DEFAULT_TOOL_REGISTRARS: tuple[ToolRegistrar, ...] = (
+    register_project_tools,
+    register_vault_tools,
+    register_ops_tools,
+)
 register_admin_tool = pol.register_admin_tool
 
 
