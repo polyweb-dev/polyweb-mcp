@@ -58,12 +58,15 @@ async def test_admin_cli_vault_pools_routing_e2e(tmp_path, auth_secret, monkeypa
             assert await ss.get(_slot(UUID(kid), 1)) == s1
             assert [k["id"] for k in await go("vault keys list")] == [kid]
             ku = f"vault keys update {kid}"
+            assert (await go(f"{ku} --capacity-limit 5", check=False))[0] == _io.ExitCode.USAGE
             vk = await go(f"{ku} --label e2 --no-overcommit --contention-mode ratio")
             assert (vk["label"], vk["overcommit"], vk["contention_mode"]) == ("e2", False, "ratio")
             assert vk["capacity"]["limit"] == 10
+            vk = await go(f"{ku} --capacity-limit unlimited --capacity-window 30")
+            assert vk["capacity"] == {"window_seconds": 30}
             assert not (await go(f"{ku} --clear-capacity")).get("capacity")
             rot0 = f"vault keys rotate {kid} --expected-generation 1 --secret-stdin"
-            rc, _, err = await go(rot0, f"{s2}\n", False)
+            rc, _, err = await go(rot0, "", False)
             assert rc == _io.ExitCode.USAGE and json.loads(err)["code"] == "confirmation_required"
             monkeypatch.setenv("EXA_ROT_SEC", s2)
             rot1 = f"vault keys rotate {kid} --expected-generation 1 --secret-env EXA_ROT_SEC -y"
@@ -78,8 +81,12 @@ async def test_admin_cli_vault_pools_routing_e2e(tmp_path, auth_secret, monkeypa
             lid = (await go(pc))["id"]
             pl_ls, pl_g = await go(f"pools list {kid}"), await go(f"pools get {lid}")
             assert ([p["id"] for p in pl_ls], pl_g["budget"]["period"]) == ([lid], "week")
-            pl = await go(f"pools update {lid} --label p2")
+            assert (await go(f"pools update {lid} --rate-limit 5", check=False))[0] == 2
+            pl = await go(f"pools update {lid} --label p2 --rate-limit 20 --rate-window 30")
             assert (pl["label"], pl["budget"]["limit"]) == ("p2", 12.5)
+            assert pl["rate"] == {"limit": 20, "window_seconds": 30}
+            pl = await go(f"pools update {lid} --rate-limit unlimited --rate-window 45")
+            assert pl["rate"] == {"window_seconds": 45}
             assert not (await go(f"pools update {lid} --clear-budget")).get("budget")
             assert (await go(f"pools assign {lid} --project {p1}"))["project_id"] == p1
             assert not (await go(f"pools unassign {lid} -y")).get("project_id")

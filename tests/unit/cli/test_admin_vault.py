@@ -35,8 +35,10 @@ async def test_admin_vault_pools_and_bindings_cli(tmp_path, monkeypatch, capsys)
     ost_c = dict(credential_id=kid, status="connected", scopes="search", connected_at=_NOW)
     vps = [dict(id=pid, name="Alpha", available_providers=["exa"])]
     vps.append(dict(id=str(uuid4()), name="Beta", available_providers=[]))
+    ol_read = {"a": None, "b": {"rate_limit": None, "rate_window_seconds": 30}, "fetch": 5}
+    ol_read["search"] = {"rate_limit": 10, "rate_window_seconds": 60}
     pool = dict(id=lid, credential_id=kid, project_id=pid, provider_type="exa", label="p1", rate=rt)
-    pool |= dict(budget=bdg, budget_used_usd=1.25, operations=op, operation_limits={"search": 5})
+    pool |= dict(budget=bdg, budget_used_usd=1.25, operations=op, operation_limits=ol_read)
     pp = dict(pool_id=lid, label="p1", provider_type="exa", key_label="k1", owner={"user_id": uid})
     pp |= dict(rate={"limit": None, "window_seconds": 60}, budget=None, budget_used=0)
     pp |= dict(operations=op, operation_limits=None, overcommit=True)
@@ -95,29 +97,37 @@ async def test_admin_vault_pools_and_bindings_cli(tmp_path, monkeypatch, capsys)
 
     kc, pc = "vault keys create --provider exa --label k", f"pools create {kid} --label p"
     rs, ku, pu = f"bindings routing-set {pid}", f"vault keys update {kid}", f"pools update {lid}"
-    rk = f"vault keys rotate {kid} --expected-generation"
+    rk, rss = f"vault keys rotate {kid} --expected-generation", f"{rs} search --strategy"
     for bad in (f"{kc} --secret r1", f"{rk} 1 --api-key r2"):
         rc, out, err = await go(bad)
         assert rc == _io.ExitCode.USAGE and "r1" not in out + err and "r2" not in out + err
+    rc, _, err = await go("vault keys create --provider BAD! --label k --json")
+    assert rc == _io.ExitCode.USAGE and "provider_type" in err
     monkeypatch.setenv("EXA_SEC", s2)
-    rss = f"{rs} search --strategy"
     errs = f"{kc} --secret-stdin --secret-env EXA_SEC|{kc} --secret-env NO|{kc} --secret-env ' '"
     errs += f"|{kc}|{kc} --auth-mode oauth --secret-stdin|{kc} --auth-mode keyless"
-    errs += f" --secret-env EXA_SEC|vault keys update ../bad --label x|{ku}|{rk} 0 -y"
-    errs += f"|{ku} --clear-capacity --capacity-limit 5|{ku} --overcommit --no-overcommit"
-    errs += f"|{pc} --budget-period day|{pc} --budget-json '{{}}' --budget-limit 5|{pu}"
+    errs += f" --secret-env EXA_SEC|{kc} --capacity-window 30|{kc} --capacity-limit -1"
+    errs += f"|{kc} --capacity-limit abc|{kc} --capacity-limit 10 --capacity-window 0"
+    errs += f"|vault keys update ../bad --label x|{ku}|{rk} 0 -y|{ku} --capacity-window 45"
+    errs += f"|{ku} --capacity-limit 10|{ku} --clear-capacity --capacity-limit 5"
+    errs += f"|{ku} --overcommit --no-overcommit|{pc} --rate-window 60|{pc} --rate-limit -1"
+    errs += f"|{pc} --rate-limit 5 --rate-window 0|{pc} --budget-period day|{pu} --rate-limit 20"
+    errs += f"|{pu} --rate-window 60|{pc} --budget-json '{{}}' --budget-limit 5|{pu}"
     errs += f"|{pc} --budget-json '[1]'|{pc} --project bad-uuid"
+    errs += f"|pools copy {lid} --project {pid} --label ''"
     errs += f"|{pu} --clear-budget --budget-limit 5|{rs} crawl --strategy free_first"
     errs += f"|{pu} --clear-operation-limits --operation-limits-json '{{}}'"
     errs += f"|{rss} free_first --order exa|{rss} custom --order ''|{rss} custom --order a,,b"
     errs += f"|{rss} custom --order a,a|{rss} custom --order ../x"
     for cmd in errs.split("|"):
         assert (await go(cmd))[0] == _io.ExitCode.USAGE
-    gs = f"vault keys rotate {kid} --expected-generation 1 --secret-stdin|vault keys delete {kid}"
-    gs += f"|vault oauth disconnect {kid}|pools delete {lid}|pools unassign {lid}"
+    gs = f"{rk} 1 --secret-stdin|vault keys delete {kid}|vault oauth disconnect {kid}"
+    gs += f"|pools delete {lid}|pools unassign {lid}"
     for g in gs.split("|"):
-        rc, _, err = await go(f"{g} --json", f"{s3}\n")
+        rc, _, err = await go(f"{g} --json")
         assert rc == _io.ExitCode.USAGE and json.loads(err)["code"] == "confirmation_required"
+        assert s3 not in err
+    assert seen == []
     em = f"vault keys list=no vault keys|vault projects=no vault projects|pools list {kid}=no pools"
     em += f"|bindings pools {pid}=no project pools|bindings providers {pid}=no providers"
     em += f"|bindings list {pid}=no bindings|bindings credentials {pid}=no credentials"
@@ -133,50 +143,57 @@ async def test_admin_vault_pools_and_bindings_cli(tmp_path, monkeypatch, capsys)
     rc, out, err = await go(f"{kc} --secret-env EXA_SEC --json")
     assert rc == 0 and seen[-1][3]["secret"] == s2 and s2 not in out + err
     for mode, prov in (("oauth", "parallel"), ("keyless", "duckduckgo")):
-        rc, _, _ = await go(
-            f"vault keys create --provider {prov} --label {mode} --auth-mode {mode}"
-        )
-        assert rc == 0 and seen[-1][3]["auth_mode"] == mode and seen[-1][3]["secret"] is None
-    rot = f"vault keys rotate {kid} --expected-generation 1 --secret-stdin -y --output text"
-    rc, out, err = await go(rot, f"{s3}\n")
+        c = f"vault keys create --provider {prov} --label {mode} --auth-mode {mode}"
+        assert (await go(c))[0] == 0 and seen[-1][3]["auth_mode"] == mode
+        assert seen[-1][3]["secret"] is None
+    rc, out, err = await go(f"{rk} 1 --secret-stdin -y --output text", f"{s3}\n")
     assert rc == 0 and "gen=2" in out and s3 not in out + err
     assert seen[-1][3] == {"expected_generation": 1, "secret": s3}
     c1 = f"{pc} --project {pid} --rate-limit 5 --rate-window 60 --budget-limit 10.50"
     c1 += " --budget-period week --operation search --operation-limits-json '{\"search\":5}'"
     rc, out, _ = await go(f"{c1} --output text")
-    assert rc == 0 and "created pool" in out
-    assert seen[-1][3]["budget"] == {"limit": 10.5, "period": "week"}
+    w_c1 = dict(label="p", project_id=pid, rate={"limit": 5, "window_seconds": 60})
+    w_c1 |= dict(budget={"limit": 10.5, "period": "week"}, operations=["search"])
+    w_c1["operation_limits"] = {"search": 5}
+    assert rc == 0 and "created pool" in out and seen[-1][3] == w_c1
     (bf := tmp_path / "b.json").write_text('{"limit": 20, "period": "day"}', encoding="utf-8")
     assert (await go(["pools", "create", kid, "--label", "p2", "--budget-json", f"@{bf}"]))[0] == 0
     assert seen[-1][3]["budget"] == {"limit": 20.0, "period": "day"}
     w3 = {"capacity": {"limit": None, "window_seconds": 45}, "overcommit": True}
     w3["contention_mode"] = "ratio"
+    u_lim = f"{ku} --capacity-limit unlimited --capacity-window 45 --overcommit"
     c_clr, c_cp = f"{pu} --clear-budget --clear-operation-limits --json", f"pools copy {lid}"
-    c_ord = f"{rs} search --strategy custom --order exa,tavily --output text"
-    u2 = f"{pu} --rate-limit 20 --operation fetch --operation-limits-json '{{\"fetch\":3}}'"
+    u2 = f"{pu} --rate-limit 20 --rate-window 60 --operation fetch"
+    u2 += " --operation-limits-json '{\"fetch\":3}' --output text"
+    w_u2 = dict(rate={"limit": 20, "window_seconds": 60}, operations=["fetch"])
+    w_u2["operation_limits"] = {"fetch": 3}
+    r_un = {"rate": {"limit": None, "window_seconds": 30}}
+    c_ord = f"{rss} custom --order exa,tavily --output text"
     for cmd, wb in (
         (f"{ku} --label k2 --output text", {"label": "k2"}),
         (f"{ku} --clear-capacity --json", {"capacity": None}),
-        (f"{ku} --capacity-window 45 --overcommit --contention-mode ratio --json", w3),
+        (f"{u_lim} --contention-mode ratio --json", w3),
         (f"{pu} --label p3 --json", {"label": "p3"}),
+        (f"{pu} --rate-limit none --rate-window 30 --json", r_un),
         (c_clr, {"budget": None, "operation_limits": None}),
+        (u2, w_u2),
         (f"pools assign {lid} --project {pid} --output text", {"project_id": pid}),
         (f"{c_cp} --project {pid} --json", {"project_id": pid}),
         (f"{c_cp} --project {pid} --label cp --output text", {"project_id": pid, "label": "cp"}),
-        (f"{rs} search --strategy free_first --json", {"strategy": "free_first"}),
+        (f"{rss} free_first --json", {"strategy": "free_first"}),
+        (f"{rss} custom --json", {"strategy": "custom"}),
         (c_ord, {"strategy": "custom", "order": ["exa", "tavily"]}),
     ):
         assert (await go(cmd))[0] == 0 and seen[-1][3] == wb
-    assert (await go(f"{u2} --output text"))[0] == 0
-    assert seen[-1][3]["operation_limits"] == {"fetch": 3}
     assert json.loads((await go(f"vault oauth disconnect {kid} -y --json"))[1])["disconnected"]
     assert json.loads((await go(f"pools delete {lid} -y --json"))[1])["deleted"]
-    assert f"deleted_pools=1: {lid}" in (await go(f"vault keys delete {kid} -y --output text"))[1]
+    assert f"deleted_pools=1: {lid}" in (await go(f"-y vault keys delete {kid} --output text"))[1]
     st["del"] = []
     txs = f"vault keys list=cap=10/60s|vault keys delete {kid} -y=deleted_pools=0)"
     txs += f"|vault oauth start {kid}=https://oa.test|vault oauth poll {kid}=interval: 5s"
     txs += f"|vault oauth status {kid}=scopes: search|vault projects=available=(none)"
-    txs += f"|pools list {kid}=budget=$10.5/month used=$1.25|pools get {lid}=operation_limits:"
+    txs += f"|pools list {kid}=budget=$10.5/month used=$1.25"
+    txs += f"|pools get {lid}=a=unlimited, b=unlimited/30s, fetch=5, search=10/60s"
     txs += f"|pools unassign {lid} -y=unassigned pool|bindings pools {pid}=unlimited/60s"
     txs += f"|bindings providers {pid}=exa  enabled|bindings providers {pid}=you  available"
     txs += f"|bindings providers {pid}=[kill-switch]|bindings list {pid}=priority=1"

@@ -43,9 +43,33 @@ def _read_secret(ns: argparse.Namespace) -> SecretStr:
     return SecretStr(s)
 
 
-def _rate_payload(lim: int | None, win: int | None) -> dict[str, Any] | None:
-    d = {k: v for k, v in (("limit", lim), ("window_seconds", win)) if v is not None}
-    return d or None
+def _parse_rate_limit(raw: str, *, flag: str) -> int | None:
+    tok = raw.strip().lower()
+    if tok in {"none", "unlimited"}:
+        return None
+    msg = f"{flag} must be a non-negative integer or 'unlimited'"
+    try:
+        val = int(tok)
+    except ValueError as exc:
+        raise _io.CliUsageError(msg) from exc
+    if val < 0:
+        raise _io.CliUsageError(msg)
+    return val
+
+
+def _rate_payload(
+    raw_lim: str | None, win: int | None, *, prefix: str, require_pair: bool
+) -> mv.PoolRate | None:
+    if raw_lim is None and win is None:
+        return None
+    lf, wf = f"--{prefix}-limit", f"--{prefix}-window"
+    if require_pair and (raw_lim is None or win is None):
+        raise _io.CliUsageError(f"{lf} and {wf} must be provided together")
+    if raw_lim is None:
+        raise _io.CliUsageError(f"{wf} requires {lf}")
+    return mv.PoolRate(
+        limit=_parse_rate_limit(raw_lim, flag=lf), window_seconds=60 if win is None else win
+    )
 
 
 def _budget_payload(ns: argparse.Namespace, *, allow_clear: bool) -> tuple[bool, Any]:
@@ -114,6 +138,18 @@ def _pool_row(p: mv.KeyPoolRead) -> str:
     return f"{a}  rate={_rate_text(p.rate)}  budget={bdg}  {p.label}"
 
 
+def _op_limits_text(limits: dict[str, mv.OperationLimit]) -> str:
+    parts: list[str] = []
+    for op, lim in sorted(limits.items()):
+        if isinstance(lim, mv.OperationRate):
+            rl = "unlimited" if lim.rate_limit is None else str(lim.rate_limit)
+            v = f"{rl}/{lim.rate_window_seconds}s"
+        else:
+            v = "unlimited" if lim is None else str(lim)
+        parts.append(f"{op}={v}")
+    return ", ".join(parts) or "(none)"
+
+
 def _pool_detail(p: mv.KeyPoolRead) -> str:
     proj, bdg = str(p.project_id or "unassigned"), _budget_text(p.budget, p.budget_used_usd)
     rows = [
@@ -122,7 +158,7 @@ def _pool_detail(p: mv.KeyPoolRead) -> str:
         f"budget: {bdg}\noperations: {_ops_text(p.operations)}",
     ]
     if p.operation_limits is not None:
-        rows.append(f"operation_limits: {p.operation_limits}")
+        rows.append(f"operation_limits: {_op_limits_text(p.operation_limits)}")
     return "\n".join(rows)
 
 
@@ -148,10 +184,12 @@ def _order_text(o: mr.ProjectOrderResponse) -> str:
 
 
 def _key_policy_fields(ns: argparse.Namespace, *, allow_clear: bool) -> dict[str, Any]:
-    rate = _rate_payload(ns.capacity_limit, ns.capacity_window)
     clear = allow_clear and bool(ns.clear_capacity)
-    if clear and rate is not None:
+    if clear and (ns.capacity_limit is not None or ns.capacity_window is not None):
         raise _io.CliUsageError("cannot combine --clear-capacity with capacity rate flags")
+    rate = _rate_payload(
+        ns.capacity_limit, ns.capacity_window, prefix="capacity", require_pair=allow_clear
+    )
     out: dict[str, Any] = {}
     if clear or rate is not None:
         out["capacity"] = None if clear else rate
@@ -163,15 +201,21 @@ def _key_policy_fields(ns: argparse.Namespace, *, allow_clear: bool) -> dict[str
 
 def _build_key_create(ns: argparse.Namespace) -> mv.VaultKeyCreate:
     mode = mc.CredentialAuthMode(ns.auth_mode)
-    if mode is mc.CredentialAuthMode.API_KEY:
-        secret: SecretStr | None = _read_secret(ns)
-    elif ns.secret_stdin or ns.secret_env is not None:
-        raise _io.CliUsageError(f"{mode.value} keys do not accept --secret-stdin or --secret-env")
-    else:
-        secret = None
-    pl: dict[str, Any] = {"provider_type": ns.provider, "label": ns.label, "auth_mode": mode}
-    pl |= {"secret": secret, **_key_policy_fields(ns, allow_clear=False)}
-    return mv.VaultKeyCreate.model_validate(pl)
+    base: dict[str, Any] = {
+        "provider_type": ns.provider,
+        "label": ns.label,
+        **_key_policy_fields(ns, allow_clear=False),
+    }
+    if mode is not mc.CredentialAuthMode.API_KEY:
+        if ns.secret_stdin or ns.secret_env is not None:
+            raise _io.CliUsageError(
+                f"{mode.value} keys do not accept --secret-stdin or --secret-env"
+            )
+        return mv.VaultKeyCreate.model_validate(base | {"auth_mode": mode, "secret": None})
+    mv.VaultKeyCreate.model_validate(
+        base | {"auth_mode": mc.CredentialAuthMode.KEYLESS, "secret": None}
+    )
+    return mv.VaultKeyCreate.model_validate(base | {"auth_mode": mode, "secret": _read_secret(ns)})
 
 
 def _pool_fields(ns: argparse.Namespace, *, allow_clear: bool) -> dict[str, Any]:
@@ -181,7 +225,8 @@ def _pool_fields(ns: argparse.Namespace, *, allow_clear: bool) -> dict[str, Any]
             "cannot combine --clear-operation-limits and --operation-limits-json"
         )
     out: dict[str, Any] = {} if ns.label is None else {"label": ns.label}
-    if (rate := _rate_payload(ns.rate_limit, ns.rate_window)) is not None:
+    rate = _rate_payload(ns.rate_limit, ns.rate_window, prefix="rate", require_pair=allow_clear)
+    if rate is not None:
         out["rate"] = rate
     has_b, bval = _budget_payload(ns, allow_clear=allow_clear)
     if has_b:
@@ -292,6 +337,9 @@ async def _cmd_pool_item(ctx: cli.AdminCliContext) -> int:
     if cmd == "assign":
         p = await ctx.call(lambda a: a.vault.assign_pool(pool_id, pid))
         return ctx.emit(p, f"assigned pool {p.id} to project {p.project_id}")
+    mv.PoolAssignment.model_validate(
+        {"project_id": pid} | ({} if ns.label is None else {"label": ns.label})
+    )
     p = await ctx.call(lambda a: a.vault.copy_pool(pool_id, pid, label=ns.label))
     return ctx.emit(p, f"copied pool to {p.id} in project {p.project_id}: {p.label}")
 
@@ -349,8 +397,8 @@ def _register_vault(sub: Any) -> None:
     p_up.add_argument("--label", default=None)
     p_up.add_argument("--clear-capacity", action="store_true")
     for p in (p_cr, p_up):
-        for flag in ("--capacity-limit", "--capacity-window"):
-            p.add_argument(flag, type=int, default=None)
+        p.add_argument("--capacity-limit", default=None)
+        p.add_argument("--capacity-window", type=_io.positive_int, default=None)
         oc = p.add_mutually_exclusive_group()
         for flag, val in (("--overcommit", True), ("--no-overcommit", False)):
             oc.add_argument(flag, dest="overcommit", action="store_const", const=val, default=None)
@@ -378,8 +426,8 @@ def _register_pools(sub: Any) -> None:
     for flag in ("--clear-budget", "--clear-operation-limits"):
         p_up.add_argument(flag, action="store_true")
     for p in (p_cr, p_up):
-        for flag in ("--rate-limit", "--rate-window"):
-            p.add_argument(flag, type=int, default=None)
+        p.add_argument("--rate-limit", default=None)
+        p.add_argument("--rate-window", type=_io.positive_int, default=None)
         for flag in ("--budget-json", "--budget-limit", "--operation-limits-json"):
             p.add_argument(flag, default=None)
         p.add_argument("--budget-period", choices=_BUDGET_PERIODS, default=None)
