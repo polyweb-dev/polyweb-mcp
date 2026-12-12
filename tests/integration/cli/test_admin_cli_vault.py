@@ -82,9 +82,12 @@ async def test_admin_cli_vault_pools_routing_e2e(tmp_path, auth_secret, monkeypa
             pl_ls, pl_g = await go(f"pools list {kid}"), await go(f"pools get {lid}")
             assert ([p["id"] for p in pl_ls], pl_g["budget"]["period"]) == ([lid], "week")
             assert (await go(f"pools update {lid} --rate-limit 5", check=False))[0] == 2
+            assert (await go(f"pools update {lid} --budget-limit 25", check=False))[0] == 2
             pl = await go(f"pools update {lid} --label p2 --rate-limit 20 --rate-window 30")
             assert (pl["label"], pl["budget"]["limit"]) == ("p2", 12.5)
             assert pl["rate"] == {"limit": 20, "window_seconds": 30}
+            pl = await go(f"pools update {lid} --budget-limit 25 --budget-period day")
+            assert pl["budget"] == {"limit": 25.0, "period": "day"}
             pl = await go(f"pools update {lid} --rate-limit unlimited --rate-window 45")
             assert pl["rate"] == {"window_seconds": 45}
             assert not (await go(f"pools update {lid} --clear-budget")).get("budget")

@@ -103,6 +103,9 @@ async def test_admin_vault_pools_and_bindings_cli(tmp_path, monkeypatch, capsys)
         assert rc == _io.ExitCode.USAGE and "r1" not in out + err and "r2" not in out + err
     rc, _, err = await go("vault keys create --provider BAD! --label k --json")
     assert rc == _io.ExitCode.USAGE and "provider_type" in err
+    for bad_tgt in (f"{kc} --api-url '' --json", f"{rk} 1 --api-url '' --json"):
+        rc, _, err = await go(bad_tgt)
+        assert rc == _io.ExitCode.USAGE and "--api-url" in err
     monkeypatch.setenv("EXA_SEC", s2)
     errs = f"{kc} --secret-stdin --secret-env EXA_SEC|{kc} --secret-env NO|{kc} --secret-env ' '"
     errs += f"|{kc}|{kc} --auth-mode oauth --secret-stdin|{kc} --auth-mode keyless"
@@ -112,7 +115,8 @@ async def test_admin_vault_pools_and_bindings_cli(tmp_path, monkeypatch, capsys)
     errs += f"|{ku} --capacity-limit 10|{ku} --clear-capacity --capacity-limit 5"
     errs += f"|{ku} --overcommit --no-overcommit|{pc} --rate-window 60|{pc} --rate-limit -1"
     errs += f"|{pc} --rate-limit 5 --rate-window 0|{pc} --budget-period day|{pu} --rate-limit 20"
-    errs += f"|{pu} --rate-window 60|{pc} --budget-json '{{}}' --budget-limit 5|{pu}"
+    errs += f"|{pu} --rate-window 60|{pu} --budget-limit 25|{pu} --budget-period week"
+    errs += f"|{pc} --budget-json '{{}}' --budget-limit 5|{pu}"
     errs += f"|{pc} --budget-json '[1]'|{pc} --project bad-uuid"
     errs += f"|pools copy {lid} --project {pid} --label ''"
     errs += f"|{pu} --clear-budget --budget-limit 5|{rs} crawl --strategy free_first"
@@ -168,6 +172,8 @@ async def test_admin_vault_pools_and_bindings_cli(tmp_path, monkeypatch, capsys)
     w_u2 = dict(rate={"limit": 20, "window_seconds": 60}, operations=["fetch"])
     w_u2["operation_limits"] = {"fetch": 3}
     r_un = {"rate": {"limit": None, "window_seconds": 30}}
+    b_day = {"budget": {"limit": 25.0, "period": "day"}}
+    b_mon = {"budget": {"limit": 30.0, "period": "month"}}
     c_ord = f"{rss} custom --order exa,tavily --output text"
     for cmd, wb in (
         (f"{ku} --label k2 --output text", {"label": "k2"}),
@@ -175,6 +181,8 @@ async def test_admin_vault_pools_and_bindings_cli(tmp_path, monkeypatch, capsys)
         (f"{u_lim} --contention-mode ratio --json", w3),
         (f"{pu} --label p3 --json", {"label": "p3"}),
         (f"{pu} --rate-limit none --rate-window 30 --json", r_un),
+        (f"{pu} --budget-limit 25 --budget-period day --json", b_day),
+        (f"{pu} --budget-limit 30 --budget-period month --json", b_mon),
         (c_clr, {"budget": None, "operation_limits": None}),
         (u2, w_u2),
         (f"pools assign {lid} --project {pid} --output text", {"project_id": pid}),

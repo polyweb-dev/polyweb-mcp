@@ -83,12 +83,12 @@ def _budget_payload(ns: argparse.Namespace, *, allow_clear: bool) -> tuple[bool,
         return True, _io.parse_json_arg(str(ns.budget_json), flag="--budget-json")
     if not has_scalar:
         return False, None
+    if allow_clear and (ns.budget_limit is None or ns.budget_period is None):
+        raise _io.CliUsageError("--budget-limit and --budget-period must be provided together")
     if ns.budget_limit is None:
         raise _io.CliUsageError("--budget-period requires --budget-limit")
-    pl: dict[str, Any] = {"limit": str(ns.budget_limit).strip()}
-    if ns.budget_period is not None:
-        pl["period"] = ns.budget_period
-    return True, pl
+    pl = {"limit": str(ns.budget_limit).strip(), "period": ns.budget_period or "month"}
+    return True, mv.PoolBudget.model_validate(pl)
 
 
 def _parse_order(raw: str) -> list[str]:
@@ -199,7 +199,8 @@ def _key_policy_fields(ns: argparse.Namespace, *, allow_clear: bool) -> dict[str
     return out
 
 
-def _build_key_create(ns: argparse.Namespace) -> mv.VaultKeyCreate:
+def _build_key_create(ctx: cli.AdminCliContext) -> mv.VaultKeyCreate:
+    ns = ctx.ns
     mode = mc.CredentialAuthMode(ns.auth_mode)
     base: dict[str, Any] = {
         "provider_type": ns.provider,
@@ -211,10 +212,12 @@ def _build_key_create(ns: argparse.Namespace) -> mv.VaultKeyCreate:
             raise _io.CliUsageError(
                 f"{mode.value} keys do not accept --secret-stdin or --secret-env"
             )
-        return mv.VaultKeyCreate.model_validate(base | {"auth_mode": mode, "secret": None})
-    mv.VaultKeyCreate.model_validate(
-        base | {"auth_mode": mc.CredentialAuthMode.KEYLESS, "secret": None}
-    )
+        body = mv.VaultKeyCreate.model_validate(base | {"auth_mode": mode, "secret": None})
+        ctx.require_target()
+        return body
+    mv.VaultKeyCreate.model_validate(base | {"auth_mode": mode, "secret": SecretStr("x")})
+    _check_secret_flags(ns)
+    ctx.require_target()
     return mv.VaultKeyCreate.model_validate(base | {"auth_mode": mode, "secret": _read_secret(ns)})
 
 
@@ -247,7 +250,7 @@ async def _cmd_vault_keys(ctx: cli.AdminCliContext) -> int:
         xs = await ctx.call(lambda a: a.vault.list_keys())
         return ctx.emit_list(xs, _key_row, "no vault keys")
     if cmd == "create":
-        body = _build_key_create(ns)
+        body = _build_key_create(ctx)
         k = await ctx.call(lambda a: a.vault.create_key(body))
         msg = f"created vault key {k.id} ({k.provider_type}, {k.auth_mode}): {k.label}"
         return ctx.emit(k, msg)
@@ -263,6 +266,7 @@ async def _cmd_vault_keys(ctx: cli.AdminCliContext) -> int:
         return ctx.emit(k, f"updated vault key {k.id} ({k.provider_type}): {k.label}")
     if cmd == "rotate":
         _check_secret_flags(ns)
+        ctx.require_target()
         ctx.confirm(f"Rotate vault key {kid} (expected generation {ns.expected_generation})?")
         rb = mc.CredentialRotate(
             expected_generation=ns.expected_generation, secret=_read_secret(ns)
