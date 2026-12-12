@@ -308,6 +308,24 @@ describe("mapFetchResponse", () => {
     expect(mapped.document.title).toBe("https://example.com/untitled")
     expect(mapped.document.contentLength).toBe(4)
     expect(mapped.executionTimeMs).toBe(wallClockMs)
+    expect("cache" in mapped).toBe(false)
+  })
+
+  it("maps response cache provenance on fetch responses and rejects invalid bounds", () => {
+    const fetchWire = {
+      ...fetchResponseFixture(),
+      cache: { cached: true, tier: "url", age_seconds: 60, ttl_seconds: 3600, category: "evergreen", estimated_savings_usd: "0.0030" },
+    }
+    const mappedFetch = mapFetchResponse(fetchWire as never, { wallClockMs })
+    expect(mappedFetch.cache).toMatchObject({ cached: true, tier: "url", ttlRemainingSeconds: 3540, estimatedSavingsUsd: 0.003 })
+
+    const invalidWire = {
+      ...fetchResponseFixture(),
+      cache: { cached: true, tier: "hybrid", age_seconds: -10, ttl_seconds: -5, similarity: 1.5, cached_item_count: -2, live_item_count: -1, estimated_savings_usd: "-0.5" },
+    }
+    expect(mapFetchResponse(invalidWire as never, { wallClockMs }).cache).toEqual({
+      cached: true, tier: "hybrid", cachedItemCount: 0, liveItemCount: 0,
+    })
   })
 })
 

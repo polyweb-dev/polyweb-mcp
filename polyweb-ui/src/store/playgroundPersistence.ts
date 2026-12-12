@@ -1,6 +1,7 @@
 import type { PersistConfig } from "redux-persist"
 import { clampLimit } from "@/domains/execution"
 import type { FetchResponse, SearchResponse } from "@/domains/execution"
+import { isCacheMode } from "@/shared/lib/cacheProvenance"
 import { initialPlaygroundState } from "./playgroundSlice"
 import type { ExecutionStatus, PlaygroundMode, PlaygroundState } from "./playgroundSlice"
 
@@ -105,6 +106,7 @@ export function sanitizePersistedPlayground(value: unknown): PlaygroundState {
       initialPlaygroundState.selectedProviderId,
     ),
     resultCount: clampLimit(readNumber(value.resultCount, initialPlaygroundState.resultCount)),
+    cacheMode: isCacheMode(value.cacheMode) ? value.cacheMode : initialPlaygroundState.cacheMode,
     activeSearch: isSearchResponse(value.activeSearch) ? value.activeSearch : null,
     activeFetch: isFetchResponse(value.activeFetch) ? value.activeFetch : null,
     searchStatus: search.status,

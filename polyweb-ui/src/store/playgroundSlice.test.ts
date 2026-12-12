@@ -17,6 +17,7 @@ import {
   searchSucceeded,
   selectActiveFetch,
   selectActiveSearch,
+  selectCacheMode,
   selectFetchError,
   selectFetchStatus,
   selectFetchUrl,
@@ -35,6 +36,7 @@ import {
   setMode,
   setQuery,
   setResultCount,
+  setCacheMode,
   setSelectedProviderId,
 } from "./playgroundSlice"
 import type { PlaygroundStateRoot } from "./playgroundSlice"
@@ -107,6 +109,7 @@ describe("playgroundSlice initial state", () => {
       fetchUrl: "",
       selectedProviderId: "auto",
       resultCount: 6,
+      cacheMode: "auto",
       activeSearch: null,
       activeFetch: null,
       searchStatus: "idle",
@@ -133,6 +136,8 @@ describe("playgroundSlice drafts and options", () => {
     expect(state.fetchUrl).toBe("https://example.com/x")
     state = playgroundReducer(state, setSelectedProviderId("brave"))
     expect(state.selectedProviderId).toBe("brave")
+    state = playgroundReducer(state, setCacheMode("cached"))
+    expect(state.cacheMode).toBe("cached")
   })
 
   it("keeps in-range result counts and clamps malformed/out-of-range values to 1..100", () => {
@@ -315,6 +320,7 @@ describe("playgroundSlice selectors", () => {
       fetchUrl: "https://example.com/u",
       selectedProviderId: "brave",
       resultCount: 12,
+      cacheMode: "live",
       activeSearch: search,
       activeFetch: fetch,
       searchStatus: "succeeded",
@@ -328,6 +334,7 @@ describe("playgroundSlice selectors", () => {
     expect(selectFetchUrl(root)).toBe("https://example.com/u")
     expect(selectSelectedProviderId(root)).toBe("brave")
     expect(selectResultCount(root)).toBe(12)
+    expect(selectCacheMode(root)).toBe("live")
     expect(selectActiveSearch(root)).toBe(search)
     expect(selectActiveFetch(root)).toBe(fetch)
     expect(selectSearchStatus(root)).toBe("succeeded")

@@ -3,6 +3,7 @@ import { Button } from "@/shared/ui/button"
 import { ComposerShell } from "@/shared/ui/ComposerShell"
 import { ProviderSelect } from "@/shared/ui/ProviderSelect"
 import type { PlaygroundController } from "../model/usePlaygroundController"
+import { CacheModeControl } from "./CacheModeControl"
 import { PlaygroundModeTabs } from "./PlaygroundModeTabs"
 
 /** The provider field style of the composer footer. */
@@ -62,7 +63,7 @@ export function FetchComposer({ controller }: { controller: PlaygroundController
           </div>
         }
         footer={
-          <div className="flex flex-wrap items-center gap-6">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
             {controller.providersError && (
               <span role="alert" className="flex items-center gap-2 text-[var(--status-danger)]">
                 Couldn't load this project's providers.
@@ -93,6 +94,7 @@ export function FetchComposer({ controller }: { controller: PlaygroundController
                 onValueChange={setSelectedProviderId}
               />
             </div>
+            <CacheModeControl value={controller.cacheMode} onChange={controller.setCacheMode} />
           </div>
         }
       />

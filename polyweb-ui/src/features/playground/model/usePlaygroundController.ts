@@ -4,10 +4,12 @@ import { providersForOperation } from "@/domains/providers"
 import type { ProjectProvider } from "@/domains/providers"
 import type { FetchResponse, SearchResponse, SearchResult } from "@/domains/execution"
 import { useProjectExecution } from "@/domains/execution/state/useProjectExecution"
+import type { CacheMode } from "@/shared/lib/cacheProvenance"
 import { useAppDispatch, useAppSelector } from "@/store/hooks"
 import {
   selectActiveFetch,
   selectActiveSearch,
+  selectCacheMode,
   selectFetchError,
   selectFetchUrl,
   selectHasFetchContent,
@@ -19,6 +21,7 @@ import {
   selectResultCount,
   selectSearchError,
   selectSelectedProviderId,
+  setCacheMode as setCacheModeAction,
   setFetchUrl as setFetchUrlAction,
   setMode as setModeAction,
   setQuery as setQueryAction,
@@ -58,6 +61,7 @@ export interface PlaygroundController {
   fetchUrl: string
   selectedProviderId: string
   resultCount: number
+  cacheMode: CacheMode
   projectId: string
   eligibleProviders: ProjectProvider[]
   /** Ready view with no provider that can run the active mode. */
@@ -80,6 +84,7 @@ export interface PlaygroundController {
   setFetchUrl: (value: string) => void
   setSelectedProviderId: (value: string) => void
   setResultCount: (value: number) => void
+  setCacheMode: (value: CacheMode) => void
   setSelectedResultForPreview: (value: SearchResult | null) => void
   copyToClipboard: (text: string) => void
   handleExecute: (e?: FormEvent) => Promise<void>
@@ -116,6 +121,7 @@ function usePlaygroundSliceFields() {
     fetchUrl: useAppSelector(selectFetchUrl),
     selectedProviderId: useAppSelector(selectSelectedProviderId),
     resultCount: useAppSelector(selectResultCount),
+    cacheMode: useAppSelector(selectCacheMode),
     activeSearch: useAppSelector(selectActiveSearch),
     activeFetch: useAppSelector(selectActiveFetch),
     isSearching: useAppSelector(selectIsSearching),
@@ -166,6 +172,7 @@ export function usePlaygroundController(scope: PlaygroundScope): PlaygroundContr
   const setSelectedProviderId = (value: string) =>
     dispatch(setSelectedProviderIdAction(value))
   const setResultCount = (value: number) => dispatch(setResultCountAction(value))
+  const setCacheMode = (value: CacheMode) => dispatch(setCacheModeAction(value))
 
   const handleExecute = createExecuteHandler({
     mode: fields.mode,
@@ -173,6 +180,7 @@ export function usePlaygroundController(scope: PlaygroundScope): PlaygroundContr
     fetchUrl: fields.fetchUrl,
     selectedProviderId: effectiveSelectedProviderId,
     resultCount: fields.resultCount,
+    cacheMode: fields.cacheMode,
     eligibleProviders,
     runSearch,
     runFetch,
@@ -198,6 +206,7 @@ export function usePlaygroundController(scope: PlaygroundScope): PlaygroundContr
 
   const fetchResult = createFetchResultHandler({
     selectedProviderId: effectiveSelectedProviderId,
+    cacheMode: fields.cacheMode,
     providers,
     isSearching: fields.isSearching,
     isFetching: fields.isFetching,
@@ -227,6 +236,7 @@ export function usePlaygroundController(scope: PlaygroundScope): PlaygroundContr
     setFetchUrl,
     setSelectedProviderId,
     setResultCount,
+    setCacheMode,
     setSelectedResultForPreview,
     copyToClipboard: preview.copyToClipboard,
     handleExecute,

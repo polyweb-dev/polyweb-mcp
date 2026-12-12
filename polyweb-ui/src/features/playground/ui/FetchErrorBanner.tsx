@@ -1,4 +1,5 @@
-import { AlertCircle } from "lucide-react"
+import { AlertCircle, Info } from "lucide-react"
+import { parseCacheOnlyMissMessage } from "@/shared/lib/cacheProvenance"
 
 export interface FetchErrorBannerProps {
   error: string
@@ -6,6 +7,23 @@ export interface FetchErrorBannerProps {
 }
 
 export function FetchErrorBanner({ error }: FetchErrorBannerProps) {
+  const cacheMiss = parseCacheOnlyMissMessage(error)
+  if (cacheMiss !== null) {
+    return (
+      <div
+        role="status"
+        data-testid="fetch-error-banner"
+        className="flex flex-col gap-1.5 rounded-lg border border-[var(--status-warning)]/35 bg-[var(--surface)] p-3.5 text-[13px]"
+      >
+        <div className="flex items-center gap-2 font-medium text-[var(--status-warning)]">
+          <Info className="h-4 w-4 shrink-0" />
+          <span>{cacheMiss.title}</span>
+        </div>
+        <p className="text-[12px] text-[var(--text)]">{cacheMiss.body}</p>
+      </div>
+    )
+  }
+
   const isBotBlocked = /bot.?blocked|blocked.*access|cloudflare|access denied|403/i.test(error)
   const isTimeout = /timed?\s*out|timeout/i.test(error)
   const isQuota = /quota|out of credits|402/i.test(error)

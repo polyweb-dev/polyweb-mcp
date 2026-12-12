@@ -293,7 +293,7 @@ describe("LatencyWaterfall selectable rows", () => {
       />
     )
 
-    const defaultGrid = "sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)_7rem]"
+    const defaultGrid = "@[24rem]:grid-cols-[minmax(0,10rem)_minmax(0,1fr)_7rem]"
     expect(screen.getByText("ms").parentElement).toHaveClass(defaultGrid)
     expect(screen.getByRole("button", { name: /selectable.*40ms/i })).toHaveClass(defaultGrid)
 
@@ -309,7 +309,7 @@ describe("LatencyWaterfall selectable rows", () => {
     expect(screen.queryByText("0 ms")).not.toBeInTheDocument()
 
     unmount()
-    render(
+    const compact = render(
       <LatencyWaterfall
         rows={[selectableRow({ selected: false, onSelect: () => {} })]}
         totalMs={100}
@@ -318,7 +318,7 @@ describe("LatencyWaterfall selectable rows", () => {
         expandedTrack
       />
     )
-    const expandedGrid = "sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)_5rem]"
+    const expandedGrid = "@[24rem]:grid-cols-[minmax(0,10rem)_minmax(0,1fr)_5rem]"
     expect(screen.getByText("ms").parentElement).toHaveClass(expandedGrid)
     expect(screen.getByRole("button", { name: /selectable.*40ms/i })).toHaveClass(expandedGrid)
     expect(screen.getByText("0")).toBeInTheDocument()
@@ -326,6 +326,18 @@ describe("LatencyWaterfall selectable rows", () => {
     expect(screen.getByText("100")).toBeInTheDocument()
     expect(screen.queryByText("25")).not.toBeInTheDocument()
     expect(screen.queryByText("75")).not.toBeInTheDocument()
+
+    compact.unmount()
+    const { container } = render(
+      <LatencyWaterfall
+        rows={[{ id: "fast", label: "Cache lookup", segments: [{ offsetMs: 0, durationMs: 1, color: "var(--accent-seafoam)" }], value: "1 ms" }]}
+        totalMs={1}
+        ariaLabel="Sub-4ms latency"
+      />
+    )
+    expect(container.firstElementChild).toHaveClass("@container")
+    expect(screen.getAllByText("0")).toHaveLength(1)
+    expect(screen.getAllByText("1")).toHaveLength(1)
   })
 
   it("keeps identical geometry clamps on selectable rows", () => {

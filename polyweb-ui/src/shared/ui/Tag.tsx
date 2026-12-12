@@ -1,7 +1,7 @@
 import type { ReactNode } from "react"
 import { cn } from "cn"
 
-export type TagTone = "neutral" | "success" | "warning" | "danger" | "accent"
+export type TagTone = "neutral" | "success" | "warning" | "danger" | "accent" | "seafoam"
 
 const TONES: Record<TagTone, string> = {
   neutral: "border-[var(--border-subtle)] text-[var(--muted)]",
@@ -9,6 +9,7 @@ const TONES: Record<TagTone, string> = {
   warning: "border-[color-mix(in_srgb,var(--status-warning)_35%,transparent)] text-[var(--status-warning)]",
   danger: "border-[color-mix(in_srgb,var(--status-danger)_35%,transparent)] text-[var(--status-danger)]",
   accent: "border-[color-mix(in_srgb,var(--signal)_45%,transparent)] text-[var(--signal-ink)]",
+  seafoam: "border-[color-mix(in_srgb,var(--accent-seafoam)_40%,transparent)] text-[var(--accent-seafoam)]",
 }
 
 export interface TagProps {
