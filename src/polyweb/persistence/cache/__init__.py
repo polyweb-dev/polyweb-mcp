@@ -13,6 +13,7 @@ from .protocols import (
 from .sqlite_maintenance import SQLiteCacheMaintenance, storage_scope_predicate
 from .sqlite_metrics import SQLiteCacheMetrics, scope_predicate
 from .sqlite_store import SQLiteCacheStore
+from .sqlite_vec_store import SQLiteVectorCacheStore
 
 __all__ = [
     "CACHE_SCHEMA_VERSION",
@@ -23,6 +24,7 @@ __all__ = [
     "SQLiteCacheMaintenance",
     "SQLiteCacheMetrics",
     "SQLiteCacheStore",
+    "SQLiteVectorCacheStore",
     "SemanticCacheStore",
     "ensure_cache_database",
     "open_sqlite_cache_store",
