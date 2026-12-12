@@ -604,7 +604,7 @@ async def _tool_body(
                     deadline_ms=deadline_ms,
                 )
             else:
-                if state["limits"] is not None:
+                if state.get("limits") is not None:
                     cast(ExecutionService, execution).start()
                 response = await _local_call(
                     cast(ExecutionService, execution),
