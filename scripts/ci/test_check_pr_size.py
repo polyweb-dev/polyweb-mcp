@@ -153,6 +153,57 @@ class LimitAndReportTests(unittest.TestCase):
         self.assertIn("--allow-large", check_pr_size.render_text(report))
         self.assertIn("--allow-large", check_pr_size.render_markdown(report))
 
+    def test_size_labels_and_test_delta_advisory(self) -> None:
+        self.assertEqual(check_pr_size.resolve_size_label(0, 5), "size:XS")
+        self.assertEqual(check_pr_size.resolve_size_label(9), "size:XS")
+        self.assertEqual(check_pr_size.resolve_size_label(10), "size:S")
+        self.assertEqual(check_pr_size.resolve_size_label(99), "size:M")
+        self.assertEqual(check_pr_size.resolve_size_label(499), "size:L")
+        self.assertEqual(check_pr_size.resolve_size_label(500), "size:XL")
+        self.assertEqual(check_pr_size.resolve_size_label(1000), "size:XXL")
+
+        diff = "\n".join(
+            [
+                "--- a/src/polyweb/a.py",
+                "+++ b/src/polyweb/a.py",
+                "+def test_ignored_in_src():",
+                "--- a/tests/unit/test_a.py",
+                "+++ b/tests/unit/test_a.py",
+                "+def test_one():",
+                "+async def test_two():",
+                "-def test_old():",
+                "--- a/polyweb-ui/src/App.test.tsx",
+                "+++ b/polyweb-ui/src/App.test.tsx",
+                "+  it('renders', () => {})",
+                "--- a/tests/bdd/features/a.feature",
+                "+++ b/tests/bdd/features/a.feature",
+                "+  Scenario: works",
+            ]
+        )
+        self.assertEqual(check_pr_size.count_test_cases_from_diff(diff), 3)
+
+        small_report = check_pr_size.build_report(
+            "main",
+            "HEAD",
+            check_pr_size.parse_numstat("10\t0\tsrc/polyweb/a.py\n20\t0\ttests/test_a.py"),
+            max_lines=500,
+            net_test_cases=2,
+        )
+        self.assertIsNone(check_pr_size.render_test_delta_comment(small_report))
+
+        bloated = check_pr_size.build_report(
+            "main",
+            "HEAD",
+            check_pr_size.parse_numstat("50\t0\tsrc/polyweb/a.py\n350\t0\ttests/test_a.py"),
+            max_lines=500,
+            net_test_cases=12,
+        )
+        comment = check_pr_size.render_test_delta_comment(bloated)
+        self.assertIsNotNone(comment)
+        assert comment is not None
+        self.assertIn(check_pr_size.TEST_DELTA_MARKER, comment)
+        self.assertIn("7.0x code", comment)
+
 
 class GitIntegrationTests(unittest.TestCase):
     def _git(self, cwd: Path, *args: str) -> None:
@@ -230,6 +281,40 @@ class GitIntegrationTests(unittest.TestCase):
                 ]
             )
             self.assertEqual(rc_override, 0)
+
+    def test_whitespace_only_changes_are_ignored_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self._git(repo, "init", "-b", "main")
+            self._git(repo, "config", "user.email", "ci@example.com")
+            self._git(repo, "config", "user.name", "CI")
+            (repo / "src").mkdir()
+            (repo / "src/app.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-m", "base")
+
+            self._git(repo, "checkout", "-b", "ws")
+            (repo / "src/app.py").write_text("  x = 1\n\n\n  y = 2\n", encoding="utf-8")
+            self._git(repo, "add", ".")
+            self._git(repo, "commit", "-m", "reformat")
+
+            json_out = repo / "pr-size.json"
+            rc = check_pr_size.main(
+                [
+                    "--root",
+                    str(repo),
+                    "--base",
+                    "main",
+                    "--head",
+                    "HEAD",
+                    "--json-out",
+                    str(json_out),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            payload = json.loads(json_out.read_text(encoding="utf-8"))
+            self.assertEqual(payload["code_lines"], 0)
+            self.assertEqual(payload["size_label"], "size:XS")
 
 
 if __name__ == "__main__":

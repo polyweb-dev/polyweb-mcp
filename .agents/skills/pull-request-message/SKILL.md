@@ -11,7 +11,7 @@ The reviewer blocks on missing or wrong *evidence and description*, not only on 
 
 1. Push the final commit. Get the SHAs: `git rev-parse HEAD` and `git merge-base HEAD origin/main`.
 2. Scope numbers: `git diff --stat origin/main...HEAD`. Group the files by area.
-3. Pipeline numbers: trigger each suite that applies (`api-unit`, `api-integration`, `api-bdd`, `api-latency`, `ui-quality`, `ui-bdd`, and for the areas they cover `ui-bombadil`, `formal-tla`, `code-quality-crap`, `provider-mock`) for this branch per `.agents/skills/woodpecker-ci` (always pass `workflow`). Runs must be on the head SHA; if you push again, re-run the suites.
+3. Pipeline numbers: fast static gates, PR size (`<= 500` code lines), test-delta advisories, and agent-context budgets run automatically on GitHub Actions (`.github/workflows/pr-checks.yml`). Trigger Woodpecker only for the heavy suites that apply (`api-unit` coverage, `api-integration`, `api-bdd`, `api-latency`, `ui-quality` coverage/build, `ui-bdd`, and where relevant `ui-bombadil`, `formal-tla`, `code-quality-crap`, `provider-mock`) per `.agents/skills/woodpecker-ci` (always pass `workflow`). Heavy runs listed in the header must match the head SHA.
 4. Acceptance criteria: read the linked work item in Plane through the Executor MCP (`plane` integration, `tools.plane.*` in `execute`). Copy the ACs. Do not add or change criteria.
 5. Write the body to a file and verify the mandatory **Release compatibility declaration** lines locally before opening or editing any PR targeting `main` (enforced by `.github/workflows/release-compatibility.yml` and `scripts/ci/check_release_compat.py`):
    ```bash
@@ -74,9 +74,14 @@ Upgrade and docs impact: <summary or none>
 9. **Deferrals** — every known gap with its Plane work item ID (`POLYWEBMCP-<N>`) and one line of scope. No silent TODOs, no "tracked later" without an ID.
 10. **Out of scope** — what you deliberately did not do.
 
-## Split rule
+## Split, stacking & tiered-ceremony rules
 
-One concern per PR. If a PR mixes dead-code removal with features or contract changes, split it. If you cannot, map every commit to a section of the message and say why it cannot be split.
+- **One concern per PR (`<= 500` effective code lines):** if a PR mixes dead-code removal with features or contract changes, split it. If an exception is justified, add the `size-override` PR label (or `PR_SIZE_ALLOW_LARGE=1` on Woodpecker) and explain why in the Summary.
+- **Keep stacks shallow (`<= 3` PRs deep):** merge green foundation slices into `main` continuously behind feature flags or unused modules instead of stacking deep chains that invalidate downstream SHAs on every review round. Close superseded PRs immediately when opening a replacement stack.
+- **Test signal:** proof in Verification is not a permanent test. If the `<!-- polyweb-test-delta -->` advisory triggers (net >=300 test lines or >=10 test cases), trim redundant branches and fold cases into existing tables before merging.
+- **Tiered template:**
+  - **Fast track (`size:XS`, `size:S`, or `size:M` — `<100` code lines, `Release impact: none|fix`, no contract/migration change):** use only the Header block + **Summary**, **Scope**, and **Verification** (omit empty sections rather than padding boilerplate).
+  - **Full 10-section template:** required for `size:L+`, features, migrations, security boundaries, or breaking changes.
 
 ## Blocking red flags
 

@@ -92,13 +92,14 @@ flag existing code too; fix violations in their own PRs, do not raise a threshol
 | `ui-quality` | `pnpm typecheck`, `pnpm typecheck:e2e` | `ui-typecheck.txt`, `ui-typecheck-e2e.txt` |
 
 `provider-mock` runs the mock import-boundary check, then Ruff (McCabe max 10) and ty for
-`polyweb-provider-mock` in its own step; there a failed check stops the step. `polyweb-landing` has the same ESLint `complexity` and `max-lines` budgets
-(`pnpm lint` in `polyweb-landing/`); no CI workflow runs it yet.
+`polyweb-provider-mock` in its own step; there a failed check stops the step. `polyweb-landing`
+ESLint (`complexity` and `max-lines` budgets) and TypeScript checks now run automatically in
+`.github/workflows/pr-checks.yml` when `polyweb-landing/**` changes.
 
 ### Python type policy
 
 Both Python packages pin ty to version 1.0.0. Each `pyproject.toml` sets the Python target to 3.12.
-The root scope contains `src` and five CI scripts: `upload_gitea.py`, `backend_coverage.py`, `check_file_length.py`, `check_layer_boundaries.py`, and `check_pr_size.py`.
+The root scope contains `src` and six CI scripts: `upload_gitea.py`, `backend_coverage.py`, `check_file_length.py`, `check_layer_boundaries.py`, `check_pr_size.py`, and `check_agent_context_budget.py`.
 The mock scope contains its `src` directory. Tests remain outside the strict type scope.
 
 ty checks generic arguments, dynamic decorator returns, possibly unresolved references, and returns that contain `Any` or `Unknown`.
@@ -132,22 +133,38 @@ uv run --no-sync python scripts/ci/check_file_length.py --exclude 'src/polyweb/a
 The JSON report has `max_lines`, `files_checked`, `violation_count`, and `violations`
 (`path`, `lines`, `excess`). Exit status: 0 clean, 1 at least one violation, 2 usage error.
 
-### PR size
+### PR size, labels & test-delta advisory
 
-`check_pr_size.py` checks `git diff --numstat --find-renames <base>...<head>` and enforces a
-500-line cap (`added + deleted`) on development code changes only. Tests (`tests/**`,
+`check_pr_size.py` checks `git diff --numstat --find-renames --ignore-all-space --ignore-blank-lines <base>...<head>`
+and enforces a 500-line cap (`added + deleted`) on development code changes only. Tests (`tests/**`,
 `*/tests/**`, `polyweb-ui/src/test/**`, `formal/**`, `*.test.*`, `*.spec.*`, `test_*.py`,
 `*.feature`), docs (`polyweb-docs/**`, `docs/**`, `*.md`, `*.mdx`, legal notices, agent skills),
 and generated/binary files (`uv.lock`, `pnpm-lock.yaml`, snapshots, binaries) are reported in
-their own buckets and excluded from the cap. It runs inside `.woodpecker/api-unit.yaml`
-(skipping `main`; override base with `PR_SIZE_BASE` and allow large diffs with
-`PR_SIZE_ALLOW_LARGE=1`).
+their own buckets and excluded from the cap. It also assigns a `size:XS..XXL` label (`XS <10`,
+`S <30`, `M <100`, `L <500`, `XL <1000`, `XXL >=1000`) and emits a non-blocking test-growth
+advisory (`--warn-test-lines 300`, `--warn-test-cases 10`) when a PR substantially expands the test
+suite. It runs automatically on every PR in `.github/workflows/pr-checks.yml` (diffing against the
+PR's actual base SHA, syncing `size:*` labels, posting/updating a sticky `<!-- polyweb-test-delta -->`
+comment, and honoring the `size-override` label) as well as inside `.woodpecker/api-unit.yaml`
+(skipping `main`; override base with `PR_SIZE_BASE` and allow large diffs with `PR_SIZE_ALLOW_LARGE=1`).
 
 ```bash
 uv run --no-sync python scripts/ci/check_pr_size.py --base origin/main --head HEAD
 ```
 
 Exit status: 0 within limit (or `--allow-large`), 1 over limit, 2 usage or git error.
+
+### Agent context budget
+
+`check_agent_context_budget.py` tracks byte sizes for always-loaded agent docs (`AGENTS.md`,
+`GEMINI.md`, `.claude/CLAUDE.md`) and `.agents/skills/*/SKILL.md` in
+`scripts/ci/agent_context_budget.json`. `.github/workflows/pr-checks.yml` fails if the JSON is
+out of sync with the files or if any tracked byte count grew over the PR base without the
+`agent-context-increase` label (`--allow-increase`). Refresh intentionally with:
+
+```bash
+uv run --no-sync python scripts/ci/check_agent_context_budget.py --update
+```
 
 ### Layer boundaries
 

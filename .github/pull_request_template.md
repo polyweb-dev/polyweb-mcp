@@ -1,6 +1,8 @@
 ## Summary
 
-<!-- Describe what this PR changes and why. -->
+<!-- Describe what this PR changes and why. For size:XS/S/M non-breaking fixes, keep this brief.
+For size:L+, features, migrations, or breaking changes, follow the full checklist in
+.agents/skills/pull-request-message/SKILL.md. -->
 
 ## Release Compatibility Declaration
 
@@ -17,5 +19,8 @@ Valid values:
 
 ## Verification
 
-- [ ] Static gates pass
-- [ ] Unit / integration tests pass
+<!-- State what you ran and observed (failing-before/passing-after, repro output, or screenshots).
+Temporary proof does not require keeping a permanent CI test. -->
+
+- [ ] GitHub `PR checks` and `Release compatibility` pass
+- [ ] Heavy Woodpecker suites (integration / BDD / CRAP / mutation) run if applicable

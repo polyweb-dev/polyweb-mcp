@@ -29,6 +29,21 @@ from typing import Literal
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MAX_LINES = 500
+DEFAULT_WARN_TEST_LINES = 300
+DEFAULT_WARN_TEST_CASES = 10
+TEST_DELTA_MARKER = "<!-- polyweb-test-delta -->"
+
+SIZE_THRESHOLDS: tuple[tuple[int, str], ...] = (
+    (10, "size:XS"),
+    (30, "size:S"),
+    (100, "size:M"),
+    (500, "size:L"),
+    (1000, "size:XL"),
+)
+
+TEST_CASE_RE = re.compile(
+    r"^\s*(?:(?:async\s+)?def\s+test_|(?:it|test)(?:\.\w+)*\s*[(<]|Scenario(?:\s+Outline)?\s*:)"
+)
 
 Category = Literal["code", "tests", "docs", "generated"]
 CATEGORIES: tuple[Category, ...] = ("code", "tests", "docs", "generated")
@@ -110,6 +125,28 @@ class CategoryTotals:
 
 
 @dataclass(frozen=True)
+class TestDelta:
+    net_lines: int
+    total_lines: int
+    net_cases: int
+    warn_lines: int = DEFAULT_WARN_TEST_LINES
+    warn_cases: int = DEFAULT_WARN_TEST_CASES
+
+    @property
+    def advisory_triggered(self) -> bool:
+        return self.net_lines >= self.warn_lines or self.net_cases >= self.warn_cases
+
+
+def resolve_size_label(code_lines: int, fallback_lines: int = 0) -> str:
+    """Map effective changed lines to a `size:XS..XXL` label."""
+    effective = code_lines if code_lines > 0 else fallback_lines
+    for upper_bound, label in SIZE_THRESHOLDS:
+        if effective < upper_bound:
+            return label
+    return "size:XXL"
+
+
+@dataclass(frozen=True)
 class Report:
     base: str
     head: str
@@ -117,10 +154,16 @@ class Report:
     allow_large: bool
     files: tuple[FileChange, ...]
     totals: dict[Category, CategoryTotals]
+    test_delta: TestDelta = TestDelta(net_lines=0, total_lines=0, net_cases=0)
 
     @property
     def code_lines(self) -> int:
         return self.totals["code"].total
+
+    @property
+    def size_label(self) -> str:
+        fallback = self.totals["tests"].total + self.totals["docs"].total
+        return resolve_size_label(self.code_lines, fallback)
 
     @property
     def exceeded(self) -> bool:
@@ -141,8 +184,15 @@ class Report:
             "max_lines": self.max_lines,
             "allow_large": self.allow_large,
             "code_lines": self.code_lines,
+            "size_label": self.size_label,
             "excess": max(0, self.code_lines - self.max_lines),
             "passed": self.passed,
+            "test_delta": {
+                "net_lines": self.test_delta.net_lines,
+                "total_lines": self.test_delta.total_lines,
+                "net_cases": self.test_delta.net_cases,
+                "advisory_triggered": self.test_delta.advisory_triggered,
+            },
             "categories": {
                 cat: {
                     "files": self.totals[cat].files,
@@ -214,6 +264,28 @@ def parse_numstat(output: str) -> list[FileChange]:
     return changes
 
 
+def count_test_cases_from_diff(diff_text: str) -> int:
+    """Count net added test declarations across test files in a zero-context git diff."""
+    in_test_file = False
+    net_cases = 0
+    for line in diff_text.splitlines():
+        if line.startswith("+++ "):
+            target = line[4:].removeprefix("b/")
+            if target != "/dev/null":
+                in_test_file = classify_path(target) == "tests"
+            continue
+        if line.startswith("--- "):
+            source = line[4:].removeprefix("a/")
+            in_test_file = source != "/dev/null" and classify_path(source) == "tests"
+            continue
+        if not in_test_file or not line or line[:3] in ("+++", "---"):
+            continue
+        sign = 1 if line[0] == "+" else (-1 if line[0] == "-" else 0)
+        if sign != 0 and TEST_CASE_RE.match(line[1:]):
+            net_cases += sign
+    return net_cases
+
+
 def build_report(
     base: str,
     head: str,
@@ -221,6 +293,9 @@ def build_report(
     *,
     max_lines: int,
     allow_large: bool = False,
+    net_test_cases: int = 0,
+    warn_test_lines: int = DEFAULT_WARN_TEST_LINES,
+    warn_test_cases: int = DEFAULT_WARN_TEST_CASES,
 ) -> Report:
     """Aggregate classified file changes into a deterministic Report."""
     ordered = tuple(sorted(changes, key=lambda item: item.path))
@@ -233,6 +308,14 @@ def build_report(
             added=sum(item.added for item in bucket),
             deleted=sum(item.deleted for item in bucket),
         )
+    tests = totals["tests"]
+    test_delta = TestDelta(
+        net_lines=tests.added - tests.deleted,
+        total_lines=tests.total,
+        net_cases=net_test_cases,
+        warn_lines=warn_test_lines,
+        warn_cases=warn_test_cases,
+    )
     return Report(
         base=base,
         head=head,
@@ -240,6 +323,7 @@ def build_report(
         allow_large=allow_large,
         files=ordered,
         totals=totals,
+        test_delta=test_delta,
     )
 
 
@@ -277,21 +361,26 @@ def ensure_base_ref(root: Path, base: str, head: str) -> None:
         )
 
 
-def git_numstat(root: Path, base: str, head: str) -> str:
+def git_numstat(root: Path, base: str, head: str, *, ignore_whitespace: bool = True) -> str:
     """Run `git diff --numstat --find-renames <base>...<head>` in `root`."""
-    cmd = [
-        "git",
-        "-c",
-        "core.quotepath=false",
-        "diff",
-        "--numstat",
-        "--find-renames",
-        f"{base}...{head}",
-    ]
+    cmd = ["git", "-c", "core.quotepath=false", "diff", "--numstat", "--find-renames"]
+    if ignore_whitespace:
+        cmd.extend(["--ignore-all-space", "--ignore-blank-lines"])
+    cmd.append(f"{base}...{head}")
     proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         detail = proc.stderr.strip() or f"exit status {proc.returncode}"
         raise RuntimeError(f"git diff failed for {base}...{head}: {detail}")
+    return proc.stdout
+
+
+def git_test_diff(root: Path, base: str, head: str) -> str:
+    """Run a zero-context diff for test case counting."""
+    cmd = ["git", "-c", "core.quotepath=false", "diff", "-U0", "--find-renames", f"{base}...{head}"]
+    proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or f"exit status {proc.returncode}"
+        raise RuntimeError(f"git diff -U0 failed for {base}...{head}: {detail}")
     return proc.stdout
 
 
@@ -305,7 +394,7 @@ def render_text(report: Report) -> str:
     """Render a readable terminal summary."""
     status = _status_label(report)
     lines = [
-        f"PR size check ({report.base}...{report.head}): {status} "
+        f"PR size check ({report.base}...{report.head}): {status} [{report.size_label}] "
         f"({report.code_lines} / {report.max_lines} code lines changed)",
         "",
         f"{'Category':<10} {'Files':>6} {'Added':>8} {'Deleted':>8} {'Total':>8}  Counted",
@@ -332,6 +421,15 @@ def render_text(report: Report) -> str:
         for item in code_files:
             lines.append(f"  +{item.added:<5} -{item.deleted:<5} ({item.total})  {item.path}")
 
+    td = report.test_delta
+    if td.advisory_triggered:
+        lines.append("")
+        lines.append(
+            f"Advisory (test growth): net {td.net_lines:+d} test lines, "
+            f"{td.net_cases:+d} test cases. Check that new tests guard realistic regressions "
+            "and fold redundant parametrize/table cases before merging."
+        )
+
     if report.exceeded and not report.allow_large:
         over = report.code_lines - report.max_lines
         lines.append("")
@@ -343,11 +441,27 @@ def render_text(report: Report) -> str:
     return "\n".join(lines)
 
 
+def render_test_delta_comment(report: Report) -> str | None:
+    """Render an advisory PR comment when test growth exceeds thresholds, else None."""
+    td = report.test_delta
+    if not td.advisory_triggered:
+        return None
+    ratio = f" ({td.total_lines / report.code_lines:.1f}x code)" if report.code_lines > 0 else ""
+    return (
+        f"{TEST_DELTA_MARKER}\n"
+        f"**Test suite growth advisory** (`{report.size_label}`): "
+        f"net **{td.net_lines:+d} test lines**{ratio} and **{td.net_cases:+d} test cases**.\n\n"
+        "Before merging, double-check that new tests guard realistic regressions that types and "
+        "existing suites miss—fold duplicate branches into existing tables and drop temporary "
+        "proof tests that do not earn permanent CI/mutation cost.\n"
+    )
+
+
 def render_markdown(report: Report) -> str:
     """Render a compact Markdown summary suitable for GITHUB_STEP_SUMMARY."""
     status = _status_label(report)
     lines = [
-        f"### PR Size Check: {status}",
+        f"### PR Size Check: {status} (`{report.size_label}`)",
         "",
         f"Development code changed: **{report.code_lines} / {report.max_lines} lines**",
         "",
@@ -360,6 +474,16 @@ def render_markdown(report: Report) -> str:
         lines.append(
             f"| {cat.capitalize()} | {t.files} | +{t.added} | -{t.deleted} "
             f"| {t.total} | {counted} |"
+        )
+    td = report.test_delta
+    if td.advisory_triggered:
+        lines.extend(
+            [
+                "",
+                f"> **Test growth advisory:** net **{td.net_lines:+d} test lines**, "
+                f"**{td.net_cases:+d} test cases** (thresholds: {td.warn_lines} lines / "
+                f"{td.warn_cases} cases).",
+            ]
         )
     code_files = report.code_files()[:20]
     if code_files:
@@ -402,11 +526,33 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         action="store_true",
         help="fetch the base branch from origin before diffing (for shallow CI clones)",
     )
+    parser.add_argument(
+        "--include-whitespace",
+        action="store_true",
+        help="include whitespace-only and blank-line changes in numstat counts",
+    )
+    parser.add_argument(
+        "--warn-test-lines",
+        type=positive_int,
+        default=DEFAULT_WARN_TEST_LINES,
+        help=f"advisory threshold for net added test lines (default: {DEFAULT_WARN_TEST_LINES})",
+    )
+    parser.add_argument(
+        "--warn-test-cases",
+        type=positive_int,
+        default=DEFAULT_WARN_TEST_CASES,
+        help=f"advisory threshold for net added test cases (default: {DEFAULT_WARN_TEST_CASES})",
+    )
     parser.add_argument("--json-out", type=Path, help="write JSON report to this path")
     parser.add_argument(
         "--markdown-summary-out",
         type=Path,
         help="append Markdown summary to this path (for example $GITHUB_STEP_SUMMARY)",
+    )
+    parser.add_argument(
+        "--comment-markdown-out",
+        type=Path,
+        help="write advisory test-growth PR comment Markdown (empty file when below thresholds)",
     )
     return parser.parse_args(argv)
 
@@ -416,8 +562,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.fetch_base:
             ensure_base_ref(args.root, args.base, args.head)
-        raw_numstat = git_numstat(args.root, args.base, args.head)
+        raw_numstat = git_numstat(
+            args.root, args.base, args.head, ignore_whitespace=not args.include_whitespace
+        )
         changes = parse_numstat(raw_numstat)
+        has_tests = any(item.category == "tests" for item in changes)
+        net_cases = (
+            count_test_cases_from_diff(git_test_diff(args.root, args.base, args.head))
+            if has_tests
+            else 0
+        )
     except (RuntimeError, ValueError) as exc:
         print(f"check_pr_size: {exc}", file=sys.stderr)
         return 2
@@ -427,6 +581,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         changes,
         max_lines=args.max_lines,
         allow_large=args.allow_large,
+        net_test_cases=net_cases,
+        warn_test_lines=args.warn_test_lines,
+        warn_test_cases=args.warn_test_cases,
     )
     if args.json_out is not None:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
@@ -435,6 +592,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.markdown_summary_out.parent.mkdir(parents=True, exist_ok=True)
         with args.markdown_summary_out.open("a", encoding="utf-8") as fh:
             fh.write(render_markdown(report))
+    if args.comment_markdown_out is not None:
+        args.comment_markdown_out.parent.mkdir(parents=True, exist_ok=True)
+        body = render_test_delta_comment(report) or ""
+        args.comment_markdown_out.write_text(body, encoding="utf-8")
     print(render_text(report))
     return 0 if report.passed else 1
 
