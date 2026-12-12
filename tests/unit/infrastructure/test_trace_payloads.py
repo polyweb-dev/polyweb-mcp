@@ -240,16 +240,16 @@ def test_annotate_root_projects_cache_attributes_output_and_item_provenance(
     s_a, f_a, raw_s, raw_f = rt.annotations
     for attrs, cls, raw in ((s_a, TraceSearchOutput, raw_s), (f_a, TraceFetchOutput, raw_f)):
         assert attrs[ta.CACHE_HIT_TIER] == tier.value
-        assert exp_a.items() <= attrs.items() and not ((set(a_k) - exp_a.keys()) & attrs)
+        assert exp_a.items() <= attrs.items() and not ((set(a_k) - exp_a.keys()) & attrs.keys())
         raw_j = attrs[ta.RESPONSE_OUTPUT_JSON]
         out = json.loads(raw_j)
         assert out["cache_hit_tier"] == tier.value and isinstance(parse_trace_output(raw_j), cls)
-        assert exp_o.items() <= out.items() and not ((set(o_k) - exp_o.keys()) & out)
+        assert exp_o.items() <= out.items() and not ((set(o_k) - exp_o.keys()) & out.keys())
         assert ta.CACHE_HIT_TIER not in raw
         assert "cache_hit_tier" not in json.loads(raw[ta.RESPONSE_OUTPUT_JSON])
     c_item, f_item = json.loads(s_a[ta.RESPONSE_OUTPUT_JSON])["results"]
     assert c_item["cached"] is cached and "cached" not in f_item
-    assert exp_i.items() <= c_item.items() and not ((set(i_k) - exp_i.keys()) & c_item)
+    assert exp_i.items() <= c_item.items() and not ((set(i_k) - exp_i.keys()) & c_item.keys())
     p_c, p_f = _search_results_payload(cached_s)
     assert p_c.cached is cached and p_c.cached_at == ic.cached_at and p_f.cached is None
     assert (p_c.cache_tier, p_c.cache_age_seconds) == (

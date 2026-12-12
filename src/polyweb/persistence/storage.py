@@ -26,7 +26,6 @@ from sqlalchemy import (
     Integer,
     Text,
     and_,
-    case,
     event,
     func,
     insert,
@@ -46,8 +45,6 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-from sqlalchemy.sql.elements import Label
-from sqlalchemy.sql.type_api import TypeEngine
 
 from polyweb.configuration.version import db_auto_upgrade_enabled
 from polyweb.models.cache import CacheHitTier, CacheVolatilityTier
@@ -449,9 +446,10 @@ class TraceSpanRow(Base):
     """Row model for persisted OpenTelemetry spans (one row per span).
 
     Root rows (``parent_span_id IS NULL``) double as the Activity summary, so
-    the list query can read only the explicit summary columns and never touch
-    the raw ``attributes_json``/``events_json``/``output_json`` payloads. Rows
-    are written by :class:`polyweb.persistence.otel_exporter.SQLiteSpanExporter`.
+    the list query reads only the summary columns (plus low-cardinality
+    ``attributes_json``, which excludes content attributes on root spans) and
+    never touches ``input_text``/``output_json``/``events_json``/``resource_json``.
+    Rows are written by :class:`polyweb.persistence.otel_exporter.SQLiteSpanExporter`.
     """
 
     __tablename__ = "trace_spans"
@@ -604,24 +602,6 @@ def decode_metadata_json(raw: str) -> dict[str, object]:
     return cast(dict[str, object], value) if isinstance(value, dict) else {}
 
 
-def _json_scalar_column[T](
-    attribute: str, expected_type: str, column_type: TypeEngine[T], label: str
-) -> Label[T]:
-    """Project one typed scalar from ``trace_spans.attributes_json``, null on malformed JSON."""
-
-    path = f'$."{attribute}"'
-    extracted: ColumnElement[T] = func.json_extract(
-        TraceSpanRow.attributes_json, path, type_=column_type
-    )
-    typed_value = case(
-        (func.json_type(TraceSpanRow.attributes_json, path) == expected_type, extracted)
-    )
-    return cast(
-        Label[T],
-        case((func.json_valid(TraceSpanRow.attributes_json) == 1, typed_value)).label(label),
-    )
-
-
 _SUMMARY_COLUMNS = (
     TraceSpanRow.trace_id,
     TraceSpanRow.project_id,
@@ -636,13 +616,7 @@ _SUMMARY_COLUMNS = (
     TraceSpanRow.result_count,
     TraceSpanRow.status_message,
     TraceSpanRow.error_type,
-    _json_scalar_column(TraceAttribute.CACHE_HIT_TIER, "text", Text(), "cache_hit_tier"),
-    _json_scalar_column(TraceAttribute.CACHE_CACHED_AT, "text", Text(), "cache_cached_at"),
-    _json_scalar_column(
-        TraceAttribute.CACHE_AGE_SECONDS, "integer", Integer(), "cache_age_seconds"
-    ),
-    _json_scalar_column(TraceAttribute.CACHE_CATEGORY, "text", Text(), "cache_category"),
-    _json_scalar_column(TraceAttribute.CACHE_SAVINGS_USD, "text", Text(), "cache_savings_usd"),
+    TraceSpanRow.attributes_json,
 )
 
 
@@ -749,27 +723,8 @@ def _parse_iso_optional(raw: object) -> datetime | None:
         return None
 
 
-def _normalize_cache_fields(
-    *,
-    hit_tier: object,
-    cached_at: object,
-    age_seconds: object,
-    category: object,
-    savings_usd: object,
-) -> _ProjectedTraceCacheFields:
-    """Coerce raw projected or JSON cache scalars into ``TraceSummary``-safe values."""
-
-    return _ProjectedTraceCacheFields(
-        cache_hit_tier=_optional_enum_str(hit_tier, CacheHitTier),
-        cached_at=_parse_iso_optional(cached_at),
-        cache_age_seconds=_optional_nonneg_int(age_seconds),
-        cache_category=_optional_enum_str(category, CacheVolatilityTier),
-        cache_savings_usd=_optional_nonneg_decimal_str(savings_usd),
-    )
-
-
 def _trace_cache_fields(attributes_json: object) -> _ProjectedTraceCacheFields:
-    """Extract optional cache summary fields from a root span's attributes JSON."""
+    """Extract validated cache summary scalars from a root span's attributes JSON."""
 
     if not isinstance(attributes_json, str) or not attributes_json:
         return _ProjectedTraceCacheFields()
@@ -779,27 +734,15 @@ def _trace_cache_fields(attributes_json: object) -> _ProjectedTraceCacheFields:
         return _ProjectedTraceCacheFields()
     if not isinstance(attrs, dict):
         return _ProjectedTraceCacheFields()
-    return _normalize_cache_fields(
-        hit_tier=attrs.get(TraceAttribute.CACHE_HIT_TIER),
-        cached_at=attrs.get(TraceAttribute.CACHE_CACHED_AT),
-        age_seconds=attrs.get(TraceAttribute.CACHE_AGE_SECONDS),
-        category=attrs.get(TraceAttribute.CACHE_CATEGORY),
-        savings_usd=attrs.get(TraceAttribute.CACHE_SAVINGS_USD),
+    return _ProjectedTraceCacheFields(
+        cache_hit_tier=_optional_enum_str(attrs.get(TraceAttribute.CACHE_HIT_TIER), CacheHitTier),
+        cached_at=_parse_iso_optional(attrs.get(TraceAttribute.CACHE_CACHED_AT)),
+        cache_age_seconds=_optional_nonneg_int(attrs.get(TraceAttribute.CACHE_AGE_SECONDS)),
+        cache_category=_optional_enum_str(
+            attrs.get(TraceAttribute.CACHE_CATEGORY), CacheVolatilityTier
+        ),
+        cache_savings_usd=_optional_nonneg_decimal_str(attrs.get(TraceAttribute.CACHE_SAVINGS_USD)),
     )
-
-
-def _trace_cache_fields_from_row(row: object) -> _ProjectedTraceCacheFields:
-    """Read projected cache summary columns (or parse ``attributes_json`` for detail rows)."""
-
-    if hasattr(row, "cache_hit_tier"):
-        return _normalize_cache_fields(
-            hit_tier=getattr(row, "cache_hit_tier", None),
-            cached_at=getattr(row, "cache_cached_at", None),
-            age_seconds=getattr(row, "cache_age_seconds", None),
-            category=getattr(row, "cache_category", None),
-            savings_usd=getattr(row, "cache_savings_usd", None),
-        )
-    return _trace_cache_fields(getattr(row, "attributes_json", None))
 
 
 def _trace_summary(
@@ -813,7 +756,7 @@ def _trace_summary(
     actors never receive one, so a key is never labeled as a human.
     """
 
-    cache = _trace_cache_fields_from_row(row)
+    cache = _trace_cache_fields(getattr(row, "attributes_json", None))
     return TraceSummary(
         trace_id=str(row.trace_id),
         user_id=row.user_id,
@@ -1239,8 +1182,9 @@ class SQLiteRepository:
         The owner predicate is applied before the order and the limit, so a
         foreign or historical row can never displace an owned row in the window.
         The projection deliberately excludes ``input_text``, ``output_json``,
-        and the raw attributes/events so the Activity list stays fast and never
-        carries request content.
+        ``events_json``, and ``resource_json`` so the Activity list stays fast
+        and never carries request content (root ``attributes_json`` holds only
+        low-cardinality metadata).
         """
 
         return await self._trace_summaries(
