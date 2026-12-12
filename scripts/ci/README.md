@@ -156,11 +156,15 @@ Exit status: 0 within limit (or `--allow-large`), 1 over limit, 2 usage or git e
 
 ### Agent context budget
 
-`check_agent_context_budget.py` tracks byte sizes for always-loaded agent docs (`AGENTS.md`,
-`GEMINI.md`, `.claude/CLAUDE.md`) and `.agents/skills/*/SKILL.md` in
-`scripts/ci/agent_context_budget.json`. `.github/workflows/pr-checks.yml` fails if the JSON is
-out of sync with the files or if any tracked byte count grew over the PR base without the
-`agent-context-increase` label (`--allow-increase`). Refresh intentionally with:
+`check_agent_context_budget.py` hard-gates byte sizes for always-loaded context (`AGENTS.md`,
+`GEMINI.md`, `.claude/CLAUDE.md`, `always_loaded_bytes`, and the YAML frontmatter headers of
+`.agents/skills/*/SKILL.md` in `skills_frontmatter_bytes`) against
+`scripts/ci/agent_context_budget.json`. Full on-demand skill bodies (`skills_total_bytes` and
+`skills_count`—including maintained `verify-polyweb` / `verify-polyweb-formal` skills and vendored
+expert skills such as `ub-mode` and `pstack`) are recorded as pass-through metrics and never fail
+sync or growth checks. `.github/workflows/pr-checks.yml` fails if any gated metric is out of sync
+or grew over the PR base without the `agent-context-increase` label (`--allow-increase`). Refresh
+intentionally with:
 
 ```bash
 uv run --no-sync python scripts/ci/check_agent_context_budget.py --update

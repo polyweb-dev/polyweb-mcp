@@ -1,8 +1,9 @@
 {
-  "AGENTS.md": 8108,
+  "AGENTS.md": 8440,
   "GEMINI.md": 135,
   ".claude/CLAUDE.md": 806,
-  "always_loaded_bytes": 9049,
+  "skills_frontmatter_bytes": 7481,
+  "always_loaded_bytes": 16862,
   "skills_count": 19,
-  "skills_total_bytes": 156311
+  "skills_total_bytes": 157092
 }

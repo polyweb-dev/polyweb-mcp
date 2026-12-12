@@ -156,7 +156,7 @@ Proof standards:
 
 ## Before/after evidence for a PR
 
-Every bug fix shows the bug in the running app before the fix and its absence after (`.agents/skills/pull-request-message`, section 8). Backend bugs count: the dashboard renders backend results, errors, traces, usage, and quotas.
+Every PR (any size, `XS`–`XXL`) that verifiably changes UI or user-visible dashboard behavior shows the behavior before and after in the running app with screenshots and video (`.agents/skills/pull-request-message`, section 8). Backend bugs that surface visibly in the dashboard (Playground results/errors, Activity traces, Usage, Quotas, Providers) should include visual proof when practical; pure backend/internal bug fixes with no visual surface change can instead provide a concrete before/after reproduction example or request/response transcript in the PR body or comment.
 
 1. **Parallel stacks.** When several agents run stacks at once, each uses its own port slot N in its worktree `.env` (`POLYWEB_MCP_PORT=82N0`, `POLYWEB_API_PORT=82N1`, `POLYWEB_PROVIDER_MOCK_PORT=82N2`, `VITE_PORT=5174+N`) so stacks and Vite servers never collide.
 2. **Before.** Check out the base commit (`origin/main`) in the worktree, start the stack, and drive the user path that shows the bug with `control-polyweb run steps.json --video --out <dir>/before`. Force provider failures with the mock scenarios (`{"mock":{"apply":...}}`). Seed what the bug needs through the dashboard or the mock; for state that has no UI, read the rows from the stack's mock-dev DB (for example `docker compose -p <project> exec api python -c ...` with `sqlite3`) and keep the output as text.

@@ -32,9 +32,9 @@ Affected surfaces: dashboard, rest_api, mcp, database, configuration, docs, none
 Upgrade and docs impact: <summary or none>
 ```
 
-- List only the suites that apply. Every number must be for the head SHA.
-- An older run: label it `stale @ <sha>` and say why it is still relevant.
-- No head-SHA run = the PR is blocked, whatever the code quality.
+- List only the suites that apply. Every number must be for the head SHA, **except** after a clean rebase of a stacked PR whose `git patch-id --stable` is unchanged from the verified commit (cite as `patch-id verified @ <old-sha>`).
+- An older run whose patch changed: label it `stale @ <sha>` and say why it is still relevant.
+- No head-SHA (or `patch-id`-verified) run = the PR is blocked, whatever the code quality.
 - **Release compatibility declaration** (`scripts/ci/check_release_compat.py`): all three lines are mandatory on every PR. `Release impact:` must be a single lowercase token (`none`, `fix`, `feature`, or `breaking`) with no trailing commentary; `Affected surfaces:` lists one or more comma- or space-separated tokens from `dashboard`, `rest_api`, `mcp`, `database`, `configuration`, `docs`, `none`; `Upgrade and docs impact:` is non-empty text (or `none` if N/A). Breaking REST/MCP changes also require the `breaking-approved` PR label, and published Alembic migrations are append-only.
 
 ## Section rules (2–10; the header is 1; add a one-paragraph Summary first)
@@ -45,8 +45,8 @@ Upgrade and docs impact: <summary or none>
 5. **Upgrade / migration** — exact steps for an existing deployment, the doc file path that states them, and whether a release note exists. A new required env var or a new startup failure is a migration item.
 6. **Acceptance criteria** — link the task; map each AC to evidence (test name, pipeline #, or `file:line`). No task: say why and list the intended behavior. Never invent criteria.
 7. **Test evidence** — failing-before test and its failure; passing-after run; pipeline numbers. For every deleted test, name the surviving test `file::test_name` ("duplicates removed" without a survivor = coverage loss). For contract changes, assert removed fields are **absent**.
-8. **Manual / visual** — UI changes: desktop screenshots, or "not visually verified — needs owner check". For a claimed visual fix (baseline, spacing, truncation), show before/after or mark it unverified. Never claim manual testing that did not happen.
-   **Bug fixes, backend included:** reproduce the bug in the running `dev` stack (provider mock, seeded DB) *before* the fix and show it fixed *after*, following `.agents/skills/verify-polyweb/SKILL.md` ("Before/after evidence for a PR"). Most backend bugs reach the dashboard (Playground results and errors, Activity traces, Usage and Quotas, Providers), so record them there with `control-polyweb run ... --video`. API- or MCP-only effects: the exact request and response as a transcript. Internal state only: the failing test output and the relevant rows before and after. Changes that only add tests or restructure code without changing behavior: write "No user-visible change" (UI refactors still show before/after screenshots proving nothing moved).
+8. **Manual / visual** — **UI or user-visible behavior changes (all PR sizes, `XS`–`XXL`):** include before/after screenshots and video from the running `dev` stack (`control-polyweb run ... --video`, `.agents/skills/verify-polyweb/SKILL.md`), or mark `"not visually verified — needs owner check"`. Never claim manual testing that did not happen.
+   **Pure backend / internal bug fixes (no UI or visual surface change):** a concrete before/after reproduction example in the PR body or a PR comment (exact API/MCP request and response transcript, CLI output, or failing-before → passing-after trace/DB rows demonstrating the unintended behavior and its fix) satisfies the proof requirement—full Docker UI video capture is not required unless the fix verifiably changes visible dashboard behavior. Changes that only add tests or restructure code without changing behavior: write `"No user-visible change"` (UI refactors still show before/after screenshots proving nothing moved).
 
    **Media capture & `pr-assets` publishing workflow** (see `.agents/skills/verify-polyweb/SKILL.md` to start the worktree `dev` stack and Vite server):
    ```bash
@@ -80,7 +80,7 @@ Upgrade and docs impact: <summary or none>
 - **Keep stacks shallow (`<= 3` PRs deep):** merge green foundation slices into `main` continuously behind feature flags or unused modules instead of stacking deep chains that invalidate downstream SHAs on every review round. Close superseded PRs immediately when opening a replacement stack.
 - **Test signal:** proof in Verification is not a permanent test. If the `<!-- polyweb-test-delta -->` advisory triggers (net >=300 test lines or >=10 test cases), trim redundant branches and fold cases into existing tables before merging.
 - **Tiered template:**
-  - **Fast track (`size:XS`, `size:S`, or `size:M` — `<100` code lines, `Release impact: none|fix`, no contract/migration change):** use only the Header block + **Summary**, **Scope**, and **Verification** (omit empty sections rather than padding boilerplate).
+  - **Fast track (`size:XS`, `size:S`, or `size:M` — `<100` code lines, `Release impact: none|fix`, no contract/migration change):** use only the Header block + **Summary**, **Scope**, and **Verification** (keeping before/after photo + video proof whenever UI or user-visible behavior changes; omit empty sections rather than padding boilerplate).
   - **Full 10-section template:** required for `size:L+`, features, migrations, security boundaries, or breaking changes.
 
 ## Blocking red flags
@@ -89,13 +89,13 @@ Do not submit while any of these is true:
 
 - "Behaviour is unchanged" when behavior changed.
 - Missing or invalid `Release impact`, `Affected surfaces`, or `Upgrade and docs impact` declaration lines, or a failing GitHub `Release compatibility` check (`scripts/ci/check_release_compat.py`).
-- CI numbers from a different SHA.
+- CI numbers from a different SHA without a matching `git patch-id --stable` verification.
 - New lint, file-length, or CRAP violations introduced by the PR (existing ones are listed in the CI reports; do not add to them).
 - Deleted tests without a named survivor.
 - Added/removed public fields without a contract table.
 - New required config without an upgrade note.
-- UI change with no screenshot and no explicit "unverified".
-- A bug fix without before/after evidence from the running app (or a stated reason it cannot be reproduced there).
+- UI or user-visible behavior change (any PR size) with no before/after screenshot/video and no explicit "unverified".
+- A pure backend bug fix with no concrete before/after reproduction example (transcript, failing-before trace, or PR comment demonstrating the unintended behavior).
 - A "cleanup" PR that contains features.
 - A tautological or text-count test presented as coverage.
 
