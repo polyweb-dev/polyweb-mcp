@@ -10,6 +10,7 @@ from .protocols import (
     ExactPutResult,
     SemanticCacheStore,
 )
+from .qdrant_store import QdrantVectorCacheStore
 from .sqlite_maintenance import SQLiteCacheMaintenance, storage_scope_predicate
 from .sqlite_metrics import SQLiteCacheMetrics, scope_predicate
 from .sqlite_store import SQLiteCacheStore
@@ -21,6 +22,7 @@ __all__ = [
     "CacheMetricsStore",
     "ExactDocumentCacheStore",
     "ExactPutResult",
+    "QdrantVectorCacheStore",
     "SQLiteCacheMaintenance",
     "SQLiteCacheMetrics",
     "SQLiteCacheStore",
