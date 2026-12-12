@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import math
 import time
@@ -10,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Final, Literal, Protocol
+from typing import Final, Literal
 from uuid import UUID
 
 from polyweb.infrastructure import observability as oi
@@ -38,13 +39,10 @@ type _FReq = ct.FetchRequest
 type _FResp = ct.FetchResponse
 type _Miss = tuple[cm.CacheVolatilityTier, int | None, cm.CacheHitTier, str | None]
 type _Item[R] = tuple[R, rt.HitMeta] | rt.FlightOutcome[R]
+type _PolicyFn = Callable[[], _Pol | Awaitable[_Pol]]
 
 _LOGGER = logging.getLogger(__name__)
 _PREVIEW_MAX: Final = 160
-
-
-class _Closable(Protocol):
-    async def aclose(self) -> None: ...
 
 
 @dataclass(slots=True)
@@ -62,12 +60,10 @@ def _utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
-async def _close_one(name: str, obj: _Closable | None) -> None:
-    if obj is not None:
-        try:
-            await obj.aclose()
-        except Exception:
-            _LOGGER.warning("cache.close_%s_failed; continuing", name, exc_info=True)
+def _num_ok(val: object, hi: float = math.inf) -> bool:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return False
+    return math.isfinite(val) and 0.0 <= val <= hi
 
 
 def _non_hit(dec: cm.CachePolicyDecision, cat: cm.CacheVolatilityTier, ttl: int) -> _Miss:
@@ -98,12 +94,10 @@ def _hit_usage(ctx: _Ctx, m: rt.HitMeta, fb: str, obs: _Obs, coal: bool) -> ct.U
     return rt.build_hit_usage(ctx, res, trace_id=obs.current_trace_id(), coalesced=coal).event
 
 
-def _entry_meta(
-    e: _Ent, tier: cm.CacheHitTier, kind: Literal["exact", "document"], fb: str
-) -> rt.HitMeta:
+def _entry_meta(e: _Ent, t: cm.CacheHitTier, k: Literal["exact", "document"], f: str) -> rt.HitMeta:
     ttl = max(0, int((_utc(e.expires_at) - _utc(e.created_at)).total_seconds()))
-    k, p, c = e.cache_key, e.provider or fb, e.estimated_unit_cost_usd
-    return rt.HitMeta(k, tier, e.category, e.created_at, ttl, p, None, None, 0.0, c, kind)
+    key, p, c = e.cache_key, e.provider or f, e.estimated_unit_cost_usd
+    return rt.HitMeta(key, t, e.category, e.created_at, ttl, p, None, None, 0.0, c, k)
 
 
 def _decode[R: (ct.SearchResponse, ct.FetchResponse)](cls: type[R], raw: str, key: str) -> R | None:
@@ -152,8 +146,7 @@ def _fetch_plan(
     ucls = vol.classify_fetch_url_volatility(url, policy=pol)
     ttl = vol.resolve_fetch_ttl(ucls.category, policy=pol)
     icls = ucls.model_copy(update={"recommended_ttl_seconds": ttl, "cacheable": ttl > 0})
-    can_w = raw.allow_write and icls.cacheable
-    ws = raw.write_scope if can_w else ""
+    ws = raw.write_scope if (can_w := raw.allow_write and icls.cacheable) else ""
     upd = {"category": icls.category, "effective_ttl_seconds": ttl, "allow_write": can_w}
     dec = raw.model_copy(update=upd | {"write_scope": ws})
     prev = url[:_PREVIEW_MAX] if dec.allow_read and not dec.bypass_reason else None
@@ -163,24 +156,26 @@ def _fetch_plan(
     return _Call(ctx, req, obs, url, ph, wk), icls
 
 
-def _refine_search(
-    init: _Cls | None, req: _SReq, resp: _SResp, pol: _Pol, now: datetime
-) -> _Cls | None:
-    if init is None:
+def _refine_search(ic: _Cls | None, q: _SReq, rs: _SResp, pol: _Pol, now: datetime) -> _Cls | None:
+    if ic is None:
         return None
-    ref = vol.refine_volatility_from_results(init, resp, policy=pol, now=now)
-    res = vol.resolve_search_ttl(ref.category, policy=pol, request=req)
+    ref = vol.refine_volatility_from_results(ic, rs, policy=pol, now=now)
+    res = vol.resolve_search_ttl(ref.category, policy=pol, request=q)
     ttl = min(ref.recommended_ttl_seconds, res) if ref.cacheable else 0
     return ref.model_copy(update={"recommended_ttl_seconds": ttl, "cacheable": ttl > 0})
 
 
 def _semantic_ok(c: _Call[_SReq], e: cm.ExactCacheEntry) -> bool:
-    dec, ma = c.ctx.decision, c.ctx.decision.caller_max_age_seconds
+    ctx, dec, ma = c.ctx, c.ctx.decision, c.ctx.decision.caller_max_age_seconds
+    if e.operation != "search" or e.account_id != ctx.account_id:
+        return False
+    if e.scope.startswith("project:") and e.project_id != ctx.project_id:
+        return False
     if e.scope not in dec.read_scopes or e.context_hash != c.k2:
         return False
     if e.category is cm.CacheVolatilityTier.REALTIME:
         return False
-    return rt.exact_entry_satisfies(e, c.req, max_age_seconds=ma, now=c.ctx.now)
+    return rt.exact_entry_satisfies(e, c.req, max_age_seconds=ma, now=ctx.now)
 
 
 async def _timed_up[R: (ct.SearchResponse, ct.FetchResponse)](
@@ -235,9 +230,8 @@ def _finish_fetch(c: _Call[_FReq], item: _Item[_FResp], is_f: bool = False) -> _
         sl = prov.slice_fetch_response(resp, max_chars=c.req.max_chars)
         usage = _hit_usage(c.ctx, info, sl.provider, c.obs, is_f)
         base = sl.model_copy(update={"usage": usage})
-        tier, cat, ttl = cm.CacheHitTier.URL, info.category, info.ttl_seconds
-        ts, sav, reason, mode = info.stored_at, info.savings_usd, None, None
-        tag = etag if is_f else c.extra
+        tier, cat, ttl, ts = cm.CacheHitTier.URL, info.category, info.ttl_seconds, info.stored_at
+        sav, tag, reason, mode = info.savings_usd, (etag if is_f else c.extra), None, None
     else:
         base = prov.slice_fetch_response(resp, max_chars=c.req.max_chars) if is_f else resp
         (cat, ttl, tier, reason), mode, tag = info, c.ctx.decision.cache_mode, etag
@@ -272,7 +266,7 @@ class CacheService:
         observability: _Obs | None = None,
         clock: Callable[[], datetime] | None = None,
         sweep_interval_seconds: float = 0.0,
-        sweep_policy: Callable[[], _Pol] | None = None,
+        sweep_policy: _PolicyFn | None = None,
     ) -> None:
         iv = sweep_interval_seconds
         if isinstance(iv, bool) or not isinstance(iv, (int, float)):
@@ -286,7 +280,9 @@ class CacheService:
         self._sweep_iv, self._sweep_policy = interval, sweep_policy or cm.EffectiveCachePolicy
         self._search_sf, self._fetch_sf = SingleFlightCoalescer(), SingleFlightCoalescer()
         self._sweep_task: asyncio.Task[None] | None = None
-        self._closed = False
+        self._close_lock = asyncio.Lock()
+        self._closed_parts: set[str] = set()
+        self._closed = self._fully_closed = False
 
     @property
     def semantic_engine(self) -> rt.SemanticEngineHook | None:
@@ -301,13 +297,12 @@ class CacheService:
         if self._closed or self._maintenance is None or self._sweep_iv <= 0.0:
             return
         if self._sweep_task is None or self._sweep_task.done():
-            loop = asyncio.get_running_loop()
-            self._sweep_task = loop.create_task(self._sweep_loop(), name="polyweb-cache-sweeper")
+            self._sweep_task = asyncio.create_task(self._sweep_loop(), name="polyweb-cache-sweeper")
 
     async def sweep_now(
         self, policy: _Pol, *, scope: str | None = None, now: datetime | None = None
     ) -> cm.CacheCleanupResult | None:
-        if (m := self._maintenance) is None:
+        if self._closed or (m := self._maintenance) is None:
             return None
         ts, ce, cb = _utc(now or self._clock()), policy.max_entries, policy.max_cache_bytes
         try:
@@ -318,29 +313,46 @@ class CacheService:
             return None
 
     async def _sweep_loop(self) -> None:
-        while not self._closed:
+        while True:
             await asyncio.sleep(self._sweep_iv)
-            if not self._closed:
-                await self.sweep_now(self._sweep_policy())
+            try:
+                res = self._sweep_policy()
+                pol = await res if inspect.isawaitable(res) else res
+            except Exception:
+                _LOGGER.warning("cache.sweep_policy_failed; continuing", exc_info=True)
+                continue
+            await self.sweep_now(pol)
+
+    async def _stop_sweeper(self) -> None:
+        if (task := self._sweep_task) is None:
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            if (cur := asyncio.current_task()) is not None and cur.cancelling():
+                raise
+        except Exception:
+            _LOGGER.warning("cache.sweeper_close_failed; continuing", exc_info=True)
+        self._sweep_task = None
 
     async def aclose(self) -> None:
-        if self._closed:
-            return
         self._closed = True
-        if (task := self._sweep_task) is not None:
-            self._sweep_task = None
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                if (cur := asyncio.current_task()) is not None and cur.cancelling():
-                    raise
-            except Exception:
-                _LOGGER.warning("cache.sweeper_close_failed; continuing", exc_info=True)
-        r1 = (("search_coalescer", self._search_sf), ("fetch_coalescer", self._fetch_sf))
-        r2 = (("telemetry", self._telemetry), ("semantic", self._semantic), ("store", self._store))
-        for name, obj in (*r1, *r2):
-            await _close_one(name, obj)
+        async with self._close_lock:
+            if self._fully_closed:
+                return
+            await self._stop_sweeper()
+            r1 = (("search_coalescer", self._search_sf), ("fetch_coalescer", self._fetch_sf))
+            r2 = (("telemetry", self._telemetry), ("semantic", self._semantic))
+            for name, obj in (*r1, *r2, ("store", self._store)):
+                if obj is None or name in self._closed_parts:
+                    continue
+                try:
+                    await obj.aclose()
+                except Exception:
+                    _LOGGER.warning("cache.close_%s_failed; continuing", name, exc_info=True)
+                self._closed_parts.add(name)
+            self._fully_closed = True
 
     async def execute_search(
         self,
@@ -372,12 +384,11 @@ class CacheService:
         return await orch(ctx, hooks, coalescer=sf, telemetry=tel, observability=obs)
 
     async def _lookup_search(self, c: _Call[_SReq]) -> tuple[_SResp, rt.HitMeta] | None:
-        ctx, ma, nq, ch, now = c.ctx, c.ctx.decision.caller_max_age_seconds, c.k1, c.k2, c.ctx.now
-        get_ex = self._store.get_exact
+        ctx, ma, fn = c.ctx, c.ctx.decision.caller_max_age_seconds, self._store.get_exact
         for s in ctx.decision.read_scopes:
-            k = cp.exact_search_key(scope=s, normalized_query=nq, context_hash=ch)
-            e = await get_ex(scopes=(s,), cache_key_by_scope={s: k}, now=now, record_hit=False)
-            if e is None or not rt.exact_entry_satisfies(e, c.req, max_age_seconds=ma, now=now):
+            k = cp.exact_search_key(scope=s, normalized_query=c.k1, context_hash=c.k2)
+            e = await fn(scopes=(s,), cache_key_by_scope={s: k}, now=ctx.now, record_hit=False)
+            if e is None or not rt.exact_entry_satisfies(e, c.req, max_age_seconds=ma, now=ctx.now):
                 continue
             if (dec := _decode(ct.SearchResponse, e.payload_json, e.cache_key)) is not None:
                 return dec, _entry_meta(e, cm.CacheHitTier.EXACT, "exact", dec.provider)
@@ -394,30 +405,30 @@ class CacheService:
             return None
         if hit is None or not _semantic_ok(c, hit.entry):
             return None
+        sim, ims = hit.similarity, hit.model_inference_ms
+        if not _num_ok(sim, 1.0) or (ims is not None and not _num_ok(ims)):
+            return None
         c.extra = hit.entry.raw_query
         base_m = _entry_meta(hit.entry, hit.tier, "exact", hit.response.provider)
-        sim, ims = hit.similarity, hit.model_inference_ms
         return hit.response, replace(base_m, similarity=sim, model_inference_ms=ims)
 
-    async def _write_search(
-        self, c: _Call[_SReq], resp: _SResp, cls: _Cls | None, cost: Decimal
-    ) -> bool:
+    async def _write_search(self, c: _Call[_SReq], r: _SResp, cl: _Cls | None, d: Decimal) -> bool:
         ctx, ok = c.ctx, prov.is_cacheable_search_response
-        ttl = cls.recommended_ttl_seconds if cls is not None else 0
-        if not ctx.decision.allow_write or cls is None or not ok(resp, ttl_seconds=ttl):
+        ttl = cl.recommended_ttl_seconds if cl is not None else 0
+        if not ctx.decision.allow_write or cl is None or not ok(r, ttl_seconds=ttl):
             return False
-        base = _entry_base(ctx, resp.provider, resp.model_dump_json(), cls, cost)
-        ex1 = {"cache_key": c.wkey, "operation": "search", "normalized_query": c.k1}
-        ex2 = {"raw_query": c.req.query, "context_hash": c.k2, "cached_limit": c.req.limit}
-        entry = cm.ExactCacheEntry.model_validate(base | ex1 | ex2)
         try:
+            base = _entry_base(ctx, r.provider, r.model_dump_json(), cl, d)
+            ex1 = {"cache_key": c.wkey, "operation": "search", "normalized_query": c.k1}
+            ex2 = {"raw_query": c.req.query, "context_hash": c.k2, "cached_limit": c.req.limit}
+            entry = cm.ExactCacheEntry.model_validate(base | ex1 | ex2)
             put = await self._store.put_exact(entry, replace=ctx.should_replace)
         except Exception:
             _LOGGER.warning("cache.search_write_failed; failing open", exc_info=True)
             return False
         if not put.written or put.entry_version is None:
             return False
-        self._index_semantic(entry, put.entry_version, resp, ctx.policy)
+        self._index_semantic(entry, put.entry_version, r, ctx.policy)
         return True
 
     def _index_semantic(self, e: cm.ExactCacheEntry, ver: int, resp: _SResp, pol: _Pol) -> None:
@@ -456,11 +467,11 @@ class CacheService:
         return await orch(ctx, hooks, coalescer=sf, telemetry=tel, observability=obs)
 
     async def _lookup_fetch(self, c: _Call[_FReq]) -> tuple[_FResp, rt.HitMeta] | None:
-        ctx, ma, url, ph, now = c.ctx, c.ctx.decision.caller_max_age_seconds, c.k1, c.k2, c.ctx.now
-        get_doc = self._store.get_document
+        ctx, ma = c.ctx, c.ctx.decision.caller_max_age_seconds
+        fn, now = self._store.get_document, ctx.now
         for s in ctx.decision.read_scopes:
-            k = cp.document_fetch_key(scope=s, canonical_url=url, extraction_profile_hash=ph)
-            e = await get_doc(scopes=(s,), cache_key_by_scope={s: k}, now=now, record_hit=False)
+            k = cp.document_fetch_key(scope=s, canonical_url=c.k1, extraction_profile_hash=c.k2)
+            e = await fn(scopes=(s,), cache_key_by_scope={s: k}, now=now, record_hit=False)
             if e is None or not rt.document_entry_satisfies(e, c.req, max_age_seconds=ma, now=now):
                 continue
             if (dec := _decode(ct.FetchResponse, e.payload_json, e.cache_key)) is not None:
@@ -468,18 +479,16 @@ class CacheService:
                 return dec, _entry_meta(e, cm.CacheHitTier.URL, "document", dec.provider)
         return None
 
-    async def _write_fetch(
-        self, c: _Call[_FReq], resp: _FResp, cls: _Cls | None, cost: Decimal
-    ) -> bool:
+    async def _write_fetch(self, c: _Call[_FReq], r: _FResp, cl: _Cls | None, d: Decimal) -> bool:
         ctx, ok = c.ctx, prov.is_cacheable_fetch_response
-        ttl = cls.recommended_ttl_seconds if cls is not None else 0
-        if not ctx.decision.allow_write or cls is None or not ok(resp, ttl_seconds=ttl):
+        ttl = cl.recommended_ttl_seconds if cl is not None else 0
+        if not ctx.decision.allow_write or cl is None or not ok(r, ttl_seconds=ttl):
             return False
-        base = _entry_base(ctx, resp.provider, resp.model_dump_json(), cls, cost)
-        ex1 = {"cache_key": c.wkey, "canonical_url": c.k1, "extraction_profile_hash": c.k2}
-        ex2 = {"max_chars": c.req.max_chars, "etag": rt.extract_fetch_etag(resp)}
-        entry = cm.DocumentCacheEntry.model_validate(base | ex1 | ex2)
         try:
+            base = _entry_base(ctx, r.provider, r.model_dump_json(), cl, d)
+            ex1 = {"cache_key": c.wkey, "canonical_url": c.k1, "extraction_profile_hash": c.k2}
+            ex2 = {"max_chars": c.req.max_chars, "etag": rt.extract_fetch_etag(r)}
+            entry = cm.DocumentCacheEntry.model_validate(base | ex1 | ex2)
             return await self._store.put_document(entry, replace=ctx.should_replace)
         except Exception:
             _LOGGER.warning("cache.fetch_write_failed; failing open", exc_info=True)
