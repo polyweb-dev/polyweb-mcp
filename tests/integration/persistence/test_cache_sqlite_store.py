@@ -18,6 +18,8 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from polyweb.models import cache as cm
+from polyweb.models import contracts as co
 from polyweb.models.cache import CacheVolatilityTier, DocumentCacheEntry, ExactCacheEntry
 from polyweb.persistence.cache import (
     CACHE_SCHEMA_VERSION,
@@ -33,6 +35,10 @@ from polyweb.persistence.cache.sqlite_store import (
     compress_payload,
     decompress_payload,
 )
+from polyweb.persistence.storage import SQLiteRepository, UsageBatchEntry
+from polyweb.services import cache_telemetry as ct
+from tests.fixtures.execution import seed_execution_project
+from tests.fixtures.usage_ledger import all_usage_events
 
 BASE_NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
 
@@ -764,3 +770,78 @@ async def test_factory_rb_bug_1_memory_mock_safety_and_lifecycle(
     bad_dir.mkdir()
     with pytest.raises(ValueError, match="directory"):
         open_sqlite_cache_store(explicit_cache_database=bad_dir)
+
+
+async def test_touch_batch_and_telemetry_batcher_real_sqlite_integration(tmp_path: Path) -> None:
+    db_path = tmp_path / "telemetry-cache.db"
+    async with (
+        _open_store(db_path) as (store, fx),
+        await SQLiteRepository.open(tmp_path / "app.db") as repo,
+    ):
+        assert isinstance(store, (ExactDocumentCacheStore, ct.CacheEventSink, ct.CacheTouchSink))
+        assert isinstance(repo, ct.UsageBatchSink)
+        attr = await seed_execution_project(repo)
+        fx.proj, fx.proj_scope = attr.project_id, f"project:{fx.acct}:{attr.project_id}"
+        for key, ttl in (("ex-live", 300), ("ex-exp", 10)):
+            await store.put_exact(fx.exact(key, ttl_seconds=ttl))
+            await store.put_document(fx.doc(key.replace("ex", "doc"), ttl_seconds=ttl))
+
+        naive, k, t0 = datetime(2026, 12, 10, 12, 1, 0), "ex-live", BASE_NOW
+        with closing(sqlite3.connect(db_path, isolation_level=None)) as ext:
+            ext.execute("BEGIN IMMEDIATE")
+            try:
+                assert (
+                    await store.touch_exact_batch({}) == 0 == await store.touch_document_batch({})
+                )
+                for bad in ("x", {1: (1, t0)}, {k: (1,)}, {k: (True, t0)}, {k: (1, "x")}):
+                    with pytest.raises(TypeError):
+                        await store.touch_exact_batch(bad)
+                for bad in ({" ": (1, t0)}, {k: (0, t0)}, {k: (1 << 63, t0)}, {k: (1, naive)}):
+                    with pytest.raises(ValueError):
+                        await store.touch_exact_batch(bad)
+            finally:
+                ext.execute("ROLLBACK")
+
+        t_hit = (BASE_NOW + timedelta(seconds=60)).astimezone(timezone(timedelta(hours=2)))
+        t_old = BASE_NOW + timedelta(seconds=5)
+        assert (
+            await store.touch_exact_batch({k: (1, t_old), "ex-exp": (2, t_hit), "x": (1, t_hit)})
+            == 1
+        )
+        async with ct.CacheTelemetryBatcher(
+            event_sink=store, usage_sink=repo, touch_sink=store, flush_interval_seconds=60.0
+        ) as batcher:
+            for key, ts in ((k, t_old), (k, t_hit), ("ex-exp", t_hit)):
+                assert batcher.record_exact_touch(key, ts)
+            for key, ts in (("doc-live", t_hit), ("doc-live", t_old), ("doc-exp", t_hit)):
+                assert batcher.record_document_touch(key, ts)
+            ev_kw: dict[str, Any] = {
+                "project_id": fx.proj,
+                "account_id": fx.acct,
+                "operation": "search",
+                "provider": "exa",
+                "tier": "exact",
+                "hit": True,
+                "estimated_savings_usd": "0.005",
+                "observed_at": t_hit,
+            }
+            assert batcher.record_event(cm.CacheEventRecord.model_validate(ev_kw))
+            u_ev = co.UsageEvent(
+                provider="exa",
+                operation=co.UsageOperation.SEARCH,
+                units=Decimal("0"),
+                observed_at=t_hit,
+            )
+            for a in (attr, attr.model_copy(update={"project_id": uuid4()})):
+                assert batcher.record_usage(UsageBatchEntry(event=u_ev, attribution=a))
+
+        t0_e, th_e = int(BASE_NOW.timestamp()), int(t_hit.timestamp())
+        for table, expected in (
+            ("exact_search_cache", [("ex-exp", 0, t0_e), ("ex-live", 3, th_e)]),
+            ("document_fetch_cache", [("doc-exp", 0, t0_e), ("doc-live", 2, th_e)]),
+        ):
+            sql = f"SELECT cache_key, hit_count, last_accessed_at FROM {table} ORDER BY 1"
+            assert fx.sql_all(sql) == expected
+        snap = await store.get_metrics_snapshot(scope=fx.proj_scope, now=t_hit)
+        assert snap.total_hits == 1 and snap.estimated_savings_usd == Decimal("0.005")
+        assert len(await all_usage_events(repo)) == 1

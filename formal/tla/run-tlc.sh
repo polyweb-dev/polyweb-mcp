@@ -29,6 +29,7 @@ JAR_PATH="${CACHE_DIR}/tla2tools-${TLA2TOOLS_VERSION}.jar"
 MODELS=(
   "ExecutionBudgetFailover"
   "CacheSingleFlightCoalescing"
+  "CacheTelemetryFlushLifecycle"
   "ParallelOAuthLifecycle"
   "CircuitBreakerRateLimit"
   "ReleaseUpdater"
@@ -36,6 +37,7 @@ MODELS=(
 
 EXTRA_MUTANTS=(
   "ExecutionBudgetFailoverCancelMutant"
+  "CacheTelemetryFlushUnlockMutant"
 )
 
 mkdir -p "${CACHE_DIR}" "${META_ROOT}" "${REPORT_DIR}"

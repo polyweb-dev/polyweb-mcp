@@ -5,7 +5,7 @@ description: "Run and maintain Polyweb's TLA+ formal verification suite covering
 
 # Verify Polyweb Formal Models (TLA+ / TLC)
 
-This project-local skill formally model-checks Polyweb's five highest-risk concurrent and stateful control paths (plus 6 paired mutants) using TLA+ and TLC (`tla2tools.jar` `v1.7.4`, SHA256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`).
+This project-local skill formally model-checks Polyweb's six highest-risk concurrent and stateful control paths (plus 8 paired mutants) using TLA+ and TLC (`tla2tools.jar` `v1.7.4`, SHA256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`).
 
 Read every TLC result (passing state graphs and failing shortest counterexample traces) alongside the plain-English Mermaid diagrams in `formal/tla/*.statechart.md` so operators and reviewers can act on findings without learning TLA+. (Upstream `pstack/skills/statechart` is not vendored in this repo to avoid ~10.6k lines of vendored TypeScript/Lean scripts; install it from `github.com/cursor/plugins` if you want automated `.tla` → Mermaid generation.) To bring these models back into sync after merges or edits that skipped this skill, run `/maintain-formal-verification-skill`.
 
@@ -66,6 +66,17 @@ Check whether your change modifies any of the covered files or functions below (
 - **Mutant:** `formal/tla/CacheSingleFlightCoalescingMutant.tla` (`NoBypassCoalesce` / `NoDroppedWriteThroughOnLeaderCancel`)
 - **Covered files & functions:** `src/polyweb/infrastructure/singleflight.py` (`SingleFlightCoalescer.do` leader/follower coalescing, cancellation, and cleanup; `SingleFlightCoalescer.aclose` drain behavior is verified by unit tests) and downstream `CacheService` singleflight protocol contract.
 
+### 6. `CacheTelemetryFlushLifecycle` (`formal/tla/CacheTelemetryFlushLifecycle.tla`)
+- **Statechart:** `formal/tla/CacheTelemetryFlushLifecycle.statechart.md`
+- **Mutants:**
+  - `formal/tla/CacheTelemetryFlushLifecycleMutant.tla` (`NoLostTelemetryOnClose` — cancels active `_flush_task` mid-write)
+  - `formal/tla/CacheTelemetryFlushUnlockMutant.tla` (`NoStaleReadAfterFlush` — omits `_flush_lock` in `flush()`)
+- **Covered files & functions:**
+  - `src/polyweb/services/cache_telemetry.py`: `CacheTelemetryBatcher` (`record_event`, `record_usage`, `record_exact_touch`, `record_document_touch`, `_enqueue_flush`, `_flush_loop`, `_flush_once_locked`, `flush`, `aclose`)
+  - `src/polyweb/persistence/storage.py`: `SQLiteRepository.record_usage_batch`
+  - `src/polyweb/persistence/cache/sqlite_store.py`: `SQLiteCacheStore` (`record_events_batch`, `touch_exact_batch`, `touch_document_batch`)
+- **Bounds & assumptions:** `MAX_EVENTS = 3`, single event-loop thread, atomic buffer swap before `await`, per-sink error isolation. Excludes bounded-buffer overflow drops (`TelemetryDropStats`, verified by unit tests) and SQLite WAL lock contention internals.
+
 ## How to Run
 
 ### Locally via Docker (when Java is not installed on the host)
@@ -82,7 +93,7 @@ bash formal/tla/run-tlc.sh
 Trigger the manual workflow `.woodpecker/formal-tla.yaml` (`workflow: "formal-tla"`). Reports and counterexample logs are written to `test_reports/formal-tla/` (including `summary.json`, `sany-*.log`, `tlc-*.log`, and `tlc-*-violation-*.log`) and uploaded to Gitea as package `polyweb-formal-tla`.
 
 ### Exit Codes of `formal/tla/run-tlc.sh`
-- `0`: All SANY checks passed, all 6 mutants were killed, zero unexpected invariant violations occurred, and every tracked open finding under `formal/tla/known-findings/<Model>.<Invariant>.txt` still matches reality (no stale xfail markers).
+- `0`: All SANY checks passed, all 8 mutants were killed, zero unexpected invariant violations occurred, and every tracked open finding under `formal/tla/known-findings/<Model>.<Invariant>.txt` still matches reality (no stale xfail markers).
 - `1`: SANY passed and all mutants were killed, **and** either an untracked invariant was violated (regression) or a tracked marker in `formal/tla/known-findings/` now passes (strict xpass — delete that marker file in the PR that fixes the bug so it can never regress).
 - `2`: SANY syntax/semantic failure, TLC runtime/deadlock error, or a mutant survived (the check lost its ability to fail).
 
