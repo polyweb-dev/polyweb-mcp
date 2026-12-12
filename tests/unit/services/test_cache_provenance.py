@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
@@ -269,6 +270,40 @@ def test_is_cacheable_search_response_rejects_empty_failed_sensitive_and_soft_bl
     ttl_seconds: int | None,
 ) -> None:
     assert is_cacheable_search_response(response, ttl_seconds=ttl_seconds) is False
+
+
+def test_is_cacheable_search_response_blank_snippet_does_not_duplicate_title_m1() -> None:
+    # Reverse-ordered terms ("Cloudflare" before "just a moment") must not falsely match
+    # across a duplicated title boundary when snippet is empty or whitespace-only.
+    title = "How Cloudflare handles traffic in just a moment"
+    for snippet in ("", "   \n\t  ", "Technical blog post."):
+        response = _search_response(
+            results=[SearchResult(title=title, url="https://example.com/cf", snippet=snippet)]
+        )
+        assert is_cacheable_search_response(response) is True
+
+    # Genuine ordered soft-block pairs still reject both title-only and title+snippet items.
+    ordered_title_only = _search_response(
+        results=[
+            SearchResult(
+                title="Just a moment... Cloudflare",
+                url="https://example.com/cf-block",
+                snippet="",
+            )
+        ]
+    )
+    assert is_cacheable_search_response(ordered_title_only) is False
+
+    ordered_title_and_snippet = _search_response(
+        results=[
+            SearchResult(
+                title="Just a moment...",
+                url="https://example.com/cf-split",
+                snippet="Checking your browser before accessing Cloudflare.",
+            )
+        ]
+    )
+    assert is_cacheable_search_response(ordered_title_and_snippet) is False
 
 
 def test_is_cacheable_fetch_response_accepts_clean_pages_and_public_contact_emails() -> None:
@@ -841,3 +876,199 @@ def test_stamp_functions_enforce_per_operation_keyword_signatures_and_public_sur
         "stamp_fetch_cache_info",
         "stamp_search_cache_info",
     ]
+
+
+# ----------------------------------------- Numeric & Finite Boundary Guards
+
+
+@pytest.mark.parametrize("bad_int", [True, False, 1.5, "2"])
+def test_numeric_boundaries_reject_booleans_and_non_integer_types_m1(bad_int: Any) -> None:
+    search_resp = _search_response()
+    empty_search = _search_response(results=[])
+    fetch_resp = _fetch_response(content="X" * 50)
+
+    with pytest.raises(TypeError, match="limit"):
+        slice_search_response(search_resp, limit=bad_int)
+    with pytest.raises(TypeError, match="max_chars"):
+        slice_fetch_response(fetch_resp, max_chars=bad_int)
+    with pytest.raises(TypeError, match="ttl_seconds"):
+        is_cacheable_search_response(search_resp, ttl_seconds=bad_int)
+    with pytest.raises(TypeError, match="ttl_seconds"):
+        is_cacheable_search_response(empty_search, ttl_seconds=bad_int)
+    with pytest.raises(TypeError, match="ttl_seconds"):
+        is_cacheable_fetch_response(fetch_resp, ttl_seconds=bad_int)
+
+    for cached, tier in ((True, CacheHitTier.EXACT), (False, CacheHitTier.MISS)):
+        with pytest.raises(TypeError, match="ttl_seconds"):
+            stamp_search_cache_info(
+                search_resp, cached=cached, tier=tier, now=NOW, ttl_seconds=bad_int
+            )
+    for cached, tier in ((True, CacheHitTier.URL), (False, CacheHitTier.MISS)):
+        with pytest.raises(TypeError, match="ttl_seconds"):
+            stamp_fetch_cache_info(
+                fetch_resp, cached=cached, tier=tier, now=NOW, ttl_seconds=bad_int
+            )
+
+
+def test_numeric_boundaries_accept_exact_lower_bounds_and_reject_invalid_int_edges_m1() -> None:
+    search_resp = _search_response()
+    fetch_resp = _fetch_response(content="ABCD")
+
+    with pytest.raises(TypeError, match="limit"):
+        slice_search_response(search_resp, limit=cast(Any, None))
+    assert len(slice_search_response(search_resp, limit=1).results) == 1
+
+    truncated_one = slice_fetch_response(fetch_resp, max_chars=1)
+    assert truncated_one.document.content == "A"
+    assert truncated_one.document.metadata["truncated"] is True
+
+    zero_ttl_search = stamp_search_cache_info(
+        search_resp, cached=False, tier=CacheHitTier.MISS, now=NOW, ttl_seconds=0
+    )
+    assert zero_ttl_search.cache is not None
+    assert zero_ttl_search.cache.ttl_seconds == 0
+
+    zero_ttl_fetch = stamp_fetch_cache_info(
+        fetch_resp, cached=False, tier=CacheHitTier.MISS, now=NOW, ttl_seconds=0
+    )
+    assert zero_ttl_fetch.cache is not None
+    assert zero_ttl_fetch.cache.ttl_seconds == 0
+
+    with pytest.raises(ValueError, match="ttl_seconds"):
+        stamp_fetch_cache_info(
+            fetch_resp, cached=True, tier=CacheHitTier.URL, now=NOW, ttl_seconds=-1
+        )
+
+
+@pytest.mark.parametrize("bad_savings", [True, False, 0.01, 1, "0.01"])
+def test_validate_savings_rejects_booleans_and_non_decimal_types_without_attribute_error_m1(
+    bad_savings: Any,
+) -> None:
+    search_resp = _search_response()
+    fetch_resp = _fetch_response()
+
+    for cached, tier in ((True, CacheHitTier.EXACT), (False, CacheHitTier.MISS)):
+        with pytest.raises(TypeError, match="estimated_savings_usd"):
+            stamp_search_cache_info(
+                search_resp,
+                cached=cached,
+                tier=tier,
+                now=NOW,
+                estimated_savings_usd=bad_savings,
+            )
+    for cached, tier in ((True, CacheHitTier.URL), (False, CacheHitTier.MISS)):
+        with pytest.raises(TypeError, match="estimated_savings_usd"):
+            stamp_fetch_cache_info(
+                fetch_resp,
+                cached=cached,
+                tier=tier,
+                now=NOW,
+                estimated_savings_usd=bad_savings,
+            )
+
+
+def test_validate_savings_accepts_zero_and_rejects_snan_and_negative_infinity_m1() -> None:
+    search_resp = _search_response()
+    zero_hit = stamp_search_cache_info(
+        search_resp,
+        cached=True,
+        tier=CacheHitTier.EXACT,
+        now=NOW,
+        estimated_savings_usd=Decimal("0"),
+    )
+    assert zero_hit.cache is not None
+    assert zero_hit.cache.estimated_savings_usd == Decimal("0")
+
+    for bad_decimal in (Decimal("sNaN"), Decimal("-Infinity")):
+        with pytest.raises(ValueError, match="estimated_savings_usd"):
+            stamp_search_cache_info(
+                search_resp,
+                cached=True,
+                tier=CacheHitTier.EXACT,
+                now=NOW,
+                estimated_savings_usd=bad_decimal,
+            )
+
+
+@pytest.mark.parametrize(
+    ("cached", "tier"),
+    [(True, CacheHitTier.SEMANTIC), (False, CacheHitTier.MISS)],
+)
+def test_stamp_search_cache_info_validates_finite_model_inference_ms_and_symmetric_similarity_m2(
+    cached: bool,
+    tier: CacheHitTier,
+) -> None:
+    raw = _search_response()
+
+    for bad_ms in (float("inf"), float("-inf"), float("nan"), -1.0, -0.001):
+        with pytest.raises(ValueError, match="model_inference_ms"):
+            stamp_search_cache_info(
+                raw, cached=cached, tier=tier, now=NOW, model_inference_ms=bad_ms
+            )
+    for bad_ms_type in (True, False, "1.5"):
+        with pytest.raises(TypeError, match="model_inference_ms"):
+            stamp_search_cache_info(
+                raw, cached=cached, tier=tier, now=NOW, model_inference_ms=cast(Any, bad_ms_type)
+            )
+
+    for bad_sim in (float("nan"), float("inf"), float("-inf"), -0.1, 1.01, 99.0):
+        with pytest.raises(ValueError, match="similarity"):
+            stamp_search_cache_info(raw, cached=cached, tier=tier, now=NOW, similarity=bad_sim)
+    for bad_sim_type in (True, False, "0.9"):
+        with pytest.raises(TypeError, match="similarity"):
+            stamp_search_cache_info(
+                raw, cached=cached, tier=tier, now=NOW, similarity=cast(Any, bad_sim_type)
+            )
+
+
+def test_stamp_search_cache_info_accepts_finite_float_boundaries_and_omits_none_json_m2() -> None:
+    raw = _search_response()
+
+    boundary_zero = stamp_search_cache_info(
+        raw,
+        cached=True,
+        tier=CacheHitTier.SEMANTIC,
+        now=NOW,
+        similarity=0.0,
+        model_inference_ms=0.0,
+    )
+    assert boundary_zero.cache is not None
+    assert boundary_zero.cache.similarity == 0.0
+    assert boundary_zero.cache.model_inference_ms == 0.0
+    dumped_zero = json.loads(boundary_zero.cache.model_dump_json())
+    assert dumped_zero["similarity"] == 0.0
+    assert dumped_zero["model_inference_ms"] == 0.0
+
+    boundary_one = stamp_search_cache_info(
+        raw,
+        cached=True,
+        tier=CacheHitTier.SEMANTIC,
+        now=NOW,
+        similarity=1,
+        model_inference_ms=0,
+    )
+    assert boundary_one.cache is not None
+    assert boundary_one.cache.similarity == 1.0
+    assert boundary_one.cache.model_inference_ms == 0.0
+
+    omitted_ms = stamp_search_cache_info(
+        raw,
+        cached=True,
+        tier=CacheHitTier.EXACT,
+        now=NOW,
+        model_inference_ms=None,
+    )
+    assert omitted_ms.cache is not None
+    assert "model_inference_ms" not in json.loads(omitted_ms.cache.model_dump_json())
+
+    miss_valid_sim = stamp_search_cache_info(
+        raw,
+        cached=False,
+        tier=CacheHitTier.MISS,
+        now=NOW,
+        similarity=1.0,
+        model_inference_ms=0.0,
+    )
+    assert miss_valid_sim.cache is not None
+    assert miss_valid_sim.cache.similarity is None
+    assert miss_valid_sim.cache.model_inference_ms == 0.0

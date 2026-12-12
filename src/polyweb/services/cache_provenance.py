@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Final, Literal
@@ -45,7 +46,33 @@ def _as_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+def _validate_int_bound(value: int, *, name: str, minimum: int | None = None) -> None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer")
+    if minimum is not None and value < minimum:
+        raise ValueError(f"{name} must be >= {minimum}")
+
+
+def _validate_finite_float(
+    value: float | None,
+    *,
+    name: str,
+    minimum: float,
+    maximum: float | None = None,
+) -> None:
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a real number")
+    if not math.isfinite(value) or value < minimum:
+        raise ValueError(f"{name} must be finite and >= {minimum}")
+    if maximum is not None and value > maximum:
+        raise ValueError(f"{name} must be <= {maximum}")
+
+
 def _ttl_and_usage_ok(usage: UsageEvent | None, ttl_seconds: int | None) -> bool:
+    if ttl_seconds is not None:
+        _validate_int_bound(ttl_seconds, name="ttl_seconds")
     return (ttl_seconds is None or ttl_seconds > 0) and (
         usage is None or usage.status != UsageStatus.FAILURE
     )
@@ -57,15 +84,16 @@ def _search_item_cacheable(item: SearchResult) -> bool:
         or detect_sensitive_items((item.title, item.snippet)) is not None
     ):
         return False
-    probe_text = item.snippet if item.snippet.strip() else item.title
-    return detect_soft_block_content(probe_text, title=item.title) is None
+    if item.snippet.strip():
+        return detect_soft_block_content(item.snippet, title=item.title) is None
+    return detect_soft_block_content(item.title, title=None) is None
 
 
 def is_cacheable_search_response(
     response: SearchResponse, *, ttl_seconds: int | None = None
 ) -> bool:
     """Return whether ``response`` passes TTL, execution, sensitivity, and soft-block gates."""
-    if not response.results or not _ttl_and_usage_ok(response.usage, ttl_seconds):
+    if not _ttl_and_usage_ok(response.usage, ttl_seconds) or not response.results:
         return False
     if response.waterfall and all(step.status != "success" for step in response.waterfall):
         return False
@@ -93,8 +121,7 @@ def is_cacheable_fetch_response(response: FetchResponse, *, ttl_seconds: int | N
 
 def slice_search_response(response: SearchResponse, *, limit: int) -> SearchResponse:
     """Return a deep-copied ``SearchResponse`` sliced to ``limit`` results without mutation."""
-    if limit < 1:
-        raise ValueError("limit must be >= 1")
+    _validate_int_bound(limit, name="limit", minimum=1)
     sliced_results = [item.model_copy(deep=True) for item in response.results[:limit]]
     if response.cache is None:
         return response.model_copy(deep=True, update={"results": sliced_results})
@@ -110,8 +137,8 @@ def slice_search_response(response: SearchResponse, *, limit: int) -> SearchResp
 
 def slice_fetch_response(response: FetchResponse, *, max_chars: int | None) -> FetchResponse:
     """Return a deep-copied ``FetchResponse`` truncated to ``max_chars`` when requested."""
-    if max_chars is not None and max_chars < 1:
-        raise ValueError("max_chars must be >= 1")
+    if max_chars is not None:
+        _validate_int_bound(max_chars, name="max_chars", minimum=1)
     document = response.document
     if max_chars is None or len(document.content) <= max_chars:
         return response.model_copy(deep=True)
@@ -143,10 +170,26 @@ def _validate_tier_and_mode(
 
 
 def _validate_savings(estimated_savings_usd: Decimal | None) -> None:
-    if estimated_savings_usd is not None and (
-        not estimated_savings_usd.is_finite() or estimated_savings_usd < 0
-    ):
+    if estimated_savings_usd is None:
+        return
+    if not isinstance(estimated_savings_usd, Decimal):
+        raise TypeError("estimated_savings_usd must be a Decimal")
+    if not estimated_savings_usd.is_finite() or estimated_savings_usd < 0:
         raise ValueError("estimated_savings_usd must be finite and non-negative")
+
+
+def _validate_numeric_provenance(
+    *,
+    ttl_seconds: int | None,
+    estimated_savings_usd: Decimal | None,
+    similarity: float | None,
+    model_inference_ms: float | None,
+) -> None:
+    if ttl_seconds is not None:
+        _validate_int_bound(ttl_seconds, name="ttl_seconds", minimum=0)
+    _validate_savings(estimated_savings_usd)
+    _validate_finite_float(similarity, name="similarity", minimum=0.0, maximum=1.0)
+    _validate_finite_float(model_inference_ms, name="model_inference_ms", minimum=0.0)
 
 
 def _resolve_bypass_reason(
@@ -178,7 +221,12 @@ def _build_response_cache_info(
     etag: str | None = None,
 ) -> ResponseCacheInfo:
     resolved_tier, resolved_mode = _validate_tier_and_mode(operation, cached, tier, cache_mode)
-    _validate_savings(estimated_savings_usd)
+    _validate_numeric_provenance(
+        ttl_seconds=ttl_seconds,
+        estimated_savings_usd=estimated_savings_usd,
+        similarity=similarity,
+        model_inference_ms=model_inference_ms,
+    )
     resolved_category = CacheVolatilityTier(category) if category is not None else None
     resolved_cached_at = _as_utc(cached_at) if cached and cached_at is not None else None
     age_seconds = (
