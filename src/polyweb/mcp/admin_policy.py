@@ -3,11 +3,13 @@
 import inspect
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Self
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.utilities.func_metadata import FuncMetadata
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, SecretStr, ValidationError
 
@@ -77,7 +79,8 @@ def register_admin_tool[F: Callable[..., Any]](
     def _dec(fn: F) -> F:
         ss = (safety,) if extra_safety is None else (safety, extra_safety)
         if all(policy.allows(toolset, s) for s in ss):
-            s_ann = ToolSafety.DESTRUCTIVE if ToolSafety.DESTRUCTIVE in ss else safety
+            non_r = ToolSafety.DESTRUCTIVE if ToolSafety.DESTRUCTIVE in ss else ToolSafety.WRITE
+            s_ann = ToolSafety.READ if all(s is ToolSafety.READ for s in ss) else non_r
             ann = tool_annotations(title, s_ann, idempotent=idempotent, open_world=open_world)
             server.add_tool(fn, name=name, title=title, description=description, annotations=ann)
         return fn
@@ -135,10 +138,33 @@ def inline_schema_refs(schema: dict[str, Any]) -> dict[str, Any]:
     return dict(_walk(schema, frozenset()))
 
 
+class _SafeFuncMetadata(FuncMetadata):
+    async def call_fn_with_arg_validation(
+        self,
+        fn: Callable[..., Any | Awaitable[Any]],
+        fn_is_async: bool,
+        arguments_to_validate: dict[str, Any],
+        arguments_to_pass_directly: dict[str, Any] | None,
+    ) -> Any:
+        parsed = None
+        with suppress(ValidationError, ArithmeticError, TypeError):
+            parsed = self.arg_model.model_validate(self.pre_parse_json(arguments_to_validate))
+        if parsed is None:
+            raise AdminMcpError.validation("invalid input parameters")
+        args = parsed.model_dump_one_level() | (arguments_to_pass_directly or {})
+        return await fn(**args) if fn_is_async else fn(**args)
+
+
 def normalize_server_tools(server: FastMCP) -> None:
     for tool in server._tool_manager.list_tools():
         tool.parameters = inline_schema_refs(tool.parameters)
+        tool.parameters["title"] = f"{tool.name}Arguments"
         tool.description = inspect.cleandoc(d) if (d := tool.description) else d
+        if not isinstance(m := tool.fn_metadata, _SafeFuncMetadata):
+            s, o, w = m.output_schema, m.output_model, m.wrap_output
+            tool.fn_metadata = _SafeFuncMetadata(
+                arg_model=m.arg_model, output_schema=s, output_model=o, wrap_output=w
+            )
 
 
 def serialize_result(value: Any) -> Any:

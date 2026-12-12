@@ -11,7 +11,13 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
 from polyweb.infrastructure.client_credentials import FileCredentialStore
-from polyweb.mcp.admin_policy import AdminMcpPolicy, AdminToolset
+from polyweb.mcp.admin_policy import (
+    AdminMcpError,
+    AdminMcpPolicy,
+    AdminToolset,
+    ToolSafety,
+    register_admin_tool,
+)
 from polyweb.mcp.admin_server import AdminMcpConfig, create_admin_server
 
 _URL, _TS = "http://127.0.0.1:8001", "2026-01-01T00:00:00Z"
@@ -25,7 +31,7 @@ _SPEC_RAW = (
     "issue_project_api_key:k:S rotate_project_api_key:k:SD revoke_project_api_key:k:D "
     "list_vault_keys:v:R create_vault_key:v:S update_vault_key:v:Wi rotate_vault_key:v:SD "
     "delete_vault_key:v:D start_vault_key_oauth:v:Wo poll_vault_key_oauth:v:Wo "
-    "get_vault_key_oauth_status:v:R disconnect_vault_key_oauth:v:D list_vault_projects:v:R "
+    "get_vault_key_oauth_status:v:R disconnect_vault_key_oauth:v:Do list_vault_projects:v:R "
     "list_key_pools:l:R create_key_pool:l:W get_key_pool:l:R update_key_pool:l:Wi "
     "delete_key_pool:l:D assign_key_pool:l:Wi unassign_key_pool:l:D copy_key_pool:l:W "
     "list_project_pools:b:R list_project_credentials:b:R get_project_providers:b:R "
@@ -33,17 +39,56 @@ _SPEC_RAW = (
 )
 _SPEC = tuple(r.split(":") for r in _SPEC_RAW.split())
 _ANN = {"R": "1010", "W": "0000", "Wi": "0010", "Wo": "0001", "D": "0100", "S": "0000"}
-_ANN["SD"] = "0100"
+_ANN |= {"SD": "0100", "Do": "0101"}
+_SEC = "tvly-live-secret-9999"
 
 
 async def _call(s, name, **args):
     return res[1] if isinstance(res := await s.call_tool(name, args), tuple) else res
 
 
-async def _err(s, name, **args):
+async def _err(s, name, *, secret=None, **args):
     with pytest.raises(ToolError) as exc:
         await _call(s, name, **args)
-    return json.loads((raw := str(exc.value))[raw.index("{") :])
+    e = exc.value
+    if secret is not None:
+        assert secret not in f"{e!r}{e.__cause__!r}{e.__context__!r}"
+        assert isinstance(e.__cause__, AdminMcpError)
+        assert e.__cause__.__cause__ is None and e.__cause__.__context__ is None
+    return json.loads((raw := str(e))[raw.index("{") :])
+
+
+async def _check_extra_safety():
+    sf, ts = ToolSafety, AdminToolset.VAULT
+
+    def _reg(s, _rt, p):
+        for n, s1, s2 in (
+            ("rw", sf.READ, sf.WRITE),
+            ("rs", sf.READ, sf.SECRET_WRITE),
+            ("ds", sf.DESTRUCTIVE, sf.SECRET_WRITE),
+            ("bad_s", sf.READ, "destructive"),
+        ):
+            kw = {"name": n, "title": n, "toolset": ts, "safety": s1, "extra_safety": s2}
+
+            @register_admin_tool(s, p, **kw, description=n)
+            async def _f() -> dict[str, bool]:
+                return {"ok": True}
+
+    def _mk(**kw):
+        cfg = AdminMcpConfig(policy=AdminMcpPolicy(**kw), tool_registrars=(_reg,))
+        return create_admin_server(cfg)
+
+    t_def = {t.name: t for t in await _mk().list_tools()}
+    t_nd = {
+        t.name: t for t in await _mk(allow_destructive=False, allow_secret_writes=True).list_tools()
+    }
+    t_all = {t.name: t for t in await _mk(allow_secret_writes=True).list_tools()}
+    assert "rw" in t_def and not ({"rs", "ds", "bad_s"} & set(t_def))
+    assert {"rw", "rs"} <= set(t_nd) and not ({"ds", "bad_s"} & set(t_nd))
+    assert {"rw", "rs", "ds"} <= set(t_all) and "bad_s" not in t_all
+    assert not t_all["rw"].annotations.readOnlyHint and not t_all["rw"].annotations.destructiveHint
+    assert not t_all["rs"].annotations.readOnlyHint and not t_all["rs"].annotations.destructiveHint
+    assert not t_all["ds"].annotations.readOnlyHint and t_all["ds"].annotations.destructiveHint
 
 
 async def test_registration_policy_schemas_and_annotations():
@@ -54,6 +99,7 @@ async def test_registration_policy_schemas_and_annotations():
     for n, t in tools.items():
         raw, d = json.dumps(t.inputSchema), t.description
         assert '"$ref"' not in raw and '"$defs"' not in raw and mgr[n].context_kwarg == "ctx"
+        assert t.inputSchema.get("title") == f"{n}Arguments"
         assert d and d == inspect.cleandoc(d) and "ctx" not in t.inputSchema.get("properties", {})
     hs = ("readOnly", "destructive", "idempotent", "openWorld")
     for n, _, c in _SPEC:
@@ -73,6 +119,50 @@ async def test_registration_policy_schemas_and_annotations():
     for kw, want in zip(ps, (set(tools) - sw, nd_w, ro_w, ts_w), strict=True):
         s_pol = create_admin_server(AdminMcpConfig(policy=AdminMcpPolicy(**kw)))
         assert {t.name for t in await s_pol.list_tools()} == want
+    await _check_extra_safety()
+
+
+async def _check_prehandler_and_strict_confirm(s, pj, ky, pl, cf, seen):
+    n_pre = len(seen)
+    bad_inputs = (
+        ("create_vault_key", {"body": {"provider_type": "exa", "secret": _SEC}}),
+        (
+            "create_vault_key",
+            {
+                "body": {
+                    "provider_type": "parallel",
+                    "label": "o",
+                    "auth_mode": "oauth",
+                    "secret": _SEC,
+                }
+            },
+        ),
+        (
+            "create_vault_key",
+            {"body": {"provider_type": "exa", "label": "e", "secret": _SEC + "x" * 4100}},
+        ),
+        ("create_vault_key", {"body": _SEC}),
+        ("rotate_vault_key", ky | cf | {"body": {"secret": _SEC}}),
+        ("rotate_vault_key", cf | {"body": {"expected_generation": 1, "secret": _SEC}}),
+        (
+            "set_project_routing_order",
+            pj | {"operation": "bogus", "body": {"strategy": "free_first"}},
+        ),
+        ("update_key_pool", pl | {"body": {"budget": {"period": "day"}}}),
+    )
+    for name, args in bad_inputs:
+        ep = await _err(s, name, secret=_SEC, **args)
+        assert ep["code"] == "validation_error" and ep["detail"] == "invalid input parameters"
+    for bad_c in (1, "true", "yes", "on"):
+        for name, base in (
+            ("archive_project", pj),
+            ("delete_vault_key", ky),
+            ("delete_key_pool", pl),
+            ("rotate_vault_key", ky | {"body": {"expected_generation": 1, "secret": _SEC}}),
+        ):
+            ep = await _err(s, name, secret=_SEC, **(base | {"confirm": bad_c}))
+            assert ep["code"] == "validation_error" and ep["detail"] == "invalid input parameters"
+    assert len(seen) == n_pre
 
 
 async def test_all_40_tools_confirm_and_paired_guards(tmp_path):
@@ -188,21 +278,34 @@ async def test_all_40_tools_confirm_and_paired_guards(tmp_path):
             assert ep["code"] == "confirmation_required" and len(seen) == n0
         got = await _call(s, name, **args)
         assert reduce(getitem, path, got) == want
+        if name == "list_project_api_keys":
+            assert "key" not in got["items"][0]
+        if name in {"create_vault_key", "rotate_vault_key"}:
+            assert "sk-1" not in json.dumps(got) and "sk-2" not in json.dumps(got)
         if name in {"issue_project_api_key", "rotate_project_api_key"}:
             assert "One-time" in got["warning"]
     wp = {"rate": {"limit": 5, "window_seconds": 30}, "budget": {"limit": 25.0, "period": "day"}}
     assert dest_n == 10 and ("GET", "/projects", "include_archived=false", None) in seen
+    assert any(
+        m == "POST" and pth == f"{bv}/keys" and jb["secret"] == "sk-1" for m, pth, _, jb in seen
+    )
+    assert ("POST", f"{bk}/rotate", "", rk) in seen
     assert ("PATCH", bk, "", cu) in seen and ("PATCH", bk, "", {"capacity": None}) in seen
     assert ("PATCH", bl, "", wp) in seen and ("PATCH", bl, "", {"budget": None}) in seen
     n_pre = len(seen)
     for name, args, tok in (
         ("update_vault_key", ky | {"body": {"capacity": {"limit": 10}}}, "capacity"),
         ("update_vault_key", ky | {"body": {"capacity": {"window_seconds": 30}}}, "capacity"),
+        ("update_vault_key", ky | {"body": {"capacity": {}}}, "capacity"),
         ("update_key_pool", pl | {"body": {"rate": {"limit": 10}}}, "rate"),
         ("update_key_pool", pl | {"body": {"rate": {"window_seconds": 30}}}, "rate"),
+        ("update_key_pool", pl | {"body": {"rate": {}}}, "rate"),
+        ("update_key_pool", pl | {"body": {"rate": None}}, "rate"),
+        ("update_key_pool", pl | {"body": {"label": None}}, "label"),
         ("update_key_pool", pl | {"body": {"budget": {"limit": "10.0"}}}, "budget"),
         ("get_key_pool", {"pool_id": "../bad"}, "pool_id"),
     ):
         ep = await _err(s, name, **args)
         assert ep["code"] == "validation_error" and tok in ep["detail"]
     assert len(seen) == n_pre
+    await _check_prehandler_and_strict_confirm(s, pj, ky, pl, cf, seen)

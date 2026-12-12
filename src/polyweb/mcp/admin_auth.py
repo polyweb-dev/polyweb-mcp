@@ -164,15 +164,9 @@ class ToolGroup:
         def _dec(fn: F) -> F:
             n = name or str(getattr(fn, "__name__", ""))
             d = desc or str(getattr(fn, "__doc__", "") or f"{_tool_title(n)}.")
+            t = _tool_title(n)
             return _pol.register_admin_tool(
-                self._s,
-                self._p,
-                name=n,
-                title=_tool_title(n),
-                toolset=self._ts,
-                safety=sf,
-                description=d,
-                **kw,
+                self._s, self._p, name=n, title=t, toolset=self._ts, safety=sf, description=d, **kw
             )(fn)
 
         return _dec
@@ -186,13 +180,15 @@ class ToolGroup:
         check: Callable[[], None] | None = None,
         post: Callable[[Any], _Out] | None = None,
     ) -> _Out:
-        async with _pol.translate_admin_errors():
+        async def _run() -> _Out:
             if check is not None:
                 check()
             async with open_admin_client(ctx, self._rt) as admin:
                 raw = await fn(admin)
                 res = post(raw) if post is not None else _pol.serialize_result(raw)
                 return {wrap: res} if wrap is not None else res
+
+        return await _pol.translate_admin_call(_run)
 
     async def confirm(
         self,

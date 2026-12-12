@@ -3,6 +3,7 @@
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
+from pydantic import StrictBool as _Bool
 
 from polyweb.mcp.admin_auth import AdminMcpRuntime, McpContext, ToolGroup
 from polyweb.mcp.admin_policy import AdminMcpPolicy, AdminToolset, ToolSafety
@@ -41,7 +42,7 @@ def _register_projects(g: ToolGroup) -> None:
         return await g.call(ctx, lambda a: a.projects.create_project(body))
 
     @g.tool(_D)
-    async def archive_project(ctx: McpContext, project_id: str, confirm: bool = False) -> _Out:
+    async def archive_project(ctx: McpContext, project_id: str, confirm: _Bool = False) -> _Out:
         """Archive a project (requires confirm=true)."""
         act = "archive this project"
         return await g.confirm(ctx, confirm, act, lambda a: a.projects.archive_project(project_id))
@@ -55,7 +56,7 @@ def _register_projects(g: ToolGroup) -> None:
 
     @g.tool(_D)
     async def transfer_project_provider_owner(
-        ctx: McpContext, project_id: str, body: mp.ProviderOwnerChange, confirm: bool = False
+        ctx: McpContext, project_id: str, body: mp.ProviderOwnerChange, confirm: _Bool = False
     ) -> _Out:
         """Transfer a project's provider ownership (requires confirm=true)."""
         act = "transfer project provider ownership"
@@ -92,7 +93,7 @@ def _register_members(g: ToolGroup) -> None:
 
     @g.tool(_D)
     async def remove_project_member(
-        ctx: McpContext, project_id: str, user_id: str, confirm: bool = False
+        ctx: McpContext, project_id: str, user_id: str, confirm: _Bool = False
     ) -> _Out:
         """Remove a member from a project (requires confirm=true)."""
         return await g.confirm(
@@ -120,21 +121,20 @@ def _register_api_keys(g: ToolGroup) -> None:
         project_id: str,
         key_id: str,
         body: mp.ProjectApiKeyRotate | None = None,
-        confirm: bool = False,
+        confirm: _Bool = False,
     ) -> _Out:
         """Rotate a project API key and return the new one-time key (requires confirm=true)."""
-        act = "rotate this project API key"
         return await g.confirm(
             ctx,
             confirm,
-            act,
+            "rotate this project API key",
             lambda a: a.projects.rotate_api_key(project_id, key_id, body),
             post=_issued,
         )
 
     @g.tool(_D)
     async def revoke_project_api_key(
-        ctx: McpContext, project_id: str, key_id: str, confirm: bool = False
+        ctx: McpContext, project_id: str, key_id: str, confirm: _Bool = False
     ) -> _Out:
         """Revoke a project API key immediately (requires confirm=true)."""
         return await g.confirm(

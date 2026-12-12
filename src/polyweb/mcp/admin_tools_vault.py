@@ -3,6 +3,7 @@
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
+from pydantic import StrictBool as _Bool
 
 from polyweb.mcp.admin_auth import AdminMcpRuntime, McpContext, ToolGroup
 from polyweb.mcp.admin_policy import AdminMcpPolicy, AdminToolset, ToolSafety
@@ -16,16 +17,20 @@ type _Out = dict[str, Any]
 
 
 def _require_pair(
-    body: mv.VaultKeyUpdate | mv.KeyPoolUpdate, field: str, first: str, second: str
+    body: mv.VaultKeyUpdate | mv.KeyPoolUpdate, field: str, a: str, b: str, *, nullable: bool = True
 ) -> None:
-    sub = getattr(body, field)
-    ok = sub is None or {first, second} <= sub.model_fields_set
-    if field in body.model_fields_set and not ok:
-        raise ValueError(f"{field} update must specify both {first} and {second}")
+    if field in body.model_fields_set:
+        if (sub := getattr(body, field)) is None:
+            if not nullable:
+                raise ValueError(f"{field} cannot be null")
+        elif not ({a, b} <= sub.model_fields_set):
+            raise ValueError(f"{field} update must specify both {a} and {b}")
 
 
 def _check_pool_update(body: mv.KeyPoolUpdate) -> None:
-    _require_pair(body, "rate", "limit", "window_seconds")
+    if "label" in body.model_fields_set and body.label is None:
+        raise ValueError("pool label cannot be null")
+    _require_pair(body, "rate", "limit", "window_seconds", nullable=False)
     _require_pair(body, "budget", "limit", "period")
 
 
@@ -48,14 +53,14 @@ def _register_vault(g: ToolGroup) -> None:
 
     @g.tool(_SW, extra_safety=_D)
     async def rotate_vault_key(
-        ctx: McpContext, key_id: str, body: CredentialRotate, confirm: bool = False
+        ctx: McpContext, key_id: str, body: CredentialRotate, confirm: _Bool = False
     ) -> _Out:
         """Rotate a vault key's secret material (requires confirm=true)."""
         act = "rotate this vault key"
         return await g.confirm(ctx, confirm, act, lambda a: a.vault.rotate_key(key_id, body))
 
     @g.tool(_D)
-    async def delete_vault_key(ctx: McpContext, key_id: str, confirm: bool = False) -> _Out:
+    async def delete_vault_key(ctx: McpContext, key_id: str, confirm: _Bool = False) -> _Out:
         """Delete a vault key and its pools (requires confirm=true)."""
         act = "delete this vault key"
         return await g.confirm(ctx, confirm, act, lambda a: a.vault.delete_key(key_id))
@@ -64,9 +69,9 @@ def _register_vault(g: ToolGroup) -> None:
     g.by_key("poll_vault_key_oauth", _W, lambda a, k: a.vault.poll_oauth(k), open_world=True)
     g.by_key("get_vault_key_oauth_status", _R, lambda a, k: a.vault.oauth_status(k))
 
-    @g.tool(_D)
+    @g.tool(_D, open_world=True)
     async def disconnect_vault_key_oauth(
-        ctx: McpContext, key_id: str, confirm: bool = False
+        ctx: McpContext, key_id: str, confirm: _Bool = False
     ) -> _Out:
         """Disconnect OAuth grant for a vault key (requires confirm=true)."""
         return await g.confirm(
@@ -103,7 +108,7 @@ def _register_pools(g: ToolGroup) -> None:
         )
 
     @g.tool(_D)
-    async def delete_key_pool(ctx: McpContext, pool_id: str, confirm: bool = False) -> _Out:
+    async def delete_key_pool(ctx: McpContext, pool_id: str, confirm: _Bool = False) -> _Out:
         """Delete a key pool permanently (requires confirm=true)."""
         return await g.confirm(
             ctx,
@@ -119,7 +124,7 @@ def _register_pools(g: ToolGroup) -> None:
         return await g.call(ctx, lambda a: a.vault.assign_pool(pool_id, project_id))
 
     @g.tool(_D)
-    async def unassign_key_pool(ctx: McpContext, pool_id: str, confirm: bool = False) -> _Out:
+    async def unassign_key_pool(ctx: McpContext, pool_id: str, confirm: _Bool = False) -> _Out:
         """Unassign a key pool from its project (requires confirm=true)."""
         act = "unassign this key pool from its project"
         return await g.confirm(ctx, confirm, act, lambda a: a.vault.unassign_pool(pool_id))
