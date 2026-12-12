@@ -3,11 +3,14 @@
 import asyncio
 import os
 import re
+import threading
 from collections.abc import AsyncGenerator, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import TracebackType
 from typing import Any, Final, Self
+from weakref import WeakKeyDictionary
 
 import httpx
 from pydantic import BaseModel, SecretStr, ValidationError
@@ -24,8 +27,13 @@ REFRESH_SKEW_SECONDS: Final[int] = 30
 _ADMIN_KEY_MSG: Final[str] = (
     "project API keys cannot be used for admin operations; authenticate with a human account"
 )
-_FS_LIVE_RE: Final[re.Pattern[str]] = re.compile(r"\bfs_live_[A-Za-z0-9_-]+\b")
+_FS_LIVE_RE: Final[re.Pattern[str]] = re.compile(r"fs_live_[A-Za-z0-9_-]+")
 _BEARER_RE: Final[re.Pattern[str]] = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+")
+_JWT_RE: Final[re.Pattern[str]] = re.compile(
+    r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"
+)
+_CTRL_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
+_BAD_PCT_RE: Final[re.Pattern[str]] = re.compile(r"%2[ef]|%5c", re.IGNORECASE)
 _E = ClientErrorCode
 _STATUS_CODES: Final[dict[int, ClientErrorCode]] = {
     400: _E.VALIDATION_ERROR,
@@ -40,6 +48,8 @@ _STATUS_CODES: Final[dict[int, ClientErrorCode]] = {
     502: _E.UPSTREAM_UNAVAILABLE,
     503: _E.SERVICE_UNAVAILABLE,
 }
+_LockMap = WeakKeyDictionary[asyncio.AbstractEventLoop, dict[Path, asyncio.Lock]]
+_LOOP_LOCKS: _LockMap = WeakKeyDictionary()
 
 
 class PolywebClientError(RuntimeError):
@@ -51,7 +61,8 @@ class PolywebClientError(RuntimeError):
 
 
 def redact_secrets(text: str) -> str:
-    return _BEARER_RE.sub("Bearer [REDACTED]", _FS_LIVE_RE.sub("[REDACTED]", text))
+    cleaned = _BEARER_RE.sub("Bearer [REDACTED]", _FS_LIVE_RE.sub("[REDACTED]", text))
+    return _JWT_RE.sub("[REDACTED]", cleaned)
 
 
 def _fail(code: ClientErrorCode, detail: str, *, retryable: bool = False) -> PolywebClientError:
@@ -62,35 +73,58 @@ def _s(value: object) -> str | None:
     return value.strip() or None if isinstance(value, str) else None
 
 
+def _validate_path(path: str) -> str:
+    bad = not path.startswith("/") or path.startswith("//") or _CTRL_RE.search(path)
+    if bad or re.search(r"[\s?#\\]", path) or _BAD_PCT_RE.search(path):
+        raise ValueError("request path must be a normalized relative API path")
+    if any(seg in {".", ".."} for seg in path.split("/")):
+        raise ValueError("request path must not contain dot-segments")
+    return path
+
+
+def _validate_bearer(token: SecretStr | None) -> SecretStr | None:
+    if token is None:
+        return None
+    raw = token.get_secret_value()
+    if _CTRL_RE.search(raw) or not (cleaned := raw.strip()) or re.search(r"\s", cleaned):
+        raise ValueError("bearer_token must be non-empty without control characters or whitespace")
+    return SecretStr(cleaned)
+
+
+def _loop_lock_for(lock_path: Path) -> asyncio.Lock:
+    bucket = _LOOP_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    return bucket.setdefault(lock_path.parent.resolve() / lock_path.name, asyncio.Lock())
+
+
 def _extract_error(body: dict[str, Any], fallback: str) -> tuple[str, str | None, str | None]:
     prov, scode, raw = _s(body.get("provider")), _s(body.get("code")), body.get("detail")
     if isinstance(raw, str):
         return redact_secrets(raw.strip()) or fallback, scode, prov
     if isinstance(raw, dict):
-        scode = _s(raw.get("code")) or scode
-        prov = _s(raw.get("provider")) or prov
+        scode, prov = _s(raw.get("code")) or scode, _s(raw.get("provider")) or prov
         msg = raw.get("message") or raw.get("detail") or scode
         return (redact_secrets(str(msg).strip()) if msg else fallback), scode, prov
     if isinstance(raw, list):
         parts = [
             f"{'.'.join(str(p) for p in x['loc'])}: {x['msg']}"
-            if isinstance(x.get("loc"), list)
+            if isinstance(x.get("loc"), list) and x["loc"]
             else str(x["msg"])
             for x in raw
             if isinstance(x, dict) and x.get("msg") is not None
         ]
         return (redact_secrets("; ".join(parts)) if parts else fallback), scode, prov
-    alt = body.get("message") or body.get("error")
+    alt = body.get("message") or body.get("error") or body.get("status")
     return (redact_secrets(str(alt).strip()) if alt else fallback), scode, prov
 
 
 def _error_from_response(resp: httpx.Response) -> PolywebClientError:
     st = resp.status_code
-    code = _STATUS_CODES.get(st) or (
+    fallback_code = (
         _E.TRANSPORT_ERROR
         if 300 <= st < 400
         else (_E.SERVER_ERROR if st >= 500 else _E.VALIDATION_ERROR)
     )
+    code = _STATUS_CODES.get(st, fallback_code)
     scode: str | None = None
     prov: str | None = None
     if 300 <= st < 400:
@@ -123,24 +157,24 @@ def _error_from_response(resp: httpx.Response) -> PolywebClientError:
 def _decode_json(resp: httpx.Response) -> Any:
     try:
         return resp.json()
-    except ValueError as exc:
-        raise PolywebClientError(
-            ClientErrorPayload(
-                code=_E.INVALID_RESPONSE,
-                detail="API returned invalid JSON",
-                status_code=resp.status_code,
-                trace_id=_s(resp.headers.get(TRACE_HEADER)),
-            )
-        ) from exc
+    except ValueError:
+        trace = _s(resp.headers.get(TRACE_HEADER))
+        p = ClientErrorPayload(
+            code=_E.INVALID_RESPONSE,
+            detail="API returned invalid JSON",
+            status_code=resp.status_code,
+            trace_id=trace,
+        )
+        raise PolywebClientError(p) from None
 
 
-def _validate[ModelT: BaseModel](model_cls: type[ModelT], data: Any) -> ModelT:
+def _validate[T: BaseModel](cls: type[T], data: Any) -> T:
     try:
-        return model_cls.model_validate(data)
-    except ValidationError as exc:
+        return cls.model_validate(data)
+    except ValidationError:
         raise _fail(
-            _E.INVALID_RESPONSE, f"API returned an invalid {model_cls.__name__} payload"
-        ) from exc
+            _E.INVALID_RESPONSE, f"API returned an invalid {cls.__name__} payload"
+        ) from None
 
 
 class PolywebApiClient:
@@ -164,19 +198,16 @@ class PolywebApiClient:
         self.base_url = creds.validate_api_base_url(
             base_url, allow_insecure_http=allow_insecure_http
         )
-        self._bearer_token, self._store, self._prefer_api_key = (
-            bearer_token,
-            credential_store,
-            prefer_api_key,
-        )
-        self._profile = profile_name or (
+        self._bearer_token = _validate_bearer(bearer_token)
+        self._store, self._prefer_api_key = credential_store, prefer_api_key
+        default_prof = (
             credential_store.active_profile_name()
             if credential_store
             else creds.DEFAULT_PROFILE_NAME
         )
+        self._profile = profile_name or default_prof
         self._environ = environ
         self._now: Callable[[], datetime] = clock or (lambda: datetime.now(UTC))
-        self._refresh_lock = asyncio.Lock()
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             base_url=self.base_url,
@@ -205,18 +236,44 @@ class PolywebApiClient:
     async def _store_lock(self) -> AsyncGenerator[creds.FileCredentialStore]:
         if self._store is None:
             raise _fail(_E.UNAUTHENTICATED, "refresh requires a profile session store")
-        async with self._refresh_lock:
-            cm = self._store.refresh_lock(self._profile)
-            await asyncio.to_thread(cm.__enter__)
+        store = self._store
+        async with _loop_lock_for(store.lock_path):
+            cancelled = threading.Event()
+
+            def _acquire() -> tuple[Path, int | None] | None:
+                h = store.acquire_lock(self._profile)
+                if cancelled.is_set():
+                    store.release_lock(h)
+                    return None
+                return h
+
             try:
-                yield self._store
+                handle = await asyncio.to_thread(_acquire)
+            except BaseException:
+                cancelled.set()
+                raise
+            if handle is None:
+                yield store
+                return
+            pending = [handle]
+
+            def _release() -> None:
+                with suppress(IndexError):
+                    store.release_lock(pending.pop())
+
+            try:
+                with store.hold_lock_context(handle[0]):
+                    yield store
             finally:
-                cm.__exit__(None, None, None)
+                try:
+                    await asyncio.to_thread(_release)
+                except BaseException:
+                    _release()
+                    raise
 
     def _resolve_auth(
         self, *, require_human: bool
     ) -> tuple[SecretStr | None, SecretStr | None, bool, bool]:
-        """Return ``(token, refresh_token, is_profile_session, needs_proactive_refresh)``."""
         if self._bearer_token is not None:
             if require_human and creds.is_project_api_key(self._bearer_token.get_secret_value()):
                 raise _fail(_E.UNAUTHENTICATED, _ADMIN_KEY_MSG)
@@ -241,16 +298,13 @@ class PolywebApiClient:
     ) -> tuple[SecretStr | None, SecretStr | None, bool, bool]:
         if session is None or (session.access_token is None and session.refresh_token is None):
             raise _fail(_E.UNAUTHENTICATED, "not authenticated; login or provide credentials")
-        if (
-            require_human
-            and session.access_token
-            and creds.is_project_api_key(session.access_token.get_secret_value())
-        ):
+        tok = session.access_token
+        if require_human and tok and creds.is_project_api_key(tok.get_secret_value()):
             raise _fail(_E.UNAUTHENTICATED, _ADMIN_KEY_MSG)
         skew = self._now() + timedelta(seconds=REFRESH_SKEW_SECONDS)
         expiring = session.access_expires_at is not None and session.access_expires_at <= skew
-        proactive = session.refresh_token is not None and (session.access_token is None or expiring)
-        return session.access_token, session.refresh_token, True, proactive
+        proactive = session.refresh_token is not None and (tok is None or expiring)
+        return tok, session.refresh_token, True, proactive
 
     def _build_session(
         self, pair: TokenPair, existing: StoredSession | None, email: str | None = None
@@ -269,18 +323,17 @@ class PolywebApiClient:
     async def _send(
         self, method: str, path: str, headers: Mapping[str, str], kw: dict[str, Any]
     ) -> httpx.Response:
+        hdrs = dict(headers)
+        hdrs.setdefault("Accept", "application/json")
         try:
             return await self._client.request(
-                method, path, headers=headers, follow_redirects=False, **kw
+                method, f"{self.base_url}{path}", headers=hdrs, follow_redirects=False, **kw
             )
-        except httpx.TimeoutException as exc:
-            raise _fail(_E.TRANSPORT_ERROR, "request timed out", retryable=True) from exc
+        except httpx.TimeoutException:
+            raise _fail(_E.TRANSPORT_ERROR, "request timed out", retryable=True) from None
         except httpx.HTTPError as exc:
-            raise _fail(
-                _E.TRANSPORT_ERROR,
-                redact_secrets(str(exc)) or "HTTP transport error",
-                retryable=True,
-            ) from exc
+            msg = redact_secrets(str(exc)) or "HTTP transport error"
+            raise _fail(_E.TRANSPORT_ERROR, msg, retryable=True) from None
 
     async def _rotate(
         self, *, expected_refresh: str | None
@@ -288,26 +341,24 @@ class PolywebApiClient:
         if self._bearer_token is not None:
             raise _fail(_E.UNAUTHENTICATED, "refresh requires a profile session store")
         async with self._store_lock() as store:
-            cur = store.load_session(self._profile)
+            cur = await asyncio.to_thread(store.load_session, self._profile)
             if cur is None or cur.refresh_token is None:
                 raise _fail(_E.UNAUTHENTICATED, "no refresh token available; please login again")
             cur_ref = cur.refresh_token.get_secret_value()
-            if (
-                expected_refresh is not None
-                and cur_ref != expected_refresh
-                and cur.access_token is not None
-            ):
+            skew = self._now() + timedelta(seconds=REFRESH_SKEW_SECONDS)
+            fresh = cur.access_expires_at is None or cur.access_expires_at > skew
+            if expected_refresh and cur_ref != expected_refresh and cur.access_token and fresh:
                 return cur, None
             resp = await self._send(
                 "POST", "/auth/jwt/refresh", {"Authorization": f"Bearer {cur_ref}"}, {}
             )
             if not (200 <= resp.status_code < 300):
                 if resp.status_code == 401:
-                    store.clear_session(self._profile, clear_api_key=False)
+                    await asyncio.to_thread(store.clear_session, self._profile, clear_api_key=False)
                 raise _error_from_response(resp)
             pair = _validate(TokenPair, _decode_json(resp))
             updated = self._build_session(pair, cur)
-            store.save_session(self._profile, updated)
+            await asyncio.to_thread(store.save_session, self._profile, updated)
             return updated, pair
 
     async def _auth_header(self, *, require_human: bool) -> tuple[str, str | None]:
@@ -319,9 +370,8 @@ class PolywebApiClient:
             return f"Bearer {refreshed.access_token.get_secret_value()}", None
         if tok is None:
             raise _fail(_E.UNAUTHENTICATED, "not authenticated; login or provide credentials")
-        return f"Bearer {tok.get_secret_value()}", (
-            ref.get_secret_value() if is_sess and ref else None
-        )
+        retry = ref.get_secret_value() if is_sess and ref else None
+        return f"Bearer {tok.get_secret_value()}", retry
 
     async def request_json(
         self,
@@ -336,25 +386,26 @@ class PolywebApiClient:
         require_human_auth: bool = False,
         allow_empty: bool = False,
     ) -> Any:
-        if (
-            not path.startswith("/")
-            or path.startswith("//")
-            or any(ord(c) < 32 or ord(c) == 127 for c in path)
-        ):
-            raise ValueError("request path must be a single-leading-slash relative API path")
-        hdrs = dict(headers) if headers else {}
+        validated = _validate_path(path)
+        if json_body is not None and form_body is not None:
+            raise ValueError("cannot specify both json_body and form_body")
+        hdrs = {
+            k: v
+            for k, v in (headers or {}).items()
+            if not (authenticated and k.lower() == "authorization")
+        }
         kw: dict[str, Any] = {"params": params, "json": json_body, "data": form_body}
         retry_ref: str | None = None
         if authenticated:
             hdrs["Authorization"], retry_ref = await self._auth_header(
                 require_human=require_human_auth
             )
-        resp = await self._send(method, path, hdrs, kw)
+        resp = await self._send(method, validated, hdrs, kw)
         if resp.status_code == 401 and retry_ref is not None:
             refreshed, _ = await self._rotate(expected_refresh=retry_ref)
             if refreshed.access_token is not None:
                 hdrs["Authorization"] = f"Bearer {refreshed.access_token.get_secret_value()}"
-                resp = await self._send(method, path, hdrs, kw)
+                resp = await self._send(method, validated, hdrs, kw)
         if not (200 <= resp.status_code < 300):
             raise _error_from_response(resp)
         if resp.status_code == 204 or (allow_empty and not resp.content):
@@ -368,19 +419,16 @@ class PolywebApiClient:
         return _expect_dict(await self.request_json("GET", "/health/ready", authenticated=False))
 
     async def login(self, email: str, password: str, *, persist: bool = True) -> TokenPair:
+        form = {"username": email, "password": password}
         raw = await self.request_json(
-            "POST",
-            "/auth/jwt/login",
-            form_body={"username": email, "password": password},
-            authenticated=False,
+            "POST", "/auth/jwt/login", form_body=form, authenticated=False
         )
         pair = _validate(TokenPair, raw)
         if persist and self._store is not None:
             async with self._store_lock() as store:
-                store.save_session(
-                    self._profile,
-                    self._build_session(pair, store.load_session(self._profile), email),
-                )
+                existing = await asyncio.to_thread(store.load_session, self._profile)
+                updated = self._build_session(pair, existing, email)
+                await asyncio.to_thread(store.save_session, self._profile, updated)
         return pair
 
     async def refresh(self) -> TokenPair:
@@ -390,36 +438,40 @@ class PolywebApiClient:
         return pair
 
     async def logout(self, *, clear_local: bool = True) -> None:
+        env = os.environ if self._environ is None else self._environ
+        env_tok = (env.get(creds.ENV_ADMIN_TOKEN) or "").strip()
+        uses_profile = self._bearer_token is None and not env_tok and self._store is not None
         try:
             await self.request_json(
                 "POST", "/auth/jwt/logout", require_human_auth=True, allow_empty=True
             )
         except PolywebClientError as exc:
-            if exc.payload.status_code != 401:
+            if not (exc.payload.code is _E.UNAUTHENTICATED and exc.payload.status_code == 401):
                 raise
-        if clear_local and self._store is not None:
+        if clear_local and uses_profile:
             async with self._store_lock() as store:
-                store.clear_session(self._profile, clear_api_key=False)
+                await asyncio.to_thread(store.clear_session, self._profile, clear_api_key=False)
 
     async def whoami(self) -> UserAccount:
-        return _validate(
-            UserAccount, await self.request_json("GET", "/users/me", require_human_auth=True)
-        )
+        raw = await self.request_json("GET", "/users/me", require_human_auth=True)
+        return _validate(UserAccount, raw)
 
     async def system_access(self) -> SystemAccessRead:
-        return _validate(
-            SystemAccessRead,
-            await self.request_json("GET", "/api/v1/system/access", require_human_auth=True),
-        )
+        raw = await self.request_json("GET", "/api/v1/system/access", require_human_auth=True)
+        return _validate(SystemAccessRead, raw)
 
-    async def _exec[RespT: BaseModel](
-        self, path: str, request: BaseModel, model_cls: type[RespT], deadline_ms: int | None
-    ) -> RespT:
-        headers = {DEADLINE_HEADER: str(deadline_ms)} if deadline_ms is not None else None
-        payload = request.model_dump(mode="json", by_alias=True, exclude_none=True)
-        return _validate(
-            model_cls, await self.request_json("POST", path, json_body=payload, headers=headers)
-        )
+    async def _exec[T: BaseModel](
+        self, path: str, request: BaseModel, cls: type[T], deadline_ms: int | None
+    ) -> T:
+        """Execute search/fetch; ``deadline_ms`` is an absolute UTC epoch-ms deadline."""
+        headers: dict[str, str] | None = None
+        if deadline_ms is not None:
+            if isinstance(deadline_ms, bool) or deadline_ms <= 0:
+                raise ValueError("deadline_ms must be a positive epoch-millisecond integer")
+            headers = {DEADLINE_HEADER: str(deadline_ms)}
+        body = request.model_dump(mode="json", by_alias=True, exclude_none=True)
+        raw = await self.request_json("POST", path, json_body=body, headers=headers)
+        return _validate(cls, raw)
 
     async def search(
         self, request: SearchRequest, *, deadline_ms: int | None = None
