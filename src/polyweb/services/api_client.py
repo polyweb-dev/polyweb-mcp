@@ -288,17 +288,13 @@ class PolywebApiClient:
         if self._bearer_token is not None:
             return _check_human(self._bearer_token, require_human), None, False, False
         env = os.environ if self._environ is None else self._environ
-        session: StoredSession | None = None
-        if self._prefer_api_key:
-            if raw_key := _env_token(env, creds.ENV_API_KEY):
-                return _check_human(raw_key, require_human, is_key=True), None, False, False
-            session = await self._load_session()
-            if session and session.api_key is not None:
-                return _check_human(session.api_key, require_human, is_key=True), None, False, False
+        if self._prefer_api_key and (raw_key := _env_token(env, creds.ENV_API_KEY)):
+            return _check_human(raw_key, require_human, is_key=True), None, False, False
         if env_tok := _env_token(env, creds.ENV_ADMIN_TOKEN):
             return _check_human(env_tok, require_human), None, False, False
-        if not self._prefer_api_key:
-            session = await self._load_session()
+        session = await self._load_session()
+        if self._prefer_api_key and session and session.api_key is not None:
+            return _check_human(session.api_key, require_human, is_key=True), None, False, False
         return self._resolve_session(session, require_human)
 
     def _resolve_session(

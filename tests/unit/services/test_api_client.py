@@ -173,9 +173,12 @@ async def test_fence_env_validation_corrupt_store_and_search_fetch(tmp_path: Pat
     store.profiles_path.write_bytes(b"{bad")
     store.credentials_path.write_bytes(b"{bad")
     ea = _mk(h, **base, environ={_AT: "env-ok"})
+    ea_exec = _mk(h, **base, prefer_api_key=True, environ={_AT: "env-ok"})
     ee = _mk(h, **base, prefer_api_key=True, environ={_AK: "fs_live_env"})
-    async with ea, ee:
+    async with ea, ea_exec, ee:
         assert (await ea.whoami()).email == "admin@example.com"
+        assert (await ea_exec.search(sreq)).provider == "exa"
+        assert calls[-1][:2] == ("/search", "Bearer env-ok")
         assert (await ee.search(sreq, deadline_ms=1700000000123)).provider == "exa"
         assert calls[-1][:3] == ("/search", "Bearer fs_live_env", "1700000000123")
         assert "providerOptions" in calls[-1][3] and "language" not in calls[-1][3]
