@@ -78,6 +78,29 @@ LateEmitSpawnsOrphanTask ==
                    persistedCount, flushLockHolder, explicitState,
                    emittedAtFlushStart, closed, closePhase, staleReadObserved>>
 
+TimerStartFlush ==
+    /\ timerState = "sleeping"
+    /\ flushLockHolder = "none"
+    /\ IF bufferedCount > 0
+       THEN /\ flushLockHolder' = "timer"
+            /\ timerInFlight' = bufferedCount
+            /\ bufferedCount' = 0
+            /\ timerState' = "flushing"
+       ELSE /\ timerState' = "done"
+            /\ UNCHANGED <<flushLockHolder, timerInFlight, bufferedCount>>
+    /\ UNCHANGED <<emittedCount, explicitInFlight, persistedCount, explicitState,
+                   emittedAtFlushStart, closed, closePhase, staleReadObserved>>
+
+TimerCommit ==
+    /\ timerState = "flushing"
+    /\ flushLockHolder = "timer"
+    /\ persistedCount' = persistedCount + timerInFlight
+    /\ timerInFlight' = 0
+    /\ flushLockHolder' = "none"
+    /\ timerState' = IF bufferedCount > 0 THEN "sleeping" ELSE "done"
+    /\ UNCHANGED <<emittedCount, bufferedCount, explicitInFlight, explicitState,
+                   emittedAtFlushStart, closed, closePhase, staleReadObserved>>
+
 CloseStart ==
     /\ ~closed
     /\ closePhase = "open"
@@ -112,6 +135,8 @@ Done ==
 Next ==
     \/ EmitHit
     \/ LateEmitSpawnsOrphanTask
+    \/ TimerStartFlush
+    \/ TimerCommit
     \/ CloseStart
     \/ CloseAwaitTimerDone
     \/ CloseFinalFlush
