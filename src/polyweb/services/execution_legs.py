@@ -1002,6 +1002,7 @@ _FANOUT_NO_PROVIDER_DETAIL = (
     "no eligible provider: no provider is configured for this project; "
     "create a pool for the selected provider and assign it to this project, then retry"
 )
+_PINNED_BINDING_DETAIL = "the pinned binding is not enabled and usable for this project"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1030,6 +1031,8 @@ class LegUsabilityResolver(Protocol):
     def leg_allows(
         self, leg: _Leg, request: SearchRequest | FetchRequest, operation: UsageOperation
     ) -> bool: ...
+
+    async def candidate_blocked(self, leg: _Leg, health: ProviderHealth | None) -> bool: ...
 
 
 def normalize_plan_request(
@@ -1067,9 +1070,7 @@ def _filter_pre_admission_candidates(
     if rt.binding_id is not None:
         filtered = [item for item in filtered if item.binding.id == rt.binding_id]
         if not filtered:
-            raise ExecutionBindingMissing(
-                "the pinned binding is not enabled and usable for this project"
-            )
+            raise ExecutionBindingMissing(_PINNED_BINDING_DETAIL)
     return filtered
 
 
@@ -1089,6 +1090,8 @@ def _missing_usable_leg_error(
         )
         return ExecutionBindingMissing(detail)
     rt = request.routing
+    if rt.binding_id is not None:
+        return ExecutionBindingMissing(_PINNED_BINDING_DETAIL)
     if rt.mode is RoutingMode.REQUIRE and rt.providers:
         return ExecutionBindingMissing(
             "no required provider is eligible: " + ", ".join(sorted(rt.providers))
@@ -1112,7 +1115,10 @@ async def _check_candidate_usability(
     if leg is None:
         return False, None
     try:
-        return True, (leg.provider if resolver.leg_allows(leg, request, operation) else None)
+        usable = resolver.leg_allows(
+            leg, request, operation
+        ) and not await resolver.candidate_blocked(leg, candidate.health)
+        return True, (leg.provider if usable else None)
     finally:
         leg.lease.release()
 

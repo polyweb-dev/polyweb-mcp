@@ -23,7 +23,7 @@ execution writes.
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final
 from uuid import UUID
@@ -51,6 +51,7 @@ from polyweb.persistence.fast_reads import (
     read_execution_boundary_sync,
 )
 from polyweb.persistence.scoped import ProjectScopedRepository, ScopedProjectSettings
+from polyweb.persistence.settings import StoredSettings, SystemSettingsRepository
 from polyweb.persistence.sqlite_fast import is_unpatched_class_method, is_unpatched_method
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.persistence.transactions import begin_read_snapshot
@@ -64,7 +65,6 @@ from polyweb.services.api_keys import (
 from polyweb.services.authorization import ScopedAuthorizationService
 from polyweb.services.settings import (
     project_cache_policy_from_stored,
-    project_cache_policy_in_session,
     project_trace_policy_from_stored,
     project_trace_policy_in_session,
 )
@@ -76,9 +76,7 @@ UNRESOLVED_TRACE_POLICY: Final[ProjectTracePolicy] = ProjectTracePolicy(
     detail=TraceDetailPolicy.METADATA,
 )
 #: Fail-closed cache policy when durable cache settings cannot be read.
-UNRESOLVED_CACHE_POLICY: Final[EffectiveCachePolicy] = EffectiveCachePolicy(
-    cache_enabled=False,
-)
+UNRESOLVED_CACHE_POLICY: Final[EffectiveCachePolicy] = EffectiveCachePolicy(cache_enabled=False)
 
 
 class ExecutionScopeError(Exception):
@@ -119,7 +117,7 @@ class ExecutionBoundary:
 
     context: ProjectContext
     trace_policy: ProjectTracePolicy
-    cache_policy: EffectiveCachePolicy = field(default_factory=EffectiveCachePolicy)
+    cache_policy: EffectiveCachePolicy = UNRESOLVED_CACHE_POLICY
 
 
 async def resolve_execution_boundary(
@@ -223,8 +221,7 @@ async def _resolve_execution(
         if not decision.allowed:
             raise ExecutionForbidden("execution is not permitted")
         if with_policy:
-            policy = await _policy_in_session(session, context)
-            cache_policy = await _cache_policy_in_session(session, context)
+            policy, cache_policy = await _policies_in_session(session, context)
     return context, policy, cache_policy
 
 
@@ -298,8 +295,7 @@ async def _resolve_api_key_scope(
                         "wrong_scope",
                     )
                 elif with_policy:
-                    policy = await _policy_in_session(session, context)
-                    cache_policy = await _cache_policy_in_session(session, context)
+                    policy, cache_policy = await _policies_in_session(session, context)
     if failure is not None:
         error, event, reason = failure
         DEFAULT_USE_RECORDER.schedule_denial(repository, stored, action=event, reason=reason)
@@ -413,17 +409,23 @@ def _policy_from_boundary(boundary: FastBoundaryRead) -> ProjectTracePolicy:
         return UNRESOLVED_TRACE_POLICY
 
 
+def _decode_cache_policy(
+    project_stored: StoredSettings | None, system_stored: StoredSettings | None
+) -> EffectiveCachePolicy:
+    try:
+        return project_cache_policy_from_stored(project_stored, system_stored)
+    except Exception:
+        logger.warning("cache policy could not be read; caching disabled for request")
+        return UNRESOLVED_CACHE_POLICY
+
+
 def _cache_policy_from_boundary(boundary: FastBoundaryRead) -> EffectiveCachePolicy:
     """Decode a single-hop boundary cache policy, failing closed on any error."""
 
     if boundary.settings_failed:
         logger.warning("cache policy could not be read; caching disabled for request")
         return UNRESOLVED_CACHE_POLICY
-    try:
-        return project_cache_policy_from_stored(boundary.project_settings, boundary.system_settings)
-    except Exception:
-        logger.warning("cache policy could not be read; caching disabled for request")
-        return UNRESOLVED_CACHE_POLICY
+    return _decode_cache_policy(boundary.project_settings, boundary.system_settings)
 
 
 async def _policy_in_session(session: AsyncSession, context: ProjectContext) -> ProjectTracePolicy:
@@ -436,16 +438,24 @@ async def _policy_in_session(session: AsyncSession, context: ProjectContext) -> 
         return UNRESOLVED_TRACE_POLICY
 
 
-async def _cache_policy_in_session(
+async def _policies_in_session(
     session: AsyncSession, context: ProjectContext
-) -> EffectiveCachePolicy:
-    """Read the cache policy in the live boundary transaction, failing closed."""
+) -> tuple[ProjectTracePolicy, EffectiveCachePolicy]:
+    """Read trace and cache policies once in the live boundary transaction, failing closed."""
 
     try:
-        return await project_cache_policy_in_session(session, context)
+        scoped = ProjectScopedRepository(session, context=context)
+        project_stored = await scoped.settings(SETTINGS_NAMESPACE).read()
+        system_stored = await SystemSettingsRepository(session).get(SETTINGS_NAMESPACE)
     except Exception:
-        logger.warning("cache policy could not be read; caching disabled for request")
-        return UNRESOLVED_CACHE_POLICY
+        logger.warning("trace and cache policies could not be read; failing closed")
+        return UNRESOLVED_TRACE_POLICY, UNRESOLVED_CACHE_POLICY
+    try:
+        trace_policy = project_trace_policy_from_stored(project_stored, system_stored)
+    except Exception:
+        logger.warning("trace policy could not be read; payload capture is suppressed")
+        trace_policy = UNRESOLVED_TRACE_POLICY
+    return trace_policy, _decode_cache_policy(project_stored, system_stored)
 
 
 def execution_attribution(context: ProjectContext) -> ExecutionAttribution:

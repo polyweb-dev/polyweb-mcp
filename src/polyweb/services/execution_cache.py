@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import sqlite3
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
@@ -13,35 +14,25 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from polyweb.configuration import database as db_config
 from polyweb.configuration.config import Settings, get_settings
-from polyweb.configuration.database import resolve_cache_database_path
+from polyweb.models import contracts as ct
 from polyweb.models.cache import CacheMode, EffectiveCachePolicy
-from polyweb.models.contracts import (
-    FetchRequest,
-    FetchResponse,
-    SearchRequest,
-    SearchResponse,
-    UsageOperation,
-)
+from polyweb.models.execution_failures import ExecutionRequestInvalid
 from polyweb.models.observability import ExecutionAttribution
 from polyweb.models.projects import ProjectContext
 from polyweb.models.settings import SETTINGS_NAMESPACE
 from polyweb.persistence.cache.sqlite_store import SQLiteCacheStore
 from polyweb.persistence.settings import SystemSettingsRepository
 from polyweb.persistence.transactions import begin_read_snapshot
+from polyweb.services import execution_legs as legs
 from polyweb.services.cache_runtime import CacheOnlyMissError
 from polyweb.services.cache_service import CacheService
 from polyweb.services.cache_telemetry import CacheTelemetryBatcher, UsageBatchSink
-from polyweb.services.execution_legs import (
-    ExecutionPlan,
-    LegUsabilityResolver,
-    normalize_plan_request,
-    verify_pre_admission_usability,
-)
 from polyweb.services.settings import project_cache_policy_from_stored
 
-type SearchUpstream = Callable[[ExecutionPlan | None], Awaitable[SearchResponse]]
-type FetchUpstream = Callable[[ExecutionPlan | None], Awaitable[FetchResponse]]
+type SearchUpstream = Callable[[legs.ExecutionPlan | None], Awaitable[ct.SearchResponse]]
+type FetchUpstream = Callable[[legs.ExecutionPlan | None], Awaitable[ct.FetchResponse]]
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +48,7 @@ class CacheRepository(UsageBatchSink, Protocol):
 
 
 @runtime_checkable
-class ExecutionCacheHost(LegUsabilityResolver, Protocol):
+class ExecutionCacheHost(legs.LegUsabilityResolver, Protocol):
     """Typed host contract implemented by ``ExecutionService`` for cached dispatch."""
 
     @property
@@ -65,16 +56,19 @@ class ExecutionCacheHost(LegUsabilityResolver, Protocol):
 
     async def plan_execution(
         self,
-        request: SearchRequest | FetchRequest,
-        operation: UsageOperation,
+        request: ct.SearchRequest | ct.FetchRequest,
+        operation: ct.UsageOperation,
         context: ProjectContext,
         *,
         prefetch_all: bool = False,
-    ) -> ExecutionPlan: ...
+    ) -> legs.ExecutionPlan: ...
 
 
 def _repository_cache_path(
-    repository: CacheRepository, *, explicit_cache_database: str | None
+    repository: CacheRepository,
+    *,
+    explicit_cache_database: str | None,
+    use_env_fallback: bool,
 ) -> Path | None:
     try:
         primary = repository.database_path
@@ -82,7 +76,27 @@ def _repository_cache_path(
         return None
     if primary is None:
         return None
-    return resolve_cache_database_path(primary, explicit_cache_database=explicit_cache_database)
+    if not use_env_fallback and explicit_cache_database is None:
+        resolved = db_config.normalize_real_database_path(primary)
+        return None if resolved is None else resolved.with_name(f"{resolved.stem}-cache.db")
+    return db_config.resolve_cache_database_path(
+        primary, explicit_cache_database=explicit_cache_database
+    )
+
+
+def _validate_cache_build(
+    repository: CacheRepository, sweep_interval_seconds: float | None
+) -> float:
+    if not isinstance(repository, UsageBatchSink):
+        raise TypeError("usage_sink must implement UsageBatchSink")
+    if sweep_interval_seconds is None:
+        return float(EffectiveCachePolicy().cleanup_interval_seconds)
+    iv = sweep_interval_seconds
+    if isinstance(iv, bool) or not isinstance(iv, (int, float)):
+        raise TypeError("sweep_interval_seconds must be a non-negative finite number")
+    if not math.isfinite(interval := float(iv)) or interval < 0.0:
+        raise ValueError("sweep_interval_seconds must be a non-negative finite number")
+    return interval
 
 
 async def _resolve_sweep_policy(
@@ -106,33 +120,35 @@ def build_execution_cache(
     cfg = get_settings() if settings is None else settings
     if not cfg.cache_enabled:
         return None
-    cache_path = _repository_cache_path(repository, explicit_cache_database=cfg.cache_db)
+    cache_path = _repository_cache_path(
+        repository, explicit_cache_database=cfg.cache_db, use_env_fallback=settings is None
+    )
     if cache_path is None:
         return None
+    interval = _validate_cache_build(repository, sweep_interval_seconds)
     try:
         store = SQLiteCacheStore(cache_path)
     except (OSError, sqlite3.Error, ValueError) as exc:
         logger.warning("cache.open.failed_open path=%s error=%s", cache_path, exc)
         return None
-    telemetry = CacheTelemetryBatcher(event_sink=store, usage_sink=repository, touch_sink=store)
-    interval = (
-        float(EffectiveCachePolicy().cleanup_interval_seconds)
-        if sweep_interval_seconds is None
-        else sweep_interval_seconds
-    )
-    return CacheService(
-        store,
-        telemetry=telemetry,
-        maintenance=store,
-        sweep_interval_seconds=interval,
-        sweep_policy=lambda: _resolve_sweep_policy(repository, cfg),
-    )
+    try:
+        telemetry = CacheTelemetryBatcher(event_sink=store, usage_sink=repository, touch_sink=store)
+        return CacheService(
+            store,
+            telemetry=telemetry,
+            maintenance=store,
+            sweep_interval_seconds=interval,
+            sweep_policy=lambda: _resolve_sweep_policy(repository, cfg),
+        )
+    except BaseException:
+        store.executor.close()
+        raise
 
 
 def _cache_only_miss_error(
-    operation: UsageOperation, cache_policy: EffectiveCachePolicy
+    operation: ct.UsageOperation, cache_policy: EffectiveCachePolicy
 ) -> CacheOnlyMissError:
-    op_name = "search" if operation is UsageOperation.SEARCH else "fetch"
+    op_name = "search" if operation is ct.UsageOperation.SEARCH else "fetch"
     reason = "cache_disabled" if not cache_policy.cache_enabled else "cache_unavailable"
     return CacheOnlyMissError(op_name, reason, cache_mode=CacheMode.CACHED)
 
@@ -140,11 +156,11 @@ def _cache_only_miss_error(
 async def _prepare_cache_dispatch(
     host: ExecutionCacheHost,
     cache: CacheService | None,
-    request: SearchRequest | FetchRequest,
-    operation: UsageOperation,
+    request: ct.SearchRequest | ct.FetchRequest,
+    operation: ct.UsageOperation,
     context: ProjectContext,
     cache_policy: EffectiveCachePolicy,
-) -> tuple[CacheService, str, ExecutionPlan | None] | None:
+) -> tuple[CacheService, str, legs.ExecutionPlan | None] | None:
     """Verify live usability before cache lookup; ``CacheMode.CACHED`` never falls through."""
     mode = request.cache_mode
     if mode is not CacheMode.CACHED:
@@ -152,9 +168,9 @@ async def _prepare_cache_dispatch(
             return None
         if mode is CacheMode.LIVE or not cache_policy.cache_enabled:
             return cache, "", None
-    plan_request, is_fanout = normalize_plan_request(request)
+    plan_request, is_fanout = legs.normalize_plan_request(request)
     plan = await host.plan_execution(plan_request, operation, context, prefetch_all=is_fanout)
-    provider_key = await verify_pre_admission_usability(
+    provider_key = await legs.verify_pre_admission_usability(
         host, plan, plan_request, operation, is_fanout=is_fanout
     )
     if cache is None:
@@ -165,17 +181,17 @@ async def _prepare_cache_dispatch(
 async def run_cached_search(
     host: ExecutionCacheHost,
     cache: CacheService | None,
-    request: SearchRequest,
+    request: ct.SearchRequest,
     *,
     attribution: ExecutionAttribution,
     context: ProjectContext,
     cache_policy: EffectiveCachePolicy,
     upstream: SearchUpstream,
     now: datetime | None = None,
-) -> SearchResponse:
+) -> ct.SearchResponse:
     """Execute one search through L1/L2 cache after verifying live project bindings."""
     prepared = await _prepare_cache_dispatch(
-        host, cache, request, UsageOperation.SEARCH, context, cache_policy
+        host, cache, request, ct.UsageOperation.SEARCH, context, cache_policy
     )
     if prepared is None:
         return await upstream(None)
@@ -194,17 +210,19 @@ async def run_cached_search(
 async def run_cached_fetch(
     host: ExecutionCacheHost,
     cache: CacheService | None,
-    request: FetchRequest,
+    request: ct.FetchRequest,
     *,
     attribution: ExecutionAttribution,
     context: ProjectContext,
     cache_policy: EffectiveCachePolicy,
     upstream: FetchUpstream,
     now: datetime | None = None,
-) -> FetchResponse:
+) -> ct.FetchResponse:
     """Execute one fetch through L3 URL cache after verifying live project bindings."""
+    if request.url_count != 1:
+        raise ExecutionRequestInvalid("this release executes exactly one URL per fetch request")
     prepared = await _prepare_cache_dispatch(
-        host, cache, request, UsageOperation.FETCH, context, cache_policy
+        host, cache, request, ct.UsageOperation.FETCH, context, cache_policy
     )
     if prepared is None:
         return await upstream(None)
