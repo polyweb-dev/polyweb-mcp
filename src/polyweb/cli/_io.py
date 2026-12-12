@@ -138,19 +138,22 @@ def require_confirmation(prompt: str, *, yes: bool) -> None:
         raise CliUsageError("aborted")
 
 
-def parse_json_arg(raw: str, *, flag: str) -> dict[str, Any]:
+def parse_json_value(raw: str, *, flag: str) -> Any:
     if not (s := raw.strip()):
         raise CliUsageError(f"{flag} must not be empty")
     try:
         src = _read_stdin(f"cannot read {flag} input") if s == "@-" else s
         if s.startswith("@") and s != "@-":
             src = Path(s[1:].strip()).read_text("utf-8")
-        parsed = json.loads(src)
+        return json.loads(src)
     except json.JSONDecodeError as exc:
         raise CliUsageError(f"{flag} must be valid JSON") from exc
     except _IO_ERRS as exc:
         raise CliUsageError(f"cannot read {flag} input") from exc
-    if not isinstance(parsed, dict):
+
+
+def parse_json_arg(raw: str, *, flag: str) -> dict[str, Any]:
+    if not isinstance(parsed := parse_json_value(raw, flag=flag), dict):
         raise CliUsageError(f"{flag} must be a JSON object")
     return parsed
 
