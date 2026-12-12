@@ -37,7 +37,8 @@ async def test_admin_mcp_projects_vault_e2e(tmp_path, auth_secret, monkeypatch):
         async def _go(s, n, a, *, err=False):
             r = await s.call_tool(n, a)
             assert bool(r.isError) is err, f"{n}: {r.content}"
-            data = json.loads((t := r.content[0].text)[t.index("{") :] if err else t)
+            t = r.content[0].text
+            data = json.loads(t[t.index("{") :] if err else t)
             if not err:
                 assert r.structuredContent == data
             return data
