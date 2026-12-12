@@ -25,6 +25,7 @@ dependencies = [
 ]
 
 [project.scripts]
+polyweb = "polyweb.cli.client:main"
 polyweb-api = "polyweb.routers.api:main"
 polyweb-db = "polyweb.persistence.database_cli:main"
 polyweb-mcp = "polyweb.mcp.server:main"
