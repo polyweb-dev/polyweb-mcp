@@ -24,9 +24,12 @@ from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 _LOGGER = logging.getLogger(__name__)
 MAX_VECTOR_DIMENSIONS: Final[int] = 16_384
 DEFAULT_MAX_SCAN_ROWS: Final[int] = 10_000
+_MAX_SCOPE_FILTERS: Final[int] = 400
 _DELETE_CHUNK_SIZE: Final[int] = 400
 _F32_ITEMSIZE: Final[int] = array.array("f").itemsize
 _NORM_EPSILON: Final[float] = 1e-12
+_UNIT_NORM_SQ_TOL: Final[float] = 1e-2
+_MAX_COSINE_ABS: Final[float] = 1.001
 _MIN_SQLITE_INT: Final[int] = -(1 << 63)
 _MAX_SQLITE_INT: Final[int] = (1 << 63) - 1
 
@@ -70,12 +73,17 @@ def _require_bool(value: object, name: str) -> bool:
     return value
 
 
-def _require_nonempty_str(value: object, name: str) -> str:
+def _require_str(value: object, name: str) -> str:
     if not isinstance(value, str):
         raise TypeError(f"{name} must be a string")
-    if not value.strip():
-        raise ValueError(f"{name} must be a non-empty string")
     return value
+
+
+def _require_nonempty_str(value: object, name: str) -> str:
+    text = _require_str(value, name)
+    if not text.strip():
+        raise ValueError(f"{name} must be a non-empty string")
+    return text
 
 
 def _require_int(
@@ -105,7 +113,7 @@ def _finite_float(value: object, name: str) -> float:
 
 
 def _unique_strings(values: Sequence[str], name: str) -> list[str]:
-    if isinstance(values, (str, bytes, bytearray)) or not isinstance(values, Sequence):
+    if isinstance(values, (str, bytes, bytearray, memoryview)) or not isinstance(values, Sequence):
         raise TypeError(f"{name} must be a sequence of strings, not str or bytes")
     seen: set[str] = set()
     out: list[str] = []
@@ -134,7 +142,7 @@ def _swap_if_big_endian(values: array.array[float]) -> array.array[float]:
 def _normalize_f32(
     vector: Sequence[float], *, expected_dim: int | None = None
 ) -> array.array[float]:
-    if isinstance(vector, (str, bytes, bytearray)) or not isinstance(vector, Sequence):
+    if isinstance(vector, (str, bytes, bytearray, memoryview)) or not isinstance(vector, Sequence):
         raise TypeError("dense_vector must be a sequence of finite numbers")
     dim = len(vector)
     if dim < 1 or dim > MAX_VECTOR_DIMENSIONS:
@@ -165,8 +173,11 @@ def _cosine_score(query_unit: array.array[float], blob: object) -> float | None:
     stored = array.array("f")
     stored.frombytes(raw)
     _swap_if_big_endian(stored)
+    norm_sq = math.sumprod(stored, stored)
+    if not math.isfinite(norm_sq) or abs(norm_sq - 1.0) > _UNIT_NORM_SQ_TOL:
+        return None
     dot = math.sumprod(query_unit, stored)
-    if not math.isfinite(dot):
+    if not math.isfinite(dot) or abs(dot) > _MAX_COSINE_ABS:
         return None
     return max(-1.0, min(1.0, dot))
 
@@ -188,8 +199,8 @@ def _upsert_params(
         "embedding_fingerprint": _require_nonempty_str(
             pointer.embedding_fingerprint, "embedding_fingerprint"
         ),
-        "normalized_query": pointer.normalized_query,
-        "raw_query": pointer.raw_query,
+        "normalized_query": _require_str(pointer.normalized_query, "normalized_query"),
+        "raw_query": _require_str(pointer.raw_query, "raw_query"),
         "category": cm.CacheVolatilityTier(pointer.category).value,
         "pinned": int(_require_bool(pointer.pinned, "pinned")),
         "entry_version": _require_int(pointer.entry_version, "entry_version", minimum=1),
@@ -242,6 +253,8 @@ class SQLiteVectorCacheStore:
     ) -> None:
         self._max_scan_rows = _require_int(max_scan_rows, "max_scan_rows", minimum=1)
         if executor is not None:
+            if not isinstance(executor, SQLiteFastExecutor):
+                raise TypeError("executor must be a SQLiteFastExecutor")
             if database_path is not None:
                 raise ValueError("Provide either database_path or executor, not both")
             self.database_path = executor.database_path
@@ -264,10 +277,11 @@ class SQLiteVectorCacheStore:
         return self._dimensions
 
     async def ensure_ready(self, *, dimensions: int) -> None:
-        """Validate and record active vector dimensions; verify schema when owned."""
+        """Validate active vector dimensions and verify executor and schema readiness."""
         dims = _require_int(dimensions, "dimensions", minimum=1, maximum=MAX_VECTOR_DIMENSIONS)
-        if self._owns_executor:
-            ensure_cache_database(self.database_path)
+        await self.executor.read(
+            lambda conn: conn.execute("SELECT 1 FROM semantic_vectors LIMIT 1").fetchone()
+        )
         self._dimensions = dims
 
     async def upsert_pointer(
@@ -292,6 +306,8 @@ class SQLiteVectorCacheStore:
     ) -> list[cm.SemanticMatch]:
         """Run a lock-free WAL cosine scan over bounded, unexpired candidate pointers."""
         unique_scopes = _unique_strings(scopes, "scopes")
+        if len(unique_scopes) > _MAX_SCOPE_FILTERS:
+            raise ValueError(f"scopes must contain at most {_MAX_SCOPE_FILTERS} unique entries")
         ctx_hash = _require_nonempty_str(context_hash, "context_hash")
         fingerprint = _require_nonempty_str(embedding_fingerprint, "embedding_fingerprint")
         now_ep = _require_int(now_epoch, "now_epoch")
