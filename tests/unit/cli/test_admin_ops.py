@@ -82,6 +82,9 @@ async def test_admin_providers_and_ops_cli(tmp_path, monkeypatch, capsys):
     f[f"{pm}/traces/{tid}"] = f[f"{pm}/traces"]["items"][0] | D(input="hi", spans=[f["sp"]])
     f[f"{V}/updates/plan"]["installed"] = f[f"{V}/version"]
     f["/dashboard"] = f["/stats"] | D(generated_at=_T, provider_limits=[f[L]])
+    b0, n_r, n_a = f[f"{L}/keys"][0]["balance"], {"remaining": None}, {"allowance": None}
+    for i, ov in enumerate((n_r | n_a, n_a, n_r), 3):
+        f[f"{L}/keys"].append(D(key_id=aid, label=f"k{i}", balance=b0 | ov))
     em_r = {f"{L}/history": {"events": []}, f"{pm}/traces": {"items": [], "generated_at": _T}}
     em_r[f"{pm}/usage"] = f[f"{pm}/usage"] | {"totals": []}
 
@@ -123,7 +126,9 @@ async def test_admin_providers_and_ops_cli(tmp_path, monkeypatch, capsys):
         f" --pool-id {lid}|{M} set exa --body '[1]'|{M} get exa --credential-id bad|{lu} --body"
         f' \'{{"provider":"brave","version":1}}\'|{K} history exa --limit 0|{T} get {pid} bad|'
         f"{rr} traces --cutoff bad|{su}plan --target-version 1\u0661.2.3|{su}start"
-        f" --target-version 'bad\nsec-echo'"
+        f" --target-version 'bad\nsec-echo'|{pu} exa --body"
+        ' \'{"exa_monthly_budget_usd":"bad"}\'|'
+        f"{pu} exa --body '{{\"parallel_free_seed_usd\":{{}}}}'"
     )
     for cmd in errs.split("|"):
         rc_, out, err = await go(cmd)
@@ -155,28 +160,47 @@ async def test_admin_providers_and_ops_cli(tmp_path, monkeypatch, capsys):
         f"{su}start --target-version 1.2.3 --channel beta --idempotency-key i1 -y=={{"
         f'"target_version":"1.2.3","channel":"beta","idempotency_key":"i1"}}'
     )
+    out = ""
     for item in wr_s.split("|"):
         c, wj = item.split("==", 1) if "==" in item else (item, shlex.split(item)[-1])
-        assert (await go(f"{c} --json"))[0] == 0 and seen[-1][4] == jl(wj)
+        rc_, out, err = await go(f"{c} --json")
+        assert rc_ == 0 and seen[-1][4] == jl(wj) and "pt-sec-999" not in out + err
+    su_j = jl(out)
+    assert su_j["job_id"] == "j1" and "progress_token" not in su_j
+    assert su_j["has_progress_token"] is True
     d1 = jl((await go(f"{M} delete exa --credential-id {kid} -y --compact"))[1])
     assert d1["credential_id"] == kid and d1["deleted"]
     txs = (
         f"{P} list=p95=42ms,you  disabled|{P} get exa=tavily_key_env|{P} test exa=ok-probe|{P}"
-        f" prices=keyless_cost=fetch=$0,cost=none|{P} reset-breaker exa -y=state=closed|routing get"
+        f" prices=keyless_cost=fetch=$0,cost=none|-y {P} reset-breaker exa=state=closed|routing get"
         f"=fallback_policy=chained|{M} get exa --credential-id {kid}=cred={kid}|{M} get exa"
         f" --pool-id {lid}=pool={lid}|{M} delete exa --pool-id {lid} -y=(pool {lid})|{K} get exa="
         f"budget=$10/$0/month|{K} sync exa=reason=cadence|{K} history exa --auth-mode keyed --limit"
-        f" 9 --cursor c0=cur-h|{K} keys exa=oauth=True|{K} sync-key exa {kid}=error=warn|{G}"
-        f" system-get=safety_limits:|{G} project-get {pid}=[project_override]|{G} copy-preview"
-        f" {pid} --body @-=source=1|{G} copy-apply {pid} --body {shlex.quote(f'@{f_cp}')} -y="
-        f"applied: audit=|{T} get {pid} {tid}=input: hi|{U} project {pid} --limit 7=cost=$0.05|{T}"
-        f" list {pid} --limit 9 --operation search --outcome error --cursor c1=cur-t|{U} project-"
-        f"dashboard {pid} --limit 8=fetch|{U} system-stats --limit 5=totals=1|{U} system-dashboard="
-        f"provider_limits|{rr} traces -y=error=partial|system version=alembic_head: rev1|{su}plan"
-        f" --channel beta --target-version v1.2.3=active_job: j0|{su}start --target-version 1.2.3"
-        f" -y=started update j1"
+        f" 9 --cursor c0=cur-h|{K} keys exa=oauth=True,rem=5/10,rem=5/?,rem=?/10,api_key  k3|{K}"
+        f" sync-key exa {kid}=error=warn|{G} system-get=safety_limits:|{G} project-get {pid}="
+        f"[project_override]|{G} copy-preview {pid} --body @-=source=1|{G} -y copy-apply {pid}"
+        f" --body {shlex.quote(f'@{f_cp}')}=applied: audit=|{T} get {pid} {tid}=input: hi|{U}"
+        f" project {pid} --limit 7=cost=$0.05|{T} list {pid} --limit 9 --operation search --outcome"
+        f" error --cursor c1=cur-t|{U} project-dashboard {pid} --limit 8=fetch|{U} system-stats"
+        f" --limit 5=totals=1|{U} system-dashboard=provider_limits|{rr} traces -y=error=partial|"
+        f"system version=alembic_head: rev1|{su}plan --channel beta --target-version v1.2.3="
+        f"active_job: j0|{su}start --target-version 1.2.3 -y=started update j1"
     )
     for c, ws in (x.split("=", 1) for x in txs.split("|")):
         rc_, out, err = await go(f"{c} --output text", cp_j)
-        assert rc_ == 0 and "pt-sec-999" not in out + err and all(w in out for w in ws.split(","))
-    assert all(req[2] == f"Bearer {_JWT}" for req in seen)
+        assert rc_ == 0 and "pt-sec-999" not in out + err and "None" not in out
+        assert all(w in out for w in ws.split(","))
+    qs = {(m, p, q) for m, p, _, q, _ in seen}
+    want_qs = {
+        ("PUT", f"{ex}/manual-quota", f"credential_id={kid}"),
+        ("DELETE", f"{ex}/manual-quota", f"credential_id={kid}"),
+        ("DELETE", f"{ex}/manual-quota", f"pool_id={lid}"),
+        ("GET", f"{L}/history", "limit=9&auth_mode=keyed&cursor=c0"),
+        ("GET", f"{pm}/traces", "limit=9&operation=search&outcome=error&cursor=c1"),
+        ("GET", f"{pm}/usage", "limit=7"),
+        ("GET", f"{pm}/dashboard", "limit=8"),
+        ("GET", "/stats", "limit=5"),
+        ("GET", "/dashboard", "limit=20"),
+        ("GET", f"{V}/updates/plan", "channel=beta&target_version=v1.2.3"),
+    }
+    assert want_qs <= qs and all(req[2] == f"Bearer {_JWT}" for req in seen)

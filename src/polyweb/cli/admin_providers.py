@@ -65,6 +65,25 @@ def _limits_text(lim: mq.USDProviderLimits) -> str:
     return "\n".join(rows)
 
 
+def _key_bal(b: mq.USDNativePool | None) -> str:
+    if b is None or (b.remaining is None and b.allowance is None):
+        return ""
+    rem = "?" if b.remaining is None else str(b.remaining)
+    alw = "?" if b.allowance is None else str(b.allowance)
+    return f"  rem={rem}/{alw}"
+
+
+def _parse_provider_update(ns: argparse.Namespace) -> pcfg.ProviderConfigUpdate:
+    payload = _merge_body(ns, ("enabled", "reset_schedule"))
+    try:
+        ub = pcfg.ProviderConfigUpdate.model_validate(payload)
+    except (ArithmeticError, TypeError):
+        raise _io.CliUsageError("invalid decimal value in provider update") from None
+    if "priority" in ub.model_fields_set:
+        raise _io.CliUsageError("provider priority is no longer supported")
+    return ub
+
+
 async def _cmd_providers(ctx: cli.AdminCliContext) -> int:
     cmd, ns = ctx.ns.subcmd, ctx.ns
     if cmd == "list":
@@ -75,12 +94,7 @@ async def _cmd_providers(ctx: cli.AdminCliContext) -> int:
         return ctx.emit_list(xs, _price_row, "no provider prices")
     pid = _slug(str(ns.provider_id), label="provider_id")
     if cmd in {"get", "update"}:
-        ub = None
-        if cmd == "update":
-            fs = ("enabled", "reset_schedule")
-            ub = pcfg.ProviderConfigUpdate.model_validate(_merge_body(ns, fs))
-            if "priority" in ub.model_fields_set:
-                raise _io.CliUsageError("provider priority is no longer supported")
+        ub = _parse_provider_update(ns) if cmd == "update" else None
         async with ctx.open_client() as adm:
             s = adm.system
             p = await (s.get_provider(pid) if ub is None else s.patch_provider(pid, ub))
@@ -146,7 +160,7 @@ async def _cmd_limits_read(ctx: cli.AdminCliContext) -> int:
     rows = [
         f"{k.key_id}  {k.auth_mode.value}"
         f"{'' if k.oauth_connected is None else f'  oauth={k.oauth_connected}'}"
-        f"{f'  rem={k.balance.remaining}/{k.balance.allowance}' if k.balance else ''}  {k.label}"
+        f"{_key_bal(k.balance)}  {k.label}"
         for k in xs
     ]
     return ctx.emit(xs, "\n".join(rows) or "no vault key usage")

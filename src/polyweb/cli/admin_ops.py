@@ -171,8 +171,10 @@ async def _cmd_system(ctx: cli.AdminCliContext) -> int:
     req = mr.StartUpdateRequest(target_version=tv, channel=ch, idempotency_key=ik)
     ctx.confirm(f"Start system update to {tv}?")
     r = await ctx.call(lambda a: a.system.start_system_update(req))
+    safe = r.model_dump(mode="json", exclude={"progress_token"}, exclude_none=True)
+    safe["has_progress_token"] = r.progress_token is not None
     a = f"started update {r.job_id}  target={r.target_version}  status={r.status}"
-    return ctx.emit(r, f"{a}  steps={len(r.steps)}  progress_url={r.progress_url}")
+    return ctx.emit(safe, f"{a}  steps={len(r.steps)}  progress_url={r.progress_url}")
 
 
 def register(sub: Any) -> None:

@@ -15,6 +15,7 @@ import httpx
 from polyweb.cli import _io
 from polyweb.cli.admin import _run
 from polyweb.configuration.config import get_settings
+from polyweb.configuration.provider_config import get_provider_configs
 from polyweb.infrastructure import client_credentials as creds
 from polyweb.models.contracts import UsageEvent, UsageOperation
 from polyweb.models.observability import ActorType, ExecutionAttribution
@@ -25,6 +26,7 @@ from tests.fixtures.auth import create_temp_user, temp_email
 
 async def test_admin_cli_providers_and_ops_e2e(tmp_path, auth_secret, monkeypatch, capsys):
     del auth_secret
+    monkeypatch.chdir(tmp_path)
     keep = {"POLYWEB_AUTH_JWT_SECRET", "POLYWEB_PROVIDER_MOCK_URL"}
     for k in [k for k in os.environ if k.startswith("POLYWEB_") and k not in keep]:
         monkeypatch.delenv(k, raising=False)
@@ -33,8 +35,10 @@ async def test_admin_cli_providers_and_ops_e2e(tmp_path, auth_secret, monkeypatc
     for k, v in ev0.items():
         monkeypatch.setenv(k, v)
     get_settings.cache_clear()
+    get_provider_configs.cache_clear()
     async with AsyncExitStack() as st:
         st.callback(get_settings.cache_clear)
+        st.callback(get_provider_configs.cache_clear)
         repo = await SQLiteRepository.open(tmp_path / "admin-ops.db")
         st.push_async_callback(repo.close)
         app = create_app([], repository=repo)
