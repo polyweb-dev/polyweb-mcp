@@ -20,7 +20,7 @@ from starlette.responses import JSONResponse as _Json
 from polyweb.configuration.version import load_build_info
 from polyweb.infrastructure import auth_asgi as asgi
 from polyweb.infrastructure import client_credentials as _c
-from polyweb.mcp.admin_policy import AdminMcpError
+from polyweb.mcp import admin_policy as _pol
 from polyweb.mcp.auth import MCP_ROUTES
 from polyweb.models.users import UserAccount
 from polyweb.services.admin_client import AdminApiClient
@@ -29,6 +29,9 @@ from polyweb.services.api_client import PolywebApiClient
 logger = logging.getLogger(__name__)
 McpContext = Context[Any, Any, Any]  # Plain alias so FastMCP recognizes Context.
 type _Verifier = Callable[[str], Awaitable[UserAccount | None]]
+type _Call = Callable[[AdminApiClient], Awaitable[Any]]
+type _IdCall = Callable[[AdminApiClient, str], Awaitable[Any]]
+type _Out = dict[str, Any]
 
 
 def _valid_human_token(tok: str) -> bool:
@@ -140,9 +143,84 @@ async def open_admin_client(ctx: McpContext | None, runtime: AdminMcpRuntime) ->
         ok = isinstance(a, UserAccount) and a.is_active and isinstance(t, SecretStr)
         bearer = t if ok and _valid_human_token(t.get_secret_value()) else None
     if bearer is None and (req is not None or runtime.http_only):
-        raise AdminMcpError.unauthenticated()
+        raise _pol.AdminMcpError.unauthenticated()
     async with AdminApiClient(runtime._api(bearer)) as admin:
         yield admin
+
+
+def _tool_title(name: str) -> str:
+    return name.replace("_", " ").title().replace("Api ", "API ").replace("Oauth", "OAuth")
+
+
+class ToolGroup:
+    def __init__(
+        self, s: FastMCP, rt: AdminMcpRuntime, p: _pol.AdminMcpPolicy, ts: _pol.AdminToolset
+    ) -> None:
+        self._s, self._rt, self._p, self._ts = s, rt, p, ts
+
+    def tool[F: Callable[..., Any]](
+        self, sf: _pol.ToolSafety, name: str = "", desc: str = "", **kw: Any
+    ) -> Callable[[F], F]:
+        def _dec(fn: F) -> F:
+            n = name or str(getattr(fn, "__name__", ""))
+            d = desc or str(getattr(fn, "__doc__", "") or f"{_tool_title(n)}.")
+            return _pol.register_admin_tool(
+                self._s,
+                self._p,
+                name=n,
+                title=_tool_title(n),
+                toolset=self._ts,
+                safety=sf,
+                description=d,
+                **kw,
+            )(fn)
+
+        return _dec
+
+    async def call(
+        self,
+        ctx: McpContext,
+        fn: _Call,
+        *,
+        wrap: str | None = None,
+        check: Callable[[], None] | None = None,
+        post: Callable[[Any], _Out] | None = None,
+    ) -> _Out:
+        async with _pol.translate_admin_errors():
+            if check is not None:
+                check()
+            async with open_admin_client(ctx, self._rt) as admin:
+                raw = await fn(admin)
+                res = post(raw) if post is not None else _pol.serialize_result(raw)
+                return {wrap: res} if wrap is not None else res
+
+    async def confirm(
+        self,
+        ctx: McpContext,
+        ok: bool,
+        act: str,
+        fn: _Call,
+        *,
+        post: Callable[[Any], _Out] | None = None,
+    ) -> _Out:
+        return await self.call(ctx, fn, check=lambda: _pol.require_confirm(ok, act), post=post)
+
+    def read_list(self, name: str, fn: _Call) -> None:
+        @self.tool(_pol.ToolSafety.READ, name)
+        async def _t(ctx: McpContext) -> _Out:
+            return await self.call(ctx, fn, wrap="items")
+
+    def read_project(self, name: str, fn: _IdCall, *, wrap: str | None = None) -> None:
+        @self.tool(_pol.ToolSafety.READ, name)
+        async def _t(ctx: McpContext, project_id: str) -> _Out:
+            return await self.call(ctx, lambda a: fn(a, project_id), wrap=wrap)
+
+    def by_key(
+        self, name: str, sf: _pol.ToolSafety, fn: _IdCall, *, wrap: str | None = None, **kw: Any
+    ) -> None:
+        @self.tool(sf, name, **kw)
+        async def _t(ctx: McpContext, key_id: str) -> _Out:
+            return await self.call(ctx, lambda a: fn(a, key_id), wrap=wrap)
 
 
 def build_admin_http_app(server: FastMCP, runtime: AdminMcpRuntime) -> applications.Starlette:

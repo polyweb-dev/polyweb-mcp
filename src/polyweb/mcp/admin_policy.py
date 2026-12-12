@@ -61,6 +61,30 @@ def tool_annotations(
     return ToolAnnotations(**kw, idempotentHint=rd if idempotent is None else idempotent)
 
 
+def register_admin_tool[F: Callable[..., Any]](
+    server: FastMCP,
+    policy: AdminMcpPolicy,
+    *,
+    name: str,
+    title: str,
+    toolset: AdminToolset,
+    safety: ToolSafety,
+    description: str,
+    extra_safety: ToolSafety | None = None,
+    idempotent: bool | None = None,
+    open_world: bool = False,
+) -> Callable[[F], F]:
+    def _dec(fn: F) -> F:
+        ss = (safety,) if extra_safety is None else (safety, extra_safety)
+        if all(policy.allows(toolset, s) for s in ss):
+            s_ann = ToolSafety.DESTRUCTIVE if ToolSafety.DESTRUCTIVE in ss else safety
+            ann = tool_annotations(title, s_ann, idempotent=idempotent, open_world=open_world)
+            server.add_tool(fn, name=name, title=title, description=description, annotations=ann)
+        return fn
+
+    return _dec
+
+
 class AdminMcpError(RuntimeError):
     def __init__(self, code: _E | str, detail: str, **meta: Any) -> None:
         c = code.value if isinstance(code, _E) else str(code)

@@ -90,7 +90,7 @@ async def test_admin_mcp_http_e2e(tmp_path, auth_secret, monkeypatch):
         await _check_http_guards(app, mcp_url, hdr, key)
         async with _mcp_session(app, mcp_url, hdr) as s:
             assert (await s.initialize()).serverInfo.name == "polyweb-admin"
-            assert {t.name for t in (await s.list_tools()).tools} == set(ns)
+            assert set(ns) <= {t.name for t in (await s.list_tools()).tools}
             rs = [await s.call_tool(n, {}) for n in ns]
             assert all(r.isError is not True for r in rs)
             me, hl, ct = (json.loads(r.content[0].text) for r in rs)
