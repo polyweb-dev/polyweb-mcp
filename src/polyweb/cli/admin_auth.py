@@ -39,6 +39,25 @@ def _status_text(s: mclient.AuthStatusSummary) -> str:
     return "\n".join(rows)
 
 
+def _sync_profile(
+    ctx: cli.AdminCliContext,
+    t: creds.ResolvedClientTarget,
+    url: str,
+    ex: mclient.ProfileConfig | None,
+) -> None:
+    ns, changed = ctx.ns, ex is None or ex.api_url != url
+    if not (changed or ns.allow_insecure_http is not None or ns.activate):
+        return
+    insec = (
+        ex.allow_insecure_http
+        if ex is not None and not changed and ns.allow_insecure_http is None
+        else t.allow_insecure_http
+    )
+    c: dict[str, Any] = {"name": t.profile_name, "api_url": url, "allow_insecure_http": insec}
+    c["default_project_id"] = ex.default_project_id if ex else None
+    ctx.store.upsert_profile(mclient.ProfileConfig.model_validate(c), activate=ns.activate)
+
+
 async def _cmd_login(ctx: cli.AdminCliContext) -> int:
     if not (email := str(ctx.ns.email).strip()):
         raise _io.CliUsageError("--email must not be empty")
@@ -47,12 +66,7 @@ async def _cmd_login(ctx: cli.AdminCliContext) -> int:
     pw = _read_password(ns)
     async with ctx.open_client(env_auth=False) as adm:
         pair = await adm.api.login(email, pw, persist=True)
-        if not (ex and ns.api_url is None and ns.allow_insecure_http is None and not ns.activate):
-            u = url if (ex is None or ns.api_url is not None) else ex.api_url
-            c: dict[str, Any] = {"name": t.profile_name, "api_url": u}
-            c |= {"default_project_id": ex.default_project_id if ex else None}
-            c["allow_insecure_http"] = t.allow_insecure_http
-            ctx.store.upsert_profile(mclient.ProfileConfig.model_validate(c), activate=ns.activate)
+        _sync_profile(ctx, t, url, ex)
         user, acc = await adm.api.whoami(), await adm.api.system_access()
     n = len(acc.permissions)
     d: dict[str, Any] = {"profile": t.profile_name, "api_url": url, "authenticated": True}
@@ -83,9 +97,11 @@ async def _cmd_status(ctx: cli.AdminCliContext) -> int:
                 user, acc = await adm.api.whoami(), await adm.api.system_access()
             authed = True
         except PolywebClientError as exc:
-            ek = t.env_admin_token
-            bad = bool(ek and creds.is_project_api_key(ek.get_secret_value()))
-            if exc.payload.code is not mclient.ClientErrorCode.UNAUTHENTICATED or bad:
+            is_401 = (
+                exc.payload.code is mclient.ClientErrorCode.UNAUTHENTICATED
+                and exc.payload.status_code == 401
+            )
+            if not is_401:
                 raise
         sess = ctx.store.load_session(t.profile_name)
     info: dict[str, Any] = {"profile": t.profile_name, "api_url": url, "authenticated": authed}

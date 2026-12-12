@@ -22,9 +22,10 @@ def _emit_issued(fmt: _io.OutputFormat, k: mp.ProjectApiKeyIssued) -> int:
         _io.emit_json(k.model_dump(mode="json", exclude_none=True), compact=fmt == "compact")
         return _io.ExitCode.OK
     print(_ONE_TIME_WARN, file=sys.stderr)
+    exp = k.expires_at.isoformat() if k.expires_at is not None else "never"
     rot = f"\nrotated_from_id: {k.rotated_from_id}" if k.rotated_from_id else ""
     sc = ", ".join(sorted(k.scopes))
-    print(f"id: {k.id}\nlabel: {k.label}\nprefix: {k.prefix}\nscopes: {sc}")
+    print(f"id: {k.id}\nlabel: {k.label}\nprefix: {k.prefix}\nscopes: {sc}\nexpires_at: {exp}")
     print(f"key: {k.key.get_secret_value()}{rot}")
     return _io.ExitCode.OK
 
@@ -93,12 +94,28 @@ async def _cmd_members(ctx: cli.AdminCliContext) -> int:
     return ctx.emit({"removed": True, "project_id": pid, "user_id": uid}, f"removed {uid}")
 
 
+def _cell(d: dict[str, Any], key: str) -> str:
+    return "" if (v := d.get(key)) is None else str(v)
+
+
+def _render_catalog(cat: dict[str, Any]) -> None:
+    ps, prs = cat.get("permissions"), cat.get("presets")
+    rows = [
+        f"{_cell(i, 'bit'):>5}  {_cell(i, 'key')}  {_cell(i, 'action')}"
+        for i in (ps if isinstance(ps, list) else ())
+        if isinstance(i, dict)
+    ]
+    rows += [
+        f"preset {_cell(p, 'key')}: {_cell(p, 'permissions')}"
+        for p in (prs if isinstance(prs, list) else ())
+        if isinstance(p, dict)
+    ]
+    print("\n".join(rows))
+
+
 async def _cmd_catalog(ctx: cli.AdminCliContext) -> int:
     cat = await ctx.call(lambda a: a.projects.permission_catalog())
-    ps, prs = cat.get("permissions", ()), cat.get("presets", ())
-    rows = [f"{i.get('bit', ''):>5}  {i.get('key', '')}  {i.get('action', '')}" for i in ps]
-    rows += [f"preset {p.get('key', '')}: {p.get('permissions', '')}" for p in prs]
-    return ctx.emit(cat, "\n".join(rows))
+    return ctx.emit(cat, lambda: _render_catalog(cat))
 
 
 async def _cmd_api_keys(ctx: cli.AdminCliContext) -> int:

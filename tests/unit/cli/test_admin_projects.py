@@ -62,7 +62,9 @@ async def test_admin_auth_cli_flows(tmp_path, monkeypatch, capsys):
     rt["/users/me"] = (200, {"id": uid, "email": "a@e.com", "is_active": True, "is_verified": True})
 
     def handler(req: httpx.Request) -> httpx.Response:
-        seen.append((req.url.path, req.headers.get("authorization"), req.content.decode()))
+        seen.append(
+            (req.url.path, req.headers.get("authorization"), req.content.decode(), req.url.host)
+        )
         c, b = rt.get(req.url.path, (200, {"rollout_state": "strict", "permissions": ["p.c"]}))
         return _R(c) if b is None else _R(c, json=b)
 
@@ -89,13 +91,37 @@ async def test_admin_auth_cli_flows(tmp_path, monkeypatch, capsys):
     mp.setenv("ADMIN_PW", pw)
     rc, out, err = await go("auth login --email a@e.com --password-env ADMIN_PW --output text")
     assert rc == 0 and "logged in as a@e.com" in out and all(s not in out + err for s in (pw, t1))
+    mp.setenv(creds.ENV_API_URL, "https://other.test")
+    assert (await go("auth login --email a@e.com --password-env ADMIN_PW --json"))[0] == 0
+    pw1 = st.get_profile("work")
+    assert pw1 and pw1.api_url == "https://other.test" and not pw1.allow_insecure_http
+    st.upsert_profile(
+        ProfileConfig(name="h2", api_url="http://r.test:8201", allow_insecure_http=True)
+    )
+    mp.setenv(creds.ENV_API_URL, "https://next.test")
+    la2 = "auth login --email a@e.com --profile h2 --activate --password-env ADMIN_PW --json"
+    assert (await go(la2))[0] == 0 and st.active_profile_name() == "h2"
+    ph2 = st.get_profile("h2")
+    assert ph2 and ph2.api_url == "https://next.test" and not ph2.allow_insecure_http
+    mp.delenv(creds.ENV_API_URL)
+    mp.setenv(creds.ENV_ALLOW_INSECURE_HTTP, "true")
+    la3 = "auth login --email a@e.com --profile work --activate --password-env ADMIN_PW --json"
+    assert (await go(la3))[0] == 0 and st.active_profile_name() == "work"
+    pw2 = st.get_profile("work")
+    assert pw2 and pw2.api_url == "https://other.test" and not pw2.allow_insecure_http
+    mp.delenv(creds.ENV_ALLOW_INSECURE_HTTP)
     rc, out, err = await go("auth status --output text")
     assert rc == 0 and "authenticated: true" in out and "p.c" in out and t1 not in out + err
+    assert seen[-1][3] == "other.test"
     rc, out, err = await go("auth refresh --json")
     assert rc == 0 and json.loads(out)["expires_in"] == 600 and t2 not in out + err
     assert r2 not in out + err and "logged out" in (await go("auth logout --output text"))[1]
     assert not json.loads((await go("auth status --json"))[1])["authenticated"]
-    mp.setenv(creds.ENV_ADMIN_TOKEN, "fs_live_reject_me")
+    for bad_tok in ("fs_live_reject_me", "bad token"):
+        mp.setenv(creds.ENV_ADMIN_TOKEN, bad_tok)
+        assert (await go("auth status --json"))[0] == _io.ExitCode.AUTH
+    mp.delenv(creds.ENV_ADMIN_TOKEN)
+    st.save_session("work", StoredSession(access_token=SecretStr("fs_live_stored")))
     assert (await go("auth status --json"))[0] == _io.ExitCode.AUTH
     mp.setenv(creds.ENV_ADMIN_TOKEN, t1)
     assert json.loads((await go("auth status --json"))[1])["auth_source"] == "env_token"
@@ -103,7 +129,7 @@ async def test_admin_auth_cli_flows(tmp_path, monkeypatch, capsys):
     assert not json.loads((await go("auth status --json", t4))[1])["authenticated"]
     assert (await go("auth status --json", t5))[0] == _io.ExitCode.ERROR
     mp.delenv(creds.ENV_ADMIN_TOKEN)
-    assert "* work  http://r.test:8201" in (await go("auth profiles --output text"))[1]
+    assert "* work  https://other.test" in (await go("auth profiles --output text"))[1]
     assert (await go("auth use missing"))[0] == 4 and (await go("auth use ../bad"))[0] == 2
     assert (await go("auth use work --json"))[0] == 0
     mp.setattr(sys, "stdin", io.StringIO(""))
@@ -121,7 +147,7 @@ async def test_admin_auth_cli_flows(tmp_path, monkeypatch, capsys):
 async def test_admin_projects_members_and_api_keys_cli(tmp_path, monkeypatch, capsys):
     jwt, pid, uid, aid = "eyJadm.eyJpld.ok", str(uuid4()), str(uuid4()), str(uuid4())
     kid, kid2, raw1, raw2 = str(uuid4()), str(uuid4()), "fs_live_once_111", "fs_live_once_222"
-    seen, state = [], {"no_owner": False, "empty": True}
+    seen, state = [], {"no_owner": False, "empty": True, "bad_cat": False}
     proj = {"id": pid, "account_id": aid, "name": "Alpha", "slug": "alpha", "status": "active"}
     proj |= {"created_by": uid, "created_at": _NOW, "version": 1}
     mem = {"project_id": pid, "user_id": uid, "email": "u@e.com", "status": "active", "version": 1}
@@ -130,6 +156,7 @@ async def test_admin_projects_members_and_api_keys_cli(tmp_path, monkeypatch, ca
     bk |= {"scopes": ["search.execute"], "created_by": uid, "created_at": _NOW, "expires_at": None}
     acc = {"project_id": pid, "permissions": ["project.read"], "roles": ["project_admin"]}
     cat = {"permissions": [{"bit": 1, "key": "search", "action": "search.execute"}]}
+    bad_cat = {"permissions": [{"bit": None, "key": None, "action": "x"}, "bad"], "presets": "oops"}
     tr = {"user_id": uid, "unassigned_pools": [{"pool_id": str(uuid4()), "label": "p1"}]}
     static = {"/archive": proj | {"status": "archived"}, "/access": acc | {"policy_revision": 2}}
     static["/project-catalog"] = cat | {"presets": [{"key": "std", "permissions": 15}]}
@@ -138,7 +165,8 @@ async def test_admin_projects_members_and_api_keys_cli(tmp_path, monkeypatch, ca
         b = json.loads(req.content.decode()) if req.content else None
         p, m, h = req.url.path, req.method, req.headers.get("authorization")
         seen.append((m, p, req.url.query.decode(), h, b))
-        ow = None if state["no_owner"] else {"user_id": uid, "username": "alice"}
+        if p.endswith("/project-catalog") and state["bad_cat"]:
+            return _R(200, json=bad_cat)
         for suf, val in static.items():
             if p.endswith(suf):
                 return _R(200, json=val)
@@ -146,14 +174,18 @@ async def test_admin_projects_members_and_api_keys_cli(tmp_path, monkeypatch, ca
             body = proj if m == "POST" else ([] if state["empty"] else [proj])
             return _R(201 if m == "POST" else 200, json=body)
         if p.endswith("/provider-owner"):
-            return _R(200, json=tr if m == "POST" else ow)
+            if m == "POST":
+                return _R(200, json=tr)
+            if state["no_owner"]:
+                return _R(200, content=b"null", headers={"content-type": "application/json"})
+            return _R(200, json={"user_id": uid, "username": "alice"})
         if p.endswith("/members"):
             return _R(201 if m == "POST" else 200, json=mem if m == "POST" else [mem])
         if p.endswith("/members/bulk") or (f"/members/{uid}" in p and m == "PATCH"):
             return _R(200, json=[mem] if p.endswith("/bulk") else mem | {"status": "suspended"})
         if p.endswith("/api-keys"):
             return _R(201, json=bk | {"key": raw1}) if m == "POST" else _R(200, json=[bk])
-        rot = bk | {"id": kid2, "rotated_from_id": kid, "key": raw2}
+        rot = bk | {"id": kid2, "rotated_from_id": kid, "key": raw2, "expires_at": _NOW}
         return _R(201, json=rot) if p.endswith("/rotate") else _R(204)
 
     _, go = _mk(tmp_path, monkeypatch, capsys, handler, seed=True, jwt=jwt, api_key="fs_live_no")
@@ -183,15 +215,25 @@ async def test_admin_projects_members_and_api_keys_cli(tmp_path, monkeypatch, ca
     state["no_owner"] = True
     assert (await go(f"projects provider-owner {pid} --json"))[1].strip() == "null"
     assert "no provider owner" in (await go(f"projects provider-owner {pid} --output text"))[1]
+    state["bad_cat"] = True
+    rc, out, _ = await go("permissions catalog --json")
+    assert rc == 0 and json.loads(out)["presets"] == "oops"
+    rc, out, _ = await go("permissions catalog --output text")
+    assert rc == 0 and "x" in out and "None" not in out
     assert (await go(f"members update {pid} {uid} --status suspended --output text"))[0] == 0
     assert seen[-1][4] == {"status": "suspended"}
     (bf := tmp_path / "c.json").write_text(json.dumps([{"user_id": uid, "permissions": 12}]))
     assert (await go(["members", "bulk-update", pid, "--changes", f"@{bf}", "--json"]))[0] == 0
+    assert seen[-1][4] == {"changes": [{"user_id": uid, "permissions": 12}]}
+    obj = json.dumps({"changes": [{"user_id": uid, "status": "active"}]})
+    assert (await go(["members", "bulk-update", pid, "--changes", obj, "--json"]))[0] == 0
+    assert seen[-1][4] == {"changes": [{"user_id": uid, "status": "active"}]}
     assert (await go(f"members remove {pid} {uid} --yes"))[0] == 0
     rc, out, _ = await go(f"--output text api-keys list {pid} --json")
     assert rc == 0 and json.loads(out)[0]["id"] == kid and raw1 not in out
     rc, out, err = await go(f"{kp} --scope search.execute --no-expiry --output text")
     assert rc == 0 and "Store this key securely" in err and f"key: {raw1}" in out
+    assert "expires_at: never" in out
     assert seen[-1][4] == {"label": "ci", "scopes": ["search.execute"], "expires_at": None}
     rc, out, err = await go(f"{kp} --compact")
     assert rc == 0 and not err and "\n" not in out.strip() and json.loads(out)["key"] == raw1
@@ -199,6 +241,9 @@ async def test_admin_projects_members_and_api_keys_cli(tmp_path, monkeypatch, ca
     rot_cmd = f"api-keys rotate {pid} {kid} --overlap-seconds 0 --no-expiry -y --output text"
     rc, out, err = await go(rot_cmd)
     assert rc == 0 and "Store this key securely" in err and f"key: {raw2}" in out and kid in out
-    assert seen[-1][4] == {"overlap_seconds": 0, "expires_at": None}
+    assert f"expires_at: {_NOW}" in out and seen[-1][4] == {
+        "overlap_seconds": 0,
+        "expires_at": None,
+    }
     assert json.loads((await go(f"api-keys revoke {pid} {kid} --yes --json"))[1])["revoked"]
     assert all(req[3] == f"Bearer {jwt}" for req in seen)

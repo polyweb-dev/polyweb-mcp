@@ -99,7 +99,7 @@ class AdminCliContext:
         return emit(self.fmt, data, text)
 
     def emit_list[T](self, items: list[T], row: Callable[[T], str], empty: str) -> int:
-        return emit(self.fmt, items, "\n".join(row(x) for x in items) or empty)
+        return emit(self.fmt, items, lambda: print("\n".join(row(x) for x in items) or empty))
 
 
 def _build_parser() -> _io.SecretSafeParser:
