@@ -372,8 +372,8 @@ class OpenRouterJevClassifierAdapter:
             "state": {state_key: cleaned_query, "operation": operation},
             "questions": _JEV_QUESTIONS,
         }
-        started = time.perf_counter()
-        response = await self._client.post(
+        request = httpx.Request(
+            "POST",
             self._endpoint,
             json=payload,
             headers={
@@ -381,9 +381,10 @@ class OpenRouterJevClassifierAdapter:
                 "Content-Type": "application/json",
                 "Accept": "application/json",
             },
-            timeout=self._timeout,
-            follow_redirects=False,
+            extensions={"timeout": self._timeout.as_dict()},
         )
+        started = time.perf_counter()
+        response = await self._client.send(request, auth=None, follow_redirects=False)
         inference_ms = round(max(0.0, (time.perf_counter() - started) * 1000.0), 3)
         _check_response_status(response)
         return _parse_decisions_response(

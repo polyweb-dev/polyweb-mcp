@@ -67,11 +67,10 @@ def _raw_conf(tok: bytes) -> bytes:
     return _raw(conf=0).replace(b'"confidence": 0', b'"confidence": ' + tok)
 
 
-def _client(
-    handler, *, follow_redirects: bool = False, timeout: httpx.Timeout | float | None = 30.0
-):
+def _client(handler, *, follow_redirects: bool = False, timeout=30.0, auth=None):
+    transport = httpx.MockTransport(handler)
     return httpx.AsyncClient(
-        transport=httpx.MockTransport(handler), follow_redirects=follow_redirects, timeout=timeout
+        transport=transport, follow_redirects=follow_redirects, timeout=timeout, auth=auth
     )
 
 
@@ -98,8 +97,8 @@ async def test_classify_wire_contract_tiers_and_policy_clamping(
         captured.append(req)
         return httpx.Response(200, json=_jev(vol=label, sub=sub, noul=noul, model=model))
 
-    c_timeout = None if op == "fetch" else httpx.Timeout(30.0)
-    async with _client(handler, follow_redirects=True, timeout=c_timeout) as http:
+    t = None if op == "fetch" else httpx.Timeout(30.0)
+    async with _client(handler, follow_redirects=True, timeout=t, auth=("other", "pass")) as http:
         adapter = _Adapter(api_key=_SECRET, timeout_seconds=1.25, client=http)
         assert isinstance(adapter, QueryClassifierAdapter)
         res = await adapter.classify("  sample query  ", policy=_POLICIES[pol_key], operation=op)
