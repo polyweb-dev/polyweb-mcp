@@ -216,8 +216,6 @@ class _SecretApiKeysMixin(_AdminBaseModel):
     @model_validator(mode="before")
     @classmethod
     def _mask_secret_inputs(cls, data: object) -> object:
-        if isinstance(data, cls):
-            return data
         if not isinstance(data, Mapping):
             raise _redacted_error("input must be a valid dictionary")
         return {
