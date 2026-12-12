@@ -15,6 +15,8 @@ from polyweb.configuration.version import current_package_version
 from polyweb.infrastructure import client_credentials as creds
 from polyweb.mcp import admin_auth as auth
 from polyweb.mcp import admin_policy as pol
+from polyweb.mcp.admin_tools_projects import register_project_tools
+from polyweb.mcp.admin_tools_vault import register_vault_tools
 from polyweb.services.admin_client import AdminApiClient
 from polyweb.services.api_client import redact_secrets
 
@@ -22,6 +24,8 @@ type ToolRegistrar = Callable[[FastMCP, auth.AdminMcpRuntime, pol.AdminMcpPolicy
 type _ReadFn = Callable[[AdminApiClient], Awaitable[Any]]
 type _Cli = tuple[int | None, AdminMcpConfig]
 _EP = "POLYWEB_ADMIN_MCP_"
+DEFAULT_TOOL_REGISTRARS: tuple[ToolRegistrar, ...] = (register_project_tools, register_vault_tools)
+register_admin_tool = pol.register_admin_tool
 
 
 class _QuietParser(ArgumentParser):
@@ -34,28 +38,7 @@ class AdminMcpConfig(auth.AdminMcpRuntime):
     policy: pol.AdminMcpPolicy = field(default_factory=pol.AdminMcpPolicy)
     stateless_http: bool = False
     host: str = "127.0.0.1"
-    tool_registrars: tuple[ToolRegistrar, ...] = ()
-
-
-def register_admin_tool[F: Callable[..., Any]](
-    server: FastMCP,
-    policy: pol.AdminMcpPolicy,
-    *,
-    name: str,
-    title: str,
-    toolset: pol.AdminToolset,
-    safety: pol.ToolSafety,
-    description: str,
-    idempotent: bool | None = None,
-    open_world: bool = False,
-) -> Callable[[F], F]:
-    def _dec(fn: F) -> F:
-        if policy.allows(toolset, safety):
-            ann = pol.tool_annotations(title, safety, idempotent=idempotent, open_world=open_world)
-            server.add_tool(fn, name=name, title=title, description=description, annotations=ann)
-        return fn
-
-    return _dec
+    tool_registrars: tuple[ToolRegistrar, ...] = DEFAULT_TOOL_REGISTRARS
 
 
 def create_admin_runtime(config: AdminMcpConfig | None = None) -> auth.AdminMcpRuntime:

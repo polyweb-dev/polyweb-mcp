@@ -3,11 +3,13 @@
 import inspect
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Self
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.utilities.func_metadata import FuncMetadata
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, SecretStr, ValidationError
 
@@ -61,6 +63,31 @@ def tool_annotations(
     return ToolAnnotations(**kw, idempotentHint=rd if idempotent is None else idempotent)
 
 
+def register_admin_tool[F: Callable[..., Any]](
+    server: FastMCP,
+    policy: AdminMcpPolicy,
+    *,
+    name: str,
+    title: str,
+    toolset: AdminToolset,
+    safety: ToolSafety,
+    description: str,
+    extra_safety: ToolSafety | None = None,
+    idempotent: bool | None = None,
+    open_world: bool = False,
+) -> Callable[[F], F]:
+    def _dec(fn: F) -> F:
+        ss = (safety,) if extra_safety is None else (safety, extra_safety)
+        if all(policy.allows(toolset, s) for s in ss):
+            non_r = ToolSafety.DESTRUCTIVE if ToolSafety.DESTRUCTIVE in ss else ToolSafety.WRITE
+            s_ann = ToolSafety.READ if all(s is ToolSafety.READ for s in ss) else non_r
+            ann = tool_annotations(title, s_ann, idempotent=idempotent, open_world=open_world)
+            server.add_tool(fn, name=name, title=title, description=description, annotations=ann)
+        return fn
+
+    return _dec
+
+
 class AdminMcpError(RuntimeError):
     def __init__(self, code: _E | str, detail: str, **meta: Any) -> None:
         c = code.value if isinstance(code, _E) else str(code)
@@ -111,10 +138,38 @@ def inline_schema_refs(schema: dict[str, Any]) -> dict[str, Any]:
     return dict(_walk(schema, frozenset()))
 
 
+class _SafeFuncMetadata(FuncMetadata):
+    async def call_fn_with_arg_validation(
+        self,
+        fn: Callable[..., Any | Awaitable[Any]],
+        fn_is_async: bool,
+        arguments_to_validate: dict[str, Any],
+        arguments_to_pass_directly: dict[str, Any] | None,
+    ) -> Any:
+        parsed = None
+        with suppress(ValueError, ArithmeticError, TypeError, RecursionError):
+            parsed = self.arg_model.model_validate(self.pre_parse_json(arguments_to_validate))
+        if parsed is None:
+            raise AdminMcpError.validation("invalid input parameters")
+        args = parsed.model_dump_one_level() | (arguments_to_pass_directly or {})
+        return await fn(**args) if fn_is_async else fn(**args)
+
+
 def normalize_server_tools(server: FastMCP) -> None:
     for tool in server._tool_manager.list_tools():
         tool.parameters = inline_schema_refs(tool.parameters)
+        tool.parameters["title"] = f"{tool.name}Arguments"
         tool.description = inspect.cleandoc(d) if (d := tool.description) else d
+        m = tool.fn_metadata
+        out_s = inline_schema_refs(m.output_schema) if m.output_schema is not None else None
+        if out_s is not None:
+            out_s["title"] = f"{tool.name}Output"
+        if not isinstance(m, _SafeFuncMetadata) or out_s != m.output_schema:
+            o, w = m.output_model, m.wrap_output
+            tool.fn_metadata = _SafeFuncMetadata(
+                arg_model=m.arg_model, output_schema=out_s, output_model=o, wrap_output=w
+            )
+            tool.__dict__.pop("output_schema", None)
 
 
 def serialize_result(value: Any) -> Any:
