@@ -2,8 +2,7 @@
 
 import inspect
 import json
-from collections.abc import AsyncGenerator, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Self
@@ -127,11 +126,10 @@ def serialize_result(value: Any) -> Any:
     return [serialize_result(i) for i in value] if seq else value
 
 
-@asynccontextmanager
-async def translate_admin_errors() -> AsyncGenerator[None]:
+async def translate_admin_call[T](fn: Callable[[], Awaitable[T]]) -> T:
     err: AdminMcpError | None = None
     try:
-        yield
+        return await fn()
     except PolywebClientError as exc:
         err = AdminMcpError.from_client_error(exc)
     except CredentialStoreError as exc:
@@ -139,5 +137,4 @@ async def translate_admin_errors() -> AsyncGenerator[None]:
     except (ValidationError, ValueError) as exc:
         msg = "invalid input parameters" if isinstance(exc, ValidationError) else str(exc)
         err = AdminMcpError.validation(msg)
-    if err is not None:
-        raise err
+    raise err

@@ -75,8 +75,11 @@ def create_admin_server(
     def _add(n: str, t: str, g: pol.AdminToolset, d: str, fn: _ReadFn) -> None:
         @register_admin_tool(server, p, name=n, title=t, toolset=g, safety=s, description=d)
         async def _tool(ctx: auth.McpContext) -> dict[str, Any]:
-            async with pol.translate_admin_errors(), auth.open_admin_client(ctx, rt) as a:
-                return pol.serialize_result(await fn(a))
+            async def _run() -> dict[str, Any]:
+                async with auth.open_admin_client(ctx, rt) as a:
+                    return pol.serialize_result(await fn(a))
+
+            return await pol.translate_admin_call(_run)
 
     async def _me(a: AdminApiClient) -> dict[str, Any]:
         return {"user": await a.api.whoami(), "access": await a.api.system_access()}

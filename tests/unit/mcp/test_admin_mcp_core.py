@@ -112,9 +112,11 @@ async def test_errors_redaction_and_schema_normalization():
         secret: str
 
     async def _catch(obj):
+        async def _go() -> None:
+            raise obj if isinstance(obj, Exception) else obj()
+
         with pytest.raises(pol.AdminMcpError) as ex:
-            async with pol.translate_admin_errors():
-                raise obj if isinstance(obj, Exception) else obj()
+            await pol.translate_admin_call(_go)
         return ex.value
 
     e_ce = await _catch(PolywebClientError(ClientErrorPayload(**kw)))
