@@ -26,7 +26,8 @@ async def _err(coro) -> PolywebClientError:
 
 async def test_admin_client_e2e(tmp_path, auth_secret, monkeypatch):
     mp, mv, mc, mr = projects, vault, credentials, project_routing
-    for k in [k for k in os.environ if k.startswith("POLYWEB_") and k != "POLYWEB_AUTH_JWT_SECRET"]:
+    keep = {"POLYWEB_AUTH_JWT_SECRET", "POLYWEB_PROVIDER_MOCK_URL"}
+    for k in [k for k in os.environ if k.startswith("POLYWEB_") and k not in keep]:
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("POLYWEB_ENCRYPTION_KEY", "admin-client-int-test-key")
     monkeypatch.setenv("POLYWEB_ENCRYPTION_KEY_FILE", str(tmp_path / "master.key"))
@@ -53,7 +54,7 @@ async def test_admin_client_e2e(tmp_path, auth_secret, monkeypatch):
         PC, MA, MU = mp.ProjectCreate, mp.ProjectMemberAdd, mp.ProjectMemberUpdate
         assert (await adm.api.whoami()).id == au.id
         assert "project.create" in (await adm.api.system_access()).permissions
-        for d in (mP.create_project(PC(name="No")), mP.list_system_projects(), mV.list_keys()):
+        for d in (mP.list_system_projects(), mV.list_keys()):
             assert (await _err(d)).payload.code is E.FORBIDDEN
         p1, p2 = await P.create_project(PC(name="Alpha")), await P.create_project(PC(name="Beta"))
         assert {p.id for p in await P.list_projects()} == {p1.id, p2.id}

@@ -58,7 +58,8 @@ def parse_model[T: BaseModel](model: type[T], raw: Any) -> T:
     try:
         return model.model_validate(raw)
     except ValidationError:
-        raise _invalid(f"API returned invalid {model.__name__} payload") from None
+        pass
+    raise _invalid(f"API returned invalid {model.__name__} payload")
 
 
 def parse_list[T: BaseModel](model: type[T], raw: Any) -> list[T]:
@@ -68,7 +69,8 @@ def parse_list[T: BaseModel](model: type[T], raw: Any) -> list[T]:
     try:
         return [model.model_validate(item) for item in raw]
     except ValidationError:
-        raise _invalid(f"API returned invalid {model.__name__} list payload") from None
+        pass
+    raise _invalid(f"API returned invalid {model.__name__} list payload")
 
 
 def parse_dict(raw: Any, *, label: str = "response") -> dict[str, Any]:
@@ -82,7 +84,8 @@ def _unwrap_secrets(py_val: Any, json_val: Any) -> Any:
     if isinstance(py_val, SecretStr):
         return py_val.get_secret_value()
     if isinstance(py_val, dict) and isinstance(json_val, dict):
-        return {k: _unwrap_secrets(py_val.get(k), v) for k, v in json_val.items()}
+        str_map = {str(pk): pv for pk, pv in py_val.items()}
+        return {k: _unwrap_secrets(py_val.get(k, str_map.get(k)), v) for k, v in json_val.items()}
     is_seq = isinstance(py_val, (list, tuple)) and isinstance(json_val, list)
     if is_seq and len(py_val) == len(json_val):
         return [_unwrap_secrets(p, j) for p, j in zip(py_val, json_val, strict=True)]

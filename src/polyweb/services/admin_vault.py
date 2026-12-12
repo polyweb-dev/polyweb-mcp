@@ -29,7 +29,7 @@ from polyweb.models.vault import (
     VaultKeyUpdate,
     VaultProject,
 )
-from polyweb.services.admin_client import AdminResource, slug_segment, uuid_segment
+from polyweb.services.admin_client import AdminResource, uuid_segment
 
 
 def _vkey(key_id: UUID | str, suffix: str = "") -> str:
@@ -134,6 +134,11 @@ class AdminVaultClient(AdminResource):
     async def set_project_routing_order(
         self, project_id: UUID | str, operation: RoutingOperation | str, body: OperationOrderUpdate
     ) -> ProjectOrderResponse:
-        op = RoutingOperation(slug_segment(operation, label="operation")).value
+        if not isinstance(operation, str):
+            raise ValueError("operation must be 'search' or 'fetch'")
+        try:
+            op = RoutingOperation(operation).value
+        except ValueError:
+            raise ValueError("operation must be 'search' or 'fetch'") from None
         p = _proj(project_id, f"/routing/order/{op}")
         return await self._model("PUT", p, ProjectOrderResponse, body=body, exclude_unset=True)

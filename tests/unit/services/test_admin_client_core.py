@@ -45,7 +45,12 @@ def _harness(tok="jwt-human"):
     api = PolywebApiClient("https://a.test", bearer_token=S(tok), transport=httpx.MockTransport(h))
 
     async def g(coro, rt, r=_NO, b=_NO):
-        nxt[0] = _R(204) if r is _NO else _R(200, json=r)
+        if r is _NO:
+            nxt[0] = _R(204)
+        elif r is None:
+            nxt[0] = _R(200, content=b"null", headers={"content-type": "application/json"})
+        else:
+            nxt[0] = _R(200, json=r)
         out, (m, path) = await coro, rt.split(" ", 1)
         assert seen[-1][0] == f"{m} /api/v1{path}" and (out is None) == (r in (_NO, None))
         assert b is _ANY or seen[-1][1] == (None if b is _NO else b)
@@ -83,16 +88,19 @@ async def test_validators_parsers_secrets_lifecycle_and_fence() -> None:
         want = {"apiToken": vals[0], "nest": {"k": vals[1]}, "items": [vals[2]]}
         assert ac.dump_payload(box, exclude_unset=True, reveal_secrets=rev) == want
     assert all(x not in repr(box) for x in ("s-1", "s-2", "s-3"))
+    bad_sec = "sec-bad"
+    bad_obj = {"id": bad_sec}
     for fn, raw in (
-        (lambda r: ac.parse_model(mp.ProjectRead, r), {"id": "sec-bad"}),
+        (lambda r: ac.parse_model(mp.ProjectRead, r), bad_obj),
         (lambda r: ac.parse_list(mp.ProjectRead, r), {"not": "list"}),
-        (lambda r: ac.parse_list(mp.ProjectRead, r), [{"id": "sec-bad"}]),
+        (lambda r: ac.parse_list(mp.ProjectRead, r), [bad_obj]),
         (lambda r: ac.parse_dict(r, label="cat"), ["not-dict"]),
     ):
         with pytest.raises(PolywebClientError) as ei:
             fn(raw)
-        assert ei.value.payload.code is E.INVALID_RESPONSE and ei.value.__cause__ is None
-        assert "sec-bad" not in "".join(traceback.format_exception(ei.value))
+        assert ei.value.payload.code is E.INVALID_RESPONSE
+        assert ei.value.__cause__ is None and ei.value.__context__ is None
+        assert bad_sec not in "".join(traceback.format_exception(ei.value))
     kc, seen, _ = _harness("fs_live_project_key_999")
     async with kc:
         for coro in (kc.projects.list_projects(), kc.vault.list_keys()):
@@ -127,8 +135,14 @@ async def test_admin_projects_and_vault_clients_all_routes() -> None:
     bj, rj = dict(changes=[_UJ | dict(permissions=12)]), dict(overlap_seconds=0, expires_at=None)
     async with c:
         for row in (
+            (P.list_projects(), "GET /projects?include_archived=true", [_J]),
             (P.list_projects(include_archived=False), "GET /projects?include_archived=false", [_J]),
             (P.list_system_projects(), "GET /system/projects?include_archived=true", [_J]),
+            (
+                P.list_system_projects(include_archived=False),
+                "GET /system/projects?include_archived=false",
+                [_J],
+            ),
             (P.create_project(mp.ProjectCreate(name="A")), "POST /projects", _J, cb),
             (P.archive_project(_P), f"POST {m}/archive", _J),
             (P.get_access(_P), f"GET {m}/access", acc),
@@ -176,7 +190,8 @@ async def test_admin_projects_and_vault_clients_all_routes() -> None:
         assert iss.key.get_secret_value() == "fs_1" and "expires_at" not in seen[-1][1]
         assert (await g(V.create_pool(_K, kp), f"POST {vk}/pools", _VP, _ANY)).id == _L
         assert seen[-1][1]["budget"] == _VP["budget"] and "sk-" not in f"{vc!r}{rot!r}"
-        for bad in (P.archive_project("../x"), sro(_P, "bad", uo)):
-            with pytest.raises(ValueError):
+        for bad in (P.archive_project("../x"), sro(_P, "bad_secret", uo)):
+            with pytest.raises(ValueError) as ei:
                 await bad
-        assert len(seen) == 45
+            assert "bad_secret" not in str(ei.value)
+        assert len(seen) == 47
