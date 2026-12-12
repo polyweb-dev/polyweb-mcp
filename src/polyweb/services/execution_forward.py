@@ -263,7 +263,7 @@ def _retry_after_seconds(response: httpx.Response) -> int | None:
     return value if value >= 1 else None
 
 
-_CACHE_REASON_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+_CACHE_REASON_RE = re.compile(r"[a-z0-9_]+(?::[a-z0-9_]+)?")
 
 
 def _cache_only_miss_detail(response: httpx.Response) -> str | None:
@@ -275,7 +275,8 @@ def _cache_only_miss_detail(response: httpx.Response) -> str | None:
     if not isinstance(body, dict) or body.get("code") != "cache_only_miss":
         return None
     op, reason = body.get("operation"), body.get("bypass_reason")
-    if op in ("search", "fetch") and isinstance(reason, str) and _CACHE_REASON_RE.match(reason):
+    ok = isinstance(reason, str) and len(reason) <= 64 and _CACHE_REASON_RE.fullmatch(reason)
+    if op in ("search", "fetch") and ok:
         return f"Cache-only {op} miss (cached: {reason})"
     return "Cache-only miss (cached)"
 

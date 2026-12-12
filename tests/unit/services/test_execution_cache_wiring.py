@@ -175,18 +175,20 @@ async def test_rest_and_mcp_cache_modes_504_and_shutdown(
             assert adp.search_calls == 4 and adp.fetch_calls == 2
         assert active_fast_executor(cdb) is None
         await shutdown_injected_observability(srv)
-        hit = {"code": "cache_only_miss", "operation": "search", "bypass_reason": "cache_miss"}
-        rq = ct.SearchRequest(query="x", cache_mode=cm.CacheMode.CACHED)
-        cases = ((hit, "cache_only_miss", False), ({"detail": "gw"}, "authority_unavailable", True))
-        for pl, code, retry in cases:
+        com, rq = "cache_only_miss", ct.SearchRequest(query="x", cache_mode=cm.CacheMode.CACHED)
+        h1 = {"code": com, "operation": "search", "bypass_reason": "cache_miss"}
+        h2 = {"code": com, "operation": "fetch", "bypass_reason": "compliance:zdr"}
+        for pl, code, retry, want in (
+            (h1, com, False, "Cache-only search miss (cached: cache_miss)"),
+            (h2, com, False, "Cache-only fetch miss (cached: compliance:zdr)"),
+            ({"detail": "gw"}, "authority_unavailable", True, "temporarily unavailable"),
+        ):
             tr = httpx.MockTransport(lambda _r, b=pl: httpx.Response(504, json=b))
-            cl = httpx.AsyncClient(transport=tr, base_url="http://a")
-            fwd = ExecutionForwarder("http://a", client=cl)
-            with pytest.raises(ExecutionForwardError) as ferr:
-                await fwd.search(rq, credential=SecretStr("pw_k"))
-            m = tool_error(ferr.value)
-            assert isinstance(m, McpToolError) and m.failure.code == code
-            assert m.failure.retryable is retry
-            await fwd.aclose()
+            async with httpx.AsyncClient(transport=tr, base_url="http://a") as cl:
+                fwd = ExecutionForwarder("http://a", client=cl)
+                with pytest.raises(ExecutionForwardError) as e:
+                    await fwd.search(rq, credential=SecretStr("pw_k"))
+            assert isinstance(m := tool_error(e.value), McpToolError) and want in m.failure.detail
+            assert (m.failure.code, m.failure.retryable) == (code, retry)
     finally:
         await repo.close()

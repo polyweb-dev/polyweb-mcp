@@ -779,9 +779,9 @@ async def _compose_runtime_generation(
             client=app.state._client if owns_client else None,
             limits=app.state.limits,
         )
-        execution.start()
         app.state.execution = execution
         app.state.cache = execution.cache_service
+        execution.start()
     trace_database = _trace_database(repo, database)
     if trace_database is not None and not isinstance(repo, SQLiteRepository):
         # An injected-adapters composition can still point at a trace database;

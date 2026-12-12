@@ -435,6 +435,13 @@ async def _close_traces(state: _ServerState) -> None:
     await asyncio.to_thread(runtime.shutdown)
 
 
+async def _close_injected(state: _ServerState) -> None:
+    await _close_traces(state)
+    if (execution := state["execution"]) is not None:
+        state["execution"] = None
+        await execution.aclose()
+
+
 #: Trace closers of injected compositions, keyed by their server. An injected
 #: runtime lives as long as its owner's repository, so only the owner closes it.
 _INJECTED_TRACE_CLOSERS: weakref.WeakKeyDictionary[FastMCP, Callable[[], Awaitable[None]]] = (
@@ -1024,7 +1031,7 @@ def create_server(
         stdio_key=stdio_token,
     )
     if not owns_client:
-        _INJECTED_TRACE_CLOSERS[server] = lambda: _close_traces(state)
+        _INJECTED_TRACE_CLOSERS[server] = lambda: _close_injected(state)
 
     return server
 
