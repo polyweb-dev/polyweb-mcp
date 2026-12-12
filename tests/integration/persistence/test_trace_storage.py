@@ -517,50 +517,48 @@ async def test_limit_applies_after_the_owner_predicate(
 async def test_trace_summary_and_detail_project_cache_scalars_safely(
     repository: SQLiteRepository,
 ) -> None:
-    base = datetime(2026, 9, 29, 12, 0, tzinfo=UTC)
+    base, n5, m64 = datetime(2026, 9, 29, 12, 0, tzinfo=UTC), (None,) * 5, (1 << 63) - 1
+    ta = TraceAttribute
     keys = (
-        TraceAttribute.CACHE_HIT_TIER,
-        TraceAttribute.CACHE_CACHED_AT,
-        TraceAttribute.CACHE_AGE_SECONDS,
-        TraceAttribute.CACHE_CATEGORY,
-        TraceAttribute.CACHE_SAVINGS_USD,
+        ta.CACHE_HIT_TIER,
+        ta.CACHE_CACHED_AT,
+        ta.CACHE_AGE_SECONDS,
+        ta.CACHE_CATEGORY,
+        ta.CACHE_SAVINGS_USD,
     )
-
-    def _attrs(*vals: object) -> dict[str, Any]:
-        return dict(zip(keys, vals, strict=True))
-
-    rows: list[tuple[str, dict[str, Any], str | None]] = [
-        ("1" * 32, _attrs("exact", "2026-09-29T14:00:00+02:00", 0, "semi_static", "0.0025"), None),
-        ("2" * 32, {}, None),
-        ("3" * 32, _attrs(123, "2026-09-29T12:00:00", True, ["evergreen"], 0.05), None),
-        ("4" * 32, _attrs("   ", "not-a-date", -5, "", " "), None),
-        ("5" * 32, {}, '{"polyweb.cache.hit_tier":'),
-        ("6" * 32, {}, '["polyweb.cache.hit_tier"]'),
+    ok1 = ("exact", base, 0, "semi_static", "0.0025")
+    ok8 = ("exact", None, m64, "evergreen", None)
+    esc = r'{"\u0070olyweb.cache.hit_tier":"exact","\u0070olyweb.cache.savings_usd":"0"}'
+    rows: list[tuple[str, tuple[object, ...] | str, tuple[object, ...]]] = [
+        ("1", ("exact", "2026-09-29T14:00:00+02:00", 0, "semi_static", "0.0025"), ok1),
+        ("2", "{}", n5),
+        ("3", (123, "2026-09-29T12:00:00", True, ["evergreen"], 0.05), n5),
+        ("4", ("   ", "not-a-date", -5, "", " "), n5),
+        ("5", '{"polyweb.cache.hit_tier":', n5),
+        ("6", '["polyweb.cache.hit_tier"]', n5),
+        ("7", ("bogus", "9999-12-31T23:59:59-05:00", 1 << 63, "bogus_cat", "NaN"), n5),
+        ("8", ("exact", "0001-01-01T00:00:00+05:00", m64, "evergreen", "-1"), ok8),
+        ("9", ("miss", None, 1 << 64, None, "1e309"), ("miss", None, None, None, None)),
+        ("a", ("bypass", None, None, None, "Infinity"), ("bypass", None, None, None, None)),
+        ("b", '{"polyweb.cache.hit_tier":"exact","polyweb.cache.similarity":NaN}', n5),
+        ("c", esc, ("exact", None, None, None, "0")),
+        ("d", "", n5),
     ]
-    for idx, (tid, attrs, raw_json) in enumerate(rows):
-        started = datetime.fromtimestamp(base.timestamp() + idx, tz=UTC)
-        root = _synthetic_root(tid, started, OWNER_A).model_copy(update={"attributes": attrs})
-        write_trace_spans(repository.database_path, [root])
-        if raw_json is not None:
+    upd = text("UPDATE trace_spans SET attributes_json = :r WHERE trace_id = :t")
+    for idx, (ch, data, _) in enumerate(rows):
+        tid = ch * 32
+        attrs = {} if isinstance(data, str) else dict(zip(keys, data, strict=True))
+        span = _synthetic_root(tid, datetime.fromtimestamp(base.timestamp() + idx, tz=UTC), OWNER_A)
+        write_trace_spans(repository.database_path, [span.model_copy(update={"attributes": attrs})])
+        if isinstance(data, str):
             async with repository.session() as session:
-                await session.execute(
-                    text("UPDATE trace_spans SET attributes_json = :raw WHERE trace_id = :tid"),
-                    {"raw": raw_json, "tid": tid},
-                )
+                await session.execute(upd, {"r": data, "t": tid})
                 await session.commit()
 
     by_id = {s.trace_id: s for s in await repository.list_trace_summaries(user_id=OWNER_A)}
-    valid = ("exact", base, 0, "semi_static", "0.0025")
-    fields = (
-        "cache_hit_tier",
-        "cached_at",
-        "cache_age_seconds",
-        "cache_category",
-        "cache_savings_usd",
-    )
-    for tid, _, _ in rows:
-        detail = await repository.get_trace(tid, user_id=OWNER_A)
+    for ch, _, expected in rows:
+        detail = await repository.get_trace(ch * 32, user_id=OWNER_A)
         assert detail is not None
-        expected = valid if tid == "1" * 32 else (None,) * 5
-        for view in (by_id[tid], detail):
-            assert tuple(getattr(view, f) for f in fields) == expected
+        for v in (by_id[ch * 32], detail):
+            assert (v.cache_hit_tier, v.cached_at, v.cache_age_seconds) == expected[:3]
+            assert (v.cache_category, v.cache_savings_usd) == expected[3:]

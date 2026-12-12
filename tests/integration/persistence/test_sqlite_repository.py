@@ -13,6 +13,7 @@ import pytest_asyncio
 from sqlalchemy import URL, inspect, text
 from sqlalchemy import event as sa_event
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from polyweb.models.contracts import (
@@ -1060,48 +1061,68 @@ async def test_record_usage_batch_fast_and_fallback_savepoint_isolation(
     )
     cost = UsageCost(usd=Decimal("0.001"), source=CostSource.ESTIMATED)
 
-    def _row(a: ExecutionAttribution, ch: str, c: UsageCost | None = None) -> UsageBatchEntry:
-        return UsageBatchEntry(event=event, attribution=a, trace_id=ch * 32, cost=c)
+    def _row(
+        a: ExecutionAttribution, ch: str, c: UsageCost | None = None, latency_ms: int | None = None
+    ) -> UsageBatchEntry:
+        ev = event if latency_ms is None else event.model_copy(update={"latency_ms": latency_ms})
+        return UsageBatchEntry(event=ev, attribution=a, trace_id=ch * 32, cost=c)
 
     with contextlib.closing(sqlite3.connect(repository.database_path, isolation_level=None)) as db:
         db.execute("BEGIN IMMEDIATE")
         assert await repository.record_usage_batch([]) == 0
         assert await repository.record_usage_batch(x for x in ()) == 0
         db.execute("ROLLBACK")
+        assert repository.fast is not None
+        fast_rows = (_row(attr, "a", cost, latency_ms=12), _row(bad, "f", cost), _row(attr, "b"))
+        assert await repository.record_usage_batch(e for e in fast_rows) == 1
+        orig_fast, repository._fast = repository._fast, None
+        try:
+            fb = [_row(attr, "c", cost), _row(bad, "e"), _row(attr, "d")]
+            assert await repository.record_usage_batch(fb) == 1
+            db.execute(
+                "CREATE TRIGGER _fb BEFORE INSERT ON usage_events "
+                f"WHEN NEW.trace_id = '{'z' * 32}' BEGIN SELECT json_extract('{{', '$'); END"
+            )
+            try:
+                with pytest.raises(OperationalError):
+                    await repository.record_usage_batch([_row(attr, "x", cost), _row(attr, "z")])
+            finally:
+                db.execute("DROP TRIGGER IF EXISTS _fb")
+        finally:
+            repository._fast = orig_fast
 
-    assert repository.fast is not None
-    fast_rows = (_row(attr, "a", cost), _row(bad, "f", cost), _row(attr, "b"))
-    assert await repository.record_usage_batch(e for e in fast_rows) == 1
-    orig_fast, repository._fast = repository._fast, None
-    try:
-        assert await repository.record_usage_batch([_row(attr, "c", cost), _row(bad, "e")]) == 1
-    finally:
-        repository._fast = orig_fast
-
-    for bad_ev in (
-        event.model_copy(update={"metadata": {"api_key": "secret"}}),
-        event.model_copy(update={"observed_at": datetime(2026, 9, 29, 12, 0)}),
-    ):
+    bad_rows = [
+        *(
+            UsageBatchEntry(event=event.model_copy(update=u), attribution=attr)
+            for u in (
+                {"metadata": {"api_key": "s"}},
+                {"observed_at": datetime(2026, 9, 29, 12, 0)},
+                *({"latency_ms": v} for v in (True, -1, 1 << 63)),
+                *({"units": v} for v in (Decimal("NaN"), Decimal("-1"))),
+            )
+        ),
+        *(
+            _row(attr, "k", UsageCost.model_construct(usd=u, source=CostSource.ESTIMATED))
+            for u in (Decimal("Infinity"), Decimal("-0.01"))
+        ),
+    ]
+    for bad_row in bad_rows:
         with pytest.raises(ValueError):
-            await repository.record_usage_batch([UsageBatchEntry(event=bad_ev, attribution=attr)])
+            await repository.record_usage_batch([bad_row])
 
-    assert len(await all_usage_events(repository)) == 3
-    sql = text(
-        "SELECT trace_id, cost_usd, cost_source FROM usage_events "
-        "WHERE project_id = :pid ORDER BY trace_id"
+    assert len(await all_usage_events(repository)) == 4
+    q = text(
+        "SELECT trace_id, cost_usd, cost_source FROM usage_events WHERE project_id = :p ORDER BY id"
     )
     async with repository.session() as session:
-        rows = (await session.execute(sql, {"pid": str(attr.project_id)})).all()
-    assert rows == [
-        ("a" * 32, "0.001", "estimated"),
-        ("b" * 32, None, None),
-        ("c" * 32, "0.001", "estimated"),
-    ]
+        rows = (await session.execute(q, {"p": str(attr.project_id)})).all()
+    c0, c1 = ("0.001", "estimated"), (None, None)
+    assert rows == [(k * 32, *v) for k, v in (("a", c0), ("b", c1), ("c", c0), ("d", c1))]
 
 
 @pytest.mark.parametrize(
     "bad_entries",
-    [None, 42, "abc", "", b"abc", bytearray(b"x"), {}, {"k": "v"}, ["not-an-entry"]],
+    [None, 0, False, "a", "", b"a", bytearray(b"x"), memoryview(b""), {}, {"k": "v"}, ["x"]],
 )
 async def test_record_usage_batch_rejects_invalid_iterables(
     repository: SQLiteRepository, bad_entries: object

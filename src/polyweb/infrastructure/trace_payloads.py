@@ -58,13 +58,7 @@ def _search_results_payload(response: SearchResponse) -> list[TraceSearchResult]
     """Normalized results out, in the one shape the trace read API serves."""
 
     return [
-        TraceSearchResult.model_construct(
-            title=result.title,
-            url=str(result.url),
-            snippet=result.snippet,
-            source=result.source,
-            score=result.score,
-        )
+        TraceSearchResult.model_validate(_search_result_trace_item(result))
         for result in response.results
     ]
 

@@ -625,9 +625,28 @@ async def test_exception_cell_shares_across_child_tasks_and_isolates_siblings() 
         with pytest.raises(RuntimeError), runtime.span(f"root-{label}"):
             await asyncio.create_task(_unbound())
 
+    with use_observability(runtime), runtime.span("root-fan", kind=SpanKindName.SERVER):
+
+        async def _fan(name: str, exc: Exception) -> None:
+            with runtime.span(name):
+                raise exc
+
+        fan = [
+            asyncio.create_task(_fan("fan-a", RuntimeError("fa"))),
+            asyncio.create_task(_fan("fan-b", ValueError("fb"))),
+        ]
+        res_f = await asyncio.gather(*fan, return_exceptions=True)
+        assert [type(r) for r in res_f] == [RuntimeError, ValueError]
+
+    with pytest.raises(ValueError), use_observability(runtime), runtime.span("root-seq"):
+        with pytest.raises(RuntimeError), runtime.span("seq-a"):
+            raise RuntimeError("leg-1")
+        with runtime.span("seq-b"):
+            raise ValueError("leg-2")
+
     spans = {span.name: span for span in exporter.get_finished_spans()}
-    for label in ("a", "b", "u1", "u2"):
-        root, child = spans[f"root-{label}"], spans[f"child-{label}"]
-        assert root.status.status_code is StatusCode.ERROR is child.status.status_code
-        assert [e.name for e in (child.events or ())] == ["exception"]
-        assert not root.events
+    for name in ("child-a", "child-b", "child-u1", "child-u2", "fan-a", "fan-b", "seq-a", "seq-b"):
+        assert spans[name].status.status_code is StatusCode.ERROR
+        assert [e.name for e in (spans[name].events or ())] == ["exception"]
+    for name in ("root-a", "root-b", "root-u1", "root-u2", "root-seq"):
+        assert spans[name].status.status_code is StatusCode.ERROR and not spans[name].events

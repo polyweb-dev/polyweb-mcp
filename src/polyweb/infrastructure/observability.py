@@ -491,12 +491,20 @@ _ROOT_SPAN: ContextVar[SpanHandle | None] = ContextVar("polyweb_root_span", defa
 
 
 class _ExceptionCell:
-    """Per-request mutable flag so child tasks share exception-recorded state."""
+    """Per-request tracker so each exception instance is recorded once across child tasks."""
 
-    __slots__ = ("recorded",)
+    __slots__ = ("_recorded",)
 
     def __init__(self) -> None:
-        self.recorded = False
+        self._recorded: deque[BaseException] = deque(maxlen=32)
+
+    def claim(self, error: BaseException) -> bool:
+        """Return ``True`` the first time ``error`` is seen in this scope."""
+
+        if any(seen is error for seen in self._recorded):
+            return False
+        self._recorded.append(error)
+        return True
 
 
 _EXCEPTION_RECORDED: ContextVar[_ExceptionCell | None] = ContextVar(
@@ -741,13 +749,12 @@ class OtelObservability:
                 raise
             except BaseException as error:
                 # The innermost span records the standard ``exception`` event;
-                # the spans the failure propagates through are marked ERROR with
-                # ``error.type`` but do not duplicate the event.
-                if cell.recorded:
-                    handle.mark_error(error)
-                else:
+                # outer spans the same failure propagates through are marked
+                # ERROR with ``error.type`` without duplicating the event.
+                if cell.claim(error):
                     handle.record_exception(error)
-                    cell.recorded = True
+                else:
+                    handle.mark_error(error)
                 raise
             finally:
                 # Set directly on the SDK span: the facade strips internal keys

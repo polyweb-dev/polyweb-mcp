@@ -11,8 +11,9 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Self, cast, overload
+from typing import TYPE_CHECKING, Any, ClassVar, NoReturn, Self, cast, overload
 from uuid import UUID
 
 from sqlalchemy import (
@@ -49,6 +50,7 @@ from sqlalchemy.sql.elements import Label
 from sqlalchemy.sql.type_api import TypeEngine
 
 from polyweb.configuration.version import db_auto_upgrade_enabled
+from polyweb.models.cache import CacheHitTier, CacheVolatilityTier
 from polyweb.models.contracts import (
     AGGREGATED_PROVIDER,
     CostSource,
@@ -701,17 +703,38 @@ class _ProjectedTraceCacheFields:
     cache_savings_usd: str | None = None
 
 
-def _optional_str(raw: object) -> str | None:
+_SQLITE_MAX_INT64 = (1 << 63) - 1
+
+
+def _reject_json_constant(token: str) -> NoReturn:
+    raise ValueError(f"unsupported JSON constant: {token}")
+
+
+def _optional_enum_str(raw: object, enum_cls: type[StrEnum]) -> str | None:
     if not isinstance(raw, str):
         return None
-    stripped = raw.strip()
-    return stripped or None
+    try:
+        return enum_cls(raw.strip()).value
+    except ValueError:
+        return None
 
 
 def _optional_nonneg_int(raw: object) -> int | None:
-    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+    if isinstance(raw, int) and not isinstance(raw, bool) and 0 <= raw <= _SQLITE_MAX_INT64:
         return raw
     return None
+
+
+def _optional_nonneg_decimal_str(raw: object) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = Decimal(raw.strip())
+    except ArithmeticError:
+        return None
+    if not parsed.is_finite() or parsed.is_signed() or not math.isfinite(float(parsed)):
+        return None
+    return str(parsed)
 
 
 def _parse_iso_optional(raw: object) -> datetime | None:
@@ -719,11 +742,11 @@ def _parse_iso_optional(raw: object) -> datetime | None:
         return None
     try:
         parsed = datetime.fromisoformat(raw)
-    except ValueError:
+        if parsed.tzinfo is None:
+            return None
+        return parsed.astimezone(UTC)
+    except (ValueError, OverflowError):
         return None
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        return None
-    return parsed.astimezone(UTC)
 
 
 def _normalize_cache_fields(
@@ -737,21 +760,21 @@ def _normalize_cache_fields(
     """Coerce raw projected or JSON cache scalars into ``TraceSummary``-safe values."""
 
     return _ProjectedTraceCacheFields(
-        cache_hit_tier=_optional_str(hit_tier),
+        cache_hit_tier=_optional_enum_str(hit_tier, CacheHitTier),
         cached_at=_parse_iso_optional(cached_at),
         cache_age_seconds=_optional_nonneg_int(age_seconds),
-        cache_category=_optional_str(category),
-        cache_savings_usd=_optional_str(savings_usd),
+        cache_category=_optional_enum_str(category, CacheVolatilityTier),
+        cache_savings_usd=_optional_nonneg_decimal_str(savings_usd),
     )
 
 
 def _trace_cache_fields(attributes_json: object) -> _ProjectedTraceCacheFields:
     """Extract optional cache summary fields from a root span's attributes JSON."""
 
-    if not isinstance(attributes_json, str) or "polyweb.cache." not in attributes_json:
+    if not isinstance(attributes_json, str) or not attributes_json:
         return _ProjectedTraceCacheFields()
     try:
-        attrs = json.loads(attributes_json)
+        attrs = json.loads(attributes_json, parse_constant=_reject_json_constant)
     except ValueError:
         return _ProjectedTraceCacheFields()
     if not isinstance(attrs, dict):
@@ -1012,16 +1035,30 @@ def _coerce_usage_batch(entries: Iterable[UsageBatchEntry]) -> tuple[UsageBatchE
     return batch
 
 
+def _validated_nonneg_decimal(value: object, field: str) -> str:
+    if not isinstance(value, Decimal) or not value.is_finite() or value < 0:
+        raise ValueError(f"{field} must be a finite non-negative Decimal")
+    return str(value)
+
+
+def _validated_latency_ms(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= _SQLITE_MAX_INT64:
+        raise ValueError("latency_ms must be a non-negative 64-bit integer")
+    return value
+
+
 def _usage_row_values(entry: UsageBatchEntry) -> dict[str, object]:
     event = entry.event
     return {
         "provider": event.provider,
         "operation": event.operation.value,
-        "units": str(event.units),
+        "units": _validated_nonneg_decimal(event.units, "units"),
         "observed_at": _timestamp(event.observed_at),
         "request_id": event.request_id,
         "metadata_json": sanitized_metadata_json(event.metadata),
-        "latency_ms": event.latency_ms,
+        "latency_ms": _validated_latency_ms(event.latency_ms),
         "status": event.status.value,
         "unit_kind": event.unit_kind.value if event.unit_kind is not None else None,
         "project_id": str(entry.attribution.project_id),
@@ -1031,7 +1068,11 @@ def _usage_row_values(entry: UsageBatchEntry) -> dict[str, object]:
         "credential_id": _optional_id(entry.credential_id),
         "binding_id": _optional_id(entry.binding_id),
         "pool_id": _optional_id(entry.pool_id),
-        "cost_usd": str(entry.cost.usd) if entry.cost is not None else None,
+        "cost_usd": (
+            _validated_nonneg_decimal(entry.cost.usd, "cost.usd")
+            if entry.cost is not None
+            else None
+        ),
         "cost_source": entry.cost.source.value if entry.cost is not None else None,
     }
 
@@ -1494,12 +1535,13 @@ class SQLiteRepository:
             return await fast.write_tx(lambda conn: _insert_usage_batch_sync(conn, rows))
         failed = 0
         async with self._session_factory() as session:
-            for row in rows:
-                try:
-                    async with session.begin_nested():
-                        await session.execute(insert(UsageEventRow).values(**row))
-                except IntegrityError:
-                    failed += 1
+            async with session.begin_nested():
+                for row in rows:
+                    try:
+                        async with session.begin_nested():
+                            await session.execute(insert(UsageEventRow).values(**row))
+                    except IntegrityError:
+                        failed += 1
             await session.commit()
         return failed
 
