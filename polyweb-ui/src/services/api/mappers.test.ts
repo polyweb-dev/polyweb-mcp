@@ -311,7 +311,29 @@ describe("mapFetchResponse", () => {
     expect("cache" in mapped).toBe(false)
   })
 
-  it("maps response cache provenance on fetch responses and rejects invalid bounds", () => {
+  it("maps response and per-item cache provenance on search and fetch responses", () => {
+    const searchWire = {
+      ...searchResponseFixture(),
+      results: [
+        {
+          title: "Cached hit", url: "https://example.com/cached", snippet: "Snippet",
+          published_at: null, source: "brave", score: 0.9, metadata: {},
+          cache: { cached: true, tier: "hybrid", age_seconds: 120, category: "semi_static", similarity: 0.95, matched_query: "cached query" },
+        },
+      ],
+      cache: {
+        cached: true, tier: "hybrid", age_seconds: 120, ttl_seconds: 300, category: "semi_static",
+        similarity: 0.95, matched_query: "cached query", cached_item_count: 1, live_item_count: 0,
+        estimated_savings_usd: "0.0050",
+      },
+    }
+    const mappedSearch = mapSearchResponse(searchWire as never, { wallClockMs, catalogNameOf: (id) => id })
+    expect(mappedSearch.cache).toMatchObject({
+      cached: true, tier: "hybrid", ageSeconds: 120, ttlSeconds: 300, ttlRemainingSeconds: 180,
+      category: "semi_static", similarity: 0.95, estimatedSavingsUsd: 0.005, cachedItemCount: 1, liveItemCount: 0,
+    })
+    expect(mappedSearch.results[0]?.cache).toMatchObject({ cached: true, tier: "hybrid", category: "semi_static", similarity: 0.95 })
+
     const fetchWire = {
       ...fetchResponseFixture(),
       cache: { cached: true, tier: "url", age_seconds: 60, ttl_seconds: 3600, category: "evergreen", estimated_savings_usd: "0.0030" },

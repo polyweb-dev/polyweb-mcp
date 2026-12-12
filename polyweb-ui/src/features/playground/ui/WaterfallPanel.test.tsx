@@ -137,6 +137,18 @@ describe("WaterfallPanel non-selectable contract", () => {
       .querySelector('span[style*="left"]') as HTMLElement
     expect(bar.style.left).toBe("0%")
     expect(screen.getByText("Timeline scale 0 to 150 milliseconds")).toBeInTheDocument()
+
+    render(
+      <WaterfallPanel
+        waterfall={[{ providerId: "brave", providerName: "Brave Search", latencyMs: 1, status: "success", resultsCount: 6, costCredits: 0 }]}
+        cache={{ cached: true, tier: "exact", cachedItemCount: 6, liveItemCount: 0 }}
+      />
+    )
+    const cacheRow = screen.getByText("Cache lookup").closest("li")!
+    expect(cacheRow).toHaveTextContent("1 ms")
+    expect(cacheRow).toHaveTextContent("6 res")
+    expect(cacheRow.querySelector('span[style*="var(--accent-seafoam)"]')).not.toBeNull()
+    expect(cacheRow).not.toHaveTextContent("Brave Search")
   })
 
   it("renders an empty state instead of crashing for an empty waterfall", () => {

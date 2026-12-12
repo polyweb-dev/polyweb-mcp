@@ -5,6 +5,8 @@
  * this file.
  */
 
+import type { CacheHitTier } from "@/shared/lib/cacheProvenance"
+
 /** One recorded score in its own unit. `value` stays in that unit. */
 export interface ResultScoreView {
   label: string
@@ -30,6 +32,19 @@ export interface ResultProviderView {
   name: string
 }
 
+/** Per-item cache provenance shown on mixed-source cards and the inspector. */
+export interface ResultCacheView {
+  cached: boolean
+  tier: CacheHitTier
+  omitSource?: boolean
+  ageLabel?: string
+  ttlRemainingLabel?: string
+  categoryLabel?: string
+  similarity?: number
+  matchedQuery?: string
+  cachedAt?: string
+}
+
 /** One ranked result, ready for the shared card and the shared inspector. */
 export interface SearchResultView {
   id: string
@@ -37,10 +52,11 @@ export interface SearchResultView {
   url: string
   snippet: string
   providers: readonly ResultProviderView[]
-  /** Name of the attribution field: "Provider", "Contributing providers", "Attributed". */
+  /** Name of the attribution field: "Provider", "Originally from", "Contributing providers", "Attributed". */
   attributionLabel: string
   score: ResultScoreView
   rank?: number
   total?: number
   publishedDate?: string
+  cache?: ResultCacheView
 }

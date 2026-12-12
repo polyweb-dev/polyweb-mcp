@@ -1,5 +1,6 @@
 import type { ProviderWaterfallItem } from "@/domains/execution"
 import { providerIdentity } from "@/domains/providers"
+import type { ResponseCacheInfo } from "@/shared/lib/cacheProvenance"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import {
   LatencyWaterfall,
@@ -45,9 +46,26 @@ function toRow(item: ProviderWaterfallItem): LatencyWaterfallRow {
   }
 }
 
+function cacheLookupRow(waterfall: readonly ProviderWaterfallItem[]): LatencyWaterfallRow {
+  const latencyMs = waterfall[0]?.latencyMs ?? 0
+  return {
+    id: "cache-lookup",
+    label: (
+      <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--text)]">
+        <span className="size-2 shrink-0 rounded-full bg-[var(--accent-seafoam)]" aria-hidden="true" />
+        Cache lookup
+      </span>
+    ),
+    segments: [{ offsetMs: 0, durationMs: latencyMs, color: "var(--accent-seafoam)" }],
+    value: <LatencyWaterfallValue durationMs={latencyMs} resultCount={waterfall[0]?.resultsCount ?? null} />,
+  }
+}
+
 /** Waterfall latency diagnostics for the executed provider fan-out. */
-export function WaterfallPanel({ waterfall }: { waterfall: ProviderWaterfallItem[] }) {
-  const hasDetailedTrace = waterfall.length > 1
+export function WaterfallPanel({ waterfall, cache }: { waterfall: ProviderWaterfallItem[]; cache?: ResponseCacheInfo }) {
+  const isCacheHit = cache?.cached === true && cache.liveItemCount === 0
+  const hasDetailedTrace = !isCacheHit && waterfall.length > 1
+  const rows = isCacheHit ? [cacheLookupRow(waterfall)] : waterfall.map(toRow)
 
   return (
     <div className="min-w-0 space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--elevated)] p-4">
@@ -59,9 +77,10 @@ export function WaterfallPanel({ waterfall }: { waterfall: ProviderWaterfallItem
       </div>
 
       <LatencyWaterfall
-        rows={waterfall.map(toRow)}
+        rows={rows}
         totalMs={axisTotal(waterfall)}
         ariaLabel="Provider latency waterfall"
+        compactRuler
       />
     </div>
   )

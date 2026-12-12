@@ -1,9 +1,11 @@
 import type { ReactNode } from "react"
 import { ExternalLink } from "lucide-react"
+import { formatSimilarityPercent } from "@/shared/lib/cacheProvenance"
+import { CacheTierBadge } from "./CacheTierBadge"
 import { ProviderBadge } from "./ProviderBadge"
 import { ResultScore } from "./ResultScore"
 import { hasRecordedScore } from "./searchResultView"
-import type { SearchResultView } from "./searchResultView"
+import type { ResultCacheView, SearchResultView } from "./searchResultView"
 
 export interface SearchResultInspectorProps {
   result: SearchResultView | null
@@ -23,9 +25,9 @@ function urlHost(url: string): string {
   }
 }
 
-function metaRow(label: string, value: ReactNode): ReactNode {
+function metaRow(label: string, value: ReactNode, className?: string): ReactNode {
   return (
-    <div className="min-w-0">
+    <div className={className ? `min-w-0 ${className}` : "min-w-0"}>
       <dt className="text-[11px] text-[var(--muted)]">{label}</dt>
       <dd className="min-w-0 text-[12px] text-[var(--text-strong)] tnum [overflow-wrap:anywhere]">
         {value}
@@ -61,6 +63,26 @@ function rankLine(result: SearchResultView): ReactNode {
       {total}
     </p>
   )
+}
+
+function cacheRows(cache: ResultCacheView): ReactNode[] {
+  const similarity = formatSimilarityPercent(cache.similarity)
+  const rows: ReactNode[] = []
+  if (!cache.omitSource) rows.push(metaRow("Source", <CacheTierBadge tier={cache.tier} />))
+  if (cache.cached && cache.ageLabel) rows.push(metaRow("Age", <span title={cache.cachedAt}>{cache.ageLabel}</span>))
+  if (cache.cached && cache.ttlRemainingLabel) rows.push(metaRow("TTL left", cache.ttlRemainingLabel))
+  if (cache.categoryLabel) rows.push(metaRow("Category", cache.categoryLabel))
+  if (similarity) rows.push(metaRow("Similarity", similarity))
+  if (cache.matchedQuery) rows.push(metaRow("Matched query", <span className="mono block truncate text-[var(--text)]" title={cache.matchedQuery}>{cache.matchedQuery}</span>, "col-span-2"))
+  return rows
+}
+
+function cacheProvenance(cache?: ResultCacheView): ReactNode {
+  if (!cache) return null
+  const rows = cacheRows(cache)
+  return rows.length > 0 ? (
+    <dl className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-2 border-t border-[var(--hairline)] pt-3">{rows}</dl>
+  ) : null
 }
 
 /**
@@ -133,6 +155,8 @@ export function SearchResultInspector({
           )}
         </p>
       </div>
+
+      {cacheProvenance(result.cache)}
     </div>
   )
 }
