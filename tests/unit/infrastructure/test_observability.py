@@ -592,3 +592,42 @@ def test_redact_handles_subclasses_mappings_and_custom_objects() -> None:
     assert _redact(_TupleSub((1, None, _Leaf()))) == [1, "custom-leaf"]
     assert _redact(_TupleSub((1, None)), json_mode=True) == [1, None]
     assert _redact(_Leaf()) == "custom-leaf"
+
+
+async def test_exception_cell_shares_across_child_tasks_and_isolates_siblings() -> None:
+    runtime, exporter = _memory_runtime()
+    gate = asyncio.Event()
+
+    async def _fail(label: str, wait_gate: bool) -> None:
+        with use_observability(runtime), runtime.span(f"root-{label}", kind=SpanKindName.SERVER):
+
+            async def _child() -> None:
+                with runtime.span(f"child-{label}"):
+                    if wait_gate:
+                        await gate.wait()
+                    raise RuntimeError(label)
+
+            task = asyncio.create_task(_child())
+            if not wait_gate:
+                await asyncio.sleep(0)
+                gate.set()
+            await task
+
+    res = await asyncio.gather(_fail("a", True), _fail("b", False), return_exceptions=True)
+    assert all(isinstance(item, RuntimeError) for item in res)
+
+    for label in ("u1", "u2"):
+
+        async def _unbound(tag: str = label) -> None:
+            with runtime.span(f"child-{tag}"):
+                raise RuntimeError(tag)
+
+        with pytest.raises(RuntimeError), runtime.span(f"root-{label}"):
+            await asyncio.create_task(_unbound())
+
+    spans = {span.name: span for span in exporter.get_finished_spans()}
+    for label in ("a", "b", "u1", "u2"):
+        root, child = spans[f"root-{label}"], spans[f"child-{label}"]
+        assert root.status.status_code is StatusCode.ERROR is child.status.status_code
+        assert [e.name for e in (child.events or ())] == ["exception"]
+        assert not root.events

@@ -1,30 +1,35 @@
 """Async SQLite repository tests for the stage-2 usage/data persistence layer."""
 
 import contextlib
+import sqlite3
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import URL, inspect
+from sqlalchemy import URL, inspect, text
 from sqlalchemy import event as sa_event
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from polyweb.models.contracts import (
+    CostSource,
     HealthStatus,
     ProviderHealth,
     QuotaSnapshot,
     QuotaSource,
     UnitKind,
+    UsageCost,
     UsageEvent,
     UsageOperation,
     UsageStatus,
 )
+from polyweb.models.observability import ActorType, ExecutionAttribution
 from polyweb.persistence.database_migrations import DatabaseMigrationError
-from polyweb.persistence.storage import SQLiteRepository, UsageEventRow
+from polyweb.persistence.storage import SQLiteRepository, UsageBatchEntry, UsageEventRow
 from polyweb.services.monitoring import clear_quota_poll_cache, effective_quota
 from polyweb.services.provider_runtime import clear_config_cache
 from tests.fixtures.execution import seed_execution_project
@@ -1039,3 +1044,68 @@ async def test_quota_funds_are_credential_or_pool_scoped_but_provider_outages_ap
         assert (await repository.latest_quota("exa")).remaining == Decimal("0")
     finally:
         await world.aclose()
+
+
+async def test_record_usage_batch_fast_and_fallback_savepoint_isolation(
+    repository: SQLiteRepository,
+) -> None:
+    attr = await seed_execution_project(repository)
+    bad = ExecutionAttribution(project_id=uuid4(), actor_type=ActorType.HUMAN, actor_id=uuid4())
+    event = UsageEvent(
+        provider="exa",
+        operation=UsageOperation.SEARCH,
+        units=Decimal("0"),
+        unit_kind=UnitKind.FREE,
+        observed_at=datetime(2026, 9, 29, 12, 0, tzinfo=UTC),
+    )
+    cost = UsageCost(usd=Decimal("0.001"), source=CostSource.ESTIMATED)
+
+    def _row(a: ExecutionAttribution, ch: str, c: UsageCost | None = None) -> UsageBatchEntry:
+        return UsageBatchEntry(event=event, attribution=a, trace_id=ch * 32, cost=c)
+
+    with contextlib.closing(sqlite3.connect(repository.database_path, isolation_level=None)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        assert await repository.record_usage_batch([]) == 0
+        assert await repository.record_usage_batch(x for x in ()) == 0
+        db.execute("ROLLBACK")
+
+    assert repository.fast is not None
+    fast_rows = (_row(attr, "a", cost), _row(bad, "f", cost), _row(attr, "b"))
+    assert await repository.record_usage_batch(e for e in fast_rows) == 1
+    orig_fast, repository._fast = repository._fast, None
+    try:
+        assert await repository.record_usage_batch([_row(attr, "c", cost), _row(bad, "e")]) == 1
+    finally:
+        repository._fast = orig_fast
+
+    for bad_ev in (
+        event.model_copy(update={"metadata": {"api_key": "secret"}}),
+        event.model_copy(update={"observed_at": datetime(2026, 9, 29, 12, 0)}),
+    ):
+        with pytest.raises(ValueError):
+            await repository.record_usage_batch([UsageBatchEntry(event=bad_ev, attribution=attr)])
+
+    assert len(await all_usage_events(repository)) == 3
+    sql = text(
+        "SELECT trace_id, cost_usd, cost_source FROM usage_events "
+        "WHERE project_id = :pid ORDER BY trace_id"
+    )
+    async with repository.session() as session:
+        rows = (await session.execute(sql, {"pid": str(attr.project_id)})).all()
+    assert rows == [
+        ("a" * 32, "0.001", "estimated"),
+        ("b" * 32, None, None),
+        ("c" * 32, "0.001", "estimated"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "bad_entries",
+    [None, 42, "abc", "", b"abc", bytearray(b"x"), {}, {"k": "v"}, ["not-an-entry"]],
+)
+async def test_record_usage_batch_rejects_invalid_iterables(
+    repository: SQLiteRepository, bad_entries: object
+) -> None:
+    with pytest.raises(TypeError):
+        await repository.record_usage_batch(bad_entries)
+    assert await all_usage_events(repository) == []

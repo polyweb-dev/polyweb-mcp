@@ -13,9 +13,11 @@ from typing import Any
 from uuid import UUID
 
 import pytest_asyncio
+from sqlalchemy import text
 
 from polyweb.models.observability import (
     ActorType,
+    TraceAttribute,
     TraceEventDetail,
     TraceFetchOutput,
     TraceOperation,
@@ -510,3 +512,55 @@ async def test_limit_applies_after_the_owner_predicate(
 
     assert len(await repository.list_trace_summaries(user_id=OWNER_A, limit=2)) == 2
     assert len(await repository.list_trace_summaries(user_id=OWNER_B, limit=5000)) == 3
+
+
+async def test_trace_summary_and_detail_project_cache_scalars_safely(
+    repository: SQLiteRepository,
+) -> None:
+    base = datetime(2026, 9, 29, 12, 0, tzinfo=UTC)
+    keys = (
+        TraceAttribute.CACHE_HIT_TIER,
+        TraceAttribute.CACHE_CACHED_AT,
+        TraceAttribute.CACHE_AGE_SECONDS,
+        TraceAttribute.CACHE_CATEGORY,
+        TraceAttribute.CACHE_SAVINGS_USD,
+    )
+
+    def _attrs(*vals: object) -> dict[str, Any]:
+        return dict(zip(keys, vals, strict=True))
+
+    rows: list[tuple[str, dict[str, Any], str | None]] = [
+        ("1" * 32, _attrs("exact", "2026-09-29T14:00:00+02:00", 0, "semi_static", "0.0025"), None),
+        ("2" * 32, {}, None),
+        ("3" * 32, _attrs(123, "2026-09-29T12:00:00", True, ["evergreen"], 0.05), None),
+        ("4" * 32, _attrs("   ", "not-a-date", -5, "", " "), None),
+        ("5" * 32, {}, '{"polyweb.cache.hit_tier":'),
+        ("6" * 32, {}, '["polyweb.cache.hit_tier"]'),
+    ]
+    for idx, (tid, attrs, raw_json) in enumerate(rows):
+        started = datetime.fromtimestamp(base.timestamp() + idx, tz=UTC)
+        root = _synthetic_root(tid, started, OWNER_A).model_copy(update={"attributes": attrs})
+        write_trace_spans(repository.database_path, [root])
+        if raw_json is not None:
+            async with repository.session() as session:
+                await session.execute(
+                    text("UPDATE trace_spans SET attributes_json = :raw WHERE trace_id = :tid"),
+                    {"raw": raw_json, "tid": tid},
+                )
+                await session.commit()
+
+    by_id = {s.trace_id: s for s in await repository.list_trace_summaries(user_id=OWNER_A)}
+    valid = ("exact", base, 0, "semi_static", "0.0025")
+    fields = (
+        "cache_hit_tier",
+        "cached_at",
+        "cache_age_seconds",
+        "cache_category",
+        "cache_savings_usd",
+    )
+    for tid, _, _ in rows:
+        detail = await repository.get_trace(tid, user_id=OWNER_A)
+        assert detail is not None
+        expected = valid if tid == "1" * 32 else (None,) * 5
+        for view in (by_id[tid], detail):
+            assert tuple(getattr(view, f) for f in fields) == expected

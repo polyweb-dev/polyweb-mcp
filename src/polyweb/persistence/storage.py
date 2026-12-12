@@ -4,8 +4,9 @@ import asyncio
 import contextlib
 import json
 import math
+import sqlite3
 import unicodedata
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -24,6 +25,7 @@ from sqlalchemy import (
     Integer,
     Text,
     and_,
+    case,
     event,
     func,
     insert,
@@ -35,6 +37,7 @@ from sqlalchemy import (
 from sqlalchemy import cast as sa_cast
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Row
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -42,6 +45,8 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.sql.elements import Label
+from sqlalchemy.sql.type_api import TypeEngine
 
 from polyweb.configuration.version import db_auto_upgrade_enabled
 from polyweb.models.contracts import (
@@ -60,6 +65,7 @@ from polyweb.models.contracts import (
 from polyweb.models.observability import (
     ActorType,
     ExecutionAttribution,
+    TraceAttribute,
     TraceDetail,
     TraceEventDetail,
     TraceOperation,
@@ -596,6 +602,24 @@ def decode_metadata_json(raw: str) -> dict[str, object]:
     return cast(dict[str, object], value) if isinstance(value, dict) else {}
 
 
+def _json_scalar_column[T](
+    attribute: str, expected_type: str, column_type: TypeEngine[T], label: str
+) -> Label[T]:
+    """Project one typed scalar from ``trace_spans.attributes_json``, null on malformed JSON."""
+
+    path = f'$."{attribute}"'
+    extracted: ColumnElement[T] = func.json_extract(
+        TraceSpanRow.attributes_json, path, type_=column_type
+    )
+    typed_value = case(
+        (func.json_type(TraceSpanRow.attributes_json, path) == expected_type, extracted)
+    )
+    return cast(
+        Label[T],
+        case((func.json_valid(TraceSpanRow.attributes_json) == 1, typed_value)).label(label),
+    )
+
+
 _SUMMARY_COLUMNS = (
     TraceSpanRow.trace_id,
     TraceSpanRow.project_id,
@@ -610,6 +634,13 @@ _SUMMARY_COLUMNS = (
     TraceSpanRow.result_count,
     TraceSpanRow.status_message,
     TraceSpanRow.error_type,
+    _json_scalar_column(TraceAttribute.CACHE_HIT_TIER, "text", Text(), "cache_hit_tier"),
+    _json_scalar_column(TraceAttribute.CACHE_CACHED_AT, "text", Text(), "cache_cached_at"),
+    _json_scalar_column(
+        TraceAttribute.CACHE_AGE_SECONDS, "integer", Integer(), "cache_age_seconds"
+    ),
+    _json_scalar_column(TraceAttribute.CACHE_CATEGORY, "text", Text(), "cache_category"),
+    _json_scalar_column(TraceAttribute.CACHE_SAVINGS_USD, "text", Text(), "cache_savings_usd"),
 )
 
 
@@ -659,6 +690,95 @@ def _trace_actor_type(raw: str | None) -> ActorType | None:
         return None
 
 
+@dataclass(frozen=True, slots=True)
+class _ProjectedTraceCacheFields:
+    """Validated scalar cache fields projected onto a trace summary or detail."""
+
+    cache_hit_tier: str | None = None
+    cached_at: datetime | None = None
+    cache_age_seconds: int | None = None
+    cache_category: str | None = None
+    cache_savings_usd: str | None = None
+
+
+def _optional_str(raw: object) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    stripped = raw.strip()
+    return stripped or None
+
+
+def _optional_nonneg_int(raw: object) -> int | None:
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+        return raw
+    return None
+
+
+def _parse_iso_optional(raw: object) -> datetime | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(UTC)
+
+
+def _normalize_cache_fields(
+    *,
+    hit_tier: object,
+    cached_at: object,
+    age_seconds: object,
+    category: object,
+    savings_usd: object,
+) -> _ProjectedTraceCacheFields:
+    """Coerce raw projected or JSON cache scalars into ``TraceSummary``-safe values."""
+
+    return _ProjectedTraceCacheFields(
+        cache_hit_tier=_optional_str(hit_tier),
+        cached_at=_parse_iso_optional(cached_at),
+        cache_age_seconds=_optional_nonneg_int(age_seconds),
+        cache_category=_optional_str(category),
+        cache_savings_usd=_optional_str(savings_usd),
+    )
+
+
+def _trace_cache_fields(attributes_json: object) -> _ProjectedTraceCacheFields:
+    """Extract optional cache summary fields from a root span's attributes JSON."""
+
+    if not isinstance(attributes_json, str) or "polyweb.cache." not in attributes_json:
+        return _ProjectedTraceCacheFields()
+    try:
+        attrs = json.loads(attributes_json)
+    except ValueError:
+        return _ProjectedTraceCacheFields()
+    if not isinstance(attrs, dict):
+        return _ProjectedTraceCacheFields()
+    return _normalize_cache_fields(
+        hit_tier=attrs.get(TraceAttribute.CACHE_HIT_TIER),
+        cached_at=attrs.get(TraceAttribute.CACHE_CACHED_AT),
+        age_seconds=attrs.get(TraceAttribute.CACHE_AGE_SECONDS),
+        category=attrs.get(TraceAttribute.CACHE_CATEGORY),
+        savings_usd=attrs.get(TraceAttribute.CACHE_SAVINGS_USD),
+    )
+
+
+def _trace_cache_fields_from_row(row: object) -> _ProjectedTraceCacheFields:
+    """Read projected cache summary columns (or parse ``attributes_json`` for detail rows)."""
+
+    if hasattr(row, "cache_hit_tier"):
+        return _normalize_cache_fields(
+            hit_tier=getattr(row, "cache_hit_tier", None),
+            cached_at=getattr(row, "cache_cached_at", None),
+            age_seconds=getattr(row, "cache_age_seconds", None),
+            category=getattr(row, "cache_category", None),
+            savings_usd=getattr(row, "cache_savings_usd", None),
+        )
+    return _trace_cache_fields(getattr(row, "attributes_json", None))
+
+
 def _trace_summary(
     row: Any, profile: TraceProfile | None = None, key: tuple[str, str] | None = None
 ) -> TraceSummary:
@@ -670,6 +790,7 @@ def _trace_summary(
     actors never receive one, so a key is never labeled as a human.
     """
 
+    cache = _trace_cache_fields_from_row(row)
     return TraceSummary(
         trace_id=str(row.trace_id),
         user_id=row.user_id,
@@ -687,6 +808,11 @@ def _trace_summary(
         outcome=_trace_outcome(str(row.outcome)),
         result_count=row.result_count,
         error=trace_error(row.status_message, row.error_type),
+        cache_hit_tier=cache.cache_hit_tier,
+        cached_at=cache.cached_at,
+        cache_age_seconds=cache.cache_age_seconds,
+        cache_category=cache.cache_category,
+        cache_savings_usd=cache.cache_savings_usd,
     )
 
 
@@ -845,6 +971,86 @@ def _notify_setting_changed(repo: Any, key: str) -> None:
     for listener in _SETTING_LISTENERS:
         with contextlib.suppress(Exception):
             listener(repo, key)
+
+
+@dataclass(frozen=True, slots=True)
+class UsageBatchEntry:
+    """One usage row queued for batched persistence via ``record_usage_batch``."""
+
+    event: UsageEvent
+    attribution: ExecutionAttribution
+    trace_id: str | None = None
+    credential_id: UUID | None = None
+    binding_id: UUID | None = None
+    pool_id: UUID | None = None
+    cost: UsageCost | None = None
+
+
+_INSERT_USAGE_SQL = """
+INSERT INTO usage_events (
+    provider, operation, units, observed_at, request_id, metadata,
+    latency_ms, status, unit_kind, project_id, actor_type, actor_id,
+    trace_id, credential_id, binding_id, pool_id, cost_usd, cost_source
+) VALUES (
+    :provider, :operation, :units, :observed_at, :request_id, :metadata_json,
+    :latency_ms, :status, :unit_kind, :project_id, :actor_type, :actor_id,
+    :trace_id, :credential_id, :binding_id, :pool_id, :cost_usd, :cost_source
+)
+"""
+
+
+def _coerce_usage_batch(entries: Iterable[UsageBatchEntry]) -> tuple[UsageBatchEntry, ...]:
+    """Validate and materialize a usage batch iterable before starting any write."""
+
+    if isinstance(entries, (str, bytes, bytearray, memoryview, Mapping)) or not isinstance(
+        entries, Iterable
+    ):
+        raise TypeError("entries must be an iterable of UsageBatchEntry")
+    batch = tuple(entries)
+    if any(not isinstance(entry, UsageBatchEntry) for entry in batch):
+        raise TypeError("entries must contain only UsageBatchEntry instances")
+    return batch
+
+
+def _usage_row_values(entry: UsageBatchEntry) -> dict[str, object]:
+    event = entry.event
+    return {
+        "provider": event.provider,
+        "operation": event.operation.value,
+        "units": str(event.units),
+        "observed_at": _timestamp(event.observed_at),
+        "request_id": event.request_id,
+        "metadata_json": sanitized_metadata_json(event.metadata),
+        "latency_ms": event.latency_ms,
+        "status": event.status.value,
+        "unit_kind": event.unit_kind.value if event.unit_kind is not None else None,
+        "project_id": str(entry.attribution.project_id),
+        "actor_type": entry.attribution.actor_type.value,
+        "actor_id": str(entry.attribution.actor_id),
+        "trace_id": entry.trace_id,
+        "credential_id": _optional_id(entry.credential_id),
+        "binding_id": _optional_id(entry.binding_id),
+        "pool_id": _optional_id(entry.pool_id),
+        "cost_usd": str(entry.cost.usd) if entry.cost is not None else None,
+        "cost_source": entry.cost.source.value if entry.cost is not None else None,
+    }
+
+
+def _insert_usage_batch_sync(conn: sqlite3.Connection, rows: Sequence[dict[str, object]]) -> int:
+    """Persist a batch of usage rows with per-row savepoints; return count of failed rows."""
+
+    failed = 0
+    for row in rows:
+        conn.execute("SAVEPOINT sp_usage_batch")
+        try:
+            conn.execute(_INSERT_USAGE_SQL, row)
+        except sqlite3.IntegrityError:
+            conn.execute("ROLLBACK TO SAVEPOINT sp_usage_batch")
+            conn.execute("RELEASE SAVEPOINT sp_usage_batch")
+            failed += 1
+        else:
+            conn.execute("RELEASE SAVEPOINT sp_usage_batch")
+    return failed
 
 
 class SQLiteRepository:
@@ -1255,27 +1461,47 @@ class SQLiteRepository:
         async with self._session_factory() as session:
             await session.execute(
                 insert(UsageEventRow).values(
-                    provider=event.provider,
-                    operation=event.operation.value,
-                    units=str(event.units),
-                    observed_at=_timestamp(event.observed_at),
-                    request_id=event.request_id,
-                    metadata_json=sanitized_metadata_json(event.metadata),
-                    latency_ms=event.latency_ms,
-                    status=event.status.value,
-                    unit_kind=event.unit_kind.value if event.unit_kind is not None else None,
-                    project_id=str(attribution.project_id),
-                    actor_type=attribution.actor_type.value,
-                    actor_id=str(attribution.actor_id),
-                    trace_id=trace_id,
-                    credential_id=_optional_id(credential_id),
-                    binding_id=_optional_id(binding_id),
-                    pool_id=_optional_id(pool_id),
-                    cost_usd=str(cost.usd) if cost is not None else None,
-                    cost_source=cost.source.value if cost is not None else None,
+                    **_usage_row_values(
+                        UsageBatchEntry(
+                            event=event,
+                            attribution=attribution,
+                            trace_id=trace_id,
+                            credential_id=credential_id,
+                            binding_id=binding_id,
+                            pool_id=pool_id,
+                            cost=cost,
+                        )
+                    )
                 )
             )
             await session.commit()
+
+    async def record_usage_batch(self, entries: Iterable[UsageBatchEntry]) -> int:
+        """Append usage rows in one transaction with per-row savepoint isolation.
+
+        Uses the single-hop ``SQLiteFastExecutor`` when available and falls back
+        to an async SQLAlchemy session otherwise. Returns the number of rows
+        whose savepoint rolled back on an integrity/FK error while sibling rows
+        still committed. Empty iterables return ``0`` without taking any lock.
+        """
+
+        batch = _coerce_usage_batch(entries)
+        if not batch:
+            return 0
+        rows = tuple(_usage_row_values(entry) for entry in batch)
+        fast = self.fast
+        if fast is not None:
+            return await fast.write_tx(lambda conn: _insert_usage_batch_sync(conn, rows))
+        failed = 0
+        async with self._session_factory() as session:
+            for row in rows:
+                try:
+                    async with session.begin_nested():
+                        await session.execute(insert(UsageEventRow).values(**row))
+                except IntegrityError:
+                    failed += 1
+            await session.commit()
+        return failed
 
     async def list_provider_usage(
         self,

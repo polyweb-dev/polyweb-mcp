@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
+
+import pytest
 
 from polyweb.infrastructure.trace_payloads import (
     _annotate_root,
@@ -16,6 +19,12 @@ from polyweb.infrastructure.trace_payloads import (
     _operation_name,
     _request_attributes,
     _search_results_payload,
+)
+from polyweb.models.cache import (
+    CacheHitTier,
+    CacheVolatilityTier,
+    ItemCacheInfo,
+    ResponseCacheInfo,
 )
 from polyweb.models.contracts import (
     FetchedDocument,
@@ -25,7 +34,13 @@ from polyweb.models.contracts import (
     SearchResponse,
     SearchResult,
 )
-from polyweb.models.observability import TraceAttribute, TraceOperation
+from polyweb.models.observability import (
+    TraceAttribute,
+    TraceFetchOutput,
+    TraceOperation,
+    TraceSearchOutput,
+    parse_trace_output,
+)
 
 
 class _RecordingRuntime:
@@ -161,3 +176,63 @@ def test_output_projection_keeps_provider_contracts() -> None:
 
     assert search_response.model_dump(mode="json")["results"][0]["title"] == "Consensus"
     assert fetch_response.model_dump(mode="json")["document"]["content"] == "hello world"
+
+
+@pytest.mark.parametrize("with_opt", [True, False])
+def test_annotate_root_projects_cache_attributes_output_and_item_provenance(with_opt: bool) -> None:
+    moment = datetime(2026, 9, 29, 12, 0, tzinfo=UTC)
+    iso = moment.isoformat()
+    rc = ResponseCacheInfo(cached=True, tier=CacheHitTier.EXACT)
+    ic = ItemCacheInfo(cached=True)
+    if with_opt:
+        rc = ResponseCacheInfo(
+            cached=True,
+            tier=CacheHitTier.SEMANTIC,
+            cached_at=moment,
+            age_seconds=15,
+            category=CacheVolatilityTier.EVERGREEN,
+            estimated_savings_usd=Decimal("0.0025"),
+            similarity=0.94,
+        )
+        ic = ItemCacheInfo(cached=True, tier=CacheHitTier.EXACT, cached_at=moment, age_seconds=12)
+    s_req, s_res = _search_pair()
+    f_req, f_res = _fetch_pair()
+    results = [
+        s_res.results[0].model_copy(update={"cache": ic}),
+        SearchResult(title="Fresh", url="https://example.com/fresh"),
+    ]
+    rt = _RecordingRuntime()
+    for pair in (
+        (s_req, s_res.model_copy(update={"cache": rc, "results": results})),
+        (f_req, f_res.model_copy(update={"cache": rc})),
+        (s_req, s_res),
+        (f_req, f_res),
+    ):
+        _annotate_root(rt, *pair)
+
+    def _chk(m: dict[str, Any], exp: dict[str, Any]) -> None:
+        assert (exp.items() <= m.items()) if with_opt else not (exp.keys() & m)
+
+    s_a, f_a, raw_s, raw_f = rt.annotations
+    opt_attrs = {
+        TraceAttribute.CACHE_CACHED_AT: iso,
+        TraceAttribute.CACHE_AGE_SECONDS: 15,
+        TraceAttribute.CACHE_CATEGORY: "evergreen",
+        TraceAttribute.CACHE_SAVINGS_USD: "0.0025",
+        TraceAttribute.CACHE_SIMILARITY: 0.94,
+    }
+    opt_out = {"cached_at": iso, "cache_age_seconds": 15, "cache_category": "evergreen"}
+    for attrs, cls, raw in ((s_a, TraceSearchOutput, raw_s), (f_a, TraceFetchOutput, raw_f)):
+        assert attrs[TraceAttribute.CACHE_HIT_TIER] == rc.tier.value
+        _chk(attrs, opt_attrs)
+        raw_json = attrs[TraceAttribute.RESPONSE_OUTPUT_JSON]
+        out = json.loads(raw_json)
+        assert out["cache_hit_tier"] == rc.tier.value and isinstance(
+            parse_trace_output(raw_json), cls
+        )
+        _chk(out, opt_out)
+        assert TraceAttribute.CACHE_HIT_TIER not in raw
+        assert "cache_hit_tier" not in json.loads(raw[TraceAttribute.RESPONSE_OUTPUT_JSON])
+    cached_item, fresh_item = json.loads(s_a[TraceAttribute.RESPONSE_OUTPUT_JSON])["results"]
+    assert cached_item["cached"] is True and "cached" not in fresh_item
+    _chk(cached_item, {"cache_tier": "exact", "cached_at": iso, "cache_age_seconds": 12})
