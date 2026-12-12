@@ -36,15 +36,16 @@ ENV_API_KEY: Final[str] = "POLYWEB_API_KEY"
 ENV_ADMIN_TOKEN: Final[str] = "POLYWEB_ADMIN_TOKEN"
 ENV_PROJECT_ID: Final[str] = "POLYWEB_PROJECT_ID"
 ENV_ALLOW_INSECURE_HTTP: Final[str] = "POLYWEB_ALLOW_INSECURE_HTTP"
-
 _NAME_RE: Final[re.Pattern[str]] = re.compile(PROFILE_NAME_PATTERN.removesuffix("$") + r"\Z")
 _O_NOFOLLOW: Final[int] = int(getattr(os, "O_NOFOLLOW", 0))
+_O_NONBLOCK: Final[int] = int(getattr(os, "O_NONBLOCK", 0))
 _FALLBACK_LOCK = threading.Lock()
 _HELD_LOCKS: ContextVar[frozenset[Path]] = ContextVar("polyweb_cred_locks", default=frozenset())
+type LockHandle = tuple[Path, int | None]
 
 
 class CredentialStoreError(RuntimeError):
-    """Raised when profile or credential storage violates safety or schema invariants."""
+    pass
 
 
 @dataclass(frozen=True)
@@ -64,20 +65,16 @@ def is_project_api_key(token: str) -> bool:
 
 def _is_loopback(host: str) -> bool:
     norm = host.strip("[]").lower()
-    if "%" in norm:
-        return False
     try:
-        return norm == "localhost" or ipaddress.ip_address(norm).is_loopback
+        return "%" not in norm and (norm == "localhost" or ipaddress.ip_address(norm).is_loopback)
     except ValueError:
         return False
 
 
 def validate_api_base_url(url: str, *, allow_insecure_http: bool = False) -> str:
-    if re.search(r"[\x00-\x1f\x7f\x85\u2028\u2029]", url):
-        raise ValueError("API URL must not contain control or line-separator characters")
     s = url.strip()
-    if not s or re.search(r"[\s\\;]", s):
-        raise ValueError("API URL must be non-empty without whitespace, backslash, or ';'")
+    if re.search(r"[\x00-\x1f\x7f\x85\u2028\u2029]", url) or not s or re.search(r"[\s\\;]", s):
+        raise ValueError("API URL must be non-empty without control, whitespace, '\\', or ';'")
     p = urlsplit(s)
     bad = p.scheme not in {"http", "https"} or not p.hostname or p.netloc.endswith(":")
     if bad or "%" in p.netloc or p.port == 0:
@@ -115,7 +112,7 @@ def _check_posix_dir(path: Path, *, create: bool) -> None:
         raise CredentialStoreError(f"refusing {kind}: {path}") from None
     try:
         st = os.fstat(dfd)
-        if st.st_uid != os.geteuid():
+        if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
             raise CredentialStoreError("config directory is not owned by current user")
         if create:
             os.fchmod(dfd, 0o700)
@@ -125,28 +122,32 @@ def _check_posix_dir(path: Path, *, create: bool) -> None:
         os.close(dfd)
 
 
+def _check_reg_file(st: os.stat_result, path: Path, label: str, mask: int = 0) -> None:
+    if not stat.S_ISREG(st.st_mode):
+        raise CredentialStoreError(f"{label} path must be a regular file")
+    if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+        raise CredentialStoreError(f"{label} is not owned by current user")
+    if mask and os.name == "posix" and (st.st_mode & mask) != 0:
+        raise CredentialStoreError(f"{label} has insecure permissions; run chmod 600 {path}")
+
+
 def _read_json(path: Path, *, mask: int, label: str) -> dict[str, Any] | None:
     if path.is_symlink():
         raise CredentialStoreError(f"refusing symlink at {path}")
     try:
-        fd = os.open(path, os.O_RDONLY | _O_NOFOLLOW | int(getattr(os, "O_NONBLOCK", 0)))
+        fd = os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK)
     except FileNotFoundError:
         return None
     except OSError as exc:
         msg = f"refusing symlink at {path}" if exc.errno == errno.ELOOP else f"cannot open {label}"
         raise CredentialStoreError(msg) from None
     with os.fdopen(fd, "r", encoding="utf-8") as fh:
-        st = os.fstat(fh.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            raise CredentialStoreError(f"{label} path must be a regular file")
-        if os.name == "posix" and (st.st_mode & mask) != 0:
-            raise CredentialStoreError(f"{label} has insecure permissions; run chmod 600 {path}")
+        _check_reg_file(os.fstat(fh.fileno()), path, label, mask)
         try:
             data = json.load(fh)
         except (json.JSONDecodeError, UnicodeDecodeError):
             raise CredentialStoreError(f"{label} file is invalid or corrupted") from None
-    ver = data.get("version", 1) if isinstance(data, dict) else None
-    if not isinstance(data, dict) or type(ver) is not int or ver != 1:
+    if not isinstance(data, dict) or type(v := data.get("version", 1)) is not int or v != 1:
         raise CredentialStoreError(f"{label} file is invalid or unsupported version")
     return data
 
@@ -187,20 +188,40 @@ def _parse_entries[T: BaseModel](raw: dict[str, Any], cls: type[T], label: str) 
         raise CredentialStoreError(f"{label} file is invalid or corrupted") from None
 
 
-class FileCredentialStore:
-    """Hardened filesystem store for Polyweb client profiles and secret sessions."""
+def _open_lock_fd(path: Path) -> int:
+    fd: int | None = None
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | _O_NOFOLLOW | _O_NONBLOCK, 0o600)
+        _check_reg_file(os.fstat(fd), path, "credential lock")
+        os.fchmod(fd, 0o600)
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+    except BaseException as exc:
+        if fd is not None:
+            with suppress(OSError):
+                os.close(fd)
+        if isinstance(exc, OSError):
+            msg = "refusing symlink at lock" if exc.errno == errno.ELOOP else "cannot acquire lock"
+            raise CredentialStoreError(msg) from None
+        raise
 
+
+class FileCredentialStore:
     def __init__(self, config_dir: Path | None = None) -> None:
-        self.config_dir = config_dir if config_dir is not None else default_config_dir()
-        self.profiles_path = self.config_dir / "profiles.json"
-        self.credentials_path = self.config_dir / "credentials.json"
-        self.lock_path = self.config_dir / ".credentials.lock"
+        self.config_dir = d = config_dir if config_dir is not None else default_config_dir()
+        self.profiles_path, self.credentials_path = d / "profiles.json", d / "credentials.json"
+        self.lock_path = d / ".credentials.lock"
 
     def _dir(self, *, create: bool = False) -> None:
         if self.config_dir.is_symlink():
             raise CredentialStoreError(f"refusing symlink at {self.config_dir}")
         if create:
-            self.config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            try:
+                self.config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            except OSError as exc:
+                if not isinstance(exc, FileExistsError):
+                    raise CredentialStoreError("cannot create config directory") from None
         if os.name == "posix":
             _check_posix_dir(self.config_dir, create=create)
         elif self.config_dir.exists() and not self.config_dir.is_dir():
@@ -210,14 +231,13 @@ class FileCredentialStore:
         self._dir()
         if (raw := _read_json(self.profiles_path, mask=0o022, label="profiles")) is None:
             return DEFAULT_PROFILE_NAME, {}
-        if not isinstance(active := raw.get("active_profile", DEFAULT_PROFILE_NAME), str):
-            raise CredentialStoreError("profiles file is invalid or corrupted")
+        active = raw.get("active_profile", DEFAULT_PROFILE_NAME)
         profiles = _parse_entries(raw, ProfileConfig, "profiles")
         try:
-            for key, prof in profiles.items():
-                if key != prof.name:
-                    raise ValueError("mismatched profile name")
-                validate_api_base_url(prof.api_url, allow_insecure_http=prof.allow_insecure_http)
+            if not isinstance(active, str) or any(k != p.name for k, p in profiles.items()):
+                raise ValueError
+            for p in profiles.values():
+                validate_api_base_url(p.api_url, allow_insecure_http=p.allow_insecure_http)
         except ValueError:
             raise CredentialStoreError("profiles file is invalid or corrupted") from None
         return _parse_name(active), profiles
@@ -235,12 +255,12 @@ class FileCredentialStore:
 
     def _save_sessions(self, sessions: dict[str, StoredSession]) -> None:
         self._dir(create=True)
-        body: dict[str, Any] = {}
-        for k, s in sorted(sessions.items()):
-            d = s.model_dump(mode="json")
-            for f in ("access_token", "refresh_token", "api_key"):
-                d[f] = v.get_secret_value() if (v := getattr(s, f)) is not None else None
-            body[k] = d
+        sec = ("access_token", "refresh_token", "api_key")
+        body = {
+            k: s.model_dump(mode="json")
+            | {f: v.get_secret_value() if (v := getattr(s, f)) is not None else None for f in sec}
+            for k, s in sorted(sessions.items())
+        }
         _write_json_atomic(self.credentials_path, {"version": 1, "profiles": body})
 
     def list_profiles(self) -> list[ProfileConfig]:
@@ -252,8 +272,7 @@ class FileCredentialStore:
     def set_active_profile(self, name: str) -> None:
         cleaned = _parse_name(name)
         with self.refresh_lock():
-            _, profiles = self._load_profiles()
-            if cleaned not in profiles:
+            if cleaned not in (profiles := self._load_profiles()[1]):
                 raise CredentialStoreError(f"profile {cleaned!r} does not exist")
             self._save_profiles(cleaned, profiles)
 
@@ -275,15 +294,12 @@ class FileCredentialStore:
         cleaned = _parse_name(name)
         with self.refresh_lock():
             active, profiles = self._load_profiles()
-            removed_p = profiles.pop(cleaned, None) is not None
-            if removed_p:
+            if rem_p := (profiles.pop(cleaned, None) is not None):
                 fb = next(iter(sorted(profiles)), DEFAULT_PROFILE_NAME)
                 self._save_profiles(fb if active == cleaned else active, profiles)
-            sessions = self._load_sessions()
-            removed_s = sessions.pop(cleaned, None) is not None
-            if removed_s:
+            if rem_s := ((sessions := self._load_sessions()).pop(cleaned, None) is not None):
                 self._save_sessions(sessions)
-        return removed_p or removed_s
+        return rem_p or rem_s
 
     def load_session(self, name: str | None = None) -> StoredSession | None:
         target = _parse_name(name) if name is not None else self.active_profile_name()
@@ -298,8 +314,7 @@ class FileCredentialStore:
     def clear_session(self, name: str, *, clear_api_key: bool = False) -> None:
         cleaned = _parse_name(name)
         with self.refresh_lock():
-            sessions = self._load_sessions()
-            if (cur := sessions.get(cleaned)) is None:
+            if (cur := (sessions := self._load_sessions()).get(cleaned)) is None:
                 return
             if clear_api_key or cur.api_key is None:
                 sessions.pop(cleaned, None)
@@ -307,7 +322,7 @@ class FileCredentialStore:
                 sessions[cleaned] = StoredSession(api_key=cur.api_key, updated_at=datetime.now(UTC))
             self._save_sessions(sessions)
 
-    def acquire_lock(self, profile_name: str | None = None) -> tuple[Path, int | None] | None:
+    def acquire_lock(self, profile_name: str | None = None) -> LockHandle | None:
         if profile_name is not None:
             _parse_name(profile_name)
         self._dir(create=True)
@@ -318,34 +333,20 @@ class FileCredentialStore:
         if fcntl is None:
             _FALLBACK_LOCK.acquire()
             return key, None
-        try:
-            fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT | _O_NOFOLLOW, 0o600)
-        except OSError as exc:
-            err = "refusing symlink at lock" if exc.errno == errno.ELOOP else "cannot open lock"
-            raise CredentialStoreError(err) from None
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise CredentialStoreError(f"lock path is not regular: {self.lock_path}")
-            os.fchmod(fd, 0o600)
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            return key, fd
-        except BaseException:
-            with suppress(OSError):
-                os.close(fd)
-            raise
+        return key, _open_lock_fd(self.lock_path)
 
     @staticmethod
-    def release_lock(handle: tuple[Path, int | None] | None) -> None:
+    def release_lock(handle: LockHandle | None) -> None:
         if handle is None:
             return
         if (fd := handle[1]) is None:
             _FALLBACK_LOCK.release()
-        else:
-            with suppress(OSError):
-                if fcntl is not None:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-            with suppress(OSError):
-                os.close(fd)
+            return
+        with suppress(OSError):
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        with suppress(OSError):
+            os.close(fd)
 
     @staticmethod
     @contextmanager
@@ -369,21 +370,18 @@ class FileCredentialStore:
 
     @staticmethod
     def _parse_bool(explicit: bool | None, raw: str | None, default: bool) -> bool:
-        if explicit is not None:
-            return explicit
-        if not (val := (raw or "").strip().lower()):
-            return default
+        if explicit is not None or not (val := (raw or "").strip().lower()):
+            return default if explicit is None else explicit
         if val in {"1", "true", "yes", "0", "false", "no"}:
             return val in {"1", "true", "yes"}
         raise CredentialStoreError(f"invalid boolean value for {ENV_ALLOW_INSECURE_HTTP}")
 
     @staticmethod
     def _parse_uuid(val: UUID | str | None, raw: str | None, default: UUID | None) -> UUID | None:
-        v = val if val is not None else ((raw or "").strip() or default)
-        if v is None or isinstance(v, UUID):
-            return v
+        if (v := val if val is not None else ((raw or "").strip() or default)) is None:
+            return None
         try:
-            return UUID(v)
+            return v if isinstance(v, UUID) else UUID(v)
         except ValueError:
             raise CredentialStoreError("invalid project_id UUID") from None
 
@@ -398,8 +396,9 @@ class FileCredentialStore:
     ) -> ResolvedClientTarget:
         env = os.environ if environ is None else environ
         raw_p = profile_name or (env.get(ENV_PROFILE) or "").strip() or None
-        name = _parse_name(raw_p) if raw_p else self.active_profile_name()
-        saved = self.get_profile(name)
+        active, profiles = self._load_profiles()
+        name = _parse_name(raw_p) if raw_p else active
+        saved = profiles.get(name)
         over = (api_url or "").strip() or (env.get(ENV_API_URL) or "").strip()
         fb_in = bool(saved and not over and saved.allow_insecure_http)
         insec = self._parse_bool(allow_insecure_http, env.get(ENV_ALLOW_INSECURE_HTTP), fb_in)
