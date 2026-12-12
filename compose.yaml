@@ -139,7 +139,7 @@ services:
   # Opt-in local OpenAI-compatible CPU embedding server:
   #   docker compose --profile embeddings up -d
   embeddings:
-    image: michaelfeil/infinity:0.0.76
+    image: michaelf34/infinity:0.0.76-cpu
     profiles: ["embeddings"]
     restart: unless-stopped
     command: ["v2", "--model-id", "${POLYWEB_EMBEDDING_MODEL:-jinaai/jina-embeddings-v2-small-en}", "--port", "7997"]

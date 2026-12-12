@@ -1,8 +1,6 @@
-"""External Qdrant REST v1.13+ vector store implementing :class:`SemanticCacheStore`.
+"""External Qdrant REST v1.13+ pointers-only :class:`SemanticCacheStore` over pure ``httpx``.
 
-Speaks Qdrant's Universal Query REST API over pure ``httpx`` (no SDK dependency),
-stores pointers-only payloads, enforces SEC-13 URL validation without redirects,
-and uses ``has_id`` + ``entry_version`` filter deletes for TLA-06 CAS safety.
+Enforces SEC-13 URL validation without redirects and TLA-06 ``has_id``+``entry_version`` deletes.
 """
 
 from __future__ import annotations
@@ -44,9 +42,8 @@ def _validate_endpoint(
     base_url: object, collection: object, timeout_seconds: object, *, allow_private: object
 ) -> tuple[str, str, float]:
     allow_priv = _sv._require_bool(allow_private, "allow_private")
-    validated = cm.validate_cache_endpoint_url(
-        _sv._require_str(base_url, "base_url"), allow_private=allow_priv
-    )
+    url = _sv._require_str(base_url, "base_url")
+    validated = cm.validate_cache_endpoint_url(url, allow_private=allow_priv)
     if validated is None:
         raise ValueError("base_url must be a non-empty http or https URL")
     name = _sv._require_str(collection, "collection")
@@ -85,10 +82,11 @@ def _response_dict(resp: httpx.Response, *keys: str) -> dict[str, object] | None
         return None
 
 
-def _dense_size(result: Mapping[str, object] | None) -> int | None:
+def _dense_spec(result: Mapping[str, object] | None) -> tuple[int | None, object]:
     dense = _nested_dict(result, "config", "params", "vectors", "dense")
     size = dense.get("size") if dense is not None else None
-    return size if isinstance(size, int) and not isinstance(size, bool) and size >= 1 else None
+    ok = isinstance(size, int) and not isinstance(size, bool) and size >= 1
+    return (size if ok else None), (dense.get("distance") if dense is not None else None)
 
 
 def _pointer_payload(pointer: cm.SemanticPointer) -> tuple[str, dict[str, object]]:
@@ -160,29 +158,32 @@ def _build_match(payload: Mapping[str, object], score: float) -> cm.SemanticMatc
     )
 
 
-def _parse_point(point: object) -> cm.SemanticMatch | None:
+def _parse_point(point: object, allowed_scopes: frozenset[str]) -> cm.SemanticMatch | None:
     pmap = _str_dict(point)
     score = _parse_score(pmap.get("score")) if pmap is not None else None
     payload = _str_dict(pmap.get("payload")) if pmap is not None else None
-    return _build_match(payload, score) if score is not None and payload is not None else None
+    match = _build_match(payload, score) if score is not None and payload is not None else None
+    return match if match is not None and match.scope in allowed_scopes else None
 
 
 def _parse_query_matches(
-    resp: httpx.Response, *, min_score: float, limit: int
+    resp: httpx.Response, *, allowed_scopes: frozenset[str], min_score: float, limit: int
 ) -> list[cm.SemanticMatch]:
     result = _response_dict(resp, "result")
     points = result.get("points") if result is not None else None
     if not isinstance(points, list):
         _LOGGER.warning("Qdrant query returned malformed response payload")
         return []
-    matches: list[cm.SemanticMatch] = []
+    by_id: dict[str, cm.SemanticMatch] = {}
     for point in points:
-        match = _parse_point(point)
+        match = _parse_point(point, allowed_scopes)
         if match is None:
-            _LOGGER.warning("Skipping malformed Qdrant semantic point")
+            _LOGGER.warning("Skipping malformed or out-of-scope Qdrant semantic point")
         elif match.score >= min_score:
-            matches.append(match)
-    matches.sort(key=lambda item: (-item.score, item.entry_id))
+            prev = by_id.get(match.entry_id)
+            if prev is None or match.score > prev.score:
+                by_id[match.entry_id] = match
+    matches = sorted(by_id.values(), key=lambda item: (-item.score, item.entry_id))
     return matches[:limit]
 
 
@@ -192,10 +193,12 @@ def _format_collection_health(collection: str, col: httpx.Response) -> tuple[boo
     if col.status_code != 200:
         return False, f"Qdrant collection check failed (HTTP {col.status_code})"
     res = _response_dict(col, "result")
-    raw_pts = res.get("points_count") if res is not None else None
+    if res is None:
+        return False, f"Qdrant collection check returned invalid payload (collection={collection})"
+    raw_pts = res.get("points_count")
     is_count = isinstance(raw_pts, int) and not isinstance(raw_pts, bool) and raw_pts >= 0
     pts = raw_pts if is_count else 0
-    return True, f"Qdrant ready (collection={collection}, dims={_dense_size(res)}, points={pts})"
+    return True, f"Qdrant ready (collection={collection}, dims={_dense_spec(res)[0]}, points={pts})"
 
 
 def _qdrant_query_filter(
@@ -204,22 +207,18 @@ def _qdrant_query_filter(
     ctx = _sv._require_nonempty_str(context_hash, "context_hash")
     fp = _sv._require_nonempty_str(embedding_fingerprint, "embedding_fingerprint")
     now_ep = _sv._require_int(now_epoch, "now_epoch")
-    return {
-        "must": [
-            {"key": "scope", "match": {"any": list(scopes)}},
-            {"key": "context_hash", "match": {"value": ctx}},
-            {"key": "embedding_fingerprint", "match": {"value": fp}},
-            {
-                "should": [
-                    {"key": "pinned", "match": {"value": True}},
-                    {"key": "expires_at", "range": {"gt": now_ep}},
-                ]
-            },
-        ],
-        "must_not": [
-            {"key": "category", "match": {"value": cm.CacheVolatilityTier.REALTIME.value}}
-        ],
-    }
+    expiry = [
+        {"key": "pinned", "match": {"value": True}},
+        {"key": "expires_at", "range": {"gt": now_ep}},
+    ]
+    must: list[dict[str, object]] = [
+        {"key": "scope", "match": {"any": list(scopes)}},
+        {"key": "context_hash", "match": {"value": ctx}},
+        {"key": "embedding_fingerprint", "match": {"value": fp}},
+        {"should": expiry},
+    ]
+    realtime = cm.CacheVolatilityTier.REALTIME.value
+    return {"must": must, "must_not": [{"key": "category", "match": {"value": realtime}}]}
 
 
 class QdrantVectorCacheStore:
@@ -240,6 +239,7 @@ class QdrantVectorCacheStore:
         )
         self._col_path = f"/collections/{self._collection}"
         self._api_key = _validate_api_key(api_key)
+        self._timeout = httpx.Timeout(timeout)
         if client is not None:
             if not isinstance(client, httpx.AsyncClient):
                 raise TypeError("client must be an httpx.AsyncClient")
@@ -247,7 +247,7 @@ class QdrantVectorCacheStore:
         else:
             limits = httpx.Limits(max_connections=64, max_keepalive_connections=32)
             self._client = httpx.AsyncClient(
-                timeout=httpx.Timeout(timeout), follow_redirects=False, limits=limits
+                timeout=self._timeout, follow_redirects=False, limits=limits
             )
             self._owns_client = True
         self._closed = False
@@ -287,20 +287,32 @@ class QdrantVectorCacheStore:
         headers: dict[str, str] = {"Content-Type": "application/json"} if json is not None else {}
         if self._api_key is not None:
             headers["api-key"] = self._api_key
+        url = f"{self._base_url}{path}"
         return await self._client.request(
-            method, f"{self._base_url}{path}", json=json, headers=headers, follow_redirects=False
+            method, url, json=json, headers=headers, timeout=self._timeout, follow_redirects=False
         )
 
-    def _verify_collection_dims(self, resp: httpx.Response, dims: int) -> None:
+    def _verify_collection(self, resp: httpx.Response, dims: int) -> frozenset[str]:
         resp.raise_for_status()
-        existing_dims = _dense_size(_response_dict(resp, "result"))
-        if existing_dims != dims:
+        result = _response_dict(resp, "result")
+        existing_dims, existing_dist = _dense_spec(result)
+        if existing_dims != dims or existing_dist != "Cosine":
             raise ValueError(
-                f"Qdrant collection {self._collection!r} has {existing_dims!r}d vectors, "
-                f"expected {dims}d; switch collection name or recreate the collection"
+                f"Qdrant collection {self._collection!r} has {existing_dims!r}d/{existing_dist!r} "
+                f"vectors, expected {dims}d/'Cosine'; switch collection name or recreate"
             )
+        return frozenset(_nested_dict(result, "payload_schema") or ())
 
-    async def _create_collection(self, dims: int) -> None:
+    async def _ensure_payload_indexes(self, existing: frozenset[str]) -> None:
+        for name, schema in _PAYLOAD_INDEXES:
+            if name in existing:
+                continue
+            body: dict[str, object] = {"field_name": name, "field_schema": schema}
+            idx = await self._request("PUT", f"{self._col_path}/index?wait=true", json=body)
+            if idx.status_code not in (200, 202, 409):
+                idx.raise_for_status()
+
+    async def _create_collection(self, dims: int) -> frozenset[str]:
         spec: dict[str, object] = {
             "vectors": {"dense": {"size": dims, "distance": "Cosine", "on_disk": False}},
             "hnsw_config": {"m": 16, "ef_construct": 128, "full_scan_threshold": 10_000},
@@ -310,22 +322,14 @@ class QdrantVectorCacheStore:
         }
         resp = await self._request("PUT", self._col_path, json=spec)
         if resp.status_code == 409:
-            self._verify_collection_dims(await self._request("GET", self._col_path), dims)
-        elif resp.status_code not in (200, 201):
+            return self._verify_collection(await self._request("GET", self._col_path), dims)
+        if resp.status_code not in (200, 201):
             resp.raise_for_status()
-        for field_name, field_schema in _PAYLOAD_INDEXES:
-            idx = await self._request(
-                "PUT",
-                f"{self._col_path}/index?wait=true",
-                json={"field_name": field_name, "field_schema": field_schema},
-            )
-            if idx.status_code not in (200, 202, 409):
-                idx.raise_for_status()
+        return frozenset()
 
     async def _delete_by_filter(self, flt: dict[str, object]) -> bool:
-        resp = await self._request(
-            "POST", f"{self._col_path}/points/delete?wait=true", json={"filter": flt}
-        )
+        path = f"{self._col_path}/points/delete?wait=true"
+        resp = await self._request("POST", path, json={"filter": flt})
         if resp.status_code == 404:
             return False
         resp.raise_for_status()
@@ -344,15 +348,16 @@ class QdrantVectorCacheStore:
                 return
             info = await self._request("GET", self._col_path)
             if info.status_code == 404:
-                await self._create_collection(dims)
+                existing = await self._create_collection(dims)
             else:
-                self._verify_collection_dims(info, dims)
+                existing = self._verify_collection(info, dims)
+            await self._ensure_payload_indexes(existing)
             self._dimensions = dims
 
     async def upsert_pointer(
         self, pointer: cm.SemanticPointer, *, dense_vector: Sequence[float]
     ) -> bool:
-        """Upsert a pointers-only Qdrant point with ``wait=true`` durability."""
+        """Unconditionally upsert a point (``wait=true``; Qdrant v1.13 lacks ``update_filter``)."""
         self._require_open()
         point_id, payload = _pointer_payload(pointer)
         vec = list(_sv._normalize_f32(dense_vector, expected_dim=self._dimensions))
@@ -395,35 +400,34 @@ class QdrantVectorCacheStore:
             "score_threshold": threshold,
             "params": {"hnsw_ef": _HNSW_EF_QUERY},
             "with_payload": True,
+            "with_vector": False,
         }
         resp = await self._request("POST", f"{self._col_path}/points/query", json=body)
         resp.raise_for_status()
-        return _parse_query_matches(resp, min_score=threshold, limit=top_k)
+        return _parse_query_matches(
+            resp, allowed_scopes=frozenset(unique_scopes), min_score=threshold, limit=top_k
+        )
 
     async def delete_by_keys(self, exact_keys: Sequence[str]) -> int:
-        """Delete Qdrant points matching ``exact_keys`` in bounded filter chunks."""
+        """Delete points by ``exact_keys`` in chunks; returns submitted count (no v1.13 count)."""
         self._require_open()
         keys = _sv._unique_strings(exact_keys, "exact_keys")
-        if not keys:
-            return 0
         removed = 0
         for start in range(0, len(keys), _sv._DELETE_CHUNK_SIZE):
             chunk = keys[start : start + _sv._DELETE_CHUNK_SIZE]
-            if not await self._delete_by_filter(
-                {"must": [{"key": "exact_key", "match": {"any": chunk}}]}
-            ):
+            flt: dict[str, object] = {"must": [{"key": "exact_key", "match": {"any": chunk}}]}
+            if not await self._delete_by_filter(flt):
                 return removed
             removed += len(chunk)
         return removed
 
     async def delete_if_version(self, *, entry_id: str, expected_entry_version: int) -> bool:
-        """Delete ``entry_id`` only when Qdrant's stored ``entry_version`` matches (TLA-06)."""
+        """Delete if ``entry_version`` matches (TLA-06; True on 200, v1.13 omits deleted count)."""
         self._require_open()
         point_id = qdrant_point_id(entry_id)
         ver = _sv._require_int(expected_entry_version, "expected_entry_version", minimum=1)
-        return await self._delete_by_filter(
-            {"must": [{"has_id": [point_id]}, {"key": "entry_version", "match": {"value": ver}}]}
-        )
+        must = [{"has_id": [point_id]}, {"key": "entry_version", "match": {"value": ver}}]
+        return await self._delete_by_filter({"must": must})
 
     async def health_check(self) -> tuple[bool, str]:
         """Check Qdrant readiness and collection access; fail open without leaking secrets."""
@@ -439,9 +443,9 @@ class QdrantVectorCacheStore:
         return _format_collection_health(self._collection, col)
 
     async def aclose(self) -> None:
-        """Close the HTTP client only when owned by this store; idempotent."""
-        if self._owns_client and not self._closed:
-            self._closed = True
+        """Mark store closed and close the HTTP client only when owned; idempotent."""
+        was_closed, self._closed = self._closed, True
+        if self._owns_client and not was_closed:
             await self._client.aclose()
 
 
