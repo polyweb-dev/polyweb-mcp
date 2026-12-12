@@ -126,6 +126,10 @@ class CacheMetricsStore(Protocol):
     ) -> cm.CacheMetricsSnapshot: ...
 
 
+type EntryKind = Literal["exact", "document", "search", "fetch"]
+type EntryFilterKind = Literal["exact", "document", "search", "fetch", "all"]
+
+
 @runtime_checkable
 class CacheMaintenanceStore(Protocol):
     """Contract for tenant-isolated entry inspection, pin/delete, and expiry/LRU sweeping."""
@@ -134,7 +138,7 @@ class CacheMaintenanceStore(Protocol):
         self,
         *,
         scope: str | None = None,
-        kind: Literal["exact", "document", "all"] = "all",
+        kind: EntryFilterKind = "all",
         query_filter: str | None = None,
         pinned_only: bool = False,
         include_expired: bool = False,
@@ -143,11 +147,9 @@ class CacheMaintenanceStore(Protocol):
         now: datetime | None = None,
     ) -> tuple[list[cm.CacheEntrySummary], int]: ...
     async def set_entry_pinned(
-        self, *, scope: str | None, kind: Literal["exact", "document"], cache_key: str, pinned: bool
+        self, *, scope: str | None, kind: EntryKind, cache_key: str, pinned: bool
     ) -> bool: ...
-    async def delete_entry(
-        self, *, scope: str | None, kind: Literal["exact", "document"], cache_key: str
-    ) -> bool: ...
+    async def delete_entry(self, *, scope: str | None, kind: EntryKind, cache_key: str) -> bool: ...
     async def cleanup_expired_and_enforce_limits(
         self,
         *,

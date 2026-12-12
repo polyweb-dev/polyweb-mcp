@@ -105,7 +105,7 @@ def scope_predicate(scope: str | None) -> _SqlPred:
     if cleaned is None:
         return "1 = 1", ()
     parts = cleaned.split(":")
-    if "" in parts or cleaned != "".join(cleaned.split()):
+    if "" in parts or not cleaned.isprintable() or cleaned != "".join(cleaned.split()):
         return "1 = 0", ()
     if len(parts) == 3 and parts[0] == "project":
         return "project_id = ? AND account_id = ?", (parts[2], parts[1])

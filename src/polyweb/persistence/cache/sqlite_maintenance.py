@@ -8,26 +8,35 @@ from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
 from polyweb.models import cache as cm
+from polyweb.persistence.cache.protocols import EntryFilterKind, EntryKind
 from polyweb.persistence.cache.sqlite_metrics import scope_predicate
 from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 
-type EntryKind = Literal["exact", "document"]
-type EntryFilterKind = Literal["exact", "document", "all"]
+type _CanonKind = Literal["exact", "document"]
+type _ListKind = Literal["exact", "document", "all"]
 type _SqlPred = tuple[str, tuple[Any, ...]]
+type _Flags = tuple[bool, bool, int]
 type _Caps = tuple[int | None, int | None]
 
+MAX_LIKE_PATTERN_BYTES: Final[int] = 4_096
 _CHUNK_SIZE: Final[int] = 500
 _MIN_I64, _MAX_I64 = -(1 << 63), (1 << 63) - 1
 _MIN_EPOCH, _MAX_EPOCH = -62_135_596_800, 253_402_300_799
-_TABLES: Final[dict[EntryKind, str]] = {
-    "exact": "exact_search_cache",
-    "document": "document_fetch_cache",
+_EX_TBL, _DOC_TBL = "exact_search_cache", "document_fetch_cache"
+_SAFE_BYTES: Final[str] = "MAX(0, CAST(payload_bytes AS INTEGER))"
+_SAFE_HITS: Final[str] = "MAX(0, CAST(hit_count AS INTEGER))"
+_KIND_MAP: Final[dict[str, _CanonKind]] = {
+    "exact": "exact",
+    "search": "exact",
+    "document": "document",
+    "fetch": "document",
 }
+_TABLES: Final[dict[_CanonKind, str]] = {"exact": _EX_TBL, "document": _DOC_TBL}
 _EX_LIKE: Final[str] = r"(raw_query LIKE ? ESCAPE '\' OR normalized_query LIKE ? ESCAPE '\')"
 _DOC_LIKE: Final[str] = r"canonical_url LIKE ? ESCAPE '\'"
-_LIST_SPECS: Final[tuple[tuple[EntryKind, str, str, str, str], ...]] = (
-    ("exact", "search", "exact_search_cache", "raw_query", _EX_LIKE),
-    ("document", "fetch", "document_fetch_cache", "canonical_url", _DOC_LIKE),
+_LIST_SPECS: Final[tuple[tuple[_CanonKind, str, str, str, str], ...]] = (
+    ("exact", "search", _EX_TBL, "raw_query", _EX_LIKE),
+    ("document", "fetch", _DOC_TBL, "canonical_url", _DOC_LIKE),
 )
 
 
@@ -66,19 +75,32 @@ def _require_int(value: int, name: str, *, minimum: int) -> int:
     return value
 
 
-def _require_kind[KindT: str](kind: KindT, allowed: tuple[KindT, ...]) -> KindT:
+def _canonical_kind(kind: str) -> _CanonKind:
     if not isinstance(kind, str):
         raise TypeError("kind must be a string")
-    if kind not in allowed:
-        raise ValueError(f"kind must be one of {allowed}")
-    return kind
+    if (canonical := _KIND_MAP.get(kind)) is None:
+        raise ValueError(f"kind must be one of {tuple(_KIND_MAP)}")
+    return canonical
+
+
+def storage_scope_predicate(scope: str | None) -> _SqlPred:
+    """Build a partition-strict fail-closed SQL predicate for cache storage tables."""
+    where, params = scope_predicate(scope)
+    if where in ("1 = 1", "1 = 0"):
+        return where, params
+    if where == "account_id = ?":
+        return "scope = ? AND account_id = ?", (f"account:{params[0]}", params[0])
+    if where == "project_id = ? AND account_id = ?":
+        p, a = params
+        return "scope = ? AND account_id = ? AND project_id = ?", (f"project:{a}:{p}", a, p)
+    return r"project_id = ? AND scope LIKE 'project:%' ESCAPE '\'", params
 
 
 def _target_entry(
     scope: str | None, kind: EntryKind, cache_key: str
-) -> tuple[str, tuple[Any, ...], EntryKind, str, str]:
-    where, params = scope_predicate(scope)
-    entry_kind = _require_kind(kind, ("exact", "document"))
+) -> tuple[str, tuple[Any, ...], _CanonKind, str, str]:
+    where, params = storage_scope_predicate(scope)
+    entry_kind = _canonical_kind(kind)
     if not isinstance(cache_key, str):
         raise TypeError("cache_key must be a string")
     if not cache_key.strip():
@@ -91,9 +113,14 @@ def _clean_like_pattern(query_filter: str | None) -> str | None:
         return None
     if not isinstance(query_filter, str):
         raise TypeError("query_filter must be a string or None")
-    if not (cleaned := query_filter.strip()):
+    if "\x00" in query_filter:
+        raise ValueError("query_filter must not contain NUL bytes")
+    if not (cleaned := query_filter.strip().lower()):
         return None
-    return f"%{cleaned.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')}%"
+    pat = f"%{cleaned.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')}%"
+    if len(pat.encode("utf-8")) > MAX_LIKE_PATTERN_BYTES:
+        raise ValueError(f"query_filter exceeds {MAX_LIKE_PATTERN_BYTES}-byte LIKE pattern limit")
+    return pat
 
 
 def _delete_key_chunks(conn: sqlite3.Connection, table: str, col: str, keys: Sequence[str]) -> int:
@@ -112,14 +139,14 @@ def delete_exact_sidecars(conn: sqlite3.Connection, keys: Sequence[str]) -> int:
 
 
 def _build_list_queries(
-    scope_pred: _SqlPred, kind: EntryFilterKind, like_pat: str | None, flags: tuple[bool, bool, int]
+    scope_pred: _SqlPred, kind: _ListKind, like_pat: str | None, flags: _Flags
 ) -> tuple[str, str, list[Any]]:
     where, scope_params = scope_pred
     pinned_only, include_expired, now_epoch = flags
     counts, selects, all_params = [], [], []
     cols = (
         "scope, provider, category, sub_category, (pinned != 0) AS pinned, "
-        "MAX(0, hit_count) AS hit_count, MAX(0, payload_bytes) AS payload_bytes, "
+        f"{_SAFE_HITS} AS hit_count, {_SAFE_BYTES} AS payload_bytes, "
         "created_at, expires_at, last_accessed_at"
     )
     for filter_kind, summary_kind, table, label_col, like_sql in _LIST_SPECS:
@@ -142,23 +169,16 @@ def _build_list_queries(
         )
         all_params.extend(params)
     order = "ORDER BY pinned DESC, last_accessed_at DESC, created_at DESC, entry_id ASC, kind ASC"
-    cnt_q, pg_q = (
-        f"SELECT {' + '.join(counts)}",
-        f"{' UNION ALL '.join(selects)} {order} LIMIT ? OFFSET ?",
-    )
+    cnt_q = f"SELECT {' + '.join(counts)}"
+    pg_q = f"{' UNION ALL '.join(selects)} {order} LIMIT ? OFFSET ?"
     return cnt_q, pg_q, all_params
 
 
 def _row_to_summary(row: sqlite3.Row, now_utc: datetime) -> cm.CacheEntrySummary:
     ts = {c: _utc_from_epoch(row[c]) for c in ("created_at", "expires_at", "last_accessed_at")}
+    ext = {"category": _category(row["category"]), "pinned": bool(row["pinned"])}
     age = cm.compute_age_seconds(ts["created_at"], now_utc)
-    data = {
-        **dict(row),
-        **ts,
-        "category": _category(row["category"]),
-        "pinned": bool(row["pinned"]),
-    }
-    return cm.CacheEntrySummary.model_validate({**data, "age_seconds": age})
+    return cm.CacheEntrySummary.model_validate({**dict(row), **ts, **ext, "age_seconds": age})
 
 
 def _delete_expired(
@@ -166,8 +186,8 @@ def _delete_expired(
 ) -> tuple[int, int, int]:
     where, params = scope_pred
     pred, args = f"WHERE {where} AND pinned = 0 AND expires_at <= ?", (*params, now_epoch)
-    ex_q = f"DELETE FROM exact_search_cache {pred} RETURNING cache_key, MAX(0, payload_bytes)"
-    doc_q = f"DELETE FROM document_fetch_cache {pred} RETURNING MAX(0, payload_bytes)"
+    ex_q = f"DELETE FROM {_EX_TBL} {pred} RETURNING cache_key, {_SAFE_BYTES}"
+    doc_q = f"DELETE FROM {_DOC_TBL} {pred} RETURNING {_SAFE_BYTES}"
     ex_rows, doc_rows = conn.execute(ex_q, args).fetchall(), conn.execute(doc_q, args).fetchall()
     ex_keys = [str(r[0]) for r in ex_rows]
     freed = sum(int(r[1]) for r in ex_rows) + sum(int(r[0]) for r in doc_rows)
@@ -179,18 +199,16 @@ def _evict_to_limits(
 ) -> tuple[int, int, int, int, int]:
     cap_e, cap_b = caps
 
-    def _over(entries: int, total_bytes: int) -> bool:
-        return (cap_e is not None and entries > cap_e) or (
-            cap_b is not None and total_bytes > cap_b
-        )
+    def _over(e: int, b: int) -> bool:
+        return (cap_e is not None and e > cap_e) or (cap_b is not None and b > cap_b)
 
     if not _over(rem_e, rem_b):
         return 0, 0, 0, rem_e, rem_b
     where, params = scope_pred
-    cols = "cache_key, MAX(0, payload_bytes) AS payload_bytes, last_accessed_at, created_at"
+    cols = f"cache_key, {_SAFE_BYTES} AS payload_bytes, last_accessed_at, created_at"
     victim_sql = (
-        f"SELECT 'exact' AS kind, {cols} FROM exact_search_cache WHERE {where} AND pinned = 0 "
-        f"UNION ALL SELECT 'document' AS kind, {cols} FROM document_fetch_cache "
+        f"SELECT 'exact' AS kind, {cols} FROM {_EX_TBL} WHERE {where} AND pinned = 0 "
+        f"UNION ALL SELECT 'document' AS kind, {cols} FROM {_DOC_TBL} "
         f"WHERE {where} AND pinned = 0 "
         "ORDER BY last_accessed_at ASC, created_at ASC, cache_key ASC, kind ASC"
     )
@@ -201,9 +219,9 @@ def _evict_to_limits(
         key, pbytes = str(row["cache_key"]), int(row["payload_bytes"])
         (evict_exact if row["kind"] == "exact" else evict_docs).append(key)
         rem_e, rem_b, freed = rem_e - 1, rem_b - pbytes, freed + pbytes
-    _delete_key_chunks(conn, "exact_search_cache", "cache_key", evict_exact)
+    _delete_key_chunks(conn, _EX_TBL, "cache_key", evict_exact)
     vecs = delete_exact_sidecars(conn, evict_exact)
-    _delete_key_chunks(conn, "document_fetch_cache", "cache_key", evict_docs)
+    _delete_key_chunks(conn, _DOC_TBL, "cache_key", evict_docs)
     return len(evict_exact) + len(evict_docs), vecs, freed, rem_e, rem_b
 
 
@@ -226,8 +244,8 @@ class SQLiteCacheMaintenance:
         now: datetime | None = None,
     ) -> tuple[list[cm.CacheEntrySummary], int]:
         """List cached entries and total count in one lock-free WAL read snapshot."""
-        now_utc, scope_pred = _to_utc(now), scope_predicate(scope)
-        clean_kind = _require_kind(kind, ("exact", "document", "all"))
+        now_utc, scope_pred = _to_utc(now), storage_scope_predicate(scope)
+        clean_kind: _ListKind = "all" if kind == "all" else _canonical_kind(kind)
         like_pat = _clean_like_pattern(query_filter)
         pin_only = _require_bool(pinned_only, "pinned_only")
         inc_exp = _require_bool(include_expired, "include_expired")
@@ -255,11 +273,12 @@ class SQLiteCacheMaintenance:
             return False
 
         def _write(conn: sqlite3.Connection) -> bool:
-            sql = f"UPDATE {table} SET pinned = ? WHERE cache_key = ? AND {where}"
-            updated = conn.execute(sql, (flag, key, *params)).rowcount > 0
-            if updated and entry_kind == "exact":
-                conn.execute("UPDATE semantic_vectors SET pinned=? WHERE exact_key=?", (flag, key))
-            return updated
+            sql = f"UPDATE {table} SET pinned = ? WHERE cache_key = ? AND {where} RETURNING scope"
+            row = conn.execute(sql, (flag, key, *params)).fetchone()
+            if row is not None and entry_kind == "exact":
+                vec_sql = "UPDATE semantic_vectors SET pinned = ? WHERE exact_key = ? AND scope = ?"
+                conn.execute(vec_sql, (flag, key, str(row[0])))
+            return row is not None
 
         return await self._executor.write_tx(_write)
 
@@ -288,7 +307,8 @@ class SQLiteCacheMaintenance:
         now: datetime | None = None,
     ) -> cm.CacheCleanupResult:
         """Sweep expired unpinned rows, prune aged events, and enforce LRU/byte caps."""
-        now_utc, scope_pred = _to_utc(now), scope_predicate(scope)
+        now_utc = _to_utc(now)
+        store_pred, ev_pred = storage_scope_predicate(scope), scope_predicate(scope)
         now_ep = int(now_utc.timestamp())
         cap_e = None if max_entries is None else _require_int(max_entries, "max_entries", minimum=0)
         cap_b = None if max_bytes is None else _require_int(max_bytes, "max_bytes", minimum=0)
@@ -297,25 +317,24 @@ class SQLiteCacheMaintenance:
             days = _require_int(event_retention_days, "event_retention_days", minimum=1)
             if (ev_cutoff := now_ep - days * 86_400) < _MIN_I64:
                 raise ValueError("event_retention_days exceeds 64-bit SQLite timestamp range")
-        where, params = scope_pred
+        where, params = store_pred
         if where == "1 = 0":
             return cm.CacheCleanupResult(ran_at=now_utc)
-        b_expr = "COALESCE(SUM(MAX(0, payload_bytes)), 0)"
+        b = f"COALESCE(SUM({_SAFE_BYTES}), 0)"
         totals_sql = (
-            f"SELECT (SELECT COUNT(*) FROM exact_search_cache WHERE {where}) "
-            f"+ (SELECT COUNT(*) FROM document_fetch_cache WHERE {where}), "
-            f"(SELECT {b_expr} FROM exact_search_cache WHERE {where}) "
-            f"+ (SELECT {b_expr} FROM document_fetch_cache WHERE {where})"
+            f"SELECT (SELECT COUNT(*) FROM {_EX_TBL} WHERE {where})+"
+            f"(SELECT COUNT(*) FROM {_DOC_TBL} WHERE {where}), "
+            f"(SELECT {b} FROM {_EX_TBL} WHERE {where})+(SELECT {b} FROM {_DOC_TBL} WHERE {where})"
         )
 
         def _write(conn: sqlite3.Connection) -> cm.CacheCleanupResult:
-            expired, exp_vecs, freed = _delete_expired(conn, scope_pred, now_ep)
+            expired, exp_vecs, freed = _delete_expired(conn, store_pred, now_ep)
             if ev_cutoff is not None:
-                ev_sql = f"DELETE FROM cache_events WHERE {where} AND observed_at < ?"
-                conn.execute(ev_sql, (*params, ev_cutoff))
+                ev_sql = f"DELETE FROM cache_events WHERE {ev_pred[0]} AND observed_at < ?"
+                conn.execute(ev_sql, (*ev_pred[1], ev_cutoff))
             totals = conn.execute(totals_sql, params * 4).fetchone()
             evicted, ev_vecs, ev_freed, rem_e, rem_b = _evict_to_limits(
-                conn, scope_pred, int(totals[0]), int(totals[1]), (cap_e, cap_b)
+                conn, store_pred, int(totals[0]), int(totals[1]), (cap_e, cap_b)
             )
             return cm.CacheCleanupResult(
                 expired_removed=expired,
@@ -330,4 +349,11 @@ class SQLiteCacheMaintenance:
         return await self._executor.write_tx(_write)
 
 
-__all__ = ["EntryFilterKind", "EntryKind", "SQLiteCacheMaintenance", "delete_exact_sidecars"]
+__all__ = [
+    "MAX_LIKE_PATTERN_BYTES",
+    "EntryFilterKind",
+    "EntryKind",
+    "SQLiteCacheMaintenance",
+    "delete_exact_sidecars",
+    "storage_scope_predicate",
+]

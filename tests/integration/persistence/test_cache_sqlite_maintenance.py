@@ -76,11 +76,13 @@ def _cnt(db_path: Path, table: str, where: str = "") -> int:
     return int(_sql(db_path, q)[0])
 
 
-def _vec(db_path: Path, key: str, scope: str, *, pinned: int = 0) -> None:
+def _vec(
+    db_path: Path, key: str, scope: str, *, pinned: int = 0, entry_id: str | None = None
+) -> None:
     ep = int(BASE_NOW.timestamp())
     mid = ("ctx-1", "fp-1", "q", "q", "semi_static", pinned, 1, ep - 60, ep + 600, 2, b"\x00" * 8)
     q = f"INSERT INTO semantic_vectors VALUES ({','.join('?' * 14)})"
-    _sql(db_path, q, (f"v-{key}", key, scope, *mid))
+    _sql(db_path, q, (entry_id or f"v-{key}", key, scope, *mid))
 
 
 async def test_list_entries_filters_escaping_pagination_corrupt_and_lock_free(
@@ -93,7 +95,7 @@ async def test_list_entries_filters_escaping_pagination_corrupt_and_lock_free(
         assert isinstance(store.maintenance, pc.SQLiteCacheMaintenance)
         for e in (
             t.entry("exact", "k-pin", "100% legit_query\\path", pinned=True, accessed=t1),
-            t.entry("exact", "k-b", "100abc legitXquery/path", created=t1, accessed=t2),
+            t.entry("exact", "k-b", "100abc Hello Café World", created=t1, accessed=t2),
             t.entry("exact", "k-a", "corrupt metrics", created=t1, accessed=t2),
             t.entry("exact", "k-exp", "expired row", ttl=10, accessed=t2),
         ):
@@ -101,8 +103,10 @@ async def test_list_entries_filters_escaping_pagination_corrupt_and_lock_free(
         d1 = t.entry("doc", "d-esc", "https://example.com/50%_off\\deal", created=t2, accessed=t2)
         await store.put_document(d1)
         await store.put_document(t.entry("doc", "d-plain", "https://example.com/50abc/deal"))
-        upd = "UPDATE exact_search_cache SET payload_bytes=-40, hit_count=-7, category='bogus'"
-        _sql(db_path, f"{upd} WHERE cache_key='k-a'")
+        u1 = "UPDATE exact_search_cache SET payload_bytes=-40, hit_count=-7, category='bogus'"
+        u2 = "UPDATE document_fetch_cache SET payload_bytes='corrupt', hit_count='bad'"
+        _sql(db_path, f"{u1} WHERE cache_key='k-a'")
+        _sql(db_path, f"{u2} WHERE cache_key='d-plain'")
         ls = store.list_entries
         with closing(sqlite3.connect(db_path, isolation_level=None)) as ext:
             ext.execute("BEGIN IMMEDIATE")
@@ -115,14 +119,18 @@ async def test_list_entries_filters_escaping_pagination_corrupt_and_lock_free(
         assert total == 5 and wall_total <= 5 and isinstance(wall_items, list)
         exp = [("k-pin", "search"), ("d-esc", "fetch"), ("k-a", "search"), ("k-b", "search")]
         assert [(i.entry_id, i.kind) for i in items] == [*exp, ("d-plain", "fetch")]
-        bad_row = next(i for i in items if i.entry_id == "k-a")
-        assert (bad_row.payload_bytes, bad_row.hit_count) == (0, 0)
-        assert bad_row.category is VT.SEMI_STATIC
+        by_id = {i.entry_id: i for i in items}
+        assert (by_id["k-a"].payload_bytes, by_id["k-a"].hit_count) == (0, 0)
+        assert by_id["k-a"].category is VT.SEMI_STATIC
+        assert (by_id["d-plain"].payload_bytes, by_id["d-plain"].hit_count) == (0, 0)
         cases: list[tuple[dict[str, Any], list[str], int]] = [
             ({"kind": "exact"}, ["k-pin", "k-a", "k-b"], 3),
+            ({"kind": "search"}, ["k-pin", "k-a", "k-b"], 3),
             ({"kind": "document"}, ["d-esc", "d-plain"], 2),
+            ({"kind": "fetch"}, ["d-esc", "d-plain"], 2),
             ({"pinned_only": True}, ["k-pin"], 1),
             *([({"query_filter": qf}, ["k-pin"], 1) for qf in ("100%", "legit_query", "\\path")]),
+            ({"query_filter": "CAFÉ"}, ["k-b"], 1),
             ({"query_filter": "50%_off\\"}, ["d-esc"], 1),
             ({"limit": 2, "offset": 2}, ["k-a", "k-b"], 5),
             ({"limit": 2, "offset": 99}, [], 5),
@@ -142,31 +150,56 @@ async def test_sec01_cross_scope_isolation_and_fail_closed_mutations(tmp_path: P
         for e in (
             t_a1.entry("exact", "k-a1"),
             t_a1.entry("exact", "k-a1-del"),
+            t_a1.entry("exact", "k-a1-sh", scope=acct_a),
             t_a2.entry("exact", "k-a2"),
+            t_a2.entry("exact", "k-a2-sh", scope=acct_a),
             t_b.entry("exact", "k-b", ttl=10),
             t_b.entry("exact", "k-bad", scope="custom:unknown"),
         ):
             await store.put_exact(e)
         await store.put_document(t_a1.entry("doc", "d-a1"))
-        for k, sc in (("k-a1", t_a1.scope), ("k-a1-del", t_a1.scope), ("k-a2", t_a2.scope)):
+        await store.put_document(t_a1.entry("doc", "d-a1-sh", scope=acct_a))
+        for k, sc in (
+            ("k-a1", t_a1.scope),
+            ("k-a1-del", t_a1.scope),
+            ("k-a1-sh", acct_a),
+            ("k-a2", t_a2.scope),
+        ):
             _vec(db_path, k, sc)
+        _vec(db_path, "k-a1", t_b.scope, entry_id="v-k-a1-orphan")
         await store.record_events_batch([t_a1.ev(40), t_a2.ev(40), t_b.ev(40)])
-        for bad in (f"project:{t_b.acct}:{t_a1.proj}", "custom:unknown", "project:a b:c"):
+        null_sc = (f"project:{t_a1.acct}:{t_a1.proj}\x00", f"account:{t_a1.acct}\x00")
+        for bad in (f"project:{t_b.acct}:{t_a1.proj}", *null_sc, "custom:unknown", "project:a b:c"):
+            assert pc.scope_predicate(bad) == ("1 = 0", ()) or bad.startswith(f"project:{t_b.acct}")
             assert await ls(scope=bad, now=BASE_NOW) == ([], 0)
             assert not await pin(scope=bad, kind="exact", cache_key="k-a1", pinned=True)
             assert not await rm(scope=bad, kind="exact", cache_key="k-a1")
             res = await sweep(scope=bad, max_entries=0, now=BASE_NOW)
             assert (res.expired_removed, res.evicted_removed, res.remaining_entries) == (0, 0, 0)
-        assert (await ls(scope=acct_a, now=BASE_NOW))[1] == 4
-        assert (await ls(scope=f"  {t_b.scope}  ", now=BASE_NOW))[1] == 1
-        assert not await pin(scope=t_b.scope, kind="exact", cache_key="k-a1", pinned=True)
-        assert not await rm(scope=t_b.scope, kind="document", cache_key="d-a1")
-        assert await pin(scope=t_a1.scope, kind="exact", cache_key="k-a1", pinned=True)
-        assert _sql(db_path, "SELECT pinned FROM semantic_vectors WHERE exact_key='k-a1'") == (1,)
-        assert await pin(scope=None, kind="document", cache_key="d-a1", pinned=True)
-        assert await rm(scope=t_a1.scope, kind="document", cache_key="d-a1")
+        counts = [(t_a1.scope, 3), (t_a2.scope, 1), (acct_a, 3), (f"  {t_b.scope}  ", 0)]
+        for sc, exp_cnt in counts:
+            assert (await ls(scope=sc, now=BASE_NOW))[1] == exp_cnt
+        assert (await ls(scope=f"  {t_b.scope}  ", include_expired=True, now=BASE_NOW))[1] == 1
+        denied = [
+            (t_a1.scope, "exact", "k-a1-sh"),
+            (t_a1.scope, "document", "d-a1-sh"),
+            (t_a2.scope, "exact", "k-a2-sh"),
+            (t_b.scope, "exact", "k-a1"),
+            (t_b.scope, "document", "d-a1"),
+        ]
+        for sc, kd, ck in denied:
+            assert not await pin(scope=sc, kind=kd, cache_key=ck, pinned=True)
+            assert not await rm(scope=sc, kind=kd, cache_key=ck)
+        assert await pin(scope=t_a1.scope, kind="search", cache_key="k-a1", pinned=True)
+        vq = "SELECT pinned FROM semantic_vectors WHERE entry_id=?"
+        assert (_sql(db_path, vq, ("v-k-a1",)), _sql(db_path, vq, ("v-k-a1-orphan",))) == (
+            (1,),
+            (0,),
+        )
+        assert await pin(scope=None, kind="fetch", cache_key="d-a1", pinned=True)
+        assert await rm(scope=t_a1.scope, kind="fetch", cache_key="d-a1")
         assert not await rm(scope=t_a1.scope, kind="document", cache_key="d-a1")
-        assert await rm(scope=t_a1.scope, kind="exact", cache_key="k-a1-del")
+        assert await rm(scope=t_a1.scope, kind="search", cache_key="k-a1-del")
         assert not await rm(scope=t_a1.scope, kind="exact", cache_key="k-a1-del")
         cols = [("exact_search_cache", "cache_key"), ("exact_search_fts", "cache_key")]
         for tbl, col in (*cols, ("semantic_vectors", "exact_key")):
@@ -174,8 +207,15 @@ async def test_sec01_cross_scope_isolation_and_fail_closed_mutations(tmp_path: P
             assert _cnt(db_path, tbl, f"{col}='k-a2'") == 1
         assert await pin(scope=t_a1.scope, kind="exact", cache_key="k-a1", pinned=False)
         sw = await sweep(scope=t_a1.scope, max_entries=0, event_retention_days=7, now=BASE_NOW)
-        assert (sw.evicted_removed, sw.vector_removed, sw.remaining_entries) == (1, 1, 0)
-        assert (_cnt(db_path, "exact_search_cache"), _cnt(db_path, "cache_events")) == (3, 2)
+        assert (sw.evicted_removed, sw.vector_removed, sw.remaining_entries) == (1, 2, 0)
+        assert _cnt(db_path, "exact_search_cache", "cache_key='k-a1-sh'") == 1
+        assert _cnt(db_path, "document_fetch_cache", "cache_key='d-a1-sh'") == 1
+        assert await pin(scope=acct_a, kind="search", cache_key="k-a1-sh", pinned=True)
+        assert _sql(db_path, vq, ("v-k-a1-sh",)) == (1,)
+        assert await rm(scope=acct_a, kind="fetch", cache_key="d-a1-sh")
+        sw_acct = await sweep(scope=acct_a, max_entries=0, event_retention_days=7, now=BASE_NOW)
+        assert (sw_acct.evicted_removed, sw_acct.remaining_entries) == (1, 1)
+        assert (_cnt(db_path, "exact_search_cache"), _cnt(db_path, "cache_events")) == (4, 1)
 
 
 async def test_sweeper_expiry_pinned_survival_lru_byte_caps_and_events(tmp_path: Path) -> None:
@@ -195,6 +235,8 @@ async def test_sweeper_expiry_pinned_survival_lru_byte_caps_and_events(tmp_path:
         await store.put_document(t.entry("doc", "d-exp", ttl=10))
         await store.put_document(t.entry("doc", "d-exp-pin", ttl=10, pinned=True))
         await store.put_document(d_lru)
+        for tbl, ck in (("document_fetch_cache", "d-exp"), ("exact_search_cache", "k-lru-3")):
+            _sql(db_path, f"UPDATE {tbl} SET payload_bytes='corrupt' WHERE cache_key=?", (ck,))
         _vec(db_path, "k-exp", t.scope)
         _vec(db_path, "k-lru-1", t.scope)
         await store.record_events_batch([t.ev(31), t.ev(30), t.ev(1)])
@@ -248,9 +290,11 @@ _DEL: dict[str, Any] = {"scope": None, "kind": "exact", "cache_key": "k"}
 _LT1: dict[str, Any] = {"limit": True, "offset": False, "pinned_only": 1, "include_expired": "no"}
 _LT2: dict[str, Any] = {"kind": 123, "query_filter": 99, "scope": 1, "now": "x"}
 _LS_T = [{"limit": "5"}, *({k: v} for k, v in (*_LT1.items(), *_LT2.items()))]
+_BAD_QF = ("\x00NEVER", "hi\x00x", "%" * 2_048, "a" * 4_095, "日" * 1_366, "🚀" * 1_024)
 _LS_V = [
     *({"limit": v} for v in (0, -1, _OVER)),
     *({"offset": v} for v in (-1, _OVER)),
+    *({"query_filter": qf} for qf in _BAD_QF),
     *({k: v} for k, v in (("kind", "bogus"), ("scope", ""), ("scope", " "), ("now", _NAIVE))),
 ]
 _SWP_T = [{"max_entries": True}, {"max_bytes": False}, {"event_retention_days": True}, {"now": 123}]
@@ -268,7 +312,7 @@ _DEL_V = [{**_DEL, "kind": "all"}, {**_DEL, "cache_key": ""}]
     ("method", "calls", "exc", "pat"),
     [
         ("list_entries", _LS_T, TypeError, "integer|bool|string|datetime"),
-        ("list_entries", _LS_V, ValueError, "between|kind|non-empty|aware"),
+        ("list_entries", _LS_V, ValueError, "between|kind|non-empty|aware|NUL|limit"),
         ("set_entry_pinned", _PIN_T, TypeError, "bool|string"),
         ("set_entry_pinned", _PIN_V, ValueError, "kind|non-empty"),
         ("delete_entry", _DEL_V, ValueError, "kind|non-empty"),

@@ -10,7 +10,7 @@ from .protocols import (
     ExactPutResult,
     SemanticCacheStore,
 )
-from .sqlite_maintenance import SQLiteCacheMaintenance
+from .sqlite_maintenance import SQLiteCacheMaintenance, storage_scope_predicate
 from .sqlite_metrics import SQLiteCacheMetrics, scope_predicate
 from .sqlite_store import SQLiteCacheStore
 
@@ -27,4 +27,5 @@ __all__ = [
     "ensure_cache_database",
     "open_sqlite_cache_store",
     "scope_predicate",
+    "storage_scope_predicate",
 ]
