@@ -19,13 +19,16 @@ from polyweb.services.api_client import PolywebClientError, redact_secrets
 
 OutputFormat = Literal["json", "compact", "text"]
 DEFAULT_BLOCKED_SECRET_FLAGS: Final[frozenset[str]] = frozenset(
-    {"-p", "--pass", "--passwd", "--password", "--secret", "--token", "--api-key"}
+    {"-p", "--pass", "--passwd", "--password", "--passphrase", "--secret", "--secret-key"}
+    | {"--token", "--access-token", "--refresh-token", "--admin-token", "--auth-token"}
+    | {"--bearer-token", "--api-key"}
 )
 _SECRET_FLAG_MSG: Final[str] = (
     "do not pass secrets on the command line; "
     "use --password-stdin / --api-key-stdin, env var, or interactive prompt"
 )
 _FORMATS: Final[dict[str, OutputFormat]] = {"json": "json", "compact": "compact", "text": "text"}
+_IO_ERRS = (OSError, UnicodeDecodeError, ValueError, KeyboardInterrupt)
 _ANY_ADAPTER: Final[TypeAdapter[Any]] = TypeAdapter(Any)
 
 
@@ -45,7 +48,7 @@ class CliUsageError(RuntimeError):
         self.payload = ClientErrorPayload(code=code, detail=cleaned)
 
 
-def exit_code_for_error(error: PolywebClientError) -> int:
+def exit_code_for_error(error: PolywebClientError | CliUsageError) -> int:
     c = error.payload.code
     if c in {_E.VALIDATION_ERROR, _E.CONFIRMATION_REQUIRED}:
         return ExitCode.USAGE
@@ -59,6 +62,10 @@ def exit_code_for_error(error: PolywebClientError) -> int:
 
 
 class SecretSafeParser(argparse.ArgumentParser):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
     def error(self, message: str) -> Never:
         del message
         raise CliUsageError("invalid command arguments")
@@ -67,29 +74,51 @@ class SecretSafeParser(argparse.ArgumentParser):
 def reject_secret_flags(
     argv: Sequence[str], blocked_flags: Collection[str] = DEFAULT_BLOCKED_SECRET_FLAGS
 ) -> None:
-    norm = {f.strip().lower() for f in blocked_flags}
-    shorts = tuple(f for f in norm if len(f) == 2 and f[0] == "-" and f[1] != "-")
+    norm = {f.strip().lower().replace("_", "-") for f in blocked_flags}
+    shorts = {f[1] for f in norm if len(f) == 2 and f[0] == "-" and f[1] != "-"}
     for raw in argv[: argv.index("--")] if "--" in argv else argv:
-        name = raw.split("=", 1)[0].strip().lower()
-        if name in norm or (not name.startswith("--") and name.startswith(shorts)):
+        head = raw.split("=", 1)[0].strip().lower()
+        is_short = head.startswith("-") and not head.startswith("--")
+        if head.replace("_", "-") in norm or (is_short and any(c in shorts for c in head[1:])):
             raise CliUsageError(_SECRET_FLAG_MSG)
 
 
+def _stdin_is_tty() -> bool:
+    try:
+        return sys.stdin is not None and bool(sys.stdin.isatty())
+    except (OSError, ValueError):
+        return False
+
+
+def _read_stdin(msg: str) -> str:
+    try:
+        if sys.stdin is None:
+            raise OSError("stdin unavailable")
+        return str(sys.stdin.read())
+    except _IO_ERRS as exc:
+        raise CliUsageError(msg) from exc
+
+
 def read_secret_input(
-    *, label: str, from_stdin: bool, env_var: str | None = None, allow_prompt: bool = True
+    *,
+    label: str,
+    from_stdin: bool,
+    env_var: str | None = None,
+    allow_prompt: bool = True,
+    strip_whitespace: bool = True,
 ) -> str:
     if from_stdin:
-        val = str(sys.stdin.read()).strip()
+        raw = _read_stdin(f"cannot read {label} from stdin")
     elif env_var is not None and env_var in os.environ:
-        val = os.environ[env_var].strip()
-    elif allow_prompt and sys.stdin.isatty():
+        raw = os.environ[env_var]
+    elif allow_prompt and _stdin_is_tty():
         try:
-            val = getpass.getpass(f"{label}: ").strip()
-        except (EOFError, KeyboardInterrupt) as exc:
+            raw = getpass.getpass(f"{label}: ")
+        except (EOFError, *_IO_ERRS) as exc:
             raise CliUsageError(f"{label} entry cancelled") from exc
     else:
         raise CliUsageError(f"{label} requires a terminal, stdin flag, or environment variable")
-    if not val:
+    if not (val := raw.strip() if strip_whitespace else raw.rstrip("\r\n")):
         raise CliUsageError(f"{label} must not be empty")
     return val
 
@@ -97,14 +126,13 @@ def read_secret_input(
 def require_confirmation(prompt: str, *, yes: bool) -> None:
     if yes:
         return
-    if not sys.stdin.isatty():
-        raise CliUsageError(
-            f"{prompt} requires --yes in non-interactive mode", code=_E.CONFIRMATION_REQUIRED
-        )
+    if not _stdin_is_tty():
+        msg = f"{prompt} requires --yes in non-interactive mode"
+        raise CliUsageError(msg, code=_E.CONFIRMATION_REQUIRED)
     print(f"{prompt} [y/N]: ", end="", file=sys.stderr, flush=True)
     try:
         ans = sys.stdin.readline().strip().lower()
-    except KeyboardInterrupt as exc:
+    except _IO_ERRS as exc:
         raise CliUsageError("aborted") from exc
     if ans not in {"y", "yes"}:
         raise CliUsageError("aborted")
@@ -114,12 +142,14 @@ def parse_json_arg(raw: str, *, flag: str) -> dict[str, Any]:
     if not (s := raw.strip()):
         raise CliUsageError(f"{flag} must not be empty")
     try:
-        src = Path(s[1:].strip()).read_text("utf-8") if s.startswith("@") and s != "@-" else s
-        parsed = json.loads(str(sys.stdin.read()) if s == "@-" else src)
-    except OSError as exc:
-        raise CliUsageError(f"cannot read {flag} file") from exc
+        src = _read_stdin(f"cannot read {flag} input") if s == "@-" else s
+        if s.startswith("@") and s != "@-":
+            src = Path(s[1:].strip()).read_text("utf-8")
+        parsed = json.loads(src)
     except json.JSONDecodeError as exc:
         raise CliUsageError(f"{flag} must be valid JSON") from exc
+    except _IO_ERRS as exc:
+        raise CliUsageError(f"cannot read {flag} input") from exc
     if not isinstance(parsed, dict):
         raise CliUsageError(f"{flag} must be a JSON object")
     return parsed
@@ -160,7 +190,7 @@ def emit_error(error: PolywebClientError | CliUsageError, *, output_format: str)
         pairs = (("provider", p.provider), ("retry_after", ra), ("trace_id", p.trace_id))
         tail = "".join(f" {k}={v}" for k, v in pairs if v)
         print(f"error [{p.code.value}]: {p.detail}{tail}", file=sys.stderr)
-    return ExitCode.USAGE if isinstance(error, CliUsageError) else exit_code_for_error(error)
+    return exit_code_for_error(error)
 
 
 def _pos[T: (int, float)](raw: str, cast: Callable[[str], T]) -> T:
@@ -180,10 +210,10 @@ def positive_int(raw: str) -> int:
 def add_common_client_flags(p: argparse.ArgumentParser, *, suppress_defaults: bool = False) -> None:
     sup = argparse.SUPPRESS
     dn: Any = sup if suppress_defaults else None
+    dt: Any = sup if suppress_defaults else 30.0
     for flag in ("--api-url", "--profile"):
         p.add_argument(flag, default=dn)
     p.add_argument("--allow-insecure-http", action="store_true", default=dn)
     p.add_argument("--output", choices=("text", "json", "compact"), default=dn)
     p.add_argument("--json", dest="output", action="store_const", const="json", default=sup)
-    dt: Any = sup if suppress_defaults else 30.0
     p.add_argument("--timeout", type=lambda s: _pos(s, float), default=dt)

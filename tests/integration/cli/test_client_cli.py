@@ -48,7 +48,7 @@ async def test_cli_end_to_end_health_search_fetch_and_errors(
             assert rc == 0 and json.loads(out) == {"status": "ok"}
             rc, out, _ = await go("health --ready --json", tx)
             assert rc == 0 and json.loads(out)["status"] == "ready"
-            rc, out, err = await go("search asyncio --json", tx)
+            rc, out, err = await go("search asyncio --deadline-ms 5000 --json", tx)
             sd = json.loads(out)
             assert rc == 0 and sd["provider"] == "fake" and sd["results"][0]["title"] == "Example"
             assert pkey.raw not in out + err

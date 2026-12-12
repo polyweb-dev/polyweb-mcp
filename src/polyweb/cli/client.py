@@ -2,7 +2,10 @@
 
 import argparse
 import asyncio
+import os
+import re
 import sys
+import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -24,6 +27,7 @@ type _Tx = httpx.AsyncBaseTransport | None
 _ROUTING = ("auto", "prefer", "require", "fanout")
 _S_FIELDS = ("query", "limit", "mode", "language", "country_code", "extra_bundles", "fanout")
 _F_FIELDS = ("url", "max_chars", "pdf_pages", "json_extract", "enhanced", "zero_data_retention")
+_PROFILE_RE = re.compile(mclient.PROFILE_NAME_PATTERN.removesuffix("$") + r"\Z")
 
 
 def _add_exec_flags(p: argparse.ArgumentParser) -> None:
@@ -32,7 +36,8 @@ def _add_exec_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--cache-mode", choices=("auto", "live", "cached"), default="auto")
     p.add_argument("--provider", action="append", default=None)
     p.add_argument("--no-fallback", action="store_true")
-    p.add_argument("--deadline-ms", type=_io.positive_int, default=None)
+    h = "Relative request deadline (ms from now)"
+    p.add_argument("--deadline-ms", type=_io.positive_int, default=None, help=h)
     for f in ("--binding-id", "--provider-options", "--project"):
         p.add_argument(f, default=None)
 
@@ -61,7 +66,9 @@ def _build_parser() -> _io.SecretSafeParser:
     ph = sub.add_parser("health", help="Check Polyweb API health")
     _io.add_common_client_flags(ph, suppress_defaults=True)
     ph.add_argument("--ready", action="store_true")
-    csub = sub.add_parser("config").add_subparsers(dest="config_command", required=True)
+    pc = sub.add_parser("config")
+    _io.add_common_client_flags(pc, suppress_defaults=True)
+    csub = pc.add_subparsers(dest="config_command", required=True)
     for name in ("set", "set-api-key", "clear-api-key", "show", "profiles", "use"):
         cp = csub.add_parser(name)
         _io.add_common_client_flags(cp, suppress_defaults=True)
@@ -80,16 +87,27 @@ def _emit(fmt: _Fmt, data: Any, render_text: Callable[[], None]) -> int:
     return _io.ExitCode.OK
 
 
+def _target_profile_name(ns: _Ns, store: _Store) -> str:
+    env_p = (os.environ.get(creds.ENV_PROFILE) or "").strip()
+    name = str(ns.profile) if ns.profile is not None else (env_p or store.active_profile_name())
+    if not _PROFILE_RE.match(name):
+        raise _io.CliUsageError("invalid profile name")
+    return name
+
+
+def _validate_api_key(raw: str) -> SecretStr:
+    prefix = creds.PROJECT_API_KEY_PREFIX
+    bad_ch = any(c.isspace() or ord(c) < 33 or ord(c) == 127 for c in raw)
+    if not (raw.startswith(prefix) and len(raw) > len(prefix) and raw.isascii() and not bad_ch):
+        raise _io.CliUsageError("API key must be a valid ASCII 'fs_live_*' token")
+    return SecretStr(raw)
+
+
 def _build_req[M: BaseModel](
     ns: _Ns, pid: UUID | None, cls: type[M], fields: Sequence[str], **extra: Any
 ) -> M:
-    ps, fb = tuple(ns.provider or ()), not ns.no_fallback
-    rd = {
-        "mode": ns.routing_mode,
-        "providers": ps,
-        "allow_fallback": fb,
-        "binding_id": ns.binding_id,
-    }
+    ps, fb, bid = tuple(ns.provider or ()), not ns.no_fallback, ns.binding_id
+    rd = {"mode": ns.routing_mode, "providers": ps, "allow_fallback": fb, "binding_id": bid}
     rp = mc.RoutingPreference.model_validate(rd)
     body: dict[str, Any] = {"project_id": pid, "routing": rp, "cache_mode": ns.cache_mode, **extra}
     for key in fields:
@@ -125,6 +143,8 @@ async def _cmd_api(ns: _Ns, store: _Store, fmt: _Fmt, transport: _Tx) -> int:
     )
     if t.api_url is None:
         raise _io.CliUsageError("no API URL configured; pass --api-url or run 'polyweb config set'")
+    rel_dl = getattr(ns, "deadline_ms", None)
+    deadline_ms = int(time.time() * 1000) + rel_dl if rel_dl is not None else None
     async with PolywebApiClient(
         t.api_url,
         credential_store=store,
@@ -137,11 +157,11 @@ async def _cmd_api(ns: _Ns, store: _Store, fmt: _Fmt, transport: _Tx) -> int:
         if ns.command == "search":
             doms = tuple(ns.domain or ())
             req = _build_req(ns, t.project_id, mc.SearchRequest, _S_FIELDS, domains=doms)
-            resp = await api.search(req, deadline_ms=ns.deadline_ms)
+            resp = await api.search(req, deadline_ms=deadline_ms)
             return _emit(fmt, resp, lambda: _print_search(resp))
         if ns.command == "fetch":
             freq = _build_req(ns, t.project_id, mc.FetchRequest, _F_FIELDS)
-            fresp = await api.fetch(freq, deadline_ms=ns.deadline_ms)
+            fresp = await api.fetch(freq, deadline_ms=deadline_ms)
             if ns.raw:
                 sys.stdout.write(fresp.document.content)
                 return _io.ExitCode.OK
@@ -151,13 +171,12 @@ async def _cmd_api(ns: _Ns, store: _Store, fmt: _Fmt, transport: _Tx) -> int:
 
 
 def _cmd_config_key(ns: _Ns, store: _Store, fmt: _Fmt) -> int:
-    name, setting = ns.profile or store.active_profile_name(), ns.config_command == "set-api-key"
+    name, setting = _target_profile_name(ns, store), ns.config_command == "set-api-key"
     key: SecretStr | None = None
     if setting:
-        raw = _io.read_secret_input(label="Project API key", from_stdin=ns.api_key_stdin)
-        if not creds.is_project_api_key(raw):
-            raise _io.CliUsageError("API key must start with 'fs_live_'")
-        key = SecretStr(raw)
+        key = _validate_api_key(
+            _io.read_secret_input(label="Project API key", from_stdin=ns.api_key_stdin)
+        )
     with store.refresh_lock(name):
         ex, now = store.load_session(name), datetime.now(UTC)
         if setting or (ex and (ex.access_token or ex.refresh_token)):
@@ -193,7 +212,7 @@ def _cmd_config(ns: _Ns, store: _Store, fmt: _Fmt) -> int:
         if not ns.api_url:
             raise _io.CliUsageError("--api-url is required")
         pid = UUID(ns.default_project) if ns.default_project else None
-        name, insec = ns.profile or store.active_profile_name(), bool(ns.allow_insecure_http)
+        name, insec = _target_profile_name(ns, store), bool(ns.allow_insecure_http)
         cfg = mclient.ProfileConfig(
             name=name, api_url=ns.api_url, default_project_id=pid, allow_insecure_http=insec
         )
@@ -237,14 +256,10 @@ async def _run(
     except (_io.CliUsageError, PolywebClientError) as exc:
         return _io.emit_error(exc, output_format=fmt)
     except ValidationError as exc:
-        parts = [
-            f"{'.'.join(map(str, e['loc']))}: {e['msg']}" if e["loc"] else e["msg"]
-            for e in exc.errors()
-        ]
-        return _io.emit_error(
-            _io.CliUsageError("; ".join(parts) or "invalid request"), output_format=fmt
-        )
-    except (creds.CredentialStoreError, ValueError) as exc:
+        parts = [f"{'.'.join(map(str, e['loc']))}: {e['msg']}".lstrip(": ") for e in exc.errors()]
+        msg = "; ".join(parts) or "invalid request"
+        return _io.emit_error(_io.CliUsageError(msg), output_format=fmt)
+    except (creds.CredentialStoreError, ValueError, OSError) as exc:
         return _io.emit_error(_io.CliUsageError(str(exc)), output_format=fmt)
 
 
