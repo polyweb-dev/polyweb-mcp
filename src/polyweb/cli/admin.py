@@ -103,13 +103,13 @@ class AdminCliContext:
 
 
 def _build_parser() -> _io.SecretSafeParser:
-    from polyweb.cli import admin_auth, admin_projects, admin_vault
+    from polyweb.cli import admin_auth, admin_ops, admin_projects, admin_providers, admin_vault
 
     p = _io.SecretSafeParser(prog="polyweb-admin", description="Polyweb control-plane CLI.")
     add_admin_flags(p)
     sub = p.add_subparsers(dest="group", required=True)
-    for reg in (admin_auth.register, admin_projects.register, admin_vault.register):
-        reg(sub)
+    for mod in (admin_auth, admin_projects, admin_vault, admin_providers, admin_ops):
+        mod.register(sub)
     return p
 
 
