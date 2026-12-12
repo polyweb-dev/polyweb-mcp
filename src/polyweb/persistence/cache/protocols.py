@@ -1,7 +1,5 @@
 """Typed persistence protocols and return contracts for Polyweb's tiered cache."""
 
-from __future__ import annotations
-
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -40,9 +38,28 @@ class ExactDocumentCacheStore(Protocol):
         include_expired: bool = False,
         record_hit: bool = True,
     ) -> cm.ExactCacheEntry | None: ...
+    async def get_exact_by_key(
+        self, *, cache_key: str, now: datetime, include_expired: bool = False
+    ) -> cm.ExactCacheEntry | None: ...
     async def put_exact(
         self, entry: cm.ExactCacheEntry, *, replace: bool = False
     ) -> ExactPutResult: ...
+    async def update_exact_classification(
+        self,
+        *,
+        cache_key: str,
+        category: cm.CacheVolatilityTier,
+        sub_category: str | None,
+        expires_at: datetime,
+        expected_entry_version: int | None = None,
+    ) -> bool: ...
+    async def delete_exact_by_key(
+        self,
+        cache_key: str,
+        *,
+        expected_entry_version: int | None = None,
+        include_pinned: bool = True,
+    ) -> bool: ...
     async def search_fts(
         self, *, scopes: Sequence[str], context_hash: str, query: str, now: datetime, limit: int = 5
     ) -> list[cm.SparseMatch]: ...
@@ -54,7 +71,15 @@ class ExactDocumentCacheStore(Protocol):
         now: datetime,
         record_hit: bool = True,
     ) -> cm.DocumentCacheEntry | None: ...
-    async def put_document(self, entry: cm.DocumentCacheEntry) -> bool: ...
+    async def put_document(
+        self, entry: cm.DocumentCacheEntry, *, replace: bool = False
+    ) -> bool: ...
+    async def delete_document_by_key(
+        self, cache_key: str, *, include_pinned: bool = True
+    ) -> bool: ...
+    async def invalidate_scope(
+        self, *, scope: str, include_pinned: bool = False
+    ) -> tuple[int, int, list[str]]: ...
     async def aclose(self) -> None: ...
 
 
@@ -79,10 +104,7 @@ class SemanticCacheStore(Protocol):
         limit: int = 5,
         min_score: float = 0.80,
     ) -> list[cm.SemanticMatch]: ...
-    async def delete_by_keys(self, entry_ids: Sequence[str]) -> int: ...
+    async def delete_by_keys(self, exact_keys: Sequence[str]) -> int: ...
     async def delete_if_version(self, *, entry_id: str, expected_entry_version: int) -> bool: ...
     async def health_check(self) -> tuple[bool, str]: ...
     async def aclose(self) -> None: ...
-
-
-__all__ = ["ExactDocumentCacheStore", "ExactPutResult", "SemanticCacheStore"]

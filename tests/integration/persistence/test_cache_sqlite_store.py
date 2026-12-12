@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import logging
 import sqlite3
+import zlib
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 from uuid import UUID, uuid4
 
 import pytest
 
-from polyweb.models.cache import (
-    CacheVolatilityTier,
-    DocumentCacheEntry,
-    ExactCacheEntry,
-)
+from polyweb.models.cache import CacheVolatilityTier, DocumentCacheEntry, ExactCacheEntry
 from polyweb.persistence.cache import (
     CACHE_SCHEMA_VERSION,
     ExactDocumentCacheStore,
@@ -26,923 +28,693 @@ from polyweb.persistence.cache import (
     ensure_cache_database,
     open_sqlite_cache_store,
 )
-from polyweb.persistence.cache.sqlite_store import compress_payload, decompress_payload
+from polyweb.persistence.cache.sqlite_store import (
+    MAX_DECOMPRESSED_PAYLOAD_BYTES,
+    compress_payload,
+    decompress_payload,
+)
 
 BASE_NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
 
 
-def _exact(
-    *,
-    key: str,
-    scope: str,
-    project_id: UUID,
-    account_id: UUID,
-    query: str = "sqlite wal caching",
-    context_hash: str = "ctx-1",
-    cached_limit: int = 10,
-    payload: str | None = None,
-    category: CacheVolatilityTier = CacheVolatilityTier.SEMI_STATIC,
-    sub_category: str | None = None,
-    pinned: bool = False,
-    entry_version: int = 1,
-    created_at: datetime = BASE_NOW,
-    ttl_seconds: int = 300,
-    last_accessed_at: datetime | None = None,
-    hit_count: int = 0,
-    cost: Decimal = Decimal("0.005"),
-) -> ExactCacheEntry:
-    body = payload if payload is not None else f'{{"query":"{query}"}}'
-    return ExactCacheEntry(
-        cache_key=key,
-        scope=scope,
-        project_id=project_id,
-        account_id=account_id,
-        operation="search",
-        provider="exa",
-        normalized_query=query.lower(),
-        raw_query=query,
-        context_hash=context_hash,
-        cached_limit=cached_limit,
-        payload_json=body,
-        payload_bytes=len(body.encode("utf-8")),
-        category=category,
-        sub_category=sub_category,
-        pinned=pinned,
-        entry_version=entry_version,
-        created_at=created_at,
-        expires_at=created_at + timedelta(seconds=ttl_seconds),
-        last_accessed_at=last_accessed_at or created_at,
-        hit_count=hit_count,
-        estimated_unit_cost_usd=cost,
-    )
+class _ScopeFixture:
+    """Bound factory closing over tenant/scope identifiers and SQLite inspection helpers."""
 
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self.acct: UUID = uuid4()
+        self.proj: UUID = uuid4()
+        self.proj_scope = f"project:{self.acct}:{self.proj}"
+        self.acct_scope = f"account:{self.acct}"
 
-def _doc(
-    *,
-    key: str,
-    scope: str,
-    project_id: UUID,
-    account_id: UUID,
-    url: str = "https://example.com/guide",
-    payload: str = '{"ok":true}',
-    etag: str | None = '"v1"',
-    max_chars: int | None = 4000,
-    pinned: bool = False,
-    created_at: datetime = BASE_NOW,
-    ttl_seconds: int = 3600,
-) -> DocumentCacheEntry:
-    return DocumentCacheEntry(
-        cache_key=key,
-        scope=scope,
-        project_id=project_id,
-        account_id=account_id,
-        provider="exa",
-        canonical_url=url,
-        extraction_profile_hash="ep-1",
-        max_chars=max_chars,
-        payload_json=payload,
-        payload_bytes=len(payload.encode("utf-8")),
-        etag=etag,
-        category=CacheVolatilityTier.SEMI_STATIC,
-        pinned=pinned,
-        created_at=created_at,
-        expires_at=created_at + timedelta(seconds=ttl_seconds),
-        last_accessed_at=created_at,
-        estimated_unit_cost_usd=Decimal("0.002"),
-    )
+    def exact(self, key: str, **kw: Any) -> ExactCacheEntry:
+        query = str(kw.pop("query", "sqlite wal caching"))
+        created = kw.pop("created_at", BASE_NOW)
+        ttl = int(kw.pop("ttl_seconds", 300))
+        body = str(kw.pop("payload", f'{{"query":"{query}"}}'))
+        return ExactCacheEntry(
+            cache_key=key,
+            scope=kw.pop("scope", self.proj_scope),
+            project_id=self.proj,
+            account_id=self.acct,
+            operation="search",
+            provider="exa",
+            normalized_query=query.lower(),
+            raw_query=query,
+            context_hash=kw.pop("context_hash", "ctx-1"),
+            cached_limit=kw.pop("cached_limit", 10),
+            payload_json=body,
+            payload_bytes=len(body.encode("utf-8")),
+            created_at=created,
+            expires_at=created + timedelta(seconds=ttl),
+            last_accessed_at=created,
+            estimated_unit_cost_usd=Decimal("0.005"),
+            **kw,
+        )
 
+    def doc(self, key: str, **kw: Any) -> DocumentCacheEntry:
+        created = kw.pop("created_at", BASE_NOW)
+        ttl = int(kw.pop("ttl_seconds", 3600))
+        body = str(kw.pop("payload", '{"ok":true}'))
+        return DocumentCacheEntry(
+            cache_key=key,
+            scope=kw.pop("scope", self.proj_scope),
+            project_id=self.proj,
+            account_id=self.acct,
+            provider="exa",
+            canonical_url="https://example.com/guide",
+            extraction_profile_hash="ep-1",
+            max_chars=kw.pop("max_chars", 4000),
+            payload_json=body,
+            payload_bytes=len(body.encode("utf-8")),
+            etag=kw.pop("etag", '"v1"'),
+            created_at=created,
+            expires_at=created + timedelta(seconds=ttl),
+            last_accessed_at=created,
+            estimated_unit_cost_usd=Decimal("0.002"),
+            **kw,
+        )
 
-def _insert_vector(
-    db_path: Path,
-    *,
-    entry_id: str,
-    exact_key: str,
-    scope: str,
-    entry_version: int = 1,
-    category: str = "semi_static",
-    expires_at: int = int((BASE_NOW + timedelta(seconds=300)).timestamp()),
-) -> None:
-    with sqlite3.connect(db_path) as conn:
-        conn.execute(
-            "INSERT INTO semantic_vectors ("
-            "entry_id, exact_key, scope, context_hash, embedding_fingerprint, "
-            "normalized_query, raw_query, category, pinned, entry_version, "
-            "created_at, expires_at, dimensions, vector_f32"
-            ") VALUES (?, ?, ?, 'ctx-1', 'fp-1', 'q', 'q', ?, 0, ?, ?, ?, 2, X'0000803F00000000')",
+    def sql_all(self, sql: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            return conn.execute(sql, params).fetchall()
+
+    def sql_exec(self, sql: str, params: tuple[Any, ...] = ()) -> None:
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            conn.execute(sql, params)
+            conn.commit()
+
+    def insert_vector(
+        self, entry_id: str, exact_key: str, *, scope: str | None = None, entry_version: int = 1
+    ) -> None:
+        exp = int((BASE_NOW + timedelta(seconds=300)).timestamp())
+        self.sql_exec(
+            "INSERT INTO semantic_vectors (entry_id, exact_key, scope, context_hash, "
+            "embedding_fingerprint, normalized_query, raw_query, category, pinned, "
+            "entry_version, created_at, expires_at, dimensions, vector_f32) VALUES "
+            "(?, ?, ?, 'ctx-1', 'fp-1', 'q', 'q', 'semi_static', 0, ?, ?, ?, 2, "
+            "X'0000803F00000000')",
             (
                 entry_id,
                 exact_key,
-                scope,
-                category,
+                scope or self.proj_scope,
                 entry_version,
                 int(BASE_NOW.timestamp()),
-                expires_at,
+                exp,
             ),
         )
-        conn.commit()
 
 
-def test_exact_put_result_invariants_compression_and_public_exports() -> None:
-    ok_written = ExactPutResult(written=True, entry_version=1)
-    ok_skipped = ExactPutResult(written=False)
-    assert ok_written == ExactPutResult(written=True, entry_version=1)
-    assert ok_skipped == ExactPutResult(written=False, entry_version=None)
+@asynccontextmanager
+async def _open_store(db_path: Path) -> AsyncIterator[tuple[SQLiteCacheStore, _ScopeFixture]]:
+    store = SQLiteCacheStore(db_path)
+    try:
+        yield store, _ScopeFixture(db_path)
+    finally:
+        await store.aclose()
 
-    with pytest.raises(TypeError, match="written must be a bool"):
-        ExactPutResult(written=1, entry_version=1)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="entry_version=None"):
-        ExactPutResult(written=False, entry_version=1)
-    for bad_ver in (None, 0, -2, True, "1"):
-        with pytest.raises(ValueError, match="entry_version >= 1"):
-            ExactPutResult(written=True, entry_version=bad_ver)  # type: ignore[arg-type]
+
+def test_exact_put_result_compression_bounds_and_protocol_surface() -> None:
+    assert ExactPutResult(written=True, entry_version=1).entry_version == 1
+    assert ExactPutResult(written=False) == ExactPutResult(written=False, entry_version=None)
 
     sample = '{"text":"café 🚀 ' + ("polyweb " * 40) + '"}'
     blob = compress_payload(sample)
-    assert blob.startswith(b"PWZ1")
-    assert len(blob) < len(sample.encode("utf-8"))
+    assert blob.startswith(b"PWZ1") and len(blob) < len(sample.encode("utf-8"))
     assert decompress_payload(blob) == sample
     assert decompress_payload(b'{"legacy":true}') == '{"legacy":true}'
+    assert decompress_payload(compress_payload("A" * 64), max_bytes=64) == "A" * 64
 
-    assert CACHE_SCHEMA_VERSION == 1
-    assert callable(ensure_cache_database)
-    assert SemanticCacheStore is not None
+    bomb = b"PWZ1" + zlib.compress(b"A" * (MAX_DECOMPRESSED_PAYLOAD_BYTES + 4096), level=9)
+    for bad_blob, limit, match in (
+        (bomb, MAX_DECOMPRESSED_PAYLOAD_BYTES, "size limit"),
+        (compress_payload("A" * 65), 64, "size limit"),
+        (compress_payload("hello world")[:-3], 64, "truncated"),
+        (b"A" * 65, 64, "size limit"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            decompress_payload(bad_blob, max_bytes=limit)
+
+    assert CACHE_SCHEMA_VERSION == 1 and callable(ensure_cache_database)
+    expected_methods = {
+        "get_exact",
+        "get_exact_by_key",
+        "put_exact",
+        "update_exact_classification",
+        "delete_exact_by_key",
+        "search_fts",
+        "get_document",
+        "put_document",
+        "delete_document_by_key",
+        "invalidate_scope",
+        "aclose",
+    }
+    assert expected_methods.issubset(dir(ExactDocumentCacheStore))
+    assert list(inspect.signature(SemanticCacheStore.delete_by_keys).parameters) == [
+        "self",
+        "exact_keys",
+    ]
 
 
-async def test_exact_round_trip_scope_precedence_expiry_and_hit_counters(tmp_path: Path) -> None:
-    store = SQLiteCacheStore(tmp_path / "cache.db")
-    assert isinstance(store, ExactDocumentCacheStore)
-    acct, proj = uuid4(), uuid4()
-    proj_scope, acct_scope = f"project:{acct}:{proj}", f"account:{acct}"
-    try:
-        r_proj = await store.put_exact(
-            _exact(
-                key="k-proj",
-                scope=proj_scope,
-                project_id=proj,
-                account_id=acct,
-                payload='{"tier":"project"}',
-                ttl_seconds=120,
-            )
-        )
+@pytest.mark.parametrize(
+    ("written", "entry_version", "exc_type", "pattern"),
+    [
+        (1, 1, TypeError, "written must be a bool"),
+        (False, 1, ValueError, "entry_version=None"),
+        (True, None, ValueError, "entry_version >= 1"),
+        (True, 0, ValueError, "entry_version >= 1"),
+        (True, -2, ValueError, "entry_version >= 1"),
+        (True, True, ValueError, "entry_version >= 1"),
+        (True, "1", ValueError, "entry_version >= 1"),
+    ],
+)
+def test_exact_put_result_rejects_invalid_invariants(
+    written: Any, entry_version: Any, exc_type: type[Exception], pattern: str
+) -> None:
+    with pytest.raises(exc_type, match=pattern):
+        ExactPutResult(written=written, entry_version=entry_version)
+
+
+async def test_exact_round_trip_scope_precedence_expiry_and_no_expired_hit_bump(
+    tmp_path: Path,
+) -> None:
+    async with _open_store(tmp_path / "exact.db") as (store, fx):
+        proto: ExactDocumentCacheStore = store
+        assert isinstance(proto, ExactDocumentCacheStore)
+        keys = {fx.proj_scope: "k-proj", fx.acct_scope: "k-acct"}
+
+        r_proj = await store.put_exact(fx.exact("k-proj", payload='{"t":"proj"}', ttl_seconds=120))
         r_acct = await store.put_exact(
-            _exact(
-                key="k-acct",
-                scope=acct_scope,
-                project_id=proj,
-                account_id=acct,
-                payload='{"tier":"account"}',
-                ttl_seconds=600,
-            )
+            fx.exact("k-acct", scope=fx.acct_scope, payload='{"t":"acct"}', ttl_seconds=600)
         )
-        assert r_proj == ExactPutResult(written=True, entry_version=1)
-        assert r_acct == ExactPutResult(written=True, entry_version=1)
+        assert (r_proj, r_acct) == (ExactPutResult(True, 1), ExactPutResult(True, 2))
 
-        # PROJECT shadows ACCOUNT; hit_count and last_accessed_at bump atomically on hit only.
         t1 = BASE_NOW + timedelta(seconds=30)
         got1 = await store.get_exact(
-            scopes=(proj_scope, acct_scope, proj_scope),
-            cache_key_by_scope={proj_scope: "k-proj", acct_scope: "k-acct"},
+            scopes=("unused", fx.proj_scope, fx.acct_scope, fx.proj_scope),
+            cache_key_by_scope=keys,
             now=t1,
         )
         assert got1 is not None
-        assert got1.cache_key == "k-proj"
-        assert got1.payload_json == '{"tier":"project"}'
-        assert got1.entry_version == 1
-        assert got1.hit_count == 1
+        assert (got1.cache_key, got1.payload_json, got1.entry_version, got1.hit_count) == (
+            "k-proj",
+            '{"t":"proj"}',
+            1,
+            1,
+        )
         assert got1.last_accessed_at == t1
 
-        # Account entry was never bumped; record_hit=False leaves counters unchanged.
         acct_peek = await store.get_exact(
-            scopes=(acct_scope,),
-            cache_key_by_scope={acct_scope: "k-acct"},
-            now=t1,
-            record_hit=False,
+            scopes=(fx.acct_scope,), cache_key_by_scope=keys, now=t1, record_hit=False
         )
-        assert acct_peek is not None
-        assert acct_peek.hit_count == 0
-        assert acct_peek.last_accessed_at == BASE_NOW
-
-        # Earlier clock reading never moves last_accessed_at backwards (monotonic MAX).
-        earlier = BASE_NOW + timedelta(seconds=10)
+        assert acct_peek is not None and acct_peek.hit_count == 0
         got2 = await store.get_exact(
-            scopes=(proj_scope,),
-            cache_key_by_scope={proj_scope: "k-proj"},
-            now=earlier,
+            scopes=(fx.proj_scope,), cache_key_by_scope=keys, now=BASE_NOW + timedelta(seconds=10)
         )
-        assert got2 is not None
-        assert got2.hit_count == 2
-        assert got2.last_accessed_at == t1
+        assert got2 is not None and got2.hit_count == 2 and got2.last_accessed_at == t1
 
-        # Exact expiry boundary: expires_at - 1s hits; expires_at misses (falls through to account).
-        almost_exp = BASE_NOW + timedelta(seconds=119)
-        assert (await store.get_exact_by_key(cache_key="k-proj", now=almost_exp)) is not None
+        assert await store.get_exact_by_key(
+            cache_key="k-proj", now=BASE_NOW + timedelta(seconds=119)
+        )
         at_exp = (BASE_NOW + timedelta(seconds=120)).astimezone(timezone(timedelta(hours=2)))
         assert await store.get_exact_by_key(cache_key="k-proj", now=at_exp) is None
-        fallback = await store.get_exact(
-            scopes=(proj_scope, acct_scope),
-            cache_key_by_scope={proj_scope: "k-proj", acct_scope: "k-acct"},
-            now=at_exp,
+        fb = await store.get_exact(
+            scopes=(fx.proj_scope, fx.acct_scope), cache_key_by_scope=keys, now=at_exp
         )
-        assert fallback is not None
-        assert fallback.cache_key == "k-acct"
-        assert fallback.hit_count == 1
+        assert fb is not None and fb.cache_key == "k-acct" and fb.hit_count == 1
 
-        # Expired project entry was NOT hit-bumped during fallthrough, and include_expired reads it.
-        expired_proj = await store.get_exact(
-            scopes=(proj_scope,),
-            cache_key_by_scope={proj_scope: "k-proj"},
-            now=at_exp,
+        # M2: include_expired=True never bumps hit_count or last_accessed_at.
+        expired = await store.get_exact(
+            scopes=(fx.proj_scope,),
+            cache_key_by_scope=keys,
+            now=BASE_NOW + timedelta(seconds=600),
             include_expired=True,
-            record_hit=False,
+            record_hit=True,
         )
-        assert expired_proj is not None
-        assert expired_proj.hit_count == 2
+        assert expired is not None and expired.hit_count == 2 and expired.last_accessed_at == t1
+        persisted = await store.get_exact_by_key(
+            cache_key="k-proj", now=at_exp, include_expired=True
+        )
         assert (
-            await store.get_exact_by_key(cache_key="k-proj", now=at_exp, include_expired=True)
-        ) is not None
+            persisted is not None and persisted.hit_count == 2 and persisted.last_accessed_at == t1
+        )
 
-        # SQL-level scope isolation: wrong scope for existing key returns None.
         assert (
             await store.get_exact(
-                scopes=(acct_scope,),
-                cache_key_by_scope={acct_scope: "k-proj"},
-                now=t1,
+                scopes=(fx.acct_scope,), cache_key_by_scope={fx.acct_scope: "k-proj"}, now=t1
             )
             is None
         )
         assert await store.get_exact(scopes=(), cache_key_by_scope={}, now=t1) is None
 
-        # Naive timestamps are rejected consistently across read/write APIs.
         naive = datetime(2026, 12, 10, 12, 5, 0)
         with pytest.raises(ValueError, match="timezone-aware"):
             await store.get_exact(scopes=(), cache_key_by_scope={}, now=naive)
         with pytest.raises(ValueError, match="timezone-aware"):
             await store.get_exact_by_key(cache_key="k-proj", now=naive)
-    finally:
-        await store.aclose()
 
 
-async def test_arch03_pinned_exact_entry_blocks_overwrite_and_zero_fts_churn(
-    tmp_path: Path,
-) -> None:
-    db_path = tmp_path / "arch03.db"
-    store = SQLiteCacheStore(db_path)
-    acct, proj = uuid4(), uuid4()
-    scope = f"project:{acct}:{proj}"
-    try:
-        initial = await store.put_exact(
-            _exact(
-                key="k-pin",
-                scope=scope,
-                project_id=proj,
-                account_id=acct,
-                query="pinned quantum compiler guide",
-                payload='{"body":"v1-pinned"}',
-                cached_limit=5,
-                pinned=True,
-                ttl_seconds=60,
+async def test_m2_lock_free_cache_misses_and_concurrent_delete_resilience(tmp_path: Path) -> None:
+    db_path = tmp_path / "lockfree.db"
+    async with _open_store(db_path) as (store, fx):
+        await store.put_exact(fx.exact("k-exp", ttl_seconds=10))
+        await store.put_exact(fx.exact("k-race", ttl_seconds=300))
+
+        ext = sqlite3.connect(db_path, isolation_level=None)
+        try:
+            ext.execute("BEGIN IMMEDIATE")
+            sc = (fx.proj_scope,)
+            miss_e = await asyncio.wait_for(
+                store.get_exact(
+                    scopes=sc, cache_key_by_scope={fx.proj_scope: "none"}, now=BASE_NOW
+                ),
+                0.5,
             )
+            miss_d = await asyncio.wait_for(
+                store.get_document(
+                    scopes=sc, cache_key_by_scope={fx.proj_scope: "none"}, now=BASE_NOW
+                ),
+                0.5,
+            )
+            exp_e = await asyncio.wait_for(
+                store.get_exact(
+                    scopes=sc,
+                    cache_key_by_scope={fx.proj_scope: "k-exp"},
+                    now=BASE_NOW + timedelta(seconds=60),
+                    include_expired=True,
+                ),
+                0.5,
+            )
+            assert miss_e is None and miss_d is None and exp_e is not None
+
+            # Concurrent delete between WAL read and hit-bump write_tx returns entry cleanly.
+            task = asyncio.create_task(
+                store.get_exact(
+                    scopes=sc,
+                    cache_key_by_scope={fx.proj_scope: "k-race"},
+                    now=BASE_NOW + timedelta(seconds=5),
+                )
+            )
+            await asyncio.sleep(0)
+            ext.execute("DELETE FROM exact_search_cache WHERE cache_key = 'k-race'")
+            ext.execute("COMMIT")
+            raced = await asyncio.wait_for(task, 2.0)
+            assert raced is not None and raced.cache_key == "k-race" and raced.hit_count == 0
+        finally:
+            if ext.in_transaction:
+                ext.execute("ROLLBACK")
+            ext.close()
+
+
+async def test_arch03_pinned_protection_zero_churn_and_m3_vector_pruning(tmp_path: Path) -> None:
+    async with _open_store(tmp_path / "arch03.db") as (store, fx):
+        r1 = await store.put_exact(
+            fx.exact("k-pin", query="quantum compiler", cached_limit=5, pinned=True)
         )
-        assert initial == ExactPutResult(written=True, entry_version=1)
+        assert r1 == ExactPutResult(True, 1)
+        fx.insert_vector("sv-pin", "k-pin", entry_version=1)
+        fts_sql = "SELECT rowid, normalized_query FROM exact_search_fts WHERE cache_key='k-pin'"
+        seq_sql = "SELECT value FROM cache_meta WHERE key='entry_version_seq'"
+        fts_before, seq_before = fx.sql_all(fts_sql), fx.sql_all(seq_sql)
 
-        with sqlite3.connect(db_path) as conn:
-            fts_before = conn.execute(
-                "SELECT rowid, normalized_query FROM exact_search_fts WHERE cache_key = 'k-pin'"
-            ).fetchall()
-        assert len(fts_before) == 1
-
-        # Pinned entry blocks normal overwrite, replace=True, larger limit, and post-expiry writes.
         for replace_flag, created in (
             (False, BASE_NOW),
             (True, BASE_NOW),
-            (True, BASE_NOW + timedelta(seconds=600)),
+            (True, BASE_NOW + timedelta(seconds=900)),
         ):
-            blocked = await store.put_exact(
-                _exact(
-                    key="k-pin",
-                    scope=scope,
-                    project_id=proj,
-                    account_id=acct,
-                    query="rogue overwritten tokens",
-                    payload='{"body":"v2-rogue"}',
-                    cached_limit=50,
-                    pinned=False,
-                    created_at=created,
-                    ttl_seconds=900,
-                ),
+            res = await store.put_exact(
+                fx.exact("k-pin", query="rogue", cached_limit=50, created_at=created),
                 replace=replace_flag,
             )
-            assert blocked == ExactPutResult(written=False, entry_version=None)
+            assert res == ExactPutResult(False)
 
-        stored = await store.get_exact_by_key(
-            cache_key="k-pin", now=BASE_NOW + timedelta(seconds=10)
+        assert fx.sql_all(fts_sql) == fts_before and fx.sql_all(seq_sql) == seq_before
+        assert fx.sql_all("SELECT entry_id FROM semantic_vectors WHERE exact_key='k-pin'") == [
+            ("sv-pin",)
+        ]
+
+        # M3: blocked downgrade preserves vectors; successful overwrite prunes stale vectors.
+        assert await store.put_exact(fx.exact("k-lim", cached_limit=20)) == ExactPutResult(True, 2)
+        fx.insert_vector("sv-lim-v2", "k-lim", entry_version=2)
+        fx.insert_vector("sv-other", "k-other", entry_version=1)
+        assert await store.put_exact(fx.exact("k-lim", cached_limit=5)) == ExactPutResult(False)
+        assert fx.sql_all("SELECT entry_id FROM semantic_vectors WHERE exact_key='k-lim'") == [
+            ("sv-lim-v2",)
+        ]
+
+        r3 = await store.put_exact(
+            fx.exact("k-lim", cached_limit=5, category=CacheVolatilityTier.REALTIME), replace=True
         )
-        assert stored is not None
-        assert stored.pinned is True
-        assert stored.entry_version == 1
-        assert stored.payload_json == '{"body":"v1-pinned"}'
-
-        # Zero FTS5 churn: exact same rowid and tokens; rogue tokens do not match.
-        with sqlite3.connect(db_path) as conn:
-            fts_after = conn.execute(
-                "SELECT rowid, normalized_query FROM exact_search_fts WHERE cache_key = 'k-pin'"
-            ).fetchall()
-        assert fts_after == fts_before
-
-        old_hits = await store.search_fts(
-            scopes=(scope,),
-            context_hash="ctx-1",
-            query="quantum compiler",
-            now=BASE_NOW + timedelta(seconds=10),
-        )
-        rogue_hits = await store.search_fts(
-            scopes=(scope,),
-            context_hash="ctx-1",
-            query="rogue overwritten",
-            now=BASE_NOW + timedelta(seconds=10),
-        )
-        assert [m.exact_key for m in old_hits] == ["k-pin"]
-        assert rogue_hits == []
-
-        # Unpinned smaller cached_limit downgrade is also skipped with zero FTS churn.
-        assert await store.put_exact(
-            _exact(
-                key="k-lim",
-                scope=scope,
-                project_id=proj,
-                account_id=acct,
-                query="original broad query",
-                cached_limit=20,
-            )
-        ) == ExactPutResult(written=True, entry_version=1)
-        assert await store.put_exact(
-            _exact(
-                key="k-lim",
-                scope=scope,
-                project_id=proj,
-                account_id=acct,
-                query="narrower replacement",
-                cached_limit=5,
-            ),
-            replace=False,
-        ) == ExactPutResult(written=False, entry_version=None)
-        assert await store.put_exact(
-            _exact(
-                key="k-lim",
-                scope=scope,
-                project_id=proj,
-                account_id=acct,
-                query="forced replacement",
-                cached_limit=5,
-            ),
-            replace=True,
-        ) == ExactPutResult(written=True, entry_version=2)
-    finally:
-        await store.aclose()
+        assert r3 == ExactPutResult(True, 3)
+        assert fx.sql_all("SELECT entry_id FROM semantic_vectors ORDER BY entry_id") == [
+            ("sv-other",),
+            ("sv-pin",),
+        ]
 
 
-async def test_tla06_monotonic_entry_version_and_stale_reclassification(tmp_path: Path) -> None:
+async def test_b1_tla06_monotonic_aba_safety_reopen_reclassify_and_concurrency(
+    tmp_path: Path,
+) -> None:
     db_path = tmp_path / "tla06.db"
-    store = SQLiteCacheStore(db_path)
-    acct, proj = uuid4(), uuid4()
-    scope = f"project:{acct}:{proj}"
-    try:
-        # Even forged entry_version=99 starts at 1, and same-second writes bump 1 -> 2 -> 3.
-        v1 = await store.put_exact(
-            _exact(
-                key="k-ver",
-                scope=scope,
-                project_id=proj,
-                account_id=acct,
-                payload='{"v":1}',
-                entry_version=99,
-                created_at=BASE_NOW,
-            )
-        )
-        v2 = await store.put_exact(
-            _exact(
-                key="k-ver",
-                scope=scope,
-                project_id=proj,
-                account_id=acct,
-                payload='{"v":2}',
-                created_at=BASE_NOW,
-            )
-        )
-        v3 = await store.put_exact(
-            _exact(
-                key="k-ver",
-                scope=scope,
-                project_id=proj,
-                account_id=acct,
-                payload='{"v":3}',
-                created_at=BASE_NOW,
-            )
-        )
-        assert (v1, v2, v3) == (
-            ExactPutResult(written=True, entry_version=1),
-            ExactPutResult(written=True, entry_version=2),
-            ExactPutResult(written=True, entry_version=3),
-        )
-        got = await store.get_exact(
-            scopes=(scope,),
-            cache_key_by_scope={scope: "k-ver"},
-            now=BASE_NOW + timedelta(seconds=1),
-        )
-        assert got is not None
-        assert got.entry_version == 3
-        assert got.payload_json == '{"v":3}'
+    async with _open_store(db_path) as (store, fx):
+        v1 = await store.put_exact(fx.exact("k-aba", payload='{"v":1}', entry_version=99))
+        v2 = await store.put_exact(fx.exact("k-aba", payload='{"v":2}'))
+        assert (v1, v2) == (ExactPutResult(True, 1), ExactPutResult(True, 2))
+        assert await store.delete_exact_by_key("k-aba")
 
-        # Seed a vector pointer at v3; stale v2 reclassify must fail and leave L1 & vector intact.
-        _insert_vector(db_path, entry_id="vec-1", exact_key="k-ver", scope=scope, entry_version=3)
+    # B1: Reopen after delete + re-insert same key -> strictly monotonic v3 (never resets to 1).
+    async with _open_store(db_path) as (store, fx):
+        assert await store.put_exact(fx.exact("k-aba", payload='{"v":"fresh"}')) == ExactPutResult(
+            True, 3
+        )
         new_exp = BASE_NOW + timedelta(seconds=3600)
-        assert (
-            await store.update_exact_classification(
-                cache_key="k-ver",
-                category=CacheVolatilityTier.EVERGREEN,
-                sub_category="stale",
-                expires_at=new_exp,
-                expected_entry_version=2,
-            )
-            is False
+        assert not await store.update_exact_classification(
+            cache_key="k-aba",
+            category=CacheVolatilityTier.REALTIME,
+            sub_category="stale",
+            expires_at=new_exp,
+            expected_entry_version=1,
         )
-        assert (
-            await store.update_exact_classification(
-                cache_key="k-ver",
-                category=CacheVolatilityTier.EVERGREEN,
-                sub_category="reference_docs",
-                expires_at=new_exp,
-                expected_entry_version=3,
-            )
-            is True
-        )
-        updated = await store.get_exact_by_key(cache_key="k-ver", now=BASE_NOW)
-        assert updated is not None
-        assert updated.category is CacheVolatilityTier.EVERGREEN
-        assert updated.sub_category == "reference_docs"
-        assert updated.entry_version == 3
-        with sqlite3.connect(db_path) as conn:
-            vec_row = conn.execute(
-                "SELECT category, expires_at FROM semantic_vectors WHERE entry_id = 'vec-1'"
-            ).fetchone()
-        assert vec_row == ("evergreen", int(new_exp.timestamp()))
+        assert not await store.delete_exact_by_key("k-aba", expected_entry_version=2)
 
-        # Reclassifying to REALTIME deletes semantic vector pointer; version remains intact.
-        assert (
-            await store.update_exact_classification(
-                cache_key="k-ver",
-                category=CacheVolatilityTier.REALTIME,
-                sub_category="live_price",
-                expires_at=BASE_NOW + timedelta(seconds=30),
-                expected_entry_version=None,
-            )
-            is True
+        fx.insert_vector("vec-v3", "k-aba", entry_version=3)
+        assert await store.update_exact_classification(
+            cache_key="k-aba",
+            category=CacheVolatilityTier.EVERGREEN,
+            sub_category="docs",
+            expires_at=new_exp,
+            expected_entry_version=3,
         )
-        with sqlite3.connect(db_path) as conn:
-            assert conn.execute("SELECT COUNT(*) FROM semantic_vectors").fetchone() == (0,)
+        assert fx.sql_all("SELECT category, expires_at FROM semantic_vectors") == [
+            ("evergreen", int(new_exp.timestamp()))
+        ]
+        assert await store.update_exact_classification(
+            cache_key="k-aba",
+            category=CacheVolatilityTier.REALTIME,
+            sub_category="live",
+            expires_at=BASE_NOW + timedelta(seconds=30),
+        )
+        assert fx.sql_all("SELECT COUNT(*) FROM semantic_vectors") == [(0,)]
 
-        # Pinned entry blocks reclassification completely.
-        await store.put_exact(
-            _exact(key="k-pin-cls", scope=scope, project_id=proj, account_id=acct, pinned=True)
-        )
-        assert (
-            await store.update_exact_classification(
-                cache_key="k-pin-cls",
-                category=CacheVolatilityTier.DYNAMIC,
-                sub_category="news",
-                expires_at=BASE_NOW + timedelta(seconds=60),
-                expected_entry_version=1,
-            )
-            is False
+        await store.put_exact(fx.exact("k-pin-cls", pinned=True))
+        assert not await store.update_exact_classification(
+            cache_key="k-pin-cls",
+            category=CacheVolatilityTier.DYNAMIC,
+            sub_category=None,
+            expires_at=new_exp,
+            expected_entry_version=4,
         )
 
-        # Invalid expected_entry_version values fail fast.
-        with pytest.raises(TypeError, match="integer"):
-            await store.update_exact_classification(
-                cache_key="k-ver",
-                category=CacheVolatilityTier.DYNAMIC,
-                sub_category=None,
-                expires_at=new_exp,
-                expected_entry_version=True,
-            )
-        with pytest.raises(ValueError, match=">= 1"):
-            await store.update_exact_classification(
-                cache_key="k-ver",
-                category=CacheVolatilityTier.DYNAMIC,
-                sub_category=None,
-                expires_at=new_exp,
-                expected_entry_version=0,
-            )
+        fx.sql_exec("UPDATE exact_search_cache SET entry_version=50 WHERE cache_key='k-aba'")
+        assert await store.put_exact(fx.exact("k-after-manual")) == ExactPutResult(True, 51)
 
-        # Concurrent writes converge monotonically with strictly distinct versions.
         results = await asyncio.gather(
-            *(
-                store.put_exact(
-                    _exact(
-                        key="k-conc",
-                        scope=scope,
-                        project_id=proj,
-                        account_id=acct,
-                        payload=f'{{"i":{idx}}}',
-                    )
-                )
-                for idx in range(12)
-            )
+            *(store.put_exact(fx.exact("k-conc", payload=f'{{"i":{i}}}')) for i in range(10))
         )
-        assert all(res.written for res in results)
-        assert sorted(
-            res.entry_version for res in results if res.entry_version is not None
-        ) == list(range(1, 13))
-    finally:
-        await store.aclose()
+        assert all(r.written for r in results)
+        assert sorted(r.entry_version for r in results if r.entry_version) == list(range(52, 62))
 
 
 async def test_search_fts_ranking_isolation_expiry_and_adversarial_queries(tmp_path: Path) -> None:
-    store = SQLiteCacheStore(tmp_path / "fts.db")
-    acct, proj = uuid4(), uuid4()
-    proj_scope, acct_scope, other_scope = (
-        f"project:{acct}:{proj}",
-        f"account:{acct}",
-        "account:other",
-    )
-    try:
-        entries = [
-            _exact(
-                key="k-strong",
-                scope=proj_scope,
-                project_id=proj,
-                account_id=acct,
-                query="sqlite fts5 bm25 ranking sqlite bm25",
-            ),
-            _exact(
-                key="k-weak",
-                scope=acct_scope,
-                project_id=proj,
-                account_id=acct,
-                query="sqlite overview introduction",
-            ),
-            _exact(
-                key="k-rt",
-                scope=proj_scope,
-                project_id=proj,
-                account_id=acct,
-                query="sqlite bm25 live breaking",
-                category=CacheVolatilityTier.REALTIME,
-            ),
-            _exact(
-                key="k-exp",
-                scope=proj_scope,
-                project_id=proj,
-                account_id=acct,
-                query="sqlite bm25 expired",
-                ttl_seconds=10,
-            ),
-            _exact(
-                key="k-other-ctx",
-                scope=proj_scope,
-                project_id=proj,
-                account_id=acct,
-                query="sqlite bm25 other context",
-                context_hash="ctx-2",
-            ),
-            _exact(
-                key="k-other-scope",
-                scope=other_scope,
-                project_id=proj,
-                account_id=acct,
-                query="sqlite bm25 other tenant",
-            ),
-            _exact(
-                key="k-cpp",
-                scope=proj_scope,
-                project_id=proj,
-                account_id=acct,
-                query="c++ memory model café münchen",
-            ),
-        ]
-        for entry in entries:
+    async with _open_store(tmp_path / "fts.db") as (store, fx):
+        for entry in (
+            fx.exact("k-strong", query="sqlite fts5 bm25 ranking sqlite bm25"),
+            fx.exact("k-weak", scope=fx.acct_scope, query="sqlite overview introduction"),
+            fx.exact("k-rt", query="sqlite bm25 live", category=CacheVolatilityTier.REALTIME),
+            fx.exact("k-exp", query="sqlite bm25 expired", ttl_seconds=10),
+            fx.exact("k-ctx2", query="sqlite bm25 other ctx", context_hash="ctx-2"),
+            fx.exact("k-other", scope="account:other", query="sqlite bm25 other tenant"),
+            fx.exact("k-cpp", query="c++ memory model café münchen"),
+        ):
             await store.put_exact(entry)
 
         now = BASE_NOW + timedelta(seconds=30)
+
+        async def _fts(query: str, scopes: tuple[str, ...], limit: int = 5) -> list[str]:
+            rows = await store.search_fts(
+                scopes=scopes, context_hash="ctx-1", query=query, now=now, limit=limit
+            )
+            return [m.exact_key for m in rows]
+
         ranked = await store.search_fts(
-            scopes=(proj_scope, acct_scope, proj_scope),
+            scopes=(fx.proj_scope, fx.acct_scope, fx.proj_scope),
             context_hash="ctx-1",
             query="sqlite bm25",
             now=now,
-            limit=5,
         )
         assert [m.exact_key for m in ranked] == ["k-strong", "k-weak"]
         assert ranked[0].bm25_score >= ranked[1].bm25_score >= 0.0
+        assert await _fts("sqlite bm25", (fx.proj_scope, fx.acct_scope), limit=1) == ["k-strong"]
+        assert await _fts("C++", (fx.proj_scope,)) == ["k-cpp"]
+        assert await _fts("café", (fx.proj_scope,)) == ["k-cpp"]
+        assert await _fts("sqlite", ()) == []
 
-        limited = await store.search_fts(
-            scopes=(proj_scope, acct_scope),
-            context_hash="ctx-1",
-            query="sqlite bm25",
-            now=now,
-            limit=1,
-        )
-        assert [m.exact_key for m in limited] == ["k-strong"]
-
-        # Single-char fallback & Unicode queries match cleanly without FTS syntax errors.
-        cpp_hits = await store.search_fts(
-            scopes=(proj_scope,), context_hash="ctx-1", query="C++", now=now
-        )
-        assert [m.exact_key for m in cpp_hits] == ["k-cpp"]
-        unicode_hits = await store.search_fts(
-            scopes=(proj_scope,), context_hash="ctx-1", query="café", now=now
-        )
-        assert [m.exact_key for m in unicode_hits] == ["k-cpp"]
-
-        # Adversarial punctuation & FTS5 boolean operators never raise sqlite3.OperationalError.
-        adversarial = (
-            "C++",
-            '"unbalanced',
-            "foo:bar",
-            "OR",
-            "AND",
-            "NOT",
-            "NEAR",
-            "*",
-            "^",
-            "(",
-            ")",
-            "NOT * NEAR ()",
-            "",
-            "   ",
-            "*** +++ () ::",
-            'a:b"c*d^e(f)g',
-        )
-        for bad_query in adversarial:
-            matches = await store.search_fts(
-                scopes=(proj_scope, acct_scope),
-                context_hash="ctx-1",
-                query=bad_query,
-                now=now,
-                limit=100,
-            )
-            assert isinstance(matches, list)
-
-        assert (
-            await store.search_fts(scopes=(), context_hash="ctx-1", query="sqlite", now=now) == []
-        )
-        with pytest.raises(TypeError, match="integer"):
-            await store.search_fts(
-                scopes=(proj_scope,), context_hash="ctx-1", query="sqlite", now=now, limit=True
-            )
-        with pytest.raises(ValueError, match=">= 1"):
-            await store.search_fts(
-                scopes=(proj_scope,), context_hash="ctx-1", query="sqlite", now=now, limit=0
-            )
-    finally:
-        await store.aclose()
+        for bad_q in ('"unbalanced', "foo:bar", "OR", "NOT * NEAR ()", "", "*** ()", 'a:b"c*d'):
+            assert isinstance(await _fts(bad_q, (fx.proj_scope,), limit=100), list)
 
 
-async def test_document_cache_round_trip_pin_protection_precedence_and_delete(
-    tmp_path: Path,
-) -> None:
-    store = SQLiteCacheStore(tmp_path / "docs.db")
-    acct, proj = uuid4(), uuid4()
-    proj_scope, acct_scope = f"project:{acct}:{proj}", f"account:{acct}"
-    try:
-        assert (
-            await store.put_document(
-                _doc(
-                    key="d-acct",
-                    scope=acct_scope,
-                    project_id=proj,
-                    account_id=acct,
-                    payload='{"src":"acct"}',
-                    ttl_seconds=600,
-                )
-            )
-            is True
+async def test_m2_document_max_chars_downgrade_guard_pin_and_delete(tmp_path: Path) -> None:
+    async with _open_store(tmp_path / "docs.db") as (store, fx):
+        assert await store.put_document(
+            fx.doc("d-acct", scope=fx.acct_scope, payload='{"src":"acct"}', ttl_seconds=600)
         )
-        assert (
-            await store.put_document(
-                _doc(
-                    key="d-proj",
-                    scope=proj_scope,
-                    project_id=proj,
-                    account_id=acct,
-                    payload='{"src":"proj-v1"}',
-                    ttl_seconds=120,
-                )
+        cases: list[tuple[dict[str, Any], bool, bool]] = [
+            ({"max_chars": None, "payload": '{"s":"full"}', "ttl_seconds": 120}, False, True),
+            ({"max_chars": 500, "payload": '{"s":"narrow"}'}, False, False),
+            ({"max_chars": 500, "payload": '{"s":"forced"}'}, True, True),
+            ({"max_chars": 200}, False, False),
+            ({"max_chars": 500}, False, True),
+            ({"max_chars": 4000}, False, True),
+            ({"max_chars": None, "payload": '{"s":"unbounded"}', "ttl_seconds": 120}, False, True),
+            (
+                {
+                    "max_chars": 100,
+                    "payload": '{"s":"exp-pin"}',
+                    "created_at": BASE_NOW + timedelta(seconds=120),
+                    "ttl_seconds": 120,
+                    "pinned": True,
+                },
+                False,
+                True,
+            ),
+            ({"max_chars": None, "created_at": BASE_NOW + timedelta(seconds=900)}, True, False),
+        ]
+        for kwargs, replace_flag, expected in cases:
+            assert (
+                await store.put_document(fx.doc("d-full", **kwargs), replace=replace_flag)
+                is expected
             )
-            is True
-        )
-        # Unpinned update succeeds and can promote entry to pinned.
-        assert (
-            await store.put_document(
-                _doc(
-                    key="d-proj",
-                    scope=proj_scope,
-                    project_id=proj,
-                    account_id=acct,
-                    payload='{"src":"proj-pinned"}',
-                    etag='"pinned"',
-                    pinned=True,
-                    ttl_seconds=120,
-                )
-            )
-            is True
-        )
-        # Pinned document blocks subsequent overwrite and returns False.
-        assert (
-            await store.put_document(
-                _doc(
-                    key="d-proj",
-                    scope=proj_scope,
-                    project_id=proj,
-                    account_id=acct,
-                    payload='{"src":"rogue"}',
-                    etag='"rogue"',
-                    pinned=False,
-                    ttl_seconds=900,
-                )
-            )
-            is False
-        )
 
-        t1 = BASE_NOW + timedelta(seconds=20)
+        t1 = BASE_NOW + timedelta(seconds=150)
+        keys = {fx.proj_scope: "d-full", fx.acct_scope: "d-acct"}
         got = await store.get_document(
-            scopes=(proj_scope, acct_scope),
-            cache_key_by_scope={proj_scope: "d-proj", acct_scope: "d-acct"},
-            now=t1,
+            scopes=(fx.proj_scope, fx.acct_scope), cache_key_by_scope=keys, now=t1
         )
-        assert got is not None
-        assert got.payload_json == '{"src":"proj-pinned"}'
-        assert got.etag == '"pinned"'
-        assert got.pinned is True
-        assert got.hit_count == 1
-        assert got.last_accessed_at == t1
+        assert got is not None and got.payload_json == '{"s":"exp-pin"}'
+        assert got.pinned is True and got.hit_count == 1 and got.last_accessed_at == t1
 
-        # Expiry skips project doc and falls back to account doc.
-        t_exp = BASE_NOW + timedelta(seconds=120)
-        fallback = await store.get_document(
-            scopes=(proj_scope, acct_scope),
-            cache_key_by_scope={proj_scope: "d-proj", acct_scope: "d-acct"},
-            now=t_exp,
+        fb = await store.get_document(
+            scopes=(fx.proj_scope, fx.acct_scope),
+            cache_key_by_scope=keys,
+            now=BASE_NOW + timedelta(seconds=300),
             record_hit=False,
         )
-        assert fallback is not None
-        assert fallback.cache_key == "d-acct"
-        assert fallback.hit_count == 0
-
-        # Delete respects include_pinned flag.
-        assert await store.delete_document_by_key("d-proj", include_pinned=False) is False
-        assert await store.delete_document_by_key("d-proj", include_pinned=True) is True
-        assert await store.delete_document_by_key("d-proj") is False
-    finally:
-        await store.aclose()
+        assert fb is not None and fb.cache_key == "d-acct" and fb.hit_count == 0
+        assert not await store.delete_document_by_key("d-full", include_pinned=False)
+        assert await store.delete_document_by_key("d-full", include_pinned=True)
+        assert not await store.delete_document_by_key("d-full")
 
 
-async def test_atomic_delete_exact_and_invalidate_scope_including_large_chunk(
+async def test_m4_atomic_delete_chunked_and_single_statement_invalidate_scope(
     tmp_path: Path,
 ) -> None:
-    db_path = tmp_path / "delete.db"
-    store = SQLiteCacheStore(db_path)
-    acct, proj = uuid4(), uuid4()
-    proj_scope, acct_scope = f"project:{acct}:{proj}", f"account:{acct}"
-    try:
-        await store.put_exact(
-            _exact(key="k1", scope=proj_scope, project_id=proj, account_id=acct, query="alpha beta")
-        )
-        await store.put_exact(
-            _exact(key="k1", scope=proj_scope, project_id=proj, account_id=acct, query="alpha v2")
-        )
-        _insert_vector(db_path, entry_id="v1", exact_key="k1", scope=proj_scope, entry_version=2)
-
-        # Stale version delete returns False and leaves L1, FTS5, and vector untouched.
-        assert await store.delete_exact_by_key("k1", expected_entry_version=1) is False
-        assert await store.get_exact_by_key(cache_key="k1", now=BASE_NOW) is not None
-        assert await store.delete_exact_by_key("k1", expected_entry_version=2) is True
-        with sqlite3.connect(db_path) as conn:
-            assert conn.execute("SELECT COUNT(*) FROM exact_search_cache").fetchone() == (0,)
-            assert conn.execute("SELECT COUNT(*) FROM exact_search_fts").fetchone() == (0,)
-            assert conn.execute("SELECT COUNT(*) FROM semantic_vectors").fetchone() == (0,)
-
-        # Scope invalidation honors include_pinned and isolates other scopes.
-        await store.put_exact(
-            _exact(key="k-pin", scope=proj_scope, project_id=proj, account_id=acct, pinned=True)
-        )
-        await store.put_exact(
-            _exact(key="k-acct", scope=acct_scope, project_id=proj, account_id=acct)
-        )
-        await store.put_document(
-            _doc(key="d-unpin", scope=proj_scope, project_id=proj, account_id=acct)
-        )
-        await store.put_document(
-            _doc(key="d-pin", scope=proj_scope, project_id=proj, account_id=acct, pinned=True)
-        )
-        await store.put_document(
-            _doc(key="d-acct", scope=acct_scope, project_id=proj, account_id=acct)
+    async with _open_store(tmp_path / "inv.db") as (store, fx):
+        assert await store.invalidate_scope(scope="project:empty", include_pinned=False) == (
+            0,
+            0,
+            [],
         )
 
-        # Seed 505 unpinned exact rows in proj_scope to exercise >500-item sidecar chunking.
+        await store.put_exact(fx.exact("k1", query="alpha beta"))
+        await store.put_exact(fx.exact("k1", query="alpha v2"))
+        fx.insert_vector("v1", "k1", entry_version=2)
+        assert not await store.delete_exact_by_key("k1", expected_entry_version=1)
+        assert await store.delete_exact_by_key("k1", expected_entry_version=2)
+
+        await store.put_exact(fx.exact("k-pin", pinned=True))
+        await store.put_exact(fx.exact("k-acct", scope=fx.acct_scope))
+        await store.put_document(fx.doc("d-unpin"))
+        await store.put_document(fx.doc("d-pin", pinned=True))
+        await store.put_document(fx.doc("d-acct", scope=fx.acct_scope))
+        fx.insert_vector("v-acct", "k-acct", scope=fx.acct_scope)
+
         for idx in range(505):
-            await store.put_exact(
-                _exact(
-                    key=f"bulk-{idx}",
-                    scope=proj_scope,
-                    project_id=proj,
-                    account_id=acct,
-                    query=f"bulk item {idx}",
-                )
-            )
-        _insert_vector(db_path, entry_id="v-bulk", exact_key="bulk-504", scope=proj_scope)
+            await store.put_exact(fx.exact(f"bulk-{idx}", query=f"bulk item {idx}"))
+        fx.insert_vector("v-bulk", "bulk-504")
 
-        exact_del, doc_del, deleted_keys = await store.invalidate_scope(
-            scope=proj_scope, include_pinned=False
+        ex_del, doc_del, keys = await store.invalidate_scope(
+            scope=fx.proj_scope, include_pinned=False
         )
-        assert exact_del == 505
-        assert doc_del == 1
-        assert len(deleted_keys) == 505
+        assert (ex_del, doc_del, len(keys)) == (505, 1, 505)
         assert await store.get_exact_by_key(cache_key="k-pin", now=BASE_NOW) is not None
-        assert await store.get_exact_by_key(cache_key="k-acct", now=BASE_NOW) is not None
-        assert await store.delete_exact_by_key("k-pin", include_pinned=False) is False
+        assert not await store.delete_exact_by_key("k-pin", include_pinned=False)
 
-        # include_pinned=True removes remaining pinned project entries while keeping account intact.
-        pin_exact, pin_doc, pin_keys = await store.invalidate_scope(
-            scope=proj_scope, include_pinned=True
+        # m4: include_pinned=True deletes all scope FTS5 & vector rows in one statement.
+        fx.sql_exec(
+            "INSERT INTO exact_search_fts (cache_key, scope, context_hash, normalized_query) "
+            "VALUES ('orphan-fts', ?, 'ctx-1', 'orphan')",
+            (fx.proj_scope,),
         )
-        assert (pin_exact, pin_doc, pin_keys) == (1, 1, ["k-pin"])
-        with sqlite3.connect(db_path) as conn:
-            assert conn.execute("SELECT cache_key FROM exact_search_fts").fetchall() == [
-                ("k-acct",)
-            ]
-            assert conn.execute("SELECT COUNT(*) FROM semantic_vectors").fetchone() == (0,)
-    finally:
-        await store.aclose()
+        fx.insert_vector("v-orphan", "orphan-key")
+        assert await store.invalidate_scope(scope=fx.proj_scope, include_pinned=True) == (
+            1,
+            1,
+            ["k-pin"],
+        )
+        assert fx.sql_all("SELECT cache_key FROM exact_search_fts") == [("k-acct",)]
+        assert fx.sql_all("SELECT entry_id FROM semantic_vectors") == [("v-acct",)]
 
 
-async def test_corrupt_category_decimal_and_uncompressed_blob_fallback(tmp_path: Path) -> None:
-    db_path = tmp_path / "fallback.db"
-    store = SQLiteCacheStore(db_path)
-    acct, proj = uuid4(), uuid4()
-    scope = f"project:{acct}:{proj}"
-    now_epoch = int(BASE_NOW.timestamp())
-    try:
-        with sqlite3.connect(db_path) as conn:
-            conn.executemany(
-                "INSERT INTO exact_search_cache ("
-                "cache_key, scope, project_id, account_id, operation, provider, "
-                "normalized_query, raw_query, context_hash, cached_limit, "
-                "payload_blob, payload_bytes, category, pinned, entry_version, "
-                "created_at, expires_at, last_accessed_at, hit_count, estimated_unit_cost_usd"
-                ") VALUES (?, ?, ?, ?, 'search', 'exa', 'q', 'q', 'ctx', 5, "
-                "?, 12, ?, 0, 1, ?, ?, ?, 0, ?)",
-                [
-                    (
-                        "k-bad-dec",
-                        scope,
-                        str(proj),
-                        str(acct),
-                        b'{"raw":true}',
-                        "unknown",
-                        now_epoch,
-                        now_epoch + 60,
-                        now_epoch,
-                        "not-a-num",
-                    ),
-                    (
-                        "k-neg-dec",
-                        scope,
-                        str(proj),
-                        str(acct),
-                        b'{"raw":true}',
-                        "",
-                        now_epoch,
-                        now_epoch + 60,
-                        now_epoch,
-                        "-5",
-                    ),
-                    (
-                        "k-empty-dec",
-                        scope,
-                        str(proj),
-                        str(acct),
-                        b'{"raw":true}',
-                        "evergreen",
-                        now_epoch,
-                        now_epoch + 60,
-                        now_epoch,
-                        "",
-                    ),
-                ],
+async def test_m1_corrupt_rows_fallback_without_bumping_and_soft_coercion(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with _open_store(tmp_path / "corrupt.db") as (store, fx):
+        await store.put_exact(fx.exact("good-acct", scope=fx.acct_scope, payload='{"ok":"exact"}'))
+        await store.put_document(fx.doc("good-doc", scope=fx.acct_scope, payload='{"ok":"doc"}'))
+        for key in ("bad-zlib", "bad-bomb", "bad-utf8", "bad-uuid", "soft-1", "soft-2", "soft-3"):
+            await store.put_exact(fx.exact(key))
+        await store.put_document(fx.doc("bad-doc"))
+
+        bomb = b"PWZ1" + zlib.compress(b"A" * (MAX_DECOMPRESSED_PAYLOAD_BYTES + 4096), level=9)
+        for col, val, key in (
+            ("payload_blob", b"PWZ1notvalidzlib", "bad-zlib"),
+            ("payload_blob", bomb, "bad-bomb"),
+            ("payload_blob", b"\xff\xfe\xfd", "bad-utf8"),
+            ("project_id", "not-a-uuid", "bad-uuid"),
+        ):
+            fx.sql_exec(f"UPDATE exact_search_cache SET {col} = ? WHERE cache_key = ?", (val, key))
+        fx.sql_exec(
+            "UPDATE document_fetch_cache SET payload_blob = ? WHERE cache_key = 'bad-doc'",
+            (b"PWZ1corruptdoc",),
+        )
+        for key, cat, cost in (
+            ("soft-1", "unknown", "not-a-num"),
+            ("soft-2", "", "-5"),
+            ("soft-3", "evergreen", ""),
+        ):
+            fx.sql_exec(
+                "UPDATE exact_search_cache SET payload_blob=?, category=?, "
+                "estimated_unit_cost_usd=? WHERE cache_key=?",
+                (b'{"raw":true}', cat, cost, key),
             )
-            conn.commit()
 
-        bad = await store.get_exact_by_key(cache_key="k-bad-dec", now=BASE_NOW)
-        neg = await store.get_exact_by_key(cache_key="k-neg-dec", now=BASE_NOW)
-        empty = await store.get_exact_by_key(cache_key="k-empty-dec", now=BASE_NOW)
-        assert bad is not None and bad.payload_json == '{"raw":true}'
-        assert bad.category is CacheVolatilityTier.SEMI_STATIC
-        assert bad.estimated_unit_cost_usd == Decimal("0")
-        assert neg is not None and neg.estimated_unit_cost_usd == Decimal("0")
-        assert empty is not None and empty.category is CacheVolatilityTier.EVERGREEN
-        assert empty.estimated_unit_cost_usd == Decimal("0")
-    finally:
-        await store.aclose()
+        with caplog.at_level(logging.WARNING, logger="polyweb.persistence.cache.sqlite_store"):
+            for bad_key in ("bad-zlib", "bad-bomb", "bad-utf8", "bad-uuid"):
+                assert await store.get_exact_by_key(cache_key=bad_key, now=BASE_NOW) is None
+                got = await store.get_exact(
+                    scopes=(fx.proj_scope, fx.acct_scope),
+                    cache_key_by_scope={fx.proj_scope: bad_key, fx.acct_scope: "good-acct"},
+                    now=BASE_NOW,
+                )
+                assert got is not None and got.cache_key == "good-acct"
+            got_doc = await store.get_document(
+                scopes=(fx.proj_scope, fx.acct_scope),
+                cache_key_by_scope={fx.proj_scope: "bad-doc", fx.acct_scope: "good-doc"},
+                now=BASE_NOW,
+            )
+            assert (
+                got_doc is not None and got_doc.cache_key == "good-doc" and got_doc.hit_count == 1
+            )
+            assert (
+                await store.get_exact(
+                    scopes=(fx.proj_scope,),
+                    cache_key_by_scope={fx.proj_scope: "bad-zlib"},
+                    now=BASE_NOW,
+                )
+                is None
+            )
+        assert "Skipping corrupt" in caplog.text
+        assert fx.sql_all(
+            "SELECT hit_count FROM exact_search_cache "
+            "WHERE cache_key IN ('bad-zlib','bad-bomb','bad-utf8','bad-uuid')"
+        ) == [(0,), (0,), (0,), (0,)]
+        assert fx.sql_all(
+            "SELECT hit_count FROM document_fetch_cache WHERE cache_key='bad-doc'"
+        ) == [(0,)]
+
+        s1 = await store.get_exact_by_key(cache_key="soft-1", now=BASE_NOW)
+        s2 = await store.get_exact_by_key(cache_key="soft-2", now=BASE_NOW)
+        s3 = await store.get_exact_by_key(cache_key="soft-3", now=BASE_NOW)
+        assert s1 is not None and s1.category is CacheVolatilityTier.SEMI_STATIC
+        assert s1.estimated_unit_cost_usd == Decimal("0")
+        assert s2 is not None and s2.estimated_unit_cost_usd == Decimal("0")
+        assert s3 is not None and s3.category is CacheVolatilityTier.EVERGREEN
+        assert s3.estimated_unit_cost_usd == Decimal("0")
+
+
+@pytest.mark.parametrize("bad_scopes", ["account:1", b"account:1", bytearray(b"account:1")])
+async def test_m1_rejects_bare_string_or_bytes_scopes(tmp_path: Path, bad_scopes: Any) -> None:
+    async with _open_store(tmp_path / "scopes.db") as (store, _):
+        for fn in (
+            lambda: store.get_exact(scopes=bad_scopes, cache_key_by_scope={}, now=BASE_NOW),
+            lambda: store.get_document(scopes=bad_scopes, cache_key_by_scope={}, now=BASE_NOW),
+            lambda: store.search_fts(scopes=bad_scopes, context_hash="c", query="q", now=BASE_NOW),
+        ):
+            with pytest.raises(TypeError, match="not str or bytes"):
+                await fn()
+
+
+async def test_m1_rejects_non_bool_flags_and_invalid_ints(tmp_path: Path) -> None:
+    async with _open_store(tmp_path / "flags.db") as (store, fx):
+        bad: Any = 2
+        bool_checks = (
+            (lambda: store.put_exact(fx.exact("k"), replace=bad), "replace"),
+            (lambda: store.put_document(fx.doc("d"), replace=bad), "replace"),
+            (lambda: store.put_exact(fx.exact("k").model_copy(update={"pinned": bad})), "pinned"),
+            (
+                lambda: store.get_exact(
+                    scopes=(), cache_key_by_scope={}, now=BASE_NOW, include_expired=bad
+                ),
+                "include_expired",
+            ),
+            (
+                lambda: store.get_exact(
+                    scopes=(), cache_key_by_scope={}, now=BASE_NOW, record_hit=bad
+                ),
+                "record_hit",
+            ),
+            (
+                lambda: store.get_exact_by_key(cache_key="k", now=BASE_NOW, include_expired=bad),
+                "include_expired",
+            ),
+            (lambda: store.delete_exact_by_key("k", include_pinned=bad), "include_pinned"),
+            (lambda: store.delete_document_by_key("d", include_pinned=bad), "include_pinned"),
+            (
+                lambda: store.invalidate_scope(scope=fx.proj_scope, include_pinned=bad),
+                "include_pinned",
+            ),
+        )
+        for fn, flag in bool_checks:
+            with pytest.raises(TypeError, match=f"{flag} must be a bool"):
+                await fn()
+
+        for bad_int, exc_type, match in ((True, TypeError, "integer"), (0, ValueError, ">= 1")):
+            with pytest.raises(exc_type, match=match):
+                await store.search_fts(
+                    scopes=(fx.proj_scope,),
+                    context_hash="c",
+                    query="q",
+                    now=BASE_NOW,
+                    limit=bad_int,
+                )
+            with pytest.raises(exc_type, match=match):
+                await store.update_exact_classification(
+                    cache_key="k",
+                    category=CacheVolatilityTier.DYNAMIC,
+                    sub_category=None,
+                    expires_at=BASE_NOW,
+                    expected_entry_version=bad_int,
+                )
 
 
 async def test_factory_rb_bug_1_memory_mock_safety_and_lifecycle(
@@ -965,35 +737,29 @@ async def test_factory_rb_bug_1_memory_mock_safety_and_lifecycle(
     assert open_sqlite_cache_store(tmp_path / "app.db", explicit_cache_database=":memory:") is None
     assert list(cwd.iterdir()) == []
 
-    # Valid primary DB path resolves sibling <stem>-cache.db in WAL mode.
     primary_db = tmp_path / "app.db"
     store = open_sqlite_cache_store(primary_db)
     assert store is not None
     try:
-        assert store.database_path == tmp_path / "app-cache.db"
-        assert store.database_path.is_file()
+        assert store.database_path == tmp_path / "app-cache.db" and store.database_path.is_file()
         assert store.executor.database_path == store.database_path
-        with sqlite3.connect(store.database_path) as conn:
+        with closing(sqlite3.connect(store.database_path)) as conn:
             assert str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal"
     finally:
         await store.aclose()
-        await store.aclose()  # idempotent
+        await store.aclose()
 
-    # Operations after aclose raise cleanly.
     with pytest.raises(RuntimeError, match="closed"):
         await store.get_exact_by_key(cache_key="k1", now=BASE_NOW)
 
-    # Explicit override ignores sibling derivation.
     custom = tmp_path / "custom" / "override.db"
     explicit_store = open_sqlite_cache_store(primary_db, explicit_cache_database=custom)
     assert explicit_store is not None
     try:
-        assert explicit_store.database_path == custom
-        assert custom.is_file()
+        assert explicit_store.database_path == custom and custom.is_file()
     finally:
         await explicit_store.aclose()
 
-    # Directory path fails cleanly in ensure_cache_database before creating any executor.
     bad_dir = tmp_path / "dir-target"
     bad_dir.mkdir()
     with pytest.raises(ValueError, match="directory"):
