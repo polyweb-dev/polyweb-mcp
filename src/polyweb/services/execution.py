@@ -1984,6 +1984,7 @@ class ExecutionService:
                 config=configs[provider],
                 health=snap.health.get(binding.id),
                 prefetched_leg=prefetched_map.get(binding.id),
+                pool_active=credential_id not in snap.inactive_pool_credentials,
             )
             for binding, provider, credential_id, generation in usable
         ]
@@ -2047,6 +2048,10 @@ class ExecutionService:
                     usable.append(
                         (binding, credential.provider_type, credential.id, credential.generation)
                     )
+                cids = {cid for _, _, cid, _ in usable}
+                inactive = await UpstreamPoolRepository(session).inactive_pool_credentials(
+                    account_id=self._account_id, credential_ids=cids, operation=code
+                )
                 project_order = await effective_order(
                     session,
                     context.project_id,
@@ -2084,6 +2089,7 @@ class ExecutionService:
                 credential_generation=generation,
                 config=configs[provider],
                 health=health.get(binding.id),
+                pool_active=credential_id not in inactive,
             )
             for binding, provider, credential_id, generation in usable
         ]

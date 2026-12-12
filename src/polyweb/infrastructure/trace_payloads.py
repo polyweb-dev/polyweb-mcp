@@ -95,7 +95,11 @@ def _annotate_cache_miss_root(
         TraceAttribute.ERROR_TYPE: error_type_of(error),
         TraceAttribute.CACHE_HIT_TIER: cache_hit_tier,
     }
-    if _should_project_payload(observability):
+    if (
+        _should_project_payload(observability)
+        and cache_hit_tier != "bypass"
+        and not (isinstance(request, FetchRequest) and request.zero_data_retention)
+    ):
         if isinstance(request, SearchRequest):
             attributes[TraceAttribute.REQUEST_QUERY] = request.query
         else:

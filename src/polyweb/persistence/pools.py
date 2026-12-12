@@ -542,6 +542,31 @@ class UpstreamPoolRepository:
         await self._session.flush()
         return bool(getattr(result, "rowcount", 0))
 
+    async def inactive_pool_credentials(
+        self,
+        *,
+        account_id: UUID,
+        credential_ids: set[UUID],
+        operation: CredentialOperation,
+    ) -> frozenset[UUID]:
+        """Return credential IDs linked to a missing or inactive pool for ``operation``."""
+
+        if not credential_ids:
+            return frozenset()
+        rows = await self._session.execute(
+            select(CredentialPoolLinkRow.credential_id, UpstreamQuotaPoolRow.status)
+            .outerjoin(
+                UpstreamQuotaPoolRow,
+                (UpstreamQuotaPoolRow.id == CredentialPoolLinkRow.pool_id)
+                & (UpstreamQuotaPoolRow.account_id == str(account_id)),
+            )
+            .where(
+                CredentialPoolLinkRow.credential_id.in_([str(cid) for cid in credential_ids]),
+                CredentialPoolLinkRow.operation_scope == CredentialOperation(operation).value,
+            )
+        )
+        return frozenset(UUID(cid) for cid, status in rows if status != PoolStatus.ACTIVE.value)
+
     async def links_for_credentials(self, *, credential_ids: set[UUID]) -> list[StoredPoolLink]:
         """List the pool links of the named credentials."""
 

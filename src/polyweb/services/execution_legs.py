@@ -263,6 +263,7 @@ class _Candidate:
     config: ProviderConfig
     health: ProviderHealth | None
     prefetched_leg: FastLegSnapshot | None = None
+    pool_active: bool = True
 
 
 class _LegChain:
@@ -1190,7 +1191,12 @@ def _cache_provider_key(
         RoutingMode.REQUIRE,
     ):
         return provider
-    allowed = sorted({provider, *(c.provider for c in candidates if c.config.allows(operation))})
+    allowed = sorted(
+        {
+            provider,
+            *(c.provider for c in candidates if c.pool_active and c.config.allows(operation)),
+        }
+    )
     if routing.mode is RoutingMode.AUTO or not routing.providers:
         return f"auto:{','.join(allowed)}"
     return f"require:{','.join(allowed)}" if len(allowed) > 1 else provider

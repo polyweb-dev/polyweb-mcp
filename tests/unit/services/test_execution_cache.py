@@ -59,7 +59,7 @@ class _FakeHost:
         return el.ExecutionPlan(ct.RoutingConfigResponse(), ctx, 4, self.cands)
 
     async def resolve_candidate_leg(self, ctx, c: el._Candidate, _op, *, project_max_concurrency=0):
-        if not self.res.get(c.binding.id, True):
+        if not c.pool_active or not self.res.get(c.binding.id, True):
             return None
         key = (c.provider, c.credential_id, 1, 0, "d")
         lease = await self.cache.lease(key, partial(RecordingAdapter, c.provider))
@@ -374,7 +374,7 @@ async def test_auto_and_multi_require_cache_survive_ranking_shift_and_isolate_pr
             await gs(_RQ(query="pathlib", provider_options=opt_exa, cache_mode=_CM.CACHED))
         nc_resp = await gs(_RQ(query="pathlib", provider_options=opt_nc))
         assert nc_resp.cache.tier is _HT.BYPASS and nc_resp.cache.bypass_reason == "caller:no_cache"
-        # 5. operator access-mask disabling firecrawl invalidates auto key immediately
+        # 5. operator access-mask or disabled pool on firecrawl invalidates auto key immediately
         c_fc_off = el._Candidate(
             c_fc.binding,
             "firecrawl",
@@ -383,9 +383,13 @@ async def test_auto_and_multi_require_cache_survive_ranking_shift_and_isolate_pr
             provider_config.ProviderConfig(enable_mask=0),
             None,
         )
-        host.cands = (c_fc_off, c_exa, c_tav)
-        with pytest.raises(cr.CacheOnlyMissError):
-            await gs(_RQ(query="pathlib", cache_mode=_CM.CACHED))
+        c_fc_pool_off = el._Candidate(
+            c_fc.binding, "firecrawl", c_fc.credential_id, 1, c_fc.config, None, pool_active=False
+        )
+        for cand in (c_fc_off, c_fc_pool_off):
+            host.cands = (cand, c_exa, c_tav)
+            with pytest.raises(cr.CacheOnlyMissError):
+                await gs(_RQ(query="pathlib", cache_mode=_CM.CACHED))
         # 6. mode="auto" with all providers UNAVAILABLE still refuses before cache lookup
         host.cands = (_cand(pid, "exa", _HS.UNAVAILABLE), _cand(pid, "firecrawl", _HS.UNAVAILABLE))
         with pytest.raises(_EBM):

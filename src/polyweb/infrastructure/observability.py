@@ -40,7 +40,7 @@ from contextvars import ContextVar, Token
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, ClassVar, Protocol, cast, runtime_checkable
+from typing import Any, ClassVar, Final, Protocol, cast, runtime_checkable
 
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor, TracerProvider
@@ -406,6 +406,23 @@ def _swallow() -> Generator[None, None, None]:
         logger.warning("dropped an observability record", exc_info=False)
 
 
+_ALLOWLISTED_ERROR_CATEGORIES: Final[frozenset[str]] = frozenset(
+    {
+        "cache_only_miss",
+        "execution_unavailable",
+        "authority_unavailable",
+        "invalid_response",
+        "queue_expired",
+        "queue_saturated",
+        "rate_limited",
+        "authentication_required",
+        "not_permitted",
+        "spend_exhausted",
+        "request_rejected",
+    }
+)
+
+
 def error_type_of(error: BaseException) -> str:
     """Return a low-cardinality ``error.type`` for a failure.
 
@@ -421,7 +438,7 @@ def error_type_of(error: BaseException) -> str:
     if isinstance(code, str) and code:
         return code
     category = getattr(error, "category", None)
-    if isinstance(category, str) and category:
+    if isinstance(category, str) and category in _ALLOWLISTED_ERROR_CATEGORIES:
         return category
     return type(error).__name__
 

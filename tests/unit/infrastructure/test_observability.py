@@ -347,10 +347,12 @@ def test_error_type_of_prefers_provider_code() -> None:
     provider_error = ProviderOperationError(
         ProviderError(provider="keenable", code="http_error", message="HTTP 502")
     )
-    categorized = type("ForwardErr", (RuntimeError,), {"category": "cache_only_miss"})("miss")
 
     assert error_type_of(provider_error) == "http_error"
-    assert error_type_of(categorized) == "cache_only_miss"
+    for cat in ("cache_only_miss", "authority_unavailable"):
+        assert error_type_of(type("ForwardErr", (RuntimeError,), {"category": cat})("x")) == cat
+    for bad in ("arbitrary_cat", "Bearer sk-live-secret-999", "   ", ""):
+        assert error_type_of(type("LeakErr", (RuntimeError,), {"category": bad})("x")) == "LeakErr"
     assert error_type_of(RuntimeError("boom")) == "RuntimeError"
     assert error_type_of(ValueError("bad")) == "ValueError"
 
