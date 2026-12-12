@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -622,6 +622,7 @@ class FastPlanSnapshot:
     health: dict[UUID, ProviderHealth]
     prefetched_leg: FastLegSnapshot | None = None
     prefetched_legs: dict[UUID, FastLegSnapshot] | None = None
+    inactive_pool_credentials: frozenset[UUID] = frozenset()
 
 
 def _prefetch_single_leg_sync(
@@ -756,6 +757,20 @@ def _extract_usable_from_joined_rows(
     return bindings, usable, permitted_map
 
 
+def _inactive_pool_credentials(
+    rows: Sequence[sqlite3.Row], usable: Mapping[UUID, CredentialInstanceRead]
+) -> frozenset[UUID]:
+    """Return usable credential IDs linked to a missing or inactive upstream pool."""
+    return frozenset(
+        cid
+        for row in rows
+        if row["c_id"] is not None
+        and (cid := UUID(row["c_id"])) in usable
+        and row["l_pool_id"] is not None
+        and row["p_status"] != PoolStatus.ACTIVE.value
+    )
+
+
 def read_execution_plan_sync(
     conn: sqlite3.Connection,
     *,
@@ -783,6 +798,7 @@ def read_execution_plan_sync(
         return FastPlanSnapshot(context, status, [], None, {}, {}, set(), {}, {})
 
     pid = str(project_id)
+    acct = str(account_id)
     if provider_filter is not None:
         provs = sorted(provider_filter)
         if not provs:
@@ -797,15 +813,20 @@ def read_execution_plan_sync(
                    c.owner_scope AS c_owner_scope, c.owner_project_id AS c_owner_project_id,
                    c.label AS c_label, c.auth_mode AS c_auth_mode,
                    c.generation AS c_generation, c.status AS c_status,
-                   g.permitted_operations AS grant_ops
+                   g.permitted_operations AS grant_ops,
+                   l.pool_id AS l_pool_id, p.status AS p_status
             FROM project_provider_bindings b
             JOIN provider_credentials c ON c.id = b.credential_id
             LEFT JOIN credential_project_grants g
                    ON g.credential_id = c.id AND g.project_id = b.project_id
+            LEFT JOIN credential_pool_links l
+                   ON l.credential_id = c.id AND l.operation_scope = ?
+            LEFT JOIN upstream_quota_pools p
+                   ON p.id = l.pool_id AND p.account_id = ?
             WHERE b.project_id = ? AND c.provider_type IN ({p_ph})
             ORDER BY b.priority, b.route_label, b.id
             """,
-            (pid, *provs),
+            (operation.value, acct, pid, *provs),
         ).fetchall()
     else:
         binding_rows = conn.execute(
@@ -817,23 +838,29 @@ def read_execution_plan_sync(
                    c.owner_scope AS c_owner_scope, c.owner_project_id AS c_owner_project_id,
                    c.label AS c_label, c.auth_mode AS c_auth_mode,
                    c.generation AS c_generation, c.status AS c_status,
-                   g.permitted_operations AS grant_ops
+                   g.permitted_operations AS grant_ops,
+                   l.pool_id AS l_pool_id, p.status AS p_status
             FROM project_provider_bindings b
             LEFT JOIN provider_credentials c ON c.id = b.credential_id
             LEFT JOIN credential_project_grants g
                    ON g.credential_id = c.id AND g.project_id = b.project_id
+            LEFT JOIN credential_pool_links l
+                   ON l.credential_id = c.id AND l.operation_scope = ?
+            LEFT JOIN upstream_quota_pools p
+                   ON p.id = l.pool_id AND p.account_id = ?
             WHERE b.project_id = ?
             ORDER BY b.priority, b.route_label, b.id
             """,
-            (pid,),
+            (operation.value, acct, pid),
         ).fetchall()
 
     bindings, usable, permitted_map = _extract_usable_from_joined_rows(
         binding_rows,
-        account_str=str(account_id),
+        account_str=acct,
         project_str=pid,
         operation=operation,
     )
+    inactive_pools = _inactive_pool_credentials(binding_rows, usable)
 
     cap_row = conn.execute(
         """
@@ -917,6 +944,7 @@ def read_execution_plan_sync(
         health=health,
         prefetched_leg=prefetched_leg,
         prefetched_legs=prefetched_legs,
+        inactive_pool_credentials=inactive_pools,
     )
 
 

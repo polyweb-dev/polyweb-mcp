@@ -349,6 +349,10 @@ def test_error_type_of_prefers_provider_code() -> None:
     )
 
     assert error_type_of(provider_error) == "http_error"
+    for cat in ("cache_only_miss", "authority_unavailable"):
+        assert error_type_of(type("ForwardErr", (RuntimeError,), {"category": cat})("x")) == cat
+    for bad in ("arbitrary_cat", "Bearer sk-live-secret-999", "   ", ""):
+        assert error_type_of(type("LeakErr", (RuntimeError,), {"category": bad})("x")) == "LeakErr"
     assert error_type_of(RuntimeError("boom")) == "RuntimeError"
     assert error_type_of(ValueError("bad")) == "ValueError"
 

@@ -13,7 +13,9 @@ from typing import Any
 
 import pytest
 
+from polyweb.infrastructure.observability import NO_OP_OBSERVABILITY
 from polyweb.infrastructure.trace_payloads import (
+    _annotate_cache_miss_root,
     _annotate_root,
     _annotate_root_error,
     _operation_name,
@@ -168,6 +170,26 @@ def test_annotate_root_error_marks_type_and_message() -> None:
     assert attributes[TraceAttribute.ERROR_TYPE] == "RuntimeError"
     assert "error.message" not in attributes
     assert "provider exploded" not in str(attributes)
+
+    s_req, _ = _search_pair()
+    f_req, _ = _fetch_pair()
+    f_zdr = f_req.model_copy(update={"zero_data_retention": True})
+    miss_err = type("MissErr", (Exception,), {"category": "cache_only_miss"})("miss")
+    _annotate_cache_miss_root(runtime, s_req, miss_err, cache_hit_tier="miss")
+    _annotate_cache_miss_root(runtime, f_req, miss_err, cache_hit_tier="miss")
+    _annotate_cache_miss_root(runtime, s_req, miss_err, cache_hit_tier="bypass")
+    _annotate_cache_miss_root(runtime, f_req, miss_err, cache_hit_tier="bypass")
+    _annotate_cache_miss_root(runtime, f_zdr, miss_err, cache_hit_tier="miss")
+    _annotate_cache_miss_root(NO_OP_OBSERVABILITY, s_req, miss_err, cache_hit_tier="miss")
+    s_m, f_m, s_b, f_b, f_z = runtime.annotations[-5:]
+    assert s_m[TraceAttribute.ERROR_TYPE] == "cache_only_miss"
+    assert s_m[TraceAttribute.CACHE_HIT_TIER] == "miss"
+    assert s_m[TraceAttribute.REQUEST_QUERY] == "consensus"
+    assert f_m[TraceAttribute.REQUEST_URL] == "https://example.com/page"
+    assert s_b[TraceAttribute.CACHE_HIT_TIER] == "bypass"
+    assert TraceAttribute.REQUEST_QUERY not in s_b and TraceAttribute.REQUEST_URL not in f_b
+    assert f_b[TraceAttribute.CACHE_HIT_TIER] == "bypass"
+    assert f_z[TraceAttribute.CACHE_HIT_TIER] == "miss" and TraceAttribute.REQUEST_URL not in f_z
 
 
 def test_output_projection_keeps_provider_contracts() -> None:

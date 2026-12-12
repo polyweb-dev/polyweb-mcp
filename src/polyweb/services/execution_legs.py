@@ -263,6 +263,7 @@ class _Candidate:
     config: ProviderConfig
     health: ProviderHealth | None
     prefetched_leg: FastLegSnapshot | None = None
+    pool_active: bool = True
 
 
 class _LegChain:
@@ -1178,6 +1179,29 @@ def _no_eligible_provider(
     )
 
 
+def _cache_provider_key(
+    routing: RoutingPreference,
+    provider: str,
+    candidates: Sequence[_Candidate],
+    operation: UsageOperation,
+) -> str:
+    """Return the stable cache ``provider_key`` for one non-fanout usable leg."""
+    if routing.binding_id is not None or routing.mode not in (
+        RoutingMode.AUTO,
+        RoutingMode.REQUIRE,
+    ):
+        return provider
+    allowed = sorted(
+        {
+            provider,
+            *(c.provider for c in candidates if c.pool_active and c.config.allows(operation)),
+        }
+    )
+    if routing.mode is RoutingMode.AUTO or not routing.providers:
+        return f"auto:{','.join(allowed)}"
+    return f"require:{','.join(allowed)}" if len(allowed) > 1 else provider
+
+
 async def verify_pre_admission_usability(
     resolver: LegUsabilityResolver,
     plan: ExecutionPlan,
@@ -1197,7 +1221,7 @@ async def verify_pre_admission_usability(
             resolved += 1
         if provider is not None:
             if not is_fanout:
-                return provider
+                return _cache_provider_key(request.routing, provider, candidates, operation)
             usable.append(provider)
     if usable:
         return f"fanout:{','.join(sorted(set(usable)))}"

@@ -16,7 +16,14 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.ext.asyncio import create_async_engine as _cae
 
 from polyweb.configuration import config, provider_config
-from polyweb.models import cache, contracts, execution_failures, projects, settings
+from polyweb.models import (
+    cache,
+    contracts,
+    execution_failures,
+    projects,
+    provider_options,
+    settings,
+)
 from polyweb.models.credentials import CredentialOperation as _CO
 from polyweb.persistence import api_keys, bindings, fast_reads, scoped, sqlite_fast, storage, users
 from polyweb.persistence import projects as pp
@@ -52,7 +59,7 @@ class _FakeHost:
         return el.ExecutionPlan(ct.RoutingConfigResponse(), ctx, 4, self.cands)
 
     async def resolve_candidate_leg(self, ctx, c: el._Candidate, _op, *, project_max_concurrency=0):
-        if not self.res.get(c.binding.id, True):
+        if not c.pool_active or not self.res.get(c.binding.id, True):
             return None
         key = (c.provider, c.credential_id, 1, 0, "d")
         lease = await self.cache.lease(key, partial(RecordingAdapter, c.provider))
@@ -62,7 +69,7 @@ class _FakeHost:
     def leg_allows(self, leg: el._Leg, _req, _op) -> bool:
         if self.a_err:
             raise self.a_err
-        return self.allow.get(leg.provider, True)
+        return leg.config.allows(_op) and self.allow.get(leg.provider, True)
 
     async def candidate_blocked(self, leg: el._Leg, h: ct.ProviderHealth | None) -> bool:
         return (h is not None and h.status is _HS.UNAVAILABLE) or self.blk.get(leg.provider, False)
@@ -173,10 +180,24 @@ async def test_pre_admission_usability_verification_and_errors() -> None:
     h1 = _FakeHost([c1, c2, c3], res={c1.binding.id: False}, allow={"brave": False})
     h2, hq = _FakeHost([c3, c1, _cand(pid, "exa")]), _FakeHost([c1, c3], blk={"exa": True})
     p0, p1, p2, pb = mkp(()), mkp((c1,)), mkp(h2.cands), mkp((c2,))
-    assert await s0(h1, mkp((c1, c2, c3)), q) == await s0(hq, mkp((c1, c3)), q) == "tavily"
+    assert await s0(h1, mkp((c1, c2, c3)), q) == "auto:brave,exa,tavily"
+    assert await s0(hq, mkp((c1, c3)), q) == "auto:exa,tavily"
+    c_off = el._Candidate(
+        c1.binding, "exa", c1.credential_id, 1, provider_config.ProviderConfig(enable_mask=0), None
+    )
+    assert await s0(h2, mkp((c_off, c3)), q) == "auto:tavily"
     assert await vf(h2, p2, req_f, _UO.SEARCH, is_fanout=True) == "fanout:exa,tavily"
     assert await vf(h2, mkp((cu, ch)), req_f, _UO.SEARCH, is_fanout=True) == "fanout:tavily"
     assert await s0(h2, p2, rq(routing=_RP(binding_id=c3.binding.id))) == "tavily"
+    r_req1 = rq(routing=_RP(mode=_RM.REQUIRE, providers=["tavily"]))
+    r_req0 = rq(routing=_RP(mode=_RM.REQUIRE, providers=[]))
+    r_req2 = rq(routing=_RP(mode=_RM.REQUIRE, providers=["tavily", "exa"]))
+    r_pref = rq(routing=_RP(mode=_RM.PREFER, providers=["exa"]))
+    assert await s0(h2, p2, r_req1) == "tavily" and await s0(h2, p2, r_req0) == "auto:exa,tavily"
+    assert await s0(h2, p2, r_req2) == await s0(hq, mkp((c1, c3)), r_req2) == "require:exa,tavily"
+    assert await s0(h2, mkp((c_off, c3)), r_req2) == "tavily"
+    assert await s0(h2, mkp((c1, c3)), r_pref) == "exa"
+    assert await s0(hq, mkp((c1, c3)), r_pref) == "tavily"
     r_br = rq(routing=_RP(mode=_RM.REQUIRE, providers=["brave"]))
     r_pa = rq(routing=_RP(mode=_RM.REQUIRE, providers=["parallel"]))
     for h, pl, req, op, fan, msg in (
@@ -297,3 +318,81 @@ async def test_run_cached_search_fetch_usability_and_cache_modes(tmp_path: Path)
             assert conn.execute(q_cnt).fetchone()[0] == 3
     finally:
         await host.cache.aclose(), await repo.close()
+
+
+async def test_auto_and_multi_require_cache_survive_ranking_shift_and_isolate_providers(
+    tmp_path: Path,
+) -> None:
+    _, pid, _ = await _seed(repo := await _open_repo(tmp_path / "rank.db"))
+    (ctx, attr), po = _ctx(pid), provider_options
+    c_fc, c_exa, c_tav = _cand(pid, "firecrawl"), _cand(pid, "exa"), _cand(pid, "tavily")
+    host = _FakeHost([c_fc, c_exa, c_tav])
+    svc = ec.build_execution_cache(repo, settings=_OK, sweep_interval_seconds=0.0)
+    assert svc is not None
+    sc, fc, ue = [], [], partial(ct.UsageEvent, units=Decimal("0.01"), observed_at=_T0)
+    us, uf = ue(provider="firecrawl", operation=_UO.SEARCH), ue(provider="fc", operation=_UO.FETCH)
+    sr = ct.SearchResponse(
+        query="q",
+        results=[ct.SearchResult(title="D", url=_U1, snippet="G")],
+        provider="fc",
+        usage=us,
+    )
+    fr = ct.FetchResponse(
+        provider="firecrawl",
+        document=ct.FetchedDocument(url=_U1, title="G", content="Body", fetched_at=_T0),
+        usage=uf,
+    )
+    bkw = dict(attribution=attr, context=ctx, cache_policy=_POL, now=_T0)
+    gs = partial(ec.run_cached_search, host, svc, upstream=partial(_FakeHost.up, sc, sr), **bkw)
+    gf = partial(ec.run_cached_fetch, host, svc, upstream=partial(_FakeHost.up, fc, fr), **bkw)
+    try:
+        # 1. mode="auto" warm search & fetch survive firecrawl -> exa ranking flip
+        assert not (await gf(_FQ(url=_U1))).cache.cached
+        assert not (await gs(_RQ(query="pathlib"))).cache.cached
+        host.cands = (c_exa, c_fc, c_tav)
+        assert (await gf(_FQ(url=_U1, cache_mode=_CM.CACHED))).cache.tier is _HT.URL
+        assert (await gs(_RQ(query="pathlib", cache_mode=_CM.CACHED))).cache.tier is _HT.EXACT
+        assert (len(sc), len(fc)) == (1, 1)
+        # 2. mode="require"(["exa"]) never collides with mode="auto" or ["tavily"]
+        r_exa = _RP(mode=_RM.REQUIRE, providers=["exa"])
+        r_tav = _RP(mode=_RM.REQUIRE, providers=["tavily"])
+        for rp in (r_exa, r_tav):
+            with pytest.raises(cr.CacheOnlyMissError):
+                await gs(_RQ(query="pathlib", routing=rp, cache_mode=_CM.CACHED))
+        assert not (await gs(_RQ(query="pathlib", routing=r_exa))).cache.cached
+        with pytest.raises(cr.CacheOnlyMissError):
+            await gs(_RQ(query="pathlib", routing=r_tav, cache_mode=_CM.CACHED))
+        # 3. mode="require"(["exa", "tavily"]) survives ranking flip between exa and tavily
+        r_pair = _RP(mode=_RM.REQUIRE, providers=["exa", "tavily"])
+        assert not (await gs(_RQ(query="pair", routing=r_pair))).cache.cached
+        host.cands = (c_tav, c_exa, c_fc)
+        assert (await gs(_RQ(query="pair", routing=r_pair, cache_mode=_CM.CACHED))).cache.cached
+        # 4. mode="auto" + explicit provider options still bypass / isolate cleanly
+        opt_exa = po.SearchProviderOptions(exa=po.ExaSearchOptions(type="deep"))
+        opt_nc = po.SearchProviderOptions(brave=po.BraveSearchOptions(no_cache=True))
+        with pytest.raises(cr.CacheOnlyMissError):
+            await gs(_RQ(query="pathlib", provider_options=opt_exa, cache_mode=_CM.CACHED))
+        nc_resp = await gs(_RQ(query="pathlib", provider_options=opt_nc))
+        assert nc_resp.cache.tier is _HT.BYPASS and nc_resp.cache.bypass_reason == "caller:no_cache"
+        # 5. operator access-mask or disabled pool on firecrawl invalidates auto key immediately
+        c_fc_off = el._Candidate(
+            c_fc.binding,
+            "firecrawl",
+            c_fc.credential_id,
+            1,
+            provider_config.ProviderConfig(enable_mask=0),
+            None,
+        )
+        c_fc_pool_off = el._Candidate(
+            c_fc.binding, "firecrawl", c_fc.credential_id, 1, c_fc.config, None, pool_active=False
+        )
+        for cand in (c_fc_off, c_fc_pool_off):
+            host.cands = (cand, c_exa, c_tav)
+            with pytest.raises(cr.CacheOnlyMissError):
+                await gs(_RQ(query="pathlib", cache_mode=_CM.CACHED))
+        # 6. mode="auto" with all providers UNAVAILABLE still refuses before cache lookup
+        host.cands = (_cand(pid, "exa", _HS.UNAVAILABLE), _cand(pid, "firecrawl", _HS.UNAVAILABLE))
+        with pytest.raises(_EBM):
+            await gf(_FQ(url=_U1, cache_mode=_CM.CACHED))
+    finally:
+        await svc.aclose(), await host.cache.aclose(), await repo.close()

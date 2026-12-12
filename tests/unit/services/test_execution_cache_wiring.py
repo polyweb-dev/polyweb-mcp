@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from typing import cast
+from uuid import UUID
 
 import httpx
 import pytest
@@ -19,12 +21,19 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import SecretStr
 
+from polyweb.configuration.config import Settings
 from polyweb.infrastructure.observability import OtelObservability, use_observability
 from polyweb.mcp.server import create_server, shutdown_injected_observability
 from polyweb.mcp.tool_errors import McpToolError, tool_error
 from polyweb.models import cache as cm
 from polyweb.models import contracts as ct
 from polyweb.models import observability as om
+from polyweb.models.credentials import CredentialOperation
+from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID
+from polyweb.models.schema_enums import PoolStatus, UpstreamScope
+from polyweb.models.settings import SETTINGS_NAMESPACE, SETTINGS_SCHEMA_VERSION
+from polyweb.persistence.pools import StoredPool, UpstreamPoolRepository
+from polyweb.persistence.settings import SystemSettingsRepository
 from polyweb.persistence.sqlite_fast import active_fast_executor
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.routers.api import create_app
@@ -33,25 +42,26 @@ from polyweb.services.execution import ExecutionService
 from polyweb.services.execution_cache import ExecutionCacheHost
 from polyweb.services.execution_forward import ExecutionForwarder, ExecutionForwardError
 from tests.fixtures import a2_execution as a2
+from tests.fixtures import api_keys as ak
 from tests.fixtures import auth as ah
 from tests.fixtures import execution as ex
 
 _FIN = "SELECT COUNT(*) FROM provider_limit_admissions WHERE state = 'finalized'"
 
 
-def _priced() -> a2.RecordingAdapter:
-    adp, t, d = a2.RecordingAdapter("exa"), datetime.now(UTC), Decimal
+def _priced(name: str = "exa") -> a2.RecordingAdapter:
+    adp, t, d = a2.RecordingAdapter(name), datetime.now(UTC), Decimal
     res = [ct.SearchResult(title="G", url="https://a.test/g", snippet="x")]
     op_s, uk = ct.UsageOperation.SEARCH, ct.UnitKind.USD
-    su = ct.UsageEvent(provider="exa", operation=op_s, units=d("0.01"), unit_kind=uk, observed_at=t)
+    su = ct.UsageEvent(provider=name, operation=op_s, units=d("0.01"), unit_kind=uk, observed_at=t)
     fu = su.model_copy(update={"operation": ct.UsageOperation.FETCH, "units": d("0.02")})
 
     async def _s(_s: a2.RecordingAdapter, req: ct.SearchRequest) -> ct.SearchResponse:
-        return ct.SearchResponse(query=req.query, provider="exa", results=res, usage=su)
+        return ct.SearchResponse(query=req.query, provider=name, results=res, usage=su)
 
     async def _f(_s: a2.RecordingAdapter, req: ct.FetchRequest) -> ct.FetchResponse:
         doc = ct.FetchedDocument(url=req.url, content="Body.", fetched_at=t)
-        return ct.FetchResponse(provider="exa", document=doc, usage=fu)
+        return ct.FetchResponse(provider=name, document=doc, usage=fu)
 
     adp.search_handler, adp.fetch_handler = _s, _f
     return adp
@@ -178,10 +188,11 @@ async def test_rest_and_mcp_cache_modes_504_and_shutdown(
         com, rq = "cache_only_miss", ct.SearchRequest(query="x", cache_mode=cm.CacheMode.CACHED)
         h1 = {"code": com, "operation": "search", "bypass_reason": "cache_miss"}
         h2 = {"code": com, "operation": "fetch", "bypass_reason": "compliance:zdr"}
-        for pl, code, retry, want in (
-            (h1, com, False, "Cache-only search miss (cached: cache_miss)"),
-            (h2, com, False, "Cache-only fetch miss (cached: compliance:zdr)"),
-            ({"detail": "gw"}, "authority_unavailable", True, "temporarily unavailable"),
+        for pl, code, retry, want, tier in (
+            (h1, com, False, "Cache-only search miss (cached: cache_miss)", "miss"),
+            (h2, com, False, "Cache-only fetch miss (cached: compliance:zdr)", "bypass"),
+            ({"code": com}, com, False, "Cache-only miss (cached)", "miss"),
+            ({"detail": "gw"}, "authority_unavailable", True, "temporarily unavailable", None),
         ):
             tr = httpx.MockTransport(lambda _r, b=pl: httpx.Response(504, json=b))
             async with httpx.AsyncClient(transport=tr, base_url="http://a") as cl:
@@ -189,6 +200,161 @@ async def test_rest_and_mcp_cache_modes_504_and_shutdown(
                 with pytest.raises(ExecutionForwardError) as e:
                     await fwd.search(rq, credential=SecretStr("pw_k"))
             assert isinstance(m := tool_error(e.value), McpToolError) and want in m.failure.detail
-            assert (m.failure.code, m.failure.retryable) == (code, retry)
+            assert (m.failure.code, m.failure.retryable, e.value.cache_hit_tier) == (
+                code,
+                retry,
+                tier,
+            )
+    finally:
+        await repo.close()
+
+
+async def test_cache_only_miss_traces_and_mcp_forward_log_level(
+    tmp_path: Path, auth_secret: str, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    db = tmp_path / "trace-504.db"
+    repo = await SQLiteRepository.open(db)
+    adp, err = _priced(), om.TraceError(type="cache_only_miss", message="cache_only_miss")
+
+    def _chk(td: om.TraceDetail | None, inp: str | None, tier: str) -> om.TraceDetail:
+        want = (om.TraceOutcome.ERROR, err, inp, tier)
+        assert td and (td.outcome, td.error, td.input, td.cache_hit_tier) == want
+        return td
+
+    try:
+        app = create_app([adp], repository=repo)
+        async with app.router.lifespan_context(app):
+            svc, tok, pid = await ex.bound_mcp_credentials(repo, [adp], "tr504", monkeypatch)
+            uid, tr = UUID(pid), httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=tr, base_url="http://t") as c:
+                post = partial(c.post, headers=ah.auth_headers(tok))
+                rs_b = {"project_id": pid, "query": "cold-q", "cache_mode": "cached"}
+                rf_b = {"project_id": pid, "url": "https://a.test/zdr", "cache_mode": "cached"}
+                async with repo.session() as s:
+                    await SystemSettingsRepository(s).compare_and_set(
+                        namespace=SETTINGS_NAMESPACE,
+                        schema_version=SETTINGS_SCHEMA_VERSION,
+                        expected_revision=0,
+                        document={"trace": {"detail": "metadata"}},
+                    )
+                    await s.commit()
+                r_m = await post("/search", json={**rs_b, "query": "meta-secret"})
+                await ex.allow_full_trace_capture(repo)
+                r_s = await post("/search", json=rs_b)
+                r_f = await post("/fetch", json={**rf_b, "zero_data_retention": True})
+                for resp, inp, tier in (
+                    (r_m, None, "miss"),
+                    (r_s, "cold-q", "miss"),
+                    (r_f, None, "bypass"),
+                ):
+                    assert resp.status_code == 504
+                    _chk(
+                        await repo.get_project_trace(resp.headers["x-trace-id"], project_id=uid),
+                        inp,
+                        tier,
+                    )
+                cfg = Settings(execution_authority_url="http://t")
+                monkeypatch.setattr("polyweb.mcp.server.get_settings", lambda: cfg)
+                fwd = ExecutionForwarder("http://t", client=c)
+                monkeypatch.setattr("polyweb.mcp.server._execution_forwarder", lambda *_: fwd)
+                fsrv = create_server([adp], repository=repo, auth_service=svc, stdio_token=tok)
+                ms_b = {**rs_b, "query": "mcp-cold"}
+                mf_b = {**rf_b, "url": "https://a.test/mzdr", "zero_data_retention": True}
+
+                async def _down(*_a: object, **_kw: object) -> ct.SearchResponse:
+                    raise ExecutionForwardError("down", category="authority_unavailable")
+
+                async with fsrv._mcp_server.lifespan(fsrv._mcp_server):
+                    with caplog.at_level(logging.DEBUG, logger="polyweb.mcp.server"):
+                        for op, payload in (("search", ms_b), ("fetch", mf_b)):
+                            with pytest.raises(ToolError):
+                                await _tool(fsrv, op, payload)
+                        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+                        assert "category=cache_only_miss" in caplog.text
+                        sums = await repo.list_project_trace_summaries(project_id=uid, limit=10)
+                        monkeypatch.setattr(fwd, "search", _down)
+                        with pytest.raises(ToolError):
+                            await _tool(fsrv, "search", ms_b)
+                await shutdown_injected_observability(fsrv)
+        warns = [r.message for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("category=authority_unavailable" in m for m in warns)
+        by_op = {
+            s.operation: await repo.get_project_trace(s.trace_id, project_id=uid) for s in sums[:2]
+        }
+        for op, cname, inp, tier in (
+            (om.TraceOperation.SEARCH, "POST /search", "mcp-cold", "miss"),
+            (om.TraceOperation.FETCH, "POST /fetch", None, "bypass"),
+        ):
+            child = next(sp for sp in _chk(by_op[op], inp, tier).spans if sp.name == cname)
+            assert child.outcome is om.TraceOutcome.ERROR and child.error == err
+        leak = "input_text LIKE '%zdr%' OR attributes_json LIKE '%zdr%'"
+        assert _cnt(db, f"SELECT COUNT(*) FROM trace_spans WHERE {leak}") == 0
+    finally:
+        await repo.close()
+
+
+async def test_disabled_pool_invalidates_auto_cache_key_on_fast_and_slow_plan(
+    tmp_path: Path, auth_secret: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = await SQLiteRepository.open(tmp_path / "pool-dis.db")
+    exa, brave, acct = _priced("exa"), _priced("brave"), DEFAULT_INSTALLATION_ACCOUNT_ID
+
+    async def _dis(p: StoredPool) -> None:
+        async with repo.session() as s:
+            await UpstreamPoolRepository(s).update_pool(
+                account_id=acct,
+                pool_id=p.id,
+                upstream_scope=p.upstream_scope,
+                pool_key=p.pool_key,
+                label=p.label,
+                constraints=[],
+                max_concurrency=None,
+                max_queued_requests=None,
+                status=PoolStatus.DISABLED,
+            )
+            await s.commit()
+
+    try:
+        app = create_app([exa, brave], repository=repo)
+        async with app.router.lifespan_context(app):
+            _, key = await ak.mcp_project_key(repo, "pdis")
+            ids = await ex.bind_existing_project(
+                repo, key.project_id, key.owner.id, [exa, brave], monkeypatch
+            )
+            async with repo.session() as s:
+                pools, op, created = UpstreamPoolRepository(s), CredentialOperation.SEARCH, {}
+                assert not await pools.inactive_pool_credentials(
+                    account_id=acct, credential_ids=set(), operation=op
+                )
+                for prov, (cid, _) in ids.items():
+                    p = await pools.create_pool(
+                        account_id=acct,
+                        provider_type=prov,
+                        upstream_scope=UpstreamScope.ACCOUNT,
+                        pool_key=f"pk-{prov}",
+                        label=prov,
+                        constraints=[],
+                    )
+                    await pools.link_credential(
+                        credential_id=cid, operation=op, pool_id=p.id, provider_type=prov
+                    )
+                    created[prov] = p
+                await s.commit()
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://t"
+            ) as c:
+                post = partial(c.post, headers=ah.auth_headers(key.key))
+                q_auto = {"project_id": str(key.project_id), "query": "pool-q"}
+                q_hit = {**q_auto, "cache_mode": "cached"}
+                q_req = {**q_hit, "routing": {"mode": "require", "providers": ["exa", "brave"]}}
+                assert not (await post("/search", json=q_auto)).json()["cache"]["cached"]
+                assert (await post("/search", json=q_hit)).json()["cache"]["cached"]
+                await _dis(created["exa"])
+                assert (await post("/search", json=q_hit)).status_code == 504
+                assert (await post("/search", json=q_req)).status_code == 504
+                monkeypatch.setattr(app.state.execution, "_can_fast_read_plan", lambda: False)
+                assert (await post("/search", json=q_hit)).status_code == 504
+                await _dis(created["brave"])
+                assert (await post("/search", json=q_hit)).status_code == 503
     finally:
         await repo.close()
