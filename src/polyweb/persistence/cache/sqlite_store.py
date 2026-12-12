@@ -153,8 +153,11 @@ class SQLiteCacheStore:
     """Dedicated ``polyweb-cache.db`` store for L1 exact, FTS5 BM25, and L3 URL fetch."""
 
     def __init__(self, database_path: Path | str) -> None:
+        from polyweb.persistence.cache.sqlite_metrics import SQLiteCacheMetrics
+
         self.database_path = ensure_cache_database(database_path)
         self.executor = SQLiteFastExecutor(self.database_path)
+        self.metrics = SQLiteCacheMetrics(self.executor)
 
     async def aclose(self) -> None:
         self.executor.close()
@@ -358,3 +361,23 @@ class SQLiteCacheStore:
             return len(keys), docs, keys
 
         return await self.executor.write_tx(_write)
+
+    async def record_events_batch(self, events: Sequence[cm.CacheEventRecord]) -> int:
+        return await self.metrics.record_events_batch(events)
+
+    async def get_metrics_snapshot(
+        self,
+        *,
+        scope: str | None = None,
+        window_seconds: int = 86_400,
+        bucket_seconds: int = 3_600,
+        top_queries: int = 10,
+        now: datetime | None = None,
+    ) -> cm.CacheMetricsSnapshot:
+        return await self.metrics.get_metrics_snapshot(
+            scope=scope,
+            window_seconds=window_seconds,
+            bucket_seconds=bucket_seconds,
+            top_queries=top_queries,
+            now=now,
+        )

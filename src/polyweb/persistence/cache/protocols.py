@@ -108,3 +108,19 @@ class SemanticCacheStore(Protocol):
     async def delete_if_version(self, *, entry_id: str, expected_entry_version: int) -> bool: ...
     async def health_check(self) -> tuple[bool, str]: ...
     async def aclose(self) -> None: ...
+
+
+@runtime_checkable
+class CacheMetricsStore(Protocol):
+    """Contract for batched cache event ingestion and SQL GROUP BY metrics snapshots."""
+
+    async def record_events_batch(self, events: Sequence[cm.CacheEventRecord]) -> int: ...
+    async def get_metrics_snapshot(
+        self,
+        *,
+        scope: str | None = None,
+        window_seconds: int = 86_400,
+        bucket_seconds: int = 3_600,
+        top_queries: int = 10,
+        now: datetime | None = None,
+    ) -> cm.CacheMetricsSnapshot: ...
