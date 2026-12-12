@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import math
 
 import httpx
 import pytest
 
 from polyweb.adapters.cache_classifier import (
     DEFAULT_JEV_MODEL,
+    MAX_QUERY_CHARS,
     JevClassificationResult,
     OpenRouterJevClassifierAdapter,
     QueryClassifierAdapter,
@@ -25,7 +27,7 @@ _SECRET = "sk-or-v1-test-secret-do-not-leak"
 _RESOLVED = "typesafe/jev-1.14-20261014"
 _T, _B, _Adapter = CacheVolatilityTier, ClassifierBackendKind, OpenRouterJevClassifierAdapter
 _POLICIES = {
-    "default": None,
+    "hi": EffectiveCachePolicy(cache_ttl_seconds=3600, fetch_cache_ttl_seconds=86400),
     "dyn": EffectiveCachePolicy(cache_ttl_dynamic_seconds=120),
     "semi": EffectiveCachePolicy(cache_ttl_seconds=450),
     "ever": EffectiveCachePolicy(cache_ttl_evergreen_seconds=86400),
@@ -61,31 +63,29 @@ def _raw(**kwargs):
     return json.dumps(_jev(**kwargs)).encode()
 
 
-def _raw_conf(token: bytes) -> bytes:
-    return (
-        b'{"answers":{"volatility":{"type":"choice","choice":"evergreen","confidence":'
-        + token
-        + b'},"cacheable":{"type":"noul","noul":0.9},'
-        b'"sub_category":{"type":"choice","choice":"encyclopedic"}}}'
-    )
+def _raw_conf(tok: bytes) -> bytes:
+    return _raw(conf=0).replace(b'"confidence": 0', b'"confidence": ' + tok)
 
 
-def _client(handler, *, follow_redirects: bool = False) -> httpx.AsyncClient:
+def _client(
+    handler, *, follow_redirects: bool = False, timeout: httpx.Timeout | float | None = 30.0
+):
     return httpx.AsyncClient(
-        transport=httpx.MockTransport(handler), follow_redirects=follow_redirects
+        transport=httpx.MockTransport(handler), follow_redirects=follow_redirects, timeout=timeout
     )
 
 
 @pytest.mark.parametrize(
     ("label", "sub", "tier", "ttl", "pol_key", "op", "model"),
     [
-        ("Realtime", "weather_events", _T.REALTIME, 0, "default", "search", _RESOLVED),
+        ("Realtime", "weather_events", _T.REALTIME, 0, "hi", "search", _RESOLVED),
+        ("realtime", "finance_markets", _T.REALTIME, 0, "hi", "fetch", "typesafe/jev\r\nX: 1"),
         ("Dynamic", "tech_news_pricing", _T.DYNAMIC, 120, "dyn", "search", _RESOLVED),
         ("Semi-Static", "documentation", _T.SEMI_STATIC, 450, "semi", "search", _RESOLVED),
         ("Evergreen", "encyclopedic", _T.EVERGREEN, 86400, "ever", "search", _RESOLVED),
         ("semi_static", "documentation", _T.SEMI_STATIC, 3600, "fetch", "fetch", None),
         ("evergreen", "encyclopedic", _T.EVERGREEN, 0, "off", "search", ""),
-        ("evergreen", "encyclopedic", _T.EVERGREEN, 0, "zero", "search", _RESOLVED),
+        ("evergreen", "encyclopedic", _T.EVERGREEN, 0, "zero", "search", "m" * 257),
     ],
 )
 async def test_classify_wire_contract_tiers_and_policy_clamping(
@@ -98,8 +98,9 @@ async def test_classify_wire_contract_tiers_and_policy_clamping(
         captured.append(req)
         return httpx.Response(200, json=_jev(vol=label, sub=sub, noul=noul, model=model))
 
-    async with _client(handler) as http:
-        adapter = _Adapter(api_key=_SECRET, client=http)
+    c_timeout = None if op == "fetch" else httpx.Timeout(30.0)
+    async with _client(handler, follow_redirects=True, timeout=c_timeout) as http:
+        adapter = _Adapter(api_key=_SECRET, timeout_seconds=1.25, client=http)
         assert isinstance(adapter, QueryClassifierAdapter)
         res = await adapter.classify("  sample query  ", policy=_POLICIES[pol_key], operation=op)
 
@@ -107,11 +108,12 @@ async def test_classify_wire_contract_tiers_and_policy_clamping(
     assert (res.category, res.sub_category, res.recommended_ttl_seconds) == (tier, sub, ttl)
     assert res.cacheable is (ttl > 0) and res.source is _B.SYSTEMONE_HTTP
     assert res.cacheable_score == noul and res.inference_ms >= 0.0
-    assert res.model == (model or DEFAULT_JEV_MODEL)
+    assert res.model == (_RESOLVED if model == _RESOLVED else DEFAULT_JEV_MODEL)
     req = captured[0]
     assert req.method == "POST" and str(req.url) == "https://openrouter.ai/api/alpha/decisions"
     assert req.headers["authorization"] == f"Bearer {_SECRET}"
     assert req.headers["accept"] == "application/json"
+    assert req.extensions["timeout"] == dict.fromkeys(("connect", "read", "write", "pool"), 1.25)
     body = json.loads(req.content)
     assert body["model"] == DEFAULT_JEV_MODEL
     assert set(body["questions"]) == {"volatility", "cacheable", "sub_category"}
@@ -123,6 +125,7 @@ async def test_classify_wire_contract_tiers_and_policy_clamping(
     [
         ("evergreen", "sensitive_or_pii", 0.03, 0, False, "sensitive_or_pii"),
         ("evergreen", "sensitive_or_pii", 0.95, 0, False, "sensitive_or_pii"),
+        ("semi_static", "documentation", -0.0, 0, False, "0.00"),
         ("semi_static", "documentation", 0.49, 0, False, "below threshold"),
         ("semi_static", "documentation", 0.50, 300, True, "semi_static/documentation"),
     ],
@@ -130,7 +133,8 @@ async def test_classify_wire_contract_tiers_and_policy_clamping(
 async def test_pii_and_cacheable_threshold_decoupling(vol, sub, noul, ttl, ok, token):
     async with _client(lambda _: httpx.Response(200, json=_jev(vol=vol, sub=sub, noul=noul))) as h:
         res = await _Adapter(api_key=_SECRET, client=h).classify("query")
-    assert res.category is _T(vol) and res.sub_category == sub
+    assert res.category is _T(vol) and res.sub_category == sub and "-0.00" not in res.reason
+    assert res.cacheable_score is not None and math.copysign(1.0, res.cacheable_score) == 1.0
     assert (res.recommended_ttl_seconds, res.cacheable) == (ttl, ok) and token in res.reason
 
 
@@ -138,24 +142,22 @@ async def test_pii_and_cacheable_threshold_decoupling(vol, sub, noul, ttl, ok, t
     ("conf", "probs", "expected"),
     [
         (0.96, None, 0.96),
+        (-0.0, None, 0.0),
         (0.0, {"realtime": 0.25, "dynamic": 0.25, "semi_static": 0.25, "evergreen": 0.25}, 0.0),
         (None, {"realtime": 0.0, "dynamic": 0.02, "semi_static": 0.97, "evergreen": 0.01}, 0.96),
         (None, {"evergreen": 1.0}, 1.0),
+        (None, {"evergreen": 0.0}, 0.0),
     ],
 )
 async def test_confidence_derivation_and_bounds(conf, probs, expected):
     async with _client(lambda _: httpx.Response(200, json=_jev(conf=conf, probs=probs))) as http:
         res = await _Adapter(api_key=_SECRET, client=http).classify("math")
-    assert res.confidence == expected
+    assert res.confidence == expected and math.copysign(1.0, res.confidence) == 1.0
 
 
 @pytest.mark.parametrize(
     ("status", "raw", "exc_type"),
-    [
-        (302, b"", httpx.HTTPStatusError),
-        (204, b"", ValueError),
-        (401, b'{"error":{}}', httpx.HTTPStatusError),
-    ],
+    [(302, b"", ValueError), (204, b"", ValueError), (401, b'{"error":{}}', httpx.HTTPStatusError)],
 )
 async def test_strict_malformed_response_and_redirect_rejection(status, raw, exc_type):
     hdrs = {"Location": "https://evil.example/steal"} if status == 302 else {}
@@ -167,37 +169,41 @@ async def test_strict_malformed_response_and_redirect_rejection(status, raw, exc
         return httpx.Response(status, content=raw, headers=hdrs)
 
     async with _client(handler, follow_redirects=True) as http:
-        with pytest.raises(exc_type):
+        with pytest.raises(exc_type) as exc_info:
             await _Adapter(api_key=_SECRET, client=http).classify("France")
-    assert calls == 1
+    assert calls == 1 and "evil.example" not in str(exc_info.value)
     if status != 302:
         return
+    dup_probs = ({"Evergreen": 0.1, "evergreen": 0.9}, {"z" * 120: 2.0})
     bad_bodies = (
         b"<html>",
         b"[]",
         b"{}",
         b'{"answers":{"volatility":{"type":"noul"}}}',
-        *(_raw(**kw) for kw in ({"vol": 123}, {"vol": "galactic"}, {"conf": True}, {"conf": 1.01})),
-        *(_raw(conf=None, probs=p) for p in (None, [], {"": 1.0}, {"evergreen": True})),
-        *(_raw(**kw) for kw in ({"c_type": "choice"}, {"noul": -0.1}, {"sub": "unknown_bucket"})),
+        *(_raw(**kw) for kw in ({"vol": 123}, {"vol": "x" * 120}, {"conf": True}, {"conf": 1.01})),
+        *(_raw(conf=None, probs=p) for p in (None, [], {"": 1.0}, {"evergreen": True}, *dup_probs)),
+        *(_raw(**kw) for kw in ({"c_type": "choice"}, {"noul": -0.1}, {"sub": "y" * 120})),
         *(_raw_conf(tok) for tok in (b"NaN", b"Infinity", b"1" + b"0" * 400)),
     )
     for body in bad_bodies:
         async with _client(lambda _, b=body: httpx.Response(200, content=b)) as http:
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError) as bad_exc:
                 await _Adapter(api_key=_SECRET, client=http).classify("France")
+            assert len(str(bad_exc.value)) < 120
 
 
 async def test_boundary_validation_endpoint_normalization_and_secret_hygiene():
-    for field in ("api_key", "base_url", "model", "client"):
+    ap = "allow_private_endpoints"
+    bad_types = [(f, 123) for f in ("api_key", "base_url", "model", "client")]
+    for field, bad in [*bad_types, (ap, "false"), (ap, 1)]:
         with pytest.raises(TypeError):
-            _Adapter(**{"api_key": _SECRET, field: 123})
+            _Adapter(**{"api_key": _SECRET, "base_url": "http://127.0.0.1:8232", field: bad})
     bad_values = {
         "api_key": ("", "sk-a\r\nX: 1", "sk-a\x00", "sk space", "sk-café"),
         "base_url": ("   ", "http://169.254.169.254"),
         "model": ("jev\n",),
-        "timeout_seconds": (0, True),
-        "cacheable_threshold": (1.5,),
+        "timeout_seconds": (0, -1, True, float("nan"), float("inf"), float("-inf")),
+        "cacheable_threshold": (1.5, -0.1, True, False, float("nan"), float("inf")),
     }
     for field, values in bad_values.items():
         for val in values:
@@ -218,11 +224,15 @@ async def test_boundary_validation_endpoint_normalization_and_secret_hygiene():
         assert adapter.model == DEFAULT_JEV_MODEL and _SECRET not in repr(adapter)
         await adapter.aclose()
 
-    async with _client(lambda _: httpx.Response(200, json=_jev())) as http:
+    def no_http(_: httpx.Request) -> httpx.Response:
+        raise AssertionError("must reject before HTTP")
+
+    async with _client(no_http) as http:
         adapter = _Adapter(api_key=_SECRET, client=http)
         for args, kw, exc in (
             ((123,), {}, TypeError),
             (("   ",), {}, ValueError),
+            (("x" * (MAX_QUERY_CHARS + 1),), {}, ValueError),
             (("q",), {"operation": "crawl"}, ValueError),
             (("q",), {"policy": "bad"}, TypeError),
         ):
@@ -234,13 +244,9 @@ async def test_client_ownership_aclose_and_fail_open_health_check():
     owned = _Adapter(api_key=_SECRET)
     await owned.aclose()
     await owned.aclose()
-    with pytest.raises(RuntimeError):
-        await owned.classify("France")
-    ok_c, msg_c = await owned.health_check()
-    assert not ok_c and "closed" in msg_c and _SECRET not in msg_c
-
     async with _client(lambda _: httpx.Response(200, json=_jev())) as shared:
         borrowed = _Adapter(api_key=_SECRET, client=shared)
+        ext = _Adapter(api_key=_SECRET, client=shared)
         ok, msg = await borrowed.health_check()
         assert ok and "evergreen/encyclopedic" in msg and _SECRET not in msg
         await borrowed.aclose()
@@ -248,6 +254,11 @@ async def test_client_ownership_aclose_and_fail_open_health_check():
         assert not shared.is_closed
         with pytest.raises(RuntimeError):
             await borrowed.classify("France")
+    for closed_adapter in (owned, ext):
+        with pytest.raises(RuntimeError):
+            await closed_adapter.classify("France")
+        ok_c, msg_c = await closed_adapter.health_check()
+        assert not ok_c and "closed" in msg_c and _SECRET not in msg_c
 
     def boom(_: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError(f"boom {_SECRET}")
