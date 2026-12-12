@@ -101,7 +101,8 @@ async def test_admin_mcp_http_e2e(tmp_path, auth_secret, monkeypatch):
             r2 = await s2.call_tool("whoami", {})
             assert r2.isError is not True
             me2 = json.loads(r2.content[0].text)
-            assert me2["user"]["email"] == u2.email and me2["access"]["permissions"] == []
+            assert me2["user"]["email"] == u2.email
+            assert me2["access"]["permissions"] == ["project.create"]
 
         def _extra(s, _rt, p):
             kw = {"name": "m", "title": "M", "toolset": pol.AdminToolset.AUTH}
