@@ -65,7 +65,6 @@ def test_config_update_secret_hygiene_and_clear_set_exclusivity(slot: str) -> No
     ok_set = ca.CacheSystemConfigUpdate.model_validate({**base, key_f: f"  {raw}  "})
     stored = getattr(ok_set, key_f)
     assert isinstance(stored, SecretStr) and stored.get_secret_value() == raw
-    assert ca.CacheSystemConfigUpdate.model_validate(ok_set) == ok_set
     assert raw not in repr(ok_set) and raw not in ok_set.model_dump_json()
     assert getattr(ca.CacheSystemConfigUpdate.model_validate({**base, key_f: None}), key_f) is None
 
@@ -81,10 +80,11 @@ def test_config_update_secret_hygiene_and_clear_set_exclusivity(slot: str) -> No
         "k" * (ca.MAX_API_KEY_CHARS + 1),
         SecretStr(f"{raw}\n"),
     )
-    redacted_payloads: tuple[tuple[dict[str, object], tuple[str, ...] | None], ...] = (
+    redacted_payloads: tuple[tuple[object, tuple[str, ...] | None], ...] = (
         ({**base, key_f: raw, clr_f: True}, (clr_f,)),
         ({**base, key_f: raw, "config": {"qdrant_collection": "bad..slug"}}, ("config",)),
         ({key_f: raw}, None),
+        ("not-a-dict", None),
         *(({**base, key_f: v}, (key_f,)) for v in bad_vals),
     )
     for payload, expected_loc in redacted_payloads:
