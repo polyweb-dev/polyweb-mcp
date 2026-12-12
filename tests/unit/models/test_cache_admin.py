@@ -66,13 +66,17 @@ def test_config_update_secret_hygiene_and_clear_set_exclusivity(slot: str) -> No
     stored = getattr(ok_set, key_f)
     assert isinstance(stored, SecretStr) and stored.get_secret_value() == raw
     assert raw not in repr(ok_set) and raw not in ok_set.model_dump_json()
+    assert ca.CacheSystemConfigUpdate.model_validate(ok_set) == ok_set
     assert getattr(ca.CacheSystemConfigUpdate.model_validate({**base, key_f: None}), key_f) is None
 
     ok_clr = ca.CacheSystemConfigUpdate.model_validate({**base, key_f: "   ", clr_f: True})
     assert getattr(ok_clr, key_f) is None and getattr(ok_clr, clr_f) is True
 
+    int_secret = 98765432109876
     bad_vals: tuple[object, ...] = (
         [raw],
+        {"k": raw},
+        int_secret,
         f"{raw}\r\nX: 1",
         f"{raw}\x7f",
         f"{raw}-é",
@@ -84,16 +88,32 @@ def test_config_update_secret_hygiene_and_clear_set_exclusivity(slot: str) -> No
         ({**base, key_f: raw, clr_f: True}, (clr_f,)),
         ({**base, key_f: raw, "config": {"qdrant_collection": "bad..slug"}}, ("config",)),
         ({key_f: raw}, None),
-        ("not-a-dict", None),
+        ({key_f: [raw]}, None),
+        ({key_f: {"k": raw}}, None),
+        ({key_f: int_secret}, None),
+        (raw, None),
+        ([raw], None),
         *(({**base, key_f: v}, (key_f,)) for v in bad_vals),
     )
     for payload, expected_loc in redacted_payloads:
         with pytest.raises(ValidationError) as err:
             ca.CacheSystemConfigUpdate.model_validate(payload)
         errs = err.value.errors()
-        assert raw not in str(err.value) and raw not in repr(errs) and raw not in err.value.json()
+        for token in (raw, str(int_secret)):
+            assert token not in str(err.value)
+            assert token not in repr(errs)
+            assert token not in err.value.json()
         if expected_loc is not None:
             assert errs[0]["loc"] == expected_loc
+
+    for conn_payload in ({key_f: [raw]}, {key_f: {"k": raw}}, {key_f: int_secret}, raw):
+        with pytest.raises(ValidationError) as conn_err:
+            ca.CacheConnectionTestRequest.model_validate(conn_payload)
+        conn_errs = conn_err.value.errors()
+        for token in (raw, str(int_secret)):
+            assert token not in str(conn_err.value)
+            assert token not in repr(conn_errs)
+            assert token not in conn_err.value.json()
 
     _rejects_fields(
         ca.CacheSystemConfigUpdate,
@@ -143,7 +163,7 @@ def test_connection_test_request_and_response_boundaries() -> None:
         rerank_model=("bad\x00model",),
         classifier_model=("bad\u2028model",),
         embedding_dimensions=(63, 4097, True),
-        classifier_api_key=("sk-bad\ntoken", ["sk-bad"]),
+        classifier_api_key=("sk-bad\ntoken", ["sk-bad"], {"k": "sk-bad"}, 12345),
         extra=("nope",),
     )
 
@@ -280,6 +300,10 @@ def test_entries_pin_and_invalidate_contracts() -> None:
         "https://example.com:abc/foo",
         "https://example.com:0/foo",
         "https://example.com:/foo",
+        "https://user:pass@example.com",
+        "https://@example.com/path",
+        "https://example.com/path#frag",
+        "https://example.com/path#",
     )
     _rejects_fields(
         ca.CacheInvalidateRequest,

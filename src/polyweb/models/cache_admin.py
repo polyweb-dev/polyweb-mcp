@@ -128,8 +128,8 @@ def _validate_qdrant_collection(value: str) -> str:
 
 def _validate_url_prefix(value: str) -> str:
     cleaned = _validate_clean_text(value)
-    if any(ch.isspace() for ch in cleaned):
-        raise ValueError("url_prefix must not contain whitespace")
+    if any(ch.isspace() for ch in cleaned) or "#" in cleaned:
+        raise ValueError("url_prefix must not contain whitespace or fragments")
     parsed = urlsplit(cleaned)
     try:
         port = parsed.port
@@ -140,6 +140,7 @@ def _validate_url_prefix(value: str) -> str:
         or not parsed.hostname
         or port == 0
         or parsed.netloc.endswith(":")
+        or "@" in parsed.netloc
     ):
         raise ValueError("url_prefix must be an http or https URL prefix")
     return cleaned
@@ -198,6 +199,12 @@ class _AdminBaseModel(BaseModel):
     )
 
 
+def _mask_secret_value(value: object) -> object:
+    if value is None or isinstance(value, SecretStr):
+        return value
+    return SecretStr(value) if isinstance(value, str) else "**********"
+
+
 class _SecretApiKeysMixin(_AdminBaseModel):
     """Shared validated vault API key inputs (never echoed in errors or repr)."""
 
@@ -209,10 +216,12 @@ class _SecretApiKeysMixin(_AdminBaseModel):
     @model_validator(mode="before")
     @classmethod
     def _mask_secret_inputs(cls, data: object) -> object:
-        if not isinstance(data, Mapping):
+        if isinstance(data, cls):
             return data
+        if not isinstance(data, Mapping):
+            raise _redacted_error("input must be a valid dictionary")
         return {
-            key: SecretStr(val) if key in _SECRET_FIELDS and isinstance(val, str) else val
+            key: _mask_secret_value(val) if key in _SECRET_FIELDS else val
             for key, val in data.items()
         }
 
