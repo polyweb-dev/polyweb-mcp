@@ -26,6 +26,10 @@ from polyweb.adapters.cache_embedding import (
 )
 from polyweb.models.cache import RerankBackendKind
 
+MAX_TEXT_CHARS: Final[int] = 8_192
+MAX_DOCUMENTS: Final[int] = 128
+_MAX_MODEL_CHARS: Final[int] = 256
+_SCORE_EPSILON: Final[float] = 1e-6
 _NON_DOCUMENT_SEQUENCE_TYPES: Final = (str, bytes, bytearray, memoryview, Mapping, Set)
 _HEALTH_PROBE_QUERY: Final[str] = "what is reciprocal rank fusion"
 _HEALTH_PROBE_DOCS: Final[tuple[str, str]] = (
@@ -50,20 +54,45 @@ class RerankerAdapter(Protocol):
     async def aclose(self) -> None: ...
 
 
-def _validate_query(value: object, name: str = "query") -> str:
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch in "\u2028\u2029" for ch in value)
+
+
+def _is_blank_plain_str(value: object) -> bool:
+    return isinstance(value, str) and not _has_control_chars(value) and not value.strip()
+
+
+def _validate_model(model: object) -> str | None:
+    if model is None:
+        return None
+    if not isinstance(model, str):
+        raise TypeError("model must be a string or None")
+    if _has_control_chars(model):
+        raise ValueError("model must not contain control characters")
+    cleaned = model.strip()
+    if not cleaned:
+        raise ValueError("model must be a non-empty string")
+    if len(cleaned) > _MAX_MODEL_CHARS:
+        raise ValueError(f"model must be at most {_MAX_MODEL_CHARS} characters")
+    return cleaned
+
+
+def _validate_text(value: object, name: str = "query") -> str:
     if not isinstance(value, str):
         raise TypeError(f"{name} must be a string")
     if not value.strip():
         raise ValueError(f"{name} must be a non-empty string")
+    if len(value) > MAX_TEXT_CHARS:
+        raise ValueError(f"{name} must be at most {MAX_TEXT_CHARS} characters")
     return value
 
 
 def _validate_documents(documents: Sequence[str]) -> list[str]:
     if isinstance(documents, _NON_DOCUMENT_SEQUENCE_TYPES) or not isinstance(documents, Sequence):
         raise TypeError("documents must be a sequence of strings")
-    if not all(isinstance(item, str) for item in documents):
-        raise TypeError("documents elements must be strings")
-    return list(documents)
+    if len(documents) > MAX_DOCUMENTS:
+        raise ValueError(f"documents must contain at most {MAX_DOCUMENTS} items")
+    return [_validate_text(item, "documents element") for item in documents]
 
 
 def _validate_score(raw: object) -> float:
@@ -75,11 +104,9 @@ def _validate_score(raw: object) -> float:
         raise ValueError("rerank score must be finite") from exc
     if not math.isfinite(value):
         raise ValueError("rerank score must be finite")
-    if value <= 0.0:
-        return 0.0
-    if value >= 1.0:
-        return 1.0
-    return value
+    if not (-_SCORE_EPSILON <= value <= 1.0 + _SCORE_EPSILON):
+        raise ValueError("rerank score must be within [0.0, 1.0]")
+    return 0.0 + min(1.0, max(0.0, value))
 
 
 def _resolve_backend(path: str, backend: RerankBackendKind | None) -> RerankBackendKind:
@@ -111,7 +138,18 @@ def _resolve_rerank_url(
 
 
 def _require_json_body(resp: httpx.Response) -> object:
-    resp.raise_for_status()
+    if 300 <= resp.status_code < 400:
+        raise httpx.HTTPStatusError(
+            f"Reranker endpoint redirect blocked (HTTP {resp.status_code})",
+            request=resp.request,
+            response=resp,
+        )
+    if not resp.is_success:
+        raise httpx.HTTPStatusError(
+            f"Reranker endpoint error (HTTP {resp.status_code})",
+            request=resp.request,
+            response=resp,
+        )
     try:
         return resp.json()
     except ValueError as exc:
@@ -170,7 +208,7 @@ class HttpRerankerAdapter:
     ) -> None:
         self._base_url = validate_cache_base_url(base_url, allow_private=allow_private_endpoints)
         self._backend, self._url = _resolve_rerank_url(self._base_url, backend)
-        self._model = None if model is None else _validate_query(model, "model").strip()
+        self._model = _validate_model(model)
         self._api_key = validate_cache_api_key(api_key)
         self._client, self._owns_client, self._timeout = resolve_cache_http_client(
             timeout_seconds, client
@@ -230,7 +268,7 @@ class HttpRerankerAdapter:
     async def rerank(self, query: str, documents: Sequence[str]) -> list[float]:
         """Score ``documents`` against ``query`` and return scores in input order."""
         self._ensure_open()
-        _validate_query(query, "query")
+        _validate_text(query, "query")
         docs = _validate_documents(documents)
         if not docs:
             return []
@@ -241,11 +279,13 @@ class HttpRerankerAdapter:
     async def score_equivalence(self, incoming_query: str, cached_query: str) -> float:
         """Compute symmetric equivalence ``min(s(q1, q2), s(q2, q1))`` in parallel."""
         self._ensure_open()
-        _validate_query(incoming_query, "incoming_query")
-        _validate_query(cached_query, "cached_query")
+        incoming = _validate_text(incoming_query, "incoming_query")
+        cached = _validate_text(cached_query, "cached_query")
+        if incoming == cached:
+            return (await self.rerank(incoming, [cached]))[0]
         fwd, rev = await asyncio.gather(
-            self.rerank(incoming_query, [cached_query]),
-            self.rerank(cached_query, [incoming_query]),
+            self.rerank(incoming, [cached]),
+            self.rerank(cached, [incoming]),
         )
         return min(fwd[0], rev[0])
 
@@ -287,14 +327,12 @@ def build_reranker_adapter(
     """Construct an HTTP reranker adapter from cache policy settings, or ``None`` if disabled."""
     if not isinstance(backend, RerankBackendKind):
         raise TypeError("backend must be a RerankBackendKind")
-    if backend is RerankBackendKind.NONE:
-        return None
-    if base_url is None or (isinstance(base_url, str) and not base_url.strip()):
+    if backend is RerankBackendKind.NONE or base_url is None or _is_blank_plain_str(base_url):
         return None
     return HttpRerankerAdapter(
         base_url,
         backend=backend,
-        model=model,
+        model=None if _is_blank_plain_str(model) else model,
         api_key=api_key,
         timeout_seconds=timeout_seconds,
         allow_private_endpoints=allow_private_endpoints,
@@ -302,4 +340,10 @@ def build_reranker_adapter(
     )
 
 
-__all__ = ["HttpRerankerAdapter", "RerankerAdapter", "build_reranker_adapter"]
+__all__ = [
+    "MAX_DOCUMENTS",
+    "MAX_TEXT_CHARS",
+    "HttpRerankerAdapter",
+    "RerankerAdapter",
+    "build_reranker_adapter",
+]
