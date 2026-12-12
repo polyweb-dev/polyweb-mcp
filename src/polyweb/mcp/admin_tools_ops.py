@@ -19,7 +19,7 @@ from polyweb.models import settings as ms
 from polyweb.services.admin_client import AdminApiClient
 
 _R, _W, _D = ToolSafety.READ, ToolSafety.WRITE, ToolSafety.DESTRUCTIVE
-type _Out = dict[str, Any]
+_Out = dict[str, Any]
 type _Call = Callable[[AdminApiClient], Awaitable[Any]]
 type _IdCall = Callable[[AdminApiClient, str], Awaitable[Any]]
 type _LimCall = Callable[[AdminApiClient, int], Awaitable[Any]]

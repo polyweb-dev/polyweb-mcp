@@ -35,9 +35,9 @@ _ANN = {"R": "1010", "Ro": "1011", "Wi": "0010", "Wo": "0001", "D": "0100", "Do"
 
 def _mock_ops_transport(seen):
     ex, pj, k, tid = "/providers/exa", f"/projects/{fx._PS}", fx._KS, fx._TID
-    use, dsh = fx._PJ | {"generated_at": fx._T}, fx._ST | {"generated_at": fx._T}
-    cpy = fx._PLAN | {"bindings_copied": [], "audit_event_id": fx._AS}
-    dsh["provider_limits"] = [fx._LIM]
+    use, cpy = fx._PJ | {"generated_at": fx._T}, fx._PLAN | {"bindings_copied": []}
+    cpy["audit_event_id"] = fx._AS
+    dsh = fx._ST | {"generated_at": fx._T, "provider_limits": [fx._LIM]}
     rt = {"/provider-prices": [fx._PR], "/providers": [fx._PSR], ex: fx._PSR, f"{ex}/test": fx._PTR}
     rt |= {f"{ex}/circuit-breaker/reset": fx._EX | fx._CB, "/routing/config": fx._RC}
     rt |= {f"{ex}/manual-quota": fx._MQR, f"{ex}/limits": fx._LIM, f"{ex}/budgets/keyed": fx._LIM}
@@ -49,20 +49,17 @@ def _mock_ops_transport(seen):
     rt |= {f"{pj}/usage": use, f"{pj}/dashboard": use, "/stats": fx._ST, "/dashboard": dsh}
     rt |= {f"{pj}/retention/runs": fx._RET, "/system/version": fx._BLD}
     rt["/system/updates/plan"] = fx._UP
-    mq_n, up_n, ct = [0], [0], {"content-type": "application/json"}
+    mq_n, up_n, ct = [], [], {"content-type": "application/json"}
 
     def _h(req):
         m, path, qs = req.method, req.url.path.removeprefix("/api/v1"), req.url.query.decode()
         seen.append((f"{m} {path}" + (f"?{qs}" if qs else ""), json.loads(req.content or "null")))
-        if m == "GET" and path == f"{ex}/manual-quota":
-            mq_n[0] += 1
-            if mq_n[0] == 1:
-                return httpx.Response(200, content=b"null", headers=ct)
+        if m == "GET" and path == f"{ex}/manual-quota" and (mq_n.append(1) or len(mq_n) == 1):
+            return httpx.Response(200, content=b"null", headers=ct)
         if m == "DELETE" and path == f"{ex}/manual-quota":
             return httpx.Response(204)
         if m == "POST" and path == "/system/updates":
-            up_n[0] += 1
-            tok = _PTOK if up_n[0] == 1 else None
+            tok = _PTOK if (up_n.append(1) or len(up_n) == 1) else None
             return httpx.Response(202, json=fx._US | {"progress_token": tok})
         return httpx.Response(200, json=rt[path])
 
@@ -79,14 +76,17 @@ async def test_all_77_registration_policy_schemas_and_annotations():
     assert len(_SPEC) == 34 and len(tools) == 77 and len(await _mk().list_tools()) == 73
     assert {n for n, _, _ in _SPEC} <= set(tools)
     for n, t in tools.items():
-        raw, d = json.dumps(t.inputSchema), t.description
+        s_in, s_out, d = t.inputSchema, t.outputSchema or {}, t.description
+        raw = json.dumps(s_in) + json.dumps(s_out)
         assert '"$ref"' not in raw and '"$defs"' not in raw and mgr[n].context_kwarg == "ctx"
-        assert t.inputSchema.get("title") == f"{n}Arguments"
-        assert d and d == inspect.cleandoc(d) and "ctx" not in t.inputSchema.get("properties", {})
+        assert not mgr[n].fn_metadata.wrap_output and s_in.get("title") == f"{n}Arguments"
+        assert s_out.get("title") == f"{n}Output" and d and d == inspect.cleandoc(d)
+        assert "ctx" not in s_in.get("properties", {})
     hs = ("readOnly", "destructive", "idempotent", "openWorld")
     for n, _, c in _SPEC:
         a = tools[n].annotations
         assert a and tuple(getattr(a, f"{k}Hint") for k in hs) == tuple(x == "1" for x in _ANN[c])
+    assert tools["set_provider_usd_budget"].annotations.title == "Set Provider USD Budget"
     ts, sw = AdminToolset, {"allow_secret_writes": True}
     ps_t, er_t = frozenset({ts.PROVIDERS, ts.SYSTEM}), frozenset({ts.SETTINGS, ts.OBSERVABILITY})
     p_list = (sw | {"read_only": True}, sw | {"allow_destructive": False})
@@ -96,18 +96,16 @@ async def test_all_77_registration_policy_schemas_and_annotations():
     assert len(ro) == 38 and "preview_project_settings_copy" in ro and ro_o <= ro
     assert not (({n for n, _, _ in _SPEC} - ro_o) & ro) and len(nd) == 62 and not (d_o & nd)
     assert ps == {"get_system_health"} | {n for n, g, _ in _SPEC if g in "ps"}
-    assert er == {n for n, g, _ in _SPEC if g in "etr"}
+    assert er == {n for n, g, _ in _SPEC if g in "eor"}
 
 
-async def _check_prehandler_and_strict_confirm(s, pa, cases, seen):
-    n_pre, sec = len(seen), "bad-dec-sec"
+async def _check_prehandler_and_strict_confirm(s, pa, cases, seen, n_pre):
+    sec = "bad-dec-sec"
     for body in ({"exa_monthly_budget_usd": sec}, {"parallel_free_seed_usd": {}}):
         ep = await _err(s, "update_provider", secret=sec, **(pa | {"body": body}))
         assert ep["code"] == "validation_error" and ep["detail"] == "invalid input parameters"
-    dests = [(n, a) for n, a, *_ in cases if "confirm" in a]
-    assert len(dests) == 5
     for bad_c in (1, "yes", "true", "on"):
-        for name, base in dests:
+        for name, base in ((n, a) for n, a, *_ in cases if "confirm" in a):
             ep = await _err(s, name, **(base | {"confirm": bad_c}))
             assert ep["code"] == "validation_error" and ep["detail"] == "invalid input parameters"
     assert len(seen) == n_pre
@@ -127,8 +125,8 @@ async def test_all_34_ops_tools_guards_and_token_stripping(tmp_path):
     a_mq1, a_mq2 = pa | {"credential_id": k}, pa | {"body": fx._MQB, "pool_id": lp}
     a_dmq, a_lim = pa | cf | {"pool_id": lp}, pa | ka | {"operation": "search", "body": lr}
     a_bud, a_sk = pa | ka | {"body": {"version": 1, "search_usd": "10"}}, pa | {"key_id": k}
-    a_his, a_su = pa | ka | {"limit": 10, "cursor": "c0"}, {"body": {"expected_revision": 1}}
-    a_su["body"]["routing"] = {"max_attempts": 5}
+    a_his = pa | ka | {"limit": 10, "cursor": "c0"}
+    a_su = {"body": {"expected_revision": 1, "routing": {"max_attempts": 5}}}
     a_pu = ja | {"body": {"expected_revision": 0, "routing": {"max_attempts": 4}}}
     a_cp, a_ap = ja | {"body": cp}, ja | cf | {"body": cp}
     a_tr = ja | {"limit": 10, "operation": "search", "outcome": "error", "cursor": "c1"}
@@ -188,9 +186,8 @@ async def test_all_34_ops_tools_guards_and_token_stripping(tmp_path):
         if name == "start_system_update":
             assert _PTOK not in json.dumps(got) and "progress_token" not in got
     u2 = await _call(s, "start_system_update", **a_st)
-    assert "progress_token" not in u2 and u2["has_progress_token"] is False
-    assert dest_n == 5 and len({c[0] for c in cases}) == 34
-    assert (f"PATCH {ex}", {"enabled": False}) in seen
+    assert "progress_token" not in u2 and u2["has_progress_token"] is False and dest_n == 5
+    assert len({c[0] for c in cases}) == 34 and (f"PATCH {ex}", {"enabled": False}) in seen
     n_pre, bad_lr = len(seen), a_lim | {"body": lr | {"provider": "brave"}}
     for name, args, tok in (
         ("update_provider", pa | {"body": {"priority": 10}}, "priority"),
@@ -202,5 +199,4 @@ async def test_all_34_ops_tools_guards_and_token_stripping(tmp_path):
     ):
         ep = await _err(s, name, **args)
         assert ep["code"] == "validation_error" and tok in ep["detail"]
-    assert len(seen) == n_pre
-    await _check_prehandler_and_strict_confirm(s, pa, cases, seen)
+    await _check_prehandler_and_strict_confirm(s, pa, cases, seen, n_pre)

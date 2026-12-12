@@ -150,7 +150,8 @@ async def open_admin_client(ctx: McpContext | None, runtime: AdminMcpRuntime) ->
 
 
 def _tool_title(name: str) -> str:
-    return name.replace("_", " ").title().replace("Api ", "API ").replace("Oauth", "OAuth")
+    t = name.replace("_", " ").title().replace("Api ", "API ").replace("Oauth", "OAuth")
+    return t.replace("Usd", "USD")
 
 
 class ToolGroup:
