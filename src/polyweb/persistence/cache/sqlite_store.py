@@ -4,7 +4,7 @@ import logging
 import re
 import sqlite3
 import zlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -12,6 +12,7 @@ from typing import Any, Final
 
 from polyweb.models import cache as cm
 from polyweb.persistence.cache.protocols import ExactPutResult
+from polyweb.persistence.cache.sqlite_metrics import SQLiteCacheMetrics
 from polyweb.persistence.cache.sqlite_schema import ensure_cache_database
 from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 
@@ -155,6 +156,7 @@ class SQLiteCacheStore:
     def __init__(self, database_path: Path | str) -> None:
         self.database_path = ensure_cache_database(database_path)
         self.executor = SQLiteFastExecutor(self.database_path)
+        self.metrics = SQLiteCacheMetrics(self.executor)
 
     async def aclose(self) -> None:
         self.executor.close()
@@ -358,3 +360,23 @@ class SQLiteCacheStore:
             return len(keys), docs, keys
 
         return await self.executor.write_tx(_write)
+
+    async def record_events_batch(self, events: Iterable[cm.CacheEventRecord]) -> int:
+        return await self.metrics.record_events_batch(events)
+
+    async def get_metrics_snapshot(
+        self,
+        *,
+        scope: str | None = None,
+        window_seconds: int = 86_400,
+        bucket_seconds: int = 3_600,
+        top_queries: int = 10,
+        now: datetime | None = None,
+    ) -> cm.CacheMetricsSnapshot:
+        return await self.metrics.get_metrics_snapshot(
+            scope=scope,
+            window_seconds=window_seconds,
+            bucket_seconds=bucket_seconds,
+            top_queries=top_queries,
+            now=now,
+        )
