@@ -157,6 +157,14 @@ export default defineConfig({
             { label: "Connect an agent", slug: "mcp/connect" },
             { label: "search tool", slug: "mcp/search-tool" },
             { label: "fetch tool", slug: "mcp/fetch-tool" },
+            { label: "Admin MCP server", slug: "mcp/admin" },
+          ],
+        },
+        {
+          label: "CLI",
+          items: [
+            { label: "Search & fetch CLI (polyweb)", slug: "cli/search-and-fetch" },
+            { label: "Admin CLI (polyweb-admin)", slug: "cli/admin" },
           ],
         },
         {

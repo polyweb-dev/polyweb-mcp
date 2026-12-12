@@ -1,0 +1,181 @@
+---
+title: Admin MCP server
+description: Expose Polyweb control-plane operations to AI agents with live human JWT auth, toolset scoping, read-only mode, and destructive confirmation guards.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+`polyweb-admin-mcp` is a dedicated, opt-in control-plane MCP server for administering Polyweb from an AI agent. It is separate from the data-plane `polyweb-mcp` server ([Connect an agent](/mcp/connect/)).
+
+## Control plane vs data plane
+
+| Property | Data plane (`polyweb-mcp`) | Control plane (`polyweb-admin-mcp`) |
+| --- | --- | --- |
+| Purpose | Run web `search` and `fetch` | Manage projects, members, API keys, vault, pools, providers, limits, settings, traces, usage, retention, and updates |
+| Tools | 2 (`search`, `fetch`) | Up to 77 across 14 toolsets (73 enabled by default) |
+| Accepted credential | Project API key (`fs_live_*`) only | Human account JWT access token only (`fs_live_*` is rejected) |
+| Default Docker compose | Included (`mcp`, port `8000`) | Opt-in via `--profile admin-mcp` (`admin-mcp`, port `8010`) |
+| Database access | Shares `polyweb-data` volume | None—pure thin client forwarding every call to the REST API |
+
+## Authentication
+
+`polyweb-admin-mcp` enforces human-account authentication in both transports and never accepts `fs_live_*` project API keys:
+
+- **`streamable-http` transport**: Every request to `/mcp` (`POST`, `GET`, `DELETE`) must carry `Authorization: Bearer <HUMAN_ACCESS_TOKEN>`. The server rejects missing headers and `fs_live_*` keys immediately and verifies every Bearer token live against the API (`/users/me` active-account check) on each request, returning HTTP `401` (`WWW-Authenticate: Bearer`) if invalid, expired, or deactivated. `GET /health` is unauthenticated and returns `200` once ready (`503` while starting). Request bodies on `/mcp` are capped at 1 MiB (`413`).
+- **`stdio` transport (default)**: Runs locally as a child process of the agent and uses `POLYWEB_ADMIN_TOKEN` or the human session saved by [`polyweb-admin auth login`](/cli/admin/) (with automatic refresh via the cross-process lock). `--profile` and `POLYWEB_PROFILE` work in `stdio` mode only; passing them with `--transport streamable-http` is refused at startup.
+
+Because human access tokens expire (15 minutes by default), HTTP clients must send a fresh access token obtained from `POST /auth/jwt/login` or `polyweb-admin auth refresh`. For long-lived interactive agent sessions on your own workstation, `stdio` with a logged-in profile refreshes tokens automatically.
+
+## Safety guardrails
+
+Admin MCP exposes sensitive control-plane operations, so every server instance supports layered policy controls:
+
+| Guardrail | Flag / environment variable | Default | Effect |
+| --- | --- | --- | --- |
+| Read-only mode | `--read-only` / `POLYWEB_ADMIN_MCP_READ_ONLY=true` | `false` | Registers only the 38 `read` tools (`readOnlyHint: true`). |
+| Toolset allowlist | `--toolsets LIST` / `POLYWEB_ADMIN_MCP_TOOLSETS` | all 14 | Registers only the named comma-separated toolsets. |
+| Block destructive tools | `--no-destructive` / `POLYWEB_ADMIN_MCP_ALLOW_DESTRUCTIVE=false` | allowed (`true`) | Hides all 15 `destructive` tools (including both key-rotation tools). |
+| Opt in to secret writes | `--allow-secret-writes` / `POLYWEB_ADMIN_MCP_ALLOW_SECRET_WRITES=true` | `false` | Hidden by default. Enables `create_vault_key`, `rotate_vault_key`, `issue_project_api_key`, and `rotate_project_api_key`. |
+| Destructive confirmation | Tool argument `confirm: true` | `false` | Required on all 15 destructive tools. Validated as strict JSON boolean (`StrictBool`): `"true"` or `1` is rejected, and `false`/omitted returns `confirmation_required` before calling the API. |
+
+Additional built-in protections:
+
+- **Secret redaction**: `SecretStr` values serialize as `"[REDACTED]"` (except the intentional one-time `key` returned by `issue_project_api_key` and `rotate_project_api_key`, which also returns a `warning` field). `start_system_update` strips `progress_token` and returns `has_progress_token`. All structured error responses redact Bearer tokens, JWTs, and `fs_live_*` keys.
+- **MCP annotations**: Every registered tool exposes `readOnlyHint`, `destructiveHint`, `idempotentHint`, and `openWorldHint`.
+- **Two-class rotation tools**: `rotate_project_api_key` and `rotate_vault_key` require both `allow_secret_writes=true` and `allow_destructive=true`, plus `confirm: true` on each call.
+
+## Run with Docker (`--profile admin-mcp`)
+
+The `admin-mcp` service is behind Docker Compose profile `admin-mcp`, so default `docker compose up` does not start it and leaves your existing services and ports unchanged.
+
+```bash
+docker compose --profile admin-mcp up --build -d
+docker compose --profile admin-mcp ps
+```
+
+`admin-mcp` listens at `http://localhost:8010/mcp` (override the host port with `ADMIN_MCP_PORT` in `.env`). It mounts no `polyweb-data` volume and forwards all requests to `http://api:8001` over the internal Compose network.
+
+To restrict the containerized server, set guardrail variables in `.env` before starting:
+
+```dotenv
+POLYWEB_ADMIN_MCP_READ_ONLY=true
+# Or allow scoped non-destructive writes:
+# POLYWEB_ADMIN_MCP_TOOLSETS=auth,projects,observability,providers
+# POLYWEB_ADMIN_MCP_ALLOW_DESTRUCTIVE=false
+# POLYWEB_ADMIN_MCP_ALLOW_SECRET_WRITES=false
+# POLYWEB_ADMIN_MCP_STATELESS=true
+```
+
+## Transport and CLI options
+
+Run `uv run polyweb-admin-mcp` directly for local `stdio` or custom HTTP setups:
+
+| Option | Environment variable | Default | Meaning |
+| --- | --- | --- | --- |
+| `--transport stdio\|streamable-http` | `POLYWEB_ADMIN_MCP_TRANSPORT` | `stdio` | Transport to serve. |
+| `--host HOST` | `POLYWEB_ADMIN_MCP_HOST` | `127.0.0.1` | Bind host (`streamable-http`). |
+| `--port PORT` | `POLYWEB_ADMIN_MCP_PORT` | none | Bind port `1`–`65535` (required for `streamable-http`). |
+| `--api-url URL` | `POLYWEB_API_URL` | profile (`stdio`) / required (`http`) | Polyweb API base URL. Non-loopback URLs require `https://` unless `--allow-insecure-http` is set. |
+| `--allow-insecure-http` | `POLYWEB_ALLOW_INSECURE_HTTP` | `false` | Allow plain `http://` outside loopback (for example Docker internal `http://api:8001`). |
+| `--profile NAME` | `POLYWEB_PROFILE` | active profile | Credential profile (`stdio` only; refused in `streamable-http`). |
+| `--stateless` | `POLYWEB_ADMIN_MCP_STATELESS` | `false` | Stateless HTTP mode for proxies or multiple replicas. |
+| `--read-only` | `POLYWEB_ADMIN_MCP_READ_ONLY` | `false` | Expose only `read` tools. |
+| `--toolsets LIST` | `POLYWEB_ADMIN_MCP_TOOLSETS` | all 14 toolsets | Comma-separated toolset allowlist. |
+| `--no-destructive` | `POLYWEB_ADMIN_MCP_ALLOW_DESTRUCTIVE` (`false`) | `true` | Hide all 15 destructive tools. |
+| `--allow-secret-writes` | `POLYWEB_ADMIN_MCP_ALLOW_SECRET_WRITES` | `false` | Enable the 4 secret-writing tools. |
+
+## Connect an agent
+
+For workstation use, `stdio` reuses your logged-in [`polyweb-admin auth login`](/cli/admin/) profile (with automatic token refresh) and lets you pass flags such as `--read-only` or `--toolsets`. For remote or containerized use, point your client at `http://localhost:8010/mcp` with a live human access token in `POLYWEB_ADMIN_TOKEN`.
+
+<Tabs>
+  <TabItem label="Claude Code">
+    Local `stdio` (uses your logged-in `polyweb-admin` profile, read-only):
+
+    ```bash
+    claude mcp add --scope user polyweb-admin -- \
+      uv --directory /path/to/polyweb-mcp run polyweb-admin-mcp --read-only
+    ```
+
+    Remote/Docker `streamable-http` (replace `POLYWEB_ADMIN_TOKEN` with a live human access token):
+
+    ```bash
+    claude mcp add --transport http --scope user polyweb-admin http://localhost:8010/mcp \
+      --header "Authorization: Bearer $POLYWEB_ADMIN_TOKEN"
+    ```
+  </TabItem>
+  <TabItem label="Codex">
+    Local `stdio`:
+
+    ```bash
+    codex mcp add polyweb-admin -- \
+      uv --directory /path/to/polyweb-mcp run polyweb-admin-mcp --read-only
+    ```
+
+    Remote/Docker `streamable-http` (reads the token from `POLYWEB_ADMIN_TOKEN` at runtime):
+
+    ```bash
+    codex mcp add polyweb-admin \
+      --url http://localhost:8010/mcp \
+      --bearer-token-env-var POLYWEB_ADMIN_TOKEN
+    ```
+  </TabItem>
+  <TabItem label="Cursor">
+    Add to Cursor's `mcp.json` for local `stdio`:
+
+    ```json
+    {
+      "mcpServers": {
+        "polyweb-admin": {
+          "command": "uv",
+          "args": ["run", "polyweb-admin-mcp", "--read-only"],
+          "cwd": "/path/to/polyweb-mcp"
+        }
+      }
+    }
+    ```
+
+    Or connect over `streamable-http` to Docker (`--profile admin-mcp`):
+
+    ```json
+    {
+      "mcpServers": {
+        "polyweb-admin": {
+          "url": "http://localhost:8010/mcp",
+          "headers": {
+            "Authorization": "Bearer YOUR_HUMAN_ACCESS_TOKEN"
+          }
+        }
+      }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## Tool summary (77 tools across 14 toolsets)
+
+Tools marked **`(D)`** are destructive (require `confirm: true`; hidden by `--no-destructive`). Tools marked **`(S)`** are secret-write (hidden unless `--allow-secret-writes` is set).
+
+| Toolset | Count | Tools |
+| --- | --- | --- |
+| `auth` | 1 | `whoami` |
+| `projects` | 8 | `list_project_permission_catalog`, `list_projects`, `list_system_projects`, `create_project`, `archive_project` **(D)**, `get_project_access`, `get_project_provider_owner`, `transfer_project_provider_owner` **(D)** |
+| `members` | 5 | `list_project_members`, `add_project_member`, `update_project_member`, `bulk_update_project_members`, `remove_project_member` **(D)** |
+| `api_keys` | 4 | `list_project_api_keys`, `issue_project_api_key` **(S)**, `rotate_project_api_key` **(S, D)**, `revoke_project_api_key` **(D)** |
+| `vault` | 10 | `list_vault_keys`, `create_vault_key` **(S)**, `update_vault_key`, `rotate_vault_key` **(S, D)**, `delete_vault_key` **(D)**, `start_vault_key_oauth`, `poll_vault_key_oauth`, `get_vault_key_oauth_status`, `disconnect_vault_key_oauth` **(D)**, `list_vault_projects` |
+| `pools` | 8 | `list_key_pools`, `create_key_pool`, `get_key_pool`, `update_key_pool`, `delete_key_pool` **(D)**, `assign_key_pool`, `unassign_key_pool` **(D)**, `copy_key_pool` |
+| `bindings` | 4 | `list_project_pools`, `list_project_credentials`, `get_project_providers`, `list_project_bindings` |
+| `providers` | 6 | `list_provider_prices`, `list_providers`, `get_provider`, `update_provider`, `test_provider`, `reset_provider_circuit_breaker` **(D)** |
+| `routing` | 4 | `get_project_routing_order`, `set_project_routing_order`, `get_routing_config`, `update_routing_config` |
+| `limits` | 10 | `get_manual_quota`, `set_manual_quota`, `delete_manual_quota` **(D)**, `get_provider_limits`, `update_provider_limit`, `set_provider_usd_budget`, `get_provider_limit_history`, `sync_provider_limits`, `list_provider_vault_key_usage`, `sync_provider_vault_key_limits` |
+| `settings` | 6 | `get_system_settings`, `update_system_settings`, `get_project_settings`, `update_project_settings`, `preview_project_settings_copy`, `apply_project_settings_copy` **(D)** |
+| `observability` | 6 | `list_project_traces`, `get_project_trace`, `get_project_usage`, `get_project_dashboard`, `get_system_stats`, `get_system_dashboard` |
+| `retention` | 1 | `run_project_retention` **(D)** |
+| `system` | 4 | `get_system_health`, `get_system_version`, `get_system_update_plan`, `start_system_update` **(D)** |
+
+## Next steps
+
+- [Connect an agent](/mcp/connect/): connect the data-plane `polyweb-mcp` server (`search` and `fetch`).
+- [Admin CLI (`polyweb-admin`)](/cli/admin/): log in and manage the same control-plane endpoints from the terminal.
+- [Authentication and keys](/concepts/authentication/): human sessions vs project API keys.
+- [Security](/reference/security/): vault encryption and credential protection.

@@ -152,13 +152,20 @@ class AdminApiClient:
 
     def __init__(self, api: PolywebApiClient) -> None:
         from polyweb.services.admin_projects import AdminProjectsClient
-        from polyweb.services.admin_system import AdminSystemClient
         from polyweb.services.admin_vault import AdminVaultClient
 
         self.api: PolywebApiClient = api
         self.projects: AdminProjectsClient = AdminProjectsClient(api)
         self.vault: AdminVaultClient = AdminVaultClient(api)
-        self.system: AdminSystemClient = AdminSystemClient(api)
+        self._system: AdminSystemClient | None = None
+
+    @property
+    def system(self) -> AdminSystemClient:
+        if self._system is None:
+            from polyweb.services.admin_system import AdminSystemClient
+
+            self._system = AdminSystemClient(self.api)
+        return self._system
 
     async def __aenter__(self) -> Self:
         await self.api.__aenter__()
