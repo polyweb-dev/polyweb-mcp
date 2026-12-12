@@ -14,7 +14,7 @@ import importlib
 import math
 import numbers
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from typing import Final, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
@@ -27,7 +27,7 @@ MAX_EMBEDDING_DIMENSIONS: Final[int] = 16_384
 _NORM_SQ_EPSILON: Final[float] = 1e-24
 _HEALTH_PROBE_TEXT: Final[str] = "polyweb cache health probe"
 _NON_SEQUENCE_TEXT_TYPES: Final = (str, bytes, bytearray, memoryview)
-_NON_VECTOR_TYPES: Final = (*_NON_SEQUENCE_TEXT_TYPES, Mapping)
+_NON_VECTOR_TYPES: Final = (*_NON_SEQUENCE_TEXT_TYPES, Mapping, Set)
 
 
 class _AdapterClosedError(RuntimeError):
@@ -94,7 +94,10 @@ def validate_cache_api_key(api_key: str | None) -> str | None:
         raise TypeError("api_key must be a string or None")
     if any(ord(ch) < 0x20 or ord(ch) >= 0x7F for ch in api_key):
         raise ValueError("api_key must contain only printable ASCII characters")
-    return api_key.strip() or None
+    cleaned = api_key.strip()
+    if any(ch.isspace() for ch in cleaned):
+        raise ValueError("api_key must not contain internal whitespace")
+    return cleaned or None
 
 
 def validate_cache_timeout(timeout_seconds: float) -> float:
@@ -119,25 +122,24 @@ def validate_cache_base_url(base_url: str, *, allow_private: bool = True) -> str
 
 def build_cache_json_headers(api_key: str | None) -> dict[str, str]:
     """Build JSON request headers with optional Bearer authorization."""
+    cleaned = validate_cache_api_key(api_key)
     headers = {"Content-Type": "application/json"}
-    if api_key is not None:
-        headers["Authorization"] = f"Bearer {api_key}"
+    if cleaned is not None:
+        headers["Authorization"] = f"Bearer {cleaned}"
     return headers
 
 
 def resolve_cache_http_client(
     timeout_seconds: float, client: httpx.AsyncClient | None
-) -> tuple[httpx.AsyncClient, bool]:
-    """Validate timeout and return ``(client, owns_client)`` with redirects disabled."""
-    timeout = validate_cache_timeout(timeout_seconds)
+) -> tuple[httpx.AsyncClient, bool, httpx.Timeout]:
+    """Validate timeout and return ``(client, owns_client, timeout)`` with redirects disabled."""
+    timeout = httpx.Timeout(validate_cache_timeout(timeout_seconds))
     if client is not None:
         if not isinstance(client, httpx.AsyncClient):
             raise TypeError("client must be an httpx.AsyncClient")
-        return client, False
+        return client, False, timeout
     limits = httpx.Limits(max_connections=32, max_keepalive_connections=16)
-    return httpx.AsyncClient(
-        timeout=httpx.Timeout(timeout), follow_redirects=False, limits=limits
-    ), True
+    return httpx.AsyncClient(timeout=timeout, follow_redirects=False, limits=limits), True, timeout
 
 
 def compute_embedding_fingerprint(model_id: str, *, dimensions: int | None = None) -> str:
@@ -269,7 +271,9 @@ class OpenAICompatibleEmbeddingAdapter:
         self._api_key = validate_cache_api_key(api_key)
         self._configured_dimensions = _validate_optional_dimensions(dimensions)
         self._dimensions: int | None = self._configured_dimensions
-        self._client, self._owns_client = resolve_cache_http_client(timeout_seconds, client)
+        self._client, self._owns_client, self._timeout = resolve_cache_http_client(
+            timeout_seconds, client
+        )
         self._closed = False
 
     def __repr__(self) -> str:
@@ -296,7 +300,14 @@ class OpenAICompatibleEmbeddingAdapter:
 
     async def _post_json(self, url: str, payload: dict[str, object]) -> httpx.Response:
         headers = build_cache_json_headers(self._api_key)
-        return await self._client.post(url, json=payload, headers=headers, follow_redirects=False)
+        request = httpx.Request(
+            "POST",
+            url,
+            json=payload,
+            headers=headers,
+            extensions={"timeout": self._timeout.as_dict()},
+        )
+        return await self._client.send(request, auth=None, follow_redirects=False)
 
     async def _embed_tei(self, texts: list[str]) -> list[list[float]]:
         payload: dict[str, object] = {"inputs": texts, "normalize": True, "truncate": True}
@@ -357,16 +368,24 @@ class OpenAICompatibleEmbeddingAdapter:
                 await self._client.aclose()
 
 
+def _require_fastembed_model(
+    candidate: object, error_type: type[Exception], message: str
+) -> _FastEmbedModel:
+    embed = getattr(candidate, "embed", None)
+    if not isinstance(candidate, _FastEmbedModel) or not callable(embed):
+        raise error_type(message)
+    return candidate
+
+
 def _load_default_fastembed(model_name: str) -> _FastEmbedModel:
     try:
         module = importlib.import_module("fastembed")
+        ctor: object = getattr(module, "TextEmbedding", None)
+        instance: object = ctor(model_name=model_name) if callable(ctor) else None
     except ImportError as exc:
         raise RuntimeError("fastembed is not installed") from exc
-    ctor: object = getattr(module, "TextEmbedding", None)
-    instance: object = ctor(model_name=model_name) if callable(ctor) else None
-    if not isinstance(instance, _FastEmbedModel):
-        raise RuntimeError("fastembed.TextEmbedding did not return a valid embedding model")
-    return instance
+    msg = "fastembed.TextEmbedding did not return a valid embedding model"
+    return _require_fastembed_model(instance, RuntimeError, msg)
 
 
 class FastEmbedAdapter:
@@ -413,7 +432,10 @@ class FastEmbedAdapter:
             if not items:
                 return []
             if self._model is None:
-                self._model = self._model_factory(self._model_name)
+                msg = "model_factory must return a model with a callable embed method"
+                self._model = _require_fastembed_model(
+                    self._model_factory(self._model_name), TypeError, msg
+                )
             raw = list(self._model.embed(items))
             vectors = _validate_vector_batch(raw, count=len(items), expected_dim=self._dimensions)
             self._dimensions = len(vectors[0])
@@ -439,8 +461,8 @@ class FastEmbedAdapter:
             vectors = await self.embed([_HEALTH_PROBE_TEXT])
         except _AdapterClosedError:
             return False, "adapter closed"
-        except (RuntimeError, ValueError, TypeError, OSError) as exc:
-            return False, f"FastEmbed unavailable ({type(exc).__name__}: {exc})"
+        except (ImportError, RuntimeError, ValueError, TypeError, OSError) as exc:
+            return False, f"FastEmbed unavailable ({type(exc).__name__})"
         return True, f"FastEmbed ready (model={self._model_name}, dims={len(vectors[0])})"
 
     async def aclose(self) -> None:
