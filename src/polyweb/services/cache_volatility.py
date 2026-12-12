@@ -1,161 +1,255 @@
-"""Pure cache volatility heuristics, TTL clamping, guards, slicing, and provenance stamping."""
+"""Pure cache volatility heuristics, TTL clamping, freshness, and Stage 2 lexical guard."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+import unicodedata
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
-from typing import Any, TypedDict, Unpack
+from typing import Final
 from urllib.parse import urlsplit
 
 from pydantic import AnyHttpUrl
 
-from polyweb.infrastructure import cache_scrubber as scrub
-from polyweb.models import cache as cm
-from polyweb.models import contracts as ct
-from polyweb.models import provider_options as po
+from polyweb.models.cache import (
+    CacheVolatilityTier,
+    ClassificationResult,
+    ClassifierBackendKind,
+    EffectiveCachePolicy,
+)
+from polyweb.models.contracts import SearchRequest, SearchResponse
+from polyweb.models.provider_options import FirecrawlSource, SearchProviderOptions
 
-_T = cm.CacheVolatilityTier
-_H = cm.CacheHitTier
-_P = cm.EffectiveCachePolicy
-_C = cm.ClassificationResult
-_S = ct.SearchResponse
-_F = ct.FetchResponse
-_RANK = {_T.REALTIME: 0, _T.DYNAMIC: 1, _T.SEMI_STATIC: 2, _T.EVERGREEN: 3}
-_TIER_SPEC: dict[_T, tuple[str, float, str]] = {
-    _T.REALTIME: ("live_or_recency_query", 0.92, "Realtime trigger."),
-    _T.DYNAMIC: ("news_or_release", 0.84, "Dynamic news/release."),
-    _T.EVERGREEN: ("reference_or_concept", 0.85, "Evergreen pattern."),
-    _T.SEMI_STATIC: ("general_web", 0.72, "General web query."),
+
+def _word_set(spec: str) -> frozenset[str]:
+    return frozenset(spec.split())
+
+
+def _padded_phrases(spec: str) -> tuple[str, ...]:
+    return tuple(f" {phrase} " for phrase in spec.split("|"))
+
+
+_TIER_RANK: Final = {tier: rank for rank, tier in enumerate(CacheVolatilityTier)}
+_TIER_SPECS: Final[dict[CacheVolatilityTier, tuple[str, float, str]]] = {
+    CacheVolatilityTier.REALTIME: ("live_or_recency_query", 0.92, "Realtime trigger."),
+    CacheVolatilityTier.DYNAMIC: ("news_or_release", 0.84, "Dynamic news/release."),
+    CacheVolatilityTier.EVERGREEN: ("reference_or_concept", 0.85, "Evergreen pattern."),
+    CacheVolatilityTier.SEMI_STATIC: ("general_web", 0.72, "General web query."),
 }
-_WORD_SRC = {
-    "news": "reuters.com apnews.com bloomberg.com cnbc.com bbc.com cnn.com "
-    "theverge.com techcrunch.com wsj.com ft.com",
-    "rt_hosts": "weather.com accuweather.com forecast.weather.gov",
-    "ev_hosts": "wikipedia.org rfc-editor.org datatracker.ietf.org arxiv.org "
-    "doi.org developer.mozilla.org",
-    "rt_segs": "live liveblog live-updates realtime weather forecast quote ticker score scores",
-    "dyn_segs": "news breaking changelog release releases status pricing feed latest",
-    "ev_segs": "wiki rfc spec specification",
-    "neg": "not without no disable disabled exclude except never non avoid",
-    "live": "exa.category.news keenable.mode.realtime tinyfish.domain_type.news tavily.topic.news",
-    "ranges": "brave.freshness firecrawl.tbs tavily.time_range you.freshness",
-    "item": "cached cached_at age_seconds similarity matched_query",
-    "pass_k": "ttl_seconds category etag model_inference_ms",
-    "hit_k": "similarity matched_query estimated_savings_usd",
-    "errnos": "econnrefused econnreset econnaborted etimedout eaddrinuse eaddrnotavail epipe "
-    "ehostunreach ehostdown enetunreach enetdown enetreset eagain ewouldblock eacces eperm ebadf "
-    "enoent eexist einval eisconn enotconn enomem enospc emfile enfile eproto eprotonosupport "
-    "efault eintr ebusy erofs eloop enametoolong enotdir eisdir enotempty esrch echild edeadlk "
-    "enosys eio enxio e2big enoexec enotsock edestaddrreq emsgsize eopnotsupp eafnosupport "
-    "ealready einprogress",
+_NEWS_DOMAINS: Final = _word_set(
+    "reuters.com apnews.com bloomberg.com cnbc.com bbc.com cnn.com "
+    "theverge.com techcrunch.com wsj.com ft.com"
+)
+_REALTIME_HOSTS: Final = _word_set("weather.com accuweather.com forecast.weather.gov")
+_EVERGREEN_HOSTS: Final = _word_set(
+    "wikipedia.org rfc-editor.org datatracker.ietf.org arxiv.org doi.org developer.mozilla.org"
+)
+_REALTIME_PATH_SEGMENTS: Final = _word_set(
+    "live liveblog live-updates realtime weather forecast quote ticker score scores"
+)
+_DYNAMIC_PATH_SEGMENTS: Final = _word_set(
+    "news breaking changelog release releases status pricing feed latest"
+)
+_EVERGREEN_PATH_SEGMENTS: Final = _word_set("wiki rfc spec specification")
+_NEGATION_TOKENS: Final = _word_set(
+    "not without no disable disabled exclude except never non avoid cannot don't doesn't didn't "
+    "can't won't isn't aren't wasn't weren't shouldn't wouldn't couldn't haven't hasn't hadn't"
+)
+_SINGLE_CHAR_ENTITIES: Final = frozenset("bcdefghjklmnopqrstuvwxyz")
+_POSIX_ERRNOS: Final = _word_set(
+    "econnrefused econnreset econnaborted etimedout eaddrinuse eaddrnotavail epipe ehostunreach "
+    "ehostdown enetunreach enetdown enetreset eagain ewouldblock eacces eperm ebadf enoent eexist "
+    "einval eisconn enotconn enomem enospc emfile enfile eproto eprotonosupport efault eintr ebusy "
+    "erofs eloop enametoolong enotdir eisdir enotempty esrch echild edeadlk enosys eio enxio e2big "
+    "enoexec enotsock edestaddrreq emsgsize eopnotsupp eafnosupport ealready einprogress"
+)
+_RANGE_TIERS: Final = {
+    **dict.fromkeys(("h", "ph", "hour", "d", "pd", "day"), CacheVolatilityTier.REALTIME),
+    **dict.fromkeys(("w", "pw", "week"), CacheVolatilityTier.DYNAMIC),
+    **dict.fromkeys(("m", "pm", "month", "y", "py", "year"), CacheVolatilityTier.SEMI_STATIC),
 }
-_W = {k: frozenset(v.split()) for k, v in _WORD_SRC.items()}
-_LIVE_T = tuple(s.split(".") for s in _W["live"])
-_RNG_T = tuple(s.split(".") for s in _W["ranges"])
-_RANGE_SRC = {
-    _T.REALTIME: "h ph hour d pd day qdr:h qdr:d",
-    _T.DYNAMIC: "w pw week qdr:w",
-    _T.SEMI_STATIC: "m pm month y py year qdr:m qdr:y",
+_QDR_UNIT_TIERS: Final = {
+    **dict.fromkeys(("s", "n", "h", "d"), CacheVolatilityTier.REALTIME),
+    "w": CacheVolatilityTier.DYNAMIC,
+    **dict.fromkeys(("m", "y"), CacheVolatilityTier.SEMI_STATIC),
 }
-_RANGE_TIER = {k: t for t, s in _RANGE_SRC.items() for k in s.split()}
-_PHRASE_SRC = {
-    _T.REALTIME: "today|tonight|right now|breaking news|latest news|live score|stock price|"
-    "share price|crypto price|bitcoin price|eth price|weather|forecast|temperature|current price|"
+_REALTIME_PHRASES: Final = _padded_phrases(
+    "today|tonight|right now|breaking news|latest news|live score|stock price|share price|"
+    "crypto price|bitcoin price|eth price|weather|forecast|temperature|current price|"
     "current time|exchange rate|live update|live updates|happening now|air quality index|"
-    "market cap today",
-    _T.DYNAMIC: "latest|recent|new release|changelog|release notes|pricing|outage|"
-    "status page|benchmark|comparison|current version",
-    _T.EVERGREEN: "what is|how does|how to implement|definition of|algorithm|theorem|formula|"
-    "history of|difference between|big o|syntax|specification|design pattern|data structure",
-}
-_PHRASES = {t: tuple(f" {x} " for x in s.split("|")) for t, s in _PHRASE_SRC.items()}
+    "market cap today"
+)
+_DYNAMIC_PHRASES: Final = _padded_phrases(
+    "latest|recent|new release|changelog|release notes|pricing|outage|status page|"
+    "benchmark|comparison|current version"
+)
+_EVERGREEN_PHRASES: Final = _padded_phrases(
+    "what is|how does|how to implement|definition of|algorithm|theorem|formula|history of|"
+    "difference between|big o|syntax|specification|design pattern|data structure"
+)
 
-# Shared linear-time O(N) patterns run on lowercased whitespace-collapsed text.
-_VER_P = r"(?<![a-z0-9_.])v?\d{1,10}(?:\.\d{1,10}){1,5}"
-_VER_RE = re.compile(_VER_P + r"(?:-[a-z0-9]{1,24}(?:\.[a-z0-9]{1,24}){0,4})?(?![a-z0-9_])")
-_NUM_RE = re.compile(r"(?<![a-z0-9_.])\d+(?:\.\d+)?%?(?![a-z0-9_])")
-_ERR_RE = re.compile(r"\b(?:0x[0-9a-f]{1,16}|http ?[45]\d{2}|[45]\d{2} error)\b")
-_RFC_RE = re.compile(r"\brfc ?\d{1,6}\b")
-_OP_RE = re.compile(r"\b(?:site|filetype|inurl|intitle|ext|define):\S+")
+# Linear-time O(N) tables and patterns run on NFKC-normalized lowercased text.
+_QUOTE_TABLE: Final = str.maketrans("\u2018\u2019\u201c\u201d", "''\"\"")
+_NON_ALNUM_TABLE: Final = str.maketrans(
+    {chr(code): " " for code in range(128) if not chr(code).isalnum()}
+)
+_WORD_DELIM_TABLE: Final = _NON_ALNUM_TABLE | {ord("'"): "'"}
+_QDR_RE: Final = re.compile(r"^qdr:([snhdwmy])(\d*)$")
+_BEST_YEAR_RE: Final = re.compile(r" best(?: [a-z0-9]{1,24}){1,4} 202\d ")
+_RFC_RE: Final = re.compile(r"\brfc ?\d{1,6}\b")
+_ERROR_CODE_RE: Final = re.compile(r"\b(?:0x[0-9a-f]{1,16}|http ?[45]\d{2}|[45]\d{2} error)\b")
+_ERR_PREFIX_RE: Final = re.compile(r"\berr_[a-z0-9_]{1,40}\b")
+_QUOTED_RE: Final = re.compile(r'"[^"]+"')
+_OPERATOR_RE: Final = re.compile(r"(?<![a-z0-9_-])-?(?:site|filetype|inurl|intitle|ext|define):\S+")
+_TOKEN_RE: Final = re.compile(r"[a-z0-9]+(?:[._-][a-z0-9]+)*%?")
+_DIGIT_RE: Final = re.compile(r"\d")
 
 
-def _as_utc(dt: datetime) -> datetime:
-    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _normalize_text(query: str) -> str:
+    normalized = unicodedata.normalize("NFKC", query).translate(_QUOTE_TABLE)
+    return " ".join(normalized.split()).lower()
 
 
 def _domain_matches(host: str, roots: frozenset[str]) -> bool:
-    c = host.strip().rstrip(".").lower().removeprefix("www.")
-    return bool(c) and (c in roots or any(c.endswith(f".{r}") for r in roots))
+    cleaned = host.strip().rstrip(".").lower().removeprefix("www.")
+    return bool(cleaned) and (
+        cleaned in roots or any(cleaned.endswith(f".{root}") for root in roots)
+    )
 
 
-def _split_url(raw: str) -> tuple[str, str]:
+def _split_url(raw_url: str) -> tuple[str, str]:
     try:
-        p = urlsplit(raw.strip())
+        parsed = urlsplit(raw_url.strip())
     except ValueError:
         return "", ""
-    return (p.hostname or "").rstrip(".").lower().removeprefix("www."), p.path.lower()
+    return (parsed.hostname or "").rstrip(".").lower().removeprefix("www."), parsed.path.lower()
 
 
-def _has_live_filter(opts: po.SearchProviderOptions) -> bool:
-    srcs = opts.firecrawl.sources if opts.firecrawl and opts.firecrawl.sources else ()
-    fc_news = any((s if isinstance(s, str) else s.type) == "news" for s in srcs)
-    return fc_news or any(getattr(getattr(opts, p, None), f, None) == v for p, f, v in _LIVE_T)
+def _parse_time_range(raw: str | None) -> CacheVolatilityTier | None:
+    token = raw.strip().lower() if raw else ""
+    if (match := _QDR_RE.match(token)) is not None:
+        return _QDR_UNIT_TIERS[match.group(1)]
+    return _RANGE_TIERS.get(token)
 
 
-def _provider_recency(opts: po.SearchProviderOptions | None) -> _T | None:
-    if opts is None:
-        return None
-    if _has_live_filter(opts):
-        return _T.REALTIME
-    tiers: list[_T | None] = [
-        _RANGE_TIER.get(v.strip().lower())
-        for p, f in _RNG_T
-        if isinstance(v := getattr(getattr(opts, p, None), f, None), str)
+def _has_live_provider_filter(options: SearchProviderOptions) -> bool:
+    # Intentionally maps brave.result_filter ("news") and you.livecrawl ("news") to REALTIME.
+    brave_filters = options.brave.result_filter if options.brave is not None else None
+    if brave_filters and "news" in brave_filters:
+        return True
+    live_flags = (
+        options.exa.category == "news" if options.exa is not None else False,
+        options.keenable.mode == "realtime" if options.keenable is not None else False,
+        options.tinyfish.domain_type == "news" if options.tinyfish is not None else False,
+        options.tavily.topic == "news" if options.tavily is not None else False,
+        options.you.livecrawl == "news" if options.you is not None else False,
+    )
+    return any(live_flags)
+
+
+def _firecrawl_recency_tiers(options: SearchProviderOptions) -> list[CacheVolatilityTier]:
+    if options.firecrawl is None:
+        return []
+    sources = options.firecrawl.sources or ()
+    if any((source if isinstance(source, str) else source.type) == "news" for source in sources):
+        return [CacheVolatilityTier.REALTIME]
+    raw_ranges = [
+        options.firecrawl.tbs,
+        *(source.tbs for source in sources if isinstance(source, FirecrawlSource)),
     ]
-    tf_m, tv_d = getattr(opts.tinyfish, "recency_minutes", None), getattr(opts.tavily, "days", None)
-    mins = [x for x in (tf_m, None if tv_d is None else tv_d * 1440) if x is not None]
-    if mins:
-        m = min(mins)
-        tiers.append(_T.REALTIME if m <= 1440 else _T.DYNAMIC if m <= 10_080 else _T.SEMI_STATIC)
-    return min((t for t in tiers if t is not None), key=_RANK.__getitem__, default=None)
+    return [tier for value in raw_ranges if (tier := _parse_time_range(value)) is not None]
 
 
-def has_tight_recency_filter(request: ct.SearchRequest) -> bool:
+def _numeric_recency_tier(options: SearchProviderOptions) -> CacheVolatilityTier | None:
+    tinyfish_minutes = options.tinyfish.recency_minutes if options.tinyfish is not None else None
+    tavily_minutes = (
+        options.tavily.days * 1440
+        if options.tavily is not None and options.tavily.days is not None
+        else None
+    )
+    minute_windows = [
+        minutes for minutes in (tinyfish_minutes, tavily_minutes) if minutes is not None
+    ]
+    if not minute_windows:
+        return None
+    tightest_minutes = min(minute_windows)
+    if tightest_minutes <= 1440:
+        return CacheVolatilityTier.REALTIME
+    if tightest_minutes <= 10_080:
+        return CacheVolatilityTier.DYNAMIC
+    return CacheVolatilityTier.SEMI_STATIC
+
+
+def _provider_recency_tier(options: SearchProviderOptions | None) -> CacheVolatilityTier | None:
+    # Intentionally bounds tavily.topic=="finance" to DYNAMIC without forcing realtime bypass.
+    if options is None:
+        return None
+    if _has_live_provider_filter(options):
+        return CacheVolatilityTier.REALTIME
+    tiers = _firecrawl_recency_tiers(options)
+    raw_ranges = (
+        options.brave.freshness if options.brave is not None else None,
+        options.tavily.time_range if options.tavily is not None else None,
+        options.you.freshness if options.you is not None else None,
+    )
+    tiers.extend(tier for value in raw_ranges if (tier := _parse_time_range(value)) is not None)
+    if (numeric_tier := _numeric_recency_tier(options)) is not None:
+        tiers.append(numeric_tier)
+    if options.tavily is not None and options.tavily.topic == "finance":
+        tiers.append(CacheVolatilityTier.DYNAMIC)
+    return min(tiers, key=_TIER_RANK.__getitem__, default=None)
+
+
+def has_tight_recency_filter(request: SearchRequest) -> bool:
     """Return whether ``request`` carries a provider filter requiring realtime bypass."""
-    return _provider_recency(request.provider_options) is _T.REALTIME
+    return _provider_recency_tier(request.provider_options) is CacheVolatilityTier.REALTIME
 
 
-def ttl_for_volatility(category: _T, policy: _P, *, base_ttl_seconds: int | None = None) -> int:
+def ttl_for_volatility(
+    category: CacheVolatilityTier,
+    policy: EffectiveCachePolicy,
+    *,
+    base_ttl_seconds: int | None = None,
+) -> int:
     """Resolve monotonic non-negative TTL for ``category`` (REALTIME is always 0)."""
-    tier = _T(category)
-    base = max(0, policy.cache_ttl_seconds if base_ttl_seconds is None else base_ttl_seconds)
-    if not policy.cache_enabled or tier is _T.REALTIME or base == 0:
+    tier = CacheVolatilityTier(category)
+    base_ttl = max(0, policy.cache_ttl_seconds if base_ttl_seconds is None else base_ttl_seconds)
+    if not policy.cache_enabled or tier is CacheVolatilityTier.REALTIME or base_ttl == 0:
         return 0
-    if tier is _T.DYNAMIC:
-        return min(base, max(0, policy.cache_ttl_dynamic_seconds))
-    return max(base, max(0, policy.cache_ttl_evergreen_seconds)) if tier is _T.EVERGREEN else base
+    if tier is CacheVolatilityTier.DYNAMIC:
+        return min(base_ttl, max(0, policy.cache_ttl_dynamic_seconds))
+    if tier is CacheVolatilityTier.EVERGREEN:
+        return max(base_ttl, max(0, policy.cache_ttl_evergreen_seconds))
+    return base_ttl
 
 
 def resolve_search_ttl(
-    category: _T,
+    category: CacheVolatilityTier,
     *,
-    policy: _P,
+    policy: EffectiveCachePolicy,
     time_range: str | None = None,
-    request: ct.SearchRequest | None = None,
+    request: SearchRequest | None = None,
     caller_max_age_seconds: int | None = None,
 ) -> int:
     """Resolve search TTL with REALTIME=0, time_range tightening, and optional max-age clamp."""
-    tr = _RANGE_TIER.get(time_range.strip().lower()) if time_range else None
-    req = _provider_recency(request.provider_options) if request is not None else None
-    tier = min((t for t in (_T(category), tr, req) if t is not None), key=_RANK.__getitem__)
-    ttl = ttl_for_volatility(tier, policy)
+    request_tier = _provider_recency_tier(request.provider_options) if request is not None else None
+    candidates = (CacheVolatilityTier(category), _parse_time_range(time_range), request_tier)
+    effective_tier = min(
+        (tier for tier in candidates if tier is not None), key=_TIER_RANK.__getitem__
+    )
+    ttl = ttl_for_volatility(effective_tier, policy)
     return ttl if caller_max_age_seconds is None else min(ttl, max(0, caller_max_age_seconds))
 
 
 def resolve_fetch_ttl(
-    category: _T = _T.SEMI_STATIC, *, policy: _P, caller_max_age_seconds: int | None = None
+    category: CacheVolatilityTier = CacheVolatilityTier.SEMI_STATIC,
+    *,
+    policy: EffectiveCachePolicy,
+    caller_max_age_seconds: int | None = None,
 ) -> int:
     """Resolve fetch TTL with REALTIME=0 and optional caller max-age clamping."""
     ttl = ttl_for_volatility(category, policy, base_ttl_seconds=policy.fetch_cache_ttl_seconds)
@@ -170,210 +264,208 @@ def is_entry_fresh(
     caller_max_age_seconds: int | None = None,
 ) -> bool:
     """Return whether a cached entry is unexpired and within ``caller_max_age_seconds``."""
-    c, e, n, cap = _as_utc(created_at), _as_utc(expires_at), _as_utc(now), caller_max_age_seconds
-    return c < e and n < e and (cap is None or (cap > 0 and (n - c).total_seconds() <= cap))
+    created_utc, expires_utc, now_utc = _as_utc(created_at), _as_utc(expires_at), _as_utc(now)
+    if not (created_utc < expires_utc and now_utc < expires_utc):
+        return False
+    if caller_max_age_seconds is None:
+        return True
+    return caller_max_age_seconds > 0 and (now_utc - created_utc) <= timedelta(
+        seconds=caller_max_age_seconds
+    )
 
 
-def _cls(tier: _T, policy: _P, sub: str | None = None, base: int | None = None) -> _C:
-    d_sub, conf, reason = _TIER_SPEC[tier]
-    ttl = ttl_for_volatility(tier, policy, base_ttl_seconds=base)
-    d: dict[str, Any] = {"category": tier, "sub_category": sub or d_sub, "reason": reason}
-    d |= {"recommended_ttl_seconds": ttl, "confidence": conf, "cacheable": ttl > 0}
-    return _C.model_validate(d | {"source": cm.ClassifierBackendKind.HEURISTIC})
+def _build_classification(
+    tier: CacheVolatilityTier,
+    policy: EffectiveCachePolicy,
+    sub_category: str | None = None,
+    base_ttl_seconds: int | None = None,
+) -> ClassificationResult:
+    default_sub_category, confidence, reason = _TIER_SPECS[tier]
+    ttl = ttl_for_volatility(tier, policy, base_ttl_seconds=base_ttl_seconds)
+    return ClassificationResult(
+        category=tier,
+        sub_category=sub_category or default_sub_category,
+        recommended_ttl_seconds=ttl,
+        confidence=confidence,
+        source=ClassifierBackendKind.HEURISTIC,
+        reason=reason,
+        cacheable=ttl > 0,
+    )
 
 
-def _signal_tier(dates: Sequence[datetime], doms: Sequence[str], now: datetime | None) -> _T | None:
-    if not dates and not doms:
+def _signal_tier(
+    published_dates: Sequence[datetime],
+    result_domains: Sequence[str],
+    now: datetime | None,
+) -> CacheVolatilityTier | None:
+    if not published_dates and not result_domains:
         return None
-    ref, utc = _as_utc(now) if now is not None else datetime.now(UTC), [_as_utc(dt) for dt in dates]
-    brk = sum(d >= ref - timedelta(hours=2) for d in utc)
-    rec = sum(d >= ref - timedelta(days=3) for d in utc)
-    news = sum(_domain_matches(dom, _W["news"]) for dom in doms)
-    if brk >= 2 or (brk >= 1 and news >= 2):
-        return _T.REALTIME
-    return _T.DYNAMIC if rec >= 2 or news >= 2 else None
+    reference_time = _as_utc(now) if now is not None else datetime.now(UTC)
+    utc_dates = [_as_utc(timestamp) for timestamp in published_dates]
+    breaking_count = sum(
+        timestamp >= reference_time - timedelta(hours=2) for timestamp in utc_dates
+    )
+    recent_count = sum(timestamp >= reference_time - timedelta(days=3) for timestamp in utc_dates)
+    news_count = sum(_domain_matches(domain, _NEWS_DOMAINS) for domain in result_domains)
+    if breaking_count >= 2 or (breaking_count >= 1 and news_count >= 2):
+        return CacheVolatilityTier.REALTIME
+    return CacheVolatilityTier.DYNAMIC if recent_count >= 2 or news_count >= 2 else None
 
 
 def classify_query_heuristic(
     query: str,
     *,
-    policy: _P,
+    policy: EffectiveCachePolicy,
     tight_recency: bool = False,
     published_dates: Sequence[datetime] = (),
     result_domains: Sequence[str] = (),
     now: datetime | None = None,
-) -> _C:
+) -> ClassificationResult:
     """Canonical sub-millisecond deterministic query volatility classifier (REALTIME = TTL 0)."""
-    lo = " ".join(query.split()).lower()
-    pad = f" {re.sub(r'[^a-z0-9]+', ' ', lo)} "
-    sig = _signal_tier(published_dates, result_domains, now)
-    if tight_recency or any(p in pad for p in _PHRASES[_T.REALTIME]):
-        return _cls(_T.REALTIME, policy)
-    if sig is _T.REALTIME:
-        return _cls(_T.REALTIME, policy, "breaking_results")
-    best_yr = re.search(r"\bbest(?: [a-z0-9_-]{1,24}){1,4} 202\d\b", lo)
-    if sig is _T.DYNAMIC or any(p in pad for p in _PHRASES[_T.DYNAMIC]) or best_yr:
-        return _cls(_T.DYNAMIC, policy)
-    ev = any(p in pad for p in _PHRASES[_T.EVERGREEN]) or bool(_RFC_RE.search(lo))
-    return _cls(_T.EVERGREEN if ev else _T.SEMI_STATIC, policy)
+    normalized = _normalize_text(query)
+    padded = f" {' '.join(normalized.translate(_NON_ALNUM_TABLE).split())} "
+    signal = _signal_tier(published_dates, result_domains, now)
+    if tight_recency or any(phrase in padded for phrase in _REALTIME_PHRASES):
+        return _build_classification(CacheVolatilityTier.REALTIME, policy)
+    if signal is CacheVolatilityTier.REALTIME:
+        return _build_classification(CacheVolatilityTier.REALTIME, policy, "breaking_results")
+    is_dynamic = signal is CacheVolatilityTier.DYNAMIC or bool(_BEST_YEAR_RE.search(padded))
+    if is_dynamic or any(phrase in padded for phrase in _DYNAMIC_PHRASES):
+        return _build_classification(CacheVolatilityTier.DYNAMIC, policy)
+    if any(phrase in padded for phrase in _EVERGREEN_PHRASES) or _RFC_RE.search(normalized):
+        return _build_classification(CacheVolatilityTier.EVERGREEN, policy)
+    return _build_classification(CacheVolatilityTier.SEMI_STATIC, policy)
 
 
 def refine_volatility_from_results(
-    initial: _C, response: _S, *, policy: _P, now: datetime | None = None
-) -> _C:
+    initial: ClassificationResult,
+    response: SearchResponse,
+    *,
+    policy: EffectiveCachePolicy,
+    now: datetime | None = None,
+) -> ClassificationResult:
     """Monotonically tighten volatility from fetched results before miss logging (REG-07)."""
-    if initial.category is _T.REALTIME:
+    if initial.category is CacheVolatilityTier.REALTIME:
         return initial.model_copy(update={"recommended_ttl_seconds": 0, "cacheable": False})
-    dates = [r.published_at for r in response.results if r.published_at is not None]
-    sig = _signal_tier(dates, [_split_url(str(r.url))[0] for r in response.results], now)
-    if sig is not None and _RANK[sig] < _RANK[initial.category]:
-        sub = "breaking_results" if sig is _T.REALTIME else "news_or_recent_results"
-        upd = {"confidence": max(initial.confidence, _TIER_SPEC[sig][1]), "source": initial.source}
-        return _cls(sig, policy, sub).model_copy(update=upd)
-    ceil = ttl_for_volatility(initial.category, policy)
-    ttl = min(initial.recommended_ttl_seconds, ceil) if initial.cacheable else 0
-    return initial.model_copy(update={"recommended_ttl_seconds": ttl, "cacheable": ttl > 0})
+    published_dates = [
+        item.published_at for item in response.results if item.published_at is not None
+    ]
+    result_domains = [_split_url(str(item.url))[0] for item in response.results]
+    signal = _signal_tier(published_dates, result_domains, now)
+    upgraded_tier = (
+        signal if signal is not None and _TIER_RANK[signal] < _TIER_RANK[initial.category] else None
+    )
+    target_tier = upgraded_tier or initial.category
+    tier_ceiling = ttl_for_volatility(target_tier, policy)
+    clamped_ttl = min(initial.recommended_ttl_seconds, tier_ceiling) if initial.cacheable else 0
+    if upgraded_tier is None:
+        return initial.model_copy(
+            update={"recommended_ttl_seconds": clamped_ttl, "cacheable": clamped_ttl > 0}
+        )
+    sub_category = (
+        "breaking_results"
+        if target_tier is CacheVolatilityTier.REALTIME
+        else "news_or_recent_results"
+    )
+    refined = _build_classification(target_tier, policy, sub_category)
+    return refined.model_copy(
+        update={
+            "recommended_ttl_seconds": clamped_ttl,
+            "confidence": max(initial.confidence, refined.confidence),
+            "source": initial.source,
+            "cacheable": clamped_ttl > 0,
+        }
+    )
 
 
-def classify_fetch_url_volatility(url: str | AnyHttpUrl, *, policy: _P) -> _C:
+def classify_fetch_url_volatility(
+    url: str | AnyHttpUrl, *, policy: EffectiveCachePolicy
+) -> ClassificationResult:
     """Classify fetch URL volatility deterministically with ``REALTIME -> TTL 0``."""
     host, path = _split_url(str(url))
-    dm, s = _domain_matches, set(path.strip("/").split("/"))
-    if dm(host, _W["rt_hosts"]) or s & _W["rt_segs"]:
-        tier = _T.REALTIME
-    elif dm(host, _W["news"]) or host.startswith(("status.", "news.")) or s & _W["dyn_segs"]:
-        tier = _T.DYNAMIC
+    path_segments = set(path.strip("/").split("/"))
+    if _domain_matches(host, _REALTIME_HOSTS) or path_segments & _REALTIME_PATH_SEGMENTS:
+        tier = CacheVolatilityTier.REALTIME
+    elif (
+        _domain_matches(host, _NEWS_DOMAINS)
+        or host.startswith(("status.", "news."))
+        or path_segments & _DYNAMIC_PATH_SEGMENTS
+    ):
+        tier = CacheVolatilityTier.DYNAMIC
+    elif (
+        _domain_matches(host, _EVERGREEN_HOSTS)
+        or path_segments & _EVERGREEN_PATH_SEGMENTS
+        or _RFC_RE.search(path)
+    ):
+        tier = CacheVolatilityTier.EVERGREEN
     else:
-        ev = dm(host, _W["ev_hosts"]) or bool(s & _W["ev_segs"] or _RFC_RE.search(path))
-        tier = _T.EVERGREEN if ev else _T.SEMI_STATIC
-    return _cls(tier, policy, base=policy.fetch_cache_ttl_seconds)
+        tier = CacheVolatilityTier.SEMI_STATIC
+    return _build_classification(tier, policy, base_ttl_seconds=policy.fetch_cache_ttl_seconds)
 
 
-def _lexical_sig(query: str) -> tuple[frozenset[str], ...]:
-    lo = " ".join(query.split()).lower()
-    fa, fs, e = re.findall, frozenset[str], frozenset[str]()
-    w = fs(fa(r"[a-z][a-z0-9]+", lo))
-    errs = _ERR_RE.findall(lo) if any(k in lo for k in ("0x", "http", "error")) else []
-    toks = (*errs, *fa(r"\berr_[a-z0-9_]{1,40}\b", lo), *(w & _W["errnos"]))
-    nums = fs(_NUM_RE.findall(_ERR_RE.sub(" ", lo) if errs else lo))
-    ver = fs(_VER_RE.findall(lo)) if "." in lo else e
-    quot = fs(m.strip() for m in fa(r'"([^"]+)"', lo)) if '"' in lo else e
-    ops = fs(_OP_RE.findall(lo)) if ":" in lo else e
-    yrs, cves = fs(fa(r"\b(?:19|20)\d{2}\b", lo)), fs(fa(r"\bcve-\d{4}-\d{4,7}\b", lo))
-    return (ver, yrs, cves, fs(m.replace(" ", "") for m in toks), nums, quot, ops, w & _W["neg"])
+def _extract_error_codes(
+    text: str, raw_error_codes: tuple[str, ...], words: frozenset[str]
+) -> frozenset[str]:
+    prefixed_codes = (match.group(0) for match in _ERR_PREFIX_RE.finditer(text))
+    return frozenset(
+        token.replace(" ", "")
+        for token in (*raw_error_codes, *prefixed_codes, *(words & _POSIX_ERRNOS))
+    )
+
+
+def _extract_digit_tokens(stripped_text: str) -> frozenset[str]:
+    if not _DIGIT_RE.search(stripped_text):
+        return frozenset()
+    return frozenset(
+        token
+        for match in _TOKEN_RE.finditer(stripped_text)
+        if _DIGIT_RE.search(token := match.group(0))
+    )
+
+
+def _lexical_signature(query: str) -> tuple[frozenset[str], ...]:
+    text = _normalize_text(query)
+    raw_error_codes = tuple(match.group(0) for match in _ERROR_CODE_RE.finditer(text))
+    stripped = _ERROR_CODE_RE.sub(" ", text) if raw_error_codes else text
+    raw_words = stripped.translate(_WORD_DELIM_TABLE).split()
+    words = frozenset(token.strip("'") for token in set(raw_words))
+    quoted = frozenset(match.group(0)[1:-1].strip() for match in _QUOTED_RE.finditer(text))
+    operators = (
+        frozenset(match.group(0) for match in _OPERATOR_RE.finditer(text))
+        if ":" in text
+        else frozenset[str]()
+    )
+    return (
+        _extract_digit_tokens(stripped),
+        _extract_error_codes(text, raw_error_codes, words),
+        quoted,
+        operators,
+        words & _SINGLE_CHAR_ENTITIES,
+        words & _NEGATION_TOKENS,
+    )
 
 
 def passes_lexical_entity_guard(incoming_query: str, cached_query: str) -> bool:
-    """Stage 2 deterministic guard blocking version/CVE/number/operator/negation false hits."""
-    return _lexical_sig(incoming_query) == _lexical_sig(cached_query)
+    """Stage 2 deterministic lexical/entity guard (< 0.5 ms, linear-time O(N)).
+
+    Guards NFKC-normalized digit-bearing alphanumeric tokens, HTTP/hex/ERR_/POSIX
+    error codes, quoted phrases, search operators (including negated ``-site:``),
+    single-character entity tokens (excluding ``a`` and ``i``), and negations.
+    Proper-noun, ticker, and non-Latin entity swaps (e.g., ``AAPL``/``MSFT``,
+    ``nginx``/``caddy``, ``東京``/``大阪``, ``paris``/``lyon``) rely on Stage 3
+    verification in ``cache_semantic.py`` so valid paraphrases remain eligible.
+    """
+    return _lexical_signature(incoming_query) == _lexical_signature(cached_query)
 
 
-def _ttl_and_usage_ok(usage: ct.UsageEvent | None, ttl_seconds: int | None) -> bool:
-    ttl_ok = ttl_seconds is None or ttl_seconds > 0
-    return ttl_ok and (usage is None or usage.status is not ct.UsageStatus.FAILURE)
-
-
-def _item_cacheable(item: ct.SearchResult) -> bool:
-    t, sn = item.title, item.snippet
-    s = sn if sn.strip() else t
-    bad = scrub.detect_sensitive_url(str(item.url)) or scrub.detect_sensitive_items((t, sn))
-    return not (bad or (s.strip() and scrub.detect_soft_block_content(s, title=t)))
-
-
-def is_cacheable_search_response(response: _S, *, ttl_seconds: int | None = None) -> bool:
-    """Reject TTL<=0, empty, failed, soft-blocked, or sensitive search payloads."""
-    r = response
-    failed_wf = bool(r.waterfall) and all(step.status != "success" for step in r.waterfall)
-    if not r.results or not _ttl_and_usage_ok(r.usage, ttl_seconds) or failed_wf:
-        return False
-    return not scrub.detect_sensitive_text(r.query) and all(_item_cacheable(x) for x in r.results)
-
-
-def is_cacheable_fetch_response(response: _F, *, ttl_seconds: int | None = None) -> bool:
-    """Reject TTL<=0, failed, empty, soft-blocked, or sensitive fetch payloads."""
-    if not _ttl_and_usage_ok(response.usage, ttl_seconds):
-        return False
-    u, t, c = str(response.document.url), response.document.title, response.document.content
-    bad = scrub.detect_soft_block_content(c, title=t) or scrub.detect_sensitive_url(u)
-    return not (bad or scrub.detect_sensitive_items((t or "", c[:65_536])))
-
-
-def slice_search_response(response: _S, *, limit: int) -> _S:
-    """Return a non-mutating copy of ``response`` sliced to ``limit`` results."""
-    if limit < 0:
-        raise ValueError("limit must be non-negative")
-    sliced = [item.model_copy(deep=True) for item in response.results[:limit]]
-    upd: dict[str, Any] = {"results": sliced}
-    if response.cache is not None:
-        n = sum(bool(item.cache and item.cache.cached) for item in sliced)
-        counts = {"cached_item_count": n, "live_item_count": len(sliced) - n}
-        upd["cache"] = response.cache.model_copy(update=counts)
-    return response.model_copy(deep=True, update=upd)
-
-
-def slice_fetch_response(response: _F, *, max_chars: int | None) -> _F:
-    """Return a non-mutating copy of ``response`` truncated to ``max_chars`` if requested."""
-    if max_chars is not None and max_chars < 0:
-        raise ValueError("max_chars must be non-negative")
-    doc = response.document
-    if max_chars is None or len(doc.content) <= max_chars:
-        return response.model_copy(deep=True)
-    upd = {"content": doc.content[:max_chars], "metadata": {**doc.metadata, "truncated": True}}
-    new_doc = doc.model_copy(deep=True, update=upd)
-    return response.model_copy(deep=True, update={"document": new_doc})
-
-
-class _StampOpts(TypedDict, total=False):
-    cached_at: datetime | None
-    ttl_seconds: int | None
-    category: _T | None
-    similarity: float | None
-    matched_query: str | None
-    estimated_savings_usd: Decimal | None
-    bypass_reason: str | None
-    etag: str | None
-    model_inference_ms: float | None
-    cache_mode: cm.CacheMode | None
-
-
-def _validate_provenance(cached: bool, tier: _H, mode: cm.CacheMode | None) -> None:
-    if mode is cm.CacheMode.LIVE and cached:
-        raise ValueError("cache_mode=LIVE cannot stamp a cached hit")
-    if cached == (tier in {_H.MISS, _H.BYPASS}):
-        raise ValueError(f"cached={cached} requires {'hit' if cached else 'MISS or BYPASS'} tier")
-
-
-def _build_provenance(
-    cached: bool, tier: _H, now: datetime, counts: tuple[int, int], opts: Mapping[str, Any]
-) -> cm.ResponseCacheInfo:
-    mode = opts.get("cache_mode")
-    _validate_provenance(cached, tier, mode)
-    hit: Mapping[str, Any] = opts if cached else {}
-    at = _as_utc(hit["cached_at"]) if hit.get("cached_at") is not None else None
-    age = cm.compute_age_seconds(at, _as_utc(now)) if at is not None else None
-    live = "cache_mode_live" if mode is cm.CacheMode.LIVE and tier is _H.BYPASS else None
-    d = {k: opts.get(k) for k in _W["pass_k"]} | {k: hit.get(k) for k in _W["hit_k"]}
-    d |= {"cached": cached, "tier": tier, "cached_at": at, "age_seconds": age}
-    d |= {"cached_item_count": counts[0], "live_item_count": counts[1]}
-    d["bypass_reason"] = None if cached else (opts.get("bypass_reason") or live)
-    return cm.ResponseCacheInfo.model_validate(d)
-
-
-def stamp_search_cache_info(
-    response: _S, *, cached: bool, tier: _H, now: datetime, **opts: Unpack[_StampOpts]
-) -> _S:
-    """Attach response-level and per-item cache provenance without mutating ``response``."""
-    n = len(response.results)
-    resp = _build_provenance(cached, tier, now, (n, 0) if cached else (0, n), opts)
-    extra = {"tier": tier if cached else None, "category": resp.category if cached else None}
-    item = cm.ItemCacheInfo.model_validate(resp.model_dump(include=set(_W["item"])) | extra)
-    stamped = [r.model_copy(deep=True, update={"cache": item}) for r in response.results]
-    return response.model_copy(deep=True, update={"results": stamped, "cache": resp})
-
-
-def stamp_fetch_cache_info(
-    response: _F, *, cached: bool, tier: _H, now: datetime, **opts: Unpack[_StampOpts]
-) -> _F:
-    """Attach response-level cache provenance to a ``FetchResponse`` without mutating it."""
-    resp = _build_provenance(cached, tier, now, (1, 0) if cached else (0, 1), opts)
-    return response.model_copy(deep=True, update={"cache": resp})
+__all__ = [
+    "classify_fetch_url_volatility",
+    "classify_query_heuristic",
+    "has_tight_recency_filter",
+    "is_entry_fresh",
+    "passes_lexical_entity_guard",
+    "refine_volatility_from_results",
+    "resolve_fetch_ttl",
+    "resolve_search_ttl",
+    "ttl_for_volatility",
+]

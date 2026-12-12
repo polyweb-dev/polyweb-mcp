@@ -1,34 +1,21 @@
-"""Unit tests for cache volatility heuristics, TTL clamping, guards, slicing, and provenance."""
+"""Unit tests for cache volatility heuristics, TTL clamping, freshness, and lexical guard."""
 
 from __future__ import annotations
 
 import time
-from copy import deepcopy
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from typing import Any, cast
 
 import pytest
 
+import polyweb.services.cache_volatility as cache_volatility_module
 from polyweb.models.cache import (
-    CacheHitTier,
-    CacheMode,
     CacheVolatilityTier,
     ClassificationResult,
     ClassifierBackendKind,
     EffectiveCachePolicy,
 )
-from polyweb.models.contracts import (
-    FetchedDocument,
-    FetchResponse,
-    ProviderTraceItem,
-    SearchRequest,
-    SearchResponse,
-    SearchResult,
-    UsageEvent,
-    UsageOperation,
-    UsageStatus,
-)
+from polyweb.models.contracts import SearchRequest, SearchResponse, SearchResult
 from polyweb.models.provider_options import (
     BraveSearchOptions,
     ExaSearchOptions,
@@ -44,17 +31,11 @@ from polyweb.services.cache_volatility import (
     classify_fetch_url_volatility,
     classify_query_heuristic,
     has_tight_recency_filter,
-    is_cacheable_fetch_response,
-    is_cacheable_search_response,
     is_entry_fresh,
     passes_lexical_entity_guard,
     refine_volatility_from_results,
     resolve_fetch_ttl,
     resolve_search_ttl,
-    slice_fetch_response,
-    slice_search_response,
-    stamp_fetch_cache_info,
-    stamp_search_cache_info,
     ttl_for_volatility,
 )
 
@@ -63,22 +44,7 @@ def _search_response(
     *,
     query: str = "qdrant hnsw guide",
     results: list[SearchResult] | None = None,
-    usage_status: UsageStatus | None = None,
-    waterfall: list[ProviderTraceItem] | None = None,
-    total_results: int | None = None,
 ) -> SearchResponse:
-    now = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
-    usage = (
-        UsageEvent(
-            provider="exa",
-            operation=UsageOperation.SEARCH,
-            units=Decimal("1"),
-            observed_at=now,
-            status=usage_status,
-        )
-        if usage_status is not None
-        else None
-    )
     items = (
         [
             SearchResult(
@@ -97,44 +63,7 @@ def _search_response(
         query=query,
         provider="exa",
         results=items,
-        total_results=total_results,
-        usage=usage,
-        waterfall=waterfall or [],
         provider_metadata={"vendor_id": "abc"},
-    )
-
-
-def _fetch_response(
-    *,
-    url: str = "https://example.com/docs/guide",
-    content: str = "A" * 500,
-    title: str | None = "Guide",
-    usage_status: UsageStatus | None = None,
-    metadata: dict[str, Any] | None = None,
-) -> FetchResponse:
-    now = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
-    usage = (
-        UsageEvent(
-            provider="firecrawl",
-            operation=UsageOperation.FETCH,
-            units=Decimal("1"),
-            observed_at=now,
-            status=usage_status,
-        )
-        if usage_status is not None
-        else None
-    )
-    return FetchResponse(
-        provider="firecrawl",
-        document=FetchedDocument(
-            url=url,
-            content=content,
-            title=title,
-            fetched_at=now,
-            metadata={"etag": '"v1"'} if metadata is None else metadata,
-        ),
-        usage=usage,
-        provider_metadata={"region": "us"},
     )
 
 
@@ -391,6 +320,22 @@ def test_is_entry_fresh_checks_expiry_clock_and_caller_max_age() -> None:
         caller_max_age_seconds=120,
     )
 
+    # Exact integer timedelta preserves 1-microsecond precision over multi-year spans (m2)
+    long_cap = 1_000_000_000  # ~31.7 years; float total_seconds() loses microsecond precision
+    far_expires = created + timedelta(seconds=long_cap + 60)
+    assert is_entry_fresh(
+        created_at=created,
+        expires_at=far_expires,
+        now=created + timedelta(seconds=long_cap),
+        caller_max_age_seconds=long_cap,
+    )
+    assert not is_entry_fresh(
+        created_at=created,
+        expires_at=far_expires,
+        now=created + timedelta(seconds=long_cap, microseconds=1),
+        caller_max_age_seconds=long_cap,
+    )
+
 
 # -------------------------------------------- Heuristic & Result Refinement
 
@@ -406,6 +351,8 @@ def test_is_entry_fresh_checks_expiry_clock_and_caller_max_age() -> None:
         ("qdrant release notes", CacheVolatilityTier.DYNAMIC),
         ("latest pricing comparison", CacheVolatilityTier.DYNAMIC),
         ("best vector database 2026", CacheVolatilityTier.DYNAMIC),
+        ("best C++ compiler 2026", CacheVolatilityTier.DYNAMIC),
+        ("best python/rust framework 2026", CacheVolatilityTier.DYNAMIC),
         ("what is reciprocal rank fusion algorithm", CacheVolatilityTier.EVERGREEN),
         ("RFC 9110 http specification", CacheVolatilityTier.EVERGREEN),
         ("big-o notation data structure", CacheVolatilityTier.EVERGREEN),
@@ -527,6 +474,63 @@ def test_has_tight_recency_filter_and_classify_search_request_across_providers()
         ),
         SearchRequest(
             query="what is rust",
+            provider_options=SearchProviderOptions(firecrawl=FirecrawlSearchOptions(tbs="qdr:s")),
+        ),
+        SearchRequest(
+            query="what is rust",
+            provider_options=SearchProviderOptions(firecrawl=FirecrawlSearchOptions(tbs="qdr:n")),
+        ),
+        SearchRequest(
+            query="what is rust",
+            provider_options=SearchProviderOptions(firecrawl=FirecrawlSearchOptions(tbs="qdr:s10")),
+        ),
+        SearchRequest(
+            query="what is rust",
+            provider_options=SearchProviderOptions(firecrawl=FirecrawlSearchOptions(tbs="qdr:n30")),
+        ),
+        SearchRequest(
+            query="what is rust",
+            provider_options=SearchProviderOptions(firecrawl=FirecrawlSearchOptions(tbs="qdr:h2")),
+        ),
+        SearchRequest(
+            query="what is rust",
+            provider_options=SearchProviderOptions(firecrawl=FirecrawlSearchOptions(tbs="qdr:d1")),
+        ),
+        SearchRequest(
+            query="what is rust",
+            provider_options=SearchProviderOptions(
+                firecrawl=FirecrawlSearchOptions(
+                    sources=(FirecrawlSource(type="web", tbs="qdr:d"),)
+                )
+            ),
+        ),
+        SearchRequest(
+            query="what is rust",
+            provider_options=SearchProviderOptions(
+                firecrawl=FirecrawlSearchOptions(
+                    tbs="qdr:m",
+                    sources=(FirecrawlSource(type="web", tbs="qdr:h2"),),
+                )
+            ),
+        ),
+        SearchRequest(
+            query="what is rust",
+            provider_options=SearchProviderOptions(
+                brave=BraveSearchOptions(result_filter=("news",))
+            ),
+        ),
+        SearchRequest(
+            query="what is rust",
+            provider_options=SearchProviderOptions(
+                brave=BraveSearchOptions(result_filter=("web", "news"))
+            ),
+        ),
+        SearchRequest(
+            query="what is rust",
+            provider_options=SearchProviderOptions(you=YouSearchOptions(livecrawl="news")),
+        ),
+        SearchRequest(
+            query="what is rust",
             provider_options=SearchProviderOptions(
                 tinyfish=TinyfishSearchOptions(domain_type="news")
             ),
@@ -540,6 +544,12 @@ def test_has_tight_recency_filter_and_classify_search_request_across_providers()
         SearchRequest(
             query="what is rust",
             provider_options=SearchProviderOptions(tavily=TavilySearchParams(topic="news")),
+        ),
+        SearchRequest(
+            query="what is rust",
+            provider_options=SearchProviderOptions(
+                tavily=TavilySearchParams(topic="finance", time_range="day")
+            ),
         ),
         SearchRequest(
             query="what is rust",
@@ -566,7 +576,7 @@ def test_has_tight_recency_filter_and_classify_search_request_across_providers()
         assert cls.cacheable is False
         assert resolve_search_ttl(CacheVolatilityTier.EVERGREEN, policy=policy, request=req) == 0
 
-    # Weekly recency tightens evergreen query to DYNAMIC TTL (180s) without realtime bypass
+    # Weekly recency and per-source / finance options tighten evergreen query to DYNAMIC (180s)
     req_week = SearchRequest(
         query="what is quicksort algorithm",
         provider_options=SearchProviderOptions(tavily=TavilySearchParams(time_range="week")),
@@ -574,13 +584,42 @@ def test_has_tight_recency_filter_and_classify_search_request_across_providers()
     assert has_tight_recency_filter(req_week) is False
     assert resolve_search_ttl(CacheVolatilityTier.EVERGREEN, policy=policy, request=req_week) == 180
 
-    # Monthly recency tightens evergreen query to SEMI_STATIC TTL (600s)
+    req_fc_src_week = SearchRequest(
+        query="what is quicksort algorithm",
+        provider_options=SearchProviderOptions(
+            firecrawl=FirecrawlSearchOptions(sources=(FirecrawlSource(type="web", tbs="qdr:w2"),))
+        ),
+    )
+    assert has_tight_recency_filter(req_fc_src_week) is False
+    assert (
+        resolve_search_ttl(CacheVolatilityTier.EVERGREEN, policy=policy, request=req_fc_src_week)
+        == 180
+    )
+
+    req_tavily_finance = SearchRequest(
+        query="what is quicksort algorithm",
+        provider_options=SearchProviderOptions(tavily=TavilySearchParams(topic="finance")),
+    )
+    assert has_tight_recency_filter(req_tavily_finance) is False
+    assert (
+        resolve_search_ttl(CacheVolatilityTier.EVERGREEN, policy=policy, request=req_tavily_finance)
+        == 180
+    )
+
+    # Monthly recency (including parameterized Firecrawl qdr:m3) tightens evergreen to SEMI_STATIC
     req_month = SearchRequest(
         query="what is quicksort algorithm",
         provider_options=SearchProviderOptions(tavily=TavilySearchParams(time_range="month")),
     )
     assert (
         resolve_search_ttl(CacheVolatilityTier.EVERGREEN, policy=policy, request=req_month) == 600
+    )
+    req_fc_m3 = SearchRequest(
+        query="what is quicksort algorithm",
+        provider_options=SearchProviderOptions(firecrawl=FirecrawlSearchOptions(tbs="qdr:m3")),
+    )
+    assert (
+        resolve_search_ttl(CacheVolatilityTier.EVERGREEN, policy=policy, request=req_fc_m3) == 600
     )
 
     # Plain evergreen search preserves full EVERGREEN TTL
@@ -696,6 +735,58 @@ def test_refine_volatility_from_results_is_monotonic_and_enforces_ui09() -> None
     assert disabled_ev.recommended_ttl_seconds == 0
     assert disabled_ev.cacheable is False
 
+    # B1 regression: upgrading tier NEVER resurrects cacheable=False or raises TTL
+    uncacheable_ev = ClassificationResult(
+        category=CacheVolatilityTier.EVERGREEN,
+        sub_category="systemone",
+        recommended_ttl_seconds=0,
+        confidence=0.9,
+        source=ClassifierBackendKind.SYSTEMONE_HTTP,
+        reason="external uncacheable decision",
+        cacheable=False,
+    )
+    refined_uncacheable = refine_volatility_from_results(
+        uncacheable_ev, recent_resp, policy=policy, now=now
+    )
+    assert refined_uncacheable.category is CacheVolatilityTier.DYNAMIC
+    assert refined_uncacheable.recommended_ttl_seconds == 0
+    assert refined_uncacheable.cacheable is False
+    assert refined_uncacheable.source is ClassifierBackendKind.SYSTEMONE_HTTP
+
+    uncacheable_nonzero = uncacheable_ev.model_copy(update={"recommended_ttl_seconds": 300})
+    refined_uncacheable_nonzero = refine_volatility_from_results(
+        uncacheable_nonzero, recent_resp, policy=policy, now=now
+    )
+    assert refined_uncacheable_nonzero.category is CacheVolatilityTier.DYNAMIC
+    assert refined_uncacheable_nonzero.recommended_ttl_seconds == 0
+    assert refined_uncacheable_nonzero.cacheable is False
+
+    kept_uncacheable = refine_volatility_from_results(
+        uncacheable_nonzero, old_resp, policy=policy, now=now
+    )
+    assert kept_uncacheable.category is CacheVolatilityTier.EVERGREEN
+    assert kept_uncacheable.recommended_ttl_seconds == 0
+    assert kept_uncacheable.cacheable is False
+
+    short_semi = uncacheable_ev.model_copy(
+        update={
+            "category": CacheVolatilityTier.SEMI_STATIC,
+            "recommended_ttl_seconds": 60,
+            "cacheable": True,
+        }
+    )
+    refined_short = refine_volatility_from_results(short_semi, recent_resp, policy=policy, now=now)
+    assert refined_short.category is CacheVolatilityTier.DYNAMIC
+    assert refined_short.recommended_ttl_seconds == 60
+    assert refined_short.cacheable is True
+
+    refined_short_rt = refine_volatility_from_results(
+        short_semi, breaking_resp, policy=policy, now=now
+    )
+    assert refined_short_rt.category is CacheVolatilityTier.REALTIME
+    assert refined_short_rt.recommended_ttl_seconds == 0
+    assert refined_short_rt.cacheable is False
+
 
 @pytest.mark.parametrize(
     ("url", "expected_tier"),
@@ -706,6 +797,7 @@ def test_refine_volatility_from_results_is_monotonic_and_enforces_ui09() -> None
         ("https://finance.yahoo.com/quote/AAPL", CacheVolatilityTier.REALTIME),
         ("https://www.reuters.com/world/europe/story", CacheVolatilityTier.DYNAMIC),
         ("https://status.github.com/", CacheVolatilityTier.DYNAMIC),
+        ("https://news.ycombinator.com/item?id=1", CacheVolatilityTier.DYNAMIC),
         ("https://example.com/pricing", CacheVolatilityTier.DYNAMIC),
         ("https://example.com/changelog", CacheVolatilityTier.DYNAMIC),
         ("https://en.wikipedia.org/wiki/Quicksort", CacheVolatilityTier.EVERGREEN),
@@ -742,10 +834,63 @@ def test_classify_fetch_url_volatility_covers_all_tiers_and_malformed_urls(
         ("cve-2026-1234 mitigation", "CVE-2026-1234 fix", True),
         ("disable sqlite wal mode", "enable sqlite wal mode", False),
         ("without redis caching", "with redis caching", False),
+        ("not cached response", "cached response", False),
+        ("no retry policy", "retry policy", False),
+        ("never expire cache", "expire cache", False),
+        ("except localhost traffic", "localhost traffic", False),
+        ("exclude vendor domains", "vendor domains", False),
         ("site:docs.python.org asyncio", "site:realpython.com asyncio", False),
         ('"exact phrase" search', '"other phrase" search', False),
+        ("\u201cexact phrase\u201d search", '"exact phrase" search', True),
+        ("\u201cexact phrase\u201d search", '"other phrase" search', False),
         ("HTTP 429 retry logic", "HTTP 503 retry logic", False),
+        ("HTTP 429 retry logic", "HTTP 404 retry logic", False),
         ("HTTP  429 retry logic", "HTTP429 retry guide", True),
+        ("ERR_CONNECTION_REFUSED fix", "ERR_TIMED_OUT fix", False),
+        ("0x1f status code", "0x2f status code", False),
+        # M1: negated search operators
+        ("-site:reddit.com rust", "site:reddit.com rust", False),
+        ("-site:reddit.com rust", "-site:reddit.com guide", True),
+        ("-filetype:pdf rust", "filetype:pdf rust", False),
+        # M1: digit-bearing alphanumeric tokens & long dotted versions & NFKC
+        ("react v18 migration", "react v19 migration", False),
+        ("gpt4 benchmarks", "gpt5 benchmarks", False),
+        ("ipv4 routing", "ipv6 routing", False),
+        ("sha256 hash", "sha512 hash", False),
+        ("rfc9110 spec", "rfc7231 spec", False),
+        ("5ms latency", "50ms latency", False),
+        ("10gb ram", "64gb ram", False),
+        ("100_000 rows", "200_000 rows", False),
+        ("python 1.2.3.4.5.6.7", "python 1.2.3.4.5.6.8", False),
+        ("python \uff13.\uff11\uff12 asyncio guide", "asyncio tutorial for python 3.12", True),
+        ("python \uff13.\uff11\uff12 release", "python \uff13.\uff11\uff13 release", False),
+        # M1: single-character entity tokens (a/i excluded as articles/pronouns)
+        ("c compiler", "r compiler", False),
+        ("vitamin c benefits", "vitamin d benefits", False),
+        ("python a", "python b", False),
+        ("a python tutorial", "python tutorial", True),
+        ("i need python help", "need python help", True),
+        ("python's asyncio guide", "python asyncio guide", True),
+        ("what is big-o notation", "big o notation explanation", True),
+        # M1: negation contractions (straight & curly apostrophes)
+        ("don't use redis", "use redis", False),
+        ("don\u2019t use redis", "use redis", False),
+        ("don\u2019t use redis", "don't use redis cache", True),
+        ("doesn't support tls", "supports tls", False),
+        ("didn't compile", "compiled", False),
+        ("can't connect to postgres", "connect to postgres", False),
+        ("cannot connect to postgres", "connect to postgres", False),
+        ("won't start", "starts", False),
+        ("isn't thread safe", "is thread safe", False),
+        ("aren't compatible", "are compatible", False),
+        ("wasn't cached", "was cached", False),
+        ("weren't indexed", "were indexed", False),
+        ("shouldn't retry", "should retry", False),
+        ("wouldn't fail", "would fail", False),
+        ("couldn't bind", "could bind", False),
+        ("haven't migrated", "have migrated", False),
+        ("hasn't expired", "has expired", False),
+        ("hadn't flushed", "had flushed", False),
         ("increase 50% throughput", "increase 50 throughput", False),
         ("fix ECONNREFUSED on redis", "fix ETIMEDOUT on redis", False),
         ("fix ECONNREFUSED on redis", "fix econnrefused on redis", True),
@@ -759,379 +904,30 @@ def test_passes_lexical_entity_guard(q1: str, q2: str, expected: bool) -> None:
     assert passes_lexical_entity_guard(q1, q2) is expected
 
 
-# ---------------------------------------------- Response Cacheability Guards
-
-
-def test_is_cacheable_search_response_enforces_quality_ttl_and_sensitivity_gates() -> None:
-    clean = _search_response()
-    assert is_cacheable_search_response(clean) is True
-    assert is_cacheable_search_response(clean, ttl_seconds=300) is True
-
-    # Rejects TTL <= 0
-    assert is_cacheable_search_response(clean, ttl_seconds=0) is False
-    assert is_cacheable_search_response(clean, ttl_seconds=-1) is False
-
-    # Rejects empty results
-    assert is_cacheable_search_response(_search_response(results=[])) is False
-
-    # Rejects failure usage or all-failed waterfall; allows fallback where one provider succeeded
-    assert is_cacheable_search_response(_search_response(usage_status=UsageStatus.FAILURE)) is False
-    assert (
-        is_cacheable_search_response(
-            _search_response(
-                waterfall=[ProviderTraceItem(provider="exa", status="error", error="timeout")]
-            )
-        )
-        is False
-    )
-    assert (
-        is_cacheable_search_response(
-            _search_response(
-                waterfall=[
-                    ProviderTraceItem(provider="exa", status="error", error="timeout"),
-                    ProviderTraceItem(provider="brave", status="success", results_count=5),
-                ]
-            )
-        )
-        is True
-    )
-
-    # Rejects PII/secret in response.query
-    assert (
-        is_cacheable_search_response(_search_response(query="profile for jane@example.com"))
-        is False
-    )
-
-    # Rejects internal/private result URLs and leaked tokens in snippets
-    assert (
-        is_cacheable_search_response(
-            _search_response(
-                results=[
-                    SearchResult(
-                        title="Admin",
-                        url="http://10.0.0.5/dashboard",
-                        snippet="internal service",
-                    )
-                ]
-            )
-        )
-        is False
-    )
-    assert (
-        is_cacheable_search_response(
-            _search_response(
-                results=[
-                    SearchResult(
-                        title="Leak",
-                        url="https://example.com/leak",
-                        snippet="token sk-proj-abcdefghijklmnopqrstuvwxyz123456",
-                    )
-                ]
-            )
-        )
-        is False
-    )
-
-    # Rejects soft-blocked / CAPTCHA snippets or titles; allows blank snippet with clean title
-    assert (
-        is_cacheable_search_response(
-            _search_response(
-                results=[
-                    SearchResult(
-                        title="Attention Required! | Cloudflare",
-                        url="https://example.com/blocked",
-                        snippet="Please enable JavaScript and cookies to continue",
-                    )
-                ]
-            )
-        )
-        is False
-    )
-    assert (
-        is_cacheable_search_response(
-            _search_response(
-                results=[
-                    SearchResult(title="Clean title only", url="https://example.com/ok", snippet="")
-                ]
-            )
-        )
-        is True
-    )
-    # Allows public contact email in snippet (matching SEC-06 scrubber policy)
-    assert (
-        is_cacheable_search_response(
-            _search_response(
-                results=[
-                    SearchResult(
-                        title="Contact",
-                        url="https://example.com/contact",
-                        snippet="Reach support@example.com for docs help",
-                    )
-                ]
-            )
-        )
-        is True
-    )
-
-
-def test_is_cacheable_fetch_response_enforces_quality_ttl_and_sensitivity_gates() -> None:
-    clean = _fetch_response()
-    assert is_cacheable_fetch_response(clean) is True
-    assert is_cacheable_fetch_response(clean, ttl_seconds=3600) is True
-
-    # Rejects TTL <= 0 and failed usage
-    assert is_cacheable_fetch_response(clean, ttl_seconds=0) is False
-    assert is_cacheable_fetch_response(clean, ttl_seconds=-5) is False
-    assert is_cacheable_fetch_response(_fetch_response(usage_status=UsageStatus.FAILURE)) is False
-
-    # Rejects empty content and soft-blocked / CAPTCHA HTML
-    assert is_cacheable_fetch_response(_fetch_response(content="   \n  ")) is False
-    assert (
-        is_cacheable_fetch_response(
-            _fetch_response(
-                title="Just a moment...",
-                content="Checking your browser before accessing via Cloudflare.",
-            )
-        )
-        is False
-    )
-
-    # Rejects private/internal URLs and leaked credentials in title or body
-    assert (
-        is_cacheable_fetch_response(_fetch_response(url="http://127.0.0.1:8080/metrics")) is False
-    )
-    assert (
-        is_cacheable_fetch_response(
-            _fetch_response(
-                content=(
-                    "Authorization: Bearer "
-                    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.abcdefghijklmnop"
-                )
-            )
-        )
-        is False
-    )
-    assert (
-        is_cacheable_fetch_response(
-            _fetch_response(title="AKIAIOSFODNN7EXAMPLE config", content="Normal body content")
-        )
-        is False
-    )
-
-
-# ------------------------------------ Non-Mutating Slicing & Provenance Stamp
-
-
-def test_slice_search_and_fetch_response_never_mutate_original_objects() -> None:
-    now = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
-    cached_at = now - timedelta(seconds=30)
-    original_search = stamp_search_cache_info(
-        _search_response(total_results=42),
-        cached=True,
-        tier=CacheHitTier.EXACT,
-        now=now,
-        cached_at=cached_at,
-        ttl_seconds=300,
-        category=CacheVolatilityTier.SEMI_STATIC,
-    )
-    snapshot_search = deepcopy(original_search.model_dump())
-
-    sliced = slice_search_response(original_search, limit=2)
-    assert len(sliced.results) == 2
-    assert [r.title for r in sliced.results] == ["Result 0", "Result 1"]
-    assert sliced.total_results == 42
-    assert sliced.cache is not None
-    assert sliced.cache.cached_item_count == 2
-    assert sliced.cache.live_item_count == 0
-
-    # Mutating sliced result metadata/list must NOT touch cached original
-    sliced.results[0].metadata["mutated"] = True
-    sliced.results[0].sources.append("mutated")
-    sliced.results.clear()
-    assert len(original_search.results) == 5
-    assert original_search.model_dump() == snapshot_search
-
-    # Non-truncating slice also returns a safe non-aliasing copy
-    same_len = slice_search_response(original_search, limit=10)
-    assert len(same_len.results) == 5
-    same_len.results[0].metadata["other"] = 1
-    assert original_search.model_dump() == snapshot_search
-
-    # Slicing an unstamped response preserves cache=None without mutating input
-    unstamped = _search_response()
-    unstamped_sliced = slice_search_response(unstamped, limit=2)
-    assert len(unstamped_sliced.results) == 2
-    assert unstamped_sliced.cache is None
-    assert len(unstamped.results) == 5
-
-    with pytest.raises(ValueError, match="non-negative"):
-        slice_search_response(original_search, limit=-1)
-
-    # Fetch slicing preserves original content and metadata completely
-    original_fetch = _fetch_response(content="X" * 400, metadata={"etag": '"v2"'})
-    snapshot_fetch = deepcopy(original_fetch.model_dump())
-    sliced_fetch = slice_fetch_response(original_fetch, max_chars=120)
-    assert len(sliced_fetch.document.content) == 120
-    assert sliced_fetch.document.metadata["truncated"] is True
-    assert sliced_fetch.document.metadata["etag"] == '"v2"'
-    sliced_fetch.document.metadata["extra"] = "bad"
-    assert original_fetch.model_dump() == snapshot_fetch
-    assert "truncated" not in original_fetch.document.metadata
-
-    # No-op fetch slice also does not alias original metadata
-    full_fetch = slice_fetch_response(original_fetch, max_chars=None)
-    full_fetch.document.metadata["extra"] = "bad"
-    assert original_fetch.model_dump() == snapshot_fetch
-
-    with pytest.raises(ValueError, match="non-negative"):
-        slice_fetch_response(original_fetch, max_chars=-1)
-
-
-def test_stamp_search_and_fetch_cache_info_provenance_modes_and_invariants() -> None:
-    now = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
-    cached_at = now - timedelta(seconds=45)
-    raw_search = _search_response()
-    raw_search_before = deepcopy(raw_search.model_dump())
-
-    # Semantic hit stamps both response and every item without mutating input
-    hit = stamp_search_cache_info(
-        raw_search,
-        cached=True,
-        tier=CacheHitTier.SEMANTIC,
-        now=now,
-        cached_at=cached_at,
-        ttl_seconds=300,
-        category=CacheVolatilityTier.EVERGREEN,
-        similarity=0.94,
-        matched_query="original query",
-        estimated_savings_usd=Decimal("0.005"),
-        bypass_reason="ignored_on_hit",
-        model_inference_ms=4.2,
-    )
-    assert raw_search.model_dump() == raw_search_before
-    assert hit.cache is not None
-    assert hit.cache.cached is True
-    assert hit.cache.tier is CacheHitTier.SEMANTIC
-    assert hit.cache.age_seconds == 45
-    assert hit.cache.cached_at == cached_at
-    assert hit.cache.ttl_seconds == 300
-    assert hit.cache.category is CacheVolatilityTier.EVERGREEN
-    assert hit.cache.similarity == 0.94
-    assert hit.cache.matched_query == "original query"
-    assert hit.cache.estimated_savings_usd == Decimal("0.005")
-    assert hit.cache.bypass_reason is None
-    assert hit.cache.model_inference_ms == 4.2
-    assert hit.cache.cached_item_count == 5
-    assert hit.cache.live_item_count == 0
-    assert all(
-        item.cache is not None
-        and item.cache.cached is True
-        and item.cache.tier is CacheHitTier.SEMANTIC
-        and item.cache.age_seconds == 45
-        and item.cache.similarity == 0.94
-        and item.cache.matched_query == "original query"
-        for item in hit.results
-    )
-
-    # Miss strips hit-only fields (cached_at, age, similarity, matched_query, savings)
-    miss = stamp_search_cache_info(
-        raw_search,
-        cached=False,
-        tier=CacheHitTier.MISS,
-        now=now,
-        cached_at=cached_at,
-        ttl_seconds=180,
-        category=CacheVolatilityTier.DYNAMIC,
-        similarity=0.9,
-        matched_query="should be cleared",
-        estimated_savings_usd=Decimal("0.01"),
-    )
-    assert miss.cache is not None
-    assert miss.cache.cached is False
-    assert miss.cache.tier is CacheHitTier.MISS
-    assert miss.cache.cached_at is None
-    assert miss.cache.age_seconds is None
-    assert miss.cache.similarity is None
-    assert miss.cache.matched_query is None
-    assert miss.cache.estimated_savings_usd is None
-    assert miss.cache.cached_item_count == 0
-    assert miss.cache.live_item_count == 5
-    assert all(
-        item.cache is not None and item.cache.cached is False and item.cache.tier is None
-        for item in miss.results
-    )
-
-    # CacheMode.LIVE defaults bypass_reason on BYPASS; explicit bypass_reason wins
-    live_bypass = stamp_search_cache_info(
-        raw_search,
-        cached=False,
-        tier=CacheHitTier.BYPASS,
-        now=now,
-        cache_mode=CacheMode.LIVE,
-    )
-    assert live_bypass.cache is not None
-    assert live_bypass.cache.bypass_reason == "cache_mode_live"
-
-    zdr_bypass = stamp_search_cache_info(
-        raw_search,
-        cached=False,
-        tier=CacheHitTier.BYPASS,
-        now=now,
-        bypass_reason="compliance:zdr",
-        cache_mode=CacheMode.LIVE,
-    )
-    assert zdr_bypass.cache is not None
-    assert zdr_bypass.cache.bypass_reason == "compliance:zdr"
-
-    # Fetch hit and bypass stamping (including naive timestamp normalization)
-    raw_fetch = _fetch_response()
-    raw_fetch_before = deepcopy(raw_fetch.model_dump())
-    fetch_hit = stamp_fetch_cache_info(
-        raw_fetch,
-        cached=True,
-        tier=CacheHitTier.URL,
-        now=datetime(2026, 12, 10, 12, 0, 45),
-        cached_at=datetime(2026, 12, 10, 12, 0, 0),
-        ttl_seconds=3600,
-        category=CacheVolatilityTier.SEMI_STATIC,
-        estimated_savings_usd=Decimal("0.002"),
-        etag='"v1"',
-    )
-    assert raw_fetch.model_dump() == raw_fetch_before
-    assert fetch_hit.cache is not None
-    assert fetch_hit.cache.cached is True
-    assert fetch_hit.cache.tier is CacheHitTier.URL
-    assert fetch_hit.cache.age_seconds == 45
-    assert fetch_hit.cache.cached_item_count == 1
-    assert fetch_hit.cache.live_item_count == 0
-    assert fetch_hit.cache.etag == '"v1"'
-
-    fetch_bypass = stamp_fetch_cache_info(
-        raw_fetch,
-        cached=False,
-        tier=CacheHitTier.BYPASS,
-        now=now,
-        cache_mode=CacheMode.LIVE,
-    )
-    assert fetch_bypass.cache is not None
-    assert fetch_bypass.cache.cached is False
-    assert fetch_bypass.cache.cached_item_count == 0
-    assert fetch_bypass.cache.live_item_count == 1
-    assert fetch_bypass.cache.bypass_reason == "cache_mode_live"
-
-    # Contradictory tier/cached/mode combinations fail closed with ValueError
-    with pytest.raises(ValueError, match="hit tier"):
-        stamp_search_cache_info(raw_search, cached=True, tier=CacheHitTier.MISS, now=now)
-    with pytest.raises(ValueError, match="MISS or BYPASS"):
-        stamp_search_cache_info(raw_search, cached=False, tier=CacheHitTier.EXACT, now=now)
-    with pytest.raises(ValueError, match="LIVE"):
-        stamp_fetch_cache_info(
-            raw_fetch,
-            cached=True,
-            tier=CacheHitTier.URL,
-            now=now,
-            cache_mode=CacheMode.LIVE,
-        )
+def test_cache_volatility_module_exports_and_public_surface() -> None:
+    expected_exports = [
+        "classify_fetch_url_volatility",
+        "classify_query_heuristic",
+        "has_tight_recency_filter",
+        "is_entry_fresh",
+        "passes_lexical_entity_guard",
+        "refine_volatility_from_results",
+        "resolve_fetch_ttl",
+        "resolve_search_ttl",
+        "ttl_for_volatility",
+    ]
+    assert cache_volatility_module.__all__ == expected_exports
+    for deferred_name in (
+        "is_cacheable_fetch_response",
+        "is_cacheable_search_response",
+        "slice_fetch_response",
+        "slice_search_response",
+        "stamp_fetch_cache_info",
+        "stamp_search_cache_info",
+    ):
+        assert not hasattr(cache_volatility_module, deferred_name)
+    for alias in ("_T", "_H", "_P", "_C", "_S", "_F", "_W", "_WORD_SRC"):
+        assert not hasattr(cache_volatility_module, alias)
 
 
 # ---------------------------------------------- Linear-Time ReDoS Regression
@@ -1147,10 +943,15 @@ def test_volatility_and_lexical_regexes_run_linear_time_on_50kb_adversarial_inpu
         '"' + "a" * 50_000,
         "HTTP" + " " * 50_000 + "x",
         "best " + "a" * 50_000 + " 2026",
+        "best " * 10_000,
         "site:" + "x" * 50_000,
         "ERR_" + "A" * 50_000 + "!",
         "today " * 8_000,
         "https://example.com/" + "a/" * 25_000,
+        "-site:" * 8_000,
+        "don't " * 8_000,
+        "a'" * 25_000,
+        "v1." + "2." * 25_000,
     ]
     for payload in adversarial_payloads:
         t0 = time.perf_counter()
