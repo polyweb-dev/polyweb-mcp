@@ -64,7 +64,12 @@ def _harness(tok: str = "jwt-human"):
     api = PolywebApiClient("https://a.test", bearer_token=S(tok), transport=httpx.MockTransport(h))
 
     async def g(coro, rt, r=_NO, b=_NO, st=200):
-        nxt[0] = _R(204) if r is _NO else _R(st, json=r)
+        if r is _NO:
+            nxt[0] = _R(204)
+        elif r is None:
+            nxt[0] = _R(st, content=b"null", headers={"content-type": "application/json"})
+        else:
+            nxt[0] = _R(st, json=r)
         out, (m, path) = await coro, rt.split(" ", 1)
         pref = "" if path.startswith(("/stats", "/dashboard")) else "/api/v1"
         assert seen[-1][0] == f"{m} {pref}{path}" and (out is None) == (r in (_NO, None))
@@ -182,17 +187,23 @@ async def test_admin_system_validation_errors_and_auth_fence() -> None:
         *[X.get_limit_history("exa", **kw) for kw in h_b],
         *[X.list_project_traces(_P, **kw) for kw in t_b],
         *[X.get_system_update_plan(**kw) for kw in u_b],
+        X.get_system_update_plan(target_version="1\u0661.2.3"),
+        X.start_system_update(mr.StartUpdateRequest(target_version="bad\nsec-echo")),
     ]
     bq1 = _ST | {"latest_quota": [_Q | {"window": ["sec-leak"]}]}
+    bq2 = _ST | {"latest_quota": [_Q | {"remaining_percent": ["sec-leak"]}]}
+    bq3 = _ST | {"latest_quota": [_Q | {"remaining_percent": True}]}
     async with c:
         for coro in bad:
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError) as vei:
                 await coro
+            assert "sec-echo" not in str(vei.value)
         assert seen == []
-        for raw in (["bad"], bq1, _ST | {"latest_quota": ["sec-leak"]}):
+        for raw in (["bad"], bq1, bq2, bq3, _ST | {"latest_quota": ["sec-leak"]}):
             with pytest.raises(PolywebClientError) as ei:
                 await g(X.get_system_stats(), "GET /stats?limit=20", raw)
-            assert ei.value.payload.code is E.INVALID_RESPONSE and ei.value.__cause__ is None
+            assert ei.value.payload.code is E.INVALID_RESPONSE
+            assert ei.value.__cause__ is None and ei.value.__context__ is None
             assert "sec-leak" not in "".join(traceback.format_exception(ei.value))
     kc, kseen, _ = _harness("fs_live_project_key_999")
     kx = kc.system

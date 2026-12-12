@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any, Final
 from uuid import UUID
@@ -115,7 +116,7 @@ def _channel_param(value: PublishedChannel | str) -> str:
 
 
 def _semver_param(value: str) -> str:
-    bad = not isinstance(value, str) or _CTRL_RE.search(value)
+    bad = not isinstance(value, str) or not value.isascii() or _CTRL_RE.search(value)
     if bad or not SEMVER_PATTERN.fullmatch(value.removeprefix("v")):
         raise ValueError("target_version must be a valid semantic version")
     return value
@@ -133,15 +134,32 @@ def _quota_scope_params(
     return None
 
 
+def _valid_remaining_percent(val: Any) -> bool:
+    if val is None:
+        return True
+    if isinstance(val, bool) or not isinstance(val, (int, float, str, Decimal)):
+        return False
+    try:
+        return Decimal(str(val)).is_finite()
+    except InvalidOperation:
+        return False
+
+
 def _clean_quota_snapshot(item: Any) -> Any:
     if not isinstance(item, dict):
         return item
     window = item.get("window")
-    if window is not None and not isinstance(window, str):
+    if (window is not None and not isinstance(window, str)) or not _valid_remaining_percent(
+        item.get("remaining_percent")
+    ):
         return item
     cleaned = {k: v for k, v in item.items() if k not in ("remaining_percent", "window")}
-    if window is not None and "metadata" not in cleaned:
-        cleaned["metadata"] = {"window": window}
+    if window is not None:
+        meta = cleaned.get("metadata")
+        if meta is None:
+            cleaned["metadata"] = {"window": window}
+        elif isinstance(meta, dict) and "window" not in meta:
+            cleaned["metadata"] = {**meta, "window": window}
     return cleaned
 
 
@@ -374,4 +392,5 @@ class AdminSystemClient(AdminResource):
         return await self._model("GET", p, SystemUpdatePlanResponse, params=params or None)
 
     async def start_system_update(self, body: StartUpdateRequest) -> StartUpdateResponse:
+        _semver_param(body.target_version)
         return await self._model("POST", "/api/v1/system/updates", StartUpdateResponse, body=body)

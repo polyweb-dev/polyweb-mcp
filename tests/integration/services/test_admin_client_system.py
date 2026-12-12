@@ -35,8 +35,11 @@ async def _err(coro) -> E:
 
 
 async def test_admin_system_client_e2e(tmp_path, auth_secret, monkeypatch):
-    for k in [k for k in os.environ if k.startswith("POLYWEB_") and k != "POLYWEB_AUTH_JWT_SECRET"]:
+    keep = {"POLYWEB_AUTH_JWT_SECRET", "POLYWEB_PROVIDER_MOCK_URL"}
+    for k in [k for k in os.environ if k.startswith("POLYWEB_") and k not in keep]:
         monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("POLYWEB_UPDATER_URL", "")
+    monkeypatch.setenv("POLYWEB_UPDATER_HMAC_SECRET", "")
     monkeypatch.setenv("POLYWEB_ENCRYPTION_KEY", "admin-system-int-test-key")
     monkeypatch.setenv("POLYWEB_ENCRYPTION_KEY_FILE", str(tmp_path / "master.key"))
     get_settings.cache_clear()
