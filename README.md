@@ -44,6 +44,48 @@ Details: [REST overview](polyweb-docs/src/content/docs/api/overview.md),
 [`POST /fetch`](polyweb-docs/src/content/docs/api/fetch.md),
 [Examples](polyweb-docs/src/content/docs/api/examples.md).
 
+## Use it from the terminal (CLI)
+
+Polyweb ships two API-backed CLIs: `polyweb` for search and fetch, and
+`polyweb-admin` for projects, API keys, vault credentials, pools, providers,
+limits, settings, traces, and usage. Both output human-readable text in a
+terminal and switch to JSON automatically when piped.
+
+```bash
+# Search and fetch with a project API key
+uv run polyweb config set --api-url http://127.0.0.1:8001 --activate
+printf '%s\n' "$POLYWEB_API_KEY" | uv run polyweb config set-api-key --api-key-stdin
+uv run polyweb search "solar panel prices" --limit 5
+uv run polyweb fetch https://example.com --raw
+
+# Control-plane administration with a human account session
+uv run polyweb-admin auth login --api-url http://127.0.0.1:8001 --email admin@example.com
+uv run polyweb-admin projects list
+uv run polyweb-admin providers list
+```
+
+Details: [Search & fetch CLI (`polyweb`)](polyweb-docs/src/content/docs/cli/search-and-fetch.md),
+[Admin CLI (`polyweb-admin`)](polyweb-docs/src/content/docs/cli/admin.md).
+
+## Administer it from an AI agent (Admin MCP)
+
+`polyweb-admin-mcp` is an opt-in control-plane MCP server exposing up to 77
+administrative tools across 14 toolsets with live human JWT verification
+(rejecting `fs_live_*` keys), `--read-only`, `--toolsets`, `--no-destructive`,
+default-off `--allow-secret-writes`, and `confirm: true` destructive guards.
+
+Start it alongside the Docker stack with the opt-in `admin-mcp` profile
+(`http://127.0.0.1:8010/mcp`; default `docker compose up` is unchanged), or run
+it locally over `stdio`:
+
+```bash
+docker compose --profile admin-mcp up --build -d
+# Or local stdio reusing your logged-in polyweb-admin profile:
+uv run polyweb-admin-mcp --read-only
+```
+
+Details: [Admin MCP server](polyweb-docs/src/content/docs/mcp/admin.mdx).
+
 ## Providers
 
 Brave (search only), Exa, Firecrawl, Tavily, Parallel, You.com, Keenable

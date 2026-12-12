@@ -1,6 +1,8 @@
 """Admin CLI commands for settings, traces, usage dashboards, retention, and system updates."""
 
-from typing import Any
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Final
 
 from polyweb.cli import _io
 from polyweb.cli import admin as cli
@@ -10,10 +12,14 @@ from polyweb.models import release as mr
 from polyweb.models import retention as mret
 from polyweb.models import schema_enums as mse
 from polyweb.models import settings as ms
-from polyweb.services import monitoring as mon
 from polyweb.services.admin_client import trace_id_segment as _trace_id
 from polyweb.services.admin_client import uuid_segment as _uuid
-from polyweb.services.observability import DEFAULT_TRACE_LIMIT
+
+if TYPE_CHECKING:
+    from polyweb.services import monitoring as mon
+
+_DEFAULT_RECENT_LIMIT: Final[int] = 20
+_DEFAULT_TRACE_LIMIT: Final[int] = 50
 
 
 def _valid_semver(raw: str) -> str:
@@ -36,7 +42,8 @@ def _sys_settings_text(d: ms.SystemSettingsDocument) -> str:
 def _proj_settings_text(r: mp.SettingsResolution) -> str:
     hdr = f"project: {r.project_id or '-'}  sys={r.system_revision}  proj={r.project_revision}"
     rows = [
-        f"{k}={v}" + (f" [{pv.value}]" if (pv := r.provenance_by_field.get(k)) else "")
+        f"{k}={'-' if v is None else v}"
+        + (f" [{pv.value}]" if (pv := r.provenance_by_field.get(k)) else "")
         for k, v in sorted(r.effective_settings.items())
     ]
     return "\n".join([hdr, *rows])
@@ -129,13 +136,13 @@ async def _cmd_usage(ctx: cli.AdminCliContext) -> int:
     if cmd in {"system-stats", "system-dashboard"}:
         if cmd == "system-stats":
             st: mon.StatsResponse = await ctx.call(lambda a: a.system.get_system_stats(limit=lim))
+            tail: list[str] = []
         else:
-            st = await ctx.call(lambda a: a.system.get_system_dashboard(limit=lim))
+            dash = await ctx.call(lambda a: a.system.get_system_dashboard(limit=lim))
+            st, tail = dash, [f"provider_limits={len(dash.provider_limits)}"]
         a = f"totals={len(st.usage_totals)}  recent={len(st.recent_usage)}"
         hdr = f"{a}  quotas={len(st.latest_quota)}  health={len(st.latest_health)}"
-        rows = [hdr, *(_usage_row(t) for t in st.usage_totals)]
-        if isinstance(st, mon.DashboardResponse):
-            rows.append(f"provider_limits={len(st.provider_limits)}")
+        rows = [hdr, *(_usage_row(t) for t in st.usage_totals), *tail]
         return ctx.emit(st, "\n".join(rows))
     pid = _uuid(str(ctx.ns.project_id), label="project_id")
     async with ctx.open_client() as a:
@@ -178,7 +185,7 @@ async def _cmd_system(ctx: cli.AdminCliContext) -> int:
 
 
 def register(sub: Any) -> None:
-    add, grp, ld = cli.add_cmd, cli.add_group, mon.DEFAULT_RECENT_LIMIT
+    add, grp = cli.add_cmd, cli.add_group
     ss = grp(sub, "settings", fn=_cmd_settings, help="Manage system and project settings")
     add(ss, "system-get", help="Get system settings")
     add(ss, "project-get", "project_id", help="Get project settings")
@@ -188,7 +195,7 @@ def register(sub: Any) -> None:
         p.add_argument("--body", required=True)
     ts = grp(sub, "traces", fn=_cmd_traces, help="Inspect project traces")
     p_tl = add(ts, "list", "project_id", help="List project traces")
-    p_tl.add_argument("--limit", type=_io.positive_int, default=DEFAULT_TRACE_LIMIT)
+    p_tl.add_argument("--limit", type=_io.positive_int, default=_DEFAULT_TRACE_LIMIT)
     p_tl.add_argument("--operation", choices=tuple(o.value for o in mo.TraceOperation))
     p_tl.add_argument("--outcome", choices=tuple(o.value for o in mo.TraceOutcome))
     p_tl.add_argument("--cursor")
@@ -196,7 +203,7 @@ def register(sub: Any) -> None:
     us = grp(sub, "usage", fn=_cmd_usage, help="View usage dashboards")
     for n in ("project", "project-dashboard", "system-stats", "system-dashboard"):
         p = add(us, n, *(("project_id",) if n.startswith("project") else ()), help=f"Usage {n}")
-        p.add_argument("--limit", type=_io.positive_int, default=ld)
+        p.add_argument("--limit", type=_io.positive_int, default=_DEFAULT_RECENT_LIMIT)
     rs = grp(sub, "retention", fn=_cmd_retention, help="Run project data retention")
     p_rr = add(rs, "run", "project_id", help="Run project retention purge")
     p_rr.add_argument(

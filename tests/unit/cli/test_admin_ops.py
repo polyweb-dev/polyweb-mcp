@@ -4,16 +4,21 @@ import io
 import json
 import os
 import shlex
+import subprocess
 import sys
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
 from pydantic import SecretStr as SStr
 
+import polyweb
 from polyweb.cli import _io
 from polyweb.cli.admin import _run
 from polyweb.infrastructure import client_credentials as creds
 from polyweb.models.client import ProfileConfig, StoredSession
+from polyweb.services.admin_client import AdminApiClient
+from polyweb.services.api_client import PolywebApiClient
 
 _T, _R, _JWT = "2026-12-12T12:00:00Z", httpx.Response, "eyJadm.eyJpld.ok"
 _FX = """{"$V/providers":[{"provider_id":"exa","enabled":true,"enable_mask":7,"support_mask":7,
@@ -36,7 +41,8 @@ $X,$AM,"search_granted_usd":"10"},"usd_views":[{"state":"finite","operation":"se
 true,"reason":"cadence","error_code":"warn"},"$V/routing/config":{"fallback_policy":"chained",
 "max_attempts":3},"$V/system/settings":{"revision":1},"$PM/settings":{"namespace":"projects",
 "project_id":"$P1","system_revision":1,"project_revision":2,"effective_settings":{
-"routing.max_attempts":4,"trace.detail":"full"},"provenance_by_field":{"routing.max_attempts":
+"execution.cache_enabled":false,"routing.max_attempts":4,"trace.detail":"full",
+"trace.retention_days":null},"provenance_by_field":{"routing.max_attempts":
 "project_override"}},"$PM/settings/copy/preview":{"source_project_id":"$P2","target_project_id":
 "$P1","mode":"overrides_only","fields":[],"source_revision":1,"target_revision":2,
 "system_revision":1,"overrides":{},"effective_snapshot":{},"rejected":[],"bindings":[]},
@@ -178,7 +184,8 @@ async def test_admin_providers_and_ops_cli(tmp_path, monkeypatch, capsys):
         f"budget=$10/$0/month|{K} sync exa=reason=cadence|{K} history exa --auth-mode keyed --limit"
         f" 9 --cursor c0=cur-h|{K} keys exa=oauth=True,rem=5/10,rem=5/?,rem=?/10,api_key  k3|{K}"
         f" sync-key exa {kid}=error=warn|{G} system-get=safety_limits:|{G} project-get {pid}="
-        f"[project_override]|{G} copy-preview {pid} --body @-=source=1|{G} -y copy-apply {pid}"
+        f"[project_override],trace.retention_days=-,execution.cache_enabled=False|{G} copy-preview"
+        f" {pid} --body @-=source=1|{G} -y copy-apply {pid}"
         f" --body {shlex.quote(f'@{f_cp}')}=applied: audit=|{T} get {pid} {tid}=input: hi|{U}"
         f" project {pid} --limit 7=cost=$0.05|{T} list {pid} --limit 9 --operation search --outcome"
         f" error --cursor c1=cur-t|{U} project-dashboard {pid} --limit 8=fetch|{U} system-stats"
@@ -204,3 +211,32 @@ async def test_admin_providers_and_ops_cli(tmp_path, monkeypatch, capsys):
         ("GET", f"{V}/updates/plan", "channel=beta&target_version=v1.2.3"),
     }
     assert want_qs <= qs and all(req[2] == f"Bearer {_JWT}" for req in seen)
+
+
+async def test_admin_cli_startup_is_lazy() -> None:
+    async with AdminApiClient(PolywebApiClient("https://api.test")) as adm:
+        assert adm._system is None
+        sys_client = adm.system
+        assert adm.system is sys_client
+    src_root = str(Path(polyweb.__file__).resolve().parents[1])
+    code = (
+        "import sys; from polyweb.cli import admin; admin._build_parser(); "
+        "from polyweb.services.admin_client import AdminApiClient; "
+        "from polyweb.services.api_client import PolywebApiClient; "
+        "AdminApiClient(PolywebApiClient('https://api.test')); "
+        "assert 'polyweb.services.monitoring' not in sys.modules; "
+        "assert 'polyweb.services.observability' not in sys.modules; "
+        "assert 'polyweb.services.admin_system' not in sys.modules; "
+        "assert 'exa_py' not in sys.modules"
+    )
+    prev = os.environ.get("PYTHONPATH")
+    env = os.environ | {"PYTHONPATH": f"{src_root}{os.pathsep}{prev}" if prev else src_root}
+    res = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, env=env, check=False
+    )
+    assert res.returncode == 0, res.stderr
+    from polyweb.cli import admin_ops
+    from polyweb.services import monitoring, observability
+
+    assert admin_ops._DEFAULT_RECENT_LIMIT == monitoring.DEFAULT_RECENT_LIMIT
+    assert admin_ops._DEFAULT_TRACE_LIMIT == observability.DEFAULT_TRACE_LIMIT

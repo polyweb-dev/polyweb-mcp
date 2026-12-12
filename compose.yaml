@@ -3,12 +3,14 @@
 # Usage (from the repo root):
 #   cp .env.example .env      # non-secret runtime settings (optional)
 #   docker compose up --build # dashboard :3000, API :8001, MCP :8000
+#   docker compose --profile admin-mcp up --build # + opt-in Admin MCP :8010
 #
 # What you get:
 #   http://<host>:3000       dashboard (nginx, Docker-only; local dev uses pnpm dev)
 #   http://<host>:8001/docs  REST API + Swagger
 #   http://<host>:8000/mcp   MCP (streamable HTTP) for coding agents:
 #     { "type": "streamable-http", "url": "http://<host>:8000/mcp" }
+#   http://<host>:8010/mcp   Admin MCP (opt-in via `--profile admin-mcp`, human JWT auth)
 #
 # STDIO note: stdio MCP requires the client to spawn the server process, so it
 # cannot be served over the network. Inside Docker it is a local-only escape
@@ -94,6 +96,54 @@ services:
       test: [
         "CMD-SHELL",
         "uv run --no-sync python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)\"",
+      ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  admin-mcp:
+    profiles: ["admin-mcp"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: backend
+    image: ${POLYWEB_BACKEND_IMAGE:-${COMPOSE_PROJECT_NAME:-polyweb}-backend:latest}
+    restart: unless-stopped
+    command:
+      [
+        "uv",
+        "run",
+        "--no-sync",
+        "polyweb-admin-mcp",
+        "--transport",
+        "streamable-http",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8010",
+        "--api-url",
+        "http://api:8001",
+        "--allow-insecure-http",
+      ]
+    ports:
+      - "${ADMIN_MCP_PORT:-8010}:8010"
+    # Forward only allowlisted non-secret guardrail overrides (never mount .env
+    # via env_file, so POLYWEB_AUTH_JWT_SECRET and CLI POLYWEB_PROFILE stay out
+    # of the agent-facing container).
+    environment:
+      POLYWEB_ADMIN_MCP_READ_ONLY: ${POLYWEB_ADMIN_MCP_READ_ONLY:-}
+      POLYWEB_ADMIN_MCP_TOOLSETS: ${POLYWEB_ADMIN_MCP_TOOLSETS:-auth,projects,members,api_keys,vault,pools,bindings,providers,routing,limits,settings,observability,retention,system}
+      POLYWEB_ADMIN_MCP_ALLOW_DESTRUCTIVE: ${POLYWEB_ADMIN_MCP_ALLOW_DESTRUCTIVE:-}
+      POLYWEB_ADMIN_MCP_ALLOW_SECRET_WRITES: ${POLYWEB_ADMIN_MCP_ALLOW_SECRET_WRITES:-}
+      POLYWEB_ADMIN_MCP_STATELESS: ${POLYWEB_ADMIN_MCP_STATELESS:-}
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: [
+        "CMD-SHELL",
+        "uv run --no-sync python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health', timeout=5)\"",
       ]
       interval: 15s
       timeout: 5s
