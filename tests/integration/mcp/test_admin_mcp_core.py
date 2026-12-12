@@ -29,7 +29,8 @@ async def _mcp_session(app, url, hdr):
         yield sess
 
 
-async def test_admin_mcp_http_e2e(tmp_path, auth_secret, monkeypatch):
+def _isolate_env(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     keep = {"POLYWEB_AUTH_JWT_SECRET", "POLYWEB_PROVIDER_MOCK_URL"}
     for k in [k for k in os.environ if k.startswith("POLYWEB_") and k not in keep]:
         monkeypatch.delenv(k, raising=False)
@@ -38,6 +39,31 @@ async def test_admin_mcp_http_e2e(tmp_path, auth_secret, monkeypatch):
     for k, v in ev.items():
         monkeypatch.setenv(k, v)
     get_settings.cache_clear()
+
+
+async def _login(api_tx, api_url, email, pw):
+    async with httpx.AsyncClient(transport=api_tx, base_url=api_url) as ac:
+        r = await ac.post("/auth/jwt/login", data={"username": email, "password": pw})
+        assert r.status_code == 200
+        tok = r.json()["access_token"]
+        return tok, {"Authorization": f"Bearer {tok}"}
+
+
+async def _check_http_guards(app, mcp_url, hdr, key):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=mcp_url) as c:
+        h = await c.get("/health")
+        assert h.status_code == 200 and h.json()["status"] == "ok"
+        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+        for hs in ({}, {"Authorization": "Bearer invalid"}, key.headers()):
+            res = await c.post("/mcp", headers=hs, json=init)
+            assert res.status_code == 401 and res.headers["www-authenticate"] == "Bearer"
+        big = await c.post("/mcp", headers=hdr, content=b"x" * (_MAX_BODY + 1))
+        assert big.status_code == 413 and big.json() == {"detail": "request body is too large"}
+
+
+async def test_admin_mcp_http_e2e(tmp_path, auth_secret, monkeypatch):
+    del auth_secret
+    _isolate_env(tmp_path, monkeypatch)
     api_url, mcp_url, pw = "http://127.0.0.1:8201", "http://127.0.0.1:8000", "AdminPass123!"
     ns = ("whoami", "get_system_health", "list_project_permission_catalog")
     async with AsyncExitStack() as stack:
@@ -55,21 +81,13 @@ async def test_admin_mcp_http_e2e(tmp_path, auth_secret, monkeypatch):
         await stack.enter_async_context(api_app.router.lifespan_context(api_app))
         api_tx = httpx.ASGITransport(app=api_app)
         adm = await create_temp_user(repo, temp_email("amcp"), system_admin=True, password=pw)
+        u2 = await create_temp_user(repo, temp_email("amcp2"), system_admin=False, password=pw)
         key = await issue_project_key(repo, prefix="amcp")
-        async with httpx.AsyncClient(transport=api_tx, base_url=api_url) as ac:
-            r = await ac.post("/auth/jwt/login", data={"username": adm.email, "password": pw})
-            assert r.status_code == 200
-            hdr = {"Authorization": f"Bearer {r.json()['access_token']}"}
+        tok1, hdr = await _login(api_tx, api_url, adm.email, pw)
+        _, hdr2 = await _login(api_tx, api_url, u2.email, pw)
+        monkeypatch.setenv("POLYWEB_ADMIN_TOKEN", tok1)
         app = await _open(srv.AdminMcpConfig(api_url, http_only=True, transport=api_tx))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=mcp_url) as c:
-            h = await c.get("/health")
-            assert h.status_code == 200 and h.json()["status"] == "ok"
-            init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
-            for hs in ({}, {"Authorization": "Bearer invalid"}, key.headers()):
-                res = await c.post("/mcp", headers=hs, json=init)
-                assert res.status_code == 401 and res.headers["www-authenticate"] == "Bearer"
-            big = await c.post("/mcp", headers=hdr, content=b"x" * (_MAX_BODY + 1))
-            assert big.status_code == 413 and big.json() == {"detail": "request body is too large"}
+        await _check_http_guards(app, mcp_url, hdr, key)
         async with _mcp_session(app, mcp_url, hdr) as s:
             assert (await s.initialize()).serverInfo.name == "polyweb-admin"
             assert {t.name for t in (await s.list_tools()).tools} == set(ns)
@@ -78,6 +96,12 @@ async def test_admin_mcp_http_e2e(tmp_path, auth_secret, monkeypatch):
             me, hl, ct = (json.loads(r.content[0].text) for r in rs)
             assert me["user"]["email"] == adm.email and me["access"]["permissions"]
             assert hl == {"status": "ok"} and ct["permissions"] and ct["presets"]
+        async with _mcp_session(app, mcp_url, hdr2) as s2:
+            await s2.initialize()
+            r2 = await s2.call_tool("whoami", {})
+            assert r2.isError is not True
+            me2 = json.loads(r2.content[0].text)
+            assert me2["user"]["email"] == u2.email and me2["access"]["permissions"] == []
 
         def _extra(s, _rt, p):
             kw = {"name": "m", "title": "M", "toolset": pol.AdminToolset.AUTH}

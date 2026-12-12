@@ -6,7 +6,7 @@ import sys
 from argparse import ArgumentParser, Namespace
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
-from typing import Any
+from typing import Any, NoReturn
 
 import uvicorn
 from mcp.server.fastmcp import FastMCP
@@ -16,17 +16,24 @@ from polyweb.infrastructure import client_credentials as creds
 from polyweb.mcp import admin_auth as auth
 from polyweb.mcp import admin_policy as pol
 from polyweb.services.admin_client import AdminApiClient
+from polyweb.services.api_client import redact_secrets
 
 type ToolRegistrar = Callable[[FastMCP, auth.AdminMcpRuntime, pol.AdminMcpPolicy], None]
 type _ReadFn = Callable[[AdminApiClient], Awaitable[Any]]
-type _Cli = tuple[str, int | None, AdminMcpConfig]
+type _Cli = tuple[int | None, AdminMcpConfig]
 _EP = "POLYWEB_ADMIN_MCP_"
+
+
+class _QuietParser(ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        raise ValueError("invalid command arguments")
 
 
 @dataclass(frozen=True)
 class AdminMcpConfig(auth.AdminMcpRuntime):
     policy: pol.AdminMcpPolicy = field(default_factory=pol.AdminMcpPolicy)
     stateless_http: bool = False
+    host: str = "127.0.0.1"
     tool_registrars: tuple[ToolRegistrar, ...] = ()
 
 
@@ -61,7 +68,7 @@ def create_admin_server(
 ) -> FastMCP:
     cfg = config or AdminMcpConfig()
     rt = create_admin_runtime(cfg) if runtime is None else runtime
-    server = FastMCP("polyweb-admin", stateless_http=cfg.stateless_http)
+    server = FastMCP("polyweb-admin", host=cfg.host, stateless_http=cfg.stateless_http)
     server._mcp_server.version = current_package_version()
     ts, p, s = pol.AdminToolset, cfg.policy, pol.ToolSafety.READ
 
@@ -92,6 +99,14 @@ def _b(env: Mapping[str, str], name: str, default: bool = False, on: bool = Fals
     raise ValueError(f"invalid boolean value for {name}")
 
 
+def _opt(raw: Any, env: Mapping[str, str], key: str, default: str | None = None) -> str | None:
+    if raw is not None:
+        if val := str(raw).strip():
+            return val
+        raise ValueError(f"--{key} must not be empty")
+    return (env.get(f"{_EP}{key.upper()}") or "").strip() or default
+
+
 def _target(a: Namespace, env: Mapping[str, str], is_http: bool, **kw: Any) -> AdminMcpConfig:
     u, p = (None if x is None else str(x).strip() for x in (a.api_url, a.profile))
     if "" in (u, p):
@@ -102,8 +117,9 @@ def _target(a: Namespace, env: Mapping[str, str], is_http: bool, **kw: Any) -> A
         insec = _b(env, creds.ENV_ALLOW_INSECURE_HTTP, on=bool(a.allow_insecure_http))
         if not (raw := u or (env.get(creds.ENV_API_URL) or "").strip()):
             raise ValueError("--api-url (or POLYWEB_API_URL) is required for streamable-http")
-        return AdminMcpConfig(raw, insec, True, environ=env, **kw)
-    st, opt = creds.FileCredentialStore(), bool(a.allow_insecure_http) or None
+        return AdminMcpConfig(raw, insec, True, environ={}, **kw)
+    st = creds.FileCredentialStore(creds.default_config_dir(env))
+    opt = bool(a.allow_insecure_http) or None
     t = st.resolve_target(profile_name=p, api_url=u, allow_insecure_http=opt, environ=env)
     if t.api_url is None:
         raise ValueError("no API URL configured; pass --api-url or configure a profile")
@@ -111,38 +127,38 @@ def _target(a: Namespace, env: Mapping[str, str], is_http: bool, **kw: Any) -> A
 
 
 def _cli_cfg(argv: Sequence[str] | None, env: Mapping[str, str]) -> _Cli:
-    ap, g = ArgumentParser(prog="polyweb-admin-mcp"), env.get
+    ap = _QuietParser(prog="polyweb-admin-mcp", allow_abbrev=False)
     for f in ("--transport", "--host", "--port", "--api-url", "--profile", "--toolsets"):
         ap.add_argument(f)
     bf = ("--stateless", "--read-only", "--no-destructive", "--allow-secret-writes")
     for f in (*bf, "--allow-insecure-http"):
         ap.add_argument(f, action="store_true")
     a = ap.parse_args(argv)
-    tx = str(a.transport or g(f"{_EP}TRANSPORT") or "stdio").strip()
-    if tx not in {"stdio", "streamable-http"}:
+    if (tx := _opt(a.transport, env, "transport", "stdio")) not in {"stdio", "streamable-http"}:
         raise ValueError("transport must be 'stdio' or 'streamable-http'")
-    is_http, host = tx == "streamable-http", str(a.host or g(f"{_EP}HOST") or "127.0.0.1").strip()
-    rp = str(a.port or g(f"{_EP}PORT") or "").strip()
-    port = (int(rp) if rp.isascii() and rp.isdigit() else 0) if rp else None
+    is_http, host = tx == "streamable-http", _opt(a.host, env, "host", "127.0.0.1") or ""
+    rp = _opt(a.port, env, "port")
+    port = (int(rp) if rp.isascii() and rp.isdigit() else 0) if rp is not None else None
     if (is_http and port is None) or (port is not None and not (1 <= port <= 65535)):
         raise ValueError("--port must be an integer between 1 and 65535")
-    ts_raw = str(a.toolsets) if a.toolsets is not None else g(f"{_EP}TOOLSETS")
+    ts_raw = str(a.toolsets) if a.toolsets is not None else env.get(f"{_EP}TOOLSETS")
     ks = ("read_only", "allow_secret_writes", "stateless")
     ro, sw, st = (_b(env, f"{_EP}{k.upper()}", on=bool(getattr(a, k))) for k in ks)
     ad = not bool(a.no_destructive) and _b(env, f"{_EP}ALLOW_DESTRUCTIVE", default=True)
     p = pol.AdminMcpPolicy(ro, pol.parse_toolsets(ts_raw), ad, sw)
-    return host, port, _target(a, env, is_http, policy=p, stateless_http=st)
+    return port, _target(a, env, is_http, policy=p, stateless_http=st, host=host)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     try:
-        host, port, cfg = _cli_cfg(argv, os.environ)
+        port, cfg = _cli_cfg(argv, os.environ)
         server = create_admin_server(cfg, runtime=(rt := create_admin_runtime(cfg)))
     except (ValueError, creds.CredentialStoreError) as exc:
-        print(f"polyweb-admin-mcp: {exc}", file=sys.stderr)
+        print(f"polyweb-admin-mcp: {redact_secrets(str(exc))}", file=sys.stderr)
         raise SystemExit(2) from None
     if not cfg.http_only or port is None:
         return asyncio.run(server.run_stdio_async())
-    server.settings.host, server.settings.port = host, port
+    server.settings.port = port
     app, lvl = auth.build_admin_http_app(server, rt), server.settings.log_level.lower()
-    asyncio.run(uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level=lvl)).serve())
+    uv = uvicorn.Config(app, host=cfg.host, port=port, log_level=lvl)
+    asyncio.run(uvicorn.Server(uv).serve())

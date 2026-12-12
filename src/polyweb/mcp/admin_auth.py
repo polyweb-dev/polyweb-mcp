@@ -1,10 +1,12 @@
 """Authentication runtime, ASGI Bearer middleware, and HTTP app builder for Admin MCP."""
 
 import logging
+import math
 from collections.abc import AsyncGenerator as _G
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any
 
 import httpx
@@ -41,21 +43,22 @@ class AdminMcpRuntime:
     http_only: bool = False
     profile_name: str | None = None
     credential_store: _c.FileCredentialStore | None = None
-    environ: Mapping[str, str] | None = None
+    environ: Mapping[str, str] | None = field(default=None, repr=False)
     timeout: float = 30.0
     transport: httpx.AsyncBaseTransport | None = None
     http_client: httpx.AsyncClient | None = None
     _cell: list[Any] = field(default_factory=list, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        if isinstance(self.timeout, bool) or self.timeout <= 0:
+        if isinstance(self.timeout, bool) or not math.isfinite(self.timeout) or self.timeout <= 0:
             raise ValueError("timeout must be a positive number")
         url = _c.validate_api_base_url(self.api_url, allow_insecure_http=self.allow_insecure_http)
         object.__setattr__(self, "api_url", url)
 
     def _api(self, tok: SecretStr | None, hc: httpx.AsyncClient | None = None) -> PolywebApiClient:
         c = hc or self.http_client or next(iter(self._cell), None)
-        st_c = (self.credential_store or _c.FileCredentialStore()) if tok is None else None
+        cfg_dir = _c.default_config_dir(self.environ) if tok is None else None
+        st_c = (self.credential_store or _c.FileCredentialStore(cfg_dir)) if tok is None else None
         p, env = (self.profile_name, self.environ) if tok is None else (None, {})
         kw: dict[str, Any] = {"bearer_token": tok, "credential_store": st_c, "profile_name": p}
         kw |= {"allow_insecure_http": self.allow_insecure_http, "timeout": self.timeout}
@@ -143,6 +146,8 @@ async def open_admin_client(ctx: McpContext | None, runtime: AdminMcpRuntime) ->
 
 
 def build_admin_http_app(server: FastMCP, runtime: AdminMcpRuntime) -> applications.Starlette:
+    if not runtime.http_only:
+        raise ValueError("HTTP app requires http_only=True")
     inner = server.streamable_http_app()
 
     @asynccontextmanager
@@ -150,9 +155,10 @@ def build_admin_http_app(server: FastMCP, runtime: AdminMcpRuntime) -> applicati
         app.state.ready = False
         async with AsyncExitStack() as stk:
             if runtime.http_client is None:
-                u, t, tx = runtime.api_url, runtime.timeout, runtime.transport
-                c = httpx.AsyncClient(base_url=u, timeout=t, follow_redirects=False, transport=tx)
-                runtime._cell[:] = [await stk.enter_async_context(c)]
+                jar = CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
+                kw: dict[str, Any] = {"base_url": runtime.api_url, "timeout": runtime.timeout}
+                kw |= {"follow_redirects": False, "transport": runtime.transport, "cookies": jar}
+                runtime._cell[:] = [await stk.enter_async_context(httpx.AsyncClient(**kw))]
                 stk.callback(runtime._cell.clear)
             await stk.enter_async_context(inner.router.lifespan_context(inner))
             app.state.ready = True

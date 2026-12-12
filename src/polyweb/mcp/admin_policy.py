@@ -36,10 +36,12 @@ class AdminMcpPolicy:
     allow_secret_writes: bool = False
 
     def allows(self, toolset: AdminToolset, safety: ToolSafety) -> bool:
+        if not isinstance(toolset, AdminToolset) or not isinstance(safety, ToolSafety):
+            return False
         ok = self.toolsets is None or toolset in self.toolsets
-        ok = ok and (not self.read_only or safety is ToolSafety.READ)
-        ok = ok and (safety is not ToolSafety.DESTRUCTIVE or self.allow_destructive)
-        return ok and (safety is not ToolSafety.SECRET_WRITE or self.allow_secret_writes)
+        ok = ok and (not self.read_only or safety == ToolSafety.READ)
+        ok = ok and (safety != ToolSafety.DESTRUCTIVE or self.allow_destructive)
+        return ok and (safety != ToolSafety.SECRET_WRITE or self.allow_secret_writes)
 
 
 def parse_toolsets(raw: str | None) -> frozenset[AdminToolset] | None:

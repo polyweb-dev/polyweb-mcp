@@ -1,4 +1,4 @@
-"""Unit tests for Admin MCP policy, errors, schema normalization, auth, and CLI."""
+"""Unit tests for Admin MCP policy, errors, schema normalization, auth, middleware, and CLI."""
 
 import json
 import os
@@ -21,21 +21,61 @@ from polyweb.services.api_client import PolywebClientError
 
 _KEY = "fs_live_adminkeytest_" + "k" * 32
 _JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.signature123"
+_JWT2 = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMiJ9.signature456"
 _URL = "http://127.0.0.1:8001"
 
 
-def _acct(*, active=True):
-    return UserAccount(id=uuid4(), email="admin@example.com", is_active=active, is_verified=True)
+def _acct(*, active=True, email="admin@example.com"):
+    return UserAccount(id=uuid4(), email=email, is_active=active, is_verified=True)
 
 
-async def test_policy_errors_and_schema_normalization():
+def _ctx(state):
+    return _NS(request_context=_NS(request=_NS(scope={"state": state})))
+
+
+async def _asgi_call(app, method, path, headers, chunks):
+    it, sent = iter(chunks), []
+
+    async def recv():
+        chunk = next(it, None)
+        return {"type": "http.request", "body": chunk or b"", "more_body": chunk is not None}
+
+    async def send(msg):
+        sent.append(msg)
+
+    await app({"type": "http", "method": method, "path": path, "headers": headers}, recv, send)
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    return start["status"], dict(start.get("headers", ())), body
+
+
+def _mock_transport(seen):
+    routes = {"/api/v1/system/access": {"rollout_state": "strict", "permissions": ["p"]}}
+    routes["/api/v1/permissions/project-catalog"] = {"permissions": [], "presets": []}
+
+    def _h(req):
+        if req.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        seen.append(tok := req.headers.get("authorization", ""))
+        if req.url.path == "/users/me" and tok in {f"Bearer {_JWT}", "Bearer inactive"}:
+            u = _acct(active=tok.endswith(_JWT)).model_dump(mode="json")
+            return httpx.Response(200, json=u)
+        if tok == f"Bearer {_JWT}" and req.url.path in routes:
+            return httpx.Response(200, json=routes[req.url.path])
+        return httpx.Response(401, json={"detail": "nope"})
+
+    return httpx.MockTransport(_h)
+
+
+def test_policy_toolsets_annotations_and_confirm():
     ts, sf, pc = pol.AdminToolset, pol.ToolSafety, pol.AdminMcpPolicy
     ro = pc(read_only=True, allow_secret_writes=True)
     assert pc().allows(ts.VAULT, sf.DESTRUCTIVE) and not pc().allows(ts.VAULT, sf.SECRET_WRITE)
     assert pc(allow_secret_writes=True).allows(ts.VAULT, sf.SECRET_WRITE)
     assert ro.allows(ts.SYSTEM, sf.READ)
-    assert not any(ro.allows(ts.SYSTEM, s) for s in (sf.WRITE, sf.DESTRUCTIVE, sf.SECRET_WRITE))
     assert not pc(allow_destructive=False).allows(ts.PROJECTS, sf.DESTRUCTIVE)
+    assert not any(ro.allows(ts.SYSTEM, s) for s in (sf.WRITE, sf.DESTRUCTIVE, sf.SECRET_WRITE))
+    assert not pc().allows("auth", sf.READ) and not pc().allows(ts.AUTH, "read")
     sc = pc(toolsets=frozenset({ts.AUTH}))
     assert sc.allows(ts.AUTH, sf.READ) and not sc.allows(ts.VAULT, sf.READ)
     assert not pc(toolsets=frozenset()).allows(ts.AUTH, sf.READ)
@@ -55,6 +95,9 @@ async def test_policy_errors_and_schema_normalization():
         with pytest.raises(pol.AdminMcpError) as exc:
             pol.require_confirm(bad_c, "delete key")
         assert json.loads(str(exc.value))["code"] == "confirmation_required"
+
+
+async def test_errors_redaction_and_schema_normalization():
     d = f"x {_KEY}\nBearer sec {_JWT}"
     err = pol.AdminMcpError(ClientErrorCode.FORBIDDEN, d, status_code=403)
     body = json.loads(str(err))
@@ -92,47 +135,38 @@ async def test_policy_errors_and_schema_normalization():
             pol.inline_schema_refs(bad)
 
     def _reg(s, _rt, p):
-        rw = {"name": "put_secret", "title": "Put", "toolset": ts.VAULT}
+        rw = {"name": "put_secret", "title": "Put", "toolset": pol.AdminToolset.VAULT}
+        rw |= {"safety": pol.ToolSafety.SECRET_WRITE, "description": "  A\n  B."}
 
-        @srv.register_admin_tool(s, p, **rw, safety=sf.SECRET_WRITE, description="  A\n  B.")
+        @srv.register_admin_tool(s, p, **rw)
         async def put_secret(arg: _Req, ctx: auth.McpContext) -> dict[str, int]:
             return {"count": arg.count} if ctx is not None else {}
 
     mk, cfg_t = srv.create_admin_server, srv.AdminMcpConfig
-    assert "put_secret" not in {
-        t.name for t in await mk(cfg_t(tool_registrars=(_reg,))).list_tools()
-    }
-    p_sw = pc(allow_secret_writes=True)
+    s1 = mk(cfg_t(tool_registrars=(_reg,)))
+    assert "put_secret" not in {t.name for t in await s1.list_tools()}
+    p_sw = pol.AdminMcpPolicy(allow_secret_writes=True)
     tools = {t.name: t for t in await mk(cfg_t(policy=p_sw, tool_registrars=(_reg,))).list_tools()}
     ps, ps_s = tools["put_secret"], json.dumps(tools["put_secret"].inputSchema)
     assert '"$ref"' not in ps_s and '"$defs"' not in ps_s and ps.description == "A\nB."
+    assert "ctx" not in ps.inputSchema.get("properties", {})
+    assert "ctx" not in tools["whoami"].inputSchema.get("properties", {})
     assert tools["whoami"].annotations and tools["whoami"].annotations.readOnlyHint is True
 
 
-async def test_http_stdio_auth_middleware_and_cli(tmp_path, monkeypatch, capsys):
-    seen, user, hits = [], _acct(), []
-    routes = {"/api/v1/system/access": {"rollout_state": "strict", "permissions": ["p"]}}
-    routes["/api/v1/permissions/project-catalog"] = {"permissions": [], "presets": []}
-
-    def _ctx(state):
-        return _NS(request_context=_NS(request=_NS(scope={"state": state})))
-
-    def _h(req):
-        if req.url.path == "/health":
-            return httpx.Response(200, json={"status": "ok"})
-        seen.append(tok := req.headers.get("authorization", ""))
-        if req.url.path == "/users/me" and tok in {f"Bearer {_JWT}", "Bearer inactive"}:
-            u = _acct(active=tok.endswith(_JWT)).model_dump(mode="json")
-            return httpx.Response(200, json=u)
-        if tok == f"Bearer {_JWT}" and req.url.path in routes:
-            return httpx.Response(200, json=routes[req.url.path])
-        return httpx.Response(401, json={"detail": "nope"})
-
-    tx, st = httpx.MockTransport(_h), creds.FileCredentialStore(tmp_path / "cfg")
-    with pytest.raises(ValueError):
-        auth.AdminMcpRuntime(_URL, timeout=0)
-    env = {"POLYWEB_ADMIN_TOKEN": "leak"}
+async def test_runtime_validation_http_isolation_and_stdio(tmp_path):
+    seen, user = [], _acct()
+    cfg_dir = tmp_path / "cfg"
+    tx, st = _mock_transport(seen), creds.FileCredentialStore(cfg_dir)
+    for bad_t in (0, -1.0, True, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            auth.AdminMcpRuntime(_URL, timeout=bad_t)
+    env = {"POLYWEB_ADMIN_TOKEN": "super_secret_env_tok"}
     rt = auth.AdminMcpRuntime(_URL, http_only=True, credential_store=st, environ=env, transport=tx)
+    cfg_sec = srv.AdminMcpConfig(_URL, environ=env)
+    assert "super_secret_env_tok" not in repr(rt) and "super_secret_env_tok" not in repr(cfg_sec)
+    with pytest.raises(ValueError, match="http_only"):
+        auth.build_admin_http_app(srv.create_admin_server(), auth.AdminMcpRuntime(_URL))
     async with httpx.AsyncClient(base_url=_URL, transport=tx) as hc:
         v = auth.verify_admin_token
         assert [await v(b, rt, hc) for b in ("", "a b", "ä", _KEY)] == [None] * 4
@@ -147,29 +181,10 @@ async def test_http_stdio_auth_middleware_and_cli(tmp_path, monkeypatch, capsys)
     async with auth.open_admin_client(g_ctx, rt) as adm:
         assert (await adm.api.whoami()).email == user.email
     assert seen == [f"Bearer {_JWT}"]
-
-    async def _in(*a):
-        hits.append(a[0])
-
-    async def _ver(t):
-        if t == "boom":
-            raise RuntimeError("boom")
-        return user if t == _JWT else None
-
-    mw = auth.AdminBearerMiddleware(_in, verify_token=_ver)
-    await mw({"type": "lifespan"}, _in, _in)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=mw), base_url=_URL) as hc:
-        for h in ("", "Basic x", f"Bearer {_KEY}", "Bearer boom"):
-            r = await hc.post("/mcp", headers={"Authorization": h} if h else {})
-            assert r.status_code == 401 and r.headers["www-authenticate"] == "Bearer"
-        assert (await hc.request("GET", "/health", content=b"x" * 5000)).status_code == 413
-        big = b"x" * (asgi.MAX_PUBLIC_OPERATION_BODY_BYTES + 1)
-        ok_h = {"Authorization": f"Bearer {_JWT}"}
-        assert (await hc.post("/mcp", headers=ok_h, content=big)).status_code == 413
-    assert len(hits) == 1
     st.upsert_profile(ProfileConfig(name="ops", api_url=_URL))
     st.save_session("ops", StoredSession(access_token=SecretStr(_JWT)))
-    cp = srv.AdminMcpConfig(_URL, profile_name="ops", credential_store=st, environ={}, transport=tx)
+    env_dir = {"POLYWEB_CONFIG_DIR": str(cfg_dir)}
+    cp = srv.AdminMcpConfig(_URL, profile_name="ops", environ=env_dir, transport=tx)
     ns = ("whoami", "get_system_health", "list_project_permission_catalog")
     rs = [await srv.create_admin_server(cp).call_tool(n, {}) for n in ns]
     me, hl, ct = (r[1] if isinstance(r, tuple) else r for r in rs)
@@ -178,17 +193,138 @@ async def test_http_stdio_auth_middleware_and_cli(tmp_path, monkeypatch, capsys)
     ck = srv.AdminMcpConfig(_URL, credential_store=st, environ=ek, transport=tx)
     with pytest.raises(ToolError, match="unauthenticated"):
         await srv.create_admin_server(ck).call_tool("whoami", {})
+
+
+async def test_middleware_auth_routes_and_streaming_body_cap():
+    user, hits, replayed = _acct(), [], []
+
+    async def _in(scope, recv, send):
+        hits.append(scope["type"])
+        if scope["type"] != "http":
+            return
+        parts, more = [], True
+        while more:
+            ev = await recv()
+            parts.append(ev.get("body", b""))
+            more = bool(ev.get("more_body", False))
+        replayed.append(b"".join(parts))
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    async def _ver(t):
+        if t == "boom":
+            raise RuntimeError("boom")
+        return user if t == _JWT else None
+
+    mw = auth.AdminBearerMiddleware(_in, verify_token=_ver)
+    await mw({"type": "lifespan"}, _in, _in)
+    auth_h = (b"authorization", f"Bearer {_JWT}".encode())
+    st_dup, hdr_dup, _ = await _asgi_call(mw, "POST", "/mcp", [auth_h, auth_h], [b"{}"])
+    assert st_dup == 401 and hdr_dup[b"www-authenticate"] == b"Bearer"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=mw), base_url=_URL) as hc:
+        bad_h = ({}, {"Authorization": "Basic x"}, {"Authorization": f"Bearer {_KEY}"})
+        bad_h = (*bad_h, {"Authorization": "Bearer boom"}, {"Cookie": f"access_token={_JWT}"})
+        for hs in bad_h:
+            r = await hc.post("/mcp", headers=hs)
+            assert r.status_code == 401 and r.headers["www-authenticate"] == "Bearer"
+        rts = (("HEAD", "/health"), ("GET", "/health/"), ("OPTIONS", "/mcp"), ("GET", "/unknown"))
+        for m, p in rts:
+            assert (await hc.request(m, p)).status_code == 401
+        assert (await hc.request("GET", "/health", content=b"x" * 5000)).status_code == 413
+    half = b"x" * (asgi.MAX_PUBLIC_OPERATION_BODY_BYTES // 2 + 1)
+    assert (await _asgi_call(mw, "POST", "/mcp", [auth_h], [half, half]))[0] == 413
+    spoof = [auth_h, (b"content-length", b"5")]
+    assert (await _asgi_call(mw, "POST", "/mcp", spoof, [half, half]))[0] == 413
+    st_ok, _, body_ok = await _asgi_call(mw, "POST", "/mcp", [auth_h], [b"ab", b"cd", b"ef"])
+    assert st_ok == 200 and body_ok == b"ok" and replayed == [b"abcdef"]
+    assert hits == ["lifespan", "http"]
+
+
+async def test_http_app_health_lifespan_and_cookie_isolation():
+    cookies_seen = []
+
+    def _h(req):
+        cookies_seen.append(req.headers.get("cookie"))
+        is_a = req.headers.get("authorization") == f"Bearer {_JWT}"
+        u = _acct(email="a@example.com" if is_a else "b@example.com").model_dump(mode="json")
+        hdrs = {"set-cookie": "session_id=secretA; Path=/"} if is_a else {}
+        return httpx.Response(200, json=u, headers=hdrs)
+
+    cfg = srv.AdminMcpConfig(
+        _URL, http_only=True, host="0.0.0.0", transport=httpx.MockTransport(_h)
+    )
+    rt = srv.create_admin_runtime(cfg)
+    app = auth.build_admin_http_app(srv.create_admin_server(cfg, runtime=rt), rt)
+    tx, url = httpx.ASGITransport(app=app), "http://admin.internal:8210"
+    async with httpx.AsyncClient(transport=tx, base_url=url) as c:
+        pre = await c.get("/health")
+        assert pre.status_code == 503 and pre.json()["status"] == "starting"
+        async with app.router.lifespan_context(app):
+            ok = await c.get("/health")
+            assert ok.status_code == 200 and ok.json()["status"] == "ok"
+            init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+            r1 = await c.post("/mcp", headers={"Authorization": f"Bearer {_JWT}"}, json=init)
+            r2 = await c.post("/mcp", headers={"Authorization": f"Bearer {_JWT2}"}, json=init)
+            assert r1.status_code != 421 and r2.status_code != 421
+    assert cookies_seen == [None, None] and rt._cell == []
+
+
+def test_cli_config_env_host_and_stderr_redaction(tmp_path, monkeypatch, capsys):
     for k in [k for k in os.environ if k.startswith("POLYWEB_")]:
         monkeypatch.delenv(k, raising=False)
+    pdir = tmp_path / "prof-cfg"
+    creds.FileCredentialStore(pdir).upsert_profile(ProfileConfig(name="default", api_url=_URL))
+    p_stdio, c_stdio = srv._cli_cfg([], {"POLYWEB_CONFIG_DIR": str(pdir)})
+    assert p_stdio is None and c_stdio.api_url == _URL and not c_stdio.http_only
+    http_env = {"POLYWEB_ADMIN_MCP_TRANSPORT": "streamable-http", "POLYWEB_API_URL": _URL}
+    http_env |= {"POLYWEB_ADMIN_MCP_HOST": "0.0.0.0", "POLYWEB_ADMIN_MCP_PORT": "8210"}
+    http_env |= {"POLYWEB_ADMIN_MCP_READ_ONLY": "1", "POLYWEB_ADMIN_MCP_ALLOW_DESTRUCTIVE": "0"}
+    http_env |= {"POLYWEB_ADMIN_MCP_ALLOW_SECRET_WRITES": "yes", "POLYWEB_ADMIN_MCP_STATELESS": "1"}
+    http_env |= {"POLYWEB_ADMIN_MCP_TOOLSETS": "auth,system", "POLYWEB_ADMIN_TOKEN": "no_attach"}
+    p_http, c_http = srv._cli_cfg([], http_env)
+    assert p_http == 8210 and c_http.host == "0.0.0.0" and c_http.http_only and c_http.environ == {}
+    assert c_http.stateless_http and c_http.policy.read_only and not c_http.policy.allow_destructive
+    exp_ts = frozenset({pol.AdminToolset.AUTH, pol.AdminToolset.SYSTEM})
+    assert c_http.policy.allow_secret_writes and c_http.policy.toolsets == exp_ts
+    s_http, s_def = srv.create_admin_server(c_http), srv.create_admin_server()
+    assert s_http.settings.host == "0.0.0.0" and s_http.settings.transport_security is None
+    assert s_def.settings.host == "127.0.0.1" and s_def.settings.transport_security is not None
+    with pytest.raises(ValueError):
+        srv._cli_cfg([], http_env | {"POLYWEB_ADMIN_MCP_READ_ONLY": "maybe"})
+    with pytest.raises(ValueError):
+        srv._cli_cfg([], http_env | {"POLYWEB_PROFILE": "ops"})
     monkeypatch.setenv("POLYWEB_CONFIG_DIR", str(tmp_path / "empty-cfg"))
     h, ru = "--transport streamable-http", "http://remote.example.com:8001"
     c1 = f"{h} --api-url {_URL} --port 8210 --profile ops|{h} --api-url {_URL}|{h} --port 8210"
     c2 = f"{h} --api-url {_URL} --port 70000|--api-url {ru}|--api-url {_URL} --toolsets bad"
-    for av in (*[c.split() for c in f"{c1}|{c2}".split("|")], ["--api-url", ""]):
+    empty_f = (
+        ["--api-url", ""],
+        ["--api-url", _URL, "--host", ""],
+        ["--api-url", _URL, "--host", "  "],
+    )
+    empty_f = (*empty_f, ["--api-url", _URL, "--port", ""], ["--api-url", _URL, "--port", "  "])
+    empty_f = (
+        *empty_f,
+        ["--api-url", _URL, "--transport", ""],
+        ["--api-url", _URL, "--transport", "  "],
+    )
+    for av in (*[c.split() for c in f"{c1}|{c2}".split("|")], *empty_f):
         with pytest.raises(SystemExit) as ex:
             srv.main(av)
         assert ex.value.code == 2 and capsys.readouterr().err
-    hits.clear()
-    monkeypatch.setattr(srv.FastMCP, "run_stdio_async", _in)
+    for av, want in (
+        (["--token", "fs_live_secret123"], "invalid command arguments"),
+        (["--api-url", _URL, "--toolsets", "fs_live_secret123"], "[REDACTED]"),
+    ):
+        with pytest.raises(SystemExit) as ex:
+            srv.main(av)
+        err_out = capsys.readouterr().err
+        assert ex.value.code == 2 and "fs_live_secret123" not in err_out and want in err_out
+    ran = []
+
+    async def _fake_stdio(self):
+        ran.append(self.name)
+
+    monkeypatch.setattr(srv.FastMCP, "run_stdio_async", _fake_stdio)
     srv.main(["--api-url", ru, "--allow-insecure-http", "--read-only", "--toolsets", "auth"])
-    assert len(hits) == 1 and hits[0].name == "polyweb-admin"
+    assert ran == ["polyweb-admin"]
