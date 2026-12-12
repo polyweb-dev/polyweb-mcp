@@ -89,12 +89,11 @@ flag existing code too; fix violations in their own PRs, do not raise a threshol
 | `api-unit` | `unittest` of `scripts/ci/test_*.py` | `ci-script-tests.txt` |
 | `ui-quality` | `pnpm depcruise`, `pnpm knip` | `ui-depcruise.txt`, `ui-knip.txt` |
 | `ui-quality` | `pnpm lint` (all quality rules `error`; `complexity` max 10, `max-lines` max 500) | `ui-eslint.txt` |
-| `ui-quality` | `pnpm typecheck`, `pnpm typecheck:e2e` | `ui-typecheck.txt`, `ui-typecheck-e2e.txt` |
+| `ui-quality` | `pnpm typecheck`, `pnpm typecheck:e2e`, and `polyweb-landing/` `pnpm lint` + `pnpm typecheck` | `ui-typecheck.txt`, `ui-typecheck-e2e.txt`, `landing-eslint.txt`, `landing-typecheck.txt` |
 
 `provider-mock` runs the mock import-boundary check, then Ruff (McCabe max 10) and ty for
 `polyweb-provider-mock` in its own step; there a failed check stops the step. `polyweb-landing`
-ESLint (`complexity` and `max-lines` budgets) and TypeScript checks now run automatically in
-`.github/workflows/pr-checks.yml` when `polyweb-landing/**` changes.
+ESLint (`complexity` and `max-lines` budgets) and TypeScript checks run in `.woodpecker/ui-quality.yaml`.
 
 ### Python type policy
 

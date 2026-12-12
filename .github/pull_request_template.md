@@ -23,4 +23,4 @@ Valid values:
 Temporary proof does not require keeping a permanent CI test. -->
 
 - [ ] GitHub `PR checks` and `Release compatibility` pass
-- [ ] Heavy Woodpecker suites (integration / BDD / CRAP / mutation) run if applicable
+- [ ] Applicable Woodpecker CI suites (`api-unit`, `ui-quality`, integration / BDD / CRAP / mutation) pass

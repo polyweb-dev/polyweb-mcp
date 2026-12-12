@@ -58,6 +58,10 @@ steps:
           check typecheck-e2e "$$lint_dir/ui-typecheck-e2e.txt" pnpm typecheck:e2e
           check test-coverage /dev/null pnpm test:coverage
           check build /dev/null pnpm build
+          cd ../polyweb-landing
+          pnpm install --frozen-lockfile
+          check landing-lint "$$lint_dir/landing-eslint.txt" pnpm lint
+          check landing-typecheck "$$lint_dir/landing-typecheck.txt" pnpm typecheck
           if [ -n "$$failed" ]; then
             echo "Failed checks:$$failed" | tee "$$lint_dir/ui-summary.txt"
             exit 1

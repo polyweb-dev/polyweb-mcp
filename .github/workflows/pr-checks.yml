@@ -11,34 +11,9 @@ concurrency:
   group: pr-checks-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+# Lightweight, zero-install PR hygiene checks only (pure git + stdlib Python, ~10-15s).
+# Heavy/dependency checks (ruff, ty, pnpm, tests, mutation, CRAP) stay on Woodpecker GCP Spot VMs.
 jobs:
-  changes:
-    name: Detect changed areas & suppression audit
-    runs-on: ubuntu-latest
-    outputs:
-      backend: ${{ steps.detect.outputs.backend }}
-      ui: ${{ steps.detect.outputs.ui }}
-      landing: ${{ steps.detect.outputs.landing }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - id: detect
-        run: |
-          BASE="${{ github.event.pull_request.base.sha }}"
-          HEAD="${{ github.event.pull_request.head.sha }}"
-          FILES="$(git diff --name-only "$BASE...$HEAD")"
-          match() { printf '%s\n' "$FILES" | grep -Eq "$1" && echo "true" || echo "false"; }
-          echo "backend=$(match '^(src/|tests/|scripts/ci/|scripts/crap_report\.py|pyproject\.toml|uv\.lock|polyweb-provider-mock/|\.github/workflows/pr-checks\.yml)')" >> "$GITHUB_OUTPUT"
-          echo "ui=$(match '^polyweb-ui/')" >> "$GITHUB_OUTPUT"
-          echo "landing=$(match '^polyweb-landing/')" >> "$GITHUB_OUTPUT"
-          SUPP="$(git diff -U0 "$BASE...$HEAD" -- src polyweb-ui/src polyweb-landing/src scripts/ci \
-            | grep -En '^\+[^+].*(#\s*(noqa|type:\s*ignore|ty:\s*ignore)|eslint-disable|@ts-expect-error|@ts-ignore)' || true)"
-          if [ -n "$SUPP" ]; then
-            printf '### Advisory: New static-analysis suppressions detected\n```\n%s\n```\n' \
-              "$(printf '%s\n' "$SUPP" | head -n 40)" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
   pr-size:
     name: PR size & test delta
     runs-on: ubuntu-latest
@@ -104,53 +79,22 @@ jobs:
           if [[ ",$PR_LABELS," == *",agent-context-increase,"* ]]; then ALLOW="--allow-increase"; fi
           python3 scripts/ci/check_agent_context_budget.py --base "${{ github.event.pull_request.base.sha }}" $ALLOW
 
-  backend-static:
-    name: Backend static gates
-    needs: changes
-    if: needs.changes.outputs.backend == 'true'
+  suppression-audit:
+    name: Static-analysis suppression audit
+    if: github.event.action != 'labeled' && github.event.action != 'unlabeled'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
         with:
-          version: "0.9"
-      - run: uv sync --frozen --group dev
+          fetch-depth: 0
       - run: |
-          uv run ruff format --check src tests scripts/ci scripts/crap_report.py
-          uv run ruff check src tests scripts/ci scripts/crap_report.py
-          uv run ty check
-          uv run python scripts/ci/check_file_length.py
-          uv run python scripts/ci/check_layer_boundaries.py
-          uv run python -m unittest discover -s scripts/ci -p "test_*.py" -v
-
-  ui-static:
-    name: UI static gates
-    needs: changes
-    if: needs.changes.outputs.ui == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - run: npm install --global pnpm@12.15.0
-      - working-directory: polyweb-ui
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm depcruise && pnpm knip && pnpm lint && pnpm typecheck
-
-  landing-lint:
-    name: Landing lint & typecheck
-    needs: changes
-    if: needs.changes.outputs.landing == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - run: npm install --global pnpm@12.15.0
-      - working-directory: polyweb-landing
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm lint && pnpm typecheck
+          BASE="${{ github.event.pull_request.base.sha }}"
+          HEAD="${{ github.event.pull_request.head.sha }}"
+          SUPP="$(git diff -U0 "$BASE...$HEAD" -- src polyweb-ui/src polyweb-landing/src scripts/ci polyweb-provider-mock/src \
+            | grep -En '^\+[^+].*(#\s*(noqa|type:\s*ignore|ty:\s*ignore)|eslint-disable|@ts-expect-error|@ts-ignore)' || true)"
+          if [ -n "$SUPP" ]; then
+            printf '### Advisory: New static-analysis suppressions detected\n```\n%s\n```\n' \
+              "$(printf '%s\n' "$SUPP" | head -n 40)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No new static-analysis suppressions added."
+          fi
