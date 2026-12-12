@@ -1178,14 +1178,6 @@ def _no_eligible_provider(
     )
 
 
-def _allowed_providers(
-    candidates: Sequence[_Candidate], operation: UsageOperation, fallback: str
-) -> list[str]:
-    """Return sorted mask-allowed providers across ``candidates`` (at least ``fallback``)."""
-    allowed = {candidate.provider for candidate in candidates if candidate.config.allows(operation)}
-    return sorted(allowed | {fallback})
-
-
 def _cache_provider_key(
     routing: RoutingPreference,
     provider: str,
@@ -1193,16 +1185,15 @@ def _cache_provider_key(
     operation: UsageOperation,
 ) -> str:
     """Return the stable cache ``provider_key`` for one non-fanout usable leg."""
-    if routing.binding_id is not None:
+    if routing.binding_id is not None or routing.mode not in (
+        RoutingMode.AUTO,
+        RoutingMode.REQUIRE,
+    ):
         return provider
-    if routing.mode is RoutingMode.AUTO:
-        return f"auto:{','.join(_allowed_providers(candidates, operation, provider))}"
-    if routing.mode is RoutingMode.REQUIRE:
-        allowed = _allowed_providers(candidates, operation, provider)
-        if not routing.providers:
-            return f"auto:{','.join(allowed)}"
-        return f"require:{','.join(allowed)}" if len(allowed) > 1 else provider
-    return provider
+    allowed = sorted({provider, *(c.provider for c in candidates if c.config.allows(operation))})
+    if routing.mode is RoutingMode.AUTO or not routing.providers:
+        return f"auto:{','.join(allowed)}"
+    return f"require:{','.join(allowed)}" if len(allowed) > 1 else provider
 
 
 async def verify_pre_admission_usability(
