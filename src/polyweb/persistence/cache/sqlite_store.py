@@ -8,10 +8,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from polyweb.models import cache as cm
 from polyweb.persistence.cache.protocols import ExactPutResult
+from polyweb.persistence.cache.sqlite_maintenance import SQLiteCacheMaintenance
 from polyweb.persistence.cache.sqlite_metrics import SQLiteCacheMetrics
 from polyweb.persistence.cache.sqlite_schema import ensure_cache_database
 from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
@@ -157,6 +158,7 @@ class SQLiteCacheStore:
         self.database_path = ensure_cache_database(database_path)
         self.executor = SQLiteFastExecutor(self.database_path)
         self.metrics = SQLiteCacheMetrics(self.executor)
+        self.maintenance = SQLiteCacheMaintenance(self.executor)
 
     async def aclose(self) -> None:
         self.executor.close()
@@ -378,5 +380,57 @@ class SQLiteCacheStore:
             window_seconds=window_seconds,
             bucket_seconds=bucket_seconds,
             top_queries=top_queries,
+            now=now,
+        )
+
+    async def list_entries(
+        self,
+        *,
+        scope: str | None = None,
+        kind: Literal["exact", "document", "all"] = "all",
+        query_filter: str | None = None,
+        pinned_only: bool = False,
+        include_expired: bool = False,
+        limit: int = 50,
+        offset: int = 0,
+        now: datetime | None = None,
+    ) -> tuple[list[cm.CacheEntrySummary], int]:
+        return await self.maintenance.list_entries(
+            scope=scope,
+            kind=kind,
+            query_filter=query_filter,
+            pinned_only=pinned_only,
+            include_expired=include_expired,
+            limit=limit,
+            offset=offset,
+            now=now,
+        )
+
+    async def set_entry_pinned(
+        self, *, scope: str | None, kind: Literal["exact", "document"], cache_key: str, pinned: bool
+    ) -> bool:
+        return await self.maintenance.set_entry_pinned(
+            scope=scope, kind=kind, cache_key=cache_key, pinned=pinned
+        )
+
+    async def delete_entry(
+        self, *, scope: str | None, kind: Literal["exact", "document"], cache_key: str
+    ) -> bool:
+        return await self.maintenance.delete_entry(scope=scope, kind=kind, cache_key=cache_key)
+
+    async def cleanup_expired_and_enforce_limits(
+        self,
+        *,
+        scope: str | None = None,
+        max_entries: int | None = None,
+        max_bytes: int | None = None,
+        event_retention_days: int | None = 30,
+        now: datetime | None = None,
+    ) -> cm.CacheCleanupResult:
+        return await self.maintenance.cleanup_expired_and_enforce_limits(
+            scope=scope,
+            max_entries=max_entries,
+            max_bytes=max_bytes,
+            event_retention_days=event_retention_days,
             now=now,
         )
