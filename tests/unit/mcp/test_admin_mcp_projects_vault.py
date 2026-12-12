@@ -213,7 +213,11 @@ async def test_all_40_tools_confirm_and_paired_guards(tmp_path):
         seen.append((m, path, req.url.query.decode(), jb))
         if m == "GET" and path == f"{bp}/provider-owner":
             own.append(1)
-            return httpx.Response(200, json=None if len(own) == 1 else {"user_id": u})
+            if len(own) == 1:
+                return httpx.Response(
+                    200, content=b"null", headers={"content-type": "application/json"}
+                )
+            return httpx.Response(200, json={"user_id": u})
         if m == "DELETE":
             d = {"deleted_pools": [{"id": lp, "project_id": p}]}
             return httpx.Response(200, json=d) if path == bk else httpx.Response(204)
