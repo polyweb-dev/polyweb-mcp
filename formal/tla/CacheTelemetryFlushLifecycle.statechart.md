@@ -1,6 +1,6 @@
 # CacheTelemetryFlushLifecycle Statechart
 
-Covers `src/polyweb/services/cache_telemetry.py` (`CacheTelemetryBatcher.record_event`, `record_usage`, `record_exact_touch`, `record_document_touch`, `_enqueue_flush`, `_flush_loop`, `_flush_once_locked`, `flush`, `aclose`), `src/polyweb/persistence/storage.py` (`SQLiteRepository.record_usage_batch`), and `src/polyweb/persistence/cache/sqlite_store.py` (`record_events_batch`, `touch_exact_batch`, `touch_document_batch`).
+Covers `src/polyweb/services/cache_telemetry.py` (`CacheTelemetryBatcher.record_event`, `record_usage`, `record_exact_touch`, `record_document_touch`, `_enqueue_flush`, `_flush_loop`, `_ensure_drain_task`, `_drain_batch`, `flush`, `aclose`), `src/polyweb/persistence/storage.py` (`SQLiteRepository.record_usage_batch`), and `src/polyweb/persistence/cache/sqlite_store.py` (`record_events_batch`, `touch_exact_batch`, `touch_document_batch`).
 
 ```mermaid
 stateDiagram-v2
@@ -12,9 +12,9 @@ stateDiagram-v2
     TimerSleeping --> TimerDone : TimerStartFlush (buffers already drained)
 
     OpenIdle --> ExplicitWaiting : ExplicitFlushRequest (caller awaits flush)
-    ExplicitWaiting --> ExplicitFlushing : ExplicitFlushEnter (wait for _flush_lock)
-    ExplicitFlushing --> ExplicitFlushing : ExplicitFlushCommit (drain rows enqueued during await)
-    ExplicitFlushing --> ExplicitFlushed : ExplicitFlushCommit (buffers empty, release _flush_lock)
+    ExplicitWaiting --> ExplicitFlushing : ExplicitFlushEnter (wait for active drain; start batch if below watermark)
+    ExplicitFlushing --> ExplicitFlushing : ExplicitFlushCommit (drain up to enqueue watermark)
+    ExplicitFlushing --> ExplicitFlushed : ExplicitFlushCommit (watermark reached, release lock, wake idle timer)
     ExplicitFlushed --> OpenIdle : MetricsReadAfterFlush (assert persisted >= emittedAtFlushStart)
 
     OpenIdle --> CloseWakingTimer : CloseStart (_closed=TRUE, _flush_wakeup.set())
@@ -30,4 +30,4 @@ stateDiagram-v2
 | `EventConservation` | `persisted + buffered + timerInFlight + explicitInFlight = emitted` | `CacheTelemetryFlushLifecycleMutant` |
 | `NoLostTelemetryOnClose` | `closePhase = "closed_bundle" => persistedCount = emittedCount` | `CacheTelemetryFlushLifecycleMutant` (cancels active `_flush_task` mid-write) |
 | `NoStaleReadAfterFlush` | Metrics read after `flush()` never observes `persistedCount < emittedAtFlushStart` | `CacheTelemetryFlushUnlockMutant` (omits `_flush_lock` in `ExplicitFlushEnter`) |
-| `NoOrphanFlushAfterClose` | Enqueues after `_closed = TRUE` never mutate buffers or spawn an orphan timer task | Guarded by `if self._closed: return False` |
+| `NoOrphanFlushAfterClose` | `(closePhase \in {"final_flush", "closed_bundle"}) => timerState \in {"none", "done"}` | `CacheTelemetryFlushOrphanMutant` (omits `if self._closed:` in late enqueue) |

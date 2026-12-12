@@ -38,6 +38,7 @@ MODELS=(
 EXTRA_MUTANTS=(
   "ExecutionBudgetFailoverCancelMutant"
   "CacheTelemetryFlushUnlockMutant"
+  "CacheTelemetryFlushOrphanMutant"
 )
 
 mkdir -p "${CACHE_DIR}" "${META_ROOT}" "${REPORT_DIR}"

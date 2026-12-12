@@ -25,13 +25,11 @@ VARIABLES
     emittedAtFlushStart,
     closed,
     closePhase,
-    staleReadObserved,
-    orphanTaskAfterClose
+    staleReadObserved
 
 vars == <<emittedCount, bufferedCount, timerInFlight, explicitInFlight,
           persistedCount, flushLockHolder, timerState, explicitState,
-          emittedAtFlushStart, closed, closePhase, staleReadObserved,
-          orphanTaskAfterClose>>
+          emittedAtFlushStart, closed, closePhase, staleReadObserved>>
 
 TypeOK ==
     /\ emittedCount \in 0..MAX_EVENTS
@@ -46,7 +44,6 @@ TypeOK ==
     /\ closed \in BOOLEAN
     /\ closePhase \in {"open", "waking_timer", "final_flush", "closed_bundle"}
     /\ staleReadObserved \in BOOLEAN
-    /\ orphanTaskAfterClose \in BOOLEAN
 
 Init ==
     /\ emittedCount = 0
@@ -61,7 +58,6 @@ Init ==
     /\ closed = FALSE
     /\ closePhase = "open"
     /\ staleReadObserved = FALSE
-    /\ orphanTaskAfterClose = FALSE
 
 EmitHit ==
     /\ ~closed
@@ -71,7 +67,7 @@ EmitHit ==
     /\ timerState' = IF timerState \in {"none", "done"} THEN "sleeping" ELSE timerState
     /\ UNCHANGED <<timerInFlight, explicitInFlight, persistedCount, flushLockHolder,
                    explicitState, emittedAtFlushStart, closed, closePhase,
-                   staleReadObserved, orphanTaskAfterClose>>
+                   staleReadObserved>>
 
 TimerStartFlush ==
     /\ timerState = "sleeping"
@@ -82,8 +78,7 @@ TimerStartFlush ==
     /\ bufferedCount' = 0
     /\ timerState' = "flushing"
     /\ UNCHANGED <<emittedCount, explicitInFlight, persistedCount, explicitState,
-                   emittedAtFlushStart, closed, closePhase, staleReadObserved,
-                   orphanTaskAfterClose>>
+                   emittedAtFlushStart, closed, closePhase, staleReadObserved>>
 
 TimerCommit ==
     /\ timerState = "flushing"
@@ -93,8 +88,7 @@ TimerCommit ==
     /\ flushLockHolder' = "none"
     /\ timerState' = IF bufferedCount > 0 THEN "sleeping" ELSE "done"
     /\ UNCHANGED <<emittedCount, bufferedCount, explicitInFlight, explicitState,
-                   emittedAtFlushStart, closed, closePhase, staleReadObserved,
-                   orphanTaskAfterClose>>
+                   emittedAtFlushStart, closed, closePhase, staleReadObserved>>
 
 ExplicitFlushRequest ==
     /\ ~closed
@@ -103,7 +97,7 @@ ExplicitFlushRequest ==
     /\ explicitState' = "waiting_lock"
     /\ UNCHANGED <<emittedCount, bufferedCount, timerInFlight, explicitInFlight,
                    persistedCount, flushLockHolder, timerState, closed,
-                   closePhase, staleReadObserved, orphanTaskAfterClose>>
+                   closePhase, staleReadObserved>>
 
 \* MUTATION: omit `flushLockHolder = "none"` guard so flush() returns
 \* immediately on empty buffers while timerInFlight is still uncommitted!
@@ -117,7 +111,7 @@ ExplicitFlushEnterUnlocked ==
             /\ UNCHANGED <<explicitInFlight, bufferedCount>>
     /\ UNCHANGED <<emittedCount, timerInFlight, persistedCount, flushLockHolder,
                    timerState, emittedAtFlushStart, closed, closePhase,
-                   staleReadObserved, orphanTaskAfterClose>>
+                   staleReadObserved>>
 
 ExplicitFlushCommit ==
     /\ explicitState = "flushing"
@@ -126,7 +120,7 @@ ExplicitFlushCommit ==
     /\ explicitState' = "flushed"
     /\ UNCHANGED <<emittedCount, bufferedCount, timerInFlight, flushLockHolder,
                    timerState, emittedAtFlushStart, closed, closePhase,
-                   staleReadObserved, orphanTaskAfterClose>>
+                   staleReadObserved>>
 
 MetricsReadAfterFlush ==
     /\ explicitState = "flushed"
@@ -134,7 +128,7 @@ MetricsReadAfterFlush ==
     /\ explicitState' = "idle"
     /\ UNCHANGED <<emittedCount, bufferedCount, timerInFlight, explicitInFlight,
                    persistedCount, flushLockHolder, timerState, emittedAtFlushStart,
-                   closed, closePhase, orphanTaskAfterClose>>
+                   closed, closePhase>>
 
 Done ==
     /\ staleReadObserved

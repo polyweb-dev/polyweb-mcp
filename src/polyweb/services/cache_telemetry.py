@@ -47,7 +47,8 @@ class CacheEventSink(Protocol):
 class UsageBatchSink(Protocol):
     """Typed sink for batched zero-unit cache-hit usage ledger rows."""
 
-    async def record_usage_batch(self, entries: Sequence[UsageBatchEntry]) -> int: ...
+    async def record_usage_batch(self, entries: Sequence[UsageBatchEntry]) -> int:
+        """Persist ``entries`` and return the failed/rolled-back row count (``0`` on success)."""
 
 
 @runtime_checkable
@@ -119,6 +120,11 @@ def _validate_sinks(
         raise TypeError("touch_sink must implement CacheTouchSink")
 
 
+def _consume_task_result(task: asyncio.Task[None]) -> None:
+    with suppress(asyncio.CancelledError):
+        task.exception()
+
+
 class CacheTelemetryBatcher:
     """Single-writer async batcher for cache events, hit usage, and coalesced touches."""
 
@@ -149,6 +155,9 @@ class CacheTelemetryBatcher:
         self._flush_lock = asyncio.Lock()
         self._flush_wakeup = asyncio.Event()
         self._flush_task: asyncio.Task[None] | None = None
+        self._drain_task: asyncio.Task[None] | None = None
+        self._enqueue_gen = 0
+        self._flushed_gen = 0
         self._closed = False
 
     async def __aenter__(self) -> Self:
@@ -300,23 +309,34 @@ class CacheTelemetryBatcher:
                     "cache.usage_batch_partial_failure failed=%d total=%d", failed, len(usage)
                 )
 
-    async def _drain_one(self) -> bool:
-        exact, docs, events, usage = self._snapshot()
-        if not (exact or docs or events or usage):
-            return False
-        await self._persist_touches(exact, docs)
-        await self._persist_records(events, usage)
-        return True
+    async def _drain_batch(self) -> None:
+        try:
+            async with self._flush_lock:
+                snap_gen = self._enqueue_gen
+                exact, docs, events, usage = self._snapshot()
+                await self._persist_touches(exact, docs)
+                await self._persist_records(events, usage)
+                self._flushed_gen = snap_gen
+        finally:
+            self._drain_task = None
 
-    async def _flush_once_locked(self) -> None:
-        async with self._flush_lock:
-            await self._drain_one()
+    def _ensure_drain_task(self) -> asyncio.Task[None] | None:
+        if self._drain_task is not None:
+            return self._drain_task
+        if self.pending_count == 0:
+            return None
+        task = asyncio.create_task(self._drain_batch(), name="polyweb-cache-telemetry-drain")
+        task.add_done_callback(_consume_task_result)
+        self._drain_task = task
+        return task
 
     async def flush(self) -> None:
-        """Wait for any active flush and durably drain all buffered telemetry."""
-        async with self._flush_lock:
-            while await self._drain_one():
-                pass
+        """Wait for any active flush and durably drain telemetry enqueued up to now."""
+        target_gen = self._enqueue_gen
+        while self._flushed_gen < target_gen and (task := self._ensure_drain_task()) is not None:
+            await asyncio.shield(task)
+        if self.pending_count == 0:
+            self._flush_wakeup.set()
 
     async def _flush_loop(self) -> None:
         try:
@@ -329,26 +349,33 @@ class CacheTelemetryBatcher:
                     with suppress(TimeoutError):
                         async with asyncio.timeout(self._flush_interval):
                             await self._flush_wakeup.wait()
-                await self._flush_once_locked()
+                if (task := self._ensure_drain_task()) is not None:
+                    await asyncio.shield(task)
                 if self._closed and self.pending_count == 0:
                     return
         finally:
             self._flush_task = None
 
     def _enqueue_flush(self) -> None:
+        self._enqueue_gen += 1
         if self.pending_count >= self._batch_size:
             self._flush_wakeup.set()
-        if self._flush_task is None or self._flush_task.done():
-            self._flush_task = asyncio.create_task(
-                self._flush_loop(), name="polyweb-cache-telemetry-flush"
-            )
+        if self._flush_task is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(self._flush_loop(), name="polyweb-cache-telemetry-flush")
+        task.add_done_callback(_consume_task_result)
+        self._flush_task = task
 
     async def aclose(self) -> None:
         """Wake any active flush loop without cancelling it and drain all buffered items."""
         self._closed = True
         self._flush_wakeup.set()
         if (flush_task := self._flush_task) is not None:
-            await flush_task
+            await asyncio.shield(flush_task)
         await self.flush()
 
 

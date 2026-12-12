@@ -6,8 +6,8 @@
   Covered source files:
     - src/polyweb/services/cache_telemetry.py
         CacheTelemetryBatcher.record_event, record_usage, record_exact_touch,
-        record_document_touch, _enqueue_flush, _flush_loop, _flush_once_locked,
-        flush, aclose
+        record_document_touch, _enqueue_flush, _flush_loop, _ensure_drain_task,
+        _drain_batch, flush, aclose
     - src/polyweb/persistence/storage.py
         SQLiteRepository.record_usage_batch
     - src/polyweb/persistence/cache/sqlite_store.py
@@ -15,13 +15,14 @@
 
   Key invariants proved:
     1. NoLostTelemetryOnClose: aclose() wakes (never cancels) an active DB commit
-       and runs a final locked flush before returning, so 100% of emitted events
-       before close are durably persisted.
-    2. NoStaleReadAfterFlush: flush() acquires _flush_lock before inspecting
-       buffers so metrics/entry reads strictly wait for any in-flight background
-       batch commit to finish and drain any concurrent enqueues.
-    3. NoOrphanFlushAfterClose: record_* calls after _closed=TRUE return early
-       without mutating buffers or spawning a new background flush task.
+       via shielded awaits and runs a final drain before returning, so 100% of
+       emitted events before close are durably persisted.
+    2. NoStaleReadAfterFlush: flush() waits on the shared single-writer drain up
+       to its enqueue-generation watermark so metrics/entry reads strictly wait
+       for any in-flight background batch commit to finish without starving.
+    3. NoOrphanFlushAfterClose: once aclose() waits for pre-close timer exit,
+       timerState remains in {"none", "done"} and post-close record_* calls
+       never mutate buffers or respawn a background flush task.
 *)
 
 EXTENDS Naturals
@@ -41,13 +42,11 @@ VARIABLES
     emittedAtFlushStart, \* 0..MAX_EVENTS: snapshot of emittedCount when flush() began
     closed,              \* BOOLEAN: CacheTelemetryBatcher._closed
     closePhase,          \* {"open", "waking_timer", "final_flush", "closed_bundle"}
-    staleReadObserved,   \* BOOLEAN: TRUE if a read after flush() saw stale count
-    orphanTaskAfterClose \* BOOLEAN: TRUE if a flush task was spawned after _closed=TRUE
+    staleReadObserved    \* BOOLEAN: TRUE if a read after flush() saw stale count
 
 vars == <<emittedCount, bufferedCount, timerInFlight, explicitInFlight,
           persistedCount, flushLockHolder, timerState, explicitState,
-          emittedAtFlushStart, closed, closePhase, staleReadObserved,
-          orphanTaskAfterClose>>
+          emittedAtFlushStart, closed, closePhase, staleReadObserved>>
 
 TypeOK ==
     /\ emittedCount \in 0..MAX_EVENTS
@@ -62,7 +61,6 @@ TypeOK ==
     /\ closed \in BOOLEAN
     /\ closePhase \in {"open", "waking_timer", "final_flush", "closed_bundle"}
     /\ staleReadObserved \in BOOLEAN
-    /\ orphanTaskAfterClose \in BOOLEAN
 
 Init ==
     /\ emittedCount = 0
@@ -77,7 +75,6 @@ Init ==
     /\ closed = FALSE
     /\ closePhase = "open"
     /\ staleReadObserved = FALSE
-    /\ orphanTaskAfterClose = FALSE
 
 \* Open request emits telemetry event/usage/touch into in-memory buffers and ensures
 \* at most ONE _flush_loop task is scheduled (waking on >= batch_size).
@@ -89,7 +86,7 @@ EmitHit ==
     /\ timerState' = IF timerState \in {"none", "done"} THEN "sleeping" ELSE timerState
     /\ UNCHANGED <<timerInFlight, explicitInFlight, persistedCount, flushLockHolder,
                    explicitState, emittedAtFlushStart, closed, closePhase,
-                   staleReadObserved, orphanTaskAfterClose>>
+                   staleReadObserved>>
 
 \* Post-close call to record_* checks `if self._closed: return False` and never
 \* mutates buffers or spawns an orphan background task.
@@ -97,12 +94,12 @@ LateEmitAfterClose ==
     /\ closed
     /\ UNCHANGED vars
 
-\* Background _flush_loop wakes (flush_interval_seconds timeout, >= batch_size, or aclose
-\* wakeup), acquires _flush_lock, snapshots buffered rows into timerInFlight, and starts commit.
+\* Background _flush_loop wakes (flush_interval_seconds timeout, >= batch_size,
+\* flush() idle wakeup, or aclose wakeup), runs _ensure_drain_task() / _drain_batch()
+\* if buffers are non-empty, or exits to "done" when already drained.
 TimerStartFlush ==
     /\ timerState = "sleeping"
     /\ flushLockHolder = "none"
-    /\ (bufferedCount > 0 \/ closePhase = "waking_timer")
     /\ IF bufferedCount > 0
        THEN /\ flushLockHolder' = "timer"
             /\ timerInFlight' = bufferedCount
@@ -111,10 +108,9 @@ TimerStartFlush ==
        ELSE /\ timerState' = "done"
             /\ UNCHANGED <<flushLockHolder, timerInFlight, bufferedCount>>
     /\ UNCHANGED <<emittedCount, explicitInFlight, persistedCount, explicitState,
-                   emittedAtFlushStart, closed, closePhase, staleReadObserved,
-                   orphanTaskAfterClose>>
+                   emittedAtFlushStart, closed, closePhase, staleReadObserved>>
 
-\* Background _flush_once_locked finishes SQLite commit and releases _flush_lock.
+\* Background _drain_batch finishes SQLite commit and releases _flush_lock.
 TimerCommit ==
     /\ timerState = "flushing"
     /\ flushLockHolder = "timer"
@@ -123,10 +119,10 @@ TimerCommit ==
     /\ flushLockHolder' = "none"
     /\ timerState' = IF bufferedCount > 0 THEN "sleeping" ELSE "done"
     /\ UNCHANGED <<emittedCount, bufferedCount, explicitInFlight, explicitState,
-                   emittedAtFlushStart, closed, closePhase, staleReadObserved,
-                   orphanTaskAfterClose>>
+                   emittedAtFlushStart, closed, closePhase, staleReadObserved>>
 
-\* Caller (e.g. GET /cache/metrics) invokes await batcher.flush().
+\* Caller (e.g. GET /cache/metrics) invokes await batcher.flush() and captures
+\* the enqueue-generation watermark (emittedAtFlushStart).
 ExplicitFlushRequest ==
     /\ ~closed
     /\ explicitState = "idle"
@@ -134,14 +130,14 @@ ExplicitFlushRequest ==
     /\ explicitState' = "waiting_lock"
     /\ UNCHANGED <<emittedCount, bufferedCount, timerInFlight, explicitInFlight,
                    persistedCount, flushLockHolder, timerState, closed,
-                   closePhase, staleReadObserved, orphanTaskAfterClose>>
+                   closePhase, staleReadObserved>>
 
-\* flush() acquires _flush_lock (waiting for any in-flight timer commit!)
-\* and snapshots remaining buffered rows.
+\* flush() waits for any active drain task (flushLockHolder = "none") and starts
+\* a shielded drain batch if persistedCount is still below its watermark.
 ExplicitFlushEnter ==
     /\ explicitState = "waiting_lock"
     /\ flushLockHolder = "none"
-    /\ IF bufferedCount > 0
+    /\ IF persistedCount < emittedAtFlushStart
        THEN /\ flushLockHolder' = "explicit"
             /\ explicitInFlight' = bufferedCount
             /\ bufferedCount' = 0
@@ -149,16 +145,15 @@ ExplicitFlushEnter ==
        ELSE /\ explicitState' = "flushed"
             /\ UNCHANGED <<flushLockHolder, explicitInFlight, bufferedCount>>
     /\ UNCHANGED <<emittedCount, timerInFlight, persistedCount, timerState,
-                   emittedAtFlushStart, closed, closePhase, staleReadObserved,
-                   orphanTaskAfterClose>>
+                   emittedAtFlushStart, closed, closePhase, staleReadObserved>>
 
-\* Explicit flush() commits its batch and loops while buffered rows remain under
-\* _flush_lock, releasing _flush_lock only once buffers are empty.
+\* Explicit flush() commits its batch and exits as soon as persistedCount reaches
+\* its watermark (avoiding starvation under continuous enqueues).
 ExplicitFlushCommit ==
     /\ explicitState = "flushing"
     /\ flushLockHolder = "explicit"
     /\ persistedCount' = persistedCount + explicitInFlight
-    /\ IF bufferedCount > 0
+    /\ IF persistedCount + explicitInFlight < emittedAtFlushStart
        THEN /\ explicitInFlight' = bufferedCount
             /\ bufferedCount' = 0
             /\ UNCHANGED <<flushLockHolder, explicitState>>
@@ -167,8 +162,7 @@ ExplicitFlushCommit ==
             /\ explicitState' = "flushed"
             /\ UNCHANGED bufferedCount
     /\ UNCHANGED <<emittedCount, timerInFlight, timerState,
-                   emittedAtFlushStart, closed, closePhase, staleReadObserved,
-                   orphanTaskAfterClose>>
+                   emittedAtFlushStart, closed, closePhase, staleReadObserved>>
 
 \* Caller reads SQLite metrics right after flush() returns; must observe
 \* at least every event emitted prior to flush().
@@ -178,7 +172,7 @@ MetricsReadAfterFlush ==
     /\ explicitState' = "idle"
     /\ UNCHANGED <<emittedCount, bufferedCount, timerInFlight, explicitInFlight,
                    persistedCount, flushLockHolder, timerState, emittedAtFlushStart,
-                   closed, closePhase, orphanTaskAfterClose>>
+                   closed, closePhase>>
 
 \* aclose() sets _closed = TRUE and signals _flush_wakeup (never cancelling active DB write).
 CloseStart ==
@@ -188,16 +182,16 @@ CloseStart ==
     /\ closePhase' = "waking_timer"
     /\ UNCHANGED <<emittedCount, bufferedCount, timerInFlight, explicitInFlight,
                    persistedCount, flushLockHolder, timerState, explicitState,
-                   emittedAtFlushStart, staleReadObserved, orphanTaskAfterClose>>
+                   emittedAtFlushStart, staleReadObserved>>
 
-\* aclose() awaits _flush_task until it finishes committing and exits cleanly.
+\* aclose() awaits shielded _flush_task until it finishes committing and exits cleanly.
 CloseAwaitTimerDone ==
     /\ closePhase = "waking_timer"
     /\ timerState \in {"none", "done"}
     /\ closePhase' = "final_flush"
     /\ UNCHANGED <<emittedCount, bufferedCount, timerInFlight, explicitInFlight,
                    persistedCount, flushLockHolder, timerState, explicitState,
-                   emittedAtFlushStart, closed, staleReadObserved, orphanTaskAfterClose>>
+                   emittedAtFlushStart, closed, staleReadObserved>>
 
 \* aclose() runs one final locked flush() before returning to close underlying stores.
 CloseFinalFlush ==
@@ -209,7 +203,7 @@ CloseFinalFlush ==
     /\ closePhase' = "closed_bundle"
     /\ UNCHANGED <<emittedCount, timerInFlight, explicitInFlight, flushLockHolder,
                    timerState, explicitState, emittedAtFlushStart, closed,
-                   staleReadObserved, orphanTaskAfterClose>>
+                   staleReadObserved>>
 
 Done ==
     /\ closePhase = "closed_bundle"
@@ -250,8 +244,9 @@ NoLostTelemetryOnClose ==
 NoStaleReadAfterFlush ==
     ~staleReadObserved
 
-\* INV-3: No background flush task is ever spawned after _closed = TRUE.
+\* INV-3: Once aclose() awaits pre-close timer exit, no background flush task is
+\* active or respawned by late post-close record_* calls.
 NoOrphanFlushAfterClose ==
-    ~orphanTaskAfterClose
+    (closePhase \in {"final_flush", "closed_bundle"}) => timerState \in {"none", "done"}
 
 =============================================================================

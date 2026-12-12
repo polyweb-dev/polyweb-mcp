@@ -845,3 +845,24 @@ async def test_touch_batch_and_telemetry_batcher_real_sqlite_integration(tmp_pat
         snap = await store.get_metrics_snapshot(scope=fx.proj_scope, now=t_hit)
         assert snap.total_hits == 1 and snap.estimated_savings_usd == Decimal("0.005")
         assert len(await all_usage_events(repo)) == 1
+
+        max_i64 = (1 << 63) - 1
+        fx.sql_exec(
+            "UPDATE exact_search_cache SET last_accessed_at = 'corrupt' WHERE cache_key = ?", (k,)
+        )
+        assert await store.touch_exact_batch({k: (max_i64, t_hit)}) == 1
+        sat = await store.get_exact(
+            scopes=(fx.proj_scope,), cache_key_by_scope={fx.proj_scope: k}, now=t_hit
+        )
+        assert (
+            sat is not None
+            and sat.hit_count == max_i64
+            and sat.last_accessed_at == t_hit.astimezone(UTC)
+        )
+        got_by_key = await store.get_exact_by_key(cache_key=k, now=t_hit)
+        assert got_by_key is not None and got_by_key.hit_count == max_i64
+        assert fx.sql_all(
+            "SELECT typeof(hit_count), hit_count, typeof(last_accessed_at), last_accessed_at "
+            "FROM exact_search_cache WHERE cache_key = ?",
+            (k,),
+        ) == [("integer", max_i64, "integer", th_e)]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import warnings
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
@@ -51,16 +52,18 @@ def _use(i: int) -> UsageBatchEntry:
 
 
 class _FakeSink:
-    def __init__(self, *, usage_failed: int = 0, gated: bool = False) -> None:
+    def __init__(
+        self, *, usage_failed: int = 0, gated: bool = False, gate_on: str = "events"
+    ) -> None:
         self.out: dict[str, list[Any]] = {"events": [], "usage": [], "exact": [], "docs": []}
-        self.usage_failed, self.fail = usage_failed, set[str]()
+        self.usage_failed, self.fail, self.gate_on = usage_failed, set[str](), gate_on
         self.started, self.cancelled = asyncio.Event(), False
         self.release = asyncio.Event() if gated else None
 
     async def _rec(self, name: str, item: Any, ret: int) -> int:
         if name in self.fail:
             raise RuntimeError(f"{name} boom")
-        if self.release is not None and name == "events":
+        if self.release is not None and name == self.gate_on:
             self.started.set()
             try:
                 await self.release.wait()
@@ -135,8 +138,12 @@ async def test_threshold_interval_concurrent_flush_and_unlock_guard() -> None:
     assert not sink.out["events"] and b.record_event(_ev(2)) and b._flush_task is t1
     await asyncio.wait_for(t1, timeout=1.0)
     assert len(sink.out["events"][0]) == 2 and b._flush_task is None and b.record_event(_ev(5))
+    t_sleep = b._flush_task
+    assert t_sleep is not None
     await asyncio.sleep(0)
     await b.flush()
+    await asyncio.wait_for(t_sleep, timeout=1.0)
+    assert b._flush_task is None
 
     b2 = CacheTelemetryBatcher(event_sink=sink, flush_interval_seconds=0.015, batch_size=10)
     assert b2.record_event(_ev(3)) and b2._flush_task is not None
@@ -159,7 +166,19 @@ async def test_threshold_interval_concurrent_flush_and_unlock_guard() -> None:
     s3.release.set()
     await asyncio.wait_for(asyncio.gather(f1, f2), timeout=1.0)
     assert [e.query_preview for xs in s3.out["events"] for e in xs] == ["q-1", "q-2", "q-3", "q-4"]
-    await asyncio.gather(b.aclose(), b2.aclose(), b3.aclose())
+    s4 = _FakeSink(gated=True)
+    b4 = CacheTelemetryBatcher(event_sink=s4, flush_interval_seconds=60.0, batch_size=100)
+    assert b4.record_event(_ev(20))
+    fw = asyncio.create_task(b4.flush())
+    await asyncio.wait_for(s4.started.wait(), timeout=1.0)
+    assert b4.record_event(_ev(21)) and s4.release is not None
+    old_rel, s4.release = s4.release, asyncio.Event()
+    old_rel.set()
+    await asyncio.wait_for(fw, timeout=1.0)
+    assert b4.pending_count == 1 and [e.query_preview for e in s4.out["events"][0]] == ["q-20"]
+    s4.release.set()
+    await asyncio.gather(b.aclose(), b2.aclose(), b3.aclose(), b4.aclose())
+    assert [e.query_preview for xs in s4.out["events"] for e in xs] == ["q-20", "q-21"]
 
 
 async def test_failure_isolation_and_aclose_wake_not_cancel(
@@ -184,13 +203,39 @@ async def test_failure_isolation_and_aclose_wake_not_cancel(
     c1, c2 = asyncio.create_task(b2.aclose()), asyncio.create_task(b2.aclose())
     await asyncio.sleep(0)
     assert not s2.cancelled and not c1.done()
+    c1.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await c1
+    await asyncio.sleep(0)
+    assert not s2.cancelled and not c2.done()
     s2.release.set()
-    await asyncio.wait_for(asyncio.gather(c1, c2), timeout=1.0)
+    await asyncio.wait_for(c2, timeout=1.0)
     assert [e.query_preview for xs in s2.out["events"] for e in xs] == ["q-10", "q-11"]
     assert not s2.cancelled and not b2.record_event(_ev(12)) and not b2.record_usage(_use(12))
-    assert not b2.record_exact_touch("k12", T0) and b2._flush_task is None
+    assert (
+        not b2.record_exact_touch("k12", T0) and b2._flush_task is None and b2._drain_task is None
+    )
     await b2.aclose()
     await b2.flush()
+
+    s3 = _FakeSink(gated=True, gate_on="exact")
+    b3 = _all(s3, batch_size=100)
+    assert b3.record_exact_touch("kx", T0) and b3.record_document_touch("dx", T0)
+    assert b3.record_event(_ev(20)) and b3.record_usage(_use(20))
+    f_cancel = asyncio.create_task(b3.flush())
+    await asyncio.wait_for(s3.started.wait(), timeout=1.0)
+    f_cancel.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await f_cancel
+    assert not s3.cancelled and b3._drain_task is not None
+    close_t = asyncio.create_task(b3.aclose())
+    await asyncio.sleep(0)
+    assert not close_t.done() and s3.release is not None
+    s3.release.set()
+    await asyncio.wait_for(close_t, timeout=1.0)
+    assert not s3.cancelled and b3._drain_task is None and b3._flush_task is None
+    assert s3.out["exact"] == [{"kx": (1, T0)}] and s3.out["docs"] == [{"dx": (1, T0)}]
+    assert len(s3.out["events"][0]) == 1 and len(s3.out["usage"][0]) == 1
 
 
 @pytest.mark.parametrize(
@@ -225,3 +270,15 @@ def test_validation_rejects_bad_config_and_inputs(
                 fn(*t_args)
             with pytest.raises(ValueError):
                 fn(*v_args)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            sync_sink = _FakeSink()
+            bs = _all(sync_sink, batch_size=1)
+            assert bs.record_event(_ev(1)) and bs.record_usage(_use(1))
+            assert bs.record_exact_touch("k1", T0) and bs.record_document_touch("d1", T0)
+            assert bs.pending_count == 4 and bs._flush_task is None
+        assert not caught
+        asyncio.run(bs.aclose())
+        assert bs.pending_count == 0 and len(sync_sink.out["events"][0]) == 1
+        assert len(sync_sink.out["usage"][0]) == 1 and sync_sink.out["exact"] == [{"k1": (1, T0)}]
+        assert sync_sink.out["docs"] == [{"d1": (1, T0)}]

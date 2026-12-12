@@ -24,13 +24,11 @@ VARIABLES
     emittedAtFlushStart,
     closed,
     closePhase,
-    staleReadObserved,
-    orphanTaskAfterClose
+    staleReadObserved
 
 vars == <<emittedCount, bufferedCount, timerInFlight, explicitInFlight,
           persistedCount, flushLockHolder, timerState, explicitState,
-          emittedAtFlushStart, closed, closePhase, staleReadObserved,
-          orphanTaskAfterClose>>
+          emittedAtFlushStart, closed, closePhase, staleReadObserved>>
 
 TypeOK ==
     /\ emittedCount \in 0..MAX_EVENTS
@@ -45,7 +43,6 @@ TypeOK ==
     /\ closed \in BOOLEAN
     /\ closePhase \in {"open", "waking_timer", "final_flush", "closed_bundle"}
     /\ staleReadObserved \in BOOLEAN
-    /\ orphanTaskAfterClose \in BOOLEAN
 
 Init ==
     /\ emittedCount = 0
@@ -60,7 +57,6 @@ Init ==
     /\ closed = FALSE
     /\ closePhase = "open"
     /\ staleReadObserved = FALSE
-    /\ orphanTaskAfterClose = FALSE
 
 EmitHit ==
     /\ ~closed
@@ -70,7 +66,7 @@ EmitHit ==
     /\ timerState' = IF timerState \in {"none", "done"} THEN "sleeping" ELSE timerState
     /\ UNCHANGED <<timerInFlight, explicitInFlight, persistedCount, flushLockHolder,
                    explicitState, emittedAtFlushStart, closed, closePhase,
-                   staleReadObserved, orphanTaskAfterClose>>
+                   staleReadObserved>>
 
 TimerStartFlush ==
     /\ timerState = "sleeping"
@@ -81,8 +77,7 @@ TimerStartFlush ==
     /\ bufferedCount' = 0
     /\ timerState' = "flushing"
     /\ UNCHANGED <<emittedCount, explicitInFlight, persistedCount, explicitState,
-                   emittedAtFlushStart, closed, closePhase, staleReadObserved,
-                   orphanTaskAfterClose>>
+                   emittedAtFlushStart, closed, closePhase, staleReadObserved>>
 
 TimerCommit ==
     /\ timerState = "flushing"
@@ -92,8 +87,7 @@ TimerCommit ==
     /\ flushLockHolder' = "none"
     /\ timerState' = IF bufferedCount > 0 THEN "sleeping" ELSE "done"
     /\ UNCHANGED <<emittedCount, bufferedCount, explicitInFlight, explicitState,
-                   emittedAtFlushStart, closed, closePhase, staleReadObserved,
-                   orphanTaskAfterClose>>
+                   emittedAtFlushStart, closed, closePhase, staleReadObserved>>
 
 CloseStart ==
     /\ ~closed
@@ -102,7 +96,7 @@ CloseStart ==
     /\ closePhase' = "waking_timer"
     /\ UNCHANGED <<emittedCount, bufferedCount, timerInFlight, explicitInFlight,
                    persistedCount, flushLockHolder, timerState, explicitState,
-                   emittedAtFlushStart, staleReadObserved, orphanTaskAfterClose>>
+                   emittedAtFlushStart, staleReadObserved>>
 
 \* MUTATION: cancel the active flush task mid-write, dropping timerInFlight!
 CloseCancelTimerMidWrite ==
@@ -113,8 +107,7 @@ CloseCancelTimerMidWrite ==
     /\ timerState' = "done"
     /\ closePhase' = "final_flush"
     /\ UNCHANGED <<emittedCount, bufferedCount, explicitInFlight, persistedCount,
-                   explicitState, emittedAtFlushStart, closed, staleReadObserved,
-                   orphanTaskAfterClose>>
+                   explicitState, emittedAtFlushStart, closed, staleReadObserved>>
 
 CloseFinalFlush ==
     /\ closePhase = "final_flush"
@@ -124,7 +117,7 @@ CloseFinalFlush ==
     /\ closePhase' = "closed_bundle"
     /\ UNCHANGED <<emittedCount, timerInFlight, explicitInFlight, flushLockHolder,
                    timerState, explicitState, emittedAtFlushStart, closed,
-                   staleReadObserved, orphanTaskAfterClose>>
+                   staleReadObserved>>
 
 Done ==
     /\ closePhase = "closed_bundle"
