@@ -13,8 +13,11 @@ import { ProviderSelect } from "@/shared/ui/ProviderSelect"
 import { Select } from "@/shared/ui/select"
 import { NumericField } from "@/shared/ui/NumericField"
 import { Switch } from "@/shared/ui/Switch"
+import { BalanceOption } from "./BalanceOption"
+import { createBalanceKey, keyStepRules } from "./capacityKeys"
 import { KeyFormFields } from "./KeyFormFields"
 import { keySaveError } from "./keySaveError"
+import { VaultOAuthDialog } from "./VaultOAuthDialog"
 
 type Mode = "add" | "settings" | "rotate"
 
@@ -53,9 +56,15 @@ function initialKeyCapacity(item?: VaultKey) {
   }
 }
 
-/** A new key of a provider with OAuth or a keyless tier picks its authentication. */
+/** A new key of a provider with a keyless tier picks its authentication. Parallel always
+ * adds an API key: its OAuth grant only reads the balance, offered by ``BalanceOption``. */
 function offersAuthChoice(mode: Mode, provider: string): boolean {
-  return mode === "add" && (supportsOAuth(provider) || supportsKeyless(provider))
+  return mode === "add" && !supportsOAuth(provider) && supportsKeyless(provider)
+}
+
+/** Whether a new key also offers the balance-only OAuth connection (Parallel). */
+function offersBalance(mode: Mode, provider: string): boolean {
+  return mode === "add" && supportsOAuth(provider)
 }
 
 const TITLES: Record<Mode, string> = { add: "Add key", rotate: "Rotate key", settings: "Edit key" }
@@ -175,6 +184,10 @@ export function KeyDialog({ mode, item, onClose, onSaved }: {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [submitted, setSubmitted] = useState(false)
+  const [connectBalance, setConnectBalance] = useState(true)
+  const [balanceKey, setBalanceKey] = useState<VaultKey>()
+  const authMode = keyStepRules(provider, auth).authMode
+  const withBalance = offersBalance(mode, provider) && connectBalance
 
   function selectProvider(value: string) {
     const next = nextProviderSelection(value, { provider, label, auth })
@@ -187,13 +200,15 @@ export function KeyDialog({ mode, item, onClose, onSaved }: {
     event.preventDefault()
     setSubmitted(true)
     const activeCapacity = capacityToSave(event.currentTarget, capacity, initialCapacity.capacity)
-    if (invalidKeyValues({ mode, auth, label, capacity: activeCapacity, secret })) return
+    if (invalidKeyValues({ mode, auth: authMode, label, capacity: activeCapacity, secret })) return
     const policy = buildKeyPolicy({ label, capacity: activeCapacity, windowSeconds, overcommit, contention })
     setPending(true)
     setError(null)
     try {
-      await submitKeyChange({ mode, item, provider, auth, secret, policy })
-      onSaved()
+      await submitKeyChange({ mode, item, provider, auth: authMode, secret, policy })
+      const balance = withBalance ? await createBalanceKey(provider, policy.label) : undefined
+      if (balance) setBalanceKey(balance)
+      else onSaved()
     } catch (err) {
       setError(keySaveError(mode, err))
     } finally {
@@ -203,13 +218,14 @@ export function KeyDialog({ mode, item, onClose, onSaved }: {
     }
   }
 
+  if (balanceKey) return <VaultOAuthDialog keyId={balanceKey.id} onClose={onSaved} onConnected={onSaved} />
   return (
     <Modal isOpen onClose={onClose} title={dialogTitle(mode, provider)} maxWidth="lg">
       <form noValidate onSubmit={(event) => void save(event)} className="space-y-4">
         {mode === "rotate" && <p>Enter the new API key. Each pool that uses this key switches to it at once</p>}
         {renderProviderField(mode, provider, selectProvider)}
         <KeyFormFields idPrefix="vault" label={label} setLabel={setLabel} secret={secret} setSecret={setSecret}
-          submitted={submitted} showLabel={mode !== "rotate"} showSecret={needsSecret(mode, auth)}>
+          submitted={submitted} showLabel={mode !== "rotate"} showSecret={needsSecret(mode, authMode)}>
           {offersAuthChoice(mode, provider) && (
             <Field id="vault-auth" label="Authentication">
               <Select id="vault-auth" value={auth} onValueChange={setAuth}
@@ -217,12 +233,13 @@ export function KeyDialog({ mode, item, onClose, onSaved }: {
             </Field>
           )}
         </KeyFormFields>
+        {offersBalance(mode, provider) && <BalanceOption provider={provider} checked={connectBalance} onChange={setConnectBalance} />}
         {renderAdvancedFields({
           mode, capacity, setCapacity, windowSeconds, setWindowSeconds,
           overcommit, setOvercommit, contention, setContention, submitted,
         })}
         {error && <p role="alert" className="fs-field-error">{error}</p>}
-        <FormActions><Button type="button" variant="outline" size="form" onClick={onClose}>Cancel</Button><Button type="submit" size="form" pending={pending}>{ACTIONS[mode]}</Button></FormActions>
+        <FormActions><Button type="button" variant="outline" size="form" onClick={onClose}>Cancel</Button><Button type="submit" size="form" pending={pending}>{withBalance ? "Add key and connect" : ACTIONS[mode]}</Button></FormActions>
       </form>
     </Modal>
   )

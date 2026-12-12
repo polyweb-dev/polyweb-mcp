@@ -33,12 +33,16 @@ export async function createCapacityKeys(key: NewKey, withBalance: boolean): Pro
   const created = await createVaultKey({ provider_type: key.provider, label: key.label, auth_mode: key.authMode,
     ...(key.secret === null ? {} : { secret: key.secret }), overcommit: true, contention_mode: "equal" })
   if (!withBalance) return { created }
+  return { created, balance: await createBalanceKey(key.provider, key.label) }
+}
+
+/** Create the balance-only OAuth key next to an API key; ``undefined`` when it cannot be saved. */
+export async function createBalanceKey(provider: string, label: string): Promise<VaultKey | undefined> {
   try {
-    const balance = await createVaultKey({ provider_type: key.provider, label: `${key.label} balance`,
+    return await createVaultKey({ provider_type: provider, label: `${label} balance`,
       auth_mode: "oauth", overcommit: true, contention_mode: "equal" })
-    return { created, balance }
   } catch {
-    // The API key is saved, so a failed balance key never blocks the pool step.
-    return { created }
+    // The API key is saved, so a failed balance key never blocks the next step.
+    return undefined
   }
 }
