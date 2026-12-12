@@ -99,11 +99,13 @@ def _validate_scope(scope: str | None) -> str | None:
     return cleaned
 
 
-def _scope_predicate(scope: str | None) -> _SqlPred:
-    if scope is None:
+def scope_predicate(scope: str | None) -> _SqlPred:
+    """Build a canonical fail-closed SQL predicate for global, account, or project scope."""
+    cleaned = _validate_scope(scope)
+    if cleaned is None:
         return "1 = 1", ()
-    parts = scope.split(":")
-    if "" in parts or scope != "".join(scope.split()):
+    parts = cleaned.split(":")
+    if "" in parts or not cleaned.isprintable() or cleaned != "".join(cleaned.split()):
         return "1 = 0", ()
     if len(parts) == 3 and parts[0] == "project":
         return "project_id = ? AND account_id = ?", (parts[2], parts[1])
@@ -324,13 +326,12 @@ class SQLiteCacheMetrics:
     ) -> cm.CacheMetricsSnapshot:
         """Compute a lock-free WAL-snapshot metrics summary using pure SQL GROUP BY."""
         now_utc = datetime.now(UTC) if now is None else _to_utc(now, "now")
-        now_epoch, clean_scope = int(now_utc.timestamp()), _validate_scope(scope)
+        now_epoch, scope_pred = int(now_utc.timestamp()), scope_predicate(scope)
         window_s = _positive_int(window_seconds, "window_seconds")
         bucket_s = _positive_int(bucket_seconds, "bucket_seconds")
         top_n = _positive_int(top_queries, "top_queries")
         if (window_start := now_epoch - window_s) < _MIN_SQLITE_INT:
             raise ValueError("window_seconds exceeds 64-bit SQLite timestamp range")
-        scope_pred = _scope_predicate(clean_scope)
         sc_w, sc_p = scope_pred
         win_args = (*sc_p, window_start, now_epoch)
         win: _SqlPred = (f"{sc_w} AND observed_at BETWEEN ? AND ?", win_args)
@@ -350,4 +351,4 @@ class SQLiteCacheMetrics:
         return await self._executor.read(_read, snapshot=True)
 
 
-__all__ = ["SQLiteCacheMetrics"]
+__all__ = ["SQLiteCacheMetrics", "scope_predicate"]

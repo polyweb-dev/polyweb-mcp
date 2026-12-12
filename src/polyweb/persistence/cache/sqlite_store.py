@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any, Final
 
 from polyweb.models import cache as cm
-from polyweb.persistence.cache.protocols import ExactPutResult
+from polyweb.persistence.cache import sqlite_maintenance as _maint
+from polyweb.persistence.cache.protocols import EntryFilterKind, EntryKind, ExactPutResult
 from polyweb.persistence.cache.sqlite_metrics import SQLiteCacheMetrics
 from polyweb.persistence.cache.sqlite_schema import ensure_cache_database
 from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
@@ -142,14 +143,6 @@ def _put_params(entry: _CacheModel, *, replace: bool) -> dict[str, Any]:
     return data
 
 
-def _delete_exact_sidecars(conn: sqlite3.Connection, keys: Sequence[str]) -> None:
-    for start in range(0, len(keys), 500):
-        chunk = keys[start : start + 500]
-        ph = ",".join("?" for _ in chunk)
-        conn.execute(f"DELETE FROM exact_search_fts WHERE cache_key IN ({ph})", chunk)
-        conn.execute(f"DELETE FROM semantic_vectors WHERE exact_key IN ({ph})", chunk)
-
-
 class SQLiteCacheStore:
     """Dedicated ``polyweb-cache.db`` store for L1 exact, FTS5 BM25, and L3 URL fetch."""
 
@@ -157,6 +150,7 @@ class SQLiteCacheStore:
         self.database_path = ensure_cache_database(database_path)
         self.executor = SQLiteFastExecutor(self.database_path)
         self.metrics = SQLiteCacheMetrics(self.executor)
+        self.maintenance = _maint.SQLiteCacheMaintenance(self.executor)
 
     async def aclose(self) -> None:
         self.executor.close()
@@ -233,7 +227,7 @@ class SQLiteCacheStore:
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (str(ver),),
             )
-            _delete_exact_sidecars(conn, (entry.cache_key,))
+            _maint.delete_exact_sidecars(conn, (entry.cache_key,))
             conn.execute(
                 "INSERT INTO exact_search_fts (cache_key, scope, context_hash, normalized_query) "
                 "VALUES (:cache_key, :scope, :context_hash, :normalized_query)",
@@ -291,7 +285,7 @@ class SQLiteCacheStore:
             )
             if not conn.execute(sql, (cache_key, inc_pin, ver, ver)).rowcount:
                 return False
-            _delete_exact_sidecars(conn, (cache_key,))
+            _maint.delete_exact_sidecars(conn, (cache_key,))
             return True
 
         return await self.executor.write_tx(_write)
@@ -355,7 +349,7 @@ class SQLiteCacheStore:
                 conn.execute("DELETE FROM exact_search_fts WHERE scope = ?", (scope,))
                 conn.execute("DELETE FROM semantic_vectors WHERE scope = ?", (scope,))
             else:
-                _delete_exact_sidecars(conn, keys)
+                _maint.delete_exact_sidecars(conn, keys)
             docs = int(conn.execute(f"DELETE FROM document_fetch_cache {pred}", args).rowcount)
             return len(keys), docs, keys
 
@@ -378,5 +372,55 @@ class SQLiteCacheStore:
             window_seconds=window_seconds,
             bucket_seconds=bucket_seconds,
             top_queries=top_queries,
+            now=now,
+        )
+
+    async def list_entries(
+        self,
+        *,
+        scope: str | None = None,
+        kind: EntryFilterKind = "all",
+        query_filter: str | None = None,
+        pinned_only: bool = False,
+        include_expired: bool = False,
+        limit: int = 50,
+        offset: int = 0,
+        now: datetime | None = None,
+    ) -> tuple[list[cm.CacheEntrySummary], int]:
+        return await self.maintenance.list_entries(
+            scope=scope,
+            kind=kind,
+            query_filter=query_filter,
+            pinned_only=pinned_only,
+            include_expired=include_expired,
+            limit=limit,
+            offset=offset,
+            now=now,
+        )
+
+    async def set_entry_pinned(
+        self, *, scope: str | None, kind: EntryKind, cache_key: str, pinned: bool
+    ) -> bool:
+        return await self.maintenance.set_entry_pinned(
+            scope=scope, kind=kind, cache_key=cache_key, pinned=pinned
+        )
+
+    async def delete_entry(self, *, scope: str | None, kind: EntryKind, cache_key: str) -> bool:
+        return await self.maintenance.delete_entry(scope=scope, kind=kind, cache_key=cache_key)
+
+    async def cleanup_expired_and_enforce_limits(
+        self,
+        *,
+        scope: str | None = None,
+        max_entries: int | None = None,
+        max_bytes: int | None = None,
+        event_retention_days: int | None = 30,
+        now: datetime | None = None,
+    ) -> cm.CacheCleanupResult:
+        return await self.maintenance.cleanup_expired_and_enforce_limits(
+            scope=scope,
+            max_entries=max_entries,
+            max_bytes=max_bytes,
+            event_retention_days=event_retention_days,
             now=now,
         )

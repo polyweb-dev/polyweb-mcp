@@ -3,7 +3,7 @@
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 from polyweb.models import cache as cm
 
@@ -124,3 +124,38 @@ class CacheMetricsStore(Protocol):
         top_queries: int = 10,
         now: datetime | None = None,
     ) -> cm.CacheMetricsSnapshot: ...
+
+
+type EntryKind = Literal["exact", "document", "search", "fetch"]
+type EntryFilterKind = Literal["exact", "document", "search", "fetch", "all"]
+
+
+@runtime_checkable
+class CacheMaintenanceStore(Protocol):
+    """Contract for tenant-isolated entry inspection, pin/delete, and expiry/LRU sweeping."""
+
+    async def list_entries(
+        self,
+        *,
+        scope: str | None = None,
+        kind: EntryFilterKind = "all",
+        query_filter: str | None = None,
+        pinned_only: bool = False,
+        include_expired: bool = False,
+        limit: int = 50,
+        offset: int = 0,
+        now: datetime | None = None,
+    ) -> tuple[list[cm.CacheEntrySummary], int]: ...
+    async def set_entry_pinned(
+        self, *, scope: str | None, kind: EntryKind, cache_key: str, pinned: bool
+    ) -> bool: ...
+    async def delete_entry(self, *, scope: str | None, kind: EntryKind, cache_key: str) -> bool: ...
+    async def cleanup_expired_and_enforce_limits(
+        self,
+        *,
+        scope: str | None = None,
+        max_entries: int | None = None,
+        max_bytes: int | None = None,
+        event_retention_days: int | None = 30,
+        now: datetime | None = None,
+    ) -> cm.CacheCleanupResult: ...
