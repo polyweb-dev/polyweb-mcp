@@ -18,7 +18,7 @@ from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol, cast, runtime_checkable
+from typing import Any, Protocol, TypeGuard, cast, runtime_checkable
 from uuid import UUID
 
 from pydantic import SecretStr
@@ -40,6 +40,7 @@ from polyweb.models.contracts import (
     QuotaSnapshot,
     RoutingConfigResponse,
     RoutingMode,
+    RoutingPreference,
     SearchRequest,
     SearchResponse,
     UsageOperation,
@@ -1121,6 +1122,57 @@ async def _check_candidate_usability(
         return True, (leg.provider if usable else None)
     finally:
         leg.lease.release()
+
+
+def _require_live_binding(
+    binding: StoredBinding | None, leg: _Leg, operation: CredentialOperation
+) -> None:
+    """Refuse a binding that changed revision, credential, or operations since planning."""
+    if (
+        binding is None
+        or operation not in binding.enabled_operations
+        or binding.version != leg.binding.version
+        or binding.credential_id != leg.credential.credential_id
+    ):
+        raise ExecutionBindingMissing("the binding is no longer enabled and usable")
+
+
+def _is_active_pool(pool: StoredPool | None) -> TypeGuard[StoredPool]:
+    if pool is None or pool.status is not PoolStatus.ACTIVE:
+        return False
+    if not pool.constraints_valid:
+        raise ExecutionError("the upstream pool declares unreadable constraints")
+    return True
+
+
+def _filter_pinned_binding(candidates: list[_Leg], binding_id: UUID) -> list[_Leg]:
+    filtered = [leg for leg in candidates if leg.binding.id == binding_id]
+    if not filtered:
+        raise ExecutionBindingMissing(_PINNED_BINDING_DETAIL)
+    return filtered
+
+
+def _filter_required_providers(candidates: list[_Leg], preference: RoutingPreference) -> list[_Leg]:
+    required = set(preference.providers)
+    filtered = [leg for leg in candidates if leg.provider in required]
+    if not filtered:
+        raise ExecutionBindingMissing(
+            "no required provider is eligible: " + ", ".join(sorted(required))
+            if preference.mode is RoutingMode.REQUIRE
+            else "no eligible provider is available for fanout"
+        )
+    return filtered
+
+
+def _no_eligible_provider(
+    preference: RoutingPreference, operation: UsageOperation
+) -> ExecutionBindingMissing:
+    """Build the planner refusal when no candidate leg survives the filters."""
+    return ExecutionBindingMissing(
+        "no required provider is eligible: " + ", ".join(sorted(preference.providers))
+        if preference.mode is RoutingMode.REQUIRE and preference.providers
+        else f"no eligible provider is available for {operation.value}"
+    )
 
 
 async def verify_pre_admission_usability(

@@ -343,10 +343,12 @@ def search_payload(
     providers: Sequence[str] | None,
     fanout: bool = False,
     project_id: str | None = None,
+    *,
+    nonce: str | None = None,
 ) -> dict[str, Any]:
     """Build one search request body; ``auto`` mode omits the routing block."""
 
-    payload: dict[str, Any] = {"query": SEARCH_QUERY}
+    payload: dict[str, Any] = {"query": f"{SEARCH_QUERY} {nonce}" if nonce else SEARCH_QUERY}
     if project_id is not None:
         payload["project_id"] = project_id
     if mode != "auto":
@@ -357,11 +359,15 @@ def search_payload(
 
 
 def fetch_payload(
-    mode: str, providers: Sequence[str] | None, project_id: str | None = None
+    mode: str,
+    providers: Sequence[str] | None,
+    project_id: str | None = None,
+    *,
+    nonce: str | None = None,
 ) -> dict[str, Any]:
     """Build one fetch request body; ``auto`` mode omits the routing block."""
 
-    payload: dict[str, Any] = {"url": FETCH_URL}
+    payload: dict[str, Any] = {"url": f"{FETCH_URL}?probe={nonce}" if nonce else FETCH_URL}
     if project_id is not None:
         payload["project_id"] = project_id
     if mode != "auto":

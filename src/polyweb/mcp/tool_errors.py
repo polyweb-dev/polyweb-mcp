@@ -32,6 +32,7 @@ from polyweb.models.execution_failures import (
     ExecutionStorageUnavailable,
 )
 from polyweb.models.provider_limits import LimitDeniedError
+from polyweb.services.cache_runtime import CacheOnlyMissError
 from polyweb.services.execution_forward import ExecutionForwardError
 
 #: Codes a caller may retry unchanged (after any retry_after_s), on either path.
@@ -133,6 +134,8 @@ def tool_error(error: Exception) -> Exception:
                 retry_after_s=retry_after,
             )
         )
+    if isinstance(error, CacheOnlyMissError):
+        return McpToolError(ToolFailure(code="cache_only_miss", detail=str(error), retryable=False))
     if isinstance(error, LimitDeniedError):
         code = "rate_limited" if error.refusal == "rate" else "spend_exhausted"
         return _provider_failure(error, error.error, code, error.retry_after_seconds)

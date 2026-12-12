@@ -315,8 +315,17 @@ def after_scenario(context: Any, scenario: Any) -> None:
         loop.close()
     database_path = getattr(context, "database_path", None)
     if database_path is not None:
-        for test_path in (database_path, f"{database_path}.migration.lock"):
-            _unlink_with_retries(test_path)
+        from pathlib import Path
+
+        cache_db = Path(database_path).with_name(f"{Path(database_path).stem}-cache.db")
+        for test_path in (
+            database_path,
+            f"{database_path}.migration.lock",
+            cache_db,
+            f"{cache_db}-wal",
+            f"{cache_db}-shm",
+        ):
+            _unlink_with_retries(str(test_path))
     temp_directory = getattr(context, "temp_directory", None)
     if temp_directory is not None:
         temp_directory.cleanup()

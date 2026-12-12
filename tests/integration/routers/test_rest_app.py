@@ -335,6 +335,7 @@ async def test_search_emits_trace_header_matching_detail_hierarchy(
     spans = {span["name"]: span for span in detail["spans"]}
     assert set(spans) == {
         "POST /search",
+        "polyweb.cache.lookup",
         "polyweb.backend",
         "polyweb.route",
         "polyweb.provider",
@@ -387,7 +388,9 @@ async def test_fetch_route_mirrors_search_tracing(
         )
         assert settings.status_code == 200, settings.text
         metadata_response = client.post(
-            "/fetch", json={"project_id": pid, "url": "https://example.com/page"}, headers=headers
+            "/fetch",
+            json={"project_id": pid, "url": "https://example.com/page-metadata"},
+            headers=headers,
         )
         assert metadata_response.status_code == 200
         metadata_id = _trace_id_of(metadata_response)

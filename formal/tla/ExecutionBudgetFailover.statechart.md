@@ -1,7 +1,7 @@
 # Execution Authority, Pool Budget Reservation & Failover Routing
 
 - **Spec:** [`formal/tla/ExecutionBudgetFailover.tla`](ExecutionBudgetFailover.tla) ([`.cfg`](ExecutionBudgetFailover.cfg))
-- **Mutants:** [`formal/tla/ExecutionBudgetFailoverMutant.tla`](ExecutionBudgetFailoverMutant.tla) ([`.cfg`](ExecutionBudgetFailoverMutant.cfg)), [`formal/tla/ExecutionBudgetFailoverCancelMutant.tla`](ExecutionBudgetFailoverCancelMutant.tla) ([`.cfg`](ExecutionBudgetFailoverCancelMutant.cfg))
+- **Mutants:** [`formal/tla/ExecutionBudgetFailoverMutant.tla`](ExecutionBudgetFailoverMutant.tla) ([`.cfg`](ExecutionBudgetFailoverMutant.cfg)), [`formal/tla/ExecutionBudgetFailoverCancelMutant.tla`](ExecutionBudgetFailoverCancelMutant.tla) ([`.cfg`](ExecutionBudgetFailoverCancelMutant.cfg)), [`formal/tla/ExecutionBudgetFailoverCacheMutant.tla`](ExecutionBudgetFailoverCacheMutant.tla) ([`.cfg`](ExecutionBudgetFailoverCacheMutant.cfg))
 - **Sync commit:** `47be2ef`
 - **TLC result:** `PASS` — all 7 invariants (`TypeOK`, `PoolBudgetAtomicCap`, `NoLeakedSlotOnTerminal`, `FencedAuthorityExclusion`, `NoLeakedBudgetHold`, `NativeFundsCapRespected`, `NoLeakedCapacityOnCancel`) verified across **7,871 distinct states** (19,911 generated) in ~1.8s with zero violations (covering both the atomic `pre_dispatch_sync` fast path with commit/observe/cancel split and the multi-step fallback path); mutants **KILLED** (`ExecutionBudgetFailoverMutant` on `PoolBudgetAtomicCap` in 17 distinct states; `ExecutionBudgetFailoverCancelMutant` on `NoLeakedCapacityOnCancel` in 20 distinct states). `NativeFundsCapRespected` was previously violated at `47be2ef` and is fixed by POLYWEBMCP-74 (see below).
 
@@ -16,13 +16,16 @@
 - `src/polyweb/persistence/limit_strict.py`: `_open_reserved_count` (lines 584–634)
 - `src/polyweb/persistence/fast_capacity.py`: `pre_dispatch_sync` (unified single-transaction live check + native/strict admission + pool budget reservation + fenced dispatch), `settle_success_sync` (unified single-transaction debit finalization + budget settlement + dispatch resolution + savepoint-isolated telemetry)
 - `src/polyweb/services/monitoring.py`: `_CapacityCharger.finalize`, `_release_unsent`, `_resolve` (lines 621–715)
+- `src/polyweb/services/execution_cache.py`: `run_cached_search`, `run_cached_fetch`, `_prepare_cache_dispatch` (pre-admission live usability gate and zero-capacity warm cache hits)
 
 ## Statechart
 
 ```mermaid
 stateDiagram-v2
     [*] --> Idle
-    Idle --> Granted : Fair queue grants concurrency slot
+    Idle --> CacheHit : Warm L1/L3 cache hit after live binding check (zero budget/slot cost)
+    Idle --> Failed : Binding inactive/revoked pre-admission or on failover
+    Idle --> Granted : Cache miss; fair queue grants concurrency slot
     Granted --> NativeReserved : Fallback path: native funds & strict cap reserved
     Granted --> FastCommitted : Fast path: writer thread commits pre_dispatch_sync atomically
     FastCommitted --> Dispatched : Uncancelled caller observes committed outcome
@@ -37,6 +40,7 @@ stateDiagram-v2
     Dispatched --> Done : Vendor succeeds & finalize debits native funds (hold kept even past lease)
     Dispatched --> Idle : Vendor fails on Leg 1 (release native, free slot, failover to Leg 2)
     Dispatched --> Failed : Vendor fails on Leg 2 (release native, free slot)
+    CacheHit --> [*]
     Done --> [*]
     Failed --> [*]
     Cancelled --> [*]
@@ -51,7 +55,9 @@ stateDiagram-v2
 | `FencedAuthorityExclusion` | An execution authority whose lease was superseded by a newer `fencing_token` cannot record a new dispatch. | Split-brain authorities dispatch concurrently and violate shared pool fairness/caps. | **PASS** |
 | `NoLeakedBudgetHold` | No terminal request leaves an unrefunded/unsettled `_BudgetReservation` handle behind. | Pool budget silently leaks on aborted/fenced/cancelled attempts. | **PASS** |
 | `NativeFundsCapRespected` | Concurrent requests never overspend `NativePoolRow.remaining` (`nativeOverspend == 0`). | Requests silently exceed remaining provider credits and incur unexpected vendor overage or 402 failures. | **PASS** (fixed by POLYWEBMCP-74; was VIOLATED at `47be2ef`) |
-| `NoLeakedCapacityOnCancel` | A caller cancelled after `pre_dispatch_sync` commits on the SQLite writer thread releases its admission, pool budget hold, open authority dispatch, and concurrency slot. | Cancelled requests under SQLite write contention leak strict concurrency, native holds, budget spend, and open dispatches forever. | **PASS** (verified across 7,871 states; cancel mutant killed in 20 states) |
+| `NoLeakedCapacityOnCancel` | A caller cancelled after `pre_dispatch_sync` commits on the SQLite writer thread releases its admission, pool budget hold, open authority dispatch, and concurrency slot. | Cancelled requests under SQLite write contention leak strict concurrency, native holds, budget spend, and open dispatches forever. | **PASS** (cancel mutant killed) |
+| `NoCacheHitOnInactiveOrRevoked` | Pre-admission usability check never serves a warm cache hit when the pool is paused/invalid, OAuth disconnected, secret tombstoned, or pinned binding disabled. | Revoked or paused bindings silently keep serving cache hits instead of failing closed. | **PASS** |
+| `CacheHitZeroCapacityCost` | Pre-admission cache hits incur zero `LimitRepository` reservations/debits, zero `pool_budget` spend, and zero `ExecutionAuthority` concurrency slot holds. | Cache hits silently burn provider credits, pool budget, or concurrency slots. | **PASS** (`ExecutionBudgetFailoverCacheMutant` killed) |
 
 ## Fixed Bug (TLC Shortest Counterexample at `47be2ef`)
 
