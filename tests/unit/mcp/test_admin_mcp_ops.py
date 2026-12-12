@@ -6,8 +6,6 @@ from functools import reduce
 from operator import getitem
 
 import httpx
-import pytest
-from mcp.server.fastmcp.exceptions import ToolError
 
 from polyweb.infrastructure.client_credentials import FileCredentialStore
 from polyweb.mcp.admin_policy import AdminMcpPolicy, AdminToolset
@@ -29,10 +27,10 @@ _SPEC_RAW = (
     "apply_project_settings_copy:e:D list_project_traces:o:R get_project_trace:o:R "
     "get_project_usage:o:R get_project_dashboard:o:R get_system_stats:o:R "
     "get_system_dashboard:o:R run_project_retention:r:D get_system_version:s:R "
-    "get_system_update_plan:s:R start_system_update:s:D"
+    "get_system_update_plan:s:Ro start_system_update:s:Do"
 )
 _SPEC = tuple(r.split(":") for r in _SPEC_RAW.split())
-_ANN = {"R": "1010", "Wi": "0010", "Wo": "0001", "D": "0100"}
+_ANN = {"R": "1010", "Ro": "1011", "Wi": "0010", "Wo": "0001", "D": "0100", "Do": "0101"}
 
 
 def _mock_ops_transport(seen):
@@ -83,24 +81,36 @@ async def test_all_77_registration_policy_schemas_and_annotations():
     for n, t in tools.items():
         raw, d = json.dumps(t.inputSchema), t.description
         assert '"$ref"' not in raw and '"$defs"' not in raw and mgr[n].context_kwarg == "ctx"
+        assert t.inputSchema.get("title") == f"{n}Arguments"
         assert d and d == inspect.cleandoc(d) and "ctx" not in t.inputSchema.get("properties", {})
     hs = ("readOnly", "destructive", "idempotent", "openWorld")
     for n, _, c in _SPEC:
         a = tools[n].annotations
         assert a and tuple(getattr(a, f"{k}Hint") for k in hs) == tuple(x == "1" for x in _ANN[c])
-    ts = AdminToolset
-    p_list = (
-        {"read_only": True, "allow_secret_writes": True},
-        {"allow_destructive": False, "allow_secret_writes": True},
-        {"toolsets": frozenset({ts.PROVIDERS, ts.SYSTEM})},
-        {"toolsets": frozenset({ts.SETTINGS, ts.OBSERVABILITY, ts.RETENTION})},
-    )
+    ts, sw = AdminToolset, {"allow_secret_writes": True}
+    ps_t, er_t = frozenset({ts.PROVIDERS, ts.SYSTEM}), frozenset({ts.SETTINGS, ts.OBSERVABILITY})
+    p_list = (sw | {"read_only": True}, sw | {"allow_destructive": False})
+    p_list = (*p_list, {"toolsets": ps_t}, {"toolsets": er_t | {ts.RETENTION}})
     ro, nd, ps, er = [{t.name for t in await _mk(**kw).list_tools()} for kw in p_list]
-    ro_ops, rw_ops = {n for n, _, c in _SPEC if c == "R"}, {n for n, _, c in _SPEC if c != "R"}
-    assert len(ro) == 38 and "preview_project_settings_copy" in ro and ro_ops <= ro
-    assert not (rw_ops & ro) and len(nd) == 62 and not ({n for n, _, c in _SPEC if c == "D"} & nd)
+    ro_o, d_o = {n for n, _, c in _SPEC if c[0] == "R"}, {n for n, _, c in _SPEC if c[0] == "D"}
+    assert len(ro) == 38 and "preview_project_settings_copy" in ro and ro_o <= ro
+    assert not (({n for n, _, _ in _SPEC} - ro_o) & ro) and len(nd) == 62 and not (d_o & nd)
     assert ps == {"get_system_health"} | {n for n, g, _ in _SPEC if g in "ps"}
     assert er == {n for n, g, _ in _SPEC if g in "etr"}
+
+
+async def _check_prehandler_and_strict_confirm(s, pa, cases, seen):
+    n_pre, sec = len(seen), "bad-dec-sec"
+    for body in ({"exa_monthly_budget_usd": sec}, {"parallel_free_seed_usd": {}}):
+        ep = await _err(s, "update_provider", secret=sec, **(pa | {"body": body}))
+        assert ep["code"] == "validation_error" and ep["detail"] == "invalid input parameters"
+    dests = [(n, a) for n, a, *_ in cases if "confirm" in a]
+    assert len(dests) == 5
+    for bad_c in (1, "yes", "true", "on"):
+        for name, base in dests:
+            ep = await _err(s, name, **(base | {"confirm": bad_c}))
+            assert ep["code"] == "validation_error" and ep["detail"] == "invalid input parameters"
+    assert len(seen) == n_pre
 
 
 async def test_all_34_ops_tools_guards_and_token_stripping(tmp_path):
@@ -192,6 +202,5 @@ async def test_all_34_ops_tools_guards_and_token_stripping(tmp_path):
     ):
         ep = await _err(s, name, **args)
         assert ep["code"] == "validation_error" and tok in ep["detail"]
-    with pytest.raises(ToolError):
-        await _call(s, "update_provider", provider_id="exa", body={"exa_monthly_budget_usd": "bad"})
     assert len(seen) == n_pre
+    await _check_prehandler_and_strict_confirm(s, pa, cases, seen)

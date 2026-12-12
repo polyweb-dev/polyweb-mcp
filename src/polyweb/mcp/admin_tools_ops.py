@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
+from pydantic import StrictBool as _Bool
 
 from polyweb.configuration.provider_config import ProviderConfigUpdate
 from polyweb.mcp.admin_auth import AdminMcpRuntime, McpContext, ToolGroup
@@ -81,7 +82,7 @@ def _register_providers(g: ToolGroup) -> None:
 
     @g.tool(_D)
     async def reset_provider_circuit_breaker(
-        ctx: McpContext, provider_id: str, confirm: bool = False
+        ctx: McpContext, provider_id: str, confirm: _Bool = False
     ) -> _Out:
         """Reset a provider circuit breaker to closed (requires confirm=true)."""
         act = "reset this provider circuit breaker"
@@ -138,7 +139,7 @@ def _register_limits(g: ToolGroup) -> None:
         provider_id: str,
         credential_id: str | None = None,
         pool_id: str | None = None,
-        confirm: bool = False,
+        confirm: _Bool = False,
     ) -> _Out:
         """Delete a manual quota anchor (requires confirm=true)."""
         return await g.confirm(
@@ -238,7 +239,7 @@ def _register_settings(g: ToolGroup) -> None:
 
     @g.tool(_D)
     async def apply_project_settings_copy(
-        ctx: McpContext, project_id: str, body: ms.SettingsCopyRequest, confirm: bool = False
+        ctx: McpContext, project_id: str, body: ms.SettingsCopyRequest, confirm: _Bool = False
     ) -> _Out:
         """Apply a previewed settings copy plan to a project (requires confirm=true)."""
         act = "apply project settings copy"
@@ -281,7 +282,7 @@ def _register_observability(g: ToolGroup) -> None:
 def _register_retention_system(g_ret: ToolGroup, g_sys: ToolGroup) -> None:
     @g_ret.tool(_D)
     async def run_project_retention(
-        ctx: McpContext, project_id: str, body: mt.RetentionRunRequest, confirm: bool = False
+        ctx: McpContext, project_id: str, body: mt.RetentionRunRequest, confirm: _Bool = False
     ) -> _Out:
         """Run a project retention purge for one data class (requires confirm=true)."""
         act = "run project retention cleanup"
@@ -291,7 +292,7 @@ def _register_retention_system(g_ret: ToolGroup, g_sys: ToolGroup) -> None:
 
     _read(g_sys, "get_system_version", lambda a: a.system.get_system_version())
 
-    @g_sys.tool(_R)
+    @g_sys.tool(_R, open_world=True)
     async def get_system_update_plan(
         ctx: McpContext,
         channel: mr.PublishedChannel | None = None,
@@ -305,9 +306,9 @@ def _register_retention_system(g_ret: ToolGroup, g_sys: ToolGroup) -> None:
             ),
         )
 
-    @g_sys.tool(_D)
+    @g_sys.tool(_D, open_world=True)
     async def start_system_update(
-        ctx: McpContext, body: mr.StartUpdateRequest, confirm: bool = False
+        ctx: McpContext, body: mr.StartUpdateRequest, confirm: _Bool = False
     ) -> _Out:
         """Start an installation upgrade job (requires confirm=true; strips progress_token)."""
         return await g_sys.confirm(
