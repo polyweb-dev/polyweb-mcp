@@ -18,7 +18,7 @@ from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol, cast
+from typing import Any, Protocol, cast, runtime_checkable
 from uuid import UUID
 
 from pydantic import SecretStr
@@ -38,6 +38,7 @@ from polyweb.models.contracts import (
     ProviderHealth,
     ProviderTraceItem,
     QuotaSnapshot,
+    RoutingConfigResponse,
     RoutingMode,
     SearchRequest,
     SearchResponse,
@@ -995,3 +996,156 @@ def _provider_response_event_for_span(response: SearchResponse | FetchResponse) 
         "content_length": content_length,
         "content_truncated": content_length > 1000,
     }
+
+
+_FANOUT_NO_PROVIDER_DETAIL = (
+    "no eligible provider: no provider is configured for this project; "
+    "create a pool for the selected provider and assign it to this project, then retry"
+)
+_PINNED_BINDING_DETAIL = "the pinned binding is not enabled and usable for this project"
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionPlan:
+    """Ranked, live-authorized candidates shared across cache and dispatch."""
+
+    policy: RoutingConfigResponse
+    context: ProjectContext
+    project_max_concurrency: int | None
+    candidates: tuple[_Candidate, ...]
+
+
+@runtime_checkable
+class LegUsabilityResolver(Protocol):
+    """Public binding-to-leg seam for pre-admission usability verification."""
+
+    async def resolve_candidate_leg(
+        self,
+        context: ProjectContext,
+        candidate: _Candidate,
+        operation: CredentialOperation,
+        *,
+        project_max_concurrency: int | None,
+    ) -> _Leg | None: ...
+
+    def leg_allows(
+        self, leg: _Leg, request: SearchRequest | FetchRequest, operation: UsageOperation
+    ) -> bool: ...
+
+    async def candidate_blocked(self, leg: _Leg, health: ProviderHealth | None) -> bool: ...
+
+
+def normalize_plan_request(
+    request: SearchRequest | FetchRequest,
+) -> tuple[SearchRequest | FetchRequest, bool]:
+    """Return ``(normalized_request, is_fanout)`` with fanout routing aligned."""
+    is_fanout = isinstance(request, SearchRequest) and (
+        request.fanout or request.routing.mode is RoutingMode.FANOUT
+    )
+    if is_fanout and request.routing.mode is not RoutingMode.FANOUT:
+        routing = request.routing.model_copy(update={"mode": RoutingMode.FANOUT})
+        return request.model_copy(update={"routing": routing}), True
+    return request, is_fanout
+
+
+def _missing_plan_error(
+    request: SearchRequest | FetchRequest, *, is_fanout: bool
+) -> ExecutionBindingMissing:
+    if is_fanout:
+        return ExecutionBindingMissing(_FANOUT_NO_PROVIDER_DETAIL)
+    rt = request.routing
+    req = rt.providers if rt.mode is RoutingMode.REQUIRE and rt.providers else ()
+    return ExecutionBindingMissing(missing_pool_detail(req))
+
+
+def _filter_pre_admission_candidates(
+    candidates: Sequence[_Candidate], request: SearchRequest | FetchRequest, *, is_fanout: bool
+) -> list[_Candidate]:
+    rt, filtered = request.routing, list(candidates)
+    if rt.providers and rt.mode in (RoutingMode.REQUIRE, RoutingMode.FANOUT):
+        allowed = frozenset(rt.providers)
+        filtered = [item for item in filtered if item.provider in allowed]
+    if not filtered:
+        raise _missing_plan_error(request, is_fanout=is_fanout)
+    if rt.binding_id is not None:
+        filtered = [item for item in filtered if item.binding.id == rt.binding_id]
+        if not filtered:
+            raise ExecutionBindingMissing(_PINNED_BINDING_DETAIL)
+    return filtered
+
+
+def _missing_usable_leg_error(
+    request: SearchRequest | FetchRequest,
+    operation: UsageOperation,
+    candidates: Sequence[_Candidate],
+    *,
+    resolved: int,
+    is_fanout: bool,
+) -> ExecutionBindingMissing:
+    if resolved == 0:
+        detail = (
+            _FANOUT_NO_PROVIDER_DETAIL
+            if is_fanout
+            else unusable_credential_detail([item.provider for item in candidates])
+        )
+        return ExecutionBindingMissing(detail)
+    rt = request.routing
+    if rt.binding_id is not None:
+        return ExecutionBindingMissing(_PINNED_BINDING_DETAIL)
+    if rt.mode is RoutingMode.REQUIRE and rt.providers:
+        return ExecutionBindingMissing(
+            "no required provider is eligible: " + ", ".join(sorted(rt.providers))
+        )
+    return ExecutionBindingMissing(f"no eligible provider is available for {operation.value}")
+
+
+async def _check_candidate_usability(
+    resolver: LegUsabilityResolver,
+    plan: ExecutionPlan,
+    candidate: _Candidate,
+    request: SearchRequest | FetchRequest,
+    operation: UsageOperation,
+) -> tuple[bool, str | None]:
+    leg = await resolver.resolve_candidate_leg(
+        plan.context,
+        candidate,
+        _operation_code(operation),
+        project_max_concurrency=plan.project_max_concurrency,
+    )
+    if leg is None:
+        return False, None
+    try:
+        usable = resolver.leg_allows(
+            leg, request, operation
+        ) and not await resolver.candidate_blocked(leg, candidate.health)
+        return True, (leg.provider if usable else None)
+    finally:
+        leg.lease.release()
+
+
+async def verify_pre_admission_usability(
+    resolver: LegUsabilityResolver,
+    plan: ExecutionPlan,
+    request: SearchRequest | FetchRequest,
+    operation: UsageOperation,
+    *,
+    is_fanout: bool,
+) -> str:
+    """Verify at least one qualifying binding is usable before any cache lookup."""
+    candidates = _filter_pre_admission_candidates(plan.candidates, request, is_fanout=is_fanout)
+    resolved, usable = 0, []
+    for candidate in candidates:
+        did_resolve, provider = await _check_candidate_usability(
+            resolver, plan, candidate, request, operation
+        )
+        if did_resolve:
+            resolved += 1
+        if provider is not None:
+            if not is_fanout:
+                return provider
+            usable.append(provider)
+    if usable:
+        return f"fanout:{','.join(sorted(set(usable)))}"
+    raise _missing_usable_leg_error(
+        request, operation, candidates, resolved=resolved, is_fanout=is_fanout
+    )
