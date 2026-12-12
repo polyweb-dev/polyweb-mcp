@@ -1,8 +1,10 @@
 ----------------------- MODULE CacheAdminVaultCASMutant -----------------------
 (*
-  Mutant of CacheAdminVaultCAS reproducing the pre-fix split-write bug:
-  mutating the active vault slot BEFORE SettingsService.update_system_settings
-  checks SYSTEM_SETTINGS_WRITE authorization and expected_revision CAS.
+  Mutant of CacheAdminVaultCAS reproducing two pre-fix/unsafe vault bugs:
+  (1) mutating the active vault slot BEFORE SettingsService.update_system_settings
+  checks SYSTEM_SETTINGS_WRITE authorization and expected_revision CAS, and
+  (2) changing settingsUrl without a new key (change_url_no_key) without
+  tombstoning the old origin's active vault slot.
   Uses the exact same safety invariants as CacheAdminVaultCAS; TLC MUST kill
   this mutant on NoVaultDesyncOnCASConflict / NoUnauthorizedVaultMutation /
   NoCrossEndpointSecretMismatch while TypeOK remains satisfied.
@@ -16,7 +18,7 @@ CONSTANTS
 
 AdminActors == Actors \ {"readonly"}
 Urls == {"u1", "u2"}
-Modes == {"rotate", "clear", "noop_meta"}
+Modes == {"rotate", "clear", "change_url_no_key", "noop_meta"}
 KeyOf(u) == IF u = "u1" THEN "k1" ELSE "k2"
 ResolvedKey(slotVal) == IF slotVal \in {"none", "tombstone"} THEN "none" ELSE slotVal
 InitVaultSlots == [r \in 0..MaxRev |-> IF r = 0 THEN "k1" ELSE "none"]
@@ -85,6 +87,8 @@ ActorRead(a, targetUrl, mode) ==
     /\ actorPhase[a] = "idle"
     /\ targetUrl \in Urls
     /\ mode \in Modes
+    /\ (mode = "noop_meta" => targetUrl = settingsUrl)
+    /\ (mode = "change_url_no_key" => targetUrl # settingsUrl)
     /\ actorReadRev' = [actorReadRev EXCEPT ![a] = settingsRev]
     /\ actorTargetUrl' = [actorTargetUrl EXCEPT ![a] = targetUrl]
     /\ actorMode' = [actorMode EXCEPT ![a] = mode]
@@ -108,7 +112,8 @@ ActorWriteVaultBeforeCAS(a) ==
                    lastProbeUrl, lastProbeKey>>
 
 ActorTryCAS(a) ==
-    /\ (actorPhase[a] = "wrote_vault" \/ (actorPhase[a] = "read" /\ actorMode[a] = "noop_meta"))
+    /\ (actorPhase[a] = "wrote_vault"
+        \/ (actorPhase[a] = "read" /\ actorMode[a] \in {"noop_meta", "change_url_no_key"}))
     /\ IF a = "readonly"
        THEN /\ actorPhase' = [actorPhase EXCEPT ![a] = "denied"]
             /\ UNCHANGED <<settingsRev, settingsUrl, settingsVaultRev, activeSecretExpected,
@@ -127,9 +132,12 @@ ActorTryCAS(a) ==
                  /\ actorPhase' = [actorPhase EXCEPT ![a] = "done"]
                  /\ IF actorMode[a] = "noop_meta"
                     THEN UNCHANGED <<settingsUrl, activeSecretExpected, committedVaultOps>>
-                    ELSE /\ settingsUrl' = actorTargetUrl[a]
-                         /\ activeSecretExpected' = (actorMode[a] = "rotate")
-                         /\ committedVaultOps' = committedVaultOps + 1
+                    ELSE IF actorMode[a] = "change_url_no_key"
+                         THEN /\ settingsUrl' = actorTargetUrl[a]
+                              /\ UNCHANGED <<activeSecretExpected, committedVaultOps>>
+                         ELSE /\ settingsUrl' = actorTargetUrl[a]
+                              /\ activeSecretExpected' = (actorMode[a] = "rotate")
+                              /\ committedVaultOps' = committedVaultOps + 1
                  /\ UNCHANGED <<settingsVaultRev, vaultSlots, vaultMutationCount,
                                 actorReadRev, actorTargetUrl, actorMode,
                                 readerPhase, readerUrl, readerVaultRev,

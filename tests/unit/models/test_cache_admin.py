@@ -27,12 +27,8 @@ def _rejects_fields(
 
 
 def test_enums_and_system_config_response_round_trip() -> None:
-    assert {t.value for t in ca.CacheTestTarget} == {
-        "embedding",
-        "rerank",
-        "vector_store",
-        "classifier",
-    }
+    targets = {"embedding", "rerank", "vector_store", "classifier"}
+    assert {t.value for t in ca.CacheTestTarget} == targets
     assert {t.value for t in ca.CachePurgeTier} == {"search", "exact", "semantic", "fetch", "url"}
 
     resp = ca.CacheSystemConfigResponse(
@@ -44,12 +40,8 @@ def test_enums_and_system_config_response_round_trip() -> None:
     )
     assert resp.embedding_fingerprint == "abcdef0123456789"
     assert ca.CacheSystemConfigResponse.model_validate_json(resp.model_dump_json()) == resp
-    assert (
-        ca.CacheSystemConfigResponse(
-            revision=0, config=SystemCacheDefaults()
-        ).secrets.qdrant_configured
-        is False
-    )
+    empty_resp = ca.CacheSystemConfigResponse(revision=0, config=SystemCacheDefaults())
+    assert empty_resp.secrets.qdrant_configured is False
 
     rev_attr = "revision"
     with pytest.raises(ValidationError):
@@ -73,27 +65,35 @@ def test_config_update_secret_hygiene_and_clear_set_exclusivity(slot: str) -> No
     ok_set = ca.CacheSystemConfigUpdate.model_validate({**base, key_f: f"  {raw}  "})
     stored = getattr(ok_set, key_f)
     assert isinstance(stored, SecretStr) and stored.get_secret_value() == raw
+    assert ca.CacheSystemConfigUpdate.model_validate(ok_set) == ok_set
     assert raw not in repr(ok_set) and raw not in ok_set.model_dump_json()
     assert getattr(ca.CacheSystemConfigUpdate.model_validate({**base, key_f: None}), key_f) is None
 
     ok_clr = ca.CacheSystemConfigUpdate.model_validate({**base, key_f: "   ", clr_f: True})
     assert getattr(ok_clr, key_f) is None and getattr(ok_clr, clr_f) is True
 
-    bad_vals = (
+    bad_vals: tuple[object, ...] = (
+        [raw],
         f"{raw}\r\nX: 1",
         f"{raw}\x7f",
         f"{raw}-é",
         f"{raw} p2",
         "k" * (ca.MAX_API_KEY_CHARS + 1),
+        SecretStr(f"{raw}\n"),
     )
-    for payload in ({**base, key_f: raw, clr_f: True}, *({**base, key_f: v} for v in bad_vals)):
+    redacted_payloads: tuple[tuple[dict[str, object], tuple[str, ...] | None], ...] = (
+        ({**base, key_f: raw, clr_f: True}, (clr_f,)),
+        ({**base, key_f: raw, "config": {"qdrant_collection": "bad..slug"}}, ("config",)),
+        ({key_f: raw}, None),
+        *(({**base, key_f: v}, (key_f,)) for v in bad_vals),
+    )
+    for payload, expected_loc in redacted_payloads:
         with pytest.raises(ValidationError) as err:
             ca.CacheSystemConfigUpdate.model_validate(payload)
-        assert raw not in str(err.value) and raw not in repr(err.value.errors(include_input=False))
-
-    with pytest.raises(ValidationError) as wrapped:
-        ca.CacheSystemConfigUpdate.model_validate({**base, key_f: SecretStr(f"{raw}\n")})
-    assert raw not in str(wrapped.value) and raw not in repr(wrapped.value.errors())
+        errs = err.value.errors()
+        assert raw not in str(err.value) and raw not in repr(errs) and raw not in err.value.json()
+        if expected_loc is not None:
+            assert errs[0]["loc"] == expected_loc
 
     _rejects_fields(
         ca.CacheSystemConfigUpdate,
@@ -110,7 +110,7 @@ def test_connection_test_request_and_response_boundaries() -> None:
         target=ca.CacheTestTarget.EMBEDDING,
         backend=cm.CacheBackendKind.QDRANT,
         qdrant_url="  http://127.0.0.1:6333/  ",
-        qdrant_collection="polyweb_semantic_cache.v1-a",
+        qdrant_collection="  polyweb_semantic_cache.v1-a  ",
         qdrant_api_key=SecretStr(" sk-qdrant "),
         embedding_backend=cm.EmbeddingBackendKind.OPENAI_COMPAT,
         embedding_base_url="https://api.example.com/v1/",
@@ -118,12 +118,18 @@ def test_connection_test_request_and_response_boundaries() -> None:
         embedding_dimensions=512,
         rerank_backend=cm.RerankBackendKind.TEI,
         rerank_base_url="   ",
+        rerank_model="   ",
         classifier_backend=cm.ClassifierBackendKind.SYSTEMONE_HTTP,
         classifier_base_url="https://openrouter.ai/",
+        classifier_model="",
     )
     assert req.qdrant_url == "http://127.0.0.1:6333" and req.rerank_base_url is None
+    assert req.qdrant_collection == "polyweb_semantic_cache.v1-a"
     assert req.embedding_base_url == "https://api.example.com/v1"
     assert req.embedding_model == "text-embedding-3-small"
+    assert req.rerank_model is None and req.classifier_model is None
+    req_none = {"target": "classifier", "classifier_model": None}
+    assert ca.CacheConnectionTestRequest.model_validate(req_none).classifier_model is None
     assert req.qdrant_api_key and req.qdrant_api_key.get_secret_value() == "sk-qdrant"
     _rejects_fields(
         ca.CacheConnectionTestRequest,
@@ -132,12 +138,12 @@ def test_connection_test_request_and_response_boundaries() -> None:
         embedding_base_url=("http://metadata.google.internal",),
         rerank_base_url=("ftp://rerank.example.com",),
         classifier_base_url=("http://user:pass@openrouter.ai",),
-        qdrant_collection=("bad..collection", "polyweb\n", "-leading-dash"),
-        embedding_model=("   ",),
+        qdrant_collection=("bad..collection", "polyweb\n", "poly web", "   ", "-leading-dash"),
+        embedding_model=("m" * (ca.MAX_MODEL_ID_CHARS + 1),),
         rerank_model=("bad\x00model",),
         classifier_model=("bad\u2028model",),
         embedding_dimensions=(63, 4097, True),
-        classifier_api_key=("sk-bad\ntoken",),
+        classifier_api_key=("sk-bad\ntoken", ["sk-bad"]),
         extra=("nope",),
     )
 
@@ -168,16 +174,16 @@ def test_connection_test_request_and_response_boundaries() -> None:
 
 def test_classify_request_and_response_volatility_invariants() -> None:
     req = ca.CacheClassifyRequest(
-        query="  what is binary search  ",
+        query="  what is\n\tbinary search  ",
         backend=cm.ClassifierBackendKind.SYSTEMONE_HTTP,
         operation="fetch",
     )
-    assert req.query == "what is binary search"
+    assert req.query == "what is\n\tbinary search"
     assert ca.CacheClassifyRequest(query="x" * ca.MAX_CLASSIFY_QUERY_CHARS).operation == "search"
     _rejects_fields(
         ca.CacheClassifyRequest,
         {"query": "ok"},
-        query=("", "   ", "hello\nworld", "x" * (ca.MAX_CLASSIFY_QUERY_CHARS + 1)),
+        query=("", "   ", "\n\t ", "hello\x00world", "hello\rworld", "x" * 8_193),
         operation=("crawl",),
         extra=(1,),
     )
@@ -192,39 +198,27 @@ def test_classify_request_and_response_volatility_invariants() -> None:
     }
     evergreen = ca.CacheClassifyResponse.model_validate(base)
     assert evergreen.reason == "Timeless" and evergreen.cacheable is True
+    rt_in = {**base, "category": "realtime", "recommended_ttl_seconds": 0, "cacheable": False}
     realtime = ca.CacheClassifyResponse.model_validate(
-        {
-            **base,
-            "category": "realtime",
-            "recommended_ttl_seconds": 0,
-            "cacheable": False,
-            "source": "heuristic",
-            "inference_ms": None,
-        }
+        {**rt_in, "source": "heuristic", "inference_ms": None}
     )
     assert realtime.inference_ms is None
     assert ca.CacheClassifyResponse.model_validate_json(realtime.model_dump_json()) == realtime
 
+    jev_in = {**base, "recommended_ttl_seconds": 0, "cacheable": False, "inference_ms": 42.5}
     jev_pii = ca.CacheClassifyResponse.model_validate(
-        {
-            **base,
-            "sub_category": "  sensitive_or_pii  ",
-            "recommended_ttl_seconds": 0,
-            "cacheable": False,
-            "inference_ms": 42.5,
-            "cacheable_score": 0.1,
-            "model": "  typesafe/jev-1.14  ",
-        }
+        {**jev_in, "sub_category": "  sensitive_or_pii  ", "cacheable_score": 0.1, "model": " m1 "}
     )
-    assert jev_pii.sub_category == "sensitive_or_pii" and jev_pii.model == "typesafe/jev-1.14"
+    assert jev_pii.sub_category == "sensitive_or_pii" and jev_pii.model == "m1"
 
-    for cat, ttl, cacheable in (
+    bad_combos = (
         ("realtime", 60, True),
         ("realtime", 0, True),
         ("realtime", 60, False),
         ("dynamic", 0, True),
         ("evergreen", 300, False),
-    ):
+    )
+    for cat, ttl, cacheable in bad_combos:
         with pytest.raises(ValidationError):
             ca.CacheClassifyResponse.model_validate(
                 {**base, "category": cat, "recommended_ttl_seconds": ttl, "cacheable": cacheable}
@@ -274,17 +268,23 @@ def test_entries_pin_and_invalidate_contracts() -> None:
         include_pinned=True,
     )
     assert inv_req.url_prefix == "https://docs.python.org/3/100%"
+    assert ca.CacheInvalidateRequest(url_prefix="https://[::1]:8080/p").url_prefix is not None
     assert ca.CacheInvalidateRequest().url_prefix is None
+    bad_prefixes = (
+        "   ",
+        "https://example.com\n",
+        "https://example.com/a b",
+        "ftp://a.com",
+        "https://",
+        "https://:80/foo",
+        "https://example.com:abc/foo",
+        "https://example.com:0/foo",
+        "https://example.com:/foo",
+    )
     _rejects_fields(
         ca.CacheInvalidateRequest,
         {},
-        url_prefix=(
-            "   ",
-            "https://example.com\n",
-            "https://example.com/a b",
-            "ftp://a.com",
-            "https://",
-        ),
+        url_prefix=bad_prefixes,
         include_pinned=("true",),
         expired_only=(0,),
         tier=("unknown",),

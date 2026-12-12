@@ -25,7 +25,7 @@ CONSTANTS
 
 AdminActors == Actors \ {"readonly"}
 Urls == {"u1", "u2"}
-Modes == {"rotate", "clear", "noop_meta"}
+Modes == {"rotate", "clear", "change_url_no_key", "noop_meta"}
 KeyOf(u) == IF u = "u1" THEN "k1" ELSE "k2"
 ResolvedKey(slotVal) == IF slotVal \in {"none", "tombstone"} THEN "none" ELSE slotVal
 InitVaultSlots == [r \in 0..MaxRev |-> IF r = 0 THEN "k1" ELSE "none"]
@@ -41,7 +41,7 @@ VARIABLES
     actorPhase,           \* [Actors -> {"idle", "read", "done", "denied", "conflict", "aborted"}]
     actorReadRev,         \* [Actors -> 0..MaxRev]: expected_revision captured at read
     actorTargetUrl,       \* [Actors -> Urls]: requested target endpoint URL
-    actorMode,            \* [Actors -> Modes]: rotate / clear / noop_meta
+    actorMode,            \* [Actors -> Modes]: rotate / clear / change_url_no_key / noop_meta
     readerPhase,          \* {"idle", "loaded"}: split two-step runtime reader
     readerUrl,            \* Urls: endpoint URL snapshotted by ReaderReadSettings
     readerVaultRev,       \* 0..MaxRev: vault_revision snapshotted by ReaderReadSettings
@@ -95,6 +95,8 @@ ActorRead(a, targetUrl, mode) ==
     /\ actorPhase[a] = "idle"
     /\ targetUrl \in Urls
     /\ mode \in Modes
+    /\ (mode = "noop_meta" => targetUrl = settingsUrl)
+    /\ (mode = "change_url_no_key" => targetUrl # settingsUrl)
     /\ actorReadRev' = [actorReadRev EXCEPT ![a] = settingsRev]
     /\ actorTargetUrl' = [actorTargetUrl EXCEPT ![a] = targetUrl]
     /\ actorMode' = [actorMode EXCEPT ![a] = mode]
@@ -110,6 +112,8 @@ ActorRead(a, targetUrl, mode) ==
 \*   3) Apply one of:
 \*      - rotate: bump settingsRev + settingsVaultRev, set settingsUrl, write immutable slot
 \*      - clear (clear_*_api_key=TRUE): bump settingsRev + settingsVaultRev, tombstone old & new
+\*      - change_url_no_key (endpoint origin changed without new key): bump settingsRev +
+\*        settingsVaultRev, update settingsUrl, and atomically tombstone old & new slots
 \*      - noop_meta (non-secret edit): bump settingsRev only, keep settingsUrl & settingsVaultRev
 ActorCommitAtomic(a) ==
     /\ actorPhase[a] = "read"
@@ -139,7 +143,7 @@ ActorCommitAtomic(a) ==
                          /\ vaultSlots' = [vaultSlots EXCEPT ![nextVRev] = KeyOf(u)]
                          /\ vaultMutationCount' = vaultMutationCount + 1
                          /\ committedVaultOps' = committedVaultOps + 1
-                    ELSE IF m = "clear"
+                    ELSE IF m \in {"clear", "change_url_no_key"}
                          THEN /\ settingsVaultRev' = nextVRev
                               /\ settingsUrl' = u
                               /\ activeSecretExpected' = FALSE
@@ -161,7 +165,7 @@ ActorAbortBeforeCommit(a) ==
     /\ a \in AdminActors
     /\ actorReadRev[a] = settingsRev
     /\ settingsRev < MaxRev
-    /\ actorMode[a] \in {"rotate", "clear"}
+    /\ actorMode[a] \in {"rotate", "clear", "change_url_no_key"}
     /\ actorPhase' = [actorPhase EXCEPT ![a] = "aborted"]
     /\ UNCHANGED <<settingsRev, settingsUrl, settingsVaultRev, activeSecretExpected,
                    vaultSlots, vaultMutationCount, committedVaultOps,
@@ -223,7 +227,8 @@ Spec == Init /\ [][Next]_vars
 \* ---------------------------------------------------------------------------
 
 \* INV-1: Active vault_revision is server-owned, matches settingsUrl (or resolves to "none"
-\* after clear), leaves no uncommitted future slots, and is never desynced by 409 or rollback.
+\* after clear or origin change), leaves no uncommitted future slots, and is never desynced
+\* by 409 or rollback.
 NoVaultDesyncOnCASConflict ==
     /\ settingsVaultRev <= settingsRev
     /\ IF activeSecretExpected
@@ -242,7 +247,7 @@ NoUnauthorizedVaultMutation ==
           /\ vaultSlots = InitVaultSlots
 
 \* INV-3: Neither split two-step runtime readers nor same-origin connection probes ever pair
-\* endpoint A's secret with endpoint B across concurrent rotations or clears.
+\* endpoint A's secret with endpoint B across concurrent rotations, clears, or origin changes.
 NoCrossEndpointSecretMismatch ==
     /\ (readerPhase = "loaded" =>
           ResolvedKey(vaultSlots[readerVaultRev]) \in {KeyOf(readerUrl), "none"})
