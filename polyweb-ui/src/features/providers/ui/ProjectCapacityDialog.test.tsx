@@ -108,18 +108,56 @@ describe("ProjectProvidersPage private keys", () => {
     expect(document.body.textContent).not.toContain("secret-value")
   })
 
-  it("offers OAuth only for Parallel and then sends no secret", async () => {
-    api.createVaultKey.mockResolvedValue({ ...key, provider_type: "parallel", auth_mode: "oauth" })
+  it("sets up Parallel in one dialog: the API key runs the pool and OAuth only reads the balance", async () => {
+    api.createVaultKey
+      .mockResolvedValueOnce({ ...key, id: "key-1", provider_type: "parallel", label: "Parallel key", auth_mode: "api_key" })
+      .mockResolvedValueOnce({ ...key, id: "key-oauth", provider_type: "parallel", label: "Parallel key balance", auth_mode: "oauth" })
     api.startVaultOAuth.mockResolvedValue({ user_code: "ABCD", verification_uri: "https://example.com", interval: 0.01, expires_in: 60 })
     api.pollVaultOAuth.mockResolvedValue({ status: "connected" })
     open("parallel")
     const dialog = await screen.findByRole("dialog", { name: "Add Parallel key" })
-    expect(within(dialog).queryByLabelText("API key")).toBeNull()
-    await userEvent.click(within(dialog).getByRole("button", { name: "Connect" }))
+    expect(within(dialog).queryByRole("combobox", { name: "Authentication" })).toBeNull()
+    expect(within(dialog).getByRole("checkbox", { name: "Connect your Parallel account to show the balance" })).toBeChecked()
+    await userEvent.type(within(dialog).getByLabelText("API key"), FAKE_PROVIDER_KEY)
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add key and connect" }))
+    const pool = await screen.findByRole("dialog", { name: "Add Parallel capacity" })
+    expect(api.createVaultKey).toHaveBeenNthCalledWith(1, { provider_type: "parallel", label: "Parallel key",
+      auth_mode: "api_key", secret: FAKE_PROVIDER_KEY, overcommit: true, contention_mode: "equal" })
+    expect(api.createVaultKey).toHaveBeenNthCalledWith(2, { provider_type: "parallel", label: "Parallel key balance",
+      auth_mode: "oauth", overcommit: true, contention_mode: "equal" })
+    expect(api.startVaultOAuth).toHaveBeenCalledWith("key-oauth", expect.anything())
+    expect(leakedAnywhere(FAKE_PROVIDER_KEY)).toEqual([])
+    await userEvent.click(within(pool).getByRole("button", { name: "Create pool" }))
+    await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledWith("key-1", expect.objectContaining({ project_id: "p1" })))
+    expect(api.createKeyPool).toHaveBeenCalledTimes(1)
+  })
+
+  it("adds only the Parallel API key when the balance connection is turned off", async () => {
+    api.createVaultKey.mockResolvedValue({ ...key, id: "key-1", provider_type: "parallel", auth_mode: "api_key" })
+    open("parallel")
+    const dialog = await screen.findByRole("dialog", { name: "Add Parallel key" })
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "Connect your Parallel account to show the balance" }))
+    await userEvent.type(within(dialog).getByLabelText("API key"), FAKE_PROVIDER_KEY)
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add key" }))
     expect(await screen.findByRole("dialog", { name: "Add Parallel capacity" })).toBeInTheDocument()
-    expect(api.createVaultKey).toHaveBeenCalledWith(expect.objectContaining({ provider_type: "parallel", auth_mode: "oauth" }))
-    expect(api.createVaultKey.mock.calls[0]?.[0]).not.toHaveProperty("secret")
-    expect(api.startVaultOAuth).toHaveBeenCalled()
+    expect(api.createVaultKey).toHaveBeenCalledTimes(1)
+    expect(api.startVaultOAuth).not.toHaveBeenCalled()
+  })
+
+  it("still creates the Parallel pool from the API key when the balance connection is cancelled", async () => {
+    api.createVaultKey
+      .mockResolvedValueOnce({ ...key, id: "key-1", provider_type: "parallel", auth_mode: "api_key" })
+      .mockResolvedValueOnce({ ...key, id: "key-oauth", provider_type: "parallel", auth_mode: "oauth" })
+    api.startVaultOAuth.mockReturnValue(new Promise(() => undefined))
+    open("parallel")
+    const dialog = await screen.findByRole("dialog", { name: "Add Parallel key" })
+    await userEvent.type(within(dialog).getByLabelText("API key"), FAKE_PROVIDER_KEY)
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add key and connect" }))
+    const connect = await screen.findByRole("dialog", { name: "Connect Parallel" })
+    await userEvent.click(within(connect).getByRole("button", { name: "Cancel" }))
+    const pool = await screen.findByRole("dialog", { name: "Add Parallel capacity" })
+    await userEvent.click(within(pool).getByRole("button", { name: "Create pool" }))
+    await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledWith("key-1", expect.anything()))
   })
 
   it("drops a typed key on cancel", async () => {

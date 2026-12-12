@@ -1,7 +1,6 @@
 import { useCallback, useState } from "react"
 import type { FormEvent } from "react"
-import { authModeNeedsSecret, credentialAuthModes, providerIdentity, providerTypeName, supportsKeyless, supportsOAuth } from "@/domains/providers"
-import { createVaultKey } from "@/domains/vault"
+import { credentialAuthModes, providerIdentity, providerTypeName } from "@/domains/providers"
 import type { KeyPool, VaultKey, VaultProject } from "@/domains/vault"
 import { Button } from "@/shared/ui/button"
 import { Field } from "@/shared/ui/Field"
@@ -9,6 +8,8 @@ import { FormActions } from "@/shared/ui/FormActions"
 import { Modal } from "@/shared/ui/Modal"
 import { ProviderDialogTitle } from "@/shared/ui/ProviderDialogTitle"
 import { Select } from "@/shared/ui/select"
+import { BalanceOption } from "./BalanceOption"
+import { createCapacityKeys, initialAuthMode, keyStepRules } from "./capacityKeys"
 import { KeyFormFields } from "./KeyFormFields"
 import { keySaveError } from "./keySaveError"
 import { PoolCapacityDialog } from "./PoolCapacityDialog"
@@ -29,48 +30,45 @@ export function AddCapacityDialog({ item, provider, pool, projects, project, onC
   onSaved: () => void
 }) {
   const [key, setKey] = useState(item)
-  const [oauthKey, setOAuthKey] = useState<VaultKey>()
-  const [connecting, setConnecting] = useState(false)
+  // The API key waiting for the optional balance connection to finish or be skipped.
+  const [pendingKey, setPendingKey] = useState<VaultKey>()
+  const [balanceKey, setBalanceKey] = useState<VaultKey>()
   const [label, setLabel] = useState(() => `${providerTypeName(provider ?? "")} key`)
-  const [auth, setAuth] = useState(() => credentialAuthModes(provider ?? "")[0]?.value ?? "api_key")
+  const [auth, setAuth] = useState(() => initialAuthMode(provider))
+  const [connectBalance, setConnectBalance] = useState(true)
   const [secret, setSecret] = useState("")
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [submitted, setSubmitted] = useState(false)
-  const connected = useCallback(() => {
-    setKey(oauthKey)
-    setConnecting(false)
-  }, [oauthKey])
+  // Connected or skipped, the pool always uses the API key; the OAuth key only reads the balance.
+  const continueToPool = useCallback(() => {
+    setKey(pendingKey)
+    setBalanceKey(undefined)
+  }, [pendingKey])
   if (key) return <PoolCapacityDialog item={key} pool={pool} projects={projects} project={project} onClose={onClose} onSaved={onSaved} />
   if (!provider) return null
-  if (connecting && oauthKey) return <VaultOAuthDialog keyId={oauthKey.id} onClose={() => setConnecting(false)} onConnected={connected} />
-  const oauth = supportsOAuth(provider)
-  const keyless = supportsKeyless(provider)
-  const offerKeyChoice = keyless && !oauth
-  const secretRequired = !oauth && authModeNeedsSecret(auth)
+  if (balanceKey && pendingKey) return <VaultOAuthDialog keyId={balanceKey.id} onClose={continueToPool} onConnected={continueToPool} />
+  const { balanceOAuth, offerKeyChoice, secretRequired, authMode } = keyStepRules(provider, auth)
+  const withBalance = balanceOAuth && connectBalance
   async function addKey(event: FormEvent) {
     event.preventDefault()
     setSubmitted(true)
     if (!provider || !label.trim() || (secretRequired && !secret.trim())) return
-    if (oauthKey) {
-      setConnecting(true)
-      return
-    }
     setPending(true)
     setError(null)
     try {
-      const created = await createVaultKey({ provider_type: provider, label: label.trim(),
-        auth_mode: oauth ? "oauth" : auth, ...(secretRequired ? { secret } : {}), overcommit: true, contention_mode: "equal" })
-      if (oauth) {
-        setOAuthKey(created)
-        setConnecting(true)
+      const { created, balance } = await createCapacityKeys({ provider, label: label.trim(),
+        authMode, secret: secretRequired ? secret : null }, withBalance)
+      if (balance) {
+        setPendingKey(created)
+        setBalanceKey(balance)
       } else setKey(created)
     } catch (err) {
       setError(keySaveError("add", err))
-    } finally {
-      setSecret("")
       setSubmitted(false)
       setPending(false)
+    } finally {
+      setSecret("")
     }
   }
   return <Modal isOpen onClose={onClose} title={<ProviderDialogTitle providerId={providerIdentity(provider).id} title={`Add ${providerTypeName(provider)} key`} />} maxWidth="lg">
@@ -85,9 +83,10 @@ export function AddCapacityDialog({ item, provider, pool, projects, project, onC
           </Field>
         )}
       </KeyFormFields>
+      {balanceOAuth && <BalanceOption provider={provider} checked={connectBalance} onChange={setConnectBalance} />}
       {error && <p role="alert" className="fs-field-error">{error}</p>}
       <FormActions><Button type="button" variant="outline" size="form" onClick={onClose}>Cancel</Button>
-        <Button type="submit" size="form" pending={pending}>{oauth ? "Connect" : "Add key"}</Button></FormActions>
+        <Button type="submit" size="form" pending={pending}>{withBalance ? "Add key and connect" : "Add key"}</Button></FormActions>
     </form>
   </Modal>
 }
