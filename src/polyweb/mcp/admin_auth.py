@@ -21,12 +21,12 @@ from polyweb.configuration.version import load_build_info
 from polyweb.infrastructure import auth_asgi as asgi
 from polyweb.infrastructure import client_credentials as _c
 from polyweb.mcp import admin_policy as _pol
-from polyweb.mcp.auth import MCP_ROUTES
 from polyweb.models.users import UserAccount
 from polyweb.services.admin_client import AdminApiClient
 from polyweb.services.api_client import PolywebApiClient
 
 logger = logging.getLogger(__name__)
+MCP_ROUTES = frozenset({("POST", "/mcp"), ("GET", "/mcp"), ("DELETE", "/mcp")})
 McpContext = Context[Any, Any, Any]  # Plain alias so FastMCP recognizes Context.
 JsonDict = dict[str, Any]  # Plain alias so FastMCP skips wrap_output.
 type _Verifier = Callable[[str], Awaitable[UserAccount | None]]
