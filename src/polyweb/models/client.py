@@ -62,11 +62,11 @@ class ProfileConfig(_Frozen):
 
 
 class StoredSession(_Frozen):
-    access_token: SecretStr | None = Field(default=None, repr=False)
-    refresh_token: SecretStr | None = Field(default=None, repr=False)
+    access_token: SecretStr | None = Field(default=None, min_length=1, repr=False)
+    refresh_token: SecretStr | None = Field(default=None, min_length=1, repr=False)
     access_expires_at: AwareDatetime | None = None
     refresh_expires_at: AwareDatetime | None = None
-    api_key: SecretStr | None = Field(default=None, repr=False)
+    api_key: SecretStr | None = Field(default=None, min_length=1, repr=False)
     user_email: str | None = None
     updated_at: AwareDatetime | None = None
 
