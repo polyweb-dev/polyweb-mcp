@@ -83,9 +83,9 @@ def reject_secret_flags(
             raise CliUsageError(_SECRET_FLAG_MSG)
 
 
-def _stdin_is_tty() -> bool:
+def _is_tty(stream: Any) -> bool:
     try:
-        return sys.stdin is not None and bool(sys.stdin.isatty())
+        return stream is not None and bool(stream.isatty())
     except (OSError, ValueError):
         return False
 
@@ -111,7 +111,7 @@ def read_secret_input(
         raw = _read_stdin(f"cannot read {label} from stdin")
     elif env_var is not None and env_var in os.environ:
         raw = os.environ[env_var]
-    elif allow_prompt and _stdin_is_tty():
+    elif allow_prompt and _is_tty(sys.stdin):
         try:
             raw = getpass.getpass(f"{label}: ")
         except (EOFError, *_IO_ERRS) as exc:
@@ -126,7 +126,7 @@ def read_secret_input(
 def require_confirmation(prompt: str, *, yes: bool) -> None:
     if yes:
         return
-    if not _stdin_is_tty():
+    if not _is_tty(sys.stdin):
         msg = f"{prompt} requires --yes in non-interactive mode"
         raise CliUsageError(msg, code=_E.CONFIRMATION_REQUIRED)
     print(f"{prompt} [y/N]: ", end="", file=sys.stderr, flush=True)
@@ -157,7 +157,7 @@ def parse_json_arg(raw: str, *, flag: str) -> dict[str, Any]:
 
 def resolve_output_format(explicit: str | None, *, is_tty: bool | None = None) -> OutputFormat:
     if explicit is None:
-        return "text" if (sys.stdout.isatty() if is_tty is None else is_tty) else "json"
+        return "text" if (_is_tty(sys.stdout) if is_tty is None else is_tty) else "json"
     if explicit in _FORMATS:
         return _FORMATS[explicit]
     raise CliUsageError("invalid output format")
@@ -166,8 +166,8 @@ def resolve_output_format(explicit: str | None, *, is_tty: bool | None = None) -
 def sniff_output_format(argv: Sequence[str], *, is_tty: bool | None = None) -> OutputFormat:
     pre, found = argv[: argv.index("--")] if "--" in argv else argv, None
     for i, tok in enumerate(pre):
-        if tok == "--json":
-            found = "json"
+        if tok in {"--json", "--compact"}:
+            found = tok[2:]
         elif tok == "--output" and i + 1 < len(pre) and pre[i + 1] in _FORMATS:
             found = pre[i + 1]
         elif tok.startswith("--output=") and tok[9:] in _FORMATS:
@@ -216,4 +216,5 @@ def add_common_client_flags(p: argparse.ArgumentParser, *, suppress_defaults: bo
     p.add_argument("--allow-insecure-http", action="store_true", default=dn)
     p.add_argument("--output", choices=("text", "json", "compact"), default=dn)
     p.add_argument("--json", dest="output", action="store_const", const="json", default=sup)
+    p.add_argument("--compact", dest="output", action="store_const", const="compact", default=sup)
     p.add_argument("--timeout", type=lambda s: _pos(s, float), default=dt)

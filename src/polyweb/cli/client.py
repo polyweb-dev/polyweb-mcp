@@ -66,7 +66,7 @@ def _build_parser() -> _io.SecretSafeParser:
     ph = sub.add_parser("health", help="Check Polyweb API health")
     _io.add_common_client_flags(ph, suppress_defaults=True)
     ph.add_argument("--ready", action="store_true")
-    pc = sub.add_parser("config")
+    pc = sub.add_parser("config", help="Manage client profiles and API keys")
     _io.add_common_client_flags(pc, suppress_defaults=True)
     csub = pc.add_subparsers(dest="config_command", required=True)
     for name in ("set", "set-api-key", "clear-api-key", "show", "profiles", "use"):
@@ -87,12 +87,19 @@ def _emit(fmt: _Fmt, data: Any, render_text: Callable[[], None]) -> int:
     return _io.ExitCode.OK
 
 
-def _target_profile_name(ns: _Ns, store: _Store) -> str:
-    env_p = (os.environ.get(creds.ENV_PROFILE) or "").strip()
-    name = str(ns.profile) if ns.profile is not None else (env_p or store.active_profile_name())
+def _valid_profile(name: str) -> str:
     if not _PROFILE_RE.match(name):
         raise _io.CliUsageError("invalid profile name")
     return name
+
+
+def _checked_profile(ns: _Ns) -> str | None:
+    return None if ns.profile is None else _valid_profile(str(ns.profile))
+
+
+def _target_profile_name(ns: _Ns, store: _Store) -> str:
+    env_p = (os.environ.get(creds.ENV_PROFILE) or "").strip()
+    return _checked_profile(ns) or _valid_profile(env_p or store.active_profile_name())
 
 
 def _validate_api_key(raw: str) -> SecretStr:
@@ -134,13 +141,17 @@ def _print_fetch(resp: mc.FetchResponse) -> None:
     print("\n".join(f"{k}: {v}" for k, v in (*rows, *extra) if v) + f"\n\n{d.content}")
 
 
-async def _cmd_api(ns: _Ns, store: _Store, fmt: _Fmt, transport: _Tx) -> int:
-    t = store.resolve_target(
-        profile_name=ns.profile,
+def _resolve_target(ns: _Ns, store: _Store) -> creds.ResolvedClientTarget:
+    return store.resolve_target(
+        profile_name=_checked_profile(ns),
         api_url=ns.api_url,
         allow_insecure_http=ns.allow_insecure_http,
         project_id=getattr(ns, "project", None),
     )
+
+
+async def _cmd_api(ns: _Ns, store: _Store, fmt: _Fmt, transport: _Tx) -> int:
+    t = _resolve_target(ns, store)
     if t.api_url is None:
         raise _io.CliUsageError("no API URL configured; pass --api-url or run 'polyweb config set'")
     rel_dl = getattr(ns, "deadline_ms", None)
@@ -189,9 +200,7 @@ def _cmd_config_key(ns: _Ns, store: _Store, fmt: _Fmt) -> int:
 
 
 def _cmd_config_show(ns: _Ns, store: _Store, fmt: _Fmt) -> int:
-    t = store.resolve_target(
-        profile_name=ns.profile, api_url=ns.api_url, allow_insecure_http=ns.allow_insecure_http
-    )
+    t = _resolve_target(ns, store)
     s, act = store.load_session(t.profile_name), t.profile_name == store.active_profile_name()
     has_key = bool(t.env_api_key or (s and s.api_key))
     has_sess = bool(t.env_admin_token or (s and (s.access_token or s.refresh_token)))
@@ -230,9 +239,9 @@ def _cmd_config(ns: _Ns, store: _Store, fmt: _Fmt) -> int:
         text = "\n".join(lines) if lines else "no profiles configured"
         return _emit(fmt, {"active_profile": act, "profiles": profs}, lambda: print(text))
     if store.get_profile(ns.target_profile) is None:
-        detail = f"profile {ns.target_profile!r} does not exist"
-        err = mclient.ClientErrorPayload(code=mclient.ClientErrorCode.NOT_FOUND, detail=detail)
-        raise PolywebClientError(err)
+        raise _io.CliUsageError(
+            f"profile {ns.target_profile!r} does not exist", code=mclient.ClientErrorCode.NOT_FOUND
+        )
     store.set_active_profile(ns.target_profile)
     act = store.active_profile_name()
     return _emit(fmt, {"active_profile": act}, lambda: print(f"active profile: {act}"))

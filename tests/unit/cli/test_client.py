@@ -213,6 +213,9 @@ async def test_config_and_execution_cli_flows(tmp_path, monkeypatch, capsys):
     assert rb["routing"]["allow_fallback"] is False
     rc, out, _ = await go("--output text search python --json", tx)
     assert rc == 0 and json.loads(out)["provider"] == "exa"
+    rc, out, _ = await go("search python --compact", tx)
+    assert rc == 0 and "\n" not in out.strip() and json.loads(out)["provider"] == "exa"
+    assert (await go("search python --profile ''", tx))[0] == 2
     f_cmd = (
         "fetch https://example.com/p --max-chars 500 --pdf-pages 2 --json-extract "
         "--enhanced --zero-data-retention --cache-mode cached --raw"
