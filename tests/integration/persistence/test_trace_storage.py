@@ -13,9 +13,11 @@ from typing import Any
 from uuid import UUID
 
 import pytest_asyncio
+from sqlalchemy import text
 
 from polyweb.models.observability import (
     ActorType,
+    TraceAttribute,
     TraceEventDetail,
     TraceFetchOutput,
     TraceOperation,
@@ -510,3 +512,53 @@ async def test_limit_applies_after_the_owner_predicate(
 
     assert len(await repository.list_trace_summaries(user_id=OWNER_A, limit=2)) == 2
     assert len(await repository.list_trace_summaries(user_id=OWNER_B, limit=5000)) == 3
+
+
+async def test_trace_summary_and_detail_project_cache_scalars_safely(
+    repository: SQLiteRepository,
+) -> None:
+    base, n5, m64 = datetime(2026, 9, 29, 12, 0, tzinfo=UTC), (None,) * 5, (1 << 63) - 1
+    ta = TraceAttribute
+    keys = (
+        ta.CACHE_HIT_TIER,
+        ta.CACHE_CACHED_AT,
+        ta.CACHE_AGE_SECONDS,
+        ta.CACHE_CATEGORY,
+        ta.CACHE_SAVINGS_USD,
+    )
+    ok1 = ("exact", base, 0, "semi_static", "0.0025")
+    ok8 = ("exact", None, m64, "evergreen", None)
+    esc = r'{"\u0070olyweb.cache.hit_tier":"exact","\u0070olyweb.cache.savings_usd":"0"}'
+    rows: list[tuple[str, tuple[object, ...] | str, tuple[object, ...]]] = [
+        ("1", ("exact", "2026-09-29T14:00:00+02:00", 0, "semi_static", "0.0025"), ok1),
+        ("2", "{}", n5),
+        ("3", (123, "2026-09-29T12:00:00", True, ["evergreen"], 0.05), n5),
+        ("4", ("   ", "not-a-date", -5, "", " "), n5),
+        ("5", '{"polyweb.cache.hit_tier":', n5),
+        ("6", '["polyweb.cache.hit_tier"]', n5),
+        ("7", ("bogus", "9999-12-31T23:59:59-05:00", 1 << 63, "bogus_cat", "NaN"), n5),
+        ("8", ("exact", "0001-01-01T00:00:00+05:00", m64, "evergreen", "-1"), ok8),
+        ("9", ("miss", None, 1 << 64, None, "1e309"), ("miss", None, None, None, None)),
+        ("a", ("bypass", None, None, None, "Infinity"), ("bypass", None, None, None, None)),
+        ("b", '{"polyweb.cache.hit_tier":"exact","polyweb.cache.similarity":NaN}', n5),
+        ("c", esc, ("exact", None, None, None, "0")),
+        ("d", "", n5),
+    ]
+    upd = text("UPDATE trace_spans SET attributes_json = :r WHERE trace_id = :t")
+    for idx, (ch, data, _) in enumerate(rows):
+        tid = ch * 32
+        attrs = {} if isinstance(data, str) else dict(zip(keys, data, strict=True))
+        span = _synthetic_root(tid, datetime.fromtimestamp(base.timestamp() + idx, tz=UTC), OWNER_A)
+        write_trace_spans(repository.database_path, [span.model_copy(update={"attributes": attrs})])
+        if isinstance(data, str):
+            async with repository.session() as session:
+                await session.execute(upd, {"r": data, "t": tid})
+                await session.commit()
+
+    by_id = {s.trace_id: s for s in await repository.list_trace_summaries(user_id=OWNER_A)}
+    for ch, _, expected in rows:
+        detail = await repository.get_trace(ch * 32, user_id=OWNER_A)
+        assert detail is not None
+        for v in (by_id[ch * 32], detail):
+            assert (v.cache_hit_tier, v.cached_at, v.cache_age_seconds) == expected[:3]
+            assert (v.cache_category, v.cache_savings_usd) == expected[3:]

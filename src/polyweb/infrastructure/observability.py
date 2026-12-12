@@ -36,7 +36,7 @@ import time
 from collections import deque
 from collections.abc import Generator, Mapping
 from contextlib import AbstractContextManager, contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
@@ -488,7 +488,38 @@ _CURRENT_RUNTIME: ContextVar[ObservabilityRuntime] = ContextVar(
     "polyweb_observability_runtime", default=NO_OP_OBSERVABILITY
 )
 _ROOT_SPAN: ContextVar[SpanHandle | None] = ContextVar("polyweb_root_span", default=None)
-_EXCEPTION_RECORDED: ContextVar[bool] = ContextVar("polyweb_exception_recorded", default=False)
+
+
+class _ExceptionCell:
+    """Per-request tracker so each exception instance is recorded once across child tasks."""
+
+    __slots__ = ("_recorded",)
+
+    def __init__(self) -> None:
+        self._recorded: deque[BaseException] = deque(maxlen=32)
+
+    def claim(self, error: BaseException) -> bool:
+        """Return ``True`` the first time ``error`` is seen in this scope."""
+
+        if any(seen is error for seen in self._recorded):
+            return False
+        self._recorded.append(error)
+        return True
+
+
+_EXCEPTION_RECORDED: ContextVar[_ExceptionCell | None] = ContextVar(
+    "polyweb_exception_recorded", default=None
+)
+
+
+def _ensure_exception_cell() -> tuple[_ExceptionCell, Token[_ExceptionCell | None] | None]:
+    """Return the active request's exception cell, allocating a span-local one if unbound."""
+
+    cell = _EXCEPTION_RECORDED.get()
+    if cell is not None:
+        return cell, None
+    fresh = _ExceptionCell()
+    return fresh, _EXCEPTION_RECORDED.set(fresh)
 
 
 class _AttributionCell:
@@ -709,6 +740,7 @@ class OtelObservability:
         ) as span:
             handle: SpanHandle = _OtelSpan(span)
             token = _ROOT_SPAN.set(handle) if kind is SpanKindName.SERVER else None
+            cell, exc_token = _ensure_exception_cell()
             started_ns = time.perf_counter_ns()
             try:
                 yield handle
@@ -717,13 +749,12 @@ class OtelObservability:
                 raise
             except BaseException as error:
                 # The innermost span records the standard ``exception`` event;
-                # the spans the failure propagates through are marked ERROR with
-                # ``error.type`` but do not duplicate the event.
-                if _EXCEPTION_RECORDED.get():
-                    handle.mark_error(error)
-                else:
+                # outer spans the same failure propagates through are marked
+                # ERROR with ``error.type`` without duplicating the event.
+                if cell.claim(error):
                     handle.record_exception(error)
-                    _EXCEPTION_RECORDED.set(True)
+                else:
+                    handle.mark_error(error)
                 raise
             finally:
                 # Set directly on the SDK span: the facade strips internal keys
@@ -731,6 +762,8 @@ class OtelObservability:
                 span.set_attribute(
                     TraceAttribute.MONOTONIC_DURATION_NS, time.perf_counter_ns() - started_ns
                 )
+                if exc_token is not None:
+                    _EXCEPTION_RECORDED.reset(exc_token)
                 if token is not None:
                     _ROOT_SPAN.reset(token)
 
@@ -794,7 +827,7 @@ def use_observability(runtime: ObservabilityRuntime) -> Generator[None, None, No
     """Bind ``runtime`` for the duration of the current request."""
 
     runtime_token = _CURRENT_RUNTIME.set(runtime)
-    exception_token = _EXCEPTION_RECORDED.set(False)
+    exception_token = _EXCEPTION_RECORDED.set(_ExceptionCell())
     attribution_token = _ATTRIBUTION_CELL.set(_AttributionCell())
     try:
         yield

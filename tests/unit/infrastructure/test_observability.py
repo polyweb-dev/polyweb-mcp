@@ -592,3 +592,61 @@ def test_redact_handles_subclasses_mappings_and_custom_objects() -> None:
     assert _redact(_TupleSub((1, None, _Leaf()))) == [1, "custom-leaf"]
     assert _redact(_TupleSub((1, None)), json_mode=True) == [1, None]
     assert _redact(_Leaf()) == "custom-leaf"
+
+
+async def test_exception_cell_shares_across_child_tasks_and_isolates_siblings() -> None:
+    runtime, exporter = _memory_runtime()
+    gate = asyncio.Event()
+
+    async def _fail(label: str, wait_gate: bool) -> None:
+        with use_observability(runtime), runtime.span(f"root-{label}", kind=SpanKindName.SERVER):
+
+            async def _child() -> None:
+                with runtime.span(f"child-{label}"):
+                    if wait_gate:
+                        await gate.wait()
+                    raise RuntimeError(label)
+
+            task = asyncio.create_task(_child())
+            if not wait_gate:
+                await asyncio.sleep(0)
+                gate.set()
+            await task
+
+    res = await asyncio.gather(_fail("a", True), _fail("b", False), return_exceptions=True)
+    assert all(isinstance(item, RuntimeError) for item in res)
+
+    for label in ("u1", "u2"):
+
+        async def _unbound(tag: str = label) -> None:
+            with runtime.span(f"child-{tag}"):
+                raise RuntimeError(tag)
+
+        with pytest.raises(RuntimeError), runtime.span(f"root-{label}"):
+            await asyncio.create_task(_unbound())
+
+    with use_observability(runtime), runtime.span("root-fan", kind=SpanKindName.SERVER):
+
+        async def _fan(name: str, exc: Exception) -> None:
+            with runtime.span(name):
+                raise exc
+
+        fan = [
+            asyncio.create_task(_fan("fan-a", RuntimeError("fa"))),
+            asyncio.create_task(_fan("fan-b", ValueError("fb"))),
+        ]
+        res_f = await asyncio.gather(*fan, return_exceptions=True)
+        assert [type(r) for r in res_f] == [RuntimeError, ValueError]
+
+    with pytest.raises(ValueError), use_observability(runtime), runtime.span("root-seq"):
+        with pytest.raises(RuntimeError), runtime.span("seq-a"):
+            raise RuntimeError("leg-1")
+        with runtime.span("seq-b"):
+            raise ValueError("leg-2")
+
+    spans = {span.name: span for span in exporter.get_finished_spans()}
+    for name in ("child-a", "child-b", "child-u1", "child-u2", "fan-a", "fan-b", "seq-a", "seq-b"):
+        assert spans[name].status.status_code is StatusCode.ERROR
+        assert [e.name for e in (spans[name].events or ())] == ["exception"]
+    for name in ("root-a", "root-b", "root-u1", "root-u2", "root-seq"):
+        assert spans[name].status.status_code is StatusCode.ERROR and not spans[name].events
