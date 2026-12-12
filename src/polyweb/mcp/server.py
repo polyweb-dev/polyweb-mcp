@@ -187,8 +187,6 @@ async def _start_injected_limits(state: _ServerState, routes: Sequence[ProviderA
             )
     elif state["execution"] is not None:
         state["execution"].set_limits(state["limits"])
-    if state["execution"] is not None:
-        state["execution"].start()
 
 
 def _take_limit_cells(
@@ -358,7 +356,6 @@ async def _open_generation(
             client=client,
             limits=state["limits"],
         )
-        state["execution"].start()
     # The trace runtime belongs to this generation, so it is built only after
     # the repository that owns the trace table is open and migrated.
     state["observability"] = build_observability(
@@ -607,6 +604,8 @@ async def _tool_body(
                     deadline_ms=deadline_ms,
                 )
             else:
+                if state["limits"] is not None:
+                    cast(ExecutionService, execution).start()
                 response = await _local_call(
                     cast(ExecutionService, execution),
                     request,
@@ -666,12 +665,8 @@ def _register_tools(
             )
         except ExecutionScopeError as error:
             raise _execution_tool_error(error) from error
-        return (
-            execution_attribution(boundary.context),
-            boundary.trace_policy,
-            boundary.context,
-            boundary.cache_policy,
-        )
+        pc = boundary.context
+        return execution_attribution(pc), boundary.trace_policy, pc, boundary.cache_policy
 
     @server.tool()
     async def search(

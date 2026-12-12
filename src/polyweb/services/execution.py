@@ -40,7 +40,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, TypeGuard, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy.exc import OperationalError
@@ -148,6 +148,7 @@ from polyweb.persistence.limit_repository import (
 )
 from polyweb.persistence.pools import (
     PoolAllocationRepository,
+    StoredPool,
     UpstreamPoolRepository,
 )
 from polyweb.persistence.projects import ProjectRepository
@@ -210,7 +211,7 @@ from polyweb.services.execution_legs import (
     _filter_pinned_binding,
     _filter_required_providers,
     _handled_outcome,
-    _is_active_pool,
+    _is_blocked,
     _Leg,
     _LegChain,
     _material_from_fast_leg,
@@ -1785,13 +1786,13 @@ class ExecutionService:
     ) -> SearchResponse | FetchResponse:
         """Run one dispatched attempt chain over the project's bindings."""
 
-        resolved = plan or await self.plan_execution(request, operation, context)
-        policy, context = resolved.policy, resolved.context
-        project_cap, candidates = resolved.project_max_concurrency, resolved.candidates
+        pl = plan or await self.plan_execution(request, operation, context)
+        policy, context = pl.policy, pl.context
+        cap, candidates = pl.project_max_concurrency, pl.candidates
         if not candidates:
             raise _missing_plan_error(request, is_fanout=False)
         hop_limit = self._hop_limit(request, policy, len(candidates))
-        chain = _LegChain(self, candidates, request, operation, context, project_cap)
+        chain = _LegChain(self, candidates, request, operation, context, cap, pl.verified_blocked)
         try:
             observable = current_observability()
             with observable.span(TraceSpanName.ROUTE, attributes=_request_attributes(request)):
@@ -2164,7 +2165,7 @@ class ExecutionService:
                     continue
                 if pinned is not None and leg.binding.id != pinned:
                     continue
-                if await self._candidate_blocked(leg, item.health):
+                if await _is_blocked(resolved.verified_blocked, self, leg, item.health):
                     continue
                 candidates.append(leg)
         except BaseException:
@@ -2970,6 +2971,14 @@ def _usable_selected(
     if providers is not None and usable.provider_type not in providers:
         return False
     return adapter_factory(usable.provider_type) is not None
+
+
+def _is_active_pool(pool: StoredPool | None) -> TypeGuard[StoredPool]:
+    if pool is None or pool.status is not PoolStatus.ACTIVE:
+        return False
+    if not pool.constraints_valid:
+        raise ExecutionError("the upstream pool declares unreadable constraints")
+    return True
 
 
 __all__ = [
