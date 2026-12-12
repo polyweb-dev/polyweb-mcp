@@ -21,6 +21,7 @@ type _CacheModel = cm.ExactCacheEntry | cm.DocumentCacheEntry
 _LOGGER = logging.getLogger(__name__)
 _ZLIB_MAGIC: Final[bytes] = b"PWZ1"
 MAX_DECOMPRESSED_PAYLOAD_BYTES: Final[int] = 16 * 1024 * 1024
+_MAX_SQLITE_INT: Final[int] = (1 << 63) - 1
 _FTS_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"[^\W_]+", re.UNICODE)
 _TS_COLS: Final[tuple[str, ...]] = ("created_at", "expires_at", "last_accessed_at")
 
@@ -54,6 +55,13 @@ _NEXT_VERSION_SQL: Final[str] = (
     "SELECT MAX(0, COALESCE((SELECT CAST(value AS INTEGER) FROM cache_meta WHERE key = "
     "'entry_version_seq'), 0), COALESCE((SELECT MAX(entry_version) FROM exact_search_cache), 0))"
 )
+_HIT_BUMP_SET_SQL: Final[str] = (
+    f"hit_count = CASE WHEN typeof(hit_count) != 'integer' OR hit_count < 0 THEN :delta "
+    f"WHEN hit_count >= {_MAX_SQLITE_INT} - :delta THEN {_MAX_SQLITE_INT} "
+    "ELSE hit_count + :delta END, "
+    "last_accessed_at = CASE WHEN typeof(last_accessed_at) != 'integer' "
+    "OR last_accessed_at < :ts THEN :ts ELSE last_accessed_at END"
+)
 
 
 def compress_payload(payload_json: str) -> bytes:
@@ -75,18 +83,40 @@ def decompress_payload(blob: bytes, *, max_bytes: int = MAX_DECOMPRESSED_PAYLOAD
     return blob.decode("utf-8")
 
 
-def _epoch_seconds(value: datetime) -> int:
+def _epoch_seconds(value: object) -> int:
+    if not isinstance(value, datetime):
+        raise TypeError("timestamp must be a timezone-aware datetime")
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("timestamp must be timezone-aware")
     return int(value.astimezone(UTC).timestamp())
 
 
-def _positive_int(value: int, name: str) -> int:
+def _positive_int(value: object, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"{name} must be an integer")
     if value < 1:
         raise ValueError(f"{name} must be >= 1")
+    if value > _MAX_SQLITE_INT:
+        raise ValueError(f"{name} must be <= {_MAX_SQLITE_INT}")
     return value
+
+
+def _touch_row(key: object, value: object) -> dict[str, int | str]:
+    if not isinstance(key, str):
+        raise TypeError("cache_key must be a non-empty string")
+    if not key.strip():
+        raise ValueError("cache_key must be a non-empty string")
+    if not isinstance(value, tuple) or len(value) != 2:
+        raise TypeError("touch value must be a (count, touched_at) 2-tuple")
+    return {"delta": _positive_int(value[0], "count"), "ts": _epoch_seconds(value[1]), "key": key}
+
+
+def _prepare_touch_rows(
+    touches: Mapping[str, tuple[int, datetime]],
+) -> list[dict[str, int | str]]:
+    if not isinstance(touches, Mapping):
+        raise TypeError("touches must be a mapping of cache_key -> (count, touched_at)")
+    return [_touch_row(key, value) for key, value in touches.items()]
 
 
 def _bool_flag(value: bool, name: str) -> int:
@@ -181,10 +211,11 @@ class SQLiteCacheStore:
         if entry is None or not bump or entry.expires_at <= now:
             return entry
         hit_sql = (
-            f"UPDATE {table} SET hit_count=hit_count+1, last_accessed_at=MAX(last_accessed_at, ?) "
-            "WHERE cache_key=? AND scope=? AND expires_at>? RETURNING hit_count, last_accessed_at"
+            f"UPDATE {table} SET {_HIT_BUMP_SET_SQL} "
+            "WHERE cache_key=:key AND scope=:scope AND expires_at>:ts "
+            "RETURNING hit_count, last_accessed_at"
         )
-        hit_args = (now_epoch, entry.cache_key, entry.scope, now_epoch)
+        hit_args = {"delta": 1, "ts": now_epoch, "key": entry.cache_key, "scope": entry.scope}
         row = await self.executor.write_tx(lambda c: c.execute(hit_sql, hit_args).fetchone())
         if row is None:
             return entry
@@ -330,6 +361,27 @@ class SQLiteCacheStore:
     async def put_document(self, entry: cm.DocumentCacheEntry, *, replace: bool = False) -> bool:
         sql, params = _PUT_DOCUMENT_SQL, _put_params(entry, replace=replace)
         return await self.executor.write_tx(lambda c: c.execute(sql, params).rowcount > 0)
+
+    async def _touch_batch(self, table: str, touches: Mapping[str, tuple[int, datetime]]) -> int:
+        rows = _prepare_touch_rows(touches)
+        if not rows:
+            return 0
+        sql = f"UPDATE {table} SET {_HIT_BUMP_SET_SQL} WHERE cache_key = :key AND expires_at > :ts"
+        return await self.executor.write_tx(lambda conn: int(conn.executemany(sql, rows).rowcount))
+
+    async def touch_exact_batch(self, touches: Mapping[str, tuple[int, datetime]]) -> int:
+        """Coalesce L1 exact-search hit touches in one SQLite write transaction.
+
+        Uses hit-time validity (``expires_at > touched_at`` UTC; coalesced max(ts) fails closed).
+        """
+        return await self._touch_batch("exact_search_cache", touches)
+
+    async def touch_document_batch(self, touches: Mapping[str, tuple[int, datetime]]) -> int:
+        """Coalesce L3 document-fetch hit touches in one SQLite write transaction.
+
+        Uses hit-time validity (``expires_at > touched_at`` UTC; coalesced max(ts) fails closed).
+        """
+        return await self._touch_batch("document_fetch_cache", touches)
 
     async def delete_document_by_key(self, cache_key: str, *, include_pinned: bool = True) -> bool:
         sql = "DELETE FROM document_fetch_cache WHERE cache_key = ? AND (? = 1 OR pinned = 0)"
