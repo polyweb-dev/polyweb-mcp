@@ -110,6 +110,8 @@ def test_contracts_pure_helpers_and_entry_satisfaction() -> None:
     err, en0 = cme("search", " cache_miss "), ex(cached_limit=10, **_ts(0))
     sh = slh(en0, _sresp(), 0.93, 4.2)
     assert (err.operation, err.reason, err.cache_mode) == ("search", "cache_miss", _M.CACHED)
+    assert (err.category, err.tier) == ("cache_only_miss", _HT.MISS)
+    assert cme("fetch", "compliance:zdr").tier is _HT.BYPASS
     assert "cache_miss" in str(err) and sh.similarity == 0.93 and sh.tier is _HT.SEMANTIC
     assert slh(en0, _sresp(), 0.8, tier=_HT.HYBRID).tier is _HT.HYBRID
     ns = dict.fromkeys(("lookup_semantic", "schedule_index", "schedule_invalidate", "aclose"), str)
@@ -147,6 +149,8 @@ def test_contracts_pure_helpers_and_entry_satisfaction() -> None:
     for fn, args, exc in (*b1, *b2, *b3):
         with pytest.raises(exc):
             fn(*args)
+    with pytest.raises(ValueError, match="tier"):
+        cme("search", "cache_miss", tier=_HT.EXACT)
 
 
 async def test_builders_and_emit_telemetry() -> None:

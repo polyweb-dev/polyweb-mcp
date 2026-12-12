@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from typing import cast
+from uuid import UUID
 
 import httpx
 import pytest
@@ -19,6 +21,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import SecretStr
 
+from polyweb.configuration.config import Settings
 from polyweb.infrastructure.observability import OtelObservability, use_observability
 from polyweb.mcp.server import create_server, shutdown_injected_observability
 from polyweb.mcp.tool_errors import McpToolError, tool_error
@@ -178,10 +181,11 @@ async def test_rest_and_mcp_cache_modes_504_and_shutdown(
         com, rq = "cache_only_miss", ct.SearchRequest(query="x", cache_mode=cm.CacheMode.CACHED)
         h1 = {"code": com, "operation": "search", "bypass_reason": "cache_miss"}
         h2 = {"code": com, "operation": "fetch", "bypass_reason": "compliance:zdr"}
-        for pl, code, retry, want in (
-            (h1, com, False, "Cache-only search miss (cached: cache_miss)"),
-            (h2, com, False, "Cache-only fetch miss (cached: compliance:zdr)"),
-            ({"detail": "gw"}, "authority_unavailable", True, "temporarily unavailable"),
+        for pl, code, retry, want, tier in (
+            (h1, com, False, "Cache-only search miss (cached: cache_miss)", "miss"),
+            (h2, com, False, "Cache-only fetch miss (cached: compliance:zdr)", "bypass"),
+            ({"code": com}, com, False, "Cache-only miss (cached)", "miss"),
+            ({"detail": "gw"}, "authority_unavailable", True, "temporarily unavailable", None),
         ):
             tr = httpx.MockTransport(lambda _r, b=pl: httpx.Response(504, json=b))
             async with httpx.AsyncClient(transport=tr, base_url="http://a") as cl:
@@ -189,6 +193,80 @@ async def test_rest_and_mcp_cache_modes_504_and_shutdown(
                 with pytest.raises(ExecutionForwardError) as e:
                     await fwd.search(rq, credential=SecretStr("pw_k"))
             assert isinstance(m := tool_error(e.value), McpToolError) and want in m.failure.detail
-            assert (m.failure.code, m.failure.retryable) == (code, retry)
+            assert (m.failure.code, m.failure.retryable, e.value.cache_hit_tier) == (
+                code,
+                retry,
+                tier,
+            )
+    finally:
+        await repo.close()
+
+
+async def test_cache_only_miss_traces_and_mcp_forward_log_level(
+    tmp_path: Path, auth_secret: str, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    repo = await SQLiteRepository.open(tmp_path / "trace-504.db")
+    adp, err = _priced(), om.TraceError(type="cache_only_miss", message="cache_only_miss")
+    try:
+        await ex.allow_full_trace_capture(repo)
+        app = create_app([adp], repository=repo)
+        async with app.router.lifespan_context(app):
+            svc, tok, pid = await ex.bound_mcp_credentials(repo, [adp], "tr504", monkeypatch)
+            uid, tr = UUID(pid), httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=tr, base_url="http://t") as c:
+                post = partial(c.post, headers=ah.auth_headers(tok))
+                rs_b = {"project_id": pid, "query": "cold-q", "cache_mode": "cached"}
+                rf_b = {"project_id": pid, "url": "https://a.test/zdr", "cache_mode": "cached"}
+                r_s, r_f = (
+                    await post("/search", json=rs_b),
+                    await post("/fetch", json={**rf_b, "zero_data_retention": True}),
+                )
+                assert r_s.status_code == 504 and r_f.status_code == 504
+                ts = await repo.get_project_trace(r_s.headers["x-trace-id"], project_id=uid)
+                tf = await repo.get_project_trace(r_f.headers["x-trace-id"], project_id=uid)
+                assert ts and (ts.outcome, ts.error, ts.input, ts.cache_hit_tier) == (
+                    om.TraceOutcome.ERROR,
+                    err,
+                    "cold-q",
+                    "miss",
+                )
+                assert tf and (tf.outcome, tf.error, tf.input, tf.cache_hit_tier) == (
+                    om.TraceOutcome.ERROR,
+                    err,
+                    "https://a.test/zdr",
+                    "bypass",
+                )
+                cfg = Settings(execution_authority_url="http://t")
+                monkeypatch.setattr("polyweb.mcp.server.get_settings", lambda: cfg)
+                fwd = ExecutionForwarder("http://t", client=c)
+                monkeypatch.setattr("polyweb.mcp.server._execution_forwarder", lambda *_: fwd)
+                fsrv = create_server([adp], repository=repo, auth_service=svc, stdio_token=tok)
+                ms_b = {**rs_b, "query": "mcp-cold"}
+                mf_b = {**rf_b, "url": "https://a.test/mzdr", "zero_data_retention": True}
+                async with fsrv._mcp_server.lifespan(fsrv._mcp_server):
+                    with caplog.at_level(logging.DEBUG, logger="polyweb.mcp.server"):
+                        for op, payload in (("search", ms_b), ("fetch", mf_b)):
+                            with pytest.raises(ToolError):
+                                await _tool(fsrv, op, payload)
+                await shutdown_injected_observability(fsrv)
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert "category=cache_only_miss" in caplog.text
+        sums = await repo.list_project_trace_summaries(project_id=uid, limit=10)
+        by_op = {
+            s.operation: await repo.get_project_trace(s.trace_id, project_id=uid) for s in sums[:2]
+        }
+        for op, cname, inp, tier in (
+            (om.TraceOperation.SEARCH, "POST /search", "mcp-cold", "miss"),
+            (om.TraceOperation.FETCH, "POST /fetch", "https://a.test/mzdr", "bypass"),
+        ):
+            td = by_op[op]
+            assert td and (td.outcome, td.error, td.input, td.cache_hit_tier) == (
+                om.TraceOutcome.ERROR,
+                err,
+                inp,
+                tier,
+            )
+            child = next(sp for sp in td.spans if sp.name == cname)
+            assert child.outcome is om.TraceOutcome.ERROR and child.error == err
     finally:
         await repo.close()

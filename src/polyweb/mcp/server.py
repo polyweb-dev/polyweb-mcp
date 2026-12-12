@@ -57,6 +57,7 @@ from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.runtime_gc import freeze_startup_gc
 from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.infrastructure.trace_payloads import (
+    _annotate_cache_miss_root,
     _annotate_root,
     _annotate_root_error,
     _request_attributes,
@@ -255,6 +256,27 @@ def _mcp_root_attributes(request: SearchRequest | FetchRequest) -> dict[str, obj
     return attributes
 
 
+def _annotate_tool_error(
+    observability: ObservabilityRuntime,
+    request: SearchRequest | FetchRequest | None,
+    error: BaseException,
+) -> None:
+    """Annotate the MCP root span on failure (adding input and cache tier on cache-only misses)."""
+
+    if request is not None:
+        if isinstance(error, CacheOnlyMissError):
+            _annotate_cache_miss_root(
+                observability, request, error, cache_hit_tier=error.tier.value
+            )
+            return
+        if isinstance(error, ExecutionForwardError) and error.category == "cache_only_miss":
+            _annotate_cache_miss_root(
+                observability, request, error, cache_hit_tier=error.cache_hit_tier or "miss"
+            )
+            return
+    _annotate_root_error(observability, error)
+
+
 @asynccontextmanager
 async def _tool_root(
     observability: ObservabilityRuntime,
@@ -263,6 +285,7 @@ async def _tool_root(
     *,
     attribution: ExecutionAttribution,
     trace_policy: ProjectTracePolicy,
+    request: SearchRequest | FetchRequest | None = None,
 ) -> AsyncGenerator[None, None]:
     """Open one SERVER root around a tool body.
 
@@ -283,7 +306,7 @@ async def _tool_root(
                 try:
                     yield
                 except BaseException as error:
-                    _annotate_root_error(observability, error)
+                    _annotate_tool_error(observability, request, error)
                     raise
         finally:
             await flush_traces(observability)
@@ -558,6 +581,17 @@ async def _local_call(
     )
 
 
+def _log_forward_failure(error: ExecutionForwardError) -> None:
+    """Log unexpected forward failures at WARNING; expected cache-only misses at DEBUG."""
+
+    log = logger.debug if error.category == "cache_only_miss" else logger.warning
+    log(
+        "MCP execution forward failed: category=%s cause=%s",
+        error.category,
+        type(error.__cause__).__name__ if error.__cause__ else None,
+    )
+
+
 async def _tool_body(
     state: _ServerState,
     request: SearchRequest | FetchRequest,
@@ -599,6 +633,7 @@ async def _tool_body(
             _mcp_root_attributes(request),
             attribution=attribution,
             trace_policy=trace_policy,
+            request=request,
         ):
             if forwarder is not None:
                 response = await _forward_call(
@@ -624,11 +659,7 @@ async def _tool_body(
                 )
             _annotate_root(observability, request, response)
     except ExecutionForwardError as error:
-        logger.warning(
-            "MCP execution forward failed: category=%s cause=%s",
-            error.category,
-            type(error.__cause__).__name__ if error.__cause__ else None,
-        )
+        _log_forward_failure(error)
         raise tool_error(error) from error
     except (ExecutionError, LimitDeniedError, ProviderOperationError, CacheOnlyMissError) as error:
         raise tool_error(error) from error

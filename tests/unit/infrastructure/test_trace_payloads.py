@@ -13,7 +13,9 @@ from typing import Any
 
 import pytest
 
+from polyweb.infrastructure.observability import NO_OP_OBSERVABILITY
 from polyweb.infrastructure.trace_payloads import (
+    _annotate_cache_miss_root,
     _annotate_root,
     _annotate_root_error,
     _operation_name,
@@ -168,6 +170,18 @@ def test_annotate_root_error_marks_type_and_message() -> None:
     assert attributes[TraceAttribute.ERROR_TYPE] == "RuntimeError"
     assert "error.message" not in attributes
     assert "provider exploded" not in str(attributes)
+
+    s_req, _ = _search_pair()
+    f_req, _ = _fetch_pair()
+    miss_err = type("MissErr", (Exception,), {"category": "cache_only_miss"})("miss")
+    _annotate_cache_miss_root(runtime, s_req, miss_err, cache_hit_tier="miss")
+    _annotate_cache_miss_root(runtime, f_req, miss_err, cache_hit_tier="bypass")
+    _annotate_cache_miss_root(NO_OP_OBSERVABILITY, s_req, miss_err, cache_hit_tier="miss")
+    assert runtime.annotations[-2][TraceAttribute.ERROR_TYPE] == "cache_only_miss"
+    assert runtime.annotations[-2][TraceAttribute.CACHE_HIT_TIER] == "miss"
+    assert runtime.annotations[-2][TraceAttribute.REQUEST_QUERY] == "consensus"
+    assert runtime.annotations[-1][TraceAttribute.CACHE_HIT_TIER] == "bypass"
+    assert runtime.annotations[-1][TraceAttribute.REQUEST_URL] == "https://example.com/page"
 
 
 def test_output_projection_keeps_provider_contracts() -> None:

@@ -410,15 +410,19 @@ def error_type_of(error: BaseException) -> str:
     """Return a low-cardinality ``error.type`` for a failure.
 
     Provider errors carry a stable provider code (``http_error``,
-    ``quota_exhausted``, ``circuit_open``, ...), which is lower-cardinality and
-    more useful than a class name; anything else falls back to the exception
-    class name.
+    ``quota_exhausted``, ``circuit_open``, ...) and typed execution/forwarding
+    refusals carry an allowlisted category (e.g. ``cache_only_miss``), which is
+    lower-cardinality and more useful than a class name; anything else falls
+    back to the exception class name.
     """
 
     provider_error = getattr(error, "error", None)
     code = getattr(provider_error, "code", None)
     if isinstance(code, str) and code:
         return code
+    category = getattr(error, "category", None)
+    if isinstance(category, str) and category:
+        return category
     return type(error).__name__
 
 

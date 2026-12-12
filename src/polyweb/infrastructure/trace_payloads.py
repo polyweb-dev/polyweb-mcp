@@ -81,6 +81,28 @@ def _annotate_root_error(observability: ObservabilityRuntime, error: BaseExcepti
     )
 
 
+def _annotate_cache_miss_root(
+    observability: ObservabilityRuntime,
+    request: SearchRequest | FetchRequest,
+    error: BaseException,
+    *,
+    cache_hit_tier: str,
+) -> None:
+    """Annotate the root span on a cache-only miss (error type, cache tier, and input)."""
+
+    attributes: dict[str, object] = {
+        TraceAttribute.OPERATION: _operation_name(request).value,
+        TraceAttribute.ERROR_TYPE: error_type_of(error),
+        TraceAttribute.CACHE_HIT_TIER: cache_hit_tier,
+    }
+    if _should_project_payload(observability):
+        if isinstance(request, SearchRequest):
+            attributes[TraceAttribute.REQUEST_QUERY] = request.query
+        else:
+            attributes[TraceAttribute.REQUEST_URL] = str(request.url)
+    observability.annotate_root(attributes)
+
+
 def _annotate_root(
     observability: ObservabilityRuntime,
     request: SearchRequest | FetchRequest,
@@ -221,6 +243,7 @@ def _annotate_fetch_root(
 
 
 __all__ = [
+    "_annotate_cache_miss_root",
     "_annotate_root",
     "_annotate_root_error",
     "_operation_name",

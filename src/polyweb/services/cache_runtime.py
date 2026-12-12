@@ -49,15 +49,27 @@ _USAGE_OPS: Final = {"search": ct.UsageOperation.SEARCH, "fetch": ct.UsageOperat
 
 
 class CacheOnlyMissError(Exception):
+    category: Final[str] = "cache_only_miss"
+
     def __init__(
         self,
         operation: CacheOperation,
         reason: str = "cache_miss",
         cache_mode: CacheMode = CacheMode.CACHED,
+        *,
+        tier: CacheHitTier | None = None,
     ) -> None:
         if operation not in _USAGE_OPS or not (cleaned := reason.strip()):
             raise ValueError(f"invalid cache-only miss: operation={operation!r}, reason={reason!r}")
-        self.operation, self.reason, self.cache_mode = operation, cleaned, CacheMode(cache_mode)
+        resolved_tier = (
+            CacheHitTier(tier)
+            if tier is not None
+            else (CacheHitTier.MISS if cleaned == "cache_miss" else CacheHitTier.BYPASS)
+        )
+        if resolved_tier not in _NON_HIT_TIERS:
+            raise ValueError(f"invalid cache-only miss tier: {resolved_tier!r}")
+        self.operation, self.reason = operation, cleaned
+        self.cache_mode, self.tier = CacheMode(cache_mode), resolved_tier
         super().__init__(f"Cache-only {operation} miss ({self.cache_mode.value}: {cleaned})")
 
 
@@ -373,7 +385,9 @@ def raise_cache_only_miss(
 ) -> NoReturn:
     if (resolved := CacheHitTier(tier)) not in _NON_HIT_TIERS:
         raise ValueError(f"cache-only miss requires miss or bypass tier, got {resolved!r}")
-    err = CacheOnlyMissError(ctx.operation, reason, cache_mode=ctx.decision.cache_mode)
+    err = CacheOnlyMissError(
+        ctx.operation, reason, cache_mode=ctx.decision.cache_mode, tier=resolved
+    )
     bypass = err.reason if resolved is CacheHitTier.BYPASS else None
     _emit_non_hit(ctx, resolved, telemetry, miss, None, lookup_ms, bypass)
     raise err

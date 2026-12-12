@@ -1178,6 +1178,20 @@ def _no_eligible_provider(
     )
 
 
+def _cache_provider_key(routing: RoutingPreference, provider: str) -> str:
+    """Return the stable cache ``provider_key`` for one non-fanout usable leg."""
+    if routing.binding_id is not None:
+        return provider
+    if routing.mode is RoutingMode.AUTO:
+        return "auto"
+    if routing.mode is RoutingMode.REQUIRE:
+        required = sorted(set(routing.providers))
+        if len(required) > 1:
+            return f"require:{','.join(required)}"
+        return provider if required else "auto"
+    return provider
+
+
 async def verify_pre_admission_usability(
     resolver: LegUsabilityResolver,
     plan: ExecutionPlan,
@@ -1197,7 +1211,7 @@ async def verify_pre_admission_usability(
             resolved += 1
         if provider is not None:
             if not is_fanout:
-                return provider
+                return _cache_provider_key(request.routing, provider)
             usable.append(provider)
     if usable:
         return f"fanout:{','.join(sorted(set(usable)))}"

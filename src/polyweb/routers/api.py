@@ -54,6 +54,7 @@ from polyweb.infrastructure.observability import (
     bind_execution_attribution,
     bind_trace_capture,
     build_observability,
+    current_observability,
 )
 from polyweb.infrastructure.observability_asgi import (
     INGRESS_MONOTONIC_STATE_KEY,
@@ -63,6 +64,7 @@ from polyweb.infrastructure.observability_asgi import (
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.runtime_gc import freeze_startup_gc
 from polyweb.infrastructure.secrets import AsyncSecretStore
+from polyweb.infrastructure.trace_payloads import _annotate_cache_miss_root
 from polyweb.models.cache import EffectiveCachePolicy
 from polyweb.models.contracts import (
     FetchRequest,
@@ -686,6 +688,11 @@ async def _search_route(
             deadline=deadline,
             cache_policy=cache_policy,
         )
+    except CacheOnlyMissError as error:
+        _annotate_cache_miss_root(
+            current_observability(), request, error, cache_hit_tier=error.tier.value
+        )
+        raise
     except ExecutionAllFailed as error:
         raise HTTPException(status_code=500, detail=error.detail) from error
     except ExecutionRequestInvalid as error:
@@ -725,6 +732,11 @@ async def _fetch_route(
             deadline=deadline,
             cache_policy=cache_policy,
         )
+    except CacheOnlyMissError as error:
+        _annotate_cache_miss_root(
+            current_observability(), request, error, cache_hit_tier=error.tier.value
+        )
+        raise
     except ExecutionRequestInvalid as error:
         raise HTTPException(status_code=422, detail=error.detail) from error
     except ExecutionNotPermitted as error:

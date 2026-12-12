@@ -59,10 +59,12 @@ class ExecutionForwardError(RuntimeError):
         *,
         category: str = "execution_unavailable",
         retry_after_seconds: int | None = None,
+        cache_hit_tier: str | None = None,
     ) -> None:
         super().__init__(message)
         self.category = category
         self.retry_after_seconds = retry_after_seconds
+        self.cache_hit_tier = cache_hit_tier
 
 
 class ExecutionForwarder:
@@ -266,8 +268,8 @@ def _retry_after_seconds(response: httpx.Response) -> int | None:
 _CACHE_REASON_RE = re.compile(r"[a-z0-9_]+(?::[a-z0-9_]+)?")
 
 
-def _cache_only_miss_detail(response: httpx.Response) -> str | None:
-    """Reconstruct a caller-safe cache-only miss message from an allowlisted 504 envelope."""
+def _cache_only_miss_detail(response: httpx.Response) -> tuple[str, str] | None:
+    """Reconstruct a caller-safe cache-only miss message and tier from an allowlisted 504."""
     try:
         body = response.json()
     except ValueError:
@@ -277,14 +279,16 @@ def _cache_only_miss_detail(response: httpx.Response) -> str | None:
     op, reason = body.get("operation"), body.get("bypass_reason")
     ok = isinstance(reason, str) and len(reason) <= 64 and _CACHE_REASON_RE.fullmatch(reason)
     if op in ("search", "fetch") and ok:
-        return f"Cache-only {op} miss (cached: {reason})"
-    return "Cache-only miss (cached)"
+        tier = "miss" if reason == "cache_miss" else "bypass"
+        return f"Cache-only {op} miss (cached: {reason})", tier
+    return "Cache-only miss (cached)", "miss"
 
 
 def _raise_server_refusal(response: httpx.Response) -> None:
     """Raise a safe category for 5xx responses, preserving cache-only 504 misses."""
-    if response.status_code == 504 and (detail := _cache_only_miss_detail(response)) is not None:
-        raise ExecutionForwardError(detail, category="cache_only_miss")
+    if response.status_code == 504 and (parsed := _cache_only_miss_detail(response)) is not None:
+        detail, tier = parsed
+        raise ExecutionForwardError(detail, category="cache_only_miss", cache_hit_tier=tier)
     raise ExecutionForwardError(
         "execution is temporarily unavailable", category="authority_unavailable"
     )
