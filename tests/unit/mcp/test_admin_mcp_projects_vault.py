@@ -97,14 +97,20 @@ async def test_registration_policy_schemas_and_annotations():
     mgr = {t.name: t for t in s_all._tool_manager.list_tools()}
     assert len(_SPEC) == 40 and set(tools) == _CORE | {n for n, _, _ in _SPEC}
     for n, t in tools.items():
-        raw, d = json.dumps(t.inputSchema), t.description
+        raw, out_raw, d = json.dumps(t.inputSchema), json.dumps(t.outputSchema), t.description
         assert '"$ref"' not in raw and '"$defs"' not in raw and mgr[n].context_kwarg == "ctx"
+        assert not mgr[n].fn_metadata.wrap_output
+        assert '"$ref"' not in out_raw and '"$defs"' not in out_raw
         assert t.inputSchema.get("title") == f"{n}Arguments"
+        assert t.outputSchema and t.outputSchema.get("title") == f"{n}Output"
         assert d and d == inspect.cleandoc(d) and "ctx" not in t.inputSchema.get("properties", {})
     hs = ("readOnly", "destructive", "idempotent", "openWorld")
+    cf_schema = {"default": False, "title": "Confirm", "type": "boolean"}
     for n, _, c in _SPEC:
         a = tools[n].annotations
         assert a and tuple(getattr(a, f"{k}Hint") for k in hs) == tuple(x == "1" for x in _ANN[c])
+        if "D" in c:
+            assert tools[n].inputSchema["properties"]["confirm"] == cf_schema
     assert tools["list_project_api_keys"].annotations.title == "List Project API Keys"
     assert tools["start_vault_key_oauth"].annotations.title == "Start Vault Key OAuth"
     sw = {"issue_project_api_key", "rotate_project_api_key", "create_vault_key", "rotate_vault_key"}
@@ -142,6 +148,8 @@ async def _check_prehandler_and_strict_confirm(s, pj, ky, pl, cf, seen):
             {"body": {"provider_type": "exa", "label": "e", "secret": _SEC + "x" * 4100}},
         ),
         ("create_vault_key", {"body": _SEC}),
+        ("create_vault_key", {"body": "9" * 5000}),
+        ("create_vault_key", {"body": "[" * 20000 + "]" * 20000}),
         ("rotate_vault_key", ky | cf | {"body": {"secret": _SEC}}),
         ("rotate_vault_key", cf | {"body": {"expected_generation": 1, "secret": _SEC}}),
         (
@@ -153,7 +161,7 @@ async def _check_prehandler_and_strict_confirm(s, pj, ky, pl, cf, seen):
     for name, args in bad_inputs:
         ep = await _err(s, name, secret=_SEC, **args)
         assert ep["code"] == "validation_error" and ep["detail"] == "invalid input parameters"
-    for bad_c in (1, "true", "yes", "on"):
+    for bad_c in (1, 0, "true", "yes", "on", None):
         for name, base in (
             ("archive_project", pj),
             ("delete_vault_key", ky),

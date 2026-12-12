@@ -147,7 +147,7 @@ class _SafeFuncMetadata(FuncMetadata):
         arguments_to_pass_directly: dict[str, Any] | None,
     ) -> Any:
         parsed = None
-        with suppress(ValidationError, ArithmeticError, TypeError):
+        with suppress(ValueError, ArithmeticError, TypeError, RecursionError):
             parsed = self.arg_model.model_validate(self.pre_parse_json(arguments_to_validate))
         if parsed is None:
             raise AdminMcpError.validation("invalid input parameters")
@@ -160,11 +160,16 @@ def normalize_server_tools(server: FastMCP) -> None:
         tool.parameters = inline_schema_refs(tool.parameters)
         tool.parameters["title"] = f"{tool.name}Arguments"
         tool.description = inspect.cleandoc(d) if (d := tool.description) else d
-        if not isinstance(m := tool.fn_metadata, _SafeFuncMetadata):
-            s, o, w = m.output_schema, m.output_model, m.wrap_output
+        m = tool.fn_metadata
+        out_s = inline_schema_refs(m.output_schema) if m.output_schema is not None else None
+        if out_s is not None:
+            out_s["title"] = f"{tool.name}Output"
+        if not isinstance(m, _SafeFuncMetadata) or out_s != m.output_schema:
+            o, w = m.output_model, m.wrap_output
             tool.fn_metadata = _SafeFuncMetadata(
-                arg_model=m.arg_model, output_schema=s, output_model=o, wrap_output=w
+                arg_model=m.arg_model, output_schema=out_s, output_model=o, wrap_output=w
             )
+            tool.__dict__.pop("output_schema", None)
 
 
 def serialize_result(value: Any) -> Any:

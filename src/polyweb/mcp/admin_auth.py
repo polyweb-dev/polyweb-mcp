@@ -28,10 +28,11 @@ from polyweb.services.api_client import PolywebApiClient
 
 logger = logging.getLogger(__name__)
 McpContext = Context[Any, Any, Any]  # Plain alias so FastMCP recognizes Context.
+JsonDict = dict[str, Any]  # Plain alias so FastMCP skips wrap_output.
 type _Verifier = Callable[[str], Awaitable[UserAccount | None]]
 type _Call = Callable[[AdminApiClient], Awaitable[Any]]
 type _IdCall = Callable[[AdminApiClient, str], Awaitable[Any]]
-type _Out = dict[str, Any]
+_Out = JsonDict
 
 
 def _valid_human_token(tok: str) -> bool:

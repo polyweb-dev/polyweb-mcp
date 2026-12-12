@@ -12,7 +12,7 @@ from polyweb.services.admin_client import uuid_segment as _u
 
 _KEY_WARN = "One-time API key secret; store securely now."
 _R, _W, _D, _SW = ToolSafety.READ, ToolSafety.WRITE, ToolSafety.DESTRUCTIVE, ToolSafety.SECRET_WRITE
-type _Out = dict[str, Any]
+_Out = dict[str, Any]
 
 
 def _issued(k: mp.ProjectApiKeyIssued) -> _Out:

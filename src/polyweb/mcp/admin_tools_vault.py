@@ -13,7 +13,7 @@ from polyweb.models.project_routing import OperationOrderUpdate, RoutingOperatio
 from polyweb.services.admin_client import uuid_segment as _u
 
 _R, _W, _D, _SW = ToolSafety.READ, ToolSafety.WRITE, ToolSafety.DESTRUCTIVE, ToolSafety.SECRET_WRITE
-type _Out = dict[str, Any]
+_Out = dict[str, Any]
 
 
 def _require_pair(
