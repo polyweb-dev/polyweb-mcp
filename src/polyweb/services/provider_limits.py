@@ -25,6 +25,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from polyweb.adapters.parallel import usage_event_cost_usd
 from polyweb.configuration.provider_config import ProviderConfig
 from polyweb.configuration.provider_limits import (
     TAVILY_DEFAULT_BUCKET_ID,
@@ -2606,6 +2607,13 @@ def _reported_native(
         and usage.unit_kind is UnitKind.CREDIT
     ):
         return usage.units
+    if (
+        record.provider == "parallel"
+        and record.native_unit is UnitKind.USD
+        and usage.unit_kind is UnitKind.REQUEST
+    ):
+        # Parallel reports SKU request units; price them by mode, bundles and URLs.
+        return usage_event_cost_usd(usage)
     return None
 
 

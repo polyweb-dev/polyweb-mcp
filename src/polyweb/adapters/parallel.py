@@ -101,6 +101,17 @@ def extract_cost_usd(url_count: int) -> Decimal:
     return Decimal("0.001") * Decimal(url_count)
 
 
+def _mode_from_skus(skus: list[Any]) -> str | None:
+    """Infer the billed search mode from reported SKU names (e.g. ``SEARCH_QUERY_TURBO``)."""
+
+    for item in skus:
+        sku_name = str(item.get("sku") or "").upper() if isinstance(item, dict) else ""
+        for candidate in ("turbo", "fast", "basic"):
+            if candidate.upper() in sku_name:
+                return candidate
+    return None
+
+
 def usage_event_cost_usd(event: UsageEvent) -> Decimal | None:
     """Price one recorded Parallel SKU usage event from its mode, bundles, and URL count.
 
@@ -115,6 +126,8 @@ def usage_event_cost_usd(event: UsageEvent) -> Decimal | None:
         if event.operation is UsageOperation.FETCH:
             return extract_cost_usd(int(metadata.get("url_count", 1)))
         mode = metadata.get("mode")
+        if mode in (None, "omitted", "advanced"):
+            mode = _mode_from_skus(metadata["skus"]) or mode
         if isinstance(mode, str) and mode not in SEARCH_USD_BY_MODE and mode != "omitted":
             return None
         bundles = int(metadata.get("extra_bundles", 0))
