@@ -69,7 +69,7 @@ class _FakeHost:
     def leg_allows(self, leg: el._Leg, _req, _op) -> bool:
         if self.a_err:
             raise self.a_err
-        return self.allow.get(leg.provider, True)
+        return leg.config.allows(_op) and self.allow.get(leg.provider, True)
 
     async def candidate_blocked(self, leg: el._Leg, h: ct.ProviderHealth | None) -> bool:
         return (h is not None and h.status is _HS.UNAVAILABLE) or self.blk.get(leg.provider, False)
@@ -180,7 +180,12 @@ async def test_pre_admission_usability_verification_and_errors() -> None:
     h1 = _FakeHost([c1, c2, c3], res={c1.binding.id: False}, allow={"brave": False})
     h2, hq = _FakeHost([c3, c1, _cand(pid, "exa")]), _FakeHost([c1, c3], blk={"exa": True})
     p0, p1, p2, pb = mkp(()), mkp((c1,)), mkp(h2.cands), mkp((c2,))
-    assert await s0(h1, mkp((c1, c2, c3)), q) == await s0(hq, mkp((c1, c3)), q) == "auto"
+    assert await s0(h1, mkp((c1, c2, c3)), q) == "auto:brave,exa,tavily"
+    assert await s0(hq, mkp((c1, c3)), q) == "auto:exa,tavily"
+    c_off = el._Candidate(
+        c1.binding, "exa", c1.credential_id, 1, provider_config.ProviderConfig(enable_mask=0), None
+    )
+    assert await s0(h2, mkp((c_off, c3)), q) == "auto:tavily"
     assert await vf(h2, p2, req_f, _UO.SEARCH, is_fanout=True) == "fanout:exa,tavily"
     assert await vf(h2, mkp((cu, ch)), req_f, _UO.SEARCH, is_fanout=True) == "fanout:tavily"
     assert await s0(h2, p2, rq(routing=_RP(binding_id=c3.binding.id))) == "tavily"
@@ -188,8 +193,9 @@ async def test_pre_admission_usability_verification_and_errors() -> None:
     r_req0 = rq(routing=_RP(mode=_RM.REQUIRE, providers=[]))
     r_req2 = rq(routing=_RP(mode=_RM.REQUIRE, providers=["tavily", "exa"]))
     r_pref = rq(routing=_RP(mode=_RM.PREFER, providers=["exa"]))
-    assert await s0(h2, p2, r_req1) == "tavily" and await s0(h2, p2, r_req0) == "auto"
+    assert await s0(h2, p2, r_req1) == "tavily" and await s0(h2, p2, r_req0) == "auto:exa,tavily"
     assert await s0(h2, p2, r_req2) == await s0(hq, mkp((c1, c3)), r_req2) == "require:exa,tavily"
+    assert await s0(h2, mkp((c_off, c3)), r_req2) == "tavily"
     assert await s0(h2, mkp((c1, c3)), r_pref) == "exa"
     assert await s0(hq, mkp((c1, c3)), r_pref) == "tavily"
     r_br = rq(routing=_RP(mode=_RM.REQUIRE, providers=["brave"]))
@@ -368,7 +374,19 @@ async def test_auto_and_multi_require_cache_survive_ranking_shift_and_isolate_pr
             await gs(_RQ(query="pathlib", provider_options=opt_exa, cache_mode=_CM.CACHED))
         nc_resp = await gs(_RQ(query="pathlib", provider_options=opt_nc))
         assert nc_resp.cache.tier is _HT.BYPASS and nc_resp.cache.bypass_reason == "caller:no_cache"
-        # 5. mode="auto" with all providers UNAVAILABLE still refuses before cache lookup
+        # 5. operator access-mask disabling firecrawl invalidates auto key immediately
+        c_fc_off = el._Candidate(
+            c_fc.binding,
+            "firecrawl",
+            c_fc.credential_id,
+            1,
+            provider_config.ProviderConfig(enable_mask=0),
+            None,
+        )
+        host.cands = (c_fc_off, c_exa, c_tav)
+        with pytest.raises(cr.CacheOnlyMissError):
+            await gs(_RQ(query="pathlib", cache_mode=_CM.CACHED))
+        # 6. mode="auto" with all providers UNAVAILABLE still refuses before cache lookup
         host.cands = (_cand(pid, "exa", _HS.UNAVAILABLE), _cand(pid, "firecrawl", _HS.UNAVAILABLE))
         with pytest.raises(_EBM):
             await gf(_FQ(url=_U1, cache_mode=_CM.CACHED))
