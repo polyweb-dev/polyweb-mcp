@@ -39,34 +39,48 @@ def _status_text(s: mclient.AuthStatusSummary) -> str:
     return "\n".join(rows)
 
 
-def _sync_profile(
-    ctx: cli.AdminCliContext,
-    t: creds.ResolvedClientTarget,
-    url: str,
-    ex: mclient.ProfileConfig | None,
-) -> None:
-    ns, changed = ctx.ns, ex is None or ex.api_url != url
-    if not (changed or ns.allow_insecure_http is not None or ns.activate):
-        return
-    insec = (
-        ex.allow_insecure_http
-        if ex is not None and not changed and ns.allow_insecure_http is None
-        else t.allow_insecure_http
-    )
-    c: dict[str, Any] = {"name": t.profile_name, "api_url": url, "allow_insecure_http": insec}
-    c["default_project_id"] = ex.default_project_id if ex else None
-    ctx.store.upsert_profile(mclient.ProfileConfig.model_validate(c), activate=ns.activate)
+def _sync_profile(ctx: cli.AdminCliContext, t: creds.ResolvedClientTarget, url: str) -> None:
+    ns = ctx.ns
+    with ctx.store.refresh_lock(t.profile_name):
+        ex = ctx.store.get_profile(t.profile_name)
+        origin_changed = ex is not None and ex.api_url != url
+        changed = ex is None or origin_changed
+        if origin_changed and (cur := ctx.store.load_session(t.profile_name)) and cur.api_key:
+            ctx.store.save_session(t.profile_name, cur.model_copy(update={"api_key": None}))
+        if not (changed or ns.allow_insecure_http is not None or ns.activate):
+            return
+        insec = (
+            ex.allow_insecure_http
+            if ex is not None and not changed and ns.allow_insecure_http is None
+            else (
+                t.allow_insecure_http
+                and (ns.allow_insecure_http is not None or url.startswith("http://"))
+            )
+        )
+        pid = None if (changed or ex is None) else ex.default_project_id
+        c: dict[str, Any] = {
+            "name": t.profile_name,
+            "api_url": url,
+            "default_project_id": pid,
+            "allow_insecure_http": insec,
+        }
+        ctx.store.upsert_profile(mclient.ProfileConfig.model_validate(c), activate=ns.activate)
 
 
 async def _cmd_login(ctx: cli.AdminCliContext) -> int:
     if not (email := str(ctx.ns.email).strip()):
         raise _io.CliUsageError("--email must not be empty")
     t, url = ctx.require_target()
-    ns, ex = ctx.ns, ctx.store.get_profile(t.profile_name)
-    pw = _read_password(ns)
+    pw = _read_password(ctx.ns)
     async with ctx.open_client(env_auth=False) as adm:
-        pair = await adm.api.login(email, pw, persist=True)
-        _sync_profile(ctx, t, url, ex)
+        try:
+            pair = await adm.api.login(email, pw, persist=True)
+        except PolywebClientError as exc:
+            if exc.payload.status_code == 400 and exc.payload.detail == "LOGIN_BAD_CREDENTIALS":
+                p = exc.payload.model_copy(update={"code": mclient.ClientErrorCode.UNAUTHENTICATED})
+                raise PolywebClientError(p) from None
+            raise
+        _sync_profile(ctx, t, url)
         user, acc = await adm.api.whoami(), await adm.api.system_access()
     n = len(acc.permissions)
     d: dict[str, Any] = {"profile": t.profile_name, "api_url": url, "authenticated": True}

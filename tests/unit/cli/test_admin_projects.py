@@ -89,12 +89,38 @@ async def test_admin_auth_cli_flows(tmp_path, monkeypatch, capsys):
     assert all(s not in out + err for s in (pw, t1, r1)) and st.active_profile_name() == "work"
     mp.delenv(creds.ENV_ADMIN_TOKEN)
     mp.setenv("ADMIN_PW", pw)
+    p_old = uuid4()
+    st.upsert_profile(
+        ProfileConfig(
+            name="work",
+            api_url="http://r.test:8201",
+            default_project_id=p_old,
+            allow_insecure_http=True,
+        ),
+        activate=True,
+    )
+    st.save_session(
+        "work",
+        StoredSession(
+            access_token=SecretStr(t1),
+            refresh_token=SecretStr(r1),
+            api_key=SecretStr("fs_live_old_origin"),
+        ),
+    )
     rc, out, err = await go("auth login --email a@e.com --password-env ADMIN_PW --output text")
     assert rc == 0 and "logged in as a@e.com" in out and all(s not in out + err for s in (pw, t1))
+    s_same, p_same = st.load_session("work"), st.get_profile("work")
+    assert s_same and s_same.api_key == SecretStr("fs_live_old_origin")
+    assert p_same and p_same.default_project_id == p_old
     mp.setenv(creds.ENV_API_URL, "https://other.test")
+    mp.setenv(creds.ENV_ALLOW_INSECURE_HTTP, "true")
     assert (await go("auth login --email a@e.com --password-env ADMIN_PW --json"))[0] == 0
-    pw1 = st.get_profile("work")
+    mp.delenv(creds.ENV_ALLOW_INSECURE_HTTP)
+    pw1, s_chg = st.get_profile("work"), st.load_session("work")
     assert pw1 and pw1.api_url == "https://other.test" and not pw1.allow_insecure_http
+    assert pw1.default_project_id is None and s_chg and s_chg.api_key is None
+    t_bad = httpx.MockTransport(lambda _r: _R(400, json={"detail": "LOGIN_BAD_CREDENTIALS"}))
+    assert (await go("auth login --email a@e.com --password-env ADMIN_PW --json", t_bad))[0] == 3
     st.upsert_profile(
         ProfileConfig(name="h2", api_url="http://r.test:8201", allow_insecure_http=True)
     )
