@@ -30,6 +30,7 @@ MODELS=(
   "ExecutionBudgetFailover"
   "CacheSingleFlightCoalescing"
   "CacheTelemetryFlushLifecycle"
+  "CacheAdminVaultCAS"
   "ParallelOAuthLifecycle"
   "CircuitBreakerRateLimit"
   "ReleaseUpdater"
