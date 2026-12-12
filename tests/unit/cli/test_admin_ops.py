@@ -235,3 +235,8 @@ async def test_admin_cli_startup_is_lazy() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, env=env, check=False
     )
     assert res.returncode == 0, res.stderr
+    from polyweb.cli import admin_ops
+    from polyweb.services import monitoring, observability
+
+    assert admin_ops._DEFAULT_RECENT_LIMIT == monitoring.DEFAULT_RECENT_LIMIT
+    assert admin_ops._DEFAULT_TRACE_LIMIT == observability.DEFAULT_TRACE_LIMIT

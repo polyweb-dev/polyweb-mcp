@@ -24,7 +24,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 - **`streamable-http` transport**: Every request to `/mcp` (`POST`, `GET`, `DELETE`) must carry `Authorization: Bearer <HUMAN_ACCESS_TOKEN>`. The server rejects missing headers and `fs_live_*` keys immediately and verifies every Bearer token live against the API (`/users/me` active-account check) on each request, returning HTTP `401` (`WWW-Authenticate: Bearer`) if invalid, expired, or deactivated. `GET /health` is unauthenticated and returns `200` once ready (`503` while starting). Request bodies on `/mcp` are capped at 1 MiB (`413`).
 - **`stdio` transport (default)**: Runs locally as a child process of the agent and uses `POLYWEB_ADMIN_TOKEN` or the human session saved by [`polyweb-admin auth login`](/cli/admin/) (with automatic refresh via the cross-process lock). `--profile` and `POLYWEB_PROFILE` work in `stdio` mode only; passing them with `--transport streamable-http` is refused at startup.
 
-Because human access tokens expire (15 minutes by default), HTTP clients must send a fresh access token obtained from `POST /auth/jwt/login` or `polyweb-admin auth refresh`. For long-lived interactive agent sessions on your own workstation, `stdio` with a logged-in profile refreshes tokens automatically.
+Because human access tokens expire (15 minutes by default), HTTP clients must send a fresh access token obtained from `POST /auth/jwt/login` or `POST /auth/jwt/refresh`. For long-lived interactive agent sessions on your own workstation, `stdio` with a logged-in profile refreshes tokens automatically.
 
 ## Safety guardrails
 
@@ -97,7 +97,7 @@ For workstation use, `stdio` reuses your logged-in [`polyweb-admin auth login`](
       uv --directory /path/to/polyweb-mcp run polyweb-admin-mcp --read-only
     ```
 
-    Remote/Docker `streamable-http` (replace `POLYWEB_ADMIN_TOKEN` with a live human access token):
+    Remote/Docker `streamable-http` (with `POLYWEB_ADMIN_TOKEN` exported to a live human access token):
 
     ```bash
     claude mcp add --transport http --scope user polyweb-admin http://localhost:8010/mcp \
