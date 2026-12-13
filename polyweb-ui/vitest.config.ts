@@ -29,7 +29,7 @@ export default defineConfig({
     ],
     coverage: {
       provider: "v8",
-      reporter: ["text", "html", "lcov", "json"],
+      reporter: ["text", "lcovonly", "json"],
       reportsDirectory: "./coverage",
     },
     // worker_threads avoid subprocess pipes, which restricted sandboxes deny

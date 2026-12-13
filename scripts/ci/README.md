@@ -46,7 +46,10 @@ Each suite directory holds:
 | `coverage.xml` | Cobertura XML |
 | `coverage.json` | coverage.py JSON |
 | `summary.txt` | Text report with missing lines |
-| `html/` | Browsable HTML report |
+
+HTML coverage trees (`html/` for Python and `html`/`lcov-report/` for Vitest) are omitted:
+agents and CRAP read the machine-readable reports, and skipping per-file HTML keeps archives
+compact and well below the uploader's file-count cap.
 
 To combine suites, extract the unit and integration ZIPs into separate folders and run:
 

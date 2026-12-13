@@ -60,9 +60,9 @@ class BackendCoverageTests(unittest.TestCase):
                 "coverage.json",
                 "coverage.lcov",
                 "summary.txt",
-                "html",
             },
         )
+        self.assertFalse((out / "html").exists())
         files = measured_files(out / "coverage.sqlite")
         for module in ["dates.py", "borrowed_transport.py"]:
             self.assertIn(f"src/polyweb/infrastructure/{module}", files)

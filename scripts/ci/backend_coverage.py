@@ -58,7 +58,7 @@ def coverage(env: dict[str, str], *args: str) -> int:
 
 
 def write_reports(env: dict[str, str], root: Path, out: Path) -> int:
-    """Write text, XML, JSON, LCOV, and HTML reports from out/coverage.sqlite."""
+    """Write text, XML, JSON, and LCOV reports from out/coverage.sqlite."""
     with (out / "summary.txt").open("w", encoding="utf-8") as summary:
         status = subprocess.run(
             [sys.executable, "-m", "coverage", "report"],
@@ -73,7 +73,6 @@ def write_reports(env: dict[str, str], root: Path, out: Path) -> int:
         ("xml", "-q", "-o", str(out / "coverage.xml")),
         ("json", "-q", "-o", str(out / "coverage.json")),
         ("lcov", "-q", "-o", str(out / "coverage.lcov")),
-        ("html", "-q", "-d", str(out / "html")),
     ):
         status = coverage(env, *args)
         if status != 0:
