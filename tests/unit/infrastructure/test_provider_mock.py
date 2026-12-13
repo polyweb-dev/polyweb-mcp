@@ -159,4 +159,5 @@ def test_host_set_covers_every_adapter_api_host() -> None:
         "api.fetch.tinyfish.ai",
         "google.serper.dev",
         "scrape.serper.dev",
+        "openrouter.ai",
     } <= PROVIDER_API_HOSTS

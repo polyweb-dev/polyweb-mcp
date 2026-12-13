@@ -1,5 +1,6 @@
 """The dev seed uses real auth, RBAC, migrations and encrypted SQLite storage."""
 
+import os
 from pathlib import Path
 
 import httpx
@@ -17,6 +18,7 @@ from scripts.seed_dev import (
     read_mock_keys,
     read_provider_keys,
     reserve_database,
+    seed_cache_warmup,
     seed_database,
 )
 from sqlalchemy import select, text
@@ -356,3 +358,57 @@ def test_cli_mock_mode_never_reads_env_file_keys(
     assert "Imported providers: tavily" in output
     assert "POLYWEB_PROVIDER_MOCK_URL=http://127.0.0.1:8212" in output
     assert "fake-real-looking-exa" not in output and "tvly-dev-mock" not in output
+
+
+async def test_cache_seed_and_idempotent_warmup_populate_hits_misses_bypasses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mock seed & warmup strictly target sibling cache DB regardless of POLYWEB_CACHE_DB."""
+
+    from tests.fixtures.execution import install_adapter_map
+    from tests.fixtures.latency import OfflineAdapter
+
+    settings = Settings(
+        _env_file=None,
+        environment="development",
+        encryption_key_file=tmp_path / ".secret_key",
+        auth_jwt_secret=SecretStr("fake-test-jwt-secret-at-least-32-characters"),
+    )
+    keys = {ProviderName.TAVILY: SecretStr("tvly-dev-mock")}
+    monkeypatch.setattr(
+        httpx.AsyncHTTPTransport,
+        "handle_async_request",
+        httpx.AsyncHTTPTransport.handle_async_request,
+    )
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", httpx.HTTPTransport.handle_request)
+    install_adapter_map(
+        monkeypatch, [OfflineAdapter("tavily")], secrets={"tavily": "tvly-dev-mock"}
+    )
+    other_cache = tmp_path / "protected-cache.db"
+    other_cache.write_bytes(b"untouched")
+    monkeypatch.setenv("POLYWEB_CACHE_ENABLED", "false")
+    for idx, env_val in enumerate((str(other_cache), ":memory:")):
+        sub = tmp_path / f"case_{idx}"
+        sub.mkdir()
+        monkeypatch.setenv("POLYWEB_CACHE_DB", env_val)
+        database = sub / MOCK_DEV_DATABASE
+        await seed_database(database, settings, keys, SecretStr(DEV_PASSWORD), mock=True)
+        assert (sub / "polyweb.mock-dev-cache.db").is_file()
+        assert other_cache.read_bytes() == b"untouched"
+        first = await seed_cache_warmup(
+            database, settings, SecretStr(DEV_PASSWORD), mock_origin="http://127.0.0.1:8212"
+        )
+        assert first == {"skipped": 0, "hits": 2, "misses": 3, "bypasses": 1}
+        assert os.environ["POLYWEB_CACHE_DB"] == env_val
+        assert other_cache.read_bytes() == b"untouched"
+        second = await seed_cache_warmup(
+            database, settings, SecretStr(DEV_PASSWORD), mock_origin="http://127.0.0.1:8212"
+        )
+        assert second == {"skipped": 1, "hits": 0, "misses": 0, "bypasses": 0}
+    sym_dir = tmp_path / "sym"
+    sym_dir.mkdir()
+    (sym_dir / "polyweb.mock-dev-cache.db").symlink_to(other_cache)
+    with pytest.raises(ValueError, match="symlink"):
+        await seed_database(
+            sym_dir / MOCK_DEV_DATABASE, settings, keys, SecretStr(DEV_PASSWORD), mock=True
+        )

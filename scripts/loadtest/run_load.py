@@ -19,11 +19,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,6 +34,18 @@ from uuid import uuid4
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+
+CACHE_MODES: tuple[str, ...] = ("auto", "live", "cached")
+
+
+def build_operation_payload(
+    payload: Mapping[str, object], *, cache_mode: str = "auto"
+) -> dict[str, object]:
+    """Attach a validated ``cache_mode`` field to a Search or Fetch request payload."""
+
+    if cache_mode not in CACHE_MODES:
+        raise ValueError(f"Unsupported cache_mode {cache_mode!r}; expected one of {CACHE_MODES}")
+    return {**payload, "cache_mode": cache_mode}
 
 
 def percentile(sorted_values: Sequence[float], pct: float) -> float:
@@ -60,6 +73,9 @@ class Sample:
     trace_id: str | None = None
     provider: str | None = None
     error: str = ""
+    cache_hit: bool = False
+    cache_tier: str | None = None
+    savings_usd: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -78,6 +94,9 @@ class ScenarioResult:
     sample_errors: list[str]
     samples: tuple[Sample, ...] = ()
     mcp_window: tuple[str, str] | None = None
+    cache_hits: int = 0
+    cache_hit_rate: float = 0.0
+    savings_usd: float = 0.0
 
 
 def _stats(values: Sequence[float]) -> dict[str, float]:
@@ -109,6 +128,7 @@ def _summarize(
     added = [s.added_ms for s in ok_samples if s.added_ms is not None]
     srv_added = [s.server_added_ms for s in ok_samples if s.server_added_ms is not None]
     errors = [s.error for s in samples if not s.ok and s.error][:5]
+    cache_hits = sum(1 for s in ok_samples if s.cache_hit)
     return ScenarioResult(
         name=name,
         total=total,
@@ -120,9 +140,12 @@ def _summarize(
         provider_stats=_stats(provs),
         added_stats=_stats(added),
         server_added_stats=_stats(srv_added),
-        rps=round(len(ok_samples) / elapsed, 1),
+        rps=round(len(ok_samples) / max(elapsed, 1e-6), 1),
         sample_errors=errors,
         samples=tuple(samples),
+        cache_hits=cache_hits,
+        cache_hit_rate=round(cache_hits / len(ok_samples), 4) if ok_samples else 0.0,
+        savings_usd=round(sum(s.savings_usd for s in ok_samples), 6),
     )
 
 
@@ -230,30 +253,63 @@ async def _direct_mock_call(
         )
 
 
+def _num(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return 0.0
+    try:
+        num = float(value)
+    except ValueError:
+        return 0.0
+    return num if math.isfinite(num) else 0.0
+
+
+def _extract_cache_stats(body: Mapping[str, object]) -> tuple[bool, str | None, float, float]:
+    raw = body.get("cache")
+    if not isinstance(raw, Mapping):
+        return False, None, 0.0, 0.0
+    tier_raw = raw.get("tier")
+    tier = tier_raw if isinstance(tier_raw, str) and tier_raw else None
+    return (
+        bool(raw.get("cached")),
+        tier,
+        max(0.0, _num(raw.get("estimated_savings_usd"))),
+        max(0.0, _num(raw.get("model_inference_ms"))),
+    )
+
+
 async def _rest_call(
     client: httpx.AsyncClient,
     *,
     path: str,
     headers: dict[str, str],
-    payload: dict[str, Any],
+    payload: Mapping[str, object],
+    cache_mode: str = "auto",
+    require_cached: bool = False,
 ) -> Sample:
     t0 = time.perf_counter()
     try:
-        resp = await client.post(path, headers=headers, json=payload)
+        wire = build_operation_payload(payload, cache_mode=cache_mode)
+        resp = await client.post(path, headers=headers, json=wire)
         wall_ms = (time.perf_counter() - t0) * 1000.0
         trace_id = resp.headers.get("x-trace-id")
         if resp.status_code == 200:
             body = resp.json()
-            prov_ms = _extract_provider_ms(body)
+            is_cached, tier, savings, infer_ms = _extract_cache_stats(body)
+            prov_ms = infer_ms if is_cached else _extract_provider_ms(body)
             added_ms = max(0.0, wall_ms - prov_ms) if prov_ms is not None else None
+            ok = (not require_cached) or is_cached
             return Sample(
-                ok=True,
-                status="200",
+                ok=ok,
+                status=f"200:{tier}" if tier else "200",
                 wall_ms=wall_ms,
                 provider_ms=prov_ms,
                 added_ms=added_ms,
                 trace_id=trace_id,
                 provider=body.get("provider"),
+                error="" if ok else f"expected cache hit, got tier={tier or 'unknown'}",
+                cache_hit=is_cached,
+                cache_tier=tier,
+                savings_usd=savings if is_cached else 0.0,
             )
         return Sample(
             ok=False,
@@ -285,6 +341,7 @@ async def _run_mcp_wave(
     total: int,
     concurrency: int,
     sessions: int = 8,
+    cache_mode: str = "auto",
 ) -> ScenarioResult:
     """Drive concurrent MCP tool calls over Streamable HTTP sessions."""
 
@@ -312,21 +369,27 @@ async def _run_mcp_wave(
             await session.call_tool(
                 "search",
                 {
-                    "request": {
-                        "project_id": project_id,
-                        "query": f"mcp warmup {slot} {uuid4().hex[:8]}",
-                        "routing": {"mode": "require", "providers": [providers[0]]},
-                    }
+                    "request": build_operation_payload(
+                        {
+                            "project_id": project_id,
+                            "query": f"mcp warmup {slot} {uuid4().hex[:8]}",
+                            "routing": {"mode": "require", "providers": [providers[0]]},
+                        },
+                        cache_mode=cache_mode,
+                    )
                 },
             )
 
             async def _one(idx: int) -> None:
                 prov = providers[idx % len(providers)]
-                req = {
-                    "project_id": project_id,
-                    "query": f"mcp parallel load query {idx} {uuid4().hex[:10]}",
-                    "routing": {"mode": "require", "providers": [prov]},
-                }
+                req = build_operation_payload(
+                    {
+                        "project_id": project_id,
+                        "query": f"mcp parallel load query {idx} {uuid4().hex[:10]}",
+                        "routing": {"mode": "require", "providers": [prov]},
+                    },
+                    cache_mode=cache_mode,
+                )
                 async with sem:
                     t0 = time.perf_counter()
                     try:
@@ -543,22 +606,35 @@ def _capture_docker_stats(stack_script: Path) -> str:
     return "\n\n".join(out)
 
 
+def _cache_summary(results: Sequence[ScenarioResult]) -> dict[str, int | float]:
+    waves = [r for r in results if not r.name.startswith("direct-mock")]
+    ok_total = sum(r.ok_count for r in waves)
+    hits = sum(r.cache_hits for r in waves)
+    return {
+        "ok_total": ok_total,
+        "cache_hits": hits,
+        "cache_hit_rate": round(hits / ok_total, 4) if ok_total else 0.0,
+        "savings_usd": round(sum(r.savings_usd for r in waves), 6),
+    }
+
+
 def _format_markdown(
     results: Sequence[ScenarioResult],
     *,
     label: str,
     docker_info: str,
     table_counts: dict[str, int],
+    cache_mode: str = "auto",
 ) -> str:
     header = (
         "| scenario | total | conc | ok | rps | wall p50 | wall p95 "
-        "| wall p99 | prov p95 | added p50 | added p95 | srv-add p95 | statuses |"
+        "| wall p99 | prov p95 | added p50 | added p95 | srv-add p95 | hit% | saved$ | statuses |"
     )
     lines = [
-        f"# Load test report ({label})",
+        f"# Load test report ({label}, cache_mode={cache_mode})",
         "",
         header,
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for r in results:
         statuses = ", ".join(f"{k}:{v}" for k, v in sorted(r.status_counts.items()))
@@ -567,8 +643,16 @@ def _format_markdown(
             f"{r.rps:.1f} | {r.wall_stats['p50']:.2f} | {r.wall_stats['p95']:.2f} | "
             f"{r.wall_stats['p99']:.2f} | {r.provider_stats['p95']:.2f} | "
             f"{r.added_stats['p50']:.2f} | {r.added_stats['p95']:.2f} | "
-            f"{r.server_added_stats['p95']:.2f} | {statuses} |"
+            f"{r.server_added_stats['p95']:.2f} | {r.cache_hit_rate * 100.0:.1f}% | "
+            f"${r.savings_usd:.4f} | {statuses} |"
         )
+    summary = _cache_summary(results)
+    lines += [
+        "",
+        f"## Cache summary (mode=`{cache_mode}`)",
+        f"- Cache hits: **{summary['cache_hits']}/{summary['ok_total']}**"
+        f" ({summary['cache_hit_rate'] * 100.0:.1f}%) | Savings: **${summary['savings_usd']:.4f}**",
+    ]
     if any(r.sample_errors for r in results):
         lines += ["", "## Sample errors"]
         for r in results:
@@ -606,6 +690,7 @@ async def _run_parallel_zero_delay_waves(
     concurrencies: Sequence[int],
     requests_per_wave: int,
     mixed_search: Callable[[int, str], Awaitable[Sample]],
+    cache_mode: str = "auto",
 ) -> list[ScenarioResult]:
     out: list[ScenarioResult] = []
     for conc in concurrencies:
@@ -637,6 +722,7 @@ async def _run_parallel_zero_delay_waves(
                         "project_id": alpha_pid,
                         "query": f"parallel auto c{_c} req{i} {uuid4().hex[:10]}",
                     },
+                    cache_mode=cache_mode,
                 ),
             )
         )
@@ -657,6 +743,7 @@ async def _run_parallel_zero_delay_waves(
                             "providers": [fetch_providers[i % len(fetch_providers)]],
                         },
                     },
+                    cache_mode=cache_mode,
                 ),
             )
         )
@@ -677,6 +764,7 @@ async def _run_parallel_zero_delay_waves(
                             "fanout": True,
                             "routing": {"mode": "fanout", "providers": _pair},
                         },
+                        cache_mode=cache_mode,
                     ),
                 )
             )
@@ -692,6 +780,7 @@ async def _run_delayed_and_mcp_waves(
     upstream_delay_ms: float,
     include_mcp: bool,
     mixed_search: Callable[[int, str], Awaitable[Sample]],
+    cache_mode: str = "auto",
 ) -> list[ScenarioResult]:
     out: list[ScenarioResult] = []
     if upstream_delay_ms > 0:
@@ -727,6 +816,7 @@ async def _run_delayed_and_mcp_waves(
                 total=30,
                 concurrency=1,
                 sessions=1,
+                cache_mode=cache_mode,
             )
         )
         for conc in (25, 50):
@@ -740,6 +830,7 @@ async def _run_delayed_and_mcp_waves(
                         providers=providers,
                         total=max(100, conc * 2),
                         concurrency=conc,
+                        cache_mode=cache_mode,
                     )
                 )
     return out
@@ -754,6 +845,7 @@ async def run_suite(
     requests_per_wave: int,
     include_mcp: bool,
     upstream_delay_ms: float,
+    cache_mode: str = "auto",
 ) -> list[ScenarioResult]:
     api_url = manifest["api_url"]
     mock_url = manifest["mock_url"]
@@ -806,6 +898,7 @@ async def run_suite(
                     "query": f"parallel {tag} req{idx} {uuid4().hex[:10]}",
                     "routing": {"mode": "require", "providers": [prov]},
                 },
+                cache_mode=cache_mode,
             )
 
         await _set_mock_latency(mock, 0.0)
@@ -844,6 +937,7 @@ async def run_suite(
                             "providers": [providers[i % len(providers)]],
                         },
                     },
+                    cache_mode=cache_mode,
                 ),
             )
         )
@@ -864,6 +958,7 @@ async def run_suite(
                             "providers": [providers[i % len(providers)]],
                         },
                     },
+                    cache_mode=cache_mode,
                 ),
             )
         )
@@ -880,6 +975,7 @@ async def run_suite(
                         "project_id": alpha_pid,
                         "query": f"serial auto search {i} {uuid4().hex[:10]}",
                     },
+                    cache_mode=cache_mode,
                 ),
             )
         )
@@ -900,6 +996,7 @@ async def run_suite(
                             "providers": [fetch_providers[i % len(fetch_providers)]],
                         },
                     },
+                    cache_mode=cache_mode,
                 ),
             )
         )
@@ -915,6 +1012,7 @@ async def run_suite(
                 concurrencies=concurrencies,
                 requests_per_wave=requests_per_wave,
                 mixed_search=_mixed_search_call,
+                cache_mode=cache_mode,
             )
         )
         results.extend(
@@ -926,6 +1024,7 @@ async def run_suite(
                 upstream_delay_ms=upstream_delay_ms,
                 include_mcp=include_mcp,
                 mixed_search=_mixed_search_call,
+                cache_mode=cache_mode,
             )
         )
         results.append(
@@ -945,10 +1044,142 @@ async def run_suite(
                             "providers": [providers[i % len(providers)]],
                         },
                     },
+                    cache_mode=cache_mode,
                 ),
             )
         )
 
+    return results
+
+
+async def _mock_search_log_ids(
+    mock: httpx.AsyncClient, *, match_key: str | None = None
+) -> list[int]:
+    resp = await mock.get("/_mock/log", params={"limit": 1000})
+    resp.raise_for_status()
+    data = resp.json()
+    entries = data.get("entries") if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        raise RuntimeError(f"Unexpected /_mock/log payload shape: {type(entries).__name__}")
+    return [
+        int(_num(item.get("id")))
+        for item in entries
+        if isinstance(item, dict)
+        and item.get("path") == "/search"
+        and (match_key is None or item.get("match_key") == match_key)
+    ]
+
+
+async def _run_singleflight_wave(
+    mock: httpx.AsyncClient,
+    api: httpx.AsyncClient,
+    *,
+    alpha_keys: Sequence[dict[str, str]],
+    payload: Mapping[str, object],
+    match_key: str | None = None,
+) -> ScenarioResult:
+    await _set_mock_latency(mock, 80.0)
+    sf_before = max(await _mock_search_log_ids(mock), default=0)
+    try:
+        res = await run_wave(
+            "cache singleflight 50-way burst",
+            total=50,
+            concurrency=50,
+            warmup=0,
+            make_call=lambda i: _rest_call(
+                api, path="/search", headers=alpha_keys[i % len(alpha_keys)], payload=payload
+            ),
+        )
+    finally:
+        await _set_mock_latency(mock, 0.0)
+    sf_up = sum(i > sf_before for i in await _mock_search_log_ids(mock, match_key=match_key))
+    if sf_up != 1:
+        raise RuntimeError(f"Singleflight expected 1 upstream mock call, observed {sf_up}")
+    return res
+
+
+async def _run_cache_waves(
+    api: httpx.AsyncClient,
+    alpha_keys: Sequence[dict[str, str]],
+    seeds: Sequence[tuple[str, str, dict[str, object]]],
+    concurrencies: Sequence[int],
+    requests_per_wave: int,
+    cache_mode: str,
+) -> list[ScenarioResult]:
+    filtered = [c for c in concurrencies if c <= 100] or [1, 25, 50]
+    concs = filtered if 1 in filtered else [1, *filtered]
+    out: list[ScenarioResult] = []
+    for conc in concs:
+        total = 40 if conc == 1 else max(requests_per_wave, conc * 2)
+        for title, path, body in seeds:
+            out.append(
+                await run_wave(
+                    f"cache {title} ({cache_mode}) c={conc}",
+                    total=total,
+                    concurrency=conc,
+                    make_call=lambda i, _p=path, _b=body: _rest_call(
+                        api,
+                        path=_p,
+                        headers=alpha_keys[i % len(alpha_keys)],
+                        payload=_b,
+                        cache_mode=cache_mode,
+                        require_cached=cache_mode != "live",
+                    ),
+                )
+            )
+    return out
+
+
+async def run_cache_suite(
+    manifest: Mapping[str, object],
+    *,
+    concurrencies: Sequence[int],
+    requests_per_wave: int,
+    cache_mode: str = "auto",
+) -> list[ScenarioResult]:
+    """Run L1 exact search, L3 URL fetch, and singleflight cache benchmark waves."""
+
+    alpha_pid = str(manifest["alpha_project_id"])
+    raw_keys = manifest["alpha_api_keys"]
+    if not isinstance(raw_keys, Sequence) or isinstance(raw_keys, str) or not raw_keys:
+        raise ValueError("manifest.alpha_api_keys must be a non-empty sequence of API keys")
+    alpha_keys = [{"Authorization": f"Bearer {k}"} for k in raw_keys]
+    limits = httpx.Limits(max_connections=300, max_keepalive_connections=150)
+    routing: dict[str, object] = {"mode": "require", "providers": ["tavily"]}
+    async with (
+        httpx.AsyncClient(base_url=str(manifest["mock_url"]), limits=limits, timeout=30.0) as mock,
+        httpx.AsyncClient(base_url=str(manifest["api_url"]), limits=limits, timeout=30.0) as api,
+    ):
+        await _set_mock_latency(mock, 0.0)
+        before_id = max(await _mock_search_log_ids(mock), default=0)
+
+        def _body(**extra: object) -> dict[str, object]:
+            return {"project_id": alpha_pid, "routing": routing, **extra}
+
+        probe_query = f"cache probe {uuid4().hex[:10]}"
+        probe = build_operation_payload(_body(query=probe_query), cache_mode="live")
+        (await api.post("/search", headers=alpha_keys[0], json=probe)).raise_for_status()
+        if not any(i > before_id for i in await _mock_search_log_ids(mock, match_key=probe_query)):
+            raise RuntimeError("Probe search did not hit provider-mock /_mock/log; aborting.")
+
+        fetch_url = f"https://docs.example.com/cache-{uuid4().hex[:8]}"
+        seeds = (
+            ("L1 exact search", "/search", _body(query=f"rrf benchmark {uuid4().hex[:8]}")),
+            ("L3 URL fetch", "/fetch", _body(url=fetch_url)),
+        )
+        for _, path, body in seeds:
+            wire = build_operation_payload(body, cache_mode="auto")
+            (await api.post(path, headers=alpha_keys[0], json=wire)).raise_for_status()
+
+        results = await _run_cache_waves(
+            api, alpha_keys, seeds, concurrencies, requests_per_wave, cache_mode
+        )
+        if cache_mode == "auto":
+            sf_query = f"singleflight burst {uuid4().hex[:10]}"
+            sf_wave = await _run_singleflight_wave(
+                mock, api, alpha_keys=alpha_keys, payload=_body(query=sf_query), match_key=sf_query
+            )
+            results.append(sf_wave)
     return results
 
 
@@ -965,6 +1196,9 @@ def _serializable_result(result: ScenarioResult) -> dict[str, Any]:
         "added_stats": result.added_stats,
         "server_added_stats": result.server_added_stats,
         "rps": result.rps,
+        "cache_hits": result.cache_hits,
+        "cache_hit_rate": result.cache_hit_rate,
+        "savings_usd": result.savings_usd,
         "sample_errors": result.sample_errors,
     }
 
@@ -997,6 +1231,17 @@ def main() -> int:
     )
     parser.add_argument("--skip-mcp", action="store_true")
     parser.add_argument(
+        "--cache",
+        action="store_true",
+        help="run L1 exact search, L3 URL fetch, and singleflight cache benchmark waves",
+    )
+    parser.add_argument(
+        "--cache-mode",
+        choices=CACHE_MODES,
+        default="auto",
+        help="cache_mode forwarded in Search/Fetch request payloads (auto, live, cached)",
+    )
+    parser.add_argument(
         "--max-added-p95-ms",
         type=float,
         default=None,
@@ -1015,23 +1260,38 @@ def main() -> int:
     fetch_providers = [p.strip() for p in args.fetch_providers.split(",") if p.strip()]
     concurrencies = [int(c.strip()) for c in args.concurrencies.split(",") if c.strip()]
 
-    results = asyncio.run(
-        run_suite(
-            manifest,
-            providers=providers,
-            fetch_providers=fetch_providers,
-            concurrencies=concurrencies,
-            requests_per_wave=args.requests,
-            include_mcp=not args.skip_mcp,
-            upstream_delay_ms=args.upstream_delay_ms,
+    if args.cache:
+        results = asyncio.run(
+            run_cache_suite(
+                manifest,
+                concurrencies=concurrencies,
+                requests_per_wave=args.requests,
+                cache_mode=args.cache_mode,
+            )
         )
-    )
+    else:
+        results = asyncio.run(
+            run_suite(
+                manifest,
+                providers=providers,
+                fetch_providers=fetch_providers,
+                concurrencies=concurrencies,
+                requests_per_wave=args.requests,
+                include_mcp=not args.skip_mcp,
+                upstream_delay_ms=args.upstream_delay_ms,
+                cache_mode=args.cache_mode,
+            )
+        )
 
     stack_script = Path(__file__).resolve().parent / "stack_loadtest.sh"
     results, table_counts = _hydrate_trace_timings(stack_script, results)
     docker_info = _capture_docker_stats(stack_script)
     md = _format_markdown(
-        results, label=args.label, docker_info=docker_info, table_counts=table_counts
+        results,
+        label=args.label,
+        docker_info=docker_info,
+        table_counts=table_counts,
+        cache_mode=args.cache_mode,
     )
     out_dir = Path("test_reports/loadtest")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1042,6 +1302,8 @@ def main() -> int:
         json.dumps(
             {
                 "label": args.label,
+                "cache_mode": args.cache_mode,
+                "cache_summary": _cache_summary(results),
                 "table_counts": table_counts,
                 "results": [_serializable_result(r) for r in results],
             },

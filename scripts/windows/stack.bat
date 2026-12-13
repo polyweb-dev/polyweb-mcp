@@ -84,7 +84,7 @@ for %%N in (!PORT_NAMES!) do (
 set "POLYWEB_STACK_PROJECT=!PROJECT!"
 set "COMPOSE=docker compose -p !PROJECT! -f compose.yaml -f docker/npd/compose.yaml"
 if /i "!STACK!"=="dev" set "COMPOSE=!COMPOSE! -f docker/dev/compose.yaml"
-set "SEED_COMMAND=test -e /data/polyweb.mock-dev.db && echo 'Polyweb mock dev DB exists; seed skipped.' || uv run --no-sync python scripts/seed_dev.py --database /data/polyweb.mock-dev.db --keys-from-mock http://provider-mock:8212"
+set "SEED_COMMAND=test -e /data/polyweb.mock-dev.db && echo 'Polyweb mock dev DB exists; seed skipped.' || uv run --no-sync python scripts/seed_dev.py --database /data/polyweb.mock-dev.db --keys-from-mock http://provider-mock:8212 --seed-cache"
 
 if /i "!COMMAND!"=="up" goto :up
 if /i "!COMMAND!"=="down" (!COMPOSE! down !ARGS! & goto :done)
