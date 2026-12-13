@@ -70,7 +70,7 @@ export function FetchResult({ result: activeFetch, copied, onCopy }: FetchResult
             </a>
           </div>
 
-          {cache && factRow("Source", <CacheTierBadge tier={cache.tier} bypassReason={cache.bypassReason} />)}
+          {cache && factRow("Source", <CacheTierBadge variant="value" tier={cache.tier} bypassReason={cache.bypassReason} />)}
           {factRow(
             isCached ? "Originally from" : "Provider",
             <ProviderBadge

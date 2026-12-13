@@ -4,20 +4,37 @@ import { Tag } from "./Tag"
 
 export interface CacheTierBadgeProps {
   tier: CacheHitTier | string
+  variant?: "badge" | "value"
   bypassReason?: string
   similarity?: number
   title?: string
   className?: string
 }
 
-/** Quiet Carbon Black provenance badge: subtle seafoam on hits, neutral on live/bypass. */
-export function CacheTierBadge({ tier, bypassReason, similarity, title, className }: CacheTierBadgeProps) {
+/** Quiet Carbon Black provenance label: Tag pill next to titles (`badge`) or plain inline text in key-value rows (`value`). */
+export function CacheTierBadge({ tier, variant = "badge", bypassReason, similarity, title, className }: CacheTierBadgeProps) {
   const base = formatCacheTierLabel(tier, bypassReason)
   const pct = formatSimilarityPercent(similarity)
+  const label = pct ? `${base} ${pct}` : base
   const tooltip = formatBypassReason(bypassReason) ?? title ?? formatCacheTierDetail(tier)
+  const isHit = isCacheHitTier(tier)
+  if (variant === "value") {
+    return (
+      <span
+        title={tooltip}
+        className={cn(
+          "tnum whitespace-nowrap",
+          isHit ? "font-medium text-[var(--accent-seafoam)]" : "text-[var(--muted)]",
+          className
+        )}
+      >
+        {label}
+      </span>
+    )
+  }
   return (
-    <Tag tone={isCacheHitTier(tier) ? "seafoam" : "neutral"} title={tooltip} className={cn("tnum", className)}>
-      {pct ? `${base} ${pct}` : base}
+    <Tag tone={isHit ? "seafoam" : "neutral"} title={tooltip} className={cn("tnum", className)}>
+      {label}
     </Tag>
   )
 }
