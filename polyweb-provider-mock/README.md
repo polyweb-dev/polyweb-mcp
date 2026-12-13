@@ -101,7 +101,7 @@ scrubbed fixtures in `tests/contract/recordings/`.
    `polyweb-provider-mock`, the bind host) reach the `/_mock` admin API,
    `/_mock/health`, and `POST /openrouter/api/alpha/decisions` (also served at
    `POST /api/alpha/decisions` for `Host: openrouter.ai` without modifying the
-   8 search/fetch plugins in `providers.discover()`). Any other host gets
+   9 search/fetch plugins in `providers.discover()`). Any other host gets
    `421 Misdirected Request`.
 3. **Headers.** uvicorn sends no `Server` header; each plugin sends the
    provider's recorded one (`cloudflare`, `awselb/2.0`, `uvicorn`, ...) or none.
