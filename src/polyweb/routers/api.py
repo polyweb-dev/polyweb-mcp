@@ -99,6 +99,7 @@ from polyweb.persistence.storage import SQLiteRepository
 from polyweb.routers.api_keys import register_api_key_routes
 from polyweb.routers.auth import register_auth_routes, require_control_reader
 from polyweb.routers.bindings import register_binding_routes
+from polyweb.routers.cache import register_cache_routes
 from polyweb.routers.control import register_control_routes
 from polyweb.routers.credentials import register_project_credential_read_routes
 from polyweb.routers.limits import limit_denial_response, register_limit_routes
@@ -356,6 +357,7 @@ def create_app(
     register_project_routing_routes(app)
     register_api_key_routes(app)
     register_settings_routes(app)
+    register_cache_routes(app)
     register_retention_routes(app)
     register_system_update_routes(app)
     register_project_credential_read_routes(app)
