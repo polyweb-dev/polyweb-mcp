@@ -1,18 +1,20 @@
 import { AlertTriangle } from "lucide-react"
 import {
   CACHE_BACKENDS, CACHE_RETRIEVAL_MODES, CLASSIFIER_BACKENDS, EMBEDDING_BACKENDS, RERANK_BACKENDS,
-  type CacheVaultSlot, type SystemCacheConfig,
+  type CacheTestTarget, type CacheVaultSlot, type SystemCacheConfig,
 } from "@/domains/cache/model/systemCacheTypes"
+import { Button } from "@/shared/ui/button"
 import { Field } from "@/shared/ui/Field"
 import { NumericField } from "@/shared/ui/NumericField"
 import { Select, type SelectOption } from "@/shared/ui/select"
 import { TextField } from "@/shared/ui/TextField"
 import {
-  BACKEND_OPTIONS, DIM_MIN, EMBEDDING_BACKEND_OPTIONS, RERANK_BACKEND_OPTIONS,
+  BACKEND_OPTIONS, EMBEDDING_BACKEND_OPTIONS, NUMERIC_SPECS, RERANK_BACKEND_OPTIONS,
   RETRIEVAL_MODE_OPTIONS, classifierOptions, pickEnum, type InfraErrorField,
 } from "../model/systemCacheForm"
 import type { SystemCacheController } from "../model/useSystemCacheController"
 import { SystemCacheSecretSlot } from "./SystemCacheSecretSlot"
+import { SystemCacheTestBadge } from "./SystemCacheTestBadge"
 
 type EnumKey = "backend" | "retrieval_mode" | "embedding_backend" | "rerank_backend" | "classifier_backend"
 type NullableStrKey = "qdrant_url" | "embedding_base_url" | "embedding_model" | "rerank_base_url" | "rerank_model" | "classifier_base_url" | "classifier_model"
@@ -24,7 +26,7 @@ function renderEnumSelect<K extends EnumKey>(ctrl: SystemCacheController, opts: 
   return (
     <Field id={opts.id} label={opts.label}>
       <Select
-        id={opts.id} ariaLabel={opts.label} align="end" value={ctrl.current?.[opts.field] ?? ""} options={opts.items} disabled={ctrl.saving}
+        id={opts.id} ariaLabel={opts.label} align="end" value={ctrl.current?.[opts.field] ?? ""} options={opts.items} disabled={ctrl.busy}
         renderValue={(selected) => <span className="truncate">{opts.items.find((o) => o.value === selected)?.label ?? selected}</span>}
         onValueChange={(next) => { const picked = pickEnum(opts.allowed, next); if (picked) ctrl.patchConfig({ [opts.field]: picked }) }}
       />
@@ -34,7 +36,7 @@ function renderEnumSelect<K extends EnumKey>(ctrl: SystemCacheController, opts: 
 function renderMono(ctrl: SystemCacheController, opts: { id: string; label: string; field: NullableStrKey; placeholder: string; type?: "url" | "text"; errorField?: InfraErrorField }) {
   return (
     <TextField
-      id={opts.id} label={opts.label} type={opts.type ?? "text"} mono disabled={ctrl.saving} placeholder={opts.placeholder}
+      id={opts.id} label={opts.label} type={opts.type ?? "text"} mono disabled={ctrl.busy} placeholder={opts.placeholder}
       value={ctrl.current?.[opts.field] ?? ""} error={opts.errorField ? (ctrl.fieldErrors[opts.errorField] ?? null) : null}
       onChange={(v) => ctrl.patchConfig({ [opts.field]: v || null })}
     />
@@ -42,11 +44,20 @@ function renderMono(ctrl: SystemCacheController, opts: { id: string; label: stri
 }
 function renderSlot(ctrl: SystemCacheController, slot: CacheVaultSlot, id: string, label: string) {
   if (!ctrl.loaded) return null
-  return <SystemCacheSecretSlot id={id} label={label} configured={ctrl.loaded.secrets[`${slot}_configured`]} value={ctrl.secrets.values[slot]} clear={ctrl.secrets.clear[slot]} disabled={ctrl.saving} onChange={(value) => ctrl.updateSecret(slot, { value })} onClearChange={(clear) => ctrl.updateSecret(slot, { clear })} />
+  return <SystemCacheSecretSlot id={id} label={label} configured={ctrl.loaded.secrets[`${slot}_configured`]} value={ctrl.secrets.values[slot]} clear={ctrl.secrets.clear[slot]} disabled={ctrl.busy} onChange={(value) => ctrl.updateSecret(slot, { value })} onClearChange={(clear) => ctrl.updateSecret(slot, { clear })} />
+}
+function renderProbeFooter(ctrl: SystemCacheController, target: CacheTestTarget, pushBottom = false) {
+  const state = ctrl.probes[target], testing = state?.status === "testing"
+  return (
+    <div className={`${pushBottom ? "mt-auto " : ""}flex min-w-0 flex-wrap items-center gap-3 border-t border-[var(--hairline)] pt-3`}>
+      <Button type="button" size="form" variant="outline" disabled={ctrl.busy || testing} aria-busy={testing || undefined} onClick={() => ctrl.testConnection(target)}>Test connection</Button>
+      <SystemCacheTestBadge state={state} />
+    </div>
+  )
 }
 
 function renderVectorPanel(ctrl: SystemCacheController) {
-  const { current, fieldErrors, saving } = ctrl
+  const { current, fieldErrors, busy } = ctrl
   if (!current) return null
   return (
     <section aria-label="Vector storage" className="fs-panel space-y-4 p-5">
@@ -58,10 +69,11 @@ function renderVectorPanel(ctrl: SystemCacheController) {
       {current.backend === "qdrant" && (
         <div className="grid grid-cols-1 gap-4 border-t border-[var(--hairline)] pt-4 xl:grid-cols-2">
           {renderMono(ctrl, { id: "cache-qdrant-url", label: "Qdrant URL", field: "qdrant_url", type: "url", placeholder: "http://qdrant:6333", errorField: "qdrant_url" })}
-          <TextField id="cache-qdrant-collection" label="Collection name" type="text" mono disabled={saving} placeholder="polyweb_semantic_cache" value={current.qdrant_collection} error={fieldErrors.qdrant_collection ?? null} onChange={(v) => ctrl.patchConfig({ qdrant_collection: v })} />
+          <TextField id="cache-qdrant-collection" label="Collection name" type="text" mono disabled={busy} placeholder="polyweb_semantic_cache" value={current.qdrant_collection} error={fieldErrors.qdrant_collection ?? null} onChange={(v) => ctrl.patchConfig({ qdrant_collection: v })} />
           <div className="xl:col-span-2">{renderSlot(ctrl, "qdrant", "cache-qdrant-key", "Qdrant API key")}</div>
         </div>
       )}
+      {current.backend === "qdrant" && renderProbeFooter(ctrl, "vector_store")}
     </section>
   )
 }
@@ -85,11 +97,12 @@ function renderEmbeddingPanel(ctrl: SystemCacheController) {
           {showHttp && renderMono(ctrl, { id: "cache-embedding-url", label: "Endpoint URL", field: "embedding_base_url", type: "url", placeholder: "http://tei-embedder:8080", errorField: "embedding_base_url" })}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             {renderMono(ctrl, { id: "cache-embedding-model", label: "Model ID", field: "embedding_model", placeholder: "jinaai/jina-embeddings-v2-small-en" })}
-            <NumericField id="cache-embedding-dims" label="Dimensions" min={DIM_MIN} step={1} value={ctrl.dimensionsText} disabled={ctrl.saving} error={ctrl.fieldErrors.embedding_dimensions} onChange={ctrl.setDimensionsText} />
+            <NumericField id={NUMERIC_SPECS.embedding_dimensions.id} label="Dimensions" min={NUMERIC_SPECS.embedding_dimensions.min} step={1} value={ctrl.numericTexts.embedding_dimensions} disabled={ctrl.busy} error={ctrl.fieldErrors.embedding_dimensions} onChange={(text) => ctrl.setNumericText("embedding_dimensions", text)} />
           </div>
           {showHttp && renderSlot(ctrl, "embedding", "cache-embedding-key", "Embedding API key")}
         </div>
       )}
+      {current.embedding_backend !== "none" && renderProbeFooter(ctrl, "embedding", true)}
     </section>
   )
 }
@@ -107,6 +120,7 @@ function renderRerankerPanel(ctrl: SystemCacheController) {
           {renderSlot(ctrl, "rerank", "cache-rerank-key", "Reranker API key")}
         </div>
       )}
+      {ctrl.current.rerank_backend !== "none" && renderProbeFooter(ctrl, "rerank", true)}
     </section>
   )
 }
@@ -127,6 +141,7 @@ function renderClassifierPanel(ctrl: SystemCacheController) {
           {renderSlot(ctrl, "classifier", "cache-classifier-key", "Classifier API key")}
         </div>
       )}
+      {renderProbeFooter(ctrl, "classifier")}
     </section>
   )
 }
@@ -134,7 +149,7 @@ function renderClassifierPanel(ctrl: SystemCacheController) {
 /** Core system cache infrastructure panels: storage, embedding, reranker, and classifier. */
 export function SystemCacheEndpointsPanel({ ctrl }: { ctrl: SystemCacheController }) {
   return (
-    <div key={ctrl.generation} className="space-y-6 pb-24">
+    <div className="space-y-6">
       {renderVectorPanel(ctrl)}
       <div className="grid grid-cols-1 items-stretch gap-6 xl:grid-cols-2">{renderEmbeddingPanel(ctrl)}{renderRerankerPanel(ctrl)}</div>
       {renderClassifierPanel(ctrl)}

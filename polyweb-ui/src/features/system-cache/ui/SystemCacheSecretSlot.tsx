@@ -20,7 +20,7 @@ export function SystemCacheSecretSlot(props: {
         onChange={(event) => onChange(event.target.value)}
         className="fs-input font-mono text-[12px]"
       />
-      {configured && !disabled && <Checkbox id={`${id}-clear`} checked={clear} onChange={onClearChange} label="Clear stored key on save" />}
+      {configured && <Checkbox id={`${id}-clear`} checked={clear} disabled={disabled} onChange={onClearChange} label="Clear stored key on save" />}
     </div>
   )
 }

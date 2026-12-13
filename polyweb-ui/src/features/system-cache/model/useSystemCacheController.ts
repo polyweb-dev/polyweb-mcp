@@ -1,18 +1,23 @@
-/** Controller hook for `/system/cache`: revisioned CAS saves, atomic vault slots, and clean reload. */
-import { useCallback, useState } from "react"
-import { getSystemCacheConfig, updateSystemCacheConfig } from "@/domains/cache/api/systemCacheApi"
-import type { CacheSystemConfigResponse, CacheVaultSlot, SystemCacheConfig } from "@/domains/cache/model/systemCacheTypes"
+/** Controller hook for `/system/cache`: revisioned CAS saves, vault slots, live probes, and clean reload. */
+import { useCallback, useEffect, useRef, useState } from "react"
+import { getSystemCacheConfig, testSystemCacheConnection, updateSystemCacheConfig } from "@/domains/cache/api/systemCacheApi"
+import {
+  CACHE_TEST_TARGETS, type CacheConnectionTestResponse, type CacheSystemConfigResponse,
+  type CacheTestTarget, type CacheVaultSlot, type SystemCacheConfig,
+} from "@/domains/cache/model/systemCacheTypes"
 import { isConflict, isForbidden } from "@/shared/api/conflict"
 import { errorMessage } from "@/shared/api/http"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import {
-  EMPTY_SECRET_DRAFTS, buildSystemConfigUpdate, countConfigChanges,
-  parseDimensions, validateDraftErrors, willResetVectorNamespace, type InfraErrorField, type SecretDrafts,
+  ADVANCED_NUMERIC_KEYS, EMPTY_SECRET_DRAFTS, buildProbeRequest, buildSystemConfigUpdate,
+  countConfigChanges, parseNumericField, resolveNumericTexts, targetProbeError, validateDraftErrors,
+  willResetVectorNamespace, type InfraErrorField, type NumericFieldKey, type SecretDrafts,
 } from "./systemCacheForm"
 
 export const CACHE_CONFLICT_MESSAGE = "Cache settings changed since you opened this page"
-interface EditState { draft: SystemCacheConfig | null; dimensionsText: string | null; secrets: SecretDrafts }
-const CLEAN_EDIT: EditState = { draft: null, dimensionsText: null, secrets: EMPTY_SECRET_DRAFTS }
+export type ProbeState = { status: "testing" } | { status: "done"; result: CacheConnectionTestResponse } | { status: "error"; message: string }
+interface EditState { draft: SystemCacheConfig | null; numericTexts: Partial<Record<NumericFieldKey, string>>; secrets: SecretDrafts }
+const CLEAN_EDIT: EditState = { draft: null, numericTexts: {}, secrets: EMPTY_SECRET_DRAFTS }
 const INIT_STATUS = { saving: false, refreshing: false, conflict: false, error: null as string | null, notice: null as string | null }
 
 function applySecretUpdate(prev: SecretDrafts, slot: CacheVaultSlot, change: { value?: string; clear?: boolean }): SecretDrafts {
@@ -25,13 +30,13 @@ function applySecretUpdate(prev: SecretDrafts, slot: CacheVaultSlot, change: { v
 
 function deriveView(loaded: CacheSystemConfigResponse | null, edit: EditState) {
   const emptyErrors: Partial<Record<InfraErrorField, string>> = {}
-  if (loaded === null) return { current: null, fieldErrors: emptyErrors, changeCount: 0, invalidCount: 0, namespaceWarn: false, dimensionsText: "512" }
+  if (loaded === null) return { current: null, fieldErrors: emptyErrors, changeCount: 0, invalidCount: 0, namespaceWarn: false, hasAdvancedError: false, numericTexts: resolveNumericTexts(null, {}) }
   const current = edit.draft ?? loaded.config
-  const fieldErrors = validateDraftErrors(current, edit.dimensionsText)
+  const fieldErrors = validateDraftErrors(current, edit.numericTexts)
   return {
     current, fieldErrors, changeCount: countConfigChanges(loaded.config, current, edit.secrets),
     invalidCount: Object.keys(fieldErrors).length, namespaceWarn: willResetVectorNamespace(loaded.config, current),
-    dimensionsText: edit.dimensionsText ?? String(current.embedding_dimensions),
+    hasAdvancedError: ADVANCED_NUMERIC_KEYS.some((k) => fieldErrors[k] !== undefined), numericTexts: resolveNumericTexts(current, edit.numericTexts),
   }
 }
 
@@ -40,51 +45,75 @@ const saveError = (err: unknown): Partial<typeof INIT_STATUS> =>
     ? { conflict: true }
     : { error: isForbidden(err) ? "You do not have permission to change cache infrastructure" : errorMessage(err, "Could not save cache infrastructure") }
 
+const savedNotice = (reset: boolean): string =>
+  reset ? "Cache infrastructure saved. A new vector namespace is active for the updated embedding model" : "Cache infrastructure saved"
+
 export function useSystemCacheController() {
   const resource = useScopedResource({ scopeKey: "system:cache:config", load: getSystemCacheConfig })
   const { reload: reloadResource } = resource
   const [saved, setSaved] = useState<CacheSystemConfigResponse | null>(null)
   const [edit, setEdit] = useState<EditState>(CLEAN_EDIT)
-  const [generation, setGeneration] = useState(0)
+  const [generation, setGeneration] = useState(0), [refreshGen, setRefreshGen] = useState(0)
   const [status, setStatus] = useState(INIT_STATUS)
+  const [probes, setProbes] = useState<Partial<Record<CacheTestTarget, ProbeState>>>({})
+  const mountedRef = useRef(true)
+  const probeSeqRef = useRef<Record<CacheTestTarget, number>>({ vector_store: 0, embedding: 0, rerank: 0, classifier: 0 })
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
+
   const patchStatus = useCallback((patch: Partial<typeof INIT_STATUS>) => setStatus((prev) => ({ ...prev, ...patch })), [])
+  const clearProbes = useCallback(() => { for (const t of CACHE_TEST_TARGETS) probeSeqRef.current[t] += 1; setProbes({}) }, [])
   const loaded = saved ?? (resource.status === "ready" ? resource.data : null)
   const view = deriveView(loaded, edit)
+  const busy = status.saving || status.refreshing
 
   const resetForm = useCallback((clearNotice = false) => {
-    setEdit(CLEAN_EDIT); patchStatus({ conflict: false, error: null, ...(clearNotice ? { notice: null } : {}) }); setGeneration((prev) => prev + 1)
-  }, [patchStatus])
+    setEdit(CLEAN_EDIT); clearProbes(); patchStatus({ conflict: false, error: null, ...(clearNotice ? { notice: null } : {}) }); setGeneration((prev) => prev + 1)
+  }, [clearProbes, patchStatus])
   const mutate = (updater: (prev: EditState) => EditState) => { patchStatus({ notice: null, error: null }); setEdit(updater) }
   const patchConfig = (patch: Partial<SystemCacheConfig>) => {
     const base = view.current
     if (base) mutate((prev) => ({ ...prev, draft: { ...(prev.draft ?? base), ...patch } }))
   }
-  const setDimensionsText = (text: string) => {
+  const setNumericText = (key: NumericFieldKey, text: string) => {
     const base = view.current
     if (!base) return
-    const parsed = parseDimensions(text)
-    mutate((prev) => ({ ...prev, dimensionsText: text, draft: parsed === null ? prev.draft : { ...(prev.draft ?? base), embedding_dimensions: parsed } }))
+    const parsed = parseNumericField(key, text)
+    mutate((prev) => ({ ...prev, numericTexts: { ...prev.numericTexts, [key]: text }, draft: parsed === null ? prev.draft : { ...(prev.draft ?? base), [key]: parsed } }))
   }
   const updateSecret = (slot: CacheVaultSlot, change: { value?: string; clear?: boolean }) =>
     mutate((prev) => ({ ...prev, secrets: applySecretUpdate(prev.secrets, slot, change) }))
+
+  const testConnection = (target: CacheTestTarget) => {
+    if (!view.current || busy) return
+    const seq = ++probeSeqRef.current[target], validationErr = targetProbeError(target, view.fieldErrors)
+    if (validationErr !== null) return setProbes((prev) => ({ ...prev, [target]: { status: "error", message: validationErr } }))
+    setProbes((prev) => ({ ...prev, [target]: { status: "testing" } }))
+    const apply = (next: ProbeState) => { if (mountedRef.current && probeSeqRef.current[target] === seq) setProbes((prev) => ({ ...prev, [target]: next })) }
+    void testSystemCacheConnection(buildProbeRequest(target, view.current, edit.secrets)).then(
+      (result) => apply({ status: "done", result }),
+      (err: unknown) => apply({ status: "error", message: errorMessage(err, "Connection probe failed") }),
+    )
+  }
+
   const reload = useCallback(() => {
-    setSaved(null); resetForm(true); patchStatus({ refreshing: true })
-    void reloadResource().then((fresh) => { if (fresh !== undefined) setGeneration((prev) => prev + 1) }).finally(() => patchStatus({ refreshing: false }))
+    resetForm(true); setRefreshGen((prev) => prev + 1); patchStatus({ refreshing: true })
+    void reloadResource()
+      .then((fresh) => { if (!mountedRef.current) return; setSaved(null); if (fresh !== undefined) setGeneration((prev) => prev + 1) })
+      .finally(() => { if (mountedRef.current) patchStatus({ refreshing: false }) })
   }, [patchStatus, reloadResource, resetForm])
 
   const save = async () => {
     if (view.invalidCount > 0) return patchStatus({ error: "Fix the highlighted fields before saving" })
-    if (status.saving || !loaded || !view.current || view.changeCount === 0) return
-    patchStatus({ saving: true, error: null, notice: null })
+    if (busy || !loaded || !view.current || view.changeCount === 0) return
+    patchStatus({ saving: true, conflict: false, error: null, notice: null })
     try {
       const updated = await updateSystemCacheConfig(buildSystemConfigUpdate(loaded, view.current, edit.secrets))
-      setSaved(updated); resetForm()
-      patchStatus({ notice: updated.namespace_reset_notice ? "Cache infrastructure saved. A new vector namespace is active for the updated embedding model" : "Cache infrastructure saved" })
-    } catch (err) { patchStatus(saveError(err)) } finally { patchStatus({ saving: false }) }
+      if (mountedRef.current) { setSaved(updated); resetForm(); patchStatus({ notice: savedNotice(updated.namespace_reset_notice) }) }
+    } catch (err) { if (mountedRef.current) patchStatus(saveError(err)) } finally { if (mountedRef.current) patchStatus({ saving: false }) }
   }
   return {
-    resource, loaded, ...view, secrets: edit.secrets, generation, ...status,
-    patchConfig, setDimensionsText, updateSecret, reload, save: () => void save(), discard: () => resetForm(true),
+    resource, loaded, ...view, secrets: edit.secrets, probes, generation, refreshGen, ...status, busy,
+    patchConfig, setNumericText, updateSecret, testConnection, reload, save: () => void save(), discard: () => resetForm(true),
   }
 }
 export type SystemCacheController = ReturnType<typeof useSystemCacheController>

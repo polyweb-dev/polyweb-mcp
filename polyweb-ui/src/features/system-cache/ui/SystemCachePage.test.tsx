@@ -8,7 +8,7 @@ import { SystemCachePage } from "@/features/system-cache"
 import { answerWorkspaceAccess, projectFixture } from "@/test/accessFixtures"
 import { agentAccountFixture } from "@/test/authFixtures"
 import { installFakeChannel, installImmediateLocks, removeLocks } from "@/test/browserStubs"
-import { err, installAuthStub, installFetchStub, ok } from "@/test/fetchMock"
+import { deferred, err, installAuthStub, installFetchStub, ok } from "@/test/fetchMock"
 
 function configFixture(overrides?: Partial<CacheSystemConfigResponse>): CacheSystemConfigResponse {
   return {
@@ -186,6 +186,186 @@ describe("SystemCachePage", () => {
     await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/projects"))
     expect(within(screen.getByRole("navigation", { name: "Primary" })).queryByRole("link", { name: "Cache" })).toBeNull()
     expect(stub.requestsTo("/api/v1/system/cache/config")).toHaveLength(0)
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it("switches Select backends, falls back hidden invalid URLs, skips namespace warning on disable, and clears dirty secrets on Refresh", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    const user = userEvent.setup()
+    let current = configFixture()
+    let getCount = 0
+    const stub = installFetchStub((req) => {
+      if (req.url === "/api/v1/system/cache/config" && req.method === "GET") { getCount += 1; return ok(current) }
+      if (req.url === "/api/v1/system/cache/config" && req.method === "PUT") {
+        const body = req.body as { config: CacheSystemConfigResponse["config"] }
+        current = { ...current, revision: 2, config: body.config }
+        return ok(current)
+      }
+      return err(404, { detail: "unexpected" })
+    })
+
+    render(<SystemCachePage />)
+    const qdrantUrl = await screen.findByLabelText("Qdrant URL")
+    await user.clear(qdrantUrl)
+    await user.type(qdrantUrl, "bad url")
+    expect(screen.getByText(/Enter a valid http or https URL/i)).toBeInTheDocument()
+
+    await user.click(screen.getByRole("combobox", { name: "Vector store" }))
+    await user.click(screen.getByRole("option", { name: /^SQLite/ }))
+    await user.click(screen.getByRole("combobox", { name: "Embedding provider" }))
+    await user.click(screen.getByRole("option", { name: "Disabled" }))
+    expect(screen.queryByText(/isolates a fresh vector namespace/i)).toBeNull()
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    await screen.findByText("Cache infrastructure saved")
+    const putBody = stub.requestsTo("/api/v1/system/cache/config").find((r) => r.method === "PUT")?.body as { config: Record<string, unknown> }
+    expect(putBody.config.backend).toBe("sqlite")
+    expect(putBody.config.qdrant_url).toBe("http://qdrant:6333")
+    expect(putBody.config.embedding_backend).toBe("none")
+
+    const rerankKey = screen.getByLabelText("Reranker API key") as HTMLInputElement
+    const classifierBox = within(screen.getByRole("region", { name: "Volatility classifier" })).getByRole("checkbox", { name: "Clear stored key on save" })
+    await user.type(rerankKey, "sk-temp-dirty")
+    await user.click(classifierBox)
+    await user.click(screen.getByRole("button", { name: "Refresh" }))
+    await waitFor(() => expect(getCount).toBe(2))
+    expect((screen.getByLabelText("Reranker API key") as HTMLInputElement).value).toBe("")
+    expect(within(screen.getByRole("region", { name: "Volatility classifier" })).getByRole("checkbox", { name: "Clear stored key on save" })).not.toBeChecked()
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it("runs independent connection probes with non-duplicated dimensions, error badges, and Refresh stale-guard", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    const user = userEvent.setup()
+    const embedDeferred = deferred<Response>(), qdrantDeferred = deferred<Response>()
+    let getCount = 0
+    const stub = installFetchStub((req) => {
+      if (req.url === "/api/v1/system/cache/config" && req.method === "GET") { getCount += 1; return ok(configFixture()) }
+      if (req.url === "/api/v1/system/cache/test-connection" && req.method === "POST") {
+        const body = req.body as { target?: string }
+        if (body.target === "embedding") return embedDeferred.promise
+        if (body.target === "vector_store") return qdrantDeferred.promise
+        return ok({ target: "rerank", ok: false, latency_ms: 42, detail: "Reranker returned HTTP 503.", detected_dimensions: null, configured_dimensions: null, dimension_mismatch: false, tested_at: "2026-12-13T00:00:00Z" })
+      }
+      return err(404, { detail: "unexpected" })
+    })
+
+    render(<SystemCachePage />)
+    await screen.findByRole("heading", { name: "Cache" })
+    await user.type(screen.getByLabelText("Embedding API key"), "sk-draft-embed")
+    const embedSection = screen.getByRole("region", { name: "Embedding model" })
+    const rerankSection = screen.getByRole("region", { name: "Reranker model" })
+    await user.click(within(embedSection).getByRole("button", { name: "Test connection" }))
+    expect(within(embedSection).getByRole("button", { name: "Test connection" })).toBeDisabled()
+    expect(within(embedSection).getByText("Testing…")).toBeInTheDocument()
+    expect(within(rerankSection).getByRole("button", { name: "Test connection" })).toBeEnabled()
+
+    await user.click(within(rerankSection).getByRole("button", { name: "Test connection" }))
+    await within(rerankSection).findByText("Failed")
+    expect(within(rerankSection).getByText("Reranker returned HTTP 503")).toBeInTheDocument()
+
+    embedDeferred.resolve(ok({ target: "embedding", ok: true, latency_ms: 18.4, detail: "Embedding adapter ready (512d)", detected_dimensions: 512, configured_dimensions: 512, dimension_mismatch: false, tested_at: "2026-12-13T00:00:00Z" }))
+    await within(embedSection).findByText("Reachable")
+    expect(within(embedSection).getByText("18 ms")).toBeInTheDocument()
+    expect(embedSection.textContent?.match(/512d/g) ?? []).toHaveLength(1)
+    expect(stub.requestsTo("/api/v1/system/cache/test-connection")[0]?.body).toMatchObject({ target: "embedding", embedding_api_key: "sk-draft-embed", embedding_dimensions: 512 })
+
+    await user.click(within(screen.getByRole("region", { name: "Vector storage" })).getByRole("button", { name: "Test connection" }))
+    await user.click(screen.getByRole("button", { name: "Refresh" }))
+    await waitFor(() => expect(getCount).toBe(2))
+    qdrantDeferred.resolve(ok({ target: "vector_store", ok: true, latency_ms: 9, detail: "Qdrant ready", detected_dimensions: null, configured_dimensions: null, dimension_mismatch: false, tested_at: "2026-12-13T00:00:00Z" }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(within(screen.getByRole("region", { name: "Vector storage" })).queryByText("Reachable")).toBeNull()
+    expect(within(screen.getByRole("region", { name: "Embedding model" })).queryByText("Reachable")).toBeNull()
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it("classifies sample queries inside AdvancedSection with plain-English categories and clean error state", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    const user = userEvent.setup()
+    let call = 0
+    installFetchStub((req) => {
+      if (req.url === "/api/v1/system/cache/config" && req.method === "GET") return ok(configFixture())
+      if (req.url === "/api/v1/system/cache/systemone/classify" && req.method === "POST") {
+        call += 1
+        if (call === 1) return ok({ category: "semi_static", sub_category: "general_web", recommended_ttl_seconds: 3600, confidence: 0.88, source: "systemone_http", reason: "Documentation changes infrequently.", cacheable: true, inference_ms: 24.3, cacheable_score: 0.91, model: "typesafe/jev-1.14" })
+        if (call === 2) return ok({ category: "realtime", sub_category: "live_or_recency_query", recommended_ttl_seconds: 0, confidence: 0.95, source: "heuristic", reason: "Live pricing trigger.", cacheable: false, inference_ms: 0.2, cacheable_score: null, model: null })
+        return err(503, { detail: "Classifier endpoint returned HTTP 503" })
+      }
+      return err(404, { detail: "unexpected" })
+    })
+
+    render(<SystemCachePage />)
+    await screen.findByRole("heading", { name: "Cache" })
+    expect(screen.queryByLabelText("Sample query")).toBeNull()
+    await user.click(screen.getByRole("button", { name: "Test query volatility" }))
+    const input = screen.getByLabelText("Sample query")
+    await user.type(input, "python asyncio documentation")
+    await user.click(screen.getByRole("button", { name: "Classify query" }))
+    await screen.findByText("Semi-static")
+    expect(screen.getByText("1h")).toBeInTheDocument()
+    expect(screen.getByText("typesafe/jev-1.14")).toBeInTheDocument()
+    expect(screen.getByText("24 ms")).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain("semi_static")
+    expect(document.body.textContent).not.toContain("systemone_http")
+
+    await user.clear(input)
+    await user.type(input, "btc price right now")
+    await user.click(screen.getByRole("button", { name: "Classify query" }))
+    await screen.findByText("Real-time")
+    expect(screen.getByText("No cache")).toBeInTheDocument()
+    expect(screen.getByText("< 1 ms")).toBeInTheDocument()
+
+    await user.clear(input)
+    await user.type(input, "failing query")
+    await user.click(screen.getByRole("button", { name: "Classify query" }))
+    await screen.findByText(/Classifier endpoint returned HTTP 503/i)
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it("edits capacity and timeout budgets through SettingsSaveBar and confirms cache cleanup via ConfirmDialog", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    const user = userEvent.setup()
+    const base = configFixture()
+    const stub = installFetchStub((req) => {
+      if (req.url === "/api/v1/system/cache/config" && req.method === "GET") return ok(base)
+      if (req.url === "/api/v1/system/cache/config" && req.method === "PUT") {
+        const body = req.body as { config: CacheSystemConfigResponse["config"] }
+        return ok({ ...base, revision: 2, config: body.config })
+      }
+      if (req.url === "/api/v1/system/cache/cleanup" && req.method === "POST") {
+        return ok({ expired_removed: 4, evicted_removed: 0, purged_removed: 0, vector_removed: 2, freed_bytes: 12_000, remaining_entries: 96, remaining_bytes: 400_000, ran_at: "2026-12-13T00:00:00Z" })
+      }
+      return err(404, { detail: "unexpected" })
+    })
+
+    render(<SystemCachePage />)
+    await screen.findByRole("heading", { name: "Cache" })
+    expect(screen.queryByRole("spinbutton", { name: "Lookup timeout (ms)" })).toBeNull()
+    await user.click(screen.getByRole("button", { name: "Capacity, timeouts & maintenance" }))
+
+    const timeout = screen.getByRole("spinbutton", { name: "Lookup timeout (ms)" }) as HTMLInputElement
+    const maxSize = screen.getByRole("spinbutton", { name: "Max cache size (MB)" }) as HTMLInputElement
+    expect(screen.getByRole("spinbutton", { name: "Max cached entries" })).toBeInTheDocument()
+    expect(screen.getByRole("spinbutton", { name: "Cleanup interval (s)" })).toBeInTheDocument()
+    await user.clear(timeout)
+    await user.type(timeout, "750")
+    await user.clear(maxSize)
+    await user.type(maxSize, "1024")
+    const saveBar = screen.getByRole("region", { name: "Unsaved changes" })
+    expect(saveBar).toHaveTextContent("2 unsaved changes")
+    await user.click(within(saveBar).getByRole("button", { name: "Save changes" }))
+    await screen.findByText("Cache infrastructure saved")
+    const putBody = stub.requestsTo("/api/v1/system/cache/config").find((r) => r.method === "PUT")?.body as { config: Record<string, unknown> }
+    expect(putBody.config.lookup_timeout_ms).toBe(750)
+    expect(putBody.config.max_cache_bytes).toBe(1024 * 1_048_576)
+
+    await user.click(screen.getByRole("button", { name: "Sweep expired entries" }))
+    const dialog = screen.getByRole("dialog", { name: "Sweep expired cache entries" })
+    await user.click(within(dialog).getByRole("button", { name: "Sweep expired entries" }))
+    await screen.findByText("Removed 4 expired entries")
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(stub.requestsTo("/api/v1/system/cache/cleanup")).toHaveLength(1)
     expect(consoleError).not.toHaveBeenCalled()
   })
 })

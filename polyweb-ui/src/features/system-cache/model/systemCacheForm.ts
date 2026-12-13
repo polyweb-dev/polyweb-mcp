@@ -1,16 +1,26 @@
 /** Pure catalogs, validation, diff counting, and update builder for System > Cache. */
 import {
   CACHE_VAULT_SLOTS,
-  type CacheApiKeyFields, type CacheSystemConfigResponse, type CacheSystemConfigUpdate,
-  type CacheVaultSlot, type ClassifierBackendKind, type SystemCacheConfig,
+  type CacheApiKeyFields, type CacheConnectionTestRequest, type CacheSystemConfigResponse,
+  type CacheSystemConfigUpdate, type CacheTestTarget, type CacheVaultSlot, type ClassifierBackendKind, type SystemCacheConfig,
 } from "@/domains/cache/model/systemCacheTypes"
 import type { SelectOption } from "@/shared/ui/select"
 
-export const DIM_MIN = 64
-export const DIM_MAX = 4096
+const BYTES_PER_MB = 1_048_576
 const QDRANT_COLLECTION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const HTTP_URL_RE = /^https?:\/\/[^/\s?#\\@]+(?::\d+)?(?:\/[^\s?#\\]*)?$/i
 const URL_ERROR = "Enter a valid http or https URL without query or spaces"
+
+export const ADVANCED_NUMERIC_KEYS = ["lookup_timeout_ms", "max_cache_bytes", "max_entries", "cleanup_interval_seconds"] as const
+export type NumericFieldKey = "embedding_dimensions" | (typeof ADVANCED_NUMERIC_KEYS)[number]
+export interface NumericFieldSpec { id: string; label: string; hint?: string; min: number; max: number; scale: number }
+export const NUMERIC_SPECS: Record<NumericFieldKey, NumericFieldSpec> = {
+  embedding_dimensions: { id: "cache-embedding-dims", label: "Dimensions", min: 64, max: 4096, scale: 1 },
+  lookup_timeout_ms: { id: "cache-lookup-timeout", label: "Lookup timeout (ms)", hint: "20–5,000 ms fail-open lookup budget", min: 20, max: 5000, scale: 1 },
+  max_cache_bytes: { id: "cache-max-size-mb", label: "Max cache size (MB)", hint: "1–102,400 MB before capacity eviction", min: 1, max: 102_400, scale: BYTES_PER_MB },
+  max_entries: { id: "cache-max-entries", label: "Max cached entries", hint: "100–10,000,000 entries before eviction", min: 100, max: 10_000_000, scale: 1 },
+  cleanup_interval_seconds: { id: "cache-cleanup-interval", label: "Cleanup interval (s)", hint: "10–86,400 seconds between expired sweeps", min: 10, max: 86_400, scale: 1 },
+}
 
 const toOptions = (rows: ReadonlyArray<readonly [string, string, string?]>): SelectOption[] =>
   rows.map(([value, label, description]) => (description ? { value, label, description } : { value, label }))
@@ -51,23 +61,34 @@ export const EMPTY_SECRET_DRAFTS: SecretDrafts = {
   clear: { qdrant: false, embedding: false, rerank: false, classifier: false },
 }
 export type InfraErrorField =
-  | "qdrant_collection" | "qdrant_url" | "embedding_base_url" | "embedding_dimensions" | "rerank_base_url" | "classifier_base_url"
+  | "qdrant_collection" | "qdrant_url" | "embedding_base_url" | "rerank_base_url" | "classifier_base_url" | NumericFieldKey
 
 export const pickEnum = <T extends string>(allowed: readonly T[], value: string): T | null => allowed.find((item) => item === value) ?? null
 export const isValidQdrantCollection = (name: string): boolean => QDRANT_COLLECTION_RE.test(name.trim()) && !name.includes("..")
 export const isValidEndpointUrl = (raw: string | null): boolean => !raw?.trim() || HTTP_URL_RE.test(raw.trim())
-export function parseDimensions(raw: string): number | null {
-  const num = raw.trim() ? Number(raw) : Number.NaN
-  return Number.isInteger(num) && num >= DIM_MIN && num <= DIM_MAX ? num : null
+export const formatMs = (ms: number): string => (ms > 0 && ms < 1 ? "< 1 ms" : `${Math.round(ms).toLocaleString("en-US")} ms`)
+export const resolveNumericTexts = (c: SystemCacheConfig | null, ov: Partial<Record<NumericFieldKey, string>>): Record<NumericFieldKey, string> => {
+  const get = (k: NumericFieldKey) => ov[k] ?? (c ? String(Math.round(c[k] / NUMERIC_SPECS[k].scale)) : "")
+  return { embedding_dimensions: get("embedding_dimensions"), lookup_timeout_ms: get("lookup_timeout_ms"), max_cache_bytes: get("max_cache_bytes"), max_entries: get("max_entries"), cleanup_interval_seconds: get("cleanup_interval_seconds") }
+}
+export function parseNumericField(key: NumericFieldKey, raw: string): number | null {
+  const spec = NUMERIC_SPECS[key], num = raw.trim() ? Number(raw) : Number.NaN
+  return Number.isInteger(num) && num >= spec.min && num <= spec.max ? num * spec.scale : null
 }
 
-export function validateDraftErrors(config: SystemCacheConfig, dimensionsText: string | null): Partial<Record<InfraErrorField, string>> {
+const NUMERIC_KEYS: readonly NumericFieldKey[] = ["embedding_dimensions", ...ADVANCED_NUMERIC_KEYS]
+function collectNumericErrors(config: SystemCacheConfig, texts: Partial<Record<NumericFieldKey, string>>, errors: Partial<Record<InfraErrorField, string>>) {
+  for (const key of NUMERIC_KEYS) {
+    if (key === "embedding_dimensions" && config.embedding_backend === "none") continue
+    const text = texts[key]
+    if (text !== undefined && parseNumericField(key, text) === null) errors[key] = `Enter a whole number from ${NUMERIC_SPECS[key].min.toLocaleString()} to ${NUMERIC_SPECS[key].max.toLocaleString()}`
+  }
+}
+
+export function validateDraftErrors(config: SystemCacheConfig, numericTexts: Partial<Record<NumericFieldKey, string>>): Partial<Record<InfraErrorField, string>> {
   const errors: Partial<Record<InfraErrorField, string>> = {}
   if (config.backend === "qdrant" && !isValidQdrantCollection(config.qdrant_collection)) {
     errors.qdrant_collection = "Use 1–128 letters, digits, dots, hyphens, or underscores without '..'"
-  }
-  if (config.embedding_backend !== "none" && dimensionsText !== null && parseDimensions(dimensionsText) === null) {
-    errors.embedding_dimensions = `Enter a whole number from ${DIM_MIN} to ${DIM_MAX.toLocaleString()}`
   }
   const urlRules: Array<[boolean, InfraErrorField, string | null]> = [
     [config.backend === "qdrant", "qdrant_url", config.qdrant_url],
@@ -76,24 +97,54 @@ export function validateDraftErrors(config: SystemCacheConfig, dimensionsText: s
     [config.classifier_backend === "systemone_http", "classifier_base_url", config.classifier_base_url],
   ]
   for (const [active, field, value] of urlRules) if (active && !isValidEndpointUrl(value)) errors[field] = URL_ERROR
+  collectNumericErrors(config, numericTexts, errors)
   return errors
 }
 
 export const countConfigChanges = (saved: SystemCacheConfig, draft: SystemCacheConfig, secrets: SecretDrafts): number =>
-  (Object.keys(saved) as Array<keyof SystemCacheConfig>).filter((k) => draft[k] !== saved[k]).length +
+  (Object.keys(saved) as Array<keyof SystemCacheConfig>).filter((k) => sanitizeInactiveFields(saved, draft)[k] !== saved[k]).length +
   CACHE_VAULT_SLOTS.filter((slot) => secrets.clear[slot] || secrets.values[slot].trim().length > 0).length
 export const willResetVectorNamespace = (saved: SystemCacheConfig, draft: SystemCacheConfig): boolean =>
-  !(saved.embedding_backend === "none" && draft.embedding_backend === "none") &&
+  saved.embedding_backend !== "none" && draft.embedding_backend !== "none" &&
   (saved.embedding_backend !== draft.embedding_backend || (saved.embedding_model ?? "") !== (draft.embedding_model ?? "") || saved.embedding_dimensions !== draft.embedding_dimensions)
 
+function sanitizeInactiveFields(saved: SystemCacheConfig, draft: SystemCacheConfig): SystemCacheConfig {
+  const qdrant = draft.backend === "qdrant", embedHttp = draft.embedding_backend === "tei" || draft.embedding_backend === "openai_compat", col = draft.qdrant_collection.trim()
+  return {
+    ...draft, qdrant_url: qdrant ? draft.qdrant_url : saved.qdrant_url,
+    qdrant_collection: qdrant || isValidQdrantCollection(col) ? col : saved.qdrant_collection.trim(),
+    embedding_base_url: embedHttp ? draft.embedding_base_url : saved.embedding_base_url,
+    rerank_base_url: draft.rerank_backend !== "none" ? draft.rerank_base_url : saved.rerank_base_url,
+    classifier_base_url: draft.classifier_backend === "systemone_http" ? draft.classifier_base_url : saved.classifier_base_url,
+  }
+}
+
 export function buildSystemConfigUpdate(loaded: CacheSystemConfigResponse, draft: SystemCacheConfig, secrets: SecretDrafts): CacheSystemConfigUpdate {
-  const trimmed = draft.qdrant_collection.trim()
-  const qdrantCollection = draft.backend === "sqlite" && !isValidQdrantCollection(trimmed) ? loaded.config.qdrant_collection.trim() : trimmed
   const keys: CacheApiKeyFields = {}
   for (const slot of CACHE_VAULT_SLOTS) if (!secrets.clear[slot] && secrets.values[slot].trim()) keys[`${slot}_api_key`] = secrets.values[slot].trim()
   return {
-    expected_revision: loaded.revision, config: { ...draft, qdrant_collection: qdrantCollection }, ...keys,
+    expected_revision: loaded.revision, config: sanitizeInactiveFields(loaded.config, draft), ...keys,
     clear_qdrant_api_key: secrets.clear.qdrant, clear_embedding_api_key: secrets.clear.embedding,
     clear_rerank_api_key: secrets.clear.rerank, clear_classifier_api_key: secrets.clear.classifier,
   }
 }
+
+const TARGET_ERROR_FIELDS: Record<CacheTestTarget, readonly InfraErrorField[]> = {
+  vector_store: ["qdrant_url", "qdrant_collection"], embedding: ["embedding_base_url", "embedding_dimensions"], rerank: ["rerank_base_url"], classifier: ["classifier_base_url"],
+}
+export const targetProbeError = (target: CacheTestTarget, errors: Partial<Record<InfraErrorField, string>>): string | null =>
+  TARGET_ERROR_FIELDS[target].map((f) => errors[f]).find((e): e is string => Boolean(e)) ?? null
+const optKey = (s: SecretDrafts, slot: CacheVaultSlot): CacheApiKeyFields => (!s.clear[slot] && s.values[slot].trim() ? { [`${slot}_api_key`]: s.values[slot].trim() } : {})
+const PROBE_BUILDERS: Record<CacheTestTarget, (c: SystemCacheConfig, s: SecretDrafts) => CacheConnectionTestRequest> = {
+  vector_store: (c, s) => ({ target: "vector_store", backend: c.backend, qdrant_url: c.qdrant_url, qdrant_collection: c.qdrant_collection.trim() || null, ...optKey(s, "qdrant") }),
+  embedding: (c, s) => {
+    const http = c.embedding_backend === "tei" || c.embedding_backend === "openai_compat"
+    return { target: "embedding", embedding_backend: c.embedding_backend, embedding_base_url: http ? c.embedding_base_url : null, embedding_model: c.embedding_model, embedding_dimensions: c.embedding_dimensions, ...(http ? optKey(s, "embedding") : {}) }
+  },
+  rerank: (c, s) => ({ target: "rerank", rerank_backend: c.rerank_backend, rerank_base_url: c.rerank_base_url, rerank_model: c.rerank_model, ...optKey(s, "rerank") }),
+  classifier: (c, s) => {
+    const http = c.classifier_backend === "systemone_http"
+    return { target: "classifier", classifier_backend: c.classifier_backend, classifier_base_url: http ? c.classifier_base_url : null, classifier_model: http ? c.classifier_model : null, ...(http ? optKey(s, "classifier") : {}) }
+  },
+}
+export const buildProbeRequest = (target: CacheTestTarget, config: SystemCacheConfig, secrets: SecretDrafts): CacheConnectionTestRequest => PROBE_BUILDERS[target](config, secrets)

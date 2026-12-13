@@ -3,7 +3,9 @@ import { Button } from "@/shared/ui/button"
 import { PageHeader } from "@/shared/ui/PageHeader"
 import { SettingsSaveBar } from "@/shared/ui/SettingsSaveBar"
 import { CACHE_CONFLICT_MESSAGE, useSystemCacheController } from "../model/useSystemCacheController"
+import { SystemCacheAdvancedPanel } from "./SystemCacheAdvancedPanel"
 import { SystemCacheEndpointsPanel } from "./SystemCacheEndpointsPanel"
+import { SystemOneTester } from "./SystemOneTester"
 
 function renderAlertBanner(text: string, actionLabel: string, onAction: () => void) {
   return (
@@ -29,8 +31,14 @@ export function SystemCachePage() {
       {ctrl.notice !== null && <p role="status" className="mb-4 text-[13px] text-[var(--status-healthy)]">{ctrl.notice}</p>}
       {ctrl.resource.status === "loading" && ctrl.loaded === null && <p role="status" className="text-[13px] text-[var(--muted)]">Loading cache infrastructure…</p>}
       {ctrl.resource.status === "error" && ctrl.loaded === null && renderAlertBanner("Could not load cache infrastructure settings", "Retry", ctrl.reload)}
-      {ctrl.loaded !== null && <SystemCacheEndpointsPanel ctrl={ctrl} />}
-      <SettingsSaveBar changeCount={ctrl.changeCount} invalidCount={ctrl.invalidCount} pending={ctrl.saving} onDiscard={ctrl.discard} onSave={ctrl.save} />
+      {ctrl.loaded !== null && ctrl.current !== null && (
+        <div className="space-y-6 pb-24">
+          <div key={ctrl.generation}><SystemCacheEndpointsPanel ctrl={ctrl} /></div>
+          <SystemOneTester key={`classify-${ctrl.refreshGen}`} backend={ctrl.current.classifier_backend} disabled={ctrl.busy} />
+          <SystemCacheAdvancedPanel key={`advanced-${ctrl.refreshGen}`} ctrl={ctrl} />
+        </div>
+      )}
+      <SettingsSaveBar changeCount={ctrl.changeCount} invalidCount={ctrl.invalidCount} pending={ctrl.busy} onDiscard={ctrl.discard} onSave={ctrl.save} />
     </div>
   )
 }
