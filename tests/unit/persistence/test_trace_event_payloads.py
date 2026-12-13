@@ -5,9 +5,14 @@ import pytest
 from pydantic import AnyHttpUrl
 
 from polyweb.models.contracts import FetchedDocument, FetchResponse
-from polyweb.models.observability import TraceEventDetail, TraceSpanKind, TraceSpanRecord
+from polyweb.models.observability import (
+    TraceAttribute,
+    TraceEventDetail,
+    TraceSpanKind,
+    TraceSpanRecord,
+)
 from polyweb.models.projects import ProjectTracePolicy, TraceDetailPolicy
-from polyweb.persistence.storage import _trace_events
+from polyweb.persistence.storage import _trace_cache_fields, _trace_events
 from polyweb.persistence.trace_policy import apply_trace_policy
 from polyweb.services.execution import _provider_response_event
 
@@ -71,3 +76,43 @@ def test_negative_span_duration_is_logged(caplog: pytest.LogCaptureFixture) -> N
     with caplog.at_level("WARNING"):
         assert _duration_ms(2_000_000, 1_000_000) == 0
     assert "ended before its start" in caplog.text
+
+
+def test_trace_cache_fields_projects_bypass_mode_ttl_provider_and_similarity() -> None:
+    ta = TraceAttribute
+    valid = _trace_cache_fields(
+        json.dumps(
+            {
+                ta.CACHE_HIT_TIER: "semantic",
+                ta.CACHE_BYPASS_REASON: "pii:email",
+                ta.CACHE_MODE: "cached",
+                ta.CACHE_TTL_REMAINING_SECONDS: 285,
+                ta.CACHE_SOURCE_PROVIDER: "brave",
+                ta.CACHE_SIMILARITY: 0.94,
+            }
+        )
+    )
+    assert valid.cache_bypass_reason == "pii:email"
+    assert valid.cache_mode == "cached"
+    assert valid.cache_ttl_remaining_seconds == 285
+    assert valid.cache_source_provider == "brave"
+    assert valid.cache_similarity == 0.94
+
+    invalid = _trace_cache_fields(
+        json.dumps(
+            {
+                ta.CACHE_BYPASS_REASON: "jane.doe@example.org",
+                ta.CACHE_MODE: "bogus",
+                ta.CACHE_TTL_REMAINING_SECONDS: -1,
+                ta.CACHE_SOURCE_PROVIDER: "https://evil.invalid/x",
+                ta.CACHE_SIMILARITY: 1.5,
+            }
+        )
+    )
+    assert (
+        invalid.cache_bypass_reason,
+        invalid.cache_mode,
+        invalid.cache_ttl_remaining_seconds,
+        invalid.cache_source_provider,
+        invalid.cache_similarity,
+    ) == (None, None, None, None, None)

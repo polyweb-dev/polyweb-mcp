@@ -84,6 +84,11 @@ _LIST_ITEM_KEYS = {
     "cache_age_seconds",
     "cache_category",
     "cache_savings_usd",
+    "cache_bypass_reason",
+    "cache_mode",
+    "cache_ttl_remaining_seconds",
+    "cache_source_provider",
+    "cache_similarity",
 }
 
 

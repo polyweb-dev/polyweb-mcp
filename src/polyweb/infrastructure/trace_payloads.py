@@ -20,7 +20,7 @@ from polyweb.infrastructure.observability import (
     error_type_of,
     scrubbed_json_dumps,
 )
-from polyweb.models.cache import ResponseCacheInfo
+from polyweb.models.cache import CacheMode, ResponseCacheInfo
 from polyweb.models.contracts import (
     FetchRequest,
     FetchResponse,
@@ -32,6 +32,7 @@ from polyweb.models.observability import (
     TraceAttribute,
     TraceOperation,
     TraceSearchResult,
+    sanitize_cache_code,
 )
 
 
@@ -81,6 +82,17 @@ def _annotate_root_error(observability: ObservabilityRuntime, error: BaseExcepti
     )
 
 
+def _cache_mode_value(source: object) -> str | None:
+    mode = getattr(source, "cache_mode", None)
+    return mode.value if isinstance(mode, CacheMode) else None
+
+
+def _cache_ttl_remaining_seconds(cache: ResponseCacheInfo) -> int | None:
+    if not cache.cached or cache.ttl_seconds is None:
+        return None
+    return max(0, cache.ttl_seconds - (cache.age_seconds or 0))
+
+
 def _annotate_cache_miss_root(
     observability: ObservabilityRuntime,
     request: SearchRequest | FetchRequest,
@@ -95,6 +107,10 @@ def _annotate_cache_miss_root(
         TraceAttribute.ERROR_TYPE: error_type_of(error),
         TraceAttribute.CACHE_HIT_TIER: cache_hit_tier,
     }
+    if (mode := _cache_mode_value(request) or _cache_mode_value(error)) is not None:
+        attributes[TraceAttribute.CACHE_MODE] = mode
+    if (reason := sanitize_cache_code(getattr(error, "reason", None))) is not None:
+        attributes[TraceAttribute.CACHE_BYPASS_REASON] = reason
     if (
         _should_project_payload(observability)
         and cache_hit_tier != "bypass"
@@ -135,39 +151,56 @@ def _should_project_payload(observability: ObservabilityRuntime) -> bool:
     return True
 
 
-def _cache_root_attributes(response: SearchResponse | FetchResponse) -> dict[str, object]:
+def _cache_root_attributes(
+    response: SearchResponse | FetchResponse,
+    request: SearchRequest | FetchRequest | None = None,
+) -> dict[str, object]:
     """Extract low-cardinality cache metadata attributes from a response."""
 
     cache = response.cache
     if cache is None:
         return {}
-    attrs: dict[str, object] = {TraceAttribute.CACHE_HIT_TIER: cache.tier.value}
-    if cache.cached_at is not None:
-        attrs[TraceAttribute.CACHE_CACHED_AT] = cache.cached_at.isoformat()
-    if cache.age_seconds is not None:
-        attrs[TraceAttribute.CACHE_AGE_SECONDS] = cache.age_seconds
-    if cache.category is not None:
-        attrs[TraceAttribute.CACHE_CATEGORY] = cache.category.value
-    if cache.estimated_savings_usd is not None:
-        attrs[TraceAttribute.CACHE_SAVINGS_USD] = str(cache.estimated_savings_usd)
-    if cache.similarity is not None:
-        attrs[TraceAttribute.CACHE_SIMILARITY] = cache.similarity
-    return attrs
+    raw: dict[str, object | None] = {
+        TraceAttribute.CACHE_HIT_TIER: cache.tier.value,
+        TraceAttribute.CACHE_CACHED_AT: cache.cached_at.isoformat() if cache.cached_at else None,
+        TraceAttribute.CACHE_AGE_SECONDS: cache.age_seconds,
+        TraceAttribute.CACHE_CATEGORY: cache.category.value if cache.category else None,
+        TraceAttribute.CACHE_SAVINGS_USD: (
+            str(cache.estimated_savings_usd) if cache.estimated_savings_usd is not None else None
+        ),
+        TraceAttribute.CACHE_SIMILARITY: cache.similarity,
+        TraceAttribute.CACHE_BYPASS_REASON: sanitize_cache_code(cache.bypass_reason),
+        TraceAttribute.CACHE_MODE: _cache_mode_value(cache) or _cache_mode_value(request),
+        TraceAttribute.CACHE_TTL_REMAINING_SECONDS: _cache_ttl_remaining_seconds(cache),
+        TraceAttribute.CACHE_SOURCE_PROVIDER: (
+            sanitize_cache_code(response.provider) if cache.cached else None
+        ),
+    }
+    return {key: value for key, value in raw.items() if value is not None}
 
 
-def _cache_output_fields(cache: ResponseCacheInfo | None) -> dict[str, object]:
+def _cache_output_fields(
+    cache: ResponseCacheInfo | None,
+    *,
+    request: SearchRequest | FetchRequest | None = None,
+    provider: str | None = None,
+) -> dict[str, object]:
     """Return omit-None cache provenance fields for a tagged trace output payload."""
 
     if cache is None:
         return {}
-    fields: dict[str, object] = {"cache_hit_tier": cache.tier.value}
-    if cache.cached_at is not None:
-        fields["cached_at"] = cache.cached_at.isoformat()
-    if cache.age_seconds is not None:
-        fields["cache_age_seconds"] = cache.age_seconds
-    if cache.category is not None:
-        fields["cache_category"] = cache.category.value
-    return fields
+    raw: dict[str, object | None] = {
+        "cache_hit_tier": cache.tier.value,
+        "cached_at": cache.cached_at.isoformat() if cache.cached_at else None,
+        "cache_age_seconds": cache.age_seconds,
+        "cache_category": cache.category.value if cache.category else None,
+        "cache_bypass_reason": sanitize_cache_code(cache.bypass_reason),
+        "cache_mode": _cache_mode_value(cache) or _cache_mode_value(request),
+        "cache_ttl_remaining_seconds": _cache_ttl_remaining_seconds(cache),
+        "cache_source_provider": sanitize_cache_code(provider) if cache.cached else None,
+        "cache_similarity": cache.similarity,
+    }
+    return {key: value for key, value in raw.items() if value is not None}
 
 
 def _search_result_trace_item(result: SearchResult) -> dict[str, object]:
@@ -203,14 +236,14 @@ def _annotate_search_root(
         TraceAttribute.REQUEST_LIMIT: request.limit,
         TraceAttribute.RESPONSE_RESULT_COUNT: len(response.results),
         TraceAttribute.RESPONSE_PARTIAL: any(item.error for item in response.waterfall),
-        **_cache_root_attributes(response),
+        **_cache_root_attributes(response, request),
     }
     if _should_project_payload(observability):
         output_dict: dict[str, object] = {
             "kind": "search_results",
             "query": response.query,
             "results": [_search_result_trace_item(result) for result in response.results],
-            **_cache_output_fields(response.cache),
+            **_cache_output_fields(response.cache, request=request, provider=response.provider),
         }
         attributes[TraceAttribute.REQUEST_QUERY] = request.query
         attributes[TraceAttribute.RESPONSE_OUTPUT_JSON] = scrubbed_json_dumps(output_dict)
@@ -228,7 +261,7 @@ def _annotate_fetch_root(
         TraceAttribute.REQUEST_LIMIT: request.max_chars,
         TraceAttribute.RESPONSE_RESULT_COUNT: 1,
         TraceAttribute.RESPONSE_PARTIAL: False,
-        **_cache_root_attributes(response),
+        **_cache_root_attributes(response, request),
     }
     if _should_project_payload(observability):
         document = response.document
@@ -239,7 +272,7 @@ def _annotate_fetch_root(
             "content": document.content,
             "content_length": len(document.content),
             "truncated": bool(document.metadata.get("truncated")),
-            **_cache_output_fields(response.cache),
+            **_cache_output_fields(response.cache, request=request, provider=response.provider),
         }
         attributes[TraceAttribute.REQUEST_URL] = str(request.url)
         attributes[TraceAttribute.RESPONSE_OUTPUT_JSON] = scrubbed_json_dumps(output_dict)

@@ -180,6 +180,11 @@ async def test_list_returns_newest_first_summary_only(
             "cache_age_seconds",
             "cache_category",
             "cache_savings_usd",
+            "cache_bypass_reason",
+            "cache_mode",
+            "cache_ttl_remaining_seconds",
+            "cache_source_provider",
+            "cache_similarity",
         }
     assert datetime.fromisoformat(payload["generated_at"]).tzinfo is not None
 
