@@ -99,6 +99,21 @@ def is_coverage_data(path: Path, relative: Path) -> bool:
     return {"coverage_schema", "meta", "file"} <= tables <= COVERAGE_TABLES
 
 
+def _check_limits(total: int, file_count: int, last_path: Path) -> None:
+    mib = total / (1024 * 1024)
+    if file_count > MAX_FILES:
+        raise ValueError(
+            f"Report files exceed the {MAX_FILES}-file limit "
+            f"({file_count} files so far, {mib:.1f} MiB; stopped at {last_path.as_posix()})"
+        )
+    if total > MAX_BYTES:
+        max_mib = MAX_BYTES // (1024 * 1024)
+        raise ValueError(
+            f"Report files exceed the {max_mib} MiB limit "
+            f"({mib:.1f} MiB across {file_count} files; stopped at {last_path.as_posix()})"
+        )
+
+
 def report_files(root: Path, workflow: str) -> list[Path]:
     """Select report trees and this workflow's log, never caches or credentials."""
     candidates = [root / WORKFLOWS[workflow]]
@@ -123,8 +138,7 @@ def report_files(root: Path, workflow: str) -> list[Path]:
             continue
         total += path.stat().st_size
         files.append(path)
-        if total > MAX_BYTES or len(files) > MAX_FILES:
-            raise ValueError("Report files exceed the 256 MiB or 2000-file limit")
+        _check_limits(total, len(files), relative)
     return files
 
 
@@ -133,12 +147,15 @@ def make_bundle(root: Path, workflow: str, destination: Path) -> None:
     metadata: dict[str, object] = {key: os.environ.get(key, "") for key in METADATA_KEYS}
     metadata["workflow"] = workflow
     metadata["files"] = [str(path.relative_to(root)) for path in files]
-    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         archive.writestr("ci-metadata.json", json.dumps(metadata, indent=2) + "\n")
         for path in files:
             archive.write(path, path.relative_to(root))
     if destination.stat().st_size > MAX_BYTES:
-        raise ValueError("Report ZIP exceeds the 256 MiB limit")
+        zip_mib = destination.stat().st_size / (1024 * 1024)
+        raise ValueError(
+            f"Report ZIP exceeds the {MAX_BYTES // (1024 * 1024)} MiB limit ({zip_mib:.1f} MiB)"
+        )
 
 
 # Variant of a workflow run, such as a matrix shard: part of the package version name.

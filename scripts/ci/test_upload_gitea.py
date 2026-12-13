@@ -108,12 +108,16 @@ class ArtifactTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "unit-tests.log").write_text("12345")
-            for limit in [
+            with (
                 patch.object(uploader, "MAX_BYTES", 4),
+                self.assertRaisesRegex(ValueError, r"MiB limit.*unit-tests\.log"),
+            ):
+                uploader.report_files(root, "api-unit")
+            with (
                 patch.object(uploader, "MAX_FILES", 0),
-            ]:
-                with limit, self.assertRaisesRegex(ValueError, "limit"):
-                    uploader.report_files(root, "api-unit")
+                self.assertRaisesRegex(ValueError, r"0-file limit.*unit-tests\.log"),
+            ):
+                uploader.report_files(root, "api-unit")
 
     def test_setup_failure_still_produces_metadata_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

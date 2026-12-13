@@ -41,7 +41,6 @@ def write_reports(env: dict[str, str]) -> int:
         ("xml", "-q", "-o", str(REPORT_ROOT / "coverage.xml")),
         ("json", "-q", "-o", str(REPORT_ROOT / "coverage.json")),
         ("lcov", "-q", "-o", str(REPORT_ROOT / "coverage.lcov")),
-        ("html", "-q", "-d", str(REPORT_ROOT / "html")),
     ):
         status = coverage(env, *args)
         if status != 0:
