@@ -676,7 +676,7 @@ describe("P1F-7: merged table scrolls horizontally from 960px", () => {
     renderSettings()
     await waitForProviders()
     const cells = Array.from(mergedTable().querySelectorAll("th, td")) as HTMLElement[]
-    // Seven headers plus eight 7-cell rows.
+    // Seven headers plus nine 7-cell rows.
     expect(cells.length).toBe(EXPECTED_MERGED_HEADERS.length + 9 * EXPECTED_MERGED_HEADERS.length)
     for (const cell of cells) {
       expect(cell.className).toMatch(/whitespace-nowrap/)
@@ -2158,7 +2158,7 @@ describe("S-P4-4: responsive horizontal scroll preserved (no wrap, 375px scrolls
     await waitForProviders()
     const table = screen.getByRole("table")
     const cells = Array.from(table.querySelectorAll("th, td")) as HTMLElement[]
-    // Seven headers plus eight 7-cell rows.
+    // Seven headers plus nine 7-cell rows.
     expect(cells.length).toBe(EXPECTED_HEADERS.length + 9 * EXPECTED_HEADERS.length)
     for (const cell of cells) {
       expect(cell.className).toMatch(/whitespace-nowrap/)

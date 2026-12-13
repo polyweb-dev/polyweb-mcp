@@ -112,6 +112,25 @@ describe("manualEligibleProviders", () => {
     )
     expect(eligible).toEqual(new Set(["exa"]))
   })
+
+  it("keeps Serper eligible after a manual-anchor snapshot with remainingPercent exists", () => {
+    const eligible = manualEligibleProviders(
+      [quotaProvider("serper"), quotaProvider("parallel")],
+      [
+        snapshot("serper", {
+          remaining: "1800",
+          remainingPercent: "72",
+          limit: "2500",
+          source: "estimated",
+          unitKind: "CREDIT",
+          displayUnit: "credits",
+        }),
+        snapshot("parallel", { remaining: "4.500", remainingPercent: "90", limit: "5.000" }),
+      ],
+      isManualQuotaEligible,
+    )
+    expect(eligible).toEqual(new Set(["serper"]))
+  })
 })
 
 describe("resolveQuotaRow", () => {
