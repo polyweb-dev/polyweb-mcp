@@ -231,7 +231,7 @@ describe("AddCapacityDialog", () => {
       await screen.findByRole("dialog", { name: "Connect Parallel" })
       expect(api.createKeyPool).toHaveBeenCalledWith("api", expect.objectContaining({ project_id: "p1" }))
       expect(api.createVaultKey).toHaveBeenCalledWith(expect.objectContaining({ label: "Parallel key balance", auth_mode: "oauth" }))
-      expect(api.startVaultOAuth).toHaveBeenCalledWith("balance", expect.anything())
+      expect(api.startVaultOAuth).toHaveBeenCalledWith("balance")
     })
 
     it("reconnects a saved balance key that is not connected instead of adding another", async () => {
@@ -244,7 +244,7 @@ describe("AddCapacityDialog", () => {
       await userEvent.click(screen.getByRole("button", { name: "Create pool and connect" }))
       await screen.findByRole("dialog", { name: "Connect Parallel" })
       expect(api.createVaultKey).not.toHaveBeenCalled()
-      expect(api.startVaultOAuth).toHaveBeenCalledWith("balance", expect.anything())
+      expect(api.startVaultOAuth).toHaveBeenCalledWith("balance")
     })
 
     it("asks nothing more when the balance is already connected", async () => {

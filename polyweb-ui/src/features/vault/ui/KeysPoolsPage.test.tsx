@@ -445,7 +445,7 @@ describe("KeysPoolsPage", () => {
       await userEvent.click(screen.getByText("Connect balance"))
       expect(await screen.findByRole("dialog", { name: "Connect Parallel" })).toBeInTheDocument()
       expect(api.createVaultKey).toHaveBeenCalledWith(expect.objectContaining({ label: "Parallel key balance", auth_mode: "oauth" }))
-      expect(api.startVaultOAuth).toHaveBeenCalledWith("par-bal", expect.anything())
+      expect(api.startVaultOAuth).toHaveBeenCalledWith("par-bal")
     })
 
     it("deletes the balance connection with its API key", async () => {

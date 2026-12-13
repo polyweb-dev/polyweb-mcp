@@ -136,7 +136,7 @@ describe("ProjectProvidersPage private keys", () => {
     expect(api.createVaultKey).toHaveBeenNthCalledWith(2, { provider_type: "parallel", label: "Parallel key balance",
       auth_mode: "oauth", overcommit: true, contention_mode: "equal" })
     expect(api.createKeyPool).toHaveBeenCalledTimes(1)
-    expect(api.startVaultOAuth).toHaveBeenCalledWith("key-oauth", expect.anything())
+    expect(api.startVaultOAuth).toHaveBeenCalledWith("key-oauth")
     expect(leakedAnywhere(FAKE_PROVIDER_KEY)).toEqual([])
   })
 
