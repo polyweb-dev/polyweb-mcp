@@ -47,7 +47,7 @@ function renderPurgeDialog(purge: ReturnType<typeof useCachePurgeDialog>, canWri
       {target.pinnedHint !== null && <Checkbox checked={purge.includePinned} disabled={purge.pending} onChange={purge.setIncludePinned} label="Include pinned entries" description={target.pinnedHint} />}
     </div>
   )
-  return <ConfirmDialog open={target !== null} title={target?.title ?? ""} confirmLabel={target?.confirmLabel ?? "Clear"} pending={purge.pending} error={purge.error} onClose={purge.close} onConfirm={() => void purge.confirm()} message={body} />
+  return <ConfirmDialog open={target !== null} title={target?.title ?? ""} confirmLabel={target?.confirmLabel ?? ""} pending={purge.pending} error={purge.error} onClose={purge.close} onConfirm={() => void purge.confirm()} message={body} />
 }
 
 /** Project Cache analytics and entry explorer tab on `/p/:id/usage?tab=cache`. */

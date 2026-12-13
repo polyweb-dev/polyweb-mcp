@@ -9,14 +9,24 @@ function cleanText(raw: string, fallback: string): string {
   if (!text || text.startsWith("{") || text.startsWith("[")) return fallback
   return text.length > MAX_BADGE_CHARS ? `${text.slice(0, MAX_BADGE_CHARS - 3)}…` : text
 }
+function formatProbeDimensions(result: CacheConnectionTestResponse, mismatch: boolean): string | null {
+  if (mismatch) return `Detected ${result.detected_dimensions}d, configured ${result.configured_dimensions}d`
+  return result.detected_dimensions !== null ? `${result.detected_dimensions}d` : null
+}
 function renderSuccess(result: CacheConnectionTestResponse) {
   const mismatch = result.dimension_mismatch && result.detected_dimensions !== null && result.configured_dimensions !== null
-  const dim = mismatch ? `Detected ${result.detected_dimensions}d, configured ${result.configured_dimensions}d` : result.detected_dimensions !== null ? `${result.detected_dimensions}d` : null
+  const dim = formatProbeDimensions(result, mismatch)
   return (
-    <div role="status" title={cleanText(result.detail, "Reachable")} className="flex min-w-0 flex-wrap items-center gap-2 text-[12px]">
+    <div role="status" className="flex min-w-0 flex-wrap items-center gap-2 text-[12px]">
       <Tag tone={mismatch ? "warning" : "success"}>{mismatch ? "Dimension mismatch" : "Reachable"}</Tag>
+      <span className="sr-only">{", "}</span>
       <span className="tnum text-[var(--muted)]">{formatMs(result.latency_ms)}</span>
-      {dim !== null && <span className={mismatch ? "tnum text-[var(--status-warning)]" : "tnum text-[var(--muted)]"}>{dim}</span>}
+      {dim !== null && (
+        <>
+          <span className="sr-only">{", "}</span>
+          <span className={mismatch ? "tnum text-[var(--status-warning)]" : "tnum text-[var(--muted)]"}>{dim}</span>
+        </>
+      )}
     </div>
   )
 }
