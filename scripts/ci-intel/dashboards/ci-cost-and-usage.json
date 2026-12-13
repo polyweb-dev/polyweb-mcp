@@ -1,0 +1,1125 @@
+{
+  "uid": "ci-cost-and-usage",
+  "title": "CI Cost, Usage & VM Economics",
+  "tags": [
+    "ci-intel",
+    "cost",
+    "gcp"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 40,
+  "version": 1,
+  "refresh": "5m",
+  "time": {
+    "from": "now-60d",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "repo",
+        "label": "Repository",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse-ci-intel"
+        },
+        "query": "SELECT DISTINCT repo_full_name FROM ci_intel.v_workflow_runs ORDER BY 1",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 1,
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "workflow",
+        "label": "Workflow",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse-ci-intel"
+        },
+        "query": "SELECT DISTINCT workflow_name FROM ci_intel.v_workflow_runs ORDER BY 1",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 1,
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "profile",
+        "label": "VM Profile",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse-ci-intel"
+        },
+        "query": "SELECT DISTINCT profile FROM ci_intel.v_vm_instances ORDER BY 1",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 1,
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Estimated CI Spend (USD)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT round(sum(estimated_total_cost_usd), 2) AS usd FROM ci_intel.v_vm_instances WHERE $__timeFilter(created_at) AND match(profile, '^(${profile:regex})$')",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 25
+              },
+              {
+                "color": "red",
+                "value": 100
+              }
+            ]
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "VMs Provisioned",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT count() AS vms FROM ci_intel.v_vm_instances WHERE $__timeFilter(created_at) AND match(profile, '^(${profile:regex})$')",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Workflow Runs",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT count() AS runs FROM ci_intel.v_workflow_runs WHERE $__timeFilter(created_at) AND match(repo_full_name, '^(${repo:regex})$') AND match(workflow_name, '^(${workflow:regex})$')",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Workflow Success Rate",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT round(100.0 * countIf(status = 'success') / nullIf(count(), 0), 1) AS pct FROM ci_intel.v_workflow_runs WHERE $__timeFilter(created_at) AND match(repo_full_name, '^(${repo:regex})$') AND match(workflow_name, '^(${workflow:regex})$')",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 70
+              },
+              {
+                "color": "green",
+                "value": 85
+              }
+            ]
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Spot Preemption Rate",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT round(100.0 * countIf(preempted = 1) / nullIf(count(), 0), 2) AS pct FROM ci_intel.v_vm_instances WHERE $__timeFilter(created_at) AND match(profile, '^(${profile:regex})$')",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 5
+              },
+              {
+                "color": "red",
+                "value": 15
+              }
+            ]
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "VM Idle / Boot Overhead",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT round(100.0 * sum(idle_seconds) / nullIf(sum(billed_seconds), 0), 1) AS pct FROM ci_intel.v_vm_instances WHERE $__timeFilter(created_at) AND match(profile, '^(${profile:regex})$')",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 35
+              },
+              {
+                "color": "orange",
+                "value": 60
+              }
+            ]
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Daily Estimated CI Cost by Profile (USD)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT toStartOfDay(created_at) AS time, profile, round(sum(estimated_total_cost_usd), 4) AS cost_usd FROM ci_intel.v_vm_instances WHERE $__timeFilter(created_at) AND match(profile, '^(${profile:regex})$') GROUP BY time, profile ORDER BY time",
+          "format": 0,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 70,
+            "lineWidth": 2,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "decimals": 3
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "sum",
+            "mean"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Daily Workflow Runs by Outcome",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT toStartOfDay(created_at) AS time, status, count() AS runs FROM ci_intel.v_workflow_runs WHERE $__timeFilter(created_at) AND match(repo_full_name, '^(${repo:regex})$') AND match(workflow_name, '^(${workflow:regex})$') GROUP BY time, status ORDER BY time",
+          "format": 0,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 70,
+            "lineWidth": 2,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "sum",
+            "mean"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Cost, Runtime & Reliability by Testing Workflow",
+      "description": "Direct cost = workflow runtime x VM $/sec; Loaded cost = includes amortized VM boot & idle time.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT\n    repo_full_name AS repo,\n    workflow_name AS workflow,\n    count() AS runs,\n    round(100.0 * countIf(status = 'success') / nullIf(count(), 0), 1) AS success_pct,\n    countIf(status = 'failure') AS failures,\n    countIf(status = 'killed') AS killed,\n    countIf(preempted = 1) AS preempted,\n    round(avgIf(duration_s, duration_s > 0), 1) AS avg_dur_s,\n    round(quantileIf(0.95)(duration_s, duration_s > 0), 1) AS p95_dur_s,\n    round(avgIf(queue_wait_s, queue_wait_s > 0), 1) AS avg_queue_s,\n    round(avgIf(direct_cost_usd, direct_cost_usd > 0), 4) AS avg_direct_usd,\n    round(avgIf(amortized_cost_usd, amortized_cost_usd > 0), 4) AS avg_loaded_usd,\n    round(sum(amortized_cost_usd), 3) AS total_loaded_usd\nFROM ci_intel.v_workflow_runs\nWHERE $__timeFilter(created_at) AND match(repo_full_name, '^(${repo:regex})$') AND match(workflow_name, '^(${workflow:regex})$')\nGROUP BY repo_full_name, workflow_name\nORDER BY total_loaded_usd DESC, runs DESC",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "success_pct"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_dur_s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "p95_dur_s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_queue_s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_direct_usd"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_loaded_usd"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "total_loaded_usd"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "table",
+      "title": "GCP VM Specs, Regions & Preemptions",
+      "description": "",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 14,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT\n    region,\n    zone,\n    machine_type,\n    profile,\n    provisioning_model AS model,\n    boot_disk_gb,\n    count() AS vms,\n    countIf(preempted = 1) AS preemptions,\n    round(100.0 * countIf(preempted = 1) / nullIf(count(), 0), 2) AS preempt_pct,\n    round(avg(billed_seconds) / 60.0, 1) AS avg_billed_min,\n    round(100.0 * sum(active_seconds) / nullIf(sum(billed_seconds), 0), 1) AS active_pct,\n    round(sum(estimated_total_cost_usd), 3) AS total_usd,\n    round(avg(estimated_total_cost_usd), 4) AS avg_usd_per_vm\nFROM ci_intel.v_vm_instances\nWHERE $__timeFilter(created_at) AND match(profile, '^(${profile:regex})$')\nGROUP BY region, zone, machine_type, profile, provisioning_model, boot_disk_gb\nORDER BY total_usd DESC",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "preempt_pct"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "active_pct"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "total_usd"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_usd_per_vm"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "VM Utilization & Waste by Profile",
+      "description": "",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 14,
+        "y": 22,
+        "w": 10,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT\n    profile,\n    count() AS vms,\n    countIf(workflows_run = 0) AS zero_job_vms,\n    round(avg(workflows_run), 2) AS avg_jobs_per_vm,\n    round(sum(billed_seconds) / 3600.0, 2) AS billed_hrs,\n    round(sum(active_seconds) / 3600.0, 2) AS active_hrs,\n    round(sum(idle_seconds) / 3600.0, 2) AS idle_hrs,\n    round(sum(estimated_compute_cost_usd), 3) AS compute_usd,\n    round(sum(estimated_disk_cost_usd), 3) AS disk_usd,\n    round(sum(estimated_ip_cost_usd), 3) AS ip_usd,\n    round(sum(estimated_total_cost_usd), 3) AS total_usd\nFROM ci_intel.v_vm_instances\nWHERE $__timeFilter(created_at) AND match(profile, '^(${profile:regex})$')\nGROUP BY profile\nORDER BY total_usd DESC",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "compute_usd"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "disk_usd"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ip_usd"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "total_usd"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "Top Branches by CI Spend",
+      "description": "",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 11,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT\n    repo_full_name AS repo,\n    branch,\n    count() AS runs,\n    round(100.0 * countIf(status = 'success') / nullIf(count(), 0), 1) AS success_pct,\n    round(sum(duration_s) / 60.0, 1) AS total_min,\n    round(sum(amortized_cost_usd), 3) AS total_usd\nFROM ci_intel.v_workflow_runs\nWHERE $__timeFilter(created_at) AND match(repo_full_name, '^(${repo:regex})$') AND match(workflow_name, '^(${workflow:regex})$')\nGROUP BY repo_full_name, branch\nORDER BY total_usd DESC\nLIMIT 25",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "success_pct"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "total_usd"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "Recent Provisioned VMs",
+      "description": "",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 11,
+        "y": 31,
+        "w": 13,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT\n    created_at,\n    vm_name,\n    profile,\n    machine_type,\n    zone,\n    boot_disk_gb,\n    round(billed_seconds, 0) AS billed_s,\n    workflows_run AS jobs,\n    termination_reason AS reason,\n    round(estimated_total_cost_usd, 4) AS cost_usd\nFROM ci_intel.v_vm_instances\nWHERE $__timeFilter(created_at) AND match(profile, '^(${profile:regex})$')\nORDER BY created_at DESC\nLIMIT 50",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "billed_s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "cost_usd"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 14,
+      "type": "table",
+      "title": "GCP Actual Invoiced Billing by SKU (BigQuery Export)",
+      "description": "Auto-populated from BigQuery polyweb-513423.billing_export once Standard Usage Cost export is enabled in GCP Billing Console.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT\n    invoice_month,\n    service_description AS service,\n    sku_description AS sku,\n    region,\n    currency,\n    round(sum(usage_amount), 2) AS usage_amt,\n    any(usage_unit) AS unit,\n    round(sum(gross_cost), 4) AS gross_cost,\n    round(sum(credits), 4) AS credits,\n    round(sum(net_cost), 4) AS net_cost\nFROM ci_intel.v_gcp_billing_actuals\nWHERE $__timeFilter(toDateTime(usage_date))\nGROUP BY invoice_month, service_description, sku_description, region, currency\nORDER BY invoice_month DESC, gross_cost DESC\nLIMIT 50",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    }
+  ]
+}
