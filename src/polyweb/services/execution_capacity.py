@@ -288,12 +288,15 @@ class _BudgetReservation:
         if self.record is not None:
             await self._settle_pool_price(actual_price(self.record, response))
 
-    async def settle_pool_failure(self, error: BaseException | None) -> None:
+    async def settle_pool_failure(
+        self, error: BaseException | None, *, refused: bool = False
+    ) -> None:
+        """Settle a failed send; ``refused`` means the vendor answered it with a 4xx."""
         provider_error = getattr(error, "error", None)
         if isinstance(provider_error, ProviderError) and self.record is not None:
             price = failure_price(self.record, provider_error)
-            if price is None and _vendor_refused(provider_error):
-                # A 4xx refusal (e.g. Parallel's 402 insufficient balance) is not billed, so
+            if price is None and refused:
+                # A refused call (e.g. Parallel's 402 insufficient balance) is not billed, so
                 # the estimate held for it is returned instead of being kept as a charge.
                 price = Decimal(0)
             await self._settle_pool_price(price)
@@ -309,12 +312,6 @@ class _BudgetReservation:
             )
             await session.commit()
         self.settled = True
-
-
-def _vendor_refused(error: ProviderError) -> bool:
-    """Return whether the vendor refused the call with a 4xx answer."""
-
-    return error.status_code is not None and 400 <= error.status_code < 500
 
 
 def _attempt_id(reservation: Any) -> str:
