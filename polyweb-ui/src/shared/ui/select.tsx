@@ -137,7 +137,7 @@ export function Select(props: SelectProps): ReactNode {
         aria-label={props.ariaLabel}
         aria-describedby={props.ariaDescribedBy}
         aria-invalid={invalid === true ? true : undefined}
-        className={cn(className ?? "fs-select-trigger", "flex items-center justify-between gap-2 text-left")}
+        className={cn(className ?? "fs-select-trigger", "flex items-center justify-between gap-2 text-left focus-visible:ring-2 focus-visible:ring-[var(--signal)]/60")}
         onClick={() => (open ? setOpen(false) : openAtValue())}
         onKeyDown={onKeyDown}
       >
