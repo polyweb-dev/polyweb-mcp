@@ -70,7 +70,7 @@ function inputValue(trace: TraceDetail) {
   return (
     <p
       title={trace.input}
-      className="m-0 mono max-h-12 overflow-y-auto text-[12px] leading-[18px] text-[var(--text)] whitespace-pre-wrap [overflow-wrap:anywhere]"
+      className="m-0 mono max-h-[108px] overflow-y-auto pr-1 text-[12px] leading-[18px] text-[var(--text)] whitespace-pre-wrap [overflow-wrap:anywhere]"
     >
       {trace.input}
     </p>

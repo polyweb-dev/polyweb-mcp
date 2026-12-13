@@ -817,6 +817,32 @@ describe("TraceDetailDialog inspector workspace", () => {
       const mixedInspector = screen.getByRole("region", { name: "Result inspector" })
       expect(within(mixedInspector).getByText("Originally from")).toBeInTheDocument()
       expect(within(mixedInspector).getByText("Source")).toBeInTheDocument()
+
+      const cachedMiss = mapTraceDetail(traceDetailFixture({
+        trace_id: "c".repeat(32), operation: "fetch", provider: null, outcome: "error", result_count: null, spans: [],
+        input: "https://docs.python.org/3/library/asyncio-eventloop.html?highlight=run_until_complete", output: null,
+        error: { type: "cache_only_miss", message: "cache_only_miss" },
+        cache_hit_tier: "miss", cache_mode: "cached", cache_bypass_reason: "cache_miss",
+      }))
+      rerender(<TraceDetailDialog trace={cachedMiss} isOpen status="ready" error={null} onClose={() => {}} onRetry={() => {}} />)
+      const urlEl = screen.getByText(cachedMiss.input!)
+      expect(urlEl).toHaveClass("max-h-[108px]")
+      expect(urlEl.className).not.toContain("max-h-12")
+      const status = screen.getByRole("status")
+      expect(within(status).getByText("Not in cache")).toBeInTheDocument()
+      expect(within(status).getByText(/Switch cache mode to Auto or Live/)).toBeInTheDocument()
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+      expect(document.body.textContent).not.toContain("cache_only_miss")
+
+      const cachedBypass = mapTraceDetail(traceDetailFixture({
+        trace_id: "d".repeat(32), provider: null, outcome: "error", result_count: null, spans: [], output: null,
+        error: { type: "cache_only_miss", message: "cache_only_miss" },
+        cache_hit_tier: "bypass", cache_mode: "cached", cache_bypass_reason: "pii:email",
+      }))
+      rerender(<TraceDetailDialog trace={cachedBypass} isOpen status="ready" error={null} onClose={() => {}} onRetry={() => {}} />)
+      expect(within(screen.getByRole("status")).getByText("Cache bypassed")).toBeInTheDocument()
+      expect(within(screen.getByRole("status")).getByText(/Personal data detected/)).toBeInTheDocument()
+      expect(document.body.textContent).not.toMatch(/cache_only_miss|pii:email/)
       expect(errorSpy).not.toHaveBeenCalled()
     } finally {
       errorSpy.mockRestore()

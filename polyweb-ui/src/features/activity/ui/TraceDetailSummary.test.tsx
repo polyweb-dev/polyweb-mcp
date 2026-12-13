@@ -140,13 +140,14 @@ describe("TraceDetailSummary total latency of an inconsistent root", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
     try {
       const hit = mapTraceDetail(traceDetailFixture({
-        provider: "brave", duration_ms: 8, cache_hit_tier: "semantic", cache_savings_usd: "0.0050",
+        provider: "brave", duration_ms: 8, spans: [], cache_hit_tier: "semantic", cache_savings_usd: "0.0050",
         cache_age_seconds: 120, cache_ttl_remaining_seconds: 1800, cache_category: "semi_static", cache_similarity: 0.94, cache_mode: "auto",
       }))
       const { rerender, container } = render(<TraceDetailSummary trace={hit} attempt={null} />)
       const rail = screen.getByText("Originally from").closest("dl")!
       expect(Array.from(rail.querySelectorAll(":scope > div dt")).map((t) => t.textContent)).toEqual(["Status", "Originally from", "Initiated by", "Total latency", "Results"])
       expect(rail.className).not.toContain("divide-[var(--muted)]")
+      expect(screen.getByText("Brave Search").parentElement).toHaveClass("whitespace-nowrap")
       expect(screen.getByText("8 ms")).toHaveClass("text-[var(--accent-seafoam)]")
 
       const strip = screen.getByLabelText("Cache provenance")
@@ -158,14 +159,28 @@ describe("TraceDetailSummary total latency of an inconsistent root", () => {
       expect(container.textContent).not.toMatch(/Cost Free|semi_static/)
 
       const bypassed = mapTraceDetail(traceDetailFixture({
-        cache_hit_tier: "bypass", cache_category: "semi_static", cache_bypass_reason: "cache_mode_live", cache_mode: "live",
+        spans: [], cache_hit_tier: "bypass", cache_category: "semi_static", cache_bypass_reason: "cache_mode_live", cache_mode: "live",
       }))
       rerender(<TraceDetailSummary trace={bypassed} attempt={null} />)
       expect(screen.getByText("Provider")).toBeInTheDocument()
       const bypassStrip = screen.getByLabelText("Cache provenance")
+      expect(within(within(bypassStrip).getByText("Source").parentElement!).getByText("Live")).toHaveAttribute("title", "Bypassed by Live cache mode")
       expect(within(bypassStrip).queryByText("Category")).not.toBeInTheDocument()
       expect(within(bypassStrip).getByText("Bypassed by Live cache mode")).toBeInTheDocument()
       expect(container.textContent).not.toContain("cache_mode_live")
+
+      const cacheMiss = mapTraceDetail(traceDetailFixture({
+        provider: null, outcome: "error", result_count: null, spans: [],
+        error: { type: "cache_only_miss", message: "cache_only_miss" },
+        cache_hit_tier: "miss", cache_mode: "cached", cache_bypass_reason: "cache_miss",
+      }))
+      rerender(<TraceDetailSummary trace={cacheMiss} attempt={null} />)
+      const missStrip = screen.getByLabelText("Cache provenance")
+      expect(within(missStrip).getByText("Not in cache")).toBeInTheDocument()
+      expect(within(missStrip).getByText("Cached")).toBeInTheDocument()
+      expect(within(missStrip).queryByText("Live")).not.toBeInTheDocument()
+      expect(within(missStrip).queryByText("Bypass reason")).not.toBeInTheDocument()
+      expect(container.textContent).not.toContain("cache_only_miss")
       expect(errorSpy).not.toHaveBeenCalled()
     } finally {
       errorSpy.mockRestore()

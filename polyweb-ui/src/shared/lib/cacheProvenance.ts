@@ -40,7 +40,8 @@ const BYPASS_REASONS: Record<string, string> = {
   "caller:no_cache": "Caller requested no cache", "caller:max_age_zero": "Caller requested max-age 0",
   stateful_fetch: "Stateful fetch options", realtime_query: "Realtime query",
   cache_bypass: "Cache bypassed for this request", cache_miss: "Not found in cache",
-  pii_detected: "Personal data detected",
+  not_in_cache: "Not found in cache", pii_detected: "Personal data detected",
+  sensitive_url: "Sensitive URL",
 }
 const CACHE_MODES: Record<CacheMode, string> = { auto: "Auto", live: "Live", cached: "Cached" }
 const DURATION_UNITS: ReadonlyArray<readonly [number, string]> = [[86400, "d"], [3600, "h"], [60, "m"], [1, "s"]]
@@ -76,6 +77,11 @@ export function formatBypassReason(reason: string | null | undefined): string | 
   return humanize(key) || undefined
 }
 
+export function formatPolicyBypassReason(reason: string | null | undefined): string | undefined {
+  const key = typeof reason === "string" ? reason.trim() : ""
+  return key && key !== "cache_miss" && key !== "not_in_cache" ? formatBypassReason(key) : undefined
+}
+
 const missNode = (v: unknown): { bypass_reason?: unknown } | null =>
   typeof v === "object" && v !== null && (v as { code?: unknown }).code === "cache_only_miss" ? (v as { bypass_reason?: unknown }) : null
 
@@ -83,8 +89,7 @@ export function formatCacheOnlyMiss(status: number, raw: unknown): string | null
   if (status !== 504 || typeof raw !== "object" || raw === null) return null
   const node = missNode(raw) ?? missNode((raw as { detail?: unknown }).detail)
   if (!node) return null
-  const key = typeof node.bypass_reason === "string" ? node.bypass_reason.trim() : ""
-  const label = key && key !== "cache_miss" ? formatBypassReason(key) : undefined
+  const label = typeof node.bypass_reason === "string" ? formatPolicyBypassReason(node.bypass_reason) : undefined
   return label
     ? `Cache bypassed. ${label}. Switch cache mode to Live to fetch upstream`
     : "Not in cache. Switch cache mode to Auto or Live to fetch upstream"

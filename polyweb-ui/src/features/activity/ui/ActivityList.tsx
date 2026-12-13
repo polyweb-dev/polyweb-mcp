@@ -4,7 +4,7 @@ import { cn } from "cn"
 import { ChevronRight } from "lucide-react"
 import type { TraceSummary } from "@/domains/activity"
 import { providerIdentity } from "@/domains/providers"
-import { formatBypassReason, formatCacheAge, formatCacheSavingsUsd, formatCacheTierDetail, isCacheHitTier } from "@/shared/lib/cacheProvenance"
+import { formatCacheAge, formatCacheSavingsUsd, formatCacheTierDetail, formatPolicyBypassReason, isCacheHitTier } from "@/shared/lib/cacheProvenance"
 import { formatDateTime, formatLatency, formatRelativeTime } from "@/shared/lib/formatTime"
 import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
@@ -98,12 +98,17 @@ function hitTooltip(summary: TraceSummary): string {
 
 function cacheProvenanceNote(summary: TraceSummary): ReactNode {
   const tier = summary.cacheHitTier
-  if (!tier) return null
+  const policyBypass = formatPolicyBypassReason(summary.cacheBypassReason)
+  if (summary.error?.type === "cache_only_miss") {
+    return tier === "bypass" && policyBypass
+      ? <CacheTierBadge variant="value" tier="bypass" bypassReason={summary.cacheBypassReason} title={policyBypass} />
+      : <span title="Not found in cache under Cached mode" className="whitespace-nowrap text-[var(--muted)]">Not in cache</span>
+  }
   if (isCacheHitTier(tier)) {
     return <CacheTierBadge variant="value" tier={tier} similarity={summary.cacheSimilarity} title={hitTooltip(summary)} />
   }
-  if (tier === "bypass" && summary.cacheBypassReason && summary.cacheBypassReason !== "cache_mode_live") {
-    return <CacheTierBadge variant="value" tier={tier} bypassReason={summary.cacheBypassReason} title={formatBypassReason(summary.cacheBypassReason)} />
+  if (tier === "bypass" && policyBypass && summary.cacheBypassReason !== "cache_mode_live") {
+    return <CacheTierBadge variant="value" tier={tier} bypassReason={summary.cacheBypassReason} title={policyBypass} />
   }
   return null
 }
@@ -120,18 +125,19 @@ interface TraceRowOptions {
 function traceRow(options: TraceRowOptions): ReactNode {
   const { summary, time, expanded, panelId, onSelect, onToggleProviders } = options
   const isCached = isCacheHitTier(summary.cacheHitTier)
+  const hideEmptyProvider = summary.error?.type === "cache_only_miss" && !summary.provider
   const savedTitle = isCached && (summary.cacheSavingsUsd ?? 0) > 0 ? `Saved ${formatCacheSavingsUsd(summary.cacheSavingsUsd)}` : undefined
   return (
     <tr onClick={() => onSelect(summary.traceId)} className="relative cursor-pointer">
       <td className="tnum whitespace-nowrap text-[var(--muted)]" title={formatDateTime(summary.startedAt)}>{time}</td>
       <td>{operationLabel(summary)}</td>
-      <td className="fs-cell-strong">
-        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
+      <td className="fs-cell-strong whitespace-nowrap">
+        <span className="inline-flex flex-nowrap items-center gap-x-2">
           {summary.provider === AGGREGATED_PROVIDER &&
             providerExpander(time, expanded, panelId, () =>
               onToggleProviders(summary.traceId)
             )}
-          {providerValue(summary, isCached)}
+          {!hideEmptyProvider && providerValue(summary, isCached)}
           {cacheProvenanceNote(summary)}
         </span>
       </td>
@@ -178,7 +184,7 @@ export function ActivityList({
   const [now] = useState(Date.now)
   return (
     <div className="fs-panel min-w-0 overflow-x-auto">
-      <table aria-label="Activity" className="fs-table">
+      <table aria-label="Activity" className="fs-table max-xl:[&>thead>tr>th]:px-2.5 max-xl:[&>tbody>tr>td:not(.fs-cell-actions):not(.pl-8)]:px-2.5">
         <thead>
           <tr>
             {COLUMNS.map((column) => (
