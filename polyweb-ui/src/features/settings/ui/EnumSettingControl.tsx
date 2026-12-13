@@ -23,9 +23,12 @@ export function EnumSettingControl(props: EnumSettingControlProps) {
   const { id, label, field, options, value, disabled, onChange } = props
   const rows: SelectOption[] = options.map((option) => {
     const reason = disabledOptionReason(field, option.value)
-    return reason === null
+    if (reason !== null) {
+      return { value: option.value, label: option.label, disabled: true, description: phrase(reason) }
+    }
+    return option.description === undefined
       ? { value: option.value, label: option.label }
-      : { value: option.value, label: option.label, disabled: true, description: phrase(reason) }
+      : { value: option.value, label: option.label, description: option.description }
   })
   return (
     <Select
@@ -33,7 +36,12 @@ export function EnumSettingControl(props: EnumSettingControlProps) {
       ariaLabel={label}
       value={value}
       options={rows}
+      align="end"
       disabled={disabled}
+      renderValue={(selected) => {
+        const shown = options.find((option) => option.value === selected)
+        return <span className="truncate">{shown?.label ?? selected}</span>
+      }}
       onValueChange={onChange}
     />
   )

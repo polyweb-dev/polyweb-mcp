@@ -33,6 +33,18 @@ describe("disabledOptionReason", () => {
   it("leaves unrelated settings unconstrained", () => {
     expect(disabledOptionReason(field("execution.cache_enabled"), "full")).toBeNull()
   })
+
+  it("enforces system ceiling on execution.cache_scope with human labels", () => {
+    const projectOnly = field("execution.cache_scope", { systemLimit: "project" })
+    expect(disabledOptionReason(projectOnly, "project")).toBeNull()
+    expect(disabledOptionReason(projectOnly, "project_private_write")).toBe("System limit is project only")
+    expect(disabledOptionReason(projectOnly, "account")).toBe("System limit is project only")
+
+    const privateWrite = field("execution.cache_scope", { systemLimit: "project_private_write" })
+    expect(disabledOptionReason(privateWrite, "project")).toBeNull()
+    expect(disabledOptionReason(privateWrite, "project_private_write")).toBeNull()
+    expect(disabledOptionReason(privateWrite, "account")).toBe("System limit is shared read, private write")
+  })
 })
 
 describe("numericMax", () => {

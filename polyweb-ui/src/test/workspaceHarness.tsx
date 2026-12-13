@@ -41,9 +41,9 @@ export function installWorkspaceStub(handler: FetchHandler, options: WorkspaceSt
 }
 
 /** Render one page inside the projects surface and one project scope. */
-export function renderInProject(ui: ReactNode, projectId: string = PROJECT_ALPHA_ID) {
+export function renderInProject(ui: ReactNode, projectId: string = PROJECT_ALPHA_ID, initialEntry?: string) {
   return render(
-    <MemoryRouter>
+    <MemoryRouter {...(initialEntry === undefined ? {} : { initialEntries: [initialEntry] })}>
       <ProjectsProvider accountId={HARNESS_ACCOUNT}>
         <ProjectScopeProvider accountId={HARNESS_ACCOUNT} projectId={projectId}>
           {ui}

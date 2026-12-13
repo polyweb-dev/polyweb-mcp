@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react"
+import { useSearchParams } from "react-router"
 import {
   PROJECT_PERMISSIONS,
   hasPermission,
@@ -7,6 +8,9 @@ import {
 } from "@/domains/projects"
 import { Button } from "@/shared/ui/button"
 import { PageHeader } from "@/shared/ui/PageHeader"
+import { PillTabs } from "@/shared/ui/PillTabs"
+import { PillTabsList } from "@/shared/ui/PillTabsList"
+import { PillTabsPanel } from "@/shared/ui/PillTabsPanel"
 import {
   SETTINGS_CONFLICT,
   useProjectSettingsController,
@@ -14,20 +18,35 @@ import {
 import type { ProjectSettingsController } from "../model/useProjectSettingsController"
 import { VISIBLE_SECTIONS } from "../model/visibleSections"
 import { CopySettingsDialog } from "./CopySettingsDialog"
+import { ProjectCachePolicySection } from "./ProjectCachePolicySection"
 import { SettingsSaveBar } from "./SettingsSaveBar"
 import { SettingsSection } from "./SettingsSection"
 
 const READ_ONLY_NOTE = "Ask a project admin to change this"
 const NOTE_CLASS = "text-[13px] text-[var(--muted)]"
 
+const SETTINGS_TABS = [
+  { value: "trace", label: "Trace policy" },
+  { value: "caching", label: "Caching" },
+] as const
+
+type SettingsTab = (typeof SETTINGS_TABS)[number]["value"]
+
+function resolveTab(raw: string | null): SettingsTab {
+  return raw === "caching" ? "caching" : "trace"
+}
+
 /** The loaded sections, or the loading or failure note in their place. */
-function settingsBody(controller: ProjectSettingsController, canWrite: boolean) {
+function settingsBody(controller: ProjectSettingsController, canWrite: boolean, tab: SettingsTab) {
   const { settings } = controller
   return (
     <>
       {settings.status === "loading" && <p role="status" className={NOTE_CLASS}>Loading settings…</p>}
       {settings.status === "error" && <p role="alert" className={NOTE_CLASS}>The settings could not be loaded.</p>}
-      {settings.status === "ready" && (
+      {settings.status === "ready" && tab === "caching" && (
+        <ProjectCachePolicySection fields={settings.data.fields} editable={canWrite} controller={controller} />
+      )}
+      {settings.status === "ready" && tab === "trace" && (
         <div className="space-y-8 pb-20">
           {VISIBLE_SECTIONS.map((section) => (
             <SettingsSection
@@ -47,14 +66,16 @@ function settingsBody(controller: ProjectSettingsController, canWrite: boolean) 
 /**
  * Settings of one project (`settings.read`, gated by the shell).
  *
- * Only the sections dispatch applies are shown (`VISIBLE_SECTIONS`). Fields
- * are editable only with `settings.write` and where the system allows an
- * override; one save bar writes every change at once. Copy needs
- * `settings.copy` and `settings.write`.
+ * Keeps Trace policy as the default tab and exposes project-scoped cache policy
+ * on the Caching tab (`?tab=caching`). Fields are editable only with
+ * `settings.write` and where the system allows an override; one save bar writes
+ * every change at once. Copy needs `settings.copy` and `settings.write`.
  */
 export function ProjectSettingsPage({ accountId }: { accountId: string }) {
   const { projectId, accessState } = useProjectScope()
   const { projects } = useProjects()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeTab = resolveTab(searchParams.get("tab"))
   const access = accessState.status === "ready" ? accessState.data : null
   const canWrite = hasPermission(access, PROJECT_PERMISSIONS.settingsWrite)
   const canCopy = canWrite && hasPermission(access, PROJECT_PERMISSIONS.settingsCopy)
@@ -63,11 +84,21 @@ export function ProjectSettingsPage({ accountId }: { accountId: string }) {
   const sources = useMemo(() => projects.filter((project) => project.id !== projectId), [projects, projectId])
   const copyTarget = useMemo(() => ({ projectId, onApplied: controller.replace }), [projectId, controller.replace])
 
+  const handleTabChange = (next: string) => {
+    const resolved = resolveTab(next)
+    setSearchParams((previous) => {
+      const params = new URLSearchParams(previous)
+      if (resolved === "trace") params.delete("tab")
+      else params.set("tab", resolved)
+      return params
+    }, { replace: true })
+  }
+
   return (
     <section className="flex flex-1 flex-col space-y-6">
       <PageHeader
         title="Settings"
-        description={<>What this project stores for each call{!canWrite && <> · <span>{READ_ONLY_NOTE}</span></>}</>}
+        description={<>Trace capture and caching policy for this project{!canWrite && <span className="block">{READ_ONLY_NOTE}</span>}</>}
         {...(canCopy
           ? {
               actions: (
@@ -80,7 +111,7 @@ export function ProjectSettingsPage({ accountId }: { accountId: string }) {
       />
 
       {controller.conflict && (
-        <div role="alert" className="flex items-center gap-3 text-[13px] text-[var(--status-danger)]">
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--status-danger)]/30 bg-[var(--elevated)] px-4 py-3 text-[13px] text-[var(--status-danger)]">
           <span>{SETTINGS_CONFLICT}</span>
           <Button size="form" variant="outline" onClick={controller.reload}>Reload settings</Button>
         </div>
@@ -88,15 +119,21 @@ export function ProjectSettingsPage({ accountId }: { accountId: string }) {
       {controller.message !== null && <p role="alert" className="text-[13px] text-[var(--status-danger)]">{controller.message}</p>}
       {controller.notice !== null && <p role="status" className="text-[13px] text-[var(--text)]">{controller.notice}</p>}
 
-      {settingsBody(controller, canWrite)}
+      <PillTabs options={SETTINGS_TABS} ariaLabel="Project settings sections" idPrefix="project-settings" value={activeTab} onValueChange={handleTabChange} className="gap-6">
+        <PillTabsList />
+        <PillTabsPanel value="trace">{settingsBody(controller, canWrite, "trace")}</PillTabsPanel>
+        <PillTabsPanel value="caching">{settingsBody(controller, canWrite, "caching")}</PillTabsPanel>
+      </PillTabs>
 
-      <SettingsSaveBar
-        changeCount={controller.changeCount}
-        invalidCount={controller.invalidCount}
-        pending={controller.pending}
-        onDiscard={controller.discard}
-        onSave={() => void controller.save()}
-      />
+      {canWrite && (
+        <SettingsSaveBar
+          changeCount={controller.changeCount}
+          invalidCount={controller.invalidCount}
+          pending={controller.pending}
+          onDiscard={controller.discard}
+          onSave={() => void controller.save()}
+        />
+      )}
 
       {canCopy && (
         <CopySettingsDialog open={copying} target={copyTarget} sources={sources} onClose={() => setCopying(false)} />

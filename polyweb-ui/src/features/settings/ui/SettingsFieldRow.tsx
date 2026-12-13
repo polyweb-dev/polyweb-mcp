@@ -1,7 +1,8 @@
-import { disabledOptionReason, fieldLabel, formatSettingsValue } from "@/domains/settings"
+import { FIELD_SPECS, disabledOptionReason, fieldLabel, formatSettingsValue } from "@/domains/settings"
 import type { SettingsField, SettingsValue } from "@/domains/settings"
 import { controlValue, isInheritPending } from "../model/settingsDraft"
 import type { SettingsDraft } from "../model/settingsDraft"
+import type { NumericFloor } from "./NumberSettingControl"
 import { SETTING_CONTROL_COLUMN } from "./settingControlStyles"
 import { SettingsFieldControl } from "./SettingsFieldControl"
 import { SettingsFieldHint } from "./SettingsFieldHint"
@@ -16,13 +17,14 @@ interface SettingsFieldRowProps {
   pending: boolean
   /** Bumped after a save, discard or reload so number inputs restart from the value. */
   generation: number
+  minFloor?: NumericFloor
   onChange: (field: SettingsField, value: SettingsValue) => void
   onInherit: (field: SettingsField) => void
   /** Whether the field's input holds a value the draft can take. */
   onValidity: (fieldId: string, valid: boolean) => void
 }
 
-function traceHelp(field: SettingsField, draft: SettingsDraft): string | null {
+function fieldHelp(field: SettingsField, draft: SettingsDraft): string | null {
   if (field.id === "trace.detail") {
     return "API keys, auth headers, cookies, passwords and tokens are always removed from traces"
   }
@@ -31,11 +33,19 @@ function traceHelp(field: SettingsField, draft: SettingsDraft): string | null {
       ? "Traces stay until you delete them"
       : "The system can delete traces after this limit"
   }
-  return null
+  return FIELD_SPECS[field.id]?.description ?? null
 }
 
 /** The trace fields carry their own help line instead of the override hint. */
 const OWN_HELP_FIELDS: ReadonlySet<string> = new Set(["trace.retention_days", "trace.detail"])
+
+function isLimitedTraceDetail(field: SettingsField): boolean {
+  return field.id === "trace.detail" && disabledOptionReason(field, "full") !== null
+}
+
+function controlKey(generation: number, field: SettingsField, inheriting: boolean): string {
+  return `${generation}:${String(field.effectiveValue)}:${inheriting ? "inherit" : "value"}`
+}
 
 /**
  * One settings field on one line: the label (and a quiet hint only when the
@@ -43,11 +53,12 @@ const OWN_HELP_FIELDS: ReadonlySet<string> = new Set(["trace.retention_days", "t
  * the right. An editor sees the control; a reader sees the value as text.
  */
 export function SettingsFieldRow(props: SettingsFieldRowProps) {
-  const { field, draft, editable, pending, generation, onChange, onInherit, onValidity } = props
+  const { field, draft, editable, pending, generation, minFloor, onChange, onInherit, onValidity } = props
   const canEdit = editable && field.overrideAllowed
   const inheriting = isInheritPending(draft, field)
-  const limitedDetail = field.id === "trace.detail" && disabledOptionReason(field, "full") !== null
-  const help = traceHelp(field, draft)
+  const limitedDetail = isLimitedTraceDetail(field)
+  const help = fieldHelp(field, draft)
+  const floorProps = minFloor === undefined ? {} : { minFloor }
 
   return (
     <div
@@ -70,10 +81,11 @@ export function SettingsFieldRow(props: SettingsFieldRowProps) {
       <div className={SETTING_CONTROL_COLUMN}>
         {canEdit && !limitedDetail ? (
           <SettingsFieldControl
-            key={`${generation}:${inheriting ? "inherit" : "value"}`}
+            key={controlKey(generation, field, inheriting)}
             field={field}
             value={controlValue(draft, field)}
             disabled={pending}
+            {...floorProps}
             onChange={(value) => onChange(field, value)}
             onValidity={(valid) => onValidity(field.id, valid)}
           />

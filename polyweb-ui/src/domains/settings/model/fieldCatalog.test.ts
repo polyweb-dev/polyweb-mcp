@@ -10,6 +10,15 @@ describe("field catalog", () => {
       "execution.default_timeout_seconds": "Timeout (seconds)",
       "execution.max_fanout_concurrency": "Fan-out concurrency",
       "execution.cache_ttl_seconds": "Cache lifetime (seconds)",
+      "execution.fetch_cache_ttl_seconds": "Fetch cache lifetime (seconds)",
+      "execution.cache_scope": "Cache scope",
+      "execution.cache_semantic_enabled": "Semantic and hybrid matching",
+      "execution.cache_similarity_threshold": "Similarity threshold",
+      "execution.cache_fast_accept_threshold": "Fast-accept threshold",
+      "execution.cache_rerank_verify": "Verify gray-zone matches",
+      "execution.cache_rerank_threshold": "Reranker threshold",
+      "execution.cache_ttl_dynamic_seconds": "Dynamic query lifetime (seconds)",
+      "execution.cache_ttl_evergreen_seconds": "Evergreen query lifetime (seconds)",
       "trace.detail": "Payload detail",
       "trace.retention_days": "Retention",
     })
@@ -18,6 +27,7 @@ describe("field catalog", () => {
 
   it("formats values", () => {
     expect(formatSettingsValue("trace.detail", "metadata")).toBe("Metadata only")
+    expect(formatSettingsValue("execution.cache_scope", "project_private_write")).toBe("Shared read, private write")
     expect(formatSettingsValue("execution.cache_enabled", false)).toBe("Off")
     expect(formatSettingsValue("unknown", [])).toBe("None")
     expect(formatSettingsValue("unknown", ["a", "b"])).toBe("a, b")

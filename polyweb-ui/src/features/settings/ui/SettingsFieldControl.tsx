@@ -3,18 +3,20 @@ import type { SettingsField, SettingsValue } from "@/domains/settings"
 import { Switch } from "@/shared/ui/Switch"
 import { EnumSettingControl } from "./EnumSettingControl"
 import { NumberSettingControl } from "./NumberSettingControl"
+import type { NumericFloor } from "./NumberSettingControl"
 
 interface SettingsFieldControlProps {
   field: SettingsField
   value: SettingsValue
   disabled: boolean
+  minFloor?: NumericFloor
   onChange: (value: SettingsValue) => void
   /** Number inputs report whether they hold a value the draft can take. */
   onValidity: (valid: boolean) => void
 }
 
 /** Edit one field by its catalog control kind. */
-export function SettingsFieldControl({ field, value, disabled, onChange, onValidity }: SettingsFieldControlProps) {
+export function SettingsFieldControl({ field, value, disabled, minFloor, onChange, onValidity }: SettingsFieldControlProps) {
   const spec = FIELD_SPECS[field.id]
   if (spec === undefined) return null
   const { control, label } = spec
@@ -76,6 +78,7 @@ export function SettingsFieldControl({ field, value, disabled, onChange, onValid
       label={label}
       value={typeof value === "number" ? value : null}
       bounds={{ ...control, max: numericMax(field, control.max) }}
+      {...(minFloor === undefined ? {} : { minFloor })}
       disabled={disabled}
       onChange={onChange}
       onValidity={onValidity}
