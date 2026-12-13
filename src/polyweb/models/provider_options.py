@@ -452,6 +452,43 @@ class ParallelFetchOptions(ProviderOptionModel):
     advanced_settings: ParallelExtractSettings | None = None
 
 
+# Serper.dev Search and Scrape APIs ---------------------------------------
+
+SerperSearchType = Literal[
+    "search",
+    "news",
+    "images",
+    "videos",
+    "scholar",
+    "patents",
+    "shopping",
+    "places",
+    "maps",
+]
+
+
+class SerperSearchOptions(ProviderOptionModel):
+    """Serper.dev Google Search vertical options."""
+
+    search_type: SerperSearchType = "search"
+    gl: str | None = Field(default=None, max_length=10)
+    hl: str | None = Field(default=None, max_length=16)
+    location: str | None = Field(default=None, max_length=200)
+    tbs: str | None = Field(default=None, max_length=64)
+    page: int | None = Field(default=None, ge=1, le=100)
+    autocorrect: bool | None = None
+    ll: str | None = Field(default=None, max_length=64)
+
+
+class SerperFetchOptions(ProviderOptionModel):
+    """Serper.dev Webpage Scrape options."""
+
+    include_markdown: bool = True
+    include_links: bool | None = None
+    include_images: bool | None = None
+    include_videos: bool | None = None
+
+
 # TinyFish Search and Fetch APIs -------------------------------------------
 
 
@@ -581,6 +618,7 @@ class SearchProviderOptions(ProviderOptionModel):
     firecrawl: FirecrawlSearchOptions | None = None
     keenable: KeenableSearchOptions | None = None
     parallel: ParallelSearchOptions | None = None
+    serper: SerperSearchOptions | None = None
     tavily: TavilySearchParams | None = None
     tinyfish: TinyfishSearchOptions | None = None
     you: YouSearchOptions | None = None
@@ -591,6 +629,7 @@ class FetchProviderOptions(ProviderOptionModel):
     firecrawl: FirecrawlFetchOptions | None = None
     keenable: KeenableFetchOptions | None = None
     parallel: ParallelFetchOptions | None = None
+    serper: SerperFetchOptions | None = None
     tavily: TavilyExtractParams | None = None
     tinyfish: TinyfishFetchOptions | None = None
     you: YouFetchOptions | None = None
@@ -608,6 +647,8 @@ __all__ = [
     "ParallelFetchOptions",
     "ParallelSearchOptions",
     "SearchProviderOptions",
+    "SerperFetchOptions",
+    "SerperSearchOptions",
     "TinyfishFetchOptions",
     "TinyfishSearchOptions",
     "YouFetchOptions",
