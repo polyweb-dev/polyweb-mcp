@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Literal
+from typing import Any, Final, Literal
 from uuid import UUID
 
 import httpx
@@ -29,6 +29,7 @@ from polyweb.infrastructure.observability_asgi import (
     TRACE_HEADER,
     sign_forwarded_trace,
 )
+from polyweb.models.cache import CacheMode
 from polyweb.models.contracts import FetchRequest, FetchResponse, SearchRequest, SearchResponse
 
 DEADLINE_HEADER = "x-polyweb-deadline-ms"
@@ -60,11 +61,15 @@ class ExecutionForwardError(RuntimeError):
         category: str = "execution_unavailable",
         retry_after_seconds: int | None = None,
         cache_hit_tier: Literal["miss", "bypass"] | None = None,
+        reason: str | None = None,
+        cache_mode: CacheMode | None = None,
     ) -> None:
         super().__init__(message)
         self.category = category
         self.retry_after_seconds = retry_after_seconds
         self.cache_hit_tier: Literal["miss", "bypass"] | None = cache_hit_tier
+        self.reason: str | None = reason
+        self.cache_mode: CacheMode | None = cache_mode
 
 
 class ExecutionForwarder:
@@ -266,31 +271,48 @@ def _retry_after_seconds(response: httpx.Response) -> int | None:
 
 
 _CACHE_REASON_RE = re.compile(r"[a-z0-9_]+(?::[a-z0-9_]+)?")
+_CACHE_MODES: Final[dict[str, CacheMode]] = {mode.value: mode for mode in CacheMode}
+
+
+def _parse_cache_mode(raw: object) -> CacheMode:
+    return _CACHE_MODES.get(raw, CacheMode.CACHED) if isinstance(raw, str) else CacheMode.CACHED
+
+
+def _valid_cache_reason(raw: object) -> str | None:
+    if isinstance(raw, str) and len(raw) <= 64 and _CACHE_REASON_RE.fullmatch(raw):
+        return raw
+    return None
 
 
 def _cache_only_miss_detail(
     response: httpx.Response,
-) -> tuple[str, Literal["miss", "bypass"]] | None:
-    """Reconstruct a caller-safe cache-only miss message and tier from an allowlisted 504."""
+) -> tuple[str, Literal["miss", "bypass"], str | None, CacheMode] | None:
+    """Reconstruct a caller-safe cache-only miss message, tier, reason, and mode."""
     try:
         body = response.json()
     except ValueError:
         return None
     if not isinstance(body, dict) or body.get("code") != "cache_only_miss":
         return None
-    op, reason = body.get("operation"), body.get("bypass_reason")
-    ok = isinstance(reason, str) and len(reason) <= 64 and _CACHE_REASON_RE.fullmatch(reason)
-    if op in ("search", "fetch") and ok:
+    mode = _parse_cache_mode(body.get("cache_mode"))
+    op, reason = body.get("operation"), _valid_cache_reason(body.get("bypass_reason"))
+    if op in ("search", "fetch") and reason is not None:
         tier: Literal["miss", "bypass"] = "miss" if reason == "cache_miss" else "bypass"
-        return f"Cache-only {op} miss (cached: {reason})", tier
-    return "Cache-only miss (cached)", "miss"
+        return f"Cache-only {op} miss ({mode.value}: {reason})", tier, reason, mode
+    return f"Cache-only miss ({mode.value})", "miss", None, mode
 
 
 def _raise_server_refusal(response: httpx.Response) -> None:
     """Raise a safe category for 5xx responses, preserving cache-only 504 misses."""
     if response.status_code == 504 and (parsed := _cache_only_miss_detail(response)) is not None:
-        detail, tier = parsed
-        raise ExecutionForwardError(detail, category="cache_only_miss", cache_hit_tier=tier)
+        detail, tier, reason, mode = parsed
+        raise ExecutionForwardError(
+            detail,
+            category="cache_only_miss",
+            cache_hit_tier=tier,
+            reason=reason,
+            cache_mode=mode,
+        )
     raise ExecutionForwardError(
         "execution is temporarily unavailable", category="authority_unavailable"
     )

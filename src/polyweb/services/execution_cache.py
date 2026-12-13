@@ -8,6 +8,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 from uuid import UUID
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.configuration import database as db_config
 from polyweb.configuration.config import Settings, get_settings
+from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models import contracts as ct
 from polyweb.models.cache import CacheMode, EffectiveCachePolicy
 from polyweb.models.execution_failures import ExecutionRequestInvalid
@@ -27,6 +29,7 @@ from polyweb.persistence.settings import SystemSettingsRepository
 from polyweb.persistence.transactions import begin_read_snapshot
 from polyweb.services import execution_legs as legs
 from polyweb.services.cache_runtime import CacheOnlyMissError
+from polyweb.services.cache_semantic import SemanticCacheEngine
 from polyweb.services.cache_service import CacheService
 from polyweb.services.cache_telemetry import CacheTelemetryBatcher, UsageBatchSink
 from polyweb.services.settings import project_cache_policy_from_stored
@@ -111,6 +114,7 @@ async def _resolve_sweep_policy(
 def build_execution_cache(
     repository: CacheRepository | None,
     *,
+    secret_store: AsyncSecretStore | None = None,
     settings: Settings | None = None,
     sweep_interval_seconds: float | None = None,
 ) -> CacheService | None:
@@ -132,13 +136,21 @@ def build_execution_cache(
         logger.warning("cache.open.failed_open path=%s error=%s", cache_path, exc)
         return None
     try:
+        load_policy = partial(_resolve_sweep_policy, repository, cfg)
         telemetry = CacheTelemetryBatcher(event_sink=store, usage_sink=repository, touch_sink=store)
+        semantic = SemanticCacheEngine(
+            store,
+            secret_store=secret_store,
+            policy_loader=load_policy,
+            allow_private_endpoints=cfg.cache_allow_private_endpoints,
+        )
         return CacheService(
             store,
             telemetry=telemetry,
             maintenance=store,
+            semantic=semantic,
             sweep_interval_seconds=interval,
-            sweep_policy=lambda: _resolve_sweep_policy(repository, cfg),
+            sweep_policy=load_policy,
         )
     except BaseException:
         store.executor.close()

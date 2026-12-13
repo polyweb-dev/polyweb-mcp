@@ -24,6 +24,7 @@ from polyweb.services import (
     authorization,
     cache_admin_probes,
     cache_runtime,
+    cache_semantic,
     cache_service,
     cache_telemetry,
     control_errors,
@@ -211,6 +212,15 @@ async def test_config_probes_and_reload_hooks(monkeypatch: MonkeyPatch, tmp_path
         plain.set_semantic_engine(None)
         assert (await cli.put(_CFG, json=_PUT)).status_code == 200
         assert seen[-1]["on_config_updated"] is None and st.ev == ["reload:3", "invalidate_runtime"]
+        real_sem = cache_semantic.SemanticCacheEngine(ed, secret_store=vault)
+        async with real_sem._runtime_lease(cm.EffectiveCachePolicy()) as leased:
+            assert leased is not None
+        assert real_sem._runtime is leased
+        plain.set_semantic_engine(real_sem)
+        assert (await cli.put(_CFG, json=_PUT)).status_code == 200
+        assert real_sem._runtime is None and leased.retired is True
+        await real_sem.aclose()
+        plain.set_semantic_engine(None)
         app.state._client = a_cli
         for c_s, r_db, hc, tgt, exp_db in (
             (plain, main_db, None, "vector_store", live_db),

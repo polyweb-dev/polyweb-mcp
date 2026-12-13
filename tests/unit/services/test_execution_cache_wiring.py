@@ -38,6 +38,7 @@ from polyweb.persistence.sqlite_fast import active_fast_executor
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.routers.api import create_app
 from polyweb.services.cache_runtime import CacheOnlyMissError
+from polyweb.services.cache_semantic import SemanticCacheEngine
 from polyweb.services.execution import ExecutionService
 from polyweb.services.execution_cache import ExecutionCacheHost
 from polyweb.services.execution_forward import ExecutionForwarder, ExecutionForwardError
@@ -94,6 +95,8 @@ async def test_execution_service_l1_l3_cache_budget_span_and_shutdown(
     run_f = partial(svc.fetch, attribution=w.project, context=w.context, cache_policy=pol)
     try:
         assert isinstance(svc, ExecutionCacheHost) and svc.cache_service is not None
+        assert isinstance(sem := svc.cache_service.semantic_engine, SemanticCacheEngine)
+        assert sem._secret_store is w.store
         svc.start()
         with use_observability(OtelObservability(tp.get_tracer("t"), tp)):
             s1, s2 = await run_s(sr(query="Py?")), await run_s(sr(query="py"))
@@ -124,7 +127,7 @@ async def test_execution_service_l1_l3_cache_budget_span_and_shutdown(
         assert off.cache_service is None
         await off.aclose()
         await svc.aclose()
-        assert active_fast_executor(cdb) is None
+        assert sem._closed is True and active_fast_executor(cdb) is None
         assert _cnt(cdb, "SELECT COUNT(*) FROM cache_events") >= 5
         assert _cnt(db, "SELECT COUNT(*) FROM usage_events WHERE unit_kind = 'FREE'") >= 3
     finally:
@@ -185,15 +188,58 @@ async def test_rest_and_mcp_cache_modes_504_and_shutdown(
             assert adp.search_calls == 4 and adp.fetch_calls == 2
         assert active_fast_executor(cdb) is None
         await shutdown_injected_observability(srv)
-        com, rq = "cache_only_miss", ct.SearchRequest(query="x", cache_mode=cm.CacheMode.CACHED)
-        h1 = {"code": com, "operation": "search", "bypass_reason": "cache_miss"}
+        com, c_m = "cache_only_miss", cm.CacheMode.CACHED
+        rq = ct.SearchRequest(query="x", cache_mode=c_m)
+        h1 = {
+            "code": com,
+            "operation": "search",
+            "cache_mode": "cached",
+            "bypass_reason": "cache_miss",
+        }
         h2 = {"code": com, "operation": "fetch", "bypass_reason": "compliance:zdr"}
-        for pl, code, retry, want, tier in (
-            (h1, com, False, "Cache-only search miss (cached: cache_miss)", "miss"),
-            (h2, com, False, "Cache-only fetch miss (cached: compliance:zdr)", "bypass"),
-            ({"code": com}, com, False, "Cache-only miss (cached)", "miss"),
-            ({"detail": "gw"}, "authority_unavailable", True, "temporarily unavailable", None),
-        ):
+        h3 = {"code": com, "operation": "search", "bypass_reason": "not_in_cache"}
+        h_bad = {"code": com, "operation": "search", "bypass_reason": "bad payload!"}
+        cases = (
+            (
+                h1,
+                com,
+                False,
+                "Cache-only search miss (cached: cache_miss)",
+                "miss",
+                "cache_miss",
+                c_m,
+            ),
+            (
+                h2,
+                com,
+                False,
+                "Cache-only fetch miss (cached: compliance:zdr)",
+                "bypass",
+                "compliance:zdr",
+                c_m,
+            ),
+            (
+                h3,
+                com,
+                False,
+                "Cache-only search miss (cached: not_in_cache)",
+                "bypass",
+                "not_in_cache",
+                c_m,
+            ),
+            (h_bad, com, False, "Cache-only miss (cached)", "miss", None, c_m),
+            ({"code": com}, com, False, "Cache-only miss (cached)", "miss", None, c_m),
+            (
+                {"detail": "gw"},
+                "authority_unavailable",
+                True,
+                "temporarily unavailable",
+                None,
+                None,
+                None,
+            ),
+        )
+        for pl, code, retry, want, tier, rsn, mode in cases:
             tr = httpx.MockTransport(lambda _r, b=pl: httpx.Response(504, json=b))
             async with httpx.AsyncClient(transport=tr, base_url="http://a") as cl:
                 fwd = ExecutionForwarder("http://a", client=cl)
@@ -205,6 +251,7 @@ async def test_rest_and_mcp_cache_modes_504_and_shutdown(
                 retry,
                 tier,
             )
+            assert (e.value.reason, e.value.cache_mode) == (rsn, mode)
     finally:
         await repo.close()
 
@@ -282,14 +329,14 @@ async def test_cache_only_miss_traces_and_mcp_forward_log_level(
         by_op = {
             s.operation: await repo.get_project_trace(s.trace_id, project_id=uid) for s in sums[:2]
         }
-        for op, cname, inp, tier in (
-            (om.TraceOperation.SEARCH, "POST /search", "mcp-cold", "miss"),
-            (om.TraceOperation.FETCH, "POST /fetch", None, "bypass"),
+        for op, cname, inp, tier, reason in (
+            (om.TraceOperation.SEARCH, "POST /search", "mcp-cold", "miss", "cache_miss"),
+            (om.TraceOperation.FETCH, "POST /fetch", None, "bypass", "compliance:zdr"),
         ):
-            child = next(sp for sp in _chk(by_op[op], inp, tier).spans if sp.name == cname)
+            td = _chk(by_op[op], inp, tier)
+            assert (td.cache_mode, td.cache_bypass_reason) == ("cached", reason)
+            child = next(sp for sp in td.spans if sp.name == cname)
             assert child.outcome is om.TraceOutcome.ERROR and child.error == err
-        assert by_op[om.TraceOperation.FETCH] is not None
-        assert by_op[om.TraceOperation.FETCH].cache_mode == "cached"
         leak = (
             "input_text LIKE '%a.test%' OR attributes_json LIKE '%a.test%' "
             "OR input_text LIKE '%meta-secret%' OR attributes_json LIKE '%meta-secret%'"

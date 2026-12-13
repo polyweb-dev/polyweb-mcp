@@ -28,7 +28,13 @@ from polyweb.models.credentials import CredentialOperation as _CO
 from polyweb.persistence import api_keys, bindings, fast_reads, scoped, sqlite_fast, storage, users
 from polyweb.persistence import projects as pp
 from polyweb.persistence import settings as ps
-from polyweb.services import cache_runtime, execution_cache, execution_legs, execution_scope
+from polyweb.services import (
+    cache_runtime,
+    cache_semantic,
+    execution_cache,
+    execution_legs,
+    execution_scope,
+)
 from polyweb.services.credentials import ResolvedCredential
 from tests.fixtures.a2_execution import RecordingAdapter
 
@@ -223,6 +229,15 @@ async def test_pre_admission_usability_verification_and_errors() -> None:
         await h.cache.aclose()
 
 
+class _VaultStub:
+    async def get(self, name: str) -> str | None:
+        return None
+
+    async def set(self, name: str, value: str) -> None: ...
+
+    async def delete(self, name: str) -> None: ...
+
+
 async def test_build_execution_cache_guards_and_sibling_lifecycle(tmp_path: Path, monkeypatch):
     ((cwd := tmp_path / "cwd").mkdir(), monkeypatch.chdir(cwd))
     monkeypatch.delenv("POLYWEB_CACHE_DB", raising=False)
@@ -252,16 +267,27 @@ async def test_build_execution_cache_guards_and_sibling_lifecycle(tmp_path: Path
             await s.commit()
         svc = bc(rf)
         assert svc is not None and sib.exists() and not (cwd / sib.name).exists()
+        assert isinstance(sem := svc.semantic_engine, cache_semantic.SemanticCacheEngine)
+        assert sem._secret_store is None and sem._allow_private is False
+        assert sem._policy_loader is not None and (await sem._policy_loader()).max_entries == 1234
         assert (await ec._resolve_sweep_policy(rf, _OK)).max_entries == 1234
         await svc.aclose()
+        assert sem._closed is True and sqlite_fast.active_fast_executor(sib) is None
         monkeypatch.setenv("POLYWEB_CACHE_DB", str(env_db := tmp_path / "env-only.db"))
-        svc_ov = bc(rf, settings=_OK)
+        vault = _VaultStub()
+        priv_cfg = config.Settings(cache_db=None, cache_allow_private_endpoints=True)
+        svc_ov = bc(rf, secret_store=vault, settings=priv_cfg)
         assert svc_ov is not None and not env_db.exists()
+        assert isinstance(sem_ov := svc_ov.semantic_engine, cache_semantic.SemanticCacheEngine)
+        assert sem_ov._secret_store is vault and sem_ov._allow_private is True
         await svc_ov.aclose()
-        monkeypatch.setattr(ec, "CacheService", _boom(RuntimeError("boom")))
-        with pytest.raises(RuntimeError, match="boom"):
-            bc(rf, settings=_OK)
-        assert sqlite_fast.active_fast_executor(sib) is None
+        assert sem_ov._closed is True
+        for target in ("SemanticCacheEngine", "CacheService"):
+            with monkeypatch.context() as mp:
+                mp.setattr(ec, target, _boom(RuntimeError("boom")))
+                with pytest.raises(RuntimeError, match="boom"):
+                    bc(rf, settings=_OK)
+            assert sqlite_fast.active_fast_executor(sib) is None
     finally:
         await em.dispose(), await ee.dispose(), await rf.close()
 

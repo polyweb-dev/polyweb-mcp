@@ -78,6 +78,7 @@ _AUTH_RE: Final[re.Pattern[str]] = re.compile(
 _CTRL_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 _BAD_ORIGIN_CHAR_RE: Final[re.Pattern[str]] = re.compile(r"[\s?#\\\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _TRACEBACK_RE: Final[re.Pattern[str]] = re.compile(r"(?i)traceback\s*\(most recent call last\).*")
+_PCT_HEX_RE: Final[re.Pattern[str]] = re.compile(r"%[0-9A-F]{2}")
 
 
 @runtime_checkable
@@ -188,14 +189,18 @@ def clean_secret(secret: SecretStr | None) -> str | None:
 
 
 def _secret_pattern(secrets: Sequence[str | None]) -> re.Pattern[str] | None:
-    tokens: set[str] = set()
+    patterns: dict[str, int] = {}
     for item in secrets:
-        if (cleaned := _strip_or_none(item)) is not None:
-            tokens.add(cleaned)
-            tokens.add(quote(cleaned, safe=""))
-    if not tokens:
+        if (cleaned := _strip_or_none(item)) is None:
+            continue
+        patterns[re.escape(cleaned)] = len(cleaned)
+        if (quoted := quote(cleaned, safe="")) != cleaned:
+            encoded = _PCT_HEX_RE.sub(lambda m: f"(?i:{m.group(0)})", re.escape(quoted))
+            patterns[encoded] = len(quoted)
+    if not patterns:
         return None
-    return re.compile("|".join(re.escape(s) for s in sorted(tokens, key=len, reverse=True)))
+    ordered = sorted(patterns, key=lambda p: (patterns[p], p), reverse=True)
+    return re.compile("|".join(ordered))
 
 
 def sanitize_detail(

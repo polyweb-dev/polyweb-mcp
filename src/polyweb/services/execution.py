@@ -355,11 +355,11 @@ class ExecutionService:
         self._quota_tasks: set[asyncio.Task[Any]] = set()
         self._quota_inflight: set[tuple[UUID, int]] = set()
         self._owns_client = client is None
-        self._cache_service = (
-            cache_service
-            if cache_service is not None
-            else (execution_cache.build_execution_cache(repository) if enable_cache else None)
-        )
+        self._cache_service = cache_service
+        if cache_service is None and enable_cache:
+            self._cache_service = execution_cache.build_execution_cache(
+                repository, secret_store=secret_store
+            )
         self._closed = False
         # The observability argument exists for compositions that pre-build a
         # runtime; every span call resolves the active runtime per request, so
