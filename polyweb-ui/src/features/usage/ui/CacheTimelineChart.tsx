@@ -33,16 +33,16 @@ const pctHeight = (value: number, axisMax: number): string => `${Math.max(2, (va
 
 function renderColumn(
   bucket: CacheTimeBucket, index: number,
-  chart: { axisMax: number; single: boolean; active: number | null; windowHours: CacheWindowHours },
+  chart: { axisMax: number; single: boolean; active: number | null; pinned: number | null; windowHours: CacheWindowHours; onPin: (index: number) => void },
   onSelect: (index: number | null) => void
 ): ReactNode {
   const selected = chart.active === index
   return (
     <button
-      key={`${bucket.bucketStart}-${index}`} type="button" aria-pressed={selected}
+      key={`${bucket.bucketStart}-${index}`} type="button" aria-pressed={chart.pinned === index}
       aria-label={bucketReadout(bucket, chart.windowHours)}
       onMouseEnter={() => onSelect(index)} onMouseLeave={() => onSelect(null)}
-      onFocus={() => onSelect(index)} onBlur={() => onSelect(null)} onClick={() => onSelect(selected ? null : index)}
+      onFocus={() => onSelect(index)} onBlur={() => onSelect(null)} onClick={() => chart.onPin(index)}
       className={cn(
         "relative z-10 flex h-full flex-col justify-end rounded-[4px] px-0.5 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--signal)]/60",
         chart.single ? "w-14" : "min-w-0 flex-1", selected ? "bg-[var(--raised)]/70" : "hover:bg-[var(--raised)]/40"
@@ -61,7 +61,10 @@ function renderColumn(
 export function CacheTimelineChart({
   timeline, windowHours, totalHits, totalMisses,
 }: { timeline: readonly CacheTimeBucket[]; windowHours: CacheWindowHours; totalHits: number; totalMisses: number }) {
-  const [active, setActive] = useState<number | null>(null)
+  const [hovered, setHovered] = useState<number | null>(null)
+  const [pinned, setPinned] = useState<number | null>(null)
+  const active = hovered ?? pinned
+  const onPin = (idx: number) => setPinned((prev) => (prev === idx ? null : idx))
   const maxTotal = timeline.reduce((max, b) => Math.max(max, b.hits + b.misses), 0)
   const hasActivity = timeline.length > 0 && maxTotal > 0
   const axisMax = niceAxisMax(maxTotal)
@@ -93,7 +96,7 @@ export function CacheTimelineChart({
               <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex flex-col justify-between">
                 {[0, 1, 2].map((i) => <span key={i} className={i === 2 ? "border-t border-[var(--border-subtle)]" : "border-t border-[var(--hairline)]"} />)}
               </div>
-              {timeline.map((bucket, idx) => renderColumn(bucket, idx, { axisMax, single, active, windowHours }, setActive))}
+              {timeline.map((bucket, idx) => renderColumn(bucket, idx, { axisMax, single, active, pinned, windowHours, onPin }, setHovered))}
             </div>
           </div>
           <div className={cn("ml-10 flex items-center text-[11px] text-[var(--muted)] tnum", single ? "justify-center" : "justify-between")}>

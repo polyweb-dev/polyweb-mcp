@@ -31,6 +31,7 @@ export function ProjectUsagePage() {
   const access = accessState.status === "ready" ? accessState.data : null
   const canReadProviders = hasPermission(access, PROJECT_PERMISSIONS.providersRead)
   const canReadCache = hasPermission(access, PROJECT_PERMISSIONS.settingsRead)
+  const canWriteCache = hasPermission(access, PROJECT_PERMISSIONS.settingsWrite)
   const loadOrder = useCallback((signal: AbortSignal) => getProjectOrder(projectId, signal), [projectId])
   const order = useScopedResource({ scopeKey: `usage:${accountId}:${projectId}`, load: loadOrder, enabled: canReadProviders })
 
@@ -84,7 +85,7 @@ export function ProjectUsagePage() {
           )}
         </PillTabsPanel>
         <PillTabsPanel value="cache">
-          {activeTab === "cache" && <ProjectCacheTab accountId={accountId} projectId={projectId} canReadCache={canReadCache} />}
+          {activeTab === "cache" && <ProjectCacheTab accountId={accountId} projectId={projectId} canReadCache={canReadCache} canWriteCache={canWriteCache} />}
         </PillTabsPanel>
       </PillTabs>
     </section>

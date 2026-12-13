@@ -1,10 +1,14 @@
 /** HTTP client and wire decoders for `GET /api/v1/projects/{project_id}/cache/metrics`. */
 import { requestJson } from "@/shared/api/client"
-import { asRecord, decodeList, decodeOne, readEnum, readString, type JsonRecord } from "@/shared/api/decode"
+import { asRecord, decodeList, decodeOne, readEnum, readFlag, readInt, readString, type JsonRecord } from "@/shared/api/decode"
 import {
   CACHE_BACKENDS, CACHE_RETRIEVAL_MODES, CACHE_VOLATILITY_TIERS,
   type CacheCategoryStats, type CacheMetricsSnapshot, type CacheTimeBucket, type CacheWindowHours,
 } from "../model/metrics"
+import type {
+  CacheCleanupResult, CacheEntriesPage, CacheEntriesQuery, CacheEntryKind,
+  CacheEntryRecord, CachePurgeFilter, CachePurgeResult,
+} from "../model/entries"
 
 function toFiniteNumber(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value
@@ -16,8 +20,18 @@ function toFiniteNumber(value: unknown): number | null {
 }
 
 const numOr = (r: JsonRecord, key: string, fallback = 0): number => toFiniteNumber(r[key]) ?? fallback
+const strOr = (r: JsonRecord, key: string): string => readString(r, key) ?? ""
 const decodeOptList = <T>(raw: unknown, decode: (item: unknown) => T | null, label: string): T[] =>
   Array.isArray(raw) ? decodeList(raw, decode, label) : []
+const cacheBase = (projectId: string): string => `/api/v1/projects/${encodeURIComponent(projectId)}/cache`
+
+function qs(pairs: ReadonlyArray<readonly [string, string | number | boolean | undefined]>): string {
+  const params = new URLSearchParams()
+  for (const [k, v] of pairs) if (v !== undefined && v !== false && v !== "") params.set(k, String(v))
+  return params.size > 0 ? `?${params.toString()}` : ""
+}
+const entryPath = (id: string, entryId: string, kind?: CacheEntryKind): string =>
+  `${cacheBase(id)}/entries/${encodeURIComponent(entryId)}${qs([["kind", kind]])}`
 
 function readNumMap(record: JsonRecord, key: string): Record<string, number> {
   const out: Record<string, number> = {}
@@ -68,6 +82,28 @@ function decodeMetricsRecord(raw: unknown): CacheMetricsSnapshot | null {
   }
 }
 
+function decodeEntryRecord(raw: unknown): CacheEntryRecord | null {
+  const r = asRecord(raw)
+  if (r === null) return null
+  const entryId = readString(r, "entry_id")
+  const kind: CacheEntryKind | null = r.kind === "search" || r.kind === "exact" ? "search" : r.kind === "fetch" || r.kind === "document" ? "fetch" : null
+  const label = readString(r, "label")
+  const category = readEnum(r, "category", CACHE_VOLATILITY_TIERS)
+  if (!entryId || kind === null || label === null || category === null) return null
+  return {
+    entryId, kind, label, category, scope: strOr(r, "scope"), provider: strOr(r, "provider"),
+    subCategory: readString(r, "sub_category"), pinned: readFlag(r, "pinned"),
+    hitCount: numOr(r, "hit_count"), payloadBytes: numOr(r, "payload_bytes"), ageSeconds: numOr(r, "age_seconds"),
+    createdAt: strOr(r, "created_at"), expiresAt: strOr(r, "expires_at"), lastAccessedAt: strOr(r, "last_accessed_at"),
+  }
+}
+
+const decodeAck = (raw: unknown, key: "pinned" | "deleted") => {
+  const d = asRecord(raw)
+  const entryId = d ? readString(d, "entry_id") : null
+  return d !== null && entryId !== null && typeof d[key] === "boolean" ? { entryId, flag: d[key] } : null
+}
+
 /** Decode one project cache metrics snapshot payload, rejecting malformed envelopes. */
 export const decodeCacheMetrics = (raw: unknown): CacheMetricsSnapshot =>
   decodeOne(raw, decodeMetricsRecord, "cache metrics")
@@ -79,3 +115,51 @@ export async function getProjectCacheMetrics(
   const path = `/api/v1/projects/${encodeURIComponent(projectId)}/cache/metrics?window_hours=${windowHours}`
   return decodeCacheMetrics(await requestJson<unknown>(path, signal === undefined ? {} : { signal }))
 }
+
+export const decodeCacheEntriesPage = (raw: unknown): CacheEntriesPage => decodeOne(raw, (v) => {
+  const d = asRecord(v)
+  const total = d ? readInt(d, "total") : null
+  return d !== null && Array.isArray(d.items) && total !== null && total >= 0
+    ? { items: decodeList(d.items, decodeEntryRecord, "cache entries"), total } : null
+}, "cache entries page")
+
+export const decodeCacheCleanupResult = (raw: unknown): CacheCleanupResult => decodeOne(raw, (v) => {
+  const d = asRecord(v)
+  const ranAt = d ? readString(d, "ran_at") : null
+  return d !== null && ranAt !== null ? {
+    expiredRemoved: numOr(d, "expired_removed"), evictedRemoved: numOr(d, "evicted_removed"),
+    purgedRemoved: numOr(d, "purged_removed"), vectorRemoved: numOr(d, "vector_removed"),
+    freedBytes: numOr(d, "freed_bytes"), remainingEntries: numOr(d, "remaining_entries"),
+    remainingBytes: numOr(d, "remaining_bytes"), ranAt,
+  } : null
+}, "cache cleanup result")
+
+export const listProjectCacheEntries = async (
+  projectId: string, query: CacheEntriesQuery = {}, signal?: AbortSignal
+): Promise<CacheEntriesPage> => decodeCacheEntriesPage(await requestJson<unknown>(
+  `${cacheBase(projectId)}/entries${qs([["limit", query.limit], ["offset", query.offset || undefined], ["kind", query.kind], ["category", query.category], ["pinned_only", query.pinnedOnly], ["query_filter", query.queryFilter?.trim()]])}`,
+  signal === undefined ? {} : { signal },
+))
+
+export const patchProjectCacheEntry = async (
+  projectId: string, entryId: string, pinned: boolean, kind?: CacheEntryKind
+): Promise<{ entryId: string; pinned: boolean }> => {
+  const ack = decodeOne(await requestJson<unknown>(entryPath(projectId, entryId, kind), { method: "PATCH", body: JSON.stringify({ pinned }) }), (v) => decodeAck(v, "pinned"), "cache entry pin")
+  return { entryId: ack.entryId, pinned: ack.flag }
+}
+
+export const deleteProjectCacheEntry = async (
+  projectId: string, entryId: string, kind?: CacheEntryKind
+): Promise<{ entryId: string; deleted: boolean }> => {
+  const ack = decodeOne(await requestJson<unknown>(entryPath(projectId, entryId, kind), { method: "DELETE" }), (v) => decodeAck(v, "deleted"), "cache entry delete")
+  return { entryId: ack.entryId, deleted: ack.flag }
+}
+
+export const purgeProjectCache = async (projectId: string, filter: CachePurgeFilter = {}): Promise<CachePurgeResult> =>
+  decodeCacheCleanupResult(await requestJson<unknown>(
+    `${cacheBase(projectId)}${qs([["category", filter.category], ["tier", filter.tier], ["url_prefix", filter.urlPrefix?.trim()], ["include_pinned", filter.includePinned], ["expired_only", filter.expiredOnly]])}`,
+    { method: "DELETE" },
+  ))
+
+export const cleanupProjectCache = async (projectId: string): Promise<CacheCleanupResult> =>
+  decodeCacheCleanupResult(await requestJson<unknown>(`${cacheBase(projectId)}/cleanup`, { method: "POST" }))

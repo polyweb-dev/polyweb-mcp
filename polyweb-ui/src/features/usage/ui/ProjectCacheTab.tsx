@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react"
+import { useCallback, useState, type ReactNode } from "react"
 import { RefreshCw } from "lucide-react"
 import { formatBytes, formatPercent, getProjectCacheMetrics, type CacheMetricsSnapshot, type CacheWindowHours } from "@/domains/cache"
 import { errorMessage } from "@/shared/api/http"
@@ -6,10 +6,14 @@ import { formatCacheSavingsUsd } from "@/shared/lib/cacheProvenance"
 import { formatLatency } from "@/shared/lib/formatTime"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import { Button } from "@/shared/ui/button"
+import { Checkbox } from "@/shared/ui/Checkbox"
+import { ConfirmDialog } from "@/shared/ui/ConfirmDialog"
 import { EmptyState } from "@/shared/ui/EmptyState"
 import { Section } from "@/shared/ui/Section"
 import { SegmentedControl } from "@/shared/ui/SegmentedControl"
 import { Stat, type StatProps } from "@/shared/ui/Stat"
+import { useCachePurgeDialog } from "../model/useCacheEntries"
+import { CacheEntriesSection } from "./CacheEntriesSection"
 import { CacheTierBreakdown } from "./CacheTierBreakdown"
 import { CacheTimelineChart } from "./CacheTimelineChart"
 import { CacheVolatilityTable } from "./CacheVolatilityTable"
@@ -20,7 +24,7 @@ function buildCacheStats(d: CacheMetricsSnapshot): StatProps[] {
   const hitDetail = d.totalLookups > 0
     ? `${d.totalHits.toLocaleString("en-US")} hits, ${d.totalMisses.toLocaleString("en-US")} live` : "No lookups in this window"
   const calls = `${d.quotaCallsAvoided.toLocaleString("en-US")} upstream ${d.quotaCallsAvoided === 1 ? "call" : "calls"} avoided`
-  const speedVal = d.speedupFactor !== null && d.speedupFactor > 0
+  const speedVal = d.speedupFactor !== null && d.speedupFactor >= 1
     ? `${d.speedupFactor.toFixed(1)}x faster` : d.totalHits > 0 ? formatLatency(d.avgHitLatencyMs) : "—"
   const speedDetail = d.totalHits === 0 ? "Waiting for cache hits"
     : d.avgMissLatencyMs > 0 ? `${formatLatency(d.avgHitLatencyMs)} hit vs ${formatLatency(d.avgMissLatencyMs)} live` : `${formatLatency(d.avgHitLatencyMs)} average hit`
@@ -32,12 +36,29 @@ function buildCacheStats(d: CacheMetricsSnapshot): StatProps[] {
   ]
 }
 
-/** Project Cache analytics tab on `/p/:id/usage?tab=cache` (read-only for admin and member). */
-export function ProjectCacheTab({ accountId, projectId, canReadCache }: { accountId: string; projectId: string; canReadCache: boolean }) {
+function renderPurgeDialog(purge: ReturnType<typeof useCachePurgeDialog>): ReactNode {
+  const { target } = purge
+  const body = target && (
+    <div className="space-y-3">
+      <p>{target.message}</p>
+      {target.pinnedHint !== null && <Checkbox checked={purge.includePinned} onChange={purge.setIncludePinned} label="Include pinned entries" description={target.pinnedHint} />}
+    </div>
+  )
+  return <ConfirmDialog open={target !== null} title={target?.title ?? ""} confirmLabel={target?.confirmLabel ?? "Clear"} pending={purge.pending} error={purge.error} onClose={purge.close} onConfirm={() => void purge.confirm()} message={body} />
+}
+
+/** Project Cache analytics and entry explorer tab on `/p/:id/usage?tab=cache`. */
+export function ProjectCacheTab({
+  accountId, projectId, canReadCache, canWriteCache = false,
+}: { accountId: string; projectId: string; canReadCache: boolean; canWriteCache?: boolean }) {
   const [windowHours, setWindowHours] = useState<CacheWindowHours>(24)
+  const [entriesEpoch, setEntriesEpoch] = useState(0)
+  const [purgeEpoch, setPurgeEpoch] = useState(0)
+  const [purgeNotice, setPurgeNotice] = useState<string | null>(null)
   const load = useCallback((signal: AbortSignal) => getProjectCacheMetrics(projectId, windowHours, signal), [projectId, windowHours])
   const metrics = useScopedResource({ scopeKey: `cache-metrics:${accountId}:${projectId}:${windowHours}`, load, enabled: canReadCache })
   const windowLabel = WINDOWS.find(([, h]) => h === windowHours)?.[0] ?? "24h"
+  const purge = useCachePurgeDialog(projectId, (notice) => { setPurgeNotice(notice); setPurgeEpoch((n) => n + 1); void metrics.reload() })
 
   if (!canReadCache) {
     return <EmptyState title="Cache analytics unavailable" description="Ask a project admin for settings read access to view cache performance" />
@@ -51,7 +72,7 @@ export function ProjectCacheTab({ accountId, projectId, canReadCache }: { accoun
             options={WINDOWS.map(([label]) => label)} value={windowLabel} ariaLabel="Cache analytics time window"
             onChange={(label) => setWindowHours(WINDOWS.find(([l]) => l === label)?.[1] ?? 24)}
           />
-          <Button type="button" size="form" variant="outline" onClick={() => void metrics.reload()}>
+          <Button type="button" size="form" variant="outline" onClick={() => { void metrics.reload(); setEntriesEpoch((n) => n + 1) }}>
             <RefreshCw className="size-3.5" aria-hidden="true" />Refresh
           </Button>
         </>}
@@ -75,7 +96,12 @@ export function ProjectCacheTab({ accountId, projectId, canReadCache }: { accoun
           </div>
         )}
       </Section>
-      {metrics.status === "ready" && <CacheVolatilityTable categories={metrics.data.categories} />}
+      {metrics.status === "ready" && <CacheVolatilityTable categories={metrics.data.categories} canWrite={canWriteCache} onClearCategory={purge.openCategory} />}
+      <CacheEntriesSection
+        key={`${accountId}:${projectId}:${purgeEpoch}`} accountId={accountId} projectId={projectId} canWrite={canWriteCache}
+        refreshEpoch={entriesEpoch} externalNotice={purgeNotice} onClearCache={purge.openProject} onMutated={() => void metrics.reload()}
+      />
+      {canWriteCache && renderPurgeDialog(purge)}
     </div>
   )
 }

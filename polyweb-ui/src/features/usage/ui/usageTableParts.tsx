@@ -6,6 +6,7 @@ const EMPTY_MESSAGE = "No usage recorded for this project yet"
 export interface UsageColumn {
   label: string
   numeric?: boolean
+  actions?: boolean
   /** What the column counts, as a header tooltip. */
   hint?: string
 }
@@ -16,16 +17,17 @@ interface UsageTableOptions {
   columns: readonly UsageColumn[]
   rows: ReactNode[]
   footer?: ReactNode
+  tableClassName?: string
 }
 
 /**
  * One usage table on the shared table styles, or the project empty state when
  * there is no row.
  */
-export function renderUsageTable({ label, columns, rows, footer }: UsageTableOptions) {
+export function renderUsageTable({ label, columns, rows, footer, tableClassName }: UsageTableOptions) {
   return (
     <div className="fs-panel relative min-w-0 overflow-x-auto">
-      <table aria-label={label} className="fs-table">
+      <table aria-label={label} className={tableClassName ? `fs-table ${tableClassName}` : "fs-table"}>
         <thead>
           <tr>
             {columns.map((column) => (
@@ -33,9 +35,9 @@ export function renderUsageTable({ label, columns, rows, footer }: UsageTableOpt
                 key={column.label}
                 scope="col"
                 title={column.hint}
-                className={column.numeric === true ? "text-right" : undefined}
+                className={column.actions === true ? "fs-cell-actions" : column.numeric === true ? "text-right" : undefined}
               >
-                {column.label}
+                {column.actions === true ? <span className="sr-only">{column.label}</span> : column.label}
               </th>
             ))}
           </tr>
