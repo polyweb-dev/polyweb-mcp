@@ -1,6 +1,15 @@
 import type { TraceSearchResult } from "@/domains/activity"
 import { providerIdentity, type ProviderIdentity } from "@/domains/providers"
-import type { SearchResultView } from "@/shared/ui/searchResultView"
+import { formatCacheAge, isCacheHitTier, type CacheHitTier, type CacheVolatilityTier } from "@/shared/lib/cacheProvenance"
+import type { ResultCacheView, SearchResultView } from "@/shared/ui/searchResultView"
+
+export interface TraceCacheContext {
+  tier?: CacheHitTier
+  ageSeconds?: number
+  cachedAt?: string
+  category?: CacheVolatilityTier
+  mixedSources?: boolean
+}
 
 export interface TraceResultViewOptions {
   result: TraceSearchResult
@@ -8,6 +17,7 @@ export interface TraceResultViewOptions {
   total: number
   mode: "fusion" | "provider"
   providerId: string | null
+  traceCache?: TraceCacheContext
 }
 
 const ATTRIBUTION_LABELS = {
@@ -56,13 +66,38 @@ function scopedIdentities(providerId: string | null): ProviderIdentity[] {
   return identity.id === "" ? [] : [identity]
 }
 
+function itemAgeLabel(result: TraceSearchResult, uniform?: TraceCacheContext): string | undefined {
+  if (uniform !== undefined && result.cacheAgeSeconds === uniform.ageSeconds && result.cachedAt === uniform.cachedAt) return undefined
+  return result.cacheAgeSeconds !== undefined || result.cachedAt !== undefined ? formatCacheAge(result.cacheAgeSeconds, result.cachedAt) : undefined
+}
+
+function cachedItemView(result: TraceSearchResult, uniform?: TraceCacheContext): ResultCacheView {
+  const tier = result.cacheTier ?? uniform?.tier ?? "exact"
+  return {
+    cached: true,
+    tier,
+    omitSource: uniform !== undefined && tier === uniform.tier,
+    ageLabel: itemAgeLabel(result, uniform),
+    cachedAt: result.cachedAt,
+  }
+}
+
+function traceResultCacheView(result: TraceSearchResult, traceCache?: TraceCacheContext): ResultCacheView | undefined {
+  const uniform = traceCache && !traceCache.mixedSources && isCacheHitTier(traceCache.tier) ? traceCache : undefined
+  if (result.cached === true || (result.cached === undefined && uniform !== undefined)) {
+    return cachedItemView(result, uniform)
+  }
+  return traceCache?.mixedSources ? { cached: false, tier: result.cacheTier ?? "miss" } : undefined
+}
+
 /**
  * Activity adapter: one recorded trace result in the shared presentation. The
  * rank and the recorded order are the identity, never the URL. A missing score
  * stays missing and a missing contributor list stays empty.
  */
 export function toTraceResultView(options: TraceResultViewOptions): SearchResultView {
-  const { result, rank, total, mode, providerId } = options
+  const { result, rank, total, mode, providerId, traceCache } = options
+  const cache = traceResultCacheView(result, traceCache)
   return {
     id: String(rank),
     title: result.title,
@@ -70,9 +105,10 @@ export function toTraceResultView(options: TraceResultViewOptions): SearchResult
     snippet: result.snippet,
     providers:
       mode === "fusion" ? contributorIdentities(result.source) : scopedIdentities(providerId),
-    attributionLabel: ATTRIBUTION_LABELS[mode],
+    attributionLabel: cache?.cached ? "Originally from" : ATTRIBUTION_LABELS[mode],
     score: { label: SCORE_LABELS[mode], value: result.score, format: "decimal" },
     rank,
     total,
+    ...(cache !== undefined ? { cache } : {}),
   }
 }

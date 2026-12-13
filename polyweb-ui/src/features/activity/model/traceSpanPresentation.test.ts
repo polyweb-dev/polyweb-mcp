@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { traceEventLabel, traceEventOffsetText } from "./traceSpanPresentation"
+import type { TraceStage } from "@/domains/activity"
+import { traceEventLabel, traceEventOffsetText, traceSpanPurpose } from "./traceSpanPresentation"
 
 describe("traceEventLabel", () => {
   it("names the recorded provider and request events in plain words", () => {
@@ -24,5 +25,14 @@ describe("traceEventOffsetText", () => {
 
   it("keeps the raw timestamp when either time cannot be read", () => {
     expect(traceEventOffsetText("not-a-time", "2026-11-07T12:24:31.935Z")).toBe("not-a-time")
+  })
+})
+
+describe("traceSpanPurpose", () => {
+  it("explains cache lookup spans when no span events were recorded", () => {
+    const stage: TraceStage = { spanId: "1", parentSpanId: null, name: "polyweb.cache.lookup", label: "Cache lookup", providerId: null, kind: "internal", startedAt: "2026-11-07T12:24:31.935Z", durationMs: 1, offsetMs: 0, outcome: "success", error: null, events: [] }
+    expect(traceSpanPurpose(stage)).toBe("Checked the cache before calling upstream providers")
+    expect(traceSpanPurpose({ ...stage, name: "polyweb.route" })).toMatch(/No events were recorded/)
+    expect(traceSpanPurpose({ ...stage, events: [{ name: "e", timestamp: stage.startedAt, attributes: {} }] })).toBeNull()
   })
 })

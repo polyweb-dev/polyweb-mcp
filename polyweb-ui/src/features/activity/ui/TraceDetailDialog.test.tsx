@@ -302,8 +302,9 @@ describe("TraceDetailDialog", () => {
 
     const rail = screen.getByText("All providers").closest("dl")
     expect(rail?.className.split(" ")).toEqual(
-      expect.arrayContaining(["grid-cols-2", "sm:grid-cols-3", "lg:grid-cols-5"])
+      expect.arrayContaining(["grid-cols-2", "sm:grid-cols-3", "lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.35fr)_minmax(0,1.15fr)_minmax(0,0.95fr)_minmax(0,0.65fr)]"])
     )
+    expect(rail?.className).not.toContain("lg:grid-cols-5")
     expect(rail?.className).not.toContain("sm:grid-cols-4")
   })
 
@@ -780,4 +781,88 @@ describe("TraceDetailDialog inspector workspace", () => {
     expect(screen.queryByRole("button", { name: /show all/i })).not.toBeInTheDocument()
   })
 
+  it("omits per-row cache badges on homogeneous hits and shows them only for mixed sources", async () => {
+    const user = userEvent.setup()
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    const rootSpan = (id: string, name: string, stage: string, error: { type: string; message: string }) => ({
+      span_id: id.padEnd(16, "0"), parent_span_id: null, name, stage, kind: "server",
+      started_at: "2026-09-29T09:15:00.000000Z", ended_at: "2026-09-29T09:15:00.010000Z", duration_ms: 10, outcome: "error", error, events: [],
+    })
+    const dlg = (trace: TraceDetail) => <TraceDetailDialog trace={trace} isOpen status="ready" error={null} onClose={() => {}} onRetry={() => {}} />
+    try {
+      const homogeneous = mapTraceDetail(traceDetailFixture({
+        cache_hit_tier: "exact", cache_age_seconds: 60,
+        output: { kind: "search_results", query: "q", cache_hit_tier: "exact", cache_age_seconds: 60, results: [
+          { title: "One", url: "https://example.com/1", snippet: "s1", source: "keenable", score: 0.9, cached: true, cache_tier: "exact", cache_age_seconds: 60 },
+          { title: "Two", url: "https://example.com/2", snippet: "s2", source: "keenable", score: 0.8, cached: true, cache_tier: "exact", cache_age_seconds: 60 },
+        ] },
+      }))
+      const { rerender } = render(dlg(homogeneous))
+      const ranked = screen.getByRole("list", { name: "Ranked results" })
+      expect(within(ranked).queryByText("Exact")).not.toBeInTheDocument()
+      expect(within(ranked).queryByText("Cached")).not.toBeInTheDocument()
+      const inspector = screen.getByRole("region", { name: "Result inspector" })
+      expect(within(inspector).getByText("Originally from")).toBeInTheDocument()
+      expect(within(inspector).queryByText("Source")).not.toBeInTheDocument()
+      const mixed = mapTraceDetail(traceDetailFixture({
+        trace_id: "b".repeat(32), cache_hit_tier: "exact",
+        output: { kind: "search_results", query: "q", results: [
+          { title: "Cached one", url: "https://example.com/1", snippet: "s1", source: "keenable", score: 0.9, cached: true, cache_tier: "exact", cache_age_seconds: 60 },
+          { title: "Live two", url: "https://example.com/2", snippet: "s2", source: "keenable", score: 0.8, cached: false },
+        ] },
+      }))
+      rerender(dlg(mixed))
+      expect(within(screen.getByRole("list", { name: "Ranked results" })).getByText("Exact")).toBeInTheDocument()
+      expect(within(screen.getByRole("list", { name: "Ranked results" })).getByText("Live")).toBeInTheDocument()
+      const mixedInspector = screen.getByRole("region", { name: "Result inspector" })
+      expect(within(mixedInspector).getByText("Originally from")).toBeInTheDocument()
+      expect(within(mixedInspector).getByText("Source")).toBeInTheDocument()
+      const missErr = { type: "cache_only_miss", message: "cache_only_miss" }
+      const cachedMiss = mapTraceDetail(traceDetailFixture({
+        trace_id: "c".repeat(32), operation: "fetch", provider: null, outcome: "error", result_count: null,
+        spans: [rootSpan("c1", "POST /fetch", "Fetch request", missErr)],
+        input: "https://docs.python.org/3/library/asyncio-eventloop.html?highlight=run_until_complete", output: null,
+        error: missErr, cache_hit_tier: "miss", cache_mode: "cached", cache_bypass_reason: "cache_miss",
+      }))
+      rerender(dlg(cachedMiss))
+      const urlEl = screen.getByText(cachedMiss.input!)
+      expect(urlEl).toHaveClass("max-h-[108px]")
+      expect(urlEl.className).not.toContain("max-h-12")
+      const status = screen.getByRole("status")
+      expect(within(status).getByText("Not in cache")).toBeInTheDocument()
+      expect(within(status).getByText(/Switch cache mode to Auto or Live/)).toBeInTheDocument()
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: "Timeline" }))
+      const missPane = screen.getByRole("region", { name: "Fetch request details" })
+      expect(within(missPane).getByText("Not in cache")).toBeInTheDocument()
+      expect(missPane.innerHTML).not.toContain("var(--status-danger)")
+      expect(document.body.textContent).not.toContain("cache_only_miss")
+      const cachedBypass = mapTraceDetail(traceDetailFixture({
+        trace_id: "d".repeat(32), provider: null, outcome: "error", result_count: null, output: null,
+        spans: [rootSpan("d1", "POST /search", "Search request", missErr)],
+        error: missErr, cache_hit_tier: "bypass", cache_mode: "cached", cache_bypass_reason: "pii:email",
+      }))
+      rerender(dlg(cachedBypass))
+      expect(within(screen.getByRole("status")).getByText("Cache bypassed")).toBeInTheDocument()
+      expect(within(screen.getByRole("status")).getByText(/Personal data detected/)).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: "Timeline" }))
+      const bypassPane = screen.getByRole("region", { name: "Search request details" })
+      expect(within(bypassPane).getByText("Cache bypassed")).toBeInTheDocument()
+      expect(within(bypassPane).getByText(/Personal data detected/)).toBeInTheDocument()
+      expect(bypassPane.innerHTML).not.toContain("var(--status-danger)")
+      expect(document.body.textContent).not.toMatch(/cache_only_miss|pii:email/)
+      const rawErr = { type: "http_error", message: "http_error" }
+      rerender(dlg(mapTraceDetail(traceDetailFixture({
+        trace_id: "e".repeat(32), outcome: "error", result_count: null, output: null,
+        spans: [rootSpan("e1", "POST /search", "Search request", rawErr)], error: rawErr,
+      }))))
+      expect(screen.getByRole("alert")).toHaveTextContent("Http error")
+      await user.click(screen.getByRole("button", { name: "Timeline" }))
+      expect(within(screen.getByRole("region", { name: "Search request details" })).getByText("Http error")).toHaveAttribute("style", expect.stringContaining("var(--status-danger)"))
+      expect(document.body.textContent).not.toContain("http_error")
+      expect(errorSpy).not.toHaveBeenCalled()
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
 })

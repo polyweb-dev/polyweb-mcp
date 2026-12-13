@@ -7,6 +7,7 @@
  * identifier or timing raises `TraceDecodeError`.
  */
 
+import { isCacheMode, parseCacheHitTier, parseCacheVolatilityTier } from "@/shared/lib/cacheProvenance"
 import { displayNameFromProfile } from "@/shared/lib/identity"
 import { ENVELOPE_TOLERANCE_MS, deriveEnvelope } from "./traceTiming"
 import type { SpanEnvelope, SpanTiming } from "./traceTiming"
@@ -112,6 +113,51 @@ function asNonBlankText(value: unknown): string | null {
   return text === null || text.trim() === "" ? null : text
 }
 
+const optional = <T>(value: T | null): T | undefined => value ?? undefined
+
+function asNonNegNumber(value: unknown): number | undefined {
+  const num = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : Number.NaN
+  return Number.isFinite(num) && num >= 0 ? num : undefined
+}
+
+function asUnitInterval(value: unknown): number | undefined {
+  const num = asNonNegNumber(value)
+  return num !== undefined && num <= 1 ? num : undefined
+}
+
+const compact = <T extends object>(fields: T): T =>
+  Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as T
+
+function outputCacheMeta(record: Record<string, unknown>) {
+  return compact({
+    cacheHitTier: parseCacheHitTier(asString(record.cache_hit_tier)),
+    cachedAt: optional(asTimestamp(record.cached_at)),
+    cacheAgeSeconds: optional(asCount(record.cache_age_seconds)),
+    cacheCategory: parseCacheVolatilityTier(asString(record.cache_category)),
+  })
+}
+
+function summaryCacheMeta(record: Record<string, unknown>) {
+  return compact({
+    ...outputCacheMeta(record),
+    cacheTtlRemainingSeconds: optional(asCount(record.cache_ttl_remaining_seconds)),
+    cacheSavingsUsd: asNonNegNumber(record.cache_savings_usd ?? record.cache_saved_cost_usd),
+    cacheBypassReason: optional(asNonBlankText(record.cache_bypass_reason)),
+    cacheSimilarity: asUnitInterval(record.cache_similarity),
+    cacheSourceProvider: optional(asNonBlankText(record.cache_source_provider)),
+    cacheMode: isCacheMode(record.cache_mode) ? record.cache_mode : undefined,
+  })
+}
+
+function itemCacheMeta(record: Record<string, unknown>) {
+  return compact({
+    cached: typeof record.cached === "boolean" ? record.cached : undefined,
+    cacheTier: parseCacheHitTier(asString(record.cache_tier)),
+    cachedAt: optional(asTimestamp(record.cached_at)),
+    cacheAgeSeconds: optional(asCount(record.cache_age_seconds)),
+  })
+}
+
 function asError(value: unknown): TraceError | null {
   const record = asRecord(value)
   if (record === null) return null
@@ -154,6 +200,7 @@ export function mapTraceSummary(payload: unknown): TraceSummary | null {
     resultCount: asCount(record.result_count),
     error: asError(record.error),
     actor: mapTraceActor(record),
+    ...summaryCacheMeta(record),
   }
 }
 
@@ -201,6 +248,7 @@ export function decodeSearchResults(value: unknown): TraceSearchResult[] {
       snippet: asString(record.snippet) ?? "",
       source: asString(record.source),
       score: typeof record.score === "number" ? record.score : null,
+      ...itemCacheMeta(record),
     })
   }
   return results
@@ -209,11 +257,13 @@ export function decodeSearchResults(value: unknown): TraceSearchResult[] {
 function mapOutput(value: unknown): TraceOutput | null {
   const record = asRecord(value)
   if (record === null) return null
+  const cacheMeta = outputCacheMeta(record)
   if (record.kind === "search_results") {
     return {
       kind: "search_results",
       query: asString(record.query) ?? "",
       results: decodeSearchResults(record.results),
+      ...cacheMeta,
     }
   }
   if (record.kind === "fetch_document") {
@@ -225,6 +275,7 @@ function mapOutput(value: unknown): TraceOutput | null {
       content,
       contentLength: asCount(record.content_length) ?? content.length,
       truncated: record.truncated === true,
+      ...cacheMeta,
     }
   }
   return null

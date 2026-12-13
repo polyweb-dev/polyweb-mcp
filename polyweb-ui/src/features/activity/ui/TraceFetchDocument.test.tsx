@@ -19,3 +19,18 @@ it("keeps embedded HTML and script links inert", () => {
   expect(screen.queryByRole("img")).toBeNull()
   expect(screen.getByText((_, element) => element?.tagName === "PRE" && element.textContent === content)).toBeInTheDocument()
 })
+
+it("shows tier badge, age, and wrapping long URL titles on cached fetch outputs", () => {
+  const longUrl = "https://docs.python.org/3/library/asyncio-task.html#coroutines-and-tasks"
+  render(
+    <TraceFetchDocument
+      input={longUrl}
+      output={{ kind: "fetch_document", title: null, url: longUrl, content: "Body", contentLength: 4, truncated: false, cacheHitTier: "url", cacheAgeSeconds: 180 }}
+    />
+  )
+  const heading = screen.getByRole("heading", { name: longUrl })
+  expect(heading).toHaveClass("[overflow-wrap:anywhere]")
+  expect(screen.getByText("URL")).toBeInTheDocument()
+  expect(screen.getByText("Age 3m")).toBeInTheDocument()
+  expect(screen.queryByText(/·/)).not.toBeInTheDocument()
+})

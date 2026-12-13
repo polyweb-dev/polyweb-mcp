@@ -58,7 +58,7 @@ const COMPACT_TICK_PERCENTS = [0, 50, 100] as const
 const ROW_GRID_CLASS =
   "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 @[28rem]:grid-cols-[minmax(0,10rem)_minmax(0,1fr)_7rem]"
 const EXPANDED_TRACK_ROW_GRID_CLASS =
-  "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 @[28rem]:grid-cols-[minmax(0,10rem)_minmax(0,1fr)_5rem]"
+  "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 @[28rem]:grid-cols-[minmax(0,13rem)_minmax(0,1fr)_5rem]"
 /** Every row and the ruler carry the same inset, so their tracks stay aligned. */
 const ROW_INSET_CLASS = "px-1 py-0.5"
 const ROW_HEIGHT_CLASS = "min-h-[32px]"

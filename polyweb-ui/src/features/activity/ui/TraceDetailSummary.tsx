@@ -2,7 +2,9 @@ import type { ReactNode } from "react"
 import { cn } from "cn"
 import type { TraceDetail, TraceProviderAttempt } from "@/domains/activity"
 import { providerIdentity } from "@/domains/providers"
+import { formatCacheAge, formatCacheDuration, formatCacheModeLabel, formatCacheSavingsUsd, formatPolicyBypassReason, formatSimilarityPercent, formatVolatilityLabel, isCacheHitTier } from "@/shared/lib/cacheProvenance"
 import { formatLatency } from "@/shared/lib/formatTime"
+import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { TraceActorCell } from "@/domains/activity"
 import { TraceStatusPill } from "./TraceStatusPill"
@@ -18,15 +20,17 @@ const AGGREGATED_PROVIDER = "aggregated"
 function divider(index: number): string {
   return cn(
     index % 2 === 1 && "border-l",
-    index < 2 && "border-b sm:border-b-0",
-    index > 0 && "sm:border-l",
-    "border-[var(--border-subtle)]"
+    index >= 2 && "border-t",
+    index % 3 === 0 ? "sm:border-l-0" : "sm:border-l",
+    index >= 3 ? "sm:border-t" : "sm:border-t-0",
+    index > 0 ? "lg:border-l" : "lg:border-l-0",
+    "lg:border-t-0 border-[var(--hairline)]"
   )
 }
 
 function cell(label: string, value: ReactNode, index: number): ReactNode {
   return (
-    <div key={label} className={cn("min-w-0 px-2.5 py-1.5 sm:px-3", divider(index))}>
+    <div key={label} className={cn("min-w-0 px-2.5 py-1.5 xl:px-3", divider(index))}>
       <dt className="text-[10px] leading-4 text-[var(--muted)]">{label}</dt>
       <dd className="min-w-0 text-[12px] leading-4 break-words text-[var(--text-strong)] tnum">{value}</dd>
     </div>
@@ -37,8 +41,8 @@ function cell(label: string, value: ReactNode, index: number): ReactNode {
  * The recorded provider identity: a logo and name for a known provider, the
  * plain group label for a fanout, and the recorded text when nothing was named.
  */
-function providerCell(trace: TraceDetail, attempt: TraceProviderAttempt | null): ReactNode {
-  const providerId = attempt === null ? trace.provider : attempt.providerId
+function providerCell(trace: TraceDetail, attempt: TraceProviderAttempt | null, isCached: boolean): ReactNode {
+  const providerId = attempt !== null ? attempt.providerId : (isCached && trace.cacheSourceProvider) || trace.provider
   const label = attempt === null ? trace.providerLabel : attempt.providerLabel
   if (providerId === null || providerId === "") {
     return (
@@ -52,8 +56,53 @@ function providerCell(trace: TraceDetail, attempt: TraceProviderAttempt | null):
   }
   const identity = providerIdentity(providerId)
   // The fanout group keeps its recorded label; it has no vendor identity.
-  if (identity.id === "" || identity.id === AGGREGATED_PROVIDER) return <span>{label}</span>
-  return <ProviderBadge providerId={identity.id} name={identity.name} logoClassName="size-3.5" />
+  if (identity.id === "" || identity.id === AGGREGATED_PROVIDER) return <span className="whitespace-nowrap">{label}</span>
+  return <ProviderBadge providerId={identity.id} name={identity.name} logoClassName="size-3.5" className="whitespace-nowrap" />
+}
+
+function cacheFact(label: string, value: ReactNode): ReactNode {
+  return (
+    <div key={label} className="min-w-0">
+      <dt className="text-[10px] leading-4 text-[var(--muted)]">{label}</dt>
+      <dd className="min-w-0 text-[13px] leading-5 text-[var(--text-strong)] tnum [overflow-wrap:anywhere]">{value}</dd>
+    </div>
+  )
+}
+
+function hitCacheFacts(trace: TraceDetail): ReactNode[] {
+  const sim = formatSimilarityPercent(trace.cacheSimilarity)
+  return [
+    (trace.cacheSavingsUsd ?? 0) > 0 && cacheFact("Saved", <span className="font-medium text-[var(--accent-seafoam)]">{formatCacheSavingsUsd(trace.cacheSavingsUsd)}</span>),
+    (trace.cacheAgeSeconds !== undefined || trace.cachedAt !== undefined) && cacheFact("Age", <span title={trace.cachedAt}>{formatCacheAge(trace.cacheAgeSeconds, trace.cachedAt)}</span>),
+    trace.cacheTtlRemainingSeconds !== undefined && cacheFact("TTL left", formatCacheDuration(trace.cacheTtlRemainingSeconds)),
+    sim !== undefined && cacheFact("Similarity", sim),
+  ].filter(Boolean)
+}
+
+function sourceFact(trace: TraceDetail): ReactNode {
+  if (trace.error?.type === "cache_only_miss" && trace.cacheHitTier !== "bypass") {
+    return cacheFact("Source", <span title="Not found in cache under Cached mode" className="whitespace-nowrap text-[var(--muted)]">Not in cache</span>)
+  }
+  return trace.cacheHitTier === undefined ? null : cacheFact("Source", <CacheTierBadge variant="value" tier={trace.cacheHitTier} bypassReason={trace.cacheBypassReason} />)
+}
+
+function cacheProvenanceStrip(trace: TraceDetail, isCached: boolean): ReactNode {
+  const bypass = trace.cacheBypassReason === "cache_mode_live" ? undefined : formatPolicyBypassReason(trace.cacheBypassReason)
+  const items = [
+    sourceFact(trace),
+    ...(isCached ? hitCacheFacts(trace) : []),
+    trace.cacheHitTier !== "bypass" && trace.cacheCategory !== undefined && cacheFact("Category", formatVolatilityLabel(trace.cacheCategory)),
+    trace.cacheMode !== undefined && cacheFact("Cache mode", formatCacheModeLabel(trace.cacheMode)),
+    bypass !== undefined && cacheFact("Bypass reason", bypass),
+  ].filter(Boolean)
+  if (items.length === 0) return null
+  return <dl aria-label="Cache provenance" className="flex min-w-0 flex-wrap items-start gap-x-5 gap-y-1.5 border-t border-[var(--hairline)] px-2.5 py-1.5 xl:px-3">{items}</dl>
+}
+
+function latencyCell(trace: TraceDetail, attempt: TraceProviderAttempt | null, isCached: boolean): ReactNode {
+  const label = attempt === null ? "Total latency" : "Provider latency"
+  const text = formatLatency(attempt === null ? trace.durationMs : attempt.durationMs)
+  return cell(label, isCached ? <span className="font-medium text-[var(--accent-seafoam)]">{text}</span> : text, 3)
 }
 
 /**
@@ -71,20 +120,20 @@ export function TraceDetailSummary({
   trace: TraceDetail
   attempt: TraceProviderAttempt | null
 }) {
+  const isCached = attempt === null && isCacheHitTier(trace.cacheHitTier)
   const results = attempt === null ? trace.resultCount : attempt.resultCount
   return (
     <div className="min-w-0 space-y-1">
-      <dl className="grid min-w-0 grid-cols-2 overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--elevated)] divide-x divide-y divide-[var(--muted)] sm:grid-cols-3 sm:divide-y-0 lg:grid-cols-5 lg:divide-y-0">
-        {cell("Status", <TraceStatusPill outcome={attempt?.outcome ?? trace.outcome} />, 0)}
-        {cell("Provider", providerCell(trace, attempt), 1)}
-        {cell("Initiated by", <TraceActorCell actor={trace.actor} />, 2)}
-        {cell(
-          attempt === null ? "Total latency" : "Provider latency",
-          formatLatency(attempt === null ? trace.durationMs : attempt.durationMs),
-          3
-        )}
-        {cell("Results", results === null ? "—" : String(results), 4)}
-      </dl>
+      <div className="min-w-0 overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--elevated)]">
+        <dl className="grid min-w-0 grid-cols-2 sm:grid-cols-3 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.35fr)_minmax(0,1.15fr)_minmax(0,0.95fr)_minmax(0,0.65fr)]">
+          {cell("Status", <TraceStatusPill outcome={attempt?.outcome ?? trace.outcome} />, 0)}
+          {cell(isCached ? "Originally from" : "Provider", providerCell(trace, attempt, isCached), 1)}
+          {cell("Initiated by", <TraceActorCell actor={trace.actor} />, 2)}
+          {latencyCell(trace, attempt, isCached)}
+          {cell("Results", results === null ? "—" : String(results), 4)}
+        </dl>
+        {attempt === null && cacheProvenanceStrip(trace, isCached)}
+      </div>
       {attempt !== null && (
         <p className="text-[12px] text-[var(--muted)]">
           Showing this provider's response; the timeline covers the whole trace
