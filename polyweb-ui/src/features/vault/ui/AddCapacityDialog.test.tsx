@@ -6,7 +6,10 @@ import { KEYLESS_AUTH_LABEL } from "@/domains/providers"
 import { ApiError } from "@/shared/api/http"
 import { AddCapacityDialog } from "./AddCapacityDialog"
 
-const api = vi.hoisted(() => ({ createVaultKey: vi.fn(), createKeyPool: vi.fn(), updateKeyPool: vi.fn() }))
+const api = vi.hoisted(() => ({
+  createVaultKey: vi.fn(), createKeyPool: vi.fn(), updateKeyPool: vi.fn(), listKeyPools: vi.fn(), assignKeyPool: vi.fn(),
+  listVaultKeys: vi.fn(), getVaultOAuth: vi.fn(), startVaultOAuth: vi.fn(), pollVaultOAuth: vi.fn(),
+}))
 vi.mock("@/domains/vault", async (importOriginal) => ({ ...await importOriginal<typeof import("@/domains/vault")>(), ...api }))
 vi.mock("@/domains/providers/model/useFreeProvider", () => ({ useFreeProvider: (provider: string) => provider === "tinyfish" }))
 
@@ -19,7 +22,14 @@ const pool: KeyPool = {
   rate: { limit: 60, window_seconds: 60 }, budget: { limit: 20, period: "month" }, budget_used_usd: 0,
   operations: ["search"], operation_limits: null,
 }
-beforeEach(() => vi.resetAllMocks())
+beforeEach(() => {
+  vi.resetAllMocks()
+  api.listKeyPools.mockResolvedValue([])
+  api.listVaultKeys.mockResolvedValue([])
+})
+
+const conflict = (code: string) => new ApiError(409, "conflict", { detail: { code, message: "conflict" } })
+const alpha = { id: "p1", name: "Alpha", available_providers: ["brave", "parallel"] }
 
 describe("AddCapacityDialog", () => {
   it("asks for the key inside the pool form and marks empty required fields", async () => {
@@ -176,6 +186,78 @@ describe("AddCapacityDialog", () => {
       ))
       expect(api.createVaultKey.mock.calls[0]?.[0]).not.toHaveProperty("secret")
       await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledWith("keyless", expect.anything()))
+    })
+  })
+
+  it("reuses the key's leftover unassigned pool with the same name instead of failing", async () => {
+    const onSaved = vi.fn()
+    api.listKeyPools.mockResolvedValue([{ ...pool, id: "leftover", label: "Alpha", project_id: null }])
+    api.assignKeyPool.mockResolvedValue({})
+    render(<AddCapacityDialog item={item} projects={[alpha]} project={alpha} onClose={vi.fn()} onSaved={onSaved} />)
+    await userEvent.click(screen.getByRole("switch", { name: "Budget" }))
+    await userEvent.type(screen.getByLabelText("Budget (USD)"), "50")
+    await userEvent.click(screen.getByRole("button", { name: "Create pool" }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
+    expect(api.updateKeyPool).toHaveBeenCalledWith("leftover", expect.objectContaining({ label: "Alpha", budget: { limit: 50, period: "month" } }))
+    expect(api.updateKeyPool.mock.calls[0]?.[1]).not.toHaveProperty("project_id")
+    expect(api.assignKeyPool).toHaveBeenCalledWith("leftover", "p1")
+    expect(api.createKeyPool).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["POOL_NAME_TAKEN", "The pool did not save. This key already has a pool with this name"],
+    ["PROJECT_HAS_PROVIDER_POOL", "This project already has a pool for this provider. Unassign it first"],
+    ["ALLOCATION_INFEASIBLE", "The pool did not save. The pool limits are more than the key limit"],
+    ["POOL_CONFLICT", "The pool did not save. It conflicts with an existing pool"],
+  ])("names the conflict %s instead of guessing", async (code, text) => {
+    api.createKeyPool.mockRejectedValue(conflict(code))
+    render(<AddCapacityDialog item={item} projects={[alpha]} project={alpha} onClose={vi.fn()} onSaved={vi.fn()} />)
+    await userEvent.click(screen.getByRole("button", { name: "Create pool" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(text)
+  })
+
+  describe("an existing Parallel API key", () => {
+    const parallelKey = { ...item, id: "api", provider_type: "parallel", label: "Parallel key" }
+    const balanceKey = { ...parallelKey, id: "balance", label: "Parallel key balance", auth_mode: "oauth" }
+
+    it("offers the balance connection with the pool when none exists", async () => {
+      api.createVaultKey.mockResolvedValue(balanceKey)
+      api.createKeyPool.mockResolvedValue({})
+      api.startVaultOAuth.mockReturnValue(new Promise(() => undefined))
+      render(<AddCapacityDialog item={parallelKey} projects={[alpha]} project={alpha} onClose={vi.fn()} onSaved={vi.fn()} />)
+      const box = await screen.findByRole("checkbox", { name: "Connect your Parallel account to show the balance" })
+      expect(box).toBeChecked()
+      await userEvent.click(screen.getByRole("button", { name: "Create pool and connect" }))
+      await screen.findByRole("dialog", { name: "Connect Parallel" })
+      expect(api.createKeyPool).toHaveBeenCalledWith("api", expect.objectContaining({ project_id: "p1" }))
+      expect(api.createVaultKey).toHaveBeenCalledWith(expect.objectContaining({ label: "Parallel key balance", auth_mode: "oauth" }))
+      expect(api.startVaultOAuth).toHaveBeenCalledWith("balance", expect.anything())
+    })
+
+    it("reconnects a saved balance key that is not connected instead of adding another", async () => {
+      api.listVaultKeys.mockResolvedValue([parallelKey, balanceKey])
+      api.getVaultOAuth.mockResolvedValue({ status: "disconnected" })
+      api.createKeyPool.mockResolvedValue({})
+      api.startVaultOAuth.mockReturnValue(new Promise(() => undefined))
+      render(<AddCapacityDialog item={parallelKey} projects={[alpha]} project={alpha} onClose={vi.fn()} onSaved={vi.fn()} />)
+      await screen.findByRole("checkbox", { name: "Connect your Parallel account to show the balance" })
+      await userEvent.click(screen.getByRole("button", { name: "Create pool and connect" }))
+      await screen.findByRole("dialog", { name: "Connect Parallel" })
+      expect(api.createVaultKey).not.toHaveBeenCalled()
+      expect(api.startVaultOAuth).toHaveBeenCalledWith("balance", expect.anything())
+    })
+
+    it("asks nothing more when the balance is already connected", async () => {
+      const onSaved = vi.fn()
+      api.listVaultKeys.mockResolvedValue([parallelKey, balanceKey])
+      api.getVaultOAuth.mockResolvedValue({ status: "connected" })
+      api.createKeyPool.mockResolvedValue({})
+      render(<AddCapacityDialog item={parallelKey} projects={[alpha]} project={alpha} onClose={vi.fn()} onSaved={onSaved} />)
+      await waitFor(() => expect(api.getVaultOAuth).toHaveBeenCalled())
+      expect(screen.queryByRole("checkbox", { name: "Connect your Parallel account to show the balance" })).toBeNull()
+      await userEvent.click(screen.getByRole("button", { name: "Create pool" }))
+      await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
+      expect(api.createVaultKey).not.toHaveBeenCalled()
     })
   })
 })

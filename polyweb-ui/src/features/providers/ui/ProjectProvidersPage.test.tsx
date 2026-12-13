@@ -228,6 +228,7 @@ function capacityStub(ownerId = "acc", permissions = [...PROJECT_MEMBER_PERMISSI
       if (req.method === "GET" && req.url === `${BASE}/provider-owner`) return ok({ user_id: ownerId, username: "owner" })
       if (req.method === "GET" && req.url === `${BASE}/pools`) return ok([CAPACITY_POOL])
       if (req.method === "GET" && req.url === "/api/v1/account/vault/keys") return ok([VAULT_KEY])
+      if (req.method === "GET" && req.url === "/api/v1/account/vault/keys/par/pools") return ok([])
       if (req.method === "POST" && req.url === "/api/v1/account/vault/keys/par/pools") return ok({
         id: "pool-2", credential_id: "par", provider_type: "parallel", project_id: PROJECT_ALPHA_ID,
         label: "Alpha - Parallel", rate: { limit: 60, window_seconds: 60 },
@@ -374,6 +375,8 @@ describe("ProjectProvidersPage pool capacity", () => {
     expect(within(dialog).queryByLabelText("Pool name")).toBeNull()
     expect(within(dialog).getByRole("checkbox", { name: "Search" })).toBeChecked()
     expect(within(dialog).queryByLabelText("Search requests")).toBeNull()
+    // No balance key exists yet, so the Parallel pool form offers the balance connection.
+    await userEvent.click(await within(dialog).findByRole("checkbox", { name: "Connect your Parallel account to show the balance" }))
     await userEvent.click(within(dialog).getByRole("button", { name: "Create pool" }))
     await waitFor(() => expect(stub.requests.find((req) => req.method === "POST" && req.url === "/api/v1/account/vault/keys/par/pools")?.body)
       .toMatchObject({ project_id: PROJECT_ALPHA_ID, label: "Alpha", operations: ["search", "fetch"] }))

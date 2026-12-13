@@ -73,6 +73,6 @@ export function NewKeyCapacityDialog({ provider, projects, project, onClose, onS
     {error && <p role="alert" className="fs-field-error">{error}</p>}
   </>
   return <PoolCapacityDialog item={draftKey(provider, label, authMode)} projects={projects} project={project}
-    newKey={{ fields, save: saveKey, submitLabel: withBalance ? "Create pool and connect" : "Create pool" }}
+    newKey={{ fields, isNew: true, save: saveKey, submitLabel: withBalance ? "Create pool and connect" : "Create pool" }}
     onClose={onClose} onSaved={() => void poolSaved()} />
 }

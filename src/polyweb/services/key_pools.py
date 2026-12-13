@@ -318,12 +318,27 @@ async def _owned_pool(session: AsyncSession, actor: UserPrincipal, pool_id: UUID
     return pool
 
 
+async def _ensure_pool_is_new(
+    session: AsyncSession, key_id: UUID, provider_type: str, body: KeyPoolCreate
+) -> None:
+    """Name the unique rule a new pool breaks, instead of a bare storage conflict."""
+
+    pools = KeyPoolRepository(session)
+    if any(pool.label == body.label for pool in await pools.list_for_key(key_id)):
+        raise ResourceConflict("POOL_NAME_TAKEN", "this key already has a pool with this name")
+    if body.project_id and await pools.get_for_project_provider(body.project_id, provider_type):
+        raise ResourceConflict(
+            "PROJECT_HAS_PROVIDER_POOL", "this project already has a pool for this provider"
+        )
+
+
 async def _create_pool(
     session: AsyncSession, actor: UserPrincipal, key_id: UUID, body: KeyPoolCreate
 ) -> StoredKeyPool:
     key = await _owned(session, actor.id, key_id)
     if body.project_id:
         await _require_owner(session, actor, body.project_id)
+    await _ensure_pool_is_new(session, key_id, key.credential.provider_type, body)
     return await KeyPoolRepository(session).create(
         credential_id=key_id,
         project_id=body.project_id,
