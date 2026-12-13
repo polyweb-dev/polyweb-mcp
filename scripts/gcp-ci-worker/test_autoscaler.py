@@ -33,6 +33,7 @@ class QueueTests(unittest.TestCase):
             patch.object(autoscaler, "destroy_worker", return_value=True)
         )
         self.enterContext(patch.object(autoscaler, "save_state"))
+        self.enterContext(patch.object(autoscaler, "emit_telemetry"))
 
     def manage(self, queue, state=None, now=1000, **limits):
         if state is None:
@@ -621,6 +622,42 @@ class StateTests(unittest.TestCase):
                 autoscaler.save_state(state)
                 self.assertEqual(autoscaler.load_state(), state)
                 self.assertFalse(path.with_suffix(".tmp").exists())
+
+
+class TelemetryTests(unittest.TestCase):
+    def test_emit_telemetry_is_fail_open_on_unwritable_path(self):
+        with patch.object(autoscaler, "TELEMETRY_SPOOL", Path("/nonexistent-dir/spool.jsonl")):
+            autoscaler.emit_telemetry("provisioner_event", {"event_type": "spawn_ok"})
+
+    def test_lifecycle_events_and_fleet_snapshot_spool(self):
+        import json as _json
+
+        with tempfile.TemporaryDirectory() as directory:
+            spool = Path(directory) / ".telemetry_spool.jsonl"
+            with (
+                patch.object(autoscaler, "TELEMETRY_SPOOL", spool),
+                patch.object(autoscaler, "save_state"),
+                patch.object(autoscaler, "destroy_worker", return_value=True),
+            ):
+                state = {"workers": {"vm-1": worker(name="vm-1", profile="standard", created_at=900, last_busy=900)}}
+                # Worker takes its first job at t=945 -> boot_to_job_s = 45
+                autoscaler.manage_queue({"running": [task(name="vm-1")]}, state, 120, 945)
+                # Worker sits idle past 120s -> retired with reason idle_timeout
+                autoscaler.manage_queue({"running": [], "pending": []}, state, 120, 1100)
+                snap = autoscaler.build_fleet_snapshot(
+                    {"pending": [task("heavy")], "running": []},
+                    {"workers": {"vm-2": worker(name="vm-2", profile="standard")}},
+                    max_cpus=64,
+                )
+                self.assertEqual(snap["used_vcpus"], 16)
+                self.assertEqual(snap["pending_heavy"], 1)
+                self.assertEqual(snap["quota_blocked"], 1)
+
+            records = [_json.loads(line) for line in spool.read_text().splitlines()]
+            types = [r["payload"]["event_type"] for r in records]
+            self.assertEqual(types, ["worker_busy", "worker_retired"])
+            self.assertEqual(records[0]["payload"]["duration_s"], 45.0)
+            self.assertEqual(records[1]["payload"]["reason"], "idle_timeout")
 
 
 if __name__ == "__main__":

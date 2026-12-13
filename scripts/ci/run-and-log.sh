@@ -51,6 +51,7 @@ gcp_metadata() {
 }
 machine=${CI_MACHINE:-}
 machine_type=
+zone=
 job_limit_min=$DEFAULT_JOB_LIMIT_MINUTES
 if [[ -z "$machine" && -n "${CI:-}" ]]; then
   machine=$(gcp_metadata name)
@@ -62,6 +63,8 @@ esac
 if [[ "$on_gcp_worker" == true && -n "${CI:-}" ]]; then
   machine_type=$(gcp_metadata machine-type)
   machine_type=${machine_type##*/}
+  zone=$(gcp_metadata zone)
+  zone=${zone##*/}
   # Missing on VMs created before lifetimes were per profile: those live 60 minutes.
   lifetime=$(gcp_metadata attributes/ci-lifetime-minutes)
   if [[ "$lifetime" =~ ^[0-9]{1,3}$ ]] && (( 10#$lifetime >= 1 && 10#$lifetime <= MAX_JOB_LIMIT_MINUTES )); then
@@ -208,6 +211,7 @@ if [[ "$metrics" != 0 ]]; then
   "step": "$name",
   "machine": "$machine",
   "machine_type": "$machine_type",
+  "zone": "$zone",
   "cpu_model": "$cpu_model",
   "test_metrics": "${POLYWEB_TEST_METRICS:-0}",
   "exit_status": $status,

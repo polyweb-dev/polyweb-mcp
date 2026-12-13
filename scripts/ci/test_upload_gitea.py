@@ -337,6 +337,8 @@ class ArtifactTests(unittest.TestCase):
                     status, body = (200, lifetime) if lifetime else (404, b"<html>404</html>")
                 elif self.path.endswith("/machine-type"):
                     status, body = 200, b"projects/1/machineTypes/n2-highcpu-64"
+                elif self.path.endswith("/zone"):
+                    status, body = 200, b"projects/1/zones/northamerica-northeast2-a"
                 else:
                     status, body = 200, b"gcp-spot-mutation-123"
                 self.send_response(status)
@@ -381,6 +383,7 @@ class ArtifactTests(unittest.TestCase):
             metrics = json.loads((Path(directory) / "metrics" / "step.json").read_text())
             self.assertEqual(metrics["machine"], "gcp-spot-mutation-123")
             self.assertEqual(metrics["machine_type"], "n2-highcpu-64")
+            self.assertEqual(metrics["zone"], "northamerica-northeast2-a")
             self.assertEqual(metrics["job_limit_minutes"], 60)
             self.assert_vm_limit(metrics, 60)
 

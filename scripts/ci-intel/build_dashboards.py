@@ -658,12 +658,207 @@ LIMIT 30
     }
 
 
+def build_live_fleet_dashboard() -> dict[str, Any]:
+    panels = [
+        stat_panel(
+            1,
+            "Active Workers Now",
+            "SELECT argMax(active_workers, snapshot_ts) AS v FROM ci_intel.fleet_snapshots",
+            0,
+            0,
+            unit="short",
+        ),
+        stat_panel(
+            2,
+            "Live vCPUs Used (of 64)",
+            "SELECT argMax(used_vcpus, snapshot_ts) AS v FROM ci_intel.fleet_snapshots",
+            4,
+            0,
+            unit="short",
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 48}, {"color": "red", "value": 64}],
+        ),
+        stat_panel(
+            3,
+            "Pending Queue Now",
+            "SELECT argMax(pending_total, snapshot_ts) AS v FROM ci_intel.fleet_snapshots",
+            8,
+            0,
+            unit="short",
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 2}, {"color": "orange", "value": 6}],
+        ),
+        stat_panel(
+            4,
+            "Quota-Blocked Snapshots",
+            "SELECT countIf(quota_blocked = 1) AS v FROM ci_intel.fleet_snapshots WHERE $__timeFilter(snapshot_ts)",
+            12,
+            0,
+            unit="short",
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 1}, {"color": "red", "value": 10}],
+        ),
+        stat_panel(
+            5,
+            "Avg Provision Time (s)",
+            "SELECT round(avg(duration_s), 1) AS v FROM ci_intel.provisioner_events WHERE event_type = 'spawn_ok' AND $__timeFilter(event_ts)",
+            16,
+            0,
+            unit="s",
+            decimals=1,
+        ),
+        stat_panel(
+            6,
+            "Avg Boot-to-First-Job (s)",
+            "SELECT round(avg(duration_s), 1) AS v FROM ci_intel.provisioner_events WHERE event_type = 'worker_busy' AND $__timeFilter(event_ts)",
+            20,
+            0,
+            unit="s",
+            decimals=1,
+        ),
+        ts_panel(
+            7,
+            "Live vCPU Budget Utilization vs Quota Cap",
+            """
+SELECT
+    snapshot_ts AS time,
+    used_vcpus,
+    max_vcpus
+FROM ci_intel.fleet_snapshots
+WHERE $__timeFilter(snapshot_ts)
+ORDER BY time
+""",
+            0,
+            4,
+            w=12,
+            h=8,
+            unit="short",
+            draw_style="line",
+            stacking="none",
+        ),
+        ts_panel(
+            8,
+            "Live Workers & Pending Queue Over Time",
+            """
+SELECT
+    snapshot_ts AS time,
+    busy_workers,
+    idle_workers,
+    pending_total
+FROM ci_intel.fleet_snapshots
+WHERE $__timeFilter(snapshot_ts)
+ORDER BY time
+""",
+            12,
+            4,
+            w=12,
+            h=8,
+            unit="short",
+            draw_style="line",
+            stacking="none",
+        ),
+        table_panel(
+            9,
+            "Worker Retirement & Loss Reasons",
+            """
+SELECT
+    profile,
+    event_type,
+    reason,
+    count() AS count,
+    round(avg(duration_s), 1) AS avg_age_s,
+    round(max(duration_s), 1) AS max_age_s
+FROM ci_intel.provisioner_events
+WHERE event_type IN ('worker_retired', 'worker_lost', 'workflow_orphaned', 'pipeline_reaped')
+  AND $__timeFilter(event_ts)
+GROUP BY profile, event_type, reason
+ORDER BY count DESC
+""",
+            0,
+            12,
+            w=12,
+            h=8,
+            overrides=[
+                col_override("avg_age_s", unit="s", decimals=1),
+                col_override("max_age_s", unit="s", decimals=1),
+            ],
+        ),
+        table_panel(
+            10,
+            "Provisioning Latency & Fallbacks by Profile / Zone",
+            """
+SELECT
+    profile,
+    machine_type,
+    zone,
+    countIf(event_type = 'spawn_ok') AS spawns_ok,
+    countIf(event_type = 'spawn_fallback') AS fallbacks,
+    countIf(event_type = 'spawn_failed') AS failures,
+    round(avgIf(duration_s, event_type = 'spawn_ok'), 1) AS avg_provision_s,
+    round(quantileIf(0.95)(duration_s, event_type = 'spawn_ok'), 1) AS p95_provision_s
+FROM ci_intel.provisioner_events
+WHERE event_type IN ('spawn_ok', 'spawn_fallback', 'spawn_failed')
+  AND $__timeFilter(event_ts)
+GROUP BY profile, machine_type, zone
+ORDER BY spawns_ok DESC, fallbacks DESC
+""",
+            12,
+            12,
+            w=12,
+            h=8,
+            overrides=[
+                col_override("avg_provision_s", unit="s", decimals=1),
+                col_override("p95_provision_s", unit="s", decimals=1),
+            ],
+        ),
+        table_panel(
+            11,
+            "Recent Provisioner Lifecycle Events",
+            """
+SELECT
+    event_ts,
+    event_type,
+    vm_name,
+    profile,
+    machine_type,
+    zone,
+    reason,
+    round(duration_s, 1) AS duration_s,
+    fallback_attempts AS fallbacks,
+    pipeline_number AS pipeline,
+    workflow_name AS workflow,
+    detail
+FROM ci_intel.provisioner_events
+WHERE $__timeFilter(event_ts)
+ORDER BY event_ts DESC
+LIMIT 100
+""",
+            0,
+            20,
+            w=24,
+            h=10,
+            overrides=[col_override("duration_s", unit="s", decimals=1)],
+        ),
+    ]
+
+    return {
+        "uid": "ci-live-fleet",
+        "title": "CI Live Fleet & Provisioner Ops",
+        "tags": ["ci-intel", "live", "autoscaler"],
+        "timezone": "browser",
+        "schemaVersion": 40,
+        "version": 1,
+        "refresh": "15s",
+        "time": {"from": "now-6h", "to": "now"},
+        "templating": {"list": []},
+        "panels": panels,
+    }
+
+
 def main() -> None:
     repo_out = Path(__file__).resolve().parent / "dashboards"
     grafana_out = Path("/home/administrator/Programs/grafana/dashboards")
     dashboards = {
         "ci-cost-and-usage.json": build_cost_and_usage_dashboard(),
         "ci-perf-and-quality.json": build_perf_and_quality_dashboard(),
+        "ci-live-fleet.json": build_live_fleet_dashboard(),
     }
     for out_dir in (repo_out, grafana_out):
         if out_dir == grafana_out and not out_dir.parent.is_dir():

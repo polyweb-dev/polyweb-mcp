@@ -3,6 +3,7 @@
 .env.*
 *.bak.*
 .autoscaler_state.json
+*.jsonl
 # Service account keys and other credentials (no JSON file is tracked here).
 *.json
 *.pem

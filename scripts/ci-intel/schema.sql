@@ -242,6 +242,52 @@ CREATE TABLE IF NOT EXISTS ci_intel.sync_state
 ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY (source_key);
 
+-- Phase 2 live provisioner telemetry (append-only, 90-day TTL)
+CREATE TABLE IF NOT EXISTS ci_intel.provisioner_events
+(
+    event_ts DateTime64(3, 'UTC'),
+    event_type LowCardinality(String),
+    vm_name String,
+    profile LowCardinality(String),
+    machine_type LowCardinality(String),
+    vcpus UInt16,
+    region LowCardinality(String),
+    zone LowCardinality(String),
+    reason LowCardinality(String),
+    duration_s Float64,
+    fallback_attempts UInt16,
+    pipeline_number UInt32,
+    workflow_name LowCardinality(String),
+    detail String
+)
+ENGINE = MergeTree()
+PARTITION BY toYYYYMM(event_ts)
+ORDER BY (event_ts, event_type, vm_name)
+TTL toDate(event_ts) + INTERVAL 90 DAY;
+
+CREATE TABLE IF NOT EXISTS ci_intel.fleet_snapshots
+(
+    snapshot_ts DateTime64(3, 'UTC'),
+    active_workers UInt16,
+    busy_workers UInt16,
+    idle_workers UInt16,
+    draining_workers UInt16,
+    used_vcpus UInt16,
+    max_vcpus UInt16,
+    pending_total UInt16,
+    pending_small UInt16,
+    pending_medium UInt16,
+    pending_standard UInt16,
+    pending_heavy UInt16,
+    running_total UInt16,
+    quota_blocked UInt8,
+    paused UInt8
+)
+ENGINE = MergeTree()
+PARTITION BY toYYYYMM(snapshot_ts)
+ORDER BY (snapshot_ts)
+TTL toDate(snapshot_ts) + INTERVAL 90 DAY;
+
 -- Deduplicated views (FINAL) for Grafana & ad-hoc SQL queries.
 CREATE VIEW IF NOT EXISTS ci_intel.v_gcp_pricing AS
 SELECT * FROM ci_intel.gcp_pricing FINAL;

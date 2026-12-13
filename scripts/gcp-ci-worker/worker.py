@@ -123,6 +123,7 @@ def create_in_candidates(
     args: list[str],
     config: dict[str, str],
     candidates: list[tuple[str, str]],
+    attempts: list[dict[str, Any]] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Keep each machine paired with its zone during capacity fallback."""
     quota_regions: set[str] = set()
@@ -138,9 +139,23 @@ def create_in_candidates(
             for arg in args
         ]
         print(f"[*] Trying {machine} in {zone}...")
+        started = time.monotonic()
         try:
-            return run_gcloud(request, config)
+            res = run_gcloud(request, config)
+            if attempts is not None:
+                attempts.append(
+                    {
+                        "machine_type": machine,
+                        "zone": zone,
+                        "region": region,
+                        "ok": True,
+                        "reason": "ok",
+                        "elapsed_s": round(time.monotonic() - started, 3),
+                    }
+                )
+            return res
         except subprocess.CalledProcessError as error:
+            elapsed = round(time.monotonic() - started, 3)
             detail = error.stderr or ""
             print(detail, file=sys.stderr)
             capacity_error = (
@@ -160,6 +175,25 @@ def create_in_candidates(
                 )
                 and "CPUS_ALL_REGIONS" not in detail
             )
+            if attempts is not None:
+                reason = (
+                    "stockout"
+                    if capacity_error
+                    else "regional_quota"
+                    if regional_quota
+                    else "fatal"
+                )
+                attempts.append(
+                    {
+                        "machine_type": machine,
+                        "zone": zone,
+                        "region": region,
+                        "ok": False,
+                        "reason": reason,
+                        "elapsed_s": elapsed,
+                        "detail": " ".join(detail.split())[:300],
+                    }
+                )
             if regional_quota:
                 quota_regions.add(region)
             remaining = [
@@ -334,10 +368,42 @@ def cmd_create(args: argparse.Namespace) -> int:
             "--boot-disk-type=pd-balanced",
             f"--metadata-from-file=startup-script={tmp_path}",
             f"--metadata={LIFETIME_METADATA_KEY}={lifetime_min}",
-            "--labels=role=ci-worker,managed-by=woodpecker",
+            f"--labels=role=ci-worker,managed-by=woodpecker,profile={profile_name}",
         ]
-        res = create_in_candidates(gcloud_args, config, candidates)
+        attempts: list[dict[str, Any]] = []
+        started = time.monotonic()
+        try:
+            res = create_in_candidates(gcloud_args, config, candidates, attempts=attempts)
+        except Exception:
+            fail_payload = {
+                "ok": False,
+                "vm_name": instance_name,
+                "profile": profile_name,
+                "vcpus": profile.vcpus,
+                "provision_s": round(time.monotonic() - started, 3),
+                "attempts": attempts,
+            }
+            print(f"CI_WORKER_RESULT_JSON={json.dumps(fail_payload)}", file=sys.stderr)
+            raise
+        winner = next((a for a in reversed(attempts) if a.get("ok")), None)
+        actual_machine = winner["machine_type"] if winner else machine_type
+        actual_zone = winner["zone"] if winner else zone
+        actual_region = winner["region"] if winner else zone.rsplit("-", 1)[0]
+        ok_payload = {
+            "ok": True,
+            "vm_name": instance_name,
+            "profile": profile_name,
+            "machine_type": actual_machine,
+            "vcpus": profile.vcpus,
+            "zone": actual_zone,
+            "region": actual_region,
+            "boot_disk_size": settings.boot_disk_size,
+            "lifetime_minutes": lifetime_min,
+            "provision_s": round(time.monotonic() - started, 3),
+            "attempts": attempts,
+        }
         print(res.stdout)
+        print(f"CI_WORKER_RESULT_JSON={json.dumps(ok_payload)}")
         print("=" * 70)
         print(f"[SUCCESS] Spot worker '{instance_name}' created successfully.")
         print(f"Labels: {agent_labels}")
