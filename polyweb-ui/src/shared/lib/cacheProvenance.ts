@@ -40,7 +40,9 @@ const BYPASS_REASONS: Record<string, string> = {
   "caller:no_cache": "Caller requested no cache", "caller:max_age_zero": "Caller requested max-age 0",
   stateful_fetch: "Stateful fetch options", realtime_query: "Realtime query",
   cache_bypass: "Cache bypassed for this request", cache_miss: "Not found in cache",
+  pii_detected: "Personal data detected",
 }
+const CACHE_MODES: Record<CacheMode, string> = { auto: "Auto", live: "Live", cached: "Cached" }
 const DURATION_UNITS: ReadonlyArray<readonly [number, string]> = [[86400, "d"], [3600, "h"], [60, "m"], [1, "s"]]
 
 const humanize = (raw: string): string => {
@@ -48,6 +50,7 @@ const humanize = (raw: string): string => {
   return text ? `${text[0]?.toUpperCase() ?? ""}${text.slice(1)}` : ""
 }
 export const isCacheMode = (value: unknown): value is CacheMode => value === "auto" || value === "live" || value === "cached"
+export const formatCacheModeLabel = (mode: CacheMode): string => CACHE_MODES[mode]
 export const parseCacheHitTier = (raw: string | null | undefined): CacheHitTier | undefined =>
   typeof raw === "string" && Object.hasOwn(TIERS, raw) ? (raw as CacheHitTier) : undefined
 export const isCacheHitTier = (tier: string | null | undefined): tier is CacheHitTier => {

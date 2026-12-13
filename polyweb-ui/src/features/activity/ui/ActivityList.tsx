@@ -1,9 +1,12 @@
 import type { ReactNode } from "react"
 import { Fragment, useState } from "react"
+import { cn } from "cn"
 import { ChevronRight } from "lucide-react"
 import type { TraceSummary } from "@/domains/activity"
 import { providerIdentity } from "@/domains/providers"
+import { formatBypassReason, formatCacheAge, formatCacheSavingsUsd, formatCacheTierDetail, isCacheHitTier } from "@/shared/lib/cacheProvenance"
 import { formatDateTime, formatLatency, formatRelativeTime } from "@/shared/lib/formatTime"
+import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import type { TraceLoadState } from "../model/useActivityController"
 import { ActivityProviderRows } from "./ActivityProviderRows"
@@ -74,14 +77,35 @@ function providerExpander(
  * The list identity cell: a logo and catalog name for a specific provider, the
  * plain label for the fanout group or for a trace that named no provider.
  */
-function providerValue(summary: TraceSummary): ReactNode {
-  const providerId = summary.provider
+function providerValue(summary: TraceSummary, isCached: boolean): ReactNode {
+  const providerId = (isCached && summary.cacheSourceProvider) || summary.provider
   if (providerId === null || providerId === "" || providerId === AGGREGATED_PROVIDER) {
-    return summary.providerLabel
+    return <span className="whitespace-nowrap">{summary.providerLabel}</span>
   }
   const identity = providerIdentity(providerId)
-  if (identity.id === "") return summary.providerLabel
-  return <ProviderBadge providerId={identity.id} name={identity.name} logoClassName="size-3.5" />
+  if (identity.id === "") return <span className="whitespace-nowrap">{summary.providerLabel}</span>
+  return <ProviderBadge providerId={identity.id} name={identity.name} logoClassName="size-3.5" className="whitespace-nowrap" />
+}
+
+function hitTooltip(summary: TraceSummary): string {
+  const parts = [formatCacheTierDetail(summary.cacheHitTier ?? "exact")]
+  if (summary.cacheAgeSeconds !== undefined || summary.cachedAt !== undefined) {
+    parts.push(`age ${formatCacheAge(summary.cacheAgeSeconds, summary.cachedAt)}`)
+  }
+  if ((summary.cacheSavingsUsd ?? 0) > 0) parts.push(`saved ${formatCacheSavingsUsd(summary.cacheSavingsUsd)}`)
+  return parts.join(", ")
+}
+
+function cacheProvenanceNote(summary: TraceSummary): ReactNode {
+  const tier = summary.cacheHitTier
+  if (!tier) return null
+  if (isCacheHitTier(tier)) {
+    return <CacheTierBadge variant="value" tier={tier} similarity={summary.cacheSimilarity} title={hitTooltip(summary)} />
+  }
+  if (tier === "bypass" && summary.cacheBypassReason && summary.cacheBypassReason !== "cache_mode_live") {
+    return <CacheTierBadge variant="value" tier={tier} bypassReason={summary.cacheBypassReason} title={formatBypassReason(summary.cacheBypassReason)} />
+  }
+  return null
 }
 
 interface TraceRowOptions {
@@ -95,24 +119,29 @@ interface TraceRowOptions {
 
 function traceRow(options: TraceRowOptions): ReactNode {
   const { summary, time, expanded, panelId, onSelect, onToggleProviders } = options
+  const isCached = isCacheHitTier(summary.cacheHitTier)
+  const savedTitle = isCached && (summary.cacheSavingsUsd ?? 0) > 0 ? `Saved ${formatCacheSavingsUsd(summary.cacheSavingsUsd)}` : undefined
   return (
     <tr onClick={() => onSelect(summary.traceId)} className="relative cursor-pointer">
       <td className="tnum whitespace-nowrap text-[var(--muted)]" title={formatDateTime(summary.startedAt)}>{time}</td>
       <td>{operationLabel(summary)}</td>
       <td className="fs-cell-strong">
-        <span className="inline-flex items-center gap-1.5">
+        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
           {summary.provider === AGGREGATED_PROVIDER &&
             providerExpander(time, expanded, panelId, () =>
               onToggleProviders(summary.traceId)
             )}
-          {providerValue(summary)}
+          {providerValue(summary, isCached)}
+          {cacheProvenanceNote(summary)}
         </span>
       </td>
       <td className="text-[var(--muted)]"><TraceActorCell actor={summary.actor} /></td>
       <td>
         <TraceStatusPill outcome={summary.outcome} />
       </td>
-      <td className="tnum text-right">{formatLatency(summary.durationMs)}</td>
+      <td className={cn("tnum whitespace-nowrap text-right", isCached && "font-medium text-[var(--accent-seafoam)]")} title={savedTitle}>
+        {formatLatency(summary.durationMs)}
+      </td>
       <td className="tnum text-right text-[var(--muted)]">{resultLabel(summary)}</td>
       <td className="fs-cell-actions">
         <ActivityRowAction onOpen={() => onSelect(summary.traceId)} />
@@ -148,7 +177,7 @@ export function ActivityList({
 }: ActivityListProps) {
   const [now] = useState(Date.now)
   return (
-    <div className="fs-panel min-w-0 overflow-hidden">
+    <div className="fs-panel min-w-0 overflow-x-auto">
       <table aria-label="Activity" className="fs-table">
         <thead>
           <tr>

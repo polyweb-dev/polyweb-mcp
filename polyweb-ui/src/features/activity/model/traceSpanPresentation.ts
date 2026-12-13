@@ -2,6 +2,7 @@ import type { TraceStage } from "@/domains/activity"
 
 /** Use the backend's stage label, with a readable fallback for generic labels. */
 export function traceSpanLabel(stage: TraceStage): string {
+  if (stage.name === "polyweb.cache.lookup") return "Cache lookup"
   const recordedLabel = stage.label.trim()
   if (recordedLabel === "Route selection") return "Provider selection"
   if (recordedLabel !== "" && recordedLabel !== "Stage") return recordedLabel
@@ -45,5 +46,8 @@ export function traceEventOffsetText(timestamp: string, traceStartedAt: string):
 /** Plain-language context for a selected stage whose events contain no payload. */
 export function traceSpanPurpose(stage: TraceStage): string | null {
   if (stage.events.length > 0) return null
+  if (stage.name === "polyweb.cache.lookup") {
+    return "Checked the cache before calling upstream providers"
+  }
   return "No events were recorded for this step. Timing and technical identifiers remain available"
 }

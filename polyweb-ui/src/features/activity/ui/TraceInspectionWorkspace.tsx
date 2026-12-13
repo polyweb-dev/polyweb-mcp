@@ -13,6 +13,7 @@ import { providerIdentity } from "@/domains/providers"
 import { InspectorSplitPane } from "@/shared/ui/InspectorSplitPane"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { SegmentedControl } from "@/shared/ui/SegmentedControl"
+import type { TraceCacheContext } from "../model/traceResultPresentation"
 import type { RankingMode } from "./TraceRankingExplanation"
 import { TraceResultInspector } from "./TraceResultInspector"
 import { TraceResults } from "./TraceResults"
@@ -45,6 +46,24 @@ const NO_RESULTS_MESSAGE = "No results were recorded for this trace"
 const PANE_HEIGHT = "max-h-[min(60svh,640px)]"
 const SPLIT =
   "grid min-w-0 grid-cols-1 items-stretch gap-0 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]"
+const TIMELINE_SPLIT =
+  "grid min-w-0 grid-cols-1 items-stretch gap-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"
+
+function hasMixedTraceSources(output: TraceOutput | null): boolean {
+  if (output?.kind !== "search_results") return false
+  const cached = output.results.filter((item) => item.cached === true).length
+  return cached > 0 && cached < output.results.length
+}
+
+function traceCacheContext(trace: TraceDetail, output: TraceOutput | null): TraceCacheContext | undefined {
+  const src = output ?? trace
+  const tier = src.cacheHitTier ?? trace.cacheHitTier
+  const ageSeconds = src.cacheAgeSeconds ?? trace.cacheAgeSeconds
+  const cachedAt = src.cachedAt ?? trace.cachedAt
+  const mixedSources = hasMixedTraceSources(output)
+  if (!(tier || cachedAt || mixedSources || ageSeconds !== undefined)) return undefined
+  return { tier, ageSeconds, cachedAt, category: src.cacheCategory ?? trace.cacheCategory, mixedSources }
+}
 
 /** Identity of the inspected subject: a new trace or scope starts fresh. */
 function identityOf(trace: TraceDetail, attempt: TraceProviderAttempt | null): string {
@@ -151,8 +170,9 @@ interface SelectionPaneOptions {
   onSelectSpan: (spanId: string) => void
 }
 
-function resultsView({ trace, output, mode, providerLabel, providerId, selection, onSelectResult }: SelectionPaneOptions) {
+function resultsView({ trace, output, attempt, mode, providerLabel, providerId, selection, onSelectResult }: SelectionPaneOptions) {
   const results = searchOutput(output)
+  const traceCache = attempt === null ? traceCacheContext(trace, output) : undefined
   const shared = {
     output,
     input: trace.input,
@@ -161,6 +181,7 @@ function resultsView({ trace, output, mode, providerLabel, providerId, selection
     results: results?.results ?? [],
     selectedIndex: selection.resultIndex,
     emptyMessage: emptyOutputMessage(trace),
+    traceCache,
     onSelect: onSelectResult,
   }
   if (results === null) {
@@ -194,6 +215,7 @@ function resultsView({ trace, output, mode, providerLabel, providerId, selection
               providerId={providerId}
               providerLabel={providerLabel}
               results={results.results}
+              traceCache={traceCache}
             />
           </div>
         </div>
@@ -208,13 +230,14 @@ function timelineView({ trace, selection, onSelectSpan }: SelectionPaneOptions) 
     <InspectorSplitPane
       primaryLabel="Trace timeline"
       detailLabel={stage === null ? "Span details" : `${traceTrajectoryLabel(stage)} details`}
-      className={`${SPLIT} lg:gap-3`}
+      className={`${TIMELINE_SPLIT} lg:gap-3`}
       primary={
         <section className={`flex ${PANE_HEIGHT} min-h-0 min-w-0 flex-col overflow-hidden border-b border-[var(--border-subtle)] pb-2 lg:border-b-0 lg:border-r lg:pb-0 lg:pr-3`}>
           <TraceTrajectory
             stages={trace.stages}
             totalMs={trace.totalMs}
             selectedSpanId={selection.spanId}
+            cacheHitTier={trace.cacheHitTier}
             onSelect={onSelectSpan}
           />
         </section>

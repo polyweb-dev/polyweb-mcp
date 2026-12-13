@@ -1,9 +1,15 @@
 import { ExternalLink } from "lucide-react"
 import type { ReactNode } from "react"
 import type { TraceSearchResult } from "@/domains/activity"
+import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { ResultScore } from "@/shared/ui/ResultScore"
-import { plainTraceSnippet, toTraceResultView } from "../model/traceResultPresentation"
+import type { ResultCacheView } from "@/shared/ui/searchResultView"
+import {
+  plainTraceSnippet,
+  toTraceResultView,
+  type TraceCacheContext,
+} from "../model/traceResultPresentation"
 import type { RankingMode } from "./TraceRankingExplanation"
 import { TraceRankingExplanation } from "./TraceRankingExplanation"
 
@@ -16,6 +22,7 @@ export interface TraceResultInspectorProps {
   providerId: string | null
   providerLabel: string
   results: readonly TraceSearchResult[]
+  traceCache?: TraceCacheContext
 }
 
 function emptyCopy(results: readonly TraceSearchResult[]): string {
@@ -26,13 +33,25 @@ function emptyCopy(results: readonly TraceSearchResult[]): string {
 
 function metadata(label: string, value: ReactNode, className = "") {
   return (
-    <div className={`min-w-0 ${className}`}>
+    <div key={label} className={`min-w-0 ${className}`}>
       <dt className="text-[10px] text-[var(--muted)]">{label}</dt>
-      <dd className="mt-0.5 min-w-0 text-[11px] text-[var(--text-strong)] [overflow-wrap:anywhere]">
+      <dd className="mt-0.5 min-w-0 text-[13px] leading-5 text-[var(--text-strong)] tnum [overflow-wrap:anywhere]">
         {value}
       </dd>
     </div>
   )
+}
+
+function itemCacheRows(cache?: ResultCacheView): ReactNode[] {
+  if (!cache) return []
+  const rows: ReactNode[] = []
+  if (!cache.omitSource) {
+    rows.push(metadata("Source", <CacheTierBadge variant="value" tier={cache.tier} />, "shrink-0"))
+  }
+  if (cache.cached && cache.ageLabel) {
+    rows.push(metadata("Age", <span title={cache.cachedAt}>{cache.ageLabel}</span>, "shrink-0"))
+  }
+  return rows
 }
 
 function attribution(result: ReturnType<typeof toTraceResultView>) {
@@ -61,6 +80,7 @@ export function TraceResultInspector({
   providerId,
   providerLabel,
   results,
+  traceCache,
 }: TraceResultInspectorProps) {
   if (result === null || rank === null) {
     return (
@@ -78,7 +98,8 @@ export function TraceResultInspector({
     )
   }
 
-  const view = toTraceResultView({ result, rank, total: results.length, mode, providerId })
+  const view = toTraceResultView({ result, rank, total: results.length, mode, providerId, traceCache })
+  const cacheItems = itemCacheRows(view.cache)
   const scoreValue: ReactNode =
     view.score.value === 0
         ? <span className="text-[var(--muted)]">0 (no ranking signal)</span>
@@ -108,6 +129,7 @@ export function TraceResultInspector({
 
       <dl className="flex min-w-0 flex-wrap items-start justify-between gap-x-6 gap-y-3">
         {metadata(view.attributionLabel, attribution(view), "min-w-0 flex-1")}
+        {cacheItems}
         {view.score.value !== null && metadata(view.score.label, scoreValue, "shrink-0 text-right")}
       </dl>
 

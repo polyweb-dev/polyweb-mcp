@@ -100,7 +100,7 @@ function readyView({ trace, attempt, providerSpanId }: ReadyViewOptions) {
     attempt !== null || trace.provider !== "aggregated" ? "provider" : "fusion"
   return (
     <div className="flex min-w-0 flex-col gap-3 text-[13px]">
-      <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] sm:items-stretch">
+      <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] sm:items-stretch">
         <TraceDetailSection title={trace.operation === "fetch" ? "URL" : "Query"}>
           {inputValue(trace)}
         </TraceDetailSection>

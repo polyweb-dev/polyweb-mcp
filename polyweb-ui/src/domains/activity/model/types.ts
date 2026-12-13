@@ -3,6 +3,8 @@
  * ever see validated ids, parsed timestamps, and finite durations.
  */
 
+import type { CacheHitTier, CacheMode, CacheVolatilityTier } from "@/shared/lib/cacheProvenance"
+
 export type TraceOperation = "search" | "fetch"
 export type TraceOutcome = "success" | "partial" | "error"
 export type TraceSpanKind = "internal" | "server" | "client"
@@ -27,7 +29,14 @@ export interface TraceActor {
   apiKeyPrefix: string | null
 }
 
-export interface TraceSummary {
+export interface TraceCacheFields {
+  cacheHitTier?: CacheHitTier
+  cachedAt?: string
+  cacheAgeSeconds?: number
+  cacheCategory?: CacheVolatilityTier
+}
+
+export interface TraceSummary extends TraceCacheFields {
   traceId: string
   operation: TraceOperation | null
   startedAt: string
@@ -38,6 +47,12 @@ export interface TraceSummary {
   resultCount: number | null
   error: TraceError | null
   actor: TraceActor
+  cacheTtlRemainingSeconds?: number
+  cacheSavingsUsd?: number
+  cacheBypassReason?: string
+  cacheSimilarity?: number
+  cacheSourceProvider?: string
+  cacheMode?: CacheMode
 }
 
 export interface TraceSearchResult {
@@ -46,15 +61,19 @@ export interface TraceSearchResult {
   snippet: string
   source: string | null
   score: number | null
+  cached?: boolean
+  cacheTier?: CacheHitTier
+  cachedAt?: string
+  cacheAgeSeconds?: number
 }
 
-export interface TraceSearchOutput {
+export interface TraceSearchOutput extends TraceCacheFields {
   kind: "search_results"
   query: string
   results: TraceSearchResult[]
 }
 
-export interface TraceFetchOutput {
+export interface TraceFetchOutput extends TraceCacheFields {
   kind: "fetch_document"
   url: string
   title: string | null

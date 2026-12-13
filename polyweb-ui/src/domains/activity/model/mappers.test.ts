@@ -1053,4 +1053,28 @@ describe("mapTraceDetail inconsistent root", () => {
       durationMs: 300,
     })
   })
+
+  it("decodes valid trace, output, and result cache provenance fields and drops malformed values", () => {
+    const valid = mapTraceDetail(traceDetailFixture({
+      cache_hit_tier: "semantic", cached_at: "2026-12-10T01:00:00Z", cache_age_seconds: 120,
+      cache_ttl_remaining_seconds: 1800, cache_category: "semi_static", cache_savings_usd: "0.0050",
+      cache_bypass_reason: "pii_detected", cache_similarity: 0.94, cache_source_provider: "brave", cache_mode: "auto",
+      output: {
+        kind: "search_results", query: "q", cache_hit_tier: "semantic", cached_at: "2026-12-10T01:00:00Z", cache_age_seconds: 120, cache_category: "semi_static",
+        results: [{ title: "Hit", url: "https://example.com", snippet: "s", source: "brave", score: 0.9, cached: true, cache_tier: "semantic", cached_at: "2026-12-10T01:00:00Z", cache_age_seconds: 120 }],
+      },
+    }))
+    expect(valid).toMatchObject({
+      cacheHitTier: "semantic", cacheAgeSeconds: 120, cacheTtlRemainingSeconds: 1800, cacheCategory: "semi_static",
+      cacheSavingsUsd: 0.005, cacheBypassReason: "pii_detected", cacheSimilarity: 0.94, cacheSourceProvider: "brave", cacheMode: "auto",
+    })
+    if (valid.output?.kind !== "search_results") throw new Error("expected search output")
+    expect(valid.output.results[0]).toMatchObject({ cached: true, cacheTier: "semantic", cacheAgeSeconds: 120 })
+
+    const invalid = mapTraceSummary(traceSummaryFixture({
+      cache_hit_tier: "bogus", cache_category: "unknown", cache_savings_usd: "-1",
+      cache_similarity: 1.5, cache_mode: "invalid", cache_age_seconds: -5,
+    }))
+    expect([invalid?.cacheHitTier, invalid?.cacheCategory, invalid?.cacheSavingsUsd, invalid?.cacheSimilarity, invalid?.cacheMode, invalid?.cacheAgeSeconds]).toEqual([undefined, undefined, undefined, undefined, undefined, undefined])
+  })
 })

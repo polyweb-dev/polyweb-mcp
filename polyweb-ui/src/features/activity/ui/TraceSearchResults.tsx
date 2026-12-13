@@ -1,4 +1,5 @@
 import type { TraceSearchResult } from "@/domains/activity"
+import type { TraceCacheContext } from "../model/traceResultPresentation"
 import type { RankingMode } from "./TraceRankingExplanation"
 import { TraceResultRow } from "./TraceResultRow"
 
@@ -9,6 +10,7 @@ export interface TraceSearchResultsProps {
   providerId: string | null
   /** Index of the selected result inside `results`; the selection identity. */
   selectedIndex: number | null
+  traceCache?: TraceCacheContext
   onSelect: (index: number) => void
 }
 
@@ -22,6 +24,7 @@ export function TraceSearchResults({
   mode,
   providerId,
   selectedIndex,
+  traceCache,
   onSelect,
 }: TraceSearchResultsProps) {
   if (results.length === 0) {
@@ -38,6 +41,7 @@ export function TraceSearchResults({
           mode={mode}
           providerId={providerId}
           selected={selectedIndex === index}
+          traceCache={traceCache}
           onSelect={() => onSelect(index)}
         />
       ))}

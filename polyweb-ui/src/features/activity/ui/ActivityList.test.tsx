@@ -807,4 +807,39 @@ describe("ActivityList seven-provider direct identity", () => {
     expect(screen.getAllByRole("button", { name: "View details" })).toHaveLength(10)
     expect(screen.queryByRole("button", { name: "Inspect" })).not.toBeInTheDocument()
   })
+
+  it("shows inline seafoam provenance on cache hits, keeps live rows clean, and logs no console errors", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const items = mapTraceList({
+        items: [
+          traceSummaryFixture({ trace_id: "a".repeat(32), provider: "brave", duration_ms: 4, cache_hit_tier: "exact", cache_age_seconds: 120, cache_savings_usd: "0.0050" }),
+          traceSummaryFixture({ trace_id: "b".repeat(32), provider: "keenable", duration_ms: 248, cache_hit_tier: "miss" }),
+          traceSummaryFixture({ trace_id: "c".repeat(32), provider: "exa", duration_ms: 310, cache_hit_tier: "bypass", cache_bypass_reason: "pii_detected" }),
+        ],
+        generated_at: "2026-09-29T09:25:00.000000Z",
+      })
+      const { container } = render(<ActivityList {...listProps({ summaries: items })} />)
+      expect(container.firstElementChild).toHaveClass("overflow-x-auto")
+
+      const rows = screen.getAllByRole("row").slice(1)
+      const hitBadge = within(rows[0]!).getByText("Exact")
+      expect(hitBadge.tagName).toBe("SPAN")
+      expect(hitBadge).toHaveClass("text-[var(--accent-seafoam)]")
+      expect(hitBadge.className).not.toContain("border")
+      const hitLatency = within(rows[0]!).getByText("4 ms")
+      expect(hitLatency).toHaveClass("text-[var(--accent-seafoam)]")
+      expect(hitLatency).toHaveAttribute("title", "Saved $0.0050")
+
+      expect(within(rows[1]!).queryByText("Live")).not.toBeInTheDocument()
+      expect(within(rows[1]!).getByText("248 ms")).not.toHaveClass("text-[var(--accent-seafoam)]")
+
+      const bypassBadge = within(rows[2]!).getByText("Bypass")
+      expect(bypassBadge).toHaveAttribute("title", "Personal data detected")
+      expect(container.textContent).not.toContain("pii_detected")
+      expect(errorSpy).not.toHaveBeenCalled()
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
 })

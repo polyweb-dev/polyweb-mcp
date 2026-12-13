@@ -16,8 +16,15 @@ export interface BackendTraceError {
   message: string
 }
 
+export interface BackendTraceCacheFields {
+  cache_hit_tier?: string | null
+  cached_at?: string | null
+  cache_age_seconds?: number | null
+  cache_category?: string | null
+}
+
 /** Fast, scannable list row: never carries the query or the results. */
-export interface BackendTraceSummary {
+export interface BackendTraceSummary extends BackendTraceCacheFields {
   trace_id: string
   user_id?: string | null
   actor_type?: "human" | "project_api_key" | null
@@ -35,6 +42,13 @@ export interface BackendTraceSummary {
   outcome: BackendTraceOutcome
   result_count: number | null
   error: BackendTraceError | null
+  cache_ttl_remaining_seconds?: number | null
+  cache_savings_usd?: string | number | null
+  cache_saved_cost_usd?: string | number | null
+  cache_bypass_reason?: string | null
+  cache_similarity?: number | null
+  cache_source_provider?: string | null
+  cache_mode?: string | null
 }
 
 export interface BackendTraceSearchResult {
@@ -43,15 +57,19 @@ export interface BackendTraceSearchResult {
   snippet: string
   source: string | null
   score: number | null
+  cached?: boolean | null
+  cache_tier?: string | null
+  cached_at?: string | null
+  cache_age_seconds?: number | null
 }
 
-export interface BackendTraceSearchOutput {
+export interface BackendTraceSearchOutput extends BackendTraceCacheFields {
   kind: "search_results"
   query: string
   results: BackendTraceSearchResult[]
 }
 
-export interface BackendTraceFetchOutput {
+export interface BackendTraceFetchOutput extends BackendTraceCacheFields {
   kind: "fetch_document"
   url: string
   title: string | null

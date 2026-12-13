@@ -1,7 +1,12 @@
 import type { TraceSearchResult } from "@/domains/activity"
+import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { ResultScore } from "@/shared/ui/ResultScore"
-import { plainTraceSnippet, toTraceResultView } from "../model/traceResultPresentation"
+import {
+  plainTraceSnippet,
+  toTraceResultView,
+  type TraceCacheContext,
+} from "../model/traceResultPresentation"
 import type { RankingMode } from "./TraceRankingExplanation"
 
 export interface TraceResultRowProps {
@@ -15,6 +20,7 @@ export interface TraceResultRowProps {
   /** Provider the scoped output belongs to, or null for a fused whole trace. */
   providerId: string | null
   selected: boolean
+  traceCache?: TraceCacheContext
   onSelect: () => void
 }
 
@@ -26,6 +32,11 @@ function resultHost(url: string): string {
   }
 }
 
+function rowCacheNote(traceCache: TraceCacheContext | undefined, tier: string | undefined) {
+  if (!traceCache?.mixedSources || tier === undefined) return null
+  return <CacheTierBadge variant="value" tier={tier} className="shrink-0 text-[11px]" />
+}
+
 /** A readable trace row separates the target and excerpt from its attribution. */
 export function TraceResultRow({
   result,
@@ -34,9 +45,10 @@ export function TraceResultRow({
   mode,
   providerId,
   selected,
+  traceCache,
   onSelect,
 }: TraceResultRowProps) {
-  const view = toTraceResultView({ result, rank, total, mode, providerId })
+  const view = toTraceResultView({ result, rank, total, mode, providerId, traceCache })
   const providers = view.providers
   const firstProvider = providers[0]
   return (
@@ -87,6 +99,7 @@ export function TraceResultRow({
               ) : (
                 <span className="shrink-0">Source not recorded</span>
               )}
+              {rowCacheNote(traceCache, view.cache?.tier)}
             </span>
             <span className="shrink-0 text-[11px] text-[var(--text-strong)]">
               <ResultScore score={view.score} />

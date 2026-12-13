@@ -1,4 +1,5 @@
 import type { TraceOutput, TraceSearchResult } from "@/domains/activity"
+import type { TraceCacheContext } from "../model/traceResultPresentation"
 import type { RankingMode } from "./TraceRankingExplanation"
 import { TraceFetchDocument } from "./TraceFetchDocument"
 import { TraceSearchResults } from "./TraceSearchResults"
@@ -14,6 +15,7 @@ export interface TraceResultsProps {
   selectedIndex: number | null
   /** The one sentence shown when no output was recorded. */
   emptyMessage: string
+  traceCache?: TraceCacheContext
   onSelect: (index: number) => void
 }
 
@@ -31,6 +33,7 @@ export function TraceResults({
   results,
   selectedIndex,
   emptyMessage,
+  traceCache,
   onSelect,
 }: TraceResultsProps) {
   if (output === null) {
@@ -43,9 +46,10 @@ export function TraceResults({
         mode={mode}
         providerId={providerId}
         selectedIndex={selectedIndex}
+        traceCache={traceCache}
         onSelect={onSelect}
       />
     )
   }
-  return <TraceFetchDocument output={output} input={input} />
+  return <TraceFetchDocument output={output} input={input} traceCache={traceCache} />
 }

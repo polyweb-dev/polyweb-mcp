@@ -780,4 +780,46 @@ describe("TraceDetailDialog inspector workspace", () => {
     expect(screen.queryByRole("button", { name: /show all/i })).not.toBeInTheDocument()
   })
 
+  it("omits per-row cache badges on homogeneous hits and shows them only for mixed sources", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const homogeneous = mapTraceDetail(traceDetailFixture({
+        cache_hit_tier: "exact", cache_age_seconds: 60,
+        output: {
+          kind: "search_results", query: "q", cache_hit_tier: "exact", cache_age_seconds: 60,
+          results: [
+            { title: "One", url: "https://example.com/1", snippet: "s1", source: "keenable", score: 0.9, cached: true, cache_tier: "exact", cache_age_seconds: 60 },
+            { title: "Two", url: "https://example.com/2", snippet: "s2", source: "keenable", score: 0.8, cached: true, cache_tier: "exact", cache_age_seconds: 60 },
+          ],
+        },
+      }))
+      const { rerender } = render(<TraceDetailDialog trace={homogeneous} isOpen status="ready" error={null} onClose={() => {}} onRetry={() => {}} />)
+      const ranked = screen.getByRole("list", { name: "Ranked results" })
+      expect(within(ranked).queryByText("Exact")).not.toBeInTheDocument()
+      expect(within(ranked).queryByText("Cached")).not.toBeInTheDocument()
+      const inspector = screen.getByRole("region", { name: "Result inspector" })
+      expect(within(inspector).getByText("Originally from")).toBeInTheDocument()
+      expect(within(inspector).queryByText("Source")).not.toBeInTheDocument()
+
+      const mixed = mapTraceDetail(traceDetailFixture({
+        trace_id: "b".repeat(32), cache_hit_tier: "exact",
+        output: {
+          kind: "search_results", query: "q",
+          results: [
+            { title: "Cached one", url: "https://example.com/1", snippet: "s1", source: "keenable", score: 0.9, cached: true, cache_tier: "exact", cache_age_seconds: 60 },
+            { title: "Live two", url: "https://example.com/2", snippet: "s2", source: "keenable", score: 0.8, cached: false },
+          ],
+        },
+      }))
+      rerender(<TraceDetailDialog trace={mixed} isOpen status="ready" error={null} onClose={() => {}} onRetry={() => {}} />)
+      expect(within(screen.getByRole("list", { name: "Ranked results" })).getByText("Exact")).toBeInTheDocument()
+      expect(within(screen.getByRole("list", { name: "Ranked results" })).getByText("Live")).toBeInTheDocument()
+      const mixedInspector = screen.getByRole("region", { name: "Result inspector" })
+      expect(within(mixedInspector).getByText("Originally from")).toBeInTheDocument()
+      expect(within(mixedInspector).getByText("Source")).toBeInTheDocument()
+      expect(errorSpy).not.toHaveBeenCalled()
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
 })

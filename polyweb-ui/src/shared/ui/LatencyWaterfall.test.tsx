@@ -322,7 +322,7 @@ describe("LatencyWaterfall selectable rows", () => {
         expandedTrack
       />
     )
-    const expandedGrid = "@[28rem]:grid-cols-[minmax(0,10rem)_minmax(0,1fr)_5rem]"
+    const expandedGrid = "@[28rem]:grid-cols-[minmax(0,13rem)_minmax(0,1fr)_5rem]"
     expect(screen.getByText("ms").parentElement).toHaveClass(expandedGrid)
     expect(screen.getByRole("button", { name: /selectable.*40ms/i })).toHaveClass(expandedGrid)
     expect(screen.getByText("0")).toBeInTheDocument()
