@@ -278,6 +278,9 @@ describe("SystemCachePage", () => {
 
     embedDeferred.resolve(ok({ target: "embedding", ok: true, latency_ms: 18.4, detail: "Embedding adapter ready (512d)", detected_dimensions: 512, configured_dimensions: 512, dimension_mismatch: false, tested_at: "2026-12-13T00:00:00Z" }))
     await within(embedSection).findByText("Reachable")
+    const embedProbeStatus = within(embedSection).getByRole("status")
+    expect(embedProbeStatus).not.toHaveAttribute("title")
+    expect(embedProbeStatus).toHaveTextContent("Reachable, 18 ms, 512d")
     expect(within(embedSection).getByText("18 ms")).toBeInTheDocument()
     expect(embedSection.textContent?.match(/512d/g) ?? []).toHaveLength(1)
     expect(stub.requestsTo("/api/v1/system/cache/test-connection")[0]?.body).toMatchObject({ target: "embedding", embedding_api_key: "sk-draft-embed", embedding_dimensions: 512 })

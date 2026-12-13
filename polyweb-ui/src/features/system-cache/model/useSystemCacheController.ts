@@ -1,5 +1,5 @@
 /** Controller hook for `/system/cache`: revisioned CAS saves, vault slots, live probes, and clean reload. */
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import {
   CACHE_TEST_TARGETS, getSystemCacheConfig, testSystemCacheConnection, updateSystemCacheConfig,
   type CacheConnectionTestResponse, type CacheSystemConfigResponse, type CacheTestTarget, type CacheVaultSlot, type SystemCacheConfig,
@@ -44,6 +44,53 @@ const saveError = (err: unknown): Partial<typeof INIT_STATUS> =>
     : { error: isForbidden(err) ? "You do not have permission to change cache infrastructure" : humanizeCacheText(errorMessage(err, "Could not save cache infrastructure")) }
 
 const savedNotice = (reset: boolean): string => (reset ? "Cache infrastructure saved. A new vector namespace is active for the updated embedding model" : "Cache infrastructure saved")
+type ProbeMap = Partial<Record<CacheTestTarget, ProbeState>>
+const resolveLoaded = (saved: CacheSystemConfigResponse | null, res: { status: string; data?: CacheSystemConfigResponse }) => saved ?? (res.status === "ready" ? (res.data ?? null) : null)
+function applyNumericText(prev: EditState, base: SystemCacheConfig, key: NumericFieldKey, text: string): EditState {
+  const parsed = parseNumericField(key, text)
+  return { ...prev, numericTexts: { ...prev.numericTexts, [key]: text }, draft: parsed === null ? prev.draft : { ...(prev.draft ?? base), [key]: parsed } }
+}
+function removeProbeTargets(prev: ProbeMap, targets: readonly CacheTestTarget[]): ProbeMap {
+  if (!targets.some((t) => prev[t] !== undefined)) return prev
+  const next = { ...prev }; for (const t of targets) delete next[t]; return next
+}
+function useProbeRunner(mountedRef: RefObject<boolean>) {
+  const [probes, setProbes] = useState<ProbeMap>({})
+  const seqRef = useRef<Record<CacheTestTarget, number>>({ vector_store: 0, embedding: 0, rerank: 0, classifier: 0 })
+  const invalidateProbes = useCallback((targets: readonly CacheTestTarget[]) => {
+    for (const t of targets) seqRef.current[t] += 1
+    if (targets.length > 0) setProbes((prev) => removeProbeTargets(prev, targets))
+  }, [])
+  const runProbe = (ctx: { target: CacheTestTarget; config: SystemCacheConfig | null; fieldErrors: Partial<Record<InfraErrorField, string>>; secrets: SecretDrafts; busy: boolean }) => {
+    if (!ctx.config || ctx.busy) return
+    const seq = ++seqRef.current[ctx.target], validationErr = targetProbeError(ctx.target, ctx.fieldErrors)
+    if (validationErr !== null) return setProbes((prev) => ({ ...prev, [ctx.target]: { status: "error", message: validationErr } }))
+    setProbes((prev) => ({ ...prev, [ctx.target]: { status: "testing" } }))
+    const apply = (next: ProbeState) => { if (mountedRef.current && seqRef.current[ctx.target] === seq) setProbes((prev) => ({ ...prev, [ctx.target]: next })) }
+    void testSystemCacheConnection(buildProbeRequest(ctx.target, ctx.config, ctx.secrets)).then((result) => apply({ status: "done", result }), (err: unknown) => apply({ status: "error", message: errorMessage(err, "Connection probe failed") }))
+  }
+  return { probes, invalidateProbes, runProbe }
+}
+function runConfigReload(seq: number, reloadResource: () => Promise<CacheSystemConfigResponse | undefined>, ctx: { mountedRef: RefObject<boolean>; reloadSeqRef: RefObject<number>; onCleared: () => void; onBumped: () => void; onDone: () => void }) {
+  void reloadResource().then((fresh) => {
+    if (ctx.mountedRef.current && ctx.reloadSeqRef.current === seq) { ctx.onCleared(); if (fresh !== undefined) ctx.onBumped() }
+  }).finally(() => { if (ctx.mountedRef.current && ctx.reloadSeqRef.current === seq) ctx.onDone() })
+}
+function resolveSaveInput(loaded: CacheSystemConfigResponse | null, view: ReturnType<typeof deriveView>, busy: boolean) {
+  if (view.invalidCount > 0) return "invalid" as const
+  if (busy || !loaded || !view.current || view.changeCount === 0) return null
+  return { loaded, current: view.current }
+}
+async function submitConfigSave(ctx: { loaded: CacheSystemConfigResponse | null; view: ReturnType<typeof deriveView>; secrets: SecretDrafts; busy: boolean; mountedRef: RefObject<boolean>; onSaved: (u: CacheSystemConfigResponse) => void; patchStatus: (p: Partial<typeof INIT_STATUS>) => void }) {
+  const ready = resolveSaveInput(ctx.loaded, ctx.view, ctx.busy)
+  if (ready === "invalid") return ctx.patchStatus({ error: "Fix the highlighted fields before saving" })
+  if (ready === null) return
+  ctx.patchStatus({ saving: true, conflict: false, error: null, notice: null })
+  try {
+    const updated = await updateSystemCacheConfig(buildSystemConfigUpdate(ready.loaded, ready.current, ctx.secrets))
+    if (ctx.mountedRef.current) ctx.onSaved(updated)
+  } catch (err) { if (ctx.mountedRef.current) ctx.patchStatus(saveError(err)) } finally { if (ctx.mountedRef.current) ctx.patchStatus({ saving: false }) }
+}
 
 export function useSystemCacheController() {
   const resource = useScopedResource({ scopeKey: "system:cache:config", load: getSystemCacheConfig })
@@ -52,20 +99,12 @@ export function useSystemCacheController() {
   const [edit, setEdit] = useState<EditState>(CLEAN_EDIT)
   const [generation, setGeneration] = useState(0), [refreshGen, setRefreshGen] = useState(0)
   const [status, setStatus] = useState(INIT_STATUS)
-  const [probes, setProbes] = useState<Partial<Record<CacheTestTarget, ProbeState>>>({})
   const mountedRef = useRef(true), reloadSeqRef = useRef(0)
-  const probeSeqRef = useRef<Record<CacheTestTarget, number>>({ vector_store: 0, embedding: 0, rerank: 0, classifier: 0 })
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
 
   const patchStatus = useCallback((patch: Partial<typeof INIT_STATUS>) => setStatus((prev) => ({ ...prev, ...patch })), [])
-  const invalidateProbes = useCallback((targets: readonly CacheTestTarget[]) => {
-    for (const t of targets) probeSeqRef.current[t] += 1
-    if (targets.length > 0) setProbes((prev) => {
-      if (!targets.some((t) => prev[t] !== undefined)) return prev
-      const next = { ...prev }; for (const t of targets) delete next[t]; return next
-    })
-  }, [])
-  const loaded = saved ?? (resource.status === "ready" ? resource.data : null)
+  const { probes, invalidateProbes, runProbe } = useProbeRunner(mountedRef)
+  const loaded = resolveLoaded(saved, resource)
   const view = deriveView(loaded, edit)
   const busy = status.saving || status.refreshing
 
@@ -80,44 +119,27 @@ export function useSystemCacheController() {
   const setNumericText = (key: NumericFieldKey, text: string) => {
     const base = view.current
     if (!base) return
-    const parsed = parseNumericField(key, text)
     if (key === "embedding_dimensions") invalidateProbes(["embedding"])
-    mutate((prev) => ({ ...prev, numericTexts: { ...prev.numericTexts, [key]: text }, draft: parsed === null ? prev.draft : { ...(prev.draft ?? base), [key]: parsed } }))
+    mutate((prev) => applyNumericText(prev, base, key, text))
   }
   const updateSecret = (slot: CacheVaultSlot, change: { value?: string; clear?: boolean }) => {
     invalidateProbes([slot === "qdrant" ? "vector_store" : slot])
     mutate((prev) => ({ ...prev, secrets: applySecretUpdate(prev.secrets, slot, change) }))
   }
 
-  const testConnection = (target: CacheTestTarget) => {
-    if (!view.current || busy) return
-    const seq = ++probeSeqRef.current[target], validationErr = targetProbeError(target, view.fieldErrors)
-    if (validationErr !== null) return setProbes((prev) => ({ ...prev, [target]: { status: "error", message: validationErr } }))
-    setProbes((prev) => ({ ...prev, [target]: { status: "testing" } }))
-    const apply = (next: ProbeState) => { if (mountedRef.current && probeSeqRef.current[target] === seq) setProbes((prev) => ({ ...prev, [target]: next })) }
-    void testSystemCacheConnection(buildProbeRequest(target, view.current, edit.secrets)).then(
-      (result) => apply({ status: "done", result }),
-      (err: unknown) => apply({ status: "error", message: errorMessage(err, "Connection probe failed") }),
-    )
-  }
+  const testConnection = (target: CacheTestTarget) =>
+    runProbe({ target, config: view.current, fieldErrors: view.fieldErrors, secrets: edit.secrets, busy })
 
   const reload = useCallback(() => {
     const seq = ++reloadSeqRef.current
     resetForm(true); setRefreshGen((prev) => prev + 1); patchStatus({ refreshing: true })
-    void reloadResource().then((fresh) => {
-      if (mountedRef.current && reloadSeqRef.current === seq) { setSaved(null); if (fresh !== undefined) setGeneration((prev) => prev + 1) }
-    }).finally(() => { if (mountedRef.current && reloadSeqRef.current === seq) patchStatus({ refreshing: false }) })
+    runConfigReload(seq, reloadResource, { mountedRef, reloadSeqRef, onCleared: () => setSaved(null), onBumped: () => setGeneration((prev) => prev + 1), onDone: () => patchStatus({ refreshing: false }) })
   }, [patchStatus, reloadResource, resetForm])
 
-  const save = async () => {
-    if (view.invalidCount > 0) return patchStatus({ error: "Fix the highlighted fields before saving" })
-    if (busy || !loaded || !view.current || view.changeCount === 0) return
-    patchStatus({ saving: true, conflict: false, error: null, notice: null })
-    try {
-      const updated = await updateSystemCacheConfig(buildSystemConfigUpdate(loaded, view.current, edit.secrets))
-      if (mountedRef.current) { setSaved(updated); resetForm(); patchStatus({ notice: savedNotice(updated.namespace_reset_notice) }) }
-    } catch (err) { if (mountedRef.current) patchStatus(saveError(err)) } finally { if (mountedRef.current) patchStatus({ saving: false }) }
-  }
+  const save = () => submitConfigSave({
+    loaded, view, secrets: edit.secrets, busy, mountedRef, patchStatus,
+    onSaved: (updated) => { setSaved(updated); resetForm(); patchStatus({ notice: savedNotice(updated.namespace_reset_notice) }) },
+  })
   return {
     resource, loaded, ...view, secrets: edit.secrets, probes, generation, refreshGen, ...status, busy,
     patchConfig, setNumericText, updateSecret, testConnection, reload, save: () => void save(), discard: () => resetForm(true),

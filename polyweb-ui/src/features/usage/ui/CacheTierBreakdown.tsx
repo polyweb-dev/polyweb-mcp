@@ -33,7 +33,10 @@ export function CacheTierBreakdown({ metrics }: { metrics: CacheMetricsSnapshot 
                 <div className="flex items-baseline justify-between gap-3 text-[13px]">
                   <CacheTierBadge tier={row.key} variant="value" />
                   <span className="tnum shrink-0 text-[var(--text-strong)]">
-                    {row.count.toLocaleString("en-US")}<span className="ml-1.5 text-[12px] text-[var(--muted)]">{formatPercent(row.count / total, 0)}</span>
+                    <span className="sr-only">{", "}</span>
+                    {row.count.toLocaleString("en-US")}
+                    <span className="sr-only">{` ${row.count === 1 ? "request" : "requests"}, `}</span>
+                    <span className="ml-1.5 text-[12px] text-[var(--muted)]">{formatPercent(row.count / total, 0)}</span>
                   </span>
                 </div>
                 <div aria-hidden="true" className="h-1 w-full rounded-full bg-[var(--raised)]">

@@ -118,7 +118,7 @@ Caching verification surfaces (S1–S7):
 
 | Surface | Route / tab | What to verify |
 | --- | --- | --- |
-| S1–S2 Playground | `/p/{alpha}/playground` | Search & Fetch cache provenance badges (`Cached`, tier, age, savings) and `Bypass cache` toggle |
+| S1–S2 Playground | `/p/{alpha}/playground` | Search & Fetch cache provenance badges (`Cached`, tier, age, savings) and `Cache mode` control (`Auto` / `Live` / `Cached`) |
 | S3–S4 Activity & Trace detail | `/p/{alpha}/activity` → `dialog "Trace detail"` | Cache status/savings tags on rows and cache provenance metadata in Summary & Timeline views |
 | S5 Project Cache analytics | `/p/{alpha}/usage?tab=cache` | `Cache` tab KPIs, hit/miss timeline, tier breakdown, `Cache volatility categories`, and `Cached entries` table (admin Pin, confirmed Delete, Sweep expired, Clear cache; member read-only) |
 | S6 Project Cache policy | `/p/{alpha}/settings?tab=caching` | `Caching` tab core scope/TTLs, conditional Semantic matching thresholds, Category lifetimes, saved via single `SettingsSaveBar` |

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react"
+import { useState, type ReactNode } from "react"
 import { Button } from "./button"
 import { FormActions } from "./FormActions"
 import { Modal } from "./Modal"
@@ -17,10 +17,35 @@ export interface ConfirmDialogProps {
   tone?: "danger" | "default"
 }
 
+interface DialogSnapshot {
+  title: ReactNode
+  message: ReactNode
+  confirmLabel: string
+  tone: "danger" | "default"
+}
+
+const DEFAULT_CONFIRM_LABEL = "Confirm"
+
+function resolveConfirmLabel(label: string): string {
+  return label.trim() ? label : DEFAULT_CONFIRM_LABEL
+}
+
+function sameSnapshot(a: DialogSnapshot | null, b: DialogSnapshot): boolean {
+  return (
+    a !== null &&
+    a.title === b.title &&
+    a.message === b.message &&
+    a.confirmLabel === b.confirmLabel &&
+    a.tone === b.tone
+  )
+}
+
 /**
  * The one confirmation dialog: a short message, an optional error, Cancel
  * first and the confirm action last. Cancel takes the initial focus so Enter
- * never confirms a destructive action by accident.
+ * never confirms a destructive action by accident. Retains the last open
+ * content snapshot while the modal plays its exit animation so callers that
+ * clear target state on close never flash empty titles or unnamed buttons.
  */
 export function ConfirmDialog({
   open,
@@ -33,9 +58,21 @@ export function ConfirmDialog({
   error = null,
   tone = "danger",
 }: ConfirmDialogProps) {
+  const live: DialogSnapshot = {
+    title,
+    message,
+    confirmLabel: resolveConfirmLabel(confirmLabel),
+    tone,
+  }
+  const [retained, setRetained] = useState<DialogSnapshot | null>(null)
+  if (open && !sameSnapshot(retained, live)) {
+    setRetained(live)
+  }
+  const shown = open || retained === null ? live : retained
+
   return (
-    <Modal isOpen={open} onClose={onClose} title={title} maxWidth="md">
-      <div className="text-[13px] leading-5 text-[var(--text)]">{message}</div>
+    <Modal isOpen={open} onClose={onClose} title={shown.title} maxWidth="md">
+      <div className="text-[13px] leading-5 text-[var(--text)]">{shown.message}</div>
       {error !== null && (
         <p role="alert" className="mt-3 text-[13px] text-[var(--status-danger)]">
           {error}
@@ -48,11 +85,11 @@ export function ConfirmDialog({
         <Button
           type="button"
           size="form"
-          variant={tone === "danger" ? "destructive" : "default"}
+          variant={shown.tone === "danger" ? "destructive" : "default"}
           disabled={pending}
           onClick={onConfirm}
         >
-          {confirmLabel}
+          {shown.confirmLabel}
         </Button>
       </FormActions>
     </Modal>

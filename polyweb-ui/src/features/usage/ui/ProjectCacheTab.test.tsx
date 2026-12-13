@@ -66,6 +66,11 @@ describe("ProjectCacheTab", () => {
     const tierList = screen.getByRole("list", { name: "Retrieval tier breakdown" })
     expect(within(tierList).getByText("Exact")).toBeInTheDocument()
     expect(within(tierList).getByText("Hybrid")).toBeInTheDocument()
+    expect(within(tierList).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Exact, 10 requests, 50%",
+      "Hybrid, 5 requests, 25%",
+      "Live, 5 requests, 25%",
+    ])
 
     const bar = screen.getByRole("button", { name: /12 cached, 3 live \(80\.0%, \$0\.04 saved\)/ })
     fireEvent.focus(bar)
@@ -157,6 +162,8 @@ describe("ProjectCacheTab", () => {
       entryFixture({ entry_id: "cccc3333dddd4444", pinned: false, hit_count: 2, cached_limit: 10, payload_bytes: 4096, age_seconds: 600, expires_at: "2026-12-13T10:05:00Z" }),
       entryFixture({ entry_id: "iiii9999jjjj0000", label: "shared limit query", cached_limit: 10, payload_bytes: 2048, expires_at: "2026-12-13T14:00:00Z" }),
       entryFixture({ entry_id: "kkkk1111llll2222", label: "shared limit query", cached_limit: 10, payload_bytes: 6144, expires_at: "2026-12-13T14:00:00Z" }),
+      entryFixture({ entry_id: "mmmm3333nnnn4444", label: "identical meta query", cached_limit: 10, payload_bytes: 2048, hit_count: 3, expires_at: "2026-12-13T14:00:00Z" }),
+      entryFixture({ entry_id: "oooo5555pppp6666", label: "identical meta query", cached_limit: 10, payload_bytes: 2048, hit_count: 3, expires_at: "2026-12-13T14:00:00Z" }),
       entryFixture({ entry_id: "eeee5555ffff6666", kind: "fetch", provider: "exa", category: "evergreen", label: `${prefix}alpha`, max_chars: 4000, expires_at: "2026-12-13T12:00:00Z" }),
       entryFixture({ entry_id: "gggg7777hhhh8888", kind: "fetch", provider: "exa", category: "evergreen", label: `${prefix}beta`, max_chars: 8000, expires_at: "2026-12-13T13:00:00Z" }),
     ]
@@ -174,14 +181,19 @@ describe("ProjectCacheTab", () => {
     expect(screen.getByRole("button", { name: "Pin python asyncio (Tavily, Search, Limit 10)" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Pin shared limit query (Tavily, Search, 2.0 KB)" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Pin shared limit query (Tavily, Search, 6.0 KB)" })).toBeInTheDocument()
+    expect(within(table).getByText("Variant 1")).toHaveAttribute("title", "Entry key: mmmm3333nnnn")
+    expect(within(table).getByText("Variant 2")).toHaveAttribute("title", "Entry key: oooo5555pppp")
+    expect(within(table).queryByText(/^TTL /)).toBeNull()
+    expect(screen.getByRole("button", { name: "Pin identical meta query (Tavily, Search, Variant 1)" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Pin identical meta query (Tavily, Search, Variant 2)" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: /Pin https:\/\/docs\.example\.com\/.*key eeee5555\)/ })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: /Pin https:\/\/docs\.example\.com\/.*key gggg7777\)/ })).toBeInTheDocument()
-    expect(screen.getByText("Showing 1–6 of 30 entries")).toBeInTheDocument()
+    expect(screen.getByText("Showing 1–8 of 30 entries")).toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: "Next" }))
     expect(await screen.findByText("Showing 26–30 of 30 entries")).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Previous" }))
-    expect(await screen.findByText("Showing 1–6 of 30 entries")).toBeInTheDocument()
+    expect(await screen.findByText("Showing 1–8 of 30 entries")).toBeInTheDocument()
 
     await pickOption(user, "Operation", "Fetch")
     await pickOption(user, "Category", "Evergreen")

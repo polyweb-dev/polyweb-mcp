@@ -50,20 +50,21 @@ function narrowBy(e: CacheEntryRecord, scope: readonly CacheEntryRecord[], keyOf
   const same = scope.filter((p) => keyOf(p) === val)
   return same.length === 1 && scope.length > 1 ? { match: val, next: scope } : { match: null, next: same.length > 1 ? same : scope }
 }
+const DISAMBIGUATOR_KEYS: ReadonlyArray<(item: CacheEntryRecord) => string | null> = [
+  attrLabel,
+  (p) => (p.createdAt ? `Stored ${formatDateTime(p.createdAt)}` : null),
+  (p) => formatBytes(p.payloadBytes),
+  (p) => `${p.hitCount.toLocaleString("en-US")} ${p.hitCount === 1 ? "hit" : "hits"}`,
+]
 function disambiguator(e: CacheEntryRecord, peers: readonly CacheEntryRecord[]): string {
-  const keys: ReadonlyArray<(item: CacheEntryRecord) => string | null> = [
-    attrLabel,
-    (p) => (p.createdAt ? `Stored ${formatDateTime(p.createdAt)}` : null),
-    (p) => formatBytes(p.payloadBytes),
-  ]
   let scope = peers
-  for (const keyOf of keys) {
+  for (const keyOf of DISAMBIGUATOR_KEYS) {
     const step = narrowBy(e, scope, keyOf)
     if (step.match !== null) return step.match
     scope = step.next
   }
-  const ttl = formatEntryFreshness(e).ttl
-  return ttl !== "—" ? `TTL ${ttl}` : formatBytes(e.payloadBytes)
+  const idx = scope.findIndex((p) => p.kind === e.kind && p.entryId === e.entryId)
+  return `Variant ${idx >= 0 ? idx + 1 : 1}`
 }
 export function buildEntryDisplay(items: readonly CacheEntryRecord[]): Map<string, EntryRowDisplay> {
   const byLabel = new Map<string, CacheEntryRecord[]>(), counts = new Map<string, number>()

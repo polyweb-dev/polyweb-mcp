@@ -14,7 +14,7 @@ const CATEGORY_DISPLAY: Record<CacheVolatilityTier, readonly [string, TagTone]> 
 }
 const SOURCE_LABELS: Record<ClassifierBackendKind, string> = { heuristic: "Heuristic", systemone_http: "SystemOne HTTP", systemone_mock: "SystemOne Mock" }
 function formatSubCategory(raw: string | null): string | null {
-  return raw?.trim() ? humanizeCacheText(raw.replace(/_/g, " ")) : null
+  return raw?.trim() ? humanizeCacheText(raw).replace(/_/g, " ") : null
 }
 function formatSummary(res: CacheClassifyResponse): string {
   const reason = res.reason.trim()
