@@ -223,6 +223,7 @@ describe("ProjectUsagePage", () => {
           active_backend: "sqlite", active_retrieval_mode: "exact_only", generated_at: "2026-12-13T10:00:00Z",
         })
       }
+      if (req.url.includes("/cache/entries")) return ok({ items: [], total: 0 })
       return req.url === `/api/v1/projects/${PROJECT_ALPHA_ID}/usage` ? ok(usagePayload(PROJECT_ALPHA_ID)) : err(404, null)
     })
 

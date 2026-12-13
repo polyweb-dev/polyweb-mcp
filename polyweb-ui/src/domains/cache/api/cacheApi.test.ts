@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { formatEntryKindLabel } from "../model/entries"
 import {
   categoryHint, formatBackendLabel, formatBytes, formatPercent, formatRetrievalModeLabel,
 } from "../model/metrics"
-import { decodeCacheMetrics, getProjectCacheMetrics } from "./cacheApi"
+import {
+  cleanupProjectCache, decodeCacheCleanupResult, decodeCacheEntriesPage, decodeCacheMetrics,
+  deleteProjectCacheEntry, getProjectCacheMetrics, listProjectCacheEntries, patchProjectCacheEntry,
+  purgeProjectCache,
+} from "./cacheApi"
 import { installFetchStub, ok } from "@/test/fetchMock"
 import { PROJECT_ALPHA_ID } from "@/test/accessFixtures"
 
@@ -49,6 +54,8 @@ describe("cacheApi", () => {
     expect(metrics.timeline).toEqual([{ bucketStart: "2026-12-13T10:00:00Z", hits: 12, misses: 3, savingsUsd: 0.04 }])
     expect(metrics.activeBackend).toBe("qdrant")
     expect(metrics.activeRetrievalMode).toBe("hybrid")
+    expect(metrics.activeScope).toBe("account")
+    expect(decodeCacheMetrics({ ...METRICS_PAYLOAD, active_scope: "project_private_write" }).activeScope).toBe("project_private_write")
     expect(() => decodeCacheMetrics(null)).toThrow()
     expect(() => decodeCacheMetrics({ total_lookups: 0 })).toThrow()
   })
@@ -67,5 +74,51 @@ describe("cacheApi", () => {
     expect([formatBackendLabel("sqlite"), formatBackendLabel("qdrant")]).toEqual(["SQLite", "Qdrant"])
     expect([formatRetrievalModeLabel("exact_only"), formatRetrievalModeLabel("bm25")]).toEqual(["Exact only", "Keyword"])
     expect(categoryHint("evergreen")).toBe("Docs, specs, and reference answers")
+  })
+
+  it("lists project cache entries with filter query params, normalizes kinds, and rejects malformed envelopes", async () => {
+    const stub = installFetchStub(() => ok({
+      items: [
+        { entry_id: "e1", kind: "exact", label: "python asyncio", scope: "project:a:p", provider: "tavily", category: "evergreen", sub_category: "docs", pinned: true, hit_count: 4, payload_bytes: 512, age_seconds: 90, cached_limit: 5, created_at: "2026-12-13T10:00:00Z", expires_at: "2026-12-13T11:00:00Z", last_accessed_at: "2026-12-13T10:01:30Z" },
+        { entry_id: "e2", kind: "document", label: "https://docs.python.org", scope: "project:a:p", provider: "exa", category: "semi_static", sub_category: null, pinned: false, hit_count: 1, payload_bytes: 1024, age_seconds: 30, max_chars: 8000, created_at: "2026-12-13T10:00:00Z", expires_at: "2026-12-13T11:00:00Z", last_accessed_at: "2026-12-13T10:00:30Z" },
+      ],
+      total: 2,
+    }))
+    const controller = new AbortController()
+    const page = await listProjectCacheEntries(
+      PROJECT_ALPHA_ID,
+      { limit: 25, offset: 25, kind: "search", category: "evergreen", pinnedOnly: true, queryFilter: "  asyncio  " },
+      controller.signal,
+    )
+
+    expect(stub.requests[0]?.url).toBe(`/api/v1/projects/${PROJECT_ALPHA_ID}/cache/entries?limit=25&offset=25&kind=search&category=evergreen&pinned_only=true&query_filter=asyncio`)
+    expect(stub.requests[0]?.signal).toBe(controller.signal)
+    expect(page.total).toBe(2)
+    expect(page.items[0]).toMatchObject({ entryId: "e1", kind: "search", pinned: true, hitCount: 4, payloadBytes: 512, ageSeconds: 90, cachedLimit: 5, maxChars: null })
+    expect(page.items[1]).toMatchObject({ entryId: "e2", kind: "fetch", pinned: false, cachedLimit: null, maxChars: 8000 })
+    expect([formatEntryKindLabel("search"), formatEntryKindLabel("fetch")]).toEqual(["Search", "Fetch"])
+    expect(() => decodeCacheEntriesPage(null)).toThrow()
+    expect(() => decodeCacheEntriesPage({ items: [], total: -1 })).toThrow()
+  })
+
+  it("pins, deletes, purges with query filters, and sweeps project cache entries", async () => {
+    const cleanup = { expired_removed: 2, evicted_removed: 1, purged_removed: 5, vector_removed: 1, freed_bytes: 4096, remaining_entries: 3, remaining_bytes: 1024, ran_at: "2026-12-13T10:05:00Z" }
+    const stub = installFetchStub((req) => {
+      if (req.method === "PATCH") return ok({ entry_id: "e1", pinned: true })
+      if (req.method === "DELETE" && req.url.includes("/entries/")) return ok({ entry_id: "e1", deleted: true })
+      return ok(cleanup)
+    })
+
+    expect(await patchProjectCacheEntry(PROJECT_ALPHA_ID, "e1", true, "search")).toEqual({ entryId: "e1", pinned: true })
+    expect(await deleteProjectCacheEntry(PROJECT_ALPHA_ID, "e1", "fetch")).toEqual({ entryId: "e1", deleted: true })
+    expect(await purgeProjectCache(PROJECT_ALPHA_ID, { category: "evergreen", tier: "search", urlPrefix: "https://docs.python.org", includePinned: true, expiredOnly: false }))
+      .toMatchObject({ purgedRemoved: 5, freedBytes: 4096, ranAt: "2026-12-13T10:05:00Z" })
+    expect(await cleanupProjectCache(PROJECT_ALPHA_ID)).toMatchObject({ expiredRemoved: 2, evictedRemoved: 1, remainingEntries: 3 })
+
+    expect(stub.requests[0]).toMatchObject({ method: "PATCH", url: `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/entries/e1?kind=search`, body: { pinned: true } })
+    expect(stub.requests[1]).toMatchObject({ method: "DELETE", url: `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/entries/e1?kind=fetch` })
+    expect(stub.requests[2]).toMatchObject({ method: "DELETE", url: `/api/v1/projects/${PROJECT_ALPHA_ID}/cache?category=evergreen&tier=search&url_prefix=https%3A%2F%2Fdocs.python.org&include_pinned=true` })
+    expect(stub.requests[3]).toMatchObject({ method: "POST", url: `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/cleanup` })
+    expect(() => decodeCacheCleanupResult({})).toThrow()
   })
 })
