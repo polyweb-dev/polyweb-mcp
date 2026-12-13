@@ -183,7 +183,7 @@ export function ActivityList({
 }: ActivityListProps) {
   const [now] = useState(Date.now)
   return (
-    <div className="fs-panel min-w-0 overflow-x-auto">
+    <div className="fs-panel relative min-w-0 overflow-x-auto">
       <table aria-label="Activity" className="fs-table max-xl:[&>thead>tr>th]:px-2.5 max-xl:[&>tbody>tr>td:not(.fs-cell-actions):not(.pl-8)]:px-2.5">
         <thead>
           <tr>

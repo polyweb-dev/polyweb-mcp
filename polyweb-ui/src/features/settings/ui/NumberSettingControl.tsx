@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from "react"
 import { NumericField } from "@/shared/ui/NumericField"
 
+export interface NumericFloor {
+  value: number
+  message: string
+}
+
 interface NumberSettingControlProps {
   id: string
   label: string
   value: number | null
   bounds: { min: number; max: number; step: number; integer: boolean }
+  minFloor?: NumericFloor
   disabled: boolean
   /** Unit shown inside the input, such as `%`. */
   suffix?: string
@@ -27,22 +33,39 @@ function rangeMessage(bounds: NumberSettingControlProps["bounds"]): string {
   return `Enter ${kind} from ${bounds.min.toLocaleString()} to ${bounds.max.toLocaleString()}`
 }
 
+function resolveError(parsed: number | null, bounds: NumberSettingControlProps["bounds"], minFloor?: NumericFloor): string | undefined {
+  if (parsed === null) return rangeMessage(bounds)
+  return minFloor !== undefined && parsed < minFloor.value ? minFloor.message : undefined
+}
+
 /**
  * Number input of one field. Only a value inside the bounds (the system
  * limit caps the maximum) reaches the draft; anything else shows the allowed
  * range under the input and is reported invalid, so Save can refuse it.
  */
-export function NumberSettingControl({ id, label, value, bounds, disabled, suffix, onChange, onValidity }: NumberSettingControlProps) {
+export function NumberSettingControl({ id, label, value, bounds, minFloor, disabled, suffix, onChange, onValidity }: NumberSettingControlProps) {
   const [text, setText] = useState(value === null ? "" : String(value))
-  const invalid = parseInBounds(text, bounds) === null
+  const error = resolveError(parseInBounds(text, bounds), bounds, minFloor)
+  const invalid = error !== undefined
   const report = useRef(onValidity)
+  const commit = useRef(onChange)
+  const blocked = useRef<number | null>(null)
+  const floorValue = minFloor?.value
 
   useEffect(() => {
     report.current = onValidity
+    commit.current = onChange
   })
   useEffect(() => {
     report.current?.(!invalid)
   }, [invalid])
+  useEffect(() => {
+    if (blocked.current !== null && (floorValue === undefined || blocked.current >= floorValue)) {
+      const pending = blocked.current
+      blocked.current = null
+      commit.current(pending)
+    }
+  }, [floorValue])
   useEffect(() => () => report.current?.(true), [])
 
   return (
@@ -54,11 +77,13 @@ export function NumberSettingControl({ id, label, value, bounds, disabled, suffi
         step={bounds.step}
         value={text}
         disabled={disabled}
-        error={invalid ? rangeMessage(bounds) : undefined}
+        error={error}
         onChange={(text) => {
           setText(text)
           const next = parseInBounds(text, bounds)
-          if (next !== null) onChange(next)
+          const belowFloor = next !== null && floorValue !== undefined && next < floorValue
+          blocked.current = belowFloor ? next : null
+          if (next !== null && !belowFloor) onChange(next)
         }}
       />
       {suffix !== undefined && (

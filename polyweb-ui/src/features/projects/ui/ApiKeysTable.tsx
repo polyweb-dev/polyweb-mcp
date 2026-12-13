@@ -32,7 +32,7 @@ export interface ApiKeysTableProps {
 /** Key metadata table of one project, newest first. It never shows a raw key. */
 export function ApiKeysTable({ keys, controller, archived }: ApiKeysTableProps) {
   return (
-    <div className="fs-panel overflow-x-auto">
+    <div className="fs-panel relative min-w-0 overflow-x-auto">
       <table aria-label="API keys" className="fs-table [&_td]:px-3 [&_th]:px-3">
         <thead>
           <tr>

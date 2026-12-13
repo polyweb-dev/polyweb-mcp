@@ -64,10 +64,10 @@ Feature: Project settings
     And project Alpha settings change elsewhere
     And I set the settings field "trace.retention_days" labelled "Days" to "60"
     And I save the settings
-    Then I see "Settings changed since you opened them."
+    Then I see "Settings changed since you opened them"
     When I reload the settings
     Then the settings were read again
-    And I do not see "Settings changed since you opened them."
+    And I do not see "Settings changed since you opened them"
 
   Scenario: The system can limit traces to metadata
     Given the system limits traces to metadata

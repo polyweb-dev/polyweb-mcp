@@ -9,7 +9,7 @@ import type { SettingsDraft } from "./settingsDraft"
 import { useFieldValidity } from "./useFieldValidity"
 
 export const SETTINGS_SAVED = "Settings saved"
-export const SETTINGS_CONFLICT = "Settings changed since you opened them."
+export const SETTINGS_CONFLICT = "Settings changed since you opened them"
 export const SETTINGS_SAVE_FAILED = "The settings could not be saved."
 export const SETTINGS_FORBIDDEN = "You do not have permission to change these settings."
 export const SETTINGS_INVALID = "Fix the highlighted fields before saving"
@@ -104,6 +104,7 @@ export function useProjectSettingsController(options: {
     setNotice(null)
     try {
       setSaved({ scopeKey, data: await updateProjectSettings(projectId, changes, current.projectRevision) })
+      setConflict(false)
       restart()
       setNotice(SETTINGS_SAVED)
     } catch (error) {
@@ -119,7 +120,9 @@ export function useProjectSettingsController(options: {
     restart()
     setConflict(false)
     setNotice(null)
-    void reloadResource()
+    void reloadResource().then((fresh) => {
+      if (fresh !== undefined) setGeneration((value) => value + 1)
+    })
   }, [reloadResource, restart])
 
   const replace = useCallback(
