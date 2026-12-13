@@ -719,6 +719,13 @@ class _CapacityCharger:
                 self._timing.end_send()
                 await self._uncertain(send, error=error)
                 await self._resolve(send, "uncertain")
+            elif send.outcome == "success" and response is None and _vendor_rejected(error):
+                # The HTTP exchange completed, but the vendor refused the call with a 4xx
+                # (e.g. Parallel's 402 insufficient balance). A refused call is not billed,
+                # so it settles as a failure (with any charge the error reports) instead of
+                # a possible charge.
+                await self._failure(send, error)
+                await self._resolve(send, "failed")
             elif send.outcome == "success":
                 await self._success(send, response)
                 await self._resolve(send, "completed")
@@ -810,6 +817,15 @@ async def _settle_reservation(
         return
     if settle is not None:
         await settle(outcome)
+
+
+def _vendor_rejected(error: BaseException | None) -> bool:
+    """Return whether the vendor answered one call with a 4xx refusal (a definite failure)."""
+
+    if not isinstance(error, ProviderOperationError):
+        return False
+    status = error.error.status_code
+    return status is not None and 400 <= status < 500
 
 
 async def _finalize_native_failure(
