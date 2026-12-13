@@ -40,6 +40,11 @@ export function draftKey(provider: string, label: string, authMode: string): Vau
     created_at: "", capacity: null, overcommit: true, contention_mode: "equal", pool_count: 0 }
 }
 
+/** Create the balance-only OAuth key for an API key that has none yet. */
+export function createBalanceKeyFor(key: VaultKey): Promise<VaultKey | undefined> {
+  return createBalanceKey(key.provider_type, key.label)
+}
+
 /** Create the balance-only OAuth key next to an API key; ``undefined`` when it cannot be saved. */
 export async function createBalanceKey(provider: string, label: string): Promise<VaultKey | undefined> {
   try {
