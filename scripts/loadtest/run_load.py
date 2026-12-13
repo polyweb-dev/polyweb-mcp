@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import subprocess
 import sys
 import time
@@ -139,7 +140,7 @@ def _summarize(
         provider_stats=_stats(provs),
         added_stats=_stats(added),
         server_added_stats=_stats(srv_added),
-        rps=round(len(ok_samples) / elapsed, 1),
+        rps=round(len(ok_samples) / max(elapsed, 1e-6), 1),
         sample_errors=errors,
         samples=tuple(samples),
         cache_hits=cache_hits,
@@ -253,16 +254,13 @@ async def _direct_mock_call(
 
 
 def _num(value: object) -> float:
-    if isinstance(value, bool):
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         return 0.0
-    if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, str):
-        try:
-            return float(value)
-        except ValueError:
-            return 0.0
-    return 0.0
+    try:
+        num = float(value)
+    except ValueError:
+        return 0.0
+    return num if math.isfinite(num) else 0.0
 
 
 def _extract_cache_stats(body: Mapping[str, object]) -> tuple[bool, str | None, float, float]:
@@ -371,11 +369,14 @@ async def _run_mcp_wave(
             await session.call_tool(
                 "search",
                 {
-                    "request": {
-                        "project_id": project_id,
-                        "query": f"mcp warmup {slot} {uuid4().hex[:8]}",
-                        "routing": {"mode": "require", "providers": [providers[0]]},
-                    }
+                    "request": build_operation_payload(
+                        {
+                            "project_id": project_id,
+                            "query": f"mcp warmup {slot} {uuid4().hex[:8]}",
+                            "routing": {"mode": "require", "providers": [providers[0]]},
+                        },
+                        cache_mode=cache_mode,
+                    )
                 },
             )
 
@@ -605,6 +606,18 @@ def _capture_docker_stats(stack_script: Path) -> str:
     return "\n\n".join(out)
 
 
+def _cache_summary(results: Sequence[ScenarioResult]) -> dict[str, int | float]:
+    waves = [r for r in results if not r.name.startswith("direct-mock")]
+    ok_total = sum(r.ok_count for r in waves)
+    hits = sum(r.cache_hits for r in waves)
+    return {
+        "ok_total": ok_total,
+        "cache_hits": hits,
+        "cache_hit_rate": round(hits / ok_total, 4) if ok_total else 0.0,
+        "savings_usd": round(sum(r.savings_usd for r in waves), 6),
+    }
+
+
 def _format_markdown(
     results: Sequence[ScenarioResult],
     *,
@@ -633,15 +646,12 @@ def _format_markdown(
             f"{r.server_added_stats['p95']:.2f} | {r.cache_hit_rate * 100.0:.1f}% | "
             f"${r.savings_usd:.4f} | {statuses} |"
         )
-    poly_waves = [r for r in results if not r.name.startswith("direct-mock")]
-    ok_total = sum(r.ok_count for r in poly_waves)
-    hits_total = sum(r.cache_hits for r in poly_waves)
-    saved_total = sum(r.savings_usd for r in poly_waves)
-    pct = (hits_total / ok_total * 100.0) if ok_total else 0.0
+    summary = _cache_summary(results)
     lines += [
         "",
         f"## Cache summary (mode=`{cache_mode}`)",
-        f"- Cache hits: **{hits_total}/{ok_total}** ({pct:.1f}%) | Savings: **${saved_total:.4f}**",
+        f"- Cache hits: **{summary['cache_hits']}/{summary['ok_total']}**"
+        f" ({summary['cache_hit_rate'] * 100.0:.1f}%) | Savings: **${summary['savings_usd']:.4f}**",
     ]
     if any(r.sample_errors for r in results):
         lines += ["", "## Sample errors"]
@@ -1042,7 +1052,9 @@ async def run_suite(
     return results
 
 
-async def _mock_search_log_ids(mock: httpx.AsyncClient) -> list[int]:
+async def _mock_search_log_ids(
+    mock: httpx.AsyncClient, *, match_key: str | None = None
+) -> list[int]:
     resp = await mock.get("/_mock/log", params={"limit": 1000})
     resp.raise_for_status()
     data = resp.json()
@@ -1052,7 +1064,9 @@ async def _mock_search_log_ids(mock: httpx.AsyncClient) -> list[int]:
     return [
         int(_num(item.get("id")))
         for item in entries
-        if isinstance(item, dict) and item.get("path") == "/search"
+        if isinstance(item, dict)
+        and item.get("path") == "/search"
+        and (match_key is None or item.get("match_key") == match_key)
     ]
 
 
@@ -1062,6 +1076,7 @@ async def _run_singleflight_wave(
     *,
     alpha_keys: Sequence[dict[str, str]],
     payload: Mapping[str, object],
+    match_key: str | None = None,
 ) -> ScenarioResult:
     await _set_mock_latency(mock, 80.0)
     sf_before = max(await _mock_search_log_ids(mock), default=0)
@@ -1077,10 +1092,42 @@ async def _run_singleflight_wave(
         )
     finally:
         await _set_mock_latency(mock, 0.0)
-    sf_up = sum(i > sf_before for i in await _mock_search_log_ids(mock))
+    sf_up = sum(i > sf_before for i in await _mock_search_log_ids(mock, match_key=match_key))
     if sf_up != 1:
         raise RuntimeError(f"Singleflight expected 1 upstream mock call, observed {sf_up}")
     return res
+
+
+async def _run_cache_waves(
+    api: httpx.AsyncClient,
+    alpha_keys: Sequence[dict[str, str]],
+    seeds: Sequence[tuple[str, str, dict[str, object]]],
+    concurrencies: Sequence[int],
+    requests_per_wave: int,
+    cache_mode: str,
+) -> list[ScenarioResult]:
+    filtered = [c for c in concurrencies if c <= 100] or [1, 25, 50]
+    concs = filtered if 1 in filtered else [1, *filtered]
+    out: list[ScenarioResult] = []
+    for conc in concs:
+        total = 40 if conc == 1 else max(requests_per_wave, conc * 2)
+        for title, path, body in seeds:
+            out.append(
+                await run_wave(
+                    f"cache {title} ({cache_mode}) c={conc}",
+                    total=total,
+                    concurrency=conc,
+                    make_call=lambda i, _p=path, _b=body: _rest_call(
+                        api,
+                        path=_p,
+                        headers=alpha_keys[i % len(alpha_keys)],
+                        payload=_b,
+                        cache_mode=cache_mode,
+                        require_cached=cache_mode != "live",
+                    ),
+                )
+            )
+    return out
 
 
 async def run_cache_suite(
@@ -1094,12 +1141,11 @@ async def run_cache_suite(
 
     alpha_pid = str(manifest["alpha_project_id"])
     raw_keys = manifest["alpha_api_keys"]
-    if not isinstance(raw_keys, Sequence) or isinstance(raw_keys, str):
-        raise ValueError("manifest.alpha_api_keys must be a sequence of API keys")
+    if not isinstance(raw_keys, Sequence) or isinstance(raw_keys, str) or not raw_keys:
+        raise ValueError("manifest.alpha_api_keys must be a non-empty sequence of API keys")
     alpha_keys = [{"Authorization": f"Bearer {k}"} for k in raw_keys]
     limits = httpx.Limits(max_connections=300, max_keepalive_connections=150)
     routing: dict[str, object] = {"mode": "require", "providers": ["tavily"]}
-    results: list[ScenarioResult] = []
     async with (
         httpx.AsyncClient(base_url=str(manifest["mock_url"]), limits=limits, timeout=30.0) as mock,
         httpx.AsyncClient(base_url=str(manifest["api_url"]), limits=limits, timeout=30.0) as api,
@@ -1110,55 +1156,30 @@ async def run_cache_suite(
         def _body(**extra: object) -> dict[str, object]:
             return {"project_id": alpha_pid, "routing": routing, **extra}
 
-        probe = build_operation_payload(
-            _body(query=f"cache probe {uuid4().hex[:10]}"), cache_mode="live"
-        )
+        probe_query = f"cache probe {uuid4().hex[:10]}"
+        probe = build_operation_payload(_body(query=probe_query), cache_mode="live")
         (await api.post("/search", headers=alpha_keys[0], json=probe)).raise_for_status()
-        if not any(i > before_id for i in await _mock_search_log_ids(mock)):
+        if not any(i > before_id for i in await _mock_search_log_ids(mock, match_key=probe_query)):
             raise RuntimeError("Probe search did not hit provider-mock /_mock/log; aborting.")
 
+        fetch_url = f"https://docs.example.com/cache-{uuid4().hex[:8]}"
         seeds = (
             ("L1 exact search", "/search", _body(query=f"rrf benchmark {uuid4().hex[:8]}")),
-            (
-                "L3 URL fetch",
-                "/fetch",
-                _body(url=f"https://docs.example.com/cache-{uuid4().hex[:8]}"),
-            ),
+            ("L3 URL fetch", "/fetch", _body(url=fetch_url)),
         )
         for _, path, body in seeds:
             wire = build_operation_payload(body, cache_mode="auto")
             (await api.post(path, headers=alpha_keys[0], json=wire)).raise_for_status()
 
-        concs = [c for c in concurrencies if c <= 100] or [1, 25, 50]
-        concs = concs if 1 in concs else [1, *concs]
-        for conc in concs:
-            total = 40 if conc == 1 else max(requests_per_wave, conc * 2)
-            for title, path, body in seeds:
-                results.append(
-                    await run_wave(
-                        f"cache {title} ({cache_mode}) c={conc}",
-                        total=total,
-                        concurrency=conc,
-                        make_call=lambda i, _p=path, _b=body: _rest_call(
-                            api,
-                            path=_p,
-                            headers=alpha_keys[i % len(alpha_keys)],
-                            payload=_b,
-                            cache_mode=cache_mode,
-                            require_cached=cache_mode != "live",
-                        ),
-                    )
-                )
-
+        results = await _run_cache_waves(
+            api, alpha_keys, seeds, concurrencies, requests_per_wave, cache_mode
+        )
         if cache_mode == "auto":
-            results.append(
-                await _run_singleflight_wave(
-                    mock,
-                    api,
-                    alpha_keys=alpha_keys,
-                    payload=_body(query=f"singleflight burst {uuid4().hex[:10]}"),
-                )
+            sf_query = f"singleflight burst {uuid4().hex[:10]}"
+            sf_wave = await _run_singleflight_wave(
+                mock, api, alpha_keys=alpha_keys, payload=_body(query=sf_query), match_key=sf_query
             )
+            results.append(sf_wave)
     return results
 
 
@@ -1281,6 +1302,8 @@ def main() -> int:
         json.dumps(
             {
                 "label": args.label,
+                "cache_mode": args.cache_mode,
+                "cache_summary": _cache_summary(results),
                 "table_counts": table_counts,
                 "results": [_serializable_result(r) for r in results],
             },

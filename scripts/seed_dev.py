@@ -21,7 +21,7 @@ import io
 import os
 import sqlite3
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -31,7 +31,6 @@ from dotenv import dotenv_values
 from pydantic import SecretStr
 
 from polyweb.configuration.config import Settings, get_settings
-from polyweb.configuration.database import resolve_cache_database_path
 from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore, load_secret_codec
 from polyweb.infrastructure.secrets import (
     KEYLESS_PROVIDER_TYPES,
@@ -292,22 +291,37 @@ async def _seed_pool(
         await session.commit()
 
 
-def _has_seeded_cache_events(cache_db: Path) -> bool:
-    if not cache_db.is_file():
+def _sibling_cache_database(database: Path) -> Path:
+    cache_db = database.absolute().with_name(f"{database.stem}-cache.db")
+    if cache_db.is_symlink():
+        raise ValueError(f"Cache database path must not be a symlink: {cache_db}")
+    return cache_db
+
+
+def _has_seeded_cache_events(database: Path, cache_db: Path) -> bool:
+    if not database.is_file() or not cache_db.is_file():
         return False
     try:
+        with closing(sqlite3.connect(database)) as primary:
+            proj = primary.execute("SELECT id FROM projects WHERE slug = 'alpha'").fetchone()
+        if not proj or not proj[0]:
+            return False
         with closing(sqlite3.connect(cache_db)) as conn:
-            row = conn.execute("SELECT COUNT(*) FROM cache_events").fetchone()
-            return bool(row and int(row[0]) > 0)
+            row = conn.execute(
+                "SELECT 1 FROM cache_events WHERE project_id = ? LIMIT 1", (str(proj[0]),)
+            ).fetchone()
+            return row is not None
     except sqlite3.Error:
         return False
 
 
 @contextmanager
-def _mock_warmup_env(mock_origin: str) -> Iterator[None]:
+def _mock_warmup_env(mock_origin: str, cache_db: Path) -> Generator[None]:
     updates = {
         "POLYWEB_ENVIRONMENT": "development",
         "POLYWEB_PROVIDER_MOCK_URL": mock_origin.rstrip("/"),
+        "POLYWEB_CACHE_DB": str(cache_db),
+        "POLYWEB_CACHE_ENABLED": "true",
     }
     previous = {key: os.environ.get(key) for key in updates}
     os.environ.update(updates)
@@ -332,8 +346,9 @@ async def _run_warmup_requests(
     )
     login.raise_for_status()
     headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
-    projects = (await client.get("/api/v1/projects", headers=headers)).json()
-    alpha_id = next(p["id"] for p in projects if p["slug"] == "alpha")
+    projects_resp = await client.get("/api/v1/projects", headers=headers)
+    projects_resp.raise_for_status()
+    alpha_id = next(p["id"] for p in projects_resp.json() if p["slug"] == "alpha")
     routing: dict[str, object] = {"mode": "require", "providers": [provider]}
     s_base: dict[str, object] = {
         "project_id": alpha_id,
@@ -379,33 +394,30 @@ async def seed_cache_warmup(
 
     if settings.environment != "development":
         raise ValueError("Cache warmup requires POLYWEB_ENVIRONMENT=development.")
-    if database.name != MOCK_DEV_DATABASE:
+    if database.name != MOCK_DEV_DATABASE or database.is_symlink():
         raise ValueError(f"Cache warmup is only allowed on {MOCK_DEV_DATABASE}.")
     url = httpx.URL(mock_origin)
     if url.scheme not in {"http", "https"} or not url.host:
         raise ValueError("Cache warmup needs an http(s) provider-mock origin.")
     db_abs = database.absolute()
-    if _has_seeded_cache_events(resolve_cache_database_path(db_abs)):
+    cache_db = _sibling_cache_database(db_abs)
+    if _has_seeded_cache_events(db_abs, cache_db):
         return {"skipped": 1, "hits": 0, "misses": 0, "bypasses": 0}
 
     from polyweb.routers.api import create_app
 
-    with _mock_warmup_env(mock_origin):
+    with _mock_warmup_env(mock_origin, cache_db):
         async with await SQLiteRepository.open(db_abs) as repository:
             store = EncryptedDbSecretStore(repository, load_secret_codec(settings))
             auth = AuthService(settings, repository=repository)
             app = create_app(
-                repository=repository,
-                database=db_abs,
-                secret_store=store,
-                auth_service=auth,
+                repository=repository, database=db_abs, secret_store=store, auth_service=auth
             )
+            transport = httpx.ASGITransport(app=app)
             async with (
                 app.router.lifespan_context(app),
                 httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=app),
-                    base_url="http://polyweb.local",
-                    timeout=15.0,
+                    transport=transport, base_url="http://polyweb.local", timeout=15.0
                 ) as client,
             ):
                 return await _run_warmup_requests(client, password, provider)
@@ -422,14 +434,15 @@ def _maybe_warmup_cache(
         return None
     for candidate in (ProviderName.TAVILY, ProviderName.EXA, ProviderName.FIRECRAWL):
         if candidate in keys:
-            coro = seed_cache_warmup(
-                database,
-                settings,
-                password,
-                mock_origin=args.keys_from_mock,
-                provider=candidate.value,
+            return asyncio.run(
+                seed_cache_warmup(
+                    database,
+                    settings,
+                    password,
+                    mock_origin=args.keys_from_mock,
+                    provider=candidate.value,
+                )
             )
-            return asyncio.run(coro)
     return None
 
 
@@ -448,6 +461,7 @@ async def seed_database(
 
     if settings.environment != "development":
         raise ValueError("The dev seed requires POLYWEB_ENVIRONMENT=development.")
+    cache_db = _sibling_cache_database(database)
     database = reserve_database(database, MOCK_DEV_DATABASE if mock else DEV_DATABASE)
     # Do not use resolve_database_path: POLYWEB_DB may still point at the normal DB.
     async with await SQLiteRepository.open(database) as repository:
@@ -458,7 +472,7 @@ async def seed_database(
         await seed_providers(repository, settings, users, projects, keys)
         if mock:
             await seed_keyless_providers(repository, settings, users, projects)
-        ensure_cache_database(resolve_cache_database_path(database))
+        ensure_cache_database(cache_db)
         return [project for project, _ in projects]
 
 
