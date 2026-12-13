@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import io
 import json
+import tempfile
 import unittest
 import zipfile
+from pathlib import Path
 
+import clickhouse_client
 import parsers
 import pricing
+import ship_telemetry
 
 
 class PricingTests(unittest.TestCase):
@@ -235,6 +239,42 @@ class GiteaZipParserTests(unittest.TestCase):
         self.assertEqual(by_scope["backend-crap"]["crap_above_threshold"], 2)
         self.assertAlmostEqual(by_scope["routing-latency-offline"]["latency_p50_ms"], 20.0)
         self.assertEqual(len(parsed["test_highlights"]), 2)
+
+
+class ShipTelemetryTests(unittest.TestCase):
+    def test_drain_retains_spool_on_clickhouse_outage_and_flushes_on_recovery(self) -> None:
+        class FlakyClickHouse:
+            def __init__(self) -> None:
+                self.fail = True
+                self.inserted: list[tuple[str, list[dict]]] = []
+
+            def insert_json_rows(self, table: str, rows: list[dict], batch_size: int = 2000) -> int:
+                if self.fail:
+                    raise clickhouse_client.ClickHouseError("connection refused")
+                self.inserted.append((table, list(rows)))
+                return len(rows)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            spool = Path(tmp) / ".telemetry_spool.jsonl"
+            spool.write_text(
+                json.dumps({"kind": "provisioner_event", "payload": {"event_type": "spawn_ok", "vm_name": "vm-1", "profile": "small", "vcpus": 4}})
+                + "\n"
+                + json.dumps({"kind": "fleet_snapshot", "payload": {"active_workers": 1, "used_vcpus": 4, "max_vcpus": 64}})
+                + "\n",
+                encoding="utf-8",
+            )
+            ch = FlakyClickHouse()
+            # Outage: rotates spool and keeps drain file intact without crashing
+            ev, sn = ship_telemetry.drain_once(spool, ch)  # type: ignore[arg-type]
+            self.assertEqual((ev, sn), (0, 0))
+            self.assertEqual(len(list(Path(tmp).glob(".telemetry_spool.draining.*.jsonl"))), 1)
+
+            # Recovery: flushes both tables and deletes drain file
+            ch.fail = False
+            ev, sn = ship_telemetry.drain_once(spool, ch)  # type: ignore[arg-type]
+            self.assertEqual((ev, sn), (1, 1))
+            self.assertEqual(len(list(Path(tmp).glob(".telemetry_spool.draining.*.jsonl"))), 0)
+            self.assertEqual([t for t, _ in ch.inserted], ["ci_intel.provisioner_events", "ci_intel.fleet_snapshots"])
 
 
 if __name__ == "__main__":

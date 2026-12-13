@@ -458,5 +458,56 @@ class DestroyTests(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
 
 
+class ProvisionTelemetryTests(unittest.TestCase):
+    def test_create_emits_profile_label_and_structured_result_json(self):
+        import io
+        from contextlib import redirect_stdout
+
+        error = subprocess.CalledProcessError(1, "gcloud", stderr="ZONE_RESOURCE_POOL_EXHAUSTED")
+        success = subprocess.CompletedProcess([], 0, stdout="NAME  ZONE\ntest-vm  us-west4-a\n")
+        buf = io.StringIO()
+        with (
+            patch.object(worker, "get_config", return_value={"WOODPECKER_AGENT_SECRET": "sec"}),
+            patch.object(worker, "generate_headscale_key", return_value="hs-key"),
+            patch.object(
+                worker,
+                "worker_candidates",
+                return_value=[
+                    ("n2-highcpu-8", "northamerica-northeast2-a"),
+                    ("e2-highcpu-8", "us-west4-a"),
+                ],
+            ),
+            patch.object(worker, "run_gcloud", side_effect=[error, success]) as run,
+            redirect_stdout(buf),
+        ):
+            rc = worker.cmd_create(
+                argparse.Namespace(
+                    profile="medium",
+                    name="gcp-spot-medium-1",
+                    project=None,
+                    zone=None,
+                    machine_type=None,
+                    labels=None,
+                    lifetime=None,
+                )
+            )
+        self.assertEqual(rc, 0)
+        self.assertIn(
+            "--labels=role=ci-worker,managed-by=woodpecker,profile=medium",
+            run.call_args.args[0],
+        )
+        marker = next(
+            line for line in buf.getvalue().splitlines() if line.startswith("CI_WORKER_RESULT_JSON=")
+        )
+        payload = json.loads(marker.split("=", 1)[1])
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["machine_type"], "e2-highcpu-8")
+        self.assertEqual(payload["zone"], "us-west4-a")
+        self.assertEqual(payload["region"], "us-west4")
+        self.assertEqual(len(payload["attempts"]), 2)
+        self.assertEqual(payload["attempts"][0]["reason"], "stockout")
+        self.assertTrue(payload["attempts"][1]["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

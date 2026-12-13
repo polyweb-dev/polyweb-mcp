@@ -28,7 +28,35 @@ import workers_config
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 STATE_FILE = SCRIPT_DIR / ".autoscaler_state.json"
+TELEMETRY_SPOOL = SCRIPT_DIR / ".telemetry_spool.jsonl"
+TELEMETRY_SPOOL_MAX_BYTES = 10 * 1024 * 1024
 WORKER_SCRIPT = SCRIPT_DIR / "worker.py"
+_LAST_SPAWN_META: dict[str, dict[str, Any]] = {}
+
+
+def emit_telemetry(kind: str, payload: dict[str, Any]) -> None:
+    """Append one JSONL telemetry record to the local spool. Strictly fail-open."""
+    try:
+        if TELEMETRY_SPOOL.is_file() and TELEMETRY_SPOOL.stat().st_size >= TELEMETRY_SPOOL_MAX_BYTES:
+            return
+        record = {"kind": kind, "payload": {"ts": time.time(), **payload}}
+        line = json.dumps(record, separators=(",", ":")) + "\n"
+        with open(TELEMETRY_SPOOL, "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception:
+        pass
+
+
+def _parse_worker_result(output: str) -> dict[str, Any] | None:
+    prefix = "CI_WORKER_RESULT_JSON="
+    for line in reversed((output or "").splitlines()):
+        if line.startswith(prefix):
+            try:
+                data = json.loads(line[len(prefix) :])
+                return data if isinstance(data, dict) else None
+            except ValueError:
+                return None
+    return None
 
 logging.basicConfig(
     level=logging.INFO,
@@ -288,6 +316,18 @@ def reap_overdue_pipelines(
             )
         if cancel_pipeline(server_url, token, repo["id"], number):
             cancelled.append((repo["id"], number))
+            for workflow in overdue:
+                emit_telemetry(
+                    "provisioner_event",
+                    {
+                        "event_type": "pipeline_reaped",
+                        "pipeline_number": number,
+                        "workflow_name": str(workflow.get("name") or ""),
+                        "reason": "lifetime_exceeded",
+                        "duration_s": round(max(0.0, now - workflow["started"]), 3),
+                        "detail": f"agent {workflow.get('agent_id')}",
+                    },
+                )
     return cancelled
 
 
@@ -346,6 +386,21 @@ def prune_lost_workers(state: dict[str, Any], instances: dict[str, str], now: fl
         # Deletes a VM left TERMINATED and the Headscale node; an absent VM is fine.
         # A stopped VM holds no vCPU quota, so the worker is untracked either way.
         destroy_worker(name)
+        emit_telemetry(
+            "provisioner_event",
+            {
+                "event_type": "worker_lost",
+                "vm_name": name,
+                "profile": str(worker.get("profile") or ""),
+                "machine_type": str(worker.get("machine_type") or ""),
+                "vcpus": worker_cpus(str(worker.get("profile") or "")),
+                "region": str(worker.get("region") or ""),
+                "zone": str(worker.get("zone") or ""),
+                "reason": "preempted_or_lost",
+                "duration_s": round(max(0.0, now - worker.get("created_at", now)), 3),
+                "detail": f"gcp_status={status or 'absent'}",
+            },
+        )
         del workers[name]
         lost.append(name)
     if lost:
@@ -413,6 +468,18 @@ def cancel_orphaned_pipelines(
             )
         if cancel_pipeline(server_url, token, repo["id"], number):
             cancelled.append((repo["id"], number))
+            for workflow, reason in reasons:
+                emit_telemetry(
+                    "provisioner_event",
+                    {
+                        "event_type": "workflow_orphaned",
+                        "pipeline_number": number,
+                        "workflow_name": str(workflow.get("name") or ""),
+                        "reason": "agent_gone_or_silent",
+                        "duration_s": round(max(0.0, now - (workflow.get("started") or now)), 3),
+                        "detail": reason,
+                    },
+                )
     return cancelled
 
 
@@ -438,9 +505,49 @@ def spawn_worker(profile: str, instance_name: str) -> bool:
         "--name",
         instance_name,
     ]
+    started = time.monotonic()
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
         logger.info("Worker '%s' provisioned successfully.\n%s", instance_name, proc.stdout)
+        meta = _parse_worker_result(proc.stdout) or {}
+        attempts = meta.get("attempts") if isinstance(meta.get("attempts"), list) else []
+        failed_attempts = [a for a in attempts if isinstance(a, dict) and not a.get("ok")]
+        for att in failed_attempts:
+            emit_telemetry(
+                "provisioner_event",
+                {
+                    "event_type": "spawn_fallback",
+                    "vm_name": instance_name,
+                    "profile": profile,
+                    "machine_type": str(att.get("machine_type") or ""),
+                    "vcpus": worker_cpus(profile),
+                    "region": str(att.get("region") or ""),
+                    "zone": str(att.get("zone") or ""),
+                    "reason": str(att.get("reason") or "fallback"),
+                    "duration_s": float(att.get("elapsed_s") or 0.0),
+                    "detail": str(att.get("detail") or ""),
+                },
+            )
+        _LAST_SPAWN_META[instance_name] = {
+            "machine_type": str(meta.get("machine_type") or ""),
+            "region": str(meta.get("region") or ""),
+            "zone": str(meta.get("zone") or ""),
+        }
+        emit_telemetry(
+            "provisioner_event",
+            {
+                "event_type": "spawn_ok",
+                "vm_name": instance_name,
+                "profile": profile,
+                "machine_type": str(meta.get("machine_type") or ""),
+                "vcpus": int(meta.get("vcpus") or worker_cpus(profile)),
+                "region": str(meta.get("region") or ""),
+                "zone": str(meta.get("zone") or ""),
+                "reason": "ok",
+                "duration_s": float(meta.get("provision_s") or round(time.monotonic() - started, 3)),
+                "fallback_attempts": len(failed_attempts),
+            },
+        )
         return True
     except subprocess.CalledProcessError as e:
         logger.error(
@@ -448,6 +555,25 @@ def spawn_worker(profile: str, instance_name: str) -> bool:
             instance_name,
             e.stdout,
             e.stderr,
+        )
+        meta = _parse_worker_result(e.stderr or "") or {}
+        attempts = meta.get("attempts") if isinstance(meta.get("attempts"), list) else []
+        last = attempts[-1] if attempts and isinstance(attempts[-1], dict) else {}
+        emit_telemetry(
+            "provisioner_event",
+            {
+                "event_type": "spawn_failed",
+                "vm_name": instance_name,
+                "profile": profile,
+                "machine_type": str(last.get("machine_type") or ""),
+                "vcpus": worker_cpus(profile),
+                "region": str(last.get("region") or ""),
+                "zone": str(last.get("zone") or ""),
+                "reason": str(last.get("reason") or "error"),
+                "duration_s": float(meta.get("provision_s") or round(time.monotonic() - started, 3)),
+                "fallback_attempts": len(attempts),
+                "detail": str(last.get("detail") or " ".join((e.stderr or "").split())[:300]),
+            },
         )
         return False
 
@@ -551,7 +677,13 @@ Drain = Callable[[str], bool]
 
 
 def retire_worker(
-    name: str, workers: dict[str, Any], state: dict[str, Any], drain: Drain | None = None
+    name: str,
+    workers: dict[str, Any],
+    state: dict[str, Any],
+    drain: Drain | None = None,
+    *,
+    reason: str = "retired",
+    now: float | None = None,
 ) -> bool:
     """Delete a worker. With ``drain``, first stop new work reaching it; a worker
     that took a workflow meanwhile is kept (and marked draining) until idle."""
@@ -561,6 +693,22 @@ def retire_worker(
         return False
     if not destroy_worker(name):
         return False
+    worker = workers[name]
+    ts = time.time() if now is None else now
+    emit_telemetry(
+        "provisioner_event",
+        {
+            "event_type": "worker_retired",
+            "vm_name": name,
+            "profile": str(worker.get("profile") or ""),
+            "machine_type": str(worker.get("machine_type") or ""),
+            "vcpus": worker_cpus(str(worker.get("profile") or "")),
+            "region": str(worker.get("region") or ""),
+            "zone": str(worker.get("zone") or ""),
+            "reason": reason,
+            "duration_s": round(max(0.0, ts - worker.get("created_at", ts)), 3),
+        },
+    )
     del workers[name]
     save_state(state)
     return True
@@ -596,7 +744,9 @@ def make_room(
     for name in list(workers):
         if fits():
             return True
-        if name not in reserved and not retire_worker(name, workers, state, drain):
+        if name not in reserved and not retire_worker(
+            name, workers, state, drain, reason="make_room_reclaim"
+        ):
             return False
     return fits()
 
@@ -619,6 +769,19 @@ def seal_single_use_workers(
         worker = workers[name]
         if worker["profile"] in SINGLE_USE_PROFILES and seal(name) and not worker.get("sealed"):
             worker.update(sealed=True, draining=True)
+            emit_telemetry(
+                "provisioner_event",
+                {
+                    "event_type": "worker_sealed",
+                    "vm_name": name,
+                    "profile": str(worker.get("profile") or ""),
+                    "machine_type": str(worker.get("machine_type") or ""),
+                    "vcpus": worker_cpus(str(worker.get("profile") or "")),
+                    "region": str(worker.get("region") or ""),
+                    "zone": str(worker.get("zone") or ""),
+                    "reason": "single_use",
+                },
+            )
             save_state(state)
 
 
@@ -655,10 +818,27 @@ def manage_queue(
                 age // 60,
                 lifetime // 60,
             )
-            retire_worker(name, workers, state)
+            retire_worker(name, workers, state, reason="lifetime_exceeded", now=now)
             busy.discard(name)
     for name in busy:
-        workers[name].update(last_busy=now, seen_running=True)
+        worker = workers[name]
+        if not worker.get("seen_running"):
+            worker["first_busy_at"] = now
+            emit_telemetry(
+                "provisioner_event",
+                {
+                    "event_type": "worker_busy",
+                    "vm_name": name,
+                    "profile": str(worker.get("profile") or ""),
+                    "machine_type": str(worker.get("machine_type") or ""),
+                    "vcpus": worker_cpus(str(worker.get("profile") or "")),
+                    "region": str(worker.get("region") or ""),
+                    "zone": str(worker.get("zone") or ""),
+                    "reason": "first_job",
+                    "duration_s": round(max(0.0, now - worker.get("created_at", now)), 3),
+                },
+            )
+        worker.update(last_busy=now, seen_running=True)
     seal_single_use_workers(workers, busy, state, seal)
     for name, worker in list(workers.items()):
         if name in busy:
@@ -670,7 +850,14 @@ def manage_queue(
         idle = now - worker.get("last_busy", now) >= idle_timeout
         # A sealed single-use worker has run its workflow: delete it now.
         if expired or idle or worker.get("sealed"):
-            retire_worker(name, workers, state, drain)
+            reason = (
+                "single_use_done"
+                if worker.get("sealed")
+                else "startup_timeout"
+                if expired
+                else "idle_timeout"
+            )
+            retire_worker(name, workers, state, drain, reason=reason, now=now)
 
     reserved = set(busy)
     failed_profiles: set[str] = set()
@@ -701,10 +888,58 @@ def manage_queue(
         if not spawn_worker(profile, name):
             failed_profiles.add(profile)
             continue
-        workers[name] = {"name": name, "profile": profile, "created_at": now, "last_busy": now}
+        meta = _LAST_SPAWN_META.pop(name, {})
+        workers[name] = {
+            "name": name,
+            "profile": profile,
+            "created_at": now,
+            "last_busy": now,
+            **{k: v for k, v in meta.items() if v},
+        }
         reserved.add(name)
         save_state(state)
     save_state(state)
+
+
+def build_fleet_snapshot(
+    qinfo: dict[str, Any],
+    state: dict[str, Any],
+    max_cpus: int,
+) -> dict[str, Any]:
+    """Summarize live worker fleet, vCPU budget utilization, and pending queue depth."""
+    workers = state.get("workers") or {}
+    busy = busy_workers(qinfo, workers)
+    draining = sum(1 for w in workers.values() if w.get("draining"))
+    used_vcpus = sum(worker_cpus(str(w.get("profile") or "")) for w in workers.values())
+    pending = qinfo.get("pending") or []
+    running = qinfo.get("running") or []
+    counts = {"small": 0, "medium": 0, "standard": 0, "heavy": 0}
+    quota_blocked = False
+    for task in pending:
+        if label_value(task.get("labels"), "provider") != "gcp":
+            continue
+        size = label_value(task.get("labels"), "size")
+        if size in counts:
+            counts[size] += 1
+        prof = task_profile(task)
+        if prof and used_vcpus + worker_cpus(prof) > max_cpus:
+            quota_blocked = True
+    return {
+        "active_workers": len(workers),
+        "busy_workers": len(busy),
+        "idle_workers": max(0, len(workers) - len(busy)),
+        "draining_workers": draining,
+        "used_vcpus": used_vcpus,
+        "max_vcpus": max_cpus,
+        "pending_total": len(pending),
+        "pending_small": counts["small"],
+        "pending_medium": counts["medium"],
+        "pending_standard": counts["standard"],
+        "pending_heavy": counts["heavy"],
+        "running_total": len(running),
+        "quota_blocked": 1 if quota_blocked else 0,
+        "paused": 1 if qinfo.get("paused") else 0,
+    }
 
 
 def load_settings(
@@ -725,6 +960,8 @@ def run_loop() -> None:
     state = load_state()
     last_reap = 0.0
     last_liveness = 0.0
+    last_snapshot_ts = 0.0
+    last_snapshot_sig: tuple[Any, ...] | None = None
     settings: workers_config.Settings | None = None
     reported_ignored: list[str] = []
 
@@ -757,17 +994,26 @@ def run_loop() -> None:
 
         qinfo = fetch_queue_info(server_url, token)
         if qinfo is not None:
+            poll_now = time.time()
             manage_queue(
                 qinfo,
                 state,
                 settings.idle_timeout_seconds,
-                time.time(),
+                poll_now,
                 max_workers=settings.max_workers,
                 max_cpus=settings.max_total_cpus,
                 startup_timeout=settings.worker_startup_timeout_seconds,
                 drain=functools.partial(drain_agent, server_url, token),
                 seal=functools.partial(seal_single_use, server_url, token),
             )
+            snap = build_fleet_snapshot(qinfo, state, settings.max_total_cpus)
+            sig = tuple(snap.values())
+            active_now = snap["active_workers"] > 0 or snap["pending_total"] > 0
+            min_gap = 15.0 if active_now else 60.0
+            if sig != last_snapshot_sig or (poll_now - last_snapshot_ts) >= min_gap:
+                emit_telemetry("fleet_snapshot", snap)
+                last_snapshot_ts = poll_now
+                last_snapshot_sig = sig
 
         if time.time() - last_reap >= REAP_INTERVAL_SECONDS:
             last_reap = time.time()
