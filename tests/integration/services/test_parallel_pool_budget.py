@@ -7,10 +7,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -271,39 +272,39 @@ async def test_ac8_removing_deleting_readding_pools_leaves_no_stale_state(tmp_pa
         await boot.repository.close()
 
 
-@pytest.mark.asyncio
-async def test_a_parallel_402_is_not_counted_against_the_pool_budget(tmp_path: Path) -> None:
-    """Parallel refusing a call for insufficient balance charges nothing, so the budget stays 0."""
-    boot = await bootstrap_fresh_alpha(tmp_path / "refused.db")
+async def _pool_spend_after_one_failed_call(
+    tmp_path: Path,
+    provider: str,
+    reply: httpx.Response,
+    request: Callable[[UUID], SearchRequest | FetchRequest],
+) -> int:
+    """Run one call that the provider answers with ``reply``; return the pool's spend."""
+    boot = await bootstrap_fresh_alpha(tmp_path / f"{provider}-failed.db")
     try:
         admin = temp_principal(boot.admin_user)
         store = EncryptedDbSecretStore(boot.repository, SecretCodec(MasterKey(b"0" * 32)))
         project = await ProjectService(boot.repository).create_project(
-            admin, ProjectCreate(name="ProjRefused", slug=f"proj-{uuid4().hex[:8]}")
+            admin, ProjectCreate(name="ProjFailed", slug=f"proj-{uuid4().hex[:8]}")
         )
         api_key = await VaultKeyService(boot.repository, store).create(
             admin,
             VaultKeyCreate(
-                provider_type="parallel",
-                label="Parallel Key",
+                provider_type=provider,
+                label="Failing Key",
                 auth_mode=CredentialAuthMode.API_KEY,
-                secret=SecretStr("empty-account-key"),
+                secret=SecretStr("failing-key"),
             ),
         )
         pool = await KeyPoolService(boot.repository).create(
             admin,
             api_key.id,
             KeyPoolCreate(
-                label="Refused Pool",
+                label="Failing Pool",
                 project_id=project.id,
                 budget=PoolBudget(limit=Decimal("10.00"), period="month"),
             ),
         )
-        client = httpx.AsyncClient(
-            transport=httpx.MockTransport(
-                lambda _: httpx.Response(402, json={"error": "insufficient_balance"})
-            )
-        )
+        client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: reply))
         limits = ProviderLimitsService(boot.repository.limits)
         await limits.initialize()
         execution = ExecutionService(
@@ -313,23 +314,62 @@ async def test_a_parallel_402_is_not_counted_against_the_pool_budget(tmp_path: P
             account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
             project_id=project.id,
             principal=HumanPrincipal(user_id=admin.id, session_id=uuid4()),
-            effective_permissions=frozenset({PermissionAction.SEARCH_EXECUTE}),
+            effective_permissions=frozenset(
+                {PermissionAction.SEARCH_EXECUTE, PermissionAction.FETCH_EXECUTE}
+            ),
             policy_revision=1,
         )
         attribution = ExecutionAttribution(
             project_id=project.id, actor_type=ActorType.HUMAN, actor_id=admin.id
         )
         try:
+            call = request(project.id)
             with pytest.raises(ProviderOperationError):
-                await execution.search(
-                    SearchRequest(project_id=project.id, query="refused"),
-                    attribution=attribution,
-                    context=context,
-                )
+                if isinstance(call, SearchRequest):
+                    await execution.search(call, attribution=attribution, context=context)
+                else:
+                    await execution.fetch(call, attribution=attribution, context=context)
             async with boot.repository.session() as session:
-                assert await pool_budget_used_micros(session, pool.id) == 0
+                return await pool_budget_used_micros(session, pool.id)
         finally:
             await execution.aclose()
             await client.aclose()
     finally:
         await boot.repository.close()
+
+
+@pytest.mark.asyncio
+async def test_a_parallel_402_is_not_counted_against_the_pool_budget(tmp_path: Path) -> None:
+    """Parallel refusing a call for insufficient balance charges nothing, so the budget stays 0."""
+    spent = await _pool_spend_after_one_failed_call(
+        tmp_path,
+        "parallel",
+        httpx.Response(402, json={"error": "insufficient_balance"}),
+        lambda project_id: SearchRequest(project_id=project_id, query="refused"),
+    )
+    assert spent == 0
+
+
+@pytest.mark.asyncio
+async def test_a_billed_firecrawl_document_with_a_target_404_keeps_its_charge(
+    tmp_path: Path,
+) -> None:
+    """Firecrawl bills a scraped page whose site answered 404, so the hold is not refunded."""
+    spent = await _pool_spend_after_one_failed_call(
+        tmp_path,
+        "firecrawl",
+        httpx.Response(
+            200,
+            json={
+                "success": True,
+                "data": {
+                    "markdown": "Not Found",
+                    "metadata": {"statusCode": 404, "error": "Not Found"},
+                },
+            },
+        ),
+        lambda project_id: FetchRequest(
+            project_id=project_id, url=AnyHttpUrl("https://example.com/missing")
+        ),
+    )
+    assert spent > 0

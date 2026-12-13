@@ -719,12 +719,12 @@ class _CapacityCharger:
                 self._timing.end_send()
                 await self._uncertain(send, error=error)
                 await self._resolve(send, "uncertain")
-            elif send.outcome == "success" and response is None and _vendor_rejected(error):
-                # The HTTP exchange completed, but the vendor refused the call with a 4xx
-                # (e.g. Parallel's 402 insufficient balance). A refused call is not billed,
-                # so it settles as a failure (with any charge the error reports) instead of
-                # a possible charge.
-                await self._failure(send, error)
+            elif send.outcome == "success" and response is None and _vendor_refused(send):
+                # The vendor's own HTTP answer was a 4xx (e.g. Parallel's 402 insufficient
+                # balance). A refused call is not billed, so it settles as a failure (with
+                # any charge the error reports) instead of a possible charge. A target-site
+                # 403/404 inside a 200 (a billed Firecrawl document) is not a refusal.
+                await self._failure(send, error, refused=True)
                 await self._resolve(send, "failed")
             elif send.outcome == "success":
                 await self._success(send, response)
@@ -782,17 +782,19 @@ class _CapacityCharger:
                 await settle_pool(response)
         await _settle_reservation(send.reservation, "completed", self._settle)
 
-    async def _failure(self, send: _DispatchSend, error: BaseException | None) -> None:
+    async def _failure(
+        self, send: _DispatchSend, error: BaseException | None, *, refused: bool = False
+    ) -> None:
         admission = getattr(send.reservation, "admission", None)
         if admission is not None and self._limits is not None:
             await _finalize_native_failure(self._limits, admission, error, request=self._request)
             settle_pool = getattr(send.reservation, "settle_pool_failure", None)
             if callable(settle_pool):
-                await settle_pool(error)
+                await settle_pool(error, refused=refused)
             return
         settle_pool = getattr(send.reservation, "settle_pool_failure", None)
         if callable(settle_pool):
-            await settle_pool(error)
+            await settle_pool(error, refused=refused)
         await _settle_reservation(send.reservation, "failed", self._settle)
 
     async def _uncertain(self, send: _DispatchSend, *, error: BaseException | None) -> None:
@@ -819,13 +821,11 @@ async def _settle_reservation(
         await settle(outcome)
 
 
-def _vendor_rejected(error: BaseException | None) -> bool:
-    """Return whether the vendor answered one call with a 4xx refusal (a definite failure)."""
+def _vendor_refused(send: _DispatchSend) -> bool:
+    """Return whether the vendor's own HTTP answer to this send was a 4xx refusal."""
 
-    if not isinstance(error, ProviderOperationError):
-        return False
-    status = error.error.status_code
-    return status is not None and 400 <= status < 500
+    status = getattr(send.response, "status_code", None)
+    return isinstance(status, int) and 400 <= status < 500
 
 
 async def _finalize_native_failure(
