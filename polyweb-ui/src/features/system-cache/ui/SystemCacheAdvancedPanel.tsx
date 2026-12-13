@@ -6,7 +6,7 @@ import { AdvancedSection } from "@/shared/ui/AdvancedSection"
 import { Button } from "@/shared/ui/button"
 import { ConfirmDialog } from "@/shared/ui/ConfirmDialog"
 import { NumericField } from "@/shared/ui/NumericField"
-import { ADVANCED_NUMERIC_KEYS, NUMERIC_SPECS } from "../model/systemCacheForm"
+import { ADVANCED_NUMERIC_KEYS, NUMERIC_SPECS, humanizeCacheText } from "../model/systemCacheForm"
 import type { SystemCacheController } from "../model/useSystemCacheController"
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`
@@ -28,7 +28,7 @@ export function SystemCacheAdvancedPanel({ ctrl }: { ctrl: SystemCacheController
     setSweeping(true); setSweepError(null)
     void cleanupSystemCache().then(
       (res) => { if (seqRef.current === seq) { setSweepNotice(formatCleanupFeedback(res)); setConfirmOpen(false) } },
-      (err: unknown) => { if (seqRef.current === seq) setSweepError(errorMessage(err, "Could not sweep expired cache entries")) },
+      (err: unknown) => { if (seqRef.current === seq) setSweepError(humanizeCacheText(errorMessage(err, "Could not sweep expired cache entries"))) },
     ).finally(() => { if (seqRef.current === seq) setSweeping(false) })
   }
   return (

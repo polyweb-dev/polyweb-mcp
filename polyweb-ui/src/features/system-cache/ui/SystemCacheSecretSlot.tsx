@@ -8,9 +8,9 @@ export function SystemCacheSecretSlot(props: {
 }) {
   const { id, label, configured, value, clear, disabled, onChange, onClearChange } = props
   return (
-    <div className="min-w-0 space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <label htmlFor={id} className="fs-label !mb-0 min-w-0">{label}</label>
+    <div className="min-w-0">
+      <div className="mb-[6px] flex min-h-5 flex-wrap items-center justify-between gap-2">
+        <label htmlFor={id} className="fs-label !mb-0 min-w-0 leading-5">{label}</label>
         {configured && <Tag tone={clear ? "warning" : "success"}>{clear ? "Will clear on save" : "Stored in vault"}</Tag>}
       </div>
       <input
@@ -20,7 +20,7 @@ export function SystemCacheSecretSlot(props: {
         onChange={(event) => onChange(event.target.value)}
         className="fs-input font-mono text-[12px]"
       />
-      {configured && <Checkbox id={`${id}-clear`} checked={clear} disabled={disabled} onChange={onClearChange} label="Clear stored key on save" />}
+      {configured && <div className="mt-2"><Checkbox id={`${id}-clear`} checked={clear} disabled={disabled} onChange={onClearChange} label="Clear stored key on save" /></div>}
     </div>
   )
 }

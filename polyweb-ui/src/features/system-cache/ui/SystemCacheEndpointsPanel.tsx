@@ -130,13 +130,13 @@ function renderClassifierPanel(ctrl: SystemCacheController) {
   const showHttp = ctrl.current.classifier_backend === "systemone_http"
   return (
     <section aria-label="Volatility classifier" className="fs-panel space-y-4 p-5">
-      {renderHeader("Query volatility classifier", "Assigns evergreen, semi-static, dynamic, or realtime lifetimes")}
+      {renderHeader("Query volatility classifier", "Assigns evergreen, semi-static, dynamic, or real-time lifetimes")}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         {renderEnumSelect(ctrl, { id: "cache-classifier-backend", label: "Classifier engine", field: "classifier_backend", allowed: CLASSIFIER_BACKENDS, items: classifierOptions(ctrl.current.classifier_backend) })}
         {showHttp && renderMono(ctrl, { id: "cache-classifier-model", label: "Model ID", field: "classifier_model", placeholder: "typesafe/jev-1.14" })}
       </div>
       {showHttp && (
-        <div className="grid grid-cols-1 gap-4 border-t border-[var(--hairline)] pt-4 xl:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 border-t border-[var(--hairline)] pt-4 xl:grid-cols-2 [&>div:first-child>label]:flex [&>div:first-child>label]:min-h-5 [&>div:first-child>label]:items-center [&>div:first-child>label]:leading-5">
           {renderMono(ctrl, { id: "cache-classifier-url", label: "Endpoint URL", field: "classifier_base_url", type: "url", placeholder: "https://openrouter.ai", errorField: "classifier_base_url" })}
           {renderSlot(ctrl, "classifier", "cache-classifier-key", "Classifier API key")}
         </div>

@@ -1,17 +1,13 @@
 /** Controller hook for `/system/cache`: revisioned CAS saves, vault slots, live probes, and clean reload. */
 import { useCallback, useEffect, useRef, useState } from "react"
 import { getSystemCacheConfig, testSystemCacheConnection, updateSystemCacheConfig } from "@/domains/cache/api/systemCacheApi"
-import {
-  CACHE_TEST_TARGETS, type CacheConnectionTestResponse, type CacheSystemConfigResponse,
-  type CacheTestTarget, type CacheVaultSlot, type SystemCacheConfig,
-} from "@/domains/cache/model/systemCacheTypes"
+import { CACHE_TEST_TARGETS, type CacheConnectionTestResponse, type CacheSystemConfigResponse, type CacheTestTarget, type CacheVaultSlot, type SystemCacheConfig } from "@/domains/cache/model/systemCacheTypes"
 import { isConflict, isForbidden } from "@/shared/api/conflict"
 import { errorMessage } from "@/shared/api/http"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import {
-  ADVANCED_NUMERIC_KEYS, EMPTY_SECRET_DRAFTS, buildProbeRequest, buildSystemConfigUpdate,
-  countConfigChanges, parseNumericField, resolveNumericTexts, targetProbeError, validateDraftErrors,
-  willResetVectorNamespace, type InfraErrorField, type NumericFieldKey, type SecretDrafts,
+  ADVANCED_NUMERIC_KEYS, EMPTY_SECRET_DRAFTS, buildProbeRequest, buildSystemConfigUpdate, countConfigChanges, humanizeCacheText,
+  parseNumericField, probeTargetsForPatch, resolveNumericTexts, targetProbeError, validateDraftErrors, willResetVectorNamespace, type InfraErrorField, type NumericFieldKey, type SecretDrafts,
 } from "./systemCacheForm"
 
 export const CACHE_CONFLICT_MESSAGE = "Cache settings changed since you opened this page"
@@ -43,10 +39,9 @@ function deriveView(loaded: CacheSystemConfigResponse | null, edit: EditState) {
 const saveError = (err: unknown): Partial<typeof INIT_STATUS> =>
   isConflict(err)
     ? { conflict: true }
-    : { error: isForbidden(err) ? "You do not have permission to change cache infrastructure" : errorMessage(err, "Could not save cache infrastructure") }
+    : { error: isForbidden(err) ? "You do not have permission to change cache infrastructure" : humanizeCacheText(errorMessage(err, "Could not save cache infrastructure")) }
 
-const savedNotice = (reset: boolean): string =>
-  reset ? "Cache infrastructure saved. A new vector namespace is active for the updated embedding model" : "Cache infrastructure saved"
+const savedNotice = (reset: boolean): string => (reset ? "Cache infrastructure saved. A new vector namespace is active for the updated embedding model" : "Cache infrastructure saved")
 
 export function useSystemCacheController() {
   const resource = useScopedResource({ scopeKey: "system:cache:config", load: getSystemCacheConfig })
@@ -56,32 +51,41 @@ export function useSystemCacheController() {
   const [generation, setGeneration] = useState(0), [refreshGen, setRefreshGen] = useState(0)
   const [status, setStatus] = useState(INIT_STATUS)
   const [probes, setProbes] = useState<Partial<Record<CacheTestTarget, ProbeState>>>({})
-  const mountedRef = useRef(true)
+  const mountedRef = useRef(true), reloadSeqRef = useRef(0)
   const probeSeqRef = useRef<Record<CacheTestTarget, number>>({ vector_store: 0, embedding: 0, rerank: 0, classifier: 0 })
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
 
   const patchStatus = useCallback((patch: Partial<typeof INIT_STATUS>) => setStatus((prev) => ({ ...prev, ...patch })), [])
-  const clearProbes = useCallback(() => { for (const t of CACHE_TEST_TARGETS) probeSeqRef.current[t] += 1; setProbes({}) }, [])
+  const invalidateProbes = useCallback((targets: readonly CacheTestTarget[]) => {
+    for (const t of targets) probeSeqRef.current[t] += 1
+    if (targets.length > 0) setProbes((prev) => {
+      if (!targets.some((t) => prev[t] !== undefined)) return prev
+      const next = { ...prev }; for (const t of targets) delete next[t]; return next
+    })
+  }, [])
   const loaded = saved ?? (resource.status === "ready" ? resource.data : null)
   const view = deriveView(loaded, edit)
   const busy = status.saving || status.refreshing
 
   const resetForm = useCallback((clearNotice = false) => {
-    setEdit(CLEAN_EDIT); clearProbes(); patchStatus({ conflict: false, error: null, ...(clearNotice ? { notice: null } : {}) }); setGeneration((prev) => prev + 1)
-  }, [clearProbes, patchStatus])
+    setEdit(CLEAN_EDIT); invalidateProbes(CACHE_TEST_TARGETS); patchStatus({ conflict: false, error: null, ...(clearNotice ? { notice: null } : {}) }); setGeneration((prev) => prev + 1)
+  }, [invalidateProbes, patchStatus])
   const mutate = (updater: (prev: EditState) => EditState) => { patchStatus({ notice: null, error: null }); setEdit(updater) }
   const patchConfig = (patch: Partial<SystemCacheConfig>) => {
     const base = view.current
-    if (base) mutate((prev) => ({ ...prev, draft: { ...(prev.draft ?? base), ...patch } }))
+    if (base) { invalidateProbes(probeTargetsForPatch(patch)); mutate((prev) => ({ ...prev, draft: { ...(prev.draft ?? base), ...patch } })) }
   }
   const setNumericText = (key: NumericFieldKey, text: string) => {
     const base = view.current
     if (!base) return
     const parsed = parseNumericField(key, text)
+    if (key === "embedding_dimensions") invalidateProbes(["embedding"])
     mutate((prev) => ({ ...prev, numericTexts: { ...prev.numericTexts, [key]: text }, draft: parsed === null ? prev.draft : { ...(prev.draft ?? base), [key]: parsed } }))
   }
-  const updateSecret = (slot: CacheVaultSlot, change: { value?: string; clear?: boolean }) =>
+  const updateSecret = (slot: CacheVaultSlot, change: { value?: string; clear?: boolean }) => {
+    invalidateProbes([slot === "qdrant" ? "vector_store" : slot])
     mutate((prev) => ({ ...prev, secrets: applySecretUpdate(prev.secrets, slot, change) }))
+  }
 
   const testConnection = (target: CacheTestTarget) => {
     if (!view.current || busy) return
@@ -96,10 +100,11 @@ export function useSystemCacheController() {
   }
 
   const reload = useCallback(() => {
+    const seq = ++reloadSeqRef.current
     resetForm(true); setRefreshGen((prev) => prev + 1); patchStatus({ refreshing: true })
-    void reloadResource()
-      .then((fresh) => { if (!mountedRef.current) return; setSaved(null); if (fresh !== undefined) setGeneration((prev) => prev + 1) })
-      .finally(() => { if (mountedRef.current) patchStatus({ refreshing: false }) })
+    void reloadResource().then((fresh) => {
+      if (mountedRef.current && reloadSeqRef.current === seq) { setSaved(null); if (fresh !== undefined) setGeneration((prev) => prev + 1) }
+    }).finally(() => { if (mountedRef.current && reloadSeqRef.current === seq) patchStatus({ refreshing: false }) })
   }, [patchStatus, reloadResource, resetForm])
 
   const save = async () => {

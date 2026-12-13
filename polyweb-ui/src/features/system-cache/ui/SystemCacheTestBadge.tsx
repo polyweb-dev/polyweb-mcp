@@ -1,11 +1,11 @@
 import type { CacheConnectionTestResponse } from "@/domains/cache/model/systemCacheTypes"
 import { Tag } from "@/shared/ui/Tag"
-import { formatMs } from "../model/systemCacheForm"
+import { formatMs, humanizeCacheText } from "../model/systemCacheForm"
 import type { ProbeState } from "../model/useSystemCacheController"
 
 const MAX_BADGE_CHARS = 140
 function cleanText(raw: string, fallback: string): string {
-  const text = raw.replace(/\s+/g, " ").trim().replace(/\.+$/, "")
+  const text = humanizeCacheText(raw)
   if (!text || text.startsWith("{") || text.startsWith("[")) return fallback
   return text.length > MAX_BADGE_CHARS ? `${text.slice(0, MAX_BADGE_CHARS - 3)}…` : text
 }

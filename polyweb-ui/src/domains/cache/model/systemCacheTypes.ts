@@ -42,14 +42,10 @@ export interface CacheConnectionTestRequest extends CacheApiKeyFields {
   rerank_backend?: RerankBackendKind | null; rerank_base_url?: string | null; rerank_model?: string | null
   classifier_backend?: ClassifierBackendKind | null; classifier_base_url?: string | null; classifier_model?: string | null
 }
-export interface CacheConnectionTestResponse {
-  target: CacheTestTarget; ok: boolean; latency_ms: number; detail: string; detected_dimensions: number | null; configured_dimensions: number | null; dimension_mismatch: boolean; tested_at: string
-}
+export interface CacheConnectionTestResponse { target: CacheTestTarget; ok: boolean; latency_ms: number; detail: string; detected_dimensions: number | null; configured_dimensions: number | null; dimension_mismatch: boolean; tested_at: string }
 export interface CacheClassifyRequest { query: string; backend?: ClassifierBackendKind | null; operation?: "search" | "fetch" }
 export interface CacheClassifyResponse {
   category: CacheVolatilityTier; sub_category: string | null; recommended_ttl_seconds: number; confidence: number
   source: ClassifierBackendKind; reason: string; cacheable: boolean; inference_ms: number | null; cacheable_score: number | null; model: string | null
 }
-export interface CacheCleanupResult {
-  expired_removed: number; evicted_removed: number; purged_removed: number; vector_removed: number; freed_bytes: number; remaining_entries: number; remaining_bytes: number; ran_at: string
-}
+export interface CacheCleanupResult { expired_removed: number; evicted_removed: number; purged_removed: number; vector_removed: number; freed_bytes: number; remaining_entries: number; remaining_bytes: number; ran_at: string }

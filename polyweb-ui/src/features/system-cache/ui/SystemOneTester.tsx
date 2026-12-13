@@ -7,15 +7,24 @@ import { AdvancedSection } from "@/shared/ui/AdvancedSection"
 import { Button } from "@/shared/ui/button"
 import { Tag, type TagTone } from "@/shared/ui/Tag"
 import { TextField } from "@/shared/ui/TextField"
-import { formatMs } from "../model/systemCacheForm"
+import { formatMs, humanizeCacheText } from "../model/systemCacheForm"
 
 type ClassifyState = { kind: "idle" } | { kind: "running" } | { kind: "done"; result: CacheClassifyResponse } | { kind: "error"; message: string }
 const CATEGORY_DISPLAY: Record<CacheVolatilityTier, readonly [string, TagTone]> = {
   realtime: ["Real-time", "warning"], dynamic: ["Dynamic", "accent"], semi_static: ["Semi-static", "seafoam"], evergreen: ["Evergreen", "success"],
 }
 const SOURCE_LABELS: Record<ClassifierBackendKind, string> = { heuristic: "Heuristic", systemone_http: "SystemOne HTTP", systemone_mock: "SystemOne Mock" }
+function formatSummary(res: CacheClassifyResponse, label: string): string {
+  const reason = res.reason.trim()
+  if (/^fallback\b/i.test(reason)) return humanizeCacheText(reason).replace(/\b[a-z]+(?:_[a-z0-9]+)+\b/gi, (m) => m.replace(/_/g, " "))
+  if (res.sub_category === "sensitive_or_pii") return "Flagged as sensitive or PII · caching disabled"
+  const sub = res.sub_category ? ` (${humanizeCacheText(res.sub_category).replace(/_/g, " ").toLowerCase()})` : ""
+  return res.source === "systemone_http" || /openrouter\s+jev|\b[a-z]+_[a-z]+\b/i.test(reason)
+    ? `Classified as ${label}${sub} · ${Math.round(res.confidence * 100)}% confidence${res.cacheable ? "" : " · caching disabled"}`
+    : humanizeCacheText(reason)
+}
 function renderResult(result: CacheClassifyResponse) {
-  const [label, tone] = CATEGORY_DISPLAY[result.category], reason = result.reason.trim().replace(/\.+$/, "")
+  const [label, tone] = CATEGORY_DISPLAY[result.category], summary = formatSummary(result, label)
   const ttl = !result.cacheable || result.recommended_ttl_seconds <= 0 ? "No cache" : formatCacheDuration(result.recommended_ttl_seconds)
   return (
     <div role="status" className="space-y-2 border-t border-[var(--hairline)] pt-4">
@@ -25,7 +34,7 @@ function renderResult(result: CacheClassifyResponse) {
         <span><span className="text-[var(--muted)]">Source </span><span className="text-[var(--text-strong)]">{SOURCE_LABELS[result.source]}</span>{result.model && <span className="ml-1.5 font-mono text-[12px] text-[var(--muted)]">{result.model}</span>}</span>
         {result.inference_ms !== null && <span className="tnum text-[12px] text-[var(--muted)]">{formatMs(result.inference_ms)}</span>}
       </div>
-      {reason && <p className="text-[12px] text-[var(--muted)]">{reason}</p>}
+      {summary && <p className="text-[12px] text-[var(--muted)]">{summary}</p>}
     </div>
   )
 }
@@ -42,7 +51,7 @@ export function SystemOneTester({ backend, disabled }: { backend: ClassifierBack
     setState({ kind: "running" })
     void classifySystemCacheQuery({ query: trimmed, backend, operation: "search" }).then(
       (result) => { if (seqRef.current === seq) setState({ kind: "done", result }) },
-      (err: unknown) => { if (seqRef.current === seq) setState({ kind: "error", message: errorMessage(err, "Could not classify query") }) },
+      (err: unknown) => { if (seqRef.current === seq) setState({ kind: "error", message: humanizeCacheText(errorMessage(err, "Could not classify query")) }) },
     )
   }
   return (
