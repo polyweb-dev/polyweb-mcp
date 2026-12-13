@@ -1076,5 +1076,8 @@ describe("mapTraceDetail inconsistent root", () => {
       cache_similarity: 1.5, cache_mode: "invalid", cache_age_seconds: -5,
     }))
     expect([invalid?.cacheHitTier, invalid?.cacheCategory, invalid?.cacheSavingsUsd, invalid?.cacheSimilarity, invalid?.cacheMode, invalid?.cacheAgeSeconds]).toEqual([undefined, undefined, undefined, undefined, undefined, undefined])
+
+    const zeros = mapTraceSummary(traceSummaryFixture({ cache_age_seconds: 0, cache_ttl_remaining_seconds: 0, cache_similarity: 0 }))
+    expect([zeros?.cacheAgeSeconds, zeros?.cacheTtlRemainingSeconds, zeros?.cacheSimilarity]).toEqual([0, 0, 0])
   })
 })

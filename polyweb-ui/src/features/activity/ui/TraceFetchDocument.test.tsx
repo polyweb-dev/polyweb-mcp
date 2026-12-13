@@ -25,16 +25,7 @@ it("shows tier badge, age, and wrapping long URL titles on cached fetch outputs"
   render(
     <TraceFetchDocument
       input={longUrl}
-      output={{
-        kind: "fetch_document",
-        title: null,
-        url: longUrl,
-        content: "Body",
-        contentLength: 4,
-        truncated: false,
-        cacheHitTier: "url",
-        cacheAgeSeconds: 180,
-      }}
+      output={{ kind: "fetch_document", title: null, url: longUrl, content: "Body", contentLength: 4, truncated: false, cacheHitTier: "url", cacheAgeSeconds: 180 }}
     />
   )
   const heading = screen.getByRole("heading", { name: longUrl })

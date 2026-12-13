@@ -157,24 +157,16 @@ describe("TraceDetailSummary total latency of an inconsistent root", () => {
       expect(within(strip).getByText("$0.0050")).toHaveClass("text-[var(--accent-seafoam)]")
       for (const value of ["2m", "30m", "94%", "Semi-static", "Auto"]) expect(within(strip).getByText(value)).toBeInTheDocument()
       expect(container.textContent).not.toMatch(/Cost Free|semi_static/)
-
-      const bypassed = mapTraceDetail(traceDetailFixture({
-        spans: [], cache_hit_tier: "bypass", cache_category: "semi_static", cache_bypass_reason: "cache_mode_live", cache_mode: "live",
-      }))
-      rerender(<TraceDetailSummary trace={bypassed} attempt={null} />)
+      rerender(<TraceDetailSummary trace={mapTraceDetail(traceDetailFixture({ spans: [], cache_hit_tier: "bypass", cache_category: "semi_static", cache_bypass_reason: "cache_mode_live", cache_mode: "live" }))} attempt={null} />)
       expect(screen.getByText("Provider")).toBeInTheDocument()
       const bypassStrip = screen.getByLabelText("Cache provenance")
       expect(within(within(bypassStrip).getByText("Source").parentElement!).getByText("Live")).toHaveAttribute("title", "Bypassed by Live cache mode")
       expect(within(bypassStrip).queryByText("Category")).not.toBeInTheDocument()
-      expect(within(bypassStrip).getByText("Bypassed by Live cache mode")).toBeInTheDocument()
+      expect(within(bypassStrip).queryByText("Bypass reason")).not.toBeInTheDocument()
       expect(container.textContent).not.toContain("cache_mode_live")
-
-      const cacheMiss = mapTraceDetail(traceDetailFixture({
-        provider: null, outcome: "error", result_count: null, spans: [],
-        error: { type: "cache_only_miss", message: "cache_only_miss" },
-        cache_hit_tier: "miss", cache_mode: "cached", cache_bypass_reason: "cache_miss",
-      }))
-      rerender(<TraceDetailSummary trace={cacheMiss} attempt={null} />)
+      rerender(<TraceDetailSummary trace={mapTraceDetail(traceDetailFixture({ spans: [], cache_hit_tier: "bypass", cache_bypass_reason: "pii:email", cache_mode: "auto" }))} attempt={null} />)
+      expect(within(screen.getByLabelText("Cache provenance")).getByText("Personal data detected")).toBeInTheDocument()
+      rerender(<TraceDetailSummary trace={mapTraceDetail(traceDetailFixture({ provider: null, outcome: "error", result_count: null, spans: [], error: { type: "cache_only_miss", message: "cache_only_miss" }, cache_hit_tier: "miss", cache_mode: "cached", cache_bypass_reason: "cache_miss" }))} attempt={null} />)
       const missStrip = screen.getByLabelText("Cache provenance")
       expect(within(missStrip).getByText("Not in cache")).toBeInTheDocument()
       expect(within(missStrip).getByText("Cached")).toBeInTheDocument()

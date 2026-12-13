@@ -156,10 +156,7 @@ describe("toTraceResultView", () => {
   it("projects homogeneous cached, mixed-source, and uncached trace result views", () => {
     const uniform = toTraceResultView({
       result: traceResult({ cached: true, cacheTier: "exact", cacheAgeSeconds: 120 }),
-      rank: 1,
-      total: 2,
-      mode: "provider",
-      providerId: "brave",
+      rank: 1, total: 2, mode: "provider", providerId: "brave",
       traceCache: { tier: "exact", ageSeconds: 120, mixedSources: false },
     })
     expect(uniform.attributionLabel).toBe("Originally from")
@@ -168,10 +165,7 @@ describe("toTraceResultView", () => {
 
     const mixedHit = toTraceResultView({
       result: traceResult({ cached: true, cacheTier: "semantic", cacheAgeSeconds: 120 }),
-      rank: 1,
-      total: 2,
-      mode: "fusion",
-      providerId: null,
+      rank: 1, total: 2, mode: "fusion", providerId: null,
       traceCache: { tier: "semantic", mixedSources: true },
     })
     expect(mixedHit.attributionLabel).toBe("Originally from")
@@ -179,10 +173,7 @@ describe("toTraceResultView", () => {
 
     const mixedLive = toTraceResultView({
       result: traceResult({ cached: false }),
-      rank: 2,
-      total: 2,
-      mode: "provider",
-      providerId: "exa",
+      rank: 2, total: 2, mode: "provider", providerId: "exa",
       traceCache: { tier: "exact", mixedSources: true },
     })
     expect(mixedLive.attributionLabel).toBe("Provider")

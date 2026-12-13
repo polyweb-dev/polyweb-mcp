@@ -100,7 +100,7 @@ function cacheProvenanceNote(summary: TraceSummary): ReactNode {
   const tier = summary.cacheHitTier
   const policyBypass = formatPolicyBypassReason(summary.cacheBypassReason)
   if (summary.error?.type === "cache_only_miss") {
-    return tier === "bypass" && policyBypass
+    return tier === "bypass"
       ? <CacheTierBadge variant="value" tier="bypass" bypassReason={summary.cacheBypassReason} title={policyBypass} />
       : <span title="Not found in cache under Cached mode" className="whitespace-nowrap text-[var(--muted)]">Not in cache</span>
   }

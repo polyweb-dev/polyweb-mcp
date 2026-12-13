@@ -15,6 +15,7 @@ import {
   traceSpanLabel,
   traceSpanPurpose,
 } from "../model/traceSpanPresentation"
+import { TraceDetailError } from "./TraceDetailError"
 import { TraceScopeDetails } from "./TraceScopeDetails"
 import { TraceSpanFacts } from "./TraceSpanFacts"
 
@@ -67,19 +68,6 @@ function titleNode(stage: TraceStage): ReactNode {
     )
   }
   return <span className="[overflow-wrap:anywhere]">{traceSpanLabel(stage)}</span>
-}
-
-/**
- * A span failure, shown only when the span recorded one. The outcome itself
- * lives in the dialog summary above, so a successful span adds no block here.
- */
-function spanError(stage: TraceStage): ReactNode {
-  if (stage.error === null) return null
-  return (
-    <p className="min-w-0 text-[12px]" style={{ color: "var(--status-danger)" }}>
-      {stage.error.message.trim() === "" ? stage.error.type : stage.error.message}
-    </p>
-  )
 }
 
 /** One timing figure in the product font with tabular numbers. */
@@ -197,7 +185,7 @@ export function TraceSpanInspector({ stage, trace }: TraceSpanInspectorProps) {
         </h4>
       </div>
 
-      {spanError(stage)}
+      <TraceDetailError trace={trace} error={stage.error} compact />
       {purpose !== null && <p className="text-[12px] text-[var(--muted)]">{purpose}</p>}
       {timingSection(stage)}
       <TraceSpanFacts events={stage.events} />

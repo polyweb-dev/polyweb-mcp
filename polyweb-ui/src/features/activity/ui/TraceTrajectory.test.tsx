@@ -246,23 +246,17 @@ describe("TraceTrajectory", () => {
   })
 
   it("renders Cache lookup in seafoam, shows cache-hit summary copy, and keeps provider labels unclipped", () => {
-    const cached = mapTraceDetail(
-      aggregatedTraceDetailFixture({
-        cache_hit_tier: "exact",
-        duration_ms: 2,
-        spans: [
-          { span_id: "1100000000000001", parent_span_id: null, name: "POST /search", stage: "Search request", kind: "server", started_at: "2026-09-29T09:10:00.000000Z", ended_at: "2026-09-29T09:10:00.002000Z", duration_ms: 2, outcome: "success", error: null, events: [] },
-          { span_id: "1100000000000002", parent_span_id: "1100000000000001", name: "polyweb.cache.lookup", stage: "Cache lookup", kind: "internal", started_at: "2026-09-29T09:10:00.000000Z", ended_at: "2026-09-29T09:10:00.001000Z", duration_ms: 1, outcome: "success", error: null, events: [] },
-        ],
-      })
-    )
-    const { rerender } = render(
-      <TraceTrajectory stages={cached.stages} totalMs={cached.totalMs} selectedSpanId={null} cacheHitTier={cached.cacheHitTier} onSelect={vi.fn()} />
-    )
+    const cached = mapTraceDetail(aggregatedTraceDetailFixture({
+      cache_hit_tier: "exact", duration_ms: 2,
+      spans: [
+        { span_id: "1100000000000001", parent_span_id: null, name: "POST /search", stage: "Search request", kind: "server", started_at: "2026-09-29T09:10:00.000000Z", ended_at: "2026-09-29T09:10:00.002000Z", duration_ms: 2, outcome: "success", error: null, events: [] },
+        { span_id: "1100000000000002", parent_span_id: "1100000000000001", name: "polyweb.cache.lookup", stage: "Cache lookup", kind: "internal", started_at: "2026-09-29T09:10:00.000000Z", ended_at: "2026-09-29T09:10:00.001000Z", duration_ms: 1, outcome: "success", error: null, events: [] },
+      ],
+    }))
+    const { rerender } = render(<TraceTrajectory stages={cached.stages} totalMs={cached.totalMs} selectedSpanId={null} cacheHitTier={cached.cacheHitTier} onSelect={vi.fn()} />)
     expect(screen.getByText("Served from cache with no upstream provider call")).toBeInTheDocument()
     const cacheRow = screen.getByRole("button", { name: /Cache lookup/i })
     expect(cacheRow.querySelector('span[style*="var(--accent-seafoam)"]')).not.toBeNull()
-
     const live = mapTraceDetail(aggregatedTraceDetailFixture())
     rerender(<TraceTrajectory stages={live.stages} totalMs={live.totalMs} selectedSpanId={null} onSelect={vi.fn()} />)
     const braveLabel = screen.getByTitle("Brave Search request")

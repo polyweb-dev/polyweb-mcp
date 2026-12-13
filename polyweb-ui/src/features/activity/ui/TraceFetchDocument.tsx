@@ -3,12 +3,6 @@ import { formatCacheAge, isCacheHitTier } from "@/shared/lib/cacheProvenance"
 import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
 import type { TraceCacheContext } from "../model/traceResultPresentation"
 
-export interface TraceFetchDocumentProps {
-  output: TraceFetchOutput
-  input: string | null
-  traceCache?: TraceCacheContext
-}
-
 function fetchCacheView(output: TraceFetchOutput, traceCache: TraceCacheContext = {}) {
   const tier = output.cacheHitTier ?? traceCache.tier
   if (!tier || !isCacheHitTier(tier)) return null
@@ -22,7 +16,7 @@ function fetchCacheView(output: TraceFetchOutput, traceCache: TraceCacheContext 
 }
 
 /** The stored document fills the Results pane and scrolls with its parent. */
-export function TraceFetchDocument({ output, input, traceCache }: TraceFetchDocumentProps) {
+export function TraceFetchDocument({ output, input, traceCache }: { output: TraceFetchOutput; input: string | null; traceCache?: TraceCacheContext }) {
   const cache = fetchCacheView(output, traceCache)
   return (
     <article className="min-w-0 space-y-2 pb-2">

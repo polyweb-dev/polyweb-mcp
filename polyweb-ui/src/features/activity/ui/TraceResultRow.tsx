@@ -2,11 +2,7 @@ import type { TraceSearchResult } from "@/domains/activity"
 import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { ResultScore } from "@/shared/ui/ResultScore"
-import {
-  plainTraceSnippet,
-  toTraceResultView,
-  type TraceCacheContext,
-} from "../model/traceResultPresentation"
+import { plainTraceSnippet, toTraceResultView, type TraceCacheContext } from "../model/traceResultPresentation"
 import type { RankingMode } from "./TraceRankingExplanation"
 
 export interface TraceResultRowProps {
@@ -33,8 +29,7 @@ function resultHost(url: string): string {
 }
 
 function rowCacheNote(traceCache: TraceCacheContext | undefined, tier: string | undefined) {
-  if (!traceCache?.mixedSources || tier === undefined) return null
-  return <CacheTierBadge variant="value" tier={tier} className="shrink-0 text-[11px]" />
+  return traceCache?.mixedSources && tier !== undefined ? <CacheTierBadge variant="value" tier={tier} className="shrink-0 text-[11px]" /> : null
 }
 
 /** A readable trace row separates the target and excerpt from its attribution. */

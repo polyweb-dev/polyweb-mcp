@@ -108,11 +108,7 @@ function summaryCell(label: string, milliseconds: number): ReactNode {
  * before, between, and after the provider calls, and how much of it provider
  * time covered. It never claims low overhead — the recorded numbers decide.
  */
-function latencySummary(
-  summary: TraceLatencySummary,
-  hasAttempts: boolean,
-  cacheHitTier?: CacheHitTier | null
-): ReactNode {
+function latencySummary(summary: TraceLatencySummary, hasAttempts: boolean, cacheHitTier?: CacheHitTier | null): ReactNode {
   if (!hasAttempts) {
     return (
       <p className="text-[12px] text-[var(--muted)]">

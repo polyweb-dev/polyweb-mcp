@@ -47,7 +47,7 @@ const CACHE_MODES: Record<CacheMode, string> = { auto: "Auto", live: "Live", cac
 const DURATION_UNITS: ReadonlyArray<readonly [number, string]> = [[86400, "d"], [3600, "h"], [60, "m"], [1, "s"]]
 
 const humanize = (raw: string): string => {
-  const text = raw.replace(/[:_-]+/g, " ").trim()
+  const text = raw.replace(/[:_\s-]+/g, " ").trim()
   return text ? `${text[0]?.toUpperCase() ?? ""}${text.slice(1)}` : ""
 }
 export const isCacheMode = (value: unknown): value is CacheMode => value === "auto" || value === "live" || value === "cached"
@@ -85,14 +85,19 @@ export function formatPolicyBypassReason(reason: string | null | undefined): str
 const missNode = (v: unknown): { bypass_reason?: unknown } | null =>
   typeof v === "object" && v !== null && (v as { code?: unknown }).code === "cache_only_miss" ? (v as { bypass_reason?: unknown }) : null
 
+export function cacheOnlyMissCopy(bypassReason?: string | null): { title: string; body: string } {
+  const label = formatPolicyBypassReason(bypassReason)
+  return label
+    ? { title: "Cache bypassed", body: `${label}. Switch cache mode to Live to fetch upstream` }
+    : { title: "Not in cache", body: "Switch cache mode to Auto or Live to fetch upstream" }
+}
+
 export function formatCacheOnlyMiss(status: number, raw: unknown): string | null {
   if (status !== 504 || typeof raw !== "object" || raw === null) return null
   const node = missNode(raw) ?? missNode((raw as { detail?: unknown }).detail)
   if (!node) return null
-  const label = typeof node.bypass_reason === "string" ? formatPolicyBypassReason(node.bypass_reason) : undefined
-  return label
-    ? `Cache bypassed. ${label}. Switch cache mode to Live to fetch upstream`
-    : "Not in cache. Switch cache mode to Auto or Live to fetch upstream"
+  const { title, body } = cacheOnlyMissCopy(typeof node.bypass_reason === "string" ? node.bypass_reason : undefined)
+  return `${title}. ${body}`
 }
 
 export function parseCacheOnlyMissMessage(error: string): { title: string; body: string } | null {

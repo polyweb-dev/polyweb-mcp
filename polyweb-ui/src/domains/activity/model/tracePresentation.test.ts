@@ -120,13 +120,7 @@ describe("selectUserTraceStages", () => {
       stage({ name: "polyweb.route", label: "Route selection", offsetMs: 3 }),
       stage({ name: "POST /search", label: "Search request", offsetMs: 0 }),
     ]
-
-    expect(selectUserTraceStages(input).map((row) => row.name)).toEqual([
-      "POST /search",
-      "polyweb.cache.lookup",
-      "polyweb.route",
-      "polyweb.backend",
-    ])
+    expect(selectUserTraceStages(input).map((row) => row.name)).toEqual(["POST /search", "polyweb.cache.lookup", "polyweb.route", "polyweb.backend"])
   })
 })
 

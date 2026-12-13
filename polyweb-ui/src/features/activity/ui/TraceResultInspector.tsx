@@ -5,11 +5,7 @@ import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { ResultScore } from "@/shared/ui/ResultScore"
 import type { ResultCacheView } from "@/shared/ui/searchResultView"
-import {
-  plainTraceSnippet,
-  toTraceResultView,
-  type TraceCacheContext,
-} from "../model/traceResultPresentation"
+import { plainTraceSnippet, toTraceResultView, type TraceCacheContext } from "../model/traceResultPresentation"
 import type { RankingMode } from "./TraceRankingExplanation"
 import { TraceRankingExplanation } from "./TraceRankingExplanation"
 
@@ -99,7 +95,6 @@ export function TraceResultInspector({
   }
 
   const view = toTraceResultView({ result, rank, total: results.length, mode, providerId, traceCache })
-  const cacheItems = itemCacheRows(view.cache)
   const scoreValue: ReactNode =
     view.score.value === 0
         ? <span className="text-[var(--muted)]">0 (no ranking signal)</span>
@@ -129,7 +124,7 @@ export function TraceResultInspector({
 
       <dl className="flex min-w-0 flex-wrap items-start justify-between gap-x-6 gap-y-3">
         {metadata(view.attributionLabel, attribution(view), "min-w-0 flex-1")}
-        {cacheItems}
+        {itemCacheRows(view.cache)}
         {view.score.value !== null && metadata(view.score.label, scoreValue, "shrink-0 text-right")}
       </dl>
 

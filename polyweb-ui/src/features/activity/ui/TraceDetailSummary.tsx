@@ -87,7 +87,7 @@ function sourceFact(trace: TraceDetail): ReactNode {
 }
 
 function cacheProvenanceStrip(trace: TraceDetail, isCached: boolean): ReactNode {
-  const bypass = formatPolicyBypassReason(trace.cacheBypassReason)
+  const bypass = trace.cacheBypassReason === "cache_mode_live" ? undefined : formatPolicyBypassReason(trace.cacheBypassReason)
   const items = [
     sourceFact(trace),
     ...(isCached ? hitCacheFacts(trace) : []),
@@ -125,7 +125,7 @@ export function TraceDetailSummary({
   return (
     <div className="min-w-0 space-y-1">
       <div className="min-w-0 overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--elevated)]">
-        <dl className="grid min-w-0 grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.35fr)_minmax(0,1.15fr)_minmax(0,0.95fr)_minmax(0,0.65fr)]">
+        <dl className="grid min-w-0 grid-cols-2 sm:grid-cols-3 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.35fr)_minmax(0,1.15fr)_minmax(0,0.95fr)_minmax(0,0.65fr)]">
           {cell("Status", <TraceStatusPill outcome={attempt?.outcome ?? trace.outcome} />, 0)}
           {cell(isCached ? "Originally from" : "Provider", providerCell(trace, attempt, isCached), 1)}
           {cell("Initiated by", <TraceActorCell actor={trace.actor} />, 2)}

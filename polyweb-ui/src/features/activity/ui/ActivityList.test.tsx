@@ -818,6 +818,7 @@ describe("ActivityList seven-provider direct identity", () => {
           traceSummaryFixture({ trace_id: "c".repeat(32), provider: "exa", duration_ms: 310, cache_hit_tier: "bypass", cache_bypass_reason: "pii:email" }),
           traceSummaryFixture({ trace_id: "d".repeat(32), provider: "brave", duration_ms: 54, cache_hit_tier: "bypass", cache_bypass_reason: "cache_mode_live", cache_mode: "live" }),
           traceSummaryFixture({ trace_id: "e".repeat(32), provider: null, outcome: "error", result_count: null, duration_ms: 10, error: { type: "cache_only_miss", message: "cache_only_miss" }, cache_hit_tier: "miss", cache_mode: "cached", cache_bypass_reason: "cache_miss" }),
+          traceSummaryFixture({ trace_id: "f".repeat(32), provider: null, outcome: "error", result_count: null, duration_ms: 8, error: { type: "cache_only_miss", message: "cache_only_miss" }, cache_hit_tier: "bypass", cache_mode: "cached" }),
         ],
         generated_at: "2026-09-29T09:25:00.000000Z",
       })
@@ -843,6 +844,8 @@ describe("ActivityList seven-provider direct identity", () => {
       expect(within(rows[3]!).queryByText("Bypass")).not.toBeInTheDocument()
       expect(within(rows[4]!).getByText("Not in cache")).toBeInTheDocument()
       expect(within(rows[4]!).queryByText("Live")).not.toBeInTheDocument()
+      expect(within(rows[5]!).getByText("Bypass")).toBeInTheDocument()
+      expect(within(rows[5]!).queryByText("Not in cache")).not.toBeInTheDocument()
       expect(container.textContent).not.toMatch(/pii:email|cache_mode_live|cache_only_miss/)
       expect(errorSpy).not.toHaveBeenCalled()
     } finally {
