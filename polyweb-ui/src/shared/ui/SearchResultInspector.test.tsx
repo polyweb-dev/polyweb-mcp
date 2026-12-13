@@ -155,7 +155,10 @@ describe("SearchResultInspector", () => {
         />
       )
 
-      expect(screen.getByText("Exact")).toBeInTheDocument()
+      const sourceValue = screen.getByText("Exact")
+      expect(sourceValue).toHaveClass("font-medium", "text-[var(--accent-seafoam)]")
+      expect(sourceValue).not.toHaveClass("border")
+      expect(sourceValue).not.toHaveClass("text-[11px]")
       expect(screen.getByText("12s ago")).toBeInTheDocument()
       expect(screen.getByText("23h left")).toBeInTheDocument()
       expect(screen.getByText("Semi-static")).toBeInTheDocument()

@@ -55,7 +55,7 @@ function cacheSourceNode(cache: ResponseCacheInfo): ReactNode {
   const mixed = cache.cachedItemCount > 0 && cache.liveItemCount > 0
   return (
     <span className="inline-flex items-center gap-1.5">
-      <CacheTierBadge tier={cache.tier} bypassReason={cache.bypassReason} similarity={cache.similarity} title={cache.matchedQuery} />
+      <CacheTierBadge variant="value" tier={cache.tier} bypassReason={cache.bypassReason} similarity={cache.similarity} title={cache.matchedQuery} />
       {mixed && <span className="text-[12px] font-normal text-[var(--muted)]">{cache.cachedItemCount}/{cache.cachedItemCount + cache.liveItemCount} cached</span>}
     </span>
   )

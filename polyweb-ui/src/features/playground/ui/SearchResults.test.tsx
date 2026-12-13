@@ -214,7 +214,10 @@ describe("SearchResults View details", () => {
     expect(screen.queryByText("Free")).toBeNull()
     expect(screen.getAllByText("Originally from").length).toBeGreaterThanOrEqual(1)
     expect(screen.queryByText("Resolved by")).toBeNull()
-    expect(screen.getByText("Hybrid 95%")).toBeInTheDocument()
+    const sourceValue = screen.getByText("Hybrid 95%")
+    expect(sourceValue).toHaveClass("font-medium", "text-[var(--accent-seafoam)]")
+    expect(sourceValue).not.toHaveClass("border")
+    expect(sourceValue).not.toHaveClass("text-[11px]")
     expect(within(screen.getByRole("button", { name: /^Result one/ })).queryByText(/Hybrid|Cached/)).toBeNull()
     const html = container.innerHTML
     expect(html.indexOf("Snippet summary")).toBeLessThan(html.indexOf("TTL left"))
@@ -236,8 +239,10 @@ describe("SearchResults View details", () => {
       cache: { cached: true, tier: "hybrid", similarity: 1.5, matchedQuery: "leaked query", ttlRemainingSeconds: 180, cachedItemCount: 1, liveItemCount: 1 },
     }
     render(<SearchResults controller={{ ...controller(), selectedResultForPreview: cachedHit } as never} renderTraceDetails={renderTraceDetails} result={mixed} />)
-    expect(within(screen.getByRole("button", { name: /^Cached hit/ })).getByText("Exact")).toBeInTheDocument()
-    expect(within(screen.getByRole("button", { name: /^Live hit/ })).getByText("Live")).toBeInTheDocument()
+    const cardExactBadge = within(screen.getByRole("button", { name: /^Cached hit/ })).getByText("Exact")
+    expect(cardExactBadge).toHaveClass("border", "text-[11px]")
+    const cardLiveBadge = within(screen.getByRole("button", { name: /^Live hit/ })).getByText("Live")
+    expect(cardLiveBadge).toHaveClass("border", "text-[11px]")
     expect(screen.queryByText("leaked query")).toBeNull()
     expect(screen.queryByText("TTL left")).toBeNull()
     expect(screen.queryByText(/NaN%|150%/)).toBeNull()
