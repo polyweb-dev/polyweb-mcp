@@ -283,7 +283,8 @@ class SQLiteCacheStore:
         def _write(conn: sqlite3.Connection) -> bool:
             sql = (
                 "UPDATE exact_search_cache SET category=?, sub_category=?, expires_at=? "
-                "WHERE cache_key=? AND pinned=0 AND (? IS NULL OR entry_version=?)"
+                "WHERE cache_key=? AND pinned=0 AND category != 'realtime' "
+                "AND (? IS NULL OR entry_version=?)"
             )
             if not conn.execute(sql, (tier.value, sub_category, exp, cache_key, ver, ver)).rowcount:
                 return False

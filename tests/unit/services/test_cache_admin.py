@@ -166,13 +166,17 @@ def test_helpers_slot_url_fingerprint_and_sanitize() -> None:
     raw = (
         "X\x00 https://h.io/p wss://u:p@h/w redis://:p@10.0.0.1:6379 rediss://u:p@r:6380 "
         "Authorization: Basic dTp4 Authorization: Token tok-9 Bearer t1 api_key=x "
-        "{\"api_key\": \"sk-j\"} {'api_key': 'sk-s'} sk%2Ba%2Fb%3D1 sk+a/b=1 sk-1234 sk-1 RED E\n"
+        "{\"api_key\": \"sk-j\"} {'api_key': 'sk-s'} sk%2Ba%2Fb%3D1 sk%2ba%2fb%3d1 "
+        "sk%2Ba%2fb%3D1 sk+a/b=1 sk-1234 sk-1 RED E red echo\n"
     )
     tb = "Traceback (most recent call last):\n x"
     sec = (None, " ", "sk-1", "sk-1234", "sk+a/b=1", "RED", "E")
     got = svc.sanitize_detail(f"{raw}{tb}", secrets=sec)
-    exp = "X" + " [URL]" * 4 + " [REDACTED]" * 4 + " {[REDACTED]}" * 2 + " [REDACTED]" * 6
-    assert got == exp
+    exp = "X" + " [URL]" * 4 + " [REDACTED]" * 4 + " {[REDACTED]}" * 2 + " [REDACTED]" * 8
+    assert got == f"{exp} red echo"
+    assert svc.sanitize_detail("err sk%2bsecret sk%2Bsecret", secrets=("sk+", "sk+secret")) == (
+        "err [REDACTED] [REDACTED]"
+    )
     assert svc.sanitize_detail(f" \n{tb}", secrets=(None, " "), fallback="FB") == "FB"
     assert len(svc.sanitize_detail("a" * (ca.MAX_DETAIL_CHARS + 50))) == ca.MAX_DETAIL_CHARS
 

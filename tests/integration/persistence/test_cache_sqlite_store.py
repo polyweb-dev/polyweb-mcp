@@ -421,6 +421,17 @@ async def test_b1_tla06_monotonic_aba_safety_reopen_reclassify_and_concurrency(
             expires_at=BASE_NOW + timedelta(seconds=30),
         )
         assert fx.sql_all("SELECT COUNT(*) FROM semantic_vectors") == [(0,)]
+        for exp_ver in (3, None):
+            assert not await store.update_exact_classification(
+                cache_key="k-aba",
+                category=CacheVolatilityTier.EVERGREEN,
+                sub_category="resurrect",
+                expires_at=new_exp,
+                expected_entry_version=exp_ver,
+            )
+        assert fx.sql_all("SELECT category FROM exact_search_cache WHERE cache_key='k-aba'") == [
+            ("realtime",)
+        ]
 
         await store.put_exact(fx.exact("k-pin-cls", pinned=True))
         assert not await store.update_exact_classification(
