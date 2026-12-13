@@ -471,13 +471,13 @@ class SerperSearchOptions(ProviderOptionModel):
     """Serper.dev Google Search vertical options."""
 
     search_type: SerperSearchType = "search"
-    gl: str | None = Field(default=None, max_length=10)
-    hl: str | None = Field(default=None, max_length=16)
-    location: str | None = Field(default=None, max_length=200)
-    tbs: str | None = Field(default=None, max_length=64)
+    gl: str | None = Field(default=None, min_length=2, max_length=10)
+    hl: str | None = Field(default=None, min_length=2, max_length=16)
+    location: str | None = Field(default=None, min_length=1, max_length=200)
+    tbs: str | None = Field(default=None, min_length=1, max_length=64)
     page: int | None = Field(default=None, ge=1, le=100)
     autocorrect: bool | None = None
-    ll: str | None = Field(default=None, max_length=64)
+    ll: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class SerperFetchOptions(ProviderOptionModel):

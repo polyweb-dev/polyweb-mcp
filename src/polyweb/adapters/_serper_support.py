@@ -7,9 +7,9 @@ accounting layers.
 
 from collections.abc import Mapping
 from typing import Any, Final, cast
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
-from pydantic import ValidationError
+from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
 
 from polyweb.infrastructure.dates import parse_iso_datetime
 from polyweb.models.contracts import FetchRequest, SearchRequest, SearchResult
@@ -34,6 +34,11 @@ __all__ = [
 SERPER_SEARCH_BASE_URL: Final[str] = "https://google.serper.dev"
 SERPER_SCRAPE_URL: Final[str] = "https://scrape.serper.dev"
 SERPER_SCRAPE_MAX_RESERVATION_CREDITS: Final[int] = 10
+
+_HTTP_URL_ADAPTER: Final[TypeAdapter[AnyHttpUrl]] = TypeAdapter(AnyHttpUrl)
+_URL_METADATA_KEYS: Final[frozenset[str]] = frozenset(
+    {"website", "imageUrl", "thumbnailUrl", "pdfUrl"}
+)
 
 _VERTICAL_LIST_KEYS: Final[dict[SerperSearchType, str]] = {
     "search": "organic",
@@ -189,6 +194,7 @@ def normalize_serper_search_response(
 
     Returns ``(results, provider_metadata, credits_used)``.
     """
+    _ = query
     if search_type not in _VERTICAL_LIST_KEYS:
         raise ValueError(f"unsupported Serper search_type: {search_type!r}")
     list_key = _VERTICAL_LIST_KEYS[search_type]
@@ -196,7 +202,7 @@ def normalize_serper_search_response(
     results: list[SearchResult] = []
     if isinstance(raw_items, list):
         for item in raw_items:
-            normalized = _normalize_search_item(item, search_type=search_type, query=query)
+            normalized = _normalize_search_item(item, search_type=search_type)
             if normalized is not None:
                 results.append(normalized)
 
@@ -230,7 +236,7 @@ def normalize_serper_scrape_response(
 
 def _resolve_gl(request: SearchRequest, options: SerperSearchOptions | None) -> str | None:
     if options is not None and options.gl is not None:
-        return options.gl
+        return options.gl.lower()
     if request.country_code is not None:
         return request.country_code.lower()
     return None
@@ -262,12 +268,10 @@ def _valid_http_url(value: object) -> str | None:
     if text is None:
         return None
     try:
-        parts = urlsplit(text)
-    except ValueError:
+        _HTTP_URL_ADAPTER.validate_python(text)
+    except ValidationError:
         return None
-    if parts.scheme.lower() in ("http", "https") and parts.netloc:
-        return text
-    return None
+    return text
 
 
 def _place_canonical_url(item: Mapping[str, Any]) -> str | None:
@@ -313,13 +317,25 @@ def _resolve_snippet(item: Mapping[str, Any], search_type: SerperSearchType) -> 
     return ""
 
 
+def _extract_result_metadata(item: Mapping[str, Any]) -> dict[str, Any]:
+    metadata: dict[str, Any] = {}
+    for key in _RESULT_METADATA_KEYS:
+        value = item.get(key)
+        if value is None:
+            continue
+        if key in _URL_METADATA_KEYS:
+            value = _valid_http_url(value)
+            if value is None:
+                continue
+        metadata[key] = value
+    return metadata
+
+
 def _normalize_search_item(
     item: object,
     *,
     search_type: SerperSearchType,
-    query: str,
 ) -> SearchResult | None:
-    _ = query
     if not isinstance(item, Mapping):
         return None
     url = _resolve_item_url(item, search_type)
@@ -327,7 +343,7 @@ def _normalize_search_item(
         return None
     title = _non_empty_str(item.get("title")) or ""
     source = _non_empty_str(item.get("source")) or _non_empty_str(item.get("channel"))
-    metadata = {key: value for key in _RESULT_METADATA_KEYS if (value := item.get(key)) is not None}
+    metadata = _extract_result_metadata(item)
     try:
         return SearchResult(
             title=title,

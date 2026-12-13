@@ -97,10 +97,22 @@ def test_serper_options_defaults_wiring_and_strict_validation() -> None:
         (SerperSearchOptions, {"search_type": "answers"}),
         (SerperSearchOptions, {"page": 0}),
         (SerperSearchOptions, {"page": 101}),
+        (SerperSearchOptions, {"gl": ""}),
+        (SerperSearchOptions, {"gl": "   "}),
+        (SerperSearchOptions, {"gl": "u"}),
         (SerperSearchOptions, {"gl": "x" * 11}),
+        (SerperSearchOptions, {"hl": ""}),
+        (SerperSearchOptions, {"hl": "   "}),
+        (SerperSearchOptions, {"hl": "e"}),
         (SerperSearchOptions, {"hl": "x" * 17}),
+        (SerperSearchOptions, {"location": ""}),
+        (SerperSearchOptions, {"location": "   "}),
         (SerperSearchOptions, {"location": "x" * 201}),
+        (SerperSearchOptions, {"tbs": ""}),
+        (SerperSearchOptions, {"tbs": "   "}),
         (SerperSearchOptions, {"tbs": "x" * 65}),
+        (SerperSearchOptions, {"ll": ""}),
+        (SerperSearchOptions, {"ll": "   "}),
         (SerperSearchOptions, {"ll": "x" * 65}),
         (SerperFetchOptions, {"unknown_field": 1}),
     ],
@@ -136,7 +148,7 @@ def test_build_serper_search_and_scrape_payloads() -> None:
 
     opts = SerperSearchOptions(
         search_type="maps",
-        gl="us",
+        gl="US",
         hl="en",
         location="Austin, Texas, United States",
         tbs="qdr:d",
@@ -448,6 +460,10 @@ def test_normalize_serper_places_canonical_urls_and_edge_cases() -> None:
                 "cid": 777888999,
             },
             {
+                "title": "Bool Cid",
+                "cid": True,
+            },
+            {
                 "title": "Unresolvable Place",
             },
             "not-a-mapping",
@@ -462,7 +478,117 @@ def test_normalize_serper_places_canonical_urls_and_edge_cases() -> None:
         "https://maps.google.com/?cid=444555666",
         "https://maps.google.com/?cid=777888999",
     ]
+    assert "website" not in results[0].metadata
     assert credits is None
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "ftp://files.example.com/menu.pdf",
+        "/relative/path",
+        "https://bad host.com",
+    ],
+)
+def test_normalize_serper_rejects_unsafe_or_malformed_urls_and_sanitizes_metadata(
+    bad_url: str,
+) -> None:
+    payload: dict[str, Any] = {
+        "places": [
+            {
+                "title": "Sanitized Place",
+                "website": bad_url,
+                "link": bad_url,
+                "imageUrl": bad_url,
+                "thumbnailUrl": bad_url,
+                "pdfUrl": bad_url,
+                "placeId": "ChIJSanitized123",
+                "address": "1 Main St",
+            }
+        ],
+    }
+    results, _, _ = normalize_serper_search_response(payload, search_type="places", query="coffee")
+    assert len(results) == 1
+    assert str(results[0].url) == "https://www.google.com/maps/place/?q=place_id:ChIJSanitized123"
+    for url_key in ("website", "imageUrl", "thumbnailUrl", "pdfUrl"):
+        assert url_key not in results[0].metadata
+    assert results[0].metadata["placeId"] == "ChIJSanitized123"
+    assert results[0].metadata["address"] == "1 Main St"
+
+
+@pytest.mark.parametrize(
+    ("search_type", "list_key", "item", "expected_url"),
+    [
+        (
+            "scholar",
+            "organic",
+            {
+                "title": "Paper PDF Only",
+                "link": "https://bad host.com",
+                "pdfUrl": "https://arxiv.org/pdf/1706.03762.pdf",
+            },
+            "https://arxiv.org/pdf/1706.03762.pdf",
+        ),
+        (
+            "patents",
+            "organic",
+            {
+                "title": "Patent PDF Only",
+                "pdfUrl": "https://patentimages.storage.googleapis.com/us123.pdf",
+            },
+            "https://patentimages.storage.googleapis.com/us123.pdf",
+        ),
+        (
+            "images",
+            "images",
+            {
+                "title": "Malformed Link Fallback",
+                "link": "https://bad host.com",
+                "imageUrl": "https://img.example.com/fallback.jpg",
+            },
+            "https://img.example.com/fallback.jpg",
+        ),
+    ],
+)
+def test_normalize_serper_vertical_url_fallbacks(
+    search_type: SerperSearchType,
+    list_key: str,
+    item: dict[str, Any],
+    expected_url: str,
+) -> None:
+    results, _, _ = normalize_serper_search_response(
+        {list_key: [item]}, search_type=search_type, query="q"
+    )
+    assert len(results) == 1
+    assert str(results[0].url) == expected_url
+    meta_key = "imageUrl" if search_type == "images" else "pdfUrl"
+    assert results[0].metadata[meta_key] == expected_url
+
+
+@pytest.mark.parametrize(
+    ("raw_credits", "expected"),
+    [
+        (0, 0),
+        (False, None),
+        (True, None),
+        (1.5, None),
+        ("2", None),
+        (-1, None),
+    ],
+)
+def test_normalize_serper_credits_validation_and_non_list_collection(
+    raw_credits: Any,
+    expected: int | None,
+) -> None:
+    results, _, credits = normalize_serper_search_response(
+        {"organic": "bad", "credits": raw_credits},
+        search_type="search",
+        query="q",
+    )
+    assert results == []
+    assert credits == expected
 
 
 def test_normalize_serper_preserves_top_level_serp_features_and_rejects_bad_type() -> None:
@@ -557,10 +683,13 @@ def test_normalize_serper_scrape_response() -> None:
         (50, "maps", 3),
     ],
 )
-def test_estimate_serper_search_credits_and_scrape_reservation(
+def test_estimate_serper_search_credits(
     limit: int | None,
     search_type: SerperSearchType,
     expected: int,
 ) -> None:
     assert estimate_serper_search_credits(limit, search_type) == expected
+
+
+def test_serper_scrape_max_reservation_credits() -> None:
     assert SERPER_SCRAPE_MAX_RESERVATION_CREDITS == 10
