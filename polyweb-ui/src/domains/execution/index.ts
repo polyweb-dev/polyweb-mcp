@@ -1,6 +1,7 @@
 export type {
   SearchRequest,
   SearchResult,
+  SearchIntentRoutingInfo,
   SearchResponse,
   ProviderWaterfallItem,
   FetchRequest,

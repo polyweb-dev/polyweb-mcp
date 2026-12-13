@@ -27,6 +27,7 @@ from polyweb.models.cache import (
     EffectiveCachePolicy,
 )
 from polyweb.models.contracts import FetchRequest, RoutingPreference, SearchRequest
+from polyweb.models.settings import SerperIntentRoutingPolicy
 from polyweb.services.aggregation import canonicalize_url
 
 type _ParallelOpts = po.ParallelSearchOptions | po.ParallelFetchOptions | None
@@ -147,21 +148,42 @@ def _routing_fields(
     }
 
 
-def search_context_hash(request: SearchRequest, *, provider_key: str) -> str:
+def _serper_intent_discriminator(
+    request: SearchRequest, policy: SerperIntentRoutingPolicy | None
+) -> dict[str, Any] | None:
+    if policy is None or not policy.enabled:
+        return None
+    serper_opts = request.provider_options.serper if request.provider_options is not None else None
+    if serper_opts is not None and "search_type" in serper_opts.model_fields_set:
+        return None
+    return {
+        "enabled": True,
+        "model": policy.model,
+        "min_confidence": policy.min_confidence,
+    }
+
+
+def search_context_hash(
+    request: SearchRequest,
+    *,
+    provider_key: str,
+    serper_intent_policy: SerperIntentRoutingPolicy | None = None,
+) -> str:
     """Unified canonical hash of search filters, shape, and routing (excludes limit/bypass)."""
     is_fanout = request.fanout or request.routing.mode.value == "fanout"
-    return _hash_payload(
-        {
-            **_routing_fields(request.routing, provider_key, fanout=is_fanout),
-            "mode": request.mode,
-            "extra_bundles": request.extra_bundles,
-            "language": request.language.lower() if request.language else None,
-            "country_code": request.country_code.upper() if request.country_code else None,
-            "domains": sorted({d.strip().lower() for d in request.domains if d.strip()}),
-            "fanout": is_fanout,
-            "provider_options": _strip_option_paths(request.provider_options, _SEARCH_STRIP_PATHS),
-        }
-    )
+    payload: dict[str, Any] = {
+        **_routing_fields(request.routing, provider_key, fanout=is_fanout),
+        "mode": request.mode,
+        "extra_bundles": request.extra_bundles,
+        "language": request.language.lower() if request.language else None,
+        "country_code": request.country_code.upper() if request.country_code else None,
+        "domains": sorted({d.strip().lower() for d in request.domains if d.strip()}),
+        "fanout": is_fanout,
+        "provider_options": _strip_option_paths(request.provider_options, _SEARCH_STRIP_PATHS),
+    }
+    if (intent_routing := _serper_intent_discriminator(request, serper_intent_policy)) is not None:
+        payload["serper_intent_routing"] = intent_routing
+    return _hash_payload(payload)
 
 
 def exact_search_key(*, scope: str, normalized_query: str, context_hash: str) -> str:

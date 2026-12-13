@@ -131,7 +131,7 @@ class ExecutionForwarder:
     ) -> SearchResponse:
         body = await self._post(
             "/search",
-            request.model_dump(mode="json", by_alias=True),
+            request.model_dump(mode="json", by_alias=True, exclude_unset=True),
             credential=credential,
             project_id=project_id,
             trace_id=trace_id,

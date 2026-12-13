@@ -11,7 +11,9 @@ explicit ``search_type`` bypass classification with zero overhead.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from collections.abc import Callable
 from contextvars import ContextVar, Token
 from typing import Protocol, cast, runtime_checkable
@@ -150,13 +152,26 @@ async def apply_serper_intent_routing[RequestT: SearchRequest | FetchRequest](
     if not effective_policy.enabled:
         return request, None
 
-    classifier = get_classifier()
-    decision = await classifier.classify(
-        query=request.query,
-        model=effective_policy.model,
-        min_confidence=effective_policy.min_confidence,
-        timeout_ms=effective_policy.timeout_ms,
-    )
+    started = time.perf_counter()
+    try:
+        classifier = get_classifier()
+        decision = await classifier.classify(
+            query=request.query,
+            model=effective_policy.model,
+            min_confidence=effective_policy.min_confidence,
+            timeout_ms=effective_policy.timeout_ms,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.warning("serper intent classifier failed; failing open to search", exc_info=True)
+        decision = SearchIntentDecision(
+            search_type="search",
+            confidence=0.0,
+            model=effective_policy.model,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            fallback_reason="classifier_error",
+        )
     routed = with_serper_search_type(request, decision.search_type)
     return cast(RequestT, routed), decision
 

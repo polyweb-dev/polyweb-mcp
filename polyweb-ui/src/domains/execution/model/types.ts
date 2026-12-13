@@ -34,6 +34,14 @@ export interface ProviderWaterfallItem {
   error?: string;
 }
 
+export interface SearchIntentRoutingInfo {
+  selectedSearchType: string;
+  confidence?: number;
+  model?: string;
+  latencyMs?: number;
+  fallbackReason?: string;
+}
+
 export interface SearchResponse {
   query: string;
   results: SearchResult[];
@@ -55,6 +63,7 @@ export interface SearchResponse {
    */
   traceId?: string | null;
   cache?: ResponseCacheInfo;
+  intentRouting?: SearchIntentRoutingInfo;
 }
 
 export interface FetchRequest {

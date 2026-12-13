@@ -1,7 +1,7 @@
 import { useState } from "react"
 import type { ReactNode } from "react"
 import { searchTraceRef } from "@/domains/execution"
-import type { SearchResponse, SearchTraceRef } from "@/domains/execution"
+import type { SearchIntentRoutingInfo, SearchResponse, SearchTraceRef } from "@/domains/execution"
 import { getProviderPrices, providerIdentity } from "@/domains/providers"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import { formatLatency } from "@/shared/lib/formatTime"
@@ -68,10 +68,39 @@ function fallbackItem(search: SearchResponse, cached: boolean): ReactNode {
   return note === null ? null : telemetryItem("Fell back from", note)
 }
 
+function formatVerticalLabel(searchType: string): string {
+  return searchType.length === 0 ? searchType : searchType[0]!.toUpperCase() + searchType.slice(1)
+}
+
+function intentRoutingTitle(intent: SearchIntentRoutingInfo): string | undefined {
+  const parts = [
+    intent.model,
+    intent.latencyMs !== undefined ? formatLatency(intent.latencyMs) : undefined,
+    intent.fallbackReason ? `fallback: ${intent.fallbackReason}` : undefined,
+  ].filter((part): part is string => part !== undefined)
+  return parts.length > 0 ? parts.join(" · ") : undefined
+}
+
+function intentRoutingNode(intent: SearchIntentRoutingInfo): ReactNode {
+  const vertical = formatVerticalLabel(intent.selectedSearchType)
+  const detail = intent.fallbackReason
+    ? `${vertical} (fallback)`
+    : intent.confidence !== undefined
+      ? `${vertical} · ${Math.round(intent.confidence * 100)}%`
+      : vertical
+  return <span title={intentRoutingTitle(intent)}>{detail}</span>
+}
+
+function cacheAgeItem(cache?: ResponseCacheInfo): ReactNode {
+  if (cache?.cached !== true) return null
+  if (cache.ageSeconds === undefined && cache.cachedAt === undefined) return null
+  return telemetryItem("Age", <span title={cache.cachedAt}>{formatCacheAge(cache.ageSeconds, cache.cachedAt)}</span>)
+}
+
 function renderTelemetryItems(activeSearch: SearchResponse, usage: { label: string; value: string }): ReactNode {
   const cache = activeSearch.cache
   const isCached = cache?.cached === true
-  const showAge = isCached && (cache.ageSeconds !== undefined || cache.cachedAt !== undefined)
+  const intent = activeSearch.intentRouting
   return (
     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1.5 xl:gap-x-6 tnum">
       {telemetryItem("Latency", <span className={isCached ? "text-[var(--accent-seafoam)]" : undefined}>{formatLatency(activeSearch.executionTimeMs)}</span>)}
@@ -80,8 +109,9 @@ function renderTelemetryItems(activeSearch: SearchResponse, usage: { label: stri
         : telemetryItem(usage.label, usage.value)}
       {telemetryItem(isCached ? "Originally from" : "Resolved by", resolvedBy(activeSearch))}
       {fallbackItem(activeSearch, isCached)}
+      {intent && telemetryItem("Intent", intentRoutingNode(intent))}
       {cache && telemetryItem("Source", cacheSourceNode(cache))}
-      {showAge && telemetryItem("Age", <span title={cache.cachedAt}>{formatCacheAge(cache.ageSeconds, cache.cachedAt)}</span>)}
+      {cacheAgeItem(cache)}
     </div>
   )
 }

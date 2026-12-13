@@ -3,6 +3,8 @@ import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { SearchResults } from "./SearchResults"
 import type { SearchResponse } from "@/domains/execution"
+import { mapSearchResponse } from "@/services/api/mappers"
+import { searchResponseFixture } from "@/test/backendFixtures"
 import type { TraceDetailsRequest } from "../model/traceDetailsSlot"
 
 const prices = vi.hoisted(() => vi.fn())
@@ -252,5 +254,63 @@ describe("SearchResults View details", () => {
     expect(screen.queryByText("leaked query")).toBeNull()
     expect(screen.queryByText("TTL left")).toBeNull()
     expect(screen.queryByText(/NaN%|150%/)).toBeNull()
+  })
+
+  it("shows Intent routing indicator in the stats strip when provider_metadata.intent_routing is returned and omits it when absent", () => {
+    const plain = mapSearchResponse(searchResponseFixture({ provider: "serper" }) as never, {
+      wallClockMs: 120,
+      catalogNameOf: () => "Serper",
+    })
+    const { rerender } = render(
+      <SearchResults controller={controller() as never} renderTraceDetails={renderTraceDetails} result={plain} />
+    )
+    expect(screen.queryByText("Intent")).toBeNull()
+
+    const routed = mapSearchResponse(
+      {
+        ...searchResponseFixture({ provider: "serper" }),
+        provider_metadata: {
+          search_type: "news",
+          intent_routing: {
+            enabled: true,
+            selected_search_type: "news",
+            confidence: 0.95,
+            model: "typesafe/jev-1.14",
+            latency_ms: 12.2,
+            fallback_reason: null,
+          },
+        },
+      } as never,
+      { wallClockMs: 120, catalogNameOf: () => "Serper" }
+    )
+    rerender(
+      <SearchResults controller={controller() as never} renderTraceDetails={renderTraceDetails} result={routed} />
+    )
+    expect(screen.getByText("Intent")).toBeInTheDocument()
+    const routedValue = screen.getByText("News · 95%")
+    expect(routedValue).toHaveAttribute("title", "typesafe/jev-1.14 · 12 ms")
+
+    const fallback = mapSearchResponse(
+      {
+        ...searchResponseFixture({ provider: "serper" }),
+        provider_metadata: {
+          search_type: "search",
+          intent_routing: {
+            enabled: true,
+            selected_search_type: "search",
+            confidence: 0.42,
+            model: "typesafe/jev-1.14",
+            latency_ms: 18.4,
+            fallback_reason: "low_confidence",
+          },
+        },
+      } as never,
+      { wallClockMs: 120, catalogNameOf: () => "Serper" }
+    )
+    rerender(
+      <SearchResults controller={controller() as never} renderTraceDetails={renderTraceDetails} result={fallback} />
+    )
+    const fallbackValue = screen.getByText("Search (fallback)")
+    expect(fallbackValue).toHaveAttribute("title", "typesafe/jev-1.14 · 18 ms · fallback: low_confidence")
   })
 })

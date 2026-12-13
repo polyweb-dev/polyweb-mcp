@@ -101,7 +101,7 @@ export const FIELD_SPECS: Readonly<Record<string, FieldSpec>> = {
   "execution.cache_ttl_evergreen_seconds": { label: "Evergreen query lifetime (seconds)", description: "Lifetime for stable reference queries such as docs or RFCs", control: int(0, 2592000) },
   "execution.serper_intent_routing_enabled": {
     label: "Enable search intent routing",
-    description: "Classify unpinned Serper queries into Google verticals automatically",
+    description: "Classify Serper queries without an explicit search type into Google verticals",
     control: { kind: "boolean" },
   },
   "execution.serper_intent_model": {

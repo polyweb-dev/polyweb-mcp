@@ -31,7 +31,7 @@ export const VISIBLE_SECTIONS: readonly VisibleSettingsSection[] = [
     title: "Search intent routing",
     tag: "Experimental",
     description:
-      "Routes unpinned Serper.dev searches to Google verticals (news, images, scholar, patents, places, maps, shopping, videos) using a dedicated SystemOne model, separate from caching's SystemOne model.",
+      "Routes Serper.dev searches without an explicit search type to the matching Google vertical (news, images, scholar, patents, places, maps, shopping, videos) using a dedicated SystemOne model, separate from caching.",
     fieldIds: [
       "execution.serper_intent_routing_enabled",
       "execution.serper_intent_model",

@@ -666,6 +666,7 @@ class ExecutionService:
                 attribution=attribution,
                 context=context,
                 cache_policy=cache_policy,
+                serper_intent_policy=serper_intent_policy,
                 upstream=up,
             )
         finally:

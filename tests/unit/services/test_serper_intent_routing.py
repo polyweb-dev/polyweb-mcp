@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from typing import Any, cast
 from uuid import uuid4
 
+import httpx
 import pytest
+from pydantic import SecretStr
 
 from polyweb.adapters.search_intent_classifier import SearchIntentDecision
 from polyweb.models.contracts import (
@@ -28,9 +32,12 @@ from polyweb.models.provider_options import (
 )
 from polyweb.models.settings import SerperIntentRoutingPolicy
 from polyweb.persistence.storage import SQLiteRepository
+from polyweb.services.cache_policy import search_context_hash
+from polyweb.services.execution_forward import ExecutionForwarder
 from polyweb.services.search_intent_routing import (
     apply_serper_intent_routing,
     attach_serper_intent_metadata,
+    has_explicit_serper_search_type,
     reset_serper_intent_policy,
     set_serper_intent_policy,
 )
@@ -410,3 +417,155 @@ async def test_execution_service_attempt_leg_routes_serper_and_attaches_metadata
             "fallback_reason": None,
         },
     }
+
+
+def test_search_context_hash_isolates_serper_intent_routing_states() -> None:
+    implicit_req = SearchRequest(query="transformer architecture arxiv paper")
+    explicit_search_req = SearchRequest(
+        query="transformer architecture arxiv paper",
+        provider_options=SearchProviderOptions(serper=SerperSearchOptions(search_type="search")),
+    )
+    disabled = SerperIntentRoutingPolicy(enabled=False)
+    enabled_default = SerperIntentRoutingPolicy(
+        enabled=True, model="typesafe/jev-1.14", min_confidence=0.70
+    )
+    enabled_other_model = SerperIntentRoutingPolicy(
+        enabled=True, model="typesafe/jev-2.0", min_confidence=0.70
+    )
+    enabled_other_threshold = SerperIntentRoutingPolicy(
+        enabled=True, model="typesafe/jev-1.14", min_confidence=0.85
+    )
+
+    h_none = search_context_hash(implicit_req, provider_key="serper")
+    h_disabled = search_context_hash(
+        implicit_req, provider_key="serper", serper_intent_policy=disabled
+    )
+    h_enabled_implicit = search_context_hash(
+        implicit_req, provider_key="serper", serper_intent_policy=enabled_default
+    )
+    h_enabled_explicit = search_context_hash(
+        explicit_search_req, provider_key="serper", serper_intent_policy=enabled_default
+    )
+    h_other_model = search_context_hash(
+        implicit_req, provider_key="serper", serper_intent_policy=enabled_other_model
+    )
+    h_other_threshold = search_context_hash(
+        implicit_req, provider_key="serper", serper_intent_policy=enabled_other_threshold
+    )
+
+    assert h_none == h_disabled
+    assert h_enabled_implicit != h_disabled
+    assert h_enabled_implicit != h_enabled_explicit
+    assert h_enabled_implicit != h_other_model
+    assert h_enabled_implicit != h_other_threshold
+    assert h_other_model != h_other_threshold
+    # Explicit search_type="search" bypasses intent routing, so it matches disabled/unrouted.
+    assert h_enabled_explicit == search_context_hash(
+        explicit_search_req, provider_key="serper", serper_intent_policy=disabled
+    )
+
+
+async def test_execution_forwarder_preserves_unset_vs_explicit_serper_search_type() -> None:
+    captured_bodies: list[dict[str, Any]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        captured_bodies.append(json.loads(req.content))
+        return httpx.Response(200, json=_serper_response().model_dump(mode="json"))
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://authority"
+    ) as client:
+        forwarder = ExecutionForwarder("http://authority", client=client)
+
+        implicit_req = SearchRequest(
+            query="latest AI news",
+            provider_options=SearchProviderOptions(serper=SerperSearchOptions(gl="us")),
+        )
+        await forwarder.search(implicit_req, credential=SecretStr("pw_test"))
+
+        explicit_req = SearchRequest(
+            query="latest AI news",
+            provider_options=SearchProviderOptions(
+                serper=SerperSearchOptions(search_type="search", gl="us")
+            ),
+        )
+        await forwarder.search(explicit_req, credential=SecretStr("pw_test"))
+
+    assert len(captured_bodies) == 2
+
+    implicit_wire = captured_bodies[0]
+    assert implicit_wire["providerOptions"]["serper"] == {"gl": "us"}
+    rehydrated_implicit = SearchRequest.model_validate(implicit_wire)
+    assert has_explicit_serper_search_type(rehydrated_implicit) is False
+    assert rehydrated_implicit.provider_options is not None
+    assert rehydrated_implicit.provider_options.serper is not None
+    assert rehydrated_implicit.provider_options.serper.gl == "us"
+
+    explicit_wire = captured_bodies[1]
+    assert explicit_wire["providerOptions"]["serper"] == {"search_type": "search", "gl": "us"}
+    rehydrated_explicit = SearchRequest.model_validate(explicit_wire)
+    assert has_explicit_serper_search_type(rehydrated_explicit) is True
+
+
+async def test_apply_serper_intent_routing_fails_open_on_errors_and_reraises_cancel() -> None:
+    ctx = _project_context()
+    request = SearchRequest(query="latest AI news")
+    policy = SerperIntentRoutingPolicy(enabled=True, model="typesafe/jev-1.14")
+
+    def broken_factory() -> Any:
+        raise RuntimeError("classifier init boom")
+
+    effective_req, decision = await apply_serper_intent_routing(
+        provider="serper",
+        request=request,
+        repository=_dummy_repo(),
+        context=ctx,
+        account_id=ctx.account_id,
+        get_classifier=broken_factory,
+        policy=policy,
+    )
+    assert decision is not None
+    assert decision.search_type == "search"
+    assert decision.confidence == 0.0
+    assert decision.model == "typesafe/jev-1.14"
+    assert decision.fallback_reason == "classifier_error"
+    assert effective_req.provider_options is not None
+    assert effective_req.provider_options.serper is not None
+    assert effective_req.provider_options.serper.search_type == "search"
+
+    class _RaisingClassifier:
+        def __init__(self, error: BaseException) -> None:
+            self._error = error
+
+        async def classify(self, *_args: Any, **_kwargs: Any) -> SearchIntentDecision:
+            raise self._error
+
+        async def aclose(self) -> None:
+            return None
+
+    effective_req2, decision2 = await apply_serper_intent_routing(
+        provider="serper",
+        request=request,
+        repository=_dummy_repo(),
+        context=ctx,
+        account_id=ctx.account_id,
+        get_classifier=lambda: _RaisingClassifier(ValueError("unexpected parse crash")),
+        policy=policy,
+    )
+    assert decision2 is not None
+    assert decision2.search_type == "search"
+    assert decision2.fallback_reason == "classifier_error"
+    assert effective_req2.provider_options is not None
+    assert effective_req2.provider_options.serper is not None
+    assert effective_req2.provider_options.serper.search_type == "search"
+
+    with pytest.raises(asyncio.CancelledError):
+        await apply_serper_intent_routing(
+            provider="serper",
+            request=request,
+            repository=_dummy_repo(),
+            context=ctx,
+            account_id=ctx.account_id,
+            get_classifier=lambda: _RaisingClassifier(asyncio.CancelledError()),
+            policy=policy,
+        )

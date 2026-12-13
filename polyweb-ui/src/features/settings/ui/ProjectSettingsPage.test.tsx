@@ -69,8 +69,11 @@ describe("ProjectSettingsPage view", () => {
     expect(screen.getByText("Experimental")).toBeInTheDocument()
     expect(
       screen.getByText(
-        "Routes unpinned Serper.dev searches to Google verticals (news, images, scholar, patents, places, maps, shopping, videos) using a dedicated SystemOne model, separate from caching's SystemOne model."
+        "Routes Serper.dev searches without an explicit search type to the matching Google vertical (news, images, scholar, patents, places, maps, shopping, videos) using a dedicated SystemOne model, separate from caching."
       )
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText("Classify Serper queries without an explicit search type into Google verticals")
     ).toBeInTheDocument()
     expect(screen.getByTestId("settings-field-execution.serper_intent_routing_enabled")).toBeInTheDocument()
     expect(screen.getByTestId("settings-field-execution.serper_intent_model")).toBeInTheDocument()
@@ -579,5 +582,39 @@ describe("ProjectSettingsPage search intent routing", () => {
       expected_revision: 4,
       execution: { serper_intent_model: null },
     })
+  })
+
+  it("keeps custom model input mounted and focused when typing after Reset", async () => {
+    installWorkspaceStub((req) => {
+      if (req.method === "GET" && req.url === SETTINGS_URL) {
+        return ok(
+          settingsResolutionFixture({
+            projectId: PROJECT_ALPHA_ID,
+            seeds: {
+              "execution.serper_intent_model": {
+                value: "anthropic/claude-haiku-4.5",
+                systemDefault: "typesafe/jev-1.14",
+                override: "anthropic/claude-haiku-4.5",
+              },
+            },
+          })
+        )
+      }
+      return err(404, null)
+    })
+    const user = userEvent.setup()
+    renderInProject(<ProjectSettingsPage accountId="acc" />)
+
+    const row = await screen.findByTestId("settings-field-execution.serper_intent_model")
+    await user.click(within(row).getByRole("button", { name: "Reset SystemOne model" }))
+    await user.click(within(row).getByRole("combobox", { name: "SystemOne model" }))
+    await user.click(screen.getByRole("option", { name: /Custom model ID/ }))
+
+    const input = within(row).getByRole("textbox", { name: "Custom SystemOne model" })
+    await user.clear(input)
+    await user.type(input, "openai/gpt-4o-mini")
+    expect(within(row).getByRole("textbox", { name: "Custom SystemOne model" })).toBe(input)
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue("openai/gpt-4o-mini")
   })
 })
