@@ -43,7 +43,7 @@ from polyweb.models.projects import (
     ProjectTracePolicy,
     TraceDetailPolicy,
 )
-from polyweb.models.settings import SETTINGS_NAMESPACE
+from polyweb.models.settings import SETTINGS_NAMESPACE, SerperIntentRoutingPolicy
 from polyweb.persistence.api_keys import ProjectApiKeyRepository, StoredApiKey
 from polyweb.persistence.fast_reads import (
     FastBoundaryRead,
@@ -65,6 +65,7 @@ from polyweb.services.api_keys import (
 from polyweb.services.authorization import ScopedAuthorizationService
 from polyweb.services.settings import (
     project_cache_policy_from_stored,
+    project_serper_intent_policy_from_stored,
     project_trace_policy_from_stored,
     project_trace_policy_in_session,
 )
@@ -77,6 +78,10 @@ UNRESOLVED_TRACE_POLICY: Final[ProjectTracePolicy] = ProjectTracePolicy(
 )
 #: Fail-closed cache policy when durable cache settings cannot be read.
 UNRESOLVED_CACHE_POLICY: Final[EffectiveCachePolicy] = EffectiveCachePolicy(cache_enabled=False)
+#: Fail-open intent routing policy when durable settings cannot be read (disabled).
+UNRESOLVED_SERPER_INTENT_POLICY: Final[SerperIntentRoutingPolicy] = SerperIntentRoutingPolicy(
+    enabled=False
+)
 
 
 class ExecutionScopeError(Exception):
@@ -113,11 +118,12 @@ def _utc_now() -> datetime:
 
 @dataclass(frozen=True)
 class ExecutionBoundary:
-    """One request's live project context and its immutable trace & cache policies."""
+    """One request's live project context and its immutable trace, cache & intent policies."""
 
     context: ProjectContext
     trace_policy: ProjectTracePolicy
     cache_policy: EffectiveCachePolicy = UNRESOLVED_CACHE_POLICY
+    serper_intent_policy: SerperIntentRoutingPolicy = UNRESOLVED_SERPER_INTENT_POLICY
 
 
 async def resolve_execution_boundary(
@@ -146,7 +152,7 @@ async def resolve_execution_boundary(
     (sampled out, metadata-only) so optional capture never becomes permissive.
     """
 
-    context, policy, cache_policy = await _resolve_execution(
+    context, policy, cache_policy, intent_policy = await _resolve_execution(
         repository,
         principal,
         project_id=project_id,
@@ -156,7 +162,13 @@ async def resolve_execution_boundary(
     )
     assert policy is not None
     assert cache_policy is not None
-    return ExecutionBoundary(context=context, trace_policy=policy, cache_policy=cache_policy)
+    assert intent_policy is not None
+    return ExecutionBoundary(
+        context=context,
+        trace_policy=policy,
+        cache_policy=cache_policy,
+        serper_intent_policy=intent_policy,
+    )
 
 
 def _can_fast_scope(repository: SQLiteRepository) -> bool:
@@ -177,8 +189,13 @@ async def _resolve_execution(
     action: PermissionAction,
     clock: Callable[[], datetime] | None,
     with_policy: bool,
-) -> tuple[ProjectContext, ProjectTracePolicy | None, EffectiveCachePolicy | None]:
-    """Resolve one request's context and (optionally) trace and cache policies."""
+) -> tuple[
+    ProjectContext,
+    ProjectTracePolicy | None,
+    EffectiveCachePolicy | None,
+    SerperIntentRoutingPolicy | None,
+]:
+    """Resolve one request's context and (optionally) trace, cache, and intent policies."""
 
     if principal is None:
         raise ExecutionUnauthenticated("authentication is required")
@@ -207,6 +224,7 @@ async def _resolve_execution(
         )
     policy: ProjectTracePolicy | None = None
     cache_policy: EffectiveCachePolicy | None = None
+    intent_policy: SerperIntentRoutingPolicy | None = None
     async with repository.session() as session:
         await begin_read_snapshot(session)
         context = await authorization.resolve_project_context_in_session(
@@ -221,8 +239,8 @@ async def _resolve_execution(
         if not decision.allowed:
             raise ExecutionForbidden("execution is not permitted")
         if with_policy:
-            policy, cache_policy = await _policies_in_session(session, context)
-    return context, policy, cache_policy
+            policy, cache_policy, intent_policy = await _policies_in_session(session, context)
+    return context, policy, cache_policy, intent_policy
 
 
 async def _resolve_api_key_scope(
@@ -233,7 +251,12 @@ async def _resolve_api_key_scope(
     action: PermissionAction,
     now: datetime,
     with_policy: bool,
-) -> tuple[ProjectContext, ProjectTracePolicy | None, EffectiveCachePolicy | None]:
+) -> tuple[
+    ProjectContext,
+    ProjectTracePolicy | None,
+    EffectiveCachePolicy | None,
+    SerperIntentRoutingPolicy | None,
+]:
     """Resolve one key's own project context; the stored key is authoritative."""
 
     authorization = ScopedAuthorizationService(repository)
@@ -252,6 +275,7 @@ async def _resolve_api_key_scope(
     context: ProjectContext | None = None
     policy: ProjectTracePolicy | None = None
     cache_policy: EffectiveCachePolicy | None = None
+    intent_policy: SerperIntentRoutingPolicy | None = None
     async with repository.session() as session:
         await begin_read_snapshot(session)
         stored = await ProjectApiKeyRepository(session).get(
@@ -295,13 +319,15 @@ async def _resolve_api_key_scope(
                         "wrong_scope",
                     )
                 elif with_policy:
-                    policy, cache_policy = await _policies_in_session(session, context)
+                    policy, cache_policy, intent_policy = await _policies_in_session(
+                        session, context
+                    )
     if failure is not None:
         error, event, reason = failure
         DEFAULT_USE_RECORDER.schedule_denial(repository, stored, action=event, reason=reason)
         raise error
     assert context is not None
-    return context, policy, cache_policy
+    return context, policy, cache_policy, intent_policy
 
 
 async def _resolve_human_scope_fast(
@@ -312,7 +338,12 @@ async def _resolve_human_scope_fast(
     project_id: UUID,
     action: PermissionAction,
     with_policy: bool,
-) -> tuple[ProjectContext, ProjectTracePolicy | None, EffectiveCachePolicy | None]:
+) -> tuple[
+    ProjectContext,
+    ProjectTracePolicy | None,
+    EffectiveCachePolicy | None,
+    SerperIntentRoutingPolicy | None,
+]:
     """Single-hop live human boundary check with identical failure semantics."""
 
     assert repository.fast is not None
@@ -336,7 +367,8 @@ async def _resolve_human_scope_fast(
         raise ExecutionForbidden("execution is not permitted")
     policy = _policy_from_boundary(boundary) if with_policy else None
     cache_policy = _cache_policy_from_boundary(boundary) if with_policy else None
-    return context, policy, cache_policy
+    intent_policy = _intent_policy_from_boundary(boundary) if with_policy else None
+    return context, policy, cache_policy, intent_policy
 
 
 async def _resolve_api_key_scope_fast(
@@ -348,7 +380,12 @@ async def _resolve_api_key_scope_fast(
     action: PermissionAction,
     now: datetime,
     with_policy: bool,
-) -> tuple[ProjectContext, ProjectTracePolicy | None, EffectiveCachePolicy | None]:
+) -> tuple[
+    ProjectContext,
+    ProjectTracePolicy | None,
+    EffectiveCachePolicy | None,
+    SerperIntentRoutingPolicy | None,
+]:
     """Single-hop live API-key boundary check with identical failure semantics."""
 
     assert repository.fast is not None
@@ -393,7 +430,8 @@ async def _resolve_api_key_scope_fast(
         raise ExecutionForbidden("execution is not permitted")
     policy = _policy_from_boundary(boundary) if with_policy else None
     cache_policy = _cache_policy_from_boundary(boundary) if with_policy else None
-    return context, policy, cache_policy
+    intent_policy = _intent_policy_from_boundary(boundary) if with_policy else None
+    return context, policy, cache_policy, intent_policy
 
 
 def _policy_from_boundary(boundary: FastBoundaryRead) -> ProjectTracePolicy:
@@ -438,10 +476,28 @@ async def _policy_in_session(session: AsyncSession, context: ProjectContext) -> 
         return UNRESOLVED_TRACE_POLICY
 
 
+def _decode_intent_policy(
+    project_stored: StoredSettings | None, system_stored: StoredSettings | None
+) -> SerperIntentRoutingPolicy:
+    try:
+        return project_serper_intent_policy_from_stored(project_stored, system_stored)
+    except Exception:
+        logger.warning("serper intent routing policy could not be read; disabled for request")
+        return UNRESOLVED_SERPER_INTENT_POLICY
+
+
+def _intent_policy_from_boundary(boundary: FastBoundaryRead) -> SerperIntentRoutingPolicy:
+    """Decode a single-hop boundary Serper intent policy, failing open to disabled."""
+
+    if boundary.settings_failed:
+        return UNRESOLVED_SERPER_INTENT_POLICY
+    return _decode_intent_policy(boundary.project_settings, boundary.system_settings)
+
+
 async def _policies_in_session(
     session: AsyncSession, context: ProjectContext
-) -> tuple[ProjectTracePolicy, EffectiveCachePolicy]:
-    """Read trace and cache policies once in the live boundary transaction, failing closed."""
+) -> tuple[ProjectTracePolicy, EffectiveCachePolicy, SerperIntentRoutingPolicy]:
+    """Read trace, cache, and intent policies once in the live boundary transaction."""
 
     try:
         scoped = ProjectScopedRepository(session, context=context)
@@ -449,13 +505,21 @@ async def _policies_in_session(
         system_stored = await SystemSettingsRepository(session).get(SETTINGS_NAMESPACE)
     except Exception:
         logger.warning("trace and cache policies could not be read; failing closed")
-        return UNRESOLVED_TRACE_POLICY, UNRESOLVED_CACHE_POLICY
+        return (
+            UNRESOLVED_TRACE_POLICY,
+            UNRESOLVED_CACHE_POLICY,
+            UNRESOLVED_SERPER_INTENT_POLICY,
+        )
     try:
         trace_policy = project_trace_policy_from_stored(project_stored, system_stored)
     except Exception:
         logger.warning("trace policy could not be read; payload capture is suppressed")
         trace_policy = UNRESOLVED_TRACE_POLICY
-    return trace_policy, _decode_cache_policy(project_stored, system_stored)
+    return (
+        trace_policy,
+        _decode_cache_policy(project_stored, system_stored),
+        _decode_intent_policy(project_stored, system_stored),
+    )
 
 
 def execution_attribution(context: ProjectContext) -> ExecutionAttribution:
@@ -470,6 +534,7 @@ def execution_attribution(context: ProjectContext) -> ExecutionAttribution:
 
 __all__ = [
     "UNRESOLVED_CACHE_POLICY",
+    "UNRESOLVED_SERPER_INTENT_POLICY",
     "UNRESOLVED_TRACE_POLICY",
     "ExecutionBoundary",
     "ExecutionForbidden",

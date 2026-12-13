@@ -1048,6 +1048,19 @@ class ExecutionSettings(ContractModel):
     cache_rerank_threshold: float | None = Field(default=None, ge=0.5, le=0.99)
     cache_ttl_dynamic_seconds: int | None = Field(default=None, ge=0, le=86400)
     cache_ttl_evergreen_seconds: int | None = Field(default=None, ge=0, le=2592000)
+    serper_intent_routing_enabled: bool | None = None
+    serper_intent_model: str | None = Field(default=None, min_length=1, max_length=128)
+    serper_intent_min_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    serper_intent_timeout_ms: int | None = Field(default=None, ge=100, le=5000)
+
+    @field_validator("serper_intent_model", mode="before")
+    @classmethod
+    def _validate_serper_intent_model(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch in "\u2028\u2029" for ch in value):
+            raise ValueError("serper_intent_model must not contain control characters")
+        return value.strip()
 
     @model_validator(mode="after")
     def _validate_threshold_order(self) -> "ExecutionSettings":

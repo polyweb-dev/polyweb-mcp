@@ -90,6 +90,7 @@ from polyweb.models.provider_limits import (
 )
 from polyweb.models.quota_api import USDProviderLimits
 from polyweb.models.release import BuildInfo
+from polyweb.models.settings import SerperIntentRoutingPolicy
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.database_migrations import (
     DatabaseMigrationError,
@@ -549,7 +550,7 @@ def _register_operation_routes(app: FastAPI) -> None:
         deadline = _request_deadline(http_request)
         try:
             async with asyncio.timeout(max(0.001, deadline - time.monotonic())):
-                attribution, context, cache_policy = await _resolve_execution(
+                attribution, context, cache_policy, intent_policy = await _resolve_execution(
                     app, request, PermissionAction.SEARCH_EXECUTE
                 )
                 return await _search_route(
@@ -559,6 +560,7 @@ def _register_operation_routes(app: FastAPI) -> None:
                     context=context,
                     deadline=deadline,
                     cache_policy=cache_policy,
+                    serper_intent_policy=intent_policy,
                 )
         except TimeoutError as error:
             raise _deadline_expired(request) from error
@@ -569,7 +571,7 @@ def _register_operation_routes(app: FastAPI) -> None:
         deadline = _request_deadline(http_request)
         try:
             async with asyncio.timeout(max(0.001, deadline - time.monotonic())):
-                attribution, context, cache_policy = await _resolve_execution(
+                attribution, context, cache_policy, _intent_policy = await _resolve_execution(
                     app, request, PermissionAction.FETCH_EXECUTE
                 )
                 return await _fetch_route(
@@ -703,6 +705,7 @@ async def _search_route(
     context: ProjectContext,
     deadline: float | None = None,
     cache_policy: EffectiveCachePolicy | None = None,
+    serper_intent_policy: SerperIntentRoutingPolicy | None = None,
 ) -> SearchResponse | JSONResponse:
     """REST search body: the shared execution service with one mapping layer."""
 
@@ -721,6 +724,7 @@ async def _search_route(
                 context=context,
                 deadline=deadline,
                 cache_policy=cache_policy,
+                serper_intent_policy=serper_intent_policy,
             )
             _rec_replay(app, request, response, context.project_id)
             return response
@@ -1017,7 +1021,12 @@ def _rec_replay(
 
 async def _resolve_execution(
     app: FastAPI, request: SearchRequest | FetchRequest, action: PermissionAction
-) -> tuple[ExecutionAttribution, ProjectContext, EffectiveCachePolicy]:
+) -> tuple[
+    ExecutionAttribution,
+    ProjectContext,
+    EffectiveCachePolicy,
+    SerperIntentRoutingPolicy,
+]:
     """Resolve the request's execution scope and bind its trusted telemetry.
 
     This is the first step of every provider-executing route — before route
@@ -1046,7 +1055,7 @@ async def _resolve_execution(
     attribution = execution_attribution(boundary.context)
     bind_execution_attribution(attribution)
     bind_trace_capture(_ZDR_POLICY if _tp._request_is_zdr(request) else boundary.trace_policy)
-    return attribution, boundary.context, boundary.cache_policy
+    return attribution, boundary.context, boundary.cache_policy, boundary.serper_intent_policy
 
 
 def _provider_operation_error(request: Request, exc: Exception) -> Response:

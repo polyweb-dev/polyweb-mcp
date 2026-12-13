@@ -70,6 +70,7 @@ from polyweb.models.settings import (
     SETTINGS_NAMESPACE,
     SETTINGS_SCHEMA_VERSION,
     ProjectSettingsUpdate,
+    SerperIntentRoutingPolicy,
     SettingsCopyBinding,
     SettingsCopyField,
     SettingsCopyMode,
@@ -85,6 +86,7 @@ from polyweb.models.settings import (
     SystemSettingsUpdate,
     reconcile_cache_fast_accept,
     resolve_cache_policy,
+    resolve_serper_intent_policy,
     resolve_trace_policy,
     settings_field,
 )
@@ -206,6 +208,35 @@ def _changed_field_ids(
         if _json_value(before_value) != _json_value(after_value):
             changed.append(spec.field_id)
     return changed
+
+
+def project_serper_intent_policy_from_stored(
+    project_stored: StoredSettings | None,
+    system_stored: StoredSettings | None,
+) -> SerperIntentRoutingPolicy:
+    """Resolve one project's effective Serper intent-routing policy from stored documents."""
+
+    system, _revision = _system_document(system_stored)
+    return resolve_serper_intent_policy(system=system, project=_project_document(project_stored))
+
+
+async def project_serper_intent_policy(
+    repository: SQLiteRepository,
+    context: ProjectContext,
+    *,
+    account_id: UUID = DEFAULT_INSTALLATION_ACCOUNT_ID,
+) -> SerperIntentRoutingPolicy:
+    """Resolve one authorized project's effective Serper intent-routing policy."""
+
+    async with repository.session() as session:
+        await begin_read_snapshot(session)
+        stored = (
+            await ProjectScopedRepository(session, context=context, account_id=account_id)
+            .settings(SETTINGS_NAMESPACE)
+            .read()
+        )
+        system_stored = await SystemSettingsRepository(session).get(SETTINGS_NAMESPACE)
+    return project_serper_intent_policy_from_stored(stored, system_stored)
 
 
 def project_trace_policy_from_stored(
@@ -1317,9 +1348,12 @@ __all__ = [
     "SettingsValidationError",
     "project_cache_policy_from_stored",
     "project_cache_policy_in_session",
+    "project_serper_intent_policy",
+    "project_serper_intent_policy_from_stored",
     "project_trace_policy",
     "project_trace_policy_from_stored",
     "resolve_cache_policy",
     "resolve_effective_cache_policy",
+    "resolve_serper_intent_policy",
     "resolve_settings",
 ]

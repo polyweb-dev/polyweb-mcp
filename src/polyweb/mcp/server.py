@@ -89,6 +89,7 @@ from polyweb.models.observability import (
 )
 from polyweb.models.projects import PermissionAction, ProjectContext, ProjectTracePolicy
 from polyweb.models.provider_limits import LimitDeniedError
+from polyweb.models.settings import SerperIntentRoutingPolicy
 from polyweb.persistence.database_migrations import exit_if_database_reset_required
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.persistence.trace_policy import METADATA_ONLY_POLICY as _ZDR
@@ -598,6 +599,7 @@ async def _local_call(
     context: ProjectContext,
     deadline_ms: int | None,
     cache_policy: EffectiveCachePolicy | None = None,
+    serper_intent_policy: SerperIntentRoutingPolicy | None = None,
 ) -> SearchResponse | FetchResponse:
     """Run one call on the in-process execution authority."""
 
@@ -609,6 +611,7 @@ async def _local_call(
             context=context,
             deadline=deadline,
             cache_policy=cache_policy,
+            serper_intent_policy=serper_intent_policy,
         )
     return await execution.fetch(
         cast(FetchRequest, request),
@@ -642,6 +645,7 @@ async def _tool_body(
     credential: SecretStr | None,
     deadline_ms: int | None = None,
     cache_policy: EffectiveCachePolicy | None = None,
+    serper_intent_policy: SerperIntentRoutingPolicy | None = None,
 ) -> dict[str, Any]:
     """Run one tool body around its root span over the shared execution path.
 
@@ -696,6 +700,7 @@ async def _tool_body(
                     context=context,
                     deadline_ms=deadline_ms,
                     cache_policy=cache_policy,
+                    serper_intent_policy=serper_intent_policy,
                 )
             if response.usage is not None and trace_id and response.usage.request_id is None:
                 u = response.usage.with_request_context(trace_id, vendor=False)
@@ -790,7 +795,13 @@ def _register_tools(
         request: SearchRequest | FetchRequest,
         action: PermissionAction,
         ctx: Context | None,  # ty: ignore[missing-type-argument]
-    ) -> tuple[ExecutionAttribution, ProjectTracePolicy, ProjectContext, EffectiveCachePolicy]:
+    ) -> tuple[
+        ExecutionAttribution,
+        ProjectTracePolicy,
+        ProjectContext,
+        EffectiveCachePolicy,
+        SerperIntentRoutingPolicy,
+    ]:
         """Take this call's verified key principal and resolve its scope before routing.
 
         Runs on every tool call, so a persistent session is rechecked each time:
@@ -812,7 +823,13 @@ def _register_tools(
         except ExecutionScopeError as error:
             raise _execution_tool_error(error) from error
         pc = boundary.context
-        return execution_attribution(pc), boundary.trace_policy, pc, boundary.cache_policy
+        return (
+            execution_attribution(pc),
+            boundary.trace_policy,
+            pc,
+            boundary.cache_policy,
+            boundary.serper_intent_policy,
+        )
 
     @server.tool()
     async def search(
@@ -832,9 +849,13 @@ def _register_tools(
             async with asyncio.timeout(
                 max(0.001, (deadline_ms - int(time.time() * 1000)) / 1000.0)
             ):
-                attribution, trace_policy, context, cache_policy = await _resolve_scope(
-                    request, PermissionAction.SEARCH_EXECUTE, ctx
-                )
+                (
+                    attribution,
+                    trace_policy,
+                    context,
+                    cache_policy,
+                    intent_policy,
+                ) = await _resolve_scope(request, PermissionAction.SEARCH_EXECUTE, ctx)
         except TimeoutError as error:
             raise deadline_expired_error() from error
         return await _tool_body(
@@ -848,6 +869,7 @@ def _register_tools(
             credential=tool_credential(ctx, stdio_key=stdio_key),
             deadline_ms=deadline_ms,
             cache_policy=cache_policy,
+            serper_intent_policy=intent_policy,
         )
 
     @server.tool()
@@ -867,9 +889,13 @@ def _register_tools(
             async with asyncio.timeout(
                 max(0.001, (deadline_ms - int(time.time() * 1000)) / 1000.0)
             ):
-                attribution, trace_policy, context, cache_policy = await _resolve_scope(
-                    request, PermissionAction.FETCH_EXECUTE, ctx
-                )
+                (
+                    attribution,
+                    trace_policy,
+                    context,
+                    cache_policy,
+                    _intent_policy,
+                ) = await _resolve_scope(request, PermissionAction.FETCH_EXECUTE, ctx)
         except TimeoutError as error:
             raise deadline_expired_error() from error
         return await _tool_body(

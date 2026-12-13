@@ -1156,3 +1156,176 @@ async def test_replay_mutation_does_not_corrupt_cached_corpus() -> None:
         assert replayed["answers"]["volatility"]["probabilities"]["evergreen"] == 1.0
         assert replayed["answers"]["cacheable"]["noul"] == 0.91
         assert replayed["usage"]["cost_details"]["upstream_inference_cost"] == 2.982e-05
+
+
+SERPER_SEARCH_TYPE_QUESTIONS: dict[str, Any] = {
+    "search_type": {
+        "type": "choice",
+        "instructions": "Select the best Serper Google Search vertical for this query.",
+        "criteria": {
+            "search": "General web search.",
+            "news": "Breaking news and headlines.",
+            "images": "Photos, pictures, wallpapers, logos.",
+            "videos": "Videos, YouTube, trailers.",
+            "scholar": "Academic papers, arXiv, citations.",
+            "patents": "Patents, USPTO/EPO/WIPO filings.",
+            "shopping": "Buying products, prices, deals.",
+            "places": "Local restaurants, hotels, nearby businesses.",
+            "maps": "Directions, routes, coordinates, maps.",
+        },
+    }
+}
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_vertical"),
+    [
+        ("latest AI news headlines today", "news"),
+        ("high resolution mountain wallpaper photos", "images"),
+        ("Rust async tutorial video on YouTube", "videos"),
+        ("attention is all you need arxiv paper", "scholar"),
+        ("USPTO patent US10123456B2 solid state battery", "patents"),
+        ("buy Sony WH-1000XM5 headphones best price", "shopping"),
+        ("best ramen restaurants near me", "places"),
+        ("driving directions from San Francisco to Yosemite", "maps"),
+        ("how does Python asyncio event loop work", "search"),
+    ],
+)
+async def test_serper_search_type_deterministic_vertical_routing(
+    client: httpx.AsyncClient,
+    query: str,
+    expected_vertical: str,
+) -> None:
+    resp = await client.post(
+        DECISIONS_PATH,
+        json=_payload(
+            {"query": query, "operation": "search", "provider": "serper"},
+            questions=SERPER_SEARCH_TYPE_QUESTIONS,
+        ),
+        headers=AUTH_HEADERS,
+    )
+    body = _assert_wire_invariants(resp, SERPER_SEARCH_TYPE_QUESTIONS)
+    ans = body["answers"]["search_type"]
+    assert ans["choice"] == expected_vertical
+    assert ans["confidence"] >= 0.95
+    assert ans["probabilities"][expected_vertical] >= 0.95
+
+
+async def test_serper_search_type_replay_corpus_coexists_with_volatility_recordings(
+    client: httpx.AsyncClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data_dir = tmp_path / "local-data"
+    jev_dir = data_dir / "systemone-jev"
+    jev_dir.mkdir(parents=True)
+
+    # Same query recorded for volatility and search_type across two JSONL files.
+    volatility_row = {
+        "request": {
+            "method": "POST",
+            "url": "https://openrouter.ai/api/alpha/decisions",
+            "body": {
+                "model": "typesafe/jev-1.14",
+                "state": {"query": "Apple M5 launch", "operation": "search"},
+                "questions": STANDARD_QUESTIONS,
+            },
+        },
+        "response": {
+            "status": 200,
+            "body": {
+                "answers": {
+                    "volatility": {
+                        "type": "choice",
+                        "choice": "dynamic",
+                        "probabilities": {
+                            "realtime": 0.0,
+                            "dynamic": 1.0,
+                            "semi_static": 0.0,
+                            "evergreen": 0.0,
+                        },
+                        "confidence": 1.0,
+                    },
+                    "cacheable": {"type": "noul", "noul": 0.8},
+                    "sub_category": {
+                        "type": "choice",
+                        "choice": "tech_news_pricing",
+                        "probabilities": {
+                            "finance_markets": 0.0,
+                            "weather_events": 0.0,
+                            "tech_news_pricing": 1.0,
+                            "documentation": 0.0,
+                            "encyclopedic": 0.0,
+                            "sensitive_or_pii": 0.0,
+                        },
+                        "confidence": 1.0,
+                    },
+                }
+            },
+        },
+    }
+    intent_probs = {
+        k: (1.0 if k == "news" else 0.0)
+        for k in SERPER_SEARCH_TYPE_QUESTIONS["search_type"]["criteria"]
+    }
+    serper_intent_row = {
+        "request": {
+            "method": "POST",
+            "url": "https://openrouter.ai/api/alpha/decisions",
+            "body": {
+                "model": "typesafe/jev-1.14",
+                "state": {"query": "Apple M5 launch", "operation": "search", "provider": "serper"},
+                "questions": SERPER_SEARCH_TYPE_QUESTIONS,
+            },
+        },
+        "response": {
+            "status": 200,
+            "body": {
+                "answers": {
+                    "search_type": {
+                        "type": "choice",
+                        "choice": "news",
+                        "probabilities": intent_probs,
+                        "confidence": 1.0,
+                    }
+                }
+            },
+        },
+    }
+    (jev_dir / "recordings.jsonl").write_text(json.dumps(volatility_row) + "\n", encoding="utf-8")
+    (jev_dir / "serper_intent_recordings.jsonl").write_text(
+        json.dumps(serper_intent_row) + "\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("POLYWEB_MOCK_DATA_DIR", str(data_dir))
+
+    resp = await client.post(
+        DECISIONS_PATH,
+        json=_payload(
+            {"query": "  apple  m5 launch ", "operation": "search", "provider": "serper"},
+            questions=SERPER_SEARCH_TYPE_QUESTIONS,
+        ),
+        headers=AUTH_HEADERS,
+    )
+    body = _assert_wire_invariants(resp, SERPER_SEARCH_TYPE_QUESTIONS)
+    assert body["answers"]["search_type"]["choice"] == "news"
+    assert body["answers"]["search_type"]["confidence"] == 1.0
+
+
+@pytest.mark.parametrize("custom_model", ["typesafe/jev-1.15", "~typesafe/jev-experimental"])
+async def test_custom_jev_model_ids_are_accepted_for_project_model_switching(
+    client: httpx.AsyncClient,
+    custom_model: str,
+) -> None:
+    resp = await client.post(
+        DECISIONS_PATH,
+        json=_payload(
+            {"query": "latest AI news headlines", "operation": "search", "provider": "serper"},
+            model=custom_model,
+            questions=SERPER_SEARCH_TYPE_QUESTIONS,
+        ),
+        headers=AUTH_HEADERS,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["model"] == custom_model
+    assert body["answers"]["search_type"]["choice"] == "news"

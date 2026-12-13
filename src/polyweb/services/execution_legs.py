@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Protocol, cast, runtime_checkable
+from typing import Any, Protocol, TypeGuard, cast, runtime_checkable
 from uuid import UUID
 
 from pydantic import SecretStr
@@ -48,6 +48,7 @@ from polyweb.models.budget_period import budget_denial_detail
 from polyweb.models.contracts import (
     AGGREGATED_PROVIDER,
     CostSource,
+    FallbackPolicy,
     FetchRequest,
     FetchResponse,
     HealthStatus,
@@ -990,7 +991,7 @@ async def _route_single_leg(
         pl = plan or await svc.plan_execution(req, op, ctx)
         if not pl.candidates:
             raise _missing_plan_error(req, is_fanout=False)
-        hop_limit: int = svc._hop_limit(req, pl.policy, len(pl.candidates))
+        hop_limit: int = _hop_limit(req, pl.policy, len(pl.candidates))
         chain = _LegChain(
             svc,
             pl.candidates,
@@ -1934,3 +1935,57 @@ async def verify_pre_admission_usability(
     raise _missing_usable_leg_error(
         request, operation, candidates, resolved=resolved, is_fanout=is_fanout
     )
+
+
+def _combined_sync_result(results: Sequence[SyncResult]) -> SyncResult:
+    """Fold per-credential syncs into the provider result: synced wins, then failed."""
+
+    for status in ("synced", "failed"):
+        matching = [result for result in results if result.status == status]
+        if matching:
+            return matching[0].model_copy(
+                update={"changed": any(result.changed for result in matching)}
+            )
+    return results[0]
+
+
+def _limit_operation(operation: UsageOperation) -> LimitOperation:
+    """Return the limit-catalog operation of a usage operation."""
+
+    return LimitOperation(operation.value)
+
+
+def _is_active_pool(pool: StoredPool | None) -> TypeGuard[StoredPool]:
+    if pool is None or pool.status is not PoolStatus.ACTIVE:
+        return False
+    if not pool.constraints_valid:
+        raise ExecutionError("the upstream pool declares unreadable constraints")
+    return True
+
+
+def _hop_limit(
+    request: SearchRequest | FetchRequest, policy: RoutingConfigResponse, candidates: int
+) -> int:
+    """Return how many legs one logical request may attempt."""
+
+    if request.routing.mode is RoutingMode.FANOUT:
+        return max(1, candidates)
+    if not request.routing.allow_fallback or policy.fallback_policy is FallbackPolicy.FIRST_ONLY:
+        return 1
+    return max(1, min(policy.max_attempts, candidates))
+
+
+def _retry_allowed(error: ProviderOperationError) -> bool:
+    """Return whether this logical request may retry one provider attempt."""
+
+    return bool(error.error.retryable) and not _terminal_out_of_credits(error)
+
+
+def _retry_after_seconds(error: ProviderOperationError) -> float | None:
+    """Return the provider's declared Retry-After delay, or ``None``."""
+
+    details = error.error.details if isinstance(error.error.details, dict) else {}
+    retry_after = details.get("retry_after_seconds")
+    if isinstance(retry_after, bool) or not isinstance(retry_after, (int, float)):
+        return None
+    return max(0.0, float(retry_after))
