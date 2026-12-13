@@ -1,0 +1,544 @@
+{
+  "uid": "ci-perf-and-quality",
+  "title": "CI Performance, Right-Sizing & Quality",
+  "tags": [
+    "ci-intel",
+    "performance",
+    "quality"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 40,
+  "version": 1,
+  "refresh": "5m",
+  "time": {
+    "from": "now-60d",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "workflow",
+        "label": "Workflow",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse-ci-intel"
+        },
+        "query": "SELECT DISTINCT workflow_name FROM ci_intel.v_workflow_runs ORDER BY 1",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 1,
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "VM Right-Sizing: Cgroup CPU, Memory & I/O by Workflow Step",
+      "description": "From existing test_reports/ci-metrics/*.json. Low avg_cpu_pct + low max_mem_mb = downsize candidate.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT\n    workflow_name AS workflow,\n    step_name AS step,\n    machine_type,\n    cpus,\n    count() AS samples,\n    round(avg(wall_ms) / 1000.0, 1) AS avg_wall_s,\n    round(quantile(0.95)(wall_ms) / 1000.0, 1) AS p95_wall_s,\n    round(avg(cpu_util_pct), 1) AS avg_cpu_pct,\n    round(quantile(0.95)(cpu_util_pct), 1) AS p95_cpu_pct,\n    round(avg(memory_peak_mb), 0) AS avg_mem_mb,\n    round(max(memory_peak_mb), 0) AS max_mem_mb,\n    sum(oom_kills) AS oom_kills,\n    round(avg(cpu_throttled_ms), 0) AS avg_throttle_ms,\n    round(avg(io_write_mb), 0) AS avg_io_write_mb\nFROM ci_intel.v_step_metrics\nWHERE has_cgroup_metrics = 1 AND $__timeFilter(started_at) AND match(workflow_name, '^(${workflow:regex})$')\nGROUP BY workflow_name, step_name, machine_type, cpus\nORDER BY samples DESC, avg_wall_s DESC",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_wall_s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "p95_wall_s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_cpu_pct"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "p95_cpu_pct"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_mem_mb"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "decmbytes"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "max_mem_mb"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "decmbytes"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Daily Avg Workflow Duration by Suite (seconds)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT toStartOfDay(created_at) AS time, workflow_name, round(avg(duration_s), 1) AS avg_s FROM ci_intel.v_workflow_runs WHERE duration_s > 0 AND $__timeFilter(created_at) AND match(workflow_name, '^(${workflow:regex})$') GROUP BY time, workflow_name ORDER BY time",
+          "format": 0,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "lineWidth": 2,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "sum",
+            "mean"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Backend Coverage Trend (%)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT toStartOfDay(recorded_at) AS time, suite_scope, round(avg(line_coverage_pct), 2) AS line_cov_pct FROM ci_intel.v_quality_snapshots WHERE line_coverage_pct IS NOT NULL AND $__timeFilter(recorded_at) GROUP BY time, suite_scope ORDER BY time",
+          "format": 0,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "lineWidth": 2,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "sum",
+            "mean"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Routing Latency Percentiles (Offline, ms)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT\n    recorded_at AS time,\n    latency_p50_ms AS p50_ms,\n    latency_p90_ms AS p90_ms,\n    latency_p95_ms AS p95_ms,\n    latency_p99_ms AS p99_ms\nFROM ci_intel.v_quality_snapshots\nWHERE suite_scope = 'routing-latency-offline' AND latency_p50_ms IS NOT NULL AND $__timeFilter(recorded_at)\nORDER BY time",
+          "format": 0,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "lineWidth": 2,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "sum",
+            "mean"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Recent Mutation & CRAP Snapshots",
+      "description": "",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 17,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT\n    recorded_at,\n    pipeline_number AS pipeline,\n    branch,\n    suite_scope AS suite,\n    mutants_total,\n    mutants_killed,\n    mutants_survived,\n    mutation_score_pct AS mut_score_pct,\n    crap_functions_total AS crap_funcs,\n    crap_above_threshold AS crap_over_30\nFROM ci_intel.v_quality_snapshots\nWHERE (mutants_total > 0 OR crap_functions_total > 0) AND $__timeFilter(recorded_at)\nORDER BY recorded_at DESC\nLIMIT 40",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "mut_score_pct"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Most Frequently Failing Tests (Flake Tracker)",
+      "description": "",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT\n    workflow_name AS workflow,\n    suite_scope AS suite,\n    classname,\n    test_name,\n    count() AS failures,\n    round(avg(wall_s), 2) AS avg_s,\n    max(recorded_at) AS last_failed\nFROM ci_intel.v_test_case_highlights\nWHERE outcome IN ('failed', 'error') AND $__timeFilter(recorded_at) AND match(workflow_name, '^(${workflow:regex})$')\nGROUP BY workflow_name, suite_scope, classname, test_name\nORDER BY failures DESC, last_failed DESC\nLIMIT 30",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Slowest Tests (Top Wall Time & CPU Ratio)",
+      "description": "",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 25,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT\n    workflow_name AS workflow,\n    classname,\n    test_name,\n    count() AS appearances,\n    round(avg(wall_s), 2) AS avg_wall_s,\n    round(max(wall_s), 2) AS max_wall_s,\n    round(avg(cpu_ratio), 2) AS avg_cpu_ratio,\n    round(avg(rss_mib), 0) AS avg_rss_mib\nFROM ci_intel.v_test_case_highlights\nWHERE $__timeFilter(recorded_at) AND match(workflow_name, '^(${workflow:regex})$')\nGROUP BY workflow_name, classname, test_name\nORDER BY avg_wall_s DESC\nLIMIT 30",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_wall_s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "max_wall_s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    }
+  ]
+}
