@@ -360,6 +360,17 @@ def _finalize_decision(
     )
 
 
+def _disables_semantic_lookup(opts: po.SearchProviderOptions | None) -> bool:
+    """SEC-05: disable L2 semantic matching for paginated or geo-targeted Serper queries."""
+    serper = opts.serper if opts is not None else None
+    if serper is None:
+        return False
+    return any(
+        value is not None
+        for value in (serper.page, serper.gl, serper.hl, serper.location, serper.ll)
+    )
+
+
 def evaluate_search_policy(
     request: SearchRequest,
     *,
@@ -383,7 +394,11 @@ def evaluate_search_policy(
         ttl,
         _search_caller_max_age(opts),
         can_write=ttl > 0 and (cls is None or cls.cacheable),
-        allow_semantic=policy.cache_semantic_enabled and cat is not CacheVolatilityTier.REALTIME,
+        allow_semantic=(
+            policy.cache_semantic_enabled
+            and cat is not CacheVolatilityTier.REALTIME
+            and not _disables_semantic_lookup(opts)
+        ),
         category=cat,
     )
 

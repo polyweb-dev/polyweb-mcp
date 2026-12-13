@@ -45,6 +45,7 @@ from polyweb.models.provider_options import (
     ParallelSearchOptions,
     ParallelSearchSettings,
     SearchProviderOptions,
+    SerperSearchOptions,
     TinyfishFetchOptions,
     YouExtractionOptions,
     YouFetchOptions,
@@ -1608,3 +1609,58 @@ def test_firecrawl_empty_actions_and_headers_preserved_without_stateful_bypass()
         assert dec.allow_read is True
         assert dec.allow_write is True
         assert dec.bypass_reason is None
+
+
+def test_serper_cache_key_retention_and_sec05_l2_semantic_guard() -> None:
+    acct, proj = uuid4(), uuid4()
+    policy = EffectiveCachePolicy(
+        cache_enabled=True,
+        cache_semantic_enabled=True,
+        cache_ttl_seconds=300,
+    )
+    base = SearchRequest(query="coffee shops")
+    variants = [
+        SearchRequest(
+            query="coffee shops",
+            provider_options=SearchProviderOptions(
+                serper=SerperSearchOptions(search_type="places")
+            ),
+        ),
+        SearchRequest(
+            query="coffee shops",
+            provider_options=SearchProviderOptions(serper=SerperSearchOptions(page=2)),
+        ),
+        SearchRequest(
+            query="coffee shops",
+            provider_options=SearchProviderOptions(serper=SerperSearchOptions(gl="gb")),
+        ),
+        SearchRequest(
+            query="coffee shops",
+            provider_options=SearchProviderOptions(serper=SerperSearchOptions(hl="fr")),
+        ),
+        SearchRequest(
+            query="coffee shops",
+            provider_options=SearchProviderOptions(
+                serper=SerperSearchOptions(location="Austin, TX")
+            ),
+        ),
+        SearchRequest(
+            query="coffee shops",
+            provider_options=SearchProviderOptions(
+                serper=SerperSearchOptions(ll="@30.26,-97.74,14z")
+            ),
+        ),
+    ]
+    hashes = [search_context_hash(r, provider_key="serper") for r in (base, *variants)]
+    assert len(set(hashes)) == len(hashes)
+
+    # SEC-05: page or geo params disable L2 semantic matching while keeping L1 exact caching.
+    for req in variants[1:]:
+        dec = evaluate_search_policy(req, policy=policy, account_id=acct, project_id=proj)
+        assert dec.allow_read is True
+        assert dec.allow_write is True
+        assert dec.allow_semantic is False
+
+    # Plain search_type without page or geo keeps L2 semantic eligible.
+    dec_plain = evaluate_search_policy(variants[0], policy=policy, account_id=acct, project_id=proj)
+    assert dec_plain.allow_semantic is True

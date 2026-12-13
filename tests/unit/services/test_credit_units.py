@@ -489,3 +489,48 @@ def test_tavily_extract_depth_rule_basic_and_advanced() -> None:
     assert request_native_cost(record, advanced) == Decimal("0.4")
     assert request_cost_crd(record, basic) == Decimal("1.6")
     assert request_cost_crd(record, advanced) == Decimal("3.2")
+
+
+def test_serper_search_and_fetch_credit_reservations() -> None:
+    from polyweb.models.contracts import FetchRequest, SearchRequest
+    from polyweb.models.provider_options import SearchProviderOptions, SerperSearchOptions
+
+    search_record = _record(
+        provider="serper",
+        operation=LimitOperation.SEARCH,
+        budget_model=BudgetModel.CREDITS,
+        native_cost="1",
+        native_unit=UnitKind.CREDIT,
+        price="0.001",
+        pool_id="serper:keyed:credit",
+    )
+    fetch_record = _record(
+        provider="serper",
+        operation=LimitOperation.FETCH,
+        budget_model=BudgetModel.CREDITS,
+        native_cost="2",
+        native_unit=UnitKind.CREDIT,
+        price="0.001",
+        pool_id="serper:keyed:credit",
+    )
+    std = SearchRequest(query="python", limit=10)
+    deep = SearchRequest(query="python", limit=20)
+    shop = SearchRequest(
+        query="keyboard",
+        limit=5,
+        provider_options=SearchProviderOptions(serper=SerperSearchOptions(search_type="shopping")),
+    )
+    maps = SearchRequest(
+        query="coffee",
+        limit=5,
+        provider_options=SearchProviderOptions(serper=SerperSearchOptions(search_type="maps")),
+    )
+    scrape = FetchRequest(url="https://example.com")
+
+    assert request_native_cost(search_record, std) == Decimal("1")
+    assert request_native_cost(search_record, deep) == Decimal("2")
+    assert request_native_cost(search_record, shop) == Decimal("2")
+    assert request_native_cost(search_record, maps) == Decimal("3")
+    assert request_cost_crd(search_record, maps) == Decimal("3")
+    assert request_native_cost(fetch_record, scrape) == Decimal("10")
+    assert request_cost_crd(fetch_record, scrape) == Decimal("10")

@@ -1509,7 +1509,7 @@ def _terminal_quota_402(exc: BaseException) -> bool:
         return False
     error = exc.error
     return (
-        error.provider in ("tavily", "firecrawl", "exa", "keenable")
+        error.provider in ("tavily", "firecrawl", "exa", "keenable", "serper")
         and error.code == "quota_exhausted"
         and error.status_code == 402
     )

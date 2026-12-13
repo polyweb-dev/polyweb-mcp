@@ -43,6 +43,7 @@ PROVIDER_SUPPORT_MASKS: dict[ProviderName, int] = {
     ProviderName.FIRECRAWL: support_mask_from_capabilities(search=True, fetch=True),
     ProviderName.KEENABLE: support_mask_from_capabilities(search=True, fetch=True),
     ProviderName.PARALLEL: support_mask_from_capabilities(search=True, fetch=True),
+    ProviderName.SERPER: support_mask_from_capabilities(search=True, fetch=True),
     ProviderName.TAVILY: support_mask_from_capabilities(search=True, fetch=True),
     ProviderName.TINYFISH: support_mask_from_capabilities(search=True, fetch=True),
     ProviderName.YOU: support_mask_from_capabilities(search=True, fetch=True),

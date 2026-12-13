@@ -159,6 +159,16 @@ credentials, bindings, pools and allocations". Its grant is scoped to account
 balance reads (`balance:read`), so an OAuth credential serves no Search or
 Fetch operation and a binding of it cannot enable one.
 
+### Serper.dev (`serper`)
+
+Official references: [Serper Search API](https://serper.dev/playground),
+[Serper Scrape API](https://scrape.serper.dev).
+
+| Operation | Polyweb MCP provider options | Notes |
+| --- | --- | --- |
+| Search | `search_type` (`search`, `news`, `images`, `videos`, `scholar`, `patents`, `shopping`, `places`, `maps`), `gl`, `hl`, `location`, `tbs`, `page`, `autocorrect`, `ll` | `limit` maps to `num`. Shared `country_code` and `language` supply defaults for `gl` and `hl` when omitted in `providerOptions.serper`. Dispatches `POST https://google.serper.dev/{search_type}` with `X-API-KEY`. Top-level SERP features (`knowledgeGraph`, `answerBox`, `peopleAlsoAsk`, `relatedSearches`, `searchParameters`) stay in `provider_metadata`. |
+| Fetch | `include_markdown` (default `true`), `include_links`, `include_images`, `include_videos` | Dispatches URL-only `POST https://scrape.serper.dev` with `X-API-KEY`. Shared `max_chars` truncates normalized content after fetch. |
+
 ### Tavily (`tavily`)
 
 Official references: [Search](https://docs.tavily.com/documentation/api-reference/endpoint/search),

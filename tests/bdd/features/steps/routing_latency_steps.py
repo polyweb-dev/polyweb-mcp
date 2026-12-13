@@ -36,6 +36,7 @@ from polyweb.adapters.exa import ExaAdapter
 from polyweb.adapters.firecrawl import FirecrawlAdapter
 from polyweb.adapters.keenable import KeenableAdapter
 from polyweb.adapters.parallel import ParallelAdapter
+from polyweb.adapters.serper import SerperAdapter
 from polyweb.adapters.tavily import TavilyAdapter
 from polyweb.adapters.tinyfish import TinyfishAdapter
 from polyweb.adapters.youcom import YoucomAdapter
@@ -94,6 +95,7 @@ _LIVE_CONSTRUCTORS: dict[str, Callable[..., ProviderAdapter]] = {
     "firecrawl": FirecrawlAdapter,
     "keenable": KeenableAdapter,
     "parallel": ParallelAdapter,
+    "serper": SerperAdapter,
     "tavily": TavilyAdapter,
     "tinyfish": TinyfishAdapter,
     "you": YoucomAdapter,

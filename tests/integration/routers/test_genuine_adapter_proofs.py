@@ -31,6 +31,7 @@ from polyweb.adapters.exa import ExaAdapter
 from polyweb.adapters.firecrawl import FirecrawlAdapter
 from polyweb.adapters.keenable import KeenableAdapter
 from polyweb.adapters.parallel import ParallelAdapter
+from polyweb.adapters.serper import SerperAdapter
 from polyweb.adapters.tavily import TavilyAdapter
 from polyweb.adapters.tinyfish import TinyfishAdapter
 from polyweb.adapters.youcom import YoucomAdapter
@@ -83,6 +84,7 @@ _GENUINE_ADAPTERS = {
     ProviderName.FIRECRAWL: FirecrawlAdapter,
     ProviderName.KEENABLE: KeenableAdapter,
     ProviderName.PARALLEL: ParallelAdapter,
+    ProviderName.SERPER: SerperAdapter,
     ProviderName.TAVILY: TavilyAdapter,
     ProviderName.TINYFISH: TinyfishAdapter,
     ProviderName.YOU: YoucomAdapter,
@@ -95,6 +97,7 @@ _HOST_FRAG = {
     ProviderName.FIRECRAWL: "firecrawl",
     ProviderName.KEENABLE: "keenable",
     ProviderName.PARALLEL: "api.parallel.ai",
+    ProviderName.SERPER: "serper",
     ProviderName.TAVILY: "tavily",
     ProviderName.TINYFISH: "tinyfish",
     ProviderName.YOU: "ydc-index",
@@ -107,6 +110,7 @@ _AUTH_HEADER = {
     ProviderName.FIRECRAWL: "authorization",
     ProviderName.KEENABLE: "x-api-key",
     ProviderName.PARALLEL: "x-api-key",
+    ProviderName.SERPER: "x-api-key",
     ProviderName.TAVILY: "authorization",
     ProviderName.TINYFISH: "x-api-key",
     ProviderName.YOU: "x-api-key",
@@ -225,6 +229,20 @@ class _VendorWire:
                     ],
                     "total_results": 1,
                     "page": 0,
+                }
+            )
+        if host == "google.serper.dev" and path == "/search":
+            return _json(
+                {
+                    "organic": [
+                        {
+                            "title": "Serper proof result",
+                            "link": "https://example.com/serper",
+                            "snippet": "serper snippet",
+                            "position": 1,
+                        }
+                    ],
+                    "credits": 1,
                 }
             )
         return httpx.Response(404, json={"error": "proof-stub-no-route", "path": path})

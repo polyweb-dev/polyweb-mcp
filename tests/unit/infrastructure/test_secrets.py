@@ -56,6 +56,11 @@ def test_all_providers_have_explicit_environment_names() -> None:
         "POLYWEB_TINYFISH_API_KEY",
         "TINYFISH_API_KEY",
     )
+    assert PROVIDER_ENV_VARS[ProviderName.SERPER] == "POLYWEB_SERPER_API_KEY"
+    assert provider_env_var_names(ProviderName.SERPER) == (
+        "POLYWEB_SERPER_API_KEY",
+        "POLYWEB_SERPERDEV_API_KEY",
+    )
     assert provider_env_var_names(ProviderName.EXA) == ("POLYWEB_EXA_API_KEY",)
 
 

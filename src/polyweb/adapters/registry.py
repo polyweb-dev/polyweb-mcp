@@ -15,6 +15,7 @@ from polyweb.adapters.exa import ExaAdapter
 from polyweb.adapters.firecrawl import FirecrawlAdapter
 from polyweb.adapters.keenable import KeenableAdapter
 from polyweb.adapters.parallel import ParallelAdapter
+from polyweb.adapters.serper import SerperAdapter
 from polyweb.adapters.tavily import TavilyAdapter
 from polyweb.adapters.tinyfish import TinyfishAdapter
 from polyweb.adapters.youcom import YoucomAdapter
@@ -26,6 +27,7 @@ _ADAPTERS: dict[ProviderName, Callable[[httpx.AsyncClient], ProviderAdapter]] = 
     ProviderName.FIRECRAWL: FirecrawlAdapter,
     ProviderName.KEENABLE: KeenableAdapter,
     ProviderName.PARALLEL: ParallelAdapter,
+    ProviderName.SERPER: SerperAdapter,
     ProviderName.TAVILY: TavilyAdapter,
     ProviderName.TINYFISH: TinyfishAdapter,
     ProviderName.YOU: YoucomAdapter,

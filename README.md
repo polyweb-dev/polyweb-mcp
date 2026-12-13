@@ -1,6 +1,6 @@
 # Polyweb MCP
 
-One dashboard, one API, and one MCP server for web search and page fetch across 8 providers.
+One dashboard, one API, and one MCP server for web search and page fetch across 9 providers.
 
 ![Polyweb trace detail](polyweb-docs/src/assets/dashboard-trace-detail.png)
 
@@ -89,7 +89,7 @@ Details: [Admin MCP server](polyweb-docs/src/content/docs/mcp/admin.mdx).
 ## Providers
 
 Brave (search only), Exa, Firecrawl, Tavily, Parallel, You.com, Keenable
-(keyless tier or key), Tinyfish. Keys live in the encrypted vault through
+(keyless tier or key), Tinyfish, Serper.dev. Keys live in the encrypted vault through
 the dashboard, never in `.env`.
 
 Details: [Request options](polyweb-docs/src/content/docs/providers/request-options.md),

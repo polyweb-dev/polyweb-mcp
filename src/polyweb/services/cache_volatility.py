@@ -73,6 +73,19 @@ _QDR_UNIT_TIERS: Final = {
     "w": CacheVolatilityTier.DYNAMIC,
     **dict.fromkeys(("m", "y"), CacheVolatilityTier.SEMI_STATIC),
 }
+_SERPER_QDR_UNIT_TIERS: Final = {
+    **dict.fromkeys(("s", "n", "h", "d"), CacheVolatilityTier.REALTIME),
+    **dict.fromkeys(("w", "m"), CacheVolatilityTier.DYNAMIC),
+    "y": CacheVolatilityTier.SEMI_STATIC,
+}
+_SERPER_SEARCH_TYPE_TIERS: Final[dict[str, CacheVolatilityTier]] = {
+    "news": CacheVolatilityTier.REALTIME,
+    "shopping": CacheVolatilityTier.DYNAMIC,
+    "places": CacheVolatilityTier.SEMI_STATIC,
+    "maps": CacheVolatilityTier.SEMI_STATIC,
+    "scholar": CacheVolatilityTier.EVERGREEN,
+    "patents": CacheVolatilityTier.EVERGREEN,
+}
 _REALTIME_PHRASES: Final = _padded_phrases(
     "today|tonight|right now|breaking news|latest news|live score|stock price|share price|"
     "crypto price|bitcoin price|eth price|weather|forecast|temperature|current price|"
@@ -144,11 +157,27 @@ def _has_live_provider_filter(options: SearchProviderOptions) -> bool:
     live_flags = (
         options.exa.category == "news" if options.exa is not None else False,
         options.keenable.mode == "realtime" if options.keenable is not None else False,
+        options.serper.search_type == "news" if options.serper is not None else False,
         options.tinyfish.domain_type == "news" if options.tinyfish is not None else False,
         options.tavily.topic == "news" if options.tavily is not None else False,
         options.you.livecrawl == "news" if options.you is not None else False,
     )
     return any(live_flags)
+
+
+def _serper_recency_tiers(options: SearchProviderOptions) -> list[CacheVolatilityTier]:
+    if options.serper is None:
+        return []
+    tiers: list[CacheVolatilityTier] = []
+    if (vertical_tier := _SERPER_SEARCH_TYPE_TIERS.get(options.serper.search_type)) is not None:
+        tiers.append(vertical_tier)
+    if options.serper.tbs:
+        token = options.serper.tbs.strip().lower()
+        if (match := _QDR_RE.match(token)) is not None:
+            tiers.append(_SERPER_QDR_UNIT_TIERS[match.group(1)])
+        elif (fallback := _RANGE_TIERS.get(token)) is not None:
+            tiers.append(fallback)
+    return tiers
 
 
 def _firecrawl_recency_tiers(options: SearchProviderOptions) -> list[CacheVolatilityTier]:
@@ -190,7 +219,7 @@ def _provider_recency_tier(options: SearchProviderOptions | None) -> CacheVolati
         return None
     if _has_live_provider_filter(options):
         return CacheVolatilityTier.REALTIME
-    tiers = _firecrawl_recency_tiers(options)
+    tiers = [*_firecrawl_recency_tiers(options), *_serper_recency_tiers(options)]
     raw_ranges = (
         options.brave.freshness if options.brave is not None else None,
         options.tavily.time_range if options.tavily is not None else None,
@@ -237,7 +266,13 @@ def resolve_search_ttl(
 ) -> int:
     """Resolve search TTL with REALTIME=0, time_range tightening, and optional max-age clamp."""
     request_tier = _provider_recency_tier(request.provider_options) if request is not None else None
-    candidates = (CacheVolatilityTier(category), _parse_time_range(time_range), request_tier)
+    base_category = CacheVolatilityTier(category)
+    if (
+        base_category is CacheVolatilityTier.SEMI_STATIC
+        and request_tier is CacheVolatilityTier.EVERGREEN
+    ):
+        base_category = CacheVolatilityTier.EVERGREEN
+    candidates = (base_category, _parse_time_range(time_range), request_tier)
     effective_tier = min(
         (tier for tier in candidates if tier is not None), key=_TIER_RANK.__getitem__
     )

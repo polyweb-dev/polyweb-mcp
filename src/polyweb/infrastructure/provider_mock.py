@@ -52,6 +52,8 @@ PROVIDER_API_HOSTS: Final[frozenset[str]] = frozenset(
         "api.keenable.ai",
         "api.search.tinyfish.ai",
         "api.fetch.tinyfish.ai",
+        "google.serper.dev",
+        "scrape.serper.dev",
     }
 )
 
