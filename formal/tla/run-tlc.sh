@@ -31,6 +31,7 @@ MODELS=(
   "CacheSingleFlightCoalescing"
   "CacheTelemetryFlushLifecycle"
   "CacheAdminVaultCAS"
+  "CacheMultiStoreLifecycle"
   "ParallelOAuthLifecycle"
   "CircuitBreakerRateLimit"
   "ReleaseUpdater"
