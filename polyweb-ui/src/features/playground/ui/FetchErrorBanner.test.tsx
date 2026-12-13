@@ -50,4 +50,17 @@ describe("FetchErrorBanner", () => {
     ).toBeInTheDocument()
     expect(screen.getByText("provider: fetch_failed: unknown error")).toBeInTheDocument()
   })
+
+  it("renders a clear non-destructive Not in cache / Cache bypassed banner for 504 cache_only_miss", () => {
+    const { rerender } = render(<FetchErrorBanner error="Not in cache. Switch cache mode to Auto or Live to fetch upstream" />)
+    const status = screen.getByRole("status")
+    expect(status).toHaveClass("border-[var(--status-warning)]/35")
+    expect(screen.getByText("Not in cache")).toBeInTheDocument()
+    expect(screen.getByText("Switch cache mode to Auto or Live to fetch upstream")).toBeInTheDocument()
+
+    rerender(<FetchErrorBanner error="Cache bypassed. Zero data retention. Switch cache mode to Live to fetch upstream" />)
+    expect(screen.getByRole("status")).toHaveClass("border-[var(--status-warning)]/35")
+    expect(screen.getByText("Cache bypassed")).toBeInTheDocument()
+    expect(screen.getByText("Zero data retention. Switch cache mode to Live to fetch upstream")).toBeInTheDocument()
+  })
 })

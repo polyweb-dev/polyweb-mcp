@@ -3,6 +3,8 @@ import type { FetchResponse } from "@/domains/execution"
 import { providerIdentity } from "@/domains/providers"
 import { formatLatency } from "@/shared/lib/formatTime"
 import { Button } from "@/shared/ui/button"
+import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
+import { formatCacheAge, formatCacheDuration, formatCacheSavingsUsd, formatVolatilityLabel, type ResponseCacheInfo } from "@/shared/lib/cacheProvenance"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { documentSizeText } from "../model/documentSize"
 
@@ -15,32 +17,48 @@ export interface FetchResultProps {
 /** One label/value row of the document facts. */
 function factRow(label: string, value: ReactNode, last = false): ReactNode {
   return (
-    <div
-      className={`flex items-center justify-between py-1.5 ${last ? "" : "border-b border-[var(--border-subtle)]"}`}
-    >
+    <div key={label} className={`flex items-center justify-between gap-3 py-1.5 ${last ? "" : "border-b border-[var(--hairline)]"}`}>
       <span>{label}</span>
       {value}
     </div>
   )
 }
 
+const categoryRow = (cache: ResponseCacheInfo): ReactNode =>
+  cache.tier !== "bypass" && cache.category !== undefined
+    ? factRow("Category", <span className="text-[var(--text-strong)]">{formatVolatilityLabel(cache.category)}</span>)
+    : null
+
+function cacheDetailRows(cache: ResponseCacheInfo): ReactNode[] {
+  if (!cache.cached) return [categoryRow(cache)].filter(Boolean)
+  const hasAge = cache.ageSeconds !== undefined || cache.cachedAt !== undefined
+  return [
+    hasAge ? factRow("Age", <span className="text-[var(--text-strong)] tnum" title={cache.cachedAt}>{formatCacheAge(cache.ageSeconds, cache.cachedAt)}</span>) : null,
+    cache.ttlRemainingSeconds !== undefined ? factRow("TTL left", <span className="text-[var(--text-strong)] tnum">{formatCacheDuration(cache.ttlRemainingSeconds)}</span>) : null,
+    categoryRow(cache),
+    (cache.estimatedSavingsUsd ?? 0) > 0 ? factRow("Saved", <span className="text-[var(--accent-seafoam)] font-medium tnum">{formatCacheSavingsUsd(cache.estimatedSavingsUsd)}</span>) : null,
+  ].filter(Boolean)
+}
+
 /** Fetch result: document facts beside the parsed markdown document. */
 export function FetchResult({ result: activeFetch, copied, onCopy }: FetchResultProps) {
+  const cache = activeFetch.cache
+  const isCached = cache?.cached === true
   // The wire name holds the raw provider value ("you"). The catalog name is the
   // display name, and `providerIdentity` resolves the alias plus the logo key.
   const provider = providerIdentity(activeFetch.document.providerId)
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start pt-2">
-      <div className="lg:col-span-4 p-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--elevated)] space-y-4">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 xl:gap-8 items-start pt-2">
+      <div className="lg:col-span-5 xl:col-span-4 min-w-0 p-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--elevated)] space-y-3">
         <div>
           <span className="mb-1 block text-[12px] text-[var(--muted)]">Document metadata</span>
-          <h3 className="text-[16px] font-medium text-[var(--text-strong)] leading-snug">
+          <h3 className="text-[16px] font-medium text-[var(--text-strong)] leading-snug [overflow-wrap:anywhere]">
             {activeFetch.document.title}
           </h3>
         </div>
 
-        <div className="space-y-2.5 text-[13px] text-[var(--muted)]">
-          <div>
+        <div className="text-[13px] text-[var(--muted)]">
+          <div className="pb-2">
             <span className="text-[12px] block mb-1">Source URL</span>
             <a
               href={activeFetch.document.url}
@@ -52,8 +70,9 @@ export function FetchResult({ result: activeFetch, copied, onCopy }: FetchResult
             </a>
           </div>
 
+          {cache && factRow("Source", <CacheTierBadge variant="value" tier={cache.tier} bypassReason={cache.bypassReason} />)}
           {factRow(
-            "Provider",
+            isCached ? "Originally from" : "Provider",
             <ProviderBadge
               providerId={provider.id}
               name={provider.name}
@@ -61,6 +80,7 @@ export function FetchResult({ result: activeFetch, copied, onCopy }: FetchResult
               logoClassName="size-3.5"
             />
           )}
+          {cache ? cacheDetailRows(cache) : null}
           {factRow(
             "Content length",
             <span className="text-[var(--text)] tnum">
@@ -69,13 +89,13 @@ export function FetchResult({ result: activeFetch, copied, onCopy }: FetchResult
           )}
           {factRow(
             "Latency",
-            <span className="text-[var(--text)] tnum">{formatLatency(activeFetch.executionTimeMs)}</span>,
+            <span className={`tnum ${isCached ? "font-medium text-[var(--accent-seafoam)]" : "text-[var(--text)]"}`}>{formatLatency(activeFetch.executionTimeMs)}</span>,
             true
           )}
         </div>
       </div>
 
-      <div className="lg:col-span-8 p-5 rounded-lg border border-[var(--border-subtle)] bg-[var(--elevated)] space-y-3">
+      <div className="lg:col-span-7 xl:col-span-8 min-w-0 p-5 rounded-lg border border-[var(--border-subtle)] bg-[var(--elevated)] space-y-3">
         <div className="flex items-center justify-between pb-3 border-b border-[var(--border-subtle)]">
           <span className="text-[13px] font-medium text-[var(--text-strong)]">Parsed markdown</span>
           <Button
@@ -88,7 +108,7 @@ export function FetchResult({ result: activeFetch, copied, onCopy }: FetchResult
           </Button>
         </div>
 
-        <pre className="p-4 rounded-md bg-[var(--surface)] border border-[var(--border-subtle)] text-[13px] text-[var(--text)] whitespace-pre-wrap leading-relaxed max-h-[600px] overflow-auto">
+        <pre className="p-4 rounded-md bg-[var(--surface)] border border-[var(--border-subtle)] text-[13px] text-[var(--text)] whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed max-h-[600px] overflow-auto">
           {activeFetch.document.markdown}
         </pre>
       </div>

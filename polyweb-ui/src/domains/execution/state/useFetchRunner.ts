@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { apiService } from "@/services/api/polywebApi";
-import { errorMessage } from "@/shared/api/http";
+import { cacheOnlyMissMessage, errorMessage } from "@/shared/api/http";
 import type { BackendFetchRequest } from "@/domains/execution/api/wire";
 import type { FetchRequest, FetchResponse } from "@/domains/execution/model/types";
 import { mapFetchResponse } from "@/services/api/mappers";
@@ -32,6 +32,7 @@ export function fetchBody(projectId: string, request: FetchRequest): BackendFetc
       providers: request.providerId ? [toBackendId(request.providerId)] : [],
       allow_fallback: true,
     },
+    ...(request.cacheMode !== undefined ? { cache_mode: request.cacheMode } : {}),
   };
 }
 
@@ -64,9 +65,10 @@ export function useFetchRunner({ projectId, showToast }: FetchRunnerDeps) {
         return response;
       } catch (error) {
         if (controller.signal.aborted) return null;
-        const message = errorMessage(error, "Document fetch failed");
+        const cacheMiss = cacheOnlyMissMessage(error);
+        const message = cacheMiss ?? errorMessage(error, "Document fetch failed");
         dispatch(fetchFailed(message));
-        showToast(message, "error");
+        if (cacheMiss === null) showToast(message, "error");
         return null;
       } finally {
         if (!controller.signal.aborted) dispatch(fetchFinished());

@@ -1,4 +1,5 @@
 import type { UnitKind } from "@/shared/api/units"
+import type { CacheMode } from "@/shared/lib/cacheProvenance"
 // Acyclic type-only edge: execution -> routing (routing never imports execution).
 import type { BackendRoutingPreference } from "@/domains/routing/api/wire"
 
@@ -39,6 +40,25 @@ export interface BackendSearchRequest {
   routing: BackendRoutingPreference
   providerOptions?: BackendSearchProviderOptions | null
   fanout?: boolean
+}
+
+export interface BackendItemCacheInfo {
+  cached: boolean
+  tier?: string | null
+  cached_at?: string | null
+  age_seconds?: number | null
+  category?: string | null
+  similarity?: number | null
+  matched_query?: string | null
+}
+
+export interface BackendResponseCacheInfo extends BackendItemCacheInfo {
+  tier: string
+  ttl_seconds?: number | null
+  cached_item_count?: number
+  live_item_count?: number
+  estimated_savings_usd?: string | number | null
+  bypass_reason?: string | null
 }
 
 export interface BackendSearchResult {
@@ -92,6 +112,7 @@ export interface BackendFetchRequest {
   max_chars: number | null
   routing: BackendRoutingPreference
   providerOptions?: BackendFetchProviderOptions | null
+  cache_mode?: CacheMode
 }
 
 export interface BackendFetchedDocument {
@@ -108,4 +129,5 @@ export interface BackendFetchResponse {
   document: BackendFetchedDocument
   usage: BackendUsageEvent | null
   provider_metadata?: Record<string, unknown> | null
+  cache?: BackendResponseCacheInfo | null
 }

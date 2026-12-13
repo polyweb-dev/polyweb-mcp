@@ -117,4 +117,30 @@ describe("useFetchRunner project request", () => {
     expect(store.getState().playground).toBe(before)
     expect(store.getState().playground.activeFetch).toBeNull()
   })
+
+  it("wires cache_mode on fetchBody and translates 504 cache_only_miss cleanly", async () => {
+    const base = { url: "https://example.com", format: "markdown" as const, timeoutMs: 1000 }
+    expect("cache_mode" in fetchBody(PROJECT_ALPHA_ID, base)).toBe(false)
+    expect(fetchBody(PROJECT_ALPHA_ID, { ...base, cacheMode: "live" }).cache_mode).toBe("live")
+
+    fetchMock.mockRejectedValueOnce(new ApiError(504, "No cached doc", { code: "cache_only_miss" }))
+    const showToast = vi.fn()
+    const store = makeStore(ADMIN_ACCOUNT_ID, PROJECT_ALPHA_ID)
+    const { result } = renderHook(
+      () => useFetchRunner({ projectId: PROJECT_ALPHA_ID, showToast }),
+      { wrapper: wrapper(store) }
+    )
+    await act(async () => { await result.current({ ...base, cacheMode: "cached" }) })
+    expect(showToast).not.toHaveBeenCalled()
+    expect(store.getState().playground.fetchError).toBe(
+      "Not in cache. Switch cache mode to Auto or Live to fetch upstream"
+    )
+
+    fetchMock.mockRejectedValueOnce(new ApiError(504, "Disabled", { detail: { code: "cache_only_miss", bypass_reason: "cache_disabled" } }))
+    await act(async () => { await result.current({ ...base, cacheMode: "cached" }) })
+    expect(showToast).not.toHaveBeenCalled()
+    expect(store.getState().playground.fetchError).toBe(
+      "Cache bypassed. Caching is disabled for this project. Switch cache mode to Live to fetch upstream"
+    )
+  })
 })

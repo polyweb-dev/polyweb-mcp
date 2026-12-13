@@ -5,6 +5,8 @@ import type {
 import type { BackendRoutingConfig } from "@/domains/routing/api/wire"
 import type {
   BackendFetchResponse,
+  BackendItemCacheInfo,
+  BackendResponseCacheInfo,
   BackendSearchResponse,
 } from "@/domains/execution/api/wire"
 import type {
@@ -24,6 +26,7 @@ import type {
 } from "@/domains/execution"
 import type { ProviderConfig, ProviderHealthStatus } from "@/domains/providers"
 import { normalizeUnitKind } from "@/shared/api/units"
+import { parseCacheHitTier, parseCacheVolatilityTier, type ItemCacheInfo, type ResponseCacheInfo } from "@/shared/lib/cacheProvenance"
 import { decodeProviderAccess, toUiId } from "@/domains/providers"
 
 export { toBackendId, toUiId } from "@/domains/providers"
@@ -67,6 +70,38 @@ function mapWaterfall(
     }
   })
 }
+
+const nonNeg = (raw: number | string | null | undefined, max = Infinity): number | undefined => {
+  const n = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() ? Number(raw) : Number.NaN
+  return Number.isFinite(n) && n >= 0 && n <= max ? n : undefined
+}
+const str = (v: string | null | undefined): string | undefined => (typeof v === "string" && v.trim() ? v : undefined)
+const compact = <T extends object>(obj: T): T =>
+  Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as T
+
+function mapItemCache(wire?: BackendItemCacheInfo | null): ItemCacheInfo | undefined {
+  if (!wire) return undefined
+  return compact<ItemCacheInfo>({
+    cached: Boolean(wire.cached), tier: parseCacheHitTier(wire.tier), cachedAt: str(wire.cached_at),
+    ageSeconds: nonNeg(wire.age_seconds), category: parseCacheVolatilityTier(wire.category),
+    similarity: nonNeg(wire.similarity, 1), matchedQuery: str(wire.matched_query),
+  })
+}
+
+function mapResponseCache(wire?: BackendResponseCacheInfo | null): ResponseCacheInfo | undefined {
+  const base = mapItemCache(wire)
+  if (!wire || !base) return undefined
+  const ttlSeconds = nonNeg(wire.ttl_seconds)
+  const ttlRemainingSeconds = ttlSeconds !== undefined && base.ageSeconds !== undefined ? Math.max(0, ttlSeconds - base.ageSeconds) : undefined
+  return compact<ResponseCacheInfo>({
+    ...base, tier: parseCacheHitTier(wire.tier) ?? (wire.cached ? "exact" : "miss"),
+    cachedItemCount: nonNeg(wire.cached_item_count) ?? 0, liveItemCount: nonNeg(wire.live_item_count) ?? 0,
+    ttlSeconds, ttlRemainingSeconds, estimatedSavingsUsd: nonNeg(wire.estimated_savings_usd),
+    bypassReason: str(wire.bypass_reason),
+  })
+}
+
+const cacheField = <T extends ItemCacheInfo>(cache?: T): { cache?: T } => (cache ? { cache } : {})
 
 export function mapSearchResponse(
   wire: BackendSearchResponse,
@@ -163,6 +198,7 @@ export function mapFetchResponse(
     costEstimateCredits: parseUnits(wire.usage?.units),
     executionTimeMs,
     timestamp,
+    ...cacheField(mapResponseCache(wire.cache)),
   }
 }
 

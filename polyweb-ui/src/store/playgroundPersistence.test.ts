@@ -163,6 +163,7 @@ describe("playgroundPersistence round-trip", () => {
       fetchUrl: "https://example.com/round-trip",
       selectedProviderId: "brave",
       resultCount: 25,
+      cacheMode: "cached",
       activeSearch: searchResponse(),
       activeFetch: fetchResponse(),
       searchStatus: "succeeded",
@@ -181,6 +182,7 @@ describe("playgroundPersistence round-trip", () => {
     expect(fields.fetchUrl).toBe("https://example.com/round-trip")
     expect(fields.selectedProviderId).toBe("brave")
     expect(fields.resultCount).toBe(25)
+    expect(fields.cacheMode).toBe("cached")
     expect(fields.activeSearch).toEqual(searchResponse())
     expect(fields.activeFetch).toEqual(fetchResponse())
     expect(fields.searchStatus).toBe("succeeded")
@@ -218,6 +220,7 @@ describe("sanitizePersistedPlayground untrusted input", () => {
       fetchUrl: null,
       selectedProviderId: "brave",
       resultCount: 500,
+      cacheMode: "bogus",
       activeSearch: { results: [] },
       activeFetch: { document: {} },
       searchStatus: "exploding",
@@ -229,6 +232,7 @@ describe("sanitizePersistedPlayground untrusted input", () => {
     expect(sanitized.fetchUrl).toBe("")
     expect(sanitized.selectedProviderId).toBe("brave")
     expect(sanitized.resultCount).toBe(100)
+    expect(sanitized.cacheMode).toBe("auto")
     expect(sanitized.activeSearch).toBeNull()
     expect(sanitized.activeFetch).toBeNull()
     expect(sanitized.searchStatus).toBe("idle")

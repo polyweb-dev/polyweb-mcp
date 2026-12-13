@@ -2,6 +2,7 @@ import { createSlice } from "@reduxjs/toolkit"
 import type { PayloadAction } from "@reduxjs/toolkit"
 import { clampLimit } from "@/domains/execution"
 import type { FetchResponse, SearchResponse } from "@/domains/execution"
+import type { CacheMode } from "@/shared/lib/cacheProvenance"
 
 export type PlaygroundMode = "search" | "fetch"
 export type ExecutionStatus = "idle" | "loading" | "succeeded" | "failed"
@@ -17,6 +18,7 @@ export interface PlaygroundState {
   fetchUrl: string
   selectedProviderId: string
   resultCount: number
+  cacheMode: CacheMode
   activeSearch: SearchResponse | null
   activeFetch: FetchResponse | null
   searchStatus: ExecutionStatus
@@ -31,6 +33,7 @@ export const initialPlaygroundState: PlaygroundState = {
   fetchUrl: "",
   selectedProviderId: "auto",
   resultCount: 6,
+  cacheMode: "auto",
   activeSearch: null,
   activeFetch: null,
   searchStatus: "idle",
@@ -66,6 +69,9 @@ const playgroundSlice = createSlice({
     // The one input contract shared with the search request: finite, 1..100.
     setResultCount(state, action: PayloadAction<number>) {
       state.resultCount = clampLimit(action.payload)
+    },
+    setCacheMode(state, action: PayloadAction<CacheMode>) {
+      state.cacheMode = action.payload
     },
 
     // A new search clears its error but keeps the last-good result: a failed
@@ -150,6 +156,7 @@ export const {
   setFetchUrl,
   setSelectedProviderId,
   setResultCount,
+  setCacheMode,
   searchStarted,
   searchSucceeded,
   searchFailed,
@@ -178,6 +185,8 @@ export const selectSelectedProviderId = (state: PlaygroundStateRoot): string =>
   selectPlayground(state).selectedProviderId
 export const selectResultCount = (state: PlaygroundStateRoot): number =>
   selectPlayground(state).resultCount
+export const selectCacheMode = (state: PlaygroundStateRoot): CacheMode =>
+  selectPlayground(state).cacheMode
 
 export const selectActiveSearch = (state: PlaygroundStateRoot): SearchResponse | null =>
   selectPlayground(state).activeSearch

@@ -1,10 +1,13 @@
 import type { SearchResult } from "@/domains/execution"
 import type { ProjectProvider } from "@/domains/providers"
 import type { ProjectExecutionValue } from "@/domains/execution/state/projectExecutionContext"
+import type { CacheMode } from "@/shared/lib/cacheProvenance"
 import type { PlaygroundMode } from "@/store/playgroundSlice"
+import { cacheModeOverride } from "./playgroundExecuteAction"
 
 export interface FetchResultDeps {
   selectedProviderId: string
+  cacheMode?: CacheMode
   providers: readonly ProjectProvider[]
   isSearching: boolean
   isFetching: boolean
@@ -44,6 +47,7 @@ export function createFetchResultHandler(
       ...(providerId !== undefined ? { providerId } : {}),
       format: "markdown",
       timeoutMs: 15000,
+      ...cacheModeOverride(deps.cacheMode),
     })
   }
 }

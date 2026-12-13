@@ -1,5 +1,6 @@
 // Shared transport-generic HTTP error normalization (no domain imports).
 import type { BackendValidationErrorItem } from "@/shared/api/validationWire"
+import { formatCacheOnlyMiss } from "@/shared/lib/cacheProvenance"
 
 export class ApiError extends Error {
   readonly status: number
@@ -84,8 +85,11 @@ export function toApiError(error: unknown): never {
   throw error;
 }
 
+export const cacheOnlyMissMessage = (error: unknown): string | null =>
+  error instanceof ApiError ? formatCacheOnlyMiss(error.status, error.raw) : null;
+
 export function errorMessage(error: unknown, fallback: string): string {
-  if (error instanceof ApiError) return error.detail;
+  if (error instanceof ApiError) return cacheOnlyMissMessage(error) ?? error.detail;
   if (isAbortOrTimeout(error)) {
     const detail =
       error && typeof error === "object" && "message" in error

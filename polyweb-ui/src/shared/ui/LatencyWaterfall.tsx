@@ -51,22 +51,24 @@ const COMPACT_TICK_PERCENTS = [0, 50, 100] as const
 
 /**
  * One grid template for the ruler and every row, so every track shares an
- * origin and an endpoint: below `sm` the label sits above a full-width track
- * with its value on the label line, and from `sm` up they are three aligned
- * columns with a fixed-width value column.
+ * origin and an endpoint: below `@[28rem]` the label sits above a full-width
+ * track with its value on the label line, and from `@[28rem]` up they are
+ * three aligned columns with a fixed-width value column.
  */
 const ROW_GRID_CLASS =
-  "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)_7rem]"
+  "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 @[28rem]:grid-cols-[minmax(0,10rem)_minmax(0,1fr)_7rem]"
 const EXPANDED_TRACK_ROW_GRID_CLASS =
-  "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)_5rem]"
+  "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 @[28rem]:grid-cols-[minmax(0,10rem)_minmax(0,1fr)_5rem]"
 /** Every row and the ruler carry the same inset, so their tracks stay aligned. */
 const ROW_INSET_CLASS = "px-1 py-0.5"
 const ROW_HEIGHT_CLASS = "min-h-[32px]"
 const TRACK_CELL_CLASS =
-  "col-span-2 col-start-1 row-start-2 sm:col-span-1 sm:col-start-2 sm:row-start-1"
+  "col-span-2 col-start-1 row-start-2 @[28rem]:col-span-1 @[28rem]:col-start-2 @[28rem]:row-start-1"
+const RULER_TRACK_CELL_CLASS =
+  "col-span-2 col-start-1 row-start-1 @[28rem]:col-span-1 @[28rem]:col-start-2"
 const LABEL_CELL_CLASS = "min-w-0 break-words text-[12px] text-[var(--text)]"
 const VALUE_CELL_CLASS =
-  "tnum col-start-2 row-start-1 min-w-0 text-right text-[12px] text-[var(--text-strong)] sm:col-start-3"
+  "tnum col-start-2 row-start-1 min-w-0 text-right text-[12px] text-[var(--text-strong)] @[28rem]:col-start-3"
 
 function roundPercent(value: number): number {
   return Math.round(value * PERCENT_PRECISION) / PERCENT_PRECISION
@@ -138,11 +140,14 @@ function labelIndent(depth: number | undefined): CSSProperties | undefined {
   }
 }
 
-function tickLabelClass(percent: number): string {
+function tickLabelClass(percent: number, isLast: boolean): string {
+  const midAlign =
+    isLast && percent >= 85 ? "-translate-x-full @[28rem]:-translate-x-1/2" : "-translate-x-1/2"
   return cn(
     "tnum absolute bottom-1 whitespace-nowrap text-[10px] leading-none text-[var(--muted)]",
-    percent > 0 && percent < PERCENT_SCALE && "-translate-x-1/2",
-    percent >= PERCENT_SCALE && "-translate-x-full"
+    percent > 0 && percent < PERCENT_SCALE && midAlign,
+    percent >= PERCENT_SCALE && "-translate-x-full",
+    isLast && "after:content-['_ms'] @[28rem]:after:content-none"
   )
 }
 
@@ -162,6 +167,10 @@ function roundStep(totalMs: number, intervals: number): number {
 function tickValues(totalMs: number, compact: boolean): number[] {
   const intervals = (compact ? COMPACT_TICK_PERCENTS : TICK_PERCENTS).length - 1
   if (totalMs <= 0) return [0]
+  if (totalMs < 4) {
+    const end = Math.round(totalMs * 100) / 100
+    return end > 0 ? [0, end] : [0]
+  }
   const step = roundStep(totalMs, intervals)
   const values: number[] = []
   for (let value = 0; value <= totalMs + 1e-9; value += step) values.push(Math.round(value * 100) / 100)
@@ -170,7 +179,7 @@ function tickValues(totalMs: number, compact: boolean): number[] {
 
 /** Ticks stay bare numbers; the millisecond unit lives outside the axis track. */
 function tickText(value: number): string {
-  return Math.round(value).toLocaleString("en-US")
+  return value.toLocaleString("en-US", { maximumFractionDigits: 2 })
 }
 
 function renderRuler(totalMs: number, hasScale: boolean, compact: boolean) {
@@ -190,8 +199,12 @@ function renderRuler(totalMs: number, hasScale: boolean, compact: boolean) {
           />
         ))}
       {hasScale &&
-        ticks.map(({ value, percent }) => (
-          <span key={value} className={tickLabelClass(percent)} style={{ left: `${percent}%` }}>
+        ticks.map(({ value, percent }, index) => (
+          <span
+            key={value}
+            className={tickLabelClass(percent, index === ticks.length - 1)}
+            style={{ left: `${percent}%` }}
+          >
             {tickText(value)}
           </span>
         ))}
@@ -211,10 +224,13 @@ function renderRulerRow(
       className={cn(rowGridClass, sticky && "sticky top-0 z-10")}
       style={sticky ? { background: "var(--elevated)" } : undefined}
     >
-      <span aria-hidden="true" className="hidden sm:block" />
-      <div className={TRACK_CELL_CLASS}>{renderRuler(totalMs, hasScale, compact)}</div>
+      <span aria-hidden="true" className="hidden @[28rem]:block" />
+      <div className={RULER_TRACK_CELL_CLASS}>{renderRuler(totalMs, hasScale, compact)}</div>
       {hasScale ? (
-        <span aria-hidden="true" className={cn(VALUE_CELL_CLASS, "text-[11px] text-[var(--muted)]")}>
+        <span
+          aria-hidden="true"
+          className={cn(VALUE_CELL_CLASS, "hidden text-[11px] text-[var(--muted)] @[28rem]:block")}
+        >
           ms
         </span>
       ) : null}
@@ -283,7 +299,7 @@ export function LatencyWaterfall({
   const hasRows = rows.length > 0
 
   return (
-    <div className="min-w-0">
+    <div className="@container min-w-0">
       {hasRows && (
         <>
           {/* the ruler is decorative; this states the scale for screen readers */}

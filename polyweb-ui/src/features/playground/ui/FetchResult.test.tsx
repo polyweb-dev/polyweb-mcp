@@ -103,4 +103,52 @@ describe("FetchResult", () => {
     expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument()
     expect(screen.getByText(/# Parity/)).toBeInTheDocument()
   })
+
+  it("wraps long URL titles and shows cache provenance with Originally from and seafoam latency", () => {
+    const longUrl = "https://docs.python.org/3/library/asyncio-task.html#very-deep-anchor-segment"
+    render(
+      <FetchResult
+        result={fetchResponse({
+          document: { ...fetchResponse().document, title: longUrl, url: longUrl },
+          executionTimeMs: 9,
+          cache: {
+            cached: true, tier: "url", ageSeconds: 240, ttlSeconds: 3600, ttlRemainingSeconds: 3360,
+            category: "semi_static", cachedItemCount: 1, liveItemCount: 0, estimatedSavingsUsd: 0.005,
+          },
+        })}
+        copied={false}
+        onCopy={() => {}}
+      />
+    )
+    const heading = screen.getByRole("heading", { name: longUrl })
+    expect(heading).toHaveClass("[overflow-wrap:anywhere]")
+    const sourceValue = screen.getByText("URL")
+    expect(sourceValue).toHaveClass("font-medium", "text-[var(--accent-seafoam)]")
+    expect(sourceValue).not.toHaveClass("border")
+    expect(sourceValue).not.toHaveClass("text-[11px]")
+    expect(screen.getByText("Originally from")).toBeInTheDocument()
+    expect(screen.queryByText("Provider")).toBeNull()
+    expect(screen.getByText("4m")).toBeInTheDocument()
+    expect(screen.getByText("56m")).toBeInTheDocument()
+    expect(screen.getByText("Semi-static")).toBeInTheDocument()
+    expect(screen.queryByText("semi_static")).toBeNull()
+    expect(screen.getByText("$0.0050")).toBeInTheDocument()
+    expect(screen.getByText("9 ms")).toHaveClass("text-[var(--accent-seafoam)]")
+
+    render(
+      <FetchResult
+        result={fetchResponse({
+          cache: { cached: false, tier: "bypass", bypassReason: "cache_mode_live", category: "semi_static", cachedItemCount: 0, liveItemCount: 1 },
+        })}
+        copied={false}
+        onCopy={() => {}}
+      />
+    )
+    const liveValue = screen.getByText("Live")
+    expect(liveValue).toHaveAttribute("title", "Bypassed by Live cache mode")
+    expect(liveValue).toHaveClass("text-[var(--muted)]")
+    expect(liveValue).not.toHaveClass("border")
+    expect(liveValue).not.toHaveClass("text-[11px]")
+    expect(screen.getAllByText("Semi-static")).toHaveLength(1)
+  })
 })

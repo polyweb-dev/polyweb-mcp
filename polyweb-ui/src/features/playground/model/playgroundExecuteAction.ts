@@ -1,6 +1,7 @@
 import type { FormEvent } from "react"
 import type { SearchResponse, SearchResult } from "@/domains/execution"
 import type { ProjectExecutionValue } from "@/domains/execution/state/projectExecutionContext"
+import type { CacheMode } from "@/shared/lib/cacheProvenance"
 import type { PlaygroundMode } from "@/store/playgroundSlice"
 
 /** The one field the request helpers read from a picker provider. */
@@ -12,6 +13,7 @@ export interface ExecuteActionDeps {
   fetchUrl: string
   selectedProviderId: string
   resultCount: number
+  cacheMode?: CacheMode
   eligibleProviders: readonly ProviderRef[]
   runSearch: ProjectExecutionValue["runSearch"]
   runFetch: ProjectExecutionValue["runFetch"]
@@ -40,6 +42,9 @@ export function resolveSearchProviderIds(
   return undefined
 }
 
+export const cacheModeOverride = (cacheMode?: CacheMode): { cacheMode?: CacheMode } =>
+  cacheMode !== undefined && cacheMode !== "auto" ? { cacheMode } : {}
+
 /**
  * Playground submit: pinned providers run as require, otherwise auto. Search
  * previews its first hit; fetch keeps the document view for the new run.
@@ -53,6 +58,7 @@ export function createExecuteHandler(deps: ExecuteActionDeps): (e?: FormEvent) =
       fetchUrl,
       selectedProviderId,
       resultCount,
+      cacheMode,
       eligibleProviders,
       runSearch,
       runFetch,
@@ -82,6 +88,7 @@ export function createExecuteHandler(deps: ExecuteActionDeps): (e?: FormEvent) =
         ...(selectedProvider !== undefined ? { providerId: selectedProvider } : {}),
         format: "markdown",
         timeoutMs: 15000,
+        ...cacheModeOverride(cacheMode),
       })
       showResult(null)
     }

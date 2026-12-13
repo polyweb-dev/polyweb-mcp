@@ -1,4 +1,5 @@
 import type { UnitKind } from "@/shared/api/units";
+import type { CacheMode, ResponseCacheInfo } from "@/shared/lib/cacheProvenance";
 
 export interface SearchRequest {
   query: string;
@@ -59,6 +60,7 @@ export interface FetchRequest {
   format: "markdown" | "text" | "html";
   includeRawHtml?: boolean;
   timeoutMs: number;
+  cacheMode?: CacheMode;
 }
 
 export interface FetchedDocument {
@@ -80,4 +82,5 @@ export interface FetchResponse {
   costEstimateCredits: number;
   executionTimeMs: number;
   timestamp: string;
+  cache?: ResponseCacheInfo;
 }
