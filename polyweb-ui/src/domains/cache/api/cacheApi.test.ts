@@ -54,6 +54,8 @@ describe("cacheApi", () => {
     expect(metrics.timeline).toEqual([{ bucketStart: "2026-12-13T10:00:00Z", hits: 12, misses: 3, savingsUsd: 0.04 }])
     expect(metrics.activeBackend).toBe("qdrant")
     expect(metrics.activeRetrievalMode).toBe("hybrid")
+    expect(metrics.activeScope).toBe("account")
+    expect(decodeCacheMetrics({ ...METRICS_PAYLOAD, active_scope: "project_private_write" }).activeScope).toBe("project_private_write")
     expect(() => decodeCacheMetrics(null)).toThrow()
     expect(() => decodeCacheMetrics({ total_lookups: 0 })).toThrow()
   })
@@ -77,8 +79,8 @@ describe("cacheApi", () => {
   it("lists project cache entries with filter query params, normalizes kinds, and rejects malformed envelopes", async () => {
     const stub = installFetchStub(() => ok({
       items: [
-        { entry_id: "e1", kind: "exact", label: "python asyncio", scope: "project:a:p", provider: "tavily", category: "evergreen", sub_category: "docs", pinned: true, hit_count: 4, payload_bytes: 512, age_seconds: 90, created_at: "2026-12-13T10:00:00Z", expires_at: "2026-12-13T11:00:00Z", last_accessed_at: "2026-12-13T10:01:30Z" },
-        { entry_id: "e2", kind: "document", label: "https://docs.python.org", scope: "project:a:p", provider: "exa", category: "semi_static", sub_category: null, pinned: false, hit_count: 1, payload_bytes: 1024, age_seconds: 30, created_at: "2026-12-13T10:00:00Z", expires_at: "2026-12-13T11:00:00Z", last_accessed_at: "2026-12-13T10:00:30Z" },
+        { entry_id: "e1", kind: "exact", label: "python asyncio", scope: "project:a:p", provider: "tavily", category: "evergreen", sub_category: "docs", pinned: true, hit_count: 4, payload_bytes: 512, age_seconds: 90, cached_limit: 5, created_at: "2026-12-13T10:00:00Z", expires_at: "2026-12-13T11:00:00Z", last_accessed_at: "2026-12-13T10:01:30Z" },
+        { entry_id: "e2", kind: "document", label: "https://docs.python.org", scope: "project:a:p", provider: "exa", category: "semi_static", sub_category: null, pinned: false, hit_count: 1, payload_bytes: 1024, age_seconds: 30, max_chars: 8000, created_at: "2026-12-13T10:00:00Z", expires_at: "2026-12-13T11:00:00Z", last_accessed_at: "2026-12-13T10:00:30Z" },
       ],
       total: 2,
     }))
@@ -92,8 +94,8 @@ describe("cacheApi", () => {
     expect(stub.requests[0]?.url).toBe(`/api/v1/projects/${PROJECT_ALPHA_ID}/cache/entries?limit=25&offset=25&kind=search&category=evergreen&pinned_only=true&query_filter=asyncio`)
     expect(stub.requests[0]?.signal).toBe(controller.signal)
     expect(page.total).toBe(2)
-    expect(page.items[0]).toMatchObject({ entryId: "e1", kind: "search", pinned: true, hitCount: 4, payloadBytes: 512, ageSeconds: 90 })
-    expect(page.items[1]).toMatchObject({ entryId: "e2", kind: "fetch", pinned: false })
+    expect(page.items[0]).toMatchObject({ entryId: "e1", kind: "search", pinned: true, hitCount: 4, payloadBytes: 512, ageSeconds: 90, cachedLimit: 5, maxChars: null })
+    expect(page.items[1]).toMatchObject({ entryId: "e2", kind: "fetch", pinned: false, cachedLimit: null, maxChars: 8000 })
     expect([formatEntryKindLabel("search"), formatEntryKindLabel("fetch")]).toEqual(["Search", "Fetch"])
     expect(() => decodeCacheEntriesPage(null)).toThrow()
     expect(() => decodeCacheEntriesPage({ items: [], total: -1 })).toThrow()

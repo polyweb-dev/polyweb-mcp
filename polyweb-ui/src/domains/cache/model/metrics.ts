@@ -5,8 +5,10 @@ export type { CacheVolatilityTier }
 export const CACHE_VOLATILITY_TIERS = ["realtime", "dynamic", "semi_static", "evergreen"] as const
 export const CACHE_BACKENDS = ["sqlite", "qdrant"] as const
 export const CACHE_RETRIEVAL_MODES = ["exact_only", "bm25", "dense", "hybrid"] as const
+export const CACHE_SCOPES = ["account", "project", "project_private_write"] as const
 export type CacheBackendKind = (typeof CACHE_BACKENDS)[number]
 export type CacheRetrievalMode = (typeof CACHE_RETRIEVAL_MODES)[number]
+export type CacheScope = (typeof CACHE_SCOPES)[number]
 export type CacheWindowHours = 24 | 168 | 720
 
 export interface CacheCategoryStats {
@@ -48,6 +50,7 @@ export interface CacheMetricsSnapshot {
   timeline: CacheTimeBucket[]
   activeBackend: CacheBackendKind
   activeRetrievalMode: CacheRetrievalMode
+  activeScope: CacheScope
 }
 
 const RETRIEVAL_MODES: Record<CacheRetrievalMode, string> = { exact_only: "Exact only", dense: "Dense", bm25: "Keyword", hybrid: "Hybrid" }

@@ -10,9 +10,7 @@ const ADMIN_COLUMNS: readonly UsageColumn[] = [...COLUMNS, { label: "Actions", a
 const ttlLabel = (r: CacheCategoryStats): string => r.avgTtlSeconds > 0 ? formatCacheDuration(r.avgTtlSeconds) : r.category === "realtime" ? "Bypassed" : "—"
 
 /** Volatility category breakdown sharing the overflow-wrapped usage table shell. */
-export function CacheVolatilityTable({
-  categories, canWrite, onClearCategory,
-}: { categories: readonly CacheCategoryStats[]; canWrite: boolean; onClearCategory: (row: CacheCategoryStats) => void }) {
+export function CacheVolatilityTable({ categories, canWrite, onClearCategory }: { categories: readonly CacheCategoryStats[]; canWrite: boolean; onClearCategory: (row: CacheCategoryStats) => void }) {
   const isEmpty = categories.every((row) => row.entries === 0 && row.hits === 0)
   return (
     <Section title="Volatility categories" description="Stored entries and hit rate by freshness sensitivity">
@@ -34,11 +32,7 @@ export function CacheVolatilityTable({
             <td className="tnum text-right text-[var(--muted)]">{ttlLabel(row)}</td>
             {canWrite && (
               <td className="fs-cell-actions">
-                {row.entries > 0 && (
-                  <Button type="button" variant="ghost" size="sm" aria-label={`Clear ${formatVolatilityLabel(row.category)} entries`} onClick={() => onClearCategory(row)}>
-                    Clear
-                  </Button>
-                )}
+                {row.entries > 0 && <Button type="button" variant="ghost" size="sm" aria-label={`Clear ${formatVolatilityLabel(row.category)} entries`} onClick={() => onClearCategory(row)}>Clear</Button>}
               </td>
             )}
           </tr>

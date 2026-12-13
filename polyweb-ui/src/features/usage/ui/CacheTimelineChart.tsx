@@ -5,7 +5,7 @@ import { formatCacheSavingsUsd } from "@/shared/lib/cacheProvenance"
 import { EmptyState } from "@/shared/ui/EmptyState"
 
 function niceAxisMax(raw: number): number {
-  const step = raw <= 20 ? 5 : raw <= 100 ? 10 : 50
+  const step = raw <= 10 ? 2 : raw <= 20 ? 4 : raw <= 100 ? 10 : 50
   return raw <= 4 ? 4 : Math.ceil(raw / step) * step
 }
 
@@ -90,7 +90,7 @@ export function CacheTimelineChart({
         <div className="space-y-2">
           <div className="flex items-stretch gap-2">
             <div className="flex h-44 w-8 shrink-0 flex-col justify-between text-right text-[11px] leading-none text-[var(--muted)] tnum">
-              <span>{axisMax}</span><span>{Math.round(axisMax / 2)}</span><span>0</span>
+              <span>{axisMax}</span><span>{axisMax / 2}</span><span>0</span>
             </div>
             <div className={cn("relative flex h-44 min-w-0 flex-1 items-end", single ? "justify-center" : "gap-1")}>
               <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex flex-col justify-between">
