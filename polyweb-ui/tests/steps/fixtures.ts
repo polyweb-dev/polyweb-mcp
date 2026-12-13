@@ -3,6 +3,7 @@ import {
   installBackendStub,
   resetExecutionTraffic,
   resetStubbedSystemPermissions,
+  resetSystemCacheConfigGetCount,
 } from "./backendStub"
 import { resetVaultStub } from "./vaultStub"
 
@@ -31,6 +32,7 @@ export const { Given, When, Then, Before, After } = createBdd(test)
  */
 Before({ tags: "@visual or @stub" }, async ({ page }) => {
   resetStubbedSystemPermissions()
+  resetSystemCacheConfigGetCount()
   resetVaultStub()
   // Per scenario, not per tab: a second tab's installBackendStub must keep
   // the search and fetch log of the first tab.

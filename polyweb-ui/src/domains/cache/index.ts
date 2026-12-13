@@ -3,10 +3,24 @@ export {
   cleanupProjectCache, deleteProjectCacheEntry, getProjectCacheMetrics,
   listProjectCacheEntries, patchProjectCacheEntry, purgeProjectCache,
 } from "./api/cacheApi"
+export {
+  classifySystemCacheQuery, cleanupSystemCache, getSystemCacheConfig,
+  testSystemCacheConnection, updateSystemCacheConfig,
+} from "./api/systemCacheApi"
 export { categoryHint, formatBackendLabel, formatBytes, formatPercent, formatRetrievalModeLabel } from "./model/metrics"
 export { formatEntryKindLabel } from "./model/entries"
+export {
+  CACHE_BACKENDS, CACHE_RETRIEVAL_MODES, CACHE_TEST_TARGETS, CACHE_VAULT_SLOTS,
+  CLASSIFIER_BACKENDS, EMBEDDING_BACKENDS, RERANK_BACKENDS,
+} from "./model/systemCacheTypes"
 export type {
   CacheBackendKind, CacheCategoryStats, CacheMetricsSnapshot, CacheRetrievalMode, CacheScope,
   CacheTimeBucket, CacheVolatilityTier, CacheWindowHours,
 } from "./model/metrics"
 export type { CacheCleanupResult, CacheEntriesPage, CacheEntriesQuery, CacheEntryKind, CacheEntryRecord, CachePurgeFilter } from "./model/entries"
+export type {
+  CacheApiKeyFields, CacheClassifyRequest, CacheClassifyResponse, CacheCleanupResult as SystemCacheCleanupResult,
+  CacheClearKeyFields, CacheConnectionTestRequest, CacheConnectionTestResponse, CacheSecretSlotsStatus,
+  CacheSystemConfigResponse, CacheSystemConfigUpdate, CacheTestTarget, CacheVaultSlot,
+  ClassifierBackendKind, EmbeddingBackendKind, RerankBackendKind, SystemCacheConfig,
+} from "./model/systemCacheTypes"

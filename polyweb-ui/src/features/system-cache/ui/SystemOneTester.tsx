@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
-import { classifySystemCacheQuery } from "@/domains/cache/api/systemCacheApi"
-import type { CacheClassifyResponse, ClassifierBackendKind } from "@/domains/cache/model/systemCacheTypes"
+import { classifySystemCacheQuery, type CacheClassifyResponse, type ClassifierBackendKind } from "@/domains/cache"
 import { errorMessage } from "@/shared/api/http"
 import { formatCacheDuration, type CacheVolatilityTier } from "@/shared/lib/cacheProvenance"
 import { AdvancedSection } from "@/shared/ui/AdvancedSection"
@@ -14,17 +13,22 @@ const CATEGORY_DISPLAY: Record<CacheVolatilityTier, readonly [string, TagTone]> 
   realtime: ["Real-time", "warning"], dynamic: ["Dynamic", "accent"], semi_static: ["Semi-static", "seafoam"], evergreen: ["Evergreen", "success"],
 }
 const SOURCE_LABELS: Record<ClassifierBackendKind, string> = { heuristic: "Heuristic", systemone_http: "SystemOne HTTP", systemone_mock: "SystemOne Mock" }
-function formatSummary(res: CacheClassifyResponse, label: string): string {
+function formatSubCategory(raw: string | null): string | null {
+  return raw?.trim() ? humanizeCacheText(raw.replace(/_/g, " ")) : null
+}
+function formatSummary(res: CacheClassifyResponse): string {
   const reason = res.reason.trim()
   if (/^fallback\b/i.test(reason)) return humanizeCacheText(reason).replace(/\b[a-z]+(?:_[a-z0-9]+)+\b/gi, (m) => m.replace(/_/g, " "))
-  if (res.sub_category === "sensitive_or_pii") return "Flagged as sensitive or PII · caching disabled"
-  const sub = res.sub_category ? ` (${humanizeCacheText(res.sub_category).replace(/_/g, " ").toLowerCase()})` : ""
-  return res.source === "systemone_http" || /openrouter\s+jev|\b[a-z]+_[a-z]+\b/i.test(reason)
-    ? `Classified as ${label}${sub} · ${Math.round(res.confidence * 100)}% confidence${res.cacheable ? "" : " · caching disabled"}`
-    : humanizeCacheText(reason)
+  if (res.sub_category === "sensitive_or_pii") return "Flagged as sensitive or PII"
+  const sub = formatSubCategory(res.sub_category)
+  if (res.source === "systemone_http" || /openrouter\s+jev|\b[a-z]+_[a-z]+\b/i.test(reason)) {
+    const confidence = `${Math.round(res.confidence * 100)}% confidence`
+    return sub ? `${sub} · ${confidence}` : confidence
+  }
+  return humanizeCacheText(reason)
 }
 function renderResult(result: CacheClassifyResponse) {
-  const [label, tone] = CATEGORY_DISPLAY[result.category], summary = formatSummary(result, label)
+  const [label, tone] = CATEGORY_DISPLAY[result.category], summary = formatSummary(result)
   const ttl = !result.cacheable || result.recommended_ttl_seconds <= 0 ? "No cache" : formatCacheDuration(result.recommended_ttl_seconds)
   return (
     <div role="status" className="space-y-2 border-t border-[var(--hairline)] pt-4">

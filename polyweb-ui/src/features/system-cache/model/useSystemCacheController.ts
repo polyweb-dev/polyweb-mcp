@@ -1,7 +1,9 @@
 /** Controller hook for `/system/cache`: revisioned CAS saves, vault slots, live probes, and clean reload. */
 import { useCallback, useEffect, useRef, useState } from "react"
-import { getSystemCacheConfig, testSystemCacheConnection, updateSystemCacheConfig } from "@/domains/cache/api/systemCacheApi"
-import { CACHE_TEST_TARGETS, type CacheConnectionTestResponse, type CacheSystemConfigResponse, type CacheTestTarget, type CacheVaultSlot, type SystemCacheConfig } from "@/domains/cache/model/systemCacheTypes"
+import {
+  CACHE_TEST_TARGETS, getSystemCacheConfig, testSystemCacheConnection, updateSystemCacheConfig,
+  type CacheConnectionTestResponse, type CacheSystemConfigResponse, type CacheTestTarget, type CacheVaultSlot, type SystemCacheConfig,
+} from "@/domains/cache"
 import { isConflict, isForbidden } from "@/shared/api/conflict"
 import { errorMessage } from "@/shared/api/http"
 import { useScopedResource } from "@/shared/lib/useScopedResource"

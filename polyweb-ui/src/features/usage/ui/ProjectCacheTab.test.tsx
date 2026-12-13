@@ -110,7 +110,7 @@ describe("ProjectCacheTab", () => {
       if (metricCalls === 2) return ok(metricsFixture({ total_lookups: 0, total_hits: 0, total_misses: 0, hit_rate: 0, speedup_factor: null, storage_entries: 0, storage_bytes: 0, active_scope: "account", categories: ["realtime", "dynamic", "semi_static", "evergreen"].map(zeroRow), timeline: [] }))
       return ok(metricsFixture({ total_lookups: 5, total_hits: 4, total_misses: 1, hit_rate: 0.8, speedup_factor: 0.5, avg_hit_latency_ms: 12, active_scope: "project", timeline: [{ bucket_start: "2026-12-13T10:00:00Z", exact_hits: 4, misses: 1, savings_usd: "0.02" }] }))
     })
-    render(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache canWriteCache />)
+    const view = render(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache canWriteCache />)
     expect(await screen.findByRole("alert")).toHaveTextContent(/Cache analytics are unavailable/)
     await user.click(screen.getByRole("button", { name: "Retry" }))
     expect(await screen.findByText("No cache lookups in this window")).toBeInTheDocument()
@@ -119,7 +119,11 @@ describe("ProjectCacheTab", () => {
       expect(screen.getByText(text)).toBeInTheDocument()
     }
     expect(screen.getByText(/Change Cache scope to Project only or Shared read, private write/)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Sweep expired" })).toBeDisabled()
     expect(screen.getByRole("button", { name: "Clear cache" })).toBeDisabled()
+    view.rerender(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache />)
+    expect(screen.getByText("Ask a project admin to change Cache scope in Project settings to inspect entries per project")).toBeInTheDocument()
+    view.rerender(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache canWriteCache />)
 
     await user.click(screen.getByRole("button", { name: "Refresh" }))
     expect(await screen.findByRole("button", { name: /4 cached, 1 live \(80\.0%, \$0\.02 saved\)/ })).toBeInTheDocument()
@@ -151,6 +155,8 @@ describe("ProjectCacheTab", () => {
     const dupes = [
       entryFixture({ entry_id: "aaaa1111bbbb2222", pinned: true, hit_count: 7, cached_limit: 5 }),
       entryFixture({ entry_id: "cccc3333dddd4444", pinned: false, hit_count: 2, cached_limit: 10, payload_bytes: 4096, age_seconds: 600, expires_at: "2026-12-13T10:05:00Z" }),
+      entryFixture({ entry_id: "iiii9999jjjj0000", label: "shared limit query", cached_limit: 10, payload_bytes: 2048, expires_at: "2026-12-13T14:00:00Z" }),
+      entryFixture({ entry_id: "kkkk1111llll2222", label: "shared limit query", cached_limit: 10, payload_bytes: 6144, expires_at: "2026-12-13T14:00:00Z" }),
       entryFixture({ entry_id: "eeee5555ffff6666", kind: "fetch", provider: "exa", category: "evergreen", label: `${prefix}alpha`, max_chars: 4000, expires_at: "2026-12-13T12:00:00Z" }),
       entryFixture({ entry_id: "gggg7777hhhh8888", kind: "fetch", provider: "exa", category: "evergreen", label: `${prefix}beta`, max_chars: 8000, expires_at: "2026-12-13T13:00:00Z" }),
     ]
@@ -166,14 +172,16 @@ describe("ProjectCacheTab", () => {
     expect(within(table).getByText("Expired")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Unpin python asyncio (Tavily, Search, Limit 5)" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Pin python asyncio (Tavily, Search, Limit 10)" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Pin shared limit query (Tavily, Search, 2.0 KB)" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Pin shared limit query (Tavily, Search, 6.0 KB)" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: /Pin https:\/\/docs\.example\.com\/.*key eeee5555\)/ })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: /Pin https:\/\/docs\.example\.com\/.*key gggg7777\)/ })).toBeInTheDocument()
-    expect(screen.getByText("Showing 1–4 of 30 entries")).toBeInTheDocument()
+    expect(screen.getByText("Showing 1–6 of 30 entries")).toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: "Next" }))
-    expect(await screen.findByText("Showing 26–29 of 30 entries")).toBeInTheDocument()
+    expect(await screen.findByText("Showing 26–30 of 30 entries")).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Previous" }))
-    expect(await screen.findByText("Showing 1–4 of 30 entries")).toBeInTheDocument()
+    expect(await screen.findByText("Showing 1–6 of 30 entries")).toBeInTheDocument()
 
     await pickOption(user, "Operation", "Fetch")
     await pickOption(user, "Category", "Evergreen")

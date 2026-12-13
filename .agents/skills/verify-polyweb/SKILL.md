@@ -51,6 +51,8 @@ Seeded fixtures (`scripts/seed_dev.py`, password `PolywebDev123!` unless `POLYWE
 
 Projects: `Alpha - Shared team` (slug `alpha`, one keyed pool per mock provider, keys labelled `dev-<provider>`), `Beta - Single admin` (`beta`, keyless Keenable and Tavily pools `dev-<provider>-keyless`), `Gamma - Admins only` (`gamma`, no pools). Their ids are UUIDs, so recipes use the `{alpha}`, `{beta}`, `{gamma}` placeholders. `control-polyweb` reads them from the signed-in user's Projects table.
 
+Cache warmup: `scripts/linux/stack.sh dev up` passes `--seed-cache` to `scripts/seed_dev.py` (using the seeded `PolywebDev123!` account against the provider mock, never live providers) so `Alpha` starts with deterministic cache hits, misses, bypasses, and stored entries across S1–S5.
+
 Teardown is in **Cleanup**.
 
 ## Doctor
@@ -110,7 +112,17 @@ Step vocabulary for `run`. Each step is one JSON object. Locators take `role` + 
 
 Every step also accepts `label`, `timeout`, `optional` (a failure becomes a note), `always` (runs after an earlier failure), `firstViewportOnly` (journey: skip at later viewports, used for the throttled wrong-credentials login), and `allowHttp` (`[{"status":503,"url":"/search"}]`, `"5xx"` and `"4xx"` work, to expect API errors during that step).
 
-Stable handles used across the map (all from `polyweb-ui/src`): the landmarks `navigation "Primary"` (Providers, Quotas, Projects, Keys and pools, Account) and `navigation "Project"` (Overview, Playground, Activity, Usage, Providers, Settings, Members, API keys), and every page title as an `h2` heading (`PageHeader`). Tables are named by `aria-label`: `Projects`, `Activity`, `Usage totals`, `Search provider order`, `Members`, `API keys`. The modal is `dialog "Trace detail"`, and trace views switch through `group "Trace detail views"` → `Results` / `Timeline`.
+Stable handles used across the map (all from `polyweb-ui/src`): the landmarks `navigation "Primary"` (Providers, Quotas, Cache, Projects, Keys and pools, Account) and `navigation "Project"` (Overview, Playground, Activity, Usage, Providers, Settings, Members, API keys), and every page title as an `h2` heading (`PageHeader`). Tables are named by `aria-label`: `Projects`, `Activity`, `Usage totals`, `Cached entries`, `Cache volatility categories`, `Search provider order`, `Members`, `API keys`. The modal is `dialog "Trace detail"`, and trace views switch through `group "Trace detail views"` → `Results` / `Timeline`.
+
+Caching verification surfaces (S1–S7):
+
+| Surface | Route / tab | What to verify |
+| --- | --- | --- |
+| S1–S2 Playground | `/p/{alpha}/playground` | Search & Fetch cache provenance badges (`Cached`, tier, age, savings) and `Bypass cache` toggle |
+| S3–S4 Activity & Trace detail | `/p/{alpha}/activity` → `dialog "Trace detail"` | Cache status/savings tags on rows and cache provenance metadata in Summary & Timeline views |
+| S5 Project Cache analytics | `/p/{alpha}/usage?tab=cache` | `Cache` tab KPIs, hit/miss timeline, tier breakdown, `Cache volatility categories`, and `Cached entries` table (admin Pin, confirmed Delete, Sweep expired, Clear cache; member read-only) |
+| S6 Project Cache policy | `/p/{alpha}/settings?tab=caching` | `Caching` tab core scope/TTLs, conditional Semantic matching thresholds, Category lifetimes, saved via single `SettingsSaveBar` |
+| S7 System Cache infrastructure | `/system/cache` | Admin-only vector store, embedding/reranker/classifier endpoints, vault key slots, `Test connection` probes, `Test query volatility` tester, capacity/maintenance; `--auth member` redirects away cleanly |
 
 Built-in checks, recorded on every step (`fail` fails the step, `warn` is reported):
 

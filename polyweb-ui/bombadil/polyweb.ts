@@ -73,6 +73,16 @@ type NavConsistency = {
   reason: string | null;
 };
 
+type CacheNavState = {
+  pathname: string;
+  tab: string | null;
+  hasSystemCacheLink: boolean;
+  usageHref: string | null;
+  settingsHref: string | null;
+};
+
+const PROJECT_ROOT_RE = /^(\/p\/[0-9a-f-]{36})(?:\/|$)/i;
+
 function normalizePath(path: string): string {
   const trimmed = path.replace(/\/+$/, "");
   return trimmed === "" ? "/" : trimmed;
@@ -161,6 +171,64 @@ function hasMatchingActiveLink(
   return false;
 }
 
+function findVisibleNavLink(
+  doc: Document,
+  win: Window,
+  selector: string,
+  targetPath: string,
+): HTMLAnchorElement | null {
+  for (const link of doc.querySelectorAll<HTMLAnchorElement>(selector)) {
+    if (!isElementVisible(win, link)) continue;
+    if (linkPathname(link, win.location.origin) === targetPath) return link;
+  }
+  return null;
+}
+
+function findProjectRoot(doc: Document, win: Window, pathname: string): string | null {
+  const fromPath = PROJECT_ROOT_RE.exec(pathname)?.[1];
+  if (fromPath) return fromPath;
+  for (const link of doc.querySelectorAll<HTMLAnchorElement>('a[href^="/p/"]')) {
+    if (!isElementVisible(win, link)) continue;
+    const hrefPath = linkPathname(link, win.location.origin);
+    const matched = hrefPath ? PROJECT_ROOT_RE.exec(hrefPath)?.[1] : undefined;
+    if (matched) return matched;
+  }
+  return null;
+}
+
+function inspectCacheNav(doc: Document, win: Window): CacheNavState {
+  const pathname = normalizePath(win.location.pathname);
+  const tab = new URLSearchParams(win.location.search).get("tab");
+  const hasSystemCacheLink =
+    findVisibleNavLink(doc, win, '#primary-sidebar nav[aria-label="Primary"] a[href]', "/system/cache") !==
+    null;
+  const projectRoot = findProjectRoot(doc, win, pathname);
+  return {
+    pathname,
+    tab,
+    hasSystemCacheLink,
+    usageHref: projectRoot ? `${projectRoot}/usage` : null,
+    settingsHref: projectRoot ? `${projectRoot}/settings` : null,
+  };
+}
+
+async function waitFor<T>(probe: () => T | null, timeoutMs = 2000): Promise<T | null> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const found = probe();
+    if (found !== null) return found;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return null;
+}
+
+function findVisibleTab(doc: Document, win: Window, label: string): HTMLElement | null {
+  for (const tab of doc.querySelectorAll<HTMLElement>('[role="tab"]')) {
+    if (isElementVisible(win, tab) && (tab.textContent ?? "").trim() === label) return tab;
+  }
+  return null;
+}
+
 function detectAuthRoute(doc: Document, win: Window): AuthRouteState {
   const pathname = normalizePath(win.location.pathname);
   if (pathname === "/register") return "register";
@@ -204,6 +272,7 @@ const waterfallOverlaps = extract((state) => overlapInWaterfall(state.document, 
 const bannerLeaks = extract((state) => alertBannerLeaks(state.document, state.window));
 const modalHealth = extract((state) => modalHealthSnapshot(state.document, state.window));
 const navConsistency = extract((state) => inspectNavConsistency(state.document, state.window));
+const cacheNav = extract((state) => inspectCacheNav(state.document, state.window));
 const authRoute = extract((state) => detectAuthRoute(state.document, state.window));
 
 // Layout and visual invariants (bounded temporal settling allows brief CSS transitions).
@@ -307,13 +376,66 @@ const dismissOpenModal: ActionGenerator<ActionTemplate> = actions(() =>
   modalHealth.current.openDialogs > 0 ? [{ PressKey: { code: 27 } }] : [],
 );
 
+const openSystemCachePage = registerCustomAction(
+  "openSystemCachePage",
+  async (document, window) => {
+    const link = findVisibleNavLink(
+      document,
+      window,
+      '#primary-sidebar nav[aria-label="Primary"] a[href]',
+      "/system/cache",
+    );
+    if (link) link.click();
+  },
+);
+
+const openProjectCachingTab = registerCustomAction(
+  "openProjectCachingTab",
+  async (document, window, sectionPath: string, tabLabel: string) => {
+    const projectNavSelector = '#primary-sidebar nav[aria-label="Project"] a[href]';
+    if (normalizePath(window.location.pathname) !== sectionPath) {
+      let link = findVisibleNavLink(document, window, projectNavSelector, sectionPath);
+      if (!link) {
+        const rootPath = PROJECT_ROOT_RE.exec(sectionPath)?.[1];
+        const entry = rootPath ? findVisibleNavLink(document, window, 'a[href^="/p/"]', rootPath) : null;
+        if (entry) {
+          entry.click();
+          link = await waitFor(() => findVisibleNavLink(document, window, projectNavSelector, sectionPath));
+        }
+      }
+      if (link) link.click();
+    }
+    const tab = await waitFor(() => findVisibleTab(document, window, tabLabel));
+    if (tab && tab.getAttribute("aria-selected") !== "true") {
+      tab.click();
+    }
+  },
+);
+
+const visitCachingSurfaces: ActionGenerator<ActionTemplate> = actions(() => {
+  if (modalHealth.current.openDialogs > 0 || loadingActive.current) return [];
+  const nav = cacheNav.current;
+  const targets: ActionTemplate[] = [];
+  if (nav.hasSystemCacheLink && nav.pathname !== "/system/cache") {
+    targets.push(openSystemCachePage());
+  }
+  if (nav.usageHref !== null && !(nav.pathname === nav.usageHref && nav.tab === "cache")) {
+    targets.push(openProjectCachingTab(nav.usageHref, "Cache"));
+  }
+  if (nav.settingsHref !== null && !(nav.pathname === nav.settingsHref && nav.tab === "caching")) {
+    targets.push(openProjectCachingTab(nav.settingsHref, "Caching"));
+  }
+  return targets;
+});
+
 const isAuthenticated = () => authRoute.current === "authenticated";
 
 export const polywebActions: ActionGenerator<ActionTemplate> = weighted([
   [100, authenticateBootstrap],
-  [55, clicks.when(isAuthenticated)],
-  [20, inputs.when(isAuthenticated)],
-  [12, scroll.when(isAuthenticated)],
+  [52, clicks.when(isAuthenticated)],
+  [18, inputs.when(isAuthenticated)],
+  [12, visitCachingSurfaces.when(isAuthenticated)],
+  [10, scroll.when(isAuthenticated)],
   [6, dismissOpenModal.when(isAuthenticated)],
   [5, desktopResizes.when(isAuthenticated)],
   [4, navigation.when(isAuthenticated)],

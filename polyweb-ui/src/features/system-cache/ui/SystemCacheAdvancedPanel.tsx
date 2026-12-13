@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { cleanupSystemCache } from "@/domains/cache/api/systemCacheApi"
-import type { CacheCleanupResult } from "@/domains/cache/model/systemCacheTypes"
+import { cleanupSystemCache, type SystemCacheCleanupResult } from "@/domains/cache"
 import { errorMessage } from "@/shared/api/http"
 import { AdvancedSection } from "@/shared/ui/AdvancedSection"
 import { Button } from "@/shared/ui/button"
@@ -10,7 +9,7 @@ import { ADVANCED_NUMERIC_KEYS, NUMERIC_SPECS, humanizeCacheText } from "../mode
 import type { SystemCacheController } from "../model/useSystemCacheController"
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`
-function formatCleanupFeedback(res: CacheCleanupResult): string {
+function formatCleanupFeedback(res: SystemCacheCleanupResult): string {
   const evicted = res.evicted_removed + res.purged_removed, total = res.expired_removed + evicted
   if (total === 0) return res.vector_removed > 0 ? `Removed ${plural(res.vector_removed, "orphaned vector pointer", "orphaned vector pointers")}` : "No expired entries to remove"
   if (evicted === 0) return `Removed ${plural(res.expired_removed, "expired entry", "expired entries")}`
