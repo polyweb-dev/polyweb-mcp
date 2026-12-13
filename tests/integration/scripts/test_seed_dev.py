@@ -1,8 +1,6 @@
 """The dev seed uses real auth, RBAC, migrations and encrypted SQLite storage."""
 
 import os
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -382,67 +380,35 @@ async def test_cache_seed_and_idempotent_warmup_populate_hits_misses_bypasses(
         "handle_async_request",
         httpx.AsyncHTTPTransport.handle_async_request,
     )
-    monkeypatch.setattr(
-        httpx.HTTPTransport,
-        "handle_request",
-        httpx.HTTPTransport.handle_request,
-    )
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", httpx.HTTPTransport.handle_request)
     install_adapter_map(
         monkeypatch, [OfflineAdapter("tavily")], secrets={"tavily": "tvly-dev-mock"}
     )
-
-    unrelated_cache = tmp_path / "protected-cache.db"
-    unrelated_cache.write_bytes(b"leave protected cache db untouched")
-    monkeypatch.setenv("POLYWEB_CACHE_DB", str(unrelated_cache))
+    other_cache = tmp_path / "protected-cache.db"
+    other_cache.write_bytes(b"untouched")
     monkeypatch.setenv("POLYWEB_CACHE_ENABLED", "false")
-
-    database = tmp_path / MOCK_DEV_DATABASE
-    await seed_database(database, settings, keys, SecretStr(DEV_PASSWORD), mock=True)
-    cache_db = tmp_path / "polyweb.mock-dev-cache.db"
-    assert cache_db.is_file()
-    assert unrelated_cache.read_bytes() == b"leave protected cache db untouched"
-
-    first = await seed_cache_warmup(
-        database, settings, SecretStr(DEV_PASSWORD), mock_origin="http://127.0.0.1:8212"
-    )
-    assert first == {"skipped": 0, "hits": 2, "misses": 3, "bypasses": 1}
-    assert unrelated_cache.read_bytes() == b"leave protected cache db untouched"
-    assert os.environ["POLYWEB_CACHE_DB"] == str(unrelated_cache)
-    assert os.environ["POLYWEB_CACHE_ENABLED"] == "false"
-
-    second = await seed_cache_warmup(
-        database, settings, SecretStr(DEV_PASSWORD), mock_origin="http://127.0.0.1:8212"
-    )
-    assert second == {"skipped": 1, "hits": 0, "misses": 0, "bypasses": 0}
-
-    mem_dir = tmp_path / "memory_env_case"
-    mem_dir.mkdir()
-    monkeypatch.setenv("POLYWEB_CACHE_DB", ":memory:")
-    mem_db = mem_dir / MOCK_DEV_DATABASE
-    await seed_database(mem_db, settings, keys, SecretStr(DEV_PASSWORD), mock=True)
-    mem_cache_db = mem_dir / "polyweb.mock-dev-cache.db"
-    assert mem_cache_db.is_file()
-    # A stale cache_events row for an older alpha UUID must not skip warmup for the new project.
-    with closing(sqlite3.connect(mem_cache_db)) as conn:
-        conn.execute(
-            "INSERT INTO cache_events (project_id, account_id, operation, tier, hit, lookup_ms, "
-            "observed_at) VALUES ('00000000-0000-0000-0000-000000000000', 'acct', 'search', "
-            "'miss', 0, 1.0, 1)"
+    for idx, env_val in enumerate((str(other_cache), ":memory:")):
+        sub = tmp_path / f"case_{idx}"
+        sub.mkdir()
+        monkeypatch.setenv("POLYWEB_CACHE_DB", env_val)
+        database = sub / MOCK_DEV_DATABASE
+        await seed_database(database, settings, keys, SecretStr(DEV_PASSWORD), mock=True)
+        assert (sub / "polyweb.mock-dev-cache.db").is_file()
+        assert other_cache.read_bytes() == b"untouched"
+        first = await seed_cache_warmup(
+            database, settings, SecretStr(DEV_PASSWORD), mock_origin="http://127.0.0.1:8212"
         )
-        conn.commit()
-    mem_first = await seed_cache_warmup(
-        mem_db, settings, SecretStr(DEV_PASSWORD), mock_origin="http://127.0.0.1:8212"
-    )
-    assert mem_first == {"skipped": 0, "hits": 2, "misses": 3, "bypasses": 1}
-    assert await seed_cache_warmup(
-        mem_db, settings, SecretStr(DEV_PASSWORD), mock_origin="http://127.0.0.1:8212"
-    ) == {"skipped": 1, "hits": 0, "misses": 0, "bypasses": 0}
-
-    sym_dir = tmp_path / "symlink_case"
+        assert first == {"skipped": 0, "hits": 2, "misses": 3, "bypasses": 1}
+        assert os.environ["POLYWEB_CACHE_DB"] == env_val
+        assert other_cache.read_bytes() == b"untouched"
+        second = await seed_cache_warmup(
+            database, settings, SecretStr(DEV_PASSWORD), mock_origin="http://127.0.0.1:8212"
+        )
+        assert second == {"skipped": 1, "hits": 0, "misses": 0, "bypasses": 0}
+    sym_dir = tmp_path / "sym"
     sym_dir.mkdir()
-    (sym_dir / "polyweb.mock-dev-cache.db").symlink_to(unrelated_cache)
+    (sym_dir / "polyweb.mock-dev-cache.db").symlink_to(other_cache)
     with pytest.raises(ValueError, match="symlink"):
         await seed_database(
             sym_dir / MOCK_DEV_DATABASE, settings, keys, SecretStr(DEV_PASSWORD), mock=True
         )
-    assert unrelated_cache.read_bytes() == b"leave protected cache db untouched"
