@@ -82,6 +82,9 @@ const stubbedManualQuotas: Record<string, Record<string, unknown>> = {}
  * later system access read of every tab.
  */
 let stubbedSystemPermissions: string[] = [...SYSTEM_ADMIN_PERMISSIONS]
+let systemCacheConfigGets = 0
+export const systemCacheConfigGetCount = (): number => systemCacheConfigGets
+export const resetSystemCacheConfigGetCount = (): void => { systemCacheConfigGets = 0 }
 
 export function setStubbedSystemPermissions(permissions: readonly string[]): void {
   stubbedSystemPermissions = [...permissions]
@@ -2943,6 +2946,41 @@ export async function installBackendStub(page: Page): Promise<void> {
       return json(route, { detail: "Project not found" }, 404)
     }
   )
+
+  // System cache infrastructure routes (S7): in-memory revisioned config, probes, classifier, cleanup.
+  let sysCacheRev = 1
+  let sysCacheCfg: Record<string, unknown> = {
+    backend: "sqlite", qdrant_url: null, qdrant_collection: "polyweb_semantic_cache", retrieval_mode: "exact_only",
+    embedding_backend: "none", embedding_base_url: null, embedding_model: null, embedding_dimensions: 512,
+    rerank_backend: "none", rerank_base_url: null, rerank_model: null, classifier_backend: "heuristic", classifier_base_url: null, classifier_model: null,
+    vault_revision: 1, lookup_timeout_ms: 500, max_cache_bytes: 536_870_912, max_entries: 50_000, cleanup_interval_seconds: 300,
+  }
+  const sysCacheBody = () => ({
+    revision: sysCacheRev, config: sysCacheCfg, embedding_fingerprint: null, namespace_reset_notice: false,
+    secrets: { qdrant_configured: false, embedding_configured: false, rerank_configured: false, classifier_configured: false },
+  })
+  await page.route((url) => url.pathname.startsWith("/api/v1/system/cache/"), (route) => {
+    const path = new URL(route.request().url()).pathname, method = route.request().method()
+    if (path === "/api/v1/system/cache/config" && method === "GET") { systemCacheConfigGets += 1; return json(route, sysCacheBody()) }
+    if (path === "/api/v1/system/cache/config" && method === "PUT") {
+      const body = readJsonBody(route)
+      if (body.expected_revision !== sysCacheRev) return json(route, { detail: { code: "SETTINGS_CONFLICT", message: "stale revision" } }, 409)
+      if (body.config && typeof body.config === "object" && !Array.isArray(body.config)) sysCacheCfg = { ...sysCacheCfg, ...(body.config as Record<string, unknown>) }
+      sysCacheRev += 1
+      return json(route, sysCacheBody())
+    }
+    if (path === "/api/v1/system/cache/test-connection" && method === "POST") {
+      const target = readJsonBody(route).target
+      return json(route, { target: typeof target === "string" ? target : "classifier", ok: true, latency_ms: 8, detail: "Ready", detected_dimensions: null, configured_dimensions: null, dimension_mismatch: false, tested_at: FIXED_AT })
+    }
+    if (path === "/api/v1/system/cache/systemone/classify" && method === "POST") {
+      return json(route, { category: "semi_static", sub_category: "documentation", recommended_ttl_seconds: 3600, confidence: 0.93, source: "heuristic", reason: "Documentation query", cacheable: true, inference_ms: 1.2, cacheable_score: 0.93, model: null })
+    }
+    if (path === "/api/v1/system/cache/cleanup" && method === "POST") {
+      return json(route, { expired_removed: 0, evicted_removed: 0, purged_removed: 0, vector_removed: 0, freed_bytes: 0, remaining_entries: 0, remaining_bytes: 0, ran_at: FIXED_AT })
+    }
+    return route.fallback()
+  })
 
   // Project scenarios install a bridge with project membership and ownership.
   await installVaultRoutes(page, {

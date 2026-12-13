@@ -1,0 +1,95 @@
+import { expect } from "@playwright/test"
+import { Then, When } from "./fixtures"
+import { resetSystemCacheConfigGetCount, setStubbedSystemPermissions, systemCacheConfigGetCount } from "./backendStub"
+import { USER_ID, setProjectStubAccount } from "./projectStub"
+
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+When("I select the {string} view tab", async ({ page }, label: string) => {
+  const tab = page.getByRole("tab", { name: label, exact: true })
+  await expect(tab).toBeVisible({ timeout: 15_000 })
+  await tab.click()
+  await expect(tab).toHaveAttribute("aria-selected", "true")
+})
+
+Then("the page URL query should include {string}", async ({ page }, fragment: string) => {
+  const expected = new URLSearchParams(fragment)
+  await expect(async () => {
+    const actual = new URL(page.url()).searchParams
+    for (const [key, value] of expected.entries()) expect(actual.get(key)).toBe(value)
+  }).toPass({ timeout: 10_000 })
+})
+
+Then("the cache analytics summary shows {string}, {string}, and {string}", async ({ page }, hitRate: string, savings: string, speed: string) => {
+  for (const text of [hitRate, savings, speed]) await expect(page.getByText(text, { exact: true }).first()).toBeVisible({ timeout: 15_000 })
+})
+
+Then("the cached entries table lists {string}", async ({ page }, entry: string) => {
+  await expect(page.getByRole("table", { name: "Cached entries", exact: true })).toContainText(entry, { timeout: 15_000 })
+})
+
+When("I confirm deleting the cached entry {string}", async ({ page }, target: string) => {
+  await page.getByRole("button", { name: `Delete ${target}`, exact: true }).click()
+  const dialog = page.getByRole("dialog", { name: "Delete cached entry?", exact: true })
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole("button", { name: "Delete entry", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+})
+
+Then("the cached entries table no longer lists {string}", async ({ page }, entry: string) => {
+  const table = page.getByRole("table", { name: "Cached entries", exact: true })
+  await expect(table).toBeVisible({ timeout: 15_000 })
+  await expect(table).not.toContainText(entry)
+})
+
+When("I choose cache setting {string} option {string}", async ({ page }, label: string, option: string) => {
+  const control = page.getByRole("combobox", { name: label, exact: true })
+  await expect(control).toBeVisible({ timeout: 15_000 })
+  await control.click()
+  await page.getByRole("option", { name: new RegExp(`^${escapeRegExp(option)}`) }).click()
+})
+
+When("I set cache setting {string} to {string}", async ({ page }, label: string, value: string) => {
+  const input = page.getByRole("spinbutton", { name: label, exact: true })
+  await expect(input).toBeVisible({ timeout: 15_000 })
+  await input.fill(value)
+})
+
+Then("a single SettingsSaveBar shows {string}", async ({ page }, text: string) => {
+  const bar = page.getByRole("region", { name: "Unsaved changes", exact: true })
+  await expect(bar).toHaveCount(1)
+  await expect(bar).toContainText(text)
+  await expect(page.getByRole("button", { name: "Save changes", exact: true })).toHaveCount(1)
+})
+
+When("I save via the SettingsSaveBar", async ({ page }) => {
+  const bar = page.getByRole("region", { name: "Unsaved changes", exact: true })
+  await bar.getByRole("button", { name: "Save changes", exact: true }).click()
+  await expect(bar).toHaveCount(0)
+})
+
+Then("project {word} cache settings show {string} and {string}", async ({ page }, _project: string, scope: string, ttl: string) => {
+  await expect(page.getByRole("combobox", { name: "Cache scope", exact: true })).toContainText(scope)
+  await expect(page.getByRole("spinbutton", { name: "Cache lifetime (seconds)", exact: true })).toHaveValue(ttl)
+})
+
+When("a non-admin member visits {string}", async ({ page }, path: string) => {
+  setProjectStubAccount("member@example.com", [], USER_ID)
+  setStubbedSystemPermissions([])
+  resetSystemCacheConfigGetCount()
+  await page.goto(path)
+})
+
+Then("the member is redirected away from {string} without system cache controls", async ({ page }, forbiddenPath: string) => {
+  const primaryNav = page.getByRole("navigation", { name: "Primary", exact: true })
+  await expect(primaryNav).toBeVisible({ timeout: 15_000 })
+  await expect(async () => {
+    const pathname = new URL(page.url()).pathname
+    expect(pathname).not.toBe(forbiddenPath)
+    expect(pathname).toMatch(/^\/(projects|p\/[0-9a-f-]+)$/)
+  }).toPass({ timeout: 10_000 })
+  await expect(primaryNav.getByRole("link", { name: "Cache", exact: true })).toHaveCount(0)
+  await expect(page.getByRole("region", { name: "Vector storage", exact: true })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Save changes", exact: true })).toHaveCount(0)
+  expect(systemCacheConfigGetCount()).toBe(0)
+})

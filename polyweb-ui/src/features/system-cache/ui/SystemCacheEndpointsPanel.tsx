@@ -2,7 +2,7 @@ import { AlertTriangle } from "lucide-react"
 import {
   CACHE_BACKENDS, CACHE_RETRIEVAL_MODES, CLASSIFIER_BACKENDS, EMBEDDING_BACKENDS, RERANK_BACKENDS,
   type CacheTestTarget, type CacheVaultSlot, type SystemCacheConfig,
-} from "@/domains/cache/model/systemCacheTypes"
+} from "@/domains/cache"
 import { Button } from "@/shared/ui/button"
 import { Field } from "@/shared/ui/Field"
 import { NumericField } from "@/shared/ui/NumericField"

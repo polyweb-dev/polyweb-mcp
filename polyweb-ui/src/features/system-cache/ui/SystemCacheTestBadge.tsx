@@ -1,4 +1,4 @@
-import type { CacheConnectionTestResponse } from "@/domains/cache/model/systemCacheTypes"
+import type { CacheConnectionTestResponse } from "@/domains/cache"
 import { Tag } from "@/shared/ui/Tag"
 import { formatMs, humanizeCacheText } from "../model/systemCacheForm"
 import type { ProbeState } from "../model/useSystemCacheController"

@@ -3,7 +3,7 @@ import {
   CACHE_VAULT_SLOTS,
   CACHE_TEST_TARGETS, type CacheApiKeyFields, type CacheConnectionTestRequest, type CacheSystemConfigResponse,
   type CacheSystemConfigUpdate, type CacheTestTarget, type CacheVaultSlot, type ClassifierBackendKind, type SystemCacheConfig,
-} from "@/domains/cache/model/systemCacheTypes"
+} from "@/domains/cache"
 import type { SelectOption } from "@/shared/ui/select"
 
 const BYTES_PER_MB = 1_048_576

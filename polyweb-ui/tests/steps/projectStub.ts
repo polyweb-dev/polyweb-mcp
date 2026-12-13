@@ -131,6 +131,19 @@ interface StubProject {
   apiKeys: StubApiKey[]
 }
 
+interface StubCacheEntry {
+  entry_id: string; kind: "search" | "fetch"; label: string; scope: string; provider: string; category: "realtime" | "dynamic" | "semi_static" | "evergreen"
+  sub_category: string | null; pinned: boolean; hit_count: number; payload_bytes: number; age_seconds: number; cached_limit: number | null; max_chars: number | null; created_at: string; expires_at: string; last_accessed_at: string
+}
+const projectCacheEntries: Record<string, StubCacheEntry[]> = {}
+function seedProjectCacheEntries(): void {
+  for (const key of Object.keys(projectCacheEntries)) delete projectCacheEntries[key]
+  projectCacheEntries[ALPHA_ID] = [
+    { entry_id: "e1a1b2c3d4e5", kind: "search", label: "python asyncio guide", scope: "project", provider: "tavily", category: "semi_static", sub_category: null, pinned: false, hit_count: 9, payload_bytes: 1024, age_seconds: 120, cached_limit: 5, max_chars: null, created_at: "2026-12-13T10:00:00Z", expires_at: "2026-12-13T11:00:00Z", last_accessed_at: "2026-12-13T10:58:00Z" },
+    { entry_id: "e2f6a7b8c9d0", kind: "fetch", label: "https://docs.python.org/3/library/asyncio.html", scope: "project", provider: "exa", category: "evergreen", sub_category: null, pinned: true, hit_count: 6, payload_bytes: 1024, age_seconds: 60, cached_limit: null, max_chars: 4000, created_at: "2026-12-13T10:30:00Z", expires_at: "2026-12-14T10:30:00Z", last_accessed_at: "2026-12-13T10:59:00Z" },
+  ]
+}
+
 interface ProjectStubState {
   /** Email of the signed-in account; empty means no memberships resolve. */
   userEmail: string
@@ -173,6 +186,7 @@ export function resetProjectStub(): void {
   resetProjectActivityStub()
   resetProviderConfigStub()
   resetVaultStub()
+  seedProjectCacheEntries()
   projectReadTraffic.length = 0
   state.alphaMembersDelayMs = 0
   state.apiKeySeq = 0
@@ -995,6 +1009,39 @@ export async function installProjectStub(
       return json(route, projectProviders(access.project.id))
     }
   )
+
+  // Project cache metrics, entries, delete/pin, purge, and cleanup (S5).
+  await page.route((url) => /^\/api\/v1\/projects\/[0-9a-f-]{36}\/cache(\/.*)?$/.test(url.pathname), (route) => {
+    const url = new URL(route.request().url()), method = route.request().method()
+    const access = readableProject(url, method === "GET" ? "settings.read" : "settings.write")
+    if (!access.ok) return empty(route, access.status)
+    const list = (projectCacheEntries[access.project.id] ??= []), sub = url.pathname.replace(/^\/api\/v1\/projects\/[0-9a-f-]{36}\/cache/, "")
+    if (sub === "/metrics" && method === "GET") {
+      const bytes = list.reduce((sum, item) => sum + item.payload_bytes, 0)
+      return json(route, {
+        window_hours: Number(url.searchParams.get("window_hours") ?? "24"), total_lookups: 20, total_hits: 15, total_misses: 5, total_bypasses: 0, hit_rate: 0.75,
+        hits_by_tier: { exact: 15 }, estimated_savings_usd: "0.06", quota_calls_avoided: 15, avg_hit_latency_ms: 14, avg_miss_latency_ms: 210, speedup_factor: 15.0,
+        storage_entries: list.length, storage_bytes: bytes, max_cache_bytes: 536_870_912, head_hit_share: 0.7, one_hit_tail_ratio: 0.2,
+        categories: [{ category: "semi_static", entries: list.length, pinned_entries: list.filter((e) => e.pinned).length, payload_bytes: bytes, hits: 15, misses: 5, hit_rate: 0.75, avg_ttl_seconds: 3600 }],
+        timeline: [{ bucket_start: "2026-12-13T10:00:00Z", exact_hits: 15, semantic_hits: 0, bm25_hits: 0, hybrid_hits: 0, url_hits: 0, misses: 5, bypasses: 0, hit_rate: 0.75, savings_usd: "0.06" }],
+        active_backend: "sqlite", active_retrieval_mode: "exact_only", active_scope: "project", generated_at: "2026-12-13T11:00:00Z",
+      })
+    }
+    if (sub === "/entries" && method === "GET") return json(route, { items: [...list], total: list.length })
+    const entryMatch = /^\/entries\/([^/]+)$/.exec(sub)
+    if (entryMatch) {
+      const entryId = decodeURIComponent(entryMatch[1] ?? ""), idx = list.findIndex((item) => item.entry_id === entryId)
+      if (idx === -1) return empty(route, 404)
+      if (method === "DELETE") { list.splice(idx, 1); return json(route, { entry_id: entryId, deleted: true }) }
+      if (method === "PATCH") { const pinned = Boolean((readBody(route) ?? {}).pinned); list[idx].pinned = pinned; return json(route, { entry_id: entryId, pinned }) }
+    }
+    if ((sub === "/cleanup" && method === "POST") || (sub === "" && method === "DELETE")) {
+      const purged = method === "DELETE" ? list.length : 0
+      if (method === "DELETE") list.length = 0
+      return json(route, { expired_removed: 0, evicted_removed: 0, purged_removed: purged, vector_removed: 0, freed_bytes: 0, remaining_entries: list.length, remaining_bytes: 0, ran_at: "2026-12-13T11:05:00Z" })
+    }
+    return empty(route, 404)
+  })
 
   // U3 provider configuration: credentials, bindings, settings and copy, and
   // the system credential, pool and allocation routes (providerConfigStub.ts).

@@ -39,17 +39,29 @@ export function formatEntryFreshness(entry: CacheEntryRecord): { ttl: string; ag
   const remaining = Math.max(0, Math.round((expiresMs - createdMs) / 1000) - entry.ageSeconds)
   return { ttl: remaining > 0 ? `${formatCacheDuration(remaining)} left` : "Expired", age }
 }
-function diffAttr(e: CacheEntryRecord, peers: readonly CacheEntryRecord[]): string | null {
-  if (e.kind === "search" && e.cachedLimit && peers.some((p) => p.kind === "search" && p.cachedLimit !== e.cachedLimit)) return `Limit ${e.cachedLimit.toLocaleString("en-US")}`
-  if (e.kind === "fetch" && e.maxChars && peers.some((p) => p.kind === "fetch" && p.maxChars !== e.maxChars)) return `Max ${e.maxChars.toLocaleString("en-US")} chars`
+function attrLabel(e: CacheEntryRecord): string | null {
+  if (e.kind === "search" && e.cachedLimit) return `Limit ${e.cachedLimit.toLocaleString("en-US")}`
+  if (e.kind === "fetch" && e.maxChars) return `Max ${e.maxChars.toLocaleString("en-US")} chars`
   return null
 }
+function narrowBy(e: CacheEntryRecord, scope: readonly CacheEntryRecord[], keyOf: (item: CacheEntryRecord) => string | null): { match: string | null; next: readonly CacheEntryRecord[] } {
+  const val = keyOf(e)
+  if (!val) return { match: null, next: scope }
+  const same = scope.filter((p) => keyOf(p) === val)
+  return same.length === 1 && scope.length > 1 ? { match: val, next: scope } : { match: null, next: same.length > 1 ? same : scope }
+}
 function disambiguator(e: CacheEntryRecord, peers: readonly CacheEntryRecord[]): string {
-  const attr = diffAttr(e, peers)
-  if (attr !== null) return attr
-  const stored = e.createdAt ? formatDateTime(e.createdAt) : ""
-  if (stored && peers.some((p) => (p.createdAt ? formatDateTime(p.createdAt) : "") !== stored)) return `Stored ${stored}`
-  if (peers.some((p) => p.payloadBytes !== e.payloadBytes)) return formatBytes(e.payloadBytes)
+  const keys: ReadonlyArray<(item: CacheEntryRecord) => string | null> = [
+    attrLabel,
+    (p) => (p.createdAt ? `Stored ${formatDateTime(p.createdAt)}` : null),
+    (p) => formatBytes(p.payloadBytes),
+  ]
+  let scope = peers
+  for (const keyOf of keys) {
+    const step = narrowBy(e, scope, keyOf)
+    if (step.match !== null) return step.match
+    scope = step.next
+  }
   const ttl = formatEntryFreshness(e).ttl
   return ttl !== "—" ? `TTL ${ttl}` : formatBytes(e.payloadBytes)
 }

@@ -131,6 +131,15 @@ const FIELD_CATALOG: Record<string, FieldSpec> = {
     limit: "max_fanout_concurrency",
   },
   "execution.cache_ttl_seconds": { section: "execution", attribute: "cache_ttl_seconds" },
+  "execution.fetch_cache_ttl_seconds": { section: "execution", attribute: "fetch_cache_ttl_seconds" },
+  "execution.cache_scope": { section: "execution", attribute: "cache_scope", order: ["project", "project_private_write", "account"] },
+  "execution.cache_semantic_enabled": { section: "execution", attribute: "cache_semantic_enabled" },
+  "execution.cache_similarity_threshold": { section: "execution", attribute: "cache_similarity_threshold" },
+  "execution.cache_fast_accept_threshold": { section: "execution", attribute: "cache_fast_accept_threshold" },
+  "execution.cache_rerank_verify": { section: "execution", attribute: "cache_rerank_verify" },
+  "execution.cache_rerank_threshold": { section: "execution", attribute: "cache_rerank_threshold" },
+  "execution.cache_ttl_dynamic_seconds": { section: "execution", attribute: "cache_ttl_dynamic_seconds" },
+  "execution.cache_ttl_evergreen_seconds": { section: "execution", attribute: "cache_ttl_evergreen_seconds" },
   "trace.detail": { section: "trace", attribute: "detail", order: ["metadata", "full"] },
   "trace.retention_days": {
     section: "trace",
@@ -311,7 +320,12 @@ export function resetProviderConfigStub(): void {
   state.systemSettings = {
     revision: 4,
     routing: { fallback_policy: "chained", cost_optimization_preset: "balanced", max_attempts: 3, preferred_providers: [] },
-    execution: { cache_enabled: true, default_timeout_seconds: 30, max_fanout_concurrency: 5, cache_ttl_seconds: 300 },
+    execution: {
+      cache_enabled: true, default_timeout_seconds: 30, max_fanout_concurrency: 5, cache_ttl_seconds: 300,
+      fetch_cache_ttl_seconds: 3600, cache_scope: "account", cache_semantic_enabled: false,
+      cache_similarity_threshold: 0.85, cache_fast_accept_threshold: 0.95, cache_rerank_verify: true,
+      cache_rerank_threshold: 0.8, cache_ttl_dynamic_seconds: 300, cache_ttl_evergreen_seconds: 86400,
+    },
     trace: { detail: "full" },
     safety_limits: { max_timeout_seconds: 300, max_fanout_concurrency: 20, max_trace_retention_days: 90 },
   }

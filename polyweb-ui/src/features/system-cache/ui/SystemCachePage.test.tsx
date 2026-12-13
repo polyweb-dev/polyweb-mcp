@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter, useLocation } from "react-router"
 import App from "@/App"
-import type { CacheSystemConfigResponse } from "@/domains/cache/model/systemCacheTypes"
+import type { CacheSystemConfigResponse } from "@/domains/cache"
 import { SystemCachePage } from "@/features/system-cache"
 import { answerWorkspaceAccess, projectFixture } from "@/test/accessFixtures"
 import { agentAccountFixture } from "@/test/authFixtures"
@@ -153,9 +153,11 @@ describe("SystemCachePage", () => {
     expect(screen.getByText(/isolates a fresh vector namespace/i)).toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: "Save changes" }))
-    expect(await screen.findByText("Private or local hosts are not allowed for cache endpoints")).toBeInTheDocument()
+    const errAlert = await screen.findByText("Private or local hosts are not allowed for cache endpoints")
+    expect(errAlert).toHaveClass("scroll-mt-4")
     await user.click(screen.getByRole("button", { name: "Save changes" }))
-    expect(await screen.findByText("Cache settings changed since you opened this page")).toBeInTheDocument()
+    const conflictAlert = await screen.findByText("Cache settings changed since you opened this page")
+    expect(conflictAlert.closest('[role="alert"]')).toHaveClass("scroll-mt-4")
     await user.click(screen.getByRole("button", { name: "Reload settings" }))
     await waitFor(() => expect(screen.queryByText("Cache settings changed since you opened this page")).toBeNull())
 
@@ -316,8 +318,9 @@ describe("SystemCachePage", () => {
     await user.type(input, "python asyncio documentation")
     await user.click(screen.getByRole("button", { name: "Classify query" }))
     await screen.findByText("Semi-static")
-    const summaryEl = screen.getByText("Classified as Semi-static (documentation) · 93% confidence")
+    const summaryEl = screen.getByText("Documentation · 93% confidence")
     expect(summaryEl).toBeInTheDocument()
+    expect(summaryEl.textContent).not.toContain("Semi-static")
     expect(summaryEl.closest('[role="status"]')?.textContent).not.toMatch(/[a-z]+_[a-z]+/)
     expect(screen.getByText("1h")).toBeInTheDocument()
     expect(screen.getByText("typesafe/jev-1.14")).toBeInTheDocument()

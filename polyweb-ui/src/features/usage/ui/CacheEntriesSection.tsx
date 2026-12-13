@@ -66,12 +66,16 @@ function renderFilterBar(ctrl: EntriesCtrl, showReset: boolean): ReactNode {
   )
 }
 
-function renderEmptyEntries(ctrl: EntriesCtrl, total: number, activeScope?: CacheScope): ReactNode {
+function renderEmptyEntries(ctrl: EntriesCtrl, total: number, canWrite: boolean, activeScope?: CacheScope): ReactNode {
   if (total > 0 && ctrl.filters.offset > 0) return <EmptyState title="No entries on this page" description="Cached entries changed while you were browsing this page" action={<Button type="button" variant="outline" size="form" onClick={() => ctrl.setOffset(Math.max(0, ctrl.filters.offset - ENTRY_PAGE_SIZE))}>Previous page</Button>} />
   if (ctrl.hasFilters) return <EmptyState title="No entries match these filters" description="Adjust or clear your filters to view stored cache entries" action={<Button type="button" variant="outline" size="form" onClick={ctrl.resetFilters}>Clear filters</Button>} />
-  return activeScope === "account"
-    ? <EmptyState title="Entries live in the account-shared cache" description="Change Cache scope to Project only or Shared read, private write in Project settings to inspect or clear entries per project" />
-    : <EmptyState title="No cached entries yet" description="Run searches or fetches in this project to populate the cache" />
+  if (activeScope === "account") {
+    const description = canWrite
+      ? "Change Cache scope to Project only or Shared read, private write in Project settings to inspect or clear entries per project"
+      : "Ask a project admin to change Cache scope in Project settings to inspect entries per project"
+    return <EmptyState title="Entries live in the account-shared cache" description={description} />
+  }
+  return <EmptyState title="No cached entries yet" description="Run searches or fetches in this project to populate the cache" />
 }
 
 function renderEntriesBody(ctrl: EntriesCtrl, canWrite: boolean, onDeleteEntry: (entry: CacheEntryRecord) => void, activeScope?: CacheScope): ReactNode {
@@ -84,7 +88,7 @@ function renderEntriesBody(ctrl: EntriesCtrl, canWrite: boolean, onDeleteEntry: 
     </div>
   )
   const { items, total } = entries.data
-  if (items.length === 0) return renderEmptyEntries(ctrl, total, activeScope)
+  if (items.length === 0) return renderEmptyEntries(ctrl, total, canWrite, activeScope)
   const display = buildEntryDisplay(items), hasPrev = filters.offset > 0, hasNext = filters.offset + items.length < total
   return (
     <>
@@ -103,7 +107,7 @@ function renderEntriesBody(ctrl: EntriesCtrl, canWrite: boolean, onDeleteEntry: 
 function renderSectionActions(ctrl: EntriesCtrl, onClearCache: () => void): ReactNode {
   const busy = ctrl.busyKey !== null, empty = ctrl.entries.status === "ready" && !ctrl.hasFilters && ctrl.entries.data.total === 0
   return <>
-    <Button type="button" size="form" variant="outline" disabled={busy} pending={ctrl.busyKey === "sweep"} pendingLabel="Sweeping…" onClick={() => void ctrl.sweep()}>Sweep expired</Button>
+    <Button type="button" size="form" variant="outline" disabled={busy || empty} pending={ctrl.busyKey === "sweep"} pendingLabel="Sweeping…" onClick={() => void ctrl.sweep()}>Sweep expired</Button>
     <Button type="button" size="form" variant="destructive" disabled={busy || empty} onClick={onClearCache}><Trash2 className="size-3.5" aria-hidden="true" />Clear cache</Button>
   </>
 }
