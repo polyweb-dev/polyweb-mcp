@@ -23,6 +23,7 @@ from polyweb.models.provider_options import (
     FirecrawlSource,
     KeenableSearchOptions,
     SearchProviderOptions,
+    SerperSearchOptions,
     TinyfishSearchOptions,
     YouSearchOptions,
 )
@@ -35,6 +36,7 @@ from polyweb.services.cache_volatility import (
     passes_lexical_entity_guard,
     refine_volatility_from_results,
     resolve_fetch_ttl,
+    resolve_search_tier,
     resolve_search_ttl,
     ttl_for_volatility,
 )
@@ -913,6 +915,7 @@ def test_cache_volatility_module_exports_and_public_surface() -> None:
         "passes_lexical_entity_guard",
         "refine_volatility_from_results",
         "resolve_fetch_ttl",
+        "resolve_search_tier",
         "resolve_search_ttl",
         "ttl_for_volatility",
     ]
@@ -960,3 +963,70 @@ def test_volatility_and_lexical_regexes_run_linear_time_on_50kb_adversarial_inpu
         classify_fetch_url_volatility(payload, policy=policy)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         assert elapsed_ms < 50.0, f"Adversarial input took {elapsed_ms:.1f} ms"
+
+
+def test_serper_verticals_and_tbs_volatility_classification() -> None:
+    policy = EffectiveCachePolicy(
+        cache_enabled=True,
+        cache_ttl_seconds=600,
+        cache_ttl_dynamic_seconds=180,
+        cache_ttl_evergreen_seconds=604800,
+    )
+    # news or tight tbs (qdr:h, qdr:d) -> REALTIME (0s)
+    for opts in (
+        SerperSearchOptions(search_type="news"),
+        SerperSearchOptions(search_type="search", tbs="qdr:h"),
+        SerperSearchOptions(search_type="scholar", tbs="qdr:d"),
+    ):
+        req = SearchRequest(
+            query="distributed systems",
+            provider_options=SearchProviderOptions(serper=opts),
+        )
+        assert has_tight_recency_filter(req) is True
+        assert resolve_search_ttl(CacheVolatilityTier.EVERGREEN, policy=policy, request=req) == 0
+
+    # shopping or tbs (qdr:w, qdr:m) -> DYNAMIC (180s)
+    for opts in (
+        SerperSearchOptions(search_type="shopping"),
+        SerperSearchOptions(search_type="search", tbs="qdr:w"),
+        SerperSearchOptions(search_type="search", tbs="qdr:m"),
+    ):
+        req = SearchRequest(
+            query="what is quicksort",
+            provider_options=SearchProviderOptions(serper=opts),
+        )
+        assert has_tight_recency_filter(req) is False
+        assert resolve_search_ttl(CacheVolatilityTier.EVERGREEN, policy=policy, request=req) == 180
+
+    # places / maps -> SEMI_STATIC (600s)
+    for st in ("places", "maps"):
+        req = SearchRequest(
+            query="what is coffee",
+            provider_options=SearchProviderOptions(serper=SerperSearchOptions(search_type=st)),
+        )
+        assert resolve_search_ttl(CacheVolatilityTier.EVERGREEN, policy=policy, request=req) == 600
+
+    # scholar / patents -> EVERGREEN (604800s) unless overridden by live/dynamic query or tight tbs
+    for st in ("scholar", "patents"):
+        req = SearchRequest(
+            query="distributed consensus",
+            provider_options=SearchProviderOptions(serper=SerperSearchOptions(search_type=st)),
+        )
+        assert (
+            resolve_search_tier(CacheVolatilityTier.SEMI_STATIC, request=req)
+            is CacheVolatilityTier.EVERGREEN
+        )
+        assert (
+            resolve_search_ttl(CacheVolatilityTier.SEMI_STATIC, policy=policy, request=req)
+            == 604800
+        )
+        assert (
+            resolve_search_tier(CacheVolatilityTier.REALTIME, request=req)
+            is CacheVolatilityTier.REALTIME
+        )
+        assert (
+            resolve_search_tier(CacheVolatilityTier.DYNAMIC, request=req)
+            is CacheVolatilityTier.DYNAMIC
+        )
+        assert resolve_search_ttl(CacheVolatilityTier.REALTIME, policy=policy, request=req) == 0
+        assert resolve_search_ttl(CacheVolatilityTier.DYNAMIC, policy=policy, request=req) == 180

@@ -157,4 +157,6 @@ def test_host_set_covers_every_adapter_api_host() -> None:
         "api.keenable.ai",
         "api.search.tinyfish.ai",
         "api.fetch.tinyfish.ai",
+        "google.serper.dev",
+        "scrape.serper.dev",
     } <= PROVIDER_API_HOSTS

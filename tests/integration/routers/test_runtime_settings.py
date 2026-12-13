@@ -36,6 +36,7 @@ CANONICAL_ALPHA_ORDER = [
     "firecrawl",
     "keenable",
     "parallel",
+    "serper",
     "tavily",
     "tinyfish",
     "you",

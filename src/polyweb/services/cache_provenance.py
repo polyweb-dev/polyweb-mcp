@@ -78,15 +78,23 @@ def _ttl_and_usage_ok(usage: UsageEvent | None, ttl_seconds: int | None) -> bool
     )
 
 
-def _search_item_cacheable(item: SearchResult) -> bool:
+def _search_item_cacheable(item: SearchResult, *, structured_search: bool = False) -> bool:
     if (
         detect_sensitive_url(str(item.url)) is not None
         or detect_sensitive_items((item.title, item.snippet)) is not None
     ):
         return False
     if item.snippet.strip():
-        return detect_soft_block_content(item.snippet, title=item.title) is None
-    return detect_soft_block_content(item.title, title=None) is None
+        return (
+            detect_soft_block_content(
+                item.snippet, title=item.title, structured_search=structured_search
+            )
+            is None
+        )
+    return (
+        detect_soft_block_content(item.title, title=None, structured_search=structured_search)
+        is None
+    )
 
 
 def is_cacheable_search_response(
@@ -97,8 +105,10 @@ def is_cacheable_search_response(
         return False
     if response.waterfall and all(step.status != "success" for step in response.waterfall):
         return False
+    structured_search = response.provider == "serper"
     return detect_sensitive_text(response.query) is None and all(
-        _search_item_cacheable(item) for item in response.results
+        _search_item_cacheable(item, structured_search=structured_search)
+        for item in response.results
     )
 
 

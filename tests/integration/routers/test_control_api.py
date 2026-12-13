@@ -247,8 +247,9 @@ async def test_get_providers_enumerates_canonical_status_contract(
         "brave",
         "keenable",
         "tinyfish",
+        "serper",
     }
-    assert len(body) == 8
+    assert len(body) == 9
     for item in body:
         assert set(item) == {
             "provider_id",
@@ -2038,7 +2039,16 @@ async def test_tavily_env_patch_list_get_readback_dev_prod(
         assert listing.status_code == 200
         body = listing.json()
         assert _provider(body, "tavily")["tavily_key_environment"] == "prod"
-        for other in ("exa", "brave", "keenable", "tinyfish", "parallel", "you", "firecrawl"):
+        for other in (
+            "exa",
+            "brave",
+            "keenable",
+            "tinyfish",
+            "serper",
+            "parallel",
+            "you",
+            "firecrawl",
+        ):
             assert _provider(body, other)["tavily_key_environment"] is None
 
         single = client.get("/api/v1/providers/tavily", headers=headers)
@@ -2281,7 +2291,16 @@ async def test_tavily_env_switch_keeps_shared_bucket_with_zero_vendor_calls(
         assert listing.status_code == 200
         body = listing.json()
         assert _provider(body, "tavily")["tavily_key_environment"] == "prod"
-        for other in ("exa", "brave", "keenable", "tinyfish", "parallel", "you", "firecrawl"):
+        for other in (
+            "exa",
+            "brave",
+            "keenable",
+            "tinyfish",
+            "serper",
+            "parallel",
+            "you",
+            "firecrawl",
+        ):
             assert _provider(body, other)["tavily_key_environment"] is None
         single = client.get("/api/v1/providers/tavily", headers=headers)
         assert single.status_code == 200

@@ -122,8 +122,10 @@ def _search_plan(
 ) -> tuple[_Call[_SReq], _Cls | None]:
     tight, ev = vol.has_tight_recency_filter(req), cp.evaluate_search_policy
     raw = vol.classify_query_heuristic(req.query, policy=pol, tight_recency=tight, now=now)
-    ttl = vol.resolve_search_ttl(raw.category, policy=pol, request=req)
-    icls = raw.model_copy(update={"recommended_ttl_seconds": ttl, "cacheable": ttl > 0})
+    tier = vol.resolve_search_tier(raw.category, request=req)
+    ttl = vol.ttl_for_volatility(tier, pol)
+    upd = {"category": tier, "recommended_ttl_seconds": ttl, "cacheable": ttl > 0}
+    icls = raw.model_copy(update=upd)
     dec = ev(req, policy=pol, account_id=acc, project_id=at.project_id, classification=icls)
     prev = req.query[:_PREVIEW_MAX] if dec.allow_read and not dec.bypass_reason else None
     ctx = rt.CallContext("search", pol, dec, acc, at, time.perf_counter(), now, prev)
@@ -160,9 +162,11 @@ def _refine_search(ic: _Cls | None, q: _SReq, rs: _SResp, pol: _Pol, now: dateti
     if ic is None:
         return None
     ref = vol.refine_volatility_from_results(ic, rs, policy=pol, now=now)
-    res = vol.resolve_search_ttl(ref.category, policy=pol, request=q)
+    tier = vol.resolve_search_tier(ref.category, request=q)
+    res = vol.ttl_for_volatility(tier, pol)
     ttl = min(ref.recommended_ttl_seconds, res) if ref.cacheable else 0
-    return ref.model_copy(update={"recommended_ttl_seconds": ttl, "cacheable": ttl > 0})
+    upd = {"category": tier, "recommended_ttl_seconds": ttl, "cacheable": ttl > 0}
+    return ref.model_copy(update=upd)
 
 
 def _semantic_ok(c: _Call[_SReq], e: cm.ExactCacheEntry) -> bool:

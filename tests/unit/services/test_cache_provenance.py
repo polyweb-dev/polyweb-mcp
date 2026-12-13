@@ -1072,3 +1072,39 @@ def test_stamp_search_cache_info_accepts_finite_float_boundaries_and_omits_none_
     assert miss_valid_sim.cache is not None
     assert miss_valid_sim.cache.similarity is None
     assert miss_valid_sim.cache.model_inference_ms == 0.0
+
+
+def test_sec06_serper_structured_search_bypasses_html_soft_block_while_fetch_enforces_it() -> None:
+    serper_search = SearchResponse(
+        query="cloudflare turnstile docs",
+        provider="serper",
+        results=[
+            SearchResult(
+                title="Attention Required! | Cloudflare troubleshooting",
+                url="https://developers.cloudflare.com/turnstile/",
+                snippet="Explains cf-turnstile and verify you are human widgets.",
+            )
+        ],
+    )
+    assert is_cacheable_search_response(serper_search, ttl_seconds=300) is True
+
+    # Secrets in Serper search snippets are still rejected.
+    serper_secret = serper_search.model_copy(
+        update={
+            "results": [
+                SearchResult(
+                    title="Leak",
+                    url="https://example.com/leak",
+                    snippet="token sk-proj-abcdefghijklmnopqrstuvwxyz123456",
+                )
+            ]
+        }
+    )
+    assert is_cacheable_search_response(serper_secret, ttl_seconds=300) is False
+
+    # Serper scrape (FetchResponse) still enforces HTML soft-block detection.
+    serper_fetch_blocked = _fetch_response(
+        title="Just a moment...",
+        content="Checking your browser before accessing via Cloudflare.",
+    ).model_copy(update={"provider": "serper"})
+    assert is_cacheable_fetch_response(serper_fetch_blocked, ttl_seconds=3600) is False

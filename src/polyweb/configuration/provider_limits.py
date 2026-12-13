@@ -1,11 +1,11 @@
 """Documented provider limit catalog and approved CRD reference.
 
-The catalog holds one record per provider, operation, and auth mode. Sixteen
-keyed records cover the eight providers for search and fetch. Eight documented
+The catalog holds one record per provider, operation, and auth mode. Eighteen
+keyed records cover the nine providers for search and fetch. Eight documented
 keyless operation records cover Keenable, Firecrawl, Tavily, and Parallel
-(search and fetch each). The catalog therefore holds 24 records: unsupported
-combinations have no record at all, and Tinyfish, Brave, Exa, and You.com
-keyless combinations are hidden.
+(search and fetch each). The catalog therefore holds 26 records: unsupported
+combinations have no record at all, and Tinyfish, Brave, Exa, Serper, and
+You.com keyless combinations are hidden.
 
 The catalog also declares each provider's documented free and paid subpools.
 Those declarations are entitlement and reset documentation, not vendor
@@ -57,6 +57,7 @@ PROVIDER_IDS: Final[tuple[str, ...]] = (
     "firecrawl",
     "keenable",
     "parallel",
+    "serper",
     "tavily",
     "tinyfish",
     "you",
@@ -65,7 +66,7 @@ PROVIDER_IDS: Final[tuple[str, ...]] = (
 # Keyless rails with no adapter transport in this phase.
 PROVIDER_AUTH_KEYLESS: Final[tuple[str, ...]] = ("firecrawl", "keenable", "parallel")
 
-CATALOG_RECORD_COUNT: Final[int] = 24
+CATALOG_RECORD_COUNT: Final[int] = 26
 
 # Tavily search and extract draw on one documented default bucket. The search
 # bucket ID stays the ID stored attempts already use, so prior minute counts
@@ -83,6 +84,7 @@ BRAVE_USD_PER_REQUEST: Final[Decimal] = Decimal("0.005")
 EXA_USD_PER_SEARCH: Final[Decimal] = Decimal("0.007")
 EXA_USD_PER_PAGE: Final[Decimal] = Decimal("0.001")
 PARALLEL_USD_PER_TURBO: Final[Decimal] = Decimal("0.001")
+SERPER_STARTER_USD_PER_CREDIT: Final[Decimal] = Decimal("0.001")
 YOUCOM_USD_PER_SEARCH: Final[Decimal] = Decimal("0.005")
 YOUCOM_USD_PER_PAGE: Final[Decimal] = Decimal("0.001")
 
@@ -861,6 +863,76 @@ def _you_records() -> list[ProviderLimitRecord]:
     ]
 
 
+def _serper_records() -> list[ProviderLimitRecord]:
+    """Build the documented Serper.dev records.
+
+    Keyed search bills 1 credit (<=10 results; 2 for >10 or shopping; 3 for
+    maps) and fetch (scrape) bills variable credits (typically 2, reserved up
+    to 10 and settled to the response-reported charge), both backed by the
+    shared keyed credit pool at the Starter $0.001/credit reference price.
+    """
+
+    shared_rate = _rate(
+        _request_window(
+            "serper",
+            AuthMode.KEYED,
+            "search",
+            "50",
+            window=RateWindowName.SECOND,
+            scope=RateScope.KEY,
+            bucket="serper:keyed:requests",
+            source="documented_plan",
+        )
+    )
+    search_budget = _budget(
+        BudgetModel.CREDITS,
+        free_allowance="2500",
+        allowance_unit="credits",
+        cost_per_1k="1",
+        native_cost="1",
+        usd_per_call=str(SERPER_STARTER_USD_PER_CREDIT),
+        on_exhausted=ExhaustAction.HTTP_402,
+    )
+    fetch_budget = _budget(
+        BudgetModel.CREDITS,
+        free_allowance="2500",
+        allowance_unit="credits",
+        cost_per_1k="1",
+        native_cost="2",
+        usd_per_call="0.002",
+        on_exhausted=ExhaustAction.HTTP_402,
+    )
+    keyed_profile = _profile(
+        str(SERPER_STARTER_USD_PER_CREDIT),
+        source="starter_reference",
+        estimated=True,
+    )
+    return [
+        _record(
+            "serper",
+            LimitOperation.SEARCH,
+            AuthMode.KEYED,
+            rate=shared_rate,
+            budget=search_budget,
+            pool_unit=UnitKind.CREDIT,
+            profile=keyed_profile,
+            plan_name="Prepaid credit packs (2,500 free signup credits)",
+            usage_url="https://serper.dev/dashboard",
+        ),
+        _record(
+            "serper",
+            LimitOperation.FETCH,
+            AuthMode.KEYED,
+            rate=shared_rate,
+            budget=fetch_budget,
+            pool_unit=UnitKind.CREDIT,
+            profile=keyed_profile,
+            plan_name="Prepaid credit packs (2,500 free signup credits)",
+            usage_url="https://serper.dev/dashboard",
+        ),
+    ]
+
+
 def provider_limit_defaults() -> tuple[ProviderLimitRecord, ...]:
     """Return the documented catalog in stable catalog order.
 
@@ -880,6 +952,7 @@ def provider_limit_defaults() -> tuple[ProviderLimitRecord, ...]:
         _firecrawl_records,
         _exa_records,
         _you_records,
+        _serper_records,
     ):
         records.extend(builder())
     return tuple(records)
@@ -1134,6 +1207,28 @@ def provider_tier_defaults() -> dict[str, list[TierBalance]]:
                 funding_mode=FundingMode.PREPAID,
                 confidence=Confidence.UNKNOWN,
                 label="Purchased prepaid dollar credits",
+            ),
+        ],
+        "serper:keyed": [
+            _tier(
+                "serper:keyed:free",
+                "free",
+                credit,
+                allowance="2500",
+                reset_rule=ResetRule.NEVER,
+                funding_mode=FundingMode.PREPAID,
+                source="documented_plan",
+                confidence=Confidence.ESTIMATED,
+                label="2,500 one-time free signup credits",
+            ),
+            _tier(
+                "serper:keyed:paid",
+                "paid",
+                credit,
+                reset_rule=ResetRule.NEVER,
+                funding_mode=FundingMode.PREPAID,
+                confidence=Confidence.UNKNOWN,
+                label="Purchased prepaid credit packs (Starter $0.001/credit)",
             ),
         ],
     }

@@ -27,6 +27,7 @@ from polyweb.services.routing_order import (
         ("you", "0.005", "0.001"),
         ("exa", "0.007", "0.001"),
         ("firecrawl", "0.0076", "0.0038"),
+        ("serper", "0.001", "0.002"),
         ("tavily", "0.008", "0.0016"),
     ],
 )
@@ -55,10 +56,18 @@ def test_paid_only_provider_has_no_keyless_price() -> None:
 @pytest.mark.parametrize(
     ("operation", "strategy", "expected"),
     [
-        ("search", "free_first", "keenable tinyfish brave exa firecrawl parallel tavily you"),
-        ("search", "lowest_cost", "keenable tinyfish brave parallel you exa firecrawl tavily"),
-        ("fetch", "free_first", "keenable tinyfish exa firecrawl parallel tavily you"),
-        ("fetch", "lowest_cost", "keenable tinyfish exa parallel you tavily firecrawl"),
+        (
+            "search",
+            "free_first",
+            "keenable tinyfish brave exa firecrawl parallel serper tavily you",
+        ),
+        (
+            "search",
+            "lowest_cost",
+            "keenable tinyfish serper brave parallel you exa firecrawl tavily",
+        ),
+        ("fetch", "free_first", "keenable tinyfish exa firecrawl parallel serper tavily you"),
+        ("fetch", "lowest_cost", "keenable tinyfish exa parallel you tavily serper firecrawl"),
     ],
 )
 def test_presets(operation: str, strategy: str, expected: str) -> None:

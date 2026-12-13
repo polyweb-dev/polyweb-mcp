@@ -252,10 +252,19 @@ def _matches_soft_block(text: str) -> bool:
     )
 
 
-def detect_soft_block_content(content: str, *, title: str | None = None) -> str | None:
-    """Return a reason code if fetched/extracted text looks like a CAPTCHA or bot block."""
+def detect_soft_block_content(
+    content: str, *, title: str | None = None, structured_search: bool = False
+) -> str | None:
+    """Return a reason code if fetched/extracted text looks like a CAPTCHA or bot block.
+
+    When ``structured_search=True`` (SEC-06), HTML soft-block regexes are bypassed
+    so structured SERP JSON snippets mentioning CAPTCHA/Cloudflare terms are not
+    false-positive scrubbed while blank content is still rejected.
+    """
     if not content.strip():
         return "quality:empty_content"
+    if structured_search:
+        return None
     combined = f"{(title or '')[:512]}\n{content[:4000]}"
     return "quality:soft_block" if _matches_soft_block(combined) else None
 

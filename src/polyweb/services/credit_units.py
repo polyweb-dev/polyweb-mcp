@@ -16,6 +16,10 @@ from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from typing import Final
 
+from polyweb.adapters._serper_support import (
+    SERPER_SCRAPE_MAX_RESERVATION_CREDITS,
+    estimate_serper_search_credits,
+)
 from polyweb.models.contracts import FetchRequest, SearchRequest, UnitKind
 from polyweb.models.provider_limits import (
     CRDPriceProfile,
@@ -134,6 +138,18 @@ def _exa_native_cost(request: SearchRequest | FetchRequest, cost: Decimal) -> De
     return cost
 
 
+def _serper_native_cost(request: SearchRequest | FetchRequest, cost: Decimal) -> Decimal | None:
+    """Reserve Serper.dev search credits by vertical/limit and scrape worst-case credits."""
+
+    if isinstance(request, SearchRequest):
+        options = request.provider_options.serper if request.provider_options is not None else None
+        search_type = options.search_type if options is not None else "search"
+        return Decimal(estimate_serper_search_credits(request.limit, search_type))
+    if isinstance(request, FetchRequest):
+        return Decimal(SERPER_SCRAPE_MAX_RESERVATION_CREDITS)
+    return cost
+
+
 #: Per-provider request pricing applied on top of the record's standard cost.
 #: A provider without an entry is charged its standard cost for every request.
 _NativeCostRule = Callable[[SearchRequest | FetchRequest, Decimal], Decimal | None]
@@ -141,6 +157,7 @@ _PROVIDER_NATIVE_COST: Final[Mapping[str, _NativeCostRule]] = {
     "tavily": _tavily_native_cost,
     "firecrawl": _firecrawl_native_cost,
     "exa": _exa_native_cost,
+    "serper": _serper_native_cost,
 }
 
 
