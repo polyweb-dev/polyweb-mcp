@@ -112,6 +112,7 @@ export function StringSettingControl(props: StringSettingControlProps) {
         <Select
           id={id}
           ariaLabel={label}
+          align="end"
           value={selectedPreset}
           options={options}
           disabled={disabled}
