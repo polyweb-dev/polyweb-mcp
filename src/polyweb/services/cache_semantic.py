@@ -7,7 +7,7 @@ import logging
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Final, Protocol
 
@@ -28,6 +28,7 @@ type _Pol = cm.EffectiveCachePolicy
 type _Ctx = rt.CallContext
 type _Ent = cm.ExactCacheEntry
 type _Cand = core.HybridCandidate
+type _Tasks = set[asyncio.Task[None]]
 
 _LOGGER = logging.getLogger(__name__)
 DEFAULT_MAX_BACKGROUND_TASKS: Final[int] = 64
@@ -55,13 +56,20 @@ class _RuntimeBundle:
         return self if self.in_flight == 0 else None
 
     async def close(self) -> None:
-        for res in self.owned:
-            await _safe_call("close", res.aclose(), None)
+        await _RuntimeBundle.close_all(self.owned)
+
+    @staticmethod
+    async def close_all(resources: Sequence[_Closable]) -> None:
+        await asyncio.gather(*(_safe_call("close", res.aclose(), None) for res in resources))
 
     async def release(self) -> None:
         self.in_flight -= 1
         if self.retired and self.in_flight == 0:
             await self.close()
+
+
+def _utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
 def _safe_build[T, **P](name: str, fn: Callable[P, T], *a: P.args, **kw: P.kwargs) -> T | None:
@@ -80,8 +88,24 @@ async def _safe_call[T](label: str, coro: Awaitable[T], default: T) -> T:
         return default
 
 
+async def _decide(
+    zone: core.ZoneDecision, cand: _Cand, norm_q: str, pol: _Pol, rr: cr.RerankerAdapter | None
+) -> tuple[bool, float, float, bool]:
+    if zone.accepted:
+        return True, zone.similarity or 0.0, 0.0, False
+    assert rr is not None
+    t0 = time.perf_counter()
+    target = cand.normalized_query.strip() or cand.raw_query
+    eq = await _safe_call("rerank", rr.score_equivalence(norm_q, target), None)
+    r_ms = (time.perf_counter() - t0) * 1000.0
+    fn = core.evaluate_rerank_candidate
+    v = None if eq is None else _safe_build("rerank", fn, cand, rerank_score=eq, policy=pol)
+    return (v.accepted, v.similarity or 0.0, r_ms, v.accepted) if v else (False, 0.0, r_ms, False)
+
+
 def _entry_ok(e: _Ent, ctx: _Ctx, req: SearchRequest, ch: str, scope: str) -> bool:
-    if e.scope != scope or e.scope not in ctx.decision.read_scopes:
+    d = ctx.decision
+    if e.scope != scope or e.scope not in d.read_scopes:
         return False
     if e.scope.startswith("project:") and e.project_id != ctx.project_id:
         return False
@@ -89,9 +113,7 @@ def _entry_ok(e: _Ent, ctx: _Ctx, req: SearchRequest, ch: str, scope: str) -> bo
         return False
     if e.category is _Tier.REALTIME or e.entry_version < 1:
         return False
-    return rt.exact_entry_satisfies(
-        e, req, max_age_seconds=ctx.decision.caller_max_age_seconds, now=ctx.now
-    )
+    return rt.exact_entry_satisfies(e, req, max_age_seconds=d.caller_max_age_seconds, now=ctx.now)
 
 
 class SemanticCacheEngine:
@@ -125,14 +147,14 @@ class SemanticCacheEngine:
         self._rr_ov, self._clf_ov = reranker_override, classifier_override
         self._runtime: _RuntimeBundle | None = None
         self._runtime_lock, self._closed = asyncio.Lock(), False
-        self._tasks: set[asyncio.Task[None]] = set()
+        self._tasks: _Tasks = set()
+        self._inv_tasks: _Tasks = set()
         self._key_locks: dict[str, tuple[asyncio.Lock, int]] = {}
 
-    async def _secret(self, slot: str, vault_revision: int) -> str | None:
-        if self._secret_store is None:
+    async def _secret(self, slot: str, rev: int) -> str | None:
+        if (store := self._secret_store) is None:
             return None
-        slot_name = core.vault_slot_name(slot, vault_revision)
-        return await _safe_call("secret", self._secret_store.get(slot_name), None)
+        return await _safe_call("secret", store.get(core.vault_slot_name(slot, rev)), None)
 
     async def _build_vec(self, pol: _Pol) -> pc.SemanticCacheStore | None:
         if self._vec_ov is not None:
@@ -174,7 +196,7 @@ class SemanticCacheEngine:
         )
 
     async def _build_aux(
-        self, pol: _Pol
+        self, pol: _Pol, owned: list[_Closable]
     ) -> tuple[cr.RerankerAdapter | None, cc.QueryClassifierAdapter | None]:
         rr, clf = self._rr_ov, self._clf_ov
         if rr is None and pol.rerank_backend is not _Rerank.NONE and pol.rerank_base_url:
@@ -188,6 +210,8 @@ class SemanticCacheEngine:
                 allow_private_endpoints=self._allow_private,
                 client=self._http,
             )
+            if rr is not None:
+                owned.append(rr)
         if clf is None and pol.classifier_backend is _Clf.SYSTEMONE_HTTP:
             clf = _safe_build(
                 "classifier",
@@ -199,44 +223,61 @@ class SemanticCacheEngine:
                 allow_private_endpoints=self._allow_private,
                 client=self._http,
             )
+            if clf is not None:
+                owned.append(clf)
         return rr, clf
 
     async def _build_runtime(self, key: str, pol: _Pol) -> _RuntimeBundle:
-        vec, emb = await self._build_vec(pol), await self._build_emb(pol)
-        rr, clf = await self._build_aux(pol)
-        v, e, r, c = self._vec_ov, self._emb_ov, self._rr_ov, self._clf_ov
-        items: tuple[tuple[_Closable | None, object], ...] = ((vec, v), (emb, e), (rr, r), (clf, c))
-        owned = tuple(res for res, ov in items if res is not None and ov is None)
-        return _RuntimeBundle(key, vec, emb, rr, clf, owned)
+        owned: list[_Closable] = []
+        try:
+            if (vec := await self._build_vec(pol)) is not None and self._vec_ov is None:
+                owned.append(vec)
+            if (emb := await self._build_emb(pol)) is not None and self._emb_ov is None:
+                owned.append(emb)
+            rr, clf = await self._build_aux(pol, owned)
+        except BaseException:
+            await _RuntimeBundle.close_all(owned)
+            raise
+        return _RuntimeBundle(key, vec, emb, rr, clf, tuple(owned))
 
     def _try_lease(self, key: str | None = None) -> _RuntimeBundle | None:
-        if (cur := self._runtime) is None or (key is not None and cur.key != key):
+        if self._closed or (cur := self._runtime) is None or (key is not None and cur.key != key):
             return None
         cur.in_flight += 1
         return cur
 
-    async def _ensure_runtime(self, policy: _Pol) -> _RuntimeBundle:
+    async def _ensure_runtime(self, policy: _Pol) -> _RuntimeBundle | None:
         key = core.compute_runtime_config_key(policy, allow_private_endpoints=self._allow_private)
         if (cur := self._try_lease(key)) is not None:
             return cur
         async with self._runtime_lock:
+            if self._closed:
+                return None
             if (cur := self._try_lease(key)) is not None:
                 return cur
             new_bundle = await self._build_runtime(key, policy)
+            if self._closed:
+                await new_bundle.close()
+                return None
             new_bundle.in_flight = 1
             old, self._runtime = self._runtime, new_bundle
             old_to_close = old.retire() if old is not None else None
         if old_to_close is not None:
-            await old_to_close.close()
+            try:
+                await old_to_close.close()
+            except BaseException:
+                await new_bundle.release()
+                raise
         return new_bundle
 
     @asynccontextmanager
-    async def _runtime_lease(self, policy: _Pol) -> AsyncGenerator[_RuntimeBundle]:
-        bundle = await self._ensure_runtime(policy)
+    async def _runtime_lease(self, policy: _Pol | None) -> AsyncGenerator[_RuntimeBundle | None]:
+        bundle = await self._ensure_runtime(policy) if policy is not None else self._try_lease()
         try:
             yield bundle
         finally:
-            await bundle.release()
+            if bundle is not None:
+                await bundle.release()
 
     async def invalidate_runtime(self) -> None:
         """Retire the cached runtime bundle so the next call rebuilds adapters/secrets."""
@@ -248,13 +289,13 @@ class SemanticCacheEngine:
 
     async def drain(self) -> None:
         """Await completion of all currently scheduled background tasks."""
-        while self._tasks:
-            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+        while pending := (*self._tasks, *self._inv_tasks):
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def aclose(self) -> None:
         """Stop accepting work, cancel background tasks, and close owned runtimes."""
         self._closed = True
-        if tasks := list(self._tasks):
+        if tasks := [*self._tasks, *self._inv_tasks]:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -273,14 +314,14 @@ class SemanticCacheEngine:
             else:
                 self._key_locks[key] = (lock, rem)
 
-    def _spawn(self, coro: Coroutine[object, object, None], *, label: str) -> None:
-        if len(self._tasks) >= self._max_tasks:
+    def _spawn(self, coro: Coroutine[object, object, None], label: str, bucket: _Tasks) -> None:
+        if len(bucket) >= self._max_tasks:
             coro.close()
             _LOGGER.warning("cache.semantic_queue_full; dropping %s", label)
             return
         task = asyncio.create_task(_safe_call(label, coro, None), name=f"polyweb-cache-{label}")
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        bucket.add(task)
+        task.add_done_callback(bucket.discard)
 
     async def _search_dense(
         self, bundle: _RuntimeBundle, norm_q: str, ctx: _Ctx, ch: str
@@ -293,13 +334,12 @@ class SemanticCacheEngine:
         if (vec := await _safe_call("embed", emb.embed_one(norm_q), None)) is None:
             return [], 0.0
         ms = (time.perf_counter() - t0) * 1000.0
-        now_utc = ctx.now.replace(tzinfo=UTC) if ctx.now.tzinfo is None else ctx.now.astimezone(UTC)
         coro = vs.query_similar(
             scopes=ctx.decision.read_scopes,
             context_hash=ch,
             embedding_fingerprint=fp,
             dense_vector=vec,
-            now_epoch=int(now_utc.timestamp()),
+            now_epoch=int(ctx.now.timestamp()),
             limit=core.DEFAULT_MAX_CANDIDATES,
             min_score=pol.cache_similarity_threshold,
         )
@@ -312,36 +352,21 @@ class SemanticCacheEngine:
         coro = st.search_fts(scopes=scopes, context_hash=ch, query=norm_q, now=ctx.now, limit=lim)
         return await _safe_call("sparse", coro, [])
 
-    async def _decide_candidate(
-        self, cand: _Cand, norm_q: str, pol: _Pol, rr: cr.RerankerAdapter | None
-    ) -> tuple[bool, float, float, bool]:
+    async def _resolve_candidate(
+        self, cand: _Cand, ctx: _Ctx, req: SearchRequest, ch: str, rr: cr.RerankerAdapter | None
+    ) -> tuple[core.ZoneDecision, _Ent, SearchResponse] | None:
         d_s, sp, cat = cand.dense_score, cand.from_sparse, cand.category
         zone = core.classify_candidate_band(
-            d_s, pol, reranker_available=rr is not None, from_sparse=sp, category=cat
+            d_s, ctx.policy, reranker_available=rr is not None, from_sparse=sp, category=cat
         )
         if zone.band is core.CandidateDecisionBand.REJECT:
-            return False, 0.0, 0.0, False
-        if zone.accepted:
-            return True, zone.similarity or 0.0, 0.0, False
-        assert rr is not None
-        t0 = time.perf_counter()
-        target = cand.normalized_query.strip() or cand.raw_query
-        eq = await _safe_call("rerank", rr.score_equivalence(norm_q, target), None)
-        r_ms = (time.perf_counter() - t0) * 1000.0
-        if eq is None:
-            return False, 0.0, r_ms, False
-        v = core.evaluate_rerank_candidate(cand, rerank_score=eq, policy=pol)
-        return v.accepted, v.similarity or 0.0, r_ms, v.accepted
-
-    async def _resolve_l1_hit(
-        self, cand: _Cand, ctx: _Ctx, req: SearchRequest, ch: str
-    ) -> tuple[_Ent, SearchResponse] | None:
+            return None
         coro = self._store.get_exact_by_key(cache_key=cand.exact_key, now=ctx.now)
         entry = await _safe_call("l1_read", coro, None)
         if entry is None or not _entry_ok(entry, ctx, req, ch, cand.scope):
             return None
         resp = _safe_build("decode", SearchResponse.model_validate_json, entry.payload_json)
-        return None if resp is None else (entry, resp)
+        return None if resp is None else (zone, entry, resp)
 
     def _can_lookup(self, ctx: _Ctx) -> bool:
         p, d = ctx.policy, ctx.decision
@@ -354,8 +379,11 @@ class SemanticCacheEngine:
         """Run 4-stage 3-zone hybrid L2 search lookup; fail open on transient errors."""
         if not self._can_lookup(ctx) or not (norm_q := normalize_query(request.query)):
             return None
+        ctx = replace(ctx, now=_utc(ctx.now))
         pol, mode, raw_q = ctx.policy, ctx.policy.retrieval_mode, request.query
         async with self._runtime_lease(pol) as bundle:
+            if bundle is None:
+                return None
             (dense, infer_ms), sparse = await asyncio.gather(
                 self._search_dense(bundle, norm_q, ctx, context_hash),
                 self._search_sparse(norm_q, ctx, context_hash),
@@ -364,19 +392,19 @@ class SemanticCacheEngine:
             cands = core.filter_lexical_candidates(fused, raw_query=raw_q, normalized_query=norm_q)
             rr = bundle.reranker if pol.cache_rerank_verify else None
             for cand in cands:
-                ok, sim, r_ms, verified = await self._decide_candidate(cand, norm_q, pol, rr)
+                if not (res := await self._resolve_candidate(cand, ctx, request, context_hash, rr)):
+                    continue
+                ok, sim, r_ms, verified = await _decide(res[0], cand, norm_q, pol, rr)
                 infer_ms += r_ms
-                if ok and (hit := await self._resolve_l1_hit(cand, ctx, request, context_hash)):
+                if ok:
                     t = core.resolve_hit_tier(cand, retrieval_mode=mode, rerank_verified=verified)
                     ms = round(max(0.0, infer_ms), 3)
-                    return rt.SemanticLookupHit(hit[0], hit[1], sim, ms, t)
+                    return rt.SemanticLookupHit(res[1], res[2], sim, ms, t)
             return None
 
     async def _live_entry(self, key: str, ver: int) -> _Ent | None:
-        live = await self._store.get_exact_by_key(cache_key=key, now=self._clock())
-        if live is None or live.entry_version != ver or live.category is _Tier.REALTIME:
-            return None
-        return live
+        e = await self._store.get_exact_by_key(cache_key=key, now=_utc(self._clock()))
+        return e if e and e.entry_version == ver and e.category is not _Tier.REALTIME else None
 
     async def _reclassify_entry(
         self, bundle: _RuntimeBundle, entry: _Ent, pol: _Pol
@@ -394,12 +422,14 @@ class SemanticCacheEngine:
             recommended_ttl_seconds=cls.recommended_ttl_seconds,
             created_at=entry.created_at,
             policy=pol,
-            now=self._clock(),
+            now=_utc(self._clock()),
             current_expires_at=entry.expires_at,
         )
         st, key, ver = self._store, entry.cache_key, entry.entry_version
         if p.action == "delete":
-            await st.delete_exact_by_key(key, expected_entry_version=ver, include_pinned=False)
+            ok = await st.delete_exact_by_key(key, expected_entry_version=ver, include_pinned=False)
+            if not ok and (live := await self._live_entry(key, ver)) is not None:
+                return live.category, live.expires_at, live.pinned
             if (vs := bundle.vector_store) is not None:
                 coro_del = vs.delete_if_version(entry_id=key, expected_entry_version=ver)
                 await _safe_call("delete_ver", coro_del, False)
@@ -412,6 +442,8 @@ class SemanticCacheEngine:
             expires_at=p.expires_at,
             expected_entry_version=ver,
         )
+        if not ok and (live := await self._live_entry(key, ver)) is not None:
+            return live.category, live.expires_at, live.pinned
         return p.category, p.expires_at, ok
 
     async def _upsert_guarded(
@@ -429,6 +461,8 @@ class SemanticCacheEngine:
 
     async def _index_entry(self, entry: _Ent, pol: _Pol) -> None:
         async with self._runtime_lease(pol) as bundle:
+            if bundle is None:
+                return
             cat, exp, keep = await self._reclassify_entry(bundle, entry, pol)
             if not keep or pol.retrieval_mode in (_Mode.EXACT_ONLY, _Mode.BM25):
                 return
@@ -446,24 +480,20 @@ class SemanticCacheEngine:
         """Schedule bounded background reclassification + L2 vector indexing (TLA-06)."""
         if self._closed or not policy.cache_semantic_enabled or entry.category is _Tier.REALTIME:
             return
-        self._spawn(self._index_entry(entry, policy), label="index")
+        self._spawn(self._index_entry(entry, policy), "index", self._tasks)
 
     async def _invalidate_keys(self, keys: list[str], policy: _Pol | None) -> None:
         if policy is None and self._policy_loader is not None:
             policy = await _safe_call("policy_load", self._policy_loader(), None)
-        leased = await self._ensure_runtime(policy) if policy is not None else self._try_lease()
-        try:
-            if (store := leased.vector_store if leased is not None else self._vec_ov) is not None:
+        async with self._runtime_lease(policy) as leased:
+            if (store := leased.vector_store if leased else self._vec_ov) is not None:
                 await _safe_call("invalidate", store.delete_by_keys(keys), 0)
-        finally:
-            if leased is not None:
-                await leased.release()
 
     def schedule_invalidate(self, keys: Sequence[str], policy: _Pol | None = None) -> None:
         """Schedule bounded background L2 vector deletion for invalidated L1 keys."""
         if self._closed or not (cleaned := list(dict.fromkeys(k for k in keys if k))):
             return
-        self._spawn(self._invalidate_keys(cleaned, policy), label="invalidate")
+        self._spawn(self._invalidate_keys(cleaned, policy), "invalidate", self._inv_tasks)
 
 
 __all__ = ["DEFAULT_MAX_BACKGROUND_TASKS", "SemanticCacheEngine"]

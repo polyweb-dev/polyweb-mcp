@@ -1,13 +1,14 @@
 """Unit tests for SemanticCacheEngine: hot-swap, hybrid lookup, TLA-06, lifecycle."""
 
 import asyncio
+import math
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
-from pydantic import AnyHttpUrl, TypeAdapter
+from pydantic import AnyHttpUrl
 
 from polyweb.adapters import cache_classifier as cc
 from polyweb.adapters import cache_embedding as ce
@@ -26,8 +27,8 @@ _PS, _AS = f"project:{_ACC}:{_PRJ}", f"account:{_ACC}"
 _ATTR = om.ExecutionAttribution(project_id=_PRJ, actor_type=om.ActorType.HUMAN, actor_id=_ACC)
 _M, _T, _H, _B = cm.CacheRetrievalMode, cm.CacheVolatilityTier, cm.CacheHitTier, cm.CacheBackendKind
 _EB, _RB, _CB = cm.EmbeddingBackendKind, cm.RerankBackendKind, cm.ClassifierBackendKind
-_U = TypeAdapter(AnyHttpUrl).validate_python("https://docs.python.org/3/whatsnew/3.12.html")
-_REQ, _R = ct.SearchRequest(query=_Q, limit=2), ct.SearchResult(title="R", url=_U, snippet="G")
+_REQ = ct.SearchRequest(query=_Q, limit=2)
+_R = ct.SearchResult(title="R", url=AnyHttpUrl("https://docs.python.org/3/"), snippet="G")
 _RESP = ct.SearchResponse(query=_Q, results=[_R, _R], provider="exa")
 _OV = {"emb": "embedding", "vec": "vector_store", "rr": "reranker", "clf": "classifier"}
 
@@ -72,11 +73,13 @@ class _Fake:
         self.ptrs, self.del_ver, self.del_keys, self.fail = {}, [], [], set()
         self.calls, self.closed, self.seen = 0, 0, []
 
-    async def _go(self, tag="", arg=None):
+    async def _go(self, tag="", arg=None, **_k):
         if self.hook is not None and asyncio.iscoroutine(r := self.hook(arg)):
             await r
         if tag in self.fail or (tag == "e" and self.err):
             raise RuntimeError(tag)
+
+    ensure_ready = _go
 
     def _m(self, ck, ev, ip=False):
         c = self.entries.get(ck)
@@ -85,11 +88,11 @@ class _Fake:
     async def get(self, name):
         return self.seen.append(name) or await self._go("e", name) or self.vals.get(name)
 
-    async def get_exact_by_key(self, *, cache_key, **_k):
-        return await self._go("get") or self.entries.get(cache_key)
+    async def get_exact_by_key(self, *, cache_key, now, **_k):
+        return await self._go("get") or (now.tzinfo and self.entries.get(cache_key))
 
-    async def search_fts(self, **_k):
-        return await self._go("fts") or list(self.sparse)
+    async def search_fts(self, *, now, **_k):
+        return await self._go("fts") or (list(self.sparse) if now.tzinfo else None)
 
     async def update_exact_classification(self, **k):
         c = self._m(ck := k["cache_key"], k.get("expected_entry_version"))
@@ -99,8 +102,6 @@ class _Fake:
     async def delete_exact_by_key(self, ck, **k):
         c = self._m(ck, k.get("expected_entry_version"), k.get("include_pinned", True))
         return c is not None and self.entries.pop(ck) is not None
-
-    async def ensure_ready(self, **_k): ...
 
     async def upsert_pointer(self, p, **_k):
         return self.ptrs.__setitem__(p.entry_id, p) is None and await self._go("", p) is None
@@ -120,15 +121,13 @@ class _Fake:
         return await self._go("e", text) or [1.0, 0.0, 0.0, 0.0]
 
     async def score_equivalence(self, a, b):
-        self.calls += 1
-        return await self._go("e") or self.score
+        return setattr(self, "calls", self.calls + 1) or await self._go("e") or self.score
 
     async def classify(self, q, **_k):
         return await self._go("e" if (self.err or self.res is None) else "") or self.res
 
     async def aclose(self):
-        self.closed += 1
-        await self._go("close")
+        return setattr(self, "closed", self.closed + 1) or await self._go("close")
 
 
 async def test_init_builders_vault_slots_and_ssrf(tmp_path: Path) -> None:
@@ -153,7 +152,8 @@ async def test_init_builders_vault_slots_and_ssrf(tmp_path: Path) -> None:
     t_fe = (pc.SQLiteVectorCacheStore, ce.FastEmbedAdapter, n, n)
     for e, p, x in ((eng, pf, t_q + t_a), (eng, fe, t_fe), (ep, pf, (n,) * 4), (en, pu, (n,) * 4)):
         async with e._runtime_lease(p) as r:
-            assert tuple(map(type, (r.vector_store, r.embedder, r.reranker, r.classifier))) == x
+            assert r is not None and (type(r.vector_store), type(r.embedder)) == x[:2]
+            assert (type(r.reranker), type(r.classifier)) == x[2:]
     assert sec.seen == [f"cache.{s}.r3" for s in core.VAULT_SERVICES]
     await asyncio.gather(*(x.aclose() for x in (eng, ep, en, http, sql)))
 
@@ -170,19 +170,30 @@ async def test_runtime_hotswap_and_invalidate(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(eng, "_build_vec", _mk)
     d = {"backend": _B.QDRANT, "qdrant_url": "http://q:6333", "embedding_backend": _EB.NONE}
     p1, p2 = _pol(**(d | {"vault_revision": 1})), _pol(**(d | {"vault_revision": 2}))
+    p3 = _pol(**(d | {"embedding_backend": _EB.TEI, "vault_revision": 3}))
     t1, _ = asyncio.create_task(eng._ensure_runtime(p1)), await st.wait()
     t2, _ = asyncio.create_task(eng._ensure_runtime(p1)), await asyncio.sleep(0)
     b1a, b1b = rel.set() or await asyncio.gather(t1, t2)
-    assert b1a is b1b and len(created) == 1 and b1a.in_flight == 2
-    sec.hook = None
-    b2 = await eng._ensure_runtime(p2)
-    assert len(created) == 2 and created[0].closed == 0
-    assert await b1a.release() is None and created[0].closed == 0
-    b3 = (await b1b.release(), await b2.release(), await eng._ensure_runtime(p1))[2]
-    assert created[0].closed == 1 and created[1].closed == 1
-    assert await eng.invalidate_runtime() is None and created[2].closed == 0
-    await b3.release(), await eng.invalidate_runtime(), await eng.aclose()
-    assert created[2].closed == 1
+    assert b1a and b1a is b1b and len(created) == 1 and b1a.in_flight == 2
+    b2 = setattr(sec, "hook", None) or await eng._ensure_runtime(p2)
+    assert b2 and len(created) == 2 and created[0].closed == 0 and await b1a.release() is None
+    assert created[0].closed == 0 and await b1b.release() is None and await b2.release() is None
+    created[1].hook = lambda _: (st.set(), rel.wait())[1]
+    for pol, want in ((p1, ""), (p3, "cache.embedding.r3")):
+        st.clear(), rel.clear()
+        sec.hook = lambda n, w=want: (st.set(), rel.wait())[1] if n == w else None
+        t, _ = asyncio.create_task(eng._ensure_runtime(pol)), await st.wait()
+        with pytest.raises(asyncio.CancelledError):
+            t.cancel(), await t
+    assert eng._runtime and eng._runtime.in_flight == 0 and created[0].closed == 1
+    b3 = await eng._ensure_runtime(p1)
+    assert b3 and created[3].closed == 1 and await eng.invalidate_runtime() is None
+    assert created[2].closed == 0 and await b3.release() is None
+    st.clear(), rel.clear(), setattr(sec, "hook", lambda _: (st.set(), rel.wait())[1])
+    tl, _ = asyncio.create_task(eng.lookup_semantic(_ctx(p2), _REQ, "ch1")), await st.wait()
+    ta, _ = asyncio.create_task(eng.aclose()), await asyncio.sleep(0)
+    assert rel.set() is None and await tl is None and await ta is None and created[2].closed == 1
+    assert created[4].closed == 1 and await eng._index_entry(_ent(), p1) is None
 
 
 async def test_hybrid_lookup_zones_guards_and_fail_open() -> None:
@@ -195,28 +206,27 @@ async def test_hybrid_lookup_zones_guards_and_fail_open() -> None:
     emb, vec, rr = _Fake(), _Fake(), _Fake(score=0.95)
     eng, p_d = _eng(l1, emb=emb, rr=rr, vec=vec), _pol(retrieval_mode=_M.DENSE)
     lk, bh = eng.lookup_semantic, [_dm(k, 0.99, sc=e.scope) for k, e in bad.items()]
-    h_lex = [_dm("k_l", 0.99, rq="python 3.13 guide"), _dm("k_ok", 0.90)]
-    h_acc = [*bh[4:], _dm("k_acc", 0.99, sc=_AS)]
+    h_lex = [_dm("k_l", 0.99, rq="python 3.13 guide"), _dm("lm", 0.90), _dm("k_ok", 0.90)]
     p_bm, p_ex = _pol(retrieval_mode=_M.BM25), _pol(retrieval_mode=_M.EXACT_ONLY)
     p_nr = _pol(retrieval_mode=_M.DENSE, cache_rerank_verify=False)
     p_no = _pol(embedding_backend=_EB.NONE, retrieval_mode=_M.DENSE)
     k98, k90, qb = [_dm("k_ok", 0.98)], [_dm("k_ok", 0.90)], ct.SearchRequest(query="?")
     o1 = [(_pol(), k98, (_PS,), datetime(2026, 12, 12, 12, 0), _H.HYBRID, "k_ok")]
     o2 = [(p_d, h_lex, (_PS,), _T0, _H.SEMANTIC, "k_ok"), (p_bm, [], (_PS,), _T0, _H.BM25, "k_ok")]
-    o3 = [(p_d, h_acc, (_PS, _AS), _T0, _H.SEMANTIC, "k_acc")]
+    o3 = [(p_d, [*bh[4:], _dm("k_acc", 0.99, sc=_AS)], (_PS, _AS), _T0, _H.SEMANTIC, "k_acc")]
     for pol, hits, scs, now, tier, key in o1 + o2 + o3:
         vec.hits = hits
         h = await lk(_ctx(pol, scopes=scs, now=now), _REQ, "ch1")
         assert h is not None and h.tier is tier and h.entry.cache_key == key
     assert rr.calls == 2
-    dup = [_dm("k_ok", 0.98, sc=_PS), _dm("k_ok", 0.97, sc=_AS)]
+    dup, bd = [_dm("k_ok", 0.98, sc=_PS), _dm("k_ok", 0.97, sc=_AS)], [_dm("k_m", 0.99), *bh[:4]]
     m1 = [(p_nr, _REQ, set(), k90), (p_bm, _REQ, {"low"}, []), (p_ex, _REQ, set(), k98)]
     m2 = [(_pol(), qb, set(), k98), (p_d, _REQ, {"emb"}, k98), (_pol(), _REQ, {"q", "fts"}, k98)]
-    m3 = [(p_d, _REQ, {"rr"}, k90), (p_d, _REQ, set(), dup), (p_d, _REQ, {"get"}, k98)]
-    m4 = [(p_no, _REQ, set(), k98), (p_d, _REQ, set(), [_dm("k_m", 0.99), *bh[:4]])]
+    m3 = [(p_d, _REQ, {"rr"}, k90), (p_d, _REQ, {"nan"}, k90), (p_d, _REQ, set(), dup)]
+    m4 = [(p_d, _REQ, {"get"}, k98), (p_no, _REQ, set(), k98), (p_d, _REQ, set(), bd)]
     for pol, rq, errs, hits in m1 + m2 + m3 + m4:
-        emb.err, rr.err, rr.score = "emb" in errs, "rr" in errs, 0.5 if "low" in errs else 0.95
-        vec.fail, l1.fail, vec.hits = errs, errs, hits
+        emb.err, rr.err, vec.fail, l1.fail, vec.hits = "emb" in errs, "rr" in errs, errs, errs, hits
+        rr.score = math.nan if "nan" in errs else (0.5 if "low" in errs else 0.95)
         assert await lk(_ctx(pol), rq, "ch1") is None
     assert await eng.aclose() is None and await lk(_ctx(_pol()), _REQ, "ch1") is None
 
@@ -229,11 +239,10 @@ async def test_tla06_reclassification_and_guarded_indexing() -> None:
     a = {"category": _T.EVERGREEN, "sub_category": "d", "recommended_ttl_seconds": 600}
     b = {"confidence": 0.9, "source": _CB.SYSTEMONE_HTTP, "reason": "e", "cacheable": True}
     ev = cm.ClassificationResult.model_validate(a | b)
-    rt_u = {"category": _T.REALTIME, "recommended_ttl_seconds": 0, "cacheable": False}
-    rt_c, clf = ev.model_copy(update=rt_u), _Fake(res=ev)
-    eng = _eng(l1, clock=lambda: _T0, emb=_Fake(), clf=clf, vec=vec)
-    await _run(eng, e1)
-    assert vec.ptrs["k1"].entry_version == 1 and vec.ptrs["k1"].category is _T.EVERGREEN
+    rt_c, clf = ev.model_copy(update={"category": _T.REALTIME, "cacheable": False}), _Fake(res=ev)
+    eng = _eng(l1, clock=lambda: datetime(2026, 12, 12, 12, 0), emb=_Fake(), clf=clf, vec=vec)
+    assert await _run(eng, e1) is None and vec.ptrs["k1"].entry_version == 1
+    assert vec.ptrs["k1"].category is _T.EVERGREEN
     l1.entries["k1"], clf.res = e2, rt_c
     assert await _run(eng, e1) is None and l1.entries["k1"].entry_version == 2
     assert ("k1", 1) in vec.del_ver and vec.fail.add("dv") is None
@@ -250,16 +259,17 @@ async def test_tla06_reclassification_and_guarded_indexing() -> None:
 
     vec.fail, vec.hook = set(), _on_up
     eng.schedule_index(e2, _RESP, _pol()), await g1.wait(), eng.schedule_index(e2, _RESP, _pol())
-    assert await asyncio.sleep(0) is None and eng._key_locks["k1"][1] == 2
-    g2.set(), await eng.drain()
-    assert "k1" not in vec.ptrs and ("k1", 2) in vec.del_ver
-    l1.entries["k1"], vec.hook = e1.model_copy(update={"pinned": True}), None
-    assert await _run(eng, e1) is None and vec.ptrs["k1"].pinned is True
-    l1.entries["k2"] = k2 = _ent("k2")
+    assert await asyncio.sleep(0) is None and eng._key_locks["k1"][1] == 2 and g2.set() is None
+    assert await eng.drain() is None and "k1" not in vec.ptrs and ("k1", 2) in vec.del_ver
+    l1.entries["k1"], vec.hook, clf.err = e1.model_copy(update={"pinned": True}), None, False
+    for res in (ev, rt_c):
+        clf.res, n_del = res, len(vec.del_ver)
+        assert await _run(eng, e1) is None and "k1" in l1.entries and len(vec.del_ver) == n_del
+        assert vec.ptrs["k1"].pinned and vec.ptrs["k1"].category is _T.SEMI_STATIC
+    l1.entries["k2"], p_bm = (k2 := _ent("k2")), _pol(retrieval_mode=_M.BM25)
     eng2 = _eng(l1, emb=_Fake(hook=lambda _: l1.entries.pop("k2", None)), vec=vec)
-    p_bm, p_no = _pol(retrieval_mode=_M.BM25), _pol(embedding_backend=_EB.NONE)
-    sk = [(k2, _pol()), (_ent("k_g"), _pol()), (_ent("k2", cat=_T.REALTIME), _pol())]
-    for ent, pol in (*sk, (k2, p_bm), (k2, p_no)):
+    sk = [(k2, _pol()), (_ent("k_g"), _pol()), (_ent("k2", cat=_T.REALTIME), _pol()), (k2, p_bm)]
+    for ent, pol in (*sk, (k2, _pol(embedding_backend=_EB.NONE))):
         eng2.schedule_index(ent, _RESP, pol)
     assert await eng2.drain() is None and "k2" not in vec.ptrs
     await asyncio.gather(*(e.aclose() for e in (eng, eng_nv, eng2)))
@@ -271,6 +281,7 @@ async def test_bounded_queue_invalidation_and_aclose() -> None:
     eng = _eng(l1, max_background_tasks=1, emb=emb, vec=vec)
     eng.schedule_index(_ent(), _RESP, _pol()), await st.wait()
     assert eng.schedule_index(_ent(), _RESP, _pol()) is None and len(eng._tasks) == 1
+    eng.schedule_invalidate(["k_sat"], _pol()), await asyncio.gather(*list(eng._inv_tasks))
     await eng.aclose(), eng.schedule_invalidate(["k1"]), l1.fail.add("p")
 
     async def _p(ok):
@@ -278,10 +289,10 @@ async def test_bounded_queue_invalidation_and_aclose() -> None:
 
     ei, ec = _eng(l1, policy_loader=lambda: _p(False), vec=vec), _eng(l1)
     ew, er = _eng(l1, policy_loader=lambda: _p(True), vec=vec), _eng(l1, vec=vec)
-    await (await er._ensure_runtime(_pol())).release()
+    b_er = await er._ensure_runtime(_pol())
+    assert b_er is not None and await b_er.release() is None
     inv = [(ei, [""], None, 0), (ei, ["k1", "k1"], None, 0), (ei, ["k2"], _pol(), 1)]
     for e, k, p, fd in (*inv, (ec, ["k3"], None, 1), (ew, ["k4"], None, 0), (er, ["k5"], None, 0)):
-        vec.fail = {"del"} if fd else set()
-        e.schedule_invalidate(k, p), await e.drain()
-    assert vec.del_keys == [["k1"], ["k4"], ["k5"]]
+        setattr(vec, "fail", {"del"} if fd else set()), e.schedule_invalidate(k, p), await e.drain()
+    assert vec.del_keys == [["k_sat"], ["k1"], ["k4"], ["k5"]]
     await asyncio.gather(*(e.aclose() for e in (ei, ec, ew, er)))
