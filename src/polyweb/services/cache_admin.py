@@ -16,16 +16,16 @@ import inspect
 import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
-from functools import partial
 from ipaddress import ip_address
 from typing import Final, Protocol, runtime_checkable
-from urllib.parse import SplitResult, urlsplit
+from urllib.parse import SplitResult, quote, urlsplit
 
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.adapters.cache_classifier import DEFAULT_OPENROUTER_BASE_URL
 from polyweb.adapters.cache_embedding import DEFAULT_FASTEMBED_MODEL
+from polyweb.infrastructure.encrypted_store import SecretSlotConflict
 from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models import cache as cm
 from polyweb.models import cache_admin as ca
@@ -36,7 +36,12 @@ from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services.authorization import ScopedAuthorizationService
 from polyweb.services.cache_policy import embedding_fingerprint
 from polyweb.services.control_access import require_system_permission, run_control_read
-from polyweb.services.settings import SettingsRevisionConflict, SettingsService
+from polyweb.services.settings import (
+    SettingsConflict,
+    SettingsRevisionConflict,
+    SettingsService,
+    SettingsStorageUnavailable,
+)
 
 type ConfigUpdatedCallback = Callable[[sm.SystemSettingsDocument], Awaitable[None] | None]
 type _Origin = tuple[str, str, int]
@@ -59,16 +64,19 @@ _SLOT_URL_ATTRS: Final[dict[str, str]] = {
     "rerank": "rerank_base_url",
     "classifier": "classifier_base_url",
 }
-_URL_RE: Final[re.Pattern[str]] = re.compile(r"(?i)\b(?:https?|ftp)://\S+")
+_URL_RE: Final[re.Pattern[str]] = re.compile(r"(?i)\b(?:https?|ftp|wss?|rediss?)://\S+")
+_QVAL: Final[str] = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
 _AUTH_RE: Final[re.Pattern[str]] = re.compile(
-    r"(?i)\b(?:"
-    r"authorization\s*[:=]\s*(?:bearer|basic)\s+\S+"
-    r"|bearer\s+\S+"
-    r"|(?:api[-_]?key|token|password|secret)\s*[=:]\s*\S+"
+    r"(?i)(?:"
+    r"""(["']?)\bauthorization\1\s*[:=]\s*"""
+    rf"(?:{_QVAL}|(?:bearer|basic|token|apikey|api-key|digest)\s+\S+|\S+)"
+    r"|\bbearer\s+\S+"
+    r"""|(["']?)\b(?:x[-_])?(?:api[-_]?key|token|password|secret)\2\s*[=:]\s*"""
+    rf"(?:{_QVAL}|\S+)"
     r")"
 )
 _CTRL_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
-_BAD_ORIGIN_CHAR_RE: Final[re.Pattern[str]] = re.compile(r"[\s\x00-\x1f\x7f-\x9f\u2028\u2029]")
+_BAD_ORIGIN_CHAR_RE: Final[re.Pattern[str]] = re.compile(r"[\s?#\\\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _TRACEBACK_RE: Final[re.Pattern[str]] = re.compile(r"(?i)traceback\s*\(most recent call last\).*")
 
 
@@ -179,6 +187,17 @@ def clean_secret(secret: SecretStr | None) -> str | None:
     return _strip_or_none(secret.get_secret_value()) if secret is not None else None
 
 
+def _secret_pattern(secrets: Sequence[str | None]) -> re.Pattern[str] | None:
+    tokens: set[str] = set()
+    for item in secrets:
+        if (cleaned := _strip_or_none(item)) is not None:
+            tokens.add(cleaned)
+            tokens.add(quote(cleaned, safe=""))
+    if not tokens:
+        return None
+    return re.compile("|".join(re.escape(s) for s in sorted(tokens, key=len, reverse=True)))
+
+
 def sanitize_detail(
     raw: str,
     *,
@@ -188,13 +207,8 @@ def sanitize_detail(
     """Scrub secrets, URLs, auth headers, control chars, and tracebacks from detail text."""
 
     text = _TRACEBACK_RE.sub("", _CTRL_RE.sub(" ", raw))
-    redactions = sorted(
-        {cleaned for item in secrets if (cleaned := _strip_or_none(item)) is not None},
-        key=len,
-        reverse=True,
-    )
-    for secret in redactions:
-        text = text.replace(secret, "[REDACTED]")
+    if (secret_re := _secret_pattern(secrets)) is not None:
+        text = secret_re.sub("[REDACTED]", text)
     text = _AUTH_RE.sub("[REDACTED]", _URL_RE.sub("[URL]", text))
     cleaned_text = " ".join(text.split())
     return cleaned_text[: ca.MAX_DETAIL_CHARS].rstrip() if cleaned_text else fallback
@@ -256,36 +270,40 @@ def _plan_vault_actions(
     return plan
 
 
+def _require_session_secret_store(secret_store: AsyncSecretStore | None) -> _SessionSecretStore:
+    if secret_store is None:
+        raise SettingsStorageUnavailable("encrypted secret store is not configured")
+    if not isinstance(secret_store, _SessionSecretStore):
+        raise SettingsStorageUnavailable(
+            "transactional secret store is required for atomic cache config updates"
+        )
+    return secret_store
+
+
 async def _apply_vault_plan(
     session: AsyncSession,
-    store: AsyncSecretStore,
+    store: _SessionSecretStore,
     plan: _SlotPlan,
     *,
     prev_rev: int,
     next_rev: int,
 ) -> None:
-    if isinstance(store, _SessionSecretStore):
-        get_slot: Callable[[str], Awaitable[str | None]] = partial(store.get_in_session, session)
-        set_slot: Callable[[str, str], Awaitable[None]] = partial(
-            store.create_slot_in_session, session
-        )
-        del_slot: Callable[[str], Awaitable[None]] = partial(store.tombstone_in_session, session)
-    else:
-        get_slot, set_slot, del_slot = store.get, store.set, store.delete
     for slot in VAULT_SLOTS:
         old_slot, new_slot = vault_slot_name(slot, prev_rev), vault_slot_name(slot, next_rev)
         new_val, tombstone = plan[slot]
         if tombstone:
-            await del_slot(old_slot)
-            await del_slot(new_slot)
+            await store.tombstone_in_session(session, old_slot)
+            await store.tombstone_in_session(session, new_slot)
         elif new_val is not None:
-            await set_slot(new_slot, new_val)
-        elif (existing := _strip_or_none(await get_slot(old_slot))) is not None:
-            await set_slot(new_slot, existing)
+            await store.create_slot_in_session(session, new_slot, new_val)
+        elif (
+            existing := _strip_or_none(await store.get_in_session(session, old_slot))
+        ) is not None:
+            await store.create_slot_in_session(session, new_slot, existing)
 
 
 def _make_before_commit(
-    secret_store: AsyncSecretStore,
+    secret_store: _SessionSecretStore,
     fallback_prev_cfg: sm.SystemCacheDefaults,
     update: ca.CacheSystemConfigUpdate,
 ) -> _BeforeCommitHook:
@@ -349,12 +367,12 @@ async def update_system_cache_config(
     """Atomically update system cache settings and revision-scoped vault slots via CAS."""
 
     allow_priv = require_bool(allow_private_endpoints, "allow_private_endpoints")
+    await require_system_write(repository, principal)
     _validate_config_endpoints(update.config, allow_private=allow_priv)
 
     settings_svc = SettingsService(repository)
     current = await settings_svc.get_system_settings(principal)
     if current.revision != update.expected_revision:
-        await require_system_write(repository, principal)
         raise SettingsRevisionConflict()
 
     old_fp = _config_fingerprint(current.cache)
@@ -364,24 +382,30 @@ async def update_system_cache_config(
     plan = _plan_vault_actions(current.cache, sanitized_cache, update)
     needs_bump = any(val is not None or tomb for val, tomb in plan.values())
     hook = (
-        _make_before_commit(secret_store, current.cache, update)
-        if secret_store is not None and needs_bump
+        _make_before_commit(_require_session_secret_store(secret_store), current.cache, update)
+        if needs_bump
         else None
     )
 
-    saved = await settings_svc.update_system_settings(
-        principal,
-        sm.SystemSettingsUpdate(
-            expected_revision=update.expected_revision,
-            routing=current.routing,
-            execution=current.execution,
-            trace=current.trace,
-            safety_limits=current.safety_limits,
-            cache=sanitized_cache,
-        ),
-        bump_cache_vault_revision=hook is not None,
-        before_commit=hook,
-    )
+    try:
+        saved = await settings_svc.update_system_settings(
+            principal,
+            sm.SystemSettingsUpdate(
+                expected_revision=update.expected_revision,
+                routing=current.routing,
+                execution=current.execution,
+                trace=current.trace,
+                safety_limits=current.safety_limits,
+                cache=sanitized_cache,
+            ),
+            bump_cache_vault_revision=hook is not None,
+            before_commit=hook,
+        )
+    except SecretSlotConflict as error:
+        raise SettingsConflict(
+            "SETTINGS_CONFLICT",
+            "the settings operation conflicts with existing data",
+        ) from error
     await _notify_config_updated(on_config_updated, saved)
 
     new_fp = _config_fingerprint(saved.cache)

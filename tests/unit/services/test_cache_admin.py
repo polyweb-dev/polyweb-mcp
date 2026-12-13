@@ -12,6 +12,7 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.adapters.cache_classifier import DEFAULT_OPENROUTER_BASE_URL
+from polyweb.infrastructure.encrypted_store import SecretSlotConflict
 from polyweb.models import cache as cm
 from polyweb.models import cache_admin as ca
 from polyweb.models import projects as pm
@@ -19,8 +20,8 @@ from polyweb.models import settings as sm
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services import cache_admin as svc
+from polyweb.services import settings as ss
 from polyweb.services.authorization import AuthorizationDenied
-from polyweb.services.settings import SettingsRevisionConflict
 
 type _Doc = sm.SystemSettingsDocument
 type _Hook = Callable[[AsyncSession, _Doc, _Doc | None], Awaitable[None]]
@@ -40,7 +41,7 @@ _DENIED = AuthorizationDenied(
 class _PlainVault:
     def __init__(self, initial: dict[str, str] | None = None) -> None:
         self.slots, self.tombstones, self.writes = dict(initial or {}), set[str](), 0
-        self.fail_on: str | None = None
+        self.fail_exc: tuple[str, Exception] | None = None
 
     async def get(self, name: str) -> str | None:
         return None if name in self.tombstones else self.slots.get(name)
@@ -49,8 +50,7 @@ class _PlainVault:
         self.writes, self.slots[name] = self.writes + 1, value
 
     async def delete(self, name: str) -> None:
-        self.writes, _ = self.writes + 1, self.slots.pop(name, None)
-        self.tombstones.add(name)
+        self.writes += 1
 
 
 class _SessionVault(_PlainVault):
@@ -59,8 +59,8 @@ class _SessionVault(_PlainVault):
         return None if name in t or name in self.tombstones else w.get(name, self.slots.get(name))
 
     async def create_slot_in_session(self, s: AsyncSession, name: str, val: str) -> None:
-        if name == self.fail_on:
-            raise RuntimeError(f"injected failure on {name}")
+        if self.fail_exc is not None and name == self.fail_exc[0]:
+            raise self.fail_exc[1]
         cast(_Tx, s)[0][name] = val
 
     async def tombstone_in_session(self, s: AsyncSession, name: str) -> None:
@@ -80,6 +80,7 @@ class _Harness:
         self.doc, self.vault, self.prev_none, self.race = doc, vault, False, False
         self.repo, self.seen, self.perms = cast(SQLiteRepository, self), list[int](), list[object]()
         self.actor, self.priv, self.cb = _ADMIN, True, cast(svc.ConfigUpdatedCallback | None, None)
+        self.wcalls = 0
 
     @asynccontextmanager
     async def session(self) -> AsyncIterator[AsyncSession]:
@@ -94,20 +95,16 @@ class _Harness:
             raise _DENIED
 
     async def update_system_settings(
-        self,
-        actor: UserPrincipal,
-        upd: sm.SystemSettingsUpdate,
-        *,
-        bump_cache_vault_revision: bool = False,
-        before_commit: _Hook | None = None,
+        self, _a: UserPrincipal, upd: sm.SystemSettingsUpdate, **kw: object
     ) -> _Doc:
-        if actor.id != _ADMIN.id:
-            raise _DENIED
+        self.wcalls += 1
         if self.race:
             self.doc = self.doc.model_copy(update={"revision": self.doc.revision + 1})
         if upd.expected_revision != self.doc.revision:
-            raise SettingsRevisionConflict()
-        prev, nv = self.doc, self.doc.cache.vault_revision + int(bump_cache_vault_revision)
+            raise ss.SettingsRevisionConflict()
+        bump = bool(kw.get("bump_cache_vault_revision"))
+        before_commit = cast(_Hook | None, kw.get("before_commit"))
+        prev, nv = self.doc, self.doc.cache.vault_revision + int(bump)
         c = upd.cache.model_copy(update={"vault_revision": nv})
         nxt, tx = prev.model_copy(update={"revision": prev.revision + 1, "cache": c}), ({}, set())
         if before_commit is not None:
@@ -124,6 +121,12 @@ class _Harness:
 
     def rec(self, saved: _Doc) -> None:
         self.seen.append(saved.revision)
+
+    async def arec(self, saved: _Doc) -> None:
+        self.seen.append(saved.revision)
+
+    def boom(self, _s: _Doc) -> None:
+        raise RuntimeError("boom")
 
     async def put(
         self, rev: int, cfg: sm.SystemCacheDefaults, key: str | None = None, clear: bool = False
@@ -142,9 +145,9 @@ def test_helpers_slot_url_fingerprint_and_sanitize() -> None:
     for s, r, e in ((1, 0, TypeError), ("x", 0, ValueError)):
         with pytest.raises(e):
             svc.vault_slot_name(cast(str, s), r)
-    for rev, exc in ((True, TypeError), (-1, ValueError)):
-        with pytest.raises(exc):
-            svc.vault_slot_name("qdrant", rev)
+    for r, e in ((True, TypeError), (-1, ValueError)):
+        with pytest.raises(e):
+            svc.vault_slot_name("qdrant", r)
     assert svc.require_bool(True, "f") and not svc.require_bool(False, "f")
     with pytest.raises(TypeError):
         svc.require_bool(1, "f")
@@ -160,11 +163,17 @@ def test_helpers_slot_url_fingerprint_and_sanitize() -> None:
     assert None not in fps and len(fps) == 3
     cs = svc.clean_secret
     assert (cs(None), cs(_S(" ")), cs(_S(" k "))) == (None, None, "k")
-    raw = "E\x00 https://h.io/p Authorization: Basic dTp4 Bearer t1 api_key=x sk-1234 sk-1\n"
+    raw = (
+        "X\x00 https://h.io/p wss://u:p@h/w redis://:p@10.0.0.1:6379 rediss://u:p@r:6380 "
+        "Authorization: Basic dTp4 Authorization: Token tok-9 Bearer t1 api_key=x "
+        "{\"api_key\": \"sk-j\"} {'api_key': 'sk-s'} sk%2Ba%2Fb%3D1 sk+a/b=1 sk-1234 sk-1 RED E\n"
+    )
     tb = "Traceback (most recent call last):\n x"
-    got = svc.sanitize_detail(f"{raw}{tb}", secrets=(None, " ", "sk-1", "sk-1234"))
-    assert got == "E [URL] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]"
-    assert svc.sanitize_detail(f" \n{tb}", fallback="FB") == "FB"
+    sec = (None, " ", "sk-1", "sk-1234", "sk+a/b=1", "RED", "E")
+    got = svc.sanitize_detail(f"{raw}{tb}", secrets=sec)
+    exp = "X" + " [URL]" * 4 + " [REDACTED]" * 4 + " {[REDACTED]}" * 2 + " [REDACTED]" * 6
+    assert got == exp
+    assert svc.sanitize_detail(f" \n{tb}", secrets=(None, " "), fallback="FB") == "FB"
     assert len(svc.sanitize_detail("a" * (ca.MAX_DETAIL_CHARS + 50))) == ca.MAX_DETAIL_CHARS
 
 
@@ -180,9 +189,9 @@ def test_helpers_slot_url_fingerprint_and_sanitize() -> None:
 )
 def test_normalized_origin_cases(raw_url: str, expected: tuple[str, str, int]) -> None:
     assert svc._normalized_origin(raw_url) == expected
-    b1 = "https://a b.io|http://[bad|ftp://a.io|https://u:p@a.io|https://a.io%20/"
-    b2 = "https://a.io:|https://a.io:99999|https://a.io:0|https://|https://..."
-    bad = (None, "", " ", *b1.split("|"), *b2.split("|"), f"https://{'é' * 70}.io")
+    b1 = "https://a b.io|http://[bad|ftp://a.io|https://u:p@a.io|https://a.io%20/|https://g.io?a=1"
+    b2 = "https://a.io:|https://a.io:99999|https://a.io:0|https://|https://...|https://g.io#f"
+    bad = (None, "", " ", *f"{b1}|{b2}|https://g.io\\e".split("|"), f"https://{'é' * 70}.io")
     assert all(svc._normalized_origin(u) is None for u in bad)
 
 
@@ -199,69 +208,70 @@ async def test_get_and_update_atomic_cas_modes(monkeypatch: pytest.MonkeyPatch) 
     assert h.perms == [(_PW, pm.DEFAULT_INSTALLATION_ACCOUNT_ID)]
     with pytest.raises(AuthorizationDenied):
         await svc.require_system_write(h.repo, _RO)
-
-    async def _acb(s: _Doc) -> None:
-        h.rec(s)
-
-    def _boom(_s: _Doc) -> None:
-        raise RuntimeError("boom")
-
     h.cb = h.rec
     c1 = base.model_copy(update={"qdrant_url": "HTTPS://Q.IO:443/v2", "vault_revision": 99})
     r1 = await h.put(0, c1)
     assert (r1.revision, r1.config.vault_revision, v.writes, h.seen) == (1, 0, 0, [1])
-    h.cb = _acb
+    h.cb = h.arec
     r2 = await h.put(1, r1.config.model_copy(update={"embedding_dimensions": 1536}), "q1")
     assert (r2.revision, r2.config.vault_revision, r2.namespace_reset_notice) == (2, 1, True)
     assert h.seen == [1, 2] and v.slots["cache.qdrant.r0"] == "q0"
     assert v.slots["cache.qdrant.r1"] == "q1" and v.slots["cache.embedding.r1"] == "e0"
     assert "cache.rerank.r1" not in v.slots
-    h.cb = _boom
+    h.cb = h.boom
     r3 = await h.put(2, r2.config, clear=True)
     assert (r3.revision, r3.config.vault_revision, r3.secrets.qdrant_configured) == (3, 2, False)
     assert {"cache.qdrant.r1", "cache.qdrant.r2"} <= v.tombstones
     g2 = await svc.get_system_cache_config(h.repo, v, _ADMIN)
     assert g2.config.vault_revision == 2 and g2.secrets == _SLOTS(embedding_configured=True)
-    h.cb = None
+    h.cb, h.prev_none = None, True
+    e2 = base.model_copy(update={"embedding_base_url": "https://e2.io"})
     r4 = await h.put(3, r3.config.model_copy(update={"embedding_base_url": "https://e2.io"}))
     assert (r4.revision, r4.config.vault_revision, r4.secrets.embedding_configured) == (4, 3, False)
     assert {"cache.embedding.r2", "cache.embedding.r3"} <= v.tombstones
-    plain = _PlainVault({"cache.classifier.r0": "c0"})
-    h.doc, h.vault, h.prev_none = _DOC(revision=0, cache=base), plain, True
-    rp = await h.put(0, base, "p1")
-    assert rp.config.vault_revision == 1 and plain.slots["cache.qdrant.r1"] == "p1"
-    assert plain.slots["cache.classifier.r1"] == "c0"
-    h.vault = None
-    rn = await h.put(1, base, "no")
-    assert rn.config.vault_revision == 1 and rn.secrets == _SLOTS()
+    muts = ((base, "k1", False), (base, None, True), (e2, None, False))
+    stores = ((None, "encrypted secret store"), (_PlainVault(), "transactional secret store"))
+    for store, msg in stores:
+        h.vault, h.doc, h.prev_none = store, _DOC(revision=0, cache=base), False
+        rn = await h.put(0, base)
+        assert rn.revision == 1 and rn.config.vault_revision == 0
+        for cm_i, km_i, cl_i in muts:
+            with pytest.raises(ss.SettingsStorageUnavailable, match=msg):
+                await h.put(1, cm_i, km_i, cl_i)
+        assert h.doc.revision == 1 and (store is None or store.writes == 0)
 
 
 @pytest.mark.asyncio
 async def test_update_rejects_authz_conflict_ssrf_rollback(monkeypatch: pytest.MonkeyPatch) -> None:
     cfg, v = _CFG(qdrant_url=_Q), _SessionVault({"cache.qdrant.r0": "sk-q0"})
     h = _Harness(_DOC(revision=1, cache=cfg), v).install(monkeypatch)
-    h.cb, h.actor = h.rec, _RO
-    for rev in (1, 0):
+    h.cb, h.actor, h.priv = h.rec, _RO, False
+    for rev, target in ((1, _CFG(qdrant_url="http://127.0.0.1:6333")), (1, cfg), (0, cfg)):
         with pytest.raises(AuthorizationDenied):
+            await h.put(rev, target, "sk-q1")
+    assert h.wcalls == 0
+    h.actor, h.priv = _ADMIN, True
+    for rev, race in ((0, False), (2, False), (1, True)):
+        h.race = race
+        with pytest.raises(ss.SettingsRevisionConflict):
             await h.put(rev, cfg, "sk-q1")
-    h.actor = _ADMIN
-    for rev in (0, 2):
-        with pytest.raises(SettingsRevisionConflict):
-            await h.put(rev, cfg, "sk-q1")
-    h.race = True
-    with pytest.raises(SettingsRevisionConflict):
-        await h.put(1, cfg, "sk-q1")
-    h.race, h.doc, h.priv = False, h.doc.model_copy(update={"revision": 1}), False
-    with pytest.raises(ValueError, match="private"):
-        await h.put(1, _CFG(qdrant_url="http://127.0.0.1:6333"), "sk-s")
-    h.priv = cast(bool, 1)
+    h.race, h.doc, h.priv = False, _DOC(revision=1, cache=_CFG()), False
+    for attr in ("qdrant_url", "embedding_base_url", "rerank_base_url", "classifier_base_url"):
+        with pytest.raises(ValueError, match="private"):
+            await h.put(1, _CFG().model_copy(update={attr: "http://127.0.0.1:6333"}), "sk-s")
+    assert (await h.put(1, _CFG())).revision == 2
+    h.doc, h.priv = _DOC(revision=1, cache=cfg), cast(bool, 1)
     with pytest.raises(TypeError, match="allow_private_endpoints"):
         await h.put(1, cfg, "sk-q1")
-    h.priv, v.fail_on = True, "cache.qdrant.r1"
+    h.priv, h.seen, v.fail_exc = True, [], ("cache.qdrant.r1", RuntimeError("injected failure"))
     with pytest.raises(RuntimeError, match="injected failure"):
         await h.put(1, cfg, "sk-q1")
-    assert v.writes == 0 and "cache.qdrant.r1" not in v.slots
-    assert h.doc.revision == 1 and h.doc.cache.vault_revision == 0 and h.seen == []
+    v.fail_exc = ("cache.qdrant.r1", SecretSlotConflict("cache.qdrant.r1"))
+    with pytest.raises(ss.SettingsConflict) as exc_info:
+        await h.put(1, cfg, "sk-q1")
+    assert exc_info.value.code == "SETTINGS_CONFLICT" and v.writes == 0
+    assert "cache.qdrant.r1" not in v.slots and h.doc.revision == 1
+    assert h.doc.cache.vault_revision == 0 and h.seen == []
 
 
 @pytest.mark.asyncio
