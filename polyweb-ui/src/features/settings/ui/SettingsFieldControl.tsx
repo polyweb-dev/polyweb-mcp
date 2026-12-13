@@ -4,6 +4,7 @@ import { Switch } from "@/shared/ui/Switch"
 import { EnumSettingControl } from "./EnumSettingControl"
 import { NumberSettingControl } from "./NumberSettingControl"
 import type { NumericFloor } from "./NumberSettingControl"
+import { StringSettingControl } from "./StringSettingControl"
 
 interface SettingsFieldControlProps {
   field: SettingsField
@@ -11,7 +12,7 @@ interface SettingsFieldControlProps {
   disabled: boolean
   minFloor?: NumericFloor
   onChange: (value: SettingsValue) => void
-  /** Number inputs report whether they hold a value the draft can take. */
+  /** Number and string inputs report whether they hold a value the draft can take. */
   onValidity: (valid: boolean) => void
 }
 
@@ -42,7 +43,23 @@ export function SettingsFieldControl({ field, value, disabled, minFloor, onChang
       />
     )
   }
-  if (field.id === "trace.retention_days" && control.kind === "number") {
+  if (control.kind === "string") {
+    return (
+      <StringSettingControl
+        id={id}
+        label={label}
+        value={typeof value === "string" ? value : ""}
+        bounds={{ minLength: control.minLength, maxLength: control.maxLength }}
+        presets={control.presets}
+        placeholder={control.placeholder}
+        mono={control.mono}
+        disabled={disabled}
+        onChange={onChange}
+        onValidity={onValidity}
+      />
+    )
+  }
+  if (field.id === "trace.retention_days") {
     const max = numericMax(field, control.max)
     return (
       <div className="flex flex-wrap items-center gap-2">
@@ -79,6 +96,7 @@ export function SettingsFieldControl({ field, value, disabled, minFloor, onChang
       value={typeof value === "number" ? value : null}
       bounds={{ ...control, max: numericMax(field, control.max) }}
       {...(minFloor === undefined ? {} : { minFloor })}
+      suffix={control.suffix}
       disabled={disabled}
       onChange={onChange}
       onValidity={onValidity}

@@ -9,7 +9,7 @@ export {
   fieldLabel,
   formatSettingsValue,
 } from "./model/fieldCatalog"
-export type { EnumOption, FieldControl, FieldSpec } from "./model/fieldCatalog"
+export type { EnumOption, FieldControl, FieldSpec, StringPresetOption } from "./model/fieldCatalog"
 export { SECTION_TITLES } from "./model/settings"
 export type {
   CopyBinding,

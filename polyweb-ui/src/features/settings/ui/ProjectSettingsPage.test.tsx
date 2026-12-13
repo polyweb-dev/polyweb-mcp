@@ -47,7 +47,7 @@ describe("ProjectSettingsPage view", () => {
     expect(screen.queryByTestId("settings-field-system.max_trace_retention_days")).toBeNull()
   })
 
-  it("hides the routing and execution settings that calls do not use", async () => {
+  it("hides the unimplemented routing and execution settings that calls do not use", async () => {
     installSettingsStub()
     renderInProject(<ProjectSettingsPage accountId="acc" />)
     await screen.findByTestId("settings-field-trace.retention_days")
@@ -56,7 +56,27 @@ describe("ProjectSettingsPage view", () => {
     }
     expect(screen.queryByTestId("settings-field-routing.max_attempts")).toBeNull()
     expect(screen.queryByTestId("settings-field-execution.cache_enabled")).toBeNull()
+    expect(screen.queryByTestId("settings-field-execution.default_timeout_seconds")).toBeNull()
+    expect(screen.queryByTestId("settings-field-execution.max_fanout_concurrency")).toBeNull()
+    expect(screen.queryByTestId("settings-field-execution.cache_ttl_seconds")).toBeNull()
     expect(screen.queryByText("Not applied yet")).toBeNull()
+  })
+
+  it("shows the experimental Search intent routing section with its four Serper fields", async () => {
+    installSettingsStub()
+    renderInProject(<ProjectSettingsPage accountId="acc" />)
+    expect(await screen.findByRole("heading", { level: 3, name: "Search intent routing" })).toBeInTheDocument()
+    expect(screen.getByText("Experimental")).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        "Routes unpinned Serper.dev searches to Google verticals (news, images, scholar, patents, places, maps, shopping, videos) using a dedicated SystemOne model, separate from caching's SystemOne model."
+      )
+    ).toBeInTheDocument()
+    expect(screen.getByTestId("settings-field-execution.serper_intent_routing_enabled")).toBeInTheDocument()
+    expect(screen.getByTestId("settings-field-execution.serper_intent_model")).toBeInTheDocument()
+    expect(screen.getByTestId("settings-field-execution.serper_intent_min_confidence")).toBeInTheDocument()
+    expect(screen.getByTestId("settings-field-execution.serper_intent_timeout_ms")).toBeInTheDocument()
+    expect(screen.getByRole("combobox", { name: "SystemOne model" })).toHaveTextContent("TypeSafe Jev 1.14 (default)")
   })
 
   it("shows the payload choice and the retention ceiling", async () => {
@@ -117,8 +137,16 @@ describe("ProjectSettingsPage view", () => {
     expect(screen.queryByRole("button", { name: /^Reset / })).toBeNull()
     expect(screen.queryByRole("spinbutton")).toBeNull()
     expect(screen.queryByRole("combobox")).toBeNull()
+    expect(screen.queryByRole("switch")).toBeNull()
+    expect(screen.queryByRole("textbox")).toBeNull()
     expect(screen.queryByRole("button", { name: "Copy from another project" })).toBeNull()
     expect(within(screen.getByTestId("settings-field-trace.retention_days")).getByText("90")).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId("settings-field-execution.serper_intent_model")).getByText("typesafe/jev-1.14")
+    ).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId("settings-field-execution.serper_intent_timeout_ms")).getByText("800 ms")
+    ).toBeInTheDocument()
   })
 
   it("shows Set by system for a field without override", async () => {
@@ -418,5 +446,138 @@ describe("ProjectSettingsPage caching tab", () => {
     expect(screen.queryByRole("button", { name: /^Reset / })).toBeNull()
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull()
     expect(errorSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe("ProjectSettingsPage search intent routing", () => {
+  it("enables routing, switches SystemOne preset, and updates confidence and timeout in one save", async () => {
+    const stub = installSettingsStub()
+    const user = userEvent.setup()
+    renderInProject(<ProjectSettingsPage accountId="acc" />)
+
+    const toggle = await screen.findByRole("switch", { name: "Enable search intent routing" })
+    expect(toggle).not.toBeChecked()
+    await user.click(toggle)
+
+    await user.click(screen.getByRole("combobox", { name: "SystemOne model" }))
+    await user.click(screen.getByRole("option", { name: /TypeSafe Jev Latest/ }))
+
+    const confidence = screen.getByRole("spinbutton", { name: "Minimum confidence" })
+    await user.clear(confidence)
+    await user.type(confidence, "0.85")
+
+    const timeout = screen.getByRole("spinbutton", { name: "Classifier timeout" })
+    await user.clear(timeout)
+    await user.type(timeout, "1200")
+
+    expect(screen.getByText("4 unsaved changes")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    await screen.findByText("Settings saved")
+
+    expect(stub.requests.find((req) => req.method === "PUT")?.body).toEqual({
+      expected_revision: 4,
+      execution: {
+        serper_intent_routing_enabled: true,
+        serper_intent_model: "~typesafe/jev-latest",
+        serper_intent_min_confidence: 0.85,
+        serper_intent_timeout_ms: 1200,
+      },
+    })
+  })
+
+  it("supports custom SystemOne model IDs and blocks saving an empty model ID", async () => {
+    const stub = installSettingsStub()
+    const user = userEvent.setup()
+    renderInProject(<ProjectSettingsPage accountId="acc" />)
+
+    await user.click(await screen.findByRole("combobox", { name: "SystemOne model" }))
+    await user.click(screen.getByRole("option", { name: /Custom model ID/ }))
+
+    const input = screen.getByRole("textbox", { name: "Custom SystemOne model" })
+    expect(input).toHaveValue("typesafe/jev-1.14")
+
+    await user.clear(input)
+    expect(input).toHaveAttribute("aria-invalid", "true")
+    expect(screen.getByText("Enter a value")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(screen.getByText("Fix the highlighted fields before saving")).toBeInTheDocument()
+    expect(stub.requests.filter((req) => req.method === "PUT")).toHaveLength(0)
+
+    await user.type(input, "  openai/gpt-4o-mini  ")
+    expect(input).not.toHaveAttribute("aria-invalid")
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    await screen.findByText("Settings saved")
+
+    expect(stub.requests.find((req) => req.method === "PUT")?.body).toEqual({
+      expected_revision: 4,
+      execution: { serper_intent_model: "openai/gpt-4o-mini" },
+    })
+  })
+
+  it("validates confidence and timeout bounds before saving", async () => {
+    const stub = installSettingsStub()
+    const user = userEvent.setup()
+    renderInProject(<ProjectSettingsPage accountId="acc" />)
+
+    const confidence = await screen.findByRole("spinbutton", { name: "Minimum confidence" })
+    await user.clear(confidence)
+    await user.type(confidence, "1.5")
+    expect(confidence).toHaveAttribute("aria-invalid", "true")
+    expect(screen.getByText("Enter a number from 0 to 1")).toBeInTheDocument()
+
+    const timeout = screen.getByRole("spinbutton", { name: "Classifier timeout" })
+    await user.clear(timeout)
+    await user.type(timeout, "50")
+    expect(timeout).toHaveAttribute("aria-invalid", "true")
+    expect(screen.getByText("Enter a whole number from 100 to 5,000")).toBeInTheDocument()
+
+    expect(screen.getByText("2 fields to fix")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(stub.requests.filter((req) => req.method === "PUT")).toHaveLength(0)
+  })
+
+  it("shows custom stored model with override hint and sends null when Reset is clicked", async () => {
+    const stub = installWorkspaceStub((req) => {
+      if (req.method === "GET" && req.url === SETTINGS_URL) {
+        return ok(
+          settingsResolutionFixture({
+            projectId: PROJECT_ALPHA_ID,
+            seeds: {
+              "execution.serper_intent_model": {
+                value: "anthropic/claude-haiku-4.5",
+                systemDefault: "typesafe/jev-1.14",
+                override: "anthropic/claude-haiku-4.5",
+              },
+            },
+          })
+        )
+      }
+      if (req.method === "PUT" && req.url === SETTINGS_URL) {
+        return ok(settingsResolutionFixture({ projectId: PROJECT_ALPHA_ID, projectRevision: 5 }))
+      }
+      return err(404, null)
+    })
+    const user = userEvent.setup()
+    renderInProject(<ProjectSettingsPage accountId="acc" />)
+
+    const row = await screen.findByTestId("settings-field-execution.serper_intent_model")
+    expect(within(row).getByRole("combobox", { name: "SystemOne model" })).toHaveTextContent("Custom model ID")
+    expect(within(row).getByRole("textbox", { name: "Custom SystemOne model" })).toHaveValue(
+      "anthropic/claude-haiku-4.5"
+    )
+    expect(within(row).getByText("Overridden · default typesafe/jev-1.14")).toBeInTheDocument()
+
+    await user.click(within(row).getByRole("button", { name: "Reset SystemOne model" }))
+    expect(within(row).getByText("System default after saving")).toBeInTheDocument()
+    expect(within(row).getByRole("combobox", { name: "SystemOne model" })).toHaveTextContent(
+      "TypeSafe Jev 1.14 (default)"
+    )
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    await screen.findByText("Settings saved")
+    expect(stub.requests.find((req) => req.method === "PUT")?.body).toEqual({
+      expected_revision: 4,
+      execution: { serper_intent_model: null },
+    })
   })
 })

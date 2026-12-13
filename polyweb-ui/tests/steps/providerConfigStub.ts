@@ -140,6 +140,22 @@ const FIELD_CATALOG: Record<string, FieldSpec> = {
   "execution.cache_rerank_threshold": { section: "execution", attribute: "cache_rerank_threshold" },
   "execution.cache_ttl_dynamic_seconds": { section: "execution", attribute: "cache_ttl_dynamic_seconds" },
   "execution.cache_ttl_evergreen_seconds": { section: "execution", attribute: "cache_ttl_evergreen_seconds" },
+  "execution.serper_intent_routing_enabled": {
+    section: "execution",
+    attribute: "serper_intent_routing_enabled",
+  },
+  "execution.serper_intent_model": {
+    section: "execution",
+    attribute: "serper_intent_model",
+  },
+  "execution.serper_intent_min_confidence": {
+    section: "execution",
+    attribute: "serper_intent_min_confidence",
+  },
+  "execution.serper_intent_timeout_ms": {
+    section: "execution",
+    attribute: "serper_intent_timeout_ms",
+  },
   "trace.detail": { section: "trace", attribute: "detail", order: ["metadata", "full"] },
   "trace.retention_days": {
     section: "trace",
@@ -325,6 +341,10 @@ export function resetProviderConfigStub(): void {
       fetch_cache_ttl_seconds: 3600, cache_scope: "account", cache_semantic_enabled: false,
       cache_similarity_threshold: 0.85, cache_fast_accept_threshold: 0.95, cache_rerank_verify: true,
       cache_rerank_threshold: 0.8, cache_ttl_dynamic_seconds: 300, cache_ttl_evergreen_seconds: 86400,
+      serper_intent_routing_enabled: false,
+      serper_intent_model: "typesafe/jev-1.14",
+      serper_intent_min_confidence: 0.7,
+      serper_intent_timeout_ms: 800,
     },
     trace: { detail: "full" },
     safety_limits: { max_timeout_seconds: 300, max_fanout_concurrency: 20, max_trace_retention_days: 90 },

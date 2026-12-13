@@ -1,3 +1,4 @@
+import { cn } from "cn"
 import { FIELD_SPECS, disabledOptionReason, fieldLabel, formatSettingsValue } from "@/domains/settings"
 import type { SettingsField, SettingsValue } from "@/domains/settings"
 import { controlValue, isInheritPending } from "../model/settingsDraft"
@@ -69,6 +70,12 @@ function readOnlyText(field: SettingsField): string {
   return formatSettingsValue(field.id, field.effectiveValue)
 }
 
+function readOnlyValueClass(fieldId: string): string {
+  const control = FIELD_SPECS[fieldId]?.control
+  const mono = control?.kind === "string" && control.mono === true
+  return cn("flex h-8 items-center text-[var(--text)] tnum", mono && "font-mono text-[12px]")
+}
+
 function isLimitedTraceDetail(field: SettingsField): boolean {
   return field.id === "trace.detail" && disabledOptionReason(field, "full") !== null
 }
@@ -120,7 +127,7 @@ export function SettingsFieldRow(props: SettingsFieldRowProps) {
             onValidity={(valid) => onValidity(field.id, valid)}
           />
         ) : (
-          <p className="flex h-8 items-center text-[var(--text)] tnum">{readOnlyText(field)}</p>
+          <p className={readOnlyValueClass(field.id)}>{readOnlyText(field)}</p>
         )}
       </div>
     </div>

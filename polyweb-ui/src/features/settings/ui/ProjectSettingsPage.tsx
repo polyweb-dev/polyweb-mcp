@@ -50,7 +50,7 @@ function settingsBody(controller: ProjectSettingsController, canWrite: boolean, 
         <div className="space-y-8 pb-20">
           {VISIBLE_SECTIONS.map((section) => (
             <SettingsSection
-              key={section}
+              key={section.id}
               section={section}
               fields={settings.data.fields}
               editable={canWrite}
@@ -98,7 +98,7 @@ export function ProjectSettingsPage({ accountId }: { accountId: string }) {
     <section className="flex flex-1 flex-col space-y-6">
       <PageHeader
         title="General"
-        description={<>Trace capture and caching policy for this project{!canWrite && <span className="block">{READ_ONLY_NOTE}</span>}</>}
+        description={<>Trace capture, search routing, and caching policy for this project{!canWrite && <span className="block">{READ_ONLY_NOTE}</span>}</>}
         {...(canCopy
           ? {
               actions: (
