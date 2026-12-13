@@ -75,10 +75,10 @@ class _Store:
     record_events_batch = lookup_semantic = aclose = staticmethod(lambda *_a, **_k: _ret(None))
     schedule_index = staticmethod(lambda *_a, **_k: None)
 
-    def __init__(self, entries: Sequence[cm.CacheEntrySummary] = ()) -> None:
+    def __init__(self, entries: Sequence[cm.CacheEntrySummary] = (), cap=200, skip=()) -> None:
         self.rows = {self._k(e.scope, e.kind, e.entry_id): e for e in entries}
-        self.ev, self.cap, self.sem_fail, self.skip = list[str](), 200, False, set[str]()
-        self.m, self.c, self.i, self.s = [], [], [], []
+        self.ev, self.cap, self.sem_fail, self.skip = list[str](), int(cap), False, set[str](skip)
+        self.m, self.c, self.i, self.s, self.qf = [], [], [], [], []
 
     def _k(self, sc: object, kd: object, key: str) -> tuple[str, str, str]:
         return (str(sc or ""), "exact" if kd in ("exact", "search") else "document", key)
@@ -107,7 +107,7 @@ class _Store:
         return len(ex), sum(self.rows.pop(k) is not None for k in rm if k[1] != "exact"), ex
 
     async def list_entries(self, **kw: object) -> tuple[list[cm.CacheEntrySummary], int]:
-        self.ev.append("list")
+        self.ev.append("list") or self.qf.append(kw.get("query_filter"))
         sc, kd = kw.get("scope"), str(kw.get("kind", "all"))
         po, ie = bool(kw.get("pinned_only")), bool(kw.get("include_expired"))
         ts = cast(datetime | None, kw.get("now")) or _NOW
@@ -164,8 +164,7 @@ def _stub_auth(mp: MonkeyPatch) -> list[UUID]:
         return pc(account_id=_AA, project_id=pid, principal=hp, effective_permissions=ps)
 
     async def _pol(_s, _c, *, account_id: UUID):
-        accts.append(account_id)
-        return _POL
+        return accts.append(account_id) or _POL
 
     mp.setattr(ctl, "require_project_permission", _req)
     mp.setattr(cpr, "project_cache_policy_in_session", _pol)
@@ -186,13 +185,11 @@ async def test_openapi_mount_and_rbac_boundaries(monkeypatch: MonkeyPatch) -> No
             r = await cli.request(m, u, json=b)
             assert r.status_code == 401 and r.headers["www-authenticate"] == "Bearer"
     _stub_auth(monkeypatch)
-    svc = _svc(_Store([_row("e-1")]))
-    m403 = (*_ROUTES[:3], *_ROUTES[5:])
-    mem_checks = [(*r, 200) for r in _ROUTES[3:5]] + [(*r, 403) for r in m403]
+    svc, m403 = _svc(_Store([_row("e-1")])), (*_ROUTES[:3], *_ROUTES[5:])
     for actor, checks in (
         (_OUT, [(m, u, b, 404) for m, u, b in _ROUTES[1:]]),
         (_PA, [("GET", f"{_PX}/metrics", None, 404), ("DELETE", _AC, None, 403)]),
-        (_MEM, mem_checks),
+        (_MEM, [(*r, 200) for r in _ROUTES[3:5]] + [(*r, 403) for r in m403]),
     ):
         async with _cli(_app(actor=actor, repo=_Repo(), svc=svc)) as cli:
             for m, u, b, code in checks:
@@ -203,8 +200,7 @@ async def test_openapi_mount_and_rbac_boundaries(monkeypatch: MonkeyPatch) -> No
 async def test_metrics_cleanup_entries_and_cross_tenant_isolation(monkeypatch: MonkeyPatch) -> None:
     accts, dyn, evg = _stub_auth(monkeypatch), _VT.DYNAMIC, _VT.EVERGREEN
     r = [_row("e1", cat=dyn), _row("e2", cat=evg, pin=True), _row("e3", cat=dyn)]
-    st, repo = _Store([*r, _row("eb", _SC_B, cat=dyn), _row("ea", _SC_AC, cat=dyn)]), _Repo()
-    st.cap = 1
+    st, repo = _Store([*r, _row("eb", _SC_B, cat=dyn), _row("ea", _SC_AC, cat=dyn)], 1), _Repo()
     async with _cli(_app(actor=_PA, repo=repo, svc=_svc(st))) as cli:
         rm = await cli.get(f"{_PB}/metrics")
         assert st.ev == ["flush", "snapshot"] and st.m[-1]["scope"] == _SC_A
@@ -216,27 +212,26 @@ async def test_metrics_cleanup_entries_and_cross_tenant_isolation(monkeypatch: M
         assert st.ev[-2:] == ["flush", "cleanup"] and st.c[-1]["scope"] == _SC_A
         assert rc.status_code == 200 and rc.json()["expired_removed"] == 3
         re1 = await cli.get(f"{_PB}/entries", params={"kind": "search", "pinned_only": "true"})
-        assert st.ev[-2:] == ["flush", "list"]
+        assert st.ev[-2:] == ["flush", "list"] and st.qf[-1] is None
         assert [i["entry_id"] for i in re1.json()["items"]] == ["e2"]
-        p2 = {"category": "dynamic", "limit": 1, "offset": 1}
+        p2 = {"category": "dynamic", "limit": 1, "offset": 1, "query_filter": "py"}
         re2 = (await cli.get(f"{_PB}/entries", params=p2)).json()
-        assert re2["total"] == 2 and [i["entry_id"] for i in re2["items"]] == ["e3"]
+        assert (re2["total"], [i["entry_id"] for i in re2["items"]], st.qf[-1]) == (2, ["e3"], "py")
         st.rows.clear()
-        re3 = (await cli.get(f"{_PB}/entries", params={"category": "dynamic"})).json()
-        assert re3 == {"items": [], "total": 0}
+        p3 = {"category": "dynamic", "offset": (1 << 63) - 1}
+        assert (await cli.get(f"{_PB}/entries", params=p3)).json() == {"items": [], "total": 0}
     assert accts == [_AA] * 3 and repo.sql == ["BEGIN"] * 3
 
 
 @mark.asyncio
 async def test_purge_pin_delete_errors_and_state_fallbacks(monkeypatch: MonkeyPatch) -> None:
     _stub_auth(monkeypatch)
-    d, e, u1, u2 = _VT.DYNAMIC, _VT.EVERGREEN, "https://docs.python.org/3/", "https://ex.test/x"
+    d, e, u1, u2 = _VT.DYNAMIC, _VT.EVERGREEN, "https://docs.python.org/3/Lib", "https://ex.test/x"
     r1 = [_row("ac1", _SC_AC), _row("acp", _SC_AC, pin=True), _row("bk", _SC_B, cat=d)]
     r2 = [_row("pe", cat=d, exp=True, nb=100), _row("pl", cat=d, nb=200)]
     r3 = [_row("pp", cat=d, pin=True, nb=50), _row("pv", cat=e, nb=75), _row("pr", cat=e)]
     r4 = [_row("d1", kd="fetch", lbl=u1, nb=300), _row("d2", kd="fetch", lbl=u2, nb=90)]
-    st = _Store([*r1, *r2, *r3, *r4])
-    st.skip, svc = {"pr"}, _svc(st)
+    svc = _svc(st := _Store([*r1, *r2, *r3, *r4], skip=("pr",)))
     async with _cli(_app(actor=_SYS, repo=_Repo(), svc=svc)) as scli:
         for fail, prm in ((True, None), (False, {"include_pinned": "true"})):
             st.sem_fail = fail
@@ -246,7 +241,8 @@ async def test_purge_pin_delete_errors_and_state_fallbacks(monkeypatch: MonkeyPa
     async with _cli(app) as cli:
         for prm, exp in (
             ({"tier": "search", "url_prefix": "https://a.test/"}, (0, 0)),
-            ({"url_prefix": "https://docs.python.org/"}, (1, 300)),
+            ({"url_prefix": "HTTPS://DOCS.PYTHON.ORG/3/lib"}, (0, 0)),
+            ({"url_prefix": "HTTPS://DOCS.PYTHON.ORG/3/Lib"}, (1, 300)),
             ({"expired_only": "true"}, (1, 100)),
             ({"category": "dynamic", "tier": "semantic"}, (1, 200)),
             ({"category": "dynamic", "include_pinned": "true"}, (1, 50)),
@@ -274,11 +270,16 @@ async def test_purge_pin_delete_errors_and_state_fallbacks(monkeypatch: MonkeyPa
         for eid, prm in (("ex1", None), ("f1", None), ("f2", {"kind": "fetch"})):
             assert (await cli.delete(f"{ep}/{eid}", params=prm)).json()["deleted"] is True
         assert st2.s == [(("ex1",), _POL)]
-        u_bad = f"{_PB}?url_prefix=ftp://10.0.0.9/a?token=sk-sec"
+        n_ev, bad_u = len(st2.ev), f"{_PB}?url_prefix=ftp://10.0.0.9/a?token=sk-sec"
         b4 = (("PATCH", f"{ep}/%20%20", {"pinned": True}), ("DELETE", f"{ep}/%20%20", None))
-        for m, url, body in (*b4, ("DELETE", u_bad, None)):
-            r422 = await cli.request(m, url, json=body)
+        bq = ({"offset": 1 << 63}, {"query_filter": "sk-sec\x00x"}, {"query_filter": "%" * 2048})
+        for m, url, body, prm in (
+            *((*x, None) for x in (*b4, ("DELETE", bad_u, None))),
+            *(("GET", ep, None, q) for q in (*bq, {"query_filter": "sk-sec" + "a" * 4089})),
+        ):
+            r422 = await cli.request(m, url, params=prm, json=body)
             assert r422.status_code == 422 and "sk-sec" not in r422.text
+        assert len(st2.ev) == n_ev
         raw = b'{"pinned":"true","qdrant_api_key":"sk-9"}'
         rb = await cli.patch(f"{ep}/f1", content=raw, headers={"content-type": "application/json"})
         assert rb.status_code == 422 and "sk-9" not in rb.text

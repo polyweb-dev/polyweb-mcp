@@ -343,6 +343,7 @@ def test_a_valid_key_is_rejected_by_every_non_execution_route(world: _World) -> 
         # A4 routes: bindings, pools/links and allocations.
         "binding_id": str(uuid4()),
         "pool_id": str(uuid4()),
+        "entry_id": "entry-1",
     }
     checked = 0
     checked_paths: set[str] = set()

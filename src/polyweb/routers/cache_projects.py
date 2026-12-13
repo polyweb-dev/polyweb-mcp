@@ -14,6 +14,7 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from typing import Annotated, Final, Protocol, runtime_checkable
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, status
@@ -29,6 +30,7 @@ from polyweb.models.projects import (
 )
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.cache import protocols as cp
+from polyweb.persistence.cache.sqlite_maintenance import MAX_LIKE_PATTERN_BYTES
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.persistence.transactions import begin_read_snapshot
 from polyweb.routers import cache as cr
@@ -54,9 +56,10 @@ _FETCH_PURGE_TIERS: Final[frozenset[ca.CachePurgeTier]] = frozenset(
 )
 _EXACT_ENTRY_KINDS: Final[frozenset[str]] = frozenset({"exact", "search"})
 _DEFAULT_ENTRY_KINDS: Final[tuple[cp.EntryKind, ...]] = ("exact", "document")
+_MAX_OFFSET: Final[int] = (1 << 63) - 1
 
 EntriesLimit = Annotated[int, Query(ge=1, le=200)]
-EntriesOffset = Annotated[int, Query(ge=0)]
+EntriesOffset = Annotated[int, Query(ge=0, le=_MAX_OFFSET)]
 
 
 @runtime_checkable
@@ -120,6 +123,21 @@ def _require_entry_id(entry_id: str) -> str:
     if not entry_id.strip():
         raise ce.ResourceInvalid("invalid_entry_id", "entry_id must be a non-empty string")
     return entry_id
+
+
+def _validate_query_filter(query_filter: str | None) -> str | None:
+    if query_filter is None:
+        return None
+    if "\x00" in query_filter:
+        raise ce.ResourceInvalid("invalid_query_filter", "query_filter must not contain NUL bytes")
+    cleaned = query_filter.strip().lower()
+    escaped = cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    if len(f"%{escaped}%".encode()) > MAX_LIKE_PATTERN_BYTES:
+        raise ce.ResourceInvalid(
+            "invalid_query_filter",
+            f"query_filter exceeds {MAX_LIKE_PATTERN_BYTES}-byte LIKE pattern limit",
+        )
+    return query_filter
 
 
 def _schedule_semantic_invalidation(
@@ -205,7 +223,13 @@ def _filtered_purge_kind(filters: ca.CacheInvalidateRequest) -> cp.EntryFilterKi
 
 
 def _matches_url_prefix(entry: cm.CacheEntrySummary, prefix: str | None) -> bool:
-    return prefix is None or entry.label.startswith(prefix)
+    if prefix is None:
+        return True
+    parts = urlsplit(prefix)
+    normalized = urlunsplit(
+        (parts.scheme.lower(), parts.netloc.lower(), parts.path, parts.query, "")
+    )
+    return entry.label.startswith(normalized)
 
 
 def _entry_matches_purge(
@@ -359,6 +383,7 @@ async def list_project_cache_entries_route(
     cache, store, scope = await _project_maintenance_context(
         request, principal, project_id, PermissionAction.SETTINGS_READ
     )
+    clean_filter = _validate_query_filter(query_filter)
     await cr.flush_cache_telemetry(cache)
     now = datetime.now(UTC)
 
@@ -368,7 +393,7 @@ async def list_project_cache_entries_route(
         return store.list_entries(
             scope=scope,
             kind=kind or "all",
-            query_filter=query_filter,
+            query_filter=clean_filter,
             pinned_only=pinned_only,
             include_expired=include_expired,
             limit=page_limit,
