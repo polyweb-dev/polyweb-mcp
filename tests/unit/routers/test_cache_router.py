@@ -45,7 +45,11 @@ _DEN = authorization.AuthorizationDenied(
 )
 _BK, _EK = cm.CacheBackendKind, cm.EmbeddingBackendKind
 _CDEF = sm.SystemCacheDefaults(backend=_BK.QDRANT, embedding_backend=_EK.TEI)
-_DOC = sm.SystemSettingsDocument(revision=3, cache=_CDEF)
+_DOC = sm.SystemSettingsDocument(
+    revision=3,
+    cache=_CDEF,
+    execution=sm.SystemExecutionDefaults(cache_scope=cm.CacheScope.PROJECT),
+)
 _SSTAT = ca.CacheSecretSlotsStatus(qdrant_configured=True)
 _CFG_R = ca.CacheSystemConfigResponse(revision=3, config=_CDEF, secrets=_SSTAT)
 _PRB_R = ca.CacheConnectionTestResponse(
@@ -245,7 +249,8 @@ async def test_metrics_cleanup_redaction_and_domain_errors(monkeypatch: MonkeyPa
         b = (await cli.get(_MET)).json()
         assert st.ev == ["flush", "snapshot"] and b["embedding_fingerprint"] is not None
         assert b["max_entries"] == 50_000 and b["active_backend"] == "qdrant"
-        assert b["active_retrieval_mode"] == "hybrid" and st.m_calls[-1]["bucket_seconds"] == 3_600
+        assert b["active_retrieval_mode"] == "hybrid" and b["active_scope"] == "project"
+        assert st.m_calls[-1]["scope"] is None and st.m_calls[-1]["bucket_seconds"] == 3_600
         assert (await cli.get(_MET, params={"window_hours": 168})).status_code == 200
         assert st.m_calls[-1]["bucket_seconds"] == 86_400
         st.ev.clear()

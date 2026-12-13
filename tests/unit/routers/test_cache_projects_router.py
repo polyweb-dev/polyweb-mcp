@@ -36,7 +36,7 @@ _SYS = _UP(id=uuid4(), email="s@x", session_id=uuid4(), is_active=True, is_verif
 _PA, _MEM, _OUT = (_SYS.model_copy(update={"id": uuid4(), "email": e}) for e in ("p", "m", "o"))
 _DEC = _AD(allowed=False, required_permission=_PW, scope_type=pm.ScopeType.PROJECT)
 _DEN, _BK = authorization.AuthorizationDenied(_DEC), cm.CacheBackendKind.QDRANT
-_POL = cm.EffectiveCachePolicy(backend=_BK, max_entries=12_345)
+_POL = cm.EffectiveCachePolicy(backend=_BK, cache_scope=cm.CacheScope.PROJECT, max_entries=12_345)
 _DOC = sm.SystemSettingsDocument(revision=2, cache=sm.SystemCacheDefaults(backend=_BK))
 _CLN = cm.CacheCleanupResult(expired_removed=3, evicted_removed=1, freed_bytes=256, ran_at=_NOW)
 _PS = (("DELETE", ""), ("POST", "/cleanup"), ("GET", "/metrics"), ("GET", "/entries"))
@@ -205,6 +205,7 @@ async def test_metrics_cleanup_entries_and_cross_tenant_isolation(monkeypatch: M
         rm = await cli.get(f"{_PB}/metrics")
         assert st.ev == ["flush", "snapshot"] and st.m[-1]["scope"] == _SC_A
         assert st.m[-1]["bucket_seconds"] == 3_600 and rm.json()["max_entries"] == 12_345
+        assert rm.json()["active_scope"] == "project"
         assert (await cli.get(f"{_PB}/metrics", params={"window_hours": 168})).status_code == 200
         assert st.m[-1]["bucket_seconds"] == 86_400
         assert (await cli.get(f"{_PB}/metrics", params={"window_hours": 0})).status_code == 422

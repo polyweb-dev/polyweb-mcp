@@ -227,9 +227,9 @@ async def test_tenant_scope_isolation_project_account_global_and_unknown(tmp_pat
             "project:a:b:c",
         )
         cases = [
-            (t_a1.scope, (1, 0, 2), ["a1", "acct-a"]),
+            (t_a1.scope, (1, 0, 1), ["a1"]),
             (t_a2.scope, (1, 0, 1), ["a2"]),
-            (acct_a, (2, 0, 3), ["a1", "a2", "acct-a"]),
+            (acct_a, (2, 0, 1), ["acct-a"]),
             (f"  {t_b.scope}  ", (0, 1, 1), ["b"]),
             (None, (2, 1, 6), ["a1", "a2", "acct-a", "b", "bad-sc", "ws-sc"]),
             *((s, (0, 0, 0), []) for s in (*bad, "account:a:b")),
@@ -237,6 +237,7 @@ async def test_tenant_scope_isolation_project_account_global_and_unknown(tmp_pat
         for scope, expected, exp_hot in cases:
             snap = await store.get_metrics_snapshot(scope=scope, now=BASE_NOW)
             assert (snap.total_hits, snap.total_misses, snap.storage_entries) == expected
+            assert sum(c.entries for c in snap.categories) == snap.storage_entries
             assert sorted(h.label for h in snap.hot_queries) == exp_hot
 
 

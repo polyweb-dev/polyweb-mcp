@@ -353,6 +353,11 @@ def test_storage_policy_metrics_and_classification_models() -> None:
         age_seconds=10,
     )
     assert summary.pinned is True
+    assert summary.cached_limit is None and summary.max_chars is None
+    with pytest.raises(ValidationError):
+        CacheEntrySummary(**{**summary.model_dump(), "cached_limit": 0})
+    with pytest.raises(ValidationError):
+        CacheEntrySummary(**{**summary.model_dump(), "max_chars": 0})
 
     cat_stat = CacheCategoryStats(category=CacheVolatilityTier.DYNAMIC, entries=3, hit_rate=0.5)
     bucket = CacheTimeBucket(bucket_start=now, exact_hits=4, misses=1, hit_rate=0.8)
@@ -376,6 +381,7 @@ def test_storage_policy_metrics_and_classification_models() -> None:
     )
     assert snapshot.active_backend is CacheBackendKind.SQLITE
     assert snapshot.active_retrieval_mode is CacheRetrievalMode.EXACT_ONLY
+    assert snapshot.active_scope is CacheScope.ACCOUNT
 
     clf = ClassificationResult(
         category=CacheVolatilityTier.REALTIME,
