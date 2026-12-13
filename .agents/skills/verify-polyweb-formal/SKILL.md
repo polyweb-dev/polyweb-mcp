@@ -1,11 +1,11 @@
 ---
 name: verify-polyweb-formal
-description: "Run and maintain Polyweb's TLA+ formal verification suite covering execution authority, pool/native budget reservation & failover, singleflight request coalescing, Parallel OAuth device flow & refresh CAS, circuit breaker & rate-limit cooldown, and release updater state machines. Use whenever editing execution.py, execution_capacity.py, execution_authority.py, pool_budget.py, limit_repository.py, limit_strict.py, singleflight.py, parallel_oauth.py, oauth_flow_guard.py, credential_oauth.py, oauth_grants.py, resilience.py, rate_limits.py, or system_updates.py."
+description: "Run/maintain Polyweb's TLA+ formal suite (execution authority/budget/failover, cache singleflight/telemetry/vault CAS/L1-L2, Parallel OAuth, breaker/rate-limit, updater). Use when editing execution.py, execution_cache.py, execution_capacity.py, execution_authority.py, pool_budget.py, limit_repository.py, limit_strict.py, cache_service.py, cache_telemetry.py, cache_semantic.py, cache_admin.py, singleflight.py, parallel_oauth.py, oauth_flow_guard.py, credential_oauth.py, oauth_grants.py, resilience.py, rate_limits.py, or system_updates.py."
 ---
 
 # Verify Polyweb Formal Models (TLA+ / TLC)
 
-This project-local skill formally model-checks Polyweb's six highest-risk concurrent and stateful control paths (plus 9 paired mutants) using TLA+ and TLC (`tla2tools.jar` `v1.7.4`, SHA256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`).
+This project-local skill formally model-checks Polyweb's eight highest-risk concurrent and stateful control paths (plus 12 paired mutants) using TLA+ and TLC (`tla2tools.jar` `v1.7.4`, SHA256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`).
 
 Read every TLC result (passing state graphs and failing shortest counterexample traces) alongside the plain-English Mermaid diagrams in `formal/tla/*.statechart.md` so operators and reviewers can act on findings without learning TLA+. (Upstream `pstack/skills/statechart` is not vendored in this repo to avoid ~10.6k lines of vendored TypeScript/Lean scripts; install it from `github.com/cursor/plugins` if you want automated `.tla` → Mermaid generation.) To bring these models back into sync after merges or edits that skipped this skill, run `/maintain-formal-verification-skill`.
 
@@ -25,8 +25,9 @@ Check whether your change modifies any of the covered files or functions below (
 
 ### 1. `ExecutionBudgetFailover` (`formal/tla/ExecutionBudgetFailover.tla`)
 - **Statechart:** `formal/tla/ExecutionBudgetFailover.statechart.md`
-- **Mutant:** `formal/tla/ExecutionBudgetFailoverMutant.tla` (splits atomic `reserve_with_window` SQL upsert into non-atomic check-then-act TOCTOU)
+- **Mutants:** `formal/tla/ExecutionBudgetFailoverMutant.tla` (`PoolBudgetAtomicCap`), `formal/tla/ExecutionBudgetFailoverCancelMutant.tla` (`NoLeakedCapacityOnCancel`), and `formal/tla/ExecutionBudgetFailoverCacheMutant.tla` (`CacheHitZeroCapacityCost`)
 - **Covered files & functions:**
+  - `src/polyweb/services/execution_cache.py`: `_prepare_cache_dispatch`, `run_cached_search`, `run_cached_fetch` (pre-admission usability & zero-cost cache hit gate)
   - `src/polyweb/services/execution.py`: `_single` (L1528–1592), `_AttemptSeam._dispatch_current` (L2322–2368), `_reserve_current` (L2376–2392), `_reserve_budget` (L2394–2444), `_record_dispatch` (L2483–2498), `release` (L2500–2508), `_failover_leg` (L2583–2593)
   - `src/polyweb/services/execution_capacity.py`: `_BudgetReservation._settle_pool_price` (L254–264)
   - `src/polyweb/services/execution_authority.py`: `DispatchGrant.finish` (L95–108), `_PoolQueue._next_grant` (L820–882), `_PoolQueue.complete` (L1049–1055), `ExecutionAuthority.ensure_borrowed` (L1237–1287), `ExecutionAuthority.record_dispatch` (L1399–1444)
@@ -78,6 +79,25 @@ Check whether your change modifies any of the covered files or functions below (
   - `src/polyweb/persistence/cache/sqlite_store.py`: `SQLiteCacheStore` (`record_events_batch`, `touch_exact_batch`, `touch_document_batch`)
 - **Bounds & assumptions:** `MAX_EVENTS = 3`, single event-loop thread, atomic buffer swap before `await`, per-sink error isolation. Excludes bounded-buffer overflow drops (`TelemetryDropStats`, verified by unit tests) and SQLite WAL lock contention internals.
 
+### 7. `CacheAdminVaultCAS` (`formal/tla/CacheAdminVaultCAS.tla`)
+- **Statechart:** `formal/tla/CacheAdminVaultCAS.statechart.md`
+- **Mutant:** `formal/tla/CacheAdminVaultCASMutant.tla` (`NoVaultDesyncOnCASConflict` / `NoUnauthorizedVaultMutation` / `NoCrossEndpointSecretMismatch` — writes vault slot before auth/CAS and skips tombstoning on origin change)
+- **Covered files & functions:**
+  - `src/polyweb/services/cache_admin.py`: `update_system_cache_config`, `vault_slot_name`, `resolve_probe_secret`
+  - `src/polyweb/services/cache_admin_probes.py`: `test_connection`, `classify_query`
+  - `src/polyweb/services/settings.py`: `SettingsService.update_system_settings` (atomic `BEGIN IMMEDIATE` `before_commit` hook)
+  - `src/polyweb/services/cache_semantic.py`: `SemanticCacheEngine._secret` (immutable revision-scoped slot reader)
+- **Bounds & assumptions:** 2 actors (`admin`, `readonly`), 2 endpoints (`A`, `B`), `MAX_REV = 4`, split two-step runtime reader and same-origin connection probes.
+
+### 8. `CacheMultiStoreLifecycle` (`formal/tla/CacheMultiStoreLifecycle.tla`)
+- **Statechart:** `formal/tla/CacheMultiStoreLifecycle.statechart.md`
+- **Mutant:** `formal/tla/CacheMultiStoreLifecycleMutant.tla` (`NoStaleDeleteOfNewerVersion` — drops `expected_entry_version` CAS guard in async Jev delete)
+- **Covered files & functions:**
+  - `src/polyweb/services/cache_semantic.py`: `_reclassify_entry`, `_index_entry`, `_upsert_guarded`, `_key_guard`, `schedule_index`, `schedule_invalidate`, `aclose`
+  - `src/polyweb/persistence/cache/sqlite_store.py`: `put_exact`, `delete_exact_by_key`, `update_exact_classification`, `set_entry_pinned`
+  - `src/polyweb/persistence/cache/sqlite_vec_store.py` & `qdrant_store.py`: `upsert_pointer`, `delete_if_version`, `delete_by_keys`
+- **Bounds & assumptions:** 2 concurrent background workers (`w1`, `w2`), `MAX_VER = 3`, monotonic `entry_version` CAS (`TLA-06`) and per-key upsert serialization.
+
 ## How to Run
 
 ### Locally via Docker (when Java is not installed on the host)
@@ -94,7 +114,7 @@ bash formal/tla/run-tlc.sh
 Trigger the manual workflow `.woodpecker/formal-tla.yaml` (`workflow: "formal-tla"`). Reports and counterexample logs are written to `test_reports/formal-tla/` (including `summary.json`, `sany-*.log`, `tlc-*.log`, and `tlc-*-violation-*.log`) and uploaded to Gitea as package `polyweb-formal-tla`.
 
 ### Exit Codes of `formal/tla/run-tlc.sh`
-- `0`: All SANY checks passed, all 9 mutants were killed, zero unexpected invariant violations occurred, and every tracked open finding under `formal/tla/known-findings/<Model>.<Invariant>.txt` still matches reality (no stale xfail markers).
+- `0`: All SANY checks passed, all 12 mutants were killed, zero unexpected invariant violations occurred, and every tracked open finding under `formal/tla/known-findings/<Model>.<Invariant>.txt` still matches reality (no stale xfail markers).
 - `1`: SANY passed and all mutants were killed, **and** either an untracked invariant was violated (regression) or a tracked marker in `formal/tla/known-findings/` now passes (strict xpass — delete that marker file in the PR that fixes the bug so it can never regress).
 - `2`: SANY syntax/semantic failure, TLC runtime/deadlock error, or a mutant survived (the check lost its ability to fail).
 

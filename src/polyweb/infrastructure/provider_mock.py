@@ -54,6 +54,7 @@ PROVIDER_API_HOSTS: Final[frozenset[str]] = frozenset(
         "api.fetch.tinyfish.ai",
         "google.serper.dev",
         "scrape.serper.dev",
+        "openrouter.ai",
     }
 )
 

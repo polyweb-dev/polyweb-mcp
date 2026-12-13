@@ -92,7 +92,7 @@ compose() {
 MOCK_DB=/data/polyweb.mock-dev.db
 SEED_COMMAND="test -e $MOCK_DB && echo 'Polyweb mock dev DB exists; seed skipped.' || \
 uv run --no-sync python scripts/seed_dev.py --database $MOCK_DB \
---keys-from-mock http://provider-mock:8212"
+--keys-from-mock http://provider-mock:8212 --seed-cache"
 
 seed_polyweb() {
     # Seed before api starts: the API creates the database file on startup.

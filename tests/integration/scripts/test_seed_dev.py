@@ -17,6 +17,7 @@ from scripts.seed_dev import (
     read_mock_keys,
     read_provider_keys,
     reserve_database,
+    seed_cache_warmup,
     seed_database,
 )
 from sqlalchemy import select, text
@@ -356,3 +357,47 @@ def test_cli_mock_mode_never_reads_env_file_keys(
     assert "Imported providers: tavily" in output
     assert "POLYWEB_PROVIDER_MOCK_URL=http://127.0.0.1:8212" in output
     assert "fake-real-looking-exa" not in output and "tvly-dev-mock" not in output
+
+
+async def test_cache_seed_and_idempotent_warmup_populate_hits_misses_bypasses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mock seed initializes cache DB/settings and warmup populates realistic traces once."""
+
+    from polyweb.configuration.database import resolve_cache_database_path
+    from tests.fixtures.execution import install_adapter_map
+    from tests.fixtures.latency import OfflineAdapter
+
+    settings = Settings(
+        _env_file=None,
+        environment="development",
+        encryption_key_file=tmp_path / ".secret_key",
+        auth_jwt_secret=SecretStr("fake-test-jwt-secret-at-least-32-characters"),
+    )
+    database = tmp_path / MOCK_DEV_DATABASE
+    keys = {ProviderName.TAVILY: SecretStr("tvly-dev-mock")}
+    await seed_database(database, settings, keys, SecretStr(DEV_PASSWORD), mock=True)
+    cache_db = resolve_cache_database_path(database)
+    assert cache_db.is_file()
+
+    monkeypatch.setattr(
+        httpx.AsyncHTTPTransport,
+        "handle_async_request",
+        httpx.AsyncHTTPTransport.handle_async_request,
+    )
+    monkeypatch.setattr(
+        httpx.HTTPTransport,
+        "handle_request",
+        httpx.HTTPTransport.handle_request,
+    )
+    install_adapter_map(
+        monkeypatch, [OfflineAdapter("tavily")], secrets={"tavily": "tvly-dev-mock"}
+    )
+    first = await seed_cache_warmup(
+        database, settings, SecretStr(DEV_PASSWORD), mock_origin="http://127.0.0.1:8212"
+    )
+    assert first == {"skipped": 0, "hits": 2, "misses": 3, "bypasses": 1}
+    second = await seed_cache_warmup(
+        database, settings, SecretStr(DEV_PASSWORD), mock_origin="http://127.0.0.1:8212"
+    )
+    assert second == {"skipped": 1, "hits": 0, "misses": 0, "bypasses": 0}

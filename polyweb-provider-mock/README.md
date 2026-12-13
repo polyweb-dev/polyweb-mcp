@@ -89,7 +89,8 @@ scrubbed fixtures in `tests/contract/recordings/`.
    host (`api.exa.ai`, `admin-api.exa.ai`, `api.tavily.com`,
    `api.firecrawl.dev`, `api.parallel.ai`, `platform.parallel.ai`,
    `api.you.com`, `ydc-index.io`, `api.ydc-index.io`, `api.search.brave.com`,
-   `api.keenable.ai`, `api.search.tinyfish.ai`, `api.fetch.tinyfish.ai`) goes
+   `api.keenable.ai`, `api.search.tinyfish.ai`, `api.fetch.tinyfish.ai`,
+   `google.serper.dev`, `scrape.serper.dev`, `openrouter.ai`) goes
    to the mock origin with the same method, path, query, body, and headers,
    including the original `Host`. This one branch covers the shared client,
    borrowed transports, and the SDK-owned clients of Exa and Firecrawl. A blank
