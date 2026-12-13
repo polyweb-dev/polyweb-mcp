@@ -155,8 +155,8 @@ describe("ProjectCacheTab", () => {
     const dupes = [
       entryFixture({ entry_id: "aaaa1111bbbb2222", pinned: true, hit_count: 7, cached_limit: 5 }),
       entryFixture({ entry_id: "cccc3333dddd4444", pinned: false, hit_count: 2, cached_limit: 10, payload_bytes: 4096, age_seconds: 600, expires_at: "2026-12-13T10:05:00Z" }),
-      entryFixture({ entry_id: "iiii9999jjjj0000", label: "shared limit query", cached_limit: 10, payload_bytes: 2048 }),
-      entryFixture({ entry_id: "kkkk1111llll2222", label: "shared limit query", cached_limit: 10, payload_bytes: 6144 }),
+      entryFixture({ entry_id: "iiii9999jjjj0000", label: "shared limit query", cached_limit: 10, payload_bytes: 2048, expires_at: "2026-12-13T14:00:00Z" }),
+      entryFixture({ entry_id: "kkkk1111llll2222", label: "shared limit query", cached_limit: 10, payload_bytes: 6144, expires_at: "2026-12-13T14:00:00Z" }),
       entryFixture({ entry_id: "eeee5555ffff6666", kind: "fetch", provider: "exa", category: "evergreen", label: `${prefix}alpha`, max_chars: 4000, expires_at: "2026-12-13T12:00:00Z" }),
       entryFixture({ entry_id: "gggg7777hhhh8888", kind: "fetch", provider: "exa", category: "evergreen", label: `${prefix}beta`, max_chars: 8000, expires_at: "2026-12-13T13:00:00Z" }),
     ]
