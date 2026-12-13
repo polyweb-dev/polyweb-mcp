@@ -1,11 +1,13 @@
 import type { KeyPool, VaultKey, VaultOAuthStatus, VaultProject } from "@/domains/vault"
 
-export type KeyAction = "create" | "rotate" | "settings" | "delete" | "connect" | "disconnect"
+export type KeyAction = "create" | "rotate" | "settings" | "delete" | "connect" | "disconnect" | "balance"
 export type PoolAction = "edit" | "copy" | "assign" | "unassign" | "delete"
 export interface VaultRow {
   key: VaultKey
   pools: KeyPool[]
   oauth: VaultOAuthStatus["status"] | null
+  /** The balance-only OAuth key folded into this API key row (Parallel). */
+  balance?: VaultRow
 }
 
 /** Neutral label shown when a pool references a project the caller cannot view. */

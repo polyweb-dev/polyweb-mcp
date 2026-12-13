@@ -4,7 +4,18 @@ import { providerTypeName } from "@/domains/providers"
 import type { KeyPool, VaultProject } from "@/domains/vault"
 import { keyServesCalls } from "@/domains/vault"
 import { KeyRows } from "./KeyRows"
+import { offersBalance } from "./balanceRows"
 import type { KeyAction, PoolAction, VaultRow } from "./vaultTableTypes"
+
+/** Connect or disconnect the balance folded into an API key row; a missing one is created first. */
+function balanceActions(row: VaultRow, onKey: (action: KeyAction, item: VaultRow) => void) {
+  if (!offersBalance(row)) return []
+  const balance = row.balance
+  if (balance?.oauth === "connected") {
+    return [{ key: "balance", label: "Disconnect balance", icon: Unlink, onSelect: () => onKey("disconnect", balance) }]
+  }
+  return [{ key: "balance", label: "Connect balance", icon: Link2, onSelect: () => onKey(balance ? "connect" : "balance", balance ?? row) }]
+}
 
 export function KeysTable({ rows, projects, onKey, onPool }: {
   rows: VaultRow[]
@@ -23,6 +34,7 @@ export function KeysTable({ rows, projects, onKey, onPool }: {
         ...(keyServesCalls(item) ? [{ key: "create", label: "Create pool", icon: Plus, onSelect: () => onKey("create", row) }] : []),
         ...(item.auth_mode === "oauth" || item.auth_mode === "keyless" ? [] : [{ key: "rotate", label: "Rotate key", icon: RefreshCw, onSelect: () => onKey("rotate", row) }]),
         { key: "settings", label: "Edit key", icon: Pencil, onSelect: () => onKey("settings", row) },
+        ...balanceActions(row, onKey),
         ...(item.auth_mode === "oauth" ? [{ key: "oauth", label: row.oauth === "connected" ? "Disconnect" : "Connect", icon: row.oauth === "connected" ? Unlink : Link2, onSelect: () => onKey(row.oauth === "connected" ? "disconnect" : "connect", row) }] : []),
         { key: "delete", label: "Delete key", icon: Trash2, danger: true, onSelect: () => onKey("delete", row) },
       ]

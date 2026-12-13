@@ -53,3 +53,8 @@ export function createBalanceKey(provider: string, label: string): Promise<Vault
   return createVaultKey({ provider_type: provider, label: balanceLabel(label),
     auth_mode: "oauth", overcommit: true, contention_mode: "equal" })
 }
+
+/** Create the balance-only OAuth key for an API key that has none yet; rejects when it cannot be saved. */
+export function createBalanceKeyFor(key: VaultKey): Promise<VaultKey> {
+  return createBalanceKey(key.provider_type, key.label)
+}
