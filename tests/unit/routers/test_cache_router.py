@@ -250,7 +250,7 @@ async def test_metrics_cleanup_redaction_and_domain_errors(monkeypatch: MonkeyPa
         assert st.ev == ["flush", "snapshot"] and b["embedding_fingerprint"] is not None
         assert b["max_entries"] == 50_000 and b["active_backend"] == "qdrant"
         assert b["active_retrieval_mode"] == "hybrid" and b["active_scope"] == "project"
-        assert st.m_calls[-1]["bucket_seconds"] == 3_600
+        assert st.m_calls[-1]["scope"] is None and st.m_calls[-1]["bucket_seconds"] == 3_600
         assert (await cli.get(_MET, params={"window_hours": 168})).status_code == 200
         assert st.m_calls[-1]["bucket_seconds"] == 86_400
         st.ev.clear()

@@ -31,7 +31,7 @@ from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models import cache as cm
 from polyweb.models import cache_admin as ca
 from polyweb.models import settings as sm
-from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID, ProjectSettingsDocument
+from polyweb.models.projects import ProjectSettingsDocument
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.cache.protocols import CacheMetricsStore
 from polyweb.persistence.storage import SQLiteRepository
@@ -371,12 +371,7 @@ async def get_system_cache_metrics_route(
     repo = resolve_cache_repository(request)
     policy = await load_system_cache_policy(repo, principal)
     cache = require_cache_service(request)
-    return await query_cache_metrics(
-        cache,
-        policy=policy,
-        window_hours=window_hours,
-        scope=f"account:{DEFAULT_INSTALLATION_ACCOUNT_ID}",
-    )
+    return await query_cache_metrics(cache, policy=policy, window_hours=window_hours, scope=None)
 
 
 @system_cache_router.post("/cleanup", response_model=cm.CacheCleanupResult)

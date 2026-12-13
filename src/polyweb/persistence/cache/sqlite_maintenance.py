@@ -9,7 +9,10 @@ from typing import Any, Final, Literal
 
 from polyweb.models import cache as cm
 from polyweb.persistence.cache.protocols import EntryFilterKind, EntryKind
-from polyweb.persistence.cache.sqlite_metrics import scope_predicate, storage_scope_predicate
+from polyweb.persistence.cache.sqlite_metrics import scope_predicate
+from polyweb.persistence.cache.sqlite_metrics import (
+    storage_scope_predicate as storage_scope_predicate,
+)
 from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 
 type _CanonKind = Literal["exact", "document"]
