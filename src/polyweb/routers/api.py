@@ -1033,7 +1033,29 @@ def _provider_operation_error_response(exc: Exception) -> JSONResponse:
             status_code=402,
             content={"detail": terminal.error.message, "provider": terminal.error.provider},
         )
+    if _parallel_insufficient_balance(exc):
+        return JSONResponse(
+            status_code=402,
+            content={"detail": PARALLEL_INSUFFICIENT_BALANCE, "provider": "parallel"},
+        )
     raise exc
+
+
+PARALLEL_INSUFFICIENT_BALANCE = "Parallel has no balance left on the account of this API key"
+
+
+def _parallel_insufficient_balance(exc: Exception) -> bool:
+    """Return whether one failure is Parallel's 402 (a soft signal, not a terminal lockout).
+
+    It stays out of the terminal out-of-credits rule so a fused search keeps the other
+    providers' results; a single-provider call answers 402 instead of a bare 500.
+    """
+
+    return (
+        isinstance(exc, ProviderOperationError)
+        and exc.error.provider == "parallel"
+        and exc.error.status_code == 402
+    )
 
 
 def _fetch_provider_error_response(exc: ProviderOperationError) -> JSONResponse:
