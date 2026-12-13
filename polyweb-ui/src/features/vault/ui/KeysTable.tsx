@@ -2,6 +2,7 @@ import { useState } from "react"
 import { Link2, Pencil, Plus, RefreshCw, Trash2, Unlink } from "lucide-react"
 import { providerTypeName } from "@/domains/providers"
 import type { KeyPool, VaultProject } from "@/domains/vault"
+import { keyServesCalls } from "@/domains/vault"
 import { KeyRows } from "./KeyRows"
 import type { KeyAction, PoolAction, VaultRow } from "./vaultTableTypes"
 
@@ -19,7 +20,7 @@ export function KeysTable({ rows, projects, onKey, onPool }: {
       const item = row.key
       const open = expanded.includes(item.id)
       const actions = [
-        { key: "create", label: "Create pool", icon: Plus, onSelect: () => onKey("create", row) },
+        ...(keyServesCalls(item) ? [{ key: "create", label: "Create pool", icon: Plus, onSelect: () => onKey("create", row) }] : []),
         ...(item.auth_mode === "oauth" || item.auth_mode === "keyless" ? [] : [{ key: "rotate", label: "Rotate key", icon: RefreshCw, onSelect: () => onKey("rotate", row) }]),
         { key: "settings", label: "Edit key", icon: Pencil, onSelect: () => onKey("settings", row) },
         ...(item.auth_mode === "oauth" ? [{ key: "oauth", label: row.oauth === "connected" ? "Disconnect" : "Connect", icon: row.oauth === "connected" ? Unlink : Link2, onSelect: () => onKey(row.oauth === "connected" ? "disconnect" : "connect", row) }] : []),

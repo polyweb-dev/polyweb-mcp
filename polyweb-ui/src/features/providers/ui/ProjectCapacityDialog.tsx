@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { providerIdentity, providerTypeName } from "@/domains/providers"
 import type { ProviderTypeView } from "@/domains/providers"
-import { getKeyPool, listVaultKeys, poolDialogTitle } from "@/domains/vault"
+import { getKeyPool, keyServesCalls, listVaultKeys, poolDialogTitle } from "@/domains/vault"
 import type { KeyPool, VaultKey } from "@/domains/vault"
 import type { ProjectPool } from "@/domains/projects"
 import { ApiError } from "@/shared/api/http"
@@ -66,8 +66,9 @@ function renderCapacitySelection({ providers, pool, provider, setProvider, keys,
 
 function findKeys(data: VaultData | null, provider: string, pool?: ProjectPool): VaultKey[] {
   if (!data) return []
+  // A new pool never offers a balance-only OAuth key; an existing pool keeps the key it has.
   return data.keys.filter((item) => item.provider_type === (pool?.provider_type ?? provider) &&
-    (!pool || item.id === data.pool?.credential_id))
+    (pool ? item.id === data.pool?.credential_id : keyServesCalls(item)))
 }
 
 function vaultErrorText(error: unknown): string {
