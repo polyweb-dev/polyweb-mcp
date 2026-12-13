@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { render, screen } from "@testing-library/react"
 import { SearchResultInspector } from "./SearchResultInspector"
 import type { SearchResultView } from "./searchResultView"
@@ -133,5 +133,37 @@ describe("SearchResultInspector", () => {
     expect(opener).toBeInTheDocument()
     expect(opener).toHaveAttribute("href", url)
     expect(screen.queryByTitle("Open source")).not.toBeInTheDocument()
+  })
+
+  it("renders cache provenance rows without React key warnings", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    try {
+      render(
+        <SearchResultInspector
+          result={inspectorResult({
+            cache: {
+              tier: "exact",
+              cached: true,
+              ageLabel: "12s ago",
+              cachedAt: "2026-12-13T00:00:00Z",
+              ttlRemainingLabel: "23h left",
+              categoryLabel: "Semi-static",
+              similarity: 0.94,
+              matchedQuery: "distributed consensus",
+            },
+          })}
+        />
+      )
+
+      expect(screen.getByText("Exact")).toBeInTheDocument()
+      expect(screen.getByText("12s ago")).toBeInTheDocument()
+      expect(screen.getByText("23h left")).toBeInTheDocument()
+      expect(screen.getByText("Semi-static")).toBeInTheDocument()
+      expect(screen.getByText("94%")).toBeInTheDocument()
+      expect(screen.getByText("distributed consensus")).toBeInTheDocument()
+      expect(errorSpy).not.toHaveBeenCalled()
+    } finally {
+      errorSpy.mockRestore()
+    }
   })
 })

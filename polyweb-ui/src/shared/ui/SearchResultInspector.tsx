@@ -27,7 +27,7 @@ function urlHost(url: string): string {
 
 function metaRow(label: string, value: ReactNode, className?: string): ReactNode {
   return (
-    <div className={className ? `min-w-0 ${className}` : "min-w-0"}>
+    <div key={label} className={className ? `min-w-0 ${className}` : "min-w-0"}>
       <dt className="text-[11px] text-[var(--muted)]">{label}</dt>
       <dd className="min-w-0 text-[12px] text-[var(--text-strong)] tnum [overflow-wrap:anywhere]">
         {value}
