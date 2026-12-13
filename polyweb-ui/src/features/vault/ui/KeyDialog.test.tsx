@@ -203,7 +203,7 @@ describe("KeyDialog", () => {
       provider_type: "parallel", label: "Parallel key", auth_mode: "api_key", secret: "par-secret" }))
     expect(api.createVaultKey).toHaveBeenNthCalledWith(2, expect.objectContaining({
       provider_type: "parallel", label: "Parallel key balance", auth_mode: "oauth" }))
-    expect(api.startVaultOAuth).toHaveBeenCalledWith("key-oauth", expect.anything())
+    expect(api.startVaultOAuth).toHaveBeenCalledWith("key-oauth")
     expect(onSaved).not.toHaveBeenCalled()
     await user.click(within(connect).getByRole("button", { name: "Cancel" }))
     expect(onSaved).toHaveBeenCalledTimes(1)
