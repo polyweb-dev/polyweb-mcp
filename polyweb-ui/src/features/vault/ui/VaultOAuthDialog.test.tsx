@@ -1,3 +1,4 @@
+import { StrictMode } from "react"
 import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -42,16 +43,38 @@ describe("VaultOAuthDialog", () => {
     expect(screen.queryByRole("button", { name: "Copied" })).not.toBeInTheDocument()
   })
 
-  it("cancels without further polling and aborts the current request", async () => {
+  it("cancels without further polling", async () => {
+    vi.useFakeTimers()
     const close = vi.fn()
     const view = render(<VaultOAuthDialog keyId="k1" onClose={close} onConnected={vi.fn()} />)
-    await screen.findByText(device.user_code)
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    await act(async () => { await Promise.resolve() })
+    act(() => screen.getByRole("button", { name: "Cancel" }).click())
     expect(close).toHaveBeenCalledOnce()
-    const signal = api.startVaultOAuth.mock.calls[0]?.[1] as AbortSignal
     view.unmount()
-    expect(signal.aborted).toBe(true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
     expect(api.pollVaultOAuth).not.toHaveBeenCalled()
+  })
+
+  it("starts one device flow under StrictMode and when the callbacks change", async () => {
+    const view = render(<StrictMode><VaultOAuthDialog keyId="k1" onClose={vi.fn()} onConnected={vi.fn()} /></StrictMode>)
+    await screen.findByText(device.user_code)
+    view.rerender(<StrictMode><VaultOAuthDialog keyId="k1" onClose={vi.fn()} onConnected={vi.fn()} /></StrictMode>)
+    await screen.findByText(device.user_code)
+    expect(api.startVaultOAuth).toHaveBeenCalledOnce()
+  })
+
+  it("calls the latest onConnected without restarting the flow", async () => {
+    vi.useFakeTimers()
+    api.pollVaultOAuth.mockResolvedValue({ status: "connected" })
+    const first = vi.fn()
+    const latest = vi.fn()
+    const view = render(<VaultOAuthDialog keyId="k1" onClose={vi.fn()} onConnected={first} />)
+    await act(async () => { await Promise.resolve() })
+    view.rerender(<VaultOAuthDialog keyId="k1" onClose={vi.fn()} onConnected={latest} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(latest).toHaveBeenCalledOnce()
+    expect(first).not.toHaveBeenCalled()
+    expect(api.startVaultOAuth).toHaveBeenCalledOnce()
   })
 
   it("uses the polling interval and stops after approval", async () => {

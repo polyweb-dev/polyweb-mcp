@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { KEYLESS_AUTH_LABEL } from "@/domains/providers"
@@ -10,6 +10,8 @@ const api = vi.hoisted(() => ({
   createVaultKey: vi.fn(),
   updateVaultKey: vi.fn(),
   rotateVaultKey: vi.fn(),
+  startVaultOAuth: vi.fn(),
+  pollVaultOAuth: vi.fn(),
 }))
 vi.mock("@/domains/vault", async (original) => ({ ...await original<typeof import("@/domains/vault")>(), ...api }))
 
@@ -176,5 +178,51 @@ describe("KeyDialog", () => {
     await user.click(await screen.findByRole("option", { name: "Exa" }))
     expect(screen.getByLabelText("Label")).toHaveValue("Custom label")
     expect(screen.getByLabelText("API key")).toBeInTheDocument()
+  })
+
+  it("adds a Parallel API key and offers the balance connection instead of an auth choice", async () => {
+    const user = userEvent.setup()
+    const onSaved = vi.fn()
+    api.createVaultKey
+      .mockResolvedValueOnce({ ...existingKey, id: "key-1", provider_type: "parallel", label: "Parallel key" })
+      .mockResolvedValueOnce({ ...existingKey, id: "key-oauth", provider_type: "parallel", label: "Parallel key balance", auth_mode: "oauth" })
+    api.startVaultOAuth.mockReturnValue(new Promise(() => undefined))
+    render(<KeyDialog mode="add" onClose={vi.fn()} onSaved={onSaved} />)
+
+    await user.click(screen.getByRole("combobox", { name: "Provider" }))
+    await user.click(await screen.findByRole("option", { name: "Parallel" }))
+    expect(screen.queryByRole("combobox", { name: "Authentication" })).not.toBeInTheDocument()
+    expect(screen.getByRole("checkbox", { name: "Connect your Parallel account to show the balance" })).toBeChecked()
+    await user.clear(screen.getByLabelText("Label"))
+    await user.type(screen.getByLabelText("Label"), "Parallel key")
+    await user.type(screen.getByLabelText("API key"), "par-secret")
+    await user.click(screen.getByRole("button", { name: "Add key and connect" }))
+
+    const connect = await screen.findByRole("dialog", { name: "Connect Parallel" })
+    expect(api.createVaultKey).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      provider_type: "parallel", label: "Parallel key", auth_mode: "api_key", secret: "par-secret" }))
+    expect(api.createVaultKey).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      provider_type: "parallel", label: "Parallel key balance", auth_mode: "oauth" }))
+    expect(api.startVaultOAuth).toHaveBeenCalledWith("key-oauth")
+    expect(onSaved).not.toHaveBeenCalled()
+    await user.click(within(connect).getByRole("button", { name: "Cancel" }))
+    expect(onSaved).toHaveBeenCalledTimes(1)
+  })
+
+  it("adds only the Parallel API key when the balance connection is turned off", async () => {
+    const user = userEvent.setup()
+    const onSaved = vi.fn()
+    api.createVaultKey.mockResolvedValue({ ...existingKey, id: "key-1", provider_type: "parallel" })
+    render(<KeyDialog mode="add" onClose={vi.fn()} onSaved={onSaved} />)
+
+    await user.click(screen.getByRole("combobox", { name: "Provider" }))
+    await user.click(await screen.findByRole("option", { name: "Parallel" }))
+    await user.click(screen.getByRole("checkbox", { name: "Connect your Parallel account to show the balance" }))
+    await user.type(screen.getByLabelText("API key"), "par-secret")
+    await user.click(screen.getByRole("button", { name: "Add key" }))
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
+    expect(api.createVaultKey).toHaveBeenCalledTimes(1)
+    expect(api.startVaultOAuth).not.toHaveBeenCalled()
   })
 })

@@ -1,9 +1,9 @@
 import { useState } from "react"
-import type { FormEvent } from "react"
+import type { FormEvent, ReactNode } from "react"
 import { providerIdentity, providerTypeName, StopOperationConfirm, supportedOperationsOf, useFreeProvider } from "@/domains/providers"
-import { createKeyPool, poolDialogTitle, updateKeyPool } from "@/domains/vault"
+import { assignKeyPool, createKeyPool, listKeyPools, poolDialogTitle, updateKeyPool } from "@/domains/vault"
 import type { KeyPool, KeyPoolInput, PoolOperation, VaultKey, VaultProject } from "@/domains/vault"
-import { ApiError } from "@/shared/api/http"
+import { conflictDetail } from "@/shared/api/conflict"
 import { Button } from "@/shared/ui/button"
 import { Checkbox } from "@/shared/ui/Checkbox"
 import { Field } from "@/shared/ui/Field"
@@ -111,12 +111,13 @@ function poolProject(pool: KeyPool | undefined, projects: readonly VaultProject[
 }
 
 /** A new pool picks its project (unless fixed); the key is always shown. */
-function renderProjectFields({ pool, fixedProject, eligible, projectId, keyLabel, onProjectChange }: {
+function renderProjectFields({ pool, fixedProject, eligible, projectId, keyLabel, keyFields, onProjectChange }: {
   pool?: KeyPool
   fixedProject?: VaultProject
   eligible: readonly VaultProject[]
   projectId: string
   keyLabel: string
+  keyFields?: ReactNode
   onProjectChange: (value: string) => void
 }) {
   return <>
@@ -124,7 +125,7 @@ function renderProjectFields({ pool, fixedProject, eligible, projectId, keyLabel
       <Select id="pool-project" value={projectId} onValueChange={onProjectChange}
         options={eligible.map((entry) => ({ value: entry.id, label: entry.name }))} placeholder="No available projects" />
     </Field>}
-    <div><p className="fs-label">Key</p><p>{keyLabel}</p></div>
+    {keyFields ?? <div><p className="fs-label">Key</p><p>{keyLabel}</p></div>}
     {!pool && eligible.length === 0 && <p>You are not the provider owner of a project without this provider</p>}
   </>
 }
@@ -150,14 +151,15 @@ function renderConfirmation({ confirm, item, projects, pool, selected, pending, 
     pending={pending} onClose={close} onConfirm={save} />
 }
 
-function renderActions({ pool, pending, selected, projectId, onClose }: {
+function renderActions({ pool, pending, selected, projectId, submitLabel, onClose }: {
   pool?: KeyPool
   pending: boolean
   selected: PoolOperation[]
   projectId: string
+  submitLabel?: string
   onClose: () => void
 }) {
-  return <FormActions><Button type="button" variant="outline" size="form" onClick={onClose}>Cancel</Button><Button type="submit" size="form" pending={pending} disabled={selected.length === 0 || (!pool && !projectId)}>{pool ? "Save pool" : "Create pool"}</Button></FormActions>
+  return <FormActions><Button type="button" variant="outline" size="form" onClick={onClose}>Cancel</Button><Button type="submit" size="form" pending={pending} disabled={selected.length === 0 || (!pool && !projectId)}>{submitLabel ?? (pool ? "Save pool" : "Create pool")}</Button></FormActions>
 }
 
 function renderOperations(item: VaultKey, selected: PoolOperation[], setSelected: (value: PoolOperation[]) => void) {
@@ -187,13 +189,16 @@ function renderOperationRates({ separate, setSeparate, selected, searchRate, set
   </div>
 }
 
+const CONFLICT_TEXT: Readonly<Record<string, string>> = {
+  POOL_NAME_TAKEN: "The pool did not save. This key already has a pool with this name",
+  PROJECT_HAS_PROVIDER_POOL: "This project already has a pool for this provider. Unassign it first",
+  ALLOCATION_INFEASIBLE: "The pool did not save. The pool limits are more than the key limit",
+}
+
 function poolSaveError(err: unknown): string {
-  if (err instanceof ApiError && err.status === 409) {
-    return /duplicate|already/i.test(err.detail)
-      ? "This project already has a pool for this provider"
-      : "The pool did not save. The pool limits are more than the key limit"
-  }
-  return "The pool did not save. Try again"
+  const conflict = conflictDetail(err)
+  if (!conflict) return "The pool did not save. Try again"
+  return CONFLICT_TEXT[conflict.code ?? ""] ?? "The pool did not save. It conflicts with an existing pool"
 }
 
 function invalidRateValue(value: string): boolean {
@@ -251,9 +256,20 @@ function removedAssignedOperation(pool: KeyPool | undefined, selected: PoolOpera
   return pool?.project_id ? pool.operations.find((op) => !selected.includes(op)) : undefined
 }
 
-async function savePoolChange(itemId: string, pool: KeyPool | undefined, payload: KeyPoolInput) {
+/** An unassigned pool of this key with the same name, left from an earlier setup, is reused. */
+async function leftoverPool(keyId: string, payload: KeyPoolInput): Promise<KeyPool | undefined> {
+  if (!payload.project_id) return undefined
+  const pools = await listKeyPools(keyId)
+  return pools.find((entry) => entry.project_id === null && entry.label === payload.label)
+}
+
+async function savePoolChange(itemId: string, pool: KeyPool | undefined, payload: KeyPoolInput, reuse: boolean) {
   if (pool) return updateKeyPool(pool.id, payload)
-  return createKeyPool(itemId, payload)
+  const leftover = reuse ? await leftoverPool(itemId, payload) : undefined
+  if (!leftover || !payload.project_id) return createKeyPool(itemId, payload)
+  const { project_id: projectId, ...settings } = payload
+  await updateKeyPool(leftover.id, settings)
+  return assignKeyPool(leftover.id, projectId)
 }
 
 function renderRateAndBudgetControls({
@@ -295,11 +311,22 @@ function renderRateAndBudgetControls({
   </>
 }
 
-export function PoolCapacityDialog({ item, pool, projects, project: fixedProject, onClose, onSaved }: {
+/** The key part of the form: its fields replace the key line, and ``save`` runs just before the pool. */
+export interface NewPoolKey {
+  fields: ReactNode
+  submitLabel: string
+  /** False when the section only adds options to an existing key (it keeps its leftover pools). */
+  isNew: boolean
+  /** The saved key, or null when the key fields are not valid yet (they show their own errors). */
+  save: () => Promise<VaultKey | null>
+}
+
+export function PoolCapacityDialog({ item, pool, projects, project: fixedProject, newKey, onClose, onSaved }: {
   item: VaultKey
   pool?: KeyPool
   projects: readonly VaultProject[]
   project?: VaultProject
+  newKey?: NewPoolKey
   onClose: () => void
   onSaved: () => void
 }) {
@@ -333,7 +360,10 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
     setError(null)
     try {
       const payload = buildPoolInput({ name, pool, projectId, rate, windowSeconds, hasBudget, budget, period, selected, separate, rates: operationRates })
-      await savePoolChange(item.id, pool, payload)
+      const key = newKey ? await newKey.save() : item
+      if (!key) return
+      // A key typed into this dialog is new, so it has no leftover pool to reuse.
+      await savePoolChange(key.id, pool, payload, !newKey?.isNew)
       onSaved()
     } catch (err) {
       setError(poolSaveError(err))
@@ -359,7 +389,7 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
       <Modal isOpen onClose={onClose} title={<ProviderDialogTitle providerId={providerIdentity(item.provider_type).id} title={poolDialogTitle(titleMode(pool, fixedProject), providerTypeName(item.provider_type))} />} maxWidth="lg">
         <form onSubmit={submit} className="space-y-4">
           {poolProject(pool, projects, fixedProject)}
-          {renderProjectFields({ pool, fixedProject, eligible, projectId, keyLabel: item.label,
+          {renderProjectFields({ pool, fixedProject, eligible, projectId, keyLabel: item.label, keyFields: newKey?.fields,
             onProjectChange: (value) => { setProjectId(value); setLabel("") } })}
           {renderPoolName(pool, name, setLabel)}
           {renderOperations(item, selected, setSelected)}
@@ -369,7 +399,7 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
             selected, searchRate, setSearchRate, fetchRate, setFetchRate,
           })}
           {error && <p role="alert" className="fs-field-error">{error}</p>}
-          {renderActions({ pool, pending, selected, projectId, onClose })}
+          {renderActions({ pool, pending, selected, projectId, submitLabel: newKey?.submitLabel, onClose })}
         </form>
       </Modal>
       {renderConfirmation({ confirm, item, projects, pool, selected, pending, close: () => setConfirm(null), save: () => void save() })}

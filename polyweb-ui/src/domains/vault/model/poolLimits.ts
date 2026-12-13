@@ -1,10 +1,15 @@
-import type { OperationLimit, OperationLimits, PoolOperation, RateLimit } from "./types"
+import type { OperationLimit, OperationLimits, PoolOperation, RateLimit, VaultKey } from "./types"
 
 const OPERATIONS: readonly PoolOperation[] = ["search", "fetch"]
 const SHORT_WINDOWS: Readonly<Record<number, string>> = { 1: "s", 60: "min", 3600: "h", 86400: "day" }
 
 export function defaultPoolOperations(capabilities: readonly string[]): PoolOperation[] {
   return OPERATIONS.filter((operation) => capabilities.includes(operation))
+}
+
+/** An OAuth key only reads the account balance (Parallel), so it can never back a pool. */
+export function keyServesCalls(key: Pick<VaultKey, "auth_mode">): boolean {
+  return key.auth_mode !== "oauth"
 }
 
 export function hasAllowedOperations(operations: readonly PoolOperation[]): boolean {
