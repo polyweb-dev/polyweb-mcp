@@ -36,6 +36,7 @@ from polyweb.services.cache_volatility import (
     passes_lexical_entity_guard,
     refine_volatility_from_results,
     resolve_fetch_ttl,
+    resolve_search_tier,
     resolve_search_ttl,
     ttl_for_volatility,
 )
@@ -914,6 +915,7 @@ def test_cache_volatility_module_exports_and_public_surface() -> None:
         "passes_lexical_entity_guard",
         "refine_volatility_from_results",
         "resolve_fetch_ttl",
+        "resolve_search_tier",
         "resolve_search_ttl",
         "ttl_for_volatility",
     ]
@@ -1011,8 +1013,20 @@ def test_serper_verticals_and_tbs_volatility_classification() -> None:
             provider_options=SearchProviderOptions(serper=SerperSearchOptions(search_type=st)),
         )
         assert (
+            resolve_search_tier(CacheVolatilityTier.SEMI_STATIC, request=req)
+            is CacheVolatilityTier.EVERGREEN
+        )
+        assert (
             resolve_search_ttl(CacheVolatilityTier.SEMI_STATIC, policy=policy, request=req)
             == 604800
+        )
+        assert (
+            resolve_search_tier(CacheVolatilityTier.REALTIME, request=req)
+            is CacheVolatilityTier.REALTIME
+        )
+        assert (
+            resolve_search_tier(CacheVolatilityTier.DYNAMIC, request=req)
+            is CacheVolatilityTier.DYNAMIC
         )
         assert resolve_search_ttl(CacheVolatilityTier.REALTIME, policy=policy, request=req) == 0
         assert resolve_search_ttl(CacheVolatilityTier.DYNAMIC, policy=policy, request=req) == 180

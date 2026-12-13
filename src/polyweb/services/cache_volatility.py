@@ -256,6 +256,24 @@ def ttl_for_volatility(
     return base_ttl
 
 
+def resolve_search_tier(
+    category: CacheVolatilityTier,
+    *,
+    time_range: str | None = None,
+    request: SearchRequest | None = None,
+) -> CacheVolatilityTier:
+    """Resolve effective search tier with vertical promotion and time-range tightening."""
+    request_tier = _provider_recency_tier(request.provider_options) if request is not None else None
+    base_category = CacheVolatilityTier(category)
+    if (
+        base_category is CacheVolatilityTier.SEMI_STATIC
+        and request_tier is CacheVolatilityTier.EVERGREEN
+    ):
+        base_category = CacheVolatilityTier.EVERGREEN
+    candidates = (base_category, _parse_time_range(time_range), request_tier)
+    return min((tier for tier in candidates if tier is not None), key=_TIER_RANK.__getitem__)
+
+
 def resolve_search_ttl(
     category: CacheVolatilityTier,
     *,
@@ -265,17 +283,7 @@ def resolve_search_ttl(
     caller_max_age_seconds: int | None = None,
 ) -> int:
     """Resolve search TTL with REALTIME=0, time_range tightening, and optional max-age clamp."""
-    request_tier = _provider_recency_tier(request.provider_options) if request is not None else None
-    base_category = CacheVolatilityTier(category)
-    if (
-        base_category is CacheVolatilityTier.SEMI_STATIC
-        and request_tier is CacheVolatilityTier.EVERGREEN
-    ):
-        base_category = CacheVolatilityTier.EVERGREEN
-    candidates = (base_category, _parse_time_range(time_range), request_tier)
-    effective_tier = min(
-        (tier for tier in candidates if tier is not None), key=_TIER_RANK.__getitem__
-    )
+    effective_tier = resolve_search_tier(category, time_range=time_range, request=request)
     ttl = ttl_for_volatility(effective_tier, policy)
     return ttl if caller_max_age_seconds is None else min(ttl, max(0, caller_max_age_seconds))
 
@@ -501,6 +509,7 @@ __all__ = [
     "passes_lexical_entity_guard",
     "refine_volatility_from_results",
     "resolve_fetch_ttl",
+    "resolve_search_tier",
     "resolve_search_ttl",
     "ttl_for_volatility",
 ]

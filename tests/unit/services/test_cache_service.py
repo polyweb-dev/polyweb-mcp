@@ -297,3 +297,53 @@ async def test_lifecycle_validation_sweeper_and_aclose(tmp_path: Path) -> None:
     assert tc[0] == 1 and sem3.closes == 2
     with pytest.raises(RuntimeError):
         await st3.list_entries(now=_T0)
+
+
+async def test_serper_scholar_and_patents_preserve_evergreen_tier_through_refine(
+    tmp_path: Path,
+) -> None:
+    svc, st, _, _, rs, _, _ = _mk(tmp_path, "serper_ev")
+    pol = _POL.model_copy(
+        update={
+            "cache_ttl_seconds": 600,
+            "cache_ttl_dynamic_seconds": 180,
+            "cache_ttl_evergreen_seconds": 604800,
+        }
+    )
+    for stype in ("scholar", "patents"):
+        opts = po.SearchProviderOptions(serper=po.SerperSearchOptions(search_type=stype))
+        res = await rs(
+            f"distributed consensus {stype}", _sr(p="serper"), pol=pol, provider_options=opts
+        )
+        assert (res.cache.category, res.cache.ttl_seconds) == (_VT.EVERGREEN, 604800)
+        hit = await rs(
+            f"distributed consensus {stype}", _sr(p="serper"), pol=pol, provider_options=opts
+        )
+        assert hit.cache.cached and (hit.cache.category, hit.cache.ttl_seconds) == (
+            _VT.EVERGREEN,
+            604800,
+        )
+
+    # Result signals still tighten scholar from EVERGREEN -> DYNAMIC
+    sch = po.SearchProviderOptions(serper=po.SerperSearchOptions(search_type="scholar"))
+    news = ("https://reuters.com/t/1", "https://bbc.com/n/2", "https://example.com/3")
+    tight = await rs(
+        "distributed consensus fresh", _sr(p="serper", urls=news), pol=pol, provider_options=sch
+    )
+    assert (tight.cache.category, tight.cache.ttl_seconds) == (_VT.DYNAMIC, 180)
+
+    # Live query, dynamic query, and tight tbs still override scholar EVERGREEN
+    live = await rs("stock price today", _sr(p="serper"), pol=pol, provider_options=sch)
+    dyn = await rs("latest release notes", _sr(p="serper"), pol=pol, provider_options=sch)
+    tbs_d = po.SearchProviderOptions(
+        serper=po.SerperSearchOptions(search_type="scholar", tbs="qdr:d")
+    )
+    rec = await rs("distributed consensus tbs", _sr(p="serper"), pol=pol, provider_options=tbs_d)
+    assert (live.cache.category, live.cache.ttl_seconds) == (_VT.REALTIME, 0)
+    assert (dyn.cache.category, dyn.cache.ttl_seconds) == (_VT.DYNAMIC, 180)
+    assert (rec.cache.category, rec.cache.ttl_seconds) == (_VT.REALTIME, 0)
+    entries, _ = await st.list_entries(kind="exact", now=_T0)
+    by_q = {e.label: e for e in entries}
+    assert by_q["distributed consensus scholar"].category is _VT.EVERGREEN
+    assert by_q["distributed consensus patents"].category is _VT.EVERGREEN
+    await svc.aclose()

@@ -1,11 +1,11 @@
 """Documented provider limit catalog and approved CRD reference.
 
-The catalog holds one record per provider, operation, and auth mode. Sixteen
-keyed records cover the eight providers for search and fetch. Eight documented
+The catalog holds one record per provider, operation, and auth mode. Eighteen
+keyed records cover the nine providers for search and fetch. Eight documented
 keyless operation records cover Keenable, Firecrawl, Tavily, and Parallel
-(search and fetch each). The catalog therefore holds 24 records: unsupported
-combinations have no record at all, and Tinyfish, Brave, Exa, and You.com
-keyless combinations are hidden.
+(search and fetch each). The catalog therefore holds 26 records: unsupported
+combinations have no record at all, and Tinyfish, Brave, Exa, Serper, and
+You.com keyless combinations are hidden.
 
 The catalog also declares each provider's documented free and paid subpools.
 Those declarations are entitlement and reset documentation, not vendor

@@ -19,7 +19,12 @@ from polyweb.configuration.provider_limits import (
     provider_limit_defaults,
     provider_tier_defaults,
 )
-from polyweb.infrastructure.resilience import ProviderOperationError, ResilientRunner
+from polyweb.infrastructure.resilience import (
+    ProviderOperationError,
+    ResilientRunner,
+    install_dispatch_observer,
+    reset_dispatch_observer,
+)
 from polyweb.models.contracts import (
     FetchRequest,
     SearchRequest,
@@ -334,3 +339,142 @@ async def test_serper_estimate_cost_malformed_responses_and_limit_catalog() -> N
         assert record.rate.windows[0].limit == Decimal("50")
         assert record.rate.windows[0].window is RateWindowName.SECOND
     assert "serper:keyed" in provider_tier_defaults()
+
+
+class _RecordingObserver:
+    def __init__(self) -> None:
+        self.events: list[tuple[object | None, BaseException | None, bool]] = []
+
+    async def begin(self) -> object:
+        return len(self.events)
+
+    async def end(
+        self,
+        _token: object,
+        *,
+        result: object | None = None,
+        error: BaseException | None = None,
+        retryable: bool = False,
+    ) -> None:
+        self.events.append((result, error, retryable))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["search", "fetch"])
+@pytest.mark.parametrize(
+    ("status", "expected_code", "body"),
+    [
+        (401, "invalid_api_key", "Unauthorized"),
+        (402, "quota_exhausted", "Payment Required"),
+        (403, "invalid_api_key", "<html>Forbidden</html>"),
+        (501, "http_error", "Not Implemented"),
+    ],
+)
+async def test_serper_non_retryable_errors_report_error_to_dispatch_observer(
+    operation: str, status: int, expected_code: str, body: str
+) -> None:
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(status, text=body, headers={"content-type": "text/plain"})
+
+    observer = _RecordingObserver()
+    client, adapter = _build_adapter(handler, max_attempts=3)
+    token = install_dispatch_observer(observer)
+    try:
+        async with client:
+            with pytest.raises(ProviderOperationError) as exc_info:
+                if operation == "search":
+                    await adapter.search(SearchRequest(query="test", limit=5))
+                else:
+                    await adapter.fetch(FetchRequest(url="https://example.com/page"))
+    finally:
+        reset_dispatch_observer(token)
+
+    err = exc_info.value.error
+    assert calls == 1
+    assert (err.code, err.retryable, err.status_code) == (expected_code, False, status)
+    assert len(observer.events) == 1
+    result, observed_error, retryable = observer.events[0]
+    assert result is None
+    assert observed_error is exc_info.value
+    assert retryable is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "expected_code"),
+    [(429, "rate_limited"), (500, "http_error"), (503, "http_error")],
+)
+async def test_serper_fetch_retryable_http_errors_and_non_json_body(
+    status: int, expected_code: str
+) -> None:
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(status, text="<html>upstream error</html>")
+
+    observer = _RecordingObserver()
+    client, adapter = _build_adapter(handler, max_attempts=3)
+    token = install_dispatch_observer(observer)
+    try:
+        async with client:
+            with pytest.raises(ProviderOperationError) as exc_info:
+                await adapter.fetch(FetchRequest(url="https://example.com/page"))
+    finally:
+        reset_dispatch_observer(token)
+
+    assert calls == 3
+    assert exc_info.value.error.code == expected_code
+    assert exc_info.value.error.retryable is True
+    assert len(observer.events) == 3
+    assert all(retryable is True and err is None for _, err, retryable in observer.events)
+
+
+@pytest.mark.asyncio
+async def test_serper_options_none_text_plain_and_non_json_200() -> None:
+    seen: list[httpx.Request] = []
+    responses = iter(
+        [
+            httpx.Response(
+                200,
+                json={
+                    "organic": [{"title": "Web", "link": "https://example.com/w", "snippet": "s"}],
+                    "credits": 1,
+                },
+            ),
+            httpx.Response(
+                200,
+                json={"text": "Plain text only", "metadata": {"title": "Plain"}, "credits": 1},
+            ),
+            httpx.Response(200, text="<html>not json</html>"),
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return next(responses)
+
+    client, adapter = _build_adapter(handler)
+    async with client:
+        s_resp = await adapter.search(SearchRequest(query="plain", limit=5))
+        f_resp = await adapter.fetch(FetchRequest(url="https://example.com/plain"))
+        with pytest.raises(ProviderOperationError) as bad_json:
+            await adapter.fetch(FetchRequest(url="https://example.com/broken"))
+
+    assert str(seen[0].url) == "https://google.serper.dev/search"
+    assert json.loads(seen[0].content) == {"q": "plain", "num": 5}
+    assert s_resp.provider == "serper" and len(s_resp.results) == 1
+    assert json.loads(seen[1].content) == {
+        "url": "https://example.com/plain",
+        "includeMarkdown": True,
+    }
+    assert f_resp.document.content == "Plain text only"
+    assert f_resp.document.content_type == "text/plain"
+    assert f_resp.document.title == "Plain"
+    assert f_resp.usage is not None and f_resp.usage.units == Decimal("1")
+    assert bad_json.value.error.code == "invalid_response"
