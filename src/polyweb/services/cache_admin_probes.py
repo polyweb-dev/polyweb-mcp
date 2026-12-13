@@ -1,22 +1,23 @@
 """System cache admin connection probes and interactive volatility classification.
 
-Composes with :mod:`polyweb.services.cache_admin` public helpers (same-origin
-``resolve_probe_secret``, hardened ``sanitize_detail``, ``require_system_write``,
-``slot_url``, ``clean_secret``, ``require_bool``, and ``get_system_cache_config``)
-to provide ``build_embedding_adapter``, SSRF-first ephemeral ``test_connection``
-probes, and interactive OpenRouter Jev ``classify_query`` with heuristic fallback.
+Composes with :mod:`polyweb.services.cache_admin` helpers to provide
+``build_embedding_adapter``, SSRF-first ephemeral ``test_connection`` probes,
+and interactive OpenRouter Jev ``classify_query`` with heuristic fallback.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import sqlite3
 import time
 from collections.abc import Callable, Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Final, Literal, Protocol
 
 import httpx
 from pydantic import SecretStr
@@ -24,6 +25,7 @@ from pydantic import SecretStr
 from polyweb.adapters import cache_classifier as cc
 from polyweb.adapters import cache_embedding as ce
 from polyweb.adapters.cache_reranker import build_reranker_adapter
+from polyweb.configuration.database import normalize_real_database_path
 from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models import cache as cm
 from polyweb.models import cache_admin as ca
@@ -33,12 +35,14 @@ from polyweb.models.users import UserPrincipal
 from polyweb.persistence.cache.protocols import SemanticCacheStore
 from polyweb.persistence.cache.qdrant_store import QdrantVectorCacheStore
 from polyweb.persistence.cache.sqlite_vec_store import SQLiteVectorCacheStore
+from polyweb.persistence.sqlite_fast import active_fast_executor
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services import cache_admin as admin
 from polyweb.services import cache_volatility as cv
 from polyweb.services.settings import SettingsService
 
 _LOGGER = logging.getLogger(__name__)
+_SQLITE_PROBE_TIMEOUT_S: Final[float] = 1.0
 
 type _SimpleProbe = tuple[bool, str, str | None]
 type _ProbeResult = tuple[bool, int | None, int | None, str, str | None]
@@ -227,18 +231,38 @@ async def _probe_rerank(req: ca.CacheConnectionTestRequest, ctx: _ProbeCtx) -> _
     return ok, detail, api_key
 
 
+def _probe_sqlite_file_readonly(path: Path) -> tuple[bool, str]:
+    try:
+        resolved = path.resolve()
+        if not resolved.exists():
+            return True, "Embedded SQLite cache ready (database not initialized yet)"
+        if not resolved.is_file():
+            return False, "SQLite cache database path must be a file"
+        uri = f"{resolved.as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=_SQLITE_PROBE_TIMEOUT_S)) as conn:
+            conn.execute("PRAGMA query_only = ON")
+            count = int(conn.execute("SELECT COUNT(*) FROM semantic_vectors").fetchone()[0])
+        return True, f"SQLite vector store ready ({count} pointers)"
+    except (sqlite3.Error, OSError):
+        return False, "SQLite vector store unavailable"
+
+
 async def _probe_sqlite_vector_store(ctx: _ProbeCtx) -> _SimpleProbe:
     store = ctx.vector_store
     if store is not None and store.backend_kind is cm.CacheBackendKind.SQLITE:
         ok, detail = await store.health_check()
         return ok, detail, None
-    if ctx.cache_db_path is not None:
-        ok, detail, _ = await _probe_ephemeral(
-            partial(SQLiteVectorCacheStore, ctx.cache_db_path),
-            missing_detail="SQLite cache database path is required",
-        )
-        return ok, detail, None
-    return True, "Embedded SQLite cache ready", None
+    if ctx.cache_db_path is None:
+        return True, "Embedded SQLite cache ready", None
+    normalized = normalize_real_database_path(ctx.cache_db_path)
+    if normalized is None:
+        return False, "SQLite cache database path is invalid", None
+    executor = active_fast_executor(normalized)
+    if executor is not None:
+        ok, detail = await SQLiteVectorCacheStore(executor=executor).health_check()
+        return ok, detail if ok else "SQLite vector store unavailable", None
+    ok, detail = await asyncio.to_thread(_probe_sqlite_file_readonly, normalized)
+    return ok, detail, None
 
 
 async def _probe_vector_store(req: ca.CacheConnectionTestRequest, ctx: _ProbeCtx) -> _SimpleProbe:
@@ -371,17 +395,26 @@ def _classify_heuristic(
     )
 
 
+def _sanitize_model(raw: str | None, *, secrets: Sequence[str | None], fallback: str) -> str | None:
+    if raw is None:
+        return None
+    cleaned = admin.sanitize_detail(raw, secrets=secrets, fallback=fallback)
+    return cleaned[: ca.MAX_MODEL_ID_CHARS].rstrip() if cleaned == raw else fallback
+
+
 def _build_classify_response(
     res: cm.ClassificationResult,
     *,
     policy: cm.EffectiveCachePolicy,
     operation: Literal["search", "fetch"],
     secrets: Sequence[str | None],
+    default_model: str,
 ) -> ca.CacheClassifyResponse:
     base_ttl = policy.fetch_cache_ttl_seconds if operation == "fetch" else policy.cache_ttl_seconds
     ceiling = cv.ttl_for_volatility(res.category, policy, base_ttl_seconds=base_ttl)
     ttl = min(max(0, res.recommended_ttl_seconds), ceiling) if res.cacheable else 0
     is_jev = isinstance(res, cc.JevClassificationResult)
+    raw_model = res.model if is_jev else None
     return ca.CacheClassifyResponse(
         category=res.category,
         sub_category=res.sub_category,
@@ -392,42 +425,43 @@ def _build_classify_response(
         cacheable=ttl > 0,
         inference_ms=res.inference_ms if is_jev else None,
         cacheable_score=res.cacheable_score if is_jev else None,
-        model=res.model if is_jev else None,
+        model=_sanitize_model(raw_model, secrets=secrets, fallback=default_model),
     )
 
 
 async def _classify_systemone_http(
     request: ca.CacheClassifyRequest, policy: cm.EffectiveCachePolicy, ctx: _ProbeCtx
 ) -> ca.CacheClassifyResponse:
-    api_key: str | None = None
-    clf: cc.QueryClassifierAdapter | None = None
     try:
         prep = await _prepare_http_probe(ctx, "classifier", None, None, "classifier not configured")
         if isinstance(prep, str):
             return _classify_heuristic(request, policy, fallback_note=prep)
-        api_key = prep.api_key
         clf = cc.build_query_classifier(
             backend=cm.ClassifierBackendKind.SYSTEMONE_HTTP,
             base_url=prep.url,
             model=ctx.saved.classifier_model,
-            api_key=api_key,
+            api_key=prep.api_key,
             allow_private_endpoints=ctx.allow_private,
             client=ctx.client,
         )
         if clf is None:
             return _classify_heuristic(request, policy, fallback_note="classifier not configured")
-        res = await clf.classify(request.query, policy=policy, operation=request.operation)
+        try:
+            res = await clf.classify(request.query, policy=policy, operation=request.operation)
+        finally:
+            await clf.aclose()
     except (httpx.HTTPError, OSError, ValueError, TypeError, RuntimeError) as exc:
         err_name = type(exc).__name__
         _LOGGER.warning(
             "cache_admin_probes.classify_failed (%s); falling back to heuristic", err_name
         )
         return _classify_heuristic(request, policy, fallback_note=f"classifier error: {err_name}")
-    finally:
-        if clf is not None:
-            await clf.aclose()
     return _build_classify_response(
-        res, policy=policy, operation=request.operation, secrets=(api_key,)
+        res,
+        policy=policy,
+        operation=request.operation,
+        secrets=(prep.api_key,),
+        default_model=ctx.saved.classifier_model or cc.DEFAULT_JEV_MODEL,
     )
 
 
