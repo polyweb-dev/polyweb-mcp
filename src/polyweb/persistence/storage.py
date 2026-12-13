@@ -47,7 +47,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from polyweb.configuration.version import db_auto_upgrade_enabled
-from polyweb.models.cache import CacheHitTier, CacheVolatilityTier
+from polyweb.models.cache import CacheHitTier, CacheMode, CacheVolatilityTier
 from polyweb.models.contracts import (
     AGGREGATED_PROVIDER,
     CostSource,
@@ -74,6 +74,7 @@ from polyweb.models.observability import (
     TraceSummary,
     display_stage,
     parse_trace_output,
+    sanitize_cache_code,
     trace_error,
 )
 from polyweb.models.projects import PROJECT_API_KEY_PREFIX
@@ -675,6 +676,11 @@ class _ProjectedTraceCacheFields:
     cache_age_seconds: int | None = None
     cache_category: str | None = None
     cache_savings_usd: str | None = None
+    cache_bypass_reason: str | None = None
+    cache_mode: str | None = None
+    cache_ttl_remaining_seconds: int | None = None
+    cache_source_provider: str | None = None
+    cache_similarity: float | None = None
 
 
 _SQLITE_MAX_INT64 = (1 << 63) - 1
@@ -696,6 +702,14 @@ def _optional_enum_str(raw: object, enum_cls: type[StrEnum]) -> str | None:
 def _optional_nonneg_int(raw: object) -> int | None:
     if isinstance(raw, int) and not isinstance(raw, bool) and 0 <= raw <= _SQLITE_MAX_INT64:
         return raw
+    return None
+
+
+def _optional_unit_float(raw: object) -> float | None:
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        value = float(raw)
+        if math.isfinite(value) and 0.0 <= value <= 1.0:
+            return value
     return None
 
 
@@ -742,6 +756,13 @@ def _trace_cache_fields(attributes_json: object) -> _ProjectedTraceCacheFields:
             attrs.get(TraceAttribute.CACHE_CATEGORY), CacheVolatilityTier
         ),
         cache_savings_usd=_optional_nonneg_decimal_str(attrs.get(TraceAttribute.CACHE_SAVINGS_USD)),
+        cache_bypass_reason=sanitize_cache_code(attrs.get(TraceAttribute.CACHE_BYPASS_REASON)),
+        cache_mode=_optional_enum_str(attrs.get(TraceAttribute.CACHE_MODE), CacheMode),
+        cache_ttl_remaining_seconds=_optional_nonneg_int(
+            attrs.get(TraceAttribute.CACHE_TTL_REMAINING_SECONDS)
+        ),
+        cache_source_provider=sanitize_cache_code(attrs.get(TraceAttribute.CACHE_SOURCE_PROVIDER)),
+        cache_similarity=_optional_unit_float(attrs.get(TraceAttribute.CACHE_SIMILARITY)),
     )
 
 
@@ -779,6 +800,11 @@ def _trace_summary(
         cache_age_seconds=cache.cache_age_seconds,
         cache_category=cache.cache_category,
         cache_savings_usd=cache.cache_savings_usd,
+        cache_bypass_reason=cache.cache_bypass_reason,
+        cache_mode=cache.cache_mode,
+        cache_ttl_remaining_seconds=cache.cache_ttl_remaining_seconds,
+        cache_source_provider=cache.cache_source_provider,
+        cache_similarity=cache.cache_similarity,
     )
 
 

@@ -134,6 +134,10 @@ class TraceAttribute:
     CACHE_CATEGORY: Final[str] = "polyweb.cache.category"
     CACHE_SAVINGS_USD: Final[str] = "polyweb.cache.savings_usd"
     CACHE_SIMILARITY: Final[str] = "polyweb.cache.similarity"
+    CACHE_BYPASS_REASON: Final[str] = "polyweb.cache.bypass_reason"
+    CACHE_MODE: Final[str] = "polyweb.cache.mode"
+    CACHE_TTL_REMAINING_SECONDS: Final[str] = "polyweb.cache.ttl_remaining_seconds"
+    CACHE_SOURCE_PROVIDER: Final[str] = "polyweb.cache.source_provider"
 
 
 OWNERSHIP_ATTRIBUTES: Final[frozenset[str]] = frozenset(
@@ -256,6 +260,11 @@ class _TraceCacheFields(ContractModel):
     cached_at: AwareDatetime | None = None
     cache_age_seconds: int | None = Field(default=None, ge=0)
     cache_category: str | None = None
+    cache_bypass_reason: str | None = None
+    cache_mode: str | None = None
+    cache_ttl_remaining_seconds: int | None = Field(default=None, ge=0)
+    cache_source_provider: str | None = None
+    cache_similarity: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class TraceSearchResult(ContractModel):
@@ -300,7 +309,19 @@ TraceOutput = Annotated[
 _TRACE_ID_PATTERN: Final[Pattern[str]] = compile(r"[0-9a-f]{32}")
 """Canonical trace identifier: exactly 32 lowercase hex characters."""
 
+_CACHE_CODE_PATTERN: Final[Pattern[str]] = compile(r"[a-z0-9][a-z0-9:_-]{0,63}")
+"""Strict low-cardinality slug for cache bypass reasons and source providers."""
+
 _TRACE_OUTPUT_ADAPTER: Final[TypeAdapter[TraceOutput]] = TypeAdapter(TraceOutput)
+
+
+def sanitize_cache_code(raw: object) -> str | None:
+    """Return a validated low-cardinality cache code/slug, rejecting raw payloads."""
+
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    return cleaned if _CACHE_CODE_PATTERN.fullmatch(cleaned) else None
 
 
 def is_trace_id(value: str) -> bool:

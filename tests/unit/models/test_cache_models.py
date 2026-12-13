@@ -568,6 +568,10 @@ def test_observability_and_project_execution_cache_fields() -> None:
     assert TraceAttribute.CACHE_CATEGORY == "polyweb.cache.category"
     assert TraceAttribute.CACHE_SAVINGS_USD == "polyweb.cache.savings_usd"
     assert TraceAttribute.CACHE_SIMILARITY == "polyweb.cache.similarity"
+    assert TraceAttribute.CACHE_BYPASS_REASON == "polyweb.cache.bypass_reason"
+    assert TraceAttribute.CACHE_MODE == "polyweb.cache.mode"
+    assert TraceAttribute.CACHE_TTL_REMAINING_SECONDS == "polyweb.cache.ttl_remaining_seconds"
+    assert TraceAttribute.CACHE_SOURCE_PROVIDER == "polyweb.cache.source_provider"
     assert TraceSpanName.CACHE_LOOKUP == "polyweb.cache.lookup"
     assert display_stage(TraceSpanName.CACHE_LOOKUP) == "Cache lookup"
 

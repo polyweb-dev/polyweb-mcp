@@ -24,6 +24,7 @@ from polyweb.infrastructure.trace_payloads import (
 )
 from polyweb.models.cache import (
     CacheHitTier,
+    CacheMode,
     CacheVolatilityTier,
     ItemCacheInfo,
     ResponseCacheInfo,
@@ -173,22 +174,36 @@ def test_annotate_root_error_marks_type_and_message() -> None:
 
     s_req, _ = _search_pair()
     f_req, _ = _fetch_pair()
-    f_zdr = f_req.model_copy(update={"zero_data_retention": True})
-    miss_err = type("MissErr", (Exception,), {"category": "cache_only_miss"})("miss")
-    _annotate_cache_miss_root(runtime, s_req, miss_err, cache_hit_tier="miss")
-    _annotate_cache_miss_root(runtime, f_req, miss_err, cache_hit_tier="miss")
-    _annotate_cache_miss_root(runtime, s_req, miss_err, cache_hit_tier="bypass")
-    _annotate_cache_miss_root(runtime, f_req, miss_err, cache_hit_tier="bypass")
+    s_cached = s_req.model_copy(update={"cache_mode": CacheMode.CACHED})
+    f_cached = f_req.model_copy(update={"cache_mode": CacheMode.CACHED})
+    f_zdr = f_cached.model_copy(update={"zero_data_retention": True})
+    miss_err = type(
+        "MissErr", (Exception,), {"category": "cache_only_miss", "reason": "cache_miss"}
+    )("miss")
+    pii_err = type("MissErr", (Exception,), {"category": "cache_only_miss", "reason": "pii:email"})(
+        "pii"
+    )
+    unsafe_err = type(
+        "MissErr", (Exception,), {"category": "cache_only_miss", "reason": "jane@example.org"}
+    )("raw")
+    _annotate_cache_miss_root(runtime, s_cached, miss_err, cache_hit_tier="miss")
+    _annotate_cache_miss_root(runtime, f_cached, miss_err, cache_hit_tier="miss")
+    _annotate_cache_miss_root(runtime, s_cached, pii_err, cache_hit_tier="bypass")
+    _annotate_cache_miss_root(runtime, f_cached, unsafe_err, cache_hit_tier="bypass")
     _annotate_cache_miss_root(runtime, f_zdr, miss_err, cache_hit_tier="miss")
-    _annotate_cache_miss_root(NO_OP_OBSERVABILITY, s_req, miss_err, cache_hit_tier="miss")
+    _annotate_cache_miss_root(NO_OP_OBSERVABILITY, s_cached, miss_err, cache_hit_tier="miss")
     s_m, f_m, s_b, f_b, f_z = runtime.annotations[-5:]
     assert s_m[TraceAttribute.ERROR_TYPE] == "cache_only_miss"
     assert s_m[TraceAttribute.CACHE_HIT_TIER] == "miss"
+    assert s_m[TraceAttribute.CACHE_MODE] == "cached"
+    assert s_m[TraceAttribute.CACHE_BYPASS_REASON] == "cache_miss"
     assert s_m[TraceAttribute.REQUEST_QUERY] == "consensus"
     assert f_m[TraceAttribute.REQUEST_URL] == "https://example.com/page"
     assert s_b[TraceAttribute.CACHE_HIT_TIER] == "bypass"
+    assert s_b[TraceAttribute.CACHE_BYPASS_REASON] == "pii:email"
     assert TraceAttribute.REQUEST_QUERY not in s_b and TraceAttribute.REQUEST_URL not in f_b
     assert f_b[TraceAttribute.CACHE_HIT_TIER] == "bypass"
+    assert TraceAttribute.CACHE_BYPASS_REASON not in f_b
     assert f_z[TraceAttribute.CACHE_HIT_TIER] == "miss" and TraceAttribute.REQUEST_URL not in f_z
 
 
@@ -220,36 +235,74 @@ def test_annotate_root_projects_cache_attributes_output_and_item_provenance(
         ta.CACHE_CATEGORY,
         ta.CACHE_SAVINGS_USD,
         ta.CACHE_SIMILARITY,
+        ta.CACHE_BYPASS_REASON,
+        ta.CACHE_MODE,
+        ta.CACHE_TTL_REMAINING_SECONDS,
+        ta.CACHE_SOURCE_PROVIDER,
     )
-    o_k = ("cached_at", "cache_age_seconds", "cache_category")
+    o_k = (
+        "cached_at",
+        "cache_age_seconds",
+        "cache_category",
+        "cache_similarity",
+        "cache_bypass_reason",
+        "cache_mode",
+        "cache_ttl_remaining_seconds",
+        "cache_source_provider",
+    )
     i_k = ("cache_tier", "cached_at", "cache_age_seconds")
     rc, ic = ResponseCacheInfo(cached=cached, tier=tier), ItemCacheInfo(cached=cached)
-    exp_a: dict[str, Any] = {}
-    exp_o: dict[str, Any] = {}
+    req_mode = CacheMode.LIVE if tier is CacheHitTier.BYPASS else CacheMode.AUTO
+    exp_a: dict[str, Any] = {ta.CACHE_MODE: req_mode.value}
+    exp_o: dict[str, Any] = {"cache_mode": req_mode.value}
     exp_i: dict[str, Any] = {}
+    if cached:
+        exp_a[ta.CACHE_SOURCE_PROVIDER] = "keenable"
+        exp_o["cache_source_provider"] = "keenable"
     if opt == "full":
         rc = rc.model_copy(
             update={
                 "cached_at": m,
                 "age_seconds": 15,
+                "ttl_seconds": 300,
                 "category": CacheVolatilityTier.EVERGREEN,
                 "estimated_savings_usd": Decimal("0.0025"),
                 "similarity": 0.94,
             }
         )
         ic = ItemCacheInfo(cached=cached, tier=CacheHitTier.EXACT, cached_at=m, age_seconds=12)
-        exp_a = dict(zip(a_k, (iso, 15, "evergreen", "0.0025", 0.94), strict=True))
-        exp_o = dict(zip(o_k, (iso, 15, "evergreen"), strict=True))
+        exp_a |= {
+            ta.CACHE_CACHED_AT: iso,
+            ta.CACHE_AGE_SECONDS: 15,
+            ta.CACHE_CATEGORY: "evergreen",
+            ta.CACHE_SAVINGS_USD: "0.0025",
+            ta.CACHE_SIMILARITY: 0.94,
+            ta.CACHE_TTL_REMAINING_SECONDS: 285,
+        }
+        exp_o |= {
+            "cached_at": iso,
+            "cache_age_seconds": 15,
+            "cache_category": "evergreen",
+            "cache_similarity": 0.94,
+            "cache_ttl_remaining_seconds": 285,
+        }
         exp_i = dict(zip(i_k, ("exact", iso, 12), strict=True))
     elif opt == "zero":
         rc = rc.model_copy(
             update={"age_seconds": 0, "estimated_savings_usd": Decimal("0"), "similarity": 0.0}
         )
         ic = ic.model_copy(update={"age_seconds": 0})
-        exp_a = {ta.CACHE_AGE_SECONDS: 0, ta.CACHE_SAVINGS_USD: "0", ta.CACHE_SIMILARITY: 0.0}
-        exp_o, exp_i = {"cache_age_seconds": 0}, {"cache_age_seconds": 0}
+        exp_a |= {ta.CACHE_AGE_SECONDS: 0, ta.CACHE_SAVINGS_USD: "0", ta.CACHE_SIMILARITY: 0.0}
+        exp_o |= {"cache_age_seconds": 0, "cache_similarity": 0.0}
+        exp_i = {"cache_age_seconds": 0}
+    elif tier is CacheHitTier.BYPASS:
+        rc = rc.model_copy(update={"bypass_reason": "cache_mode_live"})
+        exp_a[ta.CACHE_BYPASS_REASON] = "cache_mode_live"
+        exp_o["cache_bypass_reason"] = "cache_mode_live"
     s_req, s_res = _search_pair()
     f_req, f_res = _fetch_pair()
+    s_req = s_req.model_copy(update={"cache_mode": req_mode})
+    f_req = f_req.model_copy(update={"cache_mode": req_mode})
     items = [
         s_res.results[0].model_copy(update={"cache": ic}),
         SearchResult(title="Fresh", url="https://example.com/fresh"),
