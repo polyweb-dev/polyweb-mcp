@@ -5,7 +5,7 @@ import type { KeyPool, VaultKey, VaultProject } from "@/domains/vault"
 import { ApiError } from "@/shared/api/http"
 import { PoolCapacityDialog } from "./PoolCapacityDialog"
 
-const api = vi.hoisted(() => ({ createKeyPool: vi.fn(), updateKeyPool: vi.fn() }))
+const api = vi.hoisted(() => ({ createKeyPool: vi.fn(), updateKeyPool: vi.fn(), listKeyPools: vi.fn(), assignKeyPool: vi.fn() }))
 vi.mock("@/domains/vault", async (importOriginal) => ({ ...await importOriginal<typeof import("@/domains/vault")>(), ...api }))
 vi.mock("@/domains/providers/model/useFreeProvider", () => ({ useFreeProvider: (provider: string) => provider === "tinyfish" }))
 
@@ -41,7 +41,10 @@ const projects: VaultProject[] = [
   { id: "p2", name: "Beta", available_providers: ["tavily"] },
 ]
 
-beforeEach(() => vi.resetAllMocks())
+beforeEach(() => {
+  vi.resetAllMocks()
+  api.listKeyPools.mockResolvedValue([])
+})
 
 describe("PoolCapacityDialog", () => {
   it("blocks saving when the pool name is blank or the enabled budget is empty", async () => {
@@ -71,8 +74,8 @@ describe("PoolCapacityDialog", () => {
   })
 
   it.each([
-    [new ApiError(409, "project already has a pool", null), "This project already has a pool for this provider"],
-    [new ApiError(409, "pool limit exceeds key capacity", null), "The pool did not save. The pool limits are more than the key limit"],
+    [new ApiError(409, "conflict", { detail: { code: "PROJECT_HAS_PROVIDER_POOL", message: "" } }), "This project already has a pool for this provider. Unassign it first"],
+    [new ApiError(409, "conflict", { detail: { code: "ALLOCATION_INFEASIBLE", message: "" } }), "The pool did not save. The pool limits are more than the key limit"],
     [new ApiError(500, "server error", null), "The pool did not save. Try again"],
   ])("maps save failure %s to an accessible alert", async (error, expectedMessage) => {
     api.createKeyPool.mockRejectedValue(error)

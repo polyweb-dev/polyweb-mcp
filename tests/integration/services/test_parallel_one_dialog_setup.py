@@ -39,6 +39,7 @@ from polyweb.models.schema_enums import OAuthGrantStatus
 from polyweb.models.vault import KeyPoolCreate, VaultKeyCreate
 from polyweb.persistence.key_pools import KeyPoolRepository
 from polyweb.persistence.oauth_grants import CredentialOAuthGrantRow, oauth_secret_slot
+from polyweb.services.control_errors import ResourceConflict
 from polyweb.services.execution import ExecutionService
 from polyweb.services.key_pools import KeyPoolService
 from polyweb.services.projects import ProjectService
@@ -210,5 +211,45 @@ async def test_api_key_pool_runs_calls_and_oauth_key_reads_the_balance(tmp_path:
         finally:
             await execution.aclose()
             await client.aclose()
+    finally:
+        await boot.repository.close()
+
+
+@pytest.mark.asyncio
+async def test_a_new_pool_names_the_rule_it_breaks(tmp_path: Path) -> None:
+    boot = await bootstrap_fresh_alpha(tmp_path / "pool-conflicts.db")
+    try:
+        admin = temp_principal(boot.admin_user)
+        store = EncryptedDbSecretStore(boot.repository, SecretCodec(MasterKey(b"0" * 32)))
+        vault = VaultKeyService(boot.repository, store)
+        pools = KeyPoolService(boot.repository)
+        project = await ProjectService(boot.repository).create_project(
+            admin, ProjectCreate(name="ProjConflict", slug=f"proj-{uuid4().hex[:8]}")
+        )
+        first, second = [
+            await vault.create(
+                admin,
+                VaultKeyCreate(
+                    provider_type="parallel",
+                    label=label,
+                    auth_mode=CredentialAuthMode.API_KEY,
+                    secret=SecretStr(f"secret-{label}"),
+                ),
+            )
+            for label in ("first", "second")
+        ]
+        await pools.create(admin, first.id, KeyPoolCreate(label="Leftover"))
+        with pytest.raises(ResourceConflict) as name_taken:
+            await pools.create(
+                admin, first.id, KeyPoolCreate(label="Leftover", project_id=project.id)
+            )
+        assert name_taken.value.code == "POOL_NAME_TAKEN"
+
+        await pools.create(admin, first.id, KeyPoolCreate(label="Live", project_id=project.id))
+        with pytest.raises(ResourceConflict) as taken:
+            await pools.create(
+                admin, second.id, KeyPoolCreate(label="Other", project_id=project.id)
+            )
+        assert taken.value.code == "PROJECT_HAS_PROVIDER_POOL"
     finally:
         await boot.repository.close()

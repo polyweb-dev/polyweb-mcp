@@ -1,9 +1,9 @@
 import { useState } from "react"
 import type { FormEvent, ReactNode } from "react"
 import { providerIdentity, providerTypeName, StopOperationConfirm, supportedOperationsOf, useFreeProvider } from "@/domains/providers"
-import { createKeyPool, poolDialogTitle, updateKeyPool } from "@/domains/vault"
+import { assignKeyPool, createKeyPool, listKeyPools, poolDialogTitle, updateKeyPool } from "@/domains/vault"
 import type { KeyPool, KeyPoolInput, PoolOperation, VaultKey, VaultProject } from "@/domains/vault"
-import { ApiError } from "@/shared/api/http"
+import { conflictDetail } from "@/shared/api/conflict"
 import { Button } from "@/shared/ui/button"
 import { Checkbox } from "@/shared/ui/Checkbox"
 import { Field } from "@/shared/ui/Field"
@@ -189,13 +189,16 @@ function renderOperationRates({ separate, setSeparate, selected, searchRate, set
   </div>
 }
 
+const CONFLICT_TEXT: Readonly<Record<string, string>> = {
+  POOL_NAME_TAKEN: "The pool did not save. This key already has a pool with this name",
+  PROJECT_HAS_PROVIDER_POOL: "This project already has a pool for this provider. Unassign it first",
+  ALLOCATION_INFEASIBLE: "The pool did not save. The pool limits are more than the key limit",
+}
+
 function poolSaveError(err: unknown): string {
-  if (err instanceof ApiError && err.status === 409) {
-    return /duplicate|already/i.test(err.detail)
-      ? "This project already has a pool for this provider"
-      : "The pool did not save. The pool limits are more than the key limit"
-  }
-  return "The pool did not save. Try again"
+  const conflict = conflictDetail(err)
+  if (!conflict) return "The pool did not save. Try again"
+  return CONFLICT_TEXT[conflict.code ?? ""] ?? "The pool did not save. It conflicts with an existing pool"
 }
 
 function invalidRateValue(value: string): boolean {
@@ -253,9 +256,20 @@ function removedAssignedOperation(pool: KeyPool | undefined, selected: PoolOpera
   return pool?.project_id ? pool.operations.find((op) => !selected.includes(op)) : undefined
 }
 
-async function savePoolChange(itemId: string, pool: KeyPool | undefined, payload: KeyPoolInput) {
+/** An unassigned pool of this key with the same name, left from an earlier setup, is reused. */
+async function leftoverPool(keyId: string, payload: KeyPoolInput): Promise<KeyPool | undefined> {
+  if (!payload.project_id) return undefined
+  const pools = await listKeyPools(keyId)
+  return pools.find((entry) => entry.project_id === null && entry.label === payload.label)
+}
+
+async function savePoolChange(itemId: string, pool: KeyPool | undefined, payload: KeyPoolInput, reuse: boolean) {
   if (pool) return updateKeyPool(pool.id, payload)
-  return createKeyPool(itemId, payload)
+  const leftover = reuse ? await leftoverPool(itemId, payload) : undefined
+  if (!leftover || !payload.project_id) return createKeyPool(itemId, payload)
+  const { project_id: projectId, ...settings } = payload
+  await updateKeyPool(leftover.id, settings)
+  return assignKeyPool(leftover.id, projectId)
 }
 
 function renderRateAndBudgetControls({
@@ -297,10 +311,12 @@ function renderRateAndBudgetControls({
   </>
 }
 
-/** A key typed into this dialog: its fields replace the key line, and it is saved just before the pool. */
+/** The key part of the form: its fields replace the key line, and ``save`` runs just before the pool. */
 export interface NewPoolKey {
   fields: ReactNode
   submitLabel: string
+  /** False when the section only adds options to an existing key (it keeps its leftover pools). */
+  isNew: boolean
   /** The saved key, or null when the key fields are not valid yet (they show their own errors). */
   save: () => Promise<VaultKey | null>
 }
@@ -346,7 +362,8 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
       const payload = buildPoolInput({ name, pool, projectId, rate, windowSeconds, hasBudget, budget, period, selected, separate, rates: operationRates })
       const key = newKey ? await newKey.save() : item
       if (!key) return
-      await savePoolChange(key.id, pool, payload)
+      // A key typed into this dialog is new, so it has no leftover pool to reuse.
+      await savePoolChange(key.id, pool, payload, !newKey?.isNew)
       onSaved()
     } catch (err) {
       setError(poolSaveError(err))

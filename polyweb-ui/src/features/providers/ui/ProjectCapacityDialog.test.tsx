@@ -8,7 +8,8 @@ import { ProjectCapacityDialog } from "./ProjectCapacityDialog"
 
 const api = vi.hoisted(() => ({
   listVaultKeys: vi.fn(), getKeyPool: vi.fn(), createVaultKey: vi.fn(), createKeyPool: vi.fn(),
-  updateKeyPool: vi.fn(), startVaultOAuth: vi.fn(), pollVaultOAuth: vi.fn(),
+  updateKeyPool: vi.fn(), startVaultOAuth: vi.fn(), pollVaultOAuth: vi.fn(), listKeyPools: vi.fn(),
+  assignKeyPool: vi.fn(), getVaultOAuth: vi.fn(),
 }))
 vi.mock("@/domains/vault", async (original) => ({ ...await original<typeof import("@/domains/vault")>(), ...api }))
 
@@ -39,6 +40,8 @@ beforeEach(() => {
   api.listVaultKeys.mockResolvedValue([])
   api.createVaultKey.mockResolvedValue(key)
   api.createKeyPool.mockResolvedValue({})
+  api.listKeyPools.mockResolvedValue([])
+  api.getVaultOAuth.mockResolvedValue({ status: "connected" })
 })
 
 describe("ProjectProvidersPage.test.tsx", () => {
