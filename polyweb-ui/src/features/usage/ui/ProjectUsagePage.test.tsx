@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { render, screen, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { MemoryRouter } from "react-router"
 import { ProjectScopeContext } from "@/domains/projects/state/context"
 import { ProjectsContext } from "@/domains/projects/state/context"
@@ -7,6 +8,7 @@ import { deferred, err, installFetchStub, ok } from "@/test/fetchMock"
 import {
   PROJECT_ALPHA_ID,
   PROJECT_BETA_ID,
+  PROJECT_MEMBER_PERMISSIONS,
   projectScopeValue,
   projectsContextFixture,
 } from "@/test/accessFixtures"
@@ -205,5 +207,43 @@ describe("ProjectUsagePage", () => {
     alpha.resolve(ok(usagePayload(PROJECT_ALPHA_ID)))
     await alpha.promise
     expect(within(totals).queryByText("Tavily")).toBeNull()
+  })
+
+  it("opens the read-only Cache tab from ?tab=cache for members and switches back to Provider totals", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    const user = userEvent.setup()
+    installFetchStub((req) => {
+      if (req.url.includes("/cache/metrics")) {
+        return ok({
+          total_lookups: 8, total_hits: 6, total_misses: 2, total_bypasses: 0, hit_rate: 0.75,
+          hits_by_tier: { exact: 6 }, estimated_savings_usd: "0.02", quota_calls_avoided: 6,
+          avg_hit_latency_ms: 10, avg_miss_latency_ms: 120, speedup_factor: 12,
+          storage_entries: 4, storage_bytes: 512, max_cache_bytes: 1_048_576,
+          head_hit_share: 0.5, one_hit_tail_ratio: 0.5, categories: [], timeline: [],
+          active_backend: "sqlite", active_retrieval_mode: "exact_only", generated_at: "2026-12-13T10:00:00Z",
+        })
+      }
+      return req.url === `/api/v1/projects/${PROJECT_ALPHA_ID}/usage` ? ok(usagePayload(PROJECT_ALPHA_ID)) : err(404, null)
+    })
+
+    render(
+      <MemoryRouter initialEntries={[`/p/${PROJECT_ALPHA_ID}/usage?tab=cache`]}>
+        <ProjectsContext.Provider value={projectsContextFixture()}>
+          <ProjectScopeContext.Provider value={projectScopeValue(PROJECT_ALPHA_ID, PROJECT_MEMBER_PERMISSIONS)}>
+            <ProjectUsagePage />
+          </ProjectScopeContext.Provider>
+        </ProjectsContext.Provider>
+      </MemoryRouter>
+    )
+
+    expect(screen.getByRole("tab", { name: "Cache" })).toHaveAttribute("aria-selected", "true")
+    expect(await screen.findByText("75.0%")).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Cache performance" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /clear|purge|delete|pin/i })).toBeNull()
+
+    await user.click(screen.getByRole("tab", { name: "Provider totals" }))
+    expect(await screen.findByRole("table", { name: "Usage totals" })).toBeInTheDocument()
+    expect(consoleError).not.toHaveBeenCalled()
+    consoleError.mockRestore()
   })
 })
