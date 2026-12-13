@@ -758,7 +758,7 @@ async def test_jsonl_replay_override_and_clean_fallback(
 async def test_openrouter_host_dispatch_and_admin_isolation(store: MockStore) -> None:
     plugins = discover()
     assert "openrouter" not in plugins
-    assert len(plugins) == 8
+    assert len(plugins) == 9
 
     app = MockApplication(store, plugins, admin_token="s3cret", rng=random.Random(1))
     transport = httpx.ASGITransport(app=app)
