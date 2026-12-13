@@ -18,6 +18,7 @@ from pydantic import AnyHttpUrl, SecretStr
 
 from polyweb.infrastructure.cryptography import MasterKey, SecretCodec
 from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
+from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.models.contracts import (
     FetchRequest,
     SearchRequest,
@@ -266,5 +267,69 @@ async def test_ac8_removing_deleting_readding_pools_leaves_no_stale_state(tmp_pa
         )
         assert new_pool.project_id == project.id
         assert new_pool.label == "Pool Recreated"
+    finally:
+        await boot.repository.close()
+
+
+@pytest.mark.asyncio
+async def test_a_parallel_402_is_not_counted_against_the_pool_budget(tmp_path: Path) -> None:
+    """Parallel refusing a call for insufficient balance charges nothing, so the budget stays 0."""
+    boot = await bootstrap_fresh_alpha(tmp_path / "refused.db")
+    try:
+        admin = temp_principal(boot.admin_user)
+        store = EncryptedDbSecretStore(boot.repository, SecretCodec(MasterKey(b"0" * 32)))
+        project = await ProjectService(boot.repository).create_project(
+            admin, ProjectCreate(name="ProjRefused", slug=f"proj-{uuid4().hex[:8]}")
+        )
+        api_key = await VaultKeyService(boot.repository, store).create(
+            admin,
+            VaultKeyCreate(
+                provider_type="parallel",
+                label="Parallel Key",
+                auth_mode=CredentialAuthMode.API_KEY,
+                secret=SecretStr("empty-account-key"),
+            ),
+        )
+        pool = await KeyPoolService(boot.repository).create(
+            admin,
+            api_key.id,
+            KeyPoolCreate(
+                label="Refused Pool",
+                project_id=project.id,
+                budget=PoolBudget(limit=Decimal("10.00"), period="month"),
+            ),
+        )
+        client = httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(402, json={"error": "insufficient_balance"})
+            )
+        )
+        limits = ProviderLimitsService(boot.repository.limits)
+        await limits.initialize()
+        execution = ExecutionService(
+            repository=boot.repository, secret_store=store, client=client, limits=limits
+        )
+        context = ProjectContext(
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            project_id=project.id,
+            principal=HumanPrincipal(user_id=admin.id, session_id=uuid4()),
+            effective_permissions=frozenset({PermissionAction.SEARCH_EXECUTE}),
+            policy_revision=1,
+        )
+        attribution = ExecutionAttribution(
+            project_id=project.id, actor_type=ActorType.HUMAN, actor_id=admin.id
+        )
+        try:
+            with pytest.raises(ProviderOperationError):
+                await execution.search(
+                    SearchRequest(project_id=project.id, query="refused"),
+                    attribution=attribution,
+                    context=context,
+                )
+            async with boot.repository.session() as session:
+                assert await pool_budget_used_micros(session, pool.id) == 0
+        finally:
+            await execution.aclose()
+            await client.aclose()
     finally:
         await boot.repository.close()
