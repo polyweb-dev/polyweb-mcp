@@ -19,7 +19,7 @@ import type { ProjectSettingsController } from "../model/useProjectSettingsContr
 import { VISIBLE_SECTIONS } from "../model/visibleSections"
 import { CopySettingsDialog } from "./CopySettingsDialog"
 import { ProjectCachePolicySection } from "./ProjectCachePolicySection"
-import { SettingsSaveBar } from "./SettingsSaveBar"
+import { SettingsSaveBar } from "@/shared/ui/SettingsSaveBar"
 import { SettingsSection } from "./SettingsSection"
 
 const READ_ONLY_NOTE = "Ask a project admin to change this"

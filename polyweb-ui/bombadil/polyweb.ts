@@ -63,6 +63,7 @@ const GLOBAL_NAV_PATHS = new Set([
   "/account/keys",
   "/system/providers",
   "/system/quotas",
+  "/system/cache",
 ]);
 
 type AuthRouteState = "login-ready" | "login-pending" | "register" | "authenticated";

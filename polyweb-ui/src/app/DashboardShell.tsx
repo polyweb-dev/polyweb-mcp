@@ -6,6 +6,7 @@ import { ProjectWorkspace } from "./ProjectWorkspace"
 import { ProjectsPage } from "@/features/projects"
 import { QuotaAnalytics } from "@/features/quota"
 import { SettingsView } from "@/features/system-providers"
+import { SystemCachePage } from "@/features/system-cache"
 import { SystemUpdatesPage } from "@/features/system-updates"
 import { AccountPage } from "@/features/auth"
 import { KeysPoolsPage } from "@/features/vault"
@@ -28,6 +29,7 @@ function routeElements(accountId: string): Record<TabId, ReactNode> {
   return {
     quotas: <QuotaAnalytics />,
     settings: <SettingsView />,
+    cache: <SystemCachePage />,
     updates: <SystemUpdatesPage />,
     projects: (
       <WorkspaceAccessGate>
