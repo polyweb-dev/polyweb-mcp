@@ -131,6 +131,7 @@ export function mapSearchResponse(
       ...(result.published_at ? { publishedDate: result.published_at.slice(0, 10) } : {}),
       rawMetadata: result.metadata,
       sources: rawSources.map(toUiId),
+      ...cacheField(mapItemCache(result.cache)),
     }
   })
   const providerName = providerDisplayName(providerId, options.catalogNameOf)
@@ -161,6 +162,7 @@ export function mapSearchResponse(
     ...usageUnit(wire.usage),
     timestamp: wire.usage?.observed_at ?? new Date().toISOString(),
     traceId: options.traceId ?? null,
+    ...cacheField(mapResponseCache(wire.cache)),
   }
 }
 

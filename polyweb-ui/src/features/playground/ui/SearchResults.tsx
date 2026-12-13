@@ -6,6 +6,8 @@ import { getProviderPrices, providerIdentity } from "@/domains/providers"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import { formatLatency } from "@/shared/lib/formatTime"
 import { Button } from "@/shared/ui/button"
+import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
+import { formatCacheAge, formatCacheSavingsUsd, type ResponseCacheInfo } from "@/shared/lib/cacheProvenance"
 import { InspectorSplitPane } from "@/shared/ui/InspectorSplitPane"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import type { RenderTraceDetails } from "../model/traceDetailsSlot"
@@ -24,7 +26,7 @@ export interface SearchResultsProps {
 /** One label/value pair of the telemetry bar. */
 function telemetryItem(label: string, value: ReactNode): ReactNode {
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-2 whitespace-nowrap">
       <span>{label}</span>
       <span className="font-medium text-[var(--text-strong)]">{value}</span>
     </div>
@@ -40,6 +42,42 @@ function resolvedBy(search: SearchResponse): ReactNode {
   return <ProviderBadge providerId={identity.id} name={identity.name} logoClassName="size-3.5" />
 }
 
+function hasMixedSources(search: SearchResponse): boolean {
+  const c = search.cache
+  if (c && c.cachedItemCount > 0 && c.liveItemCount > 0) return true
+  const n = search.results.filter((item) => item.cache?.cached === true).length
+  return n > 0 && n < search.results.length
+}
+
+const hasCacheSavings = (cache?: ResponseCacheInfo): boolean => cache?.cached === true && (cache.estimatedSavingsUsd ?? 0) > 0
+
+function cacheSourceNode(cache: ResponseCacheInfo): ReactNode {
+  const mixed = cache.cachedItemCount > 0 && cache.liveItemCount > 0
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <CacheTierBadge variant="value" tier={cache.tier} bypassReason={cache.bypassReason} similarity={cache.similarity} title={cache.matchedQuery} />
+      {mixed && <span className="text-[12px] font-normal text-[var(--muted)]">{cache.cachedItemCount}/{cache.cachedItemCount + cache.liveItemCount} cached</span>}
+    </span>
+  )
+}
+
+function renderTelemetryItems(activeSearch: SearchResponse, usage: { label: string; value: string }): ReactNode {
+  const cache = activeSearch.cache
+  const isCached = cache?.cached === true
+  const showAge = isCached && (cache.ageSeconds !== undefined || cache.cachedAt !== undefined)
+  return (
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1.5 xl:gap-x-6 tnum">
+      {telemetryItem("Latency", <span className={isCached ? "text-[var(--accent-seafoam)]" : undefined}>{formatLatency(activeSearch.executionTimeMs)}</span>)}
+      {hasCacheSavings(cache)
+        ? telemetryItem("Saved", <span className="text-[var(--accent-seafoam)]">{formatCacheSavingsUsd(cache?.estimatedSavingsUsd)}</span>)
+        : telemetryItem(usage.label, usage.value)}
+      {telemetryItem(isCached ? "Originally from" : "Resolved by", resolvedBy(activeSearch))}
+      {cache && telemetryItem("Source", cacheSourceNode(cache))}
+      {showAge && telemetryItem("Age", <span title={cache.cachedAt}>{formatCacheAge(cache.ageSeconds, cache.cachedAt)}</span>)}
+    </div>
+  )
+}
+
 /** Widescreen search results: telemetry bar with View details, list + inspector. */
 export function SearchResults({ controller, result: activeSearch, renderTraceDetails }: SearchResultsProps) {
   // The open popup keeps the trace of the result the user clicked, even when
@@ -53,7 +91,7 @@ export function SearchResults({ controller, result: activeSearch, renderTraceDet
     canFetch,
     handleFetchResult,
   } = controller
-  const needsPrice = activeSearch.costUnitKind !== "USD" && activeSearch.costUnitKind !== "FREE" &&
+  const needsPrice = !hasCacheSavings(activeSearch.cache) && activeSearch.costUnitKind !== "USD" && activeSearch.costUnitKind !== "FREE" &&
     activeSearch.selectedProviderId !== "aggregated"
   const prices = useScopedResource({
     scopeKey: activeSearch.selectedProviderId,
@@ -63,22 +101,20 @@ export function SearchResults({ controller, result: activeSearch, renderTraceDet
   const price = prices.status === "ready" ? prices.data.find((item) =>
     providerIdentity(item.providerType).id === providerIdentity(activeSearch.selectedProviderId).id) : undefined
   const usage = usageTelemetry(activeSearch, price)
+  const mixedSources = hasMixedSources(activeSearch)
   const showAttribution = new Set(activeSearch.results.flatMap((result) =>
     (result.sources?.length ? result.sources : [result.providerId]).map((id) => providerIdentity(id).id)
   )).size > 1
   return (
     <div className="space-y-6 pt-2">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--elevated)] py-2 pl-4 pr-2 text-[13px] text-[var(--muted)]">
-        <div className="flex flex-wrap items-center gap-6 sm:gap-8 tnum">
-          {telemetryItem("Latency", formatLatency(activeSearch.executionTimeMs))}
-          {telemetryItem(usage.label, usage.value)}
-          {telemetryItem("Resolved by", resolvedBy(activeSearch))}
-        </div>
+      <div className="flex items-center justify-between gap-x-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--elevated)] py-2 pl-4 pr-2 text-[13px] text-[var(--muted)]">
+        {renderTelemetryItems(activeSearch, usage)}
 
         <Button
           type="button"
           variant="ghost"
           size="form"
+          className="shrink-0"
           aria-haspopup="dialog"
           onClick={() => setOpenTrace(searchTraceRef(activeSearch))}
         >
@@ -109,6 +145,7 @@ export function SearchResults({ controller, result: activeSearch, renderTraceDet
                   isFetching={isFetching}
                   canFetch={canFetch}
                   showAttribution={showAttribution}
+                  mixedSources={mixedSources}
                   onSelect={setSelectedResultForPreview}
                   onFetch={(selected) => void handleFetchResult(selected)}
                 />
@@ -118,11 +155,11 @@ export function SearchResults({ controller, result: activeSearch, renderTraceDet
         }
         detail={
           <div className="min-w-0 space-y-6">
-            <ResultInspector result={selectedResultForPreview} />
+            <ResultInspector result={selectedResultForPreview} responseCache={activeSearch.cache} mixedSources={mixedSources} />
 
             {/* Waterfall Latency Diagnostics */}
             {activeSearch?.waterfall && activeSearch.waterfall.length > 0 && (
-              <WaterfallPanel waterfall={activeSearch.waterfall} />
+              <WaterfallPanel waterfall={activeSearch.waterfall} cache={activeSearch.cache} />
             )}
           </div>
         }

@@ -185,4 +185,66 @@ describe("SearchResults View details", () => {
     await user.click(screen.getByRole("button", { name: "View details" }))
     expect(screen.getByText(`trace ${NEWER_TRACE_ID}`)).toBeInTheDocument()
   })
+
+  it("shows unambiguous Saved signal, Originally from, no homogeneous card badges, and snippet-first inspector on cache hits", () => {
+    const cachedItem = {
+      ...result("brave").results[0]!,
+      cache: { cached: true, tier: "hybrid" as const, ageSeconds: 120, category: "semi_static" as const, similarity: 0.95, matchedQuery: "python async search" },
+    }
+    const cachedSearch: SearchResponse = {
+      ...result("brave"),
+      executionTimeMs: 14,
+      costEstimateCredits: 0,
+      costUnitKind: "FREE",
+      results: [cachedItem, { ...cachedItem, id: "brave-1", title: "Result two" }],
+      cache: {
+        cached: true, tier: "hybrid", ageSeconds: 120, ttlSeconds: 300, ttlRemainingSeconds: 180,
+        category: "semi_static", similarity: 0.95, cachedItemCount: 2, liveItemCount: 0, estimatedSavingsUsd: 0.005,
+      },
+    }
+    const { container } = render(
+      <SearchResults
+        controller={{ ...controller(), selectedResultForPreview: cachedItem } as never}
+        renderTraceDetails={renderTraceDetails}
+        result={cachedSearch}
+      />
+    )
+    expect(screen.getByText("$0.0050")).toBeInTheDocument()
+    expect(screen.queryByText("Cost")).toBeNull()
+    expect(screen.queryByText("Free")).toBeNull()
+    expect(screen.getAllByText("Originally from").length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText("Resolved by")).toBeNull()
+    const sourceValue = screen.getByText("Hybrid 95%")
+    expect(sourceValue).toHaveClass("font-medium", "text-[var(--accent-seafoam)]")
+    expect(sourceValue).not.toHaveClass("border")
+    expect(sourceValue).not.toHaveClass("text-[11px]")
+    expect(within(screen.getByRole("button", { name: /^Result one/ })).queryByText(/Hybrid|Cached/)).toBeNull()
+    const html = container.innerHTML
+    expect(html.indexOf("Snippet summary")).toBeLessThan(html.indexOf("TTL left"))
+    expect(screen.getByText("Semi-static")).toBeInTheDocument()
+    expect(screen.queryByText("semi_static")).toBeNull()
+    expect(screen.getByText("Matched query").closest("dl")).not.toBeNull()
+    expect(screen.getByText("python async search").closest("dl")).not.toBeNull()
+    const inspector = screen.getByRole("region", { name: "Result inspector and execution waterfall" })
+    expect(within(inspector).queryByText("Source")).toBeNull()
+    expect(within(inspector).queryByText("Age")).toBeNull()
+  })
+
+  it("renders per-card cache badges only when results mix cached and live sources", () => {
+    const base = result("brave")
+    const cachedHit = { ...base.results[0]!, id: "r1", title: "Cached hit", cache: { cached: true, tier: "exact" as const, similarity: Number.NaN } }
+    const mixed: SearchResponse = {
+      ...base,
+      results: [cachedHit, { ...base.results[0]!, id: "r2", title: "Live hit", cache: { cached: false } }],
+      cache: { cached: true, tier: "hybrid", similarity: 1.5, matchedQuery: "leaked query", ttlRemainingSeconds: 180, cachedItemCount: 1, liveItemCount: 1 },
+    }
+    render(<SearchResults controller={{ ...controller(), selectedResultForPreview: cachedHit } as never} renderTraceDetails={renderTraceDetails} result={mixed} />)
+    const cardExactBadge = within(screen.getByRole("button", { name: /^Cached hit/ })).getByText("Exact")
+    expect(cardExactBadge).toHaveClass("border", "text-[11px]")
+    const cardLiveBadge = within(screen.getByRole("button", { name: /^Live hit/ })).getByText("Live")
+    expect(cardLiveBadge).toHaveClass("border", "text-[11px]")
+    expect(screen.queryByText("leaked query")).toBeNull()
+    expect(screen.queryByText("TTL left")).toBeNull()
+    expect(screen.queryByText(/NaN%|150%/)).toBeNull()
+  })
 })

@@ -124,6 +124,12 @@ describe("playgroundExecuteAction helpers", () => {
         timeoutMs: 5000,
       })
       expect(showResult).toHaveBeenCalledWith(null)
+
+      await createExecuteHandler({
+        mode: "search", query: "cached only", fetchUrl: "", selectedProviderId: "auto", resultCount: 6,
+        cacheMode: "cached", eligibleProviders: mockEligibleProviders, runSearch, runFetch, showResult,
+      })()
+      expect(runSearch).toHaveBeenLastCalledWith(expect.objectContaining({ query: "cached only", cacheMode: "cached" }))
     })
 
     it("does not execute when query is whitespace", async () => {

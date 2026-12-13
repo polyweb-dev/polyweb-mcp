@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { apiService } from "@/services/api/polywebApi";
-import { errorMessage } from "@/shared/api/http";
+import { cacheOnlyMissMessage, errorMessage } from "@/shared/api/http";
 import type { BackendSearchRequest } from "@/domains/execution/api/wire";
 import type { SearchRequest, SearchResponse } from "@/domains/execution/model/types";
 import { mapSearchResponse } from "@/services/api/mappers";
@@ -8,6 +8,7 @@ import { clampLimit, withTimeout } from "@/domains/execution/model/requestUtils"
 import { toBackendId } from "@/domains/providers";
 import { useAppDispatch } from "@/store/hooks";
 import {
+  clearSearch,
   searchFailed,
   searchFinished,
   searchStarted,
@@ -39,6 +40,7 @@ export function searchBody(projectId: string, request: SearchRequest): BackendSe
       allow_fallback: true,
     },
     ...(isFanout ? { fanout: true } : {}),
+    ...(request.cacheMode !== undefined ? { cache_mode: request.cacheMode } : {}),
   };
 }
 
@@ -73,9 +75,11 @@ export function useSearchRunner({ projectId, showToast, catalogNameOf }: SearchR
         return response;
       } catch (error) {
         if (controller.signal.aborted) return null;
-        const message = errorMessage(error, "Search failed");
+        const cacheMiss = cacheOnlyMissMessage(error);
+        const message = cacheMiss ?? errorMessage(error, "Search failed");
+        if (cacheMiss !== null) dispatch(clearSearch());
         dispatch(searchFailed(message));
-        showToast(message, "error");
+        if (cacheMiss === null) showToast(message, "error");
         return null;
       } finally {
         if (!controller.signal.aborted) dispatch(searchFinished());

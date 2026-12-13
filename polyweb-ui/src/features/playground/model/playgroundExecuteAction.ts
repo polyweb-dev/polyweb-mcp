@@ -67,6 +67,7 @@ export function createExecuteHandler(deps: ExecuteActionDeps): (e?: FormEvent) =
 
     const isFanout = selectedProviderId === "all"
     const selectedProvider = resolvePinnedProvider(selectedProviderId, eligibleProviders)
+    const cacheOverride = cacheModeOverride(cacheMode)
 
     if (mode === "search") {
       const trimmedQuery = query.trim()
@@ -78,6 +79,7 @@ export function createExecuteHandler(deps: ExecuteActionDeps): (e?: FormEvent) =
         fanout: isFanout,
         maxResults: resultCount,
         ...(isFanout ? { timeoutMs: 15000 } : { timeoutMs: 5000 }),
+        ...cacheOverride,
       })
       showResult(res?.results[0] ?? null)
     } else {
@@ -88,7 +90,7 @@ export function createExecuteHandler(deps: ExecuteActionDeps): (e?: FormEvent) =
         ...(selectedProvider !== undefined ? { providerId: selectedProvider } : {}),
         format: "markdown",
         timeoutMs: 15000,
-        ...cacheModeOverride(cacheMode),
+        ...cacheOverride,
       })
       showResult(null)
     }

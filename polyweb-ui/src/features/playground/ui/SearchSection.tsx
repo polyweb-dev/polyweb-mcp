@@ -1,5 +1,7 @@
+import { parseCacheOnlyMissMessage } from "@/shared/lib/cacheProvenance"
 import type { RenderTraceDetails } from "../model/traceDetailsSlot"
 import type { PlaygroundController } from "../model/usePlaygroundController"
+import { FetchErrorBanner } from "./FetchErrorBanner"
 import { isNoProviderConfigured } from "./noProviderConfigured"
 import { ProviderSetupNotice } from "./ProviderSetupNotice"
 import { pinnedProviderName } from "./setupGuidance"
@@ -28,6 +30,8 @@ export function SearchSection({ controller, renderTraceDetails }: SearchSectionP
       {controller.searchError !== null &&
         (isNoProviderConfigured(controller.searchError) ? (
           <ProviderSetupNotice projectId={controller.projectId} providerName={pinnedProviderName(controller)} />
+        ) : parseCacheOnlyMissMessage(controller.searchError) !== null ? (
+          <FetchErrorBanner error={controller.searchError} />
         ) : (
           <p className="text-[13px]" style={{ color: "var(--status-danger)" }}>
             {controller.searchError}

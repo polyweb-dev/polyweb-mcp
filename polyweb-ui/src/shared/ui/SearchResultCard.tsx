@@ -1,5 +1,6 @@
 import type { ReactNode } from "react"
 import { cn } from "cn"
+import { CacheTierBadge } from "./CacheTierBadge"
 import { ProviderBadge } from "./ProviderBadge"
 import { ResultScore } from "./ResultScore"
 import type { SearchResultView } from "./searchResultView"
@@ -8,6 +9,8 @@ export interface SearchResultCardProps {
   result: SearchResultView
   selected: boolean
   onSelect: () => void
+  /** Render per-card cache badge only on mixed-source responses to avoid homogeneous badge spam. */
+  showCacheBadge?: boolean
   /** Fetch, external-link, or copy controls. Kept outside the selection button. */
   actions?: ReactNode
 }
@@ -52,13 +55,14 @@ export function SearchResultCard({
   result,
   selected,
   onSelect,
+  showCacheBadge = false,
   actions,
 }: SearchResultCardProps): ReactNode {
   const cardClass = selected
     ? "border-[var(--signal)] bg-[var(--signal-muted)]"
     : "border-[var(--border-subtle)] bg-[var(--surface)] hover:bg-[var(--elevated)]"
   return (
-    <div className={cn("flex min-w-0 items-start gap-3 rounded-lg border p-3.5 transition-all", cardClass)}>
+    <div className={cn("flex min-w-0 items-start gap-3 rounded-lg border p-3.5 transition-colors", cardClass)}>
       <button
         type="button"
         aria-pressed={selected}
@@ -77,6 +81,9 @@ export function SearchResultCard({
           <ResultScore score={result.score} />
           {result.publishedDate !== undefined && (
             <span className="tnum">{result.publishedDate}</span>
+          )}
+          {showCacheBadge && result.cache !== undefined && (
+            <CacheTierBadge tier={result.cache.tier} />
           )}
         </div>
       </button>

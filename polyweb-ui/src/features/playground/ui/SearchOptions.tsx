@@ -4,6 +4,7 @@ import { ProviderSelect } from "@/shared/ui/ProviderSelect"
 import { Button } from "@/shared/ui/button"
 import { NumericField } from "@/shared/ui/NumericField"
 import type { PlaygroundController } from "../model/usePlaygroundController"
+import { CacheModeControl } from "./CacheModeControl"
 
 const quickQueries = [
   "python async search aggregator",
@@ -57,7 +58,7 @@ export function SearchOptions({ controller }: { controller: PlaygroundController
         ))}
       </div>
 
-      <div className="flex flex-wrap items-center gap-6">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         {controller.providersError && (
           <span role="alert" className="flex items-center gap-2 text-[var(--status-danger)]">
             Couldn't load this project's providers.
@@ -95,6 +96,7 @@ export function SearchOptions({ controller }: { controller: PlaygroundController
             onBlur={() => setClearing(false)}
           />
         </div>
+        <CacheModeControl value={controller.cacheMode} onChange={controller.setCacheMode} />
       </div>
     </>
   )

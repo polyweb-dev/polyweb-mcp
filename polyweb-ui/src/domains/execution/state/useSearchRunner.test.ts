@@ -234,4 +234,31 @@ describe("useSearchRunner project request", () => {
     expect(store.getState().playground.searchError).toMatch(/timed out|timeout/i)
     expect(store.getState().playground.searchError).not.toMatch(/was aborted|AbortError|DOMException/i)
   })
+
+  it("wires cache_mode on searchBody and translates 504 cache_only_miss cleanly", async () => {
+    const base = { query: "cached query", maxResults: 5, timeoutMs: 1000 }
+    expect("cache_mode" in searchBody(PROJECT_ALPHA_ID, base)).toBe(false)
+    expect(searchBody(PROJECT_ALPHA_ID, { ...base, cacheMode: "cached" }).cache_mode).toBe("cached")
+
+    searchMock.mockResolvedValueOnce(traced(searchResponseFixture({ provider: "exa" })))
+    searchMock.mockRejectedValueOnce(new ApiError(504, "No cached result", { code: "cache_only_miss", bypass_reason: "cache_miss" }))
+    const args = deps()
+    const store = freshStore()
+    const { result } = renderHook(() => useSearchRunner(args), { wrapper: wrapper(store) })
+    await act(async () => { await result.current({ ...base, query: "warm query" }) })
+    expect(store.getState().playground.activeSearch).not.toBeNull()
+    await act(async () => { await result.current({ ...base, cacheMode: "cached" }) })
+    expect(store.getState().playground.activeSearch).toBeNull()
+    expect(args.showToast).not.toHaveBeenCalled()
+    expect(store.getState().playground.searchError).toBe(
+      "Not in cache. Switch cache mode to Auto or Live to fetch upstream"
+    )
+
+    searchMock.mockRejectedValueOnce(new ApiError(504, "Bypassed", { code: "cache_only_miss", bypass_reason: "compliance:zdr" }))
+    await act(async () => { await result.current({ ...base, cacheMode: "cached" }) })
+    expect(args.showToast).not.toHaveBeenCalled()
+    expect(store.getState().playground.searchError).toBe(
+      "Cache bypassed. Zero data retention. Switch cache mode to Live to fetch upstream"
+    )
+  })
 })

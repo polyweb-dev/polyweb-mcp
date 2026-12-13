@@ -1,5 +1,5 @@
 import type { UnitKind } from "@/shared/api/units";
-import type { CacheMode, ResponseCacheInfo } from "@/shared/lib/cacheProvenance";
+import type { CacheMode, ItemCacheInfo, ResponseCacheInfo } from "@/shared/lib/cacheProvenance";
 
 export interface SearchRequest {
   query: string;
@@ -7,6 +7,7 @@ export interface SearchRequest {
   maxResults: number;
   timeoutMs: number;
   fanout?: boolean;
+  cacheMode?: CacheMode;
 }
 
 export interface SearchResult {
@@ -20,6 +21,7 @@ export interface SearchResult {
   publishedDate?: string;
   rawMetadata?: Record<string, unknown>;
   sources?: string[];
+  cache?: ItemCacheInfo;
 }
 
 export interface ProviderWaterfallItem {
@@ -52,6 +54,7 @@ export interface SearchResponse {
    * sent none. Absent on results persisted before the field existed.
    */
   traceId?: string | null;
+  cache?: ResponseCacheInfo;
 }
 
 export interface FetchRequest {

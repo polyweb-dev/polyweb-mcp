@@ -40,6 +40,7 @@ export interface BackendSearchRequest {
   routing: BackendRoutingPreference
   providerOptions?: BackendSearchProviderOptions | null
   fanout?: boolean
+  cache_mode?: CacheMode
 }
 
 export interface BackendItemCacheInfo {
@@ -70,6 +71,7 @@ export interface BackendSearchResult {
   score: number | null
   metadata: Record<string, unknown>
   sources?: string[]
+  cache?: BackendItemCacheInfo | null
 }
 
 export interface BackendUsageEvent {
@@ -103,6 +105,7 @@ export interface BackendSearchResponse {
   participating_providers?: string[]
   waterfall?: BackendProviderTraceItem[]
   provider_metadata?: Record<string, unknown> | null
+  cache?: BackendResponseCacheInfo | null
 }
 
 export interface BackendFetchRequest {

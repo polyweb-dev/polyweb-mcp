@@ -13,6 +13,7 @@ export interface ResultCardProps {
   /** The caller holds `fetch.execute` in the project; without it the fetch action is disabled. */
   canFetch: boolean
   showAttribution?: boolean
+  mixedSources?: boolean
   onSelect: (result: SearchResult) => void
   onFetch: (result: SearchResult) => void
 }
@@ -29,13 +30,15 @@ export function ResultCard({
   isFetching,
   canFetch,
   showAttribution = true,
+  mixedSources = false,
   onSelect,
   onFetch,
 }: ResultCardProps) {
   return (
     <SearchResultCard
-      result={toPlaygroundResultView(result, showAttribution)}
+      result={toPlaygroundResultView(result, showAttribution, { mixedSources })}
       selected={selected}
+      showCacheBadge={mixedSources}
       onSelect={() => onSelect(result)}
       actions={
         <>
