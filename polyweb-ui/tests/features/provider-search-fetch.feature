@@ -59,3 +59,16 @@ Feature: Provider search and fetch against the stubbed backend
     And I pin the playground fetch provider to "Tinyfish"
     And I submit the playground fetch URL "https://example.com"
     Then the playground should show fetch content or an error banner
+
+  @stub @serper @search
+  Scenario: Serper pinned search returns stubbed results or an honest error
+    When I pin the playground provider to "Serper"
+    And I submit the playground search query "open data documentation"
+    Then the playground should show search results or an error banner
+
+  @stub @serper @fetch
+  Scenario: Serper pinned fetch returns stubbed content or an honest error
+    When I open the playground tab "Fetch"
+    And I pin the playground fetch provider to "Serper"
+    And I submit the playground fetch URL "https://example.com"
+    Then the playground should show fetch content or an error banner

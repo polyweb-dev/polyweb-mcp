@@ -72,7 +72,7 @@ function quotaHeadline(input: QuotaDisplayInput, percent: number | null, remaini
   if (percent !== null) return `${percent}% remaining`
   if (isBalanceHeadline(input, remaining)) return "Balance available"
   if (input.providerId === "parallel" && input.isOAuthPaired) return "Balance pending"
-  if (["exa", "parallel", "tinyfish"].includes(input.providerId ?? "")) return "Budget not configured"
+  if (["exa", "parallel", "serper", "tinyfish"].includes(input.providerId ?? "")) return "Budget not configured"
   if (input.providerId === "brave") return "Limit unavailable"
   if (input.providerId === "keenable") return input.keyless ? "Hourly quota pending" : "Quota pending"
   return "Quota unavailable"
@@ -82,6 +82,7 @@ function quotaHeadline(input: QuotaDisplayInput, percent: number | null, remaini
 function unknownNativeValue(input: QuotaDisplayInput): string | null {
   if (input.providerId === "parallel" && input.isOAuthPaired) return "OAuth connected"
   if (input.providerId === "exa" || input.providerId === "parallel") return "USD spend tracked separately"
+  if (input.providerId === "serper") return "Prepaid credits tracked locally"
   if (input.providerId === "brave") return "Monthly request limit unavailable"
   if (input.providerId === "keenable" && input.keyless) return "Hourly request counter unavailable"
   return null

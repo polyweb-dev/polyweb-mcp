@@ -45,7 +45,7 @@ describe("useProviderStatus database authority", () => {
     })
 
     const providers = harness.getState()
-    expect(providers).toHaveLength(8)
+    expect(providers).toHaveLength(9)
     const brave = providers.find((p) => p.id === "brave")!
     expect(brave.enableMask).toBe(7)
     expect(brave.supportMask).toBe(3)

@@ -3,6 +3,7 @@ import exa from "./assets/providers/exa.webp"
 import firecrawl from "./assets/providers/firecrawl.webp"
 import keenable from "./assets/providers/keenable.webp"
 import parallel from "./assets/providers/parallel.webp"
+import serper from "./assets/providers/serper.webp"
 import tavily from "./assets/providers/tavily.webp"
 import tinyfish from "./assets/providers/tinyfish.webp"
 import youcom from "./assets/providers/youcom.webp"
@@ -22,6 +23,7 @@ export const PROVIDERS = [
   { name: "Firecrawl", logo: firecrawl },
   { name: "Keenable", logo: keenable },
   { name: "Parallel", logo: parallel },
+  { name: "Serper", logo: serper },
   { name: "Tavily", logo: tavily },
   { name: "Tinyfish", logo: tinyfish },
   { name: "You.com", logo: youcom },

@@ -1,6 +1,6 @@
 /**
- * The hero backdrop: an alpine range at dusk, with eight light trails running
- * up the valley to one glow in a mountain pass. Eight providers, one route.
+ * The hero backdrop: an alpine range at dusk, with light trails running
+ * up the valley to one glow in a mountain pass. Nine providers, one route.
  * Pure SVG + CSS so it stays sharp and costs nothing to load.
  */
 

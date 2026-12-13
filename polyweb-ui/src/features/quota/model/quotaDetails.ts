@@ -88,6 +88,9 @@ export function quotaCaptionFor(
   if (provider.id === "keenable") {
     return { testId: "quota-explainer-keenable", text: "Keyless usage is a locally observed Hourly; the shared per-IP pool can include traffic outside this app." }
   }
+  if (provider.id === "serper") {
+    return { testId: "quota-explainer-serper", text: "Serper does not expose a balance API. Set a manual credit balance to track prepaid credit packs." }
+  }
   return null
 }
 

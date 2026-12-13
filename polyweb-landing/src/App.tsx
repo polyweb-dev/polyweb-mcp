@@ -127,7 +127,7 @@ function Hero() {
         </Reveal>
         <Reveal delay={160}>
           <p className="hero-sub">
-            One API for search and fetch across eight providers. Every call
+            One API for search and fetch across nine providers. Every call
             goes to the one that answers best.
           </p>
         </Reveal>
@@ -171,7 +171,7 @@ function Hero() {
 
 const PROBLEM = [
   {
-    stat: "8",
+    stat: "9",
     body: (
       <>
         search and fetch APIs, each with its own schema, auth, pricing and rate
@@ -206,7 +206,7 @@ function Problem() {
         <Reveal>
           <Heading
             lead="Agents need the web."
-            rest="The web comes as eight different APIs."
+            rest="The web comes as nine different APIs."
           />
         </Reveal>
         <div className="stat-grid">
@@ -434,10 +434,10 @@ function Features() {
 /* -------------------------------------------------------------- compare */
 
 const DIY = [
-  "Eight SDKs, eight result formats",
+  "Nine SDKs, nine result formats",
   "Retry and fallback code in every agent",
   "One provider down means your agent is down",
-  "Costs scattered across eight dashboards",
+  "Costs scattered across nine dashboards",
   "Rate limits found in production",
   "Switching providers means a rewrite",
 ]

@@ -1,6 +1,6 @@
 ---
 title: Provider reference
-description: For each of the eight providers, what it is good for, how to get a key, and the options Polyweb accepts for search and fetch.
+description: For each of the nine providers, what it is good for, how to get a key, and the options Polyweb accepts for search and fetch.
 ---
 
 Each section covers one provider in the same order: what it is good for, how to get a key, then the options and quirks. Pass options under `providerOptions.<provider>` as described in [Request options](/providers/request-options/). Common fields (`query`, `limit`, `url`, `max_chars`) are not repeated below.
@@ -16,6 +16,7 @@ The free allowances come from vendor research in October 2026. Vendors change pl
 | `firecrawl` | yes | yes | Required | 1,000 credits per month |
 | `keenable` | yes | yes | Optional | Keyless is unmetered; a key adds 100,000 requests per month |
 | `parallel` | yes | yes | Required | $5 of credits each month (card required) |
+| `serper` | yes | yes | Required | 2,500 one-time free signup credits |
 | `tavily` | yes | yes | Optional | 1,000 credits per month with a key |
 | `tinyfish` | yes | yes | Required | `search` and `fetch` are free, with rate limits |
 | `you` | yes | yes | Required | $100 one-time credit plus 100 searches per day |
@@ -147,6 +148,34 @@ Good when you can describe the goal in words. You give an `objective` and keywor
   "routing": {"mode": "prefer", "providers": ["parallel"], "allow_fallback": true},
   "providerOptions": {
     "parallel": {"objective": "Find recent efficiency records", "mode": "fast"}
+  }
+}
+```
+
+## Serper
+
+Good for fast Google search across nine verticals (`search`, `news`, `images`, `videos`, `scholar`, `patents`, `shopping`, `places`, `maps`) and direct URL scraping.
+
+**Get a key.** Create an account at [serper.dev](https://serper.dev/). New accounts start with 2,500 one-time free credits, and prepaid credit packs remain valid for 6 months (Starter reference: $50 for 50,000 credits, $0.001/credit). Polyweb authenticates requests with the `X-API-KEY` header.
+
+**Search options.** `search_type` (`search`, `news`, `images`, `videos`, `scholar`, `patents`, `shopping`, `places`, `maps`; default `search`), `gl` (country code), `hl` (language code), `location`, `tbs` (time filter), `page` (1 to 100), `autocorrect`, `ll` (GPS coordinates for `maps`).
+
+**Fetch options.** `include_markdown` (default `true`), `include_links`, `include_images`, `include_videos`. Fetch dispatches a URL-only scrape to `POST https://scrape.serper.dev`.
+
+**Quirks.**
+
+- Search dispatches `POST https://google.serper.dev/{search_type}` and maps `limit` to `num`. Shared `country_code` and `language` supply defaults for `gl` and `hl` when omitted in `providerOptions.serper`.
+- Standard search costs 1 credit (`<=10` results; 2 credits for `>10` results or `shopping`; 3 credits for `maps`). Webpage scraping typically costs 2 credits (settled to the response-reported credit charge).
+- Serper does not expose a public balance REST API. Use **Manual Quota** (**Set balance**) in the dashboard to track prepaid credit packs in native `credits`.
+- Extra SERP blocks (`knowledgeGraph`, `answerBox`, `peopleAlsoAsk`, `relatedSearches`, `searchParameters`) are returned in `provider_metadata`.
+
+```json
+{
+  "query": "solid state battery breakthroughs",
+  "limit": 10,
+  "routing": {"mode": "prefer", "providers": ["serper"], "allow_fallback": true},
+  "providerOptions": {
+    "serper": {"search_type": "news", "gl": "us", "hl": "en", "tbs": "qdr:w"}
   }
 }
 ```

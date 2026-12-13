@@ -18,8 +18,12 @@ const BALANCE_MODE_LABEL: Record<CreditMode, string> = {
   both: "Free and paid balances",
 }
 
+function alwaysNativeCredits(providerId: string): boolean {
+  return providerId === "serper"
+}
+
 function usesNativeCredits(providerId: string): boolean {
-  return providerId === "firecrawl" || providerId === "tavily"
+  return providerId === "firecrawl" || providerId === "serper" || providerId === "tavily"
 }
 
 export interface ManualQuotaFieldsProps {
@@ -96,7 +100,8 @@ export function ManualQuotaFields({
   amountMode = "usage",
   preview = null,
 }: ManualQuotaFieldsProps) {
-  const nativeCredits = mode === "free" && usesNativeCredits(providerId)
+  const nativeCredits =
+    alwaysNativeCredits(providerId) || (mode === "free" && usesNativeCredits(providerId))
   const unit = nativeCredits ? "credits" : usesNativeCredits(providerId) ? "USD" : noun
   return (
     <div className="grid grid-cols-1 gap-3">

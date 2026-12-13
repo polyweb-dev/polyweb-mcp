@@ -490,4 +490,39 @@ describe("balance labels by type", () => {
     expect(screen.getByLabelText("Allowance (USD)")).toBeInTheDocument()
     expect(screen.getByLabelText("Balance remaining (USD)")).toBeInTheDocument()
   })
+
+  it("keeps Serper in native credits across free, paid, and both modes without USD prefix", async () => {
+    const user = userEvent.setup()
+    render(
+      <ManualQuotaModal
+        open
+        providerId="serper"
+        providerName="Serper"
+        unitKind="CREDIT"
+        displayUnit="credits"
+        defaults={null}
+        amountMode="usage"
+        onClose={() => {}}
+        onSave={() => Promise.resolve()}
+      />,
+    )
+    expect(screen.getByLabelText("Allowance (credits)")).toBeInTheDocument()
+    expect(screen.getByLabelText("Credits left")).toBeInTheDocument()
+    expect(screen.queryByText("$")).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/USD/i)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole("combobox", { name: "Balance type" }))
+    await user.click(screen.getByRole("option", { name: "Paid balance" }))
+    expect(screen.getByLabelText("Allowance (credits)")).toBeInTheDocument()
+    expect(screen.getByLabelText("Credits left")).toBeInTheDocument()
+    expect(screen.queryByText("$")).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/USD/i)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole("combobox", { name: "Balance type" }))
+    await user.click(screen.getByRole("option", { name: "Free credits and paid balance" }))
+    expect(screen.getByLabelText("Allowance (credits)")).toBeInTheDocument()
+    expect(screen.getByLabelText("Current usage (credits)")).toBeInTheDocument()
+    expect(screen.queryByText("$")).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/USD/i)).not.toBeInTheDocument()
+  })
 })

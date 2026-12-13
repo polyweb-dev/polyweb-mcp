@@ -281,6 +281,15 @@ describe("quotaCaptionFor provider explanations", () => {
     expect(
       quotaCaptionFor(keenable, keenableLatest, resolveQuota(keenable, keenableLatest, false).display, false)?.text
     ).toMatch(/shared per-IP pool/i)
+    const serper = quotaProvider("serper", { unitKind: "CREDIT", displayUnit: "credits", window: null })
+    const serperLatest = snapshot("serper", { unitKind: "CREDIT", displayUnit: "credits" })
+    const serperDisplay = resolveQuota(serper, serperLatest, false).display
+    expect(serperDisplay.headline).toBe("Budget not configured")
+    expect(serperDisplay.nativeValue).toBe("Prepaid credits tracked locally")
+    expect(quotaCaptionFor(serper, serperLatest, serperDisplay, false)).toMatchObject({
+      testId: "quota-explainer-serper",
+      text: expect.stringMatching(/manual credit balance/i),
+    })
   })
 
   it("stays silent once a snapshot or percentage exists", () => {

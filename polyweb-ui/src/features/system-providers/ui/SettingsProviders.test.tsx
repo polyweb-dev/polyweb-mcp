@@ -115,6 +115,7 @@ const SEED_PROVIDER_NAMES = [
   "You.com",
   "Parallel",
   "Tinyfish",
+  "Serper",
 ] as const
 
 const EXPECTED_MERGED_HEADERS = [
@@ -298,7 +299,7 @@ describe("P1F-1: Settings registry is ONE merged table with 7 columns", () => {
     renderSettings()
     await waitForProviders()
     expect(screen.getAllByRole("table")).toHaveLength(1)
-    expect(mergedTable().querySelectorAll("tbody tr")).toHaveLength(8)
+    expect(mergedTable().querySelectorAll("tbody tr")).toHaveLength(9)
     for (const name of SEED_PROVIDER_NAMES) {
       expect(findProviderRowTr(name)).toBeInTheDocument()
     }
@@ -308,7 +309,7 @@ describe("P1F-1: Settings registry is ONE merged table with 7 columns", () => {
     renderSettings()
     await waitForProviders()
     const rows = Array.from(mergedTable().querySelectorAll("tbody tr"))
-    expect(rows).toHaveLength(8)
+    expect(rows).toHaveLength(9)
     // Seven merged columns stand for every row (no Tavily extra cell).
     for (const name of SEED_PROVIDER_NAMES) {
       const row = findProviderRowTr(name)
@@ -408,7 +409,7 @@ describe("P1F-3: endpoint/health ride in the merged row", () => {
     expect(headerNames()).not.toContain("p95")
     expect(headerNames()).toEqual([...EXPECTED_MERGED_HEADERS])
     const rows = Array.from(mergedTable().querySelectorAll("tbody tr"))
-    expect(rows).toHaveLength(8)
+    expect(rows).toHaveLength(9)
     for (const name of SEED_PROVIDER_NAMES) {
       const row = findProviderRowTr(name)
       expect(row.children).toHaveLength(EXPECTED_MERGED_HEADERS.length)
@@ -675,8 +676,8 @@ describe("P1F-7: merged table scrolls horizontally from 960px", () => {
     renderSettings()
     await waitForProviders()
     const cells = Array.from(mergedTable().querySelectorAll("th, td")) as HTMLElement[]
-    // Seven headers plus eight 7-cell rows.
-    expect(cells.length).toBe(EXPECTED_MERGED_HEADERS.length + 8 * EXPECTED_MERGED_HEADERS.length)
+    // Seven headers plus nine 7-cell rows.
+    expect(cells.length).toBe(EXPECTED_MERGED_HEADERS.length + 9 * EXPECTED_MERGED_HEADERS.length)
     for (const cell of cells) {
       expect(cell.className).toMatch(/whitespace-nowrap/)
     }
@@ -704,7 +705,7 @@ describe("SettingsProviders.s-p2.test.tsx", () => {
     await waitForProviders()
     expect(screen.getAllByRole("table")).toHaveLength(1)
     const table = screen.getByRole("table")
-    expect(table.querySelectorAll("tbody tr")).toHaveLength(8)
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(9)
     // Seven merged columns stand for every row (no Tavily extra cell).
     for (const name of SEED_PROVIDER_NAMES) {
       const row = findProviderRowTr(name)
@@ -714,7 +715,7 @@ describe("SettingsProviders.s-p2.test.tsx", () => {
     expect(container, "ui/table scroller must wrap the table").not.toBeNull()
     expect(container!.className).toMatch(/overflow-x-auto/)
     const cells = Array.from(table.querySelectorAll("th, td")) as HTMLElement[]
-    expect(cells.length).toBe(7 + 8 * 7)
+    expect(cells.length).toBe(7 + 9 * 7)
     for (const cell of cells) {
       expect(cell.className).toMatch(/whitespace-nowrap/)
     }
@@ -855,10 +856,11 @@ const SEED_PROVIDER_NAMES = [
   "You.com",
   "Parallel",
   "Tinyfish",
+  "Serper",
 ] as const
 
 const FETCH_UNSUPPORTED = ["Brave Search"] as const
-const FETCH_SUPPORTED = ["Keenable", "Tavily", "Exa", "Firecrawl", "You.com", "Parallel", "Tinyfish"] as const
+const FETCH_SUPPORTED = ["Keenable", "Tavily", "Exa", "Firecrawl", "You.com", "Parallel", "Tinyfish", "Serper"] as const
 
 const EXPECTED_HEADERS = [
   "Provider",
@@ -1007,7 +1009,7 @@ describe("S-P1-1: registry is a ui/table with the merged 7 columns", () => {
     renderSettings()
     await waitForProviders()
     const rows = providerTable().querySelectorAll("tbody tr")
-    expect(rows).toHaveLength(8)
+    expect(rows).toHaveLength(9)
     for (const name of SEED_PROVIDER_NAMES) {
       expect(findProviderRowTr(name)).toBeInTheDocument()
     }
@@ -1017,7 +1019,7 @@ describe("S-P1-1: registry is a ui/table with the merged 7 columns", () => {
     renderSettings()
     await waitForProviders()
     const rows = Array.from(providerTable().querySelectorAll("tbody tr"))
-    expect(rows).toHaveLength(8)
+    expect(rows).toHaveLength(9)
     // Seven merged columns stand for every row (no Tavily extra cell).
     for (const name of SEED_PROVIDER_NAMES) {
       const row = findProviderRowTr(name)
@@ -1036,7 +1038,7 @@ describe("S-P1-2: per-column x-position equality across 7 rows (<=1px)", () => {
     await waitForProviders()
     const table = providerTable()
     const rows = Array.from(table.querySelectorAll("tbody tr"))
-    expect(rows).toHaveLength(8)
+    expect(rows).toHaveLength(9)
     // Every row lives in the SAME table/tbody (single column grid).
     for (const name of SEED_PROVIDER_NAMES) {
       const row = findProviderRowTr(name)
@@ -1045,7 +1047,7 @@ describe("S-P1-2: per-column x-position equality across 7 rows (<=1px)", () => {
     }
     // Nowrap cells: ui/table TableHead/TableCell carry whitespace-nowrap.
     const cells = Array.from(table.querySelectorAll("th, td")) as HTMLElement[]
-    expect(cells.length).toBe(EXPECTED_HEADERS.length + 8 * EXPECTED_HEADERS.length)
+    expect(cells.length).toBe(EXPECTED_HEADERS.length + 9 * EXPECTED_HEADERS.length)
     for (const cell of cells) {
       expect(cell.className).toMatch(/whitespace-nowrap/)
     }
@@ -1483,6 +1485,7 @@ const SEED_PROVIDER_NAMES = [
   "You.com",
   "Parallel",
   "Tinyfish",
+  "Serper",
 ] as const
 
 const EXPECTED_HEADERS = [
@@ -1755,7 +1758,7 @@ describe("S-P3-2: modal Test interaction states (Test/Testing... + POST)", () =>
     const testIdx = headers.indexOf("Health")
     expect(testIdx).toBe(EXPECTED_HEADERS.indexOf("Health"))
     const rows = Array.from(table.querySelectorAll("tbody tr"))
-    expect(rows).toHaveLength(8)
+    expect(rows).toHaveLength(9)
     for (const name of SEED_PROVIDER_NAMES) {
       const row = findProviderRowTr(name)
       // Every row (including Tavily) keeps seven cells; Test column index is unshifted.
@@ -1781,7 +1784,7 @@ describe("S-P3-3: no regression â€” S-P1 table, S-P2 ranks, tokens, merge",
       Array.from(table.querySelectorAll("thead th")).map((th) => th.textContent?.trim() ?? "")
     ).toEqual([...EXPECTED_HEADERS])
     const rows = Array.from(table.querySelectorAll("tbody tr"))
-    expect(rows).toHaveLength(8)
+    expect(rows).toHaveLength(9)
     for (const name of SEED_PROVIDER_NAMES) {
       const row = findProviderRowTr(name)
       expect(row.children).toHaveLength(EXPECTED_HEADERS.length)
@@ -1790,7 +1793,7 @@ describe("S-P3-3: no regression â€” S-P1 table, S-P2 ranks, tokens, merge",
     expect(container, "ui/table scroller must wrap the table").not.toBeNull()
     expect(container!.className).toMatch(/overflow-x-auto/)
     const cells = Array.from(table.querySelectorAll("th, td")) as HTMLElement[]
-    expect(cells.length).toBe(EXPECTED_HEADERS.length + 8 * EXPECTED_HEADERS.length)
+    expect(cells.length).toBe(EXPECTED_HEADERS.length + 9 * EXPECTED_HEADERS.length)
     for (const cell of cells) {
       expect(cell.className).toMatch(/whitespace-nowrap/)
     }
@@ -1922,6 +1925,7 @@ const SEED_PROVIDER_NAMES = [
   "You.com",
   "Parallel",
   "Tinyfish",
+  "Serper",
 ] as const
 
 const EXPECTED_HEADERS = [
@@ -2117,7 +2121,7 @@ describe("S-P4-3: 1440px viewport fills the Settings main column", () => {
     await waitForProviders()
     expect(screen.getAllByRole("table")).toHaveLength(1)
     const table = screen.getByRole("table")
-    expect(table.querySelectorAll("tbody tr")).toHaveLength(8)
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(9)
     expect(table.className).toMatch(/min-w-\[960px\]/)
     const container = table.closest('[data-slot="table-container"]') as HTMLElement | null
     expect(container, "ui/table scroller must wrap the table at 1440px").not.toBeNull()
@@ -2154,8 +2158,8 @@ describe("S-P4-4: responsive horizontal scroll preserved (no wrap, 375px scrolls
     await waitForProviders()
     const table = screen.getByRole("table")
     const cells = Array.from(table.querySelectorAll("th, td")) as HTMLElement[]
-    // Seven headers plus eight 7-cell rows.
-    expect(cells.length).toBe(EXPECTED_HEADERS.length + 8 * EXPECTED_HEADERS.length)
+    // Seven headers plus nine 7-cell rows.
+    expect(cells.length).toBe(EXPECTED_HEADERS.length + 9 * EXPECTED_HEADERS.length)
     for (const cell of cells) {
       expect(cell.className).toMatch(/whitespace-nowrap/)
     }
@@ -2177,7 +2181,7 @@ describe("S-P4-5: no regression — S-P1 table, S-P2 ranks, S-P3 buttons, Settin
       Array.from(table.querySelectorAll("thead th")).map((th) => th.textContent?.trim() ?? "")
     ).toEqual([...EXPECTED_HEADERS])
     const rows = Array.from(table.querySelectorAll("tbody tr"))
-    expect(rows).toHaveLength(8)
+    expect(rows).toHaveLength(9)
     for (const name of SEED_PROVIDER_NAMES) {
       const row = findProviderRowTr(name)
       expect(row.children).toHaveLength(EXPECTED_HEADERS.length)
@@ -2186,7 +2190,7 @@ describe("S-P4-5: no regression — S-P1 table, S-P2 ranks, S-P3 buttons, Settin
     expect(container, "ui/table scroller must wrap the table").not.toBeNull()
     expect(container!.className).toMatch(/overflow-x-auto/)
     const cells = Array.from(table.querySelectorAll("th, td")) as HTMLElement[]
-    expect(cells.length).toBe(EXPECTED_HEADERS.length + 8 * EXPECTED_HEADERS.length)
+    expect(cells.length).toBe(EXPECTED_HEADERS.length + 9 * EXPECTED_HEADERS.length)
     for (const cell of cells) {
       expect(cell.className).toMatch(/whitespace-nowrap/)
     }
@@ -2293,7 +2297,7 @@ describe("SettingsProviders Developer read-only (canReadControls, no edit)", () 
       (th) => th.textContent?.trim() ?? ""
     )
     expect(headers).toEqual(["Provider", "Endpoint", "Cost per call", "Health", "Search", "Fetch", "On"])
-    expect(within(screen.getByRole("table")).getAllByTitle("No result yet")).toHaveLength(8)
+    expect(within(screen.getByRole("table")).getAllByTitle("No result yet")).toHaveLength(9)
     expect(screen.queryByText("Not tested", { exact: true })).not.toBeInTheDocument()
     expect(screen.queryByText("Hidden", { exact: true })).not.toBeInTheDocument()
     expect(screen.getAllByText("On", { exact: true }).length).toBeGreaterThan(0)
@@ -2331,6 +2335,7 @@ describe("SettingsProviders Tavily rate-tier removed from Settings registry", ()
     "You.com",
     "Parallel",
     "Tinyfish",
+    "Serper",
   ] as const
 
   function renderNoSlotSettings(

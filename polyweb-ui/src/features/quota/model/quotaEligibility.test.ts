@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest"
 import { isManualQuotaEligible } from "./quotaEligibility"
 
 describe("isManualQuotaEligible", () => {
-  it("extends missing-budget entry to Tinyfish without changing other providers", () => {
+  it("extends missing-budget entry to Serper and Tinyfish without changing other providers", () => {
+    expect(isManualQuotaEligible("serper", true)).toBe(true)
+    expect(isManualQuotaEligible("serper", false)).toBe(false)
     expect(isManualQuotaEligible("tinyfish", true)).toBe(true)
     expect(isManualQuotaEligible("tinyfish", false)).toBe(false)
     expect(isManualQuotaEligible("brave", true)).toBe(true)

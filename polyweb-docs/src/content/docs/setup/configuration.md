@@ -90,7 +90,7 @@ Docker forces both values, so changing them in `.env` has no effect there. The m
 
 Traces contain query text and fetched content, and they stay in the database until you delete them.
 
-An override looks like this. Valid provider names are `exa`, `firecrawl`, `tavily`, `parallel`, `you`, `brave`, `keenable`, and `tinyfish`. A lower `priority` is preferred.
+An override looks like this. Valid provider names are `exa`, `firecrawl`, `tavily`, `parallel`, `serper`, `you`, `brave`, `keenable`, and `tinyfish`. A lower `priority` is preferred.
 
 ```dotenv
 POLYWEB_PROVIDER_CONFIG_OVERRIDES={"exa": {"priority": 10, "reset_schedule": "monthly"}, "tavily": {"enabled": false}}

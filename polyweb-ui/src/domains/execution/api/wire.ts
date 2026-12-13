@@ -12,6 +12,7 @@ export interface BackendSearchProviderOptions {
   firecrawl?: Record<string, unknown> | null
   keenable?: Record<string, unknown> | null
   parallel?: Record<string, unknown> | null
+  serper?: Record<string, unknown> | null
   tavily?: Record<string, unknown> | null
   tinyfish?: Record<string, unknown> | null
   you?: Record<string, unknown> | null
@@ -22,6 +23,7 @@ export interface BackendFetchProviderOptions {
   firecrawl?: Record<string, unknown> | null
   keenable?: Record<string, unknown> | null
   parallel?: Record<string, unknown> | null
+  serper?: Record<string, unknown> | null
   tavily?: Record<string, unknown> | null
   tinyfish?: Record<string, unknown> | null
   you?: Record<string, unknown> | null

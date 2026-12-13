@@ -6,7 +6,7 @@
  * UI display names per provider follow the existing registry:
  * brave → "Brave Search", keenable → "Keenable", tavily → "Tavily",
  * exa → "Exa", firecrawl → "Firecrawl", you → "You.com",
- * parallel → "Parallel", tinyfish → "Tinyfish".
+ * parallel → "Parallel", tinyfish → "Tinyfish", serper → "Serper".
  */
 
 export const BACKEND_IDS = [
@@ -18,6 +18,7 @@ export const BACKEND_IDS = [
   "you",
   "parallel",
   "tinyfish",
+  "serper",
 ] as const
 
 export type BackendId = (typeof BACKEND_IDS)[number]
@@ -31,6 +32,7 @@ export const BACKEND_DISPLAY_NAMES: Record<BackendId, string> = {
   you: "You.com",
   parallel: "Parallel",
   tinyfish: "Tinyfish",
+  serper: "Serper",
 }
 
 export const catalogNameOf = (backendId: string): string =>
@@ -62,6 +64,7 @@ export const CANONICAL_SUPPORT_MASKS: Record<BackendId, number> = {
   you: 7,
   parallel: 7,
   tinyfish: 7,
+  serper: 7,
 }
 
 export function providerStatus(
@@ -77,6 +80,7 @@ export function providerStatus(
     you: 6,
     parallel: 7,
     tinyfish: 8,
+    serper: 9,
   }
   const defaultEnableMask = 7
   const defaultSupportMask = CANONICAL_SUPPORT_MASKS[backendId] ?? 7
