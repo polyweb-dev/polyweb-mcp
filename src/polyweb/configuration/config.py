@@ -272,6 +272,7 @@ class Settings(BaseSettings):
     # Tiered search & fetch caching runtime controls (POLYWEBMCP-104).
     cache_enabled: bool = True
     cache_db: str | None = None
+    cache_allow_private_endpoints: bool = False
 
     @field_validator("cache_db", mode="before")
     @classmethod

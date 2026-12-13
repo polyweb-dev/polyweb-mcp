@@ -58,8 +58,8 @@ _DOMAIN_ERRORS: Final[tuple[type[Exception], ...]] = (
     ce.ControlStorageUnavailable,
     ss.SettingsNotFound,
     ce.ResourceNotFound,
-    KeyError,
-    ValueError,
+    ss.SettingsValidationError,
+    ce.ResourceInvalid,
 )
 
 
@@ -86,12 +86,25 @@ class _RuntimeInvalidatable(Protocol):
 
 
 def _extract_secret_values(body: object) -> tuple[str, ...]:
-    if not isinstance(body, Mapping):
-        return ()
+    secrets: list[str] = []
+    stack: list[object] = [body]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Mapping):
+            for k, v in node.items():
+                if isinstance(k, str) and k.endswith("_api_key") and isinstance(v, str):
+                    secrets.append(v)
+                else:
+                    stack.append(v)
+        elif isinstance(node, (list, tuple)):
+            stack.extend(node)
+    return tuple(secrets)
+
+
+def _inline_api_keys(body: ca.CacheSystemConfigUpdate) -> tuple[str | None, ...]:
     return tuple(
-        v
-        for k, v in body.items()
-        if isinstance(k, str) and k.endswith("_api_key") and isinstance(v, str)
+        cache_admin.clean_secret(getattr(body, f"{slot}_api_key"))
+        for slot in cache_admin.VAULT_SLOTS
     )
 
 
@@ -113,7 +126,7 @@ def _validation_error_response(exc: RequestValidationError) -> JSONResponse:
 
 
 def _domain_error_response(exc: Exception) -> JSONResponse:
-    """Map cache authorization, conflict, storage, not-found, and value errors to HTTP."""
+    """Map typed cache domain errors to stable, sanitized HTTP responses."""
     if isinstance(exc, AuthorizationDenied):
         return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": "forbidden"})
     if isinstance(exc, (ss.SettingsConflict, ce.ResourceConflict)):
@@ -122,7 +135,7 @@ def _domain_error_response(exc: Exception) -> JSONResponse:
     if isinstance(exc, (ss.SettingsStorageUnavailable, ce.ControlStorageUnavailable)):
         detail = cache_admin.sanitize_detail(str(exc), fallback="cache service unavailable")
         return JSONResponse(status_code=_503, content={"detail": detail})
-    if isinstance(exc, (ss.SettingsNotFound, ce.ResourceNotFound, KeyError)):
+    if isinstance(exc, (ss.SettingsNotFound, ce.ResourceNotFound)):
         return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": "not found"})
     detail = cache_admin.sanitize_detail(str(exc), fallback="invalid request")
     return JSONResponse(status_code=422, content={"detail": detail})
@@ -184,7 +197,7 @@ def resolve_allow_private_endpoints(request: Request) -> bool:
     if isinstance(override, bool):
         return override
     configured = getattr(get_settings(), "cache_allow_private_endpoints", None)
-    return configured if isinstance(configured, bool) else True
+    return configured if isinstance(configured, bool) else False
 
 
 def resolve_metrics_store(cache: CacheService) -> CacheMetricsStore:
@@ -298,14 +311,22 @@ async def put_system_cache_config_route(
 ) -> ca.CacheSystemConfigResponse:
     """Atomically update system cache infrastructure configuration and revisioned vault slots."""
     repo, cache = resolve_cache_repository(request), resolve_cache_service(request)
-    return await cache_admin.update_system_cache_config(
-        repo,
-        resolve_secret_store(request),
-        principal,
-        body,
-        allow_private_endpoints=resolve_allow_private_endpoints(request),
-        on_config_updated=_reload_callback(cache),
-    )
+    try:
+        return await cache_admin.update_system_cache_config(
+            repo,
+            resolve_secret_store(request),
+            principal,
+            body,
+            allow_private_endpoints=resolve_allow_private_endpoints(request),
+            on_config_updated=_reload_callback(cache),
+        )
+    except ValueError as exc:
+        if type(exc) is not ValueError:
+            raise
+        detail = cache_admin.sanitize_detail(
+            str(exc), secrets=_inline_api_keys(body), fallback="invalid cache configuration"
+        )
+        raise HTTPException(status_code=422, detail=detail) from None
 
 
 @system_cache_router.post("/test-connection", response_model=ca.CacheConnectionTestResponse)
