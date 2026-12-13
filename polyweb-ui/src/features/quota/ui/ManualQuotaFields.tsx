@@ -19,7 +19,7 @@ const BALANCE_MODE_LABEL: Record<CreditMode, string> = {
 }
 
 function usesNativeCredits(providerId: string): boolean {
-  return providerId === "firecrawl" || providerId === "tavily"
+  return providerId === "firecrawl" || providerId === "serper" || providerId === "tavily"
 }
 
 export interface ManualQuotaFieldsProps {

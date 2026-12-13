@@ -127,7 +127,7 @@ function Hero() {
         </Reveal>
         <Reveal delay={160}>
           <p className="hero-sub">
-            One API for search and fetch across eight providers. Every call
+            One API for search and fetch across nine providers. Every call
             goes to the one that answers best.
           </p>
         </Reveal>

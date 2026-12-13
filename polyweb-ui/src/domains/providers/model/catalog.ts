@@ -86,6 +86,15 @@ export const PROVIDER_CATALOG: StaticProviderMeta[] = [
     authHeaderName: "X-API-Key",
     capabilities: ["search", "fetch"],
   },
+  {
+    id: "serper",
+    backendId: "serper",
+    name: "Serper",
+    description: "Fast Google Search API across web, news, scholar, and URL scraping.",
+    baseUrl: "https://google.serper.dev",
+    authHeaderName: "X-API-KEY",
+    capabilities: ["search", "fetch"],
+  },
 ];
 
 export function catalogEntryForId(id: string): StaticProviderMeta | undefined {

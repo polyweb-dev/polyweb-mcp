@@ -47,6 +47,10 @@ const DOCUMENTED_PRICES: Readonly<Record<string, ProviderPrices>> = {
     search: price("0.001", "per Turbo or Fast search request (up to 10 results)"),
     fetch: price("0.001", "per extracted URL"),
   },
+  serper: {
+    search: price("0.001", "per standard search request (1 credit, Starter reference)"),
+    fetch: price("0.002", "per scraped URL (2 credits typical, Starter reference)"),
+  },
   youcom: {
     search: price("0.005", "per search request; the first 100 daily calls are a separate free quota"),
     fetch: price("0.001", "per live page"),

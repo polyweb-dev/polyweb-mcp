@@ -12,10 +12,11 @@
  * balance comes from the vendor cents balance API
  * (GET /v1/billing/account_balance -> ESTIMATED QuotaSnapshot -> latestQuota),
  * and "you" holds no catalog budget record, so the backend offers no
- * manual_anchor pool for it either. Brave, Exa, and Tinyfish keep the manual
- * seed.
+ * manual_anchor pool for it either. Brave, Exa, Serper, and Tinyfish keep the
+ * manual seed (Serper has no public balance REST API, so prepaid credit packs
+ * are tracked via Manual Quota).
  */
-export const MANUAL_ENTRY_PROVIDERS = ["brave", "exa", "tinyfish"]
+export const MANUAL_ENTRY_PROVIDERS = ["brave", "exa", "serper", "tinyfish"]
 
 export function isManualQuotaEligible(providerId: string, budgetNotConfigured: boolean): boolean {
   if (!MANUAL_ENTRY_PROVIDERS.includes(providerId)) return false

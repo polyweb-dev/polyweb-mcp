@@ -35,8 +35,8 @@ export const DEFAULT_ACCOUNT_EMAIL = "admin@example.com"
  * Fixture values mirror the live FastAPI wire contract (snake_case,
  * Decimal-as-string, ISO-8601 datetimes) and the canonical unit-test
  * fixtures in `src/test/backendFixtures.ts`:
- * - 8 canonical providers (brave, keenable, tavily, exa, firecrawl, you,
- *   parallel, tinyfish) with stable priorities 1..8, fixed p95 latencies, and
+ * - 9 canonical providers (brave, keenable, tavily, exa, firecrawl, you,
+ *   parallel, tinyfish, serper) with stable priorities 1..9, fixed p95 latencies, and
  *   catalog-faithful secret presence (you/parallel start "missing"). Provider
  *   secrets are credential instances since U3 (providerConfigStub.ts); the
  *   provider-scoped /secret and /oauth routes are gone and not stubbed.
@@ -2336,9 +2336,10 @@ const SECRET_PRESENCE: Record<string, SecretPresence> = {
   you: "missing",
   parallel: "missing",
   tinyfish: "configured",
+  serper: "configured",
 }
 
-const PROVIDER_ORDER = ["brave", "keenable", "tavily", "exa", "firecrawl", "you", "parallel", "tinyfish"]
+const PROVIDER_ORDER = ["brave", "keenable", "tavily", "exa", "firecrawl", "you", "parallel", "tinyfish", "serper"]
 
 /** Global registry row as the project provider view needs it. */
 export interface StubRegistryRow {
@@ -2365,6 +2366,7 @@ const SUPPORT_MASKS: Record<string, number> = {
   you: 7,
   parallel: 7,
   tinyfish: 7,
+  serper: 7,
 }
 
 function initialProviders(): StubProvider[] {
@@ -2561,6 +2563,13 @@ export async function installBackendStub(page: Page): Promise<void> {
         free: false,
         keyless: false,
         call_cost_usd: { search: "0.005", fetch: "0.005" },
+        keyless_call_cost_usd: {},
+      },
+      {
+        provider_id: "serper",
+        free: false,
+        keyless: false,
+        call_cost_usd: { search: "0.001", fetch: "0.002" },
         keyless_call_cost_usd: {},
       },
     ])

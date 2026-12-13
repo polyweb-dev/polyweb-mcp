@@ -25,10 +25,11 @@ describe("PROVIDER_CATALOG", () => {
     },
     { id: "parallel", backendId: "parallel", capabilities: ["search", "extract", "fetch"] },
     { id: "tinyfish", backendId: "tinyfish", capabilities: ["search", "fetch"] },
+    { id: "serper", backendId: "serper", capabilities: ["search", "fetch"] },
   ]
 
-  it("contains exactly 7 static entries", () => {
-    expect(PROVIDER_CATALOG).toHaveLength(8)
+  it("contains exactly 9 static entries", () => {
+    expect(PROVIDER_CATALOG).toHaveLength(9)
   })
 
   it("uses the pinned UI ids in registry order", () => {
@@ -63,9 +64,9 @@ describe("PROVIDER_CATALOG", () => {
     }
   })
 
-  it("never invents providers beyond the canonical seven", () => {
+  it("never invents providers beyond the canonical nine", () => {
     const ids = new Set(PROVIDER_CATALOG.map((entry) => entry.id))
-    expect(ids.size).toBe(8)
+    expect(ids.size).toBe(9)
     for (const extra of ["google", "bing", "openai", "custom"]) {
       expect(ids.has(extra)).toBe(false)
     }
@@ -76,6 +77,7 @@ describe("PROVIDER_CATALOG", () => {
     expect(catalogNameOf("brave")).toBe("Brave Search")
     expect(catalogNameOf("exa")).toBe("Exa")
     expect(catalogNameOf("tinyfish")).toBe("Tinyfish")
+    expect(catalogNameOf("serper")).toBe("Serper")
     expect(catalogNameOf("unknown_id")).toBeUndefined()
   })
 
@@ -119,6 +121,19 @@ describe("PROVIDER_CATALOG", () => {
       const entry = PROVIDER_CATALOG.find((p) => p.id === "tinyfish")!
       expect(entry.baseUrl).toBe("https://api.search.tinyfish.ai")
       expect(entry.authHeaderName).toBe("X-API-Key")
+    })
+  })
+
+  it("exposes canonical metadata for serper", () => {
+    const entry = catalogEntryForId("serper")
+    expect(entry).toEqual({
+      id: "serper",
+      backendId: "serper",
+      name: "Serper",
+      description: "Fast Google Search API across web, news, scholar, and URL scraping.",
+      baseUrl: "https://google.serper.dev",
+      authHeaderName: "X-API-KEY",
+      capabilities: ["search", "fetch"],
     })
   })
 })

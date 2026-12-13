@@ -32,6 +32,15 @@ describe("ProviderLogo", () => {
     expect(img).toBeInTheDocument()
   })
 
+  it("renders the correct webp logo for serper by providerId and name", () => {
+    const { rerender } = render(<ProviderLogo providerId="serper" />)
+    const byId = screen.getByTestId("provider-logo-serper")
+    expect(byId).toBeInTheDocument()
+    expect(byId.getAttribute("src")).toContain("serper.webp")
+    rerender(<ProviderLogo name="Serper" />)
+    expect(screen.getByTestId("provider-logo-serper")).toBeInTheDocument()
+  })
+
   it("renders a fallback avatar letter for unknown providers", () => {
     render(<ProviderLogo providerId="unknown_engine" name="Custom Engine" />)
     const fallback = screen.getByTestId("provider-logo-fallback")

@@ -73,7 +73,7 @@ function creditSearches(auth: ProviderAuthLimits, searchView: UsdView | undefine
 }
 
 /** Providers whose call counts always read as whole requests. */
-const WHOLE_CALL_PROVIDERS = ["tavily", "firecrawl", "exa"]
+const WHOLE_CALL_PROVIDERS = ["tavily", "firecrawl", "exa", "serper"]
 
 function countsWholeCalls(providerId: string | undefined, wholeRequests: boolean): boolean {
   return wholeRequests || WHOLE_CALL_PROVIDERS.includes(providerId ?? "")

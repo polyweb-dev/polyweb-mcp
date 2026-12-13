@@ -35,6 +35,30 @@ A fetch call has the same shape, with fetch-specific options.
 
 The same JSON works on REST and on the MCP tools. The REST OpenAPI schema and the MCP tool schema list the same options.
 
+For Serper, set `providerOptions.serper` to pick a Google search vertical (`search_type`), locale (`gl`, `hl`), time filter (`tbs`), or scrape output flags (`include_markdown`, `include_links`, `include_images`, `include_videos`):
+
+```json
+{
+  "query": "renewable energy policy",
+  "limit": 10,
+  "routing": {"mode": "prefer", "providers": ["serper"], "allow_fallback": true},
+  "providerOptions": {
+    "serper": {"search_type": "news", "gl": "us", "tbs": "qdr:w"}
+  }
+}
+```
+
+```json
+{
+  "url": "https://example.com/report",
+  "max_chars": 8000,
+  "routing": {"mode": "prefer", "providers": ["serper"], "allow_fallback": true},
+  "providerOptions": {
+    "serper": {"include_markdown": true, "include_links": true}
+  }
+}
+```
+
 ## Rules
 
 - Every provider key and every nested field is optional.
