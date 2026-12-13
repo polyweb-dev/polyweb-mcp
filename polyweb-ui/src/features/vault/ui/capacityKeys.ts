@@ -28,12 +28,16 @@ export function keyStepRules(provider: string, auth: string): KeyStepRules {
 
 export interface NewKey { provider: string; label: string; authMode: string; secret: string | null }
 
-/** Create the call key and, when asked, the balance-only OAuth key that sits next to it. */
-export async function createCapacityKeys(key: NewKey, withBalance: boolean): Promise<{ created: VaultKey; balance?: VaultKey }> {
-  const created = await createVaultKey({ provider_type: key.provider, label: key.label, auth_mode: key.authMode,
+/** Create the key that backs the pool. */
+export async function createCapacityKey(key: NewKey): Promise<VaultKey> {
+  return createVaultKey({ provider_type: key.provider, label: key.label, auth_mode: key.authMode,
     ...(key.secret === null ? {} : { secret: key.secret }), overcommit: true, contention_mode: "equal" })
-  if (!withBalance) return { created }
-  return { created, balance: await createBalanceKey(key.provider, key.label) }
+}
+
+/** The key a new pool will use, before it is saved: it drives the pool form's defaults. */
+export function draftKey(provider: string, label: string, authMode: string): VaultKey {
+  return { id: "", provider_type: provider, label, auth_mode: authMode, status: "active", generation: 0,
+    created_at: "", capacity: null, overcommit: true, contention_mode: "equal", pool_count: 0 }
 }
 
 /** Create the balance-only OAuth key next to an API key; ``undefined`` when it cannot be saved. */

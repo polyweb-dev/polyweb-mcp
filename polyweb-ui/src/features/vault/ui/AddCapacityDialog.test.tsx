@@ -22,26 +22,28 @@ const pool: KeyPool = {
 beforeEach(() => vi.resetAllMocks())
 
 describe("AddCapacityDialog", () => {
-  it("explains the inline key step and marks empty required fields", async () => {
+  it("asks for the key inside the pool form and marks empty required fields", async () => {
     render(<AddCapacityDialog provider="exa" projects={[{ id: "p1", name: "Gamma - Admins only", available_providers: ["exa"] }]}
       onClose={vi.fn()} onSaved={vi.fn()} />)
-    expect(screen.getByRole("dialog", { name: "Add Exa key" })).toBeInTheDocument()
-    expect(screen.getByText("You have no Exa key yet. Add one, then create the pool for Gamma - Admins only")).toBeInTheDocument()
+    const dialog = screen.getByRole("dialog", { name: "Create pool" })
+    expect(within(dialog).getByText("You have no Exa key yet. Add it here with the pool")).toBeInTheDocument()
+    expect(within(dialog).getByRole("switch", { name: "Budget" })).toBeInTheDocument()
     expect(screen.getByLabelText("Label")).toHaveValue("Exa key")
     await userEvent.clear(screen.getByLabelText("Label"))
-    await userEvent.click(screen.getByRole("button", { name: "Add key" }))
+    await userEvent.click(screen.getByRole("button", { name: "Create pool" }))
     expect(screen.getByLabelText("Label")).toHaveAccessibleDescription("Enter a label")
     expect(screen.getByLabelText("API key")).toHaveAccessibleDescription("Enter the API key")
     expect(api.createVaultKey).not.toHaveBeenCalled()
+    expect(api.createKeyPool).not.toHaveBeenCalled()
   })
 
   it("shows the same duplicate-label error as the account key dialog", async () => {
     api.createVaultKey.mockRejectedValue(new ApiError(409, "duplicate", null))
-    render(<AddCapacityDialog provider="exa" projects={[]} onClose={vi.fn()} onSaved={vi.fn()} />)
+    render(<AddCapacityDialog provider="exa" projects={[{ id: "p1", name: "Alpha", available_providers: ["exa"] }]} onClose={vi.fn()} onSaved={vi.fn()} />)
     await userEvent.type(screen.getByLabelText("API key"), "secret")
-    await userEvent.click(screen.getByRole("button", { name: "Add key" }))
-    expect(await screen.findByRole("alert")).toHaveTextContent("The key did not save. A key with this label exists")
-    expect(screen.getByLabelText("API key")).toHaveValue("")
+    await userEvent.click(screen.getByRole("button", { name: "Create pool" }))
+    expect(await screen.findByText("The key did not save. A key with this label exists")).toHaveAttribute("role", "alert")
+    expect(api.createKeyPool).not.toHaveBeenCalled()
   })
 
   it("shows the budget usage below the paired amount and period and saves the pool", async () => {
@@ -113,7 +115,7 @@ describe("AddCapacityDialog", () => {
     await waitFor(() => expect(edit ? api.updateKeyPool : api.createKeyPool).toHaveBeenCalledWith(edit ? "pool" : "key", expect.objectContaining({ budget: null })))
   })
 
-  it("adds an inline key and creates a pool for the selected project", async () => {
+  it("adds the key and creates the pool for the selected project from one dialog", async () => {
     api.createVaultKey.mockResolvedValue({
       id: "key", provider_type: "you", label: "You.com key", auth_mode: "api_key",
       status: "active", capacity: null, overcommit: true, contention_mode: "equal",
@@ -124,11 +126,9 @@ describe("AddCapacityDialog", () => {
       { id: "b", name: "Beta", available_providers: ["you"] },
     ]} onClose={vi.fn()} onSaved={vi.fn()} />)
     const user = userEvent.setup()
-    const keyDialog = screen.getByRole("dialog", { name: "Add You.com key" })
-    expect(within(keyDialog).getByTestId("provider-logo-youcom")).toBeInTheDocument()
-    await user.type(within(keyDialog).getByLabelText("API key"), "secret")
-    await user.click(within(keyDialog).getByRole("button", { name: "Add key" }))
-    const poolDialog = await screen.findByRole("dialog", { name: "Create pool" })
+    const poolDialog = screen.getByRole("dialog", { name: "Create pool" })
+    expect(within(poolDialog).getByTestId("provider-logo-youcom")).toBeInTheDocument()
+    await user.type(within(poolDialog).getByLabelText("API key"), "secret")
     expect(within(poolDialog).queryByLabelText("Pool name")).not.toBeInTheDocument()
     await user.click(within(poolDialog).getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Beta" }))
@@ -140,6 +140,22 @@ describe("AddCapacityDialog", () => {
     await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledWith("key", expect.objectContaining({
       project_id: "b", label: "Beta", budget: { limit: 5, period: "week" },
     })))
+    expect(api.createVaultKey).toHaveBeenCalledWith(expect.objectContaining({ provider_type: "you", secret: "secret" }))
+  })
+
+  it("does not create the key twice when the pool save is retried", async () => {
+    api.createVaultKey.mockResolvedValue({ ...item, id: "new-key", provider_type: "exa" })
+    api.createKeyPool.mockRejectedValueOnce(new Error("boom")).mockResolvedValueOnce({})
+    const onSaved = vi.fn()
+    render(<AddCapacityDialog provider="exa" projects={[{ id: "p1", name: "Alpha", available_providers: ["exa"] }]} onClose={vi.fn()} onSaved={onSaved} />)
+    await userEvent.type(screen.getByLabelText("API key"), "secret")
+    await userEvent.click(screen.getByRole("button", { name: "Create pool" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("The pool did not save. Try again")
+    expect(screen.queryByLabelText("API key")).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Create pool" }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
+    expect(api.createVaultKey).toHaveBeenCalledTimes(1)
+    expect(api.createKeyPool).toHaveBeenLastCalledWith("new-key", expect.objectContaining({ project_id: "p1" }))
   })
 
   describe("AddCapacityDialog keyless key step (TASK-000065 AC#2)", () => {
@@ -149,16 +165,17 @@ describe("AddCapacityDialog", () => {
       render(<AddCapacityDialog provider="keenable" projects={[{ id: "p1", name: "Alpha", available_providers: ["keenable"] }]}
         onClose={vi.fn()} onSaved={onSaved} />)
       // The catalog always offers an Authentication combobox for Keenable;
-      // choose its keyless mode. This step only creates the key (the pool
-      // step follows), so the check is a secret-free keyless key save.
+      // choose its keyless mode, so the key saves without a secret.
+      api.createVaultKey.mockResolvedValue({ ...item, id: "keyless", provider_type: "keenable", auth_mode: "keyless" })
       await user.click(screen.getByRole("combobox", { name: "Authentication" }))
       await user.click(await screen.findByRole("option", { name: KEYLESS_AUTH_LABEL }))
       expect(screen.queryByLabelText("API key")).not.toBeInTheDocument()
-      await user.click(screen.getByRole("button", { name: "Add key" }))
+      await user.click(screen.getByRole("button", { name: "Create pool" }))
       await waitFor(() => expect(api.createVaultKey).toHaveBeenCalledWith(
         expect.objectContaining({ provider_type: "keenable", auth_mode: "keyless" })
       ))
       expect(api.createVaultKey.mock.calls[0]?.[0]).not.toHaveProperty("secret")
+      await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledWith("keyless", expect.anything()))
     })
   })
 })

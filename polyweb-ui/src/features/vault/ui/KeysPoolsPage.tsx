@@ -1,7 +1,7 @@
 import { useCallback, useContext, useState } from "react"
 import { useAuth } from "@/domains/auth"
 import { providerTypeName } from "@/domains/providers"
-import { deleteKeyPool, deleteVaultKey, disconnectVaultOAuth, getVaultOAuth, listKeyPools, listVaultKeys, listVaultProjects, unassignKeyPool } from "@/domains/vault"
+import { deleteKeyPool, deleteVaultKey, disconnectVaultOAuth, getVaultOAuth, keyServesCalls, listKeyPools, listVaultKeys, listVaultProjects, unassignKeyPool } from "@/domains/vault"
 import type { KeyPool, VaultKeyDeleteResult, VaultProject } from "@/domains/vault"
 import { ApiError } from "@/shared/api/http"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
@@ -187,7 +187,7 @@ function renderEditDialogs({ dialog, rows, projects, close, saved }: DialogProps
   if (!dialog) return null
   return <>
     {dialog.type === "add" && <KeyDialog mode="add" onClose={close} onSaved={saved} />}
-    {dialog.type === "bulk" && <BulkPoolsDialog rows={rows} projects={projects} onClose={close} onSaved={saved} />}
+    {dialog.type === "bulk" && <BulkPoolsDialog rows={rows.filter((row) => keyServesCalls(row.key))} projects={projects} onClose={close} onSaved={saved} />}
     {dialog.type === "keyless-defaults" && <KeylessDefaultsDialog rows={rows} projects={projects} onClose={close} onSaved={saved} />}
     {isKeyEditDialog(dialog) && <KeyDialog mode={dialog.type} item={dialog.row.key} onClose={close} onSaved={saved} />}
     {dialog.type === "create" && <AddCapacityDialog item={dialog.row.key} projects={projects} onClose={close} onSaved={saved} />}

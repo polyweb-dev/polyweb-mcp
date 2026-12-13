@@ -1,5 +1,5 @@
 import { useState } from "react"
-import type { FormEvent } from "react"
+import type { FormEvent, ReactNode } from "react"
 import { providerIdentity, providerTypeName, StopOperationConfirm, supportedOperationsOf, useFreeProvider } from "@/domains/providers"
 import { createKeyPool, poolDialogTitle, updateKeyPool } from "@/domains/vault"
 import type { KeyPool, KeyPoolInput, PoolOperation, VaultKey, VaultProject } from "@/domains/vault"
@@ -111,12 +111,13 @@ function poolProject(pool: KeyPool | undefined, projects: readonly VaultProject[
 }
 
 /** A new pool picks its project (unless fixed); the key is always shown. */
-function renderProjectFields({ pool, fixedProject, eligible, projectId, keyLabel, onProjectChange }: {
+function renderProjectFields({ pool, fixedProject, eligible, projectId, keyLabel, keyFields, onProjectChange }: {
   pool?: KeyPool
   fixedProject?: VaultProject
   eligible: readonly VaultProject[]
   projectId: string
   keyLabel: string
+  keyFields?: ReactNode
   onProjectChange: (value: string) => void
 }) {
   return <>
@@ -124,7 +125,7 @@ function renderProjectFields({ pool, fixedProject, eligible, projectId, keyLabel
       <Select id="pool-project" value={projectId} onValueChange={onProjectChange}
         options={eligible.map((entry) => ({ value: entry.id, label: entry.name }))} placeholder="No available projects" />
     </Field>}
-    <div><p className="fs-label">Key</p><p>{keyLabel}</p></div>
+    {keyFields ?? <div><p className="fs-label">Key</p><p>{keyLabel}</p></div>}
     {!pool && eligible.length === 0 && <p>You are not the provider owner of a project without this provider</p>}
   </>
 }
@@ -150,14 +151,15 @@ function renderConfirmation({ confirm, item, projects, pool, selected, pending, 
     pending={pending} onClose={close} onConfirm={save} />
 }
 
-function renderActions({ pool, pending, selected, projectId, onClose }: {
+function renderActions({ pool, pending, selected, projectId, submitLabel, onClose }: {
   pool?: KeyPool
   pending: boolean
   selected: PoolOperation[]
   projectId: string
+  submitLabel?: string
   onClose: () => void
 }) {
-  return <FormActions><Button type="button" variant="outline" size="form" onClick={onClose}>Cancel</Button><Button type="submit" size="form" pending={pending} disabled={selected.length === 0 || (!pool && !projectId)}>{pool ? "Save pool" : "Create pool"}</Button></FormActions>
+  return <FormActions><Button type="button" variant="outline" size="form" onClick={onClose}>Cancel</Button><Button type="submit" size="form" pending={pending} disabled={selected.length === 0 || (!pool && !projectId)}>{submitLabel ?? (pool ? "Save pool" : "Create pool")}</Button></FormActions>
 }
 
 function renderOperations(item: VaultKey, selected: PoolOperation[], setSelected: (value: PoolOperation[]) => void) {
@@ -295,11 +297,20 @@ function renderRateAndBudgetControls({
   </>
 }
 
-export function PoolCapacityDialog({ item, pool, projects, project: fixedProject, onClose, onSaved }: {
+/** A key typed into this dialog: its fields replace the key line, and it is saved just before the pool. */
+export interface NewPoolKey {
+  fields: ReactNode
+  submitLabel: string
+  /** The saved key, or null when the key fields are not valid yet (they show their own errors). */
+  save: () => Promise<VaultKey | null>
+}
+
+export function PoolCapacityDialog({ item, pool, projects, project: fixedProject, newKey, onClose, onSaved }: {
   item: VaultKey
   pool?: KeyPool
   projects: readonly VaultProject[]
   project?: VaultProject
+  newKey?: NewPoolKey
   onClose: () => void
   onSaved: () => void
 }) {
@@ -333,7 +344,9 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
     setError(null)
     try {
       const payload = buildPoolInput({ name, pool, projectId, rate, windowSeconds, hasBudget, budget, period, selected, separate, rates: operationRates })
-      await savePoolChange(item.id, pool, payload)
+      const key = newKey ? await newKey.save() : item
+      if (!key) return
+      await savePoolChange(key.id, pool, payload)
       onSaved()
     } catch (err) {
       setError(poolSaveError(err))
@@ -359,7 +372,7 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
       <Modal isOpen onClose={onClose} title={<ProviderDialogTitle providerId={providerIdentity(item.provider_type).id} title={poolDialogTitle(titleMode(pool, fixedProject), providerTypeName(item.provider_type))} />} maxWidth="lg">
         <form onSubmit={submit} className="space-y-4">
           {poolProject(pool, projects, fixedProject)}
-          {renderProjectFields({ pool, fixedProject, eligible, projectId, keyLabel: item.label,
+          {renderProjectFields({ pool, fixedProject, eligible, projectId, keyLabel: item.label, keyFields: newKey?.fields,
             onProjectChange: (value) => { setProjectId(value); setLabel("") } })}
           {renderPoolName(pool, name, setLabel)}
           {renderOperations(item, selected, setSelected)}
@@ -369,7 +382,7 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
             selected, searchRate, setSearchRate, fetchRate, setFetchRate,
           })}
           {error && <p role="alert" className="fs-field-error">{error}</p>}
-          {renderActions({ pool, pending, selected, projectId, onClose })}
+          {renderActions({ pool, pending, selected, projectId, submitLabel: newKey?.submitLabel, onClose })}
         </form>
       </Modal>
       {renderConfirmation({ confirm, item, projects, pool, selected, pending, close: () => setConfirm(null), save: () => void save() })}

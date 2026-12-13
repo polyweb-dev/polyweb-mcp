@@ -286,9 +286,10 @@ describe("ProjectProvidersPage pool capacity", () => {
     const missing = screen.getByRole("table", { name: "Without capacity" })
     expect(within(missing).getByText("Keenable")).toBeInTheDocument()
     // The guidance button leads to the usable create/assign flow for Keenable:
-    // a secret-free keyless key step, then the pool step.
+    // one dialog with a secret-free keyless key and the pool settings.
     await userEvent.click(within(missing).getByRole("button", { name: "Add capacity for Keenable" }))
-    const dialog = await screen.findByRole("dialog", { name: "Add Keenable key" })
+    await screen.findByLabelText("Label")
+    const dialog = screen.getByRole("dialog", { name: "Add Keenable capacity" })
     expect(within(dialog).queryByLabelText("API key")).toBeNull()
     expect(within(dialog).getByLabelText("Label")).toHaveValue("Keenable key")
   })
@@ -316,13 +317,14 @@ describe("ProjectProvidersPage pool capacity", () => {
     keylessStub("acc", [], true, [CAPACITY_POOL])
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("button", { name: "Add capacity for Keenable" }))
-    const dialog = await screen.findByRole("dialog", { name: "Add Keenable key" })
+    await screen.findByLabelText("Label")
+    const dialog = screen.getByRole("dialog", { name: "Add Keenable capacity" })
     // Keenable now defaults to keyless: explicitly choose the API key mode so
     // the secret field exists, exactly as a keyed upgrade does.
     await userEvent.click(within(dialog).getByRole("combobox", { name: "Authentication" }))
     await userEvent.click(await screen.findByRole("option", { name: "API key" }))
     await userEvent.type(within(dialog).getByLabelText("API key"), "fake-provider-key-123")
-    await userEvent.click(within(dialog).getByRole("button", { name: "Add key" }))
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create pool" }))
     expect(await within(dialog).findByRole("alert")).not.toHaveTextContent("fake-provider-key-123")
     expect(within(dialog).getByLabelText("API key")).toHaveValue("")
   })
