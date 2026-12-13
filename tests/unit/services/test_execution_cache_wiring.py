@@ -242,17 +242,18 @@ async def test_cache_only_miss_traces_and_mcp_forward_log_level(
                 await ex.allow_full_trace_capture(repo)
                 r_s = await post("/search", json=rs_b)
                 r_f = await post("/fetch", json={**rf_b, "zero_data_retention": True})
-                for resp, inp, tier in (
-                    (r_m, None, "miss"),
-                    (r_s, "cold-q", "miss"),
-                    (r_f, None, "bypass"),
+                for resp, inp, tier, reason in (
+                    (r_m, None, "miss", "cache_miss"),
+                    (r_s, "cold-q", "miss", "cache_miss"),
+                    (r_f, None, "bypass", "compliance:zdr"),
                 ):
                     assert resp.status_code == 504
-                    _chk(
+                    td = _chk(
                         await repo.get_project_trace(resp.headers["x-trace-id"], project_id=uid),
                         inp,
                         tier,
                     )
+                    assert (td.cache_mode, td.cache_bypass_reason) == ("cached", reason)
                 cfg = Settings(execution_authority_url="http://t")
                 monkeypatch.setattr("polyweb.mcp.server.get_settings", lambda: cfg)
                 fwd = ExecutionForwarder("http://t", client=c)
@@ -287,7 +288,12 @@ async def test_cache_only_miss_traces_and_mcp_forward_log_level(
         ):
             child = next(sp for sp in _chk(by_op[op], inp, tier).spans if sp.name == cname)
             assert child.outcome is om.TraceOutcome.ERROR and child.error == err
-        leak = "input_text LIKE '%zdr%' OR attributes_json LIKE '%zdr%'"
+        assert by_op[om.TraceOperation.FETCH] is not None
+        assert by_op[om.TraceOperation.FETCH].cache_mode == "cached"
+        leak = (
+            "input_text LIKE '%a.test%' OR attributes_json LIKE '%a.test%' "
+            "OR input_text LIKE '%meta-secret%' OR attributes_json LIKE '%meta-secret%'"
+        )
         assert _cnt(db, f"SELECT COUNT(*) FROM trace_spans WHERE {leak}") == 0
     finally:
         await repo.close()
