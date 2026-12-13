@@ -269,6 +269,8 @@ class CacheEntrySummary(_CacheEntryMetaBase):
     pinned: bool
     hit_count: int = Field(ge=0)
     age_seconds: int = Field(ge=0)
+    cached_limit: int | None = Field(default=None, ge=1)
+    max_chars: int | None = Field(default=None, ge=1)
 
 
 class CacheCategoryStats(_CacheBaseModel):
@@ -332,6 +334,7 @@ class CacheMetricsSnapshot(_CacheBaseModel):
     hot_queries: list[HotQueryStat] = Field(default_factory=list)
     active_backend: CacheBackendKind = CacheBackendKind.SQLITE
     active_retrieval_mode: CacheRetrievalMode = CacheRetrievalMode.EXACT_ONLY
+    active_scope: CacheScope = CacheScope.ACCOUNT
     embedding_fingerprint: str | None = None
     generated_at: AwareDatetime
 

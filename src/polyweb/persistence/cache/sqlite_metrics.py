@@ -114,6 +114,19 @@ def scope_predicate(scope: str | None) -> _SqlPred:
     return "1 = 0", ()
 
 
+def storage_scope_predicate(scope: str | None) -> _SqlPred:
+    """Build a partition-strict fail-closed SQL predicate for cache storage tables."""
+    where, params = scope_predicate(scope)
+    if where in ("1 = 1", "1 = 0"):
+        return where, params
+    if where == "account_id = ?":
+        return "scope = ? AND account_id = ?", (f"account:{params[0]}", params[0])
+    if where == "project_id = ? AND account_id = ?":
+        p, a = params
+        return "scope = ? AND account_id = ? AND project_id = ?", (f"project:{a}:{p}", a, p)
+    return r"project_id = ? AND scope LIKE 'project:%' ESCAPE '\'", params
+
+
 def _validate_event_numbers(event: cm.CacheEventRecord) -> None:
     for field in ("lookup_ms", "model_inference_ms", "upstream_ms"):
         val = getattr(event, field)
@@ -326,24 +339,25 @@ class SQLiteCacheMetrics:
     ) -> cm.CacheMetricsSnapshot:
         """Compute a lock-free WAL-snapshot metrics summary using pure SQL GROUP BY."""
         now_utc = datetime.now(UTC) if now is None else _to_utc(now, "now")
-        now_epoch, scope_pred = int(now_utc.timestamp()), scope_predicate(scope)
+        now_epoch = int(now_utc.timestamp())
+        ev_pred, store_pred = scope_predicate(scope), storage_scope_predicate(scope)
         window_s = _positive_int(window_seconds, "window_seconds")
         bucket_s = _positive_int(bucket_seconds, "bucket_seconds")
         top_n = _positive_int(top_queries, "top_queries")
         if (window_start := now_epoch - window_s) < _MIN_SQLITE_INT:
             raise ValueError("window_seconds exceeds 64-bit SQLite timestamp range")
-        sc_w, sc_p = scope_pred
+        sc_w, sc_p = ev_pred
         win_args = (*sc_p, window_start, now_epoch)
         win: _SqlPred = (f"{sc_w} AND observed_at BETWEEN ? AND ?", win_args)
 
         def _read(conn: sqlite3.Connection) -> cm.CacheMetricsSnapshot:
             buckets = _timeline_buckets(conn, win, now_epoch, bucket_s)
             snap, cat_events = _event_summary(conn, win, buckets)
-            _populate_storage(conn, scope_pred, now_epoch, cat_events, snap)
+            _populate_storage(conn, store_pred, now_epoch, cat_events, snap)
             snap.update(
                 window_hours=max(1, (window_s + 3599) // 3600),
                 timeline=buckets,
-                hot_queries=_hot_queries(conn, scope_pred, now_epoch, top_n),
+                hot_queries=_hot_queries(conn, store_pred, now_epoch, top_n),
                 generated_at=now_utc,
             )
             return cm.CacheMetricsSnapshot.model_validate(snap)
@@ -351,4 +365,4 @@ class SQLiteCacheMetrics:
         return await self._executor.read(_read, snapshot=True)
 
 
-__all__ = ["SQLiteCacheMetrics", "scope_predicate"]
+__all__ = ["SQLiteCacheMetrics", "scope_predicate", "storage_scope_predicate"]

@@ -100,10 +100,20 @@ async def test_list_entries_filters_escaping_pagination_corrupt_and_lock_free(
             t.entry("exact", "k-exp", "expired row", ttl=10, accessed=t2),
         ):
             await store.put_exact(e)
-        d1 = t.entry("doc", "d-esc", "https://example.com/50%_off\\deal", created=t2, accessed=t2)
+        d1 = t.entry(
+            "doc",
+            "d-esc",
+            "https://example.com/50%_off\\deal",
+            created=t2,
+            accessed=t2,
+            max_chars=4000,
+        )
         await store.put_document(d1)
         await store.put_document(t.entry("doc", "d-plain", "https://example.com/50abc/deal"))
-        u1 = "UPDATE exact_search_cache SET payload_bytes=-40, hit_count=-7, category='bogus'"
+        u1 = (
+            "UPDATE exact_search_cache SET payload_bytes=-40, hit_count=-7, "
+            "category='bogus', cached_limit=0"
+        )
         u2 = "UPDATE document_fetch_cache SET payload_bytes='corrupt', hit_count='bad'"
         _sql(db_path, f"{u1} WHERE cache_key='k-a'")
         _sql(db_path, f"{u2} WHERE cache_key='d-plain'")
@@ -120,9 +130,16 @@ async def test_list_entries_filters_escaping_pagination_corrupt_and_lock_free(
         exp = [("k-pin", "search"), ("d-esc", "fetch"), ("k-a", "search"), ("k-b", "search")]
         assert [(i.entry_id, i.kind) for i in items] == [*exp, ("d-plain", "fetch")]
         by_id = {i.entry_id: i for i in items}
-        assert (by_id["k-a"].payload_bytes, by_id["k-a"].hit_count) == (0, 0)
+        assert (by_id["k-pin"].cached_limit, by_id["k-pin"].max_chars) == (10, None)
+        assert (by_id["k-a"].payload_bytes, by_id["k-a"].hit_count, by_id["k-a"].cached_limit) == (
+            0,
+            0,
+            None,
+        )
         assert by_id["k-a"].category is VT.SEMI_STATIC
+        assert (by_id["d-esc"].cached_limit, by_id["d-esc"].max_chars) == (None, 4000)
         assert (by_id["d-plain"].payload_bytes, by_id["d-plain"].hit_count) == (0, 0)
+        assert (by_id["d-plain"].cached_limit, by_id["d-plain"].max_chars) == (None, None)
         cases: list[tuple[dict[str, Any], list[str], int]] = [
             ({"kind": "exact"}, ["k-pin", "k-a", "k-b"], 3),
             ({"kind": "search"}, ["k-pin", "k-a", "k-b"], 3),
@@ -139,6 +156,10 @@ async def test_list_entries_filters_escaping_pagination_corrupt_and_lock_free(
             got, cnt = await ls(now=BASE_NOW, **kw)
             assert cnt == exp_tot and [i.entry_id for i in got] == exp_ids
         assert (await ls(include_expired=True, now=BASE_NOW))[1] == 6
+        _sql(db_path, "UPDATE exact_search_cache SET cached_limit='bad' WHERE cache_key='k-b'")
+        _sql(db_path, "UPDATE document_fetch_cache SET max_chars=-5 WHERE cache_key='d-esc'")
+        sanitized = {i.entry_id: i for i in (await ls(scope=t.scope, now=BASE_NOW))[0]}
+        assert sanitized["k-b"].cached_limit is None and sanitized["d-esc"].max_chars is None
 
 
 async def test_sec01_cross_scope_isolation_and_fail_closed_mutations(tmp_path: Path) -> None:

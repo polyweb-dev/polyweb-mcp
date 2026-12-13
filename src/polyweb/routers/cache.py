@@ -246,6 +246,7 @@ async def query_cache_metrics(
             "max_entries": policy.max_entries,
             "active_backend": policy.backend,
             "active_retrieval_mode": policy.retrieval_mode,
+            "active_scope": policy.cache_scope,
             "embedding_fingerprint": effective_cache_fingerprint(policy),
         }
     )

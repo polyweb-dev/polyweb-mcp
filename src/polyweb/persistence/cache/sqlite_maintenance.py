@@ -9,7 +9,7 @@ from typing import Any, Final, Literal
 
 from polyweb.models import cache as cm
 from polyweb.persistence.cache.protocols import EntryFilterKind, EntryKind
-from polyweb.persistence.cache.sqlite_metrics import scope_predicate
+from polyweb.persistence.cache.sqlite_metrics import scope_predicate, storage_scope_predicate
 from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 
 type _CanonKind = Literal["exact", "document"]
@@ -34,9 +34,11 @@ _KIND_MAP: Final[dict[str, _CanonKind]] = {
 _TABLES: Final[dict[_CanonKind, str]] = {"exact": _EX_TBL, "document": _DOC_TBL}
 _EX_LIKE: Final[str] = r"(raw_query LIKE ? ESCAPE '\' OR normalized_query LIKE ? ESCAPE '\')"
 _DOC_LIKE: Final[str] = r"canonical_url LIKE ? ESCAPE '\'"
-_LIST_SPECS: Final[tuple[tuple[_CanonKind, str, str, str, str], ...]] = (
-    ("exact", "search", _EX_TBL, "raw_query", _EX_LIKE),
-    ("document", "fetch", _DOC_TBL, "canonical_url", _DOC_LIKE),
+_EX_EXTRA: Final[str] = "cached_limit, NULL AS max_chars"
+_DOC_EXTRA: Final[str] = "NULL AS cached_limit, max_chars"
+_LIST_SPECS: Final[tuple[tuple[_CanonKind, str, str, str, str, str], ...]] = (
+    ("exact", "search", _EX_TBL, "raw_query", _EX_LIKE, _EX_EXTRA),
+    ("document", "fetch", _DOC_TBL, "canonical_url", _DOC_LIKE, _DOC_EXTRA),
 )
 
 
@@ -83,17 +85,10 @@ def _canonical_kind(kind: str) -> _CanonKind:
     return canonical
 
 
-def storage_scope_predicate(scope: str | None) -> _SqlPred:
-    """Build a partition-strict fail-closed SQL predicate for cache storage tables."""
-    where, params = scope_predicate(scope)
-    if where in ("1 = 1", "1 = 0"):
-        return where, params
-    if where == "account_id = ?":
-        return "scope = ? AND account_id = ?", (f"account:{params[0]}", params[0])
-    if where == "project_id = ? AND account_id = ?":
-        p, a = params
-        return "scope = ? AND account_id = ? AND project_id = ?", (f"project:{a}:{p}", a, p)
-    return r"project_id = ? AND scope LIKE 'project:%' ESCAPE '\'", params
+def _opt_positive_int(raw: object) -> int | None:
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        return None
+    return raw
 
 
 def _target_entry(
@@ -149,7 +144,7 @@ def _build_list_queries(
         f"{_SAFE_HITS} AS hit_count, {_SAFE_BYTES} AS payload_bytes, "
         "created_at, expires_at, last_accessed_at"
     )
-    for filter_kind, summary_kind, table, label_col, like_sql in _LIST_SPECS:
+    for filter_kind, summary_kind, table, label_col, like_sql, extra_cols in _LIST_SPECS:
         if kind not in ("all", filter_kind):
             continue
         clauses, params = [where], [*scope_params]
@@ -165,7 +160,7 @@ def _build_list_queries(
         counts.append(f"(SELECT COUNT(*) FROM {table} WHERE {pred})")
         selects.append(
             f"SELECT cache_key AS entry_id, '{summary_kind}' AS kind, {label_col} AS label, "
-            f"{cols} FROM {table} WHERE {pred}"
+            f"{cols}, {extra_cols} FROM {table} WHERE {pred}"
         )
         all_params.extend(params)
     order = "ORDER BY pinned DESC, last_accessed_at DESC, created_at DESC, entry_id ASC, kind ASC"
@@ -176,7 +171,12 @@ def _build_list_queries(
 
 def _row_to_summary(row: sqlite3.Row, now_utc: datetime) -> cm.CacheEntrySummary:
     ts = {c: _utc_from_epoch(row[c]) for c in ("created_at", "expires_at", "last_accessed_at")}
-    ext = {"category": _category(row["category"]), "pinned": bool(row["pinned"])}
+    ext = {
+        "category": _category(row["category"]),
+        "pinned": bool(row["pinned"]),
+        "cached_limit": _opt_positive_int(row["cached_limit"]),
+        "max_chars": _opt_positive_int(row["max_chars"]),
+    }
     age = cm.compute_age_seconds(ts["created_at"], now_utc)
     return cm.CacheEntrySummary.model_validate({**dict(row), **ts, **ext, "age_seconds": age})
 
