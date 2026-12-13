@@ -1,0 +1,143 @@
+import { AlertTriangle } from "lucide-react"
+import {
+  CACHE_BACKENDS, CACHE_RETRIEVAL_MODES, CLASSIFIER_BACKENDS, EMBEDDING_BACKENDS, RERANK_BACKENDS,
+  type CacheVaultSlot, type SystemCacheConfig,
+} from "@/domains/cache/model/systemCacheTypes"
+import { Field } from "@/shared/ui/Field"
+import { NumericField } from "@/shared/ui/NumericField"
+import { Select, type SelectOption } from "@/shared/ui/select"
+import { TextField } from "@/shared/ui/TextField"
+import {
+  BACKEND_OPTIONS, DIM_MIN, EMBEDDING_BACKEND_OPTIONS, RERANK_BACKEND_OPTIONS,
+  RETRIEVAL_MODE_OPTIONS, classifierOptions, pickEnum, type InfraErrorField,
+} from "../model/systemCacheForm"
+import type { SystemCacheController } from "../model/useSystemCacheController"
+import { SystemCacheSecretSlot } from "./SystemCacheSecretSlot"
+
+type EnumKey = "backend" | "retrieval_mode" | "embedding_backend" | "rerank_backend" | "classifier_backend"
+type NullableStrKey = "qdrant_url" | "embedding_base_url" | "embedding_model" | "rerank_base_url" | "rerank_model" | "classifier_base_url" | "classifier_model"
+
+function renderHeader(title: string, description: string) {
+  return <div className="border-b border-[var(--hairline)] pb-3"><h3 className="fs-section-title">{title}</h3><p className="mt-0.5 text-[12px] text-[var(--muted)]">{description}</p></div>
+}
+function renderEnumSelect<K extends EnumKey>(ctrl: SystemCacheController, opts: { id: string; label: string; field: K; allowed: readonly SystemCacheConfig[K][]; items: SelectOption[] }) {
+  return (
+    <Field id={opts.id} label={opts.label}>
+      <Select
+        id={opts.id} ariaLabel={opts.label} align="end" value={ctrl.current?.[opts.field] ?? ""} options={opts.items} disabled={ctrl.saving}
+        renderValue={(selected) => <span className="truncate">{opts.items.find((o) => o.value === selected)?.label ?? selected}</span>}
+        onValueChange={(next) => { const picked = pickEnum(opts.allowed, next); if (picked) ctrl.patchConfig({ [opts.field]: picked }) }}
+      />
+    </Field>
+  )
+}
+function renderMono(ctrl: SystemCacheController, opts: { id: string; label: string; field: NullableStrKey; placeholder: string; type?: "url" | "text"; errorField?: InfraErrorField }) {
+  return (
+    <TextField
+      id={opts.id} label={opts.label} type={opts.type ?? "text"} mono disabled={ctrl.saving} placeholder={opts.placeholder}
+      value={ctrl.current?.[opts.field] ?? ""} error={opts.errorField ? (ctrl.fieldErrors[opts.errorField] ?? null) : null}
+      onChange={(v) => ctrl.patchConfig({ [opts.field]: v || null })}
+    />
+  )
+}
+function renderSlot(ctrl: SystemCacheController, slot: CacheVaultSlot, id: string, label: string) {
+  if (!ctrl.loaded) return null
+  return <SystemCacheSecretSlot id={id} label={label} configured={ctrl.loaded.secrets[`${slot}_configured`]} value={ctrl.secrets.values[slot]} clear={ctrl.secrets.clear[slot]} disabled={ctrl.saving} onChange={(value) => ctrl.updateSecret(slot, { value })} onClearChange={(clear) => ctrl.updateSecret(slot, { clear })} />
+}
+
+function renderVectorPanel(ctrl: SystemCacheController) {
+  const { current, fieldErrors, saving } = ctrl
+  if (!current) return null
+  return (
+    <section aria-label="Vector storage" className="fs-panel space-y-4 p-5">
+      {renderHeader("Vector storage and retrieval", "Embedded SQLite locally or external Qdrant over HTTP")}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+        {renderEnumSelect(ctrl, { id: "cache-backend", label: "Vector store", field: "backend", allowed: CACHE_BACKENDS, items: BACKEND_OPTIONS })}
+        {renderEnumSelect(ctrl, { id: "cache-retrieval-mode", label: "Retrieval strategy", field: "retrieval_mode", allowed: CACHE_RETRIEVAL_MODES, items: RETRIEVAL_MODE_OPTIONS })}
+      </div>
+      {current.backend === "qdrant" && (
+        <div className="grid grid-cols-1 gap-4 border-t border-[var(--hairline)] pt-4 xl:grid-cols-2">
+          {renderMono(ctrl, { id: "cache-qdrant-url", label: "Qdrant URL", field: "qdrant_url", type: "url", placeholder: "http://qdrant:6333", errorField: "qdrant_url" })}
+          <TextField id="cache-qdrant-collection" label="Collection name" type="text" mono disabled={saving} placeholder="polyweb_semantic_cache" value={current.qdrant_collection} error={fieldErrors.qdrant_collection ?? null} onChange={(v) => ctrl.patchConfig({ qdrant_collection: v })} />
+          <div className="xl:col-span-2">{renderSlot(ctrl, "qdrant", "cache-qdrant-key", "Qdrant API key")}</div>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function renderEmbeddingPanel(ctrl: SystemCacheController) {
+  const { current } = ctrl
+  if (!current) return null
+  const showHttp = current.embedding_backend === "tei" || current.embedding_backend === "openai_compat"
+  return (
+    <section aria-label="Embedding model" className="fs-panel flex h-full flex-col gap-4 p-5">
+      {renderHeader("Embedding model", "Dense query encoder for semantic and hybrid recall")}
+      {ctrl.namespaceWarn && (
+        <div role="status" className="flex items-start gap-2 rounded-md border border-[color-mix(in_srgb,var(--status-warning)_40%,transparent)] bg-[var(--surface)] px-3 py-2 text-[12px] text-[var(--status-warning)]">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span>Changing the embedding provider, model, or dimensions isolates a fresh vector namespace</span>
+        </div>
+      )}
+      {renderEnumSelect(ctrl, { id: "cache-embedding-backend", label: "Embedding provider", field: "embedding_backend", allowed: EMBEDDING_BACKENDS, items: EMBEDDING_BACKEND_OPTIONS })}
+      {current.embedding_backend !== "none" && (
+        <div className="space-y-4">
+          {showHttp && renderMono(ctrl, { id: "cache-embedding-url", label: "Endpoint URL", field: "embedding_base_url", type: "url", placeholder: "http://tei-embedder:8080", errorField: "embedding_base_url" })}
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+            {renderMono(ctrl, { id: "cache-embedding-model", label: "Model ID", field: "embedding_model", placeholder: "jinaai/jina-embeddings-v2-small-en" })}
+            <NumericField id="cache-embedding-dims" label="Dimensions" min={DIM_MIN} step={1} value={ctrl.dimensionsText} disabled={ctrl.saving} error={ctrl.fieldErrors.embedding_dimensions} onChange={ctrl.setDimensionsText} />
+          </div>
+          {showHttp && renderSlot(ctrl, "embedding", "cache-embedding-key", "Embedding API key")}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function renderRerankerPanel(ctrl: SystemCacheController) {
+  if (!ctrl.current) return null
+  return (
+    <section aria-label="Reranker model" className="fs-panel flex h-full flex-col gap-4 p-5">
+      {renderHeader("Reranker model", "Cross-encoder verifying gray-zone semantic cache matches")}
+      {renderEnumSelect(ctrl, { id: "cache-rerank-backend", label: "Reranker provider", field: "rerank_backend", allowed: RERANK_BACKENDS, items: RERANK_BACKEND_OPTIONS })}
+      {ctrl.current.rerank_backend !== "none" && (
+        <div className="space-y-4">
+          {renderMono(ctrl, { id: "cache-rerank-url", label: "Endpoint URL", field: "rerank_base_url", type: "url", placeholder: "http://tei-reranker:8081", errorField: "rerank_base_url" })}
+          {renderMono(ctrl, { id: "cache-rerank-model", label: "Model ID", field: "rerank_model", placeholder: "BAAI/bge-reranker-v2-m3" })}
+          {renderSlot(ctrl, "rerank", "cache-rerank-key", "Reranker API key")}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function renderClassifierPanel(ctrl: SystemCacheController) {
+  if (!ctrl.current) return null
+  const showHttp = ctrl.current.classifier_backend === "systemone_http"
+  return (
+    <section aria-label="Volatility classifier" className="fs-panel space-y-4 p-5">
+      {renderHeader("Query volatility classifier", "Assigns evergreen, semi-static, dynamic, or realtime lifetimes")}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+        {renderEnumSelect(ctrl, { id: "cache-classifier-backend", label: "Classifier engine", field: "classifier_backend", allowed: CLASSIFIER_BACKENDS, items: classifierOptions(ctrl.current.classifier_backend) })}
+        {showHttp && renderMono(ctrl, { id: "cache-classifier-model", label: "Model ID", field: "classifier_model", placeholder: "typesafe/jev-1.14" })}
+      </div>
+      {showHttp && (
+        <div className="grid grid-cols-1 gap-4 border-t border-[var(--hairline)] pt-4 xl:grid-cols-2">
+          {renderMono(ctrl, { id: "cache-classifier-url", label: "Endpoint URL", field: "classifier_base_url", type: "url", placeholder: "https://openrouter.ai", errorField: "classifier_base_url" })}
+          {renderSlot(ctrl, "classifier", "cache-classifier-key", "Classifier API key")}
+        </div>
+      )}
+    </section>
+  )
+}
+
+/** Core system cache infrastructure panels: storage, embedding, reranker, and classifier. */
+export function SystemCacheEndpointsPanel({ ctrl }: { ctrl: SystemCacheController }) {
+  return (
+    <div key={ctrl.generation} className="space-y-6 pb-24">
+      {renderVectorPanel(ctrl)}
+      <div className="grid grid-cols-1 items-stretch gap-6 xl:grid-cols-2">{renderEmbeddingPanel(ctrl)}{renderRerankerPanel(ctrl)}</div>
+      {renderClassifierPanel(ctrl)}
+    </div>
+  )
+}

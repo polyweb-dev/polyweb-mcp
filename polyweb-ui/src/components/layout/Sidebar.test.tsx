@@ -95,6 +95,7 @@ const norm = (value: string): string => value.toLowerCase().replace(/\s+/g, "")
 const EXPECTED_NAV: Array<{ label: string; id: TabId; href: string }> = [
   { label: "Providers", id: "settings", href: "/system/providers" },
   { label: "Quotas", id: "quotas", href: "/system/quotas" },
+  { label: "Cache", id: "cache", href: "/system/cache" },
   { label: "Updates", id: "updates", href: "/system/updates" },
   { label: "Projects", id: "projects", href: "/projects" },
   { label: "Keys and pools", id: "accountKeys", href: "/account/keys" },
@@ -104,6 +105,7 @@ const EXPECTED_NAV: Array<{ label: string; id: TabId; href: string }> = [
 const ADMIN_LINK_LABELS = [
   "Providers",
   "Quotas",
+  "Cache",
   "Updates",
   "Projects",
   "Keys and pools",
@@ -416,6 +418,7 @@ describe("AC-SB-2 (C4, P1-FINAL, R-UI, U1, U2): landmark + six router links, URL
     expect(seen).toEqual([
       "/system/providers",
       "/system/quotas",
+      "/system/cache",
       "/system/updates",
       "/projects",
       "/account/keys",
@@ -443,7 +446,7 @@ describe("AC-SB-3: single active indicator tracks the router", () => {
         exact: true,
       })
     ).toHaveAttribute("aria-current", "page")
-    for (const label of ["Providers", "Quotas", "Updates", "Keys and pools", "Account"]) {
+    for (const label of ["Providers", "Quotas", "Cache", "Updates", "Keys and pools", "Account"]) {
       expect(
         within(primaryNav()).getByRole("link", { name: label, exact: true })
       ).not.toHaveAttribute("aria-current")
@@ -563,6 +566,7 @@ describe("AC-SB-5: collapsed w-16 icon rail", () => {
     expect(seen).toEqual([
       "Providers",
       "Quotas",
+      "Cache",
       "Updates",
       "Projects",
       "Keys and pools",

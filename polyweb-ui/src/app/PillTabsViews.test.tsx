@@ -316,10 +316,10 @@ describe("C2-REWORK AC-C2R-4: no filter/Header regression", () => {
     const headerNav = screen.getByRole("navigation", { name: "Primary" })
     const links = within(headerNav).getAllByRole("link")
     expect(links.map((link) => link.getAttribute("aria-label"))).toEqual([
-      "Providers", "Quotas", "Updates", "Projects", "Keys and pools", "Account",
+      "Providers", "Quotas", "Cache", "Updates", "Projects", "Keys and pools", "Account",
     ])
     expect(links.map((link) => link.getAttribute("href"))).toEqual([
-      "/system/providers", "/system/quotas", "/system/updates", "/projects", "/account/keys", "/account",
+      "/system/providers", "/system/quotas", "/system/cache", "/system/updates", "/projects", "/account/keys", "/account",
     ])
     expect(headerNav.querySelector('a[href="/providers"]')).toBeNull()
     expect(

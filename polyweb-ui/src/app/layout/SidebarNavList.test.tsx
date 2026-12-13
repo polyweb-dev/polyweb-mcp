@@ -11,6 +11,7 @@ import {
 const ADMIN_LABELS = [
   "Providers",
   "Quotas",
+  "Cache",
   "Updates",
   "Projects",
   "Keys and pools",
@@ -20,6 +21,7 @@ const ADMIN_LABELS = [
 const ADMIN_HREFS = [
   "/system/providers",
   "/system/quotas",
+  "/system/cache",
   "/system/updates",
   "/projects",
   "/account/keys",
@@ -56,11 +58,11 @@ describe("NavList permission filter", () => {
     expect(screen.queryByRole("link", { name: "Keys and pools" })).toBeNull()
   })
 
-  it("shows all six links in order with exact hrefs for the system administrator", () => {
+  it("shows all seven links in order with exact hrefs for the system administrator", () => {
     renderNav([...SYSTEM_ADMIN_PERMISSIONS, "vault.manage"])
 
     const links = navLinks()
-    expect(links).toHaveLength(6)
+    expect(links).toHaveLength(7)
     expect(ariaLabels(links)).toEqual(ADMIN_LABELS)
     expect(links.map((link) => link.getAttribute("href"))).toEqual(ADMIN_HREFS)
     expect(links[0]?.getAttribute("title")).toBeNull()
@@ -104,10 +106,10 @@ describe("NavList permission filter", () => {
     expect(ariaLabels(navLinks())).toEqual(["Projects", "Account"])
   })
 
-  it("shows Updates, but no Accounts link, with system.settings.write alone", () => {
+  it("shows Cache and Updates, but no Accounts link, with system.settings.write alone", () => {
     renderNav(["system.settings.write"])
 
-    expect(ariaLabels(navLinks())).toEqual(["Updates", "Projects", "Account"])
+    expect(ariaLabels(navLinks())).toEqual(["Cache", "Updates", "Projects", "Account"])
   })
 
   it("shows Providers (hosting the Credentials tab) with system.credentials.manage alone", () => {
@@ -135,7 +137,7 @@ describe("NavList collapsed mode", () => {
     renderNav([...SYSTEM_ADMIN_PERMISSIONS, "vault.manage"], true)
 
     const links = navLinks()
-    expect(links).toHaveLength(6)
+    expect(links).toHaveLength(7)
     for (const label of ADMIN_LABELS) {
       const link = screen.getByRole("link", { name: label })
       expect(link.getAttribute("aria-label")).toBe(label)
