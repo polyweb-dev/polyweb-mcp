@@ -24,7 +24,7 @@ interface UsageTableOptions {
  */
 export function renderUsageTable({ label, columns, rows, footer }: UsageTableOptions) {
   return (
-    <div className="fs-panel overflow-x-auto">
+    <div className="fs-panel relative min-w-0 overflow-x-auto">
       <table aria-label={label} className="fs-table">
         <thead>
           <tr>

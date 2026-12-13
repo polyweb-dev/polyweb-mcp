@@ -23,7 +23,7 @@ export function ProviderOrderRows(props: {
   const displayed = [...enabled, ...disabled]
   const tbody = useFlipReorder(displayed.map((item) => item.provider).join("|"))
   return (
-    <div className="fs-panel overflow-x-auto" onDragLeave={drag.leaveList}>
+    <div className="fs-panel relative min-w-0 overflow-x-auto" onDragLeave={drag.leaveList}>
       <table aria-label={`${operation === "search" ? "Search" : "Fetch"} provider order`} className="fs-table table-fixed min-w-[1080px]">
         <colgroup>
           <col className="w-[144px]" /><col className="w-[240px]" /><col />

@@ -218,11 +218,11 @@ describe("ProjectSettingsPage editing", () => {
     await user.clear(retention)
     await user.type(retention, "60")
     await user.click(screen.getByRole("button", { name: "Save changes" }))
-    expect(await screen.findByText("Settings changed since you opened them.")).toBeInTheDocument()
+    expect(await screen.findByText("Settings changed since you opened them")).toBeInTheDocument()
     const gets = stub.requestsTo(SETTINGS_URL).filter((req) => req.method === "GET").length
     await user.click(screen.getByRole("button", { name: "Reload settings" }))
     await waitFor(() => expect(stub.requestsTo(SETTINGS_URL).filter((req) => req.method === "GET").length).toBe(gets + 1))
-    await waitFor(() => expect(screen.queryByText("Settings changed since you opened them.")).toBeNull())
+    await waitFor(() => expect(screen.queryByText("Settings changed since you opened them")).toBeNull())
   })
 
   it("offers Copy from another project with settings.copy and settings.write", async () => {
@@ -344,7 +344,7 @@ describe("ProjectSettingsPage caching tab", () => {
     expect(stub.requests.filter((req) => req.method === "PUT")).toHaveLength(0)
 
     await user.click(screen.getByRole("button", { name: "Reset Cache lifetime (seconds)" }))
-    await user.click(scope)
+    await user.click(screen.getByRole("combobox", { name: "Cache scope" }))
     await user.click(screen.getByRole("option", { name: /^Project only/ }))
     await user.click(screen.getByRole("button", { name: "Save changes" }))
     expect(await screen.findByText("Settings saved")).toBeInTheDocument()
@@ -376,11 +376,11 @@ describe("ProjectSettingsPage caching tab", () => {
     await user.clear(ttl)
     await user.type(ttl, "450")
     await user.click(screen.getByRole("button", { name: "Save changes" }))
-    expect(await screen.findByText("Settings changed since you opened them.")).toBeInTheDocument()
+    expect(await screen.findByText("Settings changed since you opened them")).toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: "Reload settings" }))
     await waitFor(() => expect(screen.getByRole("spinbutton", { name: "Cache lifetime (seconds)" })).toHaveValue(900))
-    expect(screen.queryByText("Settings changed since you opened them.")).toBeNull()
+    expect(screen.queryByText("Settings changed since you opened them")).toBeNull()
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull()
     expect(errorSpy).not.toHaveBeenCalled()
   })
@@ -402,10 +402,14 @@ describe("ProjectSettingsPage caching tab", () => {
           : err(404, null),
       { projectPermissions: PROJECT_MEMBER_PERMISSIONS }
     )
+    const user = userEvent.setup()
     renderInProject(<ProjectSettingsPage accountId="acc" />, PROJECT_ALPHA_ID, CACHING_ROUTE)
     expect(await screen.findByText("Shared read, private write")).toBeInTheDocument()
     expect(screen.getByText("Ask a project admin to change this")).toBeInTheDocument()
+    expect(within(screen.getByTestId("settings-field-execution.cache_ttl_seconds")).getByText("5 min (300 s)")).toBeInTheDocument()
     expect(within(screen.getByTestId("settings-field-execution.cache_similarity_threshold")).getByText("0.86")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Category lifetimes" }))
+    expect(within(screen.getByTestId("settings-field-execution.cache_ttl_evergreen_seconds")).getByText("7 days (604800 s)")).toBeInTheDocument()
     expect(document.body.textContent).not.toContain("project_private_write")
     expect(screen.queryByRole("switch")).toBeNull()
     expect(screen.queryByRole("combobox")).toBeNull()

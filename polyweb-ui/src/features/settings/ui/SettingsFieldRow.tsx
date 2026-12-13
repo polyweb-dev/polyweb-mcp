@@ -39,6 +39,36 @@ function fieldHelp(field: SettingsField, draft: SettingsDraft): string | null {
 /** The trace fields carry their own help line instead of the override hint. */
 const OWN_HELP_FIELDS: ReadonlySet<string> = new Set(["trace.retention_days", "trace.detail"])
 
+const CACHE_TTL_FIELDS: ReadonlySet<string> = new Set([
+  "execution.cache_ttl_seconds",
+  "execution.fetch_cache_ttl_seconds",
+  "execution.cache_ttl_dynamic_seconds",
+  "execution.cache_ttl_evergreen_seconds",
+])
+
+const DURATION_UNITS: ReadonlyArray<readonly [number, string, string]> = [
+  [86400, "day", "days"],
+  [3600, "hr", "hr"],
+  [60, "min", "min"],
+]
+
+function formatDurationSeconds(seconds: number): string {
+  for (const [unit, singular, plural] of DURATION_UNITS) {
+    if (seconds >= unit && seconds % unit === 0) {
+      const count = seconds / unit
+      return `${count} ${count === 1 ? singular : plural} (${seconds} s)`
+    }
+  }
+  return `${seconds} s`
+}
+
+function readOnlyText(field: SettingsField): string {
+  if (typeof field.effectiveValue === "number" && CACHE_TTL_FIELDS.has(field.id)) {
+    return formatDurationSeconds(field.effectiveValue)
+  }
+  return formatSettingsValue(field.id, field.effectiveValue)
+}
+
 function isLimitedTraceDetail(field: SettingsField): boolean {
   return field.id === "trace.detail" && disabledOptionReason(field, "full") !== null
 }
@@ -90,7 +120,7 @@ export function SettingsFieldRow(props: SettingsFieldRowProps) {
             onValidity={(valid) => onValidity(field.id, valid)}
           />
         ) : (
-          <p className="flex h-8 items-center text-[var(--text)] tnum">{formatSettingsValue(field.id, field.effectiveValue)}</p>
+          <p className="flex h-8 items-center text-[var(--text)] tnum">{readOnlyText(field)}</p>
         )}
       </div>
     </div>

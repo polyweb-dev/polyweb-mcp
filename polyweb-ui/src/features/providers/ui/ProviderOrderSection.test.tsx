@@ -81,6 +81,7 @@ describe("Provider order section", () => {
     mocks.get.mockResolvedValue(order)
     render(<ProviderOrderSection context={context({ renderPool: () => "Pool name" })} />)
     const table = await screen.findByRole("table", { name: "Search provider order" })
+    expect(table.parentElement).toHaveClass("relative", "overflow-x-auto")
     const row = within(table).getByText("Tavily").closest("tr")
     if (!row) throw new Error("Missing Tavily row")
     expect(within(row).getByText("No key needed")).toBeInTheDocument()

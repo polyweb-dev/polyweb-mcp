@@ -9,7 +9,7 @@ import type { SettingsDraft } from "./settingsDraft"
 import { useFieldValidity } from "./useFieldValidity"
 
 export const SETTINGS_SAVED = "Settings saved"
-export const SETTINGS_CONFLICT = "Settings changed since you opened them."
+export const SETTINGS_CONFLICT = "Settings changed since you opened them"
 export const SETTINGS_SAVE_FAILED = "The settings could not be saved."
 export const SETTINGS_FORBIDDEN = "You do not have permission to change these settings."
 export const SETTINGS_INVALID = "Fix the highlighted fields before saving"
