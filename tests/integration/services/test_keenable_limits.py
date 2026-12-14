@@ -725,3 +725,182 @@ class pytest_assert_429:
         assert exc is not None
         self.value = exc
         return True
+
+
+# ----------------------------- POLYWEBMCP-27: organization creation-day reset
+
+
+async def test_manual_billing_period_drives_keenable_hydration_and_402_lift(
+    repository: SQLiteRepository,
+) -> None:
+    """POLYWEBMCP-27 AC1+AC2: manual billing period sets org reset day, clamping, and 402 lift."""
+    from datetime import date
+    from uuid import uuid4
+
+    from polyweb.infrastructure.secrets import ProviderName
+    from polyweb.models.contracts import ManualQuotaUpdate, UsageStatus
+    from polyweb.models.provider_limits import ProviderObservationScope
+    from polyweb.services.manual_quota import persist_manual_quota
+    from polyweb.services.monitoring import effective_quota
+    from polyweb.services.provider_runtime import prepare_adapter_quota
+
+    attribution = await seed_execution_project(repository)
+    for ts, units in (
+        (datetime(2026, 3, 10, 12, tzinfo=UTC), Decimal("5")),
+        (datetime(2026, 3, 20, 12, tzinfo=UTC), Decimal("3")),
+        (datetime(2026, 4, 2, 12, tzinfo=UTC), Decimal("2")),
+        (datetime(2026, 4, 20, 12, tzinfo=UTC), Decimal("4")),
+    ):
+        await repository.record_usage(
+            UsageEvent(
+                provider="keenable",
+                operation=UsageOperation.SEARCH,
+                units=units,
+                unit_kind=UnitKind.CREDIT,
+                display_unit="credits",
+                observed_at=ts,
+                status=UsageStatus.SUCCESS,
+                metadata={"paid": False},
+            ),
+            attribution=attribution,
+        )
+    await persist_manual_quota(
+        repository,
+        ProviderName.KEENABLE,
+        ManualQuotaUpdate(
+            billing_start=date(2026, 3, 15),
+            billing_end=date(2026, 4, 15),
+            allowance=Decimal("100000"),
+            current_usage=Decimal("0"),
+        ),
+        datetime(2026, 3, 15, 0, tzinfo=UTC),
+    )
+
+    now = [datetime(2026, 4, 5, 12, tzinfo=UTC)]
+    service = ProviderLimitsService(
+        repository.limits, records=_keenable_records(), tier_defaults={}, clock=lambda: now[0]
+    )
+    await service.initialize()
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda req: httpx.Response(402, json={"error": "HTTP 402"})),
+        timeout=30.0,
+    )
+    try:
+        # Cycle 1 hydration (Apr 5): counts Mar 20 + Apr 2; Cycle 2 (May 5) rolls past billing_end.
+        apr_a = KeenableAdapter(
+            client, api_key=_KEY, clock=lambda: datetime(2026, 4, 5, 12, tzinfo=UTC)
+        )
+        await apr_a.hydrate_quota(repository)
+        assert (await apr_a.quota()).remaining == Decimal("99995")
+        assert (await apr_a.quota()).reset_at == datetime(2026, 4, 15, 0, tzinfo=UTC)
+
+        may_a = KeenableAdapter(
+            client, api_key=_KEY, clock=lambda: datetime(2026, 5, 5, 12, tzinfo=UTC)
+        )
+        await may_a.hydrate_quota(repository)
+        assert (await may_a.quota()).remaining == Decimal("99996")
+        assert (await may_a.quota()).reset_at == datetime(2026, 5, 15, 0, tzinfo=UTC)
+
+        # Day-31 clamping via scoped prepare_adapter_quota (Jan 31..Feb 28 -> Mar 31 -> Apr 30).
+        cred_id = uuid4()
+        scope = ProviderObservationScope(credential_id=cred_id, credential_generation=1)
+        await repository.set_runtime_setting(
+            f"manual_quota:keenable#cred:{cred_id}",
+            {
+                "billing_start": "2026-01-31",
+                "billing_end": "2026-02-28",
+                "allowance": "100000",
+                "current_usage": "0",
+                "note": None,
+                "updated_at": "2026-01-31T00:00:00+00:00",
+                "credential_id": str(cred_id),
+            },
+        )
+        for check_at, expected_reset in (
+            (datetime(2026, 3, 10, 12, tzinfo=UTC), datetime(2026, 3, 31, 0, tzinfo=UTC)),
+            (datetime(2026, 4, 10, 12, tzinfo=UTC), datetime(2026, 4, 30, 0, tzinfo=UTC)),
+        ):
+            clamped = KeenableAdapter(client, api_key=_KEY, clock=lambda ts=check_at: ts)
+            await prepare_adapter_quota(clamped, repository, None, auth_mode="api_key", scope=scope)
+            assert (await clamped.quota()).reset_at == expected_reset
+
+        # Keyed 402 on Mar 20 stays blocked across Apr 1 and lifts at Apr 15 00:00 UTC.
+        now[0] = datetime(2026, 3, 20, 12, tzinfo=UTC)
+        blocked_adapter = KeenableAdapter(client, api_key=_KEY, reset_day=15, clock=lambda: now[0])
+        try:
+            await tracked_call(
+                repository,
+                blocked_adapter,
+                lambda r: r.search(
+                    SearchRequest(
+                        project_id="00000000-0000-4000-8000-0000000000aa", query="q", limit=1
+                    )
+                ),
+                operation=UsageOperation.SEARCH,
+                limits=service,
+                attribution=attribution,
+            )
+            raise AssertionError("expected 402")
+        except Exception:
+            pass
+        pool = await repository.limits.get_pool(_pool_id())
+        assert pool is not None and (pool.source, pool.remaining, pool.reset_at) == (
+            "vendor_402",
+            Decimal("0"),
+            datetime(2026, 4, 15, 0, tzinfo=UTC),
+        )
+
+        # April 1: admission denied, local estimate cannot clear 402, effective_quota stays 0.
+        now[0] = datetime(2026, 4, 1, 12, tzinfo=UTC)
+        with pytest_assert_402() as denied:
+            await service.admit(
+                LimitCallContext(
+                    **FIXTURE_ACTOR,
+                    provider="keenable",
+                    operation=LimitOperation.SEARCH,
+                    auth_mode=AuthMode.KEYED,
+                    attempt_id="keenable-apr1-blocked",
+                    requested_at=now[0],
+                )
+            )
+        assert denied.value.status_code == 402
+        await repository.limits.apply_snapshot(
+            NativeUsageSnapshot(
+                pool_id=_pool_id(),
+                provider="keenable",
+                auth_mode=AuthMode.KEYED,
+                native_unit=UnitKind.REQUEST,
+                observed_at=now[0],
+                source="local_ledger",
+                remaining=Decimal("100000"),
+                allowance=Decimal("100000"),
+                reset_at=datetime(2026, 5, 1, 0, tzinfo=UTC),
+                credential_generation=0,
+            )
+        )
+        still = await repository.limits.get_pool(_pool_id())
+        assert still is not None and (still.source, still.remaining) == ("vendor_402", Decimal("0"))
+        assert (await effective_quota(repository, "keenable", now=now[0])).remaining == Decimal("0")
+
+        # April 15 00:00 UTC: routing, admission, and provider_view all lift cleanly.
+        now[0] = datetime(2026, 4, 15, 0, tzinfo=UTC)
+        eq_lifted = await effective_quota(repository, "keenable", now=now[0])
+        assert eq_lifted is not None and eq_lifted.remaining is None
+        assert eq_lifted.metadata.get("free_zero_expired") is True
+        admitted = await service.admit(
+            LimitCallContext(
+                **FIXTURE_ACTOR,
+                provider="keenable",
+                operation=LimitOperation.SEARCH,
+                auth_mode=AuthMode.KEYED,
+                attempt_id="keenable-apr15-admitted",
+                requested_at=now[0],
+            )
+        )
+        assert admitted.attempt_id == "keenable-apr15-admitted"
+        keyed_view = (await service.provider_view("keenable")).auth(AuthMode.KEYED)
+        assert keyed_view is not None and keyed_view.aggregate_pool is not None
+        assert keyed_view.aggregate_pool.remaining == Decimal("100000")
+        assert keyed_view.aggregate_pool.reset_at == datetime(2026, 5, 15, 0, tzinfo=UTC)
+    finally:
+        await client.aclose()

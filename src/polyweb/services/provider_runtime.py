@@ -50,6 +50,7 @@ from polyweb.persistence.storage import (
     SQLiteRepository,
     register_setting_listener,
 )
+from polyweb.services.manual_quota import resolve_manual_reset_day
 
 if TYPE_CHECKING:
     from polyweb.services.provider_limits import ProviderLimitsService
@@ -206,6 +207,16 @@ async def prepare_adapter_quota(
 
     if config is not None:
         _apply_quota_settings(adapter, config, auth_mode)
+    if adapter.name == ProviderName.KEENABLE.value and auth_mode != "keyless":
+        set_reset_day = getattr(adapter, "set_reset_day", None)
+        if callable(set_reset_day):
+            reset_day = await resolve_manual_reset_day(
+                repository,
+                ProviderName.KEENABLE,
+                credential_id=scope.credential_id,
+                pool_id=scope.upstream_pool_id,
+            )
+            set_reset_day(reset_day)
     hydrate = getattr(adapter, "hydrate_quota", None)
     if not callable(hydrate):
         return

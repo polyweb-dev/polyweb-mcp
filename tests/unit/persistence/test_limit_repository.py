@@ -19,6 +19,7 @@ from polyweb.persistence.limit_repository import (
     _next_dispatch_id,
     _parent_dispatch_already_used,
     _release_child_dispatch_payload,
+    _same_period,
 )
 from polyweb.persistence.limit_rows import LimitAdmissionRow, NativePoolRow, RateAttemptRow
 
@@ -199,3 +200,49 @@ def test_bounded_estimate_preserves_trusted_allowance_state(
     assert bounded.confidence is Confidence.ESTIMATED
     assert bounded.source == "vendor_api"
     assert bounded.reset_at == trusted_reset
+
+
+@pytest.mark.parametrize(
+    ("observed_at", "reset_at", "instant", "expected"),
+    [
+        (
+            "2026-03-20T12:00:00+00:00",
+            "2026-04-15T00:00:00+00:00",
+            datetime(2026, 4, 1, 12, 0, tzinfo=UTC),
+            True,
+        ),
+        (
+            "2026-03-20T12:00:00+00:00",
+            "2026-04-15T00:00:00+00:00",
+            datetime(2026, 4, 15, 0, 0, tzinfo=UTC),
+            False,
+        ),
+        (
+            "2026-03-20T12:00:00+00:00",
+            None,
+            datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+            False,
+        ),
+    ],
+    ids=["before-org-reset-past-month-1st", "at-org-reset", "no-reset-falls-back-calendar"],
+)
+def test_same_period_honors_explicit_reset_at_across_calendar_month(
+    observed_at: str,
+    reset_at: str | None,
+    instant: datetime,
+    expected: bool,
+) -> None:
+    """POLYWEBMCP-27: an explicit future reset_at stays in-period across calendar month 1st."""
+
+    row = NativePoolRow(
+        pool_id="keenable:keyed:request",
+        provider="keenable",
+        auth_mode=AuthMode.KEYED.value,
+        native_unit=UnitKind.REQUEST.value,
+        remaining_text="0",
+        source="vendor_402",
+        confidence=Confidence.OBSERVED.value,
+        observed_at=observed_at,
+        reset_at=reset_at,
+    )
+    assert _same_period(row, instant) is expected

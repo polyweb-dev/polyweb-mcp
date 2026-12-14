@@ -84,6 +84,7 @@ from polyweb.persistence.limit_ledger import (
     _load_tiers,
     _pool_values,
     _text,
+    is_expired_keenable_402,
 )
 from polyweb.persistence.limit_strict import (
     StrictAttemptSpec,
@@ -925,13 +926,32 @@ def _check_native_funds_sync(
     if pool_id is None:
         return
     if scoped_pool is not None and scoped_pool.pool_id == pool_id:
+        if is_expired_keenable_402(
+            provider=scoped_pool.provider,
+            auth_mode=scoped_pool.auth_mode,
+            source=scoped_pool.source,
+            reset_at=scoped_pool.reset_at,
+            observed_at=scoped_pool.observed_at,
+            now=admission.created_at,
+        ):
+            return
         stored = scoped_pool.remaining
     else:
         pool_row = conn.execute(
-            "SELECT remaining_text FROM provider_native_pools WHERE pool_id = ?",
+            "SELECT provider, auth_mode, source, remaining_text, reset_at, observed_at "
+            "FROM provider_native_pools WHERE pool_id = ?",
             (pool_id,),
         ).fetchone()
         if pool_row is None:
+            return
+        if is_expired_keenable_402(
+            provider=pool_row["provider"],
+            auth_mode=pool_row["auth_mode"],
+            source=pool_row["source"],
+            reset_at=_instant(pool_row["reset_at"]),
+            observed_at=_instant(pool_row["observed_at"]),
+            now=admission.created_at,
+        ):
             return
         stored = _decimal(pool_row["remaining_text"])
     if stored is None:

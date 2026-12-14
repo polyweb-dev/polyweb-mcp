@@ -23,6 +23,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
+from polyweb.infrastructure.dates import reset_day_from_billing_period
 from polyweb.infrastructure.secrets import ProviderName
 from polyweb.models.contracts import (
     ManualQuota,
@@ -345,6 +346,68 @@ async def project_manual_record(
             raise ManualAnchorRejectedError(pool.pool_id)
     if retire is not None:
         retire(set(scope.credential_ids))
+
+
+async def resolve_manual_reset_day(
+    repository: SQLiteRepository | None,
+    provider: ProviderName,
+    *,
+    credential_id: UUID | None = None,
+    pool_id: UUID | None = None,
+) -> int | None:
+    """Return the monthly reset day inferred from a matching manual quota record."""
+    if repository is None:
+        return None
+    suffix = f"pool:{pool_id}" if pool_id else (f"cred:{credential_id}" if credential_id else None)
+    anchor: ManualQuotaResponse | None = None
+    if suffix is not None:
+        direct = await _safe_runtime_setting(
+            repository, f"{MANUAL_QUOTA_PREFIX}{provider.value}#{suffix}"
+        )
+        anchor = _anchor_from_payload(provider, direct) if isinstance(direct, dict) else None
+    if anchor is None:
+        anchor = await _resolve_scoped_or_provider_anchor(
+            repository, provider, credential_id, pool_id
+        )
+    return (
+        reset_day_from_billing_period(anchor.billing_start, anchor.billing_end) if anchor else None
+    )
+
+
+async def _resolve_scoped_or_provider_anchor(
+    repository: SQLiteRepository,
+    provider: ProviderName,
+    credential_id: UUID | None,
+    pool_id: UUID | None,
+) -> ManualQuotaResponse | None:
+    try:
+        inferred = await resolve_manual_quota_scope(repository, provider)
+    except Exception:
+        inferred = None
+    if credential_id is None and pool_id is None:
+        return await load_manual_quota(
+            repository, provider, inferred, only_owner=inferred is not None
+        )
+    try:
+        explicit = await resolve_manual_quota_scope(
+            repository, provider, credential_id=None if pool_id else credential_id, pool_id=pool_id
+        )
+    except ManualQuotaScopeError:
+        raw = await _safe_runtime_setting(repository, manual_quota_key(provider))
+        anchor = _anchor_from_payload(provider, raw) if isinstance(raw, dict) else None
+        if anchor is None:
+            return None
+        matches = (
+            anchor.pool_id == pool_id
+            if pool_id
+            else (anchor.pool_id is None and anchor.credential_id == credential_id)
+        )
+        return anchor if matches else None
+    except Exception:
+        return None
+    return await load_manual_quota(
+        repository, provider, explicit, only_owner=inferred is not None and explicit == inferred
+    )
 
 
 def _balance_pools(links: list[Any]) -> dict[UUID, tuple[UUID, ...]]:

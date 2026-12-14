@@ -32,6 +32,7 @@ from polyweb.adapters.brave import COST_USD_PER_REQUEST, FREE_CREDITS_USD, brave
 from polyweb.configuration.database import DB_ENV_VAR as DB_ENV_VAR
 from polyweb.configuration.database import DEFAULT_DB_FILENAME as DEFAULT_DB_FILENAME
 from polyweb.configuration.database import resolve_database_path as resolve_database_path
+from polyweb.infrastructure.dates import next_monthly_reset
 from polyweb.infrastructure.observability import current_observability
 from polyweb.infrastructure.resilience import (
     ProviderOperationError,
@@ -83,6 +84,7 @@ from polyweb.persistence.storage import LegacyUsageTotal, SQLiteRepository, Usag
 from polyweb.services.authorization import ScopedAuthorizationService
 from polyweb.services.control_access import require_project_permission, run_control_read
 from polyweb.services.control_errors import ControlStorageUnavailable
+from polyweb.services.manual_quota import resolve_manual_reset_day
 from polyweb.services.usage_cost import catalog_usage_event, usage_cost
 
 if TYPE_CHECKING:
@@ -1426,7 +1428,7 @@ async def _record_failure_telemetry_for(
     )
     provider_error = getattr(exc, "error", None)
     status = getattr(provider_error, "status_code", None)
-    await _record_adapter_quota(
+    error_quota = await _record_adapter_quota(
         repository,
         adapter,
         "quota_after_error",
@@ -1438,9 +1440,11 @@ async def _record_failure_telemetry_for(
     )
     if _terminal_quota_402(exc) and limits is not None:
         with contextlib.suppress(Exception):
-            await limits.record_terminal_402(
-                adapter.name,
-                _adapter_auth_mode(adapter),
+            await _record_terminal_402_with_reset(
+                repository,
+                limits,
+                adapter,
+                error_quota,
                 credential_id=credential_id,
                 upstream_pool_id=upstream_pool_id,
             )
@@ -1550,6 +1554,33 @@ async def _finalize_failure(
     if limits is None or admission is None:
         return
     await _finalize_native_failure(limits, admission, error, request=request)
+
+
+async def _record_terminal_402_with_reset(
+    repository: SQLiteRepository | None,
+    limits: "ProviderLimitsService",
+    adapter: ProviderAdapter,
+    error_quota: QuotaSnapshot | None,
+    *,
+    credential_id: UUID | None,
+    upstream_pool_id: UUID | None,
+) -> None:
+    auth_mode = _adapter_auth_mode(adapter)
+    reset_at = error_quota.reset_at if error_quota is not None else None
+    if (
+        reset_at is None
+        and adapter.name == ProviderName.KEENABLE.value
+        and auth_mode is AuthMode.KEYED
+    ):
+        day = await resolve_manual_reset_day(
+            repository, ProviderName.KEENABLE, credential_id=credential_id, pool_id=upstream_pool_id
+        )
+        reset_at = next_monthly_reset(datetime.now(UTC), reset_day=day) if day else None
+    fn = limits.record_terminal_402
+    kw: dict[str, Any] = {"credential_id": credential_id, "upstream_pool_id": upstream_pool_id}
+    if reset_at is not None and "reset_at" in inspect.signature(fn).parameters:
+        kw["reset_at"] = reset_at
+    await fn(adapter.name, auth_mode, **kw)
 
 
 def _terminal_quota_402(exc: BaseException) -> bool:
@@ -1805,15 +1836,15 @@ def normalize_degenerate_quota(snapshot: QuotaSnapshot) -> QuotaSnapshot:
 def _free_zero_due(provider: str, snapshot: QuotaSnapshot, now: datetime) -> bool:
     """Return True when a terminal free zero has passed its reset instant.
 
-    Covers monthly-resetting free allowances (Tavily, Firecrawl, Exa) and
-    Tinyfish's daily 00:00 UTC free-allowance reset. The stored exhaustion mark
-    (``vendor_402`` or the generic ``exhaustion`` flag) identifies the terminal
-    zero; the reset instant is the only trigger, so no vendor read is needed to
-    expire it.
+    Covers monthly-resetting free allowances (Tavily, Firecrawl, Exa, keyed
+    Keenable on its organization creation day) and Tinyfish's daily 00:00 UTC
+    free-allowance reset. The stored exhaustion mark (``vendor_402`` or the
+    generic ``exhaustion`` flag) identifies the terminal zero; the reset
+    instant is the only trigger, so no vendor read is needed to expire it.
     """
 
     if (
-        provider not in ("tavily", "firecrawl", "exa", "tinyfish")
+        provider not in ("tavily", "firecrawl", "exa", "tinyfish", "keenable")
         or snapshot.remaining != Decimal("0")
         or snapshot.reset_at is None
     ):
@@ -1832,8 +1863,8 @@ def is_hard_quota_exhausted(
     """Return whether a known positive allowance has reached an active hard zero.
 
     Soft zeros and terminal free zeros whose reset instant has elapsed (monthly
-    resets for Tavily/Firecrawl/Exa, daily 00:00 UTC reset for Tinyfish) do not
-    block routing or leg admission.
+    resets for Tavily/Firecrawl/Exa/Keenable, daily 00:00 UTC reset for
+    Tinyfish) do not block routing or leg admission.
     """
 
     return (
@@ -1940,7 +1971,7 @@ async def _record_adapter_quota(
     error: ProviderError | None = None,
     credential_id: UUID | None = None,
     upstream_pool_id: UUID | None = None,
-) -> None:
+) -> QuotaSnapshot | None:
     """Persist local quota state exposed by an adapter without vendor polling.
 
     A quota snapshot written through a credential-scoped attempt is attributed
@@ -1949,10 +1980,10 @@ async def _record_adapter_quota(
     """
 
     if repository is None:
-        return
+        return None
     method = getattr(adapter, method_name, None)
     if not callable(method):
-        return
+        return None
     try:
         parameters = inspect.signature(method).parameters
         kwargs: dict[str, Any] = {}
@@ -1973,8 +2004,10 @@ async def _record_adapter_quota(
             await repository.record_quota(
                 snapshot, credential_id=credential_id, pool_id=target_pool_id
             )
+            return snapshot
     except Exception:
         logger.warning("local quota state could not be persisted")
+    return None
 
 
 async def latency_p95_ms(

@@ -85,6 +85,7 @@ from polyweb.persistence.limit_ledger import (
     _text,
     _update_values,
     _write_pool,
+    is_expired_keenable_402,
 )
 from polyweb.persistence.limit_ledger import _decode_detail as _decode_detail
 from polyweb.persistence.limit_rows import (
@@ -2506,16 +2507,19 @@ async def _tavily_verdict(
 def _same_period(row: NativePoolRow, instant: datetime) -> bool:
     """Return whether ``instant`` falls in the stored row's quota period.
 
-    The period ends at the stored reset instant, or at the end of the UTC
-    calendar month of the stored observation, whichever comes first.
+    When ``reset_at`` is stored (for example a Keenable organization reset day
+    or a monthly boundary), that instant defines the period end so a mid-month
+    reset stays active across calendar month 1st and ends at ``reset_at``. Only
+    when ``reset_at`` is absent does the check fall back to the UTC calendar
+    month of the stored observation.
     """
 
     row_observed = _instant(row.observed_at)
     if row_observed is None:
         return False
     reset_at = _instant(row.reset_at)
-    if reset_at is not None and reset_at <= instant:
-        return False
+    if reset_at is not None:
+        return instant.astimezone(UTC) < reset_at.astimezone(UTC)
     stored = row_observed.astimezone(UTC)
     incoming = instant.astimezone(UTC)
     return (stored.year, stored.month) == (incoming.year, incoming.month)
@@ -2897,6 +2901,15 @@ async def _native_funds_denial(session: AsyncSession, admission: LimitAdmission)
         return False
     pool_row = await session.get(NativePoolRow, pool_id)
     if pool_row is None:
+        return False
+    if is_expired_keenable_402(
+        provider=pool_row.provider,
+        auth_mode=pool_row.auth_mode,
+        source=pool_row.source,
+        reset_at=_instant(pool_row.reset_at),
+        observed_at=_instant(pool_row.observed_at),
+        now=admission.created_at,
+    ):
         return False
     stored = _decimal(pool_row.remaining_text)
     if stored is None:

@@ -13,7 +13,14 @@ from typing import Any, cast
 import pytest
 
 from polyweb.adapters.base import ProviderAdapter
-from polyweb.models.contracts import ProviderError, SearchRequest, UsageOperation
+from polyweb.models.contracts import (
+    ProviderError,
+    QuotaSnapshot,
+    QuotaSource,
+    SearchRequest,
+    UnitKind,
+    UsageOperation,
+)
 from polyweb.models.provider_limits import (
     AuthMode,
     LimitCallContext,
@@ -26,6 +33,8 @@ from polyweb.services.monitoring import (
     _admit_call,
     _finalize_capacity_path,
     _finalize_native_failure,
+    _free_zero_due,
+    is_hard_quota_exhausted,
 )
 from polyweb.services.provider_limits import ProviderLimitsService
 
@@ -317,9 +326,7 @@ async def test_key_scoped_429_quota_exhaustion_scopes_to_credential_and_skips_co
     from uuid import uuid4
 
     from polyweb.infrastructure.resilience import ProviderOperationError
-    from polyweb.models.contracts import QuotaSnapshot, QuotaSource, UnitKind
     from polyweb.services.monitoring import (
-        _free_zero_due,
         _record_adapter_quota,
         _record_vendor_cooldown,
     )
@@ -408,3 +415,32 @@ async def test_key_scoped_429_quota_exhaustion_scopes_to_credential_and_skips_co
     assert (
         _free_zero_due("tinyfish", tinyfish_snap, datetime(2026, 11, 18, 0, 0, tzinfo=UTC)) is True
     )
+
+
+@pytest.mark.parametrize(
+    ("now", "expected_due"),
+    [
+        (datetime(2026, 4, 1, 0, 0, tzinfo=UTC), False),
+        (datetime(2026, 4, 14, 23, 59, 59, tzinfo=UTC), False),
+        (datetime(2026, 4, 15, 0, 0, tzinfo=UTC), True),
+    ],
+    ids=["calendar-month-1st-still-blocked", "second-before-org-reset", "at-org-reset-lifts"],
+)
+def test_free_zero_due_lifts_keenable_402_at_org_reset_not_month_start(
+    now: datetime, expected_due: bool
+) -> None:
+    """POLYWEBMCP-27: Keenable keyed 402 expires at its org reset instant, not April 1st."""
+
+    snapshot = QuotaSnapshot(
+        provider="keenable",
+        source=QuotaSource.OBSERVED,
+        remaining=Decimal("0"),
+        limit=Decimal("100000"),
+        observed_at=datetime(2026, 3, 20, 12, 0, tzinfo=UTC),
+        reset_at=datetime(2026, 4, 15, 0, 0, tzinfo=UTC),
+        unit_kind=UnitKind.CREDIT,
+        display_unit="credits",
+        metadata={"window": "monthly", "soft_zero": False, "vendor_402": True, "exhaustion": True},
+    )
+    assert _free_zero_due("keenable", snapshot, now) is expected_due
+    assert is_hard_quota_exhausted("keenable", snapshot, now=now) is (not expected_due)
