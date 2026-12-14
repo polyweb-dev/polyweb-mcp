@@ -453,3 +453,55 @@ input[type="radio"] {
     opacity: 1;
   }
 }
+
+/* Light appearance (Account menu → Appearance). Same tokens, light values;
+   accents are darkened so they keep their contrast on white. */
+:root[data-theme="light"] {
+  --surface: #ffffff;
+  --elevated: #f7f7f8;
+  --border-subtle: #e2e4e9;
+  --muted: #5f6675;
+  --text: #3b4150;
+  --text-strong: #111318;
+  --signal: #0066b8;
+  --signal-muted: rgba(0, 102, 184, 0.1);
+  --raised: #eef0f3;
+  --raised-hover: #e6e8ec;
+  --hairline: rgba(0, 0, 0, 0.06);
+  --signal-ink: #0060ad;
+  --control-on: #6b7385;
+  --accent-cyan: #0a7bb5;
+  --accent-seafoam: #0f8a72;
+  --accent-gold: #9a6b12;
+  --status-healthy: #16a34a;
+  --status-warning: #b45309;
+  --status-danger: #dc2626;
+  color-scheme: light;
+  --background: #ffffff;
+  --foreground: #111318;
+  --card: #f7f7f8;
+  --card-foreground: #111318;
+  --popover: #ffffff;
+  --popover-foreground: #111318;
+  --primary: #0066b8;
+  --secondary: #eef0f3;
+  --secondary-foreground: #111318;
+  --muted-bg: #eef0f3;
+  --muted-foreground: #5f6675;
+  --accent: #eef0f3;
+  --accent-foreground: #111318;
+  --destructive: #dc2626;
+  --border: #e2e4e9;
+  --input: #d5d8df;
+  --ring: #0066b8;
+  --sidebar: #f7f7f8;
+  --sidebar-foreground: #111318;
+  --sidebar-primary: #0066b8;
+  --sidebar-accent: #eef0f3;
+  --sidebar-accent-foreground: #111318;
+  --sidebar-border: #e2e4e9;
+  --sidebar-ring: #0066b8;
+  --scrollbar-thumb: rgba(0, 0, 0, 0.16);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.4);
+  --scrollbar-thumb-active: rgba(0, 0, 0, 0.7);
+}
