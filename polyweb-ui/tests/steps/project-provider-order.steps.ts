@@ -1,6 +1,7 @@
 import { expect } from "@playwright/test"
 import { Given, Then, When } from "./fixtures"
 import { chooseOption } from "./providerConfigUi"
+import { openVaultPoolDialog } from "./vault.steps"
 
 Given("Alpha has a Tavily pool for Search and Fetch", async ({ page }) => {
   await page.route(/\/api\/v1\/projects\/[^/]+\/providers$/, (route) =>
@@ -19,10 +20,10 @@ Given("Alpha has a Tavily pool for Search and Fetch", async ({ page }) => {
   await key.getByLabel("API key", { exact: true }).fill("fake-tavily-key")
   await key.getByRole("button", { name: "Add key", exact: true }).click()
   await expect(key).toBeHidden()
-  await page.getByRole("row").filter({ hasText: "Alpha Tavily" }).getByRole("button", { name: "Create pool" }).click()
-  const pool = page.getByRole("dialog", { name: "Create pool" })
+  const pool = await openVaultPoolDialog(page, "Alpha Tavily")
   await chooseOption(pool, "Project", "Alpha")
-  await pool.getByLabel("Pool name").fill("Alpha Tavily pool")
+  const nameField = pool.getByLabel("Pool name")
+  if ((await nameField.count()) > 0) await nameField.fill("Alpha Tavily pool")
   await expect(pool.getByRole("checkbox", { name: "Search", exact: true })).toBeChecked()
   await expect(pool.getByRole("checkbox", { name: "Fetch", exact: true })).toBeChecked()
   await pool.getByRole("button", { name: "Create pool", exact: true }).click()
@@ -37,12 +38,16 @@ When("I move Keenable to the top of the Search order", async ({ page }) => {
 
 Then("the Fetch order remains unchanged", async ({ page }) => {
   await page.getByRole("tab", { name: /^Fetch/ }).click()
-  await expect(page.getByRole("table", { name: "Fetch provider order" }).locator("tbody tr").first()).toContainText("Tavily")
+  await expect(page.getByRole("tabpanel")).toHaveCount(1)
+  const fetchPanel = page.getByRole("tabpanel", { name: /^Fetch/ })
+  await expect(fetchPanel.getByRole("table", { name: "Fetch provider order" }).locator("tbody tr").first()).toContainText("Tavily")
 })
 
 When("I confirm stopping Tavily Search", async ({ page }) => {
   await page.getByRole("tab", { name: /^Search/ }).click()
-  await page.getByRole("switch", { name: "Use Tavily for Search" }).click()
+  await expect(page.getByRole("tabpanel")).toHaveCount(1)
+  const searchPanel = page.getByRole("tabpanel", { name: /^Search/ })
+  await searchPanel.getByRole("switch", { name: "Use Tavily for Search" }).click()
   const dialog = page.getByRole("dialog", { name: "Stop Tavily Search" })
   await expect(dialog).toContainText("Fetch stays on")
   await dialog.getByRole("button", { name: "Stop Search" }).click()
@@ -57,5 +62,7 @@ Then("Tavily serves Fetch but not Search", async ({ page }) => {
   const search = page.getByRole("table", { name: "Search provider order" })
   await expect(search.getByRole("row", { name: /Tavily/ })).toHaveCount(0)
   await page.getByRole("tab", { name: /^Fetch/ }).click()
-  await expect(page.getByRole("table", { name: "Fetch provider order" }).getByRole("row", { name: /Tavily/ })).toBeVisible()
+  await expect(page.getByRole("tabpanel")).toHaveCount(1)
+  const fetchPanel = page.getByRole("tabpanel", { name: /^Fetch/ })
+  await expect(fetchPanel.getByRole("table", { name: "Fetch provider order" }).getByRole("row", { name: /Tavily/ })).toBeVisible()
 })

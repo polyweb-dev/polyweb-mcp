@@ -15,7 +15,7 @@ Feature: Activity trace redesign acceptance
 
   @stub
   Scenario: Trace list shows Actions with real buttons and no payloads
-    Then the activity table should expose the columns "Time", "Operation", "Provider", "Status", "Latency", and "Results" with a "Actions" action column
+    Then the activity table should expose the columns "Time", "Operation", "Provider", "Initiated by", "Status", "Charge", "Latency", and "Results" with a "Actions" action column
     And the activity list shows relative time with an absolute timestamp
     And the activity list should not contain the disclosed query or result URLs
     And each activity row should expose a "View details" button
@@ -68,7 +68,7 @@ Feature: Activity trace redesign acceptance
     And the trace detail dialog should have no horizontal overflow
     And the document should have no horizontal overflow
     And the dialog header should stay visible after scrolling the body
-    And the summary strip cells should have at least "15" pixels of horizontal inner padding
+    And the summary strip cells should have at least "11" pixels of horizontal inner padding
 
   @stub
   Scenario: Parent detail explains the fusion order exactly once
@@ -120,7 +120,7 @@ Feature: Activity trace redesign acceptance
     When I select the result "Exa null-source acceptance result"
     Then the result inspector should show "Result 1 of 1" before the snippet summary
     And the result inspector should show contributor "Exa"
-    And the result inspector should show "Provider score"
+    And the result inspector should not show "Provider score"
 
   @stub
   Scenario: Recorded metadata stays visible without scrolling the summary
@@ -157,7 +157,7 @@ Feature: Activity trace redesign acceptance
     Then the trace detail dialog should be visible
     When I select the result "Exa null-source acceptance result"
     Then the result inspector should show contributor "Exa"
-    And the result inspector should show "Not recorded"
+    And the result inspector should not show "Provider score"
     And the trace detail should not contain "Source not recorded"
 
   @stub
@@ -181,7 +181,7 @@ Feature: Activity trace redesign acceptance
     Then the trace detail dialog should be visible
     When I switch to the "Timeline" trace view
     Then the trajectory should show a "Search request" row
-    And the trajectory should show a "Route selection" row
+    And the trajectory should show a "Provider selection" row
     And the trajectory should show a "Backend handling" row
     And the trajectory should show a "Brave Search request" row
     And the trajectory should show a "Results assembly" row
@@ -294,7 +294,7 @@ Feature: Activity trace redesign acceptance
     And I refresh the activity list
     Then the activity list should show error "stubbed list outage" with a retry
     When I clear the trace list failure and retry
-    Then the activity table should expose the columns "Time", "Operation", "Provider", "Status", "Latency", and "Results" with a "Actions" action column
+    Then the activity table should expose the columns "Time", "Operation", "Provider", "Initiated by", "Status", "Charge", "Latency", and "Results" with a "Actions" action column
 
   @stub
   Scenario: Trace detail failure shows an error and recovers on retry

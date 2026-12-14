@@ -1,9 +1,12 @@
+import { expect } from "@playwright/test"
 import { test as base, createBdd } from "playwright-bdd"
 import {
   installBackendStub,
   resetExecutionTraffic,
   resetStubbedSystemPermissions,
   resetSystemCacheConfigGetCount,
+  resetUnstubbedApiRequests,
+  unstubbedApiRequests,
 } from "./backendStub"
 import { resetVaultStub } from "./vaultStub"
 
@@ -34,8 +37,16 @@ Before({ tags: "@visual or @stub" }, async ({ page }) => {
   resetStubbedSystemPermissions()
   resetSystemCacheConfigGetCount()
   resetVaultStub()
+  resetUnstubbedApiRequests()
   // Per scenario, not per tab: a second tab's installBackendStub must keep
   // the search and fetch log of the first tab.
   resetExecutionTraffic()
   await installBackendStub(page)
+})
+
+After({ tags: "@visual or @stub" }, async () => {
+  expect(
+    unstubbedApiRequests(),
+    "Unstubbed API requests escaped into the catch-all route"
+  ).toEqual([])
 })

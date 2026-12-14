@@ -47,12 +47,12 @@ Feature: Keenable card shared bar
     And the Keenable rate bar occupies a line below its text
 
   @keenable-cr1 @stub @counts
-  Scenario: K10 Keenable request counts show whole numbers with strike free and no funds bar
+  Scenario: K10 Keenable request counts show whole numbers with Free costs and no funds bar
     Given the Keenable card fixture uses "keyless" access with "1000.00000000" capacity
     When I navigate directly to "/system/quotas"
     And I open the Keenable quota details
     Then the Keenable request counts contain no decimal part
-    And the Keenable keyless costs are struck beside Free
+    And the Keenable keyless costs show Free
     And the Keenable card should show no funds bar
 
   @keenable-cr1 @stub @confidence
@@ -69,10 +69,10 @@ Feature: Keenable card shared bar
     Given the Keenable card fixture uses "keyed" access with "100000" capacity
     When I navigate directly to "/system/quotas"
     Then the Keenable card should offer no Refresh action
-    And the Keenable card should show the "Budget limit" action
-    And the Keenable card should show the "Balance history" action
+    And the Keenable card should offer no Set budget action
+    And the Keenable card should show the "View balance history" action
     When I open the Keenable quota details
-    Then the Keenable details should show "Search cost in USD"
-    And the Keenable details should show "Fetch cost in USD"
+    Then the Keenable details should show "Search cost"
+    And the Keenable details should show "Fetch cost"
     When I cancel the Keenable details
     Then the Keenable details control regains focus

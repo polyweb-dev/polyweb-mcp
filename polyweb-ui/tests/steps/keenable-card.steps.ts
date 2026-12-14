@@ -305,7 +305,7 @@ Given(
 )
 
 When("I open the Keenable quota details", async ({ page }) => {
-  await page
+  await providerQuotaSurface(page, "Keenable")
     .getByRole("button", { name: /Credit details for Keenable/i })
     .click()
   await expect(page.getByText("Quota details")).toBeVisible()
@@ -321,7 +321,7 @@ Then(
     let bar
     if (kind === "funds") {
       bar = page.getByRole("progressbar", {
-        name: "Keenable credit units remaining",
+        name: "Keenable balance remaining",
       })
     } else if (kind === "search") {
       bar = page.getByRole("progressbar", {
@@ -373,10 +373,11 @@ Then("the Keenable request counts contain no decimal part", async ({ page }) => 
   await expect(page.getByText("1000.00000000")).toHaveCount(0)
 })
 
-Then("the Keenable keyless costs are struck beside Free", async ({ page }) => {
+Then("the Keenable keyless costs show Free", async ({ page }) => {
   const popover = page.locator('[data-slot="popover-content"]')
-  await expect(popover.locator("s")).toHaveCount(2)
-  await expect(popover.getByText("Free", { exact: true }).first()).toBeVisible()
+  await expect(popover.getByText("Search cost", { exact: true })).toBeVisible()
+  await expect(popover.getByText("Fetch cost", { exact: true })).toBeVisible()
+  await expect(popover.getByText("Free", { exact: true })).toHaveCount(2)
 })
 
 Then("the Keenable keyless details contain no authoritative label", async ({ page }) => {
@@ -403,13 +404,13 @@ Then("the Keenable card should show the {string} action", async ({ page }, label
 Then("the Keenable card should show no funds bar", async ({ page }) => {
   const card = providerQuotaSurface(page, "Keenable")
   await expect(
-    card.getByRole("progressbar", { name: "Keenable credit units remaining" }),
+    card.getByRole("progressbar", { name: "Keenable balance remaining" }),
   ).toHaveCount(0)
 })
 
 Then("the Keenable details control regains focus", async ({ page }) => {
   await expect(
-    page.getByRole("button", { name: /Credit details for Keenable/i }),
+    providerQuotaSurface(page, "Keenable").getByRole("button", { name: /Credit details for Keenable/i }),
   ).toBeFocused()
 })
 
@@ -417,4 +418,11 @@ Then("the Keenable card should offer no Refresh action", async ({ page }) => {
   const surface = providerQuotaSurface(page, "Keenable")
   await expect(surface).toBeVisible()
   await expect(surface.getByRole("button", { name: /Refresh/i })).toHaveCount(0)
+})
+
+Then("the Keenable card should offer no Set budget action", async ({ page }) => {
+  const surface = providerQuotaSurface(page, "Keenable")
+  await expect(surface).toBeVisible()
+  await expect(surface.getByRole("button", { name: /Set budget/i })).toHaveCount(0)
+  await expect(surface.getByRole("button", { name: /^Actions for /i })).toHaveCount(0)
 })

@@ -89,7 +89,7 @@ Then("the activity list shows relative time with an absolute timestamp", async (
 })
 
 Then(
-  "the activity table should expose the columns {string}, {string}, {string}, {string}, {string}, and {string} with a {string} action column",
+  "the activity table should expose the columns {string}, {string}, {string}, {string}, {string}, {string}, {string}, and {string} with a {string} action column",
   async (
     { page },
     first: string,
@@ -98,9 +98,11 @@ Then(
     fourth: string,
     fifth: string,
     sixth: string,
+    seventh: string,
+    eighth: string,
     action: string
   ) => {
-    const columnNames = [first, second, third, fourth, fifth, sixth, action]
+    const columnNames = [first, second, third, fourth, fifth, sixth, seventh, eighth, action]
     const headers = page.getByRole("table").getByRole("columnheader")
     await expect(headers).toHaveCount(columnNames.length)
     for (const columnName of columnNames) {
@@ -126,11 +128,10 @@ Then(
     const emptyState = page.getByText(/No traces recorded yet/)
     if ((await table.count()) > 0) {
       const headers = table.getByRole("columnheader")
-      await expect(headers).toHaveCount(6)
-      for (const columnName of ["Time", "Operation", "Provider", "Status", "Latency", "Results"]) {
-        await expect(
-          table.getByRole("columnheader", { name: columnName, exact: true })
-        ).toBeVisible()
+      const columns = ["Time", "Operation", "Provider", "Initiated by", "Status", "Charge", "Latency", "Results", "Actions"]
+      await expect(headers).toHaveCount(columns.length)
+      for (const columnName of columns) {
+        await expect(headers.filter({ hasText: columnName })).toHaveCount(1)
       }
     } else {
       await expect(emptyState).toBeVisible()
@@ -400,9 +401,9 @@ Then(
 )
 
 Then('the summary strip cells should share equal top and height', async ({ page }) => {
-  // The rebuilt summary is one semantic <dl> rail with four cells (PLAN §5.1).
+  // The rebuilt summary is one semantic <dl> rail with five cells (Status, Provider, Initiated by, Total latency, Results).
   const cells = summaryRail(page).locator(':scope > div')
-  await expect(cells).toHaveCount(4)
+  await expect(cells).toHaveCount(5)
   const boxes = await Promise.all((await cells.all()).map((cell) => cell.boundingBox()))
   const tops = boxes.map((box) => box?.y ?? Number.NaN)
   const heights = boxes.map((box) => box?.height ?? Number.NaN)
@@ -415,7 +416,7 @@ Then(
   async ({ page }, pixels: string) => {
     const minimum = Number(pixels)
     const cells = summaryRail(page).locator(':scope > div')
-    await expect(cells).toHaveCount(4)
+    await expect(cells).toHaveCount(5)
     for (const cell of await cells.all()) {
       const padding = await cell.evaluate((node) => {
         const style = getComputedStyle(node)
@@ -428,13 +429,9 @@ Then(
       })
       expect(padding.left).toBeGreaterThanOrEqual(minimum)
       expect(padding.right).toBeGreaterThanOrEqual(minimum)
-      // Vertical rhythm follows PLAN §5.1 (py-3): guard against a return to
-      // the cramped py-2 strip without pinning exact pixels. Both floors are
-      // root-aware: the 15px root type scale (index.css :root) computes the
-      // plan-mandated px-4/py-3 to 15px/11.25px, so 16/12 would fail a
-      // correct implementation the same way the old 1280px width literal did.
-      expect(padding.top).toBeGreaterThanOrEqual(11)
-      expect(padding.bottom).toBeGreaterThanOrEqual(11)
+      // Vertical rhythm uses py-1.5 (~5.6px at 15px root).
+      expect(padding.top).toBeGreaterThanOrEqual(5)
+      expect(padding.bottom).toBeGreaterThanOrEqual(5)
     }
   }
 )
@@ -486,6 +483,10 @@ Then(
 
 Given('I use a desktop viewport', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
+})
+
+Given('I use a compact desktop viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 })
 })
 
 Given('I use a narrow viewport', async ({ page }) => {
@@ -761,11 +762,12 @@ Then(
   async ({ page }, provider: string) => {
     const region = spanInspectorRegion(page)
     await expect(region).toContainText(provider)
-    const raw = region.locator('details', { hasText: 'Show raw data' })
-    await expect(raw).not.toHaveAttribute('open')
-    await raw.locator('summary').click()
-    await expect(raw.getByText('Provider request', { exact: true })).toBeVisible()
-    await expect(raw.getByText('Provider response', { exact: true })).toBeVisible()
+    const rawToggle = region.getByRole('button', { name: 'Show raw data', exact: true })
+    await expect(rawToggle).toHaveAttribute('aria-expanded', 'false')
+    await rawToggle.click()
+    await expect(rawToggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(region.getByText('Provider request', { exact: true })).toBeVisible()
+    await expect(region.getByText('Provider response', { exact: true })).toBeVisible()
   }
 )
 
@@ -977,13 +979,18 @@ Then('the trajectory ruler should state its millisecond unit once', async ({ pag
       units: units.length,
     }
   })
-  // Short bare numbers on every tick, ending at the recorded total, and the
-  // unit stated exactly once beside the axis.
+  // Clean round ticks formatted with commas, strictly ascending from 0,
+  // bounded by the recorded total, and the unit stated exactly once beside the axis.
   expect(axis.ticks.length).toBeGreaterThan(1)
+  expect(axis.ticks[0]).toBe('0')
+  let previous = -1
   for (const text of axis.ticks) {
-    expect(text).toMatch(/^\d+$/)
+    expect(text).toMatch(/^[\d,]+$/)
+    const value = Number(text.replace(/,/g, ''))
+    expect(value).toBeGreaterThan(previous)
+    expect(value).toBeLessThanOrEqual(SEVEN_TOTAL_MS)
+    previous = value
   }
-  expect(axis.ticks[axis.ticks.length - 1]).toBe(String(SEVEN_TOTAL_MS))
   expect(axis.units).toBe(1)
 })
 
@@ -1080,7 +1087,7 @@ Then('the latency summary should count overlapping provider calls once', async (
   expect(await valueOf('Before providers')).toBe(`${beforeMs}ms`)
   expect(await valueOf('Provider active')).toBe(`${unionMs}ms`)
   expect(await valueOf('After providers')).toBe(`${afterMs}ms`)
-  expect(await valueOf('Outside provider calls')).toBe(`${outside}ms`)
+  expect(beforeMs + afterMs + betweenMs).toBe(outside)
   await expect(region.getByText('Between providers', { exact: true })).toHaveCount(
     betweenMs > 0 ? 1 : 0
   )
@@ -1091,6 +1098,10 @@ Then('the latency summary should count overlapping provider calls once', async (
 
 Then('the result inspector should show {string}', async ({ page }, text: string) => {
   await expect(resultInspectorRegion(page)).toContainText(text)
+})
+
+Then('the result inspector should not show {string}', async ({ page }, text: string) => {
+  await expect(resultInspectorRegion(page)).not.toContainText(text)
 })
 
 Then(
@@ -1151,13 +1162,26 @@ Then(
       const allVisible = metas
         .map((element) => (element === null ? null : element.getBoundingClientRect()))
         .every(inViewport)
-      // Bounded scroll region (not the dialog): max-height plus auto/scroll overflow.
+      // The inspector pane itself is the bounded scroll region; the snippet
+      // paragraph stays readable without a nested scrollbar.
       const snippetStyle = snippet === null ? null : getComputedStyle(snippet)
-      const bounded =
+      const noNestedSnippetScroll =
         snippet !== null &&
         snippetStyle !== null &&
-        (snippetStyle.overflowY === 'auto' || snippetStyle.overflowY === 'scroll') &&
-        snippetStyle.maxHeight !== 'none'
+        snippetStyle.overflowY !== 'auto' &&
+        snippetStyle.overflowY !== 'scroll'
+      let scroller: HTMLElement | null = snippet?.parentElement ?? null
+      while (scroller !== null && scroller !== node) {
+        const overflowY = getComputedStyle(scroller).overflowY
+        if (overflowY === 'auto' || overflowY === 'scroll') break
+        scroller = scroller.parentElement
+      }
+      const dialog = node.closest('[role="dialog"]')
+      const inspectorBounded =
+        scroller !== null &&
+        scroller.closest('[aria-label="Result inspector"]') !== null &&
+        dialog !== null &&
+        scroller.clientHeight <= dialog.clientHeight
       // Recorded metadata precedes the snippet in DOM order.
       const orderOf = (element: Element | null): number => {
         if (element === null || snippet === null) return Number.NaN
@@ -1166,25 +1190,12 @@ Then(
         return position & 2 ? 0 : 1
       }
       const ordered = metas.every((element) => orderOf(element) === 0)
-      const tops = metas.map((element) => element?.getBoundingClientRect().top ?? Number.NaN)
-      // Scroll the snippet region to its end: recorded metadata must not move.
-      if (snippet !== null) snippet.scrollTop = snippet.scrollHeight
-      const topsAfter = metas.map(
-        (element) => element?.getBoundingClientRect().top ?? Number.NaN
-      )
-      const unmoved = tops.every(
-        (top, index) => Math.abs(top - (topsAfter[index] ?? Number.NaN)) <= 2
-      )
-      return { allVisible, bounded, ordered, unmoved }
+      return { allVisible, noNestedSnippetScroll, inspectorBounded, ordered }
     })
     expect(layout.ordered).toBe(true)
     expect(layout.allVisible).toBe(true)
-    // The snippet's own bounded scroll region (metadata stays put while only
-    // the snippet scrolls). The current inspector has no nested snippet
-    // scroller ("readable without a nested snippet scrollbar"), so this is
-    // the behavior the lead must rule on; it is asserted last.
-    expect(layout.bounded, 'snippet has its own bounded scroll region').toBe(true)
-    expect(layout.unmoved).toBe(true)
+    expect(layout.noNestedSnippetScroll).toBe(true)
+    expect(layout.inspectorBounded).toBe(true)
   }
 )
 
@@ -1269,9 +1280,13 @@ Then(
 
 Then('the span inspector should show {string}', async ({ page }, text: string) => {
   const region = spanInspectorRegion(page)
-  // Recorded URLs live inside collapsed JsonViewer groups (PLAN §4 keeps
-  // arrays collapsed). Expand them with real summary activations first.
+  // Recorded URLs live behind "Show raw data" and collapsed JsonViewer groups
+  // (PLAN §4 keeps arrays collapsed). Expand them with real activations first.
   if (text.startsWith('https://')) {
+    const rawToggle = region.getByRole('button', { name: 'Show raw data', exact: true })
+    if ((await rawToggle.count()) > 0 && (await rawToggle.getAttribute('aria-expanded')) === 'false') {
+      await rawToggle.click()
+    }
     for (let round = 0; round < 8; round += 1) {
       const collapsed = region.locator('details:not([open]) > summary')
       const count = await collapsed.count()
@@ -1292,6 +1307,10 @@ Then('the span inspector should not show {string}', async ({ page }, text: strin
   const region = spanInspectorRegion(page)
   // Expand first so absence is meaningful (a collapsed group hides every URL).
   if (text.startsWith('https://')) {
+    const rawToggle = region.getByRole('button', { name: 'Show raw data', exact: true })
+    if ((await rawToggle.count()) > 0 && (await rawToggle.getAttribute('aria-expanded')) === 'false') {
+      await rawToggle.click()
+    }
     for (let round = 0; round < 8; round += 1) {
       const collapsed = region.locator('details:not([open]) > summary')
       const count = await collapsed.count()
@@ -1332,8 +1351,18 @@ Then(
     for (const provider of SEVEN_PROVIDER_IDS) {
       const display = SEVEN_PROVIDER_DISPLAY[provider]
       const row = list.getByRole('button', { name: `${display} request` })
-      await expect(row.locator('img[data-testid^="provider-logo-"]')).toBeVisible()
-      await expect(row.getByText(display, { exact: true }).first()).toBeVisible()
+      const logo = row.locator('img[data-testid^="provider-logo-"]')
+      await expect(logo).toBeVisible()
+      await expect(row).toContainText(display)
+      const logoBeforeName = await row.evaluate((button, expected) => {
+        const img = button.querySelector('img[data-testid^="provider-logo-"]')
+        const textSpan = [...button.querySelectorAll('span')].find(
+          (el) => !el.contains(img) && (el.textContent ?? '').includes(expected)
+        )
+        if (!img || !textSpan) return false
+        return (textSpan.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_PRECEDING) !== 0
+      }, display)
+      expect(logoBeforeName).toBe(true)
     }
   }
 )

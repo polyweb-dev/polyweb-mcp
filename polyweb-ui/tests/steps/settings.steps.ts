@@ -1,5 +1,4 @@
 import { expect } from "@playwright/test"
-import type { Page } from "@playwright/test"
 import { Given, When, Then } from "./fixtures"
 
 Given("I am on the Settings view", async ({ page }) => {
@@ -37,13 +36,10 @@ When(
     const sw = page.getByRole("switch", {
       name: new RegExp(`${escapeRegExp(provider)} ${escapeRegExp(operation)} routing`, "i"),
     })
-    if (await sw.count()) {
-      if ((await sw.getAttribute("aria-checked")) === "true") {
-        await sw.click()
-      }
-      return
+    await expect(sw).toBeVisible()
+    if ((await sw.getAttribute("aria-checked")) === "true") {
+      await sw.click()
     }
-    await getSegmentButton(page, provider, operation, "Off").click()
   }
 )
 
@@ -53,14 +49,7 @@ Then(
     const sw = page.getByRole("switch", {
       name: new RegExp(`${escapeRegExp(provider)} ${escapeRegExp(operation)} routing`, "i"),
     })
-    if (await sw.count()) {
-      await expect(sw).toHaveAttribute("aria-checked", "false")
-      return
-    }
-    await expect(getSegmentButton(page, provider, operation, "Off")).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    )
+    await expect(sw).toHaveAttribute("aria-checked", "false")
   }
 )
 
@@ -70,14 +59,7 @@ Then(
     const sw = page.getByRole("switch", {
       name: new RegExp(`${escapeRegExp(provider)} ${escapeRegExp(operation)} routing`, "i"),
     })
-    if (await sw.count()) {
-      await expect(sw).toHaveAttribute("aria-checked", "false")
-      return
-    }
-    await expect(getSegmentButton(page, provider, operation, "Off")).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    )
+    await expect(sw).toHaveAttribute("aria-checked", "false")
   }
 )
 
@@ -109,22 +91,6 @@ Then("the failover tab should not show the removed per-condition switches", asyn
   }
   await expect(page.locator("main")).not.toContainText(/session-only|not enforced|not exposed/i)
 })
-
-function getProviderRow(page: Page, provider: string) {
-  const cell = page.getByText(provider, { exact: true }).first()
-  return cell.locator("xpath=ancestor-or-self::tr | ancestor::*[.//*[normalize-space()='Enabled']][1]").first()
-}
-
-function getSegmentButton(
-  page: Page,
-  provider: string,
-  operation: string,
-  value: "On" | "Off"
-) {
-  const row = getProviderRow(page, provider)
-  const operationLabel = row.getByText(operation, { exact: true })
-  return operationLabel.locator("xpath=..").getByRole("button", { name: value, exact: true })
-}
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")

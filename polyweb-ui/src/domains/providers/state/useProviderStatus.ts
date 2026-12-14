@@ -40,7 +40,6 @@ export function useProviderStatus({
     } catch (error) {
       if (!isCurrent()) return false;
       const message = errorMessage(error, "Unable to load providers");
-      setProviders([]);
       setProvidersError(message);
       showToast(message, "error");
       return false;

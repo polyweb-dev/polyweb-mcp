@@ -323,7 +323,7 @@ Then("the header navigation should expose zero tab roles", async ({ page }) => {
   const navigation = page.getByRole("navigation", { name: "Primary" })
   await expect(navigation.getByRole("tab")).toHaveCount(0)
   await expect(navigation.getByRole("tablist")).toHaveCount(0)
-  await expect(navigation.getByRole("link")).toHaveCount(5)
+  await expect(navigation.getByRole("link")).toHaveCount(7)
   const projectNavigation = page.getByRole("navigation", { name: "Project" })
   await expect(projectNavigation.getByRole("tab")).toHaveCount(0)
   await expect(projectNavigation.getByRole("tablist")).toHaveCount(0)

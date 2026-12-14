@@ -10,7 +10,7 @@ Feature: Project discovery freshness
   Scenario: A granted membership appears on focus without a reload
     Given I hold no project memberships
     When I open the workspace page "/projects"
-    Then I see "You are not a member of any project."
+    Then I see "You are not a member of any project"
     When I am a member of project Beta with role project_member
     And the window regains focus
     Then I see "Beta"

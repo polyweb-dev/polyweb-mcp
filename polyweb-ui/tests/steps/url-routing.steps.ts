@@ -68,11 +68,13 @@ Then("the shell should expose no header element", async ({ page }) => {
 /**
  * Primary links of the default stubbed session, a system administrator (every
  * system permission), in contract order: Playground and Activity moved to the
- * Project navigation; the System group is Providers and Quotas.
+ * Project navigation; the System group is Providers, Quotas, Cache and Updates.
  */
 const SYSTEM_ADMINISTRATOR_LINKS = [
   "Providers",
   "Quotas",
+  "Cache",
+  "Updates",
   "Projects",
   "Keys and pools",
   "Account",

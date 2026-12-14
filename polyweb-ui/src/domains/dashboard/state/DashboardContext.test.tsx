@@ -92,6 +92,29 @@ describe("DashboardContext", () => {
     expect(result.current.usageEvents).toHaveLength(2)
   })
 
+  it("preserves previously loaded dashboard state when a subsequent refresh fails", async () => {
+    let calls = 0
+    installFetchStub((req) => {
+      if (!req.url.startsWith("/dashboard")) return err(404, null)
+      calls += 1
+      return calls === 1 ? ok(dashboardFixture()) : err(503, { detail: "dashboard down" })
+    })
+    const { result } = renderHook(() => useDashboard(), { wrapper: makeWrapper(true) })
+
+    await act(async () => {
+      await result.current.ensureDashboardLoaded()
+    })
+    expect(result.current.usageEvents).toHaveLength(2)
+    expect(result.current.usageError).toBeNull()
+
+    await act(async () => {
+      await result.current.refreshDashboard()
+    })
+    expect(result.current.usageError).toContain("dashboard down")
+    expect(result.current.usageEvents).toHaveLength(2)
+    expect(result.current.usageTotals).not.toHaveLength(0)
+  })
+
   it("never fetches when canReadControls is false", async () => {
     const stub = installFetchStub(() => ok(dashboardFixture()))
     const { result } = renderHook(() => useDashboard(), { wrapper: makeWrapper(false) })

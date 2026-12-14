@@ -7,14 +7,14 @@ Feature: Sidebar account menu
   every system permission, a settings reader holds only system.settings.read,
   and a member holds no system permission. Playground, Activity and Usage
   are project sections (U2), so the Primary navigation lists the global
-  workspaces only. The System group lists "Providers" and "Quotas", then
-  "Projects", "Keys and pools", and "Account".
+  workspaces only. The System group lists "Providers", "Quotas", "Cache", and
+  "Updates", then "Projects", "Keys and pools", and "Account".
 
   @sidebar-account-menu @stub
   Scenario: B1 System administrator sidebar keeps its links in order
     Given the sidebar session belongs to a system administrator
     When I open the workspace for the sidebar check
-    Then the sidebar shows five links in order with exact hrefs
+    Then the sidebar shows seven links in order with exact hrefs
     And the sidebar shows the Account link
     And the sidebar shows no Accounts link
 
@@ -219,10 +219,10 @@ Feature: Sidebar account menu
     Then the drawer account row keeps the same inset divider
 
   @sidebar-refinements @sidebar-account-menu @stub
-  Scenario Outline: R6 Each account shows its name and email without a role
+  Scenario Outline: R6 Each account shows its display name without email or role
     Given the sidebar session belongs to the "<account>" account
     When I open the workspace for the sidebar check
-    Then the outside row shows the display name and email without a role
+    Then the outside row shows the display name without email or role
     When I activate the expanded account row
     Then the account popup shows the approved identity values and Sign out
     When I collapse the sidebar for the account check

@@ -22,7 +22,7 @@ Feature: Project API keys
     And the revealed API key is in neither browser storage nor the URL
     And the API key row "Deploy bot" shows "No expiration"
     And the API key row "Deploy bot" shows "Never"
-    And the API key row "Deploy bot" shows "member@example.com"
+    And the API key row "Deploy bot" shows "You"
     And the API key row "Deploy bot" shows "Active"
 
   Scenario: Rotating a key with the default 24 hour overlap reveals the new key once
