@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import type { KeyPool, VaultKey } from "@/domains/vault"
+import { balanceLabel, type KeyPool, type VaultKey } from "@/domains/vault"
 import { foldBalanceRows } from "./balanceRows"
 import type { VaultRow } from "./vaultRow"
 
@@ -20,6 +20,13 @@ describe("foldBalanceRows", () => {
     expect(rows.map((entry) => entry.key.id)).toEqual(["a", "b"])
     expect(rows[0]?.balance?.key.id).toBe("x")
     expect(rows[1]?.balance).toBeUndefined()
+  })
+
+  it("matches a long API key label to its truncated balance name", () => {
+    const long = "L".repeat(96)
+    const rows = foldBalanceRows([row("a", long), row("b", "dev-parallel"), row("x", balanceLabel(long), "oauth")])
+    expect(rows.map((entry) => entry.key.id)).toEqual(["a", "b"])
+    expect(rows[0]?.balance?.key.id).toBe("x")
   })
 
   it("folds a renamed balance key into the provider's only API key", () => {
