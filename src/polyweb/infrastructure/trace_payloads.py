@@ -83,32 +83,63 @@ def _opt_attrs(req: SearchRequest | FetchRequest) -> dict[str, object]:
     return {TraceAttribute.REQUEST_OPTIONS: s}
 
 
-def _failure_billing(error: BaseException) -> _Billing:
-    if getattr(error, "has_wire_billed", False):
-        wb = b if isinstance(b := getattr(error, "billed", None), bool) else None
-        return wb, "0" if wb is False else None
-    pe, code = getattr(error, "error", None), error_type_of(error)
-    if isinstance(raw_d := getattr(pe, "details", None), dict):
-        v = raw_d["actual_usd"] if raw_d.get("actual_usd") is not None else raw_d.get("cost_usd")
-        cand: Decimal | None = None
-        with suppress(ArithmeticError):
-            p = Decimal(str(v)) if v is not None and not isinstance(v, bool) else None
-            cand = p if p is not None and p.is_finite() and p >= 0 else None
-        if (cand and cand > 0) or raw_d.get("charged_document"):
-            return True, None if cand is None else str(cand)
-        if raw_d.get("origin") == "local":
-            return False, "0"
-    if code == "queue_expired":
-        m = str(error).lower()
-        return (None, None) if "before" not in m and ("during" in m or _started()) else (False, "0")
-    st, cause = getattr(pe if pe is not None else error, "status_code", None), error.__cause__
-    post_conn = isinstance(cause, httpx.HTTPError) and not isinstance(cause, _PRE_CONNECT_HTTPX)
-    if st == 408 or (type(st) is int and st >= 500) or (pe is None and post_conn):
+def _parse_detail_cost(raw: object) -> Decimal | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    with suppress(ArithmeticError):
+        parsed = Decimal(str(raw))
+        if parsed.is_finite() and parsed >= 0:
+            return parsed
+    return None
+
+
+def _detail_billing(details: dict[str, object]) -> _Billing | None:
+    raw_cost = (
+        details["actual_usd"] if details.get("actual_usd") is not None else details.get("cost_usd")
+    )
+    cand = _parse_detail_cost(raw_cost)
+    if (cand and cand > 0) or details.get("charged_document"):
+        return True, None if cand is None else str(cand)
+    if details.get("origin") == "local":
+        return False, "0"
+    return None
+
+
+def _is_uncertain_transport(error: BaseException, pe: object, status: object) -> bool:
+    if status == 408 or (type(status) is int and status >= 500):
+        return True
+    cause = error.__cause__
+    return (
+        pe is None
+        and isinstance(cause, httpx.HTTPError)
+        and not isinstance(cause, _PRE_CONNECT_HTTPX)
+    )
+
+
+def _status_billing(error: BaseException, pe: object, code: str) -> _Billing:
+    st = getattr(pe if pe is not None else error, "status_code", None)
+    if _is_uncertain_transport(error, pe, st):
         return None, None
     ok_st = type(st) is int and st in {400, 401, 402, 403, 422, 429}
     if code not in _UNCERTAIN_BILLING and (code in _obs._ALLOWLISTED_ERROR_CATEGORIES or ok_st):
         return False, "0"
     return (False, "0") if ok_st and code in ("http_error", "provider_error") else (None, None)
+
+
+def _failure_billing(error: BaseException) -> _Billing:
+    if getattr(error, "has_wire_billed", False):
+        wb = b if isinstance(b := getattr(error, "billed", None), bool) else None
+        return wb, "0" if wb is False else None
+    pe, code = getattr(error, "error", None), error_type_of(error)
+    if (
+        isinstance(raw_d := getattr(pe, "details", None), dict)
+        and (detail := _detail_billing(raw_d)) is not None
+    ):
+        return detail
+    if code == "queue_expired":
+        m = str(error).lower()
+        return (None, None) if "before" not in m and ("during" in m or _started()) else (False, "0")
+    return _status_billing(error, pe, code)
 
 
 def resolve_failure_billed(error: BaseException) -> bool | None:

@@ -358,20 +358,93 @@ async def resolve_manual_reset_day(
     """Return the monthly reset day inferred from a matching manual quota record."""
     if repository is None:
         return None
-    suffix = f"pool:{pool_id}" if pool_id else (f"cred:{credential_id}" if credential_id else None)
-    anchor: ManualQuotaResponse | None = None
-    if suffix is not None:
-        direct = await _safe_runtime_setting(
-            repository, f"{MANUAL_QUOTA_PREFIX}{provider.value}#{suffix}"
-        )
-        anchor = _anchor_from_payload(provider, direct) if isinstance(direct, dict) else None
+    anchor = await _load_direct_scoped_anchor(repository, provider, credential_id, pool_id)
     if anchor is None:
         anchor = await _resolve_scoped_or_provider_anchor(
             repository, provider, credential_id, pool_id
         )
-    return (
-        reset_day_from_billing_period(anchor.billing_start, anchor.billing_end) if anchor else None
+    if anchor is None:
+        return None
+    return reset_day_from_billing_period(anchor.billing_start, anchor.billing_end)
+
+
+async def _load_anchor_at_key(
+    repository: SQLiteRepository, provider: ProviderName, key: str
+) -> ManualQuotaResponse | None:
+    """Read and decode a manual quota anchor stored under ``key``."""
+    payload = await _safe_runtime_setting(repository, key)
+    return _anchor_from_payload(provider, payload) if isinstance(payload, dict) else None
+
+
+async def _load_direct_scoped_anchor(
+    repository: SQLiteRepository,
+    provider: ProviderName,
+    credential_id: UUID | None,
+    pool_id: UUID | None,
+) -> ManualQuotaResponse | None:
+    """Read the direct pool- or key-scoped manual quota record without querying credentials."""
+    if pool_id is not None:
+        suffix = f"pool:{pool_id}"
+    elif credential_id is not None:
+        suffix = f"cred:{credential_id}"
+    else:
+        return None
+    return await _load_anchor_at_key(
+        repository, provider, f"{MANUAL_QUOTA_PREFIX}{provider.value}#{suffix}"
     )
+
+
+async def _safe_inferred_scope(
+    repository: SQLiteRepository, provider: ProviderName
+) -> ManualQuotaScope | None:
+    """Resolve the provider's single balance owner, degrading repository errors to ``None``."""
+    try:
+        return await resolve_manual_quota_scope(repository, provider)
+    except Exception:
+        return None
+
+
+async def _load_legacy_scoped_anchor(
+    repository: SQLiteRepository,
+    provider: ProviderName,
+    *,
+    credential_id: UUID | None,
+    pool_id: UUID | None,
+) -> ManualQuotaResponse | None:
+    """Fallback to the legacy provider-level key when explicit scope resolution fails."""
+    anchor = await _load_anchor_at_key(repository, provider, manual_quota_key(provider))
+    if anchor is None:
+        return None
+    matches = (
+        anchor.pool_id == pool_id
+        if pool_id is not None
+        else anchor.pool_id is None and anchor.credential_id == credential_id
+    )
+    return anchor if matches else None
+
+
+async def _resolve_explicit_anchor(
+    repository: SQLiteRepository,
+    provider: ProviderName,
+    inferred: ManualQuotaScope | None,
+    *,
+    credential_id: UUID | None,
+    pool_id: UUID | None,
+) -> ManualQuotaResponse | None:
+    """Resolve a manual quota anchor for an explicit pool or credential scope."""
+    target_credential_id = None if pool_id is not None else credential_id
+    try:
+        explicit = await resolve_manual_quota_scope(
+            repository, provider, credential_id=target_credential_id, pool_id=pool_id
+        )
+    except ManualQuotaScopeError:
+        return await _load_legacy_scoped_anchor(
+            repository, provider, credential_id=credential_id, pool_id=pool_id
+        )
+    except Exception:
+        return None
+    only_owner = inferred is not None and explicit == inferred
+    return await load_manual_quota(repository, provider, explicit, only_owner=only_owner)
 
 
 async def _resolve_scoped_or_provider_anchor(
@@ -380,33 +453,13 @@ async def _resolve_scoped_or_provider_anchor(
     credential_id: UUID | None,
     pool_id: UUID | None,
 ) -> ManualQuotaResponse | None:
-    try:
-        inferred = await resolve_manual_quota_scope(repository, provider)
-    except Exception:
-        inferred = None
+    inferred = await _safe_inferred_scope(repository, provider)
     if credential_id is None and pool_id is None:
         return await load_manual_quota(
             repository, provider, inferred, only_owner=inferred is not None
         )
-    try:
-        explicit = await resolve_manual_quota_scope(
-            repository, provider, credential_id=None if pool_id else credential_id, pool_id=pool_id
-        )
-    except ManualQuotaScopeError:
-        raw = await _safe_runtime_setting(repository, manual_quota_key(provider))
-        anchor = _anchor_from_payload(provider, raw) if isinstance(raw, dict) else None
-        if anchor is None:
-            return None
-        matches = (
-            anchor.pool_id == pool_id
-            if pool_id
-            else (anchor.pool_id is None and anchor.credential_id == credential_id)
-        )
-        return anchor if matches else None
-    except Exception:
-        return None
-    return await load_manual_quota(
-        repository, provider, explicit, only_owner=inferred is not None and explicit == inferred
+    return await _resolve_explicit_anchor(
+        repository, provider, inferred, credential_id=credential_id, pool_id=pool_id
     )
 
 
