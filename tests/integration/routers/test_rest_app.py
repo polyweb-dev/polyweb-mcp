@@ -20,6 +20,7 @@ from polyweb.models.contracts import (
     FetchedDocument,
     FetchRequest,
     FetchResponse,
+    HealthStatus,
     ProviderCapabilities,
     ProviderError,
     SearchRequest,
@@ -875,6 +876,84 @@ async def test_search_endpoint_maps_invalid_caller_options_to_422(
         "code": code,
         "status_code": upstream_status,
     }
+    health = await repository.latest_health(provider)
+    assert health is None or health.status is not HealthStatus.DEGRADED
+
+
+async def test_rest_rejects_empty_require_unsupported_provider_and_keenable_snippet_min(
+    monkeypatch: pytest.MonkeyPatch,
+    repository: SQLiteRepository,
+    auth_secret: str,
+) -> None:
+    """Routing and Keenable boundary violations return explicit 422s with zero adapter calls."""
+
+    adapter = _StubAdapter("brave", fetch=False)
+    app = create_app([adapter], repository=repository)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        pair = register_and_login(client, temp_email("rest-routing-422"))
+        headers = raw_auth_headers(pair["access_token"])
+        pid = str(
+            (
+                await _seed_bound_project(
+                    repository, user_id=account_id_from_pair(pair), app=app, monkeypatch=monkeypatch
+                )
+            ).project_id
+        )
+        empty_req = client.post(
+            "/search",
+            json={
+                "project_id": pid,
+                "query": "q",
+                "routing": {"mode": "require", "providers": []},
+            },
+            headers=headers,
+        )
+        brave_fetch = client.post(
+            "/fetch",
+            json={
+                "project_id": pid,
+                "url": "https://example.com",
+                "routing": {"mode": "require", "providers": ["brave"]},
+            },
+            headers=headers,
+        )
+        unknown_search = client.post(
+            "/search",
+            json={
+                "project_id": pid,
+                "query": "q",
+                "routing": {"mode": "require", "providers": ["nonexistent"]},
+            },
+            headers=headers,
+        )
+        unknown_fetch = client.post(
+            "/fetch",
+            json={
+                "project_id": pid,
+                "url": "https://example.com",
+                "routing": {"mode": "require", "providers": ["nonexistent"]},
+            },
+            headers=headers,
+        )
+        keenable_short = client.post(
+            "/search",
+            json={
+                "project_id": pid,
+                "query": "q",
+                "providerOptions": {"keenable": {"snippet_max_length": 80}},
+            },
+            headers=headers,
+        )
+
+    assert empty_req.status_code == 422
+    assert brave_fetch.status_code == 422
+    assert "brave" in brave_fetch.text and "fetch" in brave_fetch.text
+    assert unknown_search.status_code == 422
+    assert "nonexistent" in unknown_search.json()["detail"]
+    assert unknown_fetch.status_code == 422
+    assert "nonexistent" in unknown_fetch.json()["detail"]
+    assert keenable_short.status_code == 422
+    assert "180" in keenable_short.text
 
 
 @pytest.mark.parametrize(

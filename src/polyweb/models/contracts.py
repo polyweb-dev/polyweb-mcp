@@ -19,6 +19,7 @@ from pydantic import (
 
 from polyweb.models.cache import CacheMode, ItemCacheInfo, ResponseCacheInfo
 from polyweb.models.provider_access import ALL_BITS
+from polyweb.models.provider_names import ProviderName
 from polyweb.models.provider_options import FetchProviderOptions, SearchProviderOptions
 
 
@@ -71,6 +72,12 @@ class RoutingPreference(ContractModel):
         if any(not provider.strip() for provider in providers):
             raise ValueError("provider names must not be blank")
         return providers
+
+    @model_validator(mode="after")
+    def validate_required_providers(self) -> Self:
+        if self.mode is RoutingMode.REQUIRE and not self.providers:
+            raise ValueError("routing.providers must not be empty when routing.mode is 'require'")
+        return self
 
 
 _PROJECT_ID_DESCRIPTION = (
@@ -173,6 +180,20 @@ class FetchRequest(ContractModel):
     routing: RoutingPreference = Field(default_factory=RoutingPreference)
     provider_options: FetchProviderOptions | None = Field(default=None, alias="providerOptions")
     cache_mode: CacheMode = CacheMode.AUTO
+
+    @model_validator(mode="after")
+    def validate_supported_providers(self) -> Self:
+        unsupported = list(
+            dict.fromkeys(
+                provider
+                for provider in self.routing.providers
+                if provider == ProviderName.BRAVE.value
+            )
+        )
+        if unsupported:
+            joined = ", ".join(unsupported)
+            raise ValueError(f"provider {joined!r} does not support 'fetch'")
+        return self
 
 
 class FetchedDocument(ContractModel):

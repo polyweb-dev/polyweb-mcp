@@ -55,5 +55,5 @@ Feature: All-providers fanout search with ranked fusion
       | provider | urls                         | behavior |
       | exa      | https://example.com/exa-only | succeed  |
       | brave    | https://example.com/brave-only | succeed  |
-    When I submit a fanout search for "fusion probe" restricted to providers "ghost"
+    When I submit a fanout search for "fusion probe" restricted to providers "tavily"
     Then the fanout search should fail with status 503 containing "no eligible provider"

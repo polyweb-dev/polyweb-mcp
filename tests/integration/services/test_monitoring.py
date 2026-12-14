@@ -22,6 +22,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import SecretStr, ValidationError
 
 from polyweb.adapters.base import ProviderAdapter
+from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.mcp.server import close_adapters, create_server
 from polyweb.models.contracts import (
     CostEstimate,
@@ -1163,12 +1164,14 @@ async def test_stats_endpoint_clamps_recent_limit_and_returns_contract_shape(
 
     with TestClient(app) as client:
         # Anonymous calls need a 401 challenge.
-        anonymous = client.get("/stats?limit=0")
+        anonymous = client.get("/stats?limit=1")
         assert anonymous.status_code == 401
         # Use one Developer account for the stats reads.
         pair = await register_system_admin_login(client, repository, temp_email("monitor-clamp"))
         headers = raw_auth_headers(pair["access_token"])
-        low = client.get("/stats?limit=0", headers=headers)
+        assert client.get("/stats?limit=0", headers=headers).status_code == 422
+        assert client.get("/stats?limit=-1", headers=headers).status_code == 422
+        low = client.get("/stats?limit=1", headers=headers)
         high = client.get("/stats?limit=1000", headers=headers)
 
     assert low.status_code == 200
@@ -1452,12 +1455,14 @@ async def test_dashboard_endpoint_clamps_recent_limit_and_orders_newest_first(
 
     with TestClient(app) as client:
         # Anonymous calls need a 401 challenge.
-        anonymous = client.get("/dashboard?limit=0")
+        anonymous = client.get("/dashboard?limit=1")
         assert anonymous.status_code == 401
         # Use one Developer account for the dashboard reads.
         pair = await register_system_admin_login(client, repository, temp_email("monitor-limit"))
         headers = raw_auth_headers(pair["access_token"])
-        low = client.get("/dashboard?limit=0", headers=headers)
+        assert client.get("/dashboard?limit=0", headers=headers).status_code == 422
+        assert client.get("/dashboard?limit=-1", headers=headers).status_code == 422
+        low = client.get("/dashboard?limit=1", headers=headers)
         high = client.get("/dashboard?limit=1000", headers=headers)
 
     assert low.status_code == 200
@@ -2629,3 +2634,67 @@ async def test_concurrent_quota_poll_uses_one_network_call(
     assert second_failure == []
     assert failing.quota_calls == 1
     assert oauth_calls == []
+
+
+@pytest.mark.parametrize(
+    ("code", "status_code", "expected_degraded"),
+    [
+        ("bad_request", None, False),
+        ("bad_request", 400, False),
+        ("http_error", 400, False),
+        ("http_error", 422, False),
+        ("invalid_response", 422, True),
+        ("invalid_api_key", 401, True),
+        ("quota_exhausted", 402, True),
+        ("rate_limited", 429, True),
+        ("http_error", 503, True),
+    ],
+)
+async def test_tracked_call_isolates_caller_bad_request_from_global_provider_health(
+    repository: SQLiteRepository,
+    code: str,
+    status_code: int | None,
+    expected_degraded: bool,
+) -> None:
+    """Caller 400/422 bad_request errors keep health healthy; upstream failures degrade it."""
+
+    adapter = _StubAdapter("brave")
+    attribution = await seed_execution_project(repository)
+    await repository.record_health(
+        ProviderHealth(
+            provider="brave",
+            status=HealthStatus.HEALTHY,
+            checked_at=datetime.now(UTC),
+        )
+    )
+    error = ProviderOperationError(
+        ProviderError(
+            provider="brave",
+            code=code,
+            message=f"simulated {code}",
+            retryable=False,
+            status_code=status_code,
+        )
+    )
+
+    async def fail(_adapter: ProviderAdapter) -> SearchResponse:
+        raise error
+
+    timing = monitoring.ProviderTiming()
+    with pytest.raises(ProviderOperationError):
+        await monitoring.tracked_call(
+            repository,
+            adapter,
+            fail,
+            operation=UsageOperation.SEARCH,
+            attribution=attribution,
+            timing=timing,
+        )
+
+    assert timing._open_started is None
+    latest = await repository.latest_health("brave")
+    assert latest is not None
+    expected_status = HealthStatus.DEGRADED if expected_degraded else HealthStatus.HEALTHY
+    assert latest.status is expected_status
+    events = await repository.list_provider_usage(provider="brave")
+    assert len(events) == (1 if expected_degraded else 0)

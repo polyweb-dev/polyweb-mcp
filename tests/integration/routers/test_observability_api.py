@@ -221,7 +221,7 @@ async def test_list_filters_by_operation_and_outcome(
     assert invalid.status_code == 422
 
 
-async def test_list_limit_clamps_to_1_and_100(
+async def test_list_limit_rejects_non_positive_and_clamps_upper_bound(
     repository: SQLiteRepository,
     auth_secret: str,
 ) -> None:
@@ -232,10 +232,18 @@ async def test_list_limit_clamps_to_1_and_100(
         pid = await _seed(
             repository, account_id_from_pair(pair), "search_success.json", "provider_error.json"
         )
+        for endpoint in (
+            f"/api/v1/projects/{pid}/traces",
+            f"/api/v1/projects/{pid}/usage",
+            f"/api/v1/projects/{pid}/dashboard",
+        ):
+            for bad_limit in (0, -1):
+                rejected = client.get(endpoint, params={"limit": bad_limit}, headers=headers)
+                assert rejected.status_code == 422, (endpoint, bad_limit, rejected.text)
         assert (
             len(
                 client.get(
-                    f"/api/v1/projects/{pid}/traces", params={"limit": 0}, headers=headers
+                    f"/api/v1/projects/{pid}/traces", params={"limit": 1}, headers=headers
                 ).json()["items"]
             )
             == 1

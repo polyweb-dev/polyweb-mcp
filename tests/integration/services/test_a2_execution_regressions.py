@@ -43,6 +43,7 @@ from polyweb.persistence.storage import SQLiteRepository, UsageEventRow
 from polyweb.services.execution import (
     ExecutionBindingMissing,
     ExecutionError,
+    ExecutionRequestInvalid,
     _fanout_outcomes,
 )
 from polyweb.services.monitoring import tracked_call
@@ -616,14 +617,24 @@ async def test_required_provider_without_binding_makes_zero_calls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = await build_execution_world(tmp_path, monkeypatch, limits=False)
-    request = search_request(
+    missing_binding = search_request(
+        world,
+        routing=RoutingPreference(
+            mode=RoutingMode.REQUIRE, providers=("tavily",), allow_fallback=False
+        ),
+    )
+    with pytest.raises(ExecutionBindingMissing):
+        await world.service.search(
+            missing_binding, attribution=world.project, context=world.context
+        )
+    unknown = search_request(
         world,
         routing=RoutingPreference(
             mode=RoutingMode.REQUIRE, providers=("ghost",), allow_fallback=False
         ),
     )
-    with pytest.raises(ExecutionBindingMissing):
-        await world.service.search(request, attribution=world.project, context=world.context)
+    with pytest.raises(ExecutionRequestInvalid, match="unsupported provider"):
+        await world.service.search(unknown, attribution=world.project, context=world.context)
     calls = sum(adapter.search_calls for adapter in world.adapters.values())
     await world.aclose()
 

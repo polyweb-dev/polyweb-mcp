@@ -26,7 +26,7 @@ from uuid import UUID
 from pydantic import SecretStr
 
 from polyweb.adapters.base import ProviderAdapter
-from polyweb.configuration.provider_config import ProviderConfig
+from polyweb.configuration.provider_config import ProviderConfig, system_support_mask
 from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
 from polyweb.infrastructure.observability import ObservabilityRuntime, _payload_capture_allowed
 from polyweb.infrastructure.resilience import ProviderOperationError
@@ -60,6 +60,7 @@ from polyweb.models.execution_failures import (
     ExecutionError,
     ExecutionNotPermitted,
     ExecutionQueueExpired,
+    ExecutionRequestInvalid,
     missing_pool_detail,
     unusable_credential_detail,
 )
@@ -70,7 +71,9 @@ from polyweb.models.projects import (
     ProjectContext,
     ProjectStatus,
 )
+from polyweb.models.provider_access import ALL_BITS, is_operation_enabled
 from polyweb.models.provider_limits import AuthMode, LimitDeniedError, SyncResult
+from polyweb.models.provider_names import ProviderName
 from polyweb.models.schema_enums import PoolStatus
 from polyweb.persistence.bindings import StoredBinding
 from polyweb.persistence.fast_reads import FastLegSnapshot
@@ -1362,6 +1365,30 @@ def normalize_plan_request(
         routing = request.routing.model_copy(update={"mode": RoutingMode.FANOUT})
         return request.model_copy(update={"routing": routing}), True
     return request, is_fanout
+
+
+def validate_requested_providers(
+    request: SearchRequest | FetchRequest,
+    operation: UsageOperation,
+    adapter_lookup: Callable[[str], object | None],
+) -> None:
+    """Reject unknown or operation-unsupported routing providers with a 422."""
+
+    for provider in request.routing.providers:
+        try:
+            canonical = ProviderName(provider)
+        except ValueError:
+            canonical = None
+        if canonical is not None:
+            if not is_operation_enabled(ALL_BITS, system_support_mask(canonical), operation.value):
+                raise ExecutionRequestInvalid(
+                    f"provider {provider!r} does not support {operation.value!r}"
+                )
+            continue
+        if adapter_lookup(provider) is None:
+            raise ExecutionRequestInvalid(
+                f"unsupported provider {provider!r} for {operation.value!r}"
+            )
 
 
 def _missing_plan_error(

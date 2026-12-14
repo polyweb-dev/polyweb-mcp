@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 from polyweb.adapters.base import ProviderAdapter
@@ -136,6 +136,7 @@ from polyweb.services.execution_scope import (
 )
 from polyweb.services.limits_sync import LimitSyncService
 from polyweb.services.monitoring import (
+    DEFAULT_RECENT_LIMIT,
     DashboardResponse,
     StatsResponse,
     clamp_recent_limit,
@@ -634,7 +635,7 @@ def _register_monitoring_routes(app: FastAPI, routes: list[ProviderAdapter]) -> 
     @app.get("/stats", response_model=StatsResponse)
     async def stats(
         _principal: Annotated[UserPrincipal, Depends(require_control_reader)],
-        limit: int = 20,
+        limit: int = Query(default=DEFAULT_RECENT_LIMIT, ge=1),
     ) -> StatsResponse:
         """Return the read-only, local-observed monitoring snapshot."""
         return await collect_stats(
@@ -647,7 +648,7 @@ def _register_monitoring_routes(app: FastAPI, routes: list[ProviderAdapter]) -> 
     @app.get("/dashboard", response_model=DashboardResponse)
     async def dashboard(
         _principal: Annotated[UserPrincipal, Depends(require_control_reader)],
-        limit: int = 20,
+        limit: int = Query(default=DEFAULT_RECENT_LIMIT, ge=1),
     ) -> DashboardResponse:
         """Return the JSON snapshot the future React dashboard consumes."""
         snapshot = await collect_stats(
