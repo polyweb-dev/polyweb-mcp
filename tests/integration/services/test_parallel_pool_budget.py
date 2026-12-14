@@ -338,3 +338,30 @@ def test_usage_event_cost_usd_prices_additional_result_skus() -> None:
         },
     )
     assert usage_event_cost_usd(with_extra_results) == Decimal("0.010")
+
+
+@pytest.mark.parametrize(
+    ("extra_sku", "expected"),
+    [
+        ({"sku": "SKU_SEARCH_ADDITIONAL_RESULTS", "count": 5}, Decimal("0.010")),
+        ({"sku": "sku_search_additional_results", "count": 4.5}, Decimal("0.010")),
+        ({"sku": "sku_search_additional_results", "count": True}, Decimal("0.005")),
+    ],
+)
+def test_usage_event_cost_usd_counts_additional_results_safely(
+    extra_sku: dict[str, object], expected: Decimal
+) -> None:
+    """SKU names match in any case; a fractional count rounds up and a bool counts as zero."""
+    event = UsageEvent(
+        provider="parallel",
+        operation=UsageOperation.SEARCH,
+        units=Decimal(6),
+        unit_kind=UnitKind.REQUEST,
+        observed_at=datetime(2026, 12, 14, tzinfo=UTC),
+        metadata={
+            "mode": "omitted",
+            "extra_bundles": 0,
+            "skus": [{"sku": "sku_search", "count": 1}, extra_sku],
+        },
+    )
+    assert usage_event_cost_usd(event) == expected

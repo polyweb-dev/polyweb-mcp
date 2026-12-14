@@ -9,6 +9,7 @@ malformed payloads are the redaction-safe, non-retryable ``invalid_response``.
 """
 
 import logging
+import math
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -67,6 +68,11 @@ _STATUS_ERROR_CODES = {
     403: "forbidden",
     422: "invalid_response",
 }
+#: Safe 402 message: names Parallel and reads as out of credits on every surface
+#: (REST detail, MCP error text, and the Playground fetch banner).
+PARALLEL_INSUFFICIENT_BALANCE = (
+    "Parallel is out of credits (HTTP 402): no balance left on the account of this API key"
+)
 SEARCH_USD_BY_MODE: dict[str, Decimal] = {
     "turbo": Decimal("0.001"),
     "fast": Decimal("0.001"),
@@ -129,9 +135,17 @@ def _sku_count(skus: list[Any], matches: Callable[[Any], bool]) -> int | None:
     """Return the summed count of the SKUs that ``matches`` selects, or ``None`` if none do."""
 
     counts = [
-        int(item.get("count") or 0) for item in skus if isinstance(item, dict) and matches(item)
+        _whole_count(item.get("count")) for item in skus if isinstance(item, dict) and matches(item)
     ]
     return sum(counts) if counts else None
+
+
+def _whole_count(value: Any) -> int:
+    """Round a reported SKU count up to whole units; a bool or a missing count is zero."""
+
+    if isinstance(value, bool) or value is None:
+        return 0
+    return math.ceil(float(value))
 
 
 def usage_event_cost_usd(event: UsageEvent) -> Decimal | None:
@@ -157,7 +171,9 @@ def usage_event_cost_usd(event: UsageEvent) -> Decimal | None:
             mode = _mode_from_skus(skus) or mode
         if isinstance(mode, str) and mode not in SEARCH_USD_BY_MODE and mode != "omitted":
             return None
-        extra = _sku_count(skus, lambda item: item.get("sku") == _ADDITIONAL_RESULTS_SKU)
+        extra = _sku_count(
+            skus, lambda item: str(item.get("sku") or "").lower() == _ADDITIONAL_RESULTS_SKU
+        )
         bundles = extra if extra is not None else int(metadata.get("extra_bundles", 0))
         return search_cost_usd(mode if isinstance(mode, str) else None, bundles)
     except (TypeError, ValueError):
@@ -487,7 +503,7 @@ class ParallelAdapter(ProviderAdapter):
             status = response.status_code
             raise self._error(
                 _STATUS_ERROR_CODES.get(status, "http_error"),
-                f"HTTP {status}",
+                PARALLEL_INSUFFICIENT_BALANCE if status == 402 else f"HTTP {status}",
                 retryable=status in RETRYABLE_STATUS_CODES,
                 status=status,
             ) from None

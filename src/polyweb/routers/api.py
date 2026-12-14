@@ -31,6 +31,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 from polyweb.adapters.base import ProviderAdapter
+from polyweb.adapters.parallel import PARALLEL_INSUFFICIENT_BALANCE
 from polyweb.adapters.registry import close_adapters
 from polyweb.configuration.config import get_settings, require_transport_port
 from polyweb.configuration.version import (
@@ -1076,11 +1077,8 @@ def _provider_operation_error_response(exc: Exception) -> JSONResponse:
             content={"detail": terminal.error.message, **err_meta(terminal)},
         )
     if _parallel_insufficient_balance(exc):
-        return _parallel_balance_response()
+        return _parallel_balance_response(exc)
     raise exc
-
-
-PARALLEL_INSUFFICIENT_BALANCE = "Parallel has no balance left on the account of this API key"
 
 
 def _parallel_insufficient_balance(exc: Exception) -> bool:
@@ -1097,12 +1095,12 @@ def _parallel_insufficient_balance(exc: Exception) -> bool:
     )
 
 
-def _parallel_balance_response() -> JSONResponse:
-    """Answer Parallel's insufficient balance as a 402 that names Parallel."""
+def _parallel_balance_response(exc: Exception) -> JSONResponse:
+    """Answer Parallel's insufficient balance as a structured 402 that names Parallel."""
 
     return JSONResponse(
         status_code=402,
-        content={"detail": PARALLEL_INSUFFICIENT_BALANCE, "provider": "parallel"},
+        content={"detail": PARALLEL_INSUFFICIENT_BALANCE, **err_meta(exc)},
     )
 
 
@@ -1119,7 +1117,7 @@ def _common_provider_error_response(exc: ProviderOperationError) -> JSONResponse
             content={"detail": terminal.error.message, **err_meta(terminal)},
         )
     if _parallel_insufficient_balance(exc):
-        return _parallel_balance_response()
+        return _parallel_balance_response(exc)
     return _provider_rate_response(exc)
 
 
