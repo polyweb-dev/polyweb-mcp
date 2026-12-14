@@ -29,7 +29,7 @@ export function ConnectAgentSnippets({ apiKey, idPrefix = "connect-agent" }: { a
           <div className="relative rounded-md border border-[var(--border-subtle)] bg-[var(--raised)]">
             <pre
               aria-label={`${snippet.label} setup`}
-              className="overflow-x-auto p-3 pr-24 font-mono text-[12px] leading-5 whitespace-pre text-[var(--text)]"
+              className="max-h-64 overflow-auto p-3 pr-24 font-mono text-[12px] leading-5 break-all whitespace-pre-wrap text-[var(--text)]"
             >
               {snippet.code}
             </pre>
