@@ -8,6 +8,7 @@ import { isSettingsPath, parseProjectPath, projectIdFromPath, projectPath } from
 import { Brand } from "./SidebarBrand"
 import { NavList } from "./SidebarNavList"
 import { ProjectNav } from "./SidebarProjectNav"
+import { SidebarFind } from "./SidebarFind"
 import { SettingsBack } from "./SidebarSettingsBack"
 import { SidebarSettingsLink } from "./SidebarSettingsLink"
 import { SidebarAccountMenu } from "./SidebarAccountMenu"
@@ -54,7 +55,7 @@ function projectSelection(pathname: string) {
  * Navigation body shared by the rail and the drawer.
  *
  * The sidebar has one context at a time. On a project (or the project list)
- * it shows the switcher and the project's sections. On a Settings page
+ * it shows the switcher, Find and the project's sections. On a Settings page
  * (account, provider keys, installation administration) it swaps to the
  * Settings navigation with a way back, so personal and system pages never
  * crowd the project sidebar.
@@ -72,6 +73,7 @@ function renderNavBody(pathname: string, collapsed: boolean, attention: number, 
   return (
     <>
       <ProjectSelector collapsed={collapsed} {...navigate} {...projectSelection(pathname)} />
+      <SidebarFind collapsed={collapsed} {...navigate} />
       {/* Scrolls on short viewports so the Settings link below stays reachable. */}
       <div className="mb-2 flex min-h-0 flex-1 flex-col overflow-y-auto pb-2">
         <ProjectNav collapsed={collapsed} {...navigate} />

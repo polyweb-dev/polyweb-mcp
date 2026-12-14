@@ -4,6 +4,13 @@ import userEvent from "@testing-library/user-event"
 import { ApiError } from "@/shared/api/http"
 import { NotificationsContext } from "@/shared/notifications/context"
 import { KeysPoolsPage } from "./KeysPoolsPage"
+import { MemoryRouter } from "react-router"
+import type { ReactElement } from "react"
+
+/** The page reads `?add=1`, so it renders inside a router. */
+function renderPage(ui: ReactElement, path = "/account/keys") {
+  return render(<MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>)
+}
 
 const api = vi.hoisted(() => ({
   listVaultKeys: vi.fn(), listVaultProjects: vi.fn(), listKeyPools: vi.fn(),
@@ -43,7 +50,7 @@ describe("KeysPoolsPage", () => {
     api.createKeyPool.mockImplementation(async (keyId: string, input: { label: string; project_id: string }) =>
       ({ ...pool, id: `pool-${keyId}`, credential_id: keyId, provider_type: "keenable", label: input.label, project_id: input.project_id }))
     const showToast = vi.fn()
-    render(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
+    renderPage(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Bulk create pools" }))
     const dialog = screen.getByRole("dialog", { name: "Bulk create pools" })
@@ -75,7 +82,7 @@ describe("KeysPoolsPage", () => {
     api.createKeyPool.mockImplementation(async (keyId: string, input: { label: string; project_id: string }) =>
       ({ ...pool, id: `pool-${keyId}`, credential_id: keyId, label: input.label, project_id: input.project_id }))
     const showToast = vi.fn()
-    render(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
+    renderPage(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Create keyless defaults" }))
     const dialog = screen.getByRole("dialog", { name: "Keyless defaults" })
@@ -91,15 +98,23 @@ describe("KeysPoolsPage", () => {
     await waitFor(() => expect(api.listVaultKeys).toHaveBeenCalledTimes(2))
   })
 
+  it("opens the add-key dialog once from ?add=1", async () => {
+    api.listVaultKeys.mockResolvedValue([])
+    api.listVaultProjects.mockResolvedValue([])
+    api.listKeyPools.mockResolvedValue([])
+    renderPage(<KeysPoolsPage />, "/account/keys?add=1")
+    expect(await screen.findByRole("dialog", { name: "Add key" })).toBeInTheDocument()
+  })
+
   it("shows a calm state when the vault endpoint is not available", async () => {
     api.listVaultKeys.mockRejectedValue(new ApiError(404, "Not found", null))
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     expect(await screen.findByText("Provider keys are not available yet")).toBeInTheDocument()
   })
 
   it("saves a key with overcommit on and clears a secret after failure", async () => {
     api.createVaultKey.mockRejectedValue(new ApiError(409, "conflict", null))
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const user = userEvent.setup()
     await user.click((await screen.findAllByRole("button", { name: "Add key" }))[0]!)
     const dialog = screen.getByRole("dialog", { name: "Add key" })
@@ -114,7 +129,7 @@ describe("KeysPoolsPage", () => {
 
   it("shows provider logos and submits the wire ID for You.com", async () => {
     api.createVaultKey.mockResolvedValue(key)
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const user = userEvent.setup()
     await user.click((await screen.findAllByRole("button", { name: "Add key" }))[0]!)
     const dialog = screen.getByRole("dialog", { name: "Add key" })
@@ -133,7 +148,7 @@ describe("KeysPoolsPage", () => {
 
   it("shows key policy controls only under Advanced and saves their values", async () => {
     api.createVaultKey.mockResolvedValue(key)
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const user = userEvent.setup()
     await user.click((await screen.findAllByRole("button", { name: "Add key" }))[0]!)
     const dialog = screen.getByRole("dialog", { name: "Add key" })
@@ -152,7 +167,7 @@ describe("KeysPoolsPage", () => {
   it("creates a pool with supported operations and the default rate", async () => {
     api.listVaultKeys.mockResolvedValue([key])
     api.createKeyPool.mockResolvedValue(pool)
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Actions for Main" }))
     await user.click(await screen.findByRole("button", { name: "Create pool" }))
@@ -169,7 +184,7 @@ describe("KeysPoolsPage", () => {
     api.listVaultKeys.mockResolvedValue([key])
     api.listKeyPools.mockResolvedValue([pool])
     api.updateKeyPool.mockResolvedValue(pool)
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Pools of Main" }))
     await user.click(screen.getByRole("button", { name: "Actions for Research" }))
@@ -185,7 +200,7 @@ describe("KeysPoolsPage", () => {
 
   it("blocks a pool without an allowed operation", async () => {
     api.listVaultKeys.mockResolvedValue([key])
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Actions for Main" }))
     await user.click(await screen.findByRole("button", { name: "Create pool" }))
@@ -199,7 +214,7 @@ describe("KeysPoolsPage", () => {
   it("submits a monthly USD budget with cents", async () => {
     api.listVaultKeys.mockResolvedValue([key])
     api.createKeyPool.mockResolvedValue(pool)
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Actions for Main" }))
     await user.click(await screen.findByRole("button", { name: "Create pool" }))
@@ -213,7 +228,7 @@ describe("KeysPoolsPage", () => {
   it("saves rate unit and separate operation limits from shared controls", async () => {
     api.listVaultKeys.mockResolvedValue([key])
     api.createKeyPool.mockResolvedValue(pool)
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Actions for Main" }))
     await user.click(await screen.findByRole("button", { name: "Create pool" }))
@@ -234,7 +249,7 @@ describe("KeysPoolsPage", () => {
   it("sends the expected generation and clears a stale rotation secret", async () => {
     api.listVaultKeys.mockResolvedValue([key])
     api.rotateVaultKey.mockRejectedValue(new ApiError(409, "conflict", null))
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Actions for Main" }))
     await user.click(await screen.findByRole("button", { name: "Rotate key" }))
@@ -249,7 +264,7 @@ describe("KeysPoolsPage", () => {
   it("shows pool and project impact before deleting a key", async () => {
     api.listVaultKeys.mockResolvedValue([key])
     api.listKeyPools.mockResolvedValue([pool])
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Actions for Main" }))
     await user.click(await screen.findByRole("button", { name: "Delete key" }))
@@ -266,7 +281,7 @@ describe("KeysPoolsPage", () => {
       { id: "p1", name: "Research", available_providers: ["tavily"] },
       { id: "p2", name: "Docs", available_providers: ["tavily"] },
     ])
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const user = userEvent.setup()
     const rows = await screen.findAllByRole("row")
     expect(within(rows[1]!).getByText("Brave key")).toBeInTheDocument()
@@ -285,7 +300,7 @@ describe("KeysPoolsPage", () => {
       { id: "p2", name: "Docs", available_providers: ["tavily"] },
     ])
     api.copyKeyPool.mockResolvedValue(pool)
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Pools of Main" }))
     await user.click(screen.getByRole("button", { name: "Actions for Research" }))
@@ -304,7 +319,7 @@ describe("KeysPoolsPage", () => {
     api.deleteVaultKey.mockResolvedValue({ deleted_pools: [
       { id: "pool1", project_id: "p1" }, { id: "new-pool", project_id: "new-project" },
     ] })
-    render(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
+    renderPage(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Actions for Main" }))
     await user.click(await screen.findByRole("button", { name: "Delete key" }))
@@ -315,7 +330,7 @@ describe("KeysPoolsPage", () => {
   it("shows current pool budget usage in the list and edit dialog", async () => {
     api.listVaultKeys.mockResolvedValue([key])
     api.listKeyPools.mockResolvedValue([{ ...pool, budget: { limit: 10, period: "week" }, budget_used_usd: 2.5 }])
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Pools of Main" }))
     expect(screen.getByText("$2.50 of $10.00 this week")).toBeInTheDocument()
@@ -331,7 +346,7 @@ describe("KeysPoolsPage", () => {
   it("explains an operation the provider does not support", async () => {
     api.listVaultKeys.mockResolvedValue([{ ...key, provider_type: "brave" }])
     api.listVaultProjects.mockResolvedValue([{ id: "p1", name: "Research", available_providers: ["brave"] }])
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Actions for Main" }))
     await user.click(await screen.findByRole("button", { name: "Create pool" }))
@@ -344,7 +359,7 @@ describe("KeysPoolsPage", () => {
     api.getVaultOAuth.mockResolvedValue({ status: "disconnected" })
     api.startVaultOAuth.mockResolvedValue({ user_code: "ABCD", verification_uri: "https://example.com/", interval: 0.01, expires_in: 60 })
     api.pollVaultOAuth.mockResolvedValue({ status: "connected" })
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const user = userEvent.setup()
     expect(await screen.findByText("Disconnected")).toBeInTheDocument()
     expect(screen.getAllByText("—")).toHaveLength(2)
@@ -359,7 +374,7 @@ describe("KeysPoolsPage", () => {
   it("shows a retryable load alert on non-404 errors and reloads on Retry", async () => {
     api.listVaultKeys.mockRejectedValueOnce(new ApiError(500, "Server error", null))
       .mockResolvedValueOnce([key])
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     expect(await screen.findByRole("alert")).toHaveTextContent("The keys did not load. Try again.")
     const user = userEvent.setup()
     await user.click(screen.getByRole("button", { name: "Retry" }))
@@ -375,7 +390,7 @@ describe("KeysPoolsPage", () => {
     api.deleteKeyPool.mockResolvedValue(undefined)
     api.unassignKeyPool.mockResolvedValue(undefined)
     api.disconnectVaultOAuth.mockResolvedValue(undefined)
-    render(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
+    renderPage(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
     const user = userEvent.setup()
 
     await user.click(await screen.findByRole("button", { name: "Pools of Main" }))
@@ -403,7 +418,7 @@ describe("KeysPoolsPage", () => {
     api.listVaultKeys.mockResolvedValue([key])
     api.listKeyPools.mockResolvedValue([pool])
     api.deleteKeyPool.mockRejectedValue(new ApiError(500, "Failed", null))
-    render(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
+    renderPage(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
     const user = userEvent.setup()
 
     await user.click(await screen.findByRole("button", { name: "Pools of Main" }))
@@ -418,13 +433,13 @@ describe("KeysPoolsPage", () => {
   describe("Parallel key and balance in one row", () => {
     const apiKey = { ...key, id: "par", provider_type: "parallel", label: "Parallel key" }
     const balanceKey = { ...apiKey, id: "par-bal", label: "Parallel key balance", auth_mode: "oauth" }
-    const renderPage = () => render(<NotificationsContext.Provider value={{ toasts: [], showToast: vi.fn(), dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
+    const renderBalancePage = () => renderPage(<NotificationsContext.Provider value={{ toasts: [], showToast: vi.fn(), dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
 
     it("shows one Parallel row with its balance status and balance actions", async () => {
       api.listVaultKeys.mockResolvedValue([apiKey, balanceKey])
       api.getVaultOAuth.mockResolvedValue({ status: "connected" })
       api.disconnectVaultOAuth.mockResolvedValue(undefined)
-      renderPage()
+      renderBalancePage()
       expect(await screen.findByText("Balance connected")).toBeInTheDocument()
       expect(screen.queryByText("Parallel key balance")).toBeNull()
       expect(screen.getAllByRole("button", { name: /^Actions for / })).toHaveLength(1)
@@ -439,7 +454,7 @@ describe("KeysPoolsPage", () => {
       api.listVaultKeys.mockResolvedValue([apiKey])
       api.createVaultKey.mockResolvedValue(balanceKey)
       api.startVaultOAuth.mockReturnValue(new Promise(() => undefined))
-      renderPage()
+      renderBalancePage()
       expect(await screen.findByText("Balance not connected")).toBeInTheDocument()
       await userEvent.click(screen.getByRole("button", { name: "Actions for Parallel key" }))
       await userEvent.click(screen.getByText("Connect balance"))
@@ -452,7 +467,7 @@ describe("KeysPoolsPage", () => {
       api.listVaultKeys.mockResolvedValue([apiKey, balanceKey])
       api.getVaultOAuth.mockResolvedValue({ status: "connected" })
       api.deleteVaultKey.mockResolvedValue({ deleted_pools: [] })
-      renderPage()
+      renderBalancePage()
       await userEvent.click(await screen.findByRole("button", { name: "Actions for Parallel key" }))
       await userEvent.click(screen.getByText("Delete key"))
       expect(await screen.findByText("Delete this key and its balance connection")).toBeInTheDocument()
@@ -467,7 +482,7 @@ describe("KeysPoolsPage", () => {
       api.deleteVaultKey.mockImplementation((id: string) =>
         id === "par-bal" ? Promise.reject(new ApiError(502, "upstream unavailable", null)) : Promise.resolve({ deleted_pools: [] })
       )
-      renderPage()
+      renderBalancePage()
       await userEvent.click(await screen.findByRole("button", { name: "Actions for Parallel key" }))
       await userEvent.click(screen.getByText("Delete key"))
       await userEvent.click(await screen.findByRole("button", { name: "Delete key" }))
@@ -479,7 +494,7 @@ describe("KeysPoolsPage", () => {
     it("ignores a second Connect balance click while balance key creation is already in flight", async () => {
       api.listVaultKeys.mockResolvedValue([apiKey])
       api.createVaultKey.mockReturnValue(new Promise(() => undefined))
-      renderPage()
+      renderBalancePage()
       expect(await screen.findByText("Balance not connected")).toBeInTheDocument()
       await userEvent.click(screen.getByRole("button", { name: "Actions for Parallel key" }))
       await userEvent.click(screen.getByText("Connect balance"))
@@ -491,7 +506,7 @@ describe("KeysPoolsPage", () => {
     it("uses balance-specific confirmation wording when disconnecting a folded balance connection", async () => {
       api.listVaultKeys.mockResolvedValue([apiKey, balanceKey])
       api.getVaultOAuth.mockResolvedValue({ status: "connected" })
-      renderPage()
+      renderBalancePage()
       await userEvent.click(await screen.findByRole("button", { name: "Actions for Parallel key" }))
       await userEvent.click(screen.getByText("Disconnect balance"))
       const dialog = await screen.findByRole("dialog")
@@ -506,7 +521,7 @@ describe("KeysPoolsPage Parallel balance exits", () => {
 
   async function addParallelKey() {
     const showToast = vi.fn()
-    render(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
+    renderPage(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
     const user = userEvent.setup()
     await user.click((await screen.findAllByRole("button", { name: "Add key" }))[0]!)
     const dialog = screen.getByRole("dialog", { name: "Add key" })
