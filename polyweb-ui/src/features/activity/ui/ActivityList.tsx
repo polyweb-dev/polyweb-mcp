@@ -8,7 +8,7 @@ import { formatCacheAge, formatCacheSavingsUsd, formatCacheTierDetail, formatPol
 import { formatDateTime, formatLatency, formatRelativeTime } from "@/shared/lib/formatTime"
 import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
-import { formatTraceBilling, formatTraceErrorDisplay, formatTraceRouting } from "../model/traceRowPresentation"
+import { formatTraceBilling, formatTraceErrorDisplay } from "../model/traceRowPresentation"
 import type { TraceLoadState } from "../model/useActivityController"
 import { ActivityProviderRows } from "./ActivityProviderRows"
 import { ActivityRowAction } from "./ActivityRowAction"
@@ -118,22 +118,12 @@ function cacheProvenanceNote(summary: TraceSummary): ReactNode {
 function providerCell(options: TraceRowOptions, isCached: boolean): ReactNode {
   const { summary, time, expanded, panelId, onToggleProviders } = options
   const hideEmptyProvider = summary.error?.type === "cache_only_miss" && !summary.provider
-  const routing = summary.routing === null ? null : formatTraceRouting(summary.routing, summary.provider)
-  const primary = (
+  return (
     <span className="inline-flex flex-nowrap items-center gap-x-2">
       {summary.provider === AGGREGATED_PROVIDER &&
         providerExpander(time, expanded, panelId, () => onToggleProviders(summary.traceId))}
       {!hideEmptyProvider && providerValue(summary, isCached)}
       {cacheProvenanceNote(summary)}
-    </span>
-  )
-  if (routing === null) return primary
-  return (
-    <span className="flex min-w-0 max-w-[124px] flex-col leading-4 xl:max-w-[190px]">
-      {primary}
-      <span title={routing.tooltip} className="truncate text-[11px] font-normal text-[var(--muted)]">
-        {routing.compact}
-      </span>
     </span>
   )
 }

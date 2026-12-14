@@ -8,7 +8,6 @@ import { manualUnit, type ManualUnit } from "../model/manualQuotaUnit"
 import { balancePrefill, type BalancePrefill } from "../model/providerInfo"
 import { providerCardView, type ProviderCardView } from "../model/providerCardView"
 import type { OAuthSlotArgs, RateTierSlotArgs } from "../model/oauthSlot"
-import { ProviderLimitsCard } from "./ProviderLimitsCard"
 import { ProviderUsageRow } from "./ProviderUsageRow"
 
 export interface ProviderLimitsCardsProps {
@@ -75,12 +74,12 @@ interface ViewEntry {
 }
 
 /**
- * Allowance list for the configured providers.
+ * The Key balances table of the configured providers, one provider per row
+ * group, sorted by name.
  *
  * A provider appears only when the payload reports a limit entry for it, so a
- * rail the backend does not support never gains an invented card. Providers
- * that report usage become cards, least remaining first; the rest collapse
- * into one compact list, one row each.
+ * rail the backend does not support never gains an invented row. Balances,
+ * limits, and every provider control live in the row; nothing draws a bar.
  */
 export function ProviderLimitsCards({
   providers,
@@ -119,46 +118,13 @@ export function ProviderLimitsCards({
     })
     if (view !== null) viewed.push({ ...entry, view })
   }
-  const byName = (a: ViewEntry, b: ViewEntry) => a.provider.name.localeCompare(b.provider.name)
-  const reporting = viewed.filter((entry) => entry.view.measurable).sort(byName)
-  const keyed = viewed
-    .filter((entry) => renderKeyBalances !== undefined || !entry.view.measurable)
-    .sort(byName)
+  const rows = viewed.sort((a, b) => a.provider.name.localeCompare(b.provider.name))
+  if (rows.length === 0) return <EmptyState title="No provider usage yet" description="Add a system key to see usage" />
   return (
-    <section aria-labelledby="usd-cards-heading" className="space-y-4">
-      <h3 id="usd-cards-heading" className="fs-section-title">
-        Allowance left
-      </h3>{viewed.length === 0 && (
-        <EmptyState title="No provider usage yet" description="Add a system key to see usage" />
-      )}
-      {reporting.length > 0 && (
-        <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2">
-          {reporting.map((entry) => (
-            <ProviderLimitsCard
-              key={entry.provider.id}
-              catalogProvider={entry.provider}
-              providerId={entry.provider.id} providerName={entry.provider.name}
-              limits={entry.limits}
-              usdUsageTotals={usageFor(usdUsageTotals, entry.provider.id)}
-              refreshDashboard={refreshDashboard}
-              manualEligible={manualEligible.has(entry.provider.id)}
-              refreshableOverride={refreshableProviders?.has(entry.provider.id) ?? false}
-              providers={selectable} providerUnits={providerUnits}
-              observed={observed}
-              {...(quotaOf(entry.provider.id) !== undefined
-                ? { latestQuota: quotaOf(entry.provider.id) }
-                : {})}
-              {...(renderOAuthActions !== undefined ? { renderOAuthActions } : {})}
-              {...(renderRateTier !== undefined ? { renderRateTier } : {})}
-            />
-          ))}
-        </div>
-      )}
-      {keyed.length > 0 && (
-        <div className="space-y-3">
-          <h3 className="fs-section-title">Key balances</h3>
-          <div className="fs-panel relative min-w-0 overflow-x-auto"><table className="fs-table fs-table-stack w-full max-xl:text-[11.5px] max-xl:[&>thead>tr>th]:text-[11px] max-xl:[&>thead>tr>th:first-child]:pl-2.5 max-xl:[&>thead>tr>th:first-child]:pr-1.5 max-xl:[&>tbody>tr>td.fs-cell-strong]:pl-2.5 max-xl:[&>tbody>tr>td.fs-cell-strong]:pr-1.5 max-xl:[&>thead>tr>th:not(:first-child):not(.fs-cell-actions)]:px-1.5 max-xl:[&>tbody>tr>td:not(.fs-cell-strong):not(.fs-cell-actions)]:px-1.5 max-xl:[&>tbody>tr>td.fs-cell-actions]:pl-1 max-xl:[&>tbody>tr>td.fs-cell-actions]:pr-1.5" aria-label="Key balances"><thead><tr><th scope="col" className="w-px whitespace-nowrap">Provider</th><th scope="col">Key</th><th scope="col">Balance</th><th scope="col">Limits</th><th scope="col">Last refresh</th><th scope="col" className="fs-cell-actions"><span className="sr-only">Provider controls</span></th></tr></thead><tbody>
-          {keyed.map((entry) => (
+    <section aria-labelledby="key-balances-heading" className="space-y-3">
+      <h3 id="key-balances-heading" className="fs-section-title">Key balances</h3>
+      <div className="fs-panel relative min-w-0 overflow-x-auto"><table className="fs-table fs-table-stack w-full md:max-xl:text-[11.5px] md:max-xl:[&>thead>tr>th]:text-[11px] md:max-xl:[&>thead>tr>th:first-child]:pl-2.5 md:max-xl:[&>thead>tr>th:first-child]:pr-1 md:max-xl:[&>tbody>tr>td.fs-cell-strong]:pl-2.5 md:max-xl:[&>tbody>tr>td.fs-cell-strong]:pr-1 md:max-xl:[&>thead>tr>th:not(:first-child):not(.fs-cell-actions)]:px-1 md:max-xl:[&>tbody>tr>td:not(.fs-cell-strong):not(.fs-cell-actions)]:px-1 md:max-xl:[&>tbody>tr>td.fs-cell-actions]:pl-1 md:max-xl:[&>tbody>tr>td.fs-cell-actions]:pr-1.5" aria-label="Key balances"><thead><tr><th scope="col" className="whitespace-nowrap md:w-px">Provider</th><th scope="col">Key</th><th scope="col">Balance</th><th scope="col">Limits</th><th scope="col" className="fs-cell-actions"><span className="sr-only">Provider controls</span></th></tr></thead><tbody>
+          {rows.map((entry) => (
             <ProviderUsageRow
               key={entry.provider.id}
               catalogProvider={entry.provider}
@@ -172,12 +138,11 @@ export function ProviderLimitsCards({
               observed={observed}
               {...(quotaOf(entry.provider.id) !== undefined ? { latestQuota: quotaOf(entry.provider.id) } : {})}
               {...(renderOAuthActions !== undefined ? { renderOAuthActions } : {})}
+              {...(renderRateTier !== undefined ? { renderRateTier } : {})}
             />
           ))}
-            </tbody>
-          </table></div>
-        </div>
-      )}
+        </tbody>
+      </table></div>
     </section>
   )
 }

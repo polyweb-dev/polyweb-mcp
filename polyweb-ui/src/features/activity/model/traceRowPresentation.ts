@@ -25,7 +25,6 @@ export interface TraceBillingDisplay {
 }
 
 export interface TraceRoutingDisplay {
-  compact: string
   modeLabel: string
   providersText: string | null
   fallbackLabel: string
@@ -80,25 +79,12 @@ function modeLabelOf(mode: string): string {
   return MODE_LABELS[key] ?? (key === "" ? "Auto" : key.charAt(0).toUpperCase() + key.slice(1))
 }
 
-function sameProvider(providers: readonly string[], resolvedProvider: string | null): boolean {
-  if (providers.length !== 1 || resolvedProvider === null) return false
-  return providerIdentity(providers[0] ?? "").id === providerIdentity(resolvedProvider).id
-}
-
-/** Format caller-requested routing concisely for the list and in full for detail. */
-export function formatTraceRouting(
-  routing: TraceRouting,
-  resolvedProvider: string | null
-): TraceRoutingDisplay {
+/** Format caller-requested routing for Trace detail. */
+export function formatTraceRouting(routing: TraceRouting): TraceRoutingDisplay {
   const modeLabel = modeLabelOf(routing.mode)
   const names = routing.providers.map((id) => providerIdentity(id).name || id).filter(Boolean)
   const providersText = names.length > 0 ? names.join(", ") : null
   const fallbackLabel = routing.fallback ? "Allowed" : "Disabled"
-  const compactBase =
-    providersText !== null && !sameProvider(routing.providers, resolvedProvider)
-      ? `${modeLabel}: ${providersText}`
-      : modeLabel
-  const compact = routing.fallback ? compactBase : `${compactBase} · no fallback`
   const detailHead = providersText !== null ? `${modeLabel} (${providersText})` : modeLabel
-  return { compact, modeLabel, providersText, fallbackLabel, tooltip: `Requested routing: ${detailHead} · Fallback ${fallbackLabel.toLowerCase()}` }
+  return { modeLabel, providersText, fallbackLabel, tooltip: `Requested routing: ${detailHead} · Fallback ${fallbackLabel.toLowerCase()}` }
 }

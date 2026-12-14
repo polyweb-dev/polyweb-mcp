@@ -28,8 +28,8 @@ Given(
 )
 
 When("I open the manual budget entry for provider {string}", async ({ page }, provider: string) => {
-  // The balance dialog opens from the `…` menu of the card that holds this provider's logo.
-  const card = providerQuotaSurface(page, provider === "brave" ? "Brave" : provider)
+  // The balance dialog opens from the `…` menu of this provider's Key balances row.
+  const card = providerQuotaSurface(page, provider)
   await card.getByRole("button", { name: /^Actions for /i }).click()
   await page.getByRole("button", { name: "Set balance", exact: true }).click()
   await expect(page.getByTestId("manual-quota-save")).toBeVisible()
@@ -48,16 +48,6 @@ When(
 When("I save the manual budget entry", async ({ page }) => {
   await page.getByTestId("manual-quota-save").click()
 })
-
-Then(
-  "the manual overlay progress bar for provider {string} should show {string}",
-  async ({ page }, provider: string, value: string) => {
-    const bar = page
-      .getByTestId("manual-quota-estimate-" + provider)
-      .getByRole("progressbar")
-    await expect(bar).toHaveAttribute("aria-valuenow", value)
-  }
-)
 
 Then("the usage view offers no OAuth pairing control", async ({ page }) => {
   // Pairing happens on the vault page, not inside the quota view.

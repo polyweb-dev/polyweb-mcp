@@ -26,8 +26,8 @@ function render(ui: React.ReactElement) {
 
 /**
  * UI7 shell: QuotaAnalytics is a compatibility shell over QuotaPage.
- * Legacy native rows left the page (UI7-05); one credit bar, Usd totals,
- * and one price footer remain (UI7-02, UI7-06). Exact assertions only.
+ * Legacy native rows and allowance cards left the page (UI7-05); the Key
+ * balances table and Usd totals remain (UI7-02, UI7-06). Exact assertions only.
  */
 
 function braveCreditEntry(): Record<string, unknown> {
@@ -235,7 +235,7 @@ describe("QuotaAnalytics shell (UI7)", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Quotas" })).toBeInTheDocument()
     })
-    expect(screen.getByText("Allowance left")).toBeInTheDocument()
+    expect(screen.queryByText("Allowance left")).toBeNull()
     expect(screen.getByText("Usage totals")).toBeInTheDocument()
     expect(screen.queryByText("How credit units are priced")).toBeNull()
     // NUDGE-5: the Provider actions section left the page in full.
@@ -243,50 +243,37 @@ describe("QuotaAnalytics shell (UI7)", () => {
     expect(screen.queryByText("Provider quota view")).toBe(null)
   })
 
-  it("shows one Brave credit bar with 90 percent and exact funds (UI7-02)", async () => {
+  it("shows the Brave balance in dollars with no bar or percent (UI7-02)", async () => {
     renderShell({
       ...(dashboardFixture() as unknown as Record<string, unknown>),
       provider_limits: [braveCreditEntry()],
       spend_totals: [],
     })
-    await waitFor(() => {
-      expect(
-        screen.getByRole("progressbar", { name: "Brave Search balance remaining" }),
-      ).toBeInTheDocument()
-    })
-    // CARD-3: credit fraction "4500 / 5000 Usd" renders as split spans; no single "4500 Usd" node.
-    expect(screen.getByText("$4.50")).toBeInTheDocument()
-    expect(screen.getByText("/ $5.00")).toBeInTheDocument()
-    expect(screen.getByText("USD")).toBeInTheDocument()
+    const table = await screen.findByRole("table", { name: "Key balances" })
+    const balance = await waitFor(() => within(table).getByText("$4.50").closest("td") as HTMLElement)
+    // CARD-3: the fraction "$4.50 / $5.00" renders as split spans; no single "4500 Usd" node.
+    expect(within(balance).getByText("/ $5.00")).toBeInTheDocument()
+    // Dollars and one short freshness caption, never a percent.
+    expect(balance.textContent).toMatch(/^\$4\.50 \/ \$5\.00\d+ d ago$/)
+    expect(screen.queryByRole("progressbar")).toBeNull()
+    expect(screen.queryByText("90%")).toBeNull()
     expect(screen.queryByText("4500 Usd")).toBe(null)
     expect(screen.queryByText("Usd left")).toBe(null)
-    expect(screen.getByText("$4.50").closest("span")?.parentElement?.textContent?.replace(/\s+/g, "")).toBe("$4.50/$5.00USD")
     expect(screen.queryByText("n/a")).toBe(null)
     expect(document.body.textContent ?? "").not.toContain("∞")
   })
 
-  it("places card actions at the leading edge and the fraction at the trailing edge below the bar (CARD-3)", async () => {
+  it("keeps the logo, source statement, and actions in the Brave row (CARD-3)", async () => {
     renderShell({
       ...(dashboardFixture() as unknown as Record<string, unknown>),
       provider_limits: [braveCreditEntry()],
       spend_totals: [],
     })
-    await waitFor(() => {
-      expect(
-        screen.getByRole("progressbar", { name: "Brave Search balance remaining" }),
-      ).toBeInTheDocument()
-    })
-    const card = screen.getByRole("heading", { name: "Brave Search" }).closest("article") as HTMLElement
-    expect(card.querySelector('[data-testid="provider-logo-brave"]')).not.toBeNull()
-    expect(screen.getByText("Reported by provider")).toBeInTheDocument()
-    expect(within(card).getByRole("button", { name: "Actions for Brave Search" })).toBeInTheDocument()
-    expect(within(card).queryByRole("button", { name: /Provider Balance/ })).toBeNull()
-    const creditRow = screen.getByText("$4.50").closest("span")?.parentElement?.parentElement
-    const children = Array.from(creditRow?.children ?? [])
-    expect(children.length).toBe(1)
-    expect(children[0]?.textContent?.replace(/\s+/g, "")).toContain("$4.50/$5.00USD")
-    const bar = screen.getByRole("progressbar", { name: "Brave Search balance remaining" })
-    expect((bar.compareDocumentPosition(creditRow as Node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true)
+    const row = (await screen.findByTestId("provider-logo-brave")).closest("tr") as HTMLElement
+    expect(within(row).getByText("Brave Search")).toBeInTheDocument()
+    expect(within(row).getByRole("button", { name: "Actions for Brave Search" })).toBeInTheDocument()
+    expect(within(row).queryByRole("button", { name: /Provider Balance/ })).toBeNull()
+    expect((within(row).getByText("$4.50").closest("[title]") as HTMLElement).title).toContain("Reported by provider")
   })
 
   it("keeps an honest empty credit state with no invented rows (UI7-05)", async () => {
@@ -343,11 +330,7 @@ describe("QuotaAnalytics shell (UI7)", () => {
       provider_limits: [braveCreditEntry()],
       spend_totals: [{ provider: "brave", operation: "search", spend_usd: "0.005", attempt_count: 1, volume_count: 1 }],
     })
-    await waitFor(() => {
-      expect(
-        screen.getByRole("progressbar", { name: "Brave Search balance remaining" }),
-      ).toBeInTheDocument()
-    })
+    expect(await screen.findByText("$4.50")).toBeInTheDocument()
     const table = await screen.findByRole("table", { name: "Usage totals" })
     const bravePriceRow = within(table).getByRole("row", {
       name: /Brave Search/,
@@ -550,18 +533,16 @@ describe("QuotaAnalytics rate-tier slot (FIX)", () => {
     }
   }
 
-  async function waitForTavilyCard() {
-    await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "Tavily" })).toBeInTheDocument()
-    })
+  /** The Tavily row of the Key balances table, which holds the rate tier. */
+  async function tavilyRow(name = "tavily"): Promise<HTMLElement> {
+    return (await screen.findByTestId("provider-logo-" + name)).closest("tr") as HTMLElement
   }
 
-  it("renders the compact tier control for the Tavily card only", async () => {
+  it("renders the compact tier control in the Tavily row only", async () => {
     const user = userEvent.setup()
     renderTierShell(tierServer(), tierDashboard())
-    await waitForTavilyCard()
-    const tavilyArticle = screen.getByRole("heading", { name: "Tavily" }).closest("article") as HTMLElement
-    const select = within(tavilyArticle).getByRole("combobox", {
+    const tavily = await tavilyRow()
+    const select = within(tavily).getByRole("combobox", {
       name: "Tavily rate tier (key environment)",
       exact: true,
     })
@@ -571,23 +552,22 @@ describe("QuotaAnalytics rate-tier slot (FIX)", () => {
     const options = await screen.findAllByRole("option")
     expect(options.map((o) => o.textContent)).toEqual(["Development", "Production"])
     await user.keyboard("{Escape}")
-    const braveArticle = screen.getByRole("heading", { name: "Brave Search" }).closest("article") as HTMLElement
+    const brave = await tavilyRow("brave")
     expect(
-      within(braveArticle).queryByRole("combobox", {
+      within(brave).queryByRole("combobox", {
         name: "Tavily rate tier (key environment)",
         exact: true,
       }),
     ).toBeNull()
-    expect(braveArticle.querySelector("select")).toBeNull()
+    expect(brave.querySelector("select")).toBeNull()
   })
 
-  it("saves the card tier through one PATCH and refreshes providers and dashboard", async () => {
+  it("saves the row tier through one PATCH and refreshes providers and dashboard", async () => {
     const user = userEvent.setup()
     const stub = renderTierShell(tierServer(), tierDashboard())
-    await waitForTavilyCard()
-    const tavilyArticle = screen.getByRole("heading", { name: "Tavily" }).closest("article") as HTMLElement
+    const tavily = await tavilyRow()
     await user.click(
-      within(tavilyArticle).getByRole("combobox", {
+      within(tavily).getByRole("combobox", {
         name: "Tavily rate tier (key environment)",
         exact: true,
       }),
@@ -601,7 +581,7 @@ describe("QuotaAnalytics rate-tier slot (FIX)", () => {
     })
     await waitFor(() => {
       expect(
-        within(tavilyArticle).getByRole("combobox", {
+        within(tavily).getByRole("combobox", {
           name: "Tavily rate tier (key environment)",
           exact: true,
         }),
@@ -616,52 +596,49 @@ describe("QuotaAnalytics rate-tier slot (FIX)", () => {
     })
   })
 
-  it("shows the confirmed ceiling in the card popover before the deferred dashboard confirms it", async () => {
+  it("shows the confirmed ceiling in the row popover before the deferred dashboard confirms it", async () => {
     const user = userEvent.setup()
     renderTierShell(tierServer(), tierDashboard())
-    await waitForTavilyCard()
-    const tavilyArticle = screen.getByRole("heading", { name: "Tavily" }).closest("article") as HTMLElement
+    const tavily = await tavilyRow()
     await user.click(
-      within(tavilyArticle).getByRole("combobox", {
+      within(tavily).getByRole("combobox", {
         name: "Tavily rate tier (key environment)",
         exact: true,
       }),
     )
     await user.click(await screen.findByRole("option", { name: "Production" }))
     await user.click(
-      within(tavilyArticle).getByRole("button", { name: "Credit details for Tavily" }),
+      within(tavily).getByRole("button", { name: "Credit details for Tavily" }),
     )
     expect(await screen.findByText("Limit 1,000 requests per minute")).not.toBeNull()
   })
 
   it("shows read-only tier text with zero writes for reader roles", async () => {
     const stub = renderTierShell(tierServer(), tierDashboard(), false)
-    await waitForTavilyCard()
-    const tavilyArticle = screen.getByRole("heading", { name: "Tavily" }).closest("article") as HTMLElement
+    const tavily = await tavilyRow()
     expect(
-      within(tavilyArticle).queryByRole("combobox", {
+      within(tavily).queryByRole("combobox", {
         name: "Tavily rate tier (key environment)",
         exact: true,
       }),
     ).toBeNull()
-    expect(within(tavilyArticle).getByText("Development", { exact: true })).toBeInTheDocument()
+    expect(within(tavily).getByText("Development", { exact: true })).toBeInTheDocument()
     expect(
       stub.requests.filter((r) => r.method === "PATCH" || r.method === "PUT" || r.method === "POST"),
     ).toHaveLength(0)
   })
 
-  it("keeps non-parallel cards free of OAuth pairing controls", async () => {
+  it("keeps non-parallel rows free of OAuth pairing controls", async () => {
     renderTierShell(tierServer(), tierDashboard())
-    await waitForTavilyCard()
-    const tavilyArticle = screen.getByRole("heading", { name: "Tavily" }).closest("article") as HTMLElement
-    expect(within(tavilyArticle).queryByText(/connect/i)).toBeNull()
-    const braveArticle = screen.getByRole("heading", { name: "Brave Search" }).closest("article") as HTMLElement
-    expect(within(braveArticle).queryByText(/connect/i)).toBeNull()
+    const tavily = await tavilyRow()
+    expect(within(tavily).queryByText(/connect/i)).toBeNull()
+    const brave = await tavilyRow("brave")
+    expect(within(brave).queryByText(/connect/i)).toBeNull()
   })
 
   it("mounts no Parallel OAuth pairing and calls no provider OAuth route", async () => {
     const stub = renderTierShell(tierServer(), tierDashboard())
-    await waitForTavilyCard()
+    await tavilyRow()
     expect(screen.queryByRole("button", { name: /^Connect .* balance$/ })).toBeNull()
     expect(screen.queryByTestId("oauth-device-open-parallel")).toBeNull()
     expect(stub.requests.filter((r) => r.url.includes("/oauth"))).toHaveLength(0)

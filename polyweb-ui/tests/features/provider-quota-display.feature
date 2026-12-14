@@ -1,6 +1,7 @@
 @stub @quota
 Feature: Provider quota display stays honest
-  The usage view renders one credit bar per card with the exact USD fraction.
+  The Key balances table shows each balance as an exact figure with no
+  allowance cards and no bars.
   Unknown fields stay hidden and invented balances never appear.
   Manual entry keeps its action-only controls. Parallel OAuth is managed in
   Keys and pools, which the Quotas page links to.
@@ -9,34 +10,34 @@ Feature: Provider quota display stays honest
     Given I navigate to the web application
 
   @stub @quota @brave
-  Scenario: Brave finite credits render one bar with exact funds
+  Scenario: Brave finite credits render exact funds with no bar
     Given the stubbed provider limits show "Brave finite credits"
     And the stubbed credit totals show "Brave no use"
     And the Brave key "Brave work" reports "1234.5" USD remaining
     When I navigate directly to "/system/quotas"
     Then I should see the "Quotas" heading
-    And the Brave credit bar should show "90" percent
-    And the Brave card should show "$4.50 / $5.00 USD"
-    And the Brave USD value should carry "$4.50 left" hover text
-    And the Brave card subtitle should contain "Reported by provider"
+    And the Brave balance should show "$4.50 / $5.00"
+    And the Brave row should show no bar or percent
+    And the Brave balance hover text should contain "Reported by provider"
     And the Brave key balance shows "Brave work" and "$1,234.50 left"
     And the usage view should not show "USD left"
     And the usage view should not show "∞"
     And the usage view should not show "n/a"
 
   @stub @quota @parallel
-  Scenario: Parallel without a card keeps an action slot and no invented balance
+  Scenario: Parallel without limits keeps no row and no invented balance
     Given the stubbed provider limits show "Brave finite credits"
     And the stubbed credit totals show "Brave no use"
     When I navigate directly to "/system/quotas"
     Then I should see the "Quotas" heading
-    And the usage view should show "Allowance left"
+    And the usage view should show "Key balances"
+    And the usage view should not show "Allowance left"
     And the usage view should not show "Parallel"
     And the usage view should not show "∞"
     And the usage view should not show "Tier split unavailable"
 
   @stub @quota @manual
-  Scenario: Brave manual entry opens a USD balance dialog from the card
+  Scenario: Brave manual entry opens a USD balance dialog from the row
     Given the stubbed provider limits show "Brave finite credits"
     And the stubbed credit totals show "Brave no use"
     When I navigate directly to "/system/quotas"
@@ -59,12 +60,12 @@ Feature: Provider quota display stays honest
     And the usage view should not show "∞"
 
   @stub @quota @keenable
-  Scenario: Unknown credits render no invented bar or funds
+  Scenario: Unknown credits render no invented figure or funds
     Given the stubbed provider limits show "Brave unknown credits"
     And the stubbed credit totals show "Brave no use"
     When I navigate directly to "/system/quotas"
     Then I should see the "Quotas" heading
-    And the Brave card should show no credit bar
+    And the Brave row should show no bar or percent
     And the usage view should not show "Unknown"
     And the usage view should not show "n/a"
     And the usage view should not show "∞"
@@ -75,8 +76,8 @@ Feature: Provider quota display stays honest
     And the stubbed credit totals show "Tavily search and extract use"
     When I navigate directly to "/system/quotas"
     Then I should see the "Quotas" heading
-    And the Tavily credit bar should show "100" percent
-    And the Tavily card should show "1,000 / 1,000 Tavily credits"
+    And the Tavily balance should show "1,000 / 1,000 credits"
+    And the Tavily row should show no bar or percent
     And the usage view should show "Usage totals"
     And the usage view should show "URLs fetched"
     And the usage view should show "$0.0096"

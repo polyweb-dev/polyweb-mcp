@@ -39,20 +39,21 @@ vi.mock("./ProviderActionSlots", () => ({
 }))
 
 /**
- * UI7 page: cards, Usd totals, action slot, one price footer; no legacy
- * native grid, no cache widget, no per-card price version. Covers
- * UI7-05 and UI7-06.
+ * UI7 page: Key balances table, Usd totals, action slot; no allowance
+ * cards, no legacy native grid, no cache widget, no per-card price version.
+ * Covers UI7-05 and UI7-06.
  */
 
 describe("QuotaPage", () => {
-  it("composes cards, totals, actions, and one footer without legacy views (UI7-05, UI7-06)", () => {
+  it("composes the balances, totals, and actions without cards or legacy views (UI7-05, UI7-06)", () => {
     installFetchStub(() => {
       throw new Error("no backend on page test")
     })
     render(<QuotaPage />)
     expect(screen.getByRole("heading", { name: "Quotas" })).not.toBeNull()
     expect(screen.getByText("Provider balances and allowances across all projects")).not.toBeNull()
-    expect(screen.getByText("Allowance left")).not.toBeNull()
+    expect(screen.queryByText("Allowance left")).toBeNull()
+    expect(screen.queryByRole("progressbar")).toBeNull()
     expect(screen.getByText("Usage totals")).not.toBeNull()
     expect(screen.queryByText("How credit units are priced")).toBeNull()
     expect(screen.queryByText("Provider quota view")).toBe(null)

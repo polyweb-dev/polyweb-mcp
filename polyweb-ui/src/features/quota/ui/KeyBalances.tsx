@@ -61,7 +61,7 @@ function refreshControl(providerName: string, busy: boolean, onRefresh: () => vo
     <Button type="button" variant="outline" size="sm" disabled={busy}
       onClick={onRefresh} aria-label={`Refresh ${providerName} balances`}>
       <RefreshCw aria-hidden="true" className="size-3.5" />
-      {busy ? "Refreshing…" : "Refresh"}
+      <span data-refresh-label>{busy ? "Refreshing…" : "Refresh"}</span>
     </Button>
   )
 }

@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test"
 import type { Page } from "@playwright/test"
 import { Given, When, Then } from "./fixtures"
-import { providerQuotaSurface } from "./providerQuotaUi"
+import { expectSurfaceText, providerQuotaSurface } from "./providerQuotaUi"
 import {
   delayStubbedProviderPatch,
   failStubbedDashboardGet,
@@ -31,14 +31,14 @@ When("I click the {string} button", async ({ page }, buttonLabel: string) => {
 
 // ---------------------------------------------------------------------------
 // Tavily rate-tier dropdown (PLAN 5.2 BDD list, Settings registry) plus the
-// Tavily card tier slot (FIX-AC3 tier control, PLAN 10.4/10.5).
+// Tavily row tier slot (FIX-AC3 tier control, PLAN 10.4/10.5).
 //
 // All backend traffic is stubbed (@stub Before hook installs backendStub).
 // The stored key environment comes from GET /api/v1/providers readback
 // (setTavilyStatusReadback* fixtures); the dashboard fixtures come from the
 // stubbed provider limits; the one partial PATCH persists the choice.
-// Settings assertions use the registry select; card assertions scope every
-// selector to the Tavily article, so the popover portal (document.body) never
+// Settings assertions use the registry select; row assertions scope every
+// selector to the Tavily table rows, so the popover portal (document.body) never
 // leaks into outside-text checks. Assertions use roles and labels only.
 //
 // Intentional FIX replacements: the Settings dev/prod scenarios assert the
@@ -47,9 +47,9 @@ When("I click the {string} button", async ({ page }, buttonLabel: string) => {
 // `Tavily minute headroom should show` step is deleted with them.
 //
 // Shared card-tier steps live in provider-credits.steps.ts and are reused
-// here (one definition per text): `I choose the Tavily card rate tier`,
-// `the Tavily card rate tier should show`, `... should be disabled while
-// pending`, `the Tavily card read-only/keyless rate text should show`, and
+// here (one definition per text): `I choose the Tavily row rate tier`,
+// `the Tavily row rate tier should show`, `... should be disabled while
+// pending`, `the Tavily row read-only/keyless rate text should show`, and
 // `the Tavily details control regains focus`. This file defines only the
 // routing-tier additions.
 // ---------------------------------------------------------------------------
@@ -175,14 +175,14 @@ When("I focus the Tavily rate tier select", async ({ page }) => {
   await expect(select).toBeFocused()
 })
 
-When("I focus the Tavily card rate tier select", async ({ page }) => {
+When("I focus the Tavily row rate tier select", async ({ page }) => {
   const select = tavilyCardTierSelect(page)
   await expect(select).toBeVisible()
   await select.focus()
   await expect(select).toBeFocused()
 })
 
-When("I choose the Tavily card rate tier with the keyboard", async ({ page }) => {
+When("I choose the Tavily row rate tier with the keyboard", async ({ page }) => {
   // Open at the current value, move from dev to prod, and commit the choice.
   const select = tavilyCardTierSelect(page)
   await expect(select).toBeVisible()
@@ -234,7 +234,7 @@ Then("the Tavily rate tier should show Unknown", async ({ page }) => {
   await expect(select).toBeDisabled()
 })
 
-Then("the Tavily card rate tier should lock to Unknown", async ({ page }) => {
+Then("the Tavily row rate tier should lock to Unknown", async ({ page }) => {
   const select = tavilyCardTierSelect(page)
   await expect(select).toBeVisible()
   await expect(select).toContainText("Unknown")
@@ -246,12 +246,15 @@ Then("the Tavily rate tier should be disabled while pending", async ({ page }) =
 })
 
 Then(
-  "the Tavily card tier slot should render inside the card",
+  "the Tavily row tier slot should render inside the row",
   async ({ page }) => {
-    const card = tavilyArticle(page)
     const select = tavilyCardTierSelect(page)
+    const card = tavilyArticle(page).filter({
+      has: page.getByRole("combobox", { name: "Tavily rate tier (key environment)", exact: true }),
+    })
     await expect(select).toBeVisible()
-    await expect(card.getByText("Rate tier", { exact: true })).toBeVisible()
+    await expect(card).toHaveCount(1)
+    await expect(card.getByText("Rate tier", { exact: true })).toBeAttached()
     const cardBox = await card.boundingBox()
     const selectBox = await select.boundingBox()
     expect(cardBox).not.toBeNull()
@@ -266,7 +269,7 @@ Then(
 )
 
 Then(
-  "the Tavily card tier options should be compact without numeric rate text",
+  "the Tavily row tier options should be compact without numeric rate text",
   async ({ page }) => {
     const select = tavilyCardTierSelect(page)
     await expect(select).toBeVisible()
@@ -284,15 +287,14 @@ Then(
   }
 )
 
-Then("the Tavily card should contain no outside rate text", async ({ page }) => {
-  // Scoped to the Tavily article: the popover portal mounts on document.body,
+Then("the Tavily row should contain no outside rate text", async ({ page }) => {
+  // Scoped to the Tavily rows: the popover portal mounts on document.body,
   // so open-popover rate rows never leak into this check. Compact card text
   // carries no numeric rate counts, no minute rows, and no old "N of M" text.
   const card = tavilyArticle(page)
-  await expect(card).not.toContainText("requests per minute")
-  await expect(card).not.toContainText("requests/min")
-  await expect(card).not.toContainText("Minute headroom")
-  await expect(card).not.toContainText("Search and Fetch Rate Limit")
+  for (const text of ["requests per minute", "requests/min", "Minute headroom", "Search and Fetch Rate Limit"]) {
+    await expectSurfaceText(card, text, false)
+  }
   await expect(card.getByText(/\d+ of \d+/)).toHaveCount(0)
 })
 
@@ -329,7 +331,7 @@ Then("no Tavily rate tier PATCH should exist", async ({ page }) => {
 })
 
 Then("the Tavily Credits should still show {string}", async ({ page }, text: string) => {
-  await expect(tavilyArticle(page).getByText(text, { exact: true }).first()).toBeVisible()
+  await expectSurfaceText(tavilyArticle(page), text + " / ")
 })
 
 Then("an inline Tavily rate tier error should show {string}", async ({ page }, text: string) => {
@@ -338,7 +340,7 @@ Then("an inline Tavily rate tier error should show {string}", async ({ page }, t
 })
 
 Then(
-  "an inline Tavily card rate tier error should show {string}",
+  "an inline Tavily row rate tier error should show {string}",
   async ({ page }, text: string) => {
     const card = tavilyArticle(page)
     await expect(card.getByRole("alert")).toContainText(text)
@@ -361,7 +363,7 @@ Then("a Tavily confirmation unavailable note should show", async ({ page }) => {
   await expect(tavilyRateTierSelect(page)).toBeDisabled()
 })
 
-Then("a Tavily card confirmation unavailable note should show", async ({ page }) => {
+Then("a Tavily row confirmation unavailable note should show", async ({ page }) => {
   const card = tavilyArticle(page)
   await expect(card.getByText("Confirmation unavailable", { exact: true })).toBeVisible()
   await expect(tavilyCardTierSelect(page)).toBeDisabled()

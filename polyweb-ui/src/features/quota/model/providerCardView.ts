@@ -34,14 +34,11 @@ export interface ProviderCardView {
   /** The card knows funds, Free, a balance, Credits, or a rate window. */
   reports: boolean
   refreshable: boolean
-  measurable: boolean
   free: boolean
   /** One amount-only headline when no fraction is honest: "$192.33 left", "1,320 credits left". */
   amountText: string | null
   /** A quiet note beside an amount above the plan allowance. */
   amountNote: string | null
-  /** The remaining share for the least-remaining-first order; unknown sorts last. */
-  sortShare: number
 }
 
 function isAbove(remaining: string, allowance: string): boolean {
@@ -64,6 +61,8 @@ interface Headline {
   amountNote: string | null
 }
 
+export const ABOVE_ALLOWANCE_NOTE = "Includes credits above the plan allowance"
+
 /**
  * The honest headline of one funds model. A fraction needs a known allowance
  * at least as large as the remaining amount; otherwise the card shows the
@@ -82,11 +81,11 @@ function headlineOf(auth: ProviderAuthLimits, model: CreditCardModel): Headline 
   return {
     model: { ...model, percentRemaining: null },
     amountText: leftText(auth, remaining),
-    amountNote: "Includes credits above the plan allowance",
+    amountNote: ABOVE_ALLOWANCE_NOTE,
   }
 }
 
-function knowsUsage(view: Omit<ProviderCardView, "reports" | "sortShare" | "measurable">): boolean {
+function knowsUsage(view: Omit<ProviderCardView, "reports">): boolean {
   if (view.hasRateRows || view.fallback !== null || view.amountText !== null) return true
   if (view.model.state === "unmetered" || view.model.remainingUsd !== null) return true
   if (view.nativeDisplay === null) return false
@@ -116,20 +115,5 @@ export function providerCardView(input: ProviderCardViewInput): ProviderCardView
     refreshable: reportsVendorUsage(auth) || input.refreshableOverride === true,
     free: confirmedFree(auth),
   }
-  const reports = knowsUsage(partial)
-  const share = headline.model.percentRemaining ?? nativeShare(partial.nativeDisplay)
-  const rateShares = (partial.hasRateRows ? rateBarRows(auth.rate_progress, fetchAvailable, rule.sharedRateBars) : [])
-    .flatMap(({ bar }) => bar.percentRemaining === null ? [] : [bar.percentRemaining])
-  const measurable = headline.amountText === null && (share !== null || rateShares.length > 0)
-  const sortShare = Math.min(share ?? Number.POSITIVE_INFINITY, ...rateShares)
-  return { ...partial, reports, measurable, sortShare }
-}
-
-function nativeShare(nativeDisplay: TavilyDisplayAdapter | null): number | null {
-  if (nativeDisplay === null) return null
-  const { remaining, allowance } = nativeDisplay.credits
-  if (remaining === null || allowance === null) return null
-  const left = Number(remaining)
-  const total = Number(allowance)
-  return Number.isFinite(left) && total > 0 ? Math.min(100, (left / total) * 100) : null
+  return { ...partial, reports: knowsUsage(partial) }
 }

@@ -370,7 +370,9 @@ describe("RF4: visible unavailable/confidence semantics in Settings modal + Usag
     const braveRow = within(table).getByRole("row", { name: /Brave Search/ })
     expect(within(braveRow).getByText("$0.005")).toBeInTheDocument()
     expect(screen.queryByText("How credit units are priced")).toBeNull()
-    expect(screen.getByText("Allowance left")).toBeInTheDocument()
+    expect(screen.queryByText("Allowance left")).toBeNull()
+    expect(screen.getByRole("heading", { name: "Key balances" })).toBeInTheDocument()
+    expect(screen.queryByRole("progressbar")).toBeNull()
 
     const body = document.body.textContent ?? ""
     expect(body).not.toContain("v2026-09")

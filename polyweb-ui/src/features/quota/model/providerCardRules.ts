@@ -49,8 +49,3 @@ export function providerCardRule(providerId: string): ProviderCardRule {
   return { ...DEFAULT_RULE, ...RULES[providerId] }
 }
 
-/** Distinguish a missing provider balance from locally recorded usage. */
-export function emptyUsageText(needsCredential: boolean, keyless = false): string {
-  if (keyless) return "Keyless · provider balance not reported"
-  return needsCredential ? "Add a system key to see usage" : "Provider balance not reported"
-}

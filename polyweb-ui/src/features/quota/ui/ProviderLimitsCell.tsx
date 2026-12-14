@@ -1,12 +1,12 @@
 import type { ReactNode } from "react"
 import type { ProviderAuthLimits, RateBarView, UsdConfidence } from "@/domains/dashboard"
 import { formatDateTime } from "@/shared/lib/formatTime"
-import { RemainingBar } from "@/shared/ui/RemainingBar"
 import { groupDigits } from "../model/numberText"
 import type { ProviderCardView } from "../model/providerCardView"
 import { compactRateCeilings } from "../model/providerRateFacts"
 import { rateBarRows } from "../model/rateBarRows"
 import { operationAvailable } from "../model/usdCardModel"
+import { PercentLeft } from "./PercentLeft"
 import { callsText, formatQuotaCount } from "../model/usdDisplay"
 
 export interface ProviderLimitsCellProps {
@@ -23,17 +23,15 @@ function barCount(bar: RateBarView, whole: boolean): string | null {
   return rem && lim && Number(bar.limit) > 0 ? `${groupDigits(rem)}/${groupDigits(lim)} ${UNIT[bar.unit][0]}${WIN[bar.window][1]} left` : null
 }
 
-function barRow(bar: RateBarView, providerName: string, opt: { title: string | null; whole: boolean; splitWin: boolean }): ReactNode {
+function barRow(bar: RateBarView, providerName: string, opt: { title: string | null; whole: boolean }): ReactNode {
   const count = barCount(bar, opt.whole)
-  const base = bar.operation === "search" ? "Search" : "Fetch"
-  const label = opt.title ?? (opt.splitWin ? `${base} · ${WIN[bar.window][2]}` : base)
-  const aria = opt.title === null ? `${providerName} ${bar.operation} ${WIN[bar.window][0]} ${UNIT[bar.unit][1]} remaining` : `${providerName} search and fetch limits remaining`
-  const notes = [CONF[bar.confidence], bar.resetAt === null ? null : `Resets ${formatDateTime(bar.resetAt)}`].filter(Boolean) as string[]
+  const label = `${opt.title ?? (bar.operation === "search" ? "Search" : "Fetch")} · ${WIN[bar.window][2]}`
+  const name = opt.title === null ? `${providerName} ${bar.operation} ${WIN[bar.window][0]} ${UNIT[bar.unit][1]} remaining` : `${providerName} search and fetch limits remaining`
+  const facts = [count ?? "Limit not reported", CONF[bar.confidence], bar.resetAt === null ? null : `Resets ${formatDateTime(bar.resetAt)}`].filter(Boolean).join(" · ")
   return (
-    <div key={`${bar.bucketId}-${bar.window}-${bar.operation}`} className="space-y-1" title={notes.length ? notes.join(" · ") : undefined}>
-      <div className="tnum flex flex-wrap items-baseline justify-between gap-x-2 text-[11px] xl:text-[12px] leading-tight"><span className="font-medium whitespace-nowrap text-[var(--text-strong)]">{label}</span>{count && <span aria-hidden="true" className="whitespace-nowrap text-[var(--text)]">{count}</span>}</div>
-      <RemainingBar percentRemaining={bar.percentRemaining} label={aria} {...(count ? { valueText: count } : {})} />
-      {notes.length > 0 && <div className="flex flex-wrap gap-x-2 text-[11px] leading-tight text-[var(--muted)]">{notes.map((p) => <span key={p}>{p}</span>)}</div>}
+    <div key={`${bar.bucketId}-${bar.window}-${bar.operation}`} role="group" aria-label={`${name}: ${facts}`} title={facts} className="col-span-2 grid grid-cols-subgrid items-baseline">
+      <span className="whitespace-nowrap text-[var(--text)]">{label}</span>
+      <span className="text-right">{bar.percentRemaining === null ? <span className="text-[var(--muted)]">—</span> : <PercentLeft percent={bar.percentRemaining} />}</span>
     </div>
   )
 }
@@ -42,8 +40,8 @@ export function ProviderLimitsCell({ providerId, providerName, view, auth: authO
   const auth = authOverride ?? view.auth
   const fetchAvailable = auth === view.auth ? view.fetchAvailable : operationAvailable(auth, "fetch")
   const barRows = view.rule.noRateBars ? [] : rateBarRows(auth.rate_progress, fetchAvailable, view.rule.sharedRateBars)
-  if (barRows.length > 0) return <div className="min-w-[126px] xl:min-w-[168px] space-y-1.5">{barRows.map(({ bar }) => barRow(bar, providerName, { title: view.rule.sharedRateTitle, whole: view.rule.sharedRateBars, splitWin: barRows.some((o) => o.bar.operation === bar.operation && o.bar.window !== bar.window) }))}{rateTierSlot}</div>
+  if (barRows.length > 0) return <div data-rate-rows className="tnum inline-grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5 text-[11px] leading-tight xl:text-[12px] max-md:ml-auto">{barRows.map(({ bar }) => barRow(bar, providerName, { title: view.rule.sharedRateTitle, whole: view.rule.sharedRateBars }))}</div>
   const ceilings = compactRateCeilings(auth, providerId, view.rule.wholeRequests, confirmedCeiling ?? undefined)
-  if (ceilings.length === 0 && !rateTierSlot) return <span className="text-[var(--muted)]">—</span>
-  return <div className="space-y-1.5">{ceilings.length > 0 && <div className="tnum flex flex-col max-md:items-end gap-0.5 text-[11px] xl:text-[12px] leading-tight text-[var(--text)]">{ceilings.map((c) => <span key={c} className="whitespace-nowrap">{c}</span>)}</div>}{rateTierSlot}</div>
+  if (ceilings.length === 0 && !rateTierSlot) return <span className="text-[var(--muted)]">Not published</span>
+  return <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 max-md:justify-end xl:flex-nowrap xl:gap-x-3">{ceilings.length > 0 && <div className="tnum flex flex-col max-md:items-end gap-0.5 text-[11px] xl:text-[12px] leading-tight text-[var(--text)]">{ceilings.map((c) => <span key={c} className="whitespace-nowrap">{c}</span>)}</div>}{rateTierSlot}</div>
 }

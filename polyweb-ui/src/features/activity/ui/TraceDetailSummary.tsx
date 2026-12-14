@@ -112,7 +112,7 @@ function billingCell(trace: TraceDetail, hasRouting: boolean): MetaCell | null {
 }
 
 function billingAndRoutingStrip(trace: TraceDetail): ReactNode {
-  const routing = trace.routing === null ? null : formatTraceRouting(trace.routing, trace.provider)
+  const routing = trace.routing === null ? null : formatTraceRouting(trace.routing)
   const charge = billingCell(trace, routing !== null)
   if (charge === null && routing === null) return null
   const routingText = routing?.providersText ? `${routing.modeLabel} · ${routing.providersText}` : routing?.modeLabel

@@ -5,14 +5,14 @@ import { setStubbedUsdTotals, setStubbedProviderLimits } from "./backendStub"
 import { userAccountBody } from "./accountStub"
 
 /**
- * Keenable card shared bar (@keenable-cr1).
+ * Keenable balances and rate windows (@keenable-cr1).
  *
  * All backend traffic is stubbed. The local keenableCreditLimits fixture
  * mirrors the canonical card fixtures: null keyless budget and pool, keyed
  * monthly allowance of 100000 native units at the current price, decimal
  * request text with authoritative rate confidence on the keyless rail, and
  * supported search and fetch records with null keyless cost metadata.
- * Assertions use roles, labels, rectangles, and computed colors only.
+ * Assertions use roles, labels, rectangles, and status tones only.
  */
 
 function multiplyByFour(amount: string): string {
@@ -257,12 +257,6 @@ function keenableCreditLimits(
   ]
 }
 
-const BAR_COLOR_RGB: Record<string, string> = {
-  green: "rgb(34, 197, 94)",
-  yellow: "rgb(234, 179, 8)",
-  orange: "oklch(0.705 0.213 47.604)",
-  red: "rgb(239, 68, 68)",
-}
 
 Given(
   "the Keenable card fixture uses {string} access with {string} capacity",
@@ -315,56 +309,40 @@ When("I cancel the Keenable details", async ({ page }) => {
   await page.keyboard.press("Escape")
 })
 
+Then("the Keenable balance shows {string} with no bar", async ({ page }, text: string) => {
+  const surface = providerQuotaSurface(page, "Keenable")
+  await expect(surface.locator('td[data-label="Balance"]').first()).toContainText(text)
+  await expect(surface.getByRole("progressbar")).toHaveCount(0)
+  await expect(page.getByText("Allowance left", { exact: true })).toHaveCount(0)
+})
+
 Then(
-  "the Keenable {string} bar shows {string} percent with {string} color",
-  async ({ page }, kind: string, percent: string, color: string) => {
-    const surface = providerQuotaSurface(page, "Keenable")
-    let bar
-    if (kind === "funds") {
-      bar = surface.getByRole("progressbar", {
-        name: "Keenable balance remaining",
-      })
-    } else if (kind === "search") {
-      bar = surface.getByRole("progressbar", {
-        name: "Keenable search hourly requests remaining",
-      })
-    } else if (kind === "fetch") {
-      bar = surface.getByRole("progressbar", {
-        name: "Keenable fetch hourly requests remaining",
-      })
-    } else if (kind === "rate") {
-      bar = surface
-        .getByRole("progressbar", { name: /Keenable (search|fetch) hourly requests remaining/i })
-        .first()
-    } else {
-      throw new Error(`Unknown Keenable bar kind: ${kind}`)
-    }
-    await expect(bar).toBeVisible()
-    await expect(bar).toHaveAttribute("aria-valuenow", percent)
-    const expected = BAR_COLOR_RGB[color]
-    if (expected === undefined) throw new Error(`Unknown bar color: ${color}`)
-    const inner = bar.locator("div").first()
-    const background = await inner.evaluate(
-      (element) => getComputedStyle(element).backgroundColor,
-    )
-    expect(background).toBe(expected)
+  "the Keenable {string} window shows {string} percent in the {string} tone",
+  async ({ page }, kind: string, percent: string, tone: string) => {
+    // Rate windows read as a label and a toned percent; the exact count sits in the accessible name.
+    const window = providerQuotaSurface(page, "Keenable").getByRole("group", {
+      name: new RegExp(`^Keenable ${kind} hourly requests remaining: `),
+    })
+    await expect(window).toBeVisible()
+    const figure = window.getByText(percent + "%", { exact: true })
+    await expect(figure).toBeVisible()
+    await expect(figure).toHaveClass(new RegExp(`text-\\[var\\(--status-${tone}\\)\\]`))
+    await expect(providerQuotaSurface(page, "Keenable").getByRole("progressbar")).toHaveCount(0)
   },
 )
 
-Then("the Keenable rate bar occupies a line below its text", async ({ page }) => {
-  const card = providerQuotaSurface(page, "Keenable")
-  const text = card.getByText("Search", { exact: true })
-  const bar = card.getByRole("progressbar", {
-    name: "Keenable search hourly requests remaining",
-  })
-  await expect(text).toBeVisible()
-  await expect(bar).toBeVisible()
-  const textBox = await text.boundingBox()
-  const barBox = await bar.boundingBox()
-  expect(textBox).not.toBeNull()
-  expect(barBox).not.toBeNull()
-  if (textBox === null || barBox === null) throw new Error("Missing rectangles")
-  expect(barBox.y).toBeGreaterThanOrEqual(textBox.y + textBox.height - 2)
+Then("the Keenable rate windows each keep their label and percent on one line", async ({ page }) => {
+  const surface = providerQuotaSurface(page, "Keenable")
+  for (const kind of ["search", "fetch"]) {
+    const window = surface.getByRole("group", { name: new RegExp(`^Keenable ${kind} hourly requests remaining: 1,000/1,000 req/hr left`) })
+    const label = window.getByText(/ · hour$/)
+    const figure = window.getByText("100%", { exact: true })
+    const labelBox = await label.boundingBox()
+    const figureBox = await figure.boundingBox()
+    if (labelBox === null || figureBox === null) throw new Error("Missing rectangles")
+    expect(Math.abs(labelBox.y - figureBox.y)).toBeLessThanOrEqual(2)
+    expect(figureBox.x).toBeGreaterThan(labelBox.x + labelBox.width - 1)
+  }
 })
 
 Then("the Keenable request counts contain no decimal part", async ({ page }) => {
@@ -389,7 +367,7 @@ Then("the Keenable details should show {string}", async ({ page }, text: string)
   await expect(page.getByText(text, { exact: false }).first()).toBeVisible()
 })
 
-Then("the Keenable card should show the {string} action", async ({ page }, label: string) => {
+Then("the Keenable row should show the {string} action", async ({ page }, label: string) => {
   const card = providerQuotaSurface(page, "Keenable")
   const direct = card.getByRole("button", { name: new RegExp(label, "i") })
   if ((await direct.count()) > 0) {
@@ -402,11 +380,8 @@ Then("the Keenable card should show the {string} action", async ({ page }, label
   await page.keyboard.press("Escape")
 })
 
-Then("the Keenable card should show no funds bar", async ({ page }) => {
-  const card = providerQuotaSurface(page, "Keenable")
-  await expect(
-    card.getByRole("progressbar", { name: "Keenable balance remaining" }),
-  ).toHaveCount(0)
+Then("the Keenable row should show no funds bar", async ({ page }) => {
+  await expect(providerQuotaSurface(page, "Keenable").getByRole("progressbar")).toHaveCount(0)
 })
 
 Then("the Keenable details control regains focus", async ({ page }) => {
@@ -415,15 +390,19 @@ Then("the Keenable details control regains focus", async ({ page }) => {
   ).toBeFocused()
 })
 
-Then("the Keenable card should offer no Refresh action", async ({ page }) => {
+Then("the Keenable row should offer no Refresh action", async ({ page }) => {
   const surface = providerQuotaSurface(page, "Keenable")
-  await expect(surface).toBeVisible()
+  await expect(surface.first()).toBeVisible()
   await expect(surface.getByRole("button", { name: /Refresh/i })).toHaveCount(0)
 })
 
-Then("the Keenable card should offer no Set budget action", async ({ page }) => {
+Then("the Keenable row should offer no Set budget action", async ({ page }) => {
   const surface = providerQuotaSurface(page, "Keenable")
-  await expect(surface).toBeVisible()
+  await expect(surface.first()).toBeVisible()
   await expect(surface.getByRole("button", { name: /Set budget/i })).toHaveCount(0)
-  await expect(surface.getByRole("button", { name: /^Actions for /i })).toHaveCount(0)
+  // The row menu keeps balance history for a free provider, never a budget.
+  await surface.getByRole("button", { name: /^Actions for /i }).click()
+  await expect(page.getByRole("button", { name: "View balance history", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Set budget", exact: true })).toHaveCount(0)
+  await page.keyboard.press("Escape")
 })

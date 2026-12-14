@@ -129,7 +129,7 @@ export function ProviderInfoPopover({
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="text-[var(--muted)]"
+            className="text-[var(--muted)] md:max-xl:size-6"
             data-testid={"credit-info-" + providerId}
             aria-label={"Credit details for " + providerName}
           />
