@@ -340,6 +340,34 @@ describe("KeysPoolsPage", () => {
     expect(within(dialog).getByText("Calls with no known cost do not count. Resets each period")).toBeInTheDocument()
   })
 
+  it("keeps Customize limits open when turning off an existing Budget switch", async () => {
+    api.listVaultKeys.mockResolvedValue([key])
+    api.listKeyPools.mockResolvedValue([{ ...pool, budget: { limit: 10, period: "week" }, budget_used_usd: 2.5 }])
+    renderPage(<KeysPoolsPage />)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: "Projects using Main" }))
+    await user.click(screen.getByRole("button", { name: "Actions for Research" }))
+    await user.click(await screen.findByRole("button", { name: "Edit limits" }))
+    const dialog = screen.getByRole("dialog", { name: "Edit Tavily limits" })
+
+    const budgetSwitch = within(dialog).getByRole("switch", { name: "Budget" })
+    expect(budgetSwitch).toBeChecked()
+    await user.click(budgetSwitch)
+    // Turning Budget off must not collapse Customize limits out from under the user.
+    expect(within(dialog).getByRole("switch", { name: "Budget" })).toBeInTheDocument()
+  })
+
+  it("explicitly labels Used by and Rate limit columnheaders so Chromium ignores child HelpTip buttons", async () => {
+    api.listVaultKeys.mockResolvedValue([key])
+    api.listKeyPools.mockResolvedValue([pool])
+    renderPage(<KeysPoolsPage />)
+    await screen.findByText("Main")
+    const usedBy = screen.getByRole("columnheader", { name: /Used by/ })
+    const rateLimit = screen.getByRole("columnheader", { name: /Rate limit/ })
+    expect(usedBy.hasAttribute("aria-label") || usedBy.hasAttribute("aria-labelledby")).toBe(true)
+    expect(rateLimit.hasAttribute("aria-label") || rateLimit.hasAttribute("aria-labelledby")).toBe(true)
+  })
+
   it("explains an operation the provider does not support", async () => {
     api.listVaultKeys.mockResolvedValue([{ ...key, provider_type: "brave" }])
     api.listVaultProjects.mockResolvedValue([{ id: "p1", name: "Research", available_providers: ["brave"] }])
