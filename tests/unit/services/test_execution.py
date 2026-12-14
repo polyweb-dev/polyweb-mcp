@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -20,8 +21,10 @@ from polyweb.models.contracts import (
 )
 from polyweb.models.observability import ActorType, ExecutionAttribution
 from polyweb.models.provider_limits import AuthMode
+from polyweb.services.credentials import ResolvedCredential
 from polyweb.services.execution import (
     CredentialAdapterCache,
+    ExecutionService,
     _escapes_fanout,
     _fanout_outcomes,
     _fanout_waterfall,
@@ -246,3 +249,227 @@ async def test_keyless_keenable_402_stays_per_leg_in_fanout_while_keyed_402_esca
     finally:
         await keyless_client.aclose()
         await keyed_client.aclose()
+
+
+class _Clock:
+    """Deterministic monotonic clock for backoff tests."""
+
+    def __init__(self, start: float = 0.0) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+async def test_repeated_preparation_failures_back_off_with_one_warning_per_attempt(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POLYWEBMCP-26: repeated failures space retries with bounded backoff and 1 warning/attempt."""
+
+    clock = _Clock()
+    adapters: list[_Adapter] = []
+    calls = 0
+    should_fail = True
+
+    def fake_factory(_provider: str) -> Any:
+        def build(_client: Any, api_key: Any = None) -> _Adapter:
+            del api_key
+            adapter = _Adapter()
+            adapters.append(adapter)
+            return adapter
+
+        return build
+
+    async def fake_pool(_credential_id: Any) -> Any:
+        return None
+
+    async def prepare(*_args: Any, **_kwargs: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if should_fail:
+            raise RuntimeError("database read failed")
+
+    monkeypatch.setattr("polyweb.services.execution.adapter_factory", fake_factory)
+    monkeypatch.setattr("polyweb.services.execution.prepare_adapter_quota", prepare)
+
+    service = object.__new__(ExecutionService)
+    service._closed = False
+    service._client = object()
+    service._limits = None
+    service._repository = object()
+    service._adapter_cache = CredentialAdapterCache(
+        prepare_backoff_base=1.0,
+        prepare_backoff_max=4.0,
+        clock=clock,
+    )
+    monkeypatch.setattr(service, "_observation_upstream_pool", fake_pool)
+
+    credential = ResolvedCredential(
+        credential_id=uuid4(),
+        provider_type="exa",
+        generation=1,
+        permitted_operations=frozenset(),
+        secret=SecretStr("exa-test-key"),
+    )
+
+    async def lease_once() -> Any:
+        lease = await service._lease_adapter(credential)
+        adapter = lease.adapter
+        lease.release()
+        return adapter
+
+    def warning_count() -> int:
+        return sum(
+            1
+            for record in caplog.records
+            if record.name == "polyweb.services.execution"
+            and "adapter quota state could not be restored" in record.getMessage()
+        )
+
+    caplog.set_level(logging.WARNING, logger="polyweb.services.execution")
+
+    # 1st failure retries immediately on the next lease; 2nd starts 1s backoff.
+    first = await lease_once()
+    second = await lease_once()
+    assert first is not second
+    assert (calls, len(adapters), warning_count()) == (2, 2, 2)
+
+    # Requests inside the 1s backoff window proceed using the cached unprepared adapter.
+    for delta in (0.0, 0.5, 0.49):
+        clock.advance(delta)
+        assert await lease_once() is second
+    assert (calls, len(adapters), warning_count()) == (2, 2, 2)
+
+    # Exponential backoff steps: 1s -> 2s -> 4s -> 4s (capped at prepare_backoff_max).
+    current = second
+    for expected_calls, expected_delay in ((3, 2.0), (4, 4.0), (5, 4.0)):
+        clock.advance(0.02)
+        rebuilt = await lease_once()
+        assert rebuilt is not current
+        current = rebuilt
+        assert (calls, len(adapters), warning_count()) == (
+            expected_calls,
+            expected_calls,
+            expected_calls,
+        )
+        clock.advance(expected_delay - 0.01)
+        assert await lease_once() is current
+        assert (calls, warning_count()) == (expected_calls, expected_calls)
+
+    # Recovery succeeds once the capped backoff expires and resets backoff state.
+    should_fail = False
+    clock.advance(0.02)
+    healthy = await lease_once()
+    assert healthy is not current
+    assert (calls, len(adapters), warning_count()) == (6, 6, 5)
+
+    clock.advance(100.0)
+    assert await lease_once() is healthy
+    assert (calls, warning_count()) == (6, 5)
+
+    # After retiring and failing twice again, backoff restarts at 1s (not 4s).
+    should_fail = True
+    service.retire_credential_adapters({credential.credential_id})
+    await lease_once()
+    backed_off = await lease_once()
+    assert (calls, warning_count()) == (8, 7)
+    clock.advance(0.99)
+    assert await lease_once() is backed_off
+    clock.advance(0.02)
+    retried = await lease_once()
+    assert retried is not backed_off
+    assert (calls, warning_count()) == (9, 8)
+    await service._adapter_cache.aclose()
+
+
+async def test_preparation_backoff_coalesces_concurrent_retries_and_resets_on_invalidation() -> (
+    None
+):
+    """Concurrent waiters share one retry, credentials stay isolated, and retire/LRU bound state."""
+
+    clock = _Clock()
+    cache = CredentialAdapterCache(
+        max_entries=2,
+        prepare_backoff_base=1.0,
+        prepare_backoff_max=8.0,
+        clock=clock,
+    )
+    cred_a = uuid4()
+    key_a = ("exa", cred_a, 1, 0, "cfg-a")
+    key_b = ("exa", uuid4(), 1, 0, "cfg-b")
+
+    gate = asyncio.Event()
+    gate.set()
+    calls_a = 0
+    calls_b = 0
+
+    async def fail_a(_adapter: Any) -> None:
+        nonlocal calls_a
+        calls_a += 1
+        await gate.wait()
+        raise RuntimeError("broken repo")
+
+    async def ok_b(_adapter: Any) -> None:
+        nonlocal calls_b
+        calls_b += 1
+
+    # Two failures put key_a into 1s backoff; key_b is unaffected.
+    for _ in range(2):
+        lease = await cache.lease(key_a, _Adapter, fail_a)
+        lease.release()
+    lease_b = await cache.lease(key_b, _Adapter, ok_b)
+    lease_b.release()
+    assert (calls_a, calls_b) == (2, 1)
+
+    # At backoff expiry, 4 concurrent waiters coalesce onto one retry and count as one failure.
+    clock.advance(1.0)
+    gate.clear()
+    waiters = [asyncio.create_task(cache.lease(key_a, _Adapter, fail_a)) for _ in range(4)]
+    await _settle()
+    gate.set()
+    leases = await asyncio.gather(*waiters)
+    for lease in leases:
+        lease.release()
+    assert calls_a == 3
+    assert len({lease.adapter for lease in leases}) == 1
+
+    # Single failure increment means next backoff is 2s (not 8s).
+    clock.advance(1.99)
+    still_cached = await cache.lease(key_a, _Adapter, fail_a)
+    still_cached.release()
+    assert calls_a == 3
+    clock.advance(0.02)
+    retried = await cache.lease(key_a, _Adapter, fail_a)
+    retried.release()
+    assert calls_a == 4
+
+    # Explicit credential retirement clears the backoff window immediately.
+    cache.retire_credentials({cred_a})
+    rebuilt = await cache.lease(key_a, _Adapter, fail_a)
+    rebuilt.release()
+    assert calls_a == 5
+
+    # Rotating generation/token/config clears older failure entries and keeps state bounded.
+    newer_gen = ("exa", cred_a, 2, 0, "cfg-a")
+    cache.retire_other_generations(cred_a, 2, keep=newer_gen)
+    assert key_a not in cache._prepare_failures
+    lease = await cache.lease(newer_gen, _Adapter, fail_a)
+    lease.release()
+    newer_cfg = ("exa", cred_a, 2, 0, "cfg-b")
+    cache.retire_other_configs("exa", cred_a, 2, keep=newer_cfg)
+    assert newer_gen not in cache._prepare_failures
+    lease = await cache.lease(newer_cfg, _Adapter, fail_a)
+    lease.release()
+    newer_tok = ("exa", cred_a, 2, 1, "cfg-b")
+    cache.retire_other_tokens(cred_a, 1, keep=newer_tok)
+    assert newer_cfg not in cache._prepare_failures
+    for _ in range(5):
+        ephemeral = _key()
+        lease = await cache.lease(ephemeral, _Adapter, fail_a)
+        lease.release()
+    assert len(cache._prepare_failures) <= 2
+    await cache.aclose()
