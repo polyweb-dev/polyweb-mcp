@@ -74,31 +74,73 @@ function keyOAuthActions(key: KeyBalance | null, actions: ReactNode, status: Rea
 }
 
 function keyLabel(key: KeyBalance | null, status: ReactNode): ReactNode {
-  return <span className="inline-flex items-center gap-2">
+  return <span className="inline-flex flex-wrap items-center gap-2">
     {key?.label ?? status ?? "No keys"}
     {key?.authMode === "oauth" && key.oauthConnected === false && <OAuthStatusTag status="disconnected" />}
   </span>
 }
 
-function keyTableRows(input: TableRowsInput): ReactNode {
-  const rows: (KeyBalance | null)[] = input.keys.length ? input.keys : [null]
-  return rows.map((key, index) => (
-    <tr key={key?.keyId ?? "empty"}>
-      {index === 0 && <td rowSpan={rows.length} className="fs-cell-strong align-middle">{input.identity}</td>}
-      <td className="align-middle">{keyLabel(key, input.keyStatus)}</td>
-      <td className="align-middle">
-        {keyBalanceText(key, input.keys.length === 0 ? input.fallback : null)}
-      </td>
-      <td className="align-middle text-[var(--muted)]">{keyRefreshTime(key, input.now)}</td>
-      <td className="fs-cell-actions min-w-80 align-middle">
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-          <div className="flex items-center justify-end gap-2">
-            {index === 0 && <>{input.refresh}{input.actions}{input.keys.length > 0 && input.keyStatus}</>}
-            {keyOAuthActions(key, input.oauthActions, input.keyStatus)}
-          </div>
-          <div className="w-8">{index === 0 && input.menu}</div>
+function rowActionsCell(input: {
+  isFirst: boolean
+  hasKeys: boolean
+  refresh: ReactNode
+  actions: ReactNode
+  keyStatus: ReactNode
+  oauthAction: ReactNode
+  menu: ReactNode
+}): ReactNode {
+  if (!input.isFirst) {
+    return (
+      <td className="fs-cell-actions align-middle">
+        <div className="inline-flex items-center justify-end gap-2">
+          {input.oauthAction}
+          <div className="w-8 shrink-0" />
         </div>
       </td>
+    )
+  }
+  const rowStatus = input.hasKeys ? input.keyStatus : null
+  return (
+    <td className="fs-cell-actions align-middle">
+      <div className="inline-flex items-center justify-end gap-2">
+        {input.refresh !== null ? (
+          <>
+            <span className="inline-block w-16 shrink-0 truncate text-right text-[12px] text-[var(--muted)]">
+              {rowStatus}
+            </span>
+            {input.refresh}
+          </>
+        ) : (
+          rowStatus
+        )}
+        {input.actions}
+        {input.oauthAction}
+        <div className="w-8 shrink-0">{input.menu}</div>
+      </div>
+    </td>
+  )
+}
+
+function keyTableRows(input: TableRowsInput): ReactNode {
+  const rows: (KeyBalance | null)[] = input.keys.length ? input.keys : [null]
+  const hasKeys = input.keys.length > 0
+  return rows.map((key, index) => (
+    <tr key={key?.keyId ?? "empty"}>
+      {index === 0 && <td rowSpan={rows.length} className="fs-cell-strong whitespace-nowrap align-middle">{input.identity}</td>}
+      <td className="align-middle">{keyLabel(key, input.keyStatus)}</td>
+      <td className="tnum whitespace-nowrap align-middle">
+        {keyBalanceText(key, hasKeys ? null : input.fallback)}
+      </td>
+      <td className="tnum whitespace-nowrap align-middle text-[var(--muted)]">{keyRefreshTime(key, input.now)}</td>
+      {rowActionsCell({
+        isFirst: index === 0,
+        hasKeys,
+        refresh: input.refresh,
+        actions: input.actions,
+        keyStatus: input.keyStatus,
+        oauthAction: keyOAuthActions(key, input.oauthActions, input.keyStatus),
+        menu: input.menu,
+      })}
     </tr>
   ))
 }
@@ -140,8 +182,8 @@ export function ProviderUsageRow(props: ProviderUsageRowProps): ReactNode {
         refreshDashboard={refreshDashboard}
         onClose={() => setModal(null)}
       />
-  const identity = <><div className="flex items-center gap-2">
-    <ProviderBadge providerId={providerId} name={providerName} />
+  const identity = <><div className="flex items-center gap-2 whitespace-nowrap">
+    <ProviderBadge providerId={providerId} name={providerName} className="whitespace-nowrap" />
     {free && <Tag tone="neutral">Free</Tag>}
     <ProviderInfoPopover providerId={providerId} providerName={providerName} info={info} auth={view.auth}
       {...(view.nativeDisplay === null ? {} : { nativeDisplay: view.nativeDisplay })} />

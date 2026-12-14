@@ -23,6 +23,19 @@ export interface ProviderCardActionsProps {
   oauthActions?: ReactNode
 }
 
+function syncStatusNote(syncNote: string | null, updatedAt: number | null): ReactNode {
+  if (syncNote === null) return null
+  return (
+    <p
+      role="status"
+      title={updatedAt === null ? undefined : formatDateTime(new Date(updatedAt).toISOString())}
+      className="min-w-0 text-[12px] text-[var(--muted)]"
+    >
+      {syncNote}
+    </p>
+  )
+}
+
 /**
  * The footer controls of one card: one Refresh button with the result of the
  * last refresh beside it, then the composed OAuth control. A provider without
@@ -37,6 +50,7 @@ export function ProviderCardActions({
   updatedAt = null,
   oauthActions,
 }: ProviderCardActionsProps): ReactNode {
+  if (refreshSkipped && syncNote === null && oauthActions == null) return null
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-3">
       {!refreshSkipped && (
@@ -55,11 +69,7 @@ export function ProviderCardActions({
           {syncing ? "Refreshing…" : "Refresh"}
         </Button>
       )}
-      {syncNote !== null && (
-        <p role="status" title={updatedAt === null ? undefined : formatDateTime(new Date(updatedAt).toISOString())} className="min-w-0 text-[12px] text-[var(--muted)]">
-          {syncNote}
-        </p>
-      )}
+      {syncStatusNote(syncNote, updatedAt)}
       {oauthActions}
     </div>
   )

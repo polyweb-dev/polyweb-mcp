@@ -156,7 +156,7 @@ export function ProviderLimitsCards({
       {keyed.length > 0 && (
         <div className="space-y-3">
           <h3 className="fs-section-title">Key balances</h3>
-          <div className="fs-panel overflow-hidden"><table className="fs-table w-full" aria-label="Key balances"><thead><tr><th scope="col">Provider</th><th scope="col">Key</th><th scope="col">Balance</th><th scope="col">Last refresh</th><th scope="col"><span className="sr-only">Provider controls</span></th></tr></thead><tbody>
+          <div className="fs-panel relative min-w-0 overflow-x-auto"><table className="fs-table w-full max-xl:[&>thead>tr>th:first-child]:pr-2.5 max-xl:[&>tbody>tr>td.fs-cell-strong]:pr-2.5 max-xl:[&>thead>tr>th:not(:first-child):not(.fs-cell-actions)]:px-2.5 max-xl:[&>tbody>tr>td:not(.fs-cell-strong):not(.fs-cell-actions)]:px-2.5" aria-label="Key balances"><thead><tr><th scope="col">Provider</th><th scope="col">Key</th><th scope="col">Balance</th><th scope="col">Last refresh</th><th scope="col" className="fs-cell-actions"><span className="sr-only">Provider controls</span></th></tr></thead><tbody>
           {keyed.map((entry) => (
             <ProviderUsageRow
               key={entry.provider.id}
