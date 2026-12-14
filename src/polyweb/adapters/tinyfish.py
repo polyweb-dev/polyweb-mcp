@@ -16,7 +16,11 @@ import httpx
 from pydantic import SecretStr, ValidationError
 
 from polyweb.adapters.base import ProviderAdapter, parse_error_record
-from polyweb.infrastructure.dates import parse_iso_datetime
+from polyweb.infrastructure.dates import (
+    parse_http_date,
+    parse_iso_datetime,
+    parse_published_datetime,
+)
 from polyweb.infrastructure.resilience import (
     RETRYABLE_STATUS_CODES,
     ProviderOperationError,
@@ -49,6 +53,7 @@ _NAME = "tinyfish"
 _SEARCH_URL = "https://api.search.tinyfish.ai"
 _FETCH_URL = "https://api.fetch.tinyfish.ai"
 _API_KEY_HEADER = "X-API-Key"
+_MAX_PROVIDER_ERROR_MESSAGE_CHARS = 500
 
 
 class TinyfishAdapter(ProviderAdapter):
@@ -128,7 +133,10 @@ class TinyfishAdapter(ProviderAdapter):
             payload = response.json()
             if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
                 raise self._error("invalid_response", "malformed search response")
-            results, parse_errors = self._normalize_results(payload["results"])
+            response_time = _response_time(response, self._clock)
+            results, parse_errors = self._normalize_results(
+                payload["results"], reference_time=response_time
+            )
             results = results[: request.limit]
             total_results = payload.get("total_results")
             if not isinstance(total_results, int) or total_results < 0:
@@ -149,14 +157,14 @@ class TinyfishAdapter(ProviderAdapter):
             raise self._error("invalid_response", "malformed search response") from None
 
     def _normalize_results(
-        self, items: list[Any]
+        self, items: list[Any], *, reference_time: datetime
     ) -> tuple[list[SearchResult], list[dict[str, object]]]:
         """Normalize raw search items, recording per-item parse failures."""
         results: list[SearchResult] = []
         parse_errors: list[dict[str, object]] = []
         for index, item in enumerate(items):
             try:
-                results.append(self._normalize_result(item))
+                results.append(self._normalize_result(item, reference_time=reference_time))
             except ValidationError:
                 parse_errors.append(parse_error_record(index))
             except ProviderOperationError as exc:
@@ -190,7 +198,7 @@ class TinyfishAdapter(ProviderAdapter):
             params=self._search_params(request),
         )
 
-    def _normalize_result(self, item: Any) -> SearchResult:
+    def _normalize_result(self, item: Any, *, reference_time: datetime) -> SearchResult:
         if not isinstance(item, dict):
             raise self._error("invalid_response", "malformed search result item")
         url = item.get("url")
@@ -211,7 +219,11 @@ class TinyfishAdapter(ProviderAdapter):
             if item.get(key) is not None:
                 metadata[key] = item[key]
         published_raw = item.get("date") or item.get("published_date") or item.get("published_at")
-        published_at = parse_iso_datetime(published_raw) if published_raw else None
+        published_at = (
+            parse_published_datetime(published_raw, reference=reference_time)
+            if published_raw
+            else None
+        )
         return SearchResult(
             title=item.get("title") or "",
             url=cast(Any, url),
@@ -224,6 +236,15 @@ class TinyfishAdapter(ProviderAdapter):
         if isinstance(errors, list) and errors:
             first_err = errors[0] if isinstance(errors[0], dict) else {}
             err_type = str(first_err.get("error", ""))
+            if err_type == "selector_not_matched":
+                raise self._selector_not_matched_error(first_err)
+            if err_type == "invalid_url":
+                raise self._error(
+                    "bad_request",
+                    "fetch failed: invalid URL",
+                    retryable=False,
+                    status=400,
+                )
             status_raw = first_err.get("status")
             fallback_status = 502 if err_type in ("target_unreachable", "proxy_error") else 404
             parsed_status = (
@@ -280,6 +301,36 @@ class TinyfishAdapter(ProviderAdapter):
                 status=status_code,
             )
         raise self._error("invalid_response", "no extraction results returned")
+
+    def _selector_not_matched_error(self, entry: dict[str, Any]) -> ProviderOperationError:
+        unmatched = self._selector_list(entry.get("unmatched_selectors"))
+        candidates = self._selector_list(entry.get("candidate_selectors"))
+        message = (
+            f"fetch failed: no include selector matched ({', '.join(unmatched)})"
+            if unmatched
+            else "fetch failed: no include selector matched"
+        )
+        details: dict[str, Any] = {}
+        if unmatched:
+            details["unmatched_selectors"] = unmatched
+        if candidates:
+            details["candidate_selectors"] = candidates
+        return self._error(
+            "selector_not_matched",
+            message,
+            retryable=False,
+            status=422,
+            details=details,
+        )
+
+    def _selector_list(self, value: Any) -> list[str]:
+        if not isinstance(value, list):
+            return []
+        return [
+            self._scrub_api_key(item.strip())
+            for item in value
+            if isinstance(item, str) and item.strip()
+        ]
 
     def _parse_fetch_document(self, item: Any, request: FetchRequest) -> FetchedDocument:
         if not isinstance(item, dict):
@@ -469,6 +520,12 @@ class TinyfishAdapter(ProviderAdapter):
             return self._error(
                 "quota_exhausted", "insufficient credits", retryable=False, status=402
             )
+        if status == 403:
+            message = self._provider_error_message(response) or "HTTP 403"
+            return self._error("forbidden", message, retryable=False, status=403)
+        if status in (400, 422):
+            message = self._provider_error_message(response) or f"HTTP {status}"
+            return self._error("bad_request", message, retryable=False, status=status)
         if status == 429:
             if _is_free_allowance_exhausted(response):
                 reset_at = _next_utc_midnight(self._clock())
@@ -491,6 +548,31 @@ class TinyfishAdapter(ProviderAdapter):
             retryable=status in RETRYABLE_STATUS_CODES,
             status=status,
         )
+
+    def _provider_error_message(self, response: httpx.Response) -> str | None:
+        """Extract the sanitized vendor message from a Tinyfish error envelope."""
+        try:
+            payload: Any = response.json()
+        except Exception:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        error = payload.get("error")
+        raw = error.get("message") if isinstance(error, dict) else None
+        if not isinstance(raw, str):
+            return None
+        message = self._scrub_api_key(raw.strip())
+        if not message:
+            return None
+        if len(message) > _MAX_PROVIDER_ERROR_MESSAGE_CHARS:
+            return f"{message[: _MAX_PROVIDER_ERROR_MESSAGE_CHARS - 3]}..."
+        return message
+
+    def _scrub_api_key(self, text: str) -> str:
+        secret = self._api_key.get_secret_value() if self._api_key is not None else ""
+        if secret and secret in text:
+            return text.replace(secret, "[REDACTED]")
+        return text
 
     def _remap_error(self, exc: ProviderOperationError) -> ProviderOperationError:
         if exc.error.status_code == 429 and exc.error.code == "http_error":
@@ -627,3 +709,12 @@ def _next_utc_midnight(now: datetime) -> datetime:
     """Return the next 00:00 UTC boundary strictly after ``now``."""
     utc_now = now.astimezone(UTC)
     return datetime(utc_now.year, utc_now.month, utc_now.day, tzinfo=UTC) + timedelta(days=1)
+
+
+def _response_time(response: httpx.Response, clock: Callable[[], datetime]) -> datetime:
+    """Resolve the response timestamp from HTTP ``Date``, falling back to ``clock``."""
+    header_date = parse_http_date(response.headers.get("date"))
+    if header_date is not None:
+        return header_date
+    now = clock()
+    return now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
