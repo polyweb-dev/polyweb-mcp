@@ -542,6 +542,39 @@ describe("ActivityList actor identity", () => {
     expect(screen.queryByText(/ghost@example\.com/)).not.toBeInTheDocument()
   })
 
+  it("shows You for nameless self, keeps named self unchanged, and shows Unknown user for nameless other", () => {
+    const SELF_ID = "11111111-1111-4111-8111-111111111111"
+    const OTHER_ID = "22222222-2222-4222-8222-222222222222"
+    const summaries = summariesOf([
+      traceSummaryFixture({
+        trace_id: UNNAMED_TRACE_ID,
+        actor_type: "human",
+        actor_id: SELF_ID,
+        email: "self@example.com",
+      }),
+      traceSummaryFixture({
+        trace_id: HUMAN_TRACE_ID,
+        actor_type: "human",
+        actor_id: SELF_ID,
+        username: "admin1",
+        email: "admin1@example.com",
+      }),
+      traceSummaryFixture({
+        trace_id: "9".repeat(32),
+        actor_type: "human",
+        actor_id: OTHER_ID,
+        email: "other@example.com",
+      }),
+    ])
+    const { container } = render(<ActivityList {...listProps({ summaries, accountId: SELF_ID })} />)
+
+    const [namelessSelf, namedSelf, namelessOther] = actorCells()
+    expect(namelessSelf).toHaveTextContent(/^You$/)
+    expect(namedSelf).toHaveTextContent(/^admin1$/)
+    expect(namelessOther).toHaveTextContent(/^Unknown user$/)
+    expect(container.innerHTML).not.toContain("@example.com")
+  })
+
   it("shows two same-name humans by name only, with no email to tell them apart", () => {
     const summaries = summariesOf([
       traceSummaryFixture({

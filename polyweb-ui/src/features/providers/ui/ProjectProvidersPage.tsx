@@ -117,7 +117,7 @@ export function ProjectProvidersPage({ accountId, renderAddCapacity }: {
     <ProviderOwnerLine owner={owner} projectId={projectId} accountId={accountId} isAdmin={isAdmin}
       canConfigure={canConfigure} onClaimed={reload} />
     {operationNotice(operation)}
-    <ProjectProvidersContent projectId={projectId} revision={revision} controller={controller} owner={owner} pools={pools}
+    <ProjectProvidersContent projectId={projectId} accountId={accountId} revision={revision} controller={controller} owner={owner} pools={pools}
       missing={missing} isOwner={isOwner} canConfigure={canConfigure} canEditSystem={hasPermission(systemAccess, SYSTEM_PERMISSIONS.settingsWrite)} reload={reload}
       add={(provider) => setDialog({ type: "add", provider })}
       edit={(pool) => setDialog({ type: "edit", pool })}

@@ -91,6 +91,42 @@ describe("ApiKeysTable", () => {
     expect(container.innerHTML).not.toContain("ghost@example.com")
   })
 
+  it("shows You for nameless self, keeps named self unchanged, and shows Unknown user for nameless other", () => {
+    const keys = [
+      apiKeyFixture({ id: "self-nameless", label: "Self Nameless", created_at: "2026-10-03T00:00:00Z", created_by: CREATOR }),
+      apiKeyFixture({ id: "other-nameless", label: "Other Nameless", created_at: "2026-10-02T00:00:00Z", created_by: OTHER_CREATOR }),
+    ]
+    const { container, rerender } = render(
+      <ApiKeysTable
+        keys={keys}
+        controller={controllerStub({
+          accountId: CREATOR,
+          identitiesByUserId: new Map([
+            [CREATOR, { email: "self@example.com" } as object],
+            [OTHER_CREATOR, { email: "other@example.com" } as object],
+          ]),
+        })}
+        archived={false}
+      />
+    )
+    const rows = screen.getAllByRole("row")
+    expect(within(rows[1]).getByText("You")).toHaveAttribute("title", "You")
+    expect(within(rows[2]).getByText("Unknown user")).toHaveAttribute("title", "Unknown user")
+    expect(container.innerHTML).not.toContain("@example.com")
+
+    rerender(
+      <ApiKeysTable
+        keys={[keys[0]]}
+        controller={controllerStub({
+          accountId: CREATOR,
+          identitiesByUserId: new Map([[CREATOR, { username: "admin1" }]]),
+        })}
+        archived={false}
+      />
+    )
+    expect(screen.getByText("admin1")).toHaveAttribute("title", "admin1")
+  })
+
   it("renders every column, newest first, with the creator display name", () => {
     const keys = [
       apiKeyFixture({ id: "a", label: "Older", created_at: "2026-09-01T00:00:00Z", expires_at: null }),

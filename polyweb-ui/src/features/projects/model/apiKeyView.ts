@@ -51,16 +51,19 @@ export function scopesLabel(scopes: readonly string[]): string {
 
 /**
  * Created by column text: the member display name (full name, then username,
- * else `Unknown user`) when the member list is readable and holds the
- * creator, else a short id. Never an email.
+ * else `You` when the creator is the signed-in account or `Unknown user`
+ * otherwise) when the member list is readable and holds the creator, else a
+ * short id. Never an email.
  */
 export function creatorLabel(
   createdBy: string,
-  identitiesByUserId: ReadonlyMap<string, IdentityProfile> | null
+  identitiesByUserId: ReadonlyMap<string, IdentityProfile> | null,
+  accountId?: string
 ): string {
   const identity = identitiesByUserId?.get(createdBy)
   if (identity === undefined || identity === null) return createdBy.slice(0, 8)
-  return identityLabel(identity)
+  const isSelf = accountId !== undefined && accountId !== "" && createdBy === accountId
+  return identityLabel(identity, isSelf)
 }
 
 /**

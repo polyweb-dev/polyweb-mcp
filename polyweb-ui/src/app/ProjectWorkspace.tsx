@@ -38,7 +38,7 @@ const SECTION_PAGES: Record<ProjectSectionId, (accountId: string) => ReactNode> 
   playground: (accountId) => (
     <ProjectPlaygroundPage accountId={accountId} renderTraceDetails={renderTraceDetails} />
   ),
-  activity: () => <ActivityPage />,
+  activity: (accountId) => <ActivityPage accountId={accountId} />,
   usage: () => <ProjectUsagePage />,
   providers: (accountId) => (
     <ProjectProvidersPage accountId={accountId} renderAddCapacity={renderAddCapacity} />

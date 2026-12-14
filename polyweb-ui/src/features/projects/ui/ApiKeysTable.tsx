@@ -66,9 +66,9 @@ export function ApiKeysTable({ keys, controller, archived }: ApiKeysTableProps) 
                   </span>
                   <span
                     className={`block truncate text-[12px] font-normal text-[var(--muted)] ${KEY_CELL_MAX}`}
-                    title={creatorLabel(key.created_by, controller.identitiesByUserId)}
+                    title={creatorLabel(key.created_by, controller.identitiesByUserId, controller.accountId)}
                   >
-                    {creatorLabel(key.created_by, controller.identitiesByUserId)}
+                    {creatorLabel(key.created_by, controller.identitiesByUserId, controller.accountId)}
                   </span>
                 </span>
                 <span className="font-mono text-[12px] text-[var(--muted)]">{key.prefix}</span>

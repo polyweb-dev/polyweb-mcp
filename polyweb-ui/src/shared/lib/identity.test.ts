@@ -44,6 +44,10 @@ describe("memberIdentity.test.ts", () => {
       // A stray email on the object is never read.
       expect(identityLabel({ email: "lead@example.com" } as object)).toBe("Unknown user")
       expect(identityLabel({ first_name: " ", last_name: "", username: "  " })).toBe("Unknown user")
+      // Self fallback: nameless self reads as You while named self keeps its display name.
+      expect(identityLabel({}, true)).toBe("You")
+      expect(identityLabel({ email: "lead@example.com" } as object, true)).toBe("You")
+      expect(identityLabel({ username: "admin1" }, true)).toBe("admin1")
     })
 
     it("keeps the email only in the explicit contact helpers", () => {

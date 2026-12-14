@@ -66,7 +66,12 @@ from polyweb.persistence.login_throttle import (
 )
 from polyweb.persistence.projects import AccountRow, ProjectRepository
 from polyweb.persistence.storage import SQLiteRepository
-from polyweb.persistence.users import UserDatabase, UserRow, local_password_hash
+from polyweb.persistence.users import (
+    UserDatabase,
+    UsernameAlreadyExists,
+    UserRow,
+    local_password_hash,
+)
 from polyweb.services.authorization import ScopedAuthorizationService
 from polyweb.services.monitoring import resolve_database_path
 from polyweb.services.oauth_flow_guard import end_unauthorized_oauth_flows
@@ -974,6 +979,7 @@ __all__ = [
     "LoginRateLimited",
     "SessionJWTStrategy",
     "UserManager",
+    "UsernameAlreadyExists",
     "get_jwt_strategy",
     "refresh_token_digest",
 ]

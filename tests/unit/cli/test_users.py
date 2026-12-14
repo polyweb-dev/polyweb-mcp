@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 from fastapi_users import exceptions
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from polyweb.cli.users import (
     CliError,
@@ -28,6 +28,8 @@ from polyweb.services.users import (
     AuthServiceError,
     AuthStorageUnavailable,
     AuthUserNotFound,
+    UsernameAlreadyExists,
+    _AccountCreate,
 )
 
 
@@ -77,9 +79,24 @@ async def test_run_rejects_bad_arguments_with_one_fixed_message(
 
 
 def test_parser_accepts_both_commands() -> None:
-    create = _parser().parse_args(["create-admin", "--email", "ops@example.com"])
+    create = _parser().parse_args(
+        [
+            "create-admin",
+            "--email",
+            "ops@example.com",
+            "--username",
+            "ops1",
+            "--first-name",
+            "Ada",
+            "--last-name",
+            "Lovelace",
+        ]
+    )
     assert create.command == "create-admin"
     assert create.email == "ops@example.com"
+    assert create.username == "ops1"
+    assert create.first_name == "Ada"
+    assert create.last_name == "Lovelace"
 
     for command in ("grant-system-admin", "revoke-system-admin"):
         role = _parser().parse_args([command, "--user-id", "u"])
@@ -148,8 +165,17 @@ def test_report_maps_each_failure_to_a_fixed_message(
 ) -> None:
     from uuid import uuid4
 
+    with pytest.raises(ValidationError) as validation_exc:
+        _AccountCreate(
+            email="ops@example.com",
+            password="StrongPass123!x-Unit",
+            username="x" * 65,
+        )
+
     assert _report(CliError("usage")) == 1
+    assert _report(validation_exc.value) == 1
     assert _report(exceptions.InvalidPasswordException(reason="rule text")) == 1
+    assert _report(UsernameAlreadyExists()) == 1
     assert _report(exceptions.UserAlreadyExists()) == 1
     assert _report(AuthUserNotFound()) == 1
     assert _report(AuthRoleAssignmentFailed(uuid4())) == 1
@@ -162,6 +188,10 @@ def test_report_maps_each_failure_to_a_fixed_message(
     captured = capsys.readouterr()
     assert "boom" not in captured.err
     assert "C:/secret/db" not in captured.err
+    assert "x" * 65 not in captured.err
+    assert "UUID" not in captured.err
+    assert "invalid account email or profile fields" in captured.err
+    assert "an account with this username already exists" in captured.err
     assert "an account with this email address already exists" in captured.err
     assert "no account has this id" in captured.err
     assert "an inactive account cannot hold a system role" in captured.err

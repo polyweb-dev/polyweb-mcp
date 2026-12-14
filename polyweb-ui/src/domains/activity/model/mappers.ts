@@ -91,13 +91,19 @@ function mapTraceActor(record: Record<string, unknown>): TraceActor {
   if (kind === "project_api_key") {
     return {
       kind,
+      actorId: null,
       displayName: null,
       apiKeyName: asNonBlankText(record.api_key_name),
       apiKeyPrefix: asNonBlankText(record.api_key_prefix),
     }
   }
+  const actorId =
+    kind === "human"
+      ? (asNonBlankText(record.actor_id) ?? asNonBlankText(record.user_id))
+      : null
   return {
     kind,
+    actorId,
     displayName: displayNameFromProfile({
       username: asOptionalText(record.username),
       first_name: asOptionalText(record.first_name),

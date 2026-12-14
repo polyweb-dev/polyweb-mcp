@@ -149,7 +149,137 @@ async def test_create_admin_rejects_duplicate_email(
     assert await _run(["create-admin", "--email", email, "--database", str(database)]) == 1
 
     captured = capsys.readouterr()
-    assert "already exists" in captured.err
+    assert "an account with this email address already exists" in captured.err
+
+
+async def test_create_admin_persists_profile_fields(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    auth_secret: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database = tmp_path / "cli-admin-profile.db"
+    repository = await SQLiteRepository.open(database)
+    await repository.close()
+    email = temp_email("cli-admin-profile")
+    _prompt(monkeypatch)
+
+    assert (
+        await _run(
+            [
+                "create-admin",
+                "--email",
+                email,
+                "--username",
+                "  ops-admin  ",
+                "--first-name",
+                "  Ada ",
+                "--last-name",
+                " Lovelace  ",
+                "--database",
+                str(database),
+            ]
+        )
+        == 0
+    )
+
+    captured = capsys.readouterr()
+    assert _PASSWORD not in captured.out
+    assert _PASSWORD not in captured.err
+
+    check = await SQLiteRepository.open(database)
+    try:
+        account = await _account(check, email)
+        assert account is not None
+        assert account.username == "ops-admin"
+        assert account.first_name == "Ada"
+        assert account.last_name == "Lovelace"
+        assert await _system_roles(check, account.id) == {"system_admin"}
+    finally:
+        await check.close()
+
+
+async def test_create_admin_rejects_overlong_username_without_uuid_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    auth_secret: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database = tmp_path / "cli-long-username.db"
+    repository = await SQLiteRepository.open(database)
+    await repository.close()
+    overlong = "u" * 65
+    _prompt(monkeypatch)
+
+    assert (
+        await _run(
+            [
+                "create-admin",
+                "--email",
+                temp_email("cli-long"),
+                "--username",
+                overlong,
+                "--database",
+                str(database),
+            ]
+        )
+        == 1
+    )
+
+    captured = capsys.readouterr()
+    assert "invalid account email or profile fields" in captured.err
+    assert "UUID" not in captured.err
+    assert overlong not in captured.err
+    assert overlong not in captured.out
+    assert _PASSWORD not in captured.err
+
+
+async def test_create_admin_rejects_duplicate_username(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    auth_secret: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database = tmp_path / "cli-dupe-username.db"
+    repository = await SQLiteRepository.open(database)
+    await repository.close()
+    _prompt(monkeypatch)
+
+    assert (
+        await _run(
+            [
+                "create-admin",
+                "--email",
+                temp_email("cli-user-a"),
+                "--username",
+                "OpsAdmin",
+                "--database",
+                str(database),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert (
+        await _run(
+            [
+                "create-admin",
+                "--email",
+                temp_email("cli-user-b"),
+                "--username",
+                "opsadmin",
+                "--database",
+                str(database),
+            ]
+        )
+        == 1
+    )
+
+    captured = capsys.readouterr()
+    assert "an account with this username already exists" in captured.err
+    assert "email address" not in captured.err
+    assert "opsadmin" not in captured.err.lower()
+    assert _PASSWORD not in captured.err
 
 
 async def test_commands_refuse_a_missing_database_file(

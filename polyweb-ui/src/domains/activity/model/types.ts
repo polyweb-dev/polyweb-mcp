@@ -19,11 +19,13 @@ export type TraceActorType = "human" | "project_api_key"
 
 /**
  * Who initiated a trace. Carries no email: a human is shown by display name
- * only; an API-key actor is shown by key name and prefix (both `null` when the
- * key no longer exists).
+ * only (falling back to `You` when the actor matches the signed-in account);
+ * an API-key actor is shown by key name and prefix (both `null` when the key
+ * no longer exists).
  */
 export interface TraceActor {
   kind: TraceActorType | null
+  actorId: string | null
   displayName: string | null
   apiKeyName: string | null
   apiKeyPrefix: string | null
