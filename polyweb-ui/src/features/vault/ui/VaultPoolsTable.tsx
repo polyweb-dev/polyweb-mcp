@@ -4,7 +4,15 @@ import type { KeyPool, VaultProject } from "@/domains/vault"
 import { RowActionsMenu } from "@/shared/ui/RowActionsMenu"
 import { Tag } from "@/shared/ui/Tag"
 import { PoolBudgetUsage } from "./PoolBudgetUsage"
+import { UNAVAILABLE_PROJECT_LABEL } from "./vaultTableTypes"
 import type { PoolAction } from "./vaultTableTypes"
+
+function renderPoolProject(pool: KeyPool, projects: readonly VaultProject[]) {
+  if (!pool.project_id) return <Tag tone="warning">Unassigned</Tag>
+  const matched = projects.find((entry) => entry.id === pool.project_id)
+  if (!matched) return <div className="text-[var(--muted)]">{UNAVAILABLE_PROJECT_LABEL}</div>
+  return matched.name !== pool.label ? <div>{matched.name}</div> : null
+}
 
 export function VaultPoolsTable({ pools, projects, onAction }: {
   pools: KeyPool[]
@@ -21,10 +29,7 @@ export function VaultPoolsTable({ pools, projects, onAction }: {
       </div></td>
       <td><span className="tnum text-[var(--muted)]">{formatPoolRate(pool.rate, { short: true, operationLimits: pool.operation_limits })}</span></td>
       <td><div className="space-y-2">
-        {pool.project_id ? (() => {
-          const name = projects.find((entry) => entry.id === pool.project_id)?.name ?? pool.project_id
-          return name !== pool.label ? <div>{name}</div> : null
-        })() : <Tag tone="warning">Unassigned</Tag>}
+        {renderPoolProject(pool, projects)}
         <PoolBudgetUsage pool={pool} />
       </div></td>
       <td className="w-16 !text-right"><RowActionsMenu label={`Actions for ${pool.label}`} actions={[

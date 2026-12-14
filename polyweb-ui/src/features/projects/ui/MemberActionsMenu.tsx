@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react"
 import type { ReactNode } from "react"
 import { MoreHorizontal } from "lucide-react"
 import type { ProjectMember } from "@/domains/projects"
@@ -7,7 +8,13 @@ import {
   MENU_SEPARATOR_CLASS,
   MENU_TRIGGER_ICON_CLASS,
 } from "@/shared/ui/menuStyles"
-import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  focusFirstPopoverAction,
+  handlePopoverActionKeyDown,
+} from "@/shared/ui/popover"
 import type { ProjectMembersController } from "../model/useProjectMembersController"
 import { memberActionLabel, memberDetailLabel } from "../model/memberIdentity"
 import { MemberRoleItems } from "./MemberRoleItems"
@@ -131,16 +138,32 @@ export function MemberActionsMenu({
       run: () => void controller.remove(member),
     })
 
+  const contentRef = useRef<HTMLDivElement>(null)
+  const menuLabel = `Actions for ${memberActionLabel(member)}`
+
+  useEffect(() => {
+    if (!open) return
+    const frame = window.requestAnimationFrame(() => focusFirstPopoverAction(contentRef.current))
+    return () => window.cancelAnimationFrame(frame)
+  }, [open])
+
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger
-        aria-label={`Actions for ${memberActionLabel(member)}`}
+        aria-label={menuLabel}
         disabled={controller.pending}
         className={MENU_TRIGGER_ICON_CLASS}
       >
         <MoreHorizontal aria-hidden="true" className="size-4" />
       </PopoverTrigger>
-      <PopoverContent align="end" sideOffset={4} className="w-60 p-1">
+      <PopoverContent
+        ref={contentRef}
+        aria-label={menuLabel}
+        align="end"
+        sideOffset={4}
+        className="w-60 p-1"
+        onKeyDown={(event) => handlePopoverActionKeyDown(event, contentRef.current)}
+      >
         {canAssign && (
           <MemberRoleItems member={member} admin={admin} isSelf={isSelf} reason={reason} ownershipAction={ownershipAction}
             onPermissions={closeThen(onPermissions)}

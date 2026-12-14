@@ -142,13 +142,14 @@ export function apiKeyFixture(overrides?: Partial<ProjectApiKey>): ProjectApiKey
 export function projectsContextFixture(
   overrides?: Partial<ProjectsContextValue>
 ): ProjectsContextValue {
+  const projects = overrides?.projects ?? []
   return {
     accountId: "11111111-1111-4111-8111-111111111111",
     availability: "available",
     rolloutState: "preview",
     systemAccess: systemAccessFixture(),
-    projects: [],
-    reloadProjects: () => Promise.resolve([]),
+    projects,
+    reloadProjects: () => Promise.resolve(projects),
     ...overrides,
   }
 }

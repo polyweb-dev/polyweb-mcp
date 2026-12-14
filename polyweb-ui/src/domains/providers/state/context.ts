@@ -12,6 +12,7 @@ export interface ProvidersValue {
   canReadControls: boolean;
   canEditControls: boolean;
   refreshProviders: () => Promise<void>;
+  ensureProvidersLoaded: () => Promise<void>;
   toggleProvider: (id: string, enabled: boolean) => Promise<void>;
   toggleProviderSearch: (id: string, enabled: boolean) => Promise<void>;
   toggleProviderFetch: (id: string, enabled: boolean) => Promise<void>;

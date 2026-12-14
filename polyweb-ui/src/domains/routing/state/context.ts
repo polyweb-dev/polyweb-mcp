@@ -10,6 +10,7 @@ export interface RoutingValue {
   canEditControls: boolean;
   updateFallbackConfig: (partial: Partial<FallbackConfig>) => Promise<void>;
   refreshRouting: () => Promise<void>;
+  ensureRoutingLoaded: () => Promise<void>;
 }
 
 export const RoutingContext = createContext<RoutingValue | undefined>(undefined);

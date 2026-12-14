@@ -82,8 +82,12 @@ export function ProjectSelectorMenu({
   const menuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
-  }, [])
+    const menu = menuRef.current
+    if (!menu) return
+    if (!menu.contains(document.activeElement)) {
+      menu.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+    }
+  }, [projects])
 
   return (
     <div

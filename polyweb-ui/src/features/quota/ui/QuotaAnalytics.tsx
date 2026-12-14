@@ -1,3 +1,4 @@
+import { useEffect } from "react"
 import type { FC } from "react"
 import { usePolyweb } from "@/context/usePolyweb"
 import { useProjectsOptional } from "@/domains/projects"
@@ -19,7 +20,11 @@ import { TavilyRateTierSelect } from "./TavilyRateTierSelect"
 export const QuotaAnalytics: FC<{
   manualQuotaEligible?: typeof isManualQuotaEligible
 }> = ({ manualQuotaEligible = isManualQuotaEligible }) => {
-  const { providers, canEditControls, refreshProviders, refreshDashboard } = usePolyweb()
+  const { providers, canEditControls, refreshProviders, refreshDashboard, ensureProvidersLoaded, ensureDashboardLoaded } = usePolyweb()
+  useEffect(() => {
+    void ensureProvidersLoaded()
+    void ensureDashboardLoaded()
+  }, [ensureProvidersLoaded, ensureDashboardLoaded])
   const { accountId } = useProjectsOptional()
   const oauth = useScopedResource({
     scopeKey: `quota:parallel-oauth:${accountId}`,

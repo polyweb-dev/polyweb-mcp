@@ -51,6 +51,15 @@ function providerSummary(result: SearchResultView): ReactNode {
   )
 }
 
+const MAX_ACCESSIBLE_TITLE_LENGTH = 160
+
+function conciseTitleLabel(result: SearchResultView): string {
+  const base = result.title.trim() || result.url.trim() || "Search result"
+  return base.length > MAX_ACCESSIBLE_TITLE_LENGTH
+    ? `${base.slice(0, MAX_ACCESSIBLE_TITLE_LENGTH - 1)}…`
+    : base
+}
+
 export function SearchResultCard({
   result,
   selected,
@@ -61,16 +70,21 @@ export function SearchResultCard({
   const cardClass = selected
     ? "border-[var(--signal)] bg-[var(--signal-muted)]"
     : "border-[var(--border-subtle)] bg-[var(--surface)] hover:bg-[var(--elevated)]"
+  const buttonTitle = result.title.trim() || result.url.trim() || "Search result"
+  const accessibleName = buttonTitle.length > MAX_ACCESSIBLE_TITLE_LENGTH ? conciseTitleLabel(result) : undefined
   return (
-    <div className={cn("flex min-w-0 items-start gap-3 rounded-lg border p-3.5 transition-colors", cardClass)}>
-      <button
-        type="button"
-        aria-pressed={selected}
-        onClick={onSelect}
-        className="min-w-0 flex-1 cursor-pointer text-left"
-      >
+    <article className={cn("relative isolate flex min-w-0 items-start gap-3 rounded-lg border p-3.5 transition-colors", cardClass)}>
+      <div className="min-w-0 flex-1">
         <h4 className="text-[14px] font-medium text-[var(--text-strong)] [overflow-wrap:anywhere]">
-          {result.title}
+          <button
+            type="button"
+            aria-pressed={selected}
+            aria-label={accessibleName}
+            onClick={onSelect}
+            className="cursor-pointer text-left after:absolute after:inset-0 after:content-[''] focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--signal)]"
+          >
+            {buttonTitle}
+          </button>
         </h4>
         <p className="mono truncate text-[12px] text-[var(--muted)]">{result.url}</p>
         <p className="mt-1 line-clamp-2 text-[13px] leading-relaxed text-[var(--text)]">
@@ -86,11 +100,11 @@ export function SearchResultCard({
             <CacheTierBadge tier={result.cache.tier} />
           )}
         </div>
-      </button>
+      </div>
 
       {actions !== undefined && (
-        <div className="flex shrink-0 items-center gap-1">{actions}</div>
+        <div className="relative z-10 flex shrink-0 items-center gap-1">{actions}</div>
       )}
-    </div>
+    </article>
   )
 }

@@ -59,16 +59,22 @@ function result(providerId: string): SearchResponse {
   }
 }
 
+function cardFor(title: RegExp): HTMLElement {
+  const article = screen.getByRole("button", { name: title }).closest("article")
+  if (article === null) throw new Error(`Expected <article> ancestor for ${String(title)}`)
+  return article
+}
+
 describe("SearchResults usage label", () => {
   it("shows per-result attribution only when the response contains multiple providers", () => {
     const search = result("tavily")
     const { rerender } = render(<SearchResults controller={controller() as never} renderTraceDetails={renderTraceDetails} result={search} />)
-    expect(within(screen.getByRole("button", { name: /^Result one/ })).queryByText("Tavily")).toBeNull()
+    expect(within(cardFor(/^Result one/)).queryByText("Tavily")).toBeNull()
     rerender(<SearchResults controller={controller() as never} renderTraceDetails={renderTraceDetails} result={{ ...search,
       results: [...search.results, { ...search.results[0]!, id: "brave-0", title: "Result two", providerId: "brave" }],
     }} />)
-    expect(within(screen.getByRole("button", { name: /^Result one/ })).getByText("Tavily")).toBeInTheDocument()
-    expect(within(screen.getByRole("button", { name: /^Result two/ })).getByText("Brave Search")).toBeInTheDocument()
+    expect(within(cardFor(/^Result one/)).getByText("Tavily")).toBeInTheDocument()
+    expect(within(cardFor(/^Result two/)).getByText("Brave Search")).toBeInTheDocument()
   })
   it("shows an unknown cost when no unit kind is recorded", () => {
     render(<SearchResults controller={controller() as never} renderTraceDetails={renderTraceDetails} result={result("tavily")} />)
@@ -218,7 +224,7 @@ describe("SearchResults View details", () => {
     expect(sourceValue).toHaveClass("font-medium", "text-[var(--accent-seafoam)]")
     expect(sourceValue).not.toHaveClass("border")
     expect(sourceValue).not.toHaveClass("text-[11px]")
-    expect(within(screen.getByRole("button", { name: /^Result one/ })).queryByText(/Hybrid|Cached/)).toBeNull()
+    expect(within(cardFor(/^Result one/)).queryByText(/Hybrid|Cached/)).toBeNull()
     const html = container.innerHTML
     expect(html.indexOf("Snippet summary")).toBeLessThan(html.indexOf("TTL left"))
     expect(screen.getByText("Semi-static")).toBeInTheDocument()
@@ -239,9 +245,9 @@ describe("SearchResults View details", () => {
       cache: { cached: true, tier: "hybrid", similarity: 1.5, matchedQuery: "leaked query", ttlRemainingSeconds: 180, cachedItemCount: 1, liveItemCount: 1 },
     }
     render(<SearchResults controller={{ ...controller(), selectedResultForPreview: cachedHit } as never} renderTraceDetails={renderTraceDetails} result={mixed} />)
-    const cardExactBadge = within(screen.getByRole("button", { name: /^Cached hit/ })).getByText("Exact")
+    const cardExactBadge = within(cardFor(/^Cached hit/)).getByText("Exact")
     expect(cardExactBadge).toHaveClass("border", "text-[11px]")
-    const cardLiveBadge = within(screen.getByRole("button", { name: /^Live hit/ })).getByText("Live")
+    const cardLiveBadge = within(cardFor(/^Live hit/)).getByText("Live")
     expect(cardLiveBadge).toHaveClass("border", "text-[11px]")
     expect(screen.queryByText("leaked query")).toBeNull()
     expect(screen.queryByText("TTL left")).toBeNull()

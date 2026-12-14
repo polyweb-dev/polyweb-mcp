@@ -53,7 +53,7 @@ export function DateField({ id, label, value, onChange, disabled, error, hint, p
           aria-label={`Choose ${label.toLowerCase()}`}
           render={<Button type="button" variant="outline" size="default" className="mt-6" />}
         ><CalendarDays className="size-4" aria-hidden="true" /></PopoverTrigger>
-        {open && <PopoverContent align="start" className="w-64">
+        {open && <PopoverContent align="start" aria-label={`Choose ${label.toLowerCase()}`} className="w-64">
           <div className="mb-3 flex items-center justify-between">
             <Button type="button" variant="outline" size="sm" aria-label="Previous month"
               onClick={() => setMonth(new Date(year, monthIndex - 1, 1))}>

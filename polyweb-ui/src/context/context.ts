@@ -46,7 +46,10 @@ export interface PolywebContextType {
   }>
   updateFallbackConfig: (partial: Partial<FallbackConfig>) => Promise<void>
   refreshProviders: () => Promise<void>
+  ensureProvidersLoaded: () => Promise<void>
+  ensureRoutingLoaded: () => Promise<void>
   refreshDashboard: () => Promise<void>
+  ensureDashboardLoaded: () => Promise<void>
   showToast: (message: string, type?: ToastNotification["type"]) => void
   dismissToast: (id: string) => void
 }

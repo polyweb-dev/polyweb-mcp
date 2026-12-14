@@ -29,16 +29,25 @@ export function ProjectSelector({
   currentProjectId,
   pathForProject,
 }: ProjectSelectorProps) {
-  const { accountId, availability, projects } = useProjectsOptional()
+  const { accountId, availability, projects, reloadProjects } = useProjectsOptional()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const navRef = useRef<HTMLElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const selectionTokenRef = useRef(0)
+
+  useEffect(
+    () => () => {
+      selectionTokenRef.current += 1
+    },
+    []
+  )
 
   useEffect(() => {
     if (!open) return
     const onPointerDown = (event: PointerEvent) => {
       if (navRef.current !== null && !navRef.current.contains(event.target as Node)) {
+        selectionTokenRef.current += 1
         setOpen(false)
       }
     }
@@ -56,11 +65,23 @@ export function ProjectSelector({
     shown !== null ? `Select project (current: ${shown.name})` : "Select project"
 
   const dismiss = () => {
+    selectionTokenRef.current += 1
     setOpen(false)
     triggerRef.current?.focus()
   }
 
-  const choose = (projectId: string) => {
+  const toggle = () => {
+    const next = !open
+    if (!next) selectionTokenRef.current += 1
+    setOpen(next)
+    if (next) void reloadProjects()
+  }
+
+  const choose = async (projectId: string) => {
+    const token = ++selectionTokenRef.current
+    const allowed = await reloadProjects()
+    if (token !== selectionTokenRef.current) return
+    if (allowed === null || !allowed.some((project) => project.id === projectId)) return
     writeLastProject(accountId, projectId)
     setOpen(false)
     onNavigate?.()
@@ -68,6 +89,7 @@ export function ProjectSelector({
   }
 
   const goToList = () => {
+    selectionTokenRef.current += 1
     setOpen(false)
     onNavigate?.()
     navigate("/projects")
@@ -86,14 +108,14 @@ export function ProjectSelector({
         label={label}
         accessibleName={accessibleName}
         hasProject={shown !== null}
-        onToggle={() => setOpen((previous) => !previous)}
+        onToggle={toggle}
       />
       {open && (
         <ProjectSelectorMenu
           collapsed={collapsed}
           projects={[...projects].sort((a, b) => a.name.localeCompare(b.name))}
           currentId={currentProjectId}
-          onChoose={choose}
+          onChoose={(projectId) => void choose(projectId)}
           onList={goToList}
           onDismiss={dismiss}
         />

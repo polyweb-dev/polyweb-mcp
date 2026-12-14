@@ -65,11 +65,15 @@ export const SettingsProviders: React.FC = () => {
     providers,
     providersError,
     canEditControls,
+    ensureProvidersLoaded,
     toggleProvider,
     toggleProviderSearch,
     toggleProviderFetch,
     testProviderConnection,
   } = usePolyweb()
+  useEffect(() => {
+    void ensureProvidersLoaded()
+  }, [ensureProvidersLoaded])
   const { pendingProviderIds, handleFlagToggle } = useFlagToggle()
   const { testingId, selectedTestId, setSelectedTestId, testResults, handleTest } =
     useProviderTester(testProviderConnection)

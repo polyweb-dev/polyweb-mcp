@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { apiService } from "@/services/api/polywebApi";
 import { errorMessage } from "@/shared/api/http";
+import { useControlLoader } from "@/shared/lib/useControlLoader";
 import type { ProviderConfig } from "@/domains/providers/model/types";
 import { toBackendId } from "@/domains/providers/api/idMapping";
 import { mapProviderRows, updateProviderFromWire } from "@/domains/providers/model/providerMapping";
@@ -22,29 +23,37 @@ export function useProviderStatus({
   showToast,
   canReadControls,
 }: StatusDeps) {
-  const refreshProviders = useCallback(async () => {
-    if (!canReadControls) {
-      // A role without control-read access keeps an empty catalog and a clear
-      // busy flag. The client never manufactures provider health or presence.
-      setProviders([]);
-      setProvidersError(null);
-      setProvidersLoading(false);
-      return;
-    }
+  const clearProviders = useCallback(() => {
+    setProviders([]);
+    setProvidersError(null);
+    setProvidersLoading(false);
+  }, [setProviders, setProvidersError, setProvidersLoading]);
+
+  const loadProviders = useCallback(async (isCurrent: () => boolean): Promise<boolean> => {
     setProvidersLoading(true);
     setProvidersError(null);
     try {
       const rows = await apiService.listProviders();
+      if (!isCurrent()) return false;
       setProviders(mapProviderRows(rows));
+      return true;
     } catch (error) {
+      if (!isCurrent()) return false;
       const message = errorMessage(error, "Unable to load providers");
       setProviders([]);
       setProvidersError(message);
       showToast(message, "error");
+      return false;
     } finally {
-      setProvidersLoading(false);
+      if (isCurrent()) setProvidersLoading(false);
     }
-  }, [canReadControls, setProviders, setProvidersLoading, setProvidersError, showToast]);
+  }, [setProviders, setProvidersLoading, setProvidersError, showToast]);
+
+  const { refresh: refreshProviders, ensureLoaded: ensureProvidersLoaded } = useControlLoader({
+    canReadControls,
+    load: loadProviders,
+    onBlocked: clearProviders,
+  });
 
   const toggleProvider = useCallback(
     async (id: string, enabled: boolean): Promise<void> => {
@@ -83,5 +92,11 @@ export function useProviderStatus({
     [setProviders, showToast],
   );
 
-  return { refreshProviders, toggleProvider, toggleProviderSearch, toggleProviderFetch };
+  return {
+    refreshProviders,
+    ensureProvidersLoaded,
+    toggleProvider,
+    toggleProviderSearch,
+    toggleProviderFetch,
+  };
 }

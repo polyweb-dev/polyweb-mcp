@@ -309,7 +309,7 @@ describe("KeysPoolsPage", () => {
     await user.click(await screen.findByRole("button", { name: "Actions for Main" }))
     await user.click(await screen.findByRole("button", { name: "Delete key" }))
     await user.click(within(screen.getByRole("dialog", { name: "Delete key Main" })).getByRole("button", { name: "Delete key" }))
-    await waitFor(() => expect(showToast).toHaveBeenCalledWith("Key deleted. Deleted pools: Research (Research), new-pool (new-project)", "success"))
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith("Key deleted. Deleted pools: Research (Research), new-pool (Unavailable project)", "success"))
   })
 
   it("shows current pool budget usage in the list and edit dialog", async () => {

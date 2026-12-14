@@ -130,6 +130,13 @@ async function mountLoaded(server?: FakeBackend) {
   const backend = server ?? createServer()
   const stub = installBackend(backend)
   const utils = renderHook(() => usePolyweb(), { wrapper })
+  await act(async () => {
+    await Promise.all([
+      utils.result.current.ensureProvidersLoaded(),
+      utils.result.current.ensureRoutingLoaded(),
+      utils.result.current.ensureDashboardLoaded(),
+    ])
+  })
   await waitFor(() => {
     expect(utils.result.current.providersLoading).toBe(false)
   })
@@ -141,8 +148,20 @@ describe("PolywebContext (live backend)", () => {
     vi.unstubAllGlobals()
   })
 
-  it("mounts the three routes in parallel and maps backend ids to UI ids", async () => {
-    const { stub, result } = await mountLoaded()
+  it("defers control-plane reads on mount until a route requests them, then maps backend ids to UI ids", async () => {
+    const backend = createServer()
+    const stub = installBackend(backend)
+    const { result } = renderHook(() => usePolyweb(), { wrapper })
+
+    expect(stub.requests).toHaveLength(0)
+
+    await act(async () => {
+      await Promise.all([
+        result.current.ensureProvidersLoaded(),
+        result.current.ensureRoutingLoaded(),
+        result.current.ensureDashboardLoaded(),
+      ])
+    })
 
     const urls = stub.requests.map((r) => `${r.method} ${r.url}`)
     expect(urls).toContain("GET /api/v1/providers")
@@ -169,7 +188,7 @@ describe("PolywebContext (live backend)", () => {
     }
   })
 
-  it("reports providersLoading while the mount is in flight", async () => {
+  it("reports providersLoading while ensureProvidersLoaded is in flight", async () => {
     const gate = deferred<Response>()
     const stub = installFetchStub((req) => {
       if (req.url === "/api/v1/providers") return gate.promise
@@ -179,15 +198,17 @@ describe("PolywebContext (live backend)", () => {
     })
     const utils = renderHook(() => usePolyweb(), { wrapper })
 
-    // PersistGate opens first (async by design); the providers fetch starts
-    // only after the inner providers mount, then stays pending behind the
-    // deferred response.
+    let loadPromise!: Promise<void>
+    act(() => {
+      loadPromise = utils.result.current.ensureProvidersLoaded()
+    })
     await waitFor(() => {
       expect(utils.result.current?.providersLoading).toBe(true)
     })
 
     await act(async () => {
       gate.resolve(ok(allProvidersFixture()))
+      await loadPromise
     })
     await waitFor(() => {
       expect(utils.result.current.providersLoading).toBe(false)
@@ -205,6 +226,13 @@ describe("PolywebContext (live backend)", () => {
     })
     const utils = renderHook(() => usePolyweb(), { wrapper })
 
+    await act(async () => {
+      await Promise.all([
+        utils.result.current.ensureProvidersLoaded(),
+        utils.result.current.ensureRoutingLoaded(),
+        utils.result.current.ensureDashboardLoaded(),
+      ])
+    })
     await waitFor(() => {
       expect(utils.result.current.providersLoading).toBe(false)
     })
@@ -226,6 +254,13 @@ describe("PolywebContext (live backend)", () => {
     })
     const utils = renderHook(() => usePolyweb(), { wrapper })
 
+    await act(async () => {
+      await Promise.all([
+        utils.result.current.ensureProvidersLoaded(),
+        utils.result.current.ensureRoutingLoaded(),
+        utils.result.current.ensureDashboardLoaded(),
+      ])
+    })
     await waitFor(() => {
       expect(utils.result.current.usageLoading).toBe(false)
     })
