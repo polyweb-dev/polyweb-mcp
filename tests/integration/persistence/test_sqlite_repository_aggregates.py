@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from uuid import UUID
 
 import pytest_asyncio
 
@@ -201,4 +202,144 @@ async def test_recent_usage_is_newest_first_and_respects_limit(
         newest.observed_at,
         same_time_second.observed_at,
         same_time_first.observed_at,
+    ]
+
+
+async def test_list_provider_usage_pool_attribution_filters_and_legacy_rows(
+    repository: SQLiteRepository,
+) -> None:
+    """POLYWEBMCP-36: pool/credential attribution preserves since, operation, and legacy safety."""
+
+    from polyweb.models.credentials import CredentialOperation
+    from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID, CredentialOwnerScope
+    from polyweb.models.schema_enums import UpstreamScope
+    from polyweb.persistence.credentials import CredentialRepository
+    from polyweb.persistence.pools import UpstreamPoolRepository
+
+    attribution = await seed_execution_project(repository)
+    t0 = datetime(2026, 6, 1, 0, 0, tzinfo=UTC)
+    both_ops = (CredentialOperation.SEARCH, CredentialOperation.FETCH)
+
+    async with repository.session() as session:
+        creds = CredentialRepository(session)
+        c1, c2, c_other = [
+            await creds.insert_credential(
+                account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+                provider_type="exa",
+                owner_scope=CredentialOwnerScope.PROJECT,
+                owner_project_id=attribution.project_id,
+                label=label,
+                auth_mode="api_key",
+                created_by=attribution.actor_id,
+            )
+            for label in ("c1", "c2", "c-other")
+        ]
+        pools = UpstreamPoolRepository(session)
+        p1, p2 = [
+            await pools.create_pool(
+                account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+                provider_type="exa",
+                upstream_scope=UpstreamScope.ACCOUNT,
+                pool_key=key,
+                label=key,
+                constraints=[],
+            )
+            for key in ("p1", "p2")
+        ]
+        for cid in (c1.id, c2.id):
+            for op in both_ops:
+                await pools.link_credential(
+                    credential_id=cid, operation=op, pool_id=p1.id, provider_type="exa"
+                )
+        await session.commit()
+
+    for event, cid, pid in (
+        (_event("exa", UsageOperation.SEARCH, "9.00", t0 - timedelta(seconds=1)), c1.id, None),
+        (_event("exa", UsageOperation.SEARCH, "2.00", t0), c1.id, None),
+        (_event("exa", UsageOperation.FETCH, "0.25", t0 + timedelta(seconds=1)), c1.id, None),
+        (_event("exa", UsageOperation.SEARCH, "1.00", t0 + timedelta(seconds=2)), c1.id, p1.id),
+        (_event("exa", UsageOperation.FETCH, "1.50", t0 + timedelta(seconds=3)), c2.id, p1.id),
+        (_event("exa", UsageOperation.SEARCH, "5.00", t0 + timedelta(seconds=4)), c_other.id, None),
+        (
+            _event("exa", UsageOperation.SEARCH, "7.00", t0 + timedelta(seconds=5)),
+            c_other.id,
+            p2.id,
+        ),
+        (_event("exa", UsageOperation.SEARCH, "0.10", t0 + timedelta(seconds=6)), None, None),
+        (_event("exa", UsageOperation.FETCH, "0.20", t0 + timedelta(seconds=7)), None, None),
+    ):
+        await repository.record_usage(
+            event, attribution=attribution, credential_id=cid, pool_id=pid
+        )
+
+    async def units(
+        *,
+        pool_id: UUID | None = None,
+        credential_id: UUID | None = None,
+        operation: UsageOperation | None = None,
+    ) -> list[Decimal]:
+        rows = await repository.list_provider_usage(
+            provider="exa",
+            since=t0,
+            pool_id=pool_id,
+            credential_id=credential_id,
+            operation=operation,
+        )
+        return [row.units for row in rows]
+
+    # Joined to p1: period and operation filters hold across pool-tagged, pre-join, and legacy rows.
+    assert await units(pool_id=p1.id, operation=UsageOperation.SEARCH) == [
+        Decimal("2.00"),
+        Decimal("1.00"),
+        Decimal("0.10"),
+    ]
+    assert await units(pool_id=p1.id, operation=UsageOperation.FETCH) == [
+        Decimal("0.25"),
+        Decimal("1.50"),
+        Decimal("0.20"),
+    ]
+
+    # Unlink c1 from p1: c1's unpooled rows return to c1; p1 keeps p1-tagged + legacy.
+    async with repository.session() as session:
+        pools = UpstreamPoolRepository(session)
+        for op in both_ops:
+            assert await pools.unlink_credential(credential_id=c1.id, operation=op, pool_id=p1.id)
+        await session.commit()
+
+    assert await units(pool_id=p1.id, operation=UsageOperation.SEARCH) == [
+        Decimal("1.00"),
+        Decimal("0.10"),
+    ]
+    assert await units(credential_id=c1.id, operation=UsageOperation.SEARCH) == [
+        Decimal("2.00"),
+        Decimal("0.10"),
+    ]
+    assert await units(credential_id=c1.id, operation=UsageOperation.FETCH) == [
+        Decimal("0.25"),
+        Decimal("0.20"),
+    ]
+
+    # Transfer c1 to p2: p2 gets p2-tagged + c1's unpooled + legacy; p1 retains p1-tagged + legacy.
+    async with repository.session() as session:
+        pools = UpstreamPoolRepository(session)
+        for op in both_ops:
+            await pools.link_credential(
+                credential_id=c1.id, operation=op, pool_id=p2.id, provider_type="exa"
+            )
+        await session.commit()
+
+    assert await units(pool_id=p2.id, operation=UsageOperation.SEARCH) == [
+        Decimal("2.00"),
+        Decimal("7.00"),
+        Decimal("0.10"),
+    ]
+    assert await units(pool_id=p2.id, operation=UsageOperation.FETCH) == [
+        Decimal("0.25"),
+        Decimal("0.20"),
+    ]
+    assert await units(pool_id=p1.id) == [
+        Decimal("1.00"),
+        Decimal("1.50"),
+        Decimal("0.10"),
+        Decimal("0.20"),
     ]
