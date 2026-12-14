@@ -18,12 +18,13 @@ import { KeyDialog } from "./KeyDialog"
 import { KeylessDefaultsDialog } from "./KeylessDefaultsDialog"
 import { KeysTable } from "./KeysTable"
 import { PoolProjectDialog } from "./PoolProjectDialog"
+import { ProvidersWithoutKeys } from "./ProvidersWithoutKeys"
 import { VaultOAuthDialog } from "./VaultOAuthDialog"
 import { resolveVaultProjectName } from "./vaultTableTypes"
 import type { KeyAction, PoolAction, VaultRow } from "./vaultTableTypes"
 
 type Dialog =
-  | { type: "add" }
+  | { type: "add"; provider?: string }
   | { type: "bulk" }
   | { type: "keyless-defaults" }
   | { type: Exclude<KeyAction, "balance">; row: VaultRow }
@@ -96,16 +97,17 @@ async function runConfirmAction(
 function renderVaultContent({ resource, projects, onAdd, onKey, onPool }: {
   resource: VaultResource
   projects: VaultProject[]
-  onAdd: () => void
+  onAdd: (provider: string) => void
   onKey: (type: KeyAction, row: VaultRow) => void
   onPool: (type: PoolAction, row: VaultRow, pool: KeyPool) => void
 }) {
   if (resource.status === "loading") return <p role="status">Wait while the keys load</p>
   if (resource.status === "error") return loadErrorView(resource.error, () => void resource.reload())
-  if (resource.data.rows.length === 0) {
-    return <EmptyState title="No keys yet" description="Add a provider key, then create a pool to let a project use it" action={<Button size="form" onClick={onAdd}>Add key</Button>} />
-  }
-  return <KeysTable rows={resource.data.rows} projects={projects} onKey={onKey} onPool={onPool} />
+  const { rows } = resource.data
+  return <div className="space-y-8">
+    {rows.length > 0 && <KeysTable rows={rows} projects={projects} onKey={onKey} onPool={onPool} />}
+    <ProvidersWithoutKeys rows={rows} onAdd={onAdd} />
+  </div>
 }
 
 export function KeysPoolsPage() {
@@ -168,7 +170,7 @@ export function KeysPoolsPage() {
         {renderVaultContent({
           resource,
           projects,
-          onAdd: () => setDialog({ type: "add" }),
+          onAdd: (provider) => setDialog({ type: "add", provider }),
           onKey: (type, row) => {
             if (type === "balance") void connectNewBalance(row)
             else setDialog({ type, row })
@@ -226,7 +228,7 @@ function renderDialogs(props: DialogProps) {
 function renderEditDialogs({ dialog, rows, projects, close, saved }: DialogProps) {
   if (!dialog) return null
   return <>
-    {dialog.type === "add" && <KeyDialog mode="add" onClose={close} onSaved={() => saved()} />}
+    {dialog.type === "add" && <KeyDialog mode="add" provider={dialog.provider} onClose={close} onSaved={() => saved()} />}
     {dialog.type === "bulk" && <BulkPoolsDialog rows={rows.filter((row) => keyServesCalls(row.key))} projects={projects} onClose={close} onSaved={saved} />}
     {dialog.type === "keyless-defaults" && <KeylessDefaultsDialog rows={rows} projects={projects} onClose={close} onSaved={saved} />}
     {isKeyEditDialog(dialog) && <KeyDialog mode={dialog.type} item={dialog.row.key} onClose={close} onSaved={() => saved()} />}

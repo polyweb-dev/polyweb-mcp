@@ -280,7 +280,7 @@ describe("ProjectProvidersContent ready owner and non-owner interactions", () =>
     await user.click(bannerAdd)
     expect(add).toHaveBeenCalledWith()
 
-    await user.click(screen.getByRole("button", { name: "Add capacity for Exa" }))
+    await user.click(screen.getByRole("button", { name: "Set up Exa" }))
     expect(add).toHaveBeenCalledWith("exa")
   })
 

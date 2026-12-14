@@ -97,6 +97,26 @@ describe("KeysPoolsPage", () => {
     expect(await screen.findByText("Keys and pools are not available yet")).toBeInTheDocument()
   })
 
+  it("lists every provider without a key, each opening the add dialog with that provider chosen", async () => {
+    const user = userEvent.setup()
+    api.listVaultKeys.mockResolvedValue([key])
+    render(<KeysPoolsPage />)
+    const missing = await screen.findByRole("table", { name: "Providers without a key" })
+    expect(screen.getByRole("heading", { name: "Add a provider key" })).toBeInTheDocument()
+    expect(within(missing).queryByText("Tavily")).toBeNull()
+    expect(within(missing).getByText("Free tier available")).toBeInTheDocument()
+    await user.click(within(missing).getByRole("button", { name: "Add Exa key" }))
+    const dialog = await screen.findByRole("dialog")
+    expect(within(dialog).getByRole("combobox", { name: "Provider" })).toHaveTextContent("Exa")
+    expect(within(dialog).getByLabelText("Label")).toHaveValue("Exa key")
+  })
+
+  it("invites the first key with the provider list when no key exists", async () => {
+    render(<KeysPoolsPage />)
+    expect(await screen.findByRole("heading", { name: "Add your first provider key" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Add Tavily key" })).toBeInTheDocument()
+  })
+
   it("saves a key with overcommit on and clears a secret after failure", async () => {
     api.createVaultKey.mockRejectedValue(new ApiError(409, "conflict", null))
     render(<KeysPoolsPage />)
