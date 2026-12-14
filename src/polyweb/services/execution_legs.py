@@ -27,6 +27,7 @@ from pydantic import SecretStr
 
 from polyweb.adapters.base import ProviderAdapter
 from polyweb.configuration.provider_config import ProviderConfig, system_support_mask
+from polyweb.infrastructure import observability as _obs
 from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
 from polyweb.infrastructure.observability import (
     ObservabilityRuntime,
@@ -43,6 +44,7 @@ from polyweb.infrastructure.trace_payloads import (
     _request_attributes,
     _request_is_zdr,
 )
+from polyweb.models.budget_period import budget_denial_detail
 from polyweb.models.contracts import (
     AGGREGATED_PROVIDER,
     CostSource,
@@ -1112,14 +1114,17 @@ def _aggregate_fanout_usage(
     fused_count: int,
     total_elapsed_ms: int,
     observed_at: datetime,
+    request_id: str | None = None,
 ) -> UsageEvent | None:
     """Build in-memory response ``UsageEvent`` (never persisted as priced DB row)."""
 
     succeeded = [item for item in waterfall if item.status == "success"]
     if not succeeded:
         return None
+    rid = _obs.current_observability().current_trace_id() if request_id is None else request_id
     if len(succeeded) == 1:
-        return succeeded[0].usage
+        u = succeeded[0].usage
+        return u.with_request_context(rid, total_elapsed_ms) if u is not None else None
     priced = [item for item in succeeded if item.cost_usd is not None]
     unpriced = [item.provider for item in succeeded if item.cost_usd is None]
     total_usd = sum((item.cost_usd for item in priced if item.cost_usd is not None), Decimal("0"))
@@ -1140,7 +1145,8 @@ def _aggregate_fanout_usage(
         cost_usd=resolved_usd,
         cost_source=resolved_source,
         observed_at=observed_at,
-        latency_ms=total_elapsed_ms,
+        request_id=rid,
+        latency_ms=max(0, total_elapsed_ms),
         status=UsageStatus.SUCCESS,
         metadata={
             "participating_providers": list(participating),
@@ -1532,7 +1538,9 @@ class _BlockOutcomeResolver(Protocol):
     ) -> tuple[bool, LimitDeniedError | None]: ...
 
 
-def _local_402_denial(provider: str, operation: UsageOperation | None) -> LimitDeniedError:
+def _local_402_denial(
+    provider: str, operation: UsageOperation | None, *, quota: QuotaSnapshot | None = None
+) -> LimitDeniedError:
     """Build the local 402 funds denial for an active observed-402 leg."""
 
     limit_op = (
@@ -1541,7 +1549,10 @@ def _local_402_denial(provider: str, operation: UsageOperation | None) -> LimitD
         else None
     )
     reason = "credits_exhausted" if provider == "tavily" else "funds_exhausted"
-    return local_funds_denial(provider, operation=limit_op, reasons=[reason])
+    u = quota is not None and quota.unit_kind is UnitKind.USD
+    lim, rem = (quota.limit, quota.remaining) if u and quota else (None, None)
+    d = budget_denial_detail(lim, rem, quota.window, quota.reset_at) if quota else None
+    return local_funds_denial(provider, operation=limit_op, reasons=[reason], detail=d or None)
 
 
 async def _check_block_state(
@@ -1673,7 +1684,7 @@ def _partition_plan_legs(
             and quota is not None
             and is_observed_402_exhaustion(leg.provider, quota)
         ):
-            denied_map[leg.binding_id] = _local_402_denial(leg.provider, operation)
+            denied_map[leg.binding_id] = _local_402_denial(leg.provider, operation, quota=quota)
         elif is_blocked(leg, health, quotas):
             other_blocked = True
         else:

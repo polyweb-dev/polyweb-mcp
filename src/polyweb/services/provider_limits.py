@@ -35,6 +35,7 @@ from polyweb.configuration.provider_limits import (
     provider_tier_defaults,
 )
 from polyweb.infrastructure.dates import next_monthly_reset
+from polyweb.models.budget_period import budget_denial_detail
 from polyweb.models.contracts import (
     FetchRequest,
     FetchResponse,
@@ -505,6 +506,7 @@ class ProviderLimitsService:
         # fast pre-check: the repository reservation rechecks Tavily capacity
         # under its own write lock, so this snapshot is never the authority.
         pool_id = await self._selected_pool_id(record, _as_request(context), context=context)
+        grants, pool = None, None
         if self._repository is None:
             decision, reasons = await self._funds_decision(record, context, pool_id=pool_id)
         else:
@@ -512,6 +514,12 @@ class ProviderLimitsService:
                 decision, reasons = await self._funds_decision(
                     record, context, pool_id=pool_id, session=session
                 )
+                if decision is _FUNDS_DENIED:
+                    pid, r, now = pool_id or record.native_pool_id, self._repository, self._clock()
+                    p, a = record.provider, record.auth_mode
+                    grants = await r.grants(p, a, now=now, session=session)
+                    raw = await r.get_pool(pid, session=session) if pid else None
+                    pool = _effective_active_pool(raw, now)
         if decision is _FUNDS_UNPRICED:
             raise unpriced_ceiling_error(context.provider, context.operation)
         if decision is _FUNDS_DENIED:
@@ -524,7 +532,7 @@ class ProviderLimitsService:
                 context.provider,
                 operation=context.operation,
                 reasons=reasons,
-                detail={"rate_denied": not rate_admission.admitted},
+                detail=_funds_detail(record, grants, pool, reasons, not rate_admission.admitted),
             )
         if not rate_admission.admitted:
             rate_reasons = [denial.bucket_id for denial in rate_admission.denials]
@@ -622,12 +630,14 @@ class ProviderLimitsService:
             )
         if decision is _FUNDS_DENIED:
             all_reasons = [*reasons, *[d.bucket_id for d in rate_admission.denials]]
+            eff = _effective_active_pool(active_pool, inputs.now)
+            d = _funds_detail(record, inputs.grants, eff, reasons, not rate_admission.admitted)
             return NativePrecheckResult(
                 denial=local_funds_denial(
                     context.provider,
                     operation=context.operation,
                     reasons=reasons,
-                    detail={"rate_denied": not rate_admission.admitted},
+                    detail=d,
                 ),
                 audit_event=_denial_audit_event(context, all_reasons, refusal="funds"),
             )
@@ -2664,3 +2674,26 @@ def _anchor_instant(anchor: object, field: str) -> datetime | None:
     if isinstance(value, date):
         return datetime.combine(value, datetime.min.time(), tzinfo=UTC)
     return None
+
+
+def _funds_detail(
+    rec: ProviderLimitRecord,
+    g: CRDGrantsSummary | None,
+    p: NativePool | None,
+    reasons: Sequence[str],
+    rate: bool,
+) -> dict[str, object]:
+    out: dict[str, object] = {"rate_denied": rate}
+    prof, g_rem = rec.conversion_profile, g.remaining(rec.operation) if g is not None else None
+    p_crd = native_to_crd(p, prof) if p is not None else None
+    p_only = any(r in ("key_cap_exhausted", "credits_exhausted", "unavailable") for r in reasons)
+    if g is not None and g_rem is not None and not p_only and (p_crd is None or g_rem <= p_crd):
+        ref, cap = prof.reference_usd_per_crd, g._amounts(rec.operation)[0]
+        rst = datetime.combine(g.period_end + timedelta(days=1), datetime.min.time(), tzinfo=UTC)
+        out.update(budget_denial_detail(cap * ref, g_rem * ref, g.period, rst))
+    elif p is not None:
+        u = Decimal("1") if p.native_unit is UnitKind.USD else prof.native_usd_per_unit
+        c = None if u is None or p.allowance is None else p.allowance * u
+        r = None if u is None or p.remaining is None else p.remaining * u
+        out.update(budget_denial_detail(c, r, rst=p.reset_at))
+    return out

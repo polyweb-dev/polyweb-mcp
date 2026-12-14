@@ -15,7 +15,7 @@ The raw key is only ever held as a :class:`~pydantic.SecretStr` and is never
 logged or put in a trace.
 """
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -51,6 +51,18 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset(
 
 #: One fixed, secret-free message for every rejected tool call.
 MCP_AUTH_ERROR: str = "authentication is required"
+MCP_HTTP_UNAUTHORIZED_PAYLOAD: Mapping[str, object] = {
+    "code": "authentication_required",
+    "detail": MCP_AUTH_ERROR,
+    "auth_scheme": "project_api_key",
+    "oauth_supported": False,
+    "retryable": False,
+    "billed": False,
+    "hint": (
+        "Polyweb MCP requires a project API key via Authorization: Bearer <project_api_key> "
+        "(not OAuth login); set it in MCP headers or POLYWEB_API_KEY for parent and child sessions."
+    ),
+}
 
 
 class McpAuthenticationError(RuntimeError):
@@ -217,6 +229,7 @@ def build_http_app(server: FastMCP, *, auth_service: AuthService, settings: Sett
                 api_key_routes=MCP_ROUTES,
                 public_routes=frozenset({("GET", "/health")}),
                 operation_routes=MCP_ROUTES,
+                unauthorized_payload=MCP_HTTP_UNAUTHORIZED_PAYLOAD,
             )
         ],
         lifespan=lifespan,

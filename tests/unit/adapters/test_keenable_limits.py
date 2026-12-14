@@ -680,6 +680,10 @@ async def test_keyless_402_is_non_terminal_http_error_and_contrasts_with_keyed_4
         "provider": "keenable",
         "code": "http_error",
         "status_code": 402,
+        "retryable": False,
+        "retry_after_s": None,
+        "billed": False,
+        "request_id": None,
     }
 
     keyed_calls, keyed_search, keyed_fetch, keyed_quota_after = results[False]
@@ -689,7 +693,15 @@ async def test_keyless_402_is_non_terminal_http_error_and_contrasts_with_keyed_4
     assert keyed_quota_after is not None and keyed_quota_after.remaining == Decimal("0")
     keyed_rest = _fetch_provider_error_response(keyed_fetch)
     assert keyed_rest.status_code == 402
-    assert json.loads(bytes(keyed_rest.body)) == {"detail": "HTTP 402", "provider": "keenable"}
+    assert json.loads(bytes(keyed_rest.body)) == {
+        "detail": "HTTP 402",
+        "provider": "keenable",
+        "code": "quota_exhausted",
+        "retryable": False,
+        "retry_after_s": None,
+        "billed": False,
+        "request_id": None,
+    }
 
 
 # ----------------------------- POLYWEBMCP-27: organization creation-day reset

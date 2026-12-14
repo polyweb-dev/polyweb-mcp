@@ -106,7 +106,7 @@ from polyweb.routers.cache_projects import register_project_cache_routes
 from polyweb.routers.caller_status import register_caller_status_routes
 from polyweb.routers.control import register_control_routes
 from polyweb.routers.credentials import register_project_credential_read_routes
-from polyweb.routers.limits import limit_denial_response, register_limit_routes
+from polyweb.routers.limits import err_meta, limit_denial_response, register_limit_routes
 from polyweb.routers.observability import register_observability_routes
 from polyweb.routers.project_pools import router as project_pools_router
 from polyweb.routers.project_routing import register_project_routing_routes
@@ -480,7 +480,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
     async def _limit_store(_: Any, exc: LimitStoreUnavailable) -> JSONResponse:
         """Return a safe 503 before a metered vendor call when the store fails."""
 
-        return JSONResponse(status_code=503, content={"detail": str(exc)})
+        return JSONResponse(status_code=503, content={"detail": str(exc), **err_meta(exc)})
 
     @app.exception_handler(ExecutionQueueSaturated)
     async def _queue_saturated(_: Any, exc: ExecutionQueueSaturated) -> JSONResponse:
@@ -488,7 +488,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
 
         return JSONResponse(
             status_code=429,
-            content={"detail": exc.detail},
+            content={"detail": exc.detail, **err_meta(exc)},
             headers={"Retry-After": str(exc.retry_after_seconds)},
         )
 
@@ -498,7 +498,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
 
         return JSONResponse(
             status_code=429,
-            content={"detail": exc.detail},
+            content={"detail": exc.detail, **err_meta(exc)},
             headers={"Retry-After": str(exc.retry_after_seconds)},
         )
 
@@ -506,7 +506,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
     async def _authority_unavailable(_: Any, exc: ExecutionAuthorityUnavailable) -> JSONResponse:
         """No authority may dispatch a borrowed pool: fail closed, no bypass."""
 
-        return JSONResponse(status_code=503, content={"detail": exc.detail})
+        return JSONResponse(status_code=503, content={"detail": exc.detail, **err_meta(exc)})
 
     @app.exception_handler(CacheOnlyMissError)
     async def _cache_only_miss(_: Request, exc: CacheOnlyMissError) -> JSONResponse:
@@ -517,6 +517,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
             content={
                 "detail": str(exc),
                 "code": "cache_only_miss",
+                **err_meta(exc),
                 "operation": exc.operation,
                 "cache_mode": exc.cache_mode.value,
                 "bypass_reason": exc.reason,
@@ -700,8 +701,9 @@ async def _search_route(
     if execution is None:
         # A composition without the execution service cannot execute safely:
         # fail closed before any binding or provider read happens.
-        _tp._annotate_root_error(None, ExecutionStorageUnavailable("unavailable"), request=request)
-        raise HTTPException(status_code=503, detail="execution is temporarily unavailable")
+        e = ExecutionStorageUnavailable("execution is temporarily unavailable")
+        _tp._annotate_root_error(None, e, request=request)
+        return _err_resp(503, str(e), e, request)
     try:
         async with _trace_route_errors(request):
             return await execution.search(
@@ -717,20 +719,16 @@ async def _search_route(
         )
         raise
     except ExecutionAllFailed as error:
-        raise HTTPException(status_code=500, detail=error.detail) from error
+        return _err_resp(500, error.detail, error, request, fallback="aggregated")
     except ExecutionRequestInvalid as error:
-        raise HTTPException(status_code=422, detail=error.detail) from error
+        return _err_resp(422, error.detail, error, request)
     except ExecutionNotPermitted as error:
         # Live authority was revoked after the boundary admitted the request.
-        raise HTTPException(status_code=403, detail="execution is not permitted") from error
-    except (ExecutionQueueSaturated, ExecutionQueueExpired) as error:
-        raise HTTPException(
-            status_code=429,
-            detail=error.detail,
-            headers={"Retry-After": str(error.retry_after_seconds)},
-        ) from error
+        return _err_resp(403, "execution is not permitted", error)
     except ExecutionError as error:
-        raise HTTPException(status_code=503, detail=error.detail) from error
+        if isinstance(error, (ExecutionQueueSaturated, ExecutionQueueExpired)):
+            raise
+        return _err_resp(503, error.detail, error, request)
     except ProviderOperationError as exc:
         return _search_provider_error_response(exc)
 
@@ -748,8 +746,9 @@ async def _fetch_route(
 
     execution: ExecutionService | None = app.state.execution
     if execution is None:
-        _tp._annotate_root_error(None, ExecutionStorageUnavailable("unavailable"), request=request)
-        raise HTTPException(status_code=503, detail="execution is temporarily unavailable")
+        e = ExecutionStorageUnavailable("execution is temporarily unavailable")
+        _tp._annotate_root_error(None, e, request=request)
+        return _err_resp(503, str(e), e, request)
     try:
         async with _trace_route_errors(request):
             return await execution.fetch(
@@ -765,18 +764,14 @@ async def _fetch_route(
         )
         raise
     except ExecutionRequestInvalid as error:
-        raise HTTPException(status_code=422, detail=error.detail) from error
+        return _err_resp(422, error.detail, error, request)
     except ExecutionNotPermitted as error:
         # Live authority was revoked after the boundary admitted the request.
-        raise HTTPException(status_code=403, detail="execution is not permitted") from error
-    except (ExecutionQueueSaturated, ExecutionQueueExpired) as error:
-        raise HTTPException(
-            status_code=429,
-            detail=error.detail,
-            headers={"Retry-After": str(error.retry_after_seconds)},
-        ) from error
+        return _err_resp(403, "execution is not permitted", error)
     except ExecutionError as error:
-        raise HTTPException(status_code=503, detail=error.detail) from error
+        if isinstance(error, (ExecutionQueueSaturated, ExecutionQueueExpired)):
+            raise
+        return _err_resp(503, error.detail, error, request)
     except ProviderOperationError as exc:
         return _fetch_provider_error_response(exc)
 
@@ -929,18 +924,22 @@ def _trace_database(repo: SQLiteRepository | None, database: str | Path | None) 
 _DEADLINE_HEADER = "x-polyweb-deadline-ms"
 
 
-def _deadline_expired(request: SearchRequest | FetchRequest | None = None) -> HTTPException:
+def _err_resp(
+    status: int, detail: str, err: BaseException, req: Any = None, fallback: str | None = None
+) -> JSONResponse:
+    provs = req.routing.providers if req is not None else ()
+    meta = err_meta(err, prov=provs[0] if len(provs) == 1 else fallback)
+    return JSONResponse(status_code=status, content={"detail": detail, **meta})
+
+
+def _deadline_expired(request: SearchRequest | FetchRequest | None = None) -> ExecutionQueueExpired:
     """Return the retriable REST refusal for an elapsed logical deadline."""
 
     phase = "during the provider call" if _tp._started() else "before dispatch"
-    detail = f"the execution request deadline expired {phase}"
+    exc = ExecutionQueueExpired(f"the execution request deadline expired {phase}")
     if request is not None:
-        _tp._annotate_root_error(None, ExecutionQueueExpired(detail), request=request)
-    return HTTPException(
-        status_code=429,
-        detail=detail,
-        headers={"Retry-After": "1"},
-    )
+        _tp._annotate_root_error(None, exc, request=request)
+    return exc
 
 
 def _request_deadline(request: Request) -> float:
@@ -1055,7 +1054,7 @@ def _provider_operation_error_response(exc: Exception) -> JSONResponse:
     if terminal is not None:
         return JSONResponse(
             status_code=402,
-            content={"detail": terminal.error.message, "provider": terminal.error.provider},
+            content={"detail": terminal.error.message, **err_meta(terminal)},
         )
     raise exc
 
@@ -1067,7 +1066,7 @@ def _common_provider_error_response(exc: ProviderOperationError) -> JSONResponse
     if terminal is not None:
         return JSONResponse(
             status_code=402,
-            content={"detail": terminal.error.message, "provider": terminal.error.provider},
+            content={"detail": terminal.error.message, **err_meta(terminal)},
         )
     return _provider_rate_response(exc)
 
@@ -1084,6 +1083,7 @@ def _structured_provider_error_response(
             "provider": exc.error.provider,
             "code": exc.error.code,
             "status_code": exc.error.status_code,
+            **err_meta(exc, ra=_provider_retry_after_seconds(exc)),
         },
     )
 
@@ -1156,6 +1156,7 @@ def _provider_rate_response(exc: ProviderOperationError) -> JSONResponse | None:
             "provider": exc.error.provider,
             "code": exc.error.code,
             "status_code": 429,
+            **err_meta(exc, ra=retry_after),
         },
         headers=headers,
     )

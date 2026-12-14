@@ -1124,3 +1124,296 @@ async def test_failover_fanout_deadline_partial_pricing_and_mcp_preservation(
             d_mix403["billed"],
             d_mix403["cost_usd"],
         ) == ("aggregated", "not_permitted", False, "0")
+
+
+async def test_response_usage_correlation_latency_budget_context_and_mcp_parity(
+    repository: SQLiteRepository, auth_secret: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POLYWEBMCP-83a: usage.request_id/latency_ms, vendor_request_id, budget 402 & MCP parity."""
+    import json
+
+    from polyweb.models.contracts import (
+        SearchResponse,
+        SearchResult,
+        UnitKind,
+        UsageEvent,
+        UsageOperation,
+    )
+    from polyweb.models.credentials import CredentialOwnerScope
+    from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID
+    from polyweb.persistence.credentials import CredentialRepository
+    from polyweb.persistence.key_pools import KeyPoolRepository, KeyPoolValues
+    from polyweb.services.credentials import credential_secret_slot
+    from polyweb.services.pool_materializer import materialize_pools
+    from tests.fixtures.execution import seed_execution_project
+
+    now = datetime.now(UTC)
+    tav_ok = SearchResponse(
+        query="vendor id probe",
+        provider="tavily",
+        results=[SearchResult(title="T", url="https://example.com/t", snippet="s")],
+        usage=UsageEvent(
+            provider="tavily",
+            operation=UsageOperation.SEARCH,
+            units=Decimal("1"),
+            unit_kind=UnitKind.CREDIT,
+            observed_at=now,
+            request_id="vendor-tav-999",
+        ),
+    )
+    brave_ok = SearchResponse(
+        query="vendor id probe",
+        provider="brave",
+        results=[SearchResult(title="B", url="https://example.com/b", snippet="s")],
+    )
+    fc_err = ProviderOperationError(
+        ProviderError(provider="firecrawl", code="bot_blocked", status_code=403, message="blocked")
+    )
+    app = create_app(
+        [
+            _FailingAdapter("tavily", search_response=tav_ok),
+            _FailingAdapter("brave", search_response=brave_ok),
+            _FailingAdapter("firecrawl", search_error=fc_err),
+        ],
+        repository=repository,
+    )
+    with TestClient(app, raise_server_exceptions=False) as client:
+        pair = register_and_login(client, temp_email("polyweb-83a-e2e"))
+        hdrs, owner = raw_auth_headers(pair["access_token"]), account_id_from_pair(pair)
+        secrets: dict[str, str] = {}
+        seeded = await seed_app_bound_project(
+            repository, user_id=owner, app=app, monkeypatch=monkeypatch, secrets=secrets
+        )
+        pid = str(seeded.project_id)
+
+        # 1) Single-provider response preserves vendor_request_id & matches Activity ?request_id=
+        r_single = client.post(
+            "/search",
+            headers=hdrs,
+            json={
+                "project_id": pid,
+                "query": "vendor id probe",
+                "routing": {"mode": "require", "providers": ["tavily"]},
+            },
+        )
+        assert r_single.status_code == 200
+        tid = r_single.headers["x-trace-id"]
+        assert r_single.headers["x-request-id"] == tid
+        u_single = r_single.json()["usage"]
+        assert u_single["request_id"] == tid
+        assert u_single["metadata"]["vendor_request_id"] == "vendor-tav-999"
+        assert isinstance(u_single["latency_ms"], int) and u_single["latency_ms"] >= 0
+        traces = client.get(
+            f"/api/v1/projects/{pid}/traces?request_id={u_single['request_id']}", headers=hdrs
+        ).json()["items"]
+        assert len(traces) == 1 and traces[0]["request_id"] == tid
+
+        # 1b) Cache hit stamps its own request_id & latency_ms
+        r_hit = client.post(
+            "/search",
+            headers=hdrs,
+            json={
+                "project_id": pid,
+                "query": "vendor id probe",
+                "routing": {"mode": "require", "providers": ["tavily"]},
+            },
+        )
+        assert r_hit.status_code == 200 and r_hit.json()["cache"]["cached"] is True
+        hit_tid = r_hit.headers["x-trace-id"]
+        assert hit_tid != tid and r_hit.headers["x-request-id"] == hit_tid
+        u_hit = r_hit.json()["usage"]
+        assert u_hit["request_id"] == hit_tid
+        assert isinstance(u_hit["latency_ms"], int) and u_hit["latency_ms"] >= 0
+
+        # 2) Fan-out aggregated response stamps request_id & latency_ms
+        r_fan = client.post(
+            "/search",
+            headers=hdrs,
+            json={
+                "project_id": pid,
+                "query": "fanout probe",
+                "routing": {"mode": "fanout", "providers": ["tavily", "brave"]},
+            },
+        )
+        assert r_fan.status_code == 200
+        fan_tid = r_fan.headers["x-trace-id"]
+        assert r_fan.headers["x-request-id"] == fan_tid
+        u_fan = r_fan.json()["usage"]
+        assert u_fan["request_id"] == fan_tid
+        assert isinstance(u_fan["latency_ms"], int) and u_fan["latency_ms"] >= 0
+
+        # 3) Vault-pool budget 402 returns cap/remaining/window/reset + billed=False + request_id
+        bgt_proj = await seed_execution_project(repository, user_id=owner)
+        pid_bgt = str(bgt_proj.project_id)
+        async with repository.session() as session:
+            cred = await CredentialRepository(session).insert_credential(
+                account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+                provider_type="tavily",
+                owner_scope=CredentialOwnerScope.SYSTEM,
+                owner_project_id=None,
+                owner_user_id=owner,
+                label="tavily-vault-83a",
+                auth_mode="api_key",
+                created_by=owner,
+            )
+            await app.state.secret_store.create_slot_in_session(
+                session, credential_secret_slot(cred.id, 1), secrets["tavily"]
+            )
+            await KeyPoolRepository(session).create(
+                credential_id=cred.id,
+                project_id=bgt_proj.project_id,
+                provider_type="tavily",
+                created_by=owner,
+                values=KeyPoolValues(
+                    label="tavily-capped",
+                    operations=frozenset({"search"}),
+                    budget_limit=5000,
+                    budget_window_seconds=2592000,
+                ),
+            )
+            await materialize_pools(session, project_id=bgt_proj.project_id)
+            await session.commit()
+        r_bgt = client.post(
+            "/search",
+            headers=hdrs,
+            json={
+                "project_id": pid_bgt,
+                "query": "pool budget 402",
+                "routing": {"mode": "require", "providers": ["tavily"]},
+            },
+        )
+        assert r_bgt.status_code == 402
+        bgt_body = r_bgt.json()
+        bgt_tid = r_bgt.headers["x-trace-id"]
+        assert (
+            bgt_body["code"],
+            bgt_body["provider"],
+            bgt_body["billed"],
+            bgt_body["request_id"],
+        ) == (
+            "budget_exhausted",
+            "tavily",
+            False,
+            bgt_tid,
+        )
+        assert (bgt_body["cap_usd"], bgt_body["remaining_usd"], bgt_body["window"]) == (
+            "0.005",
+            "0.005",
+            "month",
+        )
+        assert bgt_body["reset_at"]
+        bgt_traces = client.get(
+            f"/api/v1/projects/{pid_bgt}/traces?request_id={bgt_body['request_id']}", headers=hdrs
+        ).json()["items"]
+        assert len(bgt_traces) == 1 and bgt_traces[0]["billed"] is False
+
+        # 4) Forwarded MCP tool preserves structured 502 error & 402 budget context + request_id
+        key_main = await key_for_account(repository, owner, seeded.project_id)
+        key_bgt = await key_for_account(repository, owner, bgt_proj.project_id)
+        monkeypatch.setenv("POLYWEB_EXECUTION_AUTHORITY_URL", "http://polyweb.test")
+        get_settings.cache_clear()
+
+        async def _fwd(req: httpx.Request) -> httpx.Response:
+            resp = client.request(
+                req.method,
+                req.url.raw_path.decode(),
+                headers=dict(req.headers),
+                content=req.content,
+            )
+            return httpx.Response(
+                resp.status_code, headers=dict(resp.headers), content=resp.content
+            )
+
+        http_cl = httpx.AsyncClient(
+            transport=httpx.MockTransport(_fwd), base_url="http://polyweb.test"
+        )
+        fwd = ExecutionForwarder(
+            base_url="http://polyweb.test", client=http_cl, timeout_seconds=5.0
+        )
+        monkeypatch.setattr(mcp_server, "ExecutionForwarder", lambda *a, **kw: fwd)
+        server = mcp_server.create_server(
+            [],
+            repository=repository,
+            auth_service=auth_service_for(repository),
+            stdio_token=SecretStr(key_main.raw),
+        )
+        srv_bgt = mcp_server.create_server(
+            [],
+            repository=repository,
+            auth_service=auth_service_for(repository),
+            stdio_token=SecretStr(key_bgt.raw),
+        )
+        try:
+            _, mcp_ok = await server.call_tool(
+                "search",
+                {
+                    "request": {
+                        "project_id": pid,
+                        "query": "mcp ok probe",
+                        "routing": {"mode": "require", "providers": ["tavily"]},
+                    }
+                },
+            )
+            with pytest.raises(ToolError) as exc_fc:
+                await server.call_tool(
+                    "search",
+                    {
+                        "request": {
+                            "project_id": pid,
+                            "query": "mcp fc blocked",
+                            "routing": {"mode": "require", "providers": ["firecrawl"]},
+                        }
+                    },
+                )
+            with pytest.raises(ToolError) as exc_bgt:
+                await srv_bgt.call_tool(
+                    "search",
+                    {
+                        "request": {
+                            "project_id": pid_bgt,
+                            "query": "mcp pool budget",
+                            "routing": {"mode": "require", "providers": ["tavily"]},
+                        }
+                    },
+                )
+        finally:
+            await mcp_server.shutdown_injected_observability(server)
+            await mcp_server.shutdown_injected_observability(srv_bgt)
+            await http_cl.aclose()
+            monkeypatch.delenv("POLYWEB_EXECUTION_AUTHORITY_URL", raising=False)
+            get_settings.cache_clear()
+
+        assert mcp_ok["usage"]["request_id"] and len(mcp_ok["usage"]["request_id"]) == 32
+        assert isinstance(mcp_ok["usage"]["latency_ms"], int) and mcp_ok["usage"]["latency_ms"] >= 0
+        ok_traces = client.get(
+            f"/api/v1/projects/{pid}/traces?request_id={mcp_ok['usage']['request_id']}",
+            headers=hdrs,
+        ).json()["items"]
+        assert len(ok_traces) == 1 and ok_traces[0]["outcome"] == "success"
+
+        fc_msg = json.loads(str(exc_fc.value).split("Error executing tool search: ", 1)[-1])
+        assert (fc_msg["code"], fc_msg["provider"], fc_msg["billed"], fc_msg["retryable"]) == (
+            "provider_error",
+            "firecrawl",
+            False,
+            False,
+        )
+        assert fc_msg["request_id"] and len(fc_msg["request_id"]) == 32
+        assert "temporarily unavailable" not in fc_msg["detail"]
+
+        mcp_bgt = json.loads(str(exc_bgt.value).split("Error executing tool search: ", 1)[-1])
+        assert (mcp_bgt["code"], mcp_bgt["provider"], mcp_bgt["billed"]) == (
+            "spend_exhausted",
+            "tavily",
+            False,
+        )
+        assert (mcp_bgt["cap_usd"], mcp_bgt["remaining_usd"], mcp_bgt["window"]) == (
+            "0.005",
+            "0.005",
+            "month",
+        )
+        assert mcp_bgt["request_id"] and len(mcp_bgt["request_id"]) == 32
+        matched = client.get(
+            f"/api/v1/projects/{pid_bgt}/traces?request_id={mcp_bgt['request_id']}", headers=hdrs
+        ).json()["items"]
+        assert len(matched) == 1 and matched[0]["billed"] is False

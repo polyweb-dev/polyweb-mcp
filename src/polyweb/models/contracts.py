@@ -290,6 +290,18 @@ class UsageEvent(ContractModel):
     def validate_cost_usd(cls, value: object) -> Decimal | None:
         return None if value is None else parse_decimal(value)
 
+    def with_request_context(
+        self, rid: str | None = None, ms: int | None = None, *, vendor: bool = True
+    ) -> "UsageEvent":
+        upd: dict[str, Any] = {}
+        if rid is not None and self.request_id != rid:
+            if vendor and self.request_id and "vendor_request_id" not in self.metadata:
+                upd["metadata"] = {**self.metadata, "vendor_request_id": self.request_id}
+            upd["request_id"] = rid
+        if ms is not None and self.latency_ms is None:
+            upd["latency_ms"] = max(0, ms)
+        return self.model_copy(update=upd) if upd else self
+
 
 class QuotaSource(StrEnum):
     AUTHORITATIVE = "authoritative"

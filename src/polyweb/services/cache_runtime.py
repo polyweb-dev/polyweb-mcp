@@ -280,6 +280,7 @@ def build_hit_usage(
         cost_usd=cost.usd,
         cost_source=cost.source,
         observed_at=now,
+        request_id=trace_id,
         latency_ms=(1 << 63) - 1 if ms >= _MAX_MS_F else round(ms),
         metadata={
             "cached": True,

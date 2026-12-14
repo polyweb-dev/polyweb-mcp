@@ -30,6 +30,7 @@ from decimal import Decimal
 from typing import Any, Literal, cast
 from uuid import UUID
 
+from polyweb.models import budget_period as _bp
 from polyweb.models.budget_period import BudgetPeriod, window_bounds, window_start
 from polyweb.models.contracts import (
     ProviderHealth,
@@ -1218,6 +1219,14 @@ def _rate_attempt_params(
     )
 
 
+POOL_BUDGET_SNAPSHOT_SQL = (
+    "SELECT p.budget_limit, p.budget_window_seconds, COALESCE(u.spent_micros, 0) FROM key_pools p "
+    "LEFT JOIN pool_budget_usage u ON u.pool_id=p.id AND u.window_start="
+    "CASE p.budget_window_seconds WHEN 86400 THEN :day WHEN 604800 THEN :week ELSE :month END "
+    "WHERE p.id=:pool"
+)
+
+
 def _reserve_pool_budget_sync(
     conn: sqlite3.Connection, spec: BudgetReserveSpec, *, now: datetime
 ) -> tuple[bool, str | None]:
@@ -1401,8 +1410,11 @@ def pre_dispatch_sync(conn: sqlite3.Connection, req: PreDispatchRequest) -> PreD
     if req.budget_spec is not None and req.budget_spec.cost_micros > 0:
         allowed, budget_window = _reserve_pool_budget_sync(conn, req.budget_spec, now=created)
         if not allowed:
+            p = _bp.pool_window_params(req.budget_spec.key_pool_id, created)
+            r = conn.execute(POOL_BUDGET_SNAPSHOT_SQL, p).fetchone()
+            d = _bp.pool_budget_detail(r, created) or None
             raise local_funds_denial(
-                req.provider, operation=req.operation, reasons=["budget_exhausted"]
+                req.provider, operation=req.operation, reasons=["budget_exhausted"], detail=d
             )
 
     dispatch_now = req.dispatch_clock() if req.dispatch_clock is not None else now

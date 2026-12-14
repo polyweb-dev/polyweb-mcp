@@ -18,12 +18,18 @@ not projected here; they keep their plain message.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 
+from polyweb.infrastructure import observability as _obs
 from polyweb.infrastructure.resilience import ProviderOperationError
+from polyweb.infrastructure.trace_payloads import resolve_failure_billed
+from polyweb.models import budget_period as _bp
 from polyweb.models.contracts import ProviderError
 from polyweb.models.execution_failures import (
+    ExecutionAllFailed,
     ExecutionAuthorityUnavailable,
+    ExecutionBindingMissing,
     ExecutionError,
     ExecutionNotPermitted,
     ExecutionQueueExpired,
@@ -53,6 +59,8 @@ _EXECUTION_CODES: tuple[tuple[type[ExecutionError], str], ...] = (
     (ExecutionQueueExpired, "queue_expired"),
     (ExecutionAuthorityUnavailable, "authority_unavailable"),
     (ExecutionNotPermitted, "not_permitted"),
+    (ExecutionBindingMissing, "provider_not_configured"),
+    (ExecutionAllFailed, "all_providers_failed"),
     (ExecutionRequestInvalid, "request_rejected"),
 )
 
@@ -66,18 +74,24 @@ class ToolFailure:
     retryable: bool
     provider: str | None = None
     retry_after_s: int | None = None
+    billed: bool | None = None
+    request_id: str | None = None
+    budget: Mapping[str, str] | None = None
 
 
 class McpToolError(RuntimeError):
     """A tool failure whose message is the JSON form of its :class:`ToolFailure`."""
 
     def __init__(self, failure: ToolFailure) -> None:
-        payload = {
+        payload: dict[str, object] = {
             "code": failure.code,
             "detail": failure.detail,
             "provider": failure.provider,
             "retryable": failure.retryable,
             "retry_after_s": failure.retry_after_s,
+            "billed": failure.billed,
+            "request_id": failure.request_id,
+            **(failure.budget or {}),
         }
         super().__init__(json.dumps(payload, ensure_ascii=False))
         self.failure = failure
@@ -91,6 +105,8 @@ def unavailable_error() -> McpToolError:
             code="execution_unavailable",
             detail="execution is temporarily unavailable",
             retryable=True,
+            billed=False,
+            request_id=_obs.current_observability().current_trace_id(),
         )
     )
 
@@ -103,17 +119,38 @@ def deadline_expired_error() -> McpToolError:
             code="queue_expired",
             detail="the execution request deadline expired before dispatch",
             retryable=True,
+            billed=False,
+            request_id=_obs.current_observability().current_trace_id(),
         )
     )
 
 
-def tool_error(error: Exception) -> Exception:
+def tool_error(error: Exception, *, request_id: str | None = None) -> Exception:
     """Project one execution failure onto its structured tool error.
 
     Anything that is not an execution, forwarding, admission or provider
     failure is returned unchanged.
     """
 
+    base = _project_error(error)
+    if not isinstance(base, McpToolError):
+        return base
+    f, pe = base.failure, getattr(error, "error", None)
+    rid = getattr(error, "request_id", None) or request_id
+    rid = rid or _obs.current_observability().current_trace_id()
+    bgt = getattr(error, "budget", None) or _bp.extract_budget_context(getattr(pe, "details", None))
+    ret, ra = f.retryable, f.retry_after_s
+    if isinstance(error, ExecutionForwardError):
+        ret = error.retryable if isinstance(error.retryable, bool) else bool(ret or ra)
+    if f.code == "spend_exhausted":
+        ret, ra = False, None
+    detail = f"{f.detail}{_bp.format_budget_summary(bgt)}" if pe is not None and bgt else f.detail
+    billed = False if isinstance(error, CacheOnlyMissError) else resolve_failure_billed(error)
+    prov = f.provider or _obs.provider_of_error(error)
+    return McpToolError(ToolFailure(f.code, detail, ret, prov, ra, billed, rid, bgt or None))
+
+
+def _project_error(error: Exception) -> Exception:
     if isinstance(error, ExecutionForwardError):
         return McpToolError(
             ToolFailure(

@@ -566,6 +566,11 @@ def test_tavily_402_rest_transport_shape() -> None:
     assert body == {
         "detail": "Tavily is out of Credits. Wait until reset or upgrade.",
         "provider": "tavily",
+        "code": "quota_exhausted",
+        "retryable": False,
+        "retry_after_s": None,
+        "billed": False,
+        "request_id": None,
     }
 
 

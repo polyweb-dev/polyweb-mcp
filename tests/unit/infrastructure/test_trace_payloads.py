@@ -32,6 +32,7 @@ from polyweb.infrastructure.trace_payloads import (
     _request_attributes,
     _request_is_zdr,
     _search_results_payload,
+    resolve_failure_billed,
 )
 from polyweb.models.cache import (
     CacheHitTier,
@@ -52,6 +53,7 @@ from polyweb.models.contracts import (
     SearchResult,
 )
 from polyweb.models.execution_failures import (
+    ExecutionAllFailed,
     ExecutionAuthorityUnavailable,
     ExecutionBindingMissing,
     ExecutionQueueExpired,
@@ -667,3 +669,26 @@ def test_annotate_root_error_populates_provider_reason_billing_routing_and_sanit
     store_err = LimitStoreUnavailable("sqlite busy")
     assert error_type_of(store_err) == "execution_unavailable"
     assert error_reason_of(store_err) == "Execution backend or store is temporarily unavailable"
+
+
+def test_annotate_root_error_preserves_recorded_billing_under_noop_observability() -> None:
+    req = SearchRequest(
+        query="failover probe",
+        routing=RoutingPreference(mode=RoutingMode.PREFER, providers=["firecrawl", "exa"]),
+    )
+    failover_err = ProviderOperationError(
+        ProviderError(provider="exa", code="rate_limited", status_code=429, message="slow")
+    )
+    all_failed_err = ExecutionAllFailed("all providers failed")
+    unbilled_err = ExecutionBindingMissing("no pool")
+
+    _annotate_root_error(NO_OP_OBSERVABILITY, failover_err, request=req, billing=(True, "0.004"))
+    _annotate_root_error(NO_OP_OBSERVABILITY, failover_err, request=req)
+    assert resolve_failure_billed(failover_err) is True
+
+    _annotate_root_error(NO_OP_OBSERVABILITY, all_failed_err, request=req, billing=(True, None))
+    _annotate_root_error(NO_OP_OBSERVABILITY, all_failed_err, request=req)
+    assert resolve_failure_billed(all_failed_err) is True
+
+    _annotate_root_error(NO_OP_OBSERVABILITY, unbilled_err, request=req)
+    assert resolve_failure_billed(unbilled_err) is False

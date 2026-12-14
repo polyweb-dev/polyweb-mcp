@@ -933,3 +933,52 @@ async def test_http_tool_call_without_a_guard_key_principal_is_rejected(
     assert key.raw not in text
     assert adapter.search_calls == 0
     assert adapter.fetch_calls == 0
+
+
+async def test_http_mcp_handshake_version_auth_diagnosis_and_delegated_session(
+    repository: SQLiteRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify MCP HTTP handshake version (0.1.0), F1 401 diagnosis, and parent+child auth."""
+    from polyweb.configuration.version import current_package_version
+
+    adapter = _RecordingAdapter("brave")
+    key = await issue_project_key(repository, prefix="mcp-f1-version")
+    await bind_existing_project(repository, key.project_id, key.owner.id, [adapter], monkeypatch)
+    pid = str(key.project_id)
+    async with _http_app(repository, adapter) as (http_app, base_url):
+        # Unauthenticated local MCP request (F1) gets actionable project-API-key diagnosis.
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=http_app), base_url=base_url
+        ) as raw_client:
+            unauth = await raw_client.post(
+                "/mcp",
+                headers={"accept": "application/json, text/event-stream"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            )
+            assert unauth.status_code == 401
+            assert unauth.headers["www-authenticate"] == "Bearer"
+            body = unauth.json()
+            assert body["code"] == "authentication_required"
+            assert body["auth_scheme"] == "project_api_key"
+            assert body["oauth_supported"] is False
+            assert body["billed"] is False and body["retryable"] is False
+            assert "Authorization: Bearer" in body["hint"] and "POLYWEB_API_KEY" in body["hint"]
+
+        factory, _ = _http_factory(http_app, int(base_url.rsplit(":", 1)[1]))
+        # Parent + delegated child session inheriting the key both succeed with version 0.1.0.
+        for label in ("parent", "delegated"):
+            async with (
+                streamablehttp_client(
+                    f"{base_url}/mcp", headers=key.headers(), httpx_client_factory=factory
+                ) as (read, write, _),
+                ClientSession(read, write) as session,
+            ):
+                init = await session.initialize()
+                assert init.serverInfo.version == current_package_version() == "0.1.0"
+                out = _tool_payload(await session.call_tool("search", _search(pid, f"q-{label}")))
+                assert out["provider"] == "brave"
+                assert out["usage"]["request_id"] and len(out["usage"]["request_id"]) == 32
+                assert (
+                    isinstance(out["usage"]["latency_ms"], int) and out["usage"]["latency_ms"] >= 0
+                )
+    assert adapter.search_calls == 2

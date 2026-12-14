@@ -9,7 +9,7 @@ runs vendor I/O or raw SQL.
 
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Annotated, cast
+from typing import Annotated, Any, cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -17,6 +17,9 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from polyweb.configuration.provider_limits import PROVIDER_IDS
+from polyweb.infrastructure import observability as _obs
+from polyweb.infrastructure.trace_payloads import resolve_failure_billed
+from polyweb.models.budget_period import extract_budget_context
 from polyweb.models.provider_limits import (
     MAX_HISTORY_PAGE_SIZE,
     AuthMode,
@@ -181,6 +184,28 @@ def _register_vault_key_usage_routes(app: FastAPI) -> None:
         return await execution.sync_vault_key_limits(provider_id, key_id, datetime.now(UTC))
 
 
+_UNSET: object = object()
+_R = ("authority_unavailable", "execution_unavailable", "queue_expired", "queue_saturated")
+
+
+def err_meta(error: BaseException, *, prov: str | None = None, ra: Any = _UNSET) -> dict[str, Any]:
+    pe = getattr(error, "error", None)
+    code = getattr(pe, "code", None) or _obs.error_type_of(error)
+    eff_ra = getattr(error, "retry_after_seconds", None) if ra is _UNSET else ra
+    spend = code == "quota_exhausted" or getattr(pe, "status_code", None) == 402
+    ret = bool(getattr(pe, "retryable", False) or eff_ra is not None or code in _R)
+    eff_ra, ret = (None, False) if spend else (eff_ra, ret)
+    return {
+        "code": code,
+        "provider": prov if prov is not None else _obs.provider_of_error(error),
+        "retryable": ret,
+        "retry_after_s": eff_ra,
+        "billed": resolve_failure_billed(error),
+        "request_id": _obs.current_observability().current_trace_id(),
+        **extract_budget_context(getattr(pe, "details", None)),
+    }
+
+
 def limit_denial_response(error: object) -> JSONResponse:
     """Build the REST response for one local admission denial."""
 
@@ -191,7 +216,10 @@ def limit_denial_response(error: object) -> JSONResponse:
         {"Retry-After": str(retry_after)} if retry_after is not None and status == 429 else None
     )
     detail = provider_error.model_dump(mode="json") if provider_error is not None else {}
-    return JSONResponse(status_code=status, content={"detail": detail}, headers=headers)
+    exc = error if isinstance(error, BaseException) else RuntimeError()
+    return JSONResponse(
+        status_code=status, content={"detail": detail, **err_meta(exc)}, headers=headers
+    )
 
 
 def _service(request: Request) -> ProviderLimitsService:

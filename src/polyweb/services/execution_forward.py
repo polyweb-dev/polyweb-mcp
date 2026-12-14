@@ -22,13 +22,16 @@ from uuid import UUID
 import httpx
 from pydantic import SecretStr
 
+from polyweb.infrastructure.observability import _ALLOWLISTED_ERROR_CATEGORIES, error_reason_of
 from polyweb.infrastructure.observability_asgi import (
     FORWARD_SIGNATURE_HEADER,
     FORWARD_TIMESTAMP_HEADER,
     PARENT_SPAN_HEADER,
+    REQUEST_ID_HEADER,
     TRACE_HEADER,
     sign_forwarded_trace,
 )
+from polyweb.models import budget_period as _bp
 from polyweb.models.cache import CacheMode
 from polyweb.models.contracts import FetchRequest, FetchResponse, SearchRequest, SearchResponse
 
@@ -45,6 +48,7 @@ _SAFE_WIRE_DETAILS = (
     "the execution request deadline expired during the provider call",
     "the execution admission count bound is full",
 )
+_BILL_UNSET: object = object()
 
 
 class ExecutionForwardError(RuntimeError):
@@ -66,6 +70,10 @@ class ExecutionForwardError(RuntimeError):
         cache_hit_tier: Literal["miss", "bypass"] | None = None,
         reason: str | None = None,
         cache_mode: CacheMode | None = None,
+        retryable: bool | None = None,
+        billed: Any = _BILL_UNSET,
+        request_id: str | None = None,
+        budget: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.category = category
@@ -76,6 +84,9 @@ class ExecutionForwardError(RuntimeError):
         self.cache_hit_tier: Literal["miss", "bypass"] | None = cache_hit_tier
         self.reason: str | None = reason
         self.cache_mode: CacheMode | None = cache_mode
+        self.retryable, self.request_id, self.budget = retryable, request_id, budget
+        self.has_wire_billed = billed is not _BILL_UNSET
+        self.billed: bool | None = billed if isinstance(billed, bool) else None
 
 
 class ExecutionForwarder:
@@ -230,25 +241,18 @@ class ExecutionForwarder:
     def _raise_wire_refusal(response: httpx.Response) -> None:
         """Raise the safe category for one non-success wire status."""
 
-        if response.status_code == 401:
-            raise ExecutionForwardError("not authenticated", category="authentication_required")
-        if response.status_code == 403:
-            raise ExecutionForwardError("execution is not permitted", category="not_permitted")
+        if response.status_code in (401, 403):
+            u = response.status_code == 401
+            msg = "not authenticated" if u else "execution is not permitted"
+            cat = "authentication_required" if u else "not_permitted"
+            raise ExecutionForwardError(msg, category=cat, request_id=_wm(response)["request_id"])
         if response.status_code == 402:
-            raise ExecutionForwardError(
-                "provider spend is exhausted",
-                category="spend_exhausted",
-                **_wm(response, "quota_exhausted"),
-            )
+            _raise_spend(response)
         if response.status_code == 429:
             body = _wire_json(response)
             if _safe_wire_provider(body, "code") == "quota_exhausted":
-                raise ExecutionForwardError(
-                    "provider spend is exhausted",
-                    category="spend_exhausted",
-                    **_wm(response, "quota_exhausted", body),
-                )
-            retry_after = _retry_after_seconds(response)
+                _raise_spend(response, body)
+            retry_after = _retry_after_seconds(response, body)
             category, detail = _capacity_category(response, body=body)
             message = "execution capacity is rate limited or its queue is full"
             if detail is not None:
@@ -264,8 +268,11 @@ class ExecutionForwarder:
         if response.status_code >= 500:
             _raise_server_refusal(response)
         if response.status_code >= 400:
+            m = _wm(response, "request_rejected")
+            err = ExecutionForwardError("", category="request_rejected", **m)
+            msg = error_reason_of(err, provider=m["provider"]) if m["provider"] else None
             raise ExecutionForwardError(
-                "execution request was rejected", category="request_rejected", **_wm(response)
+                msg or "execution request was rejected", category="request_rejected", **m
             )
 
     async def aclose(self) -> None:
@@ -275,10 +282,14 @@ class ExecutionForwarder:
             await self._client.aclose()
 
 
-def _retry_after_seconds(response: httpx.Response) -> int | None:
+def _retry_after_seconds(
+    response: httpx.Response, body: dict[str, Any] | None = None
+) -> int | None:
     """Return a positive wire Retry-After delay, or ``None`` when malformed."""
 
     raw = response.headers.get("retry-after")
+    if raw is None and isinstance(body, dict) and type(v := body.get("retry_after_s")) is int:
+        raw = str(v)
     if raw is None:
         return None
     try:
@@ -290,6 +301,7 @@ def _retry_after_seconds(response: httpx.Response) -> int | None:
 
 _CACHE_REASON_RE = re.compile(r"[a-z0-9_]+(?::[a-z0-9_]+)?")
 _PROVIDER_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+_TID_RE = re.compile(r"[0-9a-f]{32}")
 _CACHE_MODES: Final[dict[str, CacheMode]] = {mode.value: mode for mode in CacheMode}
 
 
@@ -340,8 +352,31 @@ def _cache_only_miss_detail(
 
 def _wm(r: httpx.Response, d: str | None = None, b: dict[str, Any] | None = None) -> dict[str, Any]:
     b = _wire_json(r) if b is None else b
-    c = _safe_wire_provider(b, "code") or d
-    return {"provider": _safe_wire_provider(b), "error_code": c, "status_code": r.status_code}
+    bd = b if isinstance(b, dict) else {}
+    raw = bd.get("request_id") or r.headers.get(REQUEST_ID_HEADER) or r.headers.get(TRACE_HEADER)
+    rid = raw.strip() if isinstance(raw, str) and _TID_RE.fullmatch(raw.strip()) else None
+    code, prov = _safe_wire_provider(b, "code") or d, _safe_wire_provider(b)
+    st = bst if type(bst := bd.get("status_code")) is int and 100 <= bst < 600 else r.status_code
+    m: dict[str, Any] = {"provider": prov, "error_code": code, "status_code": st}
+    m["request_id"], m["budget"] = rid, _bp.extract_budget_context(b) or None
+    if isinstance(bd.get("retryable"), bool):
+        m["retryable"] = bd["retryable"]
+    if "billed" in bd and (bd["billed"] is None or isinstance(bd["billed"], bool)):
+        m["billed"] = bd["billed"]
+    elif r.status_code >= 500:
+        m["billed"] = None
+    return m
+
+
+def _raise_spend(r: httpx.Response, b: dict[str, Any] | None = None) -> None:
+    m = _wm(r, "quota_exhausted", b)
+    m["retryable"] = False
+    msg = f"provider spend is exhausted{_bp.format_budget_summary(m.get('budget'))}"
+    raise ExecutionForwardError(msg, category="spend_exhausted", **m)
+
+
+_K = ("provider_not_configured", "rate_limited", "request_rejected", "all_providers_failed")
+_KEEP = (*_K, "execution_unavailable", "authority_unavailable")
 
 
 def _raise_server_refusal(response: httpx.Response) -> None:
@@ -354,9 +389,22 @@ def _raise_server_refusal(response: httpx.Response) -> None:
             cache_hit_tier=tier,
             reason=reason,
             cache_mode=mode,
+            request_id=_wm(response)["request_id"],
         )
+    body = _wire_json(response)
+    m = _wm(response, b=body)
+    code, prov = m["error_code"], m["provider"]
+    if code in _ALLOWLISTED_ERROR_CATEGORIES or prov is not None:
+        spend = code in ("quota_exhausted", "budget_exhausted")
+        cat = "provider_error" if prov and code not in _KEEP else (code or "provider_error")
+        cat = "spend_exhausted" if spend else cat
+        ra = _retry_after_seconds(response, body)
+        err = ExecutionForwardError("", category=cat, retry_after_seconds=ra, **m)
+        msg = error_reason_of(err, provider=prov) or "execution is temporarily unavailable"
+        msg = f"{msg}{_bp.format_budget_summary(m.get('budget'))}" if spend else msg
+        raise ExecutionForwardError(msg, category=cat, retry_after_seconds=ra, **m)
     raise ExecutionForwardError(
-        "execution is temporarily unavailable", category="authority_unavailable", **_wm(response)
+        "execution is temporarily unavailable", category="authority_unavailable", **m
     )
 
 

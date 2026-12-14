@@ -126,7 +126,6 @@ from polyweb.models.provider_limits import (
     ProviderObservationScope,
     SyncResult,
     VaultKeyUsage,
-    local_funds_denial,
 )
 from polyweb.models.schema_enums import PoolStatus
 from polyweb.persistence.api_keys import ProjectApiKeyRepository
@@ -257,6 +256,7 @@ from polyweb.services.monitoring import (
 )
 from polyweb.services.parallel_oauth_adapter import ParallelOAuthAdapter
 from polyweb.services.pool_budget import (
+    pool_budget_exhausted_denial,
     price_micros,
     request_price,
     reserve_with_window,
@@ -2159,7 +2159,7 @@ class ExecutionService:
         if quota is None or not self._leg_quota_blocked(leg, {leg.binding_id: quota}):
             return False, None
         if is_observed_402_exhaustion(leg.provider, quota):
-            return True, _local_402_denial(leg.provider, operation)
+            return True, _local_402_denial(leg.provider, operation, quota=quota)
         return True, None
 
     async def candidate_blocked(self, leg: _Leg, health: ProviderHealth | None) -> bool:
@@ -2843,10 +2843,11 @@ class _AttemptSeam:
                 logger.exception("Could not refund a cancelled budget reservation")
             raise
         if not allowed:
-            raise local_funds_denial(
+            raise await pool_budget_exhausted_denial(
+                self._service._repository,
+                scope.key_pool_id,
                 current.provider,
-                operation=_limit_operation(self._operation),
-                reasons=["budget_exhausted"],
+                _limit_operation(self._operation),
             )
         if window is None:
             return reservation

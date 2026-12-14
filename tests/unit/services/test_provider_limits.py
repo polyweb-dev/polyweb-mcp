@@ -1,6 +1,10 @@
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from typing import Any, cast
 from uuid import UUID, uuid4
+
+import pytest
 
 from polyweb.configuration.provider_limits import provider_limit_defaults
 from polyweb.models.contracts import UnitKind
@@ -10,6 +14,7 @@ from polyweb.models.provider_limits import (
     Confidence,
     CRDGrantsSummary,
     LimitCallContext,
+    LimitDeniedError,
     LimitOperation,
     NativePool,
     ProviderLimitRecord,
@@ -20,11 +25,12 @@ from polyweb.models.provider_limits import (
     ResetRule,
     TierBalance,
 )
-from polyweb.persistence.fast_capacity import NativeCapacitySpec
+from polyweb.persistence.fast_capacity import NativeCapacitySpec, NativePrecheckInputs
 from polyweb.services.provider_limits import (
     _KEENABLE_AUTH_MODE_CACHE_LIMIT,
     ProviderLimitsService,
     _detail,
+    _funds_detail,
     _with_scoped_observations,
 )
 
@@ -432,3 +438,207 @@ def test_keenable_credential_auth_modes_lru_bounded() -> None:
     for _ in range(_KEENABLE_AUTH_MODE_CACHE_LIMIT):
         svc.apply_keenable_auth_mode(AuthMode.KEYLESS, credential_id=uuid4())
     assert len(svc._keenable_credential_auth_modes) == _KEENABLE_AUTH_MODE_CACHE_LIMIT
+
+
+class _StubFundsRepo:
+    def __init__(self, pool: NativePool | None, grants: CRDGrantsSummary) -> None:
+        self._pool, self._grants = pool, grants
+
+    @asynccontextmanager
+    async def session(self) -> Any:
+        yield None
+
+    async def get_pool(self, pool_id: str, *, session: Any = None) -> NativePool | None:
+        del pool_id, session
+        return self._pool
+
+    async def grants(
+        self, provider: str, auth_mode: AuthMode, *, now: datetime, session: Any = None
+    ) -> CRDGrantsSummary:
+        del provider, auth_mode, now, session
+        return self._grants
+
+    async def record_event(self, event: Any) -> None:
+        del event
+
+    async def list_observations(self, *args: Any, **kwargs: Any) -> list[Any]:
+        del args, kwargs
+        return []
+
+    async def count_attempts(self, *args: Any, **kwargs: Any) -> Decimal:
+        del args, kwargs
+        return Decimal("0")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pool",
+    [
+        None,
+        NativePool(
+            pool_id="exa:keyed",
+            provider="exa",
+            auth_mode=AuthMode.KEYED,
+            native_unit=UnitKind.USD,
+            allowance=None,
+            remaining=None,
+            confidence=Confidence.UNKNOWN,
+        ),
+        NativePool(
+            pool_id="exa:keyed",
+            provider="exa",
+            auth_mode=AuthMode.KEYED,
+            native_unit=UnitKind.USD,
+            allowance=Decimal("50"),
+            remaining=Decimal("40"),
+            confidence=Confidence.AUTHORITATIVE,
+        ),
+    ],
+    ids=["no_pool", "declared_unfunded_pool", "funded_pool_grant_binds"],
+)
+async def test_async_admission_funds_denial_includes_budget_context(
+    pool: NativePool | None,
+) -> None:
+    now = datetime(2026, 4, 10, 12, 0, tzinfo=UTC)
+    grants = CRDGrantsSummary(
+        provider="exa",
+        auth_mode=AuthMode.KEYED,
+        period_start=date(2026, 4, 1),
+        period_end=date(2026, 4, 30),
+        period="month",
+        search_granted_crd=Decimal("100"),
+        search_consumed_crd=Decimal("100"),
+    )
+    records = [r for r in provider_limit_defaults() if r.provider == "exa"]
+    svc = ProviderLimitsService(
+        cast(Any, _StubFundsRepo(pool, grants)),
+        records=records,
+        tier_defaults={},
+        clock=lambda: now,
+    )
+    ctx = LimitCallContext(
+        provider="exa",
+        operation=LimitOperation.SEARCH,
+        auth_mode=AuthMode.KEYED,
+        attempt_id="async-budget-ctx",
+        requested_at=now,
+    )
+    with pytest.raises(LimitDeniedError) as exc_info:
+        await svc._admission_candidate(ctx)
+    details = exc_info.value.error.details
+    sync_res = svc.build_native_capacity_spec(ctx).evaluate(
+        NativePrecheckInputs(
+            now=now,
+            scoped_pool=pool,
+            daily_pool=None,
+            base_daily_pool=None,
+            grants=grants,
+            observations=(),
+            window_used={},
+        )
+    )
+    assert sync_res.denial is not None
+    assert details == sync_res.denial.error.details
+    assert details["rate_denied"] is False
+    assert (details["cap_usd"], details["remaining_usd"], details["window"]) == (
+        "0.1",
+        "0",
+        "month",
+    )
+    assert details["reset_at"] == "2026-05-01T00:00:00+00:00"
+
+
+@pytest.mark.asyncio
+async def test_funds_detail_pool_bound_and_missing_operation_grant() -> None:
+    now = datetime(2026, 4, 10, 12, 0, tzinfo=UTC)
+    reset_at = datetime(2026, 5, 1, 0, 0, tzinfo=UTC)
+    exa_records = [r for r in provider_limit_defaults() if r.provider == "exa"]
+    exa_fetch = next(r for r in exa_records if r.operation is LimitOperation.FETCH)
+    search_only_grant = CRDGrantsSummary(
+        provider="exa",
+        auth_mode=AuthMode.KEYED,
+        period_start=date(2026, 4, 1),
+        period_end=date(2026, 4, 30),
+        period="month",
+        search_granted_crd=Decimal("100"),
+        search_consumed_crd=Decimal("0"),
+    )
+    assert _funds_detail(exa_fetch, search_only_grant, None, ["funds_exhausted"], False) == {
+        "rate_denied": False
+    }
+
+    exhausted_pool = NativePool(
+        pool_id="exa:keyed",
+        provider="exa",
+        auth_mode=AuthMode.KEYED,
+        native_unit=UnitKind.USD,
+        allowance=Decimal("50"),
+        remaining=Decimal("0"),
+        reset_at=reset_at,
+        confidence=Confidence.AUTHORITATIVE,
+    )
+    svc = ProviderLimitsService(
+        cast(Any, _StubFundsRepo(exhausted_pool, search_only_grant)),
+        records=exa_records,
+        tier_defaults={},
+        clock=lambda: now,
+    )
+    ctx = LimitCallContext(
+        provider="exa",
+        operation=LimitOperation.SEARCH,
+        auth_mode=AuthMode.KEYED,
+        attempt_id="pool-bound-ctx",
+        requested_at=now,
+    )
+    with pytest.raises(LimitDeniedError) as exc_info:
+        await svc._admission_candidate(ctx)
+    sync_res = svc.build_native_capacity_spec(ctx).evaluate(
+        NativePrecheckInputs(
+            now=now,
+            scoped_pool=exhausted_pool,
+            daily_pool=None,
+            base_daily_pool=None,
+            grants=search_only_grant,
+            observations=(),
+            window_used={},
+        )
+    )
+    assert sync_res.denial is not None
+    assert exc_info.value.error.details == sync_res.denial.error.details
+    assert exc_info.value.error.details == {
+        "origin": "local",
+        "refusal": "funds",
+        "operation": "search",
+        "reasons": ["funds_exhausted"],
+        "rate_denied": False,
+        "cap_usd": "50",
+        "remaining_usd": "0",
+        "reset_at": "2026-05-01T00:00:00+00:00",
+    }
+
+    tavily_search = next(
+        r
+        for r in provider_limit_defaults()
+        if r.provider == "tavily" and r.operation is LimitOperation.SEARCH
+    )
+    tavily_pool = NativePool(
+        pool_id="tavily:keyed",
+        provider="tavily",
+        auth_mode=AuthMode.KEYED,
+        native_unit=UnitKind.CREDIT,
+        allowance=Decimal("1000"),
+        remaining=Decimal("0"),
+        reset_at=reset_at,
+        source="vendor_402",
+        confidence=Confidence.AUTHORITATIVE,
+    )
+    tavily_grant = search_only_grant.model_copy(
+        update={"provider": "tavily", "search_consumed_crd": Decimal("100")}
+    )
+    for reason in ("credits_exhausted", "key_cap_exhausted"):
+        assert _funds_detail(tavily_search, tavily_grant, tavily_pool, [reason], False) == {
+            "rate_denied": False,
+            "cap_usd": "8",
+            "remaining_usd": "0",
+            "reset_at": "2026-05-01T00:00:00+00:00",
+        }
