@@ -60,6 +60,7 @@ from polyweb.models.projects import (
 from polyweb.models.schema_enums import OAuthGrantStatus
 from polyweb.models.users import UserPrincipal
 from polyweb.models.vault import KeyPoolCreate, VaultKeyCreate, VaultKeyDetails
+from polyweb.persistence.key_pools import KeyPoolRepository
 from polyweb.persistence.oauth_grants import CredentialOAuthGrantRow
 from polyweb.persistence.projects import ProjectRepository
 from polyweb.persistence.storage import RuntimeSettingRow
@@ -68,7 +69,8 @@ from polyweb.services.authorization import AuthorizationDenied
 from polyweb.services.control_errors import ResourceNotFound
 from polyweb.services.credential_oauth import CredentialOAuthService, OAuthTarget
 from polyweb.services.credentials import CredentialService
-from polyweb.services.key_pools import KeyPoolService
+from polyweb.services.key_pools import pool_values
+from polyweb.services.pool_materializer import materialize_pools
 from polyweb.services.projects import ProjectService
 from polyweb.services.vault_keys import VaultKeyService, VaultOAuthService
 from tests.fixtures.alpha_fixtures import AlphaBootstrapResult, bootstrap_fresh_alpha
@@ -204,9 +206,19 @@ async def _private_oauth_credential(world: _World, label: str) -> VaultKeyDetail
         assert owner is not None
         assert await projects.transfer_provider_owner(world.project.id, owner, world.initiator.id)
         await session.commit()
-    await KeyPoolService(world.repository).create(
-        world.initiator, key.id, KeyPoolCreate(label=label, project_id=world.project.id)
-    )
+    # KeyPoolService refuses a pool on Parallel's balance-only OAuth key, so this
+    # legacy pool (from before that rule) is written straight to storage: these
+    # tests only need the key linked to the project for the OAuth flow fences.
+    async with world.repository.session() as session:
+        await KeyPoolRepository(session).create(
+            credential_id=key.id,
+            project_id=world.project.id,
+            provider_type="parallel",
+            created_by=world.initiator.id,
+            values=pool_values("parallel", KeyPoolCreate(label=label, project_id=world.project.id)),
+        )
+        await materialize_pools(session, project_id=world.project.id)
+        await session.commit()
     async with world.repository.session() as session:
         assert await ProjectRepository(session).transfer_provider_owner(
             world.project.id, world.initiator.id, owner
