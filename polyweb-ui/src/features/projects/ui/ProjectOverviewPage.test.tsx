@@ -332,4 +332,33 @@ describe("ProjectOverviewPage", () => {
     ).toBeInTheDocument()
     expect(screen.queryByRole("link", { name: "Turn on a search provider" })).toBeNull()
   })
+
+  it("omits the Playground setup step for a read-only member without search.execute or fetch.execute", async () => {
+    window.localStorage.removeItem("polyweb:setup-guide-hidden:p1")
+    renderOverview(
+      ["project.read", "providers.read", "traces.read", "usage.read"],
+      ok(providersView(["search"])),
+      { "/api/v1/projects/p1/traces": () => ok(traceListFixture({ items: [] })) }
+    )
+    await screen.findByRole("heading", { name: "Alpha" })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    // Built-in Read-only members cannot open /p/p1/playground (requires search.execute or fetch.execute).
+    expect(screen.queryByRole("link", { name: "Try a search in the Playground" })).toBeNull()
+  })
+
+  it("hides the setup guide on archived projects", async () => {
+    window.localStorage.removeItem("polyweb:setup-guide-hidden:p1")
+    renderOverview(
+      ["project.read", "providers.read", "providers.configure", "traces.read", "tokens.manage"],
+      ok(providersView([], false)),
+      {
+        "/api/v1/projects": () => ok([{ ...PROJECT, status: "archived" }]),
+        "/api/v1/projects/p1/traces": () => ok(traceListFixture({ items: [] })),
+        "/api/v1/projects/p1/api-keys": () => ok([]),
+      }
+    )
+    await screen.findByText("Archived")
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(screen.queryByRole("heading", { name: "Get started" })).toBeNull()
+  })
 })
