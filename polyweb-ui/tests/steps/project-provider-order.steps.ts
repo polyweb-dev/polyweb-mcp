@@ -26,7 +26,7 @@ Given("Alpha has a Tavily pool for Search and Fetch", async ({ page }) => {
   if ((await nameField.count()) > 0) await nameField.fill("Alpha Tavily pool")
   await expect(pool.getByRole("checkbox", { name: "Search", exact: true })).toBeChecked()
   await expect(pool.getByRole("checkbox", { name: "Fetch", exact: true })).toBeChecked()
-  await pool.getByRole("button", { name: "Create pool", exact: true }).click()
+  await pool.getByRole("button", { name: "Share key", exact: true }).click()
   await expect(pool).toBeHidden()
 })
 

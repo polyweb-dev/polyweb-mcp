@@ -354,10 +354,11 @@ When("I bulk create pools for {string} for project Alpha without provider calls"
   expect(providers.length).toBeGreaterThan(1);
   await page.goto("/account/keys");
   await expect(page.getByRole("heading", { name: "Keys and pools" })).toBeVisible({ timeout: 15_000 });
-  // Anticipated bulk contract: one dialog creates pools for several
-  // providers at once. Fails naturally while only per-key Create pool exists.
-  await page.getByRole("button", { name: /Bulk create pools/i }).click();
-  const dialog = page.getByRole("dialog", { name: /Bulk create pools/i });
+  // Bulk contract: one dialog shares keys with a project for several
+  // providers at once, behind the page's "More actions" menu.
+  await page.getByRole("button", { name: "More actions", exact: true }).click();
+  await page.locator("[data-slot=popover-content]").getByRole("button", { name: "Share keys with a project", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Share keys with a project" });
   await expect(dialog).toBeVisible({ timeout: 10_000 });
   await chooseOption(dialog, "Project", "Alpha");
   for (const provider of providers) {
@@ -385,7 +386,7 @@ async function expectCreatedPools(page: Page, providers: string[]): Promise<void
     const key = keys.find((candidate) => candidate.id === pool.credential_id);
     if (!key) throw new Error(`No observed credential owns created pool ${pool.id}`);
     expect(key.provider_type).toBe(pool.provider_type);
-    const toggle = page.getByRole("button", { name: `Pools of ${key.label}`, exact: true });
+    const toggle = page.getByRole("button", { name: `Projects using ${key.label}`, exact: true });
     if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
     // This scenario starts without pools and creates exactly one per key.
     const row = toggle.locator("xpath=ancestor::tr/following-sibling::tr[1]");
@@ -402,17 +403,18 @@ Then("project Alpha has new pools for {string} assigned to Alpha", async ({ page
 When("I create the keyless free-tier default pools for project Alpha without an API key", async ({ page, $testInfo }) => {
   await page.goto("/account/keys");
   await expect(page.getByRole("heading", { name: "Keys and pools" })).toBeVisible({ timeout: 15_000 });
-  // Anticipated defaults contract: one control provisions the supported
-  // keyless free-tier pools with no secret. Fails naturally while missing.
-  await page.getByRole("button", { name: /Create keyless defaults/i }).click();
-  const dialog = page.getByRole("dialog", { name: /Keyless defaults|Default pools/i });
+  // Defaults contract: one control turns on the supported keyless free
+  // tiers with no secret, behind the page's "More actions" menu.
+  await page.getByRole("button", { name: "More actions", exact: true }).click();
+  await page.locator("[data-slot=popover-content]").getByRole("button", { name: "Free providers for a project", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Free providers for a project" });
   await expect(dialog).toBeVisible({ timeout: 10_000 });
   await chooseOption(dialog, "Project", "Alpha");
   await expect(dialog.getByLabel("API key", { exact: true })).toHaveCount(0);
   // Visual evidence (non-live, cloud only): defaults modal after the project
   // selection, showing no secret, before submission. Single PNG per scenario.
   await attachPng(page, $testInfo, "task-000065-keyless-defaults-dialog.png");
-  await dialog.getByRole("button", { name: /Create|Save/i }).click();
+  await dialog.getByRole("button", { name: "Turn on free providers", exact: true }).click();
   await expect(dialog).toBeHidden({ timeout: 15_000 });
   expectNoExecution(page);
 });
@@ -436,17 +438,17 @@ When("I open the pool actions menu for the created pool", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Keys and pools" })).toBeVisible({ timeout: 15_000 });
   // The pool popover lives inside the expanded key row's pools table: open
   // the key row first, then the created pool's own Actions trigger.
-  await page.getByRole("button", { name: `Pools of ${lastCreatedPoolKeyLabel()}` }).click();
+  await page.getByRole("button", { name: `Projects using ${lastCreatedPoolKeyLabel()}` }).click();
   const trigger = page.getByRole("button", { name: `Actions for ${lastCreatedPoolLabel()}`, exact: true });
   await expect(trigger).toBeVisible({ timeout: 15_000 });
   await trigger.click();
   await expect(page.locator("[data-slot=popover-content]").first()).toBeVisible({ timeout: 10_000 });
 });
 
-Then("the pool actions menu should show Edit pool, Copy to another project, Remove from project and Delete pool each with an icon", async ({ page, $testInfo }) => {
+Then("the pool actions menu should show Edit limits, Copy to another project, Remove from project and Delete pool each with an icon", async ({ page, $testInfo }) => {
   const popup = page.locator("[data-slot=popover-content]").first();
   await expect(popup).toBeVisible({ timeout: 10_000 });
-  for (const label of ["Edit pool", "Copy to another project", "Remove from project", "Delete pool"]) {
+  for (const label of ["Edit limits", "Copy to another project", "Remove from project", "Delete pool"]) {
     const item = popup.getByRole("button", { name: label });
     await expect(item).toBeVisible({ timeout: 10_000 });
     await expect(item.locator("svg").first()).toBeVisible({ timeout: 5_000 });

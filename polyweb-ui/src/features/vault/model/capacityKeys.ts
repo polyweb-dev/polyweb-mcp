@@ -1,6 +1,6 @@
-import { authModeNeedsSecret, credentialAuthModes, supportsKeyless, supportsOAuth } from "@/domains/providers"
+import { authModeNeedsSecret, credentialAuthModes, providerTypeName, supportsKeyless, supportsOAuth } from "@/domains/providers"
 import { balanceLabel, createVaultKey } from "@/domains/vault"
-import type { VaultKey } from "@/domains/vault"
+import type { VaultKey, VaultProject } from "@/domains/vault"
 
 /** What the inline key step asks for one provider and auth selection. */
 export interface KeyStepRules {
@@ -49,4 +49,13 @@ export function createBalanceKey(provider: string, label: string): Promise<Vault
 /** Create the balance-only OAuth key for an API key that has none yet; rejects when it cannot be saved. */
 export function createBalanceKeyFor(key: VaultKey): Promise<VaultKey> {
   return createBalanceKey(key.provider_type, key.label)
+}
+
+/**
+ * Submit label of a capacity form that names the outcome: turn the provider on
+ * for the fixed project (or share the key), then connect the balance if asked.
+ */
+export function capacitySubmitLabel(provider: string, project: VaultProject | undefined, withBalance: boolean): string {
+  const action = project ? `Turn on ${providerTypeName(provider)}` : "Share key"
+  return withBalance ? `${action} and connect` : action
 }

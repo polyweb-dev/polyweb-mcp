@@ -67,7 +67,7 @@ describe("ProjectProvidersPage private keys", () => {
       { providerType: "you", name: "You.com" },
     ] as ProviderTypeView[]
     render(<ProjectCapacityDialog renderAddCapacity={renderAddCapacity} projectId="p1" projectName="Alpha" providers={providers} onClose={vi.fn()} onSaved={vi.fn()} />)
-    const dialog = await screen.findByRole("dialog", { name: "Add Tavily capacity" })
+    const dialog = await screen.findByRole("dialog", { name: "Set up Tavily" })
     const provider = within(dialog).getByRole("combobox", { name: "Provider" })
     expect(within(provider).getByTestId("provider-logo-tavily")).toBeInTheDocument()
     await userEvent.click(provider)
@@ -83,7 +83,7 @@ describe("ProjectProvidersPage private keys", () => {
 
   it("saves the key and the pool from one dialog, keeping the key out of DOM, storage and URL", async () => {
     open()
-    const dialog = await capacityForm("Add Tavily capacity")
+    const dialog = await capacityForm("Set up Tavily")
     await chooseApiKey(dialog)
     const secret = within(dialog).getByLabelText("API key")
     expect(secret).toHaveAttribute("type", "password")
@@ -92,7 +92,7 @@ describe("ProjectProvidersPage private keys", () => {
     expect(within(dialog).getByRole("checkbox", { name: "Search" })).toBeChecked()
     expect(within(dialog).getByRole("checkbox", { name: "Fetch" })).toBeChecked()
     await userEvent.type(secret, FAKE_PROVIDER_KEY)
-    await userEvent.click(within(dialog).getByRole("button", { name: "Create pool" }))
+    await userEvent.click(within(dialog).getByRole("button", { name: "Turn on Tavily" }))
     await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledWith("key-1", expect.objectContaining({
       project_id: "p1", label: "Alpha", operations: ["search", "fetch"],
     })))
@@ -104,10 +104,10 @@ describe("ProjectProvidersPage private keys", () => {
   it("clears the key after a failed save and shows no server detail", async () => {
     api.createVaultKey.mockRejectedValue(new Error("secret-value"))
     open()
-    const dialog = await capacityForm("Add Tavily capacity")
+    const dialog = await capacityForm("Set up Tavily")
     await chooseApiKey(dialog)
     await userEvent.type(within(dialog).getByLabelText("API key"), "secret-value")
-    await userEvent.click(within(dialog).getByRole("button", { name: "Create pool" }))
+    await userEvent.click(within(dialog).getByRole("button", { name: "Turn on Tavily" }))
     await waitFor(() => expect(within(dialog).getAllByRole("alert").map((alert) => alert.textContent)).toEqual(["The key did not save. Try again"]))
     expect(within(dialog).getByLabelText("API key")).toHaveValue("")
     expect(document.body.textContent).not.toContain("secret-value")
@@ -121,13 +121,14 @@ describe("ProjectProvidersPage private keys", () => {
     api.startVaultOAuth.mockResolvedValue({ user_code: "ABCD", verification_uri: "https://example.com", interval: 0.01, expires_in: 60 })
     api.pollVaultOAuth.mockResolvedValue({ status: "connected" })
     open("parallel")
-    const dialog = await capacityForm("Add Parallel capacity")
+    const dialog = await capacityForm("Set up Parallel")
     expect(within(dialog).queryByRole("combobox", { name: "Authentication" })).toBeNull()
     expect(within(dialog).getByRole("checkbox", { name: "Connect your Parallel account to show the balance" })).toBeChecked()
     await userEvent.type(within(dialog).getByLabelText("API key"), FAKE_PROVIDER_KEY)
+    await userEvent.click(within(dialog).getByRole("button", { name: "Customize limits" }))
     await userEvent.click(within(dialog).getByRole("switch", { name: "Budget" }))
     await userEvent.type(within(dialog).getByLabelText("Budget (USD)"), "100")
-    await userEvent.click(within(dialog).getByRole("button", { name: "Create pool and connect" }))
+    await userEvent.click(within(dialog).getByRole("button", { name: "Turn on Parallel and connect" }))
     await screen.findByRole("dialog", { name: "Connect Parallel" })
     expect(api.createVaultKey).toHaveBeenNthCalledWith(1, { provider_type: "parallel", label: "Parallel key",
       auth_mode: "api_key", secret: FAKE_PROVIDER_KEY, overcommit: true, contention_mode: "equal" })
@@ -145,10 +146,10 @@ describe("ProjectProvidersPage private keys", () => {
     api.createVaultKey.mockResolvedValue({ ...key, id: "key-1", provider_type: "parallel", auth_mode: "api_key" })
     render(<ProjectCapacityDialog renderAddCapacity={renderAddCapacity} projectId="p1" projectName="Alpha" providers={[] as ProviderTypeView[]}
       provider="parallel" onClose={vi.fn()} onSaved={onSaved} />)
-    const dialog = await capacityForm("Add Parallel capacity")
+    const dialog = await capacityForm("Set up Parallel")
     await userEvent.click(within(dialog).getByRole("checkbox", { name: "Connect your Parallel account to show the balance" }))
     await userEvent.type(within(dialog).getByLabelText("API key"), FAKE_PROVIDER_KEY)
-    await userEvent.click(within(dialog).getByRole("button", { name: "Create pool" }))
+    await userEvent.click(within(dialog).getByRole("button", { name: "Turn on Parallel" }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
     expect(api.createKeyPool).toHaveBeenCalledWith("key-1", expect.anything())
     expect(api.createVaultKey).toHaveBeenCalledTimes(1)
@@ -162,16 +163,16 @@ describe("ProjectProvidersPage private keys", () => {
     ])
     open("parallel")
     expect(await screen.findByText("Parallel key")).toBeInTheDocument()
-    const pool = screen.getByRole("dialog", { name: "Add Parallel capacity" })
+    const pool = screen.getByRole("dialog", { name: "Set up Parallel" })
     expect(within(pool).queryByText("Parallel key balance")).toBeNull()
-    await userEvent.click(within(pool).getByRole("button", { name: "Create pool" }))
+    await userEvent.click(within(pool).getByRole("button", { name: "Turn on Parallel" }))
     await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledWith("key-1", expect.anything()))
   })
 
   it("drops a typed key on cancel", async () => {
     const close = vi.fn()
     const view = open("tavily", close)
-    const dialog = await capacityForm("Add Tavily capacity")
+    const dialog = await capacityForm("Set up Tavily")
     await chooseApiKey(dialog)
     await userEvent.type(within(dialog).getByLabelText("API key"), "secret-value")
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))

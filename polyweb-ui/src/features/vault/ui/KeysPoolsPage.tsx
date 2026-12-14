@@ -1,4 +1,5 @@
 import { useCallback, useContext, useState } from "react"
+import { Layers, Sparkles } from "lucide-react"
 import { useAuth } from "@/domains/auth"
 import { providerTypeName } from "@/domains/providers"
 import { createBalanceKeyFor } from "../model/capacityKeys"
@@ -10,6 +11,7 @@ import { NotificationsContext } from "@/shared/notifications/context"
 import { Button } from "@/shared/ui/button"
 import { ConfirmDialog } from "@/shared/ui/ConfirmDialog"
 import { EmptyState } from "@/shared/ui/EmptyState"
+import { RowActionsMenu } from "@/shared/ui/RowActionsMenu"
 import { PageHeader } from "@/shared/ui/PageHeader"
 import { AddCapacityDialog } from "./AddCapacityDialog"
 import { BulkPoolsDialog } from "./BulkPoolsDialog"
@@ -103,9 +105,20 @@ function renderVaultContent({ resource, projects, onAdd, onKey, onPool }: {
   if (resource.status === "loading") return <p role="status">Wait while the keys load</p>
   if (resource.status === "error") return loadErrorView(resource.error, () => void resource.reload())
   if (resource.data.rows.length === 0) {
-    return <EmptyState title="No keys yet" description="Add a provider key, then create a pool to let a project use it" action={<Button size="form" onClick={onAdd}>Add key</Button>} />
+    return <EmptyState title="No keys yet" description="Add a provider key, then share it with a project" action={<Button size="form" onClick={onAdd}>Add key</Button>} />
   }
   return <KeysTable rows={resource.data.rows} projects={projects} onKey={onKey} onPool={onPool} />
+}
+
+/** Rarely used bulk actions sit in one overflow menu beside the primary action. */
+function headerActions(open: (dialog: Dialog) => void) {
+  return <>
+    <RowActionsMenu label="More actions" actions={[
+      { key: "keyless", label: "Free providers for a project", icon: Sparkles, onSelect: () => open({ type: "keyless-defaults" }) },
+      { key: "bulk", label: "Share keys with a project", icon: Layers, onSelect: () => open({ type: "bulk" }) },
+    ]} />
+    <Button size="form" onClick={() => open({ type: "add" })}>Add key</Button>
+  </>
 }
 
 export function KeysPoolsPage() {
@@ -161,8 +174,8 @@ export function KeysPoolsPage() {
     <section className="flex flex-1 flex-col">
       <PageHeader
         title="Keys and pools"
-        description="Provider keys you own and the pools that give projects access"
-        actions={<><Button size="form" variant="outline" onClick={() => setDialog({ type: "keyless-defaults" })}>Create keyless defaults</Button><Button size="form" variant="outline" onClick={() => setDialog({ type: "bulk" })}>Bulk create pools</Button><Button size="form" onClick={() => setDialog({ type: "add" })}>Add key</Button></>}
+        description="Your keys for each provider, and the projects that use them"
+        actions={headerActions(setDialog)}
       />
       <div>
         {renderVaultContent({
@@ -248,9 +261,9 @@ function successMessage(dialog: Dialog): string | null {
   const messages: Record<string, string> = {
     add: "Key saved",
     bulk: "Pools created",
-    "keyless-defaults": "Keyless defaults ready",
+    "keyless-defaults": "Free providers ready",
     rotate: "Key rotated",
-    create: "Pool created",
+    create: "Key shared with the project",
     copy: "Pool copied",
     edit: "Pool updated",
     settings: "Key settings saved",
