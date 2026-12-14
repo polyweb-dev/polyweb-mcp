@@ -1580,3 +1580,290 @@ async def test_refused_routing_write_after_native_write_returns_409(
         await repository.close()
         await http.aclose()
         get_settings.cache_clear()
+
+
+async def _create_split_pools(
+    repository: SQLiteRepository,
+    provider: str,
+    split_key: str,
+    *,
+    fetch_only_key: str | None = None,
+) -> tuple[Any, Any]:
+    """Create distinct search and fetch pools and link ``split_key`` across them."""
+
+    from uuid import UUID, uuid4
+
+    from polyweb.models.credentials import CredentialOperation
+    from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID
+    from polyweb.models.schema_enums import UpstreamScope
+    from polyweb.persistence.pools import UpstreamPoolRepository
+
+    async with repository.session() as session:
+        pools = UpstreamPoolRepository(session)
+        search_pool = await pools.create_pool(
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            provider_type=provider,
+            upstream_scope=UpstreamScope.ACCOUNT,
+            pool_key=f"search-{uuid4().hex[:8]}",
+            label="search-pool",
+            constraints=[],
+        )
+        fetch_pool = await pools.create_pool(
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            provider_type=provider,
+            upstream_scope=UpstreamScope.ACCOUNT,
+            pool_key=f"fetch-{uuid4().hex[:8]}",
+            label="fetch-pool",
+            constraints=[],
+        )
+        await pools.link_credential(
+            credential_id=UUID(split_key),
+            operation=CredentialOperation.SEARCH,
+            pool_id=search_pool.id,
+            provider_type=provider,
+        )
+        await pools.link_credential(
+            credential_id=UUID(split_key),
+            operation=CredentialOperation.FETCH,
+            pool_id=fetch_pool.id,
+            provider_type=provider,
+        )
+        if fetch_only_key is not None:
+            for operation in (CredentialOperation.SEARCH, CredentialOperation.FETCH):
+                await pools.link_credential(
+                    credential_id=UUID(fetch_only_key),
+                    operation=operation,
+                    pool_id=fetch_pool.id,
+                    provider_type=provider,
+                )
+        await session.commit()
+    return search_pool, fetch_pool
+
+
+@pytest.mark.asyncio
+async def test_set_balance_for_split_search_and_fetch_pools_reaches_either_pool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auth_secret: str
+) -> None:
+    """POLYWEBMCP-23: a key with distinct search and fetch pools can scope either pool."""
+
+    from uuid import UUID
+
+    from polyweb.configuration.config import get_settings
+    from polyweb.models.provider_limits import AuthMode
+
+    http = _offline_client()
+    repository, app = await _open_key_world(tmp_path, monkeypatch, "keenable", http)
+    try:
+        with TestClient(app) as client:
+            pair = await register_system_admin_login(client, repository, temp_email("split-pools"))
+            await seed_execution_project(repository, user_id=account_id_from_pair(pair))
+            world = _KeyWorld(client, app, raw_auth_headers(pair["access_token"]))
+            key_id = world.add_key("keenable", "split")
+            search_pool, fetch_pool = await _create_split_pools(repository, "keenable", key_id)
+
+            base = app.state.limits.observation_pool_id("keenable", AuthMode.KEYED)
+            search_native = f"{base}#pool:{search_pool.id}"
+            fetch_native = f"{base}#pool:{fetch_pool.id}"
+            lease = await world.lease("keenable", key_id)
+            try:
+                blocked = lease.adapter
+                zero = await blocked.quota_after_error(402)
+                for pool in (search_pool, fetch_pool):
+                    await repository.record_quota(zero, credential_id=UUID(key_id), pool_id=pool.id)
+            finally:
+                lease.release()
+            for pool in (search_pool, fetch_pool):
+                await app.state.limits.record_terminal_402(
+                    "keenable", AuthMode.KEYED, upstream_pool_id=pool.id
+                )
+
+            retired_calls: list[set[UUID]] = []
+            real_retire = app.state.execution.retire_credential_adapters
+
+            def track_retire(credential_ids: set[UUID]) -> None:
+                retired_calls.append(set(credential_ids))
+                real_retire(credential_ids)
+
+            monkeypatch.setattr(app.state.execution, "retire_credential_adapters", track_retire)
+            url = "/api/v1/providers/keenable/manual-quota"
+
+            # Set balance for the fetch pool clears fetch's 402 while leaving search denied.
+            put_fetch = client.put(
+                url,
+                params={"pool_id": str(fetch_pool.id)},
+                json=_payload("15", "3"),
+                headers=world.headers,
+            )
+            assert put_fetch.status_code == 200, put_fetch.text
+            assert put_fetch.json()["pool_id"] == str(fetch_pool.id)
+            assert put_fetch.json()["credential_id"] is None
+            assert _as_decimal(put_fetch.json()["remaining"]) == Decimal("12")
+
+            got_fetch = client.get(
+                url, params={"pool_id": str(fetch_pool.id)}, headers=world.headers
+            )
+            assert got_fetch.status_code == 200
+            assert _as_decimal(got_fetch.json()["remaining"]) == Decimal("12")
+            assert (
+                client.get(
+                    url, params={"pool_id": str(search_pool.id)}, headers=world.headers
+                ).json()
+                is None
+            )
+
+            fetch_state = await repository.limits.get_pool(fetch_native)
+            search_state = await repository.limits.get_pool(search_native)
+            assert fetch_state is not None and (fetch_state.source, fetch_state.remaining) == (
+                "manual_anchor",
+                Decimal("12"),
+            )
+            assert search_state is not None and (search_state.source, search_state.remaining) == (
+                "vendor_402",
+                Decimal("0"),
+            )
+            fetch_routing = await repository.latest_quota("keenable", pool_id=fetch_pool.id)
+            search_routing = await repository.latest_quota("keenable", pool_id=search_pool.id)
+            assert fetch_routing is not None and fetch_routing.remaining == Decimal("12")
+            assert fetch_routing.metadata.get("manual_anchor") is True
+            assert search_routing is not None and search_routing.remaining == Decimal("0")
+            assert retired_calls == [{UUID(key_id)}]
+
+            # Two distinct pool owners exist: unscoped stays provider-level, touching neither pool.
+            unscoped = client.put(url, json=_payload("99", "0"), headers=world.headers)
+            assert unscoped.status_code == 200, unscoped.text
+            assert unscoped.json()["pool_id"] is None
+            assert unscoped.json()["credential_id"] is None
+            assert len(retired_calls) == 1
+            search_still_denied = await repository.limits.get_pool(search_native)
+            assert search_still_denied is not None and (
+                search_still_denied.source,
+                search_still_denied.remaining,
+            ) == ("vendor_402", Decimal("0"))
+
+            # Naming credential_id alone is ambiguous across the two pools and rejected with 422.
+            for response in (
+                client.get(url, params={"credential_id": key_id}, headers=world.headers),
+                client.put(
+                    url,
+                    params={"credential_id": key_id},
+                    json=_payload("10", "0"),
+                    headers=world.headers,
+                ),
+                client.delete(url, params={"credential_id": key_id}, headers=world.headers),
+            ):
+                assert response.status_code == 422, response.text
+
+            # Set balance for the search pool clears search's 402 while keeping fetch intact.
+            put_search = client.put(
+                url,
+                params={"pool_id": str(search_pool.id)},
+                json=_payload("25", "5"),
+                headers=world.headers,
+            )
+            assert put_search.status_code == 200, put_search.text
+            assert put_search.json()["pool_id"] == str(search_pool.id)
+            assert _as_decimal(put_search.json()["remaining"]) == Decimal("20")
+            assert retired_calls == [{UUID(key_id)}, {UUID(key_id)}]
+            rebuilt = await world.lease("keenable", key_id)
+            try:
+                assert rebuilt.adapter is not blocked
+                assert _adapter_blocked("keenable", rebuilt.adapter) is False
+            finally:
+                rebuilt.release()
+
+            # Deleting fetch clears only fetch; search and provider-level stay untouched.
+            assert (
+                client.delete(
+                    url, params={"pool_id": str(fetch_pool.id)}, headers=world.headers
+                ).status_code
+                == 204
+            )
+            assert (
+                client.get(
+                    url, params={"pool_id": str(fetch_pool.id)}, headers=world.headers
+                ).json()
+                is None
+            )
+            fetch_cleared = await repository.limits.get_pool(fetch_native)
+            assert fetch_cleared is not None and fetch_cleared.remaining is None
+            got_search = client.get(
+                url, params={"pool_id": str(search_pool.id)}, headers=world.headers
+            )
+            assert _as_decimal(got_search.json()["remaining"]) == Decimal("20")
+
+            assert (
+                client.delete(
+                    url, params={"pool_id": str(search_pool.id)}, headers=world.headers
+                ).status_code
+                == 204
+            )
+            search_cleared = await repository.limits.get_pool(search_native)
+            assert search_cleared is not None and search_cleared.remaining is None
+            provider_record = client.get(url, headers=world.headers).json()
+            assert provider_record is not None
+            assert _as_decimal(provider_record["remaining"]) == Decimal("99")
+    finally:
+        await repository.close()
+        await http.aclose()
+        get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_split_pool_key_sharing_fetch_pool_retires_only_affected_members(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auth_secret: str
+) -> None:
+    """POLYWEBMCP-23: pool scope retires every member linked to that pool, and no others."""
+
+    from uuid import UUID
+
+    from polyweb.configuration.config import get_settings
+
+    http = _offline_client()
+    repository, app = await _open_key_world(tmp_path, monkeypatch, "keenable", http)
+    try:
+        with TestClient(app) as client:
+            pair = await register_system_admin_login(
+                client, repository, temp_email("split-members")
+            )
+            await seed_execution_project(repository, user_id=account_id_from_pair(pair))
+            world = _KeyWorld(client, app, raw_auth_headers(pair["access_token"]))
+            split_key = world.add_key("keenable", "split")
+            fetch_only_key = world.add_key("keenable", "fetch-only")
+            search_pool, fetch_pool = await _create_split_pools(
+                repository, "keenable", split_key, fetch_only_key=fetch_only_key
+            )
+
+            retired_calls: list[set[UUID]] = []
+            real_retire = app.state.execution.retire_credential_adapters
+
+            def track_retire(credential_ids: set[UUID]) -> None:
+                retired_calls.append(set(credential_ids))
+                real_retire(credential_ids)
+
+            monkeypatch.setattr(app.state.execution, "retire_credential_adapters", track_retire)
+            url = "/api/v1/providers/keenable/manual-quota"
+
+            # Single-pool key resolves to fetch_pool and retires both members of fetch_pool.
+            by_key = client.put(
+                url,
+                params={"credential_id": fetch_only_key},
+                json=_payload("10", "0"),
+                headers=world.headers,
+            )
+            assert by_key.status_code == 200, by_key.text
+            assert by_key.json()["pool_id"] == str(fetch_pool.id)
+            assert retired_calls == [{UUID(split_key), UUID(fetch_only_key)}]
+
+            # Naming search_pool retires only split_key, not fetch_only_key.
+            by_search = client.put(
+                url,
+                params={"pool_id": str(search_pool.id)},
+                json=_payload("30", "0"),
+                headers=world.headers,
+            )
+            assert by_search.status_code == 200, by_search.text
+            assert retired_calls == [{UUID(split_key), UUID(fetch_only_key)}, {UUID(split_key)}]
+    finally:
+        await repository.close()
+        await http.aclose()
+        get_settings.cache_clear()

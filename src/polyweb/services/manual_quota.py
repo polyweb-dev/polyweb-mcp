@@ -259,11 +259,13 @@ async def resolve_manual_quota_scope(
     The eligible keys are the provider's active API-key credentials. Keyless
     credentials have no balance, and an OAuth credential (Parallel) reports its
     own vendor balance outside the keyed pool (TASK-000077), so a manual record
-    never targets either. Keys linked to one shared pool share
-    one balance owner. A named key resolves to its balance owner, a named pool
-    must hold an eligible key, and without a name the provider's only balance
-    owner applies. With several owners and no name the record stays
-    provider-level, because the caller did not say which balance it describes.
+    never targets either. Each distinct upstream pool linked by eligible keys is
+    its own balance owner, so a key linked to different search and fetch pools
+    contributes both pools. A named key resolves to its single balance owner
+    (or raises when linked to multiple pools), a named pool must hold an
+    eligible key, and without a name the provider's only balance owner applies.
+    With several owners and no name the record stays provider-level, because
+    the caller did not say which balance it describes.
     """
 
     if credential_id is not None and pool_id is not None:
@@ -283,25 +285,7 @@ async def resolve_manual_quota_scope(
         links = await UpstreamPoolRepository(session).links_for_credentials(
             credential_ids={credential.id for credential in credentials}
         )
-    owner_pool = _balance_pools(links)
-    owners: dict[UUID, list[CredentialInstanceRead]] = {}
-    for credential in credentials:
-        owners.setdefault(owner_pool.get(credential.id, credential.id), []).append(credential)
-    if credential_id is not None:
-        match = next((item for item in credentials if item.id == credential_id), None)
-        if match is None:
-            raise ManualQuotaScopeError("the key is not an active key of this provider")
-        shared = owner_pool.get(match.id)
-        return _scope(owners[shared] if shared is not None else [match], shared)
-    if pool_id is not None:
-        members = owners.get(pool_id)
-        if not members or owner_pool.get(members[0].id) != pool_id:
-            raise ManualQuotaScopeError("the pool holds no active key of this provider")
-        return _scope(members, pool_id)
-    if len(owners) != 1:
-        return None
-    owner, members = next(iter(owners.items()))
-    return _scope(members, owner if owner_pool.get(members[0].id) == owner else None)
+    return _resolve_owner_scope(credentials, links, credential_id=credential_id, pool_id=pool_id)
 
 
 async def project_manual_record(
@@ -363,15 +347,83 @@ async def project_manual_record(
         retire(set(scope.credential_ids))
 
 
-def _balance_pools(links: list[Any]) -> dict[UUID, UUID]:
-    """Map each linked credential to its shared pool, preferring the search link."""
+def _balance_pools(links: list[Any]) -> dict[UUID, tuple[UUID, ...]]:
+    """Map each linked credential to its distinct shared pools in operation order."""
 
-    pools: dict[UUID, UUID] = {}
+    pools: dict[UUID, list[UUID]] = {}
     for operation in (CredentialOperation.SEARCH, CredentialOperation.FETCH):
         for link in links:
             if link.operation is operation:
-                pools.setdefault(link.credential_id, link.pool_id)
-    return pools
+                linked = pools.setdefault(link.credential_id, [])
+                if link.pool_id not in linked:
+                    linked.append(link.pool_id)
+    return {credential_id: tuple(pool_ids) for credential_id, pool_ids in pools.items()}
+
+
+def _balance_owners(
+    credentials: list[CredentialInstanceRead], links: list[Any]
+) -> tuple[
+    dict[UUID, tuple[UUID, ...]],
+    dict[UUID, list[CredentialInstanceRead]],
+    dict[UUID, CredentialInstanceRead],
+]:
+    """Partition active keys into shared-pool member lists and unpooled keys."""
+
+    credential_pools = _balance_pools(links)
+    pool_members: dict[UUID, list[CredentialInstanceRead]] = {}
+    unpooled: dict[UUID, CredentialInstanceRead] = {}
+    for credential in credentials:
+        linked = credential_pools.get(credential.id, ())
+        if linked:
+            for linked_pool in linked:
+                pool_members.setdefault(linked_pool, []).append(credential)
+        else:
+            unpooled[credential.id] = credential
+    return credential_pools, pool_members, unpooled
+
+
+def _resolve_owner_scope(
+    credentials: list[CredentialInstanceRead],
+    links: list[Any],
+    *,
+    credential_id: UUID | None,
+    pool_id: UUID | None,
+) -> ManualQuotaScope | None:
+    """Resolve one explicit or inferred balance owner from active keys and pool links."""
+
+    credential_pools, pool_members, unpooled = _balance_owners(credentials, links)
+    if credential_id is not None:
+        return _resolve_credential_scope(credentials, credential_pools, pool_members, credential_id)
+    if pool_id is not None:
+        members = pool_members.get(pool_id)
+        if not members:
+            raise ManualQuotaScopeError("the pool holds no active key of this provider")
+        return _scope(members, pool_id)
+    if len(pool_members) + len(unpooled) != 1:
+        return None
+    if pool_members:
+        only_pool, members = next(iter(pool_members.items()))
+        return _scope(members, only_pool)
+    return _scope([next(iter(unpooled.values()))], None)
+
+
+def _resolve_credential_scope(
+    credentials: list[CredentialInstanceRead],
+    credential_pools: dict[UUID, tuple[UUID, ...]],
+    pool_members: dict[UUID, list[CredentialInstanceRead]],
+    credential_id: UUID,
+) -> ManualQuotaScope:
+    """Resolve a named key to its single pool or unpooled balance owner."""
+
+    match = next((item for item in credentials if item.id == credential_id), None)
+    if match is None:
+        raise ManualQuotaScopeError("the key is not an active key of this provider")
+    linked = credential_pools.get(match.id, ())
+    if len(linked) > 1:
+        raise ManualQuotaScopeError("the key is linked to multiple pools; name a pool instead")
+    if linked:
+        return _scope(pool_members[linked[0]], linked[0])
+    return _scope([match], None)
 
 
 def _scope(members: list[CredentialInstanceRead], pool_id: UUID | None) -> ManualQuotaScope:
