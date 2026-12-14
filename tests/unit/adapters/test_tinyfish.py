@@ -438,8 +438,9 @@ async def test_401_maps_to_invalid_api_key_without_secret_leak() -> None:
         (500, "http_error", True),
         (502, "http_error", True),
         (503, "http_error", True),
-        (400, "http_error", False),
-        (403, "http_error", False),
+        (400, "bad_request", False),
+        (403, "forbidden", False),
+        (422, "bad_request", False),
     ],
 )
 async def test_http_status_error_mapping(
@@ -846,6 +847,7 @@ async def test_fetch_error_body_does_not_leak_key() -> None:
         ("proxy_error", 503, "transport_error", True, 503),
         ("page_not_found", 404, "not_found", False, 404),
         ("bot_blocked", 999, "bot_blocked", False, 403),
+        ("invalid_url", None, "bad_request", False, 400),
     ],
 )
 async def test_fetch_target_failures_map_to_retryable_provider_errors(
@@ -1315,3 +1317,152 @@ def test_next_utc_midnight_at_exact_midnight_returns_following_day() -> None:
     assert _next_utc_midnight(datetime(2026, 11, 18, 1, 0, 0, tzinfo=plus_two)) == datetime(
         2026, 11, 18, 0, 0, 0, tzinfo=UTC
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("header_date", "expected_relative"),
+    [
+        ("Thu, 19 Nov 2026 09:53:23 GMT", datetime(2026, 11, 15, 9, 53, 23, tzinfo=UTC)),
+        (None, datetime(2026, 11, 20, 12, 0, 0, tzinfo=UTC)),
+        ("not-an-http-date", datetime(2026, 11, 20, 12, 0, 0, tzinfo=UTC)),
+    ],
+)
+async def test_search_parses_mixed_date_formats_against_response_time(
+    header_date: str | None, expected_relative: datetime
+) -> None:
+    frozen_clock = datetime(2026, 11, 24, 12, 0, 0, tzinfo=UTC)
+    raw_dates = [
+        "2023-09-25T15:00:15Z",
+        "Wed, 11 Nov 2026 23:13:16 GMT",
+        "Oct 18, 2020",
+        "4 days ago",
+    ]
+    items = [
+        {"url": f"https://example.com/{i}", "title": f"R{i}", "date": d}
+        for i, d in enumerate(raw_dates)
+    ]
+    headers = {"Date": header_date} if header_date is not None else {}
+    transport = _Transport(
+        handler=lambda _: httpx.Response(
+            200,
+            headers=headers,
+            json={"query": "mixed", "results": items, "total_results": len(items), "page": 0},
+        )
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+        adapter = TinyfishAdapter(client, api_key=_VALID_KEY, clock=lambda: frozen_clock)
+        response = await adapter.search(
+            SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="mixed")
+        )
+
+    assert [r.published_at for r in response.results] == [
+        datetime(2023, 9, 25, 15, 0, 15, tzinfo=UTC),
+        datetime(2026, 11, 11, 23, 13, 16, tzinfo=UTC),
+        datetime(2020, 10, 18, 0, 0, tzinfo=UTC),
+        expected_relative,
+    ]
+    assert [r.metadata["date"] for r in response.results] == raw_dates
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("unmatched", "candidates", "expected_message", "expected_details"),
+    [
+        (
+            [".nav", "#missing"],
+            ["main", "article", "#content"],
+            "fetch failed: no include selector matched (.nav, #missing)",
+            {
+                "unmatched_selectors": [".nav", "#missing"],
+                "candidate_selectors": ["main", "article", "#content"],
+            },
+        ),
+        ([], [], "fetch failed: no include selector matched", {}),
+    ],
+)
+async def test_fetch_selector_not_matched_names_unmatched_selectors_and_preserves_details(
+    unmatched: list[str],
+    candidates: list[str],
+    expected_message: str,
+    expected_details: dict[str, object],
+) -> None:
+    entry: dict[str, object] = {
+        "url": "https://example.com/page",
+        "error": "selector_not_matched",
+        "unmatched_selectors": unmatched,
+        "candidate_selectors": candidates,
+    }
+    adapter = _adapter(
+        _Transport(handler=lambda _: httpx.Response(200, json={"results": [], "errors": [entry]}))
+    )
+
+    with pytest.raises(ProviderOperationError) as raised:
+        await adapter.fetch(_fetch_request("https://example.com/page"))
+
+    error = raised.value.error
+    assert (error.code, error.status_code, error.retryable) == ("selector_not_matched", 422, False)
+    assert error.message == expected_message
+    assert error.details == expected_details
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "vendor_code", "vendor_message", "expected_code"),
+    [
+        (403, "FORBIDDEN", "highlights is not enabled for this account", "forbidden"),
+        (
+            422,
+            "INVALID_INPUT",
+            "body.include_selectors: Value error, include_selectors contains an unsupported CSS "
+            "selector ('{bad'): Invalid character '{' position 0",
+            "bad_request",
+        ),
+        (400, "INVALID_INPUT", 'Field "after_date": after_date must be YYYY-MM-DD', "bad_request"),
+    ],
+)
+async def test_http_400_403_422_keep_provider_message_and_scrub_key(
+    status: int, vendor_code: str, vendor_message: str, expected_code: str
+) -> None:
+    key_text = _VALID_KEY.get_secret_value()
+    transport = _Transport(
+        handler=lambda _: httpx.Response(
+            status,
+            json={"error": {"code": vendor_code, "message": f"{vendor_message} ({key_text})"}},
+        )
+    )
+    adapter = _adapter(transport)
+
+    with pytest.raises(ProviderOperationError) as raised:
+        await adapter.fetch(_fetch_request("https://example.com/page"))
+
+    error = raised.value.error
+    assert (error.code, error.status_code, error.retryable) == (expected_code, status, False)
+    assert vendor_message in error.message
+    assert key_text not in error.message
+    assert key_text not in str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_http_400_scrubs_api_key_before_500_char_truncation() -> None:
+    key_text = _VALID_KEY.get_secret_value()
+    # Place the API key straddling the 500-char boundary so truncating first would leak a prefix.
+    raw_message = f"{'x' * 485}{key_text}{'y' * 50}"
+    transport = _Transport(
+        handler=lambda _: httpx.Response(
+            400,
+            json={"error": {"code": "INVALID_INPUT", "message": raw_message}},
+        )
+    )
+    adapter = _adapter(transport)
+
+    with pytest.raises(ProviderOperationError) as raised:
+        await adapter.fetch(_fetch_request("https://example.com/page"))
+
+    error = raised.value.error
+    assert (error.code, error.status_code, error.retryable) == ("bad_request", 400, False)
+    assert len(error.message) == 500
+    assert error.message.endswith("...")
+    assert "[REDACTED]" in error.message
+    assert key_text[:12] not in error.message
+    assert key_text not in str(raised.value)

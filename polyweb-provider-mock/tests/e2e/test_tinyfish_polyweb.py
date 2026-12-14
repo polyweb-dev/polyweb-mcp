@@ -5,25 +5,29 @@ interception reroutes both ``https://api.search.tinyfish.ai`` and
 ``https://api.fetch.tinyfish.ai`` to it; the mock tells them apart by the
 preserved ``Host``. Each fault must surface with the classification that
 Polyweb's ``tests/unit/adapters/test_tinyfish.py`` asserts for real payloads:
-401 ``invalid_api_key``, 402 ``quota_exhausted``, 429 ``rate_limited``,
-a 429 whose ``details.reason`` is ``free_allowance_exhausted`` (the documented
-answer when wallet spending is off) ``quota_exhausted`` and not retried,
-other statuses ``http_error`` (retryable only for 500/502/503/504), and
-per-URL fetch errors inside an HTTP 200 mapped by their ``error`` code.
+400/422 ``bad_request``, 401 ``invalid_api_key``, 402 ``quota_exhausted``,
+403 ``forbidden``, 429 ``rate_limited``, a 429 whose ``details.reason`` is
+``free_allowance_exhausted`` (the documented answer when wallet spending is
+off) ``quota_exhausted`` and not retried, other statuses ``http_error``
+(retryable only for 500/502/503/504), and per-URL fetch errors inside an HTTP
+200 mapped by their ``error`` code.
 """
 
+import json
 import time
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from uuid import UUID
 
 import httpx
 import pytest
 from polyweb.adapters.tinyfish import TinyfishAdapter
+from polyweb.infrastructure.dates import parse_http_date
 from polyweb.infrastructure.http import create_async_client
 from polyweb.infrastructure.resilience import ProviderOperationError, ResilientRunner
-from polyweb.models.contracts import FetchRequest, SearchRequest
+from polyweb.models.contracts import FetchRequest, ProviderError, SearchRequest
 from pydantic import SecretStr
 
 from polyweb_provider_mock.faults import FaultKind, FaultParams, FaultSpec
@@ -34,6 +38,7 @@ from tests._support.live_server import LiveMock, polyweb_settings
 MOCK_RANDOM_SEED = 11
 _PROJECT = UUID("00000000-0000-4000-8000-0000000000aa")
 _URL = "https://docs.python.org/3/library/json.html"
+_RECORDINGS = Path(__file__).resolve().parents[1] / "contract" / "recordings" / "tinyfish"
 
 
 @pytest.fixture
@@ -109,7 +114,8 @@ async def test_search_and_fetch_succeed_on_their_hosts(
         ("https://login.example.org/a", "bot_blocked", 403, False),
         ("https://empty.example.org/a", "fetch_failed", 404, False),
         ("https://unreachable.example.org/a", "transport_error", 502, True),
-        ("https://site.invalid/a", "not_found", 404, False),
+        ("https://site.invalid/a", "bad_request", 400, False),
+        ("http://127.0.0.1/", "bad_request", 400, False),
         ("https://missing.example.org/a", "not_found", 404, False),
         ("https://status-503.example.org/a", "http_error", 503, True),
     ],
@@ -293,3 +299,81 @@ async def test_malformed_bodies(
 
     assert (search.code, search.retryable) == ("invalid_response", False)
     assert (fetch.code, fetch.retryable) == ("invalid_response", False)
+
+
+async def test_search_parses_recorded_and_mock_mixed_dates(
+    store: MockStore, key: str, adapters: _Adapters
+) -> None:
+    adapter = adapters(key)
+    captured_dates: list[str | None] = []
+
+    async def capture_date(response: httpx.Response) -> None:
+        captured_dates.append(response.headers.get("date"))
+
+    adapters.clients[-1].event_hooks["response"].append(capture_date)
+
+    news = await adapter.search(
+        SearchRequest(
+            project_id=_PROJECT,
+            query="web search api",
+            limit=5,
+            provider_options={"tinyfish": {"domain_type": "news"}},
+        )
+    )
+    assert len(news.results) == 5
+    assert all(r.published_at is not None and r.metadata.get("date") for r in news.results)
+
+    recorded = json.loads((_RECORDINGS / "search__filters.json").read_text(encoding="utf-8"))
+    store.save_fixture("tinyfish", "search", "python asyncio", recorded["response_body"])
+    captured_dates.clear()
+    filtered = await adapter.search(
+        SearchRequest(project_id=_PROJECT, query="python asyncio", limit=10)
+    )
+
+    assert len(captured_dates) == 1
+    captured_date = captured_dates[0]
+    assert captured_date is not None
+    expected_response_time = parse_http_date(captured_date)
+    assert expected_response_time is not None
+
+    assert filtered.results[0].metadata["date"] == "Sep 7, 2026"
+    assert filtered.results[0].published_at == datetime(2026, 9, 7, 0, 0, tzinfo=UTC)
+    assert filtered.results[1].metadata["date"] == "4 days ago"
+    assert filtered.results[1].published_at == expected_response_time - timedelta(days=4)
+    assert filtered.results[6].metadata["date"] == "2026-03-20T13:03:48Z"
+    assert filtered.results[6].published_at == datetime(2026, 3, 20, 13, 3, 48, tzinfo=UTC)
+
+
+async def test_fetch_selector_and_forbidden_errors_preserve_diagnostics(
+    store: MockStore, key: str, adapters: _Adapters
+) -> None:
+    adapter = adapters(key)
+
+    async def fetch_err(opts: dict[str, object]) -> ProviderError:
+        req = FetchRequest(project_id=_PROJECT, url=_URL, provider_options={"tinyfish": opts})
+        return (await _error(adapter.fetch(req))).error
+
+    unmatched = await fetch_err({"include_selectors": [".nav"]})
+    assert (unmatched.code, unmatched.status_code, unmatched.retryable) == (
+        "selector_not_matched",
+        422,
+        False,
+    )
+    assert ".nav" in unmatched.message
+    assert unmatched.details == {
+        "unmatched_selectors": [".nav"],
+        "candidate_selectors": ["main", "article", "#content"],
+    }
+
+    bad_selector = await fetch_err({"include_selectors": ["{bad"]})
+    assert (bad_selector.code, bad_selector.status_code, bad_selector.retryable) == (
+        "bad_request",
+        422,
+        False,
+    )
+    assert "unsupported CSS selector ('{bad')" in bad_selector.message
+
+    store.set_account_attributes("tinyfish", {"highlights_beta": False})
+    forbidden = await fetch_err({"highlights": {"query": "domain examples", "max_snippets": 2}})
+    assert (forbidden.code, forbidden.status_code, forbidden.retryable) == ("forbidden", 403, False)
+    assert forbidden.message == "highlights is not enabled for this account"
