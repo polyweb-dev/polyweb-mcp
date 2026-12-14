@@ -139,15 +139,15 @@ def tool_error(error: Exception, *, request_id: str | None = None) -> Exception:
     rid = getattr(error, "request_id", None) or request_id
     rid = rid or _obs.current_observability().current_trace_id()
     bgt = getattr(error, "budget", None) or _bp.extract_budget_context(getattr(pe, "details", None))
-    ret = f.retryable
+    ret, ra = f.retryable, f.retry_after_s
     if isinstance(error, ExecutionForwardError):
-        eb = error.retryable
-        ret = eb if isinstance(eb, bool) else bool(ret or error.retry_after_seconds)
+        ret = error.retryable if isinstance(error.retryable, bool) else bool(ret or ra)
+    if f.code == "spend_exhausted":
+        ret, ra = False, None
     detail = f"{f.detail}{_bp.format_budget_summary(bgt)}" if pe is not None and bgt else f.detail
     billed = False if isinstance(error, CacheOnlyMissError) else resolve_failure_billed(error)
     prov = f.provider or _obs.provider_of_error(error)
-    upd = ToolFailure(f.code, detail, ret, prov, f.retry_after_s, billed, rid, bgt or None)
-    return McpToolError(upd)
+    return McpToolError(ToolFailure(f.code, detail, ret, prov, ra, billed, rid, bgt or None))
 
 
 def _project_error(error: Exception) -> Exception:

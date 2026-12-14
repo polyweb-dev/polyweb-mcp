@@ -188,7 +188,52 @@ async def test_forwarded_402_nested_detail_extracts_provider_and_budget_code() -
             "firecrawl",
             False,
             False,
-            "Firecrawl target blocked automated access",
+            "Firecrawl target blocked automated access (HTTP 403)",
+        ),
+        (
+            502,
+            {
+                "code": "bot_blocked",
+                "provider": "firecrawl",
+                "status_code": 403,
+                "retryable": False,
+                "request_id": "1" * 32,
+            },
+            "provider_error",
+            "firecrawl",
+            None,
+            False,
+            "Firecrawl target blocked automated access (HTTP 403)",
+        ),
+        (
+            503,
+            {
+                "code": "execution_unavailable",
+                "provider": "brave",
+                "billed": False,
+                "retryable": True,
+                "request_id": "2" * 32,
+            },
+            "execution_unavailable",
+            "brave",
+            False,
+            True,
+            "Execution backend or store is temporarily unavailable",
+        ),
+        (
+            503,
+            {
+                "code": "authority_unavailable",
+                "provider": "brave",
+                "billed": False,
+                "retryable": True,
+                "request_id": "3" * 32,
+            },
+            "authority_unavailable",
+            "brave",
+            False,
+            True,
+            "Execution authority is temporarily unavailable",
         ),
         (
             502,
@@ -288,3 +333,41 @@ async def test_forwarded_structured_errors_unmasked_with_billing_id_and_budget(
             "month",
         )
         assert payload["reset_at"] == "2026-05-01T00:00:00+00:00"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "body", "headers", "exp_code", "exp_rid"),
+    [
+        (401, {"detail": "nope"}, {"x-request-id": "4" * 32}, "authentication_required", "4" * 32),
+        (403, {"detail": "denied", "request_id": "5" * 32}, {}, "not_permitted", "5" * 32),
+        (
+            504,
+            {
+                "code": "cache_only_miss",
+                "operation": "search",
+                "cache_mode": "cache_only",
+                "bypass_reason": "cache_miss",
+                "request_id": "6" * 32,
+            },
+            {},
+            "cache_only_miss",
+            "6" * 32,
+        ),
+    ],
+)
+async def test_forwarded_auth_and_cache_miss_preserve_wire_request_id(
+    status: int, body: dict[str, Any], headers: dict[str, str], exp_code: str, exp_rid: str
+) -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json=body, headers=headers)
+
+    async with httpx.AsyncClient(
+        base_url="http://authority.local", transport=httpx.MockTransport(handler)
+    ) as client:
+        fwd = ExecutionForwarder("http://authority.local", client=client)
+        with pytest.raises(ExecutionForwardError) as raised:
+            await fwd.search(SearchRequest(query="probe"), credential=SecretStr("pw_test"))
+
+    payload = json.loads(str(tool_error(raised.value)))
+    assert (payload["code"], payload["request_id"], payload["billed"]) == (exp_code, exp_rid, False)

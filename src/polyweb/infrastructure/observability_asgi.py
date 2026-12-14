@@ -181,9 +181,7 @@ class _ResponseRecorder:
             if name.lower() not in (TRACE_HEADER.encode("ascii"), REQUEST_ID_HEADER.encode("ascii"))
         ]
         eid = trace_id.encode("ascii")
-        headers.extend(
-            [(TRACE_HEADER.encode("ascii"), eid), (REQUEST_ID_HEADER.encode("ascii"), eid)]
-        )
+        headers.extend((h.encode("ascii"), eid) for h in (TRACE_HEADER, REQUEST_ID_HEADER))
         message["headers"] = headers
 
     async def _finish_response(self) -> None:

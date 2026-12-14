@@ -73,8 +73,7 @@ def extract_budget_context(src: Mapping[str, Any] | None) -> dict[str, str]:
     if not isinstance(src, Mapping):
         return {}
     d, out = src.get("detail"), dict[str, str]()
-    cands = (src, src.get("details"), d.get("details") if isinstance(d, Mapping) else None)
-    for m in cands:
+    for m in (src, src.get("details"), d.get("details") if isinstance(d, Mapping) else None):
         if isinstance(m, Mapping):
             for k in ("cap_usd", "remaining_usd", "window", "reset_at"):
                 v = m.get(k)

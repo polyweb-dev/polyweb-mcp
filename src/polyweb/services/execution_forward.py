@@ -48,8 +48,6 @@ _SAFE_WIRE_DETAILS = (
     "the execution request deadline expired during the provider call",
     "the execution admission count bound is full",
 )
-
-
 _BILL_UNSET: object = object()
 
 
@@ -243,10 +241,11 @@ class ExecutionForwarder:
     def _raise_wire_refusal(response: httpx.Response) -> None:
         """Raise the safe category for one non-success wire status."""
 
-        if response.status_code == 401:
-            raise ExecutionForwardError("not authenticated", category="authentication_required")
-        if response.status_code == 403:
-            raise ExecutionForwardError("execution is not permitted", category="not_permitted")
+        if response.status_code in (401, 403):
+            u = response.status_code == 401
+            msg = "not authenticated" if u else "execution is not permitted"
+            cat = "authentication_required" if u else "not_permitted"
+            raise ExecutionForwardError(msg, category=cat, request_id=_wm(response)["request_id"])
         if response.status_code == 402:
             _raise_spend(response)
         if response.status_code == 429:
@@ -353,17 +352,19 @@ def _cache_only_miss_detail(
 
 def _wm(r: httpx.Response, d: str | None = None, b: dict[str, Any] | None = None) -> dict[str, Any]:
     b = _wire_json(r) if b is None else b
-    h_id = r.headers.get(REQUEST_ID_HEADER) or r.headers.get(TRACE_HEADER)
-    raw = (b.get("request_id") if isinstance(b, dict) else None) or h_id
+    bd = b if isinstance(b, dict) else {}
+    raw = bd.get("request_id") or r.headers.get(REQUEST_ID_HEADER) or r.headers.get(TRACE_HEADER)
     rid = raw.strip() if isinstance(raw, str) and _TID_RE.fullmatch(raw.strip()) else None
     code, prov = _safe_wire_provider(b, "code") or d, _safe_wire_provider(b)
-    m: dict[str, Any] = {"provider": prov, "error_code": code, "status_code": r.status_code}
+    st = bst if type(bst := bd.get("status_code")) is int and 100 <= bst < 600 else r.status_code
+    m: dict[str, Any] = {"provider": prov, "error_code": code, "status_code": st}
     m["request_id"], m["budget"] = rid, _bp.extract_budget_context(b) or None
-    if isinstance(b, dict):
-        if isinstance(b.get("retryable"), bool):
-            m["retryable"] = b["retryable"]
-        if "billed" in b and (b["billed"] is None or isinstance(b["billed"], bool)):
-            m["billed"] = b["billed"]
+    if isinstance(bd.get("retryable"), bool):
+        m["retryable"] = bd["retryable"]
+    if "billed" in bd and (bd["billed"] is None or isinstance(bd["billed"], bool)):
+        m["billed"] = bd["billed"]
+    elif r.status_code >= 500:
+        m["billed"] = None
     return m
 
 
@@ -374,7 +375,8 @@ def _raise_spend(r: httpx.Response, b: dict[str, Any] | None = None) -> None:
     raise ExecutionForwardError(msg, category="spend_exhausted", **m)
 
 
-_KEEP = ("provider_not_configured", "rate_limited", "request_rejected", "all_providers_failed")
+_K = ("provider_not_configured", "rate_limited", "request_rejected", "all_providers_failed")
+_KEEP = (*_K, "execution_unavailable", "authority_unavailable")
 
 
 def _raise_server_refusal(response: httpx.Response) -> None:
@@ -387,6 +389,7 @@ def _raise_server_refusal(response: httpx.Response) -> None:
             cache_hit_tier=tier,
             reason=reason,
             cache_mode=mode,
+            request_id=_wm(response)["request_id"],
         )
     body = _wire_json(response)
     m = _wm(response, b=body)

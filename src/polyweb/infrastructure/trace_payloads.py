@@ -85,12 +85,8 @@ def _opt_attrs(req: SearchRequest | FetchRequest) -> dict[str, object]:
 
 def _failure_billing(error: BaseException) -> _Billing:
     if getattr(error, "has_wire_billed", False):
-        wb = getattr(error, "billed", None)
-        return (
-            (wb, "0" if wb is False else None)
-            if wb is None or isinstance(wb, bool)
-            else (None, None)
-        )
+        wb = b if isinstance(b := getattr(error, "billed", None), bool) else None
+        return wb, "0" if wb is False else None
     pe, code = getattr(error, "error", None), error_type_of(error)
     if isinstance(raw_d := getattr(pe, "details", None), dict):
         v = raw_d["actual_usd"] if raw_d.get("actual_usd") is not None else raw_d.get("cost_usd")
@@ -194,7 +190,9 @@ def _annotate_root_error(
     ta, provs = TraceAttribute, request.routing.providers if request else ()
     prov = _obs.provider_of_error(error) or provider or (provs[0] if len(provs) == 1 else None)
     b, cost = _failure_billing(error) if billing is None else billing
-    _ROOT_BILLING.set((error, b))
+    prev = _ROOT_BILLING.get()
+    if billing is not None or prev is None or prev[0] is not error:
+        _ROOT_BILLING.set((error, b))
     raw: dict[str, object] = {ta.ERROR_TYPE: error_type_of(error), ta.PROVIDER: prov, ta.BILLED: b}
     raw[ta.ERROR_REASON], raw[ta.COST_USD] = _obs.error_reason_of(error, provider=prov), cost
     attrs: dict[str, object] = {k: v for k, v in raw.items() if v is not None}

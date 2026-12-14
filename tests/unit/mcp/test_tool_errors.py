@@ -20,7 +20,7 @@ from polyweb.models.execution_failures import (
     ExecutionRequestInvalid,
     ExecutionStorageUnavailable,
 )
-from polyweb.models.provider_limits import local_funds_denial, local_rate_denial
+from polyweb.models.provider_limits import LimitDeniedError, local_funds_denial, local_rate_denial
 from polyweb.services.execution_forward import ExecutionForwardError
 
 
@@ -157,6 +157,7 @@ def test_local_funds_denial_is_spend_exhausted_and_not_retryable() -> None:
     ("status", "code", "details", "expected_code", "retryable", "retry_after"),
     [
         (402, "quota_exhausted", {}, "spend_exhausted", False, None),
+        (402, "quota_exhausted", {"retry_after_seconds": 30}, "spend_exhausted", False, None),
         (
             429,
             "quota_exhausted",
@@ -185,7 +186,7 @@ def test_provider_failure_names_provider_and_maps_status(
             provider="tavily",
             code=code,
             message="Tavily is out of Credits. Wait until reset or upgrade.",
-            retryable=expected_code == "rate_limited",
+            retryable=expected_code == "rate_limited" or bool(details.get("retry_after_seconds")),
             status_code=status,
             details=details,
         )
@@ -200,6 +201,26 @@ def test_provider_failure_names_provider_and_maps_status(
     assert (
         payload["detail"]
         == f"tavily: {code}: Tavily is out of Credits. Wait until reset or upgrade."
+    )
+
+
+def test_local_spend_exhausted_clamps_retryable_and_retry_after() -> None:
+    denial = LimitDeniedError(
+        ProviderError(
+            provider="tavily",
+            code="budget_exhausted",
+            message="local budget is exhausted",
+            status_code=402,
+            retryable=True,
+        ),
+        refusal="funds",
+        retry_after_seconds=45,
+    )
+    payload = _payload(tool_error(denial))
+    assert (payload["code"], payload["retryable"], payload["retry_after_s"]) == (
+        "spend_exhausted",
+        False,
+        None,
     )
 
 

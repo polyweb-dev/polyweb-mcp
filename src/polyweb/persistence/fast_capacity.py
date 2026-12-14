@@ -1227,11 +1227,6 @@ POOL_BUDGET_SNAPSHOT_SQL = (
 )
 
 
-def _pool_budget_detail(conn: sqlite3.Connection, pool_id: UUID, now: datetime) -> dict[str, str]:
-    row = conn.execute(POOL_BUDGET_SNAPSHOT_SQL, _bp.pool_window_params(pool_id, now)).fetchone()
-    return _bp.pool_budget_detail(row, now)
-
-
 def _reserve_pool_budget_sync(
     conn: sqlite3.Connection, spec: BudgetReserveSpec, *, now: datetime
 ) -> tuple[bool, str | None]:
@@ -1415,7 +1410,9 @@ def pre_dispatch_sync(conn: sqlite3.Connection, req: PreDispatchRequest) -> PreD
     if req.budget_spec is not None and req.budget_spec.cost_micros > 0:
         allowed, budget_window = _reserve_pool_budget_sync(conn, req.budget_spec, now=created)
         if not allowed:
-            d = _pool_budget_detail(conn, req.budget_spec.key_pool_id, created) or None
+            p = _bp.pool_window_params(req.budget_spec.key_pool_id, created)
+            r = conn.execute(POOL_BUDGET_SNAPSHOT_SQL, p).fetchone()
+            d = _bp.pool_budget_detail(r, created) or None
             raise local_funds_denial(
                 req.provider, operation=req.operation, reasons=["budget_exhausted"], detail=d
             )
