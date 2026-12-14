@@ -235,24 +235,18 @@ class ExecutionForwarder:
         if response.status_code == 403:
             raise ExecutionForwardError("execution is not permitted", category="not_permitted")
         if response.status_code == 402:
-            body = _wire_json(response)
             raise ExecutionForwardError(
                 "provider spend is exhausted",
                 category="spend_exhausted",
-                provider=_safe_wire_provider(body),
-                error_code=_safe_wire_provider(body, "code") or "quota_exhausted",
-                status_code=402,
+                **_wm(response, "quota_exhausted"),
             )
         if response.status_code == 429:
             body = _wire_json(response)
-            code = _safe_wire_provider(body, "code")
-            if code == "quota_exhausted":
+            if _safe_wire_provider(body, "code") == "quota_exhausted":
                 raise ExecutionForwardError(
                     "provider spend is exhausted",
                     category="spend_exhausted",
-                    provider=_safe_wire_provider(body),
-                    error_code="quota_exhausted",
-                    status_code=429,
+                    **_wm(response, "quota_exhausted", body),
                 )
             retry_after = _retry_after_seconds(response)
             category, detail = _capacity_category(response, body=body)
@@ -265,20 +259,13 @@ class ExecutionForwarder:
                 message,
                 category=category,
                 retry_after_seconds=retry_after,
-                provider=_safe_wire_provider(body),
-                error_code=code or category,
-                status_code=429,
+                **_wm(response, category, body),
             )
         if response.status_code >= 500:
             _raise_server_refusal(response)
         if response.status_code >= 400:
-            body = _wire_json(response)
             raise ExecutionForwardError(
-                "execution request was rejected",
-                category="request_rejected",
-                provider=_safe_wire_provider(body),
-                error_code=_safe_wire_provider(body, "code"),
-                status_code=response.status_code,
+                "execution request was rejected", category="request_rejected", **_wm(response)
             )
 
     async def aclose(self) -> None:
@@ -317,8 +304,7 @@ def _wire_json(response: httpx.Response) -> dict[str, Any] | None:
 def _safe_wire_provider(body: dict[str, Any] | None, key: str = "provider") -> str | None:
     if body is None:
         return None
-    detail = body.get("detail")
-    raw = body.get(key) or (detail.get(key) if isinstance(detail, dict) else None)
+    raw = body.get(key) or (d.get(key) if isinstance(d := body.get("detail"), dict) else None)
     if isinstance(raw, str) and _PROVIDER_RE.fullmatch(raw):
         return raw
     return None
@@ -352,6 +338,12 @@ def _cache_only_miss_detail(
     return f"Cache-only miss ({mode.value})", "miss", None, mode
 
 
+def _wm(r: httpx.Response, d: str | None = None, b: dict[str, Any] | None = None) -> dict[str, Any]:
+    b = _wire_json(r) if b is None else b
+    c = _safe_wire_provider(b, "code") or d
+    return {"provider": _safe_wire_provider(b), "error_code": c, "status_code": r.status_code}
+
+
 def _raise_server_refusal(response: httpx.Response) -> None:
     """Raise a safe category for 5xx responses, preserving cache-only 504 misses."""
     if response.status_code == 504 and (parsed := _cache_only_miss_detail(response)) is not None:
@@ -363,13 +355,8 @@ def _raise_server_refusal(response: httpx.Response) -> None:
             reason=reason,
             cache_mode=mode,
         )
-    body = _wire_json(response)
     raise ExecutionForwardError(
-        "execution is temporarily unavailable",
-        category="authority_unavailable",
-        provider=_safe_wire_provider(body),
-        error_code=_safe_wire_provider(body, "code"),
-        status_code=response.status_code,
+        "execution is temporarily unavailable", category="authority_unavailable", **_wm(response)
     )
 
 

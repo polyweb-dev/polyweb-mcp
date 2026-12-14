@@ -770,8 +770,7 @@ def _trace_cache_fields(attributes_json: object) -> _ProjectedTraceCacheFields:
 
 def _json_dict(raw: object) -> dict[str, Any]:
     with contextlib.suppress(ValueError):
-        s = raw if isinstance(raw, str) and raw else None
-        d = json.loads(s, parse_constant=_reject_json_constant) if s else raw
+        d = json.loads(raw, parse_constant=_reject_json_constant) if isinstance(raw, str) else raw
         return d if isinstance(d, dict) else {}
     return {}
 

@@ -11,12 +11,15 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+import httpx
 import pytest
 
 from polyweb.infrastructure.observability import (
     NO_OP_OBSERVABILITY,
+    bind_trace_capture,
     error_reason_of,
     error_type_of,
+    use_observability,
 )
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.trace_payloads import (
@@ -48,7 +51,11 @@ from polyweb.models.contracts import (
     SearchResponse,
     SearchResult,
 )
-from polyweb.models.execution_failures import ExecutionBindingMissing, ExecutionQueueExpired
+from polyweb.models.execution_failures import (
+    ExecutionAuthorityUnavailable,
+    ExecutionBindingMissing,
+    ExecutionQueueExpired,
+)
 from polyweb.models.observability import (
     TraceAttribute,
     TraceFetchOutput,
@@ -56,13 +63,18 @@ from polyweb.models.observability import (
     TraceSearchOutput,
     parse_trace_output,
 )
+from polyweb.models.projects import ProjectTracePolicy, TraceDetailPolicy
 from polyweb.models.provider_limits import (
     LimitOperation,
     LimitStoreUnavailable,
     local_funds_denial,
 )
 from polyweb.services.execution_forward import ExecutionForwardError
-from polyweb.services.execution_legs import _failed_fanout_outcome, _provider_request_event_for_span
+from polyweb.services.execution_legs import (
+    _failed_fanout_outcome,
+    _provider_request_event_for_span,
+    _provider_response_event_for_span,
+)
 
 
 class _RecordingRuntime:
@@ -453,6 +465,19 @@ def test_annotate_root_error_populates_provider_reason_billing_routing_and_sanit
             )
         )
 
+    def _fwd(cause: Exception) -> ExecutionForwardError:
+        err = ExecutionForwardError("down", category="authority_unavailable")
+        err.__cause__ = cause
+        return err
+
+    quota_from_http = _pe("quota_exhausted", 402)
+    quota_from_http.__cause__ = httpx.HTTPStatusError(
+        "402",
+        request=httpx.Request("POST", "https://api.firecrawl.dev/v1/scrape"),
+        response=httpx.Response(402),
+    )
+
+    start_idx = len(rt.annotations)
     for err, r, exp_code, exp_msg, exp_bill in (
         (
             quota_err,
@@ -461,6 +486,7 @@ def test_annotate_root_error_populates_provider_reason_billing_routing_and_sanit
             "Firecrawl quota or credits exhausted (HTTP 402)",
             (False, "0"),
         ),
+        (quota_from_http, fetch_req, "quota_exhausted", None, (False, "0")),
         (
             charged_err,
             fetch_req,
@@ -494,6 +520,62 @@ def test_annotate_root_error_populates_provider_reason_billing_routing_and_sanit
             (None, None),
         ),
         (
+            _fwd(httpx.ConnectError("refused")),
+            req,
+            "authority_unavailable",
+            None,
+            (False, "0"),
+        ),
+        (
+            _fwd(httpx.ConnectTimeout("connect timed out")),
+            req,
+            "authority_unavailable",
+            None,
+            (False, "0"),
+        ),
+        (
+            _fwd(httpx.PoolTimeout("pool exhausted")),
+            req,
+            "authority_unavailable",
+            None,
+            (False, "0"),
+        ),
+        (
+            _fwd(httpx.ReadTimeout("read timed out")),
+            req,
+            "authority_unavailable",
+            None,
+            (None, None),
+        ),
+        (
+            _fwd(httpx.RemoteProtocolError("peer closed")),
+            req,
+            "authority_unavailable",
+            None,
+            (None, None),
+        ),
+        (
+            _fwd(httpx.ReadError("reset")),
+            req,
+            "authority_unavailable",
+            None,
+            (None, None),
+        ),
+        (
+            _fwd(httpx.WriteTimeout("write timed out")),
+            req,
+            "authority_unavailable",
+            None,
+            (None, None),
+        ),
+        (
+            ExecutionAuthorityUnavailable("local authority down"),
+            req,
+            "authority_unavailable",
+            None,
+            (False, "0"),
+        ),
+        (
             ExecutionQueueExpired("expired during upstream"),
             req,
             "queue_expired",
@@ -521,7 +603,7 @@ def test_annotate_root_error_populates_provider_reason_billing_routing_and_sanit
         if exp_msg is not None:
             assert cur[ta.ERROR_REASON] == exp_msg
         assert (cur.get(ta.BILLED), cur.get(ta.COST_USD)) == exp_bill
-    assert rt.annotations[-18][ta.REQUEST_URL] == "https://example.com/probe-402"
+    assert rt.annotations[start_idx][ta.REQUEST_URL] == "https://example.com/probe-402"
 
     # ZDR enforcement on top-level and Firecrawl provider-level options (success, failure, events).
     zdr_reqs = (
@@ -538,19 +620,25 @@ def test_annotate_root_error_populates_provider_reason_billing_routing_and_sanit
     )
     _, s_resp = _search_pair()
     _, f_resp = _fetch_pair()
-    for zreq in zdr_reqs:
-        assert _request_is_zdr(zreq) is True
-        _annotate_root_error(rt, quota_err, request=zreq)
-        err_a = rt.annotations[-1]
-        assert not ({ta.REQUEST_URL, ta.REQUEST_QUERY, ta.REQUEST_OPTIONS} & err_a.keys())
-        _annotate_root(rt, zreq, f_resp if isinstance(zreq, FetchRequest) else s_resp)
-        ok_a = rt.annotations[-1]
-        assert not (
-            {ta.REQUEST_URL, ta.REQUEST_QUERY, ta.REQUEST_OPTIONS, ta.RESPONSE_OUTPUT_JSON}
-            & ok_a.keys()
-        )
-        ev = _provider_request_event_for_span(zreq)
-        assert "url" not in ev and "query" not in ev
+    full_policy = ProjectTracePolicy(detail=TraceDetailPolicy.FULL)
+    with use_observability(NO_OP_OBSERVABILITY):
+        bind_trace_capture(full_policy)
+        for zreq in zdr_reqs:
+            assert _request_is_zdr(zreq) is True
+            _annotate_root_error(rt, quota_err, request=zreq)
+            err_a = rt.annotations[-1]
+            assert not ({ta.REQUEST_URL, ta.REQUEST_QUERY, ta.REQUEST_OPTIONS} & err_a.keys())
+            resp_obj = f_resp if isinstance(zreq, FetchRequest) else s_resp
+            _annotate_root(rt, zreq, resp_obj)
+            ok_a = rt.annotations[-1]
+            assert not (
+                {ta.REQUEST_URL, ta.REQUEST_QUERY, ta.REQUEST_OPTIONS, ta.RESPONSE_OUTPUT_JSON}
+                & ok_a.keys()
+            )
+            ev = _provider_request_event_for_span(zreq)
+            assert "url" not in ev and "query" not in ev
+            rev = _provider_response_event_for_span(resp_obj, zreq)
+            assert not ({"url", "title", "results", "content_preview"} & rev.keys())
 
     # Fan-out & multi-leg failure billing aggregation.
     o_402 = _failed_fanout_outcome("a", quota_err, 5)

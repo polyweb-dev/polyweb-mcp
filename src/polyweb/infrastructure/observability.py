@@ -471,7 +471,6 @@ _ALLOWLISTED_ERROR_CATEGORIES: Final[frozenset[str]] = frozenset(
 
 
 def provider_of_error(error: BaseException, *, fallback: str | None = None) -> str | None:
-    """Return the validated provider name carried by ``error``, else ``None``."""
     holders = (getattr(error, "error", None), getattr(error, "failure", None), error)
     cands = (fallback, *(getattr(h, "provider", None) for h in holders))
     return next((v for v in cands if isinstance(v, str) and _PROVIDER_SLUG_RE.fullmatch(v)), None)
@@ -487,17 +486,14 @@ def error_type_of(error: BaseException) -> str:
     back to the exception class name.
     """
 
-    allow = _ALLOWLISTED_ERROR_CATEGORIES
-    if isinstance(c := getattr(error, "error_code", None), str) and c in allow:
+    ok = _ALLOWLISTED_ERROR_CATEGORIES
+    if isinstance(c := getattr(error, "error_code", None), str) and c in ok:
         return c
     provider_error = getattr(error, "error", None)
     code = getattr(provider_error, "code", None)
     if isinstance(code, str) and code:
         return code
-    if (
-        isinstance(fc := getattr(getattr(error, "failure", None), "code", None), str)
-        and fc in allow
-    ):
+    if isinstance(fc := getattr(getattr(error, "failure", None), "code", None), str) and fc in ok:
         return fc
     category = getattr(error, "category", None)
     if isinstance(category, str) and category in _ALLOWLISTED_ERROR_CATEGORIES:
@@ -509,24 +505,23 @@ def error_type_of(error: BaseException) -> str:
 
 
 def error_reason_of(error: BaseException, *, provider: str | None = None) -> str | None:
-    """Return a safe static-template human reason for a structured failure, else ``None``."""
     code, pe = error_type_of(error), getattr(error, "error", None)
     if code not in _ALLOWLISTED_ERROR_CATEGORIES and pe is None:
         return None
     slug = provider_of_error(error, fallback=provider)
     label = "All providers" if slug == "aggregated" else (slug.capitalize() if slug else "Provider")
-    s_raw = getattr(pe, "status_code", None) or getattr(error, "status_code", None)
-    http = f" (HTTP {s_raw})" if type(s_raw) is int and 100 <= s_raw < 600 else ""
+    s = getattr(pe, "status_code", None) or getattr(error, "status_code", None)
+    http = f" (HTTP {s})" if type(s) is int and 100 <= s < 600 else ""
     d, f = getattr(pe, "details", None), getattr(error, "failure", None)
-    r_raw = getattr(error, "retry_after_seconds", None) or getattr(f, "retry_after_s", None)
-    r_raw = d.get("retry_after_seconds") if r_raw is None and isinstance(d, dict) else r_raw
-    ok_r = isinstance(r_raw, (int, float)) and not isinstance(r_raw, bool) and math.isfinite(r_raw)
-    retry = f"; retry after {int(r_raw)}s" if ok_r and r_raw >= 1 else ""
+    r = getattr(error, "retry_after_seconds", None) or getattr(f, "retry_after_s", None)
+    r = d.get("retry_after_seconds") if r is None and isinstance(d, dict) else r
+    ok = isinstance(r, (int, float)) and not isinstance(r, bool) and math.isfinite(r)
+    retry = f"; retry after {int(r)}s" if ok and r >= 1 else ""
     if code == "request_rejected":
         return f"{label} rejected the request{http}" if slug else "Execution request is invalid"
     if tpl := _REASON_TEMPLATES.get(code):
-        r = sanitize_cache_code(getattr(error, "reason", None))
-        who, detail = label if slug else "provider", f" ({r})" if r else ""
+        rc = sanitize_cache_code(getattr(error, "reason", None))
+        who, detail = label if slug else "provider", f" ({rc})" if rc else ""
         return tpl.format(label=label, who=who, http=http, retry=retry, detail=detail)
     safe = sanitize_cache_code(code)
     return f"{label} request failed ({safe}){http}" if safe else f"{label} request failed{http}"

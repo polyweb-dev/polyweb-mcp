@@ -16,20 +16,16 @@ from contextlib import suppress
 from decimal import Decimal
 from typing import Any
 
+import httpx
+
+from polyweb.infrastructure import observability as _obs
 from polyweb.infrastructure.observability import (
-    _ALLOWLISTED_ERROR_CATEGORIES,
-    _ROOT_SPAN,
     NO_OP_OBSERVABILITY,
     ObservabilityRuntime,
     OtelObservability,
-    _OtelSpan,
     _payload_capture_allowed,
-    current_observability,
-    error_reason_of,
     error_type_of,
-    provider_of_error,
     scrubbed_json_dumps,
-    trace_content_attributes,
 )
 from polyweb.models.cache import CacheMode, ResponseCacheInfo
 from polyweb.models.contracts import (
@@ -51,14 +47,13 @@ _INLINE_SECRET_RE = re.compile(
     r"(?i)(\b(?:api[_-]?key|authorization|password|secret|token)[=:])[^\s,;\"'\\]+"
     r"|Bearer\s+[^\s\"\\]+|pw_[\w-]{8,}|sk-[\w-]{12,}"
 )
-_UNCERTAIN_BILLING = {"all_providers_failed", "execution_failed", "fetch_failed", "http_error"}
-_UNCERTAIN_BILLING |= {"invalid_response", "network_error", "provider_error", "scrape_timeout"}
-_UNCERTAIN_BILLING |= {"timeout_error"}
+_PRE_CONNECT_HTTPX = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+_U = {"all_providers_failed", "execution_failed", "fetch_failed", "http_error", "timeout_error"}
+_UNCERTAIN_BILLING = _U | {"invalid_response", "network_error", "provider_error", "scrape_timeout"}
 
 
-def _execution_started() -> bool:
-    root = _ROOT_SPAN.get()
-    return isinstance(root, _OtelSpan) and root._had_provider
+def _started() -> bool:
+    return isinstance(root := _obs._ROOT_SPAN.get(), _obs._OtelSpan) and root._had_provider
 
 
 def _request_is_zdr(request: SearchRequest | FetchRequest) -> bool:
@@ -72,26 +67,22 @@ def _request_is_zdr(request: SearchRequest | FetchRequest) -> bool:
 
 def _routing_attributes(request: SearchRequest | FetchRequest) -> dict[str, object]:
     ta, r = TraceAttribute, request.routing
-    m = "fanout" if getattr(request, "fanout", False) else r.mode.value
-    p, fb = list(r.providers), r.allow_fallback
-    return {ta.ROUTING_MODE: m, ta.ROUTING_PROVIDERS: p, ta.ROUTING_FALLBACK: fb}
+    m, p = "fanout" if getattr(request, "fanout", False) else r.mode.value, list(r.providers)
+    return {ta.ROUTING_MODE: m, ta.ROUTING_PROVIDERS: p, ta.ROUTING_FALLBACK: r.allow_fallback}
 
 
-def _opt_attrs(request: SearchRequest | FetchRequest) -> dict[str, object]:
-    excl = {"project_id", "query", "url", "routing", "zero_data_retention"}
-    raw = request.model_dump(mode="json", exclude_none=True, exclude_defaults=True, exclude=excl)
-    if not (cleaned := trace_content_attributes(raw)):
+def _opt_attrs(req: SearchRequest | FetchRequest) -> dict[str, object]:
+    ex = {"project_id", "query", "url", "routing", "zero_data_retention"}
+    raw = req.model_dump(mode="json", exclude_none=True, exclude_defaults=True, exclude=ex)
+    if not (c := _obs.trace_content_attributes(raw)):
         return {}
-    s = _INLINE_SECRET_RE.sub(
-        lambda m: f"{m.group(1) or ''}[REDACTED]", scrubbed_json_dumps(cleaned)
-    )
+    s = _INLINE_SECRET_RE.sub(lambda m: f"{m.group(1) or ''}[REDACTED]", scrubbed_json_dumps(c))
     return {TraceAttribute.REQUEST_OPTIONS: s}
 
 
 def _failure_billing(error: BaseException) -> _Billing:
     pe, code = getattr(error, "error", None), error_type_of(error)
-    raw_d = getattr(pe, "details", None)
-    if isinstance(raw_d, dict):
+    if isinstance(raw_d := getattr(pe, "details", None), dict):
         v = raw_d["actual_usd"] if raw_d.get("actual_usd") is not None else raw_d.get("cost_usd")
         cand: Decimal | None = None
         with suppress(ArithmeticError):
@@ -102,18 +93,16 @@ def _failure_billing(error: BaseException) -> _Billing:
         if raw_d.get("origin") == "local":
             return False, "0"
     if code == "queue_expired":
-        msg = str(error).lower()
-        if "before" in msg:
-            return False, "0"
-        return (None, None) if "during" in msg or _execution_started() else (False, "0")
-    st = getattr(pe if pe is not None else error, "status_code", None)
-    if st == 408 or (type(st) is int and st >= 500):
+        m = str(error).lower()
+        return (None, None) if "before" not in m and ("during" in m or _started()) else (False, "0")
+    st, cause = getattr(pe if pe is not None else error, "status_code", None), error.__cause__
+    post_conn = isinstance(cause, httpx.HTTPError) and not isinstance(cause, _PRE_CONNECT_HTTPX)
+    if st == 408 or (type(st) is int and st >= 500) or (pe is None and post_conn):
         return None, None
-    if code in _ALLOWLISTED_ERROR_CATEGORIES and code not in _UNCERTAIN_BILLING:
-        return False, "0"
-    ok_c = code not in _UNCERTAIN_BILLING or code in ("http_error", "provider_error")
     ok_st = type(st) is int and st in {400, 401, 402, 403, 422, 429}
-    return (False, "0") if ok_st and ok_c else (None, None)
+    if code not in _UNCERTAIN_BILLING and (code in _obs._ALLOWLISTED_ERROR_CATEGORIES or ok_st):
+        return False, "0"
+    return (False, "0") if ok_st and code in ("http_error", "provider_error") else (None, None)
 
 
 def _aggregate_failure_billing(items: Sequence[_Billing]) -> _Billing:
@@ -181,24 +170,24 @@ def _annotate_root_error(
     traces are persisted.
     """
 
-    obs = current_observability() if observability is None else observability
-    if isinstance(obs, OtelObservability) and isinstance(root := _ROOT_SPAN.get(), _OtelSpan):
+    obs = _obs.current_observability() if observability is None else observability
+    root = _obs._ROOT_SPAN.get()
+    if isinstance(obs, OtelObservability) and isinstance(root, _obs._OtelSpan):
         if root._error_annotated:
             return
         root._error_annotated = True
     ta, provs = TraceAttribute, request.routing.providers if request else ()
-    prov = provider or provider_of_error(error) or (provs[0] if len(provs) == 1 else None)
+    prov = _obs.provider_of_error(error) or provider or (provs[0] if len(provs) == 1 else None)
     b, cost = _failure_billing(error) if billing is None else billing
     raw: dict[str, object] = {ta.ERROR_TYPE: error_type_of(error), ta.PROVIDER: prov, ta.BILLED: b}
-    raw[ta.ERROR_REASON], raw[ta.COST_USD] = error_reason_of(error, provider=prov), cost
+    raw[ta.ERROR_REASON], raw[ta.COST_USD] = _obs.error_reason_of(error, provider=prov), cost
     attrs: dict[str, object] = {k: v for k, v in raw.items() if v is not None}
     if request is not None:
         attrs.update(_request_attributes(request))
         if _should_project_payload(obs) and not _request_is_zdr(request):
-            is_s = isinstance(request, SearchRequest)
-            k = ta.REQUEST_QUERY if is_s else ta.REQUEST_URL
-            attrs[k] = request.query if is_s else str(request.url)
-            attrs.update(_opt_attrs(request))
+            s = isinstance(request, SearchRequest)
+            k, v = (ta.REQUEST_QUERY, request.query) if s else (ta.REQUEST_URL, str(request.url))
+            attrs.update({k: v, **_opt_attrs(request)})
     obs.annotate_root(attrs)
 
 
@@ -227,7 +216,7 @@ def _annotate_cache_miss_root(
         TraceAttribute.OPERATION: _operation_name(request).value,
         **_routing_attributes(request),
         TraceAttribute.ERROR_TYPE: error_type_of(error),
-        TraceAttribute.ERROR_REASON: error_reason_of(error, provider=pinned) or "Cache miss",
+        TraceAttribute.ERROR_REASON: _obs.error_reason_of(error, provider=pinned) or "Cache miss",
         TraceAttribute.CACHE_HIT_TIER: cache_hit_tier,
         TraceAttribute.BILLED: False,
         TraceAttribute.COST_USD: "0",

@@ -540,7 +540,6 @@ async def _record_failure_usage(
     if repository is None:
         return
     try:
-        trace_id = current_observability().current_trace_id()
         metadata = {"queue_wait_ms": max(0, queue_wait_ms)} if queue_wait_ms is not None else {}
         await repository.record_usage(
             UsageEvent(
@@ -548,13 +547,13 @@ async def _record_failure_usage(
                 operation=operation,
                 units=Decimal("0"),
                 observed_at=datetime.now(UTC),
-                request_id=trace_id,
+                request_id=current_observability().current_trace_id(),
                 latency_ms=latency_ms,
                 status=UsageStatus.FAILURE,
                 metadata=metadata,
             ),
             attribution=attribution,
-            trace_id=trace_id,
+            trace_id=current_observability().current_trace_id(),
             credential_id=binding.credential_id if binding is not None else None,
             binding_id=binding.binding_id if binding is not None else None,
             pool_id=binding.pool_id if binding is not None else None,

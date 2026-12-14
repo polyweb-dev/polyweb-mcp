@@ -35,6 +35,7 @@ from polyweb.models.contracts import (
     ProviderError,
     ProviderHealth,
     QuotaSnapshot,
+    QuotaSource,
     SearchRequest,
     SearchResponse,
     SearchResult,
@@ -43,6 +44,7 @@ from polyweb.models.contracts import (
     UsageOperation,
     UsageStatus,
 )
+from polyweb.models.execution_failures import ExecutionNotPermitted
 from polyweb.models.provider_limits import LimitOperation, local_funds_denial
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.routers.api import create_app, limit_denial_response
@@ -55,7 +57,11 @@ from tests.fixtures.auth import (
     register_and_login,
     temp_email,
 )
-from tests.fixtures.execution import allow_full_trace_capture, seed_app_bound_project
+from tests.fixtures.execution import (
+    allow_full_trace_capture,
+    bound_credential_id,
+    seed_app_bound_project,
+)
 
 
 @pytest.fixture
@@ -77,6 +83,8 @@ class _FailingAdapter(ProviderAdapter):
         search_response: SearchResponse | None = None,
         fetch_response: FetchResponse | None = None,
         delay_s: float = 0.0,
+        wait_for: asyncio.Event | None = None,
+        signal_on_done: asyncio.Event | None = None,
     ) -> None:
         self._name = name
         self._search_error = search_error
@@ -84,6 +92,8 @@ class _FailingAdapter(ProviderAdapter):
         self._search_response = search_response
         self._fetch_response = fetch_response
         self._delay_s = delay_s
+        self._wait_for = wait_for
+        self._signal_on_done = signal_on_done
 
     @property
     def name(self) -> str:
@@ -98,13 +108,19 @@ class _FailingAdapter(ProviderAdapter):
         )
 
     async def search(self, request: SearchRequest) -> SearchResponse:
+        if self._wait_for is not None:
+            await self._wait_for.wait()
         if self._delay_s > 0:
             await asyncio.sleep(self._delay_s)
-        if self._search_response is not None:
-            return self._search_response
-        if self._search_error is not None:
-            raise self._search_error
-        raise RuntimeError(f"Provider {self.name} simulated failure")
+        try:
+            if self._search_response is not None:
+                return self._search_response
+            if self._search_error is not None:
+                raise self._search_error
+            raise RuntimeError(f"Provider {self.name} simulated failure")
+        finally:
+            if self._signal_on_done is not None:
+                self._signal_on_done.set()
 
     async def fetch(self, request: FetchRequest) -> FetchResponse:
         if self._delay_s > 0:
@@ -876,3 +892,235 @@ async def test_failover_fanout_deadline_partial_pricing_and_mcp_preservation(
             False,
             "0",
         )
+
+    # 4. Escaping fan-out failures (terminal 402 & ExecutionNotPermitted) aggregate sibling billing.
+    exa_paid = priced_resp.model_copy(
+        update={
+            "provider": "exa",
+            "usage": priced_resp.usage.model_copy(update={"provider": "exa"})
+            if priced_resp.usage
+            else None,
+        }
+    )
+    exa_done = asyncio.Event()
+    adapters4 = [
+        _FailingAdapter("exa", search_error=err_502),
+        _FailingAdapter("firecrawl", search_error=err_402),
+    ]
+    app4 = create_app(adapters4, repository=repository)
+    with TestClient(app4, raise_server_exceptions=False) as client:
+        pair = register_and_login(client, temp_email("fanout-escape-502"))
+        hdrs, owner = raw_auth_headers(pair["access_token"]), account_id_from_pair(pair)
+        pid4 = str(
+            (
+                await seed_app_bound_project(
+                    repository, user_id=owner, app=app4, monkeypatch=monkeypatch
+                )
+            ).project_id
+        )
+        r_esc = client.post(
+            "/search",
+            headers=hdrs,
+            json={
+                "project_id": pid4,
+                "query": "fanout escape 502 and 402",
+                "routing": {"mode": "fanout", "providers": ["exa", "firecrawl"]},
+            },
+        )
+        assert r_esc.status_code == 402
+        tid = r_esc.headers["x-trace-id"]
+        row_esc = client.get(
+            f"/api/v1/projects/{pid4}/traces", params={"request_id": tid}, headers=hdrs
+        ).json()["items"][0]
+        det_esc = client.get(f"/api/v1/projects/{pid4}/traces/{tid}", headers=hdrs).json()
+        for view in (row_esc, det_esc):
+            assert view["provider"] == "firecrawl"
+            assert view["error"] == {
+                "type": "quota_exhausted",
+                "message": "Firecrawl quota or credits exhausted (HTTP 402)",
+            }
+            assert view["routing"] == {
+                "mode": "fanout",
+                "providers": ["exa", "firecrawl"],
+                "fallback": True,
+            }
+            assert (view["billed"], view["cost_usd"]) == (None, None)
+        assert det_esc["input"] == "fanout escape 502 and 402"
+
+    err_serper_402 = ProviderOperationError(
+        ProviderError(provider="serper", code="quota_exhausted", status_code=402, message="402")
+    )
+    err_tavily_402 = ProviderOperationError(
+        ProviderError(provider="tavily", code="quota_exhausted", status_code=402, message="402")
+    )
+    adapters5 = [
+        _FailingAdapter("exa", search_response=exa_paid, signal_on_done=exa_done),
+        _FailingAdapter("firecrawl", search_error=err_402, wait_for=exa_done, delay_s=0.05),
+        _FailingAdapter("serper", search_error=err_serper_402, wait_for=exa_done, delay_s=0.05),
+        _FailingAdapter("tavily", search_error=err_tavily_402, wait_for=exa_done, delay_s=0.05),
+        _FailingAdapter(
+            "brave",
+            search_error=ExecutionNotPermitted("revoked"),
+            wait_for=exa_done,
+            delay_s=0.05,
+        ),
+        _FailingAdapter("slow-c", search_response=unpriced_resp, delay_s=5.0),
+    ]
+    app5 = create_app(adapters5, repository=repository)
+    with TestClient(app5, raise_server_exceptions=False) as client:
+        pair = register_and_login(client, temp_email("fanout-escape-paid"))
+        hdrs, owner = raw_auth_headers(pair["access_token"]), account_id_from_pair(pair)
+        pid5 = str(
+            (
+                await seed_app_bound_project(
+                    repository, user_id=owner, app=app5, monkeypatch=monkeypatch
+                )
+            ).project_id
+        )
+        r_paid_402 = client.post(
+            "/search",
+            headers=hdrs,
+            json={
+                "project_id": pid5,
+                "query": "fanout paid then 402",
+                "routing": {"mode": "fanout", "providers": ["exa", "firecrawl"]},
+            },
+        )
+        assert r_paid_402.status_code == 402
+        d_paid_402 = client.get(
+            f"/api/v1/projects/{pid5}/traces/{r_paid_402.headers['x-trace-id']}", headers=hdrs
+        ).json()
+        assert (
+            d_paid_402["provider"],
+            d_paid_402["error"]["type"],
+            d_paid_402["billed"],
+            d_paid_402["cost_usd"],
+        ) == ("firecrawl", "quota_exhausted", True, "0.01")
+
+        exa_done.clear()
+        r_paid_cancel = client.post(
+            "/search",
+            headers=hdrs,
+            json={
+                "project_id": pid5,
+                "query": "fanout paid plus cancelled plus 402",
+                "routing": {"mode": "fanout", "providers": ["exa", "slow-c", "serper"]},
+            },
+        )
+        assert r_paid_cancel.status_code == 402
+        d_paid_cancel = client.get(
+            f"/api/v1/projects/{pid5}/traces/{r_paid_cancel.headers['x-trace-id']}", headers=hdrs
+        ).json()
+        assert (d_paid_cancel["provider"], d_paid_cancel["billed"], d_paid_cancel["cost_usd"]) == (
+            "serper",
+            True,
+            None,
+        )
+
+        exa_done.clear()
+        r_paid_403 = client.post(
+            "/search",
+            headers=hdrs,
+            json={
+                "project_id": pid5,
+                "query": "fanout paid then revoked",
+                "routing": {"mode": "fanout", "providers": ["exa", "brave"]},
+            },
+        )
+        assert r_paid_403.status_code == 403
+        d_paid_403 = client.get(
+            f"/api/v1/projects/{pid5}/traces/{r_paid_403.headers['x-trace-id']}", headers=hdrs
+        ).json()
+        assert (
+            d_paid_403["provider"],
+            d_paid_403["error"]["type"],
+            d_paid_403["billed"],
+            d_paid_403["cost_usd"],
+        ) == ("aggregated", "not_permitted", True, "0.01")
+
+        # Standalone MCP fan-out (exa succeeds $0.01 + tavily terminal 402) preserves billed=True.
+        exa_done.clear()
+        mcp_key5 = await key_for_account(repository, owner, UUID(pid5), prefix="fo-paid-402")
+        srv5 = mcp_server.create_server(
+            adapters5,
+            repository=repository,
+            auth_service=auth_service_for(repository),
+            stdio_token=SecretStr(mcp_key5.raw),
+        )
+        try:
+            with pytest.raises(ToolError):
+                await srv5.call_tool(
+                    "search",
+                    {
+                        "request": {
+                            "project_id": pid5,
+                            "query": "mcp fanout paid then 402",
+                            "routing": {"mode": "fanout", "providers": ["exa", "tavily"]},
+                        }
+                    },
+                )
+        finally:
+            await mcp_server.shutdown_injected_observability(srv5)
+        mcp_paid_row = client.get(f"/api/v1/projects/{pid5}/traces", headers=hdrs).json()["items"][
+            0
+        ]
+        assert (
+            mcp_paid_row["provider"],
+            mcp_paid_row["error"]["type"],
+            mcp_paid_row["billed"],
+            mcp_paid_row["cost_usd"],
+        ) == ("tavily", "quota_exhausted", True, "0.01")
+
+        # Observed-402 pre-dispatch local denial: require + mixed escaping fanout.
+        tav_cred = await bound_credential_id(repository, project_id=UUID(pid5), provider="tavily")
+        await repository.record_quota(
+            QuotaSnapshot(
+                provider="tavily",
+                source=QuotaSource.OBSERVED,
+                remaining=Decimal("0"),
+                limit=Decimal("1000"),
+                observed_at=now,
+                metadata={"exhaustion": True, "exhaustion_status": 402, "vendor_402": True},
+            ),
+            credential_id=tav_cred,
+        )
+        r_obs402 = client.post(
+            "/search",
+            headers=hdrs,
+            json={
+                "project_id": pid5,
+                "query": "observed 402 require local denial",
+                "routing": {"mode": "require", "providers": ["tavily"]},
+            },
+        )
+        assert r_obs402.status_code == 402
+        d_obs402 = client.get(
+            f"/api/v1/projects/{pid5}/traces/{r_obs402.headers['x-trace-id']}", headers=hdrs
+        ).json()
+        assert (
+            d_obs402["provider"],
+            d_obs402["error"]["type"],
+            d_obs402["billed"],
+            d_obs402["cost_usd"],
+        ) == ("tavily", "budget_exhausted", False, "0")
+
+        exa_done.set()
+        r_mix403 = client.post(
+            "/search",
+            headers=hdrs,
+            json={
+                "project_id": pid5,
+                "query": "observed 402 pre-denied plus escaping 403",
+                "routing": {"mode": "fanout", "providers": ["tavily", "brave"]},
+            },
+        )
+        assert r_mix403.status_code == 403
+        d_mix403 = client.get(
+            f"/api/v1/projects/{pid5}/traces/{r_mix403.headers['x-trace-id']}", headers=hdrs
+        ).json()
+        assert (
+            d_mix403["provider"],
+            d_mix403["error"]["type"],
+            d_mix403["billed"],
+            d_mix403["cost_usd"],
+        ) == ("aggregated", "not_permitted", False, "0")

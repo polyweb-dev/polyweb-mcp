@@ -38,6 +38,7 @@ from polyweb.configuration.version import (
     db_auto_upgrade_enabled,
     load_build_info,
 )
+from polyweb.infrastructure import trace_payloads as _tp
 from polyweb.infrastructure.auth_asgi import (
     OPERATION_ROUTES,
     BearerAuthMiddleware,
@@ -64,12 +65,7 @@ from polyweb.infrastructure.observability_asgi import (
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.runtime_gc import freeze_startup_gc
 from polyweb.infrastructure.secrets import AsyncSecretStore
-from polyweb.infrastructure.trace_payloads import (
-    _annotate_cache_miss_root,
-    _annotate_root_error,
-    _execution_started,
-    _request_is_zdr,
-)
+from polyweb.infrastructure.trace_payloads import _annotate_cache_miss_root
 from polyweb.models.cache import EffectiveCachePolicy
 from polyweb.models.contracts import (
     FetchRequest,
@@ -101,7 +97,7 @@ from polyweb.persistence.database_migrations import (
     upgrade_database,
 )
 from polyweb.persistence.storage import SQLiteRepository
-from polyweb.persistence.trace_policy import METADATA_ONLY_POLICY
+from polyweb.persistence.trace_policy import METADATA_ONLY_POLICY as _ZDR_POLICY
 from polyweb.routers.api_keys import register_api_key_routes
 from polyweb.routers.auth import register_auth_routes, require_control_reader
 from polyweb.routers.bindings import register_binding_routes
@@ -682,8 +678,8 @@ def _register_monitoring_routes(app: FastAPI, routes: list[ProviderAdapter]) -> 
 async def _trace_route_errors(request: SearchRequest | FetchRequest) -> AsyncGenerator[None, None]:
     try:
         yield
-    except (ExecutionError, LimitDeniedError, LimitStoreUnavailable) as error:
-        _annotate_root_error(None, error, request=request)
+    except (ExecutionError, LimitDeniedError, LimitStoreUnavailable, ProviderOperationError) as e:
+        _tp._annotate_root_error(None, e, request=request)
         raise
 
 
@@ -702,7 +698,7 @@ async def _search_route(
     if execution is None:
         # A composition without the execution service cannot execute safely:
         # fail closed before any binding or provider read happens.
-        _annotate_root_error(None, ExecutionStorageUnavailable("unavailable"), request=request)
+        _tp._annotate_root_error(None, ExecutionStorageUnavailable("unavailable"), request=request)
         raise HTTPException(status_code=503, detail="execution is temporarily unavailable")
     try:
         async with _trace_route_errors(request):
@@ -750,7 +746,7 @@ async def _fetch_route(
 
     execution: ExecutionService | None = app.state.execution
     if execution is None:
-        _annotate_root_error(None, ExecutionStorageUnavailable("unavailable"), request=request)
+        _tp._annotate_root_error(None, ExecutionStorageUnavailable("unavailable"), request=request)
         raise HTTPException(status_code=503, detail="execution is temporarily unavailable")
     try:
         async with _trace_route_errors(request):
@@ -934,10 +930,10 @@ _DEADLINE_HEADER = "x-polyweb-deadline-ms"
 def _deadline_expired(request: SearchRequest | FetchRequest | None = None) -> HTTPException:
     """Return the retriable REST refusal for an elapsed logical deadline."""
 
-    phase = "during the provider call" if _execution_started() else "before dispatch"
+    phase = "during the provider call" if _tp._started() else "before dispatch"
     detail = f"the execution request deadline expired {phase}"
     if request is not None:
-        _annotate_root_error(None, ExecutionQueueExpired(detail), request=request)
+        _tp._annotate_root_error(None, ExecutionQueueExpired(detail), request=request)
     return HTTPException(
         status_code=429,
         detail=detail,
@@ -1024,7 +1020,7 @@ async def _resolve_execution(
         raise _execution_scope_http_error(error) from error
     attribution = execution_attribution(boundary.context)
     bind_execution_attribution(attribution)
-    bind_trace_capture(METADATA_ONLY_POLICY if _request_is_zdr(request) else boundary.trace_policy)
+    bind_trace_capture(_ZDR_POLICY if _tp._request_is_zdr(request) else boundary.trace_policy)
     return attribution, boundary.context, boundary.cache_policy
 
 

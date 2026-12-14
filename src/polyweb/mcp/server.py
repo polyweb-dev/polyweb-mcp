@@ -89,7 +89,7 @@ from polyweb.models.projects import PermissionAction, ProjectContext, ProjectTra
 from polyweb.models.provider_limits import LimitDeniedError
 from polyweb.persistence.database_migrations import exit_if_database_reset_required
 from polyweb.persistence.storage import SQLiteRepository
-from polyweb.persistence.trace_policy import METADATA_ONLY_POLICY
+from polyweb.persistence.trace_policy import METADATA_ONLY_POLICY as _ZDR
 from polyweb.services.api_keys import DEFAULT_USE_RECORDER
 from polyweb.services.cache_runtime import CacheOnlyMissError
 from polyweb.services.execution import (
@@ -312,7 +312,7 @@ async def _tool_root(
     with use_observability(observability):
         bind_execution_attribution(attribution)
         zdr = request is not None and _request_is_zdr(request)
-        bind_trace_capture(METADATA_ONLY_POLICY if zdr else trace_policy)
+        bind_trace_capture(_ZDR if zdr else trace_policy)
         try:
             with observability.span(name, kind=SpanKindName.SERVER, attributes=attributes):
                 try:

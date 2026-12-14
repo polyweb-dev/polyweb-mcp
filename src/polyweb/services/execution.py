@@ -194,8 +194,7 @@ from polyweb.services.execution_legs import (
     _acquire_admission_lock,
     _AdapterLease,
     _AdmissionGate,
-    _annotate_chain_failure,
-    _annotate_fanout_failure,
+    _annotate_leg_failure,
     _annotate_results,
     _build_fanout_response,
     _Candidate,
@@ -1838,7 +1837,7 @@ class ExecutionService:
                 except (ProviderOperationError, LimitDeniedError) as error:
                     following = await _failover_leg(chain, error)
                     if following is None:
-                        _annotate_chain_failure(request, leg.provider, chain.failed)
+                        _annotate_leg_failure(request, leg.provider, chain.failed, error)
                         raise
                     leg = following
                     hops += 1
@@ -1898,7 +1897,7 @@ class ExecutionService:
                 # local programming error) propagates immediately: silently
                 # treating it as a failed leg could turn a broken primary
                 # into a successful fallback answer.
-                _annotate_chain_failure(request, leg.provider, [*chain.failed, error])
+                _annotate_leg_failure(request, leg.provider, [*chain.failed, error], error)
                 raise
 
     @staticmethod
@@ -2248,7 +2247,7 @@ class ExecutionService:
                 )
                 for leg in live_legs
             ]
-            live_outcomes = iter(await _fanout_outcomes(tasks))
+            live_outcomes = iter(await _fanout_outcomes(tasks, request, fanout_items))
             outcomes = [
                 item if isinstance(item, _FanoutLegOutcome) else next(live_outcomes)
                 for item in fanout_items
@@ -2257,7 +2256,7 @@ class ExecutionService:
             if not successful_results:
                 first_err = errors[0] if errors else "all providers failed"
                 failure = ExecutionAllFailed(f"all search providers failed: {first_err}")
-                _annotate_fanout_failure(request, fanout_items, outcomes, failure)
+                _annotate_leg_failure(request, fanout_items, outcomes, failure)
                 raise failure
             with observable.span(
                 TraceSpanName.RESULTS,
@@ -2335,7 +2334,7 @@ class ExecutionService:
                     response = await target.search(request)
                     span.add_event(
                         TRACE_EVENT_PROVIDER_RESPONSE,
-                        attributes=_provider_response_event_for_span(response),
+                        attributes=_provider_response_event_for_span(response, request),
                     )
                     return response
             finally:
@@ -2504,7 +2503,7 @@ class ExecutionService:
             raise
         provider_span.add_event(
             TRACE_EVENT_PROVIDER_RESPONSE,
-            attributes=_provider_response_event_for_span(response),
+            attributes=_provider_response_event_for_span(response, request),
         )
         return cast(ResultT, response)
 

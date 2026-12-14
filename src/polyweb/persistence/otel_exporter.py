@@ -76,6 +76,7 @@ _STATUS_CODES: dict[StatusCode, TraceStatusCode] = {
 # are dropped from ``attributes_json`` so one fetch payload is stored once.
 _CONTENT_ATTRIBUTES = TRACE_CONTENT_ATTRIBUTES
 _COLUMN_CONTENT = _CONTENT_ATTRIBUTES - {TraceAttribute.REQUEST_OPTIONS}
+_SKIP_ATTRS = INTERNAL_ATTRIBUTES | {TraceAttribute.ERROR_REASON}
 
 _INSERT = """
 INSERT OR REPLACE INTO trace_spans (
@@ -295,9 +296,7 @@ def span_record(span: ReadableSpan) -> TraceSpanRecord:
         attributes={
             key: value
             for key, value in attributes.items()
-            if key not in INTERNAL_ATTRIBUTES
-            and key != TraceAttribute.ERROR_REASON
-            and not (is_root and key in _COLUMN_CONTENT)
+            if key not in _SKIP_ATTRS and not (is_root and key in _COLUMN_CONTENT)
         },
         events=_events(span),
         resource=_resource(span),

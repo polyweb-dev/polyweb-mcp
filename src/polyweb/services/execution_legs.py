@@ -135,6 +135,8 @@ _DEFAULT_PREPARE_BACKOFF_AFTER = 2
 #: Adapter cache identity: provider, credential, credential generation,
 #: OAuth token generation (0 for API keys), and transport config.
 _AdapterKey = tuple[str, UUID, int, int, str]
+type _Req = SearchRequest | FetchRequest
+type _Item = _Leg | _FanoutLegOutcome
 
 
 def _terminal_out_of_credits(exc: BaseException) -> ProviderOperationError | None:
@@ -1056,7 +1058,9 @@ def _build_fanout_response(
     )
 
 
-async def _fanout_outcomes[T](tasks: list[asyncio.Task[T]]) -> list[T]:
+async def _fanout_outcomes[T](
+    tasks: list[asyncio.Task[T]], req: SearchRequest | None = None, cands: Sequence[_Item] = ()
+) -> list[T]:
     """Await fanout tasks in candidate order, honoring a terminal 402.
 
     Tasks either complete with an outcome tuple or raise the terminal
@@ -1078,6 +1082,11 @@ async def _fanout_outcomes[T](tasks: list[asyncio.Task[T]]) -> list[T]:
             if not task.done():
                 task.cancel()
         await asyncio.shield(asyncio.gather(*tasks, return_exceptions=True))
+        raise
+    except Exception as exc:
+        if req is not None:
+            pre = [c for c in cands if isinstance(c, _FanoutLegOutcome)]
+            _annotate_leg_failure(req, cands, [*pre, *tasks], exc)
         raise
 
 
@@ -1249,45 +1258,23 @@ def _annotate_results(
         _annotate_root(observable, request, response)
 
 
-def _annotate_attempt_identity(
-    observability: ObservabilityRuntime,
-    request: SearchRequest | FetchRequest,
-    leg: _Leg,
-    operation: str,
+def _outcome_billing(o: object) -> tuple[bool | None, str | None]:
+    if isinstance(o, asyncio.Task):
+        o = None if not o.done() or o.cancelled() else (o.exception() or o.result())
+    if isinstance(o, BaseException):
+        return _failure_billing(o)
+    if isinstance(o, _FanoutLegOutcome):
+        c = o.cost
+        return ((True, str(c.usd)) if c.usd > 0 else (False, "0")) if c else (o.billed, o.cost_usd)
+    return (None, None)
+
+
+def _annotate_leg_failure(
+    req: _Req, pr: str | Sequence[_Item], items: Sequence[object], err: BaseException
 ) -> None:
-    """Keep the request identity on a failed root span.
-
-    The success path projects the same fields from the response. A failure
-    never reaches that projection, so the Activity row would lose its title
-    and the Provider column would show a dash.
-    """
-
-    attributes: dict[str, object] = {
-        TraceAttribute.OPERATION: operation,
-        TraceAttribute.PROVIDER: leg.provider,
-    }
-    if isinstance(request, SearchRequest):
-        attributes[TraceAttribute.REQUEST_QUERY] = request.query
-    observability.annotate_root(attributes)
-
-
-def _annotate_chain_failure(
-    req: SearchRequest | FetchRequest, prov: str, errs: Sequence[BaseException]
-) -> None:
-    bill = _aggregate_failure_billing([_failure_billing(e) for e in errs])
-    _annotate_root_error(None, errs[-1], request=req, provider=prov, billing=bill)
-
-
-def _annotate_fanout_failure(
-    req: SearchRequest,
-    cands: Sequence[_Leg | _FanoutLegOutcome],
-    outs: Sequence[_FanoutLegOutcome],
-    err: BaseException,
-) -> None:
-    prov = cands[0].provider if len(cands) == 1 else AGGREGATED_PROVIDER
-    b = [(True, str(o.cost.usd)) if o.cost and o.cost.usd else (o.billed, o.cost_usd) for o in outs]
-    bill = _aggregate_failure_billing(b)
-    _annotate_root_error(None, err, request=req, provider=prov, billing=bill)
+    p = pr if isinstance(pr, str) else pr[0].provider if len(pr) == 1 else AGGREGATED_PROVIDER
+    bill = _aggregate_failure_billing([_outcome_billing(o) for o in items])
+    _annotate_root_error(None, err, request=req, provider=p, billing=bill)
 
 
 def _provider_request_event(request: SearchRequest | FetchRequest) -> dict[str, Any]:
@@ -1359,10 +1346,12 @@ def _provider_request_event_for_span(request: SearchRequest | FetchRequest) -> d
     }
 
 
-def _provider_response_event_for_span(response: SearchResponse | FetchResponse) -> dict[str, Any]:
+def _provider_response_event_for_span(
+    response: SearchResponse | FetchResponse, request: SearchRequest | FetchRequest | None = None
+) -> dict[str, Any]:
     """Skip serializing search result models when payload capture is off."""
 
-    if _payload_capture_allowed():
+    if _payload_capture_allowed() and not (request is not None and _request_is_zdr(request)):
         return _provider_response_event(response)
     if isinstance(response, SearchResponse):
         return {"result_count": len(response.results)}
