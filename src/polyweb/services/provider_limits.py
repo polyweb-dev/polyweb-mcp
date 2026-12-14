@@ -515,10 +515,11 @@ class ProviderLimitsService:
                     record, context, pool_id=pool_id, session=session
                 )
                 if decision is _FUNDS_DENIED:
-                    pid, r = pool_id or record.native_pool_id, self._repository
+                    pid, r, now = pool_id or record.native_pool_id, self._repository, self._clock()
                     p, a = record.provider, record.auth_mode
-                    grants = await r.grants(p, a, now=self._clock(), session=session)
-                    pool = await r.get_pool(pid, session=session) if pid else None
+                    grants = await r.grants(p, a, now=now, session=session)
+                    raw = await r.get_pool(pid, session=session) if pid else None
+                    pool = _effective_active_pool(raw, now)
         if decision is _FUNDS_UNPRICED:
             raise unpriced_ceiling_error(context.provider, context.operation)
         if decision is _FUNDS_DENIED:
@@ -629,9 +630,8 @@ class ProviderLimitsService:
             )
         if decision is _FUNDS_DENIED:
             all_reasons = [*reasons, *[d.bucket_id for d in rate_admission.denials]]
-            d = _funds_detail(
-                record, inputs.grants, active_pool, reasons, not rate_admission.admitted
-            )
+            eff = _effective_active_pool(active_pool, inputs.now)
+            d = _funds_detail(record, inputs.grants, eff, reasons, not rate_admission.admitted)
             return NativePrecheckResult(
                 denial=local_funds_denial(
                     context.provider,
@@ -2684,13 +2684,13 @@ def _funds_detail(
     rate: bool,
 ) -> dict[str, object]:
     out: dict[str, object] = {"rate_denied": rate}
-    prof = rec.conversion_profile
-    grant_only = p is None or any(r in ("grant_exhausted", "budget_exhausted") for r in reasons)
-    if g is not None and grant_only:
+    prof, g_rem = rec.conversion_profile, g.remaining(rec.operation) if g is not None else None
+    p_crd = native_to_crd(p, prof) if p is not None else None
+    p_only = any(r in ("key_cap_exhausted", "credits_exhausted", "unavailable") for r in reasons)
+    if g is not None and g_rem is not None and not p_only and (p_crd is None or g_rem <= p_crd):
         ref, cap = prof.reference_usd_per_crd, g._amounts(rec.operation)[0]
         rst = datetime.combine(g.period_end + timedelta(days=1), datetime.min.time(), tzinfo=UTC)
-        rem = (g.remaining(rec.operation) or Decimal("0")) * ref
-        out.update(budget_denial_detail(cap * ref, rem, g.period, rst))
+        out.update(budget_denial_detail(cap * ref, g_rem * ref, g.period, rst))
     elif p is not None:
         u = Decimal("1") if p.native_unit is UnitKind.USD else prof.native_usd_per_unit
         c = None if u is None or p.allowance is None else p.allowance * u
