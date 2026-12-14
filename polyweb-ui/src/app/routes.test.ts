@@ -131,7 +131,7 @@ describe("project section registry", () => {
       { id: "activity", segment: "activity", label: "Activity", permissions: ["traces.read"] },
       { id: "usage", segment: "usage", label: "Usage", permissions: ["usage.read"] },
       { id: "providers", segment: "providers", label: "Providers", permissions: ["providers.read"] },
-      { id: "settings", segment: "settings", label: "Settings", permissions: ["settings.read"] },
+      { id: "settings", segment: "settings", label: "General", permissions: ["settings.read"] },
       { id: "members", segment: "members", label: "Members", permissions: ["members.read"] },
       { id: "apiKeys", segment: "api-keys", label: "API keys", permissions: ["tokens.manage"] },
     ])

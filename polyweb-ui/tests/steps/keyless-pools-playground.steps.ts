@@ -353,7 +353,7 @@ When("I bulk create pools for {string} for project Alpha without provider calls"
   const providers = list.split(",").map((entry) => entry.trim()).filter((entry) => entry !== "");
   expect(providers.length).toBeGreaterThan(1);
   await page.goto("/account/keys");
-  await expect(page.getByRole("heading", { name: "Keys and pools" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("heading", { name: "Provider keys" })).toBeVisible({ timeout: 15_000 });
   // Anticipated bulk contract: one dialog creates pools for several
   // providers at once. Fails naturally while only per-key Create pool exists.
   await page.getByRole("button", { name: /Bulk create pools/i }).click();
@@ -401,7 +401,7 @@ Then("project Alpha has new pools for {string} assigned to Alpha", async ({ page
 
 When("I create the keyless free-tier default pools for project Alpha without an API key", async ({ page, $testInfo }) => {
   await page.goto("/account/keys");
-  await expect(page.getByRole("heading", { name: "Keys and pools" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("heading", { name: "Provider keys" })).toBeVisible({ timeout: 15_000 });
   // Anticipated defaults contract: one control provisions the supported
   // keyless free-tier pools with no secret. Fails naturally while missing.
   await page.getByRole("button", { name: /Create keyless defaults/i }).click();
@@ -433,7 +433,7 @@ Then("project Alpha has new keyless pools for {string} assigned to Alpha", async
 
 When("I open the pool actions menu for the created pool", async ({ page }) => {
   await page.goto("/account/keys");
-  await expect(page.getByRole("heading", { name: "Keys and pools" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("heading", { name: "Provider keys" })).toBeVisible({ timeout: 15_000 });
   // The pool popover lives inside the expanded key row's pools table: open
   // the key row first, then the created pool's own Actions trigger.
   await page.getByRole("button", { name: `Pools of ${lastCreatedPoolKeyLabel()}` }).click();

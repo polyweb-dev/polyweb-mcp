@@ -136,7 +136,7 @@ Feature: Project shell and membership UX
     Then the project selector shows "Customer Research — Shared Workspace" without clipping
     And the heading "Customer Research — Shared Workspace" is within the viewport
     When I open the workspace page "/system/quotas" at <width> by <height>
-    Then the project selector shows "Customer Research — Shared Workspace" without clipping
+    Then the Settings sidebar leads back to "Customer Research — Shared Workspace"
     And the Back link "Customer Research — Shared Workspace" is absent
 
     Examples:
