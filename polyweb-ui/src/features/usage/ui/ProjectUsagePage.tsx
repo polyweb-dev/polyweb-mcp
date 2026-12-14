@@ -14,6 +14,7 @@ import { Section } from "@/shared/ui/Section"
 import { useProjectUsage } from "../model/useProjectUsage"
 import { ProjectCacheTab } from "./ProjectCacheTab"
 import { UsageTotalsTable } from "./UsageTotalsTable"
+import { LoadingRows } from "@/shared/ui/LoadingRows"
 
 const USAGE_TABS = [{ value: "totals", label: "Provider totals" }, { value: "cache", label: "Cache" }] as const
 
@@ -62,9 +63,7 @@ export function ProjectUsagePage() {
         <PillTabsList />
         <PillTabsPanel value="totals">
           {usage.status === "loading" && (
-            <p role="status" className="text-[13px] text-[var(--muted)]">
-              Loading usage…
-            </p>
+            <LoadingRows label="Loading usage…" />
           )}
 
           {usage.status === "error" && (
