@@ -835,13 +835,13 @@ class FirecrawlAdapter(ProviderAdapter):
     ) -> UsageEvent | None:
         """Return an event when an envelope or scrape metadata reports credits."""
 
-        response_mapping = _as_mapping(response)
-        raw_credits = _reported_credits(response_mapping)
-        source_mapping = response_mapping
+        source_mapping = raw_envelope if raw_envelope is not None else _as_mapping(response)
+        raw_credits = _reported_credits(source_mapping)
         if raw_credits is None and raw_envelope is not None:
-            raw_credits = _reported_credits(raw_envelope)
+            response_mapping = _as_mapping(response)
+            raw_credits = _reported_credits(response_mapping)
             if raw_credits is not None:
-                source_mapping = raw_envelope
+                source_mapping = response_mapping
         if raw_credits is None:
             return None
         # A charge must be a JSON number; text is malformed even when numeric.

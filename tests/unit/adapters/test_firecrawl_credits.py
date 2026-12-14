@@ -167,6 +167,28 @@ async def test_sdk_search_and_fetch_parse_raw_credits_and_fallback_when_omitted(
     assert fetch_resp.usage.metadata == _ESTIMATED
 
 
+async def test_sdk_scrape_envelope_credits_and_request_id_win_over_document_metadata(
+    vendor: _Vendor,
+) -> None:
+    vendor.bodies.append(
+        {
+            "success": True,
+            "creditsUsed": 2,
+            "requestId": "env-req-1",
+            "data": {
+                "markdown": "# page",
+                "metadata": {"url": "https://example.com", "creditsUsed": 9},
+            },
+        }
+    )
+    response = await _adapter().fetch(FetchRequest(project_id=_PROJECT, url="https://example.com"))
+
+    assert response.usage is not None
+    assert response.usage.units == Decimal("2")
+    assert response.usage.request_id == "env-req-1"
+    assert response.usage.metadata == {}
+
+
 @pytest.mark.parametrize(
     ("results", "credits"),
     [(0, "0"), (1, "2"), (10, "2"), (11, "4"), (20, "4"), (21, "6")],

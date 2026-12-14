@@ -494,3 +494,24 @@ async def test_youcom_parses_ydc_usage_header_and_estimates_livecrawl_fallback()
     assert estimate.units == Decimal("0.007")
     assert fetched.usage is not None and fetched.usage.cost_source is CostSource.REPORTED
     assert fetched.usage.cost_usd == Decimal("0.001")
+
+    # extraction.mode="full_page" reserves worst-case for source None/blend/fetch, never cache.
+    from polyweb.adapters._youcom_support import _estimated_search_usd, you_request_usd
+
+    for source, expected_res, expected_est in [
+        (None, Decimal("0.015"), Decimal("0.007")),
+        ("blend", Decimal("0.015"), Decimal("0.007")),
+        ("fetch", Decimal("0.015"), Decimal("0.007")),
+        ("cache", Decimal("0.005"), Decimal("0.005")),
+    ]:
+        extraction: dict[str, object] = {"mode": "full_page"}
+        if source is not None:
+            extraction["source"] = source
+        fp_req = SearchRequest(
+            project_id="00000000-0000-4000-8000-0000000000aa",
+            query="full-page",
+            limit=10,
+            provider_options={"you": {"extraction": extraction}},
+        )
+        assert you_request_usd(fp_req) == expected_res
+        assert _estimated_search_usd(fp_req, fallback.results) == expected_est

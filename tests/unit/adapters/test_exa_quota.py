@@ -803,8 +803,51 @@ async def test_december_to_january_snapshot_resets_monthly_spend() -> None:
 
 
 @pytest.mark.asyncio
-async def test_exa_fallback_includes_highlights_text_summary_type_and_fetch_content_types() -> None:
+async def test_exa_search_and_fetch_pricing_matches_live_recordings_and_type_tiers() -> None:
+    import json
+
+    from polyweb.adapters.exa import _search_fallback_cost, exa_request_usd
     from polyweb.models.contracts import CostSource, FetchRequest
+
+    recordings = (
+        Path(__file__).resolve().parents[3]
+        / "polyweb-provider-mock"
+        / "tests"
+        / "contract"
+        / "recordings"
+        / "exa"
+    )
+    hl_recording = json.loads((recordings / "search__default_highlights.json").read_text())
+    ths_recording = json.loads(
+        (recordings / "search__text_highlights_summary_extras.json").read_text()
+    )
+    assert Decimal(str(hl_recording["response_body"]["costDollars"]["total"])) == Decimal("0.007")
+    assert Decimal(str(ths_recording["response_body"]["costDollars"]["total"])) == Decimal("0.008")
+
+    # Default highlights search: highlights are included in base price; only >10 results add $0.001.
+    for limit, expected in [(1, Decimal("0.007")), (10, Decimal("0.007")), (12, Decimal("0.009"))]:
+        req = SearchRequest(
+            project_id="00000000-0000-4000-8000-0000000000aa", query="hl", limit=limit
+        )
+        assert exa_request_usd(req) == _search_fallback_cost(limit, 0) == expected
+
+    # text + highlights + summary on /search: text/highlights included; summary adds $0.001/result.
+    for limit, expected in [(1, Decimal("0.008")), (10, Decimal("0.017"))]:
+        req = SearchRequest(
+            project_id="00000000-0000-4000-8000-0000000000aa",
+            query="ths",
+            limit=limit,
+            provider_options={
+                "exa": {
+                    "contents": {
+                        "text": {"max_characters": 600},
+                        "highlights": True,
+                        "summary": True,
+                    }
+                }
+            },
+        )
+        assert exa_request_usd(req) == _search_fallback_cost(limit, limit) == expected
 
     adapter = _make_adapter(budget=Decimal("10.00"))
     sdk: _FakeSDK = adapter._sdk
@@ -827,28 +870,28 @@ async def test_exa_fallback_includes_highlights_text_summary_type_and_fetch_cont
             ),
         ]
     )
-    # Default search with highlights: 0.007 base + 2 highlights + 1 summary = 0.010 (estimated).
+    # Default search with highlights + text + 1 summary: 0.007 base + 1 summary = 0.008 (estimated).
     resp = await adapter.search(
         SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="hl")
     )
     assert resp.usage is not None
     assert (resp.usage.units, resp.usage.cost_usd, resp.usage.cost_source) == (
-        Decimal("0.010"),
-        Decimal("0.010"),
+        Decimal("0.008"),
+        Decimal("0.008"),
         CostSource.ESTIMATED,
     )
-    assert resp.usage.metadata["highlights_count"] == 2
 
-    # Explicit type=deep + text=True: 0.012 base + 2 highlights + 2 text + 1 summary = 0.017.
-    deep_resp = await adapter.search(
-        SearchRequest(
-            project_id="00000000-0000-4000-8000-0000000000aa",
-            query="deep",
-            provider_options={"exa": {"type": "deep", "contents": {"text": True}}},
-        )
+    # Explicit type=deep + text=True: 0.012 base + 1 summary = 0.013 (text/highlights included).
+    deep_req = SearchRequest(
+        project_id="00000000-0000-4000-8000-0000000000aa",
+        query="deep",
+        limit=2,
+        provider_options={"exa": {"type": "deep", "contents": {"text": True}}},
     )
+    assert exa_request_usd(deep_req) == Decimal("0.012")
+    deep_resp = await adapter.search(deep_req)
     assert deep_resp.usage is not None
-    assert deep_resp.usage.cost_usd == Decimal("0.017")
+    assert deep_resp.usage.cost_usd == Decimal("0.013")
     assert deep_resp.usage.cost_source is CostSource.ESTIMATED
 
     # Reported costDollars preserves cost_source="reported".
@@ -862,7 +905,7 @@ async def test_exa_fallback_includes_highlights_text_summary_type_and_fetch_cont
         CostSource.REPORTED,
     )
 
-    # Fetch with highlights + summary (no text) charges 2 content types per page = 0.002.
+    # Fetch (/contents) with highlights + summary (no text) charges 2 content types/page = 0.002.
     sdk.contents_response = _make_costless_contents_response([_fallback_result(1)])
     fetch_req = FetchRequest(
         project_id="00000000-0000-4000-8000-0000000000aa",

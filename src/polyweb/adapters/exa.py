@@ -164,25 +164,19 @@ def exa_request_usd(request: SearchRequest | FetchRequest) -> Decimal:
         return _contents_fallback_cost(request.url_count, _requested_fetch_content_types(request))
     options = request.provider_options.exa if request.provider_options is not None else None
     contents = options.contents if options is not None else None
-    extra_types = int(bool(contents and contents.summary)) + int(bool(contents and contents.text))
-    return _search_base_usd(request) + _SEARCH_INCREMENT_USD * Decimal(
-        max(0, request.limit - 10) + request.limit * extra_types
-    )
+    summaries = request.limit if contents is not None and bool(contents.summary) else 0
+    return _search_fallback_cost(request.limit, summaries, base_usd=_search_base_usd(request))
 
 
 def _search_fallback_cost(
     result_count: int,
     summary_count: int,
     *,
-    highlights_count: int = 0,
-    text_count: int = 0,
     base_usd: Decimal = _SEARCH_BASE_USD,
 ) -> Decimal:
     """Return the published search fallback price using exact USD decimals."""
     extra_results = max(0, result_count - 10)
-    return base_usd + _SEARCH_INCREMENT_USD * Decimal(
-        extra_results + highlights_count + text_count + summary_count
-    )
+    return base_usd + _SEARCH_INCREMENT_USD * Decimal(extra_results + summary_count)
 
 
 def _contents_fallback_cost(page_count: int, content_type_count: int) -> Decimal:
@@ -597,27 +591,17 @@ class ExaAdapter(ProviderAdapter):
         response = await self._runner.run(self.name, lambda: self._search_sdk(request))
         try:
             results = [self._normalize_result(item) for item in response.results]
-            highlights_count = sum(bool(getattr(i, "highlights", None)) for i in response.results)
             summary_count = _summary_count(response.results)
-            exa_opts = request.provider_options.exa if request.provider_options else None
-            text_req = bool(exa_opts and exa_opts.contents and exa_opts.contents.text)
-            text_count = (
-                sum(bool(getattr(i, "text", None)) for i in response.results) if text_req else 0
-            )
             usage = self._usage_event_with_fallback(
                 response,
                 UsageOperation.SEARCH,
                 units=_search_fallback_cost(
                     len(response.results),
                     summary_count,
-                    highlights_count=highlights_count,
-                    text_count=text_count,
                     base_usd=_search_base_usd(request),
                 ),
                 metadata={
                     "result_count": len(response.results),
-                    "highlights_count": highlights_count,
-                    "text_count": text_count,
                     "summary_count": summary_count,
                 },
             )

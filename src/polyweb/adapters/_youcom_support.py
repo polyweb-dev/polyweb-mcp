@@ -50,7 +50,7 @@ def _search_livecrawls_pages(request: SearchRequest) -> bool:
     return options.livecrawl is not None or (
         options.extraction is not None
         and options.extraction.mode == "full_page"
-        and options.extraction.source == "fetch"
+        and options.extraction.source in (None, "blend", "fetch")
     )
 
 

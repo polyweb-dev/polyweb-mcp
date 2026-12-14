@@ -38,13 +38,13 @@ def request_price(
 def actual_price(
     record: ProviderLimitRecord, response: SearchResponse | FetchResponse
 ) -> Decimal | None:
-    """Return only a vendor-reported charge that can be converted to USD."""
+    """Return a vendor-reported or metering-gap estimated charge in USD."""
     usage = response.usage
-    if usage is None:
-        return None
-    if usage.unit_kind is UnitKind.USD:
+    if usage is not None and usage.unit_kind is UnitKind.USD:
         return usage.units
     native = _reported_native(response, record)
+    if native is not None and record.native_unit is UnitKind.USD:
+        return native
     crd = _debit_crd(record, native)
     return None if crd is None else crd * record.conversion_profile.reference_usd_per_crd
 
