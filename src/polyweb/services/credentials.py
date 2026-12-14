@@ -29,14 +29,12 @@ performs the live actor permission check.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Final, TypeVar
 from uuid import UUID
 
-import httpx
 from pydantic import SecretStr
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,7 +44,6 @@ from polyweb.infrastructure.encrypted_store import (
     SecretSlotConflict,
 )
 from polyweb.infrastructure.secrets import KEYLESS_PROVIDER_TYPES, ProviderName
-from polyweb.infrastructure.singleflight import SingleFlightCoalescer
 from polyweb.models.credentials import (
     ALL_CREDENTIAL_OPERATIONS,
     CredentialAuthMode,
@@ -86,21 +83,15 @@ from polyweb.services.authorization import (
     project_query,
     system_query,
 )
-from polyweb.services.control_errors import (
-    ControlStorageUnavailable,
-    ResourceConflict,
-    ResourceNotFound,
-    UpstreamUnavailable,
-)
 from polyweb.services.parallel_oauth import REFRESH_SKEW_SECONDS
 from polyweb.services.projects import ProjectsRolloutGate
 
 _T = TypeVar("_T")
 
-logger = logging.getLogger(__name__)
-
-#: One in-flight OAuth refresh per credential, shared by concurrent balance polls.
-_OAUTH_REFRESHES = SingleFlightCoalescer()
+#: Refreshes one due OAuth grant; the third argument re-checks that it is still due.
+OAuthRefresher = Callable[
+    [CredentialInstanceRead, UUID, Callable[[], Awaitable[bool]]], Awaitable[None]
+]
 
 #: Audit actions of credential and grant lifecycle events.
 CREDENTIAL_CREATED: Final[str] = "credential.created"
@@ -229,7 +220,7 @@ class CredentialService:
         account_id: UUID = DEFAULT_INSTALLATION_ACCOUNT_ID,
         rollout_state: ProjectRolloutState = ProjectRolloutState.PROJECTS_PREVIEW,
         max_write_attempts: int = 5,
-        http_client: httpx.AsyncClient | None = None,
+        oauth_refresher: OAuthRefresher | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._repository = repository
@@ -238,7 +229,7 @@ class CredentialService:
         self._rollout = ProjectsRolloutGate(rollout_state)
         self._authorization = ScopedAuthorizationService(repository, account_id=account_id)
         self._max_write_attempts = max(1, max_write_attempts)
-        self._http_client = http_client
+        self._oauth_refresher = oauth_refresher
         self._clock = clock or (lambda: datetime.now(UTC))
 
     def require_rollout_management(self) -> None:
@@ -546,7 +537,9 @@ class CredentialService:
                     credential = entry.credential
                     if credential_id is not None and credential.id != credential_id:
                         continue
-                    if await self._oauth_refresh_due(session, credential):
+                    if self._oauth_refresher is not None and await self._oauth_refresh_due(
+                        session, credential
+                    ):
                         refresh_due.append((credential, entry.owner_user_id))
                         continue
                     resolved_item = await self.load_credential_material(session, credential)
@@ -557,7 +550,7 @@ class CredentialService:
             # A failed refresh still serves the current access token while it is
             # valid; an expired or refresh_failed grant then loads as None.
             for credential, owner_id in refresh_due:
-                await self._refresh_vault_oauth(credential, owner_id)
+                await self._refresh_oauth(credential, owner_id)
                 async with self._repository.session() as session:
                     await begin_read_snapshot(session)
                     resolved_item = await self.load_credential_material(session, credential)
@@ -641,44 +634,16 @@ class CredentialService:
             self._clock() + skew
         )
 
-    async def _refresh_vault_oauth(
-        self, credential: CredentialInstanceRead, owner_id: UUID
-    ) -> bool:
-        """Refresh one vault OAuth grant outside any read session; return whether it succeeded.
+    async def _refresh_oauth(self, credential: CredentialInstanceRead, owner_id: UUID) -> None:
+        """Hand a due grant to the injected refresher, which re-checks it is still due."""
 
-        Concurrent polls of one credential share a single refresh: Parallel rotates
-        single-use refresh tokens, so a second refresh with the old token would be
-        rejected and mark a healthy grant ``refresh_failed``. ``refresh`` owns its
-        write transactions and records a vendor rejection on the grant itself.
-        """
+        async def still_due() -> bool:
+            async with self._repository.session() as session:
+                await begin_read_snapshot(session)
+                return await self._oauth_refresh_due(session, credential)
 
-        # Local import: vault_keys imports this module.
-        from polyweb.services.credential_oauth import OAuthTarget
-        from polyweb.services.vault_keys import VaultOAuthService
-
-        service = VaultOAuthService(
-            self._repository,
-            self._secret_store,
-            owner_id,
-            account_id=self._account_id,
-            http_client=self._http_client,
-            clock=self._clock,
-            max_write_attempts=self._max_write_attempts,
-        )
-        try:
-            status, _ = await _OAUTH_REFRESHES.do(
-                str(credential.id), lambda: service.refresh(OAuthTarget(), credential.id)
-            )
-        except ControlStorageUnavailable as error:
-            raise CredentialStorageUnavailable("the credential store is unavailable") from error
-        except (UpstreamUnavailable, ResourceNotFound, ResourceConflict) as error:
-            logger.warning(
-                "OAuth token refresh failed for credential %s: %s",
-                credential.id,
-                type(error).__name__,
-            )
-            return False
-        return status.status is OAuthGrantStatus.CONNECTED
+        assert self._oauth_refresher is not None
+        await self._oauth_refresher(credential, owner_id, still_due)
 
     # ------------------------------------------------------------------
     # Shared helpers

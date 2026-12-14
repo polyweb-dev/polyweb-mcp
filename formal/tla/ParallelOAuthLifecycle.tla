@@ -29,7 +29,7 @@
         CredentialOAuthGrantRepository.mark_refresh_failed (lines 375-412)
         CredentialOAuthGrantRepository.disconnect (lines 414-457)
     - src/polyweb/services/credentials.py
-        CredentialService._load_material (lines 543-567)
+        CredentialService._load_material (lines 588-612)
 
   Every action in Next maps to one serialized SQLite write transaction or one
   vendor HTTP exchange outside the transaction.
@@ -338,7 +338,7 @@ Disconnect ==
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
                    expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
 
-\* CredentialService._load_material (credentials.py:555-567)
+\* CredentialService._load_material (credentials.py:600-612)
 \* Refuses non-connected or expired (access_expires_at <= now) grants.
 LoadMaterialCheck ==
     /\ grantStatus = "connected"

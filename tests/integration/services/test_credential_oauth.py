@@ -69,6 +69,7 @@ from polyweb.services.control_errors import ControlStorageUnavailable, ResourceN
 from polyweb.services.credential_oauth import CredentialOAuthService, OAuthTarget
 from polyweb.services.credentials import CredentialService, CredentialStorageUnavailable
 from polyweb.services.key_pools import KeyPoolService
+from polyweb.services.oauth_refresh import VaultOAuthRefresher
 from polyweb.services.projects import ProjectService
 from polyweb.services.vault_keys import VaultKeyService, VaultOAuthService
 from tests.fixtures.alpha_fixtures import AlphaBootstrapResult, bootstrap_fresh_alpha
@@ -82,6 +83,15 @@ _SYSTEM = OAuthTarget()
 # ---------------------------------------------------------------------------
 # World
 # ---------------------------------------------------------------------------
+
+
+def _refreshing_credentials(
+    repository: Any, store: Any, http: httpx.AsyncClient | None, clock: Any
+) -> CredentialService:
+    """Build the execution credential seam with its injected OAuth refresher."""
+
+    refresher = VaultOAuthRefresher(repository, store, http_client=http, clock=clock)
+    return CredentialService(repository, store, oauth_refresher=refresher, clock=clock)
 
 
 @dataclass
@@ -110,8 +120,8 @@ class _World:
 
     def credentials(self, *, with_http: bool = False) -> CredentialService:
         client = self.http if with_http else None
-        return CredentialService(
-            self.boot.repository, self.store, http_client=client, clock=lambda: self.clock[0]
+        return _refreshing_credentials(
+            self.boot.repository, self.store, client, lambda: self.clock[0]
         )
 
     def vault_oauth(self) -> VaultOAuthService:
@@ -857,11 +867,8 @@ async def test_balance_poll_serves_still_valid_token_when_refresh_returns_503(
         return httpx.Response(404)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(transient_503)) as flaky_http:
-        service = CredentialService(
-            world.repository,
-            world.store,
-            http_client=flaky_http,
-            clock=lambda: world.clock[0],
+        service = _refreshing_credentials(
+            world.repository, world.store, flaky_http, lambda: world.clock[0]
         )
         materials = await service.system_materials("parallel", credential_id=key.id)
 
@@ -915,11 +922,8 @@ async def test_concurrent_balance_polls_coalesce_refresh_and_do_not_kill_rotatin
         return httpx.Response(404)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(rotating_vendor)) as racing_http:
-        service = CredentialService(
-            world.repository,
-            world.store,
-            http_client=racing_http,
-            clock=lambda: world.clock[0],
+        service = _refreshing_credentials(
+            world.repository, world.store, racing_http, lambda: world.clock[0]
         )
         poll_one = asyncio.create_task(service.system_materials("parallel", credential_id=key.id))
         await asyncio.wait_for(first_rotated.wait(), timeout=2.0)
