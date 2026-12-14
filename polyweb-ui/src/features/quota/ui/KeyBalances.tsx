@@ -75,7 +75,7 @@ function tableState(input: {
 }) {
   const button = input.refreshable && input.keys.length > 0
     ? refreshControl(input.providerName, input.sync?.busy === true, input.onRefresh) : null
-  const status = input.sync && !input.sync.busy ? <span role="status">{input.sync.note}</span> : null
+  const status = input.sync && !input.sync.busy ? <span role="status" title={input.sync.note}>{input.sync.note}</span> : null
   return { status, button }
 }
 

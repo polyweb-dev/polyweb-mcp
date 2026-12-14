@@ -42,6 +42,11 @@ describe("ProviderCardActions", () => {
     expect(sync.textContent).toBe("Refreshing…")
   })
 
+  it("renders nothing when refresh is skipped with no status note or OAuth action", () => {
+    const { container } = renderActions({ refreshSkipped: true, syncNote: null })
+    expect(container.firstChild).toBeNull()
+  })
+
   it("hides Refresh when the provider reports no usage", () => {
     renderActions({ refreshSkipped: true, syncNote: "This provider does not report usage" })
     expect(screen.queryByRole("button", { name: "Refresh limits for Brave" })).toBeNull()

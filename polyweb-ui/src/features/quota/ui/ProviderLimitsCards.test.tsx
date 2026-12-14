@@ -874,10 +874,14 @@ it("renders a keyless row in the Key balances table without per-row actions", as
 })
 
 it("keeps Key balances rows readable without a fixed wide actions cell or clipping wrapper", async () => {
-  installFetchStub((request) => request.url.includes("/limits/keys") ? ok([
-    { key_id: "tiny-1", label: "dev-tinyfish", auth_mode: "api_key", oauth_connected: null,
-      balance: { remaining: "997", native_unit: "CREDIT", observed_at: "2026-01-01T12:00:00Z" } },
-  ]) : ok([]))
+  installFetchStub((request) => {
+    if (request.url.includes("/limits/keys/tiny-1/sync")) return ok({ status: "synced" })
+    if (request.url.includes("/limits/keys")) return ok([
+      { key_id: "tiny-1", label: "dev-tinyfish", auth_mode: "api_key", oauth_connected: null,
+        balance: { remaining: "997", native_unit: "CREDIT", observed_at: "2026-01-01T12:00:00Z" } },
+    ])
+    return ok([])
+  })
   const entry = { ...braveEntry(), provider: "tinyfish" }
   entry.auths[0]!.usd_views = []
   render(<ProviderLimitsCards providers={[{ id: "tinyfish", name: "Tinyfish", free: true }] as never}
@@ -889,11 +893,24 @@ it("keeps Key balances rows readable without a fixed wide actions cell or clippi
   const wrapper = table.parentElement as HTMLElement
   expect(wrapper).toHaveClass("relative", "min-w-0", "overflow-x-auto")
   expect(wrapper).not.toHaveClass("overflow-hidden")
+  expect(table.className).toContain("max-xl:[&>thead>tr>th:not(:first-child):not(.fs-cell-actions)]:px-2.5")
+  expect(table.className).toContain("max-xl:[&>tbody>tr>td:not(.fs-cell-strong):not(.fs-cell-actions)]:px-2.5")
   const row = (await screen.findByText("dev-tinyfish")).closest("tr") as HTMLElement
   const cells = Array.from(row.querySelectorAll("td"))
   expect(cells[0]).toHaveClass("whitespace-nowrap")
   expect(cells[2]).toHaveClass("whitespace-nowrap")
   expect(cells[4]).toHaveClass("fs-cell-actions")
   expect(cells[4]).not.toHaveClass("min-w-80")
+  const refresh = within(row).getByRole("button", { name: "Refresh Tinyfish balances" })
+  const statusSlot = refresh.previousElementSibling as HTMLElement
+  expect(statusSlot).toHaveClass("w-16", "shrink-0", "text-right")
+  expect(statusSlot).toBeEmptyDOMElement()
+  const actionChildrenBefore = Array.from(refresh.parentElement?.children ?? [])
+  expect(actionChildrenBefore).toHaveLength(3)
+  await userEvent.click(refresh)
+  const updated = await within(row).findByRole("status")
+  expect(updated).toHaveTextContent("Updated")
+  expect(updated.parentElement).toBe(statusSlot)
+  expect(Array.from(refresh.parentElement?.children ?? [])).toHaveLength(3)
   vi.unstubAllGlobals()
 })
