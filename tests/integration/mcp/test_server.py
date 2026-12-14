@@ -518,7 +518,7 @@ async def test_mcp_require_unknown_fails_fast_without_unrelated_reads(
         _Repo.latest_health_batch = _spy_h
         _Repo.latest_quota_batch = _spy_q
         try:
-            with pytest.raises(ToolError, match="no required provider"):
+            with pytest.raises(ToolError, match=r"unsupported provider.*ghost"):
                 await server.call_tool(
                     "search",
                     {
@@ -529,7 +529,7 @@ async def test_mcp_require_unknown_fails_fast_without_unrelated_reads(
                         }
                     },
                 )
-            with pytest.raises(ToolError, match="no required provider"):
+            with pytest.raises(ToolError, match=r"unsupported provider.*ghost"):
                 await server.call_tool(
                     "fetch",
                     {
@@ -537,6 +537,39 @@ async def test_mcp_require_unknown_fails_fast_without_unrelated_reads(
                             "project_id": pid,
                             "url": "https://example.com",
                             "routing": {"mode": "require", "providers": ["ghost"]},
+                        }
+                    },
+                )
+            with pytest.raises(ToolError, match=r"routing\.providers must not be empty"):
+                await server.call_tool(
+                    "search",
+                    {
+                        "request": {
+                            "project_id": pid,
+                            "query": "empty",
+                            "routing": {"mode": "require", "providers": []},
+                        }
+                    },
+                )
+            with pytest.raises(ToolError, match=r"brave.*fetch"):
+                await server.call_tool(
+                    "fetch",
+                    {
+                        "request": {
+                            "project_id": pid,
+                            "url": "https://example.com",
+                            "routing": {"mode": "require", "providers": ["brave"]},
+                        }
+                    },
+                )
+            with pytest.raises(ToolError, match="180"):
+                await server.call_tool(
+                    "search",
+                    {
+                        "request": {
+                            "project_id": pid,
+                            "query": "short snippet",
+                            "providerOptions": {"keenable": {"snippet_max_length": 80}},
                         }
                     },
                 )
@@ -809,12 +842,13 @@ async def test_mcp_single_attempt_preserves_tool_error(
                 revision = await settings.revision(
                     project_id=project_id, namespace="provider_order"
                 )
-                order = {"strategy": "custom", "custom_order": ["exa", "brave"]}
+                search_order = {"strategy": "custom", "custom_order": ["exa", "brave"]}
+                fetch_order = {"strategy": "custom", "custom_order": ["exa", "tavily"]}
                 assert await settings.compare_and_set(
                     project_id=project_id,
                     namespace="provider_order",
                     schema_version=1,
-                    overrides={"search": order, "fetch": order},
+                    overrides={"search": search_order, "fetch": fetch_order},
                     expected_revision=revision,
                 )
                 await session.commit()
@@ -856,7 +890,7 @@ async def test_mcp_single_attempt_preserves_tool_error(
                 assert primary.search_calls == 1
                 assert fallback_adapter.search_calls == 0
                 primary_f = _FailStub("exa")
-                fallback_f = _MaskStub("brave")
+                fallback_f = _MaskStub("tavily")
                 server_f, pid = await _authed_server(
                     repository,
                     [primary_f, fallback_f],
@@ -870,7 +904,7 @@ async def test_mcp_single_attempt_preserves_tool_error(
                         "url": "https://example.com",
                         "routing": {
                             "mode": "require",
-                            "providers": ["exa", "brave"],
+                            "providers": ["exa", "tavily"],
                             "allow_fallback": allow,
                         },
                     }

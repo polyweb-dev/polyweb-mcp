@@ -230,6 +230,7 @@ from polyweb.services.execution_legs import (
     _sync_skipped,
     _terminal_out_of_credits,
     _validate_fast_leg_context,
+    validate_requested_providers,
 )
 from polyweb.services.execution_legs import (
     _handled_outcome as _handled_outcome,
@@ -591,6 +592,7 @@ class ExecutionService:
     ) -> SearchResponse:
         """Execute one search request inside the verified ``context``."""
 
+        validate_requested_providers(request, UsageOperation.SEARCH, adapter_factory)
         deadline = self._logical_deadline(deadline)
         budget_token = set_retry_budget(RetryBudget(1))
         size = len(request.model_dump_json().encode("utf-8"))
@@ -647,6 +649,7 @@ class ExecutionService:
     ) -> FetchResponse:
         """Execute one fetch request inside the verified ``context``."""
 
+        validate_requested_providers(request, UsageOperation.FETCH, adapter_factory)
         if request.url_count != 1:
             raise ExecutionRequestInvalid("this release executes exactly one URL per fetch request")
         deadline = self._logical_deadline(deadline)

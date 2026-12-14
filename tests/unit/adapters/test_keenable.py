@@ -301,6 +301,26 @@ async def test_search_provider_options_reject_invalid_mode() -> None:
 
 
 @pytest.mark.asyncio
+async def test_search_provider_options_enforce_snippet_max_length_minimum() -> None:
+    for bad in (80, 179):
+        with pytest.raises(ValidationError, match="greater than or equal to 180"):
+            SearchRequest(
+                project_id="00000000-0000-4000-8000-0000000000aa",
+                query="bad",
+                provider_options={"keenable": {"snippet_max_length": bad}},
+            )
+    transport = _Transport()
+    await _adapter(transport).search(
+        SearchRequest(
+            project_id="00000000-0000-4000-8000-0000000000aa",
+            query="min-bound",
+            provider_options={"keenable": {"snippet_max_length": 180}},
+        )
+    )
+    assert json.loads(transport.requests[0].content)["snippet_max_length"] == 180
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("max_chars", "expected_content", "truncated"),
     [(None, "abcdef", False), (6, "abcdef", False), (5, "abcde", True)],

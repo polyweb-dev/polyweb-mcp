@@ -131,6 +131,56 @@ def test_routing_preference_rejects_blank_provider_names() -> None:
         RoutingPreference(mode=RoutingMode.PREFER, providers=("",))
 
 
+def test_routing_preference_requires_non_empty_providers_in_require_mode() -> None:
+    for payload in (
+        {"mode": "require"},
+        {"mode": "require", "providers": []},
+        {"mode": "require", "providers": None},
+    ):
+        with pytest.raises(ValidationError):
+            RoutingPreference.model_validate(payload)
+    for mode in (RoutingMode.AUTO, RoutingMode.PREFER, RoutingMode.FANOUT):
+        assert RoutingPreference(mode=mode, providers=()).providers == ()
+
+
+@pytest.mark.parametrize("mode", ["require", "prefer"])
+def test_fetch_request_rejects_search_only_brave_provider(mode: str) -> None:
+    with pytest.raises(ValidationError, match=r"brave.*fetch"):
+        FetchRequest.model_validate(
+            {
+                "url": "https://example.com",
+                "routing": {"mode": mode, "providers": ["brave"]},
+            }
+        )
+    search = SearchRequest.model_validate(
+        {"query": "ok", "routing": {"mode": mode, "providers": ["brave"]}}
+    )
+    assert search.routing.providers == ("brave",)
+
+
+@pytest.mark.parametrize("bad_length", [0, 80, 179, 10_001])
+def test_keenable_snippet_max_length_rejects_out_of_range_values(bad_length: int) -> None:
+    with pytest.raises(ValidationError, match=r"180|10000"):
+        SearchRequest.model_validate(
+            {
+                "query": "keenable",
+                "providerOptions": {"keenable": {"snippet_max_length": bad_length}},
+            }
+        )
+
+
+@pytest.mark.parametrize("good_length", [None, 180, 10_000])
+def test_keenable_snippet_max_length_accepts_valid_values(good_length: int | None) -> None:
+    req = SearchRequest.model_validate(
+        {
+            "query": "keenable",
+            "providerOptions": {"keenable": {"snippet_max_length": good_length}},
+        }
+    )
+    assert req.provider_options is not None and req.provider_options.keenable is not None
+    assert req.provider_options.keenable.snippet_max_length == good_length
+
+
 @pytest.mark.parametrize(
     "start,end",
     [

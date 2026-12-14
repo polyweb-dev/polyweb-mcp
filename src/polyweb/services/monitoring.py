@@ -1112,6 +1112,11 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
             # writes no usage event, whether it happened before the first send
             # or before a retry.
             raise
+        if _is_caller_bad_request(exc):
+            # Caller-caused 400/422 bad_request rejections reflect invalid input,
+            # not provider health: leave global health and failure telemetry untouched.
+            consume_queue_wait()
+            raise
         if charger is None:
             provider_timing.end_send()
         await _record_failure_telemetry_for(
@@ -1608,6 +1613,25 @@ async def _record_terminal_402_with_reset(
     if reset_at is not None and "reset_at" in inspect.signature(fn).parameters:
         kw["reset_at"] = reset_at
     await fn(adapter.name, auth_mode, **kw)
+
+
+def _is_caller_bad_request(exc: BaseException) -> bool:
+    """Return whether one failure is a caller-caused 400/422 ``bad_request``.
+
+    Invalid caller inputs (for example Brave ``llm_context`` + ``offset``,
+    Parallel ``extra_bundles``, or an upstream 400/422 validation rejection)
+    reflect the request rather than provider health, so they must not degrade
+    global provider health or provider failure rates. Genuine upstream failures
+    (5xx, network/timeout, 401/402/403/429, or ``invalid_response``) return
+    ``False`` and continue updating provider health normally.
+    """
+
+    if not isinstance(exc, ProviderOperationError):
+        return False
+    error = exc.error
+    if error.code == "bad_request":
+        return True
+    return error.status_code in (400, 422) and error.code != "invalid_response"
 
 
 def _terminal_quota_402(exc: BaseException) -> bool:

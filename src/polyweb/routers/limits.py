@@ -121,7 +121,7 @@ def _register_limit_catalog_routes(app: FastAPI) -> None:
         provider_id: str,
         request: Request,
         auth_mode: str | None = None,
-        limit: int = Query(default=50),
+        limit: int = Query(default=50, ge=1),
         cursor: str | None = None,
     ) -> LimitHistoryPage:
         """Return one page of a provider's audit history."""

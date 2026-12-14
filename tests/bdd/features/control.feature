@@ -80,7 +80,7 @@ Feature: Provider control plane and routing settings
   Scenario: Unsupported Brave fetch is rejected
     Given an offline control API with stub adapters and call counters
     When I submit an offline fetch requiring provider "brave" via REST
-    Then the REST fetch should fail with 503 containing "no required provider is configured"
+    Then the REST fetch should fail with 422 containing "provider 'brave' does not support 'fetch'"
     And the adapter call counts should be exa search 0 fetch 0 and brave search 0 fetch 0
 
   Scenario: Explicit routing modes respect access masks

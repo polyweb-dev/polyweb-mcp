@@ -196,10 +196,9 @@ async def test_pre_admission_usability_verification_and_errors() -> None:
     assert await vf(h2, mkp((cu, ch)), req_f, _UO.SEARCH, is_fanout=True) == "fanout:tavily"
     assert await s0(h2, p2, rq(routing=_RP(binding_id=c3.binding.id))) == "tavily"
     r_req1 = rq(routing=_RP(mode=_RM.REQUIRE, providers=["tavily"]))
-    r_req0 = rq(routing=_RP(mode=_RM.REQUIRE, providers=[]))
     r_req2 = rq(routing=_RP(mode=_RM.REQUIRE, providers=["tavily", "exa"]))
     r_pref = rq(routing=_RP(mode=_RM.PREFER, providers=["exa"]))
-    assert await s0(h2, p2, r_req1) == "tavily" and await s0(h2, p2, r_req0) == "auto:exa,tavily"
+    assert await s0(h2, p2, r_req1) == "tavily"
     assert await s0(h2, p2, r_req2) == await s0(hq, mkp((c1, c3)), r_req2) == "require:exa,tavily"
     assert await s0(h2, mkp((c_off, c3)), r_req2) == "tavily"
     assert await s0(h2, mkp((c1, c3)), r_pref) == "exa"

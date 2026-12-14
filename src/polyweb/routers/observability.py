@@ -10,7 +10,7 @@ traces to page.
 
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 
 from polyweb.models.observability import (
     TraceDetail,
@@ -41,7 +41,7 @@ def register_observability_routes(app: FastAPI) -> None:
     async def project_traces(
         project_id: UUID,
         request: Request,
-        limit: int = DEFAULT_TRACE_LIMIT,
+        limit: int = Query(default=DEFAULT_TRACE_LIMIT, ge=1),
         operation: TraceOperation | None = None,
         outcome: TraceOutcome | None = None,
         cursor: str | None = None,
@@ -86,7 +86,7 @@ def register_observability_routes(app: FastAPI) -> None:
     async def project_usage(
         project_id: UUID,
         request: Request,
-        limit: int = DEFAULT_RECENT_LIMIT,
+        limit: int = Query(default=DEFAULT_RECENT_LIMIT, ge=1),
     ) -> ProjectUsageResponse:
         """Return one authorized project's usage totals and recent ledger."""
 
@@ -105,7 +105,7 @@ def register_observability_routes(app: FastAPI) -> None:
     async def project_dashboard(
         project_id: UUID,
         request: Request,
-        limit: int = DEFAULT_RECENT_LIMIT,
+        limit: int = Query(default=DEFAULT_RECENT_LIMIT, ge=1),
     ) -> ProjectUsageResponse:
         """Return one authorized project's dashboard snapshot.
 

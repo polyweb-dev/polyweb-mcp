@@ -8,6 +8,7 @@ import pytest
 
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.models.contracts import FallbackPolicy, RoutingConfigResponse, RoutingPreference
+from polyweb.services.execution import ExecutionRequestInvalid
 from polyweb.services.provider_runtime import persist_routing_config
 from tests.fixtures.a2_execution import (
     PoolSpec,
@@ -373,11 +374,18 @@ async def test_require_filters_before_state_reads(tmp_path, monkeypatch, operati
         names.clear()
         reads.clear()
         missing = request.model_copy(
-            update={"routing": RoutingPreference(mode=RoutingMode.REQUIRE, providers=("ghost",))}
+            update={"routing": RoutingPreference(mode=RoutingMode.REQUIRE, providers=("tavily",))}
         )
         with pytest.raises(ExecutionBindingMissing):
             await getattr(world.service, operation)(
                 missing, attribution=world.project, context=world.context
+            )
+        unknown = request.model_copy(
+            update={"routing": RoutingPreference(mode=RoutingMode.REQUIRE, providers=("ghost",))}
+        )
+        with pytest.raises(ExecutionRequestInvalid, match="unsupported provider"):
+            await getattr(world.service, operation)(
+                unknown, attribution=world.project, context=world.context
             )
         assert names == [] and reads == []
     finally:
@@ -493,7 +501,7 @@ async def test_denied_requests_never_schedule_vendor_quota_io(tmp_path, monkeypa
         request = search_request(world)
         if refusal == "required_provider":
             request = search_request(
-                world, routing=RoutingPreference(mode=RoutingMode.REQUIRE, providers=("ghost",))
+                world, routing=RoutingPreference(mode=RoutingMode.REQUIRE, providers=("tavily",))
             )
         if refusal == "binding":
             credential = world.credentials["a1"]
