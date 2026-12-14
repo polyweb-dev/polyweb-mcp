@@ -25,6 +25,7 @@ function nativeUnitOf(auth: ProviderAuthLimits, providerId: string): string | nu
 
 function displayUnitOf(unitKind: UnitKind): string {
   if (unitKind === "CREDIT") return "credits"
+  if (unitKind === "REQUEST") return "requests"
   return unitKind === "FREE" ? formatCallCost(0) : unitKind
 }
 

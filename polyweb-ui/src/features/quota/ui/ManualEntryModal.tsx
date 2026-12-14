@@ -36,9 +36,7 @@ export interface ManualEntryVariant {
   observed?: Record<string, BalancePrefill>
   /** `balance` accepts the remaining balance of a USD vendor dashboard. */
   amountMode?: ManualAmountMode
-  /** Vault key label when editing a key/pool-scoped balance. */
   keyLabel?: string
-  /** Scope identifier so switching keys remounts the form cleanly. */
   scopeKey?: string
   onClose: () => void
   onSave: (payload: BackendManualQuotaPayload, providerId?: string) => Promise<unknown>
@@ -67,13 +65,14 @@ function unitForTarget(
   currentUnit: ManualUnit,
   providerUnits?: Readonly<Record<string, ManualUnit>>,
 ): ManualUnit {
+  if (targetProviderId === providerId && currentUnit.unitKind !== null) return currentUnit
   const knownUnit = providerUnits?.[targetProviderId]
-  if (knownUnit !== undefined) return knownUnit
+  if (knownUnit !== undefined && knownUnit.unitKind !== null) return knownUnit
   if (targetProviderId === "exa") {
     return { unitKind: "USD", displayUnit: "USD", amountMode: "balance" }
   }
   if (targetProviderId === providerId) return currentUnit
-  return { unitKind: null, displayUnit: null, amountMode: "usage" }
+  return knownUnit ?? { unitKind: null, displayUnit: null, amountMode: "usage" }
 }
 
 /**
@@ -205,9 +204,7 @@ export function ManualEntryModal(props: ManualEntryVariant): ReactNode {
   const own = target.id === providerId
   const isEditing = editingEntry(own, defaults)
   const formKey = formKeyOf(target.id, targetUnit, isEditing, props.scopeKey)
-  const subtitle = props.keyLabel
-    ? `Enter the current balance for ${props.keyLabel} from the provider dashboard`
-    : BALANCE_ENTRY_NOTE
+  const subtitle = props.keyLabel ? <>Enter the current balance for <span className="font-medium text-[var(--text-strong)]">{props.keyLabel}</span> from the provider dashboard.</> : BALANCE_ENTRY_NOTE
 
   return (
     <Modal

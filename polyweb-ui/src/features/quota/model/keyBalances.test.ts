@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { decodeKeyBalances, foldBalanceKeys, listKeyBalances, manualQuotaScopeOf, syncKeyBalance, type KeyBalance } from "./keyBalances"
+import { keyBalancePrefill } from "./providerUsageFacts"
 import { requestJson } from "@/shared/api/client"
 
 vi.mock("@/shared/api/client", () => ({ requestJson: vi.fn() }))
@@ -114,6 +115,15 @@ describe("key balances", () => {
     expect(manualQuotaScopeOf(unpooled!)).toEqual({ credentialId: "k-cred" })
     expect(manualQuotaScopeOf(empty!)).toEqual({ credentialId: "k-empty" })
     expect(() => decodeKeyBalances([{ ...wire, balance: { ...wire.balance, manual_anchor: "yes" } }])).toThrow("Invalid key balance")
+  })
+
+  it("prefills strictly from the key's own allowance and remaining without inheriting provider totals", () => {
+    const [withAllowance, withoutAllowance] = decodeKeyBalances([
+      { ...wire, key_id: "k1", balance: { remaining: "4.50", allowance: "10.00", native_unit: "USD", observed_at: null } },
+      { ...wire, key_id: "k2", balance: { remaining: "4.50", allowance: null, native_unit: "USD", observed_at: null } },
+    ])
+    expect(keyBalancePrefill(withAllowance!)).toEqual({ allowance: "10.00", remaining: "4.50" })
+    expect(keyBalancePrefill(withoutAllowance!)).toBeNull()
   })
 })
 

@@ -895,8 +895,8 @@ it("keeps Key balances rows readable without a fixed wide actions cell or clippi
   const wrapper = table.parentElement as HTMLElement
   expect(wrapper).toHaveClass("relative", "min-w-0", "overflow-x-auto")
   expect(wrapper).not.toHaveClass("overflow-hidden")
-  expect(table.className).toContain("max-xl:[&>thead>tr>th:not(:first-child):not(.fs-cell-actions)]:px-2.5")
-  expect(table.className).toContain("max-xl:[&>tbody>tr>td:not(.fs-cell-strong):not(.fs-cell-actions)]:px-2.5")
+  expect(table.className).toContain("max-xl:[&>thead>tr>th:not(:first-child):not(.fs-cell-actions)]:px-1.5")
+  expect(table.className).toContain("max-xl:[&>tbody>tr>td:not(.fs-cell-strong):not(.fs-cell-actions)]:px-1.5")
   const row = (await screen.findByText("dev-tinyfish")).closest("tr") as HTMLElement
   const cells = Array.from(row.querySelectorAll("td"))
   expect(cells[0]).toHaveClass("whitespace-nowrap")
@@ -964,50 +964,105 @@ describe("Key balances Limits column, keyless rows, and rate-tier slot", () => {
     const table = screen.getByRole("table", { name: "Key balances" })
     const kRow = (await within(table).findByText("No key needed")).closest("tr") as HTMLElement
     expect(within(kRow).getByText("Free")).toBeInTheDocument()
-    expect(within(kRow).getByText("1,000/1,000 req/hr")).toBeInTheDocument()
-    expect(within(kRow).getByText("950/1,000 req/hr")).toBeInTheDocument()
+    expect(within(kRow).getByText("1,000/1,000 req/hr left")).toBeInTheDocument()
+    expect(within(kRow).getByText("950/1,000 req/hr left")).toBeInTheDocument()
     expect(within(kRow).getAllByRole("progressbar")).toHaveLength(2)
     const tfRow = within(table).getByText("Tinyfish").closest("tr") as HTMLElement
-    expect(within(tfRow).getByText("500/500 req/hr")).toBeInTheDocument()
-    expect(within(tfRow).getByText("12,000/12,000 req/day")).toBeInTheDocument()
-    expect(within(tfRow).getByText("1,000/1,000 URLs/day")).toBeInTheDocument()
+    expect(within(tfRow).getByText("Search · hour")).toBeInTheDocument()
+    expect(within(tfRow).getByText("Search · day")).toBeInTheDocument()
+    expect(within(tfRow).getByText("500/500 req/hr left")).toBeInTheDocument()
+    expect(within(tfRow).getByText("12,000/12,000 req/day left")).toBeInTheDocument()
+    expect(within(tfRow).getByText("1,000/1,000 URLs/day left")).toBeInTheDocument()
     expect(within(tfRow).getAllByRole("progressbar")).toHaveLength(3)
     const exaRow = within(table).getByText("Exa").closest("tr") as HTMLElement
-    expect(within(exaRow).getByText("Search 10/s · Fetch 100/s")).toBeInTheDocument()
+    expect(within(exaRow).getByText("Search 10 req/s")).toBeInTheDocument()
+    expect(within(exaRow).getByText("Fetch 100 req/s")).toBeInTheDocument()
     expect(within(exaRow).queryByRole("progressbar")).toBeNull()
     vi.unstubAllGlobals()
   })
 
-  it("renders the Tavily rate-tier slot inside ProviderUsageRow Limits and updates ceiling on confirm", async () => {
+  it("renders the Tavily rate-tier slot once on mixed keyed+keyless rows and keeps keyless at — after confirm", async () => {
     const user = userEvent.setup()
+    installFetchStub((req) => req.url.includes("/limits/keys") ? ok([
+      { key_id: "k1", label: "dev-tavily", auth_mode: "api_key", oauth_connected: null, balance: null },
+      { key_id: "k2", label: "prod-tavily", auth_mode: "api_key", oauth_connected: null, balance: null },
+      { key_id: "k3", label: "dev-tavily-keyless", auth_mode: "keyless", oauth_connected: null, balance: null },
+    ]) : ok([]))
     const base = braveEntry()
-    const tavily = {
-      ...base, provider: "tavily",
-      auths: [{
-        ...base.auths[0]!, aggregate_pool: null, usd_views: [],
-        detail: {
-          plan_name: "Tavily", native_unit: "CREDIT", native_balance: null, native_allowance: null,
-          usd_per_call: null, actual_spend_usd: null, reset_at: null, reset_rule: "unknown", usage_url: null,
-          source: "vendor_api", confidence: "observed", last_sync_at: null, stale: false, price_version: "v2",
-          balance_split_note: null, tier_split_known: true, aggregate_pool_id: null,
-          rate_windows: [{ bucket_id: "tavily:1m", limit: "100", window: "1m", scope: "key", unit: "requests", remaining: "95", reset_at: null, source: "local", confidence: "observed" }],
-        },
-      }],
+    const keyedAuth = {
+      ...base.auths[0]!, aggregate_pool: null, usd_views: [],
+      detail: {
+        plan_name: "Tavily", native_unit: "CREDIT", native_balance: null, native_allowance: null,
+        usd_per_call: null, actual_spend_usd: null, reset_at: null, reset_rule: "unknown", usage_url: null,
+        source: "vendor_api", confidence: "observed", last_sync_at: null, stale: false, price_version: "v2",
+        balance_split_note: null, tier_split_known: true, aggregate_pool_id: null,
+        rate_windows: [{ bucket_id: "tavily:1m", limit: "100", window: "1m", scope: "key", unit: "requests", remaining: "95", reset_at: null, source: "local", confidence: "observed" }],
+      },
     }
+    const keylessAuth = { ...keyedAuth, auth_mode: "keyless" as const, detail: { ...keyedAuth.detail, rate_windows: [] } }
+    const tavily = { ...base, provider: "tavily", active_auth_mode: "keyless" as const, auths: [keyedAuth, keylessAuth] }
     const view = providerCardView({ providerId: "tavily", limits: tavily as never, usageTotals: [], latestQuota: undefined })!
+    const tierKeyedCalls: boolean[] = []
     render(
       <table><tbody>
         <ProviderUsageRow
           providerId="tavily" providerName="Tavily" limits={tavily as never} view={view}
           refreshDashboard={() => Promise.resolve()} manualEligible={false}
-          renderRateTier={({ onConfirmed }) => (
-            <button type="button" onClick={() => onConfirmed("prod")}>Switch to Prod</button>
-          )}
+          keyBalances={<KeyBalances providerId="tavily" providerName="Tavily" accountId="a" isAdmin refreshDashboard={() => Promise.resolve()} />}
+          renderRateTier={({ keyed, onConfirmed }) => {
+            tierKeyedCalls.push(keyed)
+            return <button type="button" onClick={() => onConfirmed("prod")}>Switch to Prod</button>
+          }}
         />
       </tbody></table>,
     )
-    expect(screen.getByText("95/100 req/min")).toBeInTheDocument()
+    const devRow = (await screen.findByText("dev-tavily")).closest("tr") as HTMLElement
+    const prodRow = screen.getByText("prod-tavily").closest("tr") as HTMLElement
+    const keylessRow = screen.getByText("dev-tavily-keyless").closest("tr") as HTMLElement
+    expect(tierKeyedCalls.every(Boolean)).toBe(true)
+    expect(screen.getAllByRole("button", { name: "Switch to Prod" })).toHaveLength(1)
+    expect(within(devRow).getByText("95/100 req/min")).toBeInTheDocument()
+    expect(within(prodRow).getByText("95/100 req/min")).toBeInTheDocument()
+    expect(within(keylessRow).queryByText(/req\/min/)).toBeNull()
     await user.click(screen.getByRole("button", { name: "Switch to Prod" }))
-    expect(screen.getByText("1,000 req/min")).toBeInTheDocument()
+    expect(within(devRow).getByText("1,000 req/min")).toBeInTheDocument()
+    expect(within(prodRow).getByText("1,000 req/min")).toBeInTheDocument()
+    expect(within(keylessRow).queryByText(/req\/min/)).toBeNull()
+    expect(within(keylessRow).getAllByText("—")).toHaveLength(3)
+    vi.unstubAllGlobals()
+  })
+
+  it("resolves Keenable Set balance unit to requests on a mixed keyless-active rail even when providerUnits is passed", async () => {
+    const user = userEvent.setup()
+    installFetchStub((req) => req.url.includes("/limits/keys") ? ok([
+      { key_id: "k-keyed", label: "dev-keenable", auth_mode: "api_key", oauth_connected: null, balance: null },
+      { key_id: "k-keyless", label: "dev-keenable-keyless", auth_mode: "keyless", oauth_connected: null, balance: null },
+    ]) : ok([]))
+    const base = braveEntry()
+    const keyedAuth = {
+      ...base.auths[0]!, auth_mode: "keyed" as const, aggregate_pool: null, usd_views: [],
+      detail: {
+        plan_name: "Monthly free requests", native_unit: "REQUEST", native_balance: null, native_allowance: "100000",
+        usd_per_call: "0.004", actual_spend_usd: null, reset_at: null, reset_rule: "monthly_first", usage_url: null,
+        source: "local_ledger", confidence: "estimated", last_sync_at: null, stale: false, price_version: "v1",
+        balance_split_note: null, tier_split_known: true, aggregate_pool_id: null, rate_windows: [],
+      },
+    }
+    const keylessAuth = { ...keyedAuth, auth_mode: "keyless" as const, detail: { ...keyedAuth.detail, native_unit: null, native_allowance: null } }
+    const keenable = { ...base, provider: "keenable", active_auth_mode: "keyless" as const, auths: [keylessAuth, keyedAuth] }
+    render(
+      <ProviderLimitsCards
+        providers={[{ id: "keenable", name: "Keenable", free: true, keyless: true }] as never}
+        providerLimits={[keenable] as never} usdUsageTotals={[]} refreshDashboard={() => Promise.resolve()}
+        manualEligible={new Set(["keenable"])}
+        renderKeyBalances={(id, name) => <KeyBalances providerId={id} providerName={name} accountId="a" isAdmin refreshDashboard={() => Promise.resolve()} />}
+      />,
+    )
+    await user.click(await screen.findByRole("button", { name: "Set balance for dev-keenable" }))
+    const dialog = await screen.findByRole("dialog", { name: "Keenable balance" })
+    expect(within(dialog).getByLabelText("Allowance (requests)")).toBeInTheDocument()
+    expect(within(dialog).getByLabelText("Balance remaining (requests)")).toBeInTheDocument()
+    expect(within(dialog).queryByText(/\(units\)/)).toBeNull()
+    vi.unstubAllGlobals()
   })
 })

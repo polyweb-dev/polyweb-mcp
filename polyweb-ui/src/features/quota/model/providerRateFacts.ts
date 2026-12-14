@@ -86,6 +86,9 @@ export function providerRateFacts(
 
 const SHORT_PERIOD: Record<string, string> = { "1s": "/s", "1m": "/min" }
 const SHORT_UNIT: Record<string, string> = { requests: "req", urls: "URLs" }
+const ratioText = (rem: string | null, lim: string) => (rem && rem !== lim ? `${rem}/${lim}` : lim)
+const shortWindowOf = (windows: LimitRateWindow[]) =>
+  windows.find((i) => i.window === "1s" && knownLimit(i.limit) !== null) ?? windows.find((i) => i.window === "1m" && knownLimit(i.limit) !== null) ?? null
 
 function compactAmount(raw: string | null | undefined, unit: string, whole: boolean): string | null {
   const text = knownLimit(raw)
@@ -93,26 +96,18 @@ function compactAmount(raw: string | null | undefined, unit: string, whole: bool
   return num === null ? null : groupDigits(num)
 }
 
-const ratioText = (rem: string | null, lim: string) => (rem && rem !== lim ? `${rem}/${lim}` : lim)
-
-function shortWindowOf(windows: LimitRateWindow[]): LimitRateWindow | null {
-  return windows.find((i) => i.window === "1s" && knownLimit(i.limit) !== null) ?? windows.find((i) => i.window === "1m" && knownLimit(i.limit) !== null) ?? null
-}
-
-function formatShortCeiling(entry: LimitRateWindow, whole: boolean, withUnit = true): string | null {
+function formatShortCeiling(entry: LimitRateWindow, whole: boolean): string | null {
   const [period, lim] = [SHORT_PERIOD[entry.window], compactAmount(entry.limit, entry.unit, whole)]
-  if (!period || !lim) return null
-  const rem = compactAmount(entry.remaining, entry.unit, whole)
-  const unit = withUnit || entry.unit === "urls" ? ` ${SHORT_UNIT[entry.unit] ?? entry.unit}` : ""
-  return `${ratioText(rem, lim)}${unit}${period}`
+  return !period || !lim ? null : `${ratioText(compactAmount(entry.remaining, entry.unit, whole), lim)} ${SHORT_UNIT[entry.unit] ?? entry.unit}${period}`
 }
 
-const tavilyMinute = (auth: ProviderAuthLimits) =>
-  (auth.detail?.rate_windows.length ? auth.detail.rate_windows : operationWindows(auth, "search")).find((i) => i.window === "1m")
+const tavilyMinute = (auth: ProviderAuthLimits) => (auth.detail?.rate_windows.length ? auth.detail.rate_windows : operationWindows(auth, "search")).find((i) => i.window === "1m")
+const fetchShort = (auth: ProviderAuthLimits) => (auth.fetch?.supported && auth.fetch.transport_available ? shortWindowOf(operationWindows(auth, "fetch")) : null)
 
 function tavilyCeiling(auth: ProviderAuthLimits, override?: string): string[] {
+  if (auth.auth_mode === "keyless") return []
   const minute = tavilyMinute(auth)
-  const lim = compactAmount(override ?? (auth.auth_mode === "keyless" ? null : minute?.limit), "requests", true)
+  const lim = compactAmount(override ?? minute?.limit, "requests", true)
   if (!lim) return []
   const rem = override && knownLimit(override) !== knownLimit(minute?.limit) ? null : compactAmount(minute?.remaining, "requests", true)
   return [`${ratioText(rem, lim)} req/min`]
@@ -120,12 +115,9 @@ function tavilyCeiling(auth: ProviderAuthLimits, override?: string): string[] {
 
 function splitCeilings(search: LimitRateWindow | null, fetch: LimitRateWindow | null, whole: boolean): string[] | null {
   if (!search || !fetch || (search.limit === fetch.limit && search.window === fetch.window && search.unit === fetch.unit)) return null
-  const [s, f] = [formatShortCeiling(search, whole, false), formatShortCeiling(fetch, whole, false)]
+  const [s, f] = [formatShortCeiling(search, whole), formatShortCeiling(fetch, whole)]
   return s && f ? [`Search ${s}`, `Fetch ${f}`] : null
 }
-
-const fetchShort = (auth: ProviderAuthLimits) =>
-  auth.fetch?.supported && auth.fetch.transport_available ? shortWindowOf(operationWindows(auth, "fetch")) : null
 
 /** Compact `1s`/`1m` ceiling strings for the Key balances Limits column. */
 export function compactRateCeilings(auth: ProviderAuthLimits, providerId: string, whole: boolean, override?: string): string[] {
