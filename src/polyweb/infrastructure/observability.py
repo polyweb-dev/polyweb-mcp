@@ -362,6 +362,9 @@ class SpanHandle(Protocol):
     @property
     def trace_id(self) -> str | None: ...
 
+    @property
+    def duration_ms(self) -> int | None: ...
+
     def set_attributes(self, attributes: Mapping[str, object]) -> None: ...
 
     def add_event(self, name: str, attributes: Mapping[str, object] | None = None) -> None: ...
@@ -450,6 +453,10 @@ class _NoOpSpan:
 
     @property
     def trace_id(self) -> str | None:
+        return None
+
+    @property
+    def duration_ms(self) -> int | None:
         return None
 
     def set_attributes(self, attributes: Mapping[str, object]) -> None:
@@ -634,15 +641,20 @@ def bind_trace_capture(policy: ProjectTracePolicy) -> None:
 class _OtelSpan:
     """Span handle backed by a live OpenTelemetry SDK span."""
 
-    __slots__ = ("_span",)
+    __slots__ = ("_duration_ms", "_span")
 
     def __init__(self, span: Span) -> None:
         self._span = span
+        self._duration_ms: int | None = None
 
     @property
     def trace_id(self) -> str | None:
         context = self._span.get_span_context()
         return format_trace_id(context.trace_id) if context.is_valid else None
+
+    @property
+    def duration_ms(self) -> int | None:
+        return self._duration_ms
 
     def set_attributes(self, attributes: Mapping[str, object]) -> None:
         with _swallow():
@@ -759,7 +771,7 @@ class OtelObservability:
             record_exception=False,
             set_status_on_exception=False,
         ) as span:
-            handle: SpanHandle = _OtelSpan(span)
+            handle = _OtelSpan(span)
             token = _ROOT_SPAN.set(handle) if kind is SpanKindName.SERVER else None
             cell, exc_token = _ensure_exception_cell()
             started_ns = time.perf_counter_ns()
@@ -780,9 +792,9 @@ class OtelObservability:
             finally:
                 # Set directly on the SDK span: the facade strips internal keys
                 # from caller-supplied attributes.
-                span.set_attribute(
-                    TraceAttribute.MONOTONIC_DURATION_NS, time.perf_counter_ns() - started_ns
-                )
+                duration_ns = time.perf_counter_ns() - started_ns
+                handle._duration_ms = round(duration_ns / 1_000_000)
+                span.set_attribute(TraceAttribute.MONOTONIC_DURATION_NS, duration_ns)
                 if exc_token is not None:
                     _EXCEPTION_RECORDED.reset(exc_token)
                 if token is not None:

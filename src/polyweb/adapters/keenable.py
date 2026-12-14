@@ -9,6 +9,7 @@ has zero monetary cost, while usage events still count one request against its
 rolling hourly rate limit.
 """
 
+import math
 from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -270,20 +271,42 @@ class KeenableAdapter(ProviderAdapter):
             TraceAttribute.REQUEST_URL: url,
         }
 
-    async def search(self, request: SearchRequest) -> SearchResponse:
+    async def _send_traced_http(
+        self,
+        method: str,
+        url: str,
+        headers: dict[str, str],
+        *,
+        json: dict[str, Any] | None = None,
+        params: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        """Send one outbound HTTP attempt inside its own ``PROVIDER_HTTP`` span.
+
+        Opening the span inside the runner operation excludes local admission,
+        queue wait, and retry backoff so ``polyweb.provider.http`` measures
+        only the actual wire round trip.
+        """
+
         observability = current_observability()
-        mode, _headers = self._auth()
         with observability.span(
             TraceSpanName.PROVIDER_HTTP,
             kind=SpanKindName.CLIENT,
-            attributes=self._http_span_attributes("POST", self._endpoint(mode, "search")),
+            attributes=self._http_span_attributes(method, url),
         ) as http_span:
-            response = await self._runner.run(self.name, lambda: self._search_request(request))
+            response = await self._send_request(method, url, headers, json=json, params=params)
             http_span.set_attributes(
                 {TraceAttribute.HTTP_RESPONSE_STATUS_CODE: response.status_code}
             )
             if response.is_error:
                 raise self._http_error(response) from None
+            return response
+
+    async def search(self, request: SearchRequest) -> SearchResponse:
+        observability = current_observability()
+        mode, _headers = self._auth()
+        response = await self._runner.run(self.name, lambda: self._search_request(request))
+        if response.is_error:
+            raise self._http_error(response) from None
         with observability.span(
             TraceSpanName.PROVIDER_PARSE,
             attributes={TraceAttribute.OPERATION: UsageOperation.SEARCH.value},
@@ -347,7 +370,7 @@ class KeenableAdapter(ProviderAdapter):
             option_model is None or "site" not in option_model.model_fields_set
         ):
             options["site"] = request.domains[0]
-        return await self._send_request(
+        return await self._send_traced_http(
             "POST",
             self._endpoint(mode, "search"),
             headers,
@@ -383,17 +406,9 @@ class KeenableAdapter(ProviderAdapter):
     async def fetch(self, request: FetchRequest) -> FetchResponse:
         observability = current_observability()
         mode, _headers = self._auth()
-        with observability.span(
-            TraceSpanName.PROVIDER_HTTP,
-            kind=SpanKindName.CLIENT,
-            attributes=self._http_span_attributes("GET", self._endpoint(mode, "fetch")),
-        ) as http_span:
-            response = await self._runner.run(self.name, lambda: self._fetch_request(request))
-            http_span.set_attributes(
-                {TraceAttribute.HTTP_RESPONSE_STATUS_CODE: response.status_code}
-            )
-            if response.is_error:
-                raise self._http_error(response) from None
+        response = await self._runner.run(self.name, lambda: self._fetch_request(request))
+        if response.is_error:
+            raise self._http_error(response) from None
         with observability.span(
             TraceSpanName.PROVIDER_PARSE,
             attributes={TraceAttribute.OPERATION: UsageOperation.FETCH.value},
@@ -470,7 +485,7 @@ class KeenableAdapter(ProviderAdapter):
                 params[key] = str(value).lower()
             elif key == "prompt":
                 params[key] = str(value)
-        return await self._send_request(
+        return await self._send_traced_http(
             "GET", self._endpoint(mode, "fetch"), headers, params=params
         )
 
@@ -862,11 +877,20 @@ class KeenableAdapter(ProviderAdapter):
     def _http_error(self, response: httpx.Response) -> ProviderOperationError:
         status = response.status_code
         code = "quota_exhausted" if status == 402 and self._auth()[0] == _KEYED else "http_error"
+        retry_after = (
+            self._runner._retry_after_seconds(response)
+            if isinstance(self._runner, ResilientRunner)
+            else None
+        )
+        details = (
+            {"retry_after_seconds": math.ceil(retry_after)} if retry_after is not None else None
+        )
         return self._error(
             code,
             f"HTTP {status}",
             retryable=status in RETRYABLE_STATUS_CODES,
             status=status,
+            details=details,
         )
 
     def _error(
@@ -876,6 +900,7 @@ class KeenableAdapter(ProviderAdapter):
         *,
         retryable: bool = False,
         status: int | None = None,
+        details: dict[str, Any] | None = None,
     ) -> ProviderOperationError:
         return ProviderOperationError(
             ProviderError(
@@ -884,5 +909,6 @@ class KeenableAdapter(ProviderAdapter):
                 message=message,
                 retryable=retryable,
                 status_code=status,
+                details=details or {},
             )
         )

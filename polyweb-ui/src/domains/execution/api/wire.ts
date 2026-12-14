@@ -92,9 +92,13 @@ export interface BackendUsageEvent {
 export interface BackendProviderTraceItem {
   provider: string
   latency_ms: number
+  provider_latency_ms?: number | null
   status: "success" | "failed" | "rate_limited" | "skipped"
   results_count: number
-  cost_credits?: number
+  cost_credits?: number | null
+  usage?: BackendUsageEvent | null
+  cost_usd?: string | null
+  cost_source?: "reported" | "estimated" | null
   error?: string | null
 }
 
