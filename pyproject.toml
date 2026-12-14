@@ -142,6 +142,7 @@ python-version = "3.12"
 include = [
     "src",
     "scripts/ci/upload_gitea.py",
+    "scripts/ci/fetch_crap_coverage.py",
     "scripts/ci/backend_coverage.py",
     "scripts/ci/check_file_length.py",
     "scripts/ci/check_layer_boundaries.py",

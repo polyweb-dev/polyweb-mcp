@@ -13,6 +13,7 @@ import re
 import socket
 import sqlite3
 import ssl
+import struct
 import sys
 import tempfile
 import time
@@ -74,17 +75,23 @@ REPORT_SUFFIXES = {
 # Raw coverage.py data, kept so suites from separate pipelines can be combined.
 COVERAGE_DATA = "coverage.sqlite"
 COVERAGE_TABLES = {"coverage_schema", "meta", "file", "context", "line_bits", "arc", "tracer"}
+# Vitest writes LCOV with a .info suffix; admit only this exact path.
+UI_LCOV_PARTS = ("polyweb-ui", "coverage", "lcov.info")
+_COMMON_PY_CONFIG = (".env.example", "alembic.ini", "pyproject.toml", "uv.lock")
+_TREE_SPECS: dict[str, tuple[tuple[str, ...], frozenset[str]]] = {
+    "ui": (("polyweb-ui/",), frozenset()),
+    "backend": (
+        ("src/polyweb/", "tests/", "polyweb-provider-mock/"),
+        frozenset(
+            (*_COMMON_PY_CONFIG, "scripts/ci/backend_coverage.py", "scripts/ci/coverage.toml")
+        ),
+    ),
+    "provider_mock": (("polyweb-provider-mock/", "src/polyweb/"), frozenset(_COMMON_PY_CONFIG)),
+}
 
 
-def is_coverage_data(path: Path, relative: Path) -> bool:
-    """Admit coverage/backend/<suite>/coverage.sqlite only with the coverage.py schema.
-
-    Other databases stay excluded, so a test database cannot ride along under this name.
-    """
-    if relative.parts[:2] != ("coverage", "backend") or len(relative.parts) != 4:
-        return False
-    if relative.name != COVERAGE_DATA:
-        return False
+def is_valid_coverage_sqlite(path: Path) -> bool:
+    """Return True when ``path`` is a SQLite DB matching coverage.py's table schema."""
     try:
         connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
         try:
@@ -97,6 +104,97 @@ def is_coverage_data(path: Path, relative: Path) -> bool:
         return False
     tables = {str(name) for (name,) in rows if not str(name).startswith("sqlite_")}
     return {"coverage_schema", "meta", "file"} <= tables <= COVERAGE_TABLES
+
+
+def is_coverage_data(path: Path, relative: Path) -> bool:
+    """Admit coverage/backend/<suite>/coverage.sqlite only with the coverage.py schema."""
+    return (
+        relative.parts[:2] == ("coverage", "backend")
+        and len(relative.parts) == 4
+        and relative.name == COVERAGE_DATA
+        and is_valid_coverage_sqlite(path)
+    )
+
+
+def _git_index_path(root: Path) -> Path | None:
+    dot_git = root / ".git"
+    if dot_git.is_dir():
+        git_dir = dot_git
+    elif dot_git.is_file() and (text := dot_git.read_text(encoding="utf-8").strip()).startswith(
+        "gitdir:"
+    ):
+        raw = Path(text.removeprefix("gitdir:").strip())
+        git_dir = raw if raw.is_absolute() else (root / raw).resolve()
+    else:
+        return None
+    index = git_dir / "index"
+    return index if index.is_file() else None
+
+
+def _read_index_entry(
+    data: bytes, pos: int, version: int, prev: bytes
+) -> tuple[str, int, str, bytes, int]:
+    start = pos
+    unpacked = struct.unpack(">10I20sH", data[pos : pos + 62])
+    mode, sha1, flags = int(unpacked[6]), bytes(unpacked[10]), int(unpacked[11])
+    pos += 64 if version >= 3 and (flags & 0x4000) else 62
+    if version == 4:
+        byte = data[pos]
+        pos += 1
+        strip = byte & 0x7F
+        while byte & 0x80:
+            byte = data[pos]
+            pos += 1
+            strip = ((strip + 1) << 7) | (byte & 0x7F)
+        nul = data.index(b"\x00", pos)
+        name_bytes = (prev[:-strip] if strip else prev) + data[pos:nul]
+        pos = nul + 1
+    else:
+        nul = data.index(b"\x00", pos)
+        name_bytes = data[pos:nul]
+        pos = nul + 1 + ((8 - ((nul - start + 1) % 8)) % 8)
+    return name_bytes.decode("utf-8", "surrogateescape"), mode, sha1.hex(), name_bytes, pos
+
+
+def read_git_index(root: Path) -> dict[str, tuple[int, str]]:
+    """Parse tracked (mode, blob_sha1) entries from .git/index without needing git."""
+    index_path = _git_index_path(root)
+    if index_path is None:
+        return {}
+    try:
+        data = index_path.read_bytes()
+        if len(data) < 12 or data[:4] != b"DIRC":
+            return {}
+        version, count = struct.unpack(">II", data[4:12])
+        if version not in (2, 3, 4):
+            return {}
+        pos, prev = 12, b""
+        entries: dict[str, tuple[int, str]] = {}
+        for _ in range(count):
+            name, mode, sha1_hex, prev, pos = _read_index_entry(data, pos, version, prev)
+            entries[name] = (mode, sha1_hex)
+    except (OSError, ValueError, IndexError, struct.error):
+        return {}
+    return entries
+
+
+def tree_hashes(root: Path) -> dict[str, str]:
+    """Deterministic SHA-256 content fingerprints of each CI test scope from .git/index."""
+    entries = read_git_index(root)
+    if not entries:
+        return {}
+    ordered = sorted(entries.items())
+    hashes: dict[str, str] = {}
+    for key, (prefixes, exact_files) in _TREE_SPECS.items():
+        digest = hashlib.sha256()
+        matched = False
+        for path, (mode, sha1_hex) in ordered:
+            if path in exact_files or path.startswith(prefixes):
+                digest.update(f"{mode:o} {sha1_hex} {path}\n".encode("utf-8", "surrogateescape"))
+                matched = True
+        if matched:
+            hashes[key] = digest.hexdigest()
+    return hashes
 
 
 def _check_limits(total: int, file_count: int, last_path: Path) -> None:
@@ -134,7 +232,11 @@ def report_files(root: Path, workflow: str) -> list[Path]:
         relative = path.relative_to(root)
         if any(part.startswith(".") for part in relative.parts):
             continue
-        if path.suffix.lower() not in REPORT_SUFFIXES and not is_coverage_data(path, relative):
+        if (
+            path.suffix.lower() not in REPORT_SUFFIXES
+            and relative.parts != UI_LCOV_PARTS
+            and not is_coverage_data(path, relative)
+        ):
             continue
         total += path.stat().st_size
         files.append(path)
@@ -147,6 +249,9 @@ def make_bundle(root: Path, workflow: str, destination: Path) -> None:
     metadata: dict[str, object] = {key: os.environ.get(key, "") for key in METADATA_KEYS}
     metadata["workflow"] = workflow
     metadata["files"] = [str(path.relative_to(root)) for path in files]
+    hashes = tree_hashes(root)
+    if hashes:
+        metadata["tree_hashes"] = hashes
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         archive.writestr("ci-metadata.json", json.dumps(metadata, indent=2) + "\n")
         for path in files:

@@ -7,9 +7,10 @@ No artifact service or Git repository in Gitea is necessary.
 ## Contents
 
 Each ZIP contains `ci-metadata.json` and the available report files.
-The metadata includes the workflow, pipeline number, commit, branch, and workflow status.
+The metadata includes the workflow, pipeline number, commit, branch, workflow status, and
+`.git/index` content fingerprints (`tree_hashes` for `ui`, `backend`, and `provider_mock`).
 The archive contains files from `coverage/backend`, `test_reports`, and the UI report
-directories, plus that workflow's log.
+directories (including `polyweb-ui/coverage/lcov.info`), plus that workflow's log.
 Backend mutation reports are `test_reports/mutation/summary.md`, `summary.json` and
 `survivors.md` (`mutmut_report.py`); mutmut's working copy, `mutants/`, is never uploaded.
 `test_reports/mutation/mutmut-baseline.json` holds mutmut's state for the next run:
@@ -106,7 +107,7 @@ ESLint (`complexity` and `max-lines` budgets) and TypeScript checks run in `.woo
 ### Python type policy
 
 Both Python packages pin ty to version 1.0.0. Each `pyproject.toml` sets the Python target to 3.12.
-The root scope contains `src` and six CI scripts: `upload_gitea.py`, `backend_coverage.py`, `check_file_length.py`, `check_layer_boundaries.py`, `check_pr_size.py`, and `check_agent_context_budget.py`.
+The root scope contains `src` and seven CI scripts: `upload_gitea.py`, `fetch_crap_coverage.py`, `backend_coverage.py`, `check_file_length.py`, `check_layer_boundaries.py`, `check_pr_size.py`, and `check_agent_context_budget.py`.
 The mock scope contains its `src` directory. Tests remain outside the strict type scope.
 
 ty checks generic arguments, dynamic decorator returns, possibly unresolved references, and returns that contain `Any` or `Unknown`.
@@ -228,27 +229,35 @@ with CRAP = CC² × (1 − coverage)³ + CC through [crapper](https://github.com
 pinned in the `crapper` dependency group. Crapper scores Python and TypeScript/TSX/JavaScript,
 so the workflow reports the backend, the UI, and the provider mock:
 
-1. `ui-coverage` (Node 24) runs `pnpm test:coverage --coverage.reportOnFailure=true`, which
-   writes `polyweb-ui/coverage/lcov.info`. Its log is `test_reports/crap/ui-coverage.log`.
-2. `crap-report` installs git (uv needs it to fetch crapper and dryer), runs `uv sync --frozen --group crapper --group dryer`
-   and `uv sync --frozen --project polyweb-provider-mock`, runs the backend unit and integration
-   suites through `backend_coverage.py run unit|integration` (same bounds as `api-unit` and
-   `api-integration`), combines them with `backend_coverage.py combine combined`, and runs the
-   provider-mock pytest suite through `polyweb-provider-mock/scripts/coverage.py run` (which also
-   copies its LCOV to `polyweb-provider-mock/coverage/lcov.info`). It runs
-   `crapper --use-existing-coverage src/polyweb`,
-   `crapper --root polyweb-ui --use-existing-coverage src`, and
-   `crapper --root polyweb-provider-mock --use-existing-coverage src`, summarizing each snapshot
-   with `scripts/crap_report.py --threshold 30 --check --json-out ...`. It also runs advisory
-   [dryer](https://github.com/unclebob/dryer) duplication scans (`--min-lines 10 --min-nodes 40 --threshold 0.85`)
-   on `src/polyweb`, `polyweb-ui/src`, and `polyweb-provider-mock/src`; dryer never fails the workflow. Its log is `code-quality-crap.log`.
+1. `fetch-baseline` runs `scripts/ci/fetch_crap_coverage.py` to reuse passing coverage artifacts
+   from Gitea (`polyweb-api-unit`, `polyweb-api-integration`, `polyweb-ui-quality`,
+   `polyweb-provider-mock`, or earlier `polyweb-code-quality-crap` uploads) when an upload
+   matches either the exact `CI_COMMIT_SHA` or the same `.git/index` content fingerprint
+   (`tree_hashes` in `ci-metadata.json`). It records provenance in
+   `test_reports/crap/coverage-sources.json` and always exits 0, falling back to fresh test
+   runs for any suite without a valid passing match. Pass `CRAP_FULL=true` to bypass all reuse
+   and force fresh test runs; pass `CRAP_SCOPE=backend|ui|provider-mock|all` (or a
+   comma-separated subset) to score only selected packages.
+2. `ui-coverage` (Node 24) skips immediately when `ui` is outside `CRAP_SCOPE` or
+   `polyweb-ui/coverage/lcov.info` was already restored by `fetch-baseline`; otherwise it runs
+   `pnpm test:coverage --coverage.reportOnFailure=true`, writing `polyweb-ui/coverage/lcov.info`.
+   Its log is `test_reports/crap/ui-coverage.log`.
+3. `crap-report` installs git (uv needs it to fetch crapper and dryer), runs `uv sync --frozen --group crapper --group dryer`,
+   skips any enabled test suite whose coverage file was already restored (running missing suites
+   with the same commands and bounds as `api-unit`, `api-integration`, and `provider-mock`),
+   combines backend unit and integration coverage with `backend_coverage.py combine combined`,
+   and runs `crapper --use-existing-coverage` + `scripts/crap_report.py --threshold 30 --check --json-out ...`
+   plus advisory [dryer](https://github.com/unclebob/dryer) duplication scans
+   (`--min-lines 10 --min-nodes 40 --threshold 0.85`) for each enabled scope; dryer never fails
+   the workflow. Its log is `code-quality-crap.log`.
 
-Every stage runs even if an earlier one failed. The step fails when a stage failed or any
-function scores above 30. If the UI or provider-mock LCOV file is missing, that report is skipped
-(every function would otherwise score 0% coverage) and the step fails.
+Every enabled stage runs even if an earlier one failed. The step fails when a stage failed or any
+function scores above 30. If the UI or provider-mock LCOV file is missing for an enabled scope,
+that report is skipped (every function would otherwise score 0% coverage) and the step fails.
 
 | File in `test_reports/crap/` | Contents |
 | :--- | :--- |
+| `coverage-sources.json` | Provenance of each suite (`reused` package/version/match vs `fresh` reason or `skipped`) |
 | `crapper-backend.txt`, `crapper-ui.txt`, `crapper-provider-mock.txt` | Crapper's full table, worst first |
 | `backend-crap.txt`, `ui-crap.txt`, `provider-mock-crap.txt` | Functions above 30, then functions without a score |
 | `backend-crap.json`, `ui-crap.json`, `provider-mock-crap.json` | The same as JSON: `threshold`, `functions`, `above_threshold`, `unscored` |

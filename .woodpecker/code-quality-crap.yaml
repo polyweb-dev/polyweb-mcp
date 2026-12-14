@@ -1,7 +1,10 @@
 # CRAP scores (CRAP = CC^2 * (1 - coverage)^3 + CC) and advisory structural
 # duplication reports for the backend, the UI, and the provider mock.
-# Backend coverage is unit + integration combined; UI coverage is Vitest LCOV;
-# provider-mock coverage is polyweb-provider-mock pytest LCOV.
+# Incremental: fetch-baseline restores passing coverage artifacts from Gitea
+# when an earlier upload matches CI_COMMIT_SHA or the same .git/index content
+# fingerprint (tree_hashes), so already-run suites are not re-executed.
+# Set CRAP_FULL=true to bypass reuse; set CRAP_SCOPE=backend|ui|provider-mock|all
+# (or a comma-separated subset) to score only selected packages.
 # Crapper (group `crapper`) and Dryer (group `dryer`) both handle Python and
 # TypeScript/TSX. Dryer is advisory and never fails the workflow.
 # See scripts/ci/README.md (CRAP scores).
@@ -13,6 +16,14 @@ when:
   - event: manual
 
 steps:
+  fetch-baseline:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58
+    environment:
+      GITEA_DOWNLOAD_TOKEN:
+        from_secret: gitea_artifact_upload_token
+    commands:
+      - python scripts/ci/fetch_crap_coverage.py
+
   ui-coverage:
     image: node:24-bookworm-slim
     environment:
@@ -32,6 +43,15 @@ steps:
       - mkdir -p test_reports/crap
       - |
         bash scripts/ci/run-and-log.sh test_reports/crap/ui-coverage.log bash -euo pipefail -c '
+          scope_norm=",$$(printf "%s" "$${CRAP_SCOPE:-all}" | tr -d " " | tr "[:upper:]" "[:lower:]"),"
+          case "$$scope_norm" in
+            *,all,*|*,ui,*) ;;
+            *) echo "== ui-coverage: skipped (CRAP_SCOPE=$${CRAP_SCOPE:-all})"; exit 0 ;;
+          esac
+          if [ -f polyweb-ui/coverage/lcov.info ]; then
+            echo "== ui-coverage: reused polyweb-ui/coverage/lcov.info from Gitea"
+            exit 0
+          fi
           npm install --global pnpm@12.15.0
           export POLYWEB_JUNIT_DIR="$$PWD/test_reports/junit"
           cd polyweb-ui
@@ -47,16 +67,18 @@ steps:
     commands:
       - |
         bash scripts/ci/run-and-log.sh code-quality-crap.log bash -euo pipefail -c '
+          scope_env="$$(python scripts/ci/fetch_crap_coverage.py --shell-scope)"
+          eval "$$scope_env"
+          echo "== CRAP_SCOPE=$${CRAP_SCOPE:-all} (backend=$$scope_backend ui=$$scope_ui provider-mock=$$scope_provider_mock)"
           # uv needs git to fetch crapper and dryer, which uv.lock pins to commits.
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends git ca-certificates > /dev/null
           test -f .env || cp .env.example .env
           uv sync --frozen --group crapper --group dryer
-          uv sync --frozen --project polyweb-provider-mock
           mkdir -p test_reports/crap
-          # Every stage runs, also after an earlier one fails: a failed test still
-          # leaves coverage, so the scores are still written. The step fails at the
-          # end if any stage failed or any function scores above 30.
+          # Every enabled stage runs, also after an earlier one fails: a failed test
+          # still leaves coverage, so the scores are still written. The step fails at
+          # the end if any stage failed or any function scores above 30.
           failed=""
           stage() {
             local name=$$1 status
@@ -73,51 +95,76 @@ steps:
           }
           command -v timeout >/dev/null || { echo "GNU timeout is required"; exit 127; }
           export PYTHONFAULTHANDLER=1
-          # Same commands and bounds as api-unit and api-integration.
-          stage unit-tests uv run --no-sync python scripts/ci/backend_coverage.py run unit -- \
-            uv run --no-sync pytest tests/unit -n auto -q --junitxml=test_reports/junit/crap-unit.xml
-          stage db-upgrade timeout -s ABRT -k 30 180 uv run --no-sync polyweb-db upgrade
-          stage integration-tests uv run --no-sync python scripts/ci/backend_coverage.py run integration -- \
-            timeout -s ABRT -k 60 1200 uv run --no-sync pytest tests/integration --ignore=tests/integration/latency \
-            -n auto -q --junitxml=test_reports/junit/crap-integration.xml
-          # coverage/backend/lcov.info is the one LCOV file crapper reads at the root.
-          stage combine-coverage uv run --no-sync python scripts/ci/backend_coverage.py combine combined \
-            coverage/backend/unit coverage/backend/integration
-          stage backend-crapper bash -c "uv run --no-sync crapper --use-existing-coverage src/polyweb > test_reports/crap/crapper-backend.txt"
-          stage backend-crap bash -o pipefail -c "uv run --script scripts/crap_report.py .metrics/crap.edn --threshold 30 --check --json-out test_reports/crap/backend-crap.json | tee test_reports/crap/backend-crap.txt"
-          if [ -f polyweb-ui/coverage/lcov.info ]; then
-            # --root polyweb-ui: crapper reads polyweb-ui/coverage/lcov.info and writes
-            # polyweb-ui/.metrics/crap.edn. It skips test dirs and *.test.* / *.spec.* files.
-            stage ui-crapper bash -c "uv run --no-sync crapper --root polyweb-ui --use-existing-coverage src > test_reports/crap/crapper-ui.txt"
-            stage ui-crap bash -o pipefail -c "uv run --script scripts/crap_report.py polyweb-ui/.metrics/crap.edn --threshold 30 --check --json-out test_reports/crap/ui-crap.json | tee test_reports/crap/ui-crap.txt"
-          else
-            # Without LCOV every UI function would score 0% coverage; skip instead.
-            failed="$$failed ui-crap(no polyweb-ui/coverage/lcov.info)"
+          if [ "$$scope_backend" -eq 1 ]; then
+            # Same commands and bounds as api-unit and api-integration when not reused.
+            if [ -f coverage/backend/unit/coverage.sqlite ]; then
+              echo "== unit-tests: reused coverage/backend/unit/coverage.sqlite from Gitea"
+            else
+              stage unit-tests uv run --no-sync python scripts/ci/backend_coverage.py run unit -- \
+                uv run --no-sync pytest tests/unit -n auto -q --junitxml=test_reports/junit/crap-unit.xml
+            fi
+            if [ -f coverage/backend/integration/coverage.sqlite ]; then
+              echo "== integration-tests: reused coverage/backend/integration/coverage.sqlite from Gitea (skipping db-upgrade)"
+            else
+              stage db-upgrade timeout -s ABRT -k 30 180 uv run --no-sync polyweb-db upgrade
+              stage integration-tests uv run --no-sync python scripts/ci/backend_coverage.py run integration -- \
+                timeout -s ABRT -k 60 1200 uv run --no-sync pytest tests/integration --ignore=tests/integration/latency \
+                -n auto -q --junitxml=test_reports/junit/crap-integration.xml
+            fi
+            # coverage/backend/lcov.info is the one LCOV file crapper reads at the root.
+            stage combine-coverage uv run --no-sync python scripts/ci/backend_coverage.py combine combined \
+              coverage/backend/unit coverage/backend/integration
+            stage backend-crapper bash -c "uv run --no-sync crapper --use-existing-coverage src/polyweb > test_reports/crap/crapper-backend.txt"
+            stage backend-crap bash -o pipefail -c "uv run --script scripts/crap_report.py .metrics/crap.edn --threshold 30 --check --json-out test_reports/crap/backend-crap.json | tee test_reports/crap/backend-crap.txt"
           fi
-          stage provider-mock-tests uv run --no-sync --project polyweb-provider-mock \
-            python polyweb-provider-mock/scripts/coverage.py run -- \
-            bash -c "cd polyweb-provider-mock && timeout -s ABRT -k 30 600 uv run --no-sync pytest -q -n auto --junitxml=../test_reports/junit/crap-provider-mock.xml"
-          if [ -f polyweb-provider-mock/coverage/lcov.info ]; then
-            # --root polyweb-provider-mock: crapper reads polyweb-provider-mock/coverage/lcov.info
-            # and writes polyweb-provider-mock/.metrics/crap.edn.
-            stage provider-mock-crapper bash -c "uv run --no-sync crapper --root polyweb-provider-mock --use-existing-coverage src > test_reports/crap/crapper-provider-mock.txt"
-            stage provider-mock-crap bash -o pipefail -c "uv run --script scripts/crap_report.py polyweb-provider-mock/.metrics/crap.edn --threshold 30 --check --json-out test_reports/crap/provider-mock-crap.json | tee test_reports/crap/provider-mock-crap.txt"
-          else
-            failed="$$failed provider-mock-crap(no polyweb-provider-mock/coverage/lcov.info)"
+          if [ "$$scope_ui" -eq 1 ]; then
+            if [ -f polyweb-ui/coverage/lcov.info ]; then
+              # --root polyweb-ui: crapper reads polyweb-ui/coverage/lcov.info and writes
+              # polyweb-ui/.metrics/crap.edn. It skips test dirs and *.test.* / *.spec.* files.
+              stage ui-crapper bash -c "uv run --no-sync crapper --root polyweb-ui --use-existing-coverage src > test_reports/crap/crapper-ui.txt"
+              stage ui-crap bash -o pipefail -c "uv run --script scripts/crap_report.py polyweb-ui/.metrics/crap.edn --threshold 30 --check --json-out test_reports/crap/ui-crap.json | tee test_reports/crap/ui-crap.txt"
+            else
+              # Without LCOV every UI function would score 0% coverage; skip instead.
+              failed="$$failed ui-crap(no polyweb-ui/coverage/lcov.info)"
+            fi
+          fi
+          if [ "$$scope_provider_mock" -eq 1 ]; then
+            if [ -f polyweb-provider-mock/coverage/lcov.info ]; then
+              echo "== provider-mock-tests: reused polyweb-provider-mock/coverage/lcov.info from Gitea"
+            else
+              uv sync --frozen --project polyweb-provider-mock
+              stage provider-mock-tests uv run --no-sync --project polyweb-provider-mock \
+                python polyweb-provider-mock/scripts/coverage.py run -- \
+                bash -c "cd polyweb-provider-mock && timeout -s ABRT -k 30 600 uv run --no-sync pytest -q -n auto --junitxml=../test_reports/junit/crap-provider-mock.xml"
+            fi
+            if [ -f polyweb-provider-mock/coverage/lcov.info ]; then
+              # --root polyweb-provider-mock: crapper reads polyweb-provider-mock/coverage/lcov.info
+              # and writes polyweb-provider-mock/.metrics/crap.edn.
+              stage provider-mock-crapper bash -c "uv run --no-sync crapper --root polyweb-provider-mock --use-existing-coverage src > test_reports/crap/crapper-provider-mock.txt"
+              stage provider-mock-crap bash -o pipefail -c "uv run --script scripts/crap_report.py polyweb-provider-mock/.metrics/crap.edn --threshold 30 --check --json-out test_reports/crap/provider-mock-crap.json | tee test_reports/crap/provider-mock-crap.txt"
+            else
+              failed="$$failed provider-mock-crap(no polyweb-provider-mock/coverage/lcov.info)"
+            fi
           fi
           # Advisory structural duplication reports (never fail the workflow).
-          echo "== advisory backend-dryer"
-          uv run --no-sync dryer --min-lines 10 --min-nodes 40 --threshold 0.85 src/polyweb \
-            > test_reports/crap/dry-backend.txt \
-            || echo "== advisory backend-dryer exited non-zero (ignored)"
-          echo "== advisory ui-dryer"
-          uv run --no-sync dryer --min-lines 10 --min-nodes 40 --threshold 0.85 polyweb-ui/src \
-            > test_reports/crap/dry-ui.txt \
-            || echo "== advisory ui-dryer exited non-zero (ignored)"
-          echo "== advisory provider-mock-dryer"
-          uv run --no-sync dryer --min-lines 10 --min-nodes 40 --threshold 0.85 polyweb-provider-mock/src \
-            > test_reports/crap/dry-provider-mock.txt \
-            || echo "== advisory provider-mock-dryer exited non-zero (ignored)"
+          if [ "$$scope_backend" -eq 1 ]; then
+            echo "== advisory backend-dryer"
+            uv run --no-sync dryer --min-lines 10 --min-nodes 40 --threshold 0.85 src/polyweb \
+              > test_reports/crap/dry-backend.txt \
+              || echo "== advisory backend-dryer exited non-zero (ignored)"
+          fi
+          if [ "$$scope_ui" -eq 1 ]; then
+            echo "== advisory ui-dryer"
+            uv run --no-sync dryer --min-lines 10 --min-nodes 40 --threshold 0.85 polyweb-ui/src \
+              > test_reports/crap/dry-ui.txt \
+              || echo "== advisory ui-dryer exited non-zero (ignored)"
+          fi
+          if [ "$$scope_provider_mock" -eq 1 ]; then
+            echo "== advisory provider-mock-dryer"
+            uv run --no-sync dryer --min-lines 10 --min-nodes 40 --threshold 0.85 polyweb-provider-mock/src \
+              > test_reports/crap/dry-provider-mock.txt \
+              || echo "== advisory provider-mock-dryer exited non-zero (ignored)"
+          fi
           if [ -n "$$failed" ]; then
             echo "Failed stages:$$failed" | tee test_reports/crap/summary.txt
             exit 1
