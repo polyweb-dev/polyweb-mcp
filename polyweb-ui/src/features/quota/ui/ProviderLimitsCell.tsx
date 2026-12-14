@@ -43,5 +43,5 @@ export function ProviderLimitsCell({ providerId, providerName, view, auth: authO
   if (barRows.length > 0) return <div data-rate-rows className="tnum inline-grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5 text-[11px] leading-tight xl:text-[12px] max-md:ml-auto">{barRows.map(({ bar }) => barRow(bar, providerName, { title: view.rule.sharedRateTitle, whole: view.rule.sharedRateBars }))}</div>
   const ceilings = compactRateCeilings(auth, providerId, view.rule.wholeRequests, confirmedCeiling ?? undefined)
   if (ceilings.length === 0 && !rateTierSlot) return <span className="text-[var(--muted)]">Not published</span>
-  return <div className="flex flex-wrap items-center gap-x-2 gap-y-1 max-md:justify-end md:flex-nowrap xl:gap-x-3">{ceilings.length > 0 && <div className="tnum flex flex-col max-md:items-end gap-0.5 text-[11px] xl:text-[12px] leading-tight text-[var(--text)]">{ceilings.map((c) => <span key={c} className="whitespace-nowrap">{c}</span>)}</div>}{rateTierSlot}</div>
+  return <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 max-md:justify-end xl:flex-nowrap xl:gap-x-3">{ceilings.length > 0 && <div className="tnum flex flex-col max-md:items-end gap-0.5 text-[11px] xl:text-[12px] leading-tight text-[var(--text)]">{ceilings.map((c) => <span key={c} className="whitespace-nowrap">{c}</span>)}</div>}{rateTierSlot}</div>
 }

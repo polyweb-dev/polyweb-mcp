@@ -946,8 +946,8 @@ it("keeps Key balances rows readable without a fixed wide actions cell or clippi
   const wrapper = table.parentElement as HTMLElement
   expect(wrapper).toHaveClass("relative", "min-w-0", "overflow-x-auto")
   expect(wrapper).not.toHaveClass("overflow-hidden")
-  expect(table.className).toContain("max-xl:[&>thead>tr>th:not(:first-child):not(.fs-cell-actions)]:px-1.5")
-  expect(table.className).toContain("max-xl:[&>tbody>tr>td:not(.fs-cell-strong):not(.fs-cell-actions)]:px-1.5")
+  expect(table.className).toContain("max-xl:[&>thead>tr>th:not(:first-child):not(.fs-cell-actions)]:px-1")
+  expect(table.className).toContain("max-xl:[&>tbody>tr>td:not(.fs-cell-strong):not(.fs-cell-actions)]:px-1")
   const row = (await screen.findByText("dev-tinyfish")).closest("tr") as HTMLElement
   const cells = Array.from(row.querySelectorAll("td"))
   expect(cells[0]).toHaveClass("whitespace-nowrap", "md:w-px")

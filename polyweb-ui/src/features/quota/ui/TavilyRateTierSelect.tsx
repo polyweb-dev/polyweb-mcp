@@ -48,7 +48,7 @@ const READONLY_CLASS = "text-[12px] text-[var(--muted)]"
  */
 function tierControlPresentation(compact: boolean) {
   return compact
-    ? { wrapper: "w-auto min-w-0 shrink-0 [&_.fs-label]:sr-only [&_.fs-select-trigger]:px-2 [&_.fs-select-trigger]:text-[12px]", title: "Rate tier", hint: "Rate tier: " + RATE_TIER_HINT }
+    ? { wrapper: "w-auto min-w-0 shrink-0 [&_.fs-label]:sr-only [&_.fs-select-trigger]:gap-1 [&_.fs-select-trigger]:px-2 [&_.fs-select-trigger]:text-[12px] max-xl:[&_.fs-select-trigger]:px-1.5 max-xl:[&_.fs-select-trigger]:text-[11px] [&_.fs-select-trigger_svg]:size-3.5", title: "Rate tier", hint: "Rate tier: " + RATE_TIER_HINT }
     : { wrapper: "w-72 min-w-0", title: "Rate tier (key environment)", hint: RATE_TIER_HINT }
 }
 
