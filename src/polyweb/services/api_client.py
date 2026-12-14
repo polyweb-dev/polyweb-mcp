@@ -172,14 +172,21 @@ def _error_from_response(resp: httpx.Response) -> PolywebClientError:
         else:
             detail = redact_secrets(resp.text.strip())[:300] or f"HTTP {st}"
     ra = _s(resp.headers.get("retry-after"))
+    quota_exhausted_429 = st == 429 and scode == "quota_exhausted"
+    if quota_exhausted_429:
+        code = _E.PAYMENT_REQUIRED
     payload = ClientErrorPayload(
         code=code,
         detail=detail,
         status_code=st,
         provider=prov,
         server_code=scode,
-        retryable=st == 429 or st >= 500,
-        retry_after_s=int(ra) if ra and ra.isascii() and ra.isdigit() else None,
+        retryable=(st == 429 and not quota_exhausted_429) or st >= 500,
+        retry_after_s=(
+            None
+            if quota_exhausted_429
+            else (int(ra) if ra and ra.isascii() and ra.isdigit() else None)
+        ),
         trace_id=_s(resp.headers.get(TRACE_HEADER)),
     )
     return PolywebClientError(payload)

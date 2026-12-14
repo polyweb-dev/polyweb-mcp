@@ -1747,11 +1747,13 @@ def normalize_degenerate_quota(snapshot: QuotaSnapshot) -> QuotaSnapshot:
 
 
 def _free_zero_due(provider: str, snapshot: QuotaSnapshot, now: datetime) -> bool:
-    """Return True when Tavily's or Firecrawl's terminal free zero has passed its reset instant.
+    """Return True when a terminal free zero has passed its reset instant.
 
-    The stored exhaustion mark (``vendor_402`` or the generic ``exhaustion``
-    flag) identifies the terminal zero; the monthly reset instant is the only
-    trigger, so no vendor read is needed to expire it.
+    Covers monthly-resetting free allowances (Tavily, Firecrawl, Exa) and
+    Tinyfish's daily 00:00 UTC free-allowance reset. The stored exhaustion mark
+    (``vendor_402`` or the generic ``exhaustion`` flag) identifies the terminal
+    zero; the reset instant is the only trigger, so no vendor read is needed to
+    expire it.
     """
 
     if (
@@ -1763,6 +1765,28 @@ def _free_zero_due(provider: str, snapshot: QuotaSnapshot, now: datetime) -> boo
     metadata = snapshot.metadata
     exhausted = metadata.get("vendor_402") is True or metadata.get("exhaustion") is True
     return exhausted and now >= snapshot.reset_at
+
+
+def is_hard_quota_exhausted(
+    provider: str,
+    quota: QuotaSnapshot,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Return whether a known positive allowance has reached an active hard zero.
+
+    Soft zeros and terminal free zeros whose reset instant has elapsed (monthly
+    resets for Tavily/Firecrawl/Exa, daily 00:00 UTC reset for Tinyfish) do not
+    block routing or leg admission.
+    """
+
+    return (
+        quota.remaining == Decimal("0")
+        and quota.limit is not None
+        and quota.limit > Decimal("0")
+        and not is_soft_quota_zero(provider, quota)
+        and not _free_zero_due(provider, quota, now or datetime.now(UTC))
+    )
 
 
 async def _expire_free_zero(
@@ -1827,8 +1851,8 @@ async def effective_quota(
     """Return the routable quota view with stale zero states expired locally.
 
     No vendor read happens on this path: Parallel's soft zero clears once a
-    later successful event proves balance, and Tavily's terminal free zero
-    expires at its monthly reset instant.
+    later successful event proves balance, and terminal free zeros expire at
+    their monthly or daily 00:00 UTC reset instant.
     """
 
     if repository is None:

@@ -120,6 +120,7 @@ def tool_error(error: Exception) -> Exception:
                 code=error.category,
                 detail=str(error),
                 retryable=error.category in _RETRYABLE_CATEGORIES,
+                provider=error.provider,
                 retry_after_s=error.retry_after_seconds,
             )
         )

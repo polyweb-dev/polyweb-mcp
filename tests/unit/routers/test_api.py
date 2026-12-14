@@ -72,3 +72,39 @@ def test_main_explicit_port_wins_over_configuration(monkeypatch: pytest.MonkeyPa
 
     assert len(calls) == 1
     assert calls[0]["port"] == 9999
+
+
+def test_provider_rate_response_suppresses_retry_after_for_quota_exhausted() -> None:
+    from polyweb.infrastructure.resilience import ProviderOperationError
+    from polyweb.models.contracts import ProviderError
+    from polyweb.routers.api import _provider_rate_response
+
+    quota_exc = ProviderOperationError(
+        ProviderError(
+            provider="tinyfish",
+            code="quota_exhausted",
+            message="daily free allowance exhausted",
+            retryable=False,
+            status_code=429,
+            details={"reason": "free_allowance_exhausted", "retry_after_seconds": 3600},
+        )
+    )
+    quota_resp = _provider_rate_response(quota_exc)
+    assert quota_resp is not None
+    assert quota_resp.status_code == 429
+    assert "retry-after" not in quota_resp.headers
+
+    rate_exc = ProviderOperationError(
+        ProviderError(
+            provider="tinyfish",
+            code="rate_limited",
+            message="rate limit exceeded",
+            retryable=True,
+            status_code=429,
+            details={"retry_after_seconds": 15},
+        )
+    )
+    rate_resp = _provider_rate_response(rate_exc)
+    assert rate_resp is not None
+    assert rate_resp.status_code == 429
+    assert rate_resp.headers.get("retry-after") == "15"

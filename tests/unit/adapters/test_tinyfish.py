@@ -1298,3 +1298,20 @@ async def test_ordinary_429_stays_retryable_and_records_no_quota_exhaustion(
     assert sleeps == [2.0, 2.0]
     assert adapter.quota_after_error(429, operation=UsageOperation.SEARCH, error=error) is None
     assert adapter.quota_after_error(429, operation=UsageOperation.SEARCH) is None
+
+
+def test_next_utc_midnight_at_exact_midnight_returns_following_day() -> None:
+    from datetime import timedelta, timezone
+
+    from polyweb.adapters.tinyfish import _next_utc_midnight
+
+    exact_midnight = datetime(2026, 11, 17, 0, 0, 0, tzinfo=UTC)
+    assert _next_utc_midnight(exact_midnight) == datetime(2026, 11, 18, 0, 0, 0, tzinfo=UTC)
+    assert _next_utc_midnight(datetime(2026, 11, 17, 23, 59, 59, tzinfo=UTC)) == datetime(
+        2026, 11, 18, 0, 0, 0, tzinfo=UTC
+    )
+    # Non-UTC offset: 01:00+02:00 is 23:00 UTC the previous day -> next midnight is 00:00 UTC.
+    plus_two = timezone(timedelta(hours=2))
+    assert _next_utc_midnight(datetime(2026, 11, 18, 1, 0, 0, tzinfo=plus_two)) == datetime(
+        2026, 11, 18, 0, 0, 0, tzinfo=UTC
+    )

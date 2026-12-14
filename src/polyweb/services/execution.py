@@ -88,7 +88,6 @@ from polyweb.models.contracts import (
     UsageEvent,
     UsageOperation,
     UsageStatus,
-    is_soft_quota_zero,
 )
 from polyweb.models.credentials import CredentialOperation
 from polyweb.models.execution_failures import (
@@ -237,6 +236,7 @@ from polyweb.services.monitoring import (
     ProviderTiming,
     _adapter_auth_mode,
     add_queue_wait,
+    is_hard_quota_exhausted,
     is_quota_refresh_due,
     normalize_degenerate_quota,
     tracked_call,
@@ -1450,18 +1450,13 @@ class ExecutionService:
         return ExecutionService._leg_quota_blocked(leg, quotas)
 
     @staticmethod
-    def _leg_quota_blocked(leg: _Leg, quotas: Mapping[UUID, QuotaSnapshot]) -> bool:
+    def _leg_quota_blocked(
+        leg: _Leg, quotas: Mapping[UUID, QuotaSnapshot], *, now: datetime | None = None
+    ) -> bool:
         """Return whether a hard funds/quota zero blocks one leg."""
 
         quota = quotas.get(leg.binding_id)
-        if quota is None:
-            return False
-        return (
-            quota.remaining == Decimal("0")
-            and quota.limit is not None
-            and quota.limit > Decimal("0")
-            and not is_soft_quota_zero(leg.provider, quota)
-        )
+        return quota is not None and is_hard_quota_exhausted(leg.provider, quota, now=now)
 
     @staticmethod
     def _rank(

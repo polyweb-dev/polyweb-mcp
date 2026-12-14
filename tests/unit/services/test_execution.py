@@ -473,3 +473,50 @@ async def test_preparation_backoff_coalesces_concurrent_retries_and_resets_on_in
         lease.release()
     assert len(cache._prepare_failures) <= 2
     await cache.aclose()
+
+
+def test_leg_quota_blocked_unblocks_tinyfish_at_utc_midnight() -> None:
+    """Tinyfish's daily free-allowance zero blocks before 00:00 UTC and clears at 00:00 UTC."""
+    from datetime import UTC, datetime
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from polyweb.models.contracts import QuotaSnapshot, QuotaSource
+    from polyweb.services.execution import ExecutionService
+
+    binding_id = uuid4()
+    leg = cast(Any, SimpleNamespace(binding_id=binding_id, provider="tinyfish"))
+    reset_at = datetime(2026, 11, 18, 0, 0, 0, tzinfo=UTC)
+    quota = QuotaSnapshot(
+        provider="tinyfish",
+        source=QuotaSource.OBSERVED,
+        remaining=Decimal("0"),
+        limit=Decimal("12000"),
+        reset_at=reset_at,
+        observed_at=datetime(2026, 11, 17, 14, 30, tzinfo=UTC),
+        metadata={
+            "exhaustion": True,
+            "exhaustion_status": 429,
+            "reason": "free_allowance_exhausted",
+        },
+    )
+    quotas = {binding_id: quota}
+
+    assert (
+        ExecutionService._leg_quota_blocked(
+            leg, quotas, now=datetime(2026, 11, 17, 23, 59, 59, tzinfo=UTC)
+        )
+        is True
+    )
+    assert ExecutionService._leg_quota_blocked(leg, quotas, now=reset_at) is False
+    assert (
+        ExecutionService._leg_quota_blocked(
+            leg, quotas, now=datetime(2026, 11, 18, 0, 0, 1, tzinfo=UTC)
+        )
+        is False
+    )
+
+    # Non-resetting hard zeros remain blocked past the same timestamp.
+    other_leg = cast(Any, SimpleNamespace(binding_id=binding_id, provider="brave"))
+    other_quota = quota.model_copy(update={"provider": "brave"})
+    assert ExecutionService._leg_quota_blocked(other_leg, {binding_id: other_quota}, now=reset_at)
