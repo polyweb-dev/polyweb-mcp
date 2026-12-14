@@ -1,3 +1,5 @@
+import type { KeyBalance } from "./keyBalances"
+
 /**
  * Manual-entry eligibility per provider.
  *
@@ -12,13 +14,21 @@
  * balance comes from the vendor cents balance API
  * (GET /v1/billing/account_balance -> ESTIMATED QuotaSnapshot -> latestQuota),
  * and "you" holds no catalog budget record, so the backend offers no
- * manual_anchor pool for it either. Brave, Exa, Serper, and Tinyfish keep the
- * manual seed (Serper has no public balance REST API, so prepaid credit packs
+ * manual_anchor pool for it either. Brave, Exa, Serper, and Keenable keep the
+ * manual seed (Tinyfish has no manual pool; Serper has no public balance API,
  * are tracked via Manual Quota).
  */
-export const MANUAL_ENTRY_PROVIDERS = ["brave", "exa", "serper", "tinyfish"]
+export const MANUAL_ENTRY_PROVIDERS = ["brave", "exa", "serper", "keenable"]
+const NO_MANUAL_POOL = new Set(["tinyfish"])
 
 export function isManualQuotaEligible(providerId: string, budgetNotConfigured: boolean): boolean {
   if (!MANUAL_ENTRY_PROVIDERS.includes(providerId)) return false
   return budgetNotConfigured
+}
+
+/** Whether a vault key row in Key balances may open scoped Set balance. */
+export function canSetKeyBalance(providerId: string, key: KeyBalance | null): boolean {
+  if (key === null || key.authMode !== "api_key" || NO_MANUAL_POOL.has(providerId)) return false
+  const b = key.balance
+  return MANUAL_ENTRY_PROVIDERS.includes(providerId) || b?.source === "vendor_402" || (b?.manualAnchor === true && b.source === "manual_anchor")
 }

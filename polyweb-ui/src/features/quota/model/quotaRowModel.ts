@@ -29,6 +29,7 @@ export function manualEligibleProviders(
     const budgetNotConfigured =
       provider.id === "exa" ||
       provider.id === "serper" ||
+      provider.id === "keenable" ||
       manualBudgetMissing(provider, latest, display.remainingPercent)
     if (manualQuotaEligible(provider.id, budgetNotConfigured)) ids.add(provider.id)
   }

@@ -25,13 +25,17 @@ function nativeUnitOf(auth: ProviderAuthLimits, providerId: string): string | nu
 
 function displayUnitOf(unitKind: UnitKind): string {
   if (unitKind === "CREDIT") return "credits"
+  if (unitKind === "REQUEST") return "requests"
   return unitKind === "FREE" ? formatCallCost(0) : unitKind
 }
 
-export function manualUnit(auth: ProviderAuthLimits, providerId: string): ManualUnit {
-  const nativeUnit = nativeUnitOf(auth, providerId)
-  const unitKind = normalizeUnitKind(nativeUnit)
+export function manualUnitFromNative(nativeUnit: string | null | undefined): ManualUnit | null {
+  const unitKind = normalizeUnitKind(nativeUnit ?? null)
   if (unitKind === "USD") return { unitKind, displayUnit: "USD", amountMode: "balance" }
-  if (unitKind === null) return { unitKind: null, displayUnit: null, amountMode: "usage" }
+  if (unitKind === null) return null
   return { unitKind, displayUnit: displayUnitOf(unitKind), amountMode: "usage" }
+}
+
+export function manualUnit(auth: ProviderAuthLimits, providerId: string): ManualUnit {
+  return manualUnitFromNative(nativeUnitOf(auth, providerId)) ?? { unitKind: null, displayUnit: null, amountMode: "usage" }
 }

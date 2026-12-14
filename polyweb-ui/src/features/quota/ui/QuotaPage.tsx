@@ -5,8 +5,7 @@ import { PageHeader } from "@/shared/ui/PageHeader"
 import { isManualQuotaEligible } from "../model/quotaEligibility"
 import { manualEligibleProviders } from "../model/quotaRowModel"
 import { ProviderLimitsCards } from "./ProviderLimitsCards"
-import type { RateTierSlotArgs } from "./ProviderLimitsCard"
-import type { OAuthSlotArgs } from "../model/oauthSlot"
+import type { OAuthSlotArgs, RateTierSlotArgs } from "../model/oauthSlot"
 import { UsageTotals } from "./UsageTotals"
 
 export interface QuotaPageProps {

@@ -318,21 +318,22 @@ When("I cancel the Keenable details", async ({ page }) => {
 Then(
   "the Keenable {string} bar shows {string} percent with {string} color",
   async ({ page }, kind: string, percent: string, color: string) => {
+    const surface = providerQuotaSurface(page, "Keenable")
     let bar
     if (kind === "funds") {
-      bar = page.getByRole("progressbar", {
+      bar = surface.getByRole("progressbar", {
         name: "Keenable balance remaining",
       })
     } else if (kind === "search") {
-      bar = page.getByRole("progressbar", {
+      bar = surface.getByRole("progressbar", {
         name: "Keenable search hourly requests remaining",
       })
     } else if (kind === "fetch") {
-      bar = page.getByRole("progressbar", {
+      bar = surface.getByRole("progressbar", {
         name: "Keenable fetch hourly requests remaining",
       })
     } else if (kind === "rate") {
-      bar = page
+      bar = surface
         .getByRole("progressbar", { name: /Keenable (search|fetch) hourly requests remaining/i })
         .first()
     } else {

@@ -53,11 +53,11 @@ export function UsageTotals({ usdUsageTotals, providers }: UsageTotalsProps) {
   return (
     <section aria-labelledby="usage-totals-heading" className="space-y-4">
       <h3 id="usage-totals-heading" className="fs-section-title">Usage totals</h3>
-      <div className="fs-panel overflow-hidden">
+      <div className="fs-panel overflow-x-auto">
         {rows.length === 0 ? (
           <p className="px-4 py-8 text-center text-[13px] text-[var(--muted)]">No usage recorded yet</p>
         ) : (
-          <table className="fs-table" aria-label="Usage totals">
+          <table className="fs-table fs-table-stack" aria-label="Usage totals">
             <thead>
               <tr>
                 {COLUMNS.map((column, index) => (
@@ -80,13 +80,13 @@ function usageRow({ row, name, p95, free }: { row: UsageRow; name: string; p95: 
   const usd = sumAmounts(row.usd)
   return (
     <tr key={row.provider}>
-      <td className="fs-cell-strong">
-        <ProviderBadge providerId={row.provider} name={name} />
+      <td className="fs-cell-strong whitespace-nowrap">
+        <ProviderBadge providerId={row.provider} name={name} className="whitespace-nowrap" />
       </td>
-      <td className="tnum text-right">{row.searches.toLocaleString("en-US")}</td>
-      <td className="tnum text-right">{row.urls.toLocaleString("en-US")}</td>
-      <td className="tnum text-right">{free ? formatCallCost(0) : formatCostTotal(usd)}</td>
-      <td className="tnum text-right">{p95}</td>
+      <td data-label="Searches" className="tnum text-right">{row.searches.toLocaleString("en-US")}</td>
+      <td data-label="URLs fetched" className="tnum text-right">{row.urls.toLocaleString("en-US")}</td>
+      <td data-label="Cost" className="tnum text-right">{free ? formatCallCost(0) : formatCostTotal(usd)}</td>
+      <td data-label="p95" className="tnum text-right">{p95}</td>
     </tr>
   )
 }

@@ -811,6 +811,7 @@ function renderWithManualStub(latestQuota = manualQuotaRows()) {
           limitEntry("brave"),
           limitEntry("exa"),
           limitEntry("parallel"),
+          limitEntry("serper"),
           limitEntry("tavily"),
           limitEntry("tinyfish"),
         ],
@@ -856,12 +857,13 @@ describe("QuotaAnalytics manual billing entry (UI7)", () => {
     vi.unstubAllGlobals()
   })
 
-  it("offers Set balance on Exa and Tinyfish, never on Brave, Parallel, or Tavily (UI7-07, NUDGE-5)", async () => {
+  it("offers Set balance on Exa and Serper, never on Brave, Parallel, Tavily, or Tinyfish (UI7-07, NUDGE-5)", async () => {
     const user = userEvent.setup()
     renderWithManualStub()
-    await waitForCard("Tinyfish")
-    expect(await menuLabels(user, "Tinyfish")).toContain("Set balance")
+    await waitForCard("Serper")
+    expect(await menuLabels(user, "Serper")).toContain("Set balance")
     expect(await menuLabels(user, "Exa")).toContain("Set balance")
+    expect(await menuLabels(user, "Tinyfish")).not.toContain("Set balance")
     // Parallel stays out: its prepaid USD balance comes from the OAuth Account
     // API (AUTHORITATIVE snapshot), never from a manual seed.
     expect(await menuLabels(user, "Parallel")).not.toContain("Set balance")
@@ -874,15 +876,15 @@ describe("QuotaAnalytics manual billing entry (UI7)", () => {
     expect(screen.queryByText("Provider actions")).toBe(null)
   })
 
-  it("opens the native-anchor dialog for Tinyfish while its budget stays unconfigured (UI7-07)", async () => {
+  it("opens the native-anchor dialog for Serper while its budget stays unconfigured (UI7-07)", async () => {
     const user = userEvent.setup()
     const stub = renderWithManualStub()
-    await waitForCard("Tinyfish")
-    await openCardAction(user, "Tinyfish", "Set balance")
+    await waitForCard("Serper")
+    await openCardAction(user, "Serper", "Set balance")
     const dialog = await screen.findByRole("dialog")
-    expect(dialog).toHaveTextContent("Tinyfish")
+    expect(dialog).toHaveTextContent("Serper")
     expect(dialog).not.toHaveTextContent(/error|failed/i)
-    expect(stub.requestsTo("/api/v1/providers/tinyfish/manual-quota").map((request) => request.method)).toContain("GET")
+    expect(stub.requestsTo("/api/v1/providers/serper/manual-quota").map((request) => request.method)).toContain("GET")
   })
 
   it("loads an empty manual entry without an error", async () => {
@@ -890,9 +892,9 @@ describe("QuotaAnalytics manual billing entry (UI7)", () => {
     try {
       const stub = renderWithManualStub()
       await waitFor(() => {
-        expect(stub.requestsTo("/api/v1/providers/tinyfish/manual-quota")).not.toHaveLength(0)
+        expect(stub.requestsTo("/api/v1/providers/serper/manual-quota")).not.toHaveLength(0)
       })
-      await waitForCard("Tinyfish")
+      await waitForCard("Serper")
       expect(screen.queryByTestId("manual-quota-error")).toBeNull()
       expect(consoleError).not.toHaveBeenCalled()
     } finally {
@@ -935,12 +937,12 @@ describe("QuotaAnalytics manual billing entry (UI7)", () => {
     })
   })
 
-  it("saves a Tinyfish balance as usage in the native payload (UI7-07)", async () => {
+  it("saves a Serper balance as usage in the native payload (UI7-07)", async () => {
     const user = userEvent.setup()
     const stub = renderWithManualStub()
-    await waitForCard("Tinyfish")
+    await waitForCard("Serper")
 
-    await openCardAction(user, "Tinyfish", "Set balance")
+    await openCardAction(user, "Serper", "Set balance")
     fireEvent.change(screen.getByLabelText("Billing start"), {
       target: { value: "2026-09-01" },
     })
@@ -956,10 +958,10 @@ describe("QuotaAnalytics manual billing entry (UI7)", () => {
     await user.click(screen.getByTestId("manual-quota-save"))
 
     await waitFor(() => {
-      const puts = stub.requestsTo("/api/v1/providers/tinyfish/manual-quota")
+      const puts = stub.requestsTo("/api/v1/providers/serper/manual-quota")
       expect(puts.map((request) => request.method)).toContain("PUT")
     })
-    const puts = stub.requestsTo("/api/v1/providers/tinyfish/manual-quota")
+    const puts = stub.requestsTo("/api/v1/providers/serper/manual-quota")
     expect(puts.find((request) => request.method === "PUT")?.body).toEqual({
       billing_start: "2026-09-01",
       billing_end: "2026-09-30",
@@ -971,8 +973,8 @@ describe("QuotaAnalytics manual billing entry (UI7)", () => {
   it("locks the sentence-case menu wording and no legacy labels (CARD-3)", async () => {
     const user = userEvent.setup()
     renderWithManualStub()
-    await waitForCard("Tinyfish")
-    expect(await menuLabels(user, "Tinyfish")).toEqual(["Set balance", "Set budget", "View balance history"])
+    await waitForCard("Serper")
+    expect(await menuLabels(user, "Serper")).toEqual(["Set balance", "Set budget", "View balance history"])
     expect(screen.queryByText("Provider Balance")).toBe(null)
     expect(screen.queryByText("Balance entry")).toBe(null)
     expect(screen.queryByText("Manual entry")).toBe(null)
@@ -1027,7 +1029,7 @@ describe("QuotaAnalytics Developer read-only", () => {
             limitEntry("brave"),
             limitEntry("exa"),
             limitEntry("parallel"),
-            limitEntry("tinyfish"),
+            limitEntry("serper"),
           ],
         })
       }
@@ -1045,11 +1047,11 @@ describe("QuotaAnalytics Developer read-only", () => {
     const user = userEvent.setup()
 
     // Controls stay visible for Developer reads.
-    await waitForCard("Tinyfish")
-    expect(await menuLabels(user, "Tinyfish")).toEqual(["Set balance", "Set budget", "View balance history"])
+    await waitForCard("Serper")
+    expect(await menuLabels(user, "Serper")).toEqual(["Set balance", "Set budget", "View balance history"])
 
     // Manual save attempt rejects with 403, keeps the alert and the open modal.
-    await openCardAction(user, "Tinyfish", "Set balance")
+    await openCardAction(user, "Serper", "Set balance")
     await screen.findByRole("dialog")
     fireEvent.change(screen.getByLabelText("Billing start"), {
       target: { value: "2026-09-01" },
@@ -1068,7 +1070,7 @@ describe("QuotaAnalytics Developer read-only", () => {
     expect(manualAlert).toHaveTextContent("insufficient role")
     expect(screen.getByRole("dialog")).toBeInTheDocument()
     expect(
-      stub.requestsTo("/api/v1/providers/tinyfish/manual-quota").map((request) => request.method)
+      stub.requestsTo("/api/v1/providers/serper/manual-quota").map((request) => request.method)
     ).toContain("PUT")
 
     // Close the manual modal before the grant attempt.
@@ -1078,7 +1080,7 @@ describe("QuotaAnalytics Developer read-only", () => {
     })
 
     // Grant save attempt rejects with 403, keeps the alert and the open modal.
-    await openCardAction(user, "Tinyfish", "Set budget")
+    await openCardAction(user, "Serper", "Set budget")
     await screen.findByRole("dialog")
     await user.clear(screen.getByLabelText("Search budget (USD)"))
     await user.type(screen.getByLabelText("Search budget (USD)"), "5")
@@ -1091,8 +1093,92 @@ describe("QuotaAnalytics Developer read-only", () => {
     ).toContain("PUT")
 
     // Nothing persists: no estimate appears and no dashboard refresh follows a rejection.
-    expect(screen.queryByTestId("manual-quota-estimate-tinyfish")).toBeNull()
+    expect(screen.queryByTestId("manual-quota-estimate-serper")).toBeNull()
     expect(stub.requestsTo(/\/dashboard/).length).toBe(1)
+  })
+})
+
+describe("Per-key scoped Set balance and vendor_402 recovery", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it("prefills per-key balances, targets pool_id and credential_id scopes, and reloads key balances", async () => {
+    const user = userEvent.setup()
+    let keyGets = 0
+    const exaKeys = [
+      {
+        key_id: "k-pool", label: "dev-exa", auth_mode: "api_key", oauth_connected: null,
+        balance: { pool_id: "exa:keyed:usd#pool:pool-a", remaining: "4.50", allowance: "10.00", native_unit: "USD", source: "local_ledger", manual_anchor: false, observed_at: "2026-09-06T12:00:00Z" },
+      },
+      {
+        key_id: "k-cred", label: "prod-exa", auth_mode: "api_key", oauth_connected: null,
+        balance: { pool_id: "exa:keyed:usd#cred:k-cred", remaining: "1.25", allowance: "5.00", native_unit: "USD", source: "local_ledger", manual_anchor: false, observed_at: "2026-09-06T12:00:00Z" },
+      },
+    ]
+    const stub = installFetchStub((req) => {
+      if (req.url === "/api/v1/providers") return ok(allProvidersFixture())
+      if (req.url === "/api/v1/routing/config") return ok(routingConfigFixture())
+      if (req.url.startsWith("/dashboard")) return ok({ ...dashboardFixture({ latest_quota: [] }), provider_limits: [limitEntry("exa")] })
+      if (req.url === "/api/v1/providers/exa/limits/keys") { keyGets += 1; return ok(exaKeys) }
+      if (req.url.includes("/manual-quota") && req.method === "GET") return ok(null)
+      if (req.url.includes("/manual-quota") && req.method === "PUT") return ok({ provider: "exa", ...(req.body as Record<string, unknown>) })
+      return ok([])
+    })
+    render(<PolywebProvider accountId={ADMIN_ACCOUNT_ID} canReadControls canEditControls><QuotaAnalytics /></PolywebProvider>)
+    await user.click(await screen.findByRole("button", { name: "Set balance for dev-exa" }))
+    expect(screen.getByRole("dialog")).toHaveTextContent(/current balance for dev-exa from the provider dashboard\./i)
+    expect(screen.getByLabelText<HTMLInputElement>("Allowance (USD)").value).toBe("10.00")
+    expect(screen.getByLabelText<HTMLInputElement>("Balance remaining (USD)").value).toBe("4.50")
+    fireEvent.change(screen.getByLabelText("Billing start"), { target: { value: "2026-10-01" } })
+    fireEvent.change(screen.getByLabelText("Billing end"), { target: { value: "2026-10-31" } })
+    const beforeGets = keyGets
+    await user.click(screen.getByTestId("manual-quota-save"))
+    await waitFor(() => {
+      expect(stub.requests.some((r) => r.method === "PUT" && r.url === "/api/v1/providers/exa/manual-quota?pool_id=pool-a")).toBe(true)
+      expect(keyGets).toBeGreaterThan(beforeGets)
+    })
+
+    await user.click(await screen.findByRole("button", { name: "Set balance for prod-exa" }))
+    expect(screen.getByRole("dialog")).toHaveTextContent(/current balance for prod-exa from the provider dashboard\./i)
+    expect(screen.getByLabelText<HTMLInputElement>("Allowance (USD)").value).toBe("5.00")
+    expect(screen.getByLabelText<HTMLInputElement>("Balance remaining (USD)").value).toBe("1.25")
+    fireEvent.change(screen.getByLabelText("Billing start"), { target: { value: "2026-10-01" } })
+    fireEvent.change(screen.getByLabelText("Billing end"), { target: { value: "2026-10-31" } })
+    await user.click(screen.getByTestId("manual-quota-save"))
+    await waitFor(() => {
+      expect(stub.requests.some((r) => r.method === "PUT" && r.url === "/api/v1/providers/exa/manual-quota?credential_id=k-cred")).toBe(true)
+    })
+  })
+
+  it("surfaces Out of credits and scoped Set balance for vendor_402 keys on non-manual providers", async () => {
+    const user = userEvent.setup()
+    const stub = installFetchStub((req) => {
+      if (req.url === "/api/v1/providers") return ok(allProvidersFixture())
+      if (req.url === "/api/v1/routing/config") return ok(routingConfigFixture())
+      if (req.url.startsWith("/dashboard")) return ok({ ...dashboardFixture({ latest_quota: [] }), provider_limits: [limitEntry("tavily")] })
+      if (req.url === "/api/v1/providers/tavily/limits/keys") {
+        return ok([{
+          key_id: "tav-1", label: "dev-tavily", auth_mode: "api_key", oauth_connected: null,
+          balance: { pool_id: "tavily:keyed:credit#cred:tav-1", remaining: "0", allowance: "1000", native_unit: "CREDIT", source: "vendor_402", manual_anchor: false, observed_at: "2026-09-06T12:00:00Z" },
+        }])
+      }
+      if (req.url.includes("/manual-quota") && req.method === "GET") return ok(null)
+      if (req.url.includes("/manual-quota") && req.method === "PUT") return ok({ provider: "tavily", ...(req.body as Record<string, unknown>) })
+      return ok([])
+    })
+    render(<PolywebProvider accountId={ADMIN_ACCOUNT_ID} canReadControls canEditControls><QuotaAnalytics /></PolywebProvider>)
+    expect(await screen.findByText("Out of credits")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Set balance for dev-tavily" }))
+    expect(screen.getByRole("dialog")).toHaveTextContent(/current balance for dev-tavily from the provider dashboard\./i)
+    expect(screen.getByLabelText<HTMLInputElement>("Allowance (credits)").value).toBe("1000")
+    expect(screen.getByLabelText<HTMLInputElement>("Credits left").value).toBe("0")
+    fireEvent.change(screen.getByLabelText("Billing start"), { target: { value: "2026-10-01" } })
+    fireEvent.change(screen.getByLabelText("Billing end"), { target: { value: "2026-10-31" } })
+    await user.click(screen.getByTestId("manual-quota-save"))
+    await waitFor(() => {
+      expect(stub.requests.some((r) => r.method === "PUT" && r.url === "/api/v1/providers/tavily/manual-quota?credential_id=tav-1")).toBe(true)
+    })
   })
 })
 

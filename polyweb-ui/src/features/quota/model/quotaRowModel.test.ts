@@ -85,13 +85,12 @@ describe("manualBudgetMissing", () => {
     expect(manualBudgetMissing(quotaProvider("exa"), snapshot("exa"), 75)).toBe(false)
   })
 
-  it("offers Tinyfish Manual Entry only without a vendor snapshot or percentage", () => {
-    const provider = quotaProvider("tinyfish")
-    expect(manualBudgetMissing(provider, undefined, null)).toBe(true)
-    expect(manualBudgetMissing(provider, snapshot("tinyfish"), null)).toBe(true)
-    expect(manualBudgetMissing(provider, snapshot("tinyfish"), 75)).toBe(false)
-    expect(manualBudgetMissing(provider, snapshot("tinyfish", { remaining: "750", limit: "1000" }), null)).toBe(false)
-    expect(manualBudgetMissing(provider, snapshot("tinyfish", { remaining: "750" }), null)).toBe(false)
+  it("offers Keenable Manual Entry without a snapshot and excludes Tinyfish", () => {
+    expect(manualBudgetMissing(quotaProvider("tinyfish"), undefined, null)).toBe(false)
+    const keenable = quotaProvider("keenable")
+    expect(manualBudgetMissing(keenable, undefined, null)).toBe(true)
+    expect(manualBudgetMissing(keenable, snapshot("keenable"), null)).toBe(true)
+    expect(manualBudgetMissing(keenable, snapshot("keenable"), 75)).toBe(false)
   })
 
   it("never treats other providers as budget-missing", () => {

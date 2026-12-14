@@ -109,4 +109,21 @@ describe("PolywebApiService manual quota", () => {
     expect(stub.requests[0].url).toBe("/api/v1/providers/brave/manual-quota")
     expect(stub.requests[0].method).toBe("DELETE")
   })
+
+  it.each([
+    [{ credentialId: "cred-1" }, "?credential_id=cred-1"],
+    [{ poolId: "pool-1" }, "?pool_id=pool-1"],
+    [{ credentialId: "cred-1", poolId: "pool-1" }, "?pool_id=pool-1"],
+  ])("serializes manual-quota scope %j onto GET, PUT, and DELETE", async (scope, query) => {
+    const payload = { billing_start: "2026-09-01", billing_end: "2026-09-30", allowance: "10", current_usage: "2" }
+    const stub = installFetchStub(() => ok({ provider: "exa", ...payload }))
+    await service.getManualQuota("exa", scope)
+    await service.putManualQuota("exa", payload, scope)
+    await service.deleteManualQuota("exa", scope)
+    expect(stub.requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      `GET /api/v1/providers/exa/manual-quota${query}`,
+      `PUT /api/v1/providers/exa/manual-quota${query}`,
+      `DELETE /api/v1/providers/exa/manual-quota${query}`,
+    ])
+  })
 })
