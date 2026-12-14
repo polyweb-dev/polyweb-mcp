@@ -4,13 +4,16 @@ export type ThemePreference = "system" | "dark" | "light"
 const STORAGE_KEY = "polyweb:theme"
 const LIGHT_QUERY = "(prefers-color-scheme: light)"
 
-/** The saved preference, or System when none is saved or storage is blocked. */
+/**
+ * The saved preference, or Dark (the dashboard's long-standing look) when none
+ * is saved or storage is blocked. System and Light are opt-in.
+ */
 export function readThemePreference(): ThemePreference {
   try {
     const saved = window.localStorage.getItem(STORAGE_KEY)
-    return saved === "dark" || saved === "light" ? saved : "system"
+    return saved === "system" || saved === "light" ? saved : "dark"
   } catch {
-    return "system"
+    return "dark"
   }
 }
 
@@ -28,7 +31,7 @@ export function applyTheme(preference: ThemePreference): void {
 /** Save and paint a new preference. */
 export function setThemePreference(preference: ThemePreference): void {
   try {
-    if (preference === "system") window.localStorage.removeItem(STORAGE_KEY)
+    if (preference === "dark") window.localStorage.removeItem(STORAGE_KEY)
     else window.localStorage.setItem(STORAGE_KEY, preference)
   } catch {
     // Blocked storage keeps the choice for this page view only.
