@@ -370,11 +370,14 @@ def _register_manual_quota_routes(app: FastAPI) -> None:
         await _notify_manual_anchor(
             request, name, manual_quota_record(name, update, now, scope), scope
         )
-        response = await persist_manual_quota(
-            repository, name, update, now, scope, only_owner=only_owner
-        )
-        if credential_id is None and pool_id is None:
-            await _apply_exa_manual_credits(request, name, update.allowance)
+        try:
+            response = await persist_manual_quota(
+                repository, name, update, now, scope, only_owner=only_owner
+            )
+            if credential_id is None and pool_id is None:
+                await _apply_exa_manual_credits(request, name, update.allowance)
+        except Exception:
+            raise _manual_quota_unavailable(name) from None
         return response
 
     @app.delete("/api/v1/providers/{provider_id}/manual-quota", status_code=204)
@@ -395,9 +398,12 @@ def _register_manual_quota_routes(app: FastAPI) -> None:
         repository = request.app.state.repository
         scope, only_owner = await _record_scope(repository, name, credential_id, pool_id)
         await _notify_manual_anchor(request, name, None, scope)
-        await clear_manual_quota(repository, name, scope, only_owner=only_owner)
-        if credential_id is None and pool_id is None:
-            await _apply_exa_manual_credits(request, name, None)
+        try:
+            await clear_manual_quota(repository, name, scope, only_owner=only_owner)
+            if credential_id is None and pool_id is None:
+                await _apply_exa_manual_credits(request, name, None)
+        except Exception:
+            raise _manual_quota_unavailable(name) from None
 
 
 async def _record_scope(
@@ -476,11 +482,19 @@ async def _notify_manual_anchor(
             ),
         ) from None
     except Exception:
-        logger.error("manual quota record for %s was not applied", provider.value, exc_info=True)
-        raise HTTPException(
-            status_code=503,
-            detail="the limit store could not apply the record and nothing was saved; retry",
-        ) from None
+        raise _manual_quota_unavailable(provider) from None
+
+
+_MANUAL_QUOTA_UNAVAILABLE_DETAIL = (
+    "the limit store could not apply the record and nothing was saved; retry"
+)
+
+
+def _manual_quota_unavailable(provider: ProviderName) -> HTTPException:
+    """Log a failed manual-quota write and return the retryable 503 error."""
+
+    logger.error("manual quota record for %s was not applied", provider.value, exc_info=True)
+    return HTTPException(status_code=503, detail=_MANUAL_QUOTA_UNAVAILABLE_DETAIL)
 
 
 async def _apply_exa_manual_credits(
