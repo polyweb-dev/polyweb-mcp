@@ -199,6 +199,7 @@ from polyweb.services.execution_legs import (
     _apply_keenable_rail,
     _build_fanout_response,
     _Candidate,
+    _clear_keenable_rail,
     _config_fingerprint,
     _escapes_fanout,
     _execute_action,
@@ -212,6 +213,7 @@ from polyweb.services.execution_legs import (
     _fast_usable_bindings,
     _filter_pinned_binding,
     _filter_required_providers,
+    _finalize_adapter_lease,
     _Leg,
     _LegChain,
     _local_402_denial,
@@ -360,7 +362,12 @@ class ExecutionService:
             ),
         )
         self._authorization = ScopedAuthorizationService(repository, account_id=account_id)
-        self._adapter_cache = CredentialAdapterCache(max_entries=max_cache_adapters)
+        self._adapter_cache = CredentialAdapterCache(
+            max_entries=max_cache_adapters,
+            on_evict=lambda provider, credential_id: _clear_keenable_rail(
+                self._limits, provider, credential_id
+            ),
+        )
         self._client = client
         self._admission_locks: dict[UUID, asyncio.Lock] = {}
         self._quota_tasks: set[asyncio.Task[Any]] = set()
@@ -1301,19 +1308,9 @@ class ExecutionService:
                 raise
 
         lease = await self._adapter_cache.lease(key, build, prepare)
-        if lease.prepared:
-            self._adapter_cache.retire_other_configs(
-                credential.provider_type, credential.credential_id, credential.generation, key
-            )
-            self._adapter_cache.retire_other_generations(
-                credential.credential_id, credential.generation, key
-            )
-            self._adapter_cache.retire_other_tokens(
-                credential.credential_id,
-                token_generation,
-                key,
-            )
-        return lease
+        return _finalize_adapter_lease(
+            self._adapter_cache, self._limits, credential, token_generation, key, lease
+        )
 
     def _own_client(self) -> Any:
         """Build and remember the process-owned HTTP client for adapters.

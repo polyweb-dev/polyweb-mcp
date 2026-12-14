@@ -568,3 +568,66 @@ async def test_vault_key_update_validation_rollback_and_policy_preservation(
                 ).scalars()
             )
             assert actions == ["vault.key_created", "vault.key_updated", "vault.key_updated"]
+
+
+@pytest.mark.asyncio
+async def test_delete_keenable_vault_key_retires_adapter_and_clears_rail(
+    repository, vault_env, auth_secret
+):
+    """Deleting a keyed Keenable vault key retires its adapter and reverts rail to keyless."""
+
+    from pydantic import SecretStr
+
+    from polyweb.models.credentials import CredentialOperation
+    from polyweb.models.provider_limits import AuthMode
+    from polyweb.services.credentials import ResolvedCredential
+
+    with TestClient(create_app([], repository=repository)) as client:
+        owner = await register_system_admin_login(client, repository, temp_email("keenable-del"))
+        headers = raw_auth_headers(owner["access_token"])
+        defaults = _default_keys(client, headers)
+        keyless_id = UUID(
+            next(kid for kid, item in defaults.items() if item["provider_type"] == "keenable")
+        )
+        created = client.post(
+            BASE,
+            headers=headers,
+            json={"provider_type": "keenable", "label": "paid", "secret": "knb-secret"},
+        )
+        assert created.status_code == 201, created.text
+        keyed_id = UUID(created.json()["id"])
+
+        execution = client.app.state.execution
+        limits = client.app.state.limits
+        ops = frozenset({CredentialOperation.SEARCH, CredentialOperation.FETCH})
+        keyed_cred = ResolvedCredential(
+            credential_id=keyed_id,
+            provider_type="keenable",
+            generation=1,
+            permitted_operations=ops,
+            auth_mode="api_key",
+            secret=SecretStr("knb-secret"),
+        )
+        keyless_cred = ResolvedCredential(
+            credential_id=keyless_id,
+            provider_type="keenable",
+            generation=1,
+            permitted_operations=ops,
+            auth_mode="keyless",
+            secret=SecretStr(""),
+        )
+
+        async def _lease_both() -> None:
+            (await execution._lease_adapter(keyed_cred)).release()
+            (await execution._lease_adapter(keyless_cred)).release()
+
+        assert client.portal is not None
+        client.portal.call(_lease_both)
+        assert (await limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYED
+        assert any(key[1] == keyed_id for key in execution._adapter_cache._entries)
+
+        deleted = client.delete(f"{BASE}/{keyed_id}", headers=headers)
+        assert deleted.status_code == 200, deleted.text
+        assert not any(key[1] == keyed_id for key in execution._adapter_cache._entries)
+        assert limits.keenable_auth_mode(keyed_id) is None
+        assert (await limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYLESS

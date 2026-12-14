@@ -22,6 +22,7 @@ from polyweb.models.provider_limits import (
 )
 from polyweb.persistence.fast_capacity import NativeCapacitySpec
 from polyweb.services.provider_limits import (
+    _KEENABLE_AUTH_MODE_CACHE_LIMIT,
     ProviderLimitsService,
     _detail,
     _with_scoped_observations,
@@ -408,3 +409,26 @@ async def test_keenable_per_credential_rails_stay_independent_and_preserve_legac
     svc.clear_keenable_auth_mode(keyed_id)
     assert svc.keenable_auth_mode(keyed_id) is None
     assert (await svc.provider_view("keenable")).active_auth_mode is AuthMode.KEYLESS
+
+
+def test_keenable_credential_auth_modes_lru_bounded() -> None:
+    """POLYWEBMCP-32: per-credential Keenable rail map is LRU-bounded without unbounded growth."""
+
+    records = [r for r in provider_limit_defaults() if r.provider == "keenable"]
+    svc = ProviderLimitsService(None, records=records, tier_defaults={})
+    hot_id, cold_id = uuid4(), uuid4()
+    svc.apply_keenable_auth_mode(AuthMode.KEYED, credential_id=hot_id)
+    svc.apply_keenable_auth_mode(AuthMode.KEYED, credential_id=cold_id)
+    for _ in range(_KEENABLE_AUTH_MODE_CACHE_LIMIT - 2):
+        svc.apply_keenable_auth_mode(AuthMode.KEYLESS, credential_id=uuid4())
+
+    # Reading hot_id refreshes its LRU position so cold_id is evicted first.
+    assert svc.keenable_auth_mode(hot_id) is AuthMode.KEYED
+    svc.apply_keenable_auth_mode(AuthMode.KEYLESS, credential_id=uuid4())
+    assert len(svc._keenable_credential_auth_modes) == _KEENABLE_AUTH_MODE_CACHE_LIMIT
+    assert svc.keenable_auth_mode(cold_id) is None
+    assert svc.keenable_auth_mode(hot_id) is AuthMode.KEYED
+
+    for _ in range(_KEENABLE_AUTH_MODE_CACHE_LIMIT):
+        svc.apply_keenable_auth_mode(AuthMode.KEYLESS, credential_id=uuid4())
+    assert len(svc._keenable_credential_auth_modes) == _KEENABLE_AUTH_MODE_CACHE_LIMIT

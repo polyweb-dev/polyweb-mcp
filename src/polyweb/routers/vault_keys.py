@@ -93,7 +93,16 @@ async def rotate_key(
 
 @router.delete("/{key_id}", response_model=VaultKeyDeleteResult)
 async def delete_key(request: Request, actor: Principal, key_id: UUID) -> VaultKeyDeleteResult:
-    return await _service(request).delete(actor, key_id)
+    result = await _service(request).delete(actor, key_id)
+    execution = getattr(request.app.state, "execution", None)
+    retire = getattr(execution, "retire_credential_adapters", None)
+    if callable(retire):
+        retire({key_id})
+    limits = getattr(request.app.state, "limits", None)
+    clear = getattr(limits, "clear_keenable_auth_mode", None)
+    if callable(clear):
+        clear(key_id)
+    return result
 
 
 @router.post("/{key_id}/oauth/device", response_model=CredentialOAuthDeviceRead)

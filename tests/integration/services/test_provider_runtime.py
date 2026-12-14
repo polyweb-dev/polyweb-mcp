@@ -1764,3 +1764,98 @@ async def test_keyed_and_keyless_keenable_credentials_keep_separate_rails_under_
         ("/v1/search/public", False),
         ("/v1/search/public", False),
     ]
+
+
+async def test_keenable_rail_lifecycle_rotation_eviction_set_limits_and_db_prune(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POLYWEBMCP-32: rotation keeps rail; set_limits re-registers; retire/evict/DB-delete clear."""
+
+    from dataclasses import replace
+
+    from sqlalchemy import update
+
+    from polyweb.adapters.keenable import KeenableAdapter
+    from polyweb.persistence.credentials import ProviderCredentialRow
+    from polyweb.services.provider_limits import ProviderLimitsService
+
+    world = await build_execution_world(
+        tmp_path, monkeypatch, provider="keenable", labels=("keyed", "public", "other")
+    )
+    http = httpx.AsyncClient()
+    _install_factory(
+        monkeypatch, "keenable", lambda client, api_key=None: KeenableAdapter(http, api_key=api_key)
+    )
+    service = ExecutionService(
+        repository=world.repository,
+        secret_store=world.store,
+        client=http,
+        limits=world.limits,
+        max_cache_adapters=2,
+        enable_cache=False,
+    )
+    k_id = world.credentials["keyed"].credential_id
+    kl_id = world.credentials["public"].credential_id
+    try:
+        assert world.limits is not None
+        config = await effective_config_for_name(world.repository, "keenable", strict=True)
+        k_cred = _resolved(world, "keyed", auth_mode="api_key")
+        kl_cred = _resolved(world, "public", auth_mode="keyless")
+        other_cred = _resolved(world, "other", auth_mode="keyless")
+
+        # Lease keyed + keyless -> KEYED active rail.
+        (await service._lease_adapter(k_cred, config)).release()
+        (await service._lease_adapter(kl_cred, config)).release()
+        assert (await world.limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYED
+
+        # Generation rotation preserves keyed rail instead of wiping it when gen 1 drops.
+        k_gen2 = replace(k_cred, generation=k_cred.generation + 1)
+        (await service._lease_adapter(k_gen2, config)).release()
+        assert world.limits.keenable_auth_mode(k_id) is AuthMode.KEYED
+        assert (await world.limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYED
+
+        # Swapping limits via set_limits re-registers rail on cached adapter hits (prepared=False).
+        new_limits = ProviderLimitsService(world.repository.limits)
+        await new_limits.initialize()
+        service.set_limits(new_limits)
+        assert new_limits.keenable_auth_mode(k_id) is None
+        cached_k = await service._lease_adapter(k_gen2, config)
+        cached_kl = await service._lease_adapter(kl_cred, config)
+        assert (cached_k.prepared, cached_kl.prepared) == (False, False)
+        cached_k.release()
+        cached_kl.release()
+        assert (new_limits.keenable_auth_mode(k_id), new_limits.keenable_auth_mode(kl_id)) == (
+            AuthMode.KEYED,
+            AuthMode.KEYLESS,
+        )
+        assert (await new_limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYED
+
+        # Retiring the keyed credential clears its rail -> view transitions back to KEYLESS.
+        service.retire_credential_adapters({k_id})
+        assert new_limits.keenable_auth_mode(k_id) is None
+        assert (await new_limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYLESS
+
+        # Re-lease keyed, touch keyless so keyed is LRU, then lease a 3rd cred to evict keyed.
+        (await service._lease_adapter(k_gen2, config)).release()
+        (await service._lease_adapter(kl_cred, config)).release()
+        assert (await new_limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYED
+        (await service._lease_adapter(other_cred, config)).release()
+        assert new_limits.keenable_auth_mode(k_id) is None
+        assert (await new_limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYLESS
+
+        # Cross-process deletion: stale rail on limits is pruned by provider_view("keenable").
+        new_limits.apply_keenable_auth_mode(AuthMode.KEYED, credential_id=k_id)
+        assert (await new_limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYED
+        async with world.repository.session() as session:
+            await session.execute(
+                update(ProviderCredentialRow)
+                .where(ProviderCredentialRow.id == str(k_id))
+                .values(status="deleted")
+            )
+            await session.commit()
+        assert (await new_limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYLESS
+        assert new_limits.keenable_auth_mode(k_id) is None
+    finally:
+        await service.aclose()
+        await world.aclose()
+        await http.aclose()

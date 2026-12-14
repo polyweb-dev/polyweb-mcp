@@ -14,6 +14,7 @@ configuration error instead of an invented charge.
 import calendar
 import contextlib
 import logging
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -123,6 +124,7 @@ _TAVILY_TERMINAL_SOURCE: Final[str] = "vendor_402"
 _TAVILY_MONTHLY_RESET_SOURCE: Final[str] = "free_monthly_reset"
 _TAVILY_PAYGO_TIER_ID: Final[str] = "tavily:keyed:paygo"
 _TAVILY_PLAN_TIER_ID: Final[str] = "tavily:keyed:plan"
+_KEENABLE_AUTH_MODE_CACHE_LIMIT: Final[int] = 256
 
 
 def _utc_now() -> datetime:
@@ -155,7 +157,7 @@ class ProviderLimitsService:
         # PAYGO overage confirmation. Catalog defaults keep the pre-seed state.
         self._tavily_auth_mode: AuthMode | None = None
         self._keenable_auth_mode: AuthMode | None = None
-        self._keenable_credential_auth_modes: dict[UUID, AuthMode] = {}
+        self._keenable_credential_auth_modes: OrderedDict[UUID, AuthMode] = OrderedDict()
         self._tavily_key_environment: Literal["dev", "prod"] = "dev"
         self._tavily_paygo_enabled: bool = False
 
@@ -280,7 +282,11 @@ class ProviderLimitsService:
         """
 
         if credential_id is not None:
-            self._keenable_credential_auth_modes[credential_id] = auth_mode
+            modes = self._keenable_credential_auth_modes
+            modes[credential_id] = auth_mode
+            modes.move_to_end(credential_id)
+            while len(modes) > _KEENABLE_AUTH_MODE_CACHE_LIMIT:
+                modes.popitem(last=False)
             return
         self._keenable_auth_mode = auth_mode
 
@@ -288,7 +294,10 @@ class ProviderLimitsService:
         """Return the recorded Keenable auth rail for one credential, or the active rail."""
 
         if credential_id is not None:
-            return self._keenable_credential_auth_modes.get(credential_id)
+            mode = self._keenable_credential_auth_modes.get(credential_id)
+            if mode is not None:
+                self._keenable_credential_auth_modes.move_to_end(credential_id)
+            return mode
         if self._keenable_credential_auth_modes:
             return (
                 AuthMode.KEYED
@@ -463,7 +472,7 @@ class ProviderLimitsService:
 
         if context.provider != "keenable" or context.credential_id is None:
             return context
-        rail = self._keenable_credential_auth_modes.get(context.credential_id)
+        rail = self.keenable_auth_mode(context.credential_id)
         if rail is None or rail is context.auth_mode:
             return context
         return context.model_copy(update={"auth_mode": rail})
@@ -1374,10 +1383,21 @@ class ProviderLimitsService:
         }
         await self._refresh_daily_pool(provider, pools, now)
         await self._refresh_monthly_pool(provider, pools, now)
-        # Project newer credential-scoped observations for display only.
-        identities = {}
-        if self._repository is not None and any("#" in pool_id for pool_id in pools):
+        # Project newer credential-scoped observations for display only, and
+        # prune Keenable rails whose credential rows are no longer active.
+        identities: dict[str, tuple[str, set[int]]] = {}
+        tracked_keenable = (
+            tuple(self._keenable_credential_auth_modes)
+            if provider == "keenable" and self._repository is not None
+            else ()
+        )
+        if self._repository is not None and (
+            tracked_keenable or any("#" in pool_id for pool_id in pools)
+        ):
             identities = await self._repository.observation_identities(provider)
+        for cached_id in tracked_keenable:
+            if f"cred:{cached_id}" not in identities:
+                self._keenable_credential_auth_modes.pop(cached_id, None)
         card_pools = _with_scoped_observations(pools, identities)
         return ProviderLimitsResponse(
             provider=provider,

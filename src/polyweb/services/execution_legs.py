@@ -235,6 +235,36 @@ def _apply_keenable_rail(
     )
 
 
+def _clear_keenable_rail(limits: Any, provider: str, credential_id: UUID) -> None:
+    """Forget one Keenable credential's recorded rail on the limits service."""
+
+    if limits is None or provider != ProviderName.KEENABLE.value:
+        return
+    clear = getattr(limits, "clear_keenable_auth_mode", None)
+    if callable(clear):
+        clear(credential_id)
+
+
+def _finalize_adapter_lease(
+    cache: CredentialAdapterCache,
+    limits: Any,
+    credential: ResolvedCredential,
+    token_generation: int,
+    key: _AdapterKey,
+    lease: _AdapterLease,
+) -> _AdapterLease:
+    """Retire superseded entries after preparation and record active provider rails."""
+
+    if lease.prepared:
+        cache.retire_other_configs(
+            credential.provider_type, credential.credential_id, credential.generation, key
+        )
+        cache.retire_other_generations(credential.credential_id, credential.generation, key)
+        cache.retire_other_tokens(credential.credential_id, token_generation, key)
+    _apply_keenable_rail(limits, credential, lease.adapter)
+    return lease
+
+
 def _observation_pool_base(limits: Any, provider: str, auth_mode: str) -> str | None:
     """Return the catalog native pool ID matching one credential's auth mode."""
 
@@ -537,6 +567,7 @@ class CredentialAdapterCache:
         prepare_backoff_max: float = _DEFAULT_PREPARE_BACKOFF_MAX_SECONDS,
         prepare_backoff_after: int = _DEFAULT_PREPARE_BACKOFF_AFTER,
         clock: Callable[[], float] = time.monotonic,
+        on_evict: Callable[[str, UUID], None] | None = None,
     ) -> None:
         self._lock = asyncio.Lock()
         self._max_entries = max(1, max_entries)
@@ -544,6 +575,7 @@ class CredentialAdapterCache:
         self._prepare_backoff_max = max(0.0, float(prepare_backoff_max))
         self._prepare_backoff_after = max(1, prepare_backoff_after)
         self._clock = clock
+        self._on_evict = on_evict
         self._entries: dict[_AdapterKey, _CacheEntry] = {}
         self._order: list[_AdapterKey] = []
         self._closing: set[asyncio.Task[None]] = set()
@@ -769,6 +801,19 @@ class CredentialAdapterCache:
         with suppress(ValueError):
             self._draining.remove(entry)
         self._retire(entry)
+        self._notify_evict(key[0], key[1])
+
+    def _notify_evict(self, provider: str, credential_id: UUID) -> None:
+        """Notify ``on_evict`` once no live entry for ``(provider, credential_id)`` remains."""
+
+        if self._on_evict is None:
+            return
+        if any(
+            entry_key[0] == provider and entry_key[1] == credential_id and not entry.retired
+            for entry_key, entry in self._entries.items()
+        ):
+            return
+        self._on_evict(provider, credential_id)
 
     def _trim_locked(self) -> None:
         while len(self._order) > self._max_entries:
@@ -813,9 +858,12 @@ class CredentialAdapterCache:
         """Close every cached adapter; safe to call repeatedly."""
 
         async with self._lock:
+            evicted = {(key[0], key[1]) for key in self._entries}
             entries = [*self._entries.values(), *self._draining]
             self._entries, self._order, self._draining = {}, [], []
             self._prepare_failures.clear()
+        for provider, credential_id in evicted:
+            self._notify_evict(provider, credential_id)
         preparing = [entry.ready for entry in entries if entry.ready is not None]
         for task in preparing:
             task.cancel()
