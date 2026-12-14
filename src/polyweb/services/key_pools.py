@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from importlib import import_module
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -147,13 +147,22 @@ def _reject_null_required_fields(body: KeyPoolUpdate) -> None:
         raise ResourceInvalid("INVALID_POOL", "label and rate cannot be null")
 
 
+def _stored_op_limits(raw: dict[str, Any] | None) -> dict[str, OperationLimit] | None:
+    if raw is None:
+        return None
+    return {
+        k: OperationRate.model_validate(v) if isinstance(v, dict) else v for k, v in raw.items()
+    }
+
+
 def merge_key_pool_update(before: StoredKeyPool, body: KeyPoolUpdate) -> KeyPoolCreate:
     """Merge a partial pool update onto a stored pool, rejecting null required fields."""
 
     _reject_null_required_fields(body)
     fields = body.model_fields_set
-    return KeyPoolCreate(
+    return KeyPoolCreate.model_construct(
         label=body.label if body.label is not None else before.label,
+        project_id=None,
         rate=(
             body.rate
             if body.rate is not None
@@ -166,7 +175,9 @@ def merge_key_pool_update(before: StoredKeyPool, body: KeyPoolUpdate) -> KeyPool
         ),
         operations=body.operations if "operations" in fields else before.operations,
         operation_limits=(
-            body.operation_limits if "operation_limits" in fields else before.operation_limits
+            body.operation_limits
+            if "operation_limits" in fields
+            else _stored_op_limits(before.operation_limits)
         ),
     )
 

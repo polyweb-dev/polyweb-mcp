@@ -352,3 +352,53 @@ def test_project_pool_view_converts_budget_used_micros_and_fields() -> None:
     assert unbudgeted_view.operation_limits is None
     assert unbudgeted_view.overcommit is True
     assert unbudgeted_view.model_dump(mode="json")["budget_used"] == 0.0
+
+
+def test_legacy_over_30d_key_pool_reads_and_label_only_update_succeed() -> None:
+    from polyweb.models.provider_limits import MAX_RATE_WINDOW_SECONDS
+
+    legacy_win = MAX_RATE_WINDOW_SECONDS + 86_400
+    legacy_op_win = MAX_RATE_WINDOW_SECONDS + 172_800
+    legacy = _stored_pool(
+        project_id=uuid4(),
+        rate_limit=50,
+        rate_window_seconds=legacy_win,
+        operation_limits={"search": {"rate_limit": 20, "rate_window_seconds": legacy_op_win}},
+    )
+
+    view = project_pool_view(
+        legacy,
+        key_label="Legacy Key",
+        overcommit=False,
+        owner=PoolOwner(user_id=uuid4()),
+        budget_used_micros=0,
+    )
+    assert view.rate == PoolRate(limit=50, window_seconds=legacy_win)
+    assert view.operation_limits == {
+        "search": OperationRate(rate_limit=20, rate_window_seconds=legacy_op_win)
+    }
+
+    read = KeyPoolRead(
+        id=legacy.id,
+        credential_id=legacy.credential_id,
+        project_id=legacy.project_id,
+        provider_type=legacy.provider_type,
+        label=legacy.label,
+        rate=pool_rate(legacy.rate_limit, legacy.rate_window_seconds),
+        budget=None,
+        budget_used_usd=Decimal("0"),
+        operations=legacy.operations,
+        operation_limits=legacy.operation_limits,
+    )
+    assert read.rate.window_seconds == legacy_win
+    assert read.operation_limits == view.operation_limits
+
+    merged = merge_key_pool_update(legacy, KeyPoolUpdate(label="Renamed Legacy"))
+    assert merged.label == "Renamed Legacy"
+    assert merged.rate == PoolRate(limit=50, window_seconds=legacy_win)
+    assert merged.operation_limits == view.operation_limits
+    values = pool_values("exa", merged, supported=_BOTH)
+    assert values.rate_window_seconds == legacy_win
+    assert values.operation_limits == {
+        "search": {"rate_limit": 20, "rate_window_seconds": legacy_op_win}
+    }

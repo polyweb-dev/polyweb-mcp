@@ -60,6 +60,7 @@ from polyweb.models.provider_limits import (
 )
 from polyweb.persistence.credentials import ProviderCredentialRow
 from polyweb.persistence.limit_ledger import (
+    _MIN_UTC,
     _WINDOW_SECONDS,
     _admission_values,
     _apply_pool_debit,
@@ -86,8 +87,11 @@ from polyweb.persistence.limit_ledger import (
     _update_values,
     _write_pool,
     is_expired_keenable_402,
+    safe_window_cutoff,
+    safe_window_expires_at,
 )
 from polyweb.persistence.limit_ledger import _decode_detail as _decode_detail
+from polyweb.persistence.limit_purge import purge_expired_rate_attempts
 from polyweb.persistence.limit_rows import (
     CRDGrantRow,
     LimitAdmissionRow,
@@ -102,6 +106,7 @@ from polyweb.persistence.limit_strict import (
     AttemptReservation,
     StrictAttemptSpec,
     StrictReservation,
+    _durable_dispatch_templates,
     _native_payload,
     _open_reserved_count,
     _rails_replay_matches,
@@ -126,7 +131,6 @@ from polyweb.persistence.storage import _timestamp
 _SLOW_WINDOWS: tuple[str, ...] = ("1h", "1d")
 _SUCCESS_REASON = "local_success"
 _FAILURE_REASON = "local_failure"
-_ATTEMPT_RETENTION_SECONDS = 172_800
 _QUANTUM = Numeric(24, 9)
 
 
@@ -1256,7 +1260,7 @@ class LimitRepository:
                 )
                 _mark_child_dispatch_charged(row, number=next_number, child_id=child_id)
                 await _insert_dispatch_children(
-                    session, attempt_id=attempt_id, child_id=child_id, created=created
+                    session, row=row, attempt_id=attempt_id, child_id=child_id, created=created
                 )
                 await session.commit()
             except (OperationalError, IntegrityError) as error:
@@ -1786,15 +1790,17 @@ class LimitRepository:
             await session.commit()
 
     async def purge_expired_attempts(self, now: datetime) -> int:
-        """Delete rate attempts older than the longest window plus a margin."""
+        """Delete expired rate attempts while preserving active windows and reserved replays."""
 
-        cutoff = _timestamp(now - timedelta(seconds=_ATTEMPT_RETENTION_SECONDS))
         async with self._session_factory() as session:
-            result = await session.execute(
-                delete(RateAttemptRow).where(RateAttemptRow.attempted_at < cutoff)
-            )
-            await session.commit()
-        return _rowcount(result)
+            try:
+                await _begin_capacity_transaction(session)
+                deleted = await purge_expired_rate_attempts(session, now)
+                await session.commit()
+            except BaseException:
+                await session.rollback()
+                raise
+        return deleted
 
     async def list_rate_progress(self, provider: str, now: datetime) -> list[RateProgressView]:
         """Return stored hour and day rate capacity for one provider.
@@ -1992,14 +1998,21 @@ async def _release_strict_parent(
 
 
 async def _insert_dispatch_children(
-    session: AsyncSession, *, attempt_id: str, child_id: str, created: datetime
+    session: AsyncSession,
+    *,
+    row: LimitAdmissionRow,
+    attempt_id: str,
+    child_id: str,
+    created: datetime,
 ) -> None:
-    """Debit one more send: copy each of the attempt's parent rate rows as ``child_id``."""
+    """Debit one more send: copy parent rows or fall back to the durable admission template."""
 
-    originals = await session.scalars(
-        select(RateAttemptRow).where(RateAttemptRow.attempt_id == attempt_id)
-    )
-    for original in originals.all():
+    originals = (
+        await session.scalars(select(RateAttemptRow).where(RateAttemptRow.attempt_id == attempt_id))
+    ).all()
+    seen_buckets: set[str] = set()
+    for original in originals:
+        seen_buckets.add(original.bucket_id)
         await _insert_attempt_units(
             session,
             attempt_id=child_id,
@@ -2013,6 +2026,23 @@ async def _insert_dispatch_children(
             attempted_at=created,
             attribution=_dispatch_attribution(original),
         )
+    fallback_attr = _dispatch_attribution(row)
+    op, auth = LimitOperation(row.operation), AuthMode(row.auth_mode)
+    for bid, wtxt, wsec, units in _durable_dispatch_templates(row):
+        if bid not in seen_buckets:
+            await _insert_attempt_units(
+                session,
+                attempt_id=child_id,
+                bucket_id=bid,
+                provider=row.provider,
+                auth_mode=auth,
+                operation=op,
+                window_text=wtxt,
+                window_seconds=wsec,
+                units=units,
+                attempted_at=created,
+                attribution=fallback_attr,
+            )
 
 
 def _child_dispatch_window_seconds(original: RateAttemptRow) -> int:
@@ -2025,7 +2055,7 @@ def _child_dispatch_window_seconds(original: RateAttemptRow) -> int:
     return max(1, int((ended - started).total_seconds()))
 
 
-def _dispatch_attribution(original: RateAttemptRow) -> dict[str, Any]:
+def _dispatch_attribution(original: RateAttemptRow | LimitAdmissionRow) -> dict[str, Any]:
     """Return the attribution columns a child dispatch row copies from its parent."""
 
     return {
@@ -2742,7 +2772,7 @@ async def _rate_used_in_window(
     passes their timestamp plus the window.
     """
 
-    start = since or (now - timedelta(seconds=window_seconds))
+    start = since if since is not None else (safe_window_cutoff(now, window_seconds) or _MIN_UTC)
     statement = select(func.coalesce(func.sum(cast(RateAttemptRow.units_text, _QUANTUM)), 0)).where(
         RateAttemptRow.bucket_id == bucket_id,
         RateAttemptRow.attempted_at >= _timestamp(start),
@@ -2768,7 +2798,7 @@ async def _window_retry_after_seconds(
     strict capacity check.
     """
 
-    start = now - timedelta(seconds=window_seconds)
+    start = safe_window_cutoff(now, window_seconds) or _MIN_UTC
     statement = (
         select(RateAttemptRow.attempted_at, cast(RateAttemptRow.units_text, _QUANTUM))
         .where(
@@ -2790,7 +2820,7 @@ async def _window_retry_after_seconds(
             break
     if sufficient is None or freed < over:
         return window_seconds
-    ready_at = sufficient[0] + timedelta(seconds=window_seconds)
+    ready_at = safe_window_expires_at(sufficient[0], window_seconds)
     return max(1, math.ceil((ready_at - now).total_seconds()))
 
 

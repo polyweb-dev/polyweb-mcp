@@ -54,6 +54,26 @@ _WINDOW_SECONDS: dict[RateWindowName, int] = {
     RateWindowName.HOUR: 3600,
     RateWindowName.DAY: 86400,
 }
+_MIN_UTC = datetime.min.replace(tzinfo=UTC)
+_MAX_UTC = datetime.max.replace(tzinfo=UTC)
+
+
+def safe_window_cutoff(now: datetime, window_seconds: int) -> datetime | None:
+    """Return ``now - timedelta(seconds=window_seconds)``, or ``None`` on underflow."""
+    utc_now = now.astimezone(UTC)
+    try:
+        return utc_now if window_seconds <= 0 else utc_now - timedelta(seconds=window_seconds)
+    except OverflowError:
+        return None
+
+
+def safe_window_expires_at(attempted_at: datetime, window_seconds: int) -> datetime:
+    """Return ``attempted_at + timedelta(seconds=window_seconds)``, clamped at UTC max."""
+    utc_start = attempted_at.astimezone(UTC)
+    try:
+        return utc_start if window_seconds <= 0 else utc_start + timedelta(seconds=window_seconds)
+    except OverflowError:
+        return _MAX_UTC
 
 
 def _instant(text: str | None) -> datetime | None:
@@ -512,7 +532,7 @@ async def _insert_attempt_units(
         "unit": RateUnit.REQUESTS.value,
         "units_text": _text(units) or "0",
         "attempted_at": _timestamp(attempted_at),
-        "expires_at": _timestamp(attempted_at + timedelta(seconds=window_seconds)),
+        "expires_at": _timestamp(safe_window_expires_at(attempted_at, window_seconds)),
     }
     if attribution is not None:
         values.update(attribution)

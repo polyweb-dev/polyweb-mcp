@@ -33,6 +33,7 @@ from polyweb.models.provider_limits import (
     RateReservation,
 )
 from polyweb.persistence.limit_ledger import (
+    _WINDOW_SECONDS,
     _decimal,
     _dump,
     _instant,
@@ -346,6 +347,32 @@ def _strict_spec_payload_of(stored_json: str | None) -> dict[str, Any] | None:
 
 def _strict_payload_json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, separators=(",", ":"), sort_keys=True)
+
+
+def _durable_dispatch_templates(row: LimitAdmissionRow) -> list[tuple[str, str, int, Decimal]]:
+    """Derive ``(bucket_id, window_text, window_seconds, units)`` from the durable admission."""
+    if (payload := _strict_spec_payload_of(row.rate_reservations_json)) is None:
+        return []
+    out: list[tuple[str, str, int, Decimal]] = []
+    seen: set[str] = set()
+    nat = payload.get("native")
+    raw_nat = nat.get("rate_reservations") if isinstance(nat, dict) else None
+    for res in _load_reservations(raw_nat if isinstance(raw_nat, str) else None):
+        if res.bucket_id not in seen:
+            seen.add(res.bucket_id)
+            out.append((res.bucket_id, res.window.value, _WINDOW_SECONDS[res.window], res.units))
+    parsed = _decimal(str(payload.get("units_per_attempt", "1")))
+    units = Decimal("1") if parsed is None else parsed
+    for item in payload.get("windows", []):
+        if not isinstance(item, dict):
+            continue
+        bid, secs = item.get("bucket_id"), item.get("window_seconds")
+        ok = isinstance(bid, str) and bid and bid not in seen
+        if ok and isinstance(secs, int) and not isinstance(secs, bool):
+            seen.add(bid)
+            w = max(1, secs)
+            out.append((bid, str(w), w, units))
+    return out
 
 
 _RateWindowKeys = frozenset[tuple[str, str, str | None]]

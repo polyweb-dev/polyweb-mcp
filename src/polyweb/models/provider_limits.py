@@ -40,6 +40,9 @@ UNPRICED_CEILING_CODE: Final[str] = "budget_price_unknown"
 MAX_HISTORY_PAGE_SIZE: Final[int] = 100
 DEFAULT_HISTORY_PAGE_SIZE: Final[int] = 50
 DEFAULT_ATTEMPT_LEASE_SECONDS: Final[int] = 300
+# Longest configurable rate window across vault key pools, allocations, and
+# upstream pool constraints: 30 days (matching PoolBudget month).
+MAX_RATE_WINDOW_SECONDS: Final[int] = 2_592_000
 
 
 def parse_exact_decimal(value: object, *, allow_negative: bool = False) -> Decimal:

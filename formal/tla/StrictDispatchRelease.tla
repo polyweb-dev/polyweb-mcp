@@ -1,9 +1,10 @@
 ----------------------- MODULE StrictDispatchRelease -----------------------
 (*
-  Faithful TLA+ model of Polyweb's multi-dispatch strict rate & concurrency
-  lifecycle (POLYWEBMCP-101): reserve_strict, complete_dispatch,
-  charge_strict_dispatch (#d<n>), release_strict(dispatch_id=...), settle_strict,
-  and _CapacityCharger._release_unsent / finalize.
+  Faithful TLA+ model of Polyweb's multi-dispatch strict rate, concurrency,
+  and expired rate-attempt purge lifecycle (POLYWEBMCP-101, POLYWEBMCP-30):
+  reserve_strict, complete_dispatch, charge_strict_dispatch (#d<n>),
+  release_strict(dispatch_id=...), settle_strict, purge_expired_attempts,
+  window widening, and _CapacityCharger._release_unsent / finalize.
 
   Covered source files:
     - src/polyweb/persistence/limit_repository.py
@@ -12,9 +13,12 @@
         LimitRepository.complete_dispatch
         LimitRepository.release_strict (_release_strict_child / _release_strict_parent)
         LimitRepository.settle_strict
+        LimitRepository.purge_expired_attempts
+    - src/polyweb/persistence/limit_purge.py
+        purge_expired_rate_attempts (active-window + reserved-admission guards)
     - src/polyweb/persistence/limit_strict.py
         StrictReservation (dispatch_id, release_dispatch)
-        _open_reserved_count
+        _open_reserved_count, _durable_dispatch_templates
     - src/polyweb/services/monitoring.py
         _CapacityCharger.end / _release_unsent / finalize / _finalize_group / _finalize_started
 
@@ -44,11 +48,17 @@ VARIABLES
     priorCompleted,    \* payload["prior_dispatch_completed"] captured at charge_strict_dispatch
     \* --- RateAttemptRow table (limit_rows.py) ---
     rateRowAt,         \* [Dispatches -> (-1)..MAX_TIME], -1 = absent, >=0 = attempted_at
+    \* --- Active bucket window (key_pools / project_pool_allocations, may widen) ---
+    activeWindow,      \* WINDOW or WINDOW + 1 after operator widens bucket window (P1)
     \* --- _CapacityCharger ghost tracking per dispatch (monitoring.py) ---
-    dispState          \* [Dispatches -> {"none","unsent","sent_open","sent_completed","sent_uncertain","sent_succeeded","released"}]
+    dispState,         \* [Dispatches -> {"none","unsent","sent_open","sent_completed","sent_uncertain","sent_succeeded","released"}]
+    sentAt,            \* [Dispatches -> (-1)..MAX_TIME], ghost creation tick for active-window invariant
+    purgedAt,          \* [Dispatches -> (-1)..MAX_TIME], tick when PurgeExpired deleted row (-1 if never)
+    purgedWindow       \* [Dispatches -> {0, WINDOW, WINDOW + 1}], activeWindow observed when purged
 
 vars == <<now, admState, admOutcome, dispatchCompleted, dispatchCount,
-          activeChild, priorCompleted, rateRowAt, dispState>>
+          activeChild, priorCompleted, rateRowAt, activeWindow, dispState,
+          sentAt, purgedAt, purgedWindow>>
 
 TypeOK ==
     /\ now \in 0..MAX_TIME
@@ -59,8 +69,12 @@ TypeOK ==
     /\ activeChild \in 0..MAX_RETRIES
     /\ priorCompleted \in BOOLEAN
     /\ rateRowAt \in [Dispatches -> (-1)..MAX_TIME]
+    /\ activeWindow \in {WINDOW, WINDOW + 1}
     /\ dispState \in [Dispatches -> {"none", "unsent", "sent_open", "sent_completed",
                                      "sent_uncertain", "sent_succeeded", "released"}]
+    /\ sentAt \in [Dispatches -> (-1)..MAX_TIME]
+    /\ purgedAt \in [Dispatches -> (-1)..MAX_TIME]
+    /\ purgedWindow \in [Dispatches -> {0, WINDOW, WINDOW + 1}]
 
 Init ==
     /\ now = 0
@@ -71,7 +85,11 @@ Init ==
     /\ activeChild = 0
     /\ priorCompleted = FALSE
     /\ rateRowAt = [d \in Dispatches |-> -1]
+    /\ activeWindow = WINDOW
     /\ dispState = [d \in Dispatches |-> "none"]
+    /\ sentAt = [d \in Dispatches |-> -1]
+    /\ purgedAt = [d \in Dispatches |-> -1]
+    /\ purgedWindow = [d \in Dispatches |-> 0]
 
 \* Matches _open_reserved_count in src/polyweb/persistence/limit_strict.py
 HoldsConcurrencySlot ==
@@ -89,7 +107,8 @@ ReserveInitial ==
     /\ priorCompleted' = FALSE
     /\ rateRowAt' = [rateRowAt EXCEPT ![0] = now]
     /\ dispState' = [dispState EXCEPT ![0] = "unsent"]
-    /\ UNCHANGED now
+    /\ sentAt' = [sentAt EXCEPT ![0] = now]
+    /\ UNCHANGED <<now, activeWindow, purgedAt, purgedWindow>>
 
 \* Step 2: send starts upstream I/O (_CapacityCharger.mark_started / runner begin).
 StartDispatch(d) ==
@@ -98,7 +117,8 @@ StartDispatch(d) ==
     /\ dispState[d] = "unsent"
     /\ dispState' = [dispState EXCEPT ![d] = "sent_open"]
     /\ UNCHANGED <<now, admState, admOutcome, dispatchCompleted, dispatchCount,
-                   activeChild, priorCompleted, rateRowAt>>
+                   activeChild, priorCompleted, rateRowAt, activeWindow, sentAt,
+                   purgedAt, purgedWindow>>
 
 \* Step 3a: known retryable HTTP response -> complete_dispatch clears active child & frees slot.
 CompleteRetryableHttp(d) ==
@@ -109,7 +129,8 @@ CompleteRetryableHttp(d) ==
     /\ activeChild' = 0
     /\ priorCompleted' = FALSE
     /\ dispState' = [dispState EXCEPT ![d] = "sent_completed"]
-    /\ UNCHANGED <<now, admState, admOutcome, dispatchCount, rateRowAt>>
+    /\ UNCHANGED <<now, admState, admOutcome, dispatchCount, rateRowAt, activeWindow,
+                   sentAt, purgedAt, purgedWindow>>
 
 \* Step 3b: transport failure (no HTTP status) -> receipt is uncertain, slot stays held.
 TransportUncertain(d) ==
@@ -118,7 +139,8 @@ TransportUncertain(d) ==
     /\ dispState[d] = "sent_open"
     /\ dispState' = [dispState EXCEPT ![d] = "sent_uncertain"]
     /\ UNCHANGED <<now, admState, admOutcome, dispatchCompleted, dispatchCount,
-                   activeChild, priorCompleted, rateRowAt>>
+                   activeChild, priorCompleted, rateRowAt, activeWindow, sentAt,
+                   purgedAt, purgedWindow>>
 
 \* Step 3c: upstream HTTP 200 success.
 VendorSucceed(d) ==
@@ -127,7 +149,8 @@ VendorSucceed(d) ==
     /\ dispState[d] = "sent_open"
     /\ dispState' = [dispState EXCEPT ![d] = "sent_succeeded"]
     /\ UNCHANGED <<now, admState, admOutcome, dispatchCompleted, dispatchCount,
-                   activeChild, priorCompleted, rateRowAt>>
+                   activeChild, priorCompleted, rateRowAt, activeWindow, sentAt,
+                   purgedAt, purgedWindow>>
 
 \* Step 4: retry replays reserved attempt -> charge_strict_dispatch writes monotonic #d<n>.
 ChargeNextDispatch ==
@@ -142,7 +165,8 @@ ChargeNextDispatch ==
           /\ activeChild' = n
           /\ rateRowAt' = [rateRowAt EXCEPT ![n] = now]
           /\ dispState' = [dispState EXCEPT ![n] = "unsent"]
-    /\ UNCHANGED <<now, admState, admOutcome>>
+          /\ sentAt' = [sentAt EXCEPT ![n] = now]
+    /\ UNCHANGED <<now, admState, admOutcome, activeWindow, purgedAt, purgedWindow>>
 
 \* Step 5a: initial attempt never started -> release_strict(dispatch_id=None) releases parent.
 ReleaseUnsentParent ==
@@ -154,7 +178,8 @@ ReleaseUnsentParent ==
     /\ admState' = "released"
     /\ rateRowAt' = [rateRowAt EXCEPT ![0] = -1]
     /\ dispState' = [dispState EXCEPT ![0] = "released"]
-    /\ UNCHANGED <<now, admOutcome, dispatchCompleted, dispatchCount, activeChild, priorCompleted>>
+    /\ UNCHANGED <<now, admOutcome, dispatchCompleted, dispatchCount, activeChild,
+                   priorCompleted, activeWindow, sentAt, purgedAt, purgedWindow>>
 
 \* Step 5b: charged retry #d<n> abandoned before send -> release_strict(dispatch_id=A#d<n>).
 ReleaseUnsentChild(d) ==
@@ -167,7 +192,8 @@ ReleaseUnsentChild(d) ==
     /\ activeChild' = 0
     /\ priorCompleted' = FALSE
     /\ dispState' = [dispState EXCEPT ![d] = "released"]
-    /\ UNCHANGED <<now, admState, admOutcome, dispatchCount>>
+    /\ UNCHANGED <<now, admState, admOutcome, dispatchCount, activeWindow, sentAt,
+                   purgedAt, purgedWindow>>
 
 \* Step 5c: duplicate or stale release_strict on a used parent or inactive child is a safe no-op.
 DuplicateOrStaleRelease(d) ==
@@ -191,13 +217,39 @@ FinalizeAttempt ==
           /\ admOutcome' = outcome
           /\ activeChild' = 0
           /\ priorCompleted' = FALSE
-    /\ UNCHANGED <<now, dispatchCompleted, dispatchCount, rateRowAt, dispState>>
+    /\ UNCHANGED <<now, dispatchCompleted, dispatchCount, rateRowAt, activeWindow,
+                   dispState, sentAt, purgedAt, purgedWindow>>
+
+\* Step 7: Operator widens the stable bucket's configured rate window (P1).
+WidenWindow ==
+    /\ activeWindow = WINDOW
+    /\ activeWindow' = WINDOW + 1
+    /\ UNCHANGED <<now, admState, admOutcome, dispatchCompleted, dispatchCount,
+                   activeChild, priorCompleted, rateRowAt, dispState, sentAt,
+                   purgedAt, purgedWindow>>
+
+\* Step 8: Scheduled purge_expired_attempts(now) deletes only rows past both their
+\* original window and the bucket's active window, never touching reserved admissions.
+PurgeExpired ==
+    /\ admState # "reserved"
+    /\ \E d \in Dispatches :
+           /\ rateRowAt[d] # -1
+           /\ now - rateRowAt[d] >= WINDOW
+           /\ now - rateRowAt[d] >= activeWindow
+    /\ LET eligible(d) ==
+           rateRowAt[d] # -1 /\ now - rateRowAt[d] >= WINDOW /\ now - rateRowAt[d] >= activeWindow
+       IN /\ rateRowAt' = [d \in Dispatches |-> IF eligible(d) THEN -1 ELSE rateRowAt[d]]
+          /\ purgedAt' = [d \in Dispatches |-> IF eligible(d) THEN now ELSE purgedAt[d]]
+          /\ purgedWindow' = [d \in Dispatches |-> IF eligible(d) THEN activeWindow ELSE purgedWindow[d]]
+    /\ UNCHANGED <<now, admState, admOutcome, dispatchCompleted, dispatchCount,
+                   activeChild, priorCompleted, activeWindow, dispState, sentAt>>
 
 TickClock ==
     /\ now < MAX_TIME
     /\ now' = now + 1
     /\ UNCHANGED <<admState, admOutcome, dispatchCompleted, dispatchCount,
-                   activeChild, priorCompleted, rateRowAt, dispState>>
+                   activeChild, priorCompleted, rateRowAt, activeWindow, dispState,
+                   sentAt, purgedAt, purgedWindow>>
 
 Done ==
     /\ admState \in {"finalized", "released"}
@@ -215,6 +267,8 @@ Next ==
     \/ \E d \in ChildDispatches : ReleaseUnsentChild(d)
     \/ \E d \in Dispatches : DuplicateOrStaleRelease(d)
     \/ FinalizeAttempt
+    \/ WidenWindow
+    \/ PurgeExpired
     \/ TickClock
     \/ Done
 
@@ -224,9 +278,11 @@ Spec == Init /\ [][Next]_vars
 \* Invariants
 \* ---------------------------------------------------------------------------
 
-\* INV-1: Every dispatch that reached the vendor (sent or uncertain) keeps its rate debit.
+\* INV-1: Every dispatch that reached the vendor keeps its rate debit unless
+\* legally purged after settlement and expiry past both original and active windows.
 SentDebitsSurvive ==
-    \A d \in Dispatches : dispState[d] \in SentStates => rateRowAt[d] # -1
+    \A d \in Dispatches :
+        (dispState[d] \in SentStates /\ purgedAt[d] = -1) => rateRowAt[d] # -1
 
 \* INV-2: Every released unsent dispatch has its rate row removed (never extends the window).
 UnsentReleasedRowsVanish ==
@@ -245,10 +301,23 @@ ConcurrencyHoldExact ==
         /\ (\A d \in Dispatches : dispState[d] \notin {"unsent", "sent_open", "sent_uncertain", "sent_succeeded"})
         => ~HoldsConcurrencySlot)
 
-\* INV-5: Once settled or released, every rate row still counted in the trailing window belongs to a sent dispatch.
+\* INV-5: Once settled or released, every rate row still counted in the active trailing window belongs to a sent dispatch.
 WindowCountsOnlySentDebits ==
     admState \in {"finalized", "released"} =>
         \A d \in Dispatches :
-            (rateRowAt[d] # -1 /\ now - rateRowAt[d] < WINDOW) => dispState[d] \in SentStates
+            (rateRowAt[d] # -1 /\ now - rateRowAt[d] < activeWindow) => dispState[d] \in SentStates
+
+\* INV-6 (P2): While an admission is still reserved (can replay/charge retries), its parent rate row survives purge.
+ReservedParentRowSurvivesPurge ==
+    admState = "reserved" => rateRowAt[0] # -1
+
+\* INV-7 (P1/P2): Any purged row was purged only after settlement and strictly past both
+\* its original window and the bucket's active (possibly widened) window at purge time.
+PurgeRespectsActiveWindow ==
+    \A d \in Dispatches :
+        purgedAt[d] # -1 =>
+            /\ admState # "reserved"
+            /\ purgedAt[d] - sentAt[d] >= WINDOW
+            /\ purgedAt[d] - sentAt[d] >= purgedWindow[d]
 
 =============================================================================

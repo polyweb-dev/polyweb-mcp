@@ -73,12 +73,11 @@ async def test_migrated_pool_is_readable_editable_and_preserves_windows(
             await session.commit()
         path = f"{BASE}/pools/{pool_id}"
         assert client.get(path, headers=headers).json()["operation_limits"] == limits
-        assert (
-            client.get(f"{BASE}/keys/{key['id']}/pools", headers=headers).json()[0][
-                "operation_limits"
-            ]
-            == limits
-        )
+        key_pools_by_id = {
+            item["id"]: item
+            for item in client.get(f"{BASE}/keys/{key['id']}/pools", headers=headers).json()
+        }
+        assert key_pools_by_id[pool_id]["operation_limits"] == limits
         updated = client.patch(path, headers=headers, json={"label": "renamed"})
         assert updated.status_code == 200, updated.text
         assert updated.json()["operation_limits"] == limits
@@ -94,6 +93,58 @@ async def test_migrated_pool_is_readable_editable_and_preserves_windows(
                 )
             ).all()
             assert rows == [("fetch", None, 3600), ("search", 20, 60)]
+
+        # Legacy >30d windows stored in SQLite stay readable and label-updatable,
+        # while newly submitted >30d write payloads fail with HTTP 422.
+        from polyweb.models.provider_limits import MAX_RATE_WINDOW_SECONDS
+
+        legacy_win = MAX_RATE_WINDOW_SECONDS + 86_400
+        legacy_limits = {"search": {"rate_limit": 20, "rate_window_seconds": legacy_win}}
+        async with repository.session() as session:
+            await session.execute(
+                text(
+                    "UPDATE provider_credentials SET capacity_rate=50,"
+                    " capacity_rate_window_seconds=:w WHERE id=:key"
+                ),
+                {"w": legacy_win, "key": key["id"]},
+            )
+            await session.execute(
+                text(
+                    "UPDATE key_pools SET rate_window_seconds=:w,"
+                    " operation_limits=:limits WHERE id=:pool"
+                ),
+                {"w": legacy_win, "limits": json.dumps(legacy_limits), "pool": pool_id},
+            )
+            await session.commit()
+        keys_resp = client.get(f"{BASE}/keys", headers=headers)
+        assert keys_resp.status_code == 200
+        keys_by_id = {item["id"]: item for item in keys_resp.json()}
+        assert keys_by_id[key["id"]]["capacity"] == {"limit": 50, "window_seconds": legacy_win}
+        proj_pools = client.get(f"/api/v1/projects/{project.project_id}/pools", headers=headers)
+        assert proj_pools.status_code == 200
+        proj_pools_by_id = {item["pool_id"]: item for item in proj_pools.json()}
+        assert proj_pools_by_id[pool_id]["rate"]["window_seconds"] == legacy_win
+        assert proj_pools_by_id[pool_id]["operation_limits"] == legacy_limits
+        renamed_legacy = client.patch(path, headers=headers, json={"label": "renamed-legacy"})
+        assert renamed_legacy.status_code == 200, renamed_legacy.text
+        assert renamed_legacy.json()["rate"]["window_seconds"] == legacy_win
+        assert renamed_legacy.json()["operation_limits"] == legacy_limits
+        assert (
+            client.patch(
+                path,
+                headers=headers,
+                json={"rate": {"limit": 10, "window_seconds": MAX_RATE_WINDOW_SECONDS + 1}},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.patch(
+                f"{BASE}/keys/{key['id']}",
+                headers=headers,
+                json={"capacity": {"limit": 10, "window_seconds": MAX_RATE_WINDOW_SECONDS + 1}},
+            ).status_code
+            == 422
+        )
 
 
 @pytest_asyncio.fixture

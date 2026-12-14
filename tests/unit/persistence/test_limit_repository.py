@@ -246,3 +246,178 @@ def test_same_period_honors_explicit_reset_at_across_calendar_month(
         reset_at=reset_at,
     )
     assert _same_period(row, instant) is expected
+
+
+def test_rate_window_bounds_and_overflow_safe_purge_helpers() -> None:
+    """Config models bound window lengths; purge extractors and cutoffs never overflow."""
+    import json
+
+    from pydantic import ValidationError
+
+    from polyweb.models.provider_limits import (
+        MAX_RATE_WINDOW_SECONDS,
+        RateBlock,
+        RateScope,
+        RateUnit,
+        RateWindow,
+        RateWindowName,
+    )
+    from polyweb.models.providers import AllocationPut, PoolCreate, PoolUpdate, RateConstraint
+    from polyweb.models.schema_enums import UpstreamScope
+    from polyweb.models.vault import (
+        KeyPoolCreate,
+        KeyPoolUpdate,
+        OperationRate,
+        PoolRate,
+        VaultKeyCreate,
+        VaultKeyUpdate,
+    )
+    from polyweb.persistence.limit_ledger import safe_window_cutoff, safe_window_expires_at
+    from polyweb.persistence.limit_purge import (
+        build_cutoff_map,
+        extract_allocation_windows,
+        extract_catalog_windows,
+        extract_key_pool_windows,
+        extract_upstream_pool_windows,
+    )
+    from polyweb.persistence.limit_strict import _durable_dispatch_templates
+
+    over = MAX_RATE_WINDOW_SECONDS + 1
+    # Read/value models stay unbounded so legacy >30d DB rows remain readable.
+    assert PoolRate(limit=10, window_seconds=over).window_seconds == over
+    assert OperationRate(rate_limit=5, rate_window_seconds=over).rate_window_seconds == over
+    assert (
+        RateConstraint(algorithm="rolling_window", window_seconds=over, limit=5).window_seconds
+        == over
+    )
+    # Write contracts accept <=30d and reject >30d.
+    ok_rate = PoolRate(limit=10, window_seconds=MAX_RATE_WINDOW_SECONDS)
+    ok_op = {"search": OperationRate(rate_limit=5, rate_window_seconds=MAX_RATE_WINDOW_SECONDS)}
+    ok_c = [
+        RateConstraint(algorithm="rolling_window", window_seconds=MAX_RATE_WINDOW_SECONDS, limit=5)
+    ]
+    assert VaultKeyCreate(
+        provider_type="keenable", label="k", auth_mode="keyless", capacity=ok_rate
+    )
+    assert VaultKeyUpdate(capacity=ok_rate)
+    assert KeyPoolCreate(label="p", rate=ok_rate, operation_limits=ok_op)
+    assert KeyPoolUpdate(rate=ok_rate, operation_limits=ok_op)
+    assert PoolCreate(
+        provider_type="exa",
+        upstream_scope=UpstreamScope.ACCOUNT,
+        pool_key="k",
+        label="p",
+        constraints=ok_c,
+    )
+    assert PoolUpdate(constraints=ok_c)
+    assert AllocationPut(base_rate=5, rate_window_seconds=MAX_RATE_WINDOW_SECONDS)
+
+    bad_rate = PoolRate(limit=10, window_seconds=over)
+    bad_op = {"search": OperationRate(rate_limit=5, rate_window_seconds=over)}
+    bad_c = [RateConstraint(algorithm="rolling_window", window_seconds=over, limit=5)]
+    for factory in (
+        lambda: VaultKeyCreate(
+            provider_type="keenable", label="k", auth_mode="keyless", capacity=bad_rate
+        ),
+        lambda: VaultKeyUpdate(capacity=bad_rate),
+        lambda: KeyPoolCreate(label="p", rate=bad_rate),
+        lambda: KeyPoolCreate(label="p", operation_limits=bad_op),
+        lambda: KeyPoolUpdate(rate=bad_rate),
+        lambda: KeyPoolUpdate(operation_limits=bad_op),
+        lambda: PoolCreate(
+            provider_type="exa",
+            upstream_scope=UpstreamScope.ACCOUNT,
+            pool_key="k",
+            label="p",
+            constraints=bad_c,
+        ),
+        lambda: PoolUpdate(constraints=bad_c),
+        lambda: AllocationPut(base_rate=5, rate_window_seconds=over),
+    ):
+        with pytest.raises(ValidationError):
+            factory()
+
+    now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
+    assert safe_window_cutoff(now, 10**18) is None
+    assert safe_window_cutoff(datetime(1, 1, 1, 0, 0, 5, tzinfo=UTC), 60) is None
+    assert safe_window_expires_at(now, 10**18) == datetime.max.replace(tzinfo=UTC)
+
+    alloc = extract_allocation_windows(
+        [
+            ("p1", "u1", "search", 3600, "kp1", "pool"),
+            ("p1", "u1", "fetch", 2_592_000, "kp1", "operation"),
+            ("p2", "u2", "search", 120, None, "pool"),
+        ]
+    )
+    assert alloc == {
+        "key-pool:kp1:ceiling": 3600,
+        "key-pool:kp1:fetch:ceiling": 2_592_000,
+        "project:p2:u2:search:ceiling": 120,
+    }
+    kp = extract_key_pool_windows(
+        [
+            (
+                "kp1",
+                60,
+                json.dumps(["search", "fetch"]),
+                json.dumps({"search": {"rate_limit": 5, "rate_window_seconds": 86_400}}),
+            )
+        ]
+    )
+    assert kp == {
+        "key-pool:kp1:ceiling": 60,
+        "key-pool:kp1:search:ceiling": 86_400,
+        "key-pool:kp1:fetch:ceiling": 60,
+    }
+    upstream = extract_upstream_pool_windows(
+        [
+            (
+                "u1",
+                json.dumps(
+                    [
+                        {"window_seconds": 60, "limit": 10},
+                        {"window": "1h", "operations": ["search"], "limit": 5},
+                    ]
+                ),
+            ),
+            ("u2", "{bad json"),
+        ]
+    )
+    assert upstream == {"pool:u1:60": 60, "pool:u1:search:3600": 3600}
+    catalog = extract_catalog_windows(
+        [
+            RateBlock(
+                windows=[
+                    RateWindow(
+                        bucket_id="exa:keyed:search:requests",
+                        window=RateWindowName.DAY,
+                        scope=RateScope.ORG,
+                        unit=RateUnit.REQUESTS,
+                        limit=Decimal("100"),
+                    )
+                ]
+            ).model_dump_json()
+        ]
+    )
+    assert catalog == {"exa:keyed:search:requests": 86_400}
+    cutoffs = build_cutoff_map({"huge": 10**18, "short": 60}, now)
+    assert cutoffs == {"huge": None, "short": "2026-06-01T11:59:00+00:00"}
+
+    admission = LimitAdmissionRow(
+        rate_reservations_json=json.dumps(
+            {
+                "kind": "strict",
+                "units_per_attempt": "2",
+                "windows": [{"bucket_id": "key-pool:1:ceiling", "window_seconds": 300}],
+                "native": {
+                    "rate_reservations": json.dumps(
+                        [{"bucket_id": "exa:keyed:1m", "window": "1m", "units": "1"}]
+                    )
+                },
+            }
+        )
+    )
+    assert _durable_dispatch_templates(admission) == [
+        ("exa:keyed:1m", "1m", 60, Decimal("1")),
+        ("key-pool:1:ceiling", "300", 300, Decimal("2")),
+    ]

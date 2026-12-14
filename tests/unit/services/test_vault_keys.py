@@ -241,3 +241,26 @@ def test_resolve_vault_key_update_validates_label_and_updates_policy() -> None:
             resolve_vault_key_update(key, VaultKeyUpdate(label=bad_label))
         assert error.value.code == "INVALID_LABEL"
         assert str(error.value) == "invalid credential label"
+
+
+def test_legacy_over_30d_vault_key_details_remains_readable_and_label_updatable() -> None:
+    from polyweb.models.provider_limits import MAX_RATE_WINDOW_SECONDS
+    from polyweb.models.vault import VaultKeyDetails
+
+    legacy_win = MAX_RATE_WINDOW_SECONDS + 86_400
+    details = VaultKeyDetails(
+        id=uuid4(),
+        provider_type="tavily",
+        label="legacy-key",
+        auth_mode="api_key",
+        status="active",
+        generation=1,
+        created_at="2026-01-01T00:00:00+00:00",
+        capacity=PoolRate(limit=100, window_seconds=legacy_win),
+        overcommit=True,
+        contention_mode="equal",
+        pool_count=1,
+    )
+    assert details.capacity is not None and details.capacity.window_seconds == legacy_win
+    resolved = resolve_vault_key_update(_stored_vault_key(), VaultKeyUpdate(label="renamed"))
+    assert resolved.update_capacity is False and resolved.label == "renamed"

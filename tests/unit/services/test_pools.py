@@ -120,3 +120,18 @@ def test_required_fields_update_individually_without_mutating_siblings() -> None
         resolve_pool_update_fields(current, PoolUpdate(status=PoolStatus.DISABLED)).status
         is PoolStatus.DISABLED
     )
+
+
+def test_legacy_over_30d_pool_constraint_preserved_on_read_and_label_update() -> None:
+    from polyweb.models.provider_limits import MAX_RATE_WINDOW_SECONDS
+    from polyweb.services.pools import _pool_read, _stored_constraints
+
+    legacy_win = MAX_RATE_WINDOW_SECONDS + 86_400
+    current = _stored_pool(
+        constraints=[{"algorithm": "rolling_window", "window_seconds": legacy_win, "limit": 500}]
+    )
+    expected = [RateConstraint(algorithm="rolling_window", window_seconds=legacy_win, limit=500)]
+    assert _stored_constraints(current) == expected
+    assert _pool_read(current).constraints == expected
+    resolved = resolve_pool_update_fields(current, PoolUpdate(label="Renamed"))
+    assert resolved.label == "Renamed" and resolved.constraints == expected

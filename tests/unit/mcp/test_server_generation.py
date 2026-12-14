@@ -80,6 +80,9 @@ def generation(monkeypatch: pytest.MonkeyPatch) -> _Generation:
     limits.initialize = AsyncMock()
     monkeypatch.setattr(mcp_server, "ProviderLimitsService", lambda _store: limits)
     monkeypatch.setattr(mcp_server, "LimitSyncService", lambda *_args: MagicMock(name="sync"))
+    purger = MagicMock(name="purger")
+    purger.run = AsyncMock()
+    monkeypatch.setattr(mcp_server, "RateAttemptPurgeService", lambda *_args, **_kwargs: purger)
     execution = MagicMock(name="execution")
     execution.aclose = AsyncMock()
     execution_service = MagicMock(return_value=execution)
@@ -338,3 +341,157 @@ def test_local_execution_needs_repository_store_and_a_local_topology(
         )
     else:
         execution_type.assert_not_called()
+
+
+async def test_owned_generation_teardown_does_not_clobber_concurrent_next_generation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Concurrent s1.__aexit__ + s2.__aenter__ during purge cancellation keeps Gen 2 intact."""
+    settings = mcp_server.get_settings().model_copy(
+        update={"execution_authority_url": None, "execution_mcp_standalone": True}
+    )
+    monkeypatch.setattr(mcp_server, "get_settings", lambda: settings)
+    monkeypatch.setattr(mcp_server, "resolve_database_path", lambda v: Path(f"/db/{v}"))
+    monkeypatch.setattr(mcp_server, "initialize_provider_configs", AsyncMock())
+    monkeypatch.setattr(mcp_server, "close_adapters", AsyncMock())
+    monkeypatch.setattr(mcp_server, "clear_config_cache", MagicMock())
+    monkeypatch.setattr(mcp_server, "clear_quota_poll_cache", MagicMock())
+    monkeypatch.setattr(mcp_server.DEFAULT_USE_RECORDER, "drain", AsyncMock())
+
+    gens: list[dict[str, Any]] = []
+    for idx in (1, 2):
+        repo = MagicMock(spec=SQLiteRepository, name=f"repo{idx}")
+        repo.database_path = Path(f"/owned/gen{idx}.db")
+        repo.close = AsyncMock()
+        limits = MagicMock(name=f"limits{idx}")
+        limits.initialize = AsyncMock()
+        execution = MagicMock(name=f"exec{idx}")
+        execution.aclose = AsyncMock()
+        obs = MagicMock(name=f"obs{idx}")
+        gens.append(
+            {
+                "repo": repo,
+                "client": MagicMock(name=f"client{idx}"),
+                "store": MagicMock(spec=EncryptedDbSecretStore, name=f"store{idx}"),
+                "limits": limits,
+                "sync": MagicMock(name=f"sync{idx}"),
+                "execution": execution,
+                "obs": obs,
+            }
+        )
+
+    gen_open = iter(gens)
+    current: dict[str, Any] = {}
+
+    async def open_repo(_path: Path) -> Any:
+        current.clear()
+        current.update(next(gen_open))
+        return current["repo"]
+
+    monkeypatch.setattr(mcp_server.SQLiteRepository, "open", open_repo)
+    clients = iter([gens[0]["client"], gens[1]["client"]])
+    monkeypatch.setattr(mcp_server, "create_async_client", lambda: next(clients))
+    monkeypatch.setattr(mcp_server, "_encrypted_store", lambda _r: current["store"])
+    monkeypatch.setattr(mcp_server, "ProviderLimitsService", lambda _s: current["limits"])
+    monkeypatch.setattr(mcp_server, "LimitSyncService", lambda *_a: current["sync"])
+    monkeypatch.setattr(mcp_server, "ExecutionService", lambda **_k: current["execution"])
+    monkeypatch.setattr(mcp_server, "build_observability", lambda *_a, **_k: current["obs"])
+
+    gen1_cancelling = asyncio.Event()
+    release_gen1_cancel = asyncio.Event()
+    gen2_running = asyncio.Event()
+    purge_runs = 0
+
+    class _StubPurger:
+        def __init__(self, _repo: Any) -> None:
+            nonlocal purge_runs
+            purge_runs += 1
+            self._gen = purge_runs
+
+        async def run(self, stop: asyncio.Event) -> None:
+            if self._gen == 1:
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    gen1_cancelling.set()
+                    await release_gen1_cancel.wait()
+                    raise
+            else:
+                gen2_running.set()
+                await stop.wait()
+
+    monkeypatch.setattr(mcp_server, "RateAttemptPurgeService", _StubPurger)
+
+    state = _state()
+    lifecycle = mcp_server._SessionLifecycle(
+        state,
+        owns_client=True,
+        owns_repository=True,
+        repository=None,
+        routes=None,
+        database="polyweb.db",
+    )
+
+    s1 = lifecycle.lifespan(MagicMock())
+    await s1.__aenter__()
+    gen1_task = state["limits_task"]
+    assert gen1_task is not None and not gen1_task.done()
+
+    # Begin s1 teardown; pause deterministically while s1 awaits cancellation of Gen 1's purge task.
+    exit1 = asyncio.create_task(s1.__aexit__(None, None, None))
+    await asyncio.wait_for(gen1_cancelling.wait(), timeout=2.0)
+
+    # Concurrently enter s2 while Gen 1 is mid-teardown.
+    s2 = lifecycle.lifespan(MagicMock())
+    await s2.__aenter__()
+    await asyncio.wait_for(gen2_running.wait(), timeout=2.0)
+    gen2_task = state["limits_task"]
+    assert gen2_task is not None and gen2_task is not gen1_task
+
+    # Finish s1 teardown and verify Gen 2's cells and live purge task remain completely intact.
+    release_gen1_cancel.set()
+    await asyncio.wait_for(exit1, timeout=2.0)
+
+    assert gen1_task.done()
+    gens[0]["repo"].close.assert_awaited_once()
+    gens[0]["execution"].aclose.assert_awaited_once()
+    gens[0]["obs"].shutdown.assert_called_once()
+
+    assert state["repository"] is gens[1]["repo"]
+    assert state["client"] is gens[1]["client"]
+    assert state["routes"] == []
+    assert state["secret_store"] is gens[1]["store"]
+    assert state["limits"] is gens[1]["limits"]
+    assert state["limits_sync"] is gens[1]["sync"]
+    assert state["limits_stop"] is not None and not state["limits_stop"].is_set()
+    assert state["limits_task"] is gen2_task and not gen2_task.done()
+    assert state["execution"] is gens[1]["execution"]
+    assert state["observability"] is gens[1]["obs"]
+    gens[1]["repo"].close.assert_not_awaited()
+    gens[1]["execution"].aclose.assert_not_awaited()
+
+    # Cleanly exit s2: Gen 2's purge task cancels cleanly with zero pending purge tasks orphaned.
+    await s2.__aexit__(None, None, None)
+    assert gen2_task.done()
+    gens[1]["repo"].close.assert_awaited_once()
+    gens[1]["execution"].aclose.assert_awaited_once()
+    gens[1]["obs"].shutdown.assert_called_once()
+    for cell in (
+        "repository",
+        "client",
+        "routes",
+        "secret_store",
+        "limits",
+        "limits_sync",
+        "limits_stop",
+        "limits_task",
+        "execution",
+    ):
+        assert state[cell] is None, cell
+    assert state["observability"] is NO_OP_OBSERVABILITY
+    leftover = [
+        t
+        for t in asyncio.all_tasks()
+        if t.get_name() == "polyweb-rate-attempt-purge" and not t.done()
+    ]
+    assert leftover == []
