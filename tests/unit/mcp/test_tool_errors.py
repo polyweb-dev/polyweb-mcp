@@ -27,28 +27,58 @@ from polyweb.services.execution_forward import ExecutionForwardError
 def _payload(error: Exception) -> dict[str, Any]:
     assert isinstance(error, McpToolError)
     payload = json.loads(str(error))
-    # The shape is stable: every key is present on every failure.
-    assert set(payload) == {"code", "detail", "provider", "retryable", "retry_after_s"}
+    # The shape is stable: every core key is present on every failure.
+    assert set(payload) == {
+        "code",
+        "detail",
+        "provider",
+        "retryable",
+        "retry_after_s",
+        "billed",
+        "request_id",
+    }
     return payload
 
 
 @pytest.mark.parametrize(
-    ("category", "message", "retry_after", "retryable"),
+    ("category", "message", "retry_after", "retryable", "expected_billed"),
     [
-        ("spend_exhausted", "provider spend is exhausted", None, False),
-        ("rate_limited", "execution capacity is rate limited; retry after 9 seconds", 9, True),
-        ("queue_saturated", "execution capacity is rate limited or its queue is full", 3, True),
-        ("queue_expired", "the execution request deadline expired before forwarding", None, True),
-        ("authority_unavailable", "execution is temporarily unavailable", None, True),
-        ("execution_unavailable", "execution is temporarily unavailable", None, True),
-        ("authentication_required", "not authenticated", None, False),
-        ("not_permitted", "execution is not permitted", None, False),
-        ("request_rejected", "execution request was rejected", None, False),
-        ("invalid_response", "execution returned an invalid response", None, False),
+        ("spend_exhausted", "provider spend is exhausted", None, False, False),
+        (
+            "rate_limited",
+            "execution capacity is rate limited; retry after 9 seconds",
+            9,
+            True,
+            False,
+        ),
+        (
+            "queue_saturated",
+            "execution capacity is rate limited or its queue is full",
+            3,
+            True,
+            False,
+        ),
+        (
+            "queue_expired",
+            "the execution request deadline expired before forwarding",
+            None,
+            True,
+            False,
+        ),
+        ("authority_unavailable", "execution is temporarily unavailable", None, True, False),
+        ("execution_unavailable", "execution is temporarily unavailable", None, True, False),
+        ("authentication_required", "not authenticated", None, False, False),
+        ("not_permitted", "execution is not permitted", None, False, False),
+        ("request_rejected", "execution request was rejected", None, False, False),
+        ("invalid_response", "execution returned an invalid response", None, False, None),
     ],
 )
 def test_forwarded_failure_keeps_its_category_and_retry_hint(
-    category: str, message: str, retry_after: int | None, retryable: bool
+    category: str,
+    message: str,
+    retry_after: int | None,
+    retryable: bool,
+    expected_billed: bool | None,
 ) -> None:
     error = ExecutionForwardError(message, category=category, retry_after_seconds=retry_after)
 
@@ -58,30 +88,37 @@ def test_forwarded_failure_keeps_its_category_and_retry_hint(
         "provider": None,
         "retryable": retryable,
         "retry_after_s": retry_after,
+        "billed": expected_billed,
+        "request_id": None,
     }
 
 
 @pytest.mark.parametrize(
-    ("error", "code", "retryable", "retry_after"),
+    ("error", "code", "retryable", "retry_after", "expected_billed"),
     [
         (ExecutionQueueSaturated("the execution queue count bound is full", retry_after_seconds=4),
-         "queue_saturated", True, 4),
+         "queue_saturated", True, 4, False),
         (ExecutionQueueExpired("the execution queue wait bound expired before dispatch"),
-         "queue_expired", True, 1),
+         "queue_expired", True, 1, False),
         (ExecutionAuthorityUnavailable("the execution authority is recovering"),
-         "authority_unavailable", True, None),
+         "authority_unavailable", True, None, False),
         (ExecutionStorageUnavailable("the credential store is unavailable"),
-         "execution_unavailable", True, None),
-        (ExecutionNotPermitted("execution is not permitted"), "not_permitted", False, None),
-        (ExecutionRequestInvalid("fanout needs two providers"), "request_rejected", False, None),
+         "execution_unavailable", True, None, False),
+        (ExecutionNotPermitted("execution is not permitted"), "not_permitted", False, None, False),
+        (ExecutionRequestInvalid("fanout needs two providers"),
+         "request_rejected", False, None, False),
         (ExecutionBindingMissing("no provider is configured for this project"),
-         "execution_failed", False, None),
-        (ExecutionAllFailed("every provider failed"), "execution_failed", False, None),
+         "provider_not_configured", False, None, False),
+        (ExecutionAllFailed("every provider failed"), "all_providers_failed", False, None, None),
     ],
     ids=lambda value: type(value).__name__ if isinstance(value, Exception) else None,
 )  # fmt: skip
 def test_local_execution_failure_keeps_its_safe_detail_and_retry_hint(
-    error: Exception, code: str, retryable: bool, retry_after: int | None
+    error: Exception,
+    code: str,
+    retryable: bool,
+    retry_after: int | None,
+    expected_billed: bool | None,
 ) -> None:
     assert _payload(tool_error(error)) == {
         "code": code,
@@ -89,6 +126,8 @@ def test_local_execution_failure_keeps_its_safe_detail_and_retry_hint(
         "provider": None,
         "retryable": retryable,
         "retry_after_s": retry_after,
+        "billed": expected_billed,
+        "request_id": None,
     }
 
 
@@ -195,5 +234,5 @@ def test_tool_failure_serializes_as_one_json_object() -> None:
     # Non-ASCII detail stays readable for clients that only show the text.
     assert str(error) == (
         '{"code": "queue_expired", "detail": "délai", "provider": null, '
-        '"retryable": true, "retry_after_s": null}'
+        '"retryable": true, "retry_after_s": null, "billed": null, "request_id": null}'
     )

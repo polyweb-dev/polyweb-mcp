@@ -159,6 +159,7 @@ async def test_builders_and_emit_telemetry() -> None:
     hm = _meta(_HT.URL, float("nan"), None, Decimal("-0.0"))
     u = hu(_ctx("fetch", now=naive), hm, trace_id="t1", coalesced=True)
     assert u.event.units == _D0 and u.event.unit_kind is _UK.FREE and u.trace_id == "t1"
+    assert u.event.request_id == "t1" and u.event.latency_ms == 0
     assert u.cost and u.cost.usd == _D0 and u.event.observed_at.tzinfo is UTC
     assert u.event.metadata["coalesced"] and u.event.metadata["estimated_savings_usd"] == "0"
     assert [hu(c0, _meta(ms=v)).event.latency_ms for v in (1e20, True)] == [(1 << 63) - 1, 0]

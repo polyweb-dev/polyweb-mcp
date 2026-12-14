@@ -35,6 +35,7 @@ from polyweb.configuration.provider_limits import (
     provider_tier_defaults,
 )
 from polyweb.infrastructure.dates import next_monthly_reset
+from polyweb.models.budget_period import budget_denial_detail
 from polyweb.models.contracts import (
     FetchRequest,
     FetchResponse,
@@ -622,12 +623,15 @@ class ProviderLimitsService:
             )
         if decision is _FUNDS_DENIED:
             all_reasons = [*reasons, *[d.bucket_id for d in rate_admission.denials]]
+            d = _funds_detail(
+                record, inputs.grants, active_pool, reasons, not rate_admission.admitted
+            )
             return NativePrecheckResult(
                 denial=local_funds_denial(
                     context.provider,
                     operation=context.operation,
                     reasons=reasons,
-                    detail={"rate_denied": not rate_admission.admitted},
+                    detail=d,
                 ),
                 audit_event=_denial_audit_event(context, all_reasons, refusal="funds"),
             )
@@ -2664,3 +2668,29 @@ def _anchor_instant(anchor: object, field: str) -> datetime | None:
     if isinstance(value, date):
         return datetime.combine(value, datetime.min.time(), tzinfo=UTC)
     return None
+
+
+def _funds_detail(
+    rec: ProviderLimitRecord,
+    g: CRDGrantsSummary | None,
+    p: NativePool | None,
+    reasons: Sequence[str],
+    rate: bool,
+) -> dict[str, object]:
+    out: dict[str, object] = {"rate_denied": rate}
+    prof = rec.conversion_profile
+    if g is not None and any(r in ("grant_exhausted", "budget_exhausted") for r in reasons):
+        if rec.operation is LimitOperation.SEARCH:
+            cap, used = g.search_granted_crd, g.search_consumed_crd + g.search_reserved_crd
+        else:
+            cap, used = g.fetch_granted_crd, g.fetch_consumed_crd + g.fetch_reserved_crd
+        ref, end = prof.reference_usd_per_crd, g.period_end + timedelta(days=1)
+        rst = datetime.combine(end, datetime.min.time(), tzinfo=UTC)
+        rem = max(Decimal("0"), cap - used) * ref
+        out.update(budget_denial_detail(cap * ref, rem, g.period, rst))
+    elif p is not None:
+        u = Decimal("1") if p.native_unit is UnitKind.USD else prof.native_usd_per_unit
+        c = None if u is None or p.allowance is None else p.allowance * u
+        r = None if u is None or p.remaining is None else p.remaining * u
+        out.update(budget_denial_detail(c, r, rst=p.reset_at))
+    return out

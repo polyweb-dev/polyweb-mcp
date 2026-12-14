@@ -376,6 +376,7 @@ def resolve_response_usage(
     latency_ms: int | None = None,
     status: UsageStatus = UsageStatus.SUCCESS,
     queue_wait_ms: int | None = None,
+    request_id: str | None = None,
 ) -> tuple[UsageEvent | None, UsageCost | None]:
     """Resolve one successful response's canonical usage event and USD cost."""
 
@@ -391,7 +392,7 @@ def resolve_response_usage(
         metadata["queue_wait_ms"] = max(0, queue_wait_ms)
     measured = usage.model_copy(
         update={"latency_ms": latency_ms, "status": status, "metadata": metadata}
-    )
+    ).with_request_context(request_id)
     cost = _priced_usage(measured, auth_mode)
     priced = measured.model_copy(
         update={
@@ -407,15 +408,18 @@ def _attach_response_usage[ResponseT: SearchResponse | FetchResponse](
     *,
     auth_mode: AuthMode,
     request: SearchRequest | FetchRequest | None,
+    ms: int | None = None,
 ) -> ResponseT:
     if response.usage is None and response.usage_gap is None and request is None:
         return response
+    lat = max(0, ms) if ms is not None else (response.usage.latency_ms if response.usage else None)
     usage, _ = resolve_response_usage(
         response,
         auth_mode=auth_mode,
         request=request,
-        latency_ms=response.usage.latency_ms if response.usage is not None else None,
+        latency_ms=lat,
         status=response.usage.status if response.usage is not None else UsageStatus.SUCCESS,
+        request_id=current_observability().current_trace_id(),
     )
     return response if usage is None else response.model_copy(update={"usage": usage})
 
@@ -1176,6 +1180,8 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
             upstream_pool_id=upstream_pool_id,
         )
         raise
+    provider_timing.end_send()
+    ms = provider_timing.latency_ms
     if response is not None and await _try_fast_settle_success(
         repository=repository,
         adapter=adapter,
@@ -1192,7 +1198,7 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
         fast_resolve_dispatch=fast_resolve_dispatch,
     ):
         return _attach_response_usage(
-            response, auth_mode=_adapter_auth_mode(adapter), request=request
+            response, auth_mode=_adapter_auth_mode(adapter), request=request, ms=ms
         )
     await _finalize_capacity_path(
         charger=charger,
@@ -1220,7 +1226,9 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
         credential_id=credential_id,
         upstream_pool_id=upstream_pool_id,
     )
-    return _attach_response_usage(response, auth_mode=_adapter_auth_mode(adapter), request=request)
+    return _attach_response_usage(
+        response, auth_mode=_adapter_auth_mode(adapter), request=request, ms=ms
+    )
 
 
 def _can_fast_settle_success(

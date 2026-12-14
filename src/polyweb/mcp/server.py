@@ -656,6 +656,7 @@ async def _tool_body(
         raise unavailable_error()
     observability = state["observability"]
     response: SearchResponse | FetchResponse
+    trace_id: str | None = None
     try:
         # The root span records the original failure (a provider failure keeps
         # its provider code as error.type); the client gets its projection.
@@ -667,6 +668,7 @@ async def _tool_body(
             trace_policy=trace_policy,
             request=request,
         ):
+            trace_id = observability.current_trace_id()
             if forwarder is not None:
                 response = await _forward_call(
                     forwarder,
@@ -689,12 +691,15 @@ async def _tool_body(
                     deadline_ms=deadline_ms,
                     cache_policy=cache_policy,
                 )
+            if response.usage is not None and trace_id and response.usage.request_id is None:
+                u = response.usage.with_request_context(trace_id, vendor=False)
+                response = response.model_copy(update={"usage": u})
             _annotate_root(observability, request, response)
     except ExecutionForwardError as error:
         _log_forward_failure(error)
-        raise tool_error(error) from error
+        raise tool_error(error, request_id=trace_id) from error
     except (ExecutionError, LimitDeniedError, ProviderOperationError, CacheOnlyMissError) as error:
-        raise tool_error(error) from error
+        raise tool_error(error, request_id=trace_id) from error
     return response.model_dump(mode="json")
 
 

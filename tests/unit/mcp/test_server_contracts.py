@@ -400,6 +400,8 @@ async def test_forwarded_spend_exhaustion_reaches_the_client_structured(
         "provider": None,
         "retryable": False,
         "retry_after_s": None,
+        "billed": False,
+        "request_id": body.observability.current_trace_id(),
     }
     assert "category=spend_exhausted" in caplog.text
     assert "cause=ConnectError" in caplog.text
@@ -470,6 +472,8 @@ async def test_missing_backend_is_a_structured_unavailable_error(
         "provider": None,
         "retryable": True,
         "retry_after_s": None,
+        "billed": False,
+        "request_id": None,
     }
     assert "no forwarder or local execution backend" in caplog.text
 
@@ -497,3 +501,20 @@ async def test_trace_root_records_the_original_failure_not_its_projection(
     # The root span keeps the provider code as its error type.
     assert seen == [failure]
     assert caught.value.__cause__ is failure
+
+
+async def test_mcp_initialize_handshake_reports_polyweb_version() -> None:
+    import importlib.metadata
+
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from polyweb.configuration.version import current_package_version
+    from polyweb.mcp.admin_server import create_admin_server
+
+    expected = current_package_version()
+    assert expected == "0.1.0"
+    assert expected != importlib.metadata.version("mcp")
+    for server in (mcp_server.create_server([]), create_admin_server()):
+        async with create_connected_server_and_client_session(server) as session:
+            init = await session.initialize()
+            assert init.serverInfo.version == expected

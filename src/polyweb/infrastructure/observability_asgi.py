@@ -61,6 +61,7 @@ ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 RuntimeGetter = Callable[[], ObservabilityRuntime]
 
 TRACE_HEADER: str = "x-trace-id"
+REQUEST_ID_HEADER: str = "x-request-id"
 PARENT_SPAN_HEADER: str = "x-polyweb-parent-span-id"
 FORWARD_SIGNATURE_HEADER: str = "x-polyweb-forward-signature"
 FORWARD_TIMESTAMP_HEADER: str = "x-polyweb-forwarded-at"
@@ -177,9 +178,12 @@ class _ResponseRecorder:
         headers = [
             (name, value)
             for name, value in message.get("headers") or []
-            if name.lower() != TRACE_HEADER.encode("ascii")
+            if name.lower() not in (TRACE_HEADER.encode("ascii"), REQUEST_ID_HEADER.encode("ascii"))
         ]
-        headers.append((TRACE_HEADER.encode("ascii"), trace_id.encode("ascii")))
+        eid = trace_id.encode("ascii")
+        headers.extend(
+            [(TRACE_HEADER.encode("ascii"), eid), (REQUEST_ID_HEADER.encode("ascii"), eid)]
+        )
         message["headers"] = headers
 
     async def _finish_response(self) -> None:
@@ -450,6 +454,7 @@ __all__ = [
     "FORWARD_TIMESTAMP_HEADER",
     "INGRESS_MONOTONIC_STATE_KEY",
     "PARENT_SPAN_HEADER",
+    "REQUEST_ID_HEADER",
     "TRACE_HEADER",
     "IngressDeadlineMiddleware",
     "ProviderTraceMiddleware",

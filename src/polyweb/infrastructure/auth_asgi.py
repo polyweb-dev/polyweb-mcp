@@ -37,7 +37,7 @@ Policy (PLAN P3):
 
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from typing import Any
 
@@ -143,7 +143,9 @@ async def _send_json(
     await send({"type": "http.response.body", "body": body})
 
 
-async def _reject_unauthorized(send: Send, *, clear_refresh_cookie: bool = False) -> None:
+async def _reject_unauthorized(
+    send: Send, *, clear_refresh_cookie: bool = False, payload: Mapping[str, object] | None = None
+) -> None:
     """Reject a request that carries no usable credential.
 
     On an approved cookie route, the rejection also expires the refresh cookie:
@@ -157,7 +159,7 @@ async def _reject_unauthorized(send: Send, *, clear_refresh_cookie: bool = False
     await _send_json(
         send,
         status=401,
-        payload={"detail": "not authenticated"},
+        payload=dict(payload) if payload is not None else {"detail": "not authenticated"},
         headers=headers,
     )
 
@@ -298,6 +300,7 @@ class BearerAuthMiddleware:
         public_routes: frozenset[tuple[str, str]] = PUBLIC_ROUTES,
         operation_routes: frozenset[tuple[str, str]] = OPERATION_ROUTES,
         browser_origins: frozenset[str] = frozenset(),
+        unauthorized_payload: Mapping[str, object] | None = None,
     ) -> None:
         self.app = app
         self._verify_token = verify_token
@@ -308,6 +311,7 @@ class BearerAuthMiddleware:
         self._public_routes = public_routes
         self._operation_routes = operation_routes
         self._browser_origins = browser_origins
+        self._unauthorized_payload = unauthorized_payload
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope.get("type") != "http":
@@ -366,7 +370,7 @@ class BearerAuthMiddleware:
         token = bearer_credential_from_scope(scope)
         principal = await self._authenticate(method, path, token)
         if principal is None:
-            await _reject_unauthorized(send)
+            await _reject_unauthorized(send, payload=self._unauthorized_payload)
             return
         store_principal(scope, principal)
         if isinstance(principal, ProjectApiKeyPrincipal) and token is not None:

@@ -84,7 +84,10 @@ def _resolve[R: (ct.SearchResponse, ct.FetchResponse)](
     ttl = cls.recommended_ttl_seconds if cls is not None else dec.effective_ttl_seconds
     if is_f and item.cached_at_store:
         p, cost = item.response.provider, item.cost_usd
-        return item.response, rt.HitMeta("", hit_tier, cat, ctx.now, ttl, p, savings_usd=cost)
+        ms = max(0.0, (time.perf_counter() - ctx.started_monotonic) * 1000.0)
+        return item.response, rt.HitMeta(
+            "", hit_tier, cat, ctx.now, ttl, p, lookup_ms=ms, savings_usd=cost
+        )
     return item.response, _non_hit(dec, cat, ttl)
 
 
@@ -224,6 +227,13 @@ async def _timed_up[R: (ct.SearchResponse, ct.FetchResponse)](
     return rt.FlightOutcome(raw, fcls, await wr(raw, fcls, cost), elapsed, cost)
 
 
+def _rebind_follower_usage[R: (ct.SearchResponse, ct.FetchResponse)](r: R, obs: _Obs, f: bool) -> R:
+    if not f or r.usage is None or not (tid := obs.current_trace_id()):
+        return r
+    u = r.usage.with_request_context(tid, vendor=False)
+    return r if u is r.usage else r.model_copy(update={"usage": u})
+
+
 def _finish_search(c: _Call[_SReq], item: _Item[_SResp], is_f: bool = False) -> _SResp:
     resp, info = _resolve(c.ctx, item, cm.CacheHitTier.EXACT, is_f)
     if isinstance(info, rt.HitMeta):
@@ -236,6 +246,7 @@ def _finish_search(c: _Call[_SReq], item: _Item[_SResp], is_f: bool = False) -> 
     else:
         sl = prov.slice_search_response(resp, limit=c.req.limit) if is_f else None
         base = sl.model_copy(update={"query": c.req.query}) if sl is not None else resp
+        base = _rebind_follower_usage(base, c.obs, is_f)
         (cat, ttl, tier, reason), mode, ts = info, c.ctx.decision.cache_mode, None
         sim = mq = sav = ims = None
     stamped = prov.stamp_search_cache_info(
@@ -268,6 +279,7 @@ def _finish_fetch(c: _Call[_FReq], item: _Item[_FResp], is_f: bool = False) -> _
         sav, tag, reason, mode = info.savings_usd, (etag if is_f else c.extra), None, None
     else:
         base = prov.slice_fetch_response(resp, max_chars=c.req.max_chars) if is_f else resp
+        base = _rebind_follower_usage(base, c.obs, is_f)
         (cat, ttl, tier, reason), mode, tag = info, c.ctx.decision.cache_mode, etag
         ts = sav = None
     stamped = prov.stamp_fetch_cache_info(

@@ -1,12 +1,16 @@
 """Atomic calendar-window budget reservations for vault pools."""
 
+from contextlib import suppress
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from polyweb.models import budget_period as _bp
+from polyweb.models import provider_limits as _pl
 from polyweb.models.budget_period import window_start
 from polyweb.models.contracts import (
     FetchRequest,
@@ -17,6 +21,7 @@ from polyweb.models.contracts import (
     UnitKind,
 )
 from polyweb.models.provider_limits import AuthMode, ProviderLimitRecord
+from polyweb.persistence.fast_capacity import POOL_BUDGET_SNAPSHOT_SQL
 from polyweb.services.credit_units import request_cost_crd
 from polyweb.services.provider_limits import _debit_crd, _reported_native
 
@@ -190,3 +195,16 @@ async def pool_budget_used_micros(
         },
     )
     return int(result.scalar_one_or_none() or 0)
+
+
+async def pool_budget_exhausted_denial(
+    repo: Any, pool_id: UUID, provider: str, op: _pl.LimitOperation
+) -> _pl.LimitDeniedError:
+    d, now = {}, datetime.now(UTC)
+    sql, p = text(POOL_BUDGET_SNAPSHOT_SQL), _bp.pool_window_params(pool_id, now)
+    with suppress(Exception):
+        async with repo.session() as s:
+            d = _bp.pool_budget_detail((await s.execute(sql, p)).first(), now)
+    return _pl.local_funds_denial(
+        provider, operation=op, reasons=["budget_exhausted"], detail=d or None
+    )

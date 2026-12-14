@@ -13,6 +13,7 @@ back. Child spans keep their own low-cardinality attributes.
 import re
 from collections.abc import Sequence
 from contextlib import suppress
+from contextvars import ContextVar
 from decimal import Decimal
 from typing import Any
 
@@ -50,6 +51,8 @@ _INLINE_SECRET_RE = re.compile(
 _PRE_CONNECT_HTTPX = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 _U = {"all_providers_failed", "execution_failed", "fetch_failed", "http_error", "timeout_error"}
 _UNCERTAIN_BILLING = _U | {"invalid_response", "network_error", "provider_error", "scrape_timeout"}
+type _RootBill = tuple[BaseException, bool | None] | None
+_ROOT_BILLING: ContextVar[_RootBill] = ContextVar("polyweb_root_billing", default=None)
 
 
 def _started() -> bool:
@@ -81,6 +84,13 @@ def _opt_attrs(req: SearchRequest | FetchRequest) -> dict[str, object]:
 
 
 def _failure_billing(error: BaseException) -> _Billing:
+    if getattr(error, "has_wire_billed", False):
+        wb = getattr(error, "billed", None)
+        return (
+            (wb, "0" if wb is False else None)
+            if wb is None or isinstance(wb, bool)
+            else (None, None)
+        )
     pe, code = getattr(error, "error", None), error_type_of(error)
     if isinstance(raw_d := getattr(pe, "details", None), dict):
         v = raw_d["actual_usd"] if raw_d.get("actual_usd") is not None else raw_d.get("cost_usd")
@@ -103,6 +113,11 @@ def _failure_billing(error: BaseException) -> _Billing:
     if code not in _UNCERTAIN_BILLING and (code in _obs._ALLOWLISTED_ERROR_CATEGORIES or ok_st):
         return False, "0"
     return (False, "0") if ok_st and code in ("http_error", "provider_error") else (None, None)
+
+
+def resolve_failure_billed(error: BaseException) -> bool | None:
+    pair = _ROOT_BILLING.get()
+    return pair[1] if pair is not None and pair[0] is error else _failure_billing(error)[0]
 
 
 def _aggregate_failure_billing(items: Sequence[_Billing]) -> _Billing:
@@ -179,6 +194,7 @@ def _annotate_root_error(
     ta, provs = TraceAttribute, request.routing.providers if request else ()
     prov = _obs.provider_of_error(error) or provider or (provs[0] if len(provs) == 1 else None)
     b, cost = _failure_billing(error) if billing is None else billing
+    _ROOT_BILLING.set((error, b))
     raw: dict[str, object] = {ta.ERROR_TYPE: error_type_of(error), ta.PROVIDER: prov, ta.BILLED: b}
     raw[ta.ERROR_REASON], raw[ta.COST_USD] = _obs.error_reason_of(error, provider=prov), cost
     attrs: dict[str, object] = {k: v for k, v in raw.items() if v is not None}
@@ -237,6 +253,7 @@ def _annotate_cache_miss_root(
             attributes[TraceAttribute.REQUEST_URL] = str(request.url)
         attributes.update(_opt_attrs(request))
     observability.annotate_root(attributes)
+    _ROOT_BILLING.set((error, False))
 
 
 def _annotate_root(
@@ -408,4 +425,5 @@ __all__ = [
     "_operation_name",
     "_request_attributes",
     "_search_results_payload",
+    "resolve_failure_billed",
 ]

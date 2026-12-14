@@ -455,13 +455,18 @@ async def test_handled_provider_error_writes_error_trace_with_header(
             "/search", json={"project_id": pid, "query": "consensus"}, headers=headers
         )
         assert response.status_code == 502
+        trace_id = _trace_id_of(response)
+        assert response.headers.get("x-request-id") == trace_id
         assert response.json() == {
             "detail": "HTTP 502 raw-upstream-canary",
             "provider": "flaky",
             "code": "http_error",
             "status_code": 502,
+            "retryable": False,
+            "retry_after_s": None,
+            "billed": None,
+            "request_id": trace_id,
         }
-        trace_id = _trace_id_of(response)
         items = client.get(f"/api/v1/projects/{pid}/traces", headers=headers).json()["items"]
 
     assert len(items) == 1
@@ -881,12 +886,18 @@ async def test_search_endpoint_maps_invalid_caller_options_to_422(
         )
     assert resp.status_code == 422
     assert resp.headers["content-type"].startswith("application/json")
-    assert _trace_id_of(resp)
+    trace_id = _trace_id_of(resp)
+    assert trace_id
+    assert resp.headers.get("x-request-id") == trace_id
     assert resp.json() == {
         "detail": message,
         "provider": provider,
         "code": code,
         "status_code": upstream_status,
+        "retryable": False,
+        "retry_after_s": None,
+        "billed": False,
+        "request_id": trace_id,
     }
     health = await repository.latest_health(provider)
     assert health is None or health.status is not HealthStatus.DEGRADED
@@ -1018,12 +1029,19 @@ async def test_search_endpoint_maps_upstream_failures_to_structured_5xx(
         )
     assert resp.status_code == expected_status
     assert resp.headers["content-type"].startswith("application/json")
-    assert _trace_id_of(resp)
+    trace_id = _trace_id_of(resp)
+    assert trace_id
+    assert resp.headers.get("x-request-id") == trace_id
+    expected_billed = False if code in ("circuit_open", "invalid_api_key") else None
     assert resp.json() == {
         "detail": message,
         "provider": provider,
         "code": code,
         "status_code": upstream_status,
+        "retryable": False,
+        "retry_after_s": None,
+        "billed": expected_billed,
+        "request_id": trace_id,
     }
 
 
@@ -1084,17 +1102,28 @@ async def test_search_endpoint_preserves_402_and_429_mappings(
             headers=headers,
         )
     assert resp_402.status_code == 402
+    tid_402 = _trace_id_of(resp_402)
     assert resp_402.json() == {
         "detail": "Tavily is out of Credits. Wait until reset or upgrade.",
         "provider": "tavily",
+        "code": "quota_exhausted",
+        "retryable": False,
+        "retry_after_s": None,
+        "billed": False,
+        "request_id": tid_402,
     }
     assert resp_429.status_code == 429
     assert resp_429.headers.get("retry-after") == "7"
+    tid_429 = _trace_id_of(resp_429)
     assert resp_429.json() == {
         "detail": "rate limit exceeded",
         "provider": "brave",
         "code": "rate_limited",
         "status_code": 429,
+        "retryable": True,
+        "retry_after_s": 7,
+        "billed": False,
+        "request_id": tid_429,
     }
 
 
