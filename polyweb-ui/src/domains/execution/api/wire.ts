@@ -82,6 +82,8 @@ export interface BackendUsageEvent {
   units: string
   unit_kind?: UnitKind | null
   display_unit?: string | null
+  cost_usd?: string | null
+  cost_source?: "reported" | "estimated" | null
   observed_at: string
   request_id: string | null
   metadata: Record<string, unknown>

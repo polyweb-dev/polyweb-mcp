@@ -2477,6 +2477,21 @@ def _debit_crd(record: ProviderLimitRecord, native_units: Decimal | None) -> Dec
     )
 
 
+def _gap_usd(response: SearchResponse | FetchResponse) -> Decimal | None:
+    """Return a finite non-negative USD estimate from ``response.usage_gap``."""
+    gap = response.usage_gap
+    if not isinstance(gap, dict) or (raw := gap.get("units")) is None or isinstance(raw, bool):
+        return None
+    currency = gap.get("currency")
+    if currency is not None and str(currency).upper() != UnitKind.USD.value:
+        return None
+    try:
+        units = raw if isinstance(raw, Decimal) else Decimal(str(raw))
+    except (ArithmeticError, TypeError, ValueError):
+        return None
+    return units if units.is_finite() and units >= 0 else None
+
+
 def _reported_native(
     response: SearchResponse | FetchResponse, record: ProviderLimitRecord
 ) -> Decimal | None:
@@ -2486,12 +2501,15 @@ def _reported_native(
     adapter reports the actual debit as credits. This narrow compatibility rule
     accepts Keenable keyed credit usage on that request pool. Every other
     provider keeps the exact-unit rule, and the keyless rail stays outside the
-    native funds debit.
+    native funds debit. USD pools also honor an explicit USD estimate carried
+    on ``response.usage_gap`` when ``response.usage`` is absent.
     """
 
     usage = response.usage
-    if usage is None or record.native_unit is None:
+    if record.native_unit is None:
         return None
+    if usage is None:
+        return _gap_usd(response) if record.native_unit is UnitKind.USD else None
     if usage.unit_kind is record.native_unit:
         return usage.units
     if (

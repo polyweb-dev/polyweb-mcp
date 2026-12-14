@@ -269,12 +269,15 @@ def build_hit_usage(
     if tier not in _OP_HT.get(ctx.operation, frozenset()) or prov is None:
         raise ValueError(f"invalid hit usage: {ctx.operation!r}/{tier!r}/{prov!r}")
     now, ms = _as_utc(ctx.now), _nonneg_ms(meta.lookup_ms)
+    cost = ct.UsageCost(usd=_ZERO, source=ct.CostSource.ESTIMATED)
     ev = ct.UsageEvent(
         provider=prov,
         operation=_USAGE_OPS[ctx.operation],
         units=_ZERO,
         unit_kind=ct.UnitKind.FREE,
         display_unit="free",
+        cost_usd=cost.usd,
+        cost_source=cost.source,
         observed_at=now,
         latency_ms=(1 << 63) - 1 if ms >= _MAX_MS_F else round(ms),
         metadata={
@@ -286,7 +289,6 @@ def build_hit_usage(
             **({"coalesced": True} if coalesced else {}),
         },
     )
-    cost = ct.UsageCost(usd=_ZERO, source=ct.CostSource.ESTIMATED)
     return UsageBatchEntry(event=ev, attribution=ctx.attribution, trace_id=trace_id, cost=cost)
 
 

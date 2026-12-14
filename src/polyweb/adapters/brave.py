@@ -23,6 +23,7 @@ from polyweb.infrastructure.resilience import (
 )
 from polyweb.models.contracts import (
     CostEstimate,
+    CostSource,
     FetchRequest,
     FetchResponse,
     ProviderCapabilities,
@@ -59,6 +60,7 @@ __all__ = [
     "BRAVE_EXHAUSTION_BODY_CODES",
     "COST_USD_PER_REQUEST",
     "FREE_CREDITS_USD",
+    "LLM_CONTEXT_COST_USD_PER_REQUEST",
     "BraveAdapter",
     "brave_cost_metadata",
     "brave_spend_usd",
@@ -70,6 +72,7 @@ __all__ = [
 # No dashboard scraping is performed; this constant is only used for
 # spend-projection metadata alongside the observed throttle snapshot.
 COST_USD_PER_REQUEST = Decimal("0.005")
+LLM_CONTEXT_COST_USD_PER_REQUEST = Decimal("0.005")
 # Free monthly credit allowance shown on the Brave dashboard.
 FREE_CREDITS_USD = Decimal("5.00")
 # Implied monthly request allowance derived from the dashboard pricing facts
@@ -406,7 +409,7 @@ class BraveAdapter(ProviderAdapter):
                     parse_errors.append(parse_error_record(index))
                 index += 1
         normalized = normalized[: request.limit]
-        usage = self._usage_event(response)
+        usage = self._usage_event(response, search_type="llm_context")
         if parse_errors:
             usage.metadata["parse_errors"] = parse_errors
         snapshot = self._quota_snapshot(response)
@@ -545,7 +548,7 @@ class BraveAdapter(ProviderAdapter):
         self._burst_remaining = None
         self._burst_observed_at = None
 
-    def _usage_event(self, response: httpx.Response) -> UsageEvent:
+    def _usage_event(self, response: httpx.Response, *, search_type: str = "web") -> UsageEvent:
         self._rollover_if_needed(self._clock())
         self._monthly_used += Decimal("1")
         metadata: dict[str, int] = {}
@@ -554,12 +557,19 @@ class BraveAdapter(ProviderAdapter):
             metadata["rate_limit_remaining"] = remaining
             self._burst_remaining = remaining
             self._burst_observed_at = self._clock()
+        estimated_usd = (
+            LLM_CONTEXT_COST_USD_PER_REQUEST
+            if search_type == "llm_context"
+            else COST_USD_PER_REQUEST
+        )
         return UsageEvent(
             provider=self.name,
             operation=UsageOperation.SEARCH,
             units=Decimal("1"),
             unit_kind=UnitKind.REQUEST,
             display_unit="requests",
+            cost_usd=estimated_usd,
+            cost_source=CostSource.ESTIMATED,
             observed_at=self._clock(),
             metadata=metadata,
         )

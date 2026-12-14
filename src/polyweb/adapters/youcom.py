@@ -12,14 +12,16 @@ from polyweb.adapters._text import join_unique_text, strip_markup
 from polyweb.adapters._youcom_support import (
     _BALANCE_URL,
     _FETCH_UNIT_PRICE,
-    _SEARCH_UNIT_PRICE,
     _estimated_quota,
+    _estimated_search_usd,
     _fetch_request,
     _match_page,
     _page_metadata,
     _parse_published_at,
+    _reported_usage_header,
     _safe_metadata,
     _search_request,
+    you_request_usd,
 )
 from polyweb.adapters._youcom_support import _same_url as _same_url
 from polyweb.adapters.base import ProviderAdapter, parse_error_record
@@ -157,10 +159,13 @@ class YoucomAdapter(ProviderAdapter):
             raise self._remap_error(exc) from None
         except Exception:
             raise self._error("invalid_response", "malformed search response") from None
+        reported = _reported_usage_header(
+            response, UsageOperation.SEARCH, observed_at=self._clock(), parse_errors=parse_errors
+        )
         gap: dict[str, Any] = {
             "reason": "metering-unavailable",
             "estimated": True,
-            "units": _SEARCH_UNIT_PRICE,
+            "units": _estimated_search_usd(request, results),
             "currency": "USD",
         }
         if parse_errors:
@@ -171,7 +176,8 @@ class YoucomAdapter(ProviderAdapter):
             provider=self.name,
             results=results,
             total_results=len(results),
-            usage_gap=gap,
+            usage=reported,
+            usage_gap=None if reported is not None else gap,
             provider_metadata=provider_metadata if isinstance(provider_metadata, dict) else None,
         )
 
@@ -253,15 +259,18 @@ class YoucomAdapter(ProviderAdapter):
             raise self._remap_error(exc) from None
         except Exception:
             raise self._error("invalid_response", "malformed fetch response") from None
+        reported = _reported_usage_header(response, UsageOperation.FETCH, observed_at=self._clock())
+        fetch_gap = {
+            "reason": "metering-unavailable",
+            "estimated": True,
+            "units": _FETCH_UNIT_PRICE,
+            "currency": "USD",
+        }
         return FetchResponse(
             provider=self.name,
             document=document,
-            usage_gap={
-                "reason": "metering-unavailable",
-                "estimated": True,
-                "units": _FETCH_UNIT_PRICE,
-                "currency": "USD",
-            },
+            usage=reported,
+            usage_gap=None if reported is not None else fetch_gap,
         )
 
     def _document(self, match: dict[str, Any], request: FetchRequest) -> FetchedDocument:
@@ -373,14 +382,14 @@ class YoucomAdapter(ProviderAdapter):
             return CostEstimate(
                 provider=self.name,
                 operation=UsageOperation.SEARCH,
-                units=_SEARCH_UNIT_PRICE,
+                units=you_request_usd(request),
                 currency="USD",
                 notes="estimated per You.com standard search pricing",
             )
         return CostEstimate(
             provider=self.name,
             operation=UsageOperation.FETCH,
-            units=_FETCH_UNIT_PRICE,
+            units=you_request_usd(request),
             currency="USD",
             notes="estimated per You.com contents fetch pricing",
         )

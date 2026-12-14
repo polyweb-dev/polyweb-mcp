@@ -800,3 +800,123 @@ async def test_december_to_january_snapshot_resets_monthly_spend() -> None:
     assert snapshot.remaining == Decimal("20.00")
     assert snapshot.metadata["spend_usd"] == Decimal("0")
     assert adapter._ledger_month == datetime(2027, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_exa_search_and_fetch_pricing_matches_live_recordings_and_type_tiers() -> None:
+    import json
+
+    from polyweb.adapters.exa import _search_fallback_cost, exa_request_usd
+    from polyweb.models.contracts import CostSource, FetchRequest
+
+    recordings = (
+        Path(__file__).resolve().parents[3]
+        / "polyweb-provider-mock"
+        / "tests"
+        / "contract"
+        / "recordings"
+        / "exa"
+    )
+    hl_recording = json.loads((recordings / "search__default_highlights.json").read_text())
+    ths_recording = json.loads(
+        (recordings / "search__text_highlights_summary_extras.json").read_text()
+    )
+    assert Decimal(str(hl_recording["response_body"]["costDollars"]["total"])) == Decimal("0.007")
+    assert Decimal(str(ths_recording["response_body"]["costDollars"]["total"])) == Decimal("0.008")
+
+    # Default highlights search: highlights are included in base price; only >10 results add $0.001.
+    for limit, expected in [(1, Decimal("0.007")), (10, Decimal("0.007")), (12, Decimal("0.009"))]:
+        req = SearchRequest(
+            project_id="00000000-0000-4000-8000-0000000000aa", query="hl", limit=limit
+        )
+        assert exa_request_usd(req) == _search_fallback_cost(limit, 0) == expected
+
+    # text + highlights + summary on /search: text/highlights included; summary adds $0.001/result.
+    for limit, expected in [(1, Decimal("0.008")), (10, Decimal("0.017"))]:
+        req = SearchRequest(
+            project_id="00000000-0000-4000-8000-0000000000aa",
+            query="ths",
+            limit=limit,
+            provider_options={
+                "exa": {
+                    "contents": {
+                        "text": {"max_characters": 600},
+                        "highlights": True,
+                        "summary": True,
+                    }
+                }
+            },
+        )
+        assert exa_request_usd(req) == _search_fallback_cost(limit, limit) == expected
+
+    adapter = _make_adapter(budget=Decimal("10.00"))
+    sdk: _FakeSDK = adapter._sdk
+    sdk.search_response = _make_costless_search_response(
+        [
+            Result(
+                id="d1",
+                url="https://example.com/1",
+                title="One",
+                text="Body 1",
+                highlights=["h1"],
+                summary="s1",
+            ),
+            Result(
+                id="d2",
+                url="https://example.com/2",
+                title="Two",
+                text="Body 2",
+                highlights=["h2"],
+            ),
+        ]
+    )
+    # Default search with highlights + text + 1 summary: 0.007 base + 1 summary = 0.008 (estimated).
+    resp = await adapter.search(
+        SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="hl")
+    )
+    assert resp.usage is not None
+    assert (resp.usage.units, resp.usage.cost_usd, resp.usage.cost_source) == (
+        Decimal("0.008"),
+        Decimal("0.008"),
+        CostSource.ESTIMATED,
+    )
+
+    # Explicit type=deep + text=True: 0.012 base + 1 summary = 0.013 (text/highlights included).
+    deep_req = SearchRequest(
+        project_id="00000000-0000-4000-8000-0000000000aa",
+        query="deep",
+        limit=2,
+        provider_options={"exa": {"type": "deep", "contents": {"text": True}}},
+    )
+    assert exa_request_usd(deep_req) == Decimal("0.012")
+    deep_resp = await adapter.search(deep_req)
+    assert deep_resp.usage is not None
+    assert deep_resp.usage.cost_usd == Decimal("0.013")
+    assert deep_resp.usage.cost_source is CostSource.ESTIMATED
+
+    # Reported costDollars preserves cost_source="reported".
+    sdk.search_response = _make_search_response(0.007)
+    reported = await adapter.search(
+        SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="reported")
+    )
+    assert reported.usage is not None
+    assert (reported.usage.cost_usd, reported.usage.cost_source) == (
+        Decimal("0.007"),
+        CostSource.REPORTED,
+    )
+
+    # Fetch (/contents) with highlights + summary (no text) charges 2 content types/page = 0.002.
+    sdk.contents_response = _make_costless_contents_response([_fallback_result(1)])
+    fetch_req = FetchRequest(
+        project_id="00000000-0000-4000-8000-0000000000aa",
+        url="https://example.com/1",
+        provider_options={"exa": {"text": False, "highlights": True, "summary": True}},
+    )
+    fetched = await adapter.fetch(fetch_req)
+    assert fetched.usage is not None
+    assert (fetched.usage.units, fetched.usage.cost_usd, fetched.usage.cost_source) == (
+        Decimal("0.002"),
+        Decimal("0.002"),
+        CostSource.ESTIMATED,
+    )
+    assert (await adapter.estimate_cost(fetch_req)).units == Decimal("0.002")

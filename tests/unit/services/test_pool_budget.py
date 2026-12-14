@@ -86,6 +86,18 @@ def test_request_and_reported_prices_follow_the_selected_rail() -> None:
         ),
     )
     assert actual_price(record, response) == Decimal("0.023")
+    you_record = next(
+        r for r in records if r.provider == "you" and r.operation is LimitOperation.SEARCH
+    )
+    you_gap = SearchResponse(
+        provider="you",
+        query="test",
+        results=[],
+        usage=None,
+        usage_gap={"units": Decimal("0.007"), "currency": "USD", "estimated": True},
+    )
+    assert actual_price(you_record, you_gap) == Decimal("0.007")
+    assert actual_price(you_record, you_gap.model_copy(update={"usage_gap": None})) is None
     error = ProviderError(
         provider="exa",
         code="upstream_error",

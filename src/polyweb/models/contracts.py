@@ -271,6 +271,8 @@ class UsageEvent(ContractModel):
     units: Decimal = Field(ge=0)
     unit_kind: UnitKind | None = None
     display_unit: str | None = None
+    cost_usd: Decimal | None = Field(default=None, ge=0)
+    cost_source: CostSource | None = None
     observed_at: datetime
     request_id: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -281,6 +283,11 @@ class UsageEvent(ContractModel):
     @classmethod
     def validate_units(cls, value: object) -> Decimal:
         return parse_decimal(value)
+
+    @field_validator("cost_usd", mode="before")
+    @classmethod
+    def validate_cost_usd(cls, value: object) -> Decimal | None:
+        return None if value is None else parse_decimal(value)
 
 
 class QuotaSource(StrEnum):

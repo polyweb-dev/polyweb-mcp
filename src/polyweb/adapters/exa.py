@@ -41,6 +41,7 @@ from polyweb.infrastructure.resilience import (
 )
 from polyweb.models.contracts import (
     CostEstimate,
+    CostSource,
     FetchedDocument,
     FetchRequest,
     FetchResponse,
@@ -66,10 +67,18 @@ from polyweb.models.provider_limits import (
     native_pool_id,
 )
 
-__all__ = ["EXA_ONBOARDING_BONUS_USD", "ExaAdapter"]
+__all__ = ["EXA_ONBOARDING_BONUS_USD", "ExaAdapter", "exa_request_usd"]
 
 _NAME = "exa"
 _SEARCH_BASE_USD = Decimal("0.007")
+_SEARCH_TYPE_BASE_USD: dict[str, Decimal] = {
+    "instant": Decimal("0.004"),
+    "fast": Decimal("0.007"),
+    "auto": Decimal("0.007"),
+    "deep-lite": Decimal("0.012"),
+    "deep": Decimal("0.012"),
+    "deep-reasoning": Decimal("0.015"),
+}
 _SEARCH_INCREMENT_USD = Decimal("0.001")
 _CONTENTS_PAGE_USD = Decimal("0.001")
 _EXA_FREE_MONTHLY_GRANT_USD = Decimal("10")
@@ -130,10 +139,44 @@ def _path_without_root_slash(path: str) -> str:
     return "" if path == "/" else path
 
 
-def _search_fallback_cost(result_count: int, summary_count: int) -> Decimal:
+def _search_base_usd(request: SearchRequest) -> Decimal:
+    options = request.provider_options.exa if request.provider_options is not None else None
+    return (
+        _SEARCH_TYPE_BASE_USD.get(options.type or "", _SEARCH_BASE_USD)
+        if options
+        else _SEARCH_BASE_USD
+    )
+
+
+def _requested_fetch_content_types(request: FetchRequest) -> int:
+    options = request.provider_options.exa if request.provider_options is not None else None
+    if options is None:
+        return 1
+    return max(
+        1,
+        int(options.text is not False) + int(bool(options.highlights)) + int(bool(options.summary)),
+    )
+
+
+def exa_request_usd(request: SearchRequest | FetchRequest) -> Decimal:
+    """Return expected Exa USD cost for admission reservation and ``estimate_cost``."""
+    if isinstance(request, FetchRequest):
+        return _contents_fallback_cost(request.url_count, _requested_fetch_content_types(request))
+    options = request.provider_options.exa if request.provider_options is not None else None
+    contents = options.contents if options is not None else None
+    summaries = request.limit if contents is not None and bool(contents.summary) else 0
+    return _search_fallback_cost(request.limit, summaries, base_usd=_search_base_usd(request))
+
+
+def _search_fallback_cost(
+    result_count: int,
+    summary_count: int,
+    *,
+    base_usd: Decimal = _SEARCH_BASE_USD,
+) -> Decimal:
     """Return the published search fallback price using exact USD decimals."""
     extra_results = max(0, result_count - 10)
-    return _SEARCH_BASE_USD + _SEARCH_INCREMENT_USD * Decimal(extra_results + summary_count)
+    return base_usd + _SEARCH_INCREMENT_USD * Decimal(extra_results + summary_count)
 
 
 def _contents_fallback_cost(page_count: int, content_type_count: int) -> Decimal:
@@ -552,7 +595,11 @@ class ExaAdapter(ProviderAdapter):
             usage = self._usage_event_with_fallback(
                 response,
                 UsageOperation.SEARCH,
-                units=_search_fallback_cost(len(response.results), summary_count),
+                units=_search_fallback_cost(
+                    len(response.results),
+                    summary_count,
+                    base_usd=_search_base_usd(request),
+                ),
                 metadata={
                     "result_count": len(response.results),
                     "summary_count": summary_count,
@@ -671,6 +718,7 @@ class ExaAdapter(ProviderAdapter):
             document_metadata = _result_metadata(match, include_text=False)
             if truncated:
                 document_metadata["truncated"] = True
+            content_type_count = _requested_fetch_content_types(request)
             return FetchResponse(
                 provider=self.name,
                 document=FetchedDocument(
@@ -683,10 +731,10 @@ class ExaAdapter(ProviderAdapter):
                 usage=self._usage_event_with_fallback(
                     response,
                     UsageOperation.FETCH,
-                    units=_contents_fallback_cost(len(response.results), 1),
+                    units=_contents_fallback_cost(len(response.results), content_type_count),
                     metadata={
                         "page_count": len(response.results),
-                        "content_type_count": 1,
+                        "content_type_count": content_type_count,
                     },
                 ),
                 provider_metadata=_response_metadata(response, include_statuses=True),
@@ -718,13 +766,12 @@ class ExaAdapter(ProviderAdapter):
     async def estimate_cost(self, request: SearchRequest | FetchRequest) -> CostEstimate:
         if isinstance(request, SearchRequest):
             operation = UsageOperation.SEARCH
-            extra = max(0, request.limit - 10)
-            units = _SEARCH_BASE_USD + Decimal(extra) * _SEARCH_INCREMENT_USD
-            notes = "published fallback estimate; response costDollars wins; summaries excluded"
+            units = exa_request_usd(request)
+            notes = "published fallback estimate; response costDollars wins"
         else:
             operation = UsageOperation.FETCH
-            units = _CONTENTS_PAGE_USD * Decimal(request.url_count)
-            notes = "published text-content fallback estimate; response costDollars wins"
+            units = exa_request_usd(request)
+            notes = "published contents fallback estimate; response costDollars wins"
         return CostEstimate(
             provider=self.name,
             operation=operation,
@@ -751,12 +798,15 @@ class ExaAdapter(ProviderAdapter):
             raise self._error("invalid_response", "malformed cost in response")
         if total < 0:
             return None
+        usd = Decimal(str(total))
         return UsageEvent(
             provider=self.name,
             operation=operation,
-            units=Decimal(str(total)),
+            units=usd,
             unit_kind=UnitKind.USD,
             display_unit="USD",
+            cost_usd=usd,
+            cost_source=CostSource.REPORTED,
             observed_at=datetime.now(UTC),
             metadata={},
         )
@@ -779,6 +829,8 @@ class ExaAdapter(ProviderAdapter):
             units=units,
             unit_kind=UnitKind.USD,
             display_unit="USD",
+            cost_usd=units,
+            cost_source=CostSource.ESTIMATED,
             observed_at=datetime.now(UTC),
             metadata={
                 "provenance": "exa_pricing_fallback",

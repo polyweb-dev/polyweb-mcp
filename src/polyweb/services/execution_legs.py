@@ -948,12 +948,16 @@ def _aggregate_fanout_usage(
     is_est = not complete or any(item.cost_source is not CostSource.REPORTED for item in priced)
     failed = [item.provider for item in waterfall if item.status != "success"]
     is_free = total_usd == 0 and complete
+    resolved_source = CostSource.ESTIMATED if is_est else CostSource.REPORTED
+    resolved_usd = Decimal("0") if is_free else total_usd
     return UsageEvent(
         provider=AGGREGATED_PROVIDER,
         operation=UsageOperation.SEARCH,
-        units=Decimal("0") if is_free else total_usd,
+        units=resolved_usd,
         unit_kind=UnitKind.FREE if is_free else UnitKind.USD,
         display_unit="free" if is_free else "USD",
+        cost_usd=resolved_usd,
+        cost_source=resolved_source,
         observed_at=observed_at,
         latency_ms=total_elapsed_ms,
         status=UsageStatus.SUCCESS,
@@ -963,7 +967,7 @@ def _aggregate_fanout_usage(
             "priced_providers": [item.provider for item in priced],
             "unpriced_providers": unpriced,
             "cost_complete": complete,
-            "cost_source": CostSource.ESTIMATED.value if is_est else CostSource.REPORTED.value,
+            "cost_source": resolved_source.value,
             "estimated": is_est,
             **({"failed_providers": failed} if failed else {}),
         },

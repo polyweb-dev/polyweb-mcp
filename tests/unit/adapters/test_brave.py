@@ -16,7 +16,14 @@ from pydantic import ValidationError
 from polyweb.adapters.brave import BraveAdapter
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.secrets import PROVIDER_ENV_VARS, ProviderName
-from polyweb.models.contracts import QuotaSource, SearchRequest, SearchResponse, UsageOperation
+from polyweb.models.contracts import (
+    CostSource,
+    QuotaSource,
+    SearchRequest,
+    SearchResponse,
+    UnitKind,
+    UsageOperation,
+)
 from tests.unit.adapters._brave_test_support import brave_adapter, brave_payload
 
 
@@ -57,6 +64,9 @@ def _assert_normalized_response(response: SearchResponse) -> None:
     assert response.results[0].published_at is not None
     assert response.usage is not None
     assert response.usage.units == Decimal("1")
+    assert response.usage.unit_kind is UnitKind.REQUEST
+    assert response.usage.cost_usd == Decimal("0.005")
+    assert response.usage.cost_source is CostSource.ESTIMATED
     assert response.usage.metadata == {"rate_limit_remaining": 1999}
 
 
@@ -288,6 +298,13 @@ async def test_llm_context_search_normalizes_extracted_context_and_metadata() ->
         "grounding": payload["grounding"],
         "sources": payload["sources"],
     }
+    assert response.usage is not None
+    assert (
+        response.usage.units,
+        response.usage.unit_kind,
+        response.usage.cost_usd,
+        response.usage.cost_source,
+    ) == (Decimal("1"), UnitKind.REQUEST, Decimal("0.005"), CostSource.ESTIMATED)
 
 
 def test_brave_provider_options_validate_api_enums_and_context_constraints() -> None:

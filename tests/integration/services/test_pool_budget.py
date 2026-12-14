@@ -151,8 +151,9 @@ async def _routing_world(
     *,
     primary: str = "exa",
     auth_mode: AuthMode = AuthMode.KEYED,
+    limits: bool = False,
 ):
-    world = await build_execution_world(tmp_path, monkeypatch, labels=(), limits=False)
+    world = await build_execution_world(tmp_path, monkeypatch, labels=(), limits=limits)
     pools = {}
     async with world.repository.session() as session:
         for provider, limit in ((primary, cap), ("brave", None)):
@@ -404,4 +405,102 @@ async def test_cancellation_during_budget_commit_refunds_unsent_call(
         if not call.done():
             call.cancel()
             await asyncio.gather(call, return_exceptions=True)
+        await world.aclose()
+
+
+@pytest.mark.asyncio
+async def test_youcom_livecrawl_fallback_settles_all_four_surfaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from pydantic import SecretStr
+
+    from polyweb.adapters.youcom import YoucomAdapter
+    from polyweb.models.contracts import CostSource
+    from polyweb.models.provider_limits import NativeUsageSnapshot
+    from polyweb.persistence.pools import UpstreamPoolRepository
+
+    world, pools = await _routing_world(tmp_path, monkeypatch, 50_000, primary="you", limits=True)
+    async with world.repository.session() as session:
+        upstream_pools = await UpstreamPoolRepository(session).list_pools(
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID
+        )
+        upstream_id = next(p.id for p in upstream_pools if p.provider_type == "you")
+    scoped_pool_id = f"you:keyed:usd#pool:{upstream_id}"
+    await world.repository.limits.apply_snapshot(
+        NativeUsageSnapshot(
+            pool_id=scoped_pool_id,
+            provider="you",
+            auth_mode=AuthMode.KEYED,
+            native_unit=UnitKind.USD,
+            observed_at=datetime.now(UTC),
+            remaining=Decimal("1.000"),
+            allowance=Decimal("100.000"),
+            credential_generation=1,
+            source="vendor_api",
+        )
+    )
+
+    body = {
+        "results": {
+            "web": [
+                {"title": "A", "url": "https://example.com/a", "contents": {"markdown": "# A"}},
+                {"title": "B", "url": "https://example.com/b", "contents": {"markdown": "# B"}},
+            ]
+        }
+    }
+    in_flight: dict[str, object] = {}
+
+    async def you_livecrawl_no_header(_adapter, req):
+        async with world.repository.session() as session:
+            in_flight["budget_micros"] = await pool_budget_used_micros(session, pools["you"])
+            in_flight["reserved_native"] = (
+                await session.execute(
+                    text(
+                        "SELECT reserved_native_text FROM provider_limit_admissions "
+                        "WHERE provider='you' AND state='reserved' LIMIT 1"
+                    )
+                )
+            ).scalar_one()
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=body))
+        ) as client:
+            real_adapter = YoucomAdapter(client, api_key=SecretStr("budget-you"))
+            try:
+                return await real_adapter.search(req)
+            finally:
+                await real_adapter.aclose()
+
+    world.adapters_by_secret["budget-you"].search_handler = you_livecrawl_no_header
+    try:
+        req = search_request(world, limit=10, provider_options={"you": {"livecrawl": "web"}})
+        response = await world.service.search(req, attribution=world.project, context=world.context)
+
+        # Admission reserved worst-case $0.015 (0.005 base + 10 * 0.001 livecrawl).
+        assert in_flight["budget_micros"] == 15_000
+        assert Decimal(str(in_flight["reserved_native"])) == Decimal("0.015")
+
+        # All 4 surfaces converge on $0.007 (0.005 base + 2 returned live-crawled pages):
+        # 1. Native pool debit: 1.000 - 0.007 = 0.993
+        native_pool = await world.repository.limits.get_pool(scoped_pool_id)
+        assert native_pool is not None and native_pool.remaining == Decimal("0.993")
+        # 2. Vault pool budget: 15_000 reserved -> 7_000 settled
+        async with world.repository.session() as session:
+            assert await pool_budget_used_micros(session, pools["you"]) == 7_000
+        # 3. Persisted usage_events row
+        totals = await world.repository.project_usage_totals(project_id=world.project.project_id)
+        assert len(totals) == 1
+        assert (totals[0].total_units, totals[0].cost_usd, totals[0].cost_estimated) == (
+            Decimal("0.007"),
+            Decimal("0.007"),
+            True,
+        )
+        # 4. Returned SearchResponse.usage
+        assert response.usage is not None
+        assert (
+            response.usage.units,
+            response.usage.cost_usd,
+            response.usage.cost_source,
+        ) == (Decimal("0.007"), Decimal("0.007"), CostSource.ESTIMATED)
+    finally:
         await world.aclose()

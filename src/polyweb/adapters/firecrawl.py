@@ -18,15 +18,18 @@ search, and usage evidence is read only from raw mapping payloads.
 import inspect
 import json
 import math
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, cast
+from weakref import WeakSet
 
 import httpx
 from firecrawl import AsyncFirecrawl
 from pydantic import SecretStr
 
 from polyweb.adapters.base import ProviderAdapter
+from polyweb.configuration.provider_limits import FIRECRAWL_HOBBY_MONTHLY_USD_PER_CREDIT
 from polyweb.infrastructure.dates import parse_iso_datetime
 from polyweb.infrastructure.resilience import (
     RETRYABLE_STATUS_CODES,
@@ -35,6 +38,7 @@ from polyweb.infrastructure.resilience import (
 )
 from polyweb.models.contracts import (
     CostEstimate,
+    CostSource,
     FetchedDocument,
     FetchRequest,
     FetchResponse,
@@ -59,10 +63,14 @@ from polyweb.models.provider_limits import (
 )
 from polyweb.models.provider_options import FirecrawlScrapeOptions
 
-__all__ = ["FirecrawlAdapter"]
+__all__ = ["FirecrawlAdapter", "firecrawl_request_credits"]
 
 _NAME = "firecrawl"
 _CREDIT_USAGE_URL = "https://api.firecrawl.dev/v2/team/credit-usage"
+_RAW_ENVELOPES: ContextVar[list[dict[str, Any]] | None] = ContextVar(
+    "firecrawl_raw_envelopes", default=None
+)
+_WRAPPED_TRANSPORTS: WeakSet[object] = WeakSet()
 
 
 def parse_credit(value: object) -> Decimal | None:
@@ -128,20 +136,55 @@ def _search_page_credits(request: SearchRequest) -> Decimal:
     return scrape_page_credits(getattr(_provider_options(request), "scrape_options", None))
 
 
+def _search_includes_web(request: SearchRequest) -> bool:
+    sources = getattr(_provider_options(request), "sources", None)
+    return not sources or any((s if isinstance(s, str) else s.type) == "web" for s in sources)
+
+
+def firecrawl_request_credits(request: SearchRequest | FetchRequest) -> Decimal:
+    """Expected Firecrawl credits for admission reservation and cost estimates."""
+
+    if isinstance(request, SearchRequest):
+        scraped = request.limit if _search_includes_web(request) else 0
+        return search_credits(
+            results=request.limit, scraped=scraped, page_credits=_search_page_credits(request)
+        )
+    options = _provider_options(request)
+    explicit = set(options.model_fields_set) if options is not None else set()
+    updates: dict[str, Any] = {}
+    if "formats" not in explicit or not getattr(options, "formats", None):
+        updates["formats"] = ("json",) if request.json_extract else ("markdown",)
+    if "zero_data_retention" not in explicit:
+        updates["zero_data_retention"] = request.zero_data_retention
+    effective = (
+        options.model_copy(update=updates)
+        if options is not None
+        else FirecrawlScrapeOptions.model_validate(updates)
+    )
+    pdf_pages = (
+        sum(p.max_pages for p in (options.parsers or ()) if p.type == "pdf" and p.max_pages)
+        if options is not None and "parsers" in explicit
+        else request.pdf_pages
+    )
+    return scrape_page_credits(effective) + Decimal(pdf_pages)
+
+
 def _reported_credits(response_mapping: dict[str, Any]) -> object:
     """The vendor's own charge, from the first of these fields that is present.
 
     ``usage.credits``, then the envelope's ``creditsUsed``/``credits_used``,
-    then the scraped page's ``metadata.credits_used``.
+    then the scraped page's ``metadata.creditsUsed``/``metadata.credits_used``.
     """
 
     usage = response_mapping.get("usage")
     page = _as_mapping(response_mapping.get("data", response_mapping))
+    page_meta = _as_mapping(page.get("metadata"))
     candidates = (
         usage.get("credits") if isinstance(usage, dict) else None,
         response_mapping.get("creditsUsed"),
         response_mapping.get("credits_used"),
-        _as_mapping(page.get("metadata")).get("credits_used"),
+        page_meta.get("creditsUsed"),
+        page_meta.get("credits_used"),
     )
     return next((value for value in candidates if value is not None), None)
 
@@ -290,6 +333,7 @@ class FirecrawlAdapter(ProviderAdapter):
         self._api_key = api_key
         self._sdk = sdk_client or self._build_sdk(api_key)
         self._configure_sdk_retries()
+        self._install_envelope_capture()
         # Legacy injected doubles predate Firecrawl's credit endpoint; a real
         # SDK (or the explicit endpoint-only seam) uses current pricing.
         self._supports_credit_quota = sdk_client is None or type(sdk_client) is object
@@ -317,6 +361,34 @@ class FirecrawlAdapter(ProviderAdapter):
                 # Firecrawl counts attempts rather than additional retries.
                 # One SDK attempt lets ResilientRunner own every resend.
                 transport.max_retries = 1
+
+    def _install_envelope_capture(self) -> None:
+        """Capture raw HTTP 200 JSON envelopes so dropped ``creditsUsed`` survives."""
+        for owner in (getattr(self._sdk, "v2", None), self._sdk):
+            transport = getattr(owner, "async_http_client", None)
+            post = getattr(transport, "post", None)
+            if transport is None or not callable(post) or transport in _WRAPPED_TRANSPORTS:
+                continue
+
+            async def _capturing_post(
+                *args: Any,
+                _orig: Any = post,
+                **kwargs: Any,
+            ) -> Any:
+                http_response = await _orig(*args, **kwargs)
+                slot = _RAW_ENVELOPES.get()
+                if slot is not None and getattr(http_response, "status_code", None) == 200:
+                    try:
+                        body = http_response.json()
+                    except Exception:
+                        body = None
+                    if isinstance(body, dict):
+                        slot.append(body)
+                return http_response
+
+            transport.post = _capturing_post
+            _WRAPPED_TRANSPORTS.add(transport)
+            break
 
     async def aclose(self) -> None:
         """Close the adapter-created SDK's transport, never the caller's client.
@@ -353,14 +425,25 @@ class FirecrawlAdapter(ProviderAdapter):
             self._CAPABILITIES_QUOTA if self._supports_credit_quota else self._CAPABILITIES_NO_QUOTA
         )
 
+    async def _run_capturing_envelope(self, operation: Any) -> tuple[Any, dict[str, Any] | None]:
+        envelopes: list[dict[str, Any]] = []
+        token = _RAW_ENVELOPES.set(envelopes)
+        try:
+            response = await self._runner.run(self.name, operation)
+        finally:
+            _RAW_ENVELOPES.reset(token)
+        return response, (envelopes[-1] if envelopes else None)
+
     async def search(self, request: SearchRequest) -> SearchResponse:
-        response = await self._runner.run(self.name, lambda: self._search_sdk(request))
+        response, raw_envelope = await self._run_capturing_envelope(
+            lambda: self._search_sdk(request)
+        )
         try:
             results = [
                 self._normalize_result(item, source) for source, item in self._search_data(response)
             ]
             usage = self._usage_event(
-                response, UsageOperation.SEARCH
+                response, UsageOperation.SEARCH, raw_envelope=raw_envelope
             ) or self._estimated_search_usage(request, results)
         except ProviderOperationError:
             raise
@@ -502,7 +585,9 @@ class FirecrawlAdapter(ProviderAdapter):
         )
 
     async def fetch(self, request: FetchRequest) -> FetchResponse:
-        response = await self._runner.run(self.name, lambda: self._fetch_sdk(request))
+        response, raw_envelope = await self._run_capturing_envelope(
+            lambda: self._fetch_sdk(request)
+        )
         try:
             options = _provider_options(request)
             option_values, _explicitly_set = _option_payload(options)
@@ -518,6 +603,9 @@ class FirecrawlAdapter(ProviderAdapter):
                 document_metadata["truncated"] = True
             title = data.get("title") or page_metadata.get("title")
             content_type = data.get("content_type") or page_metadata.get("content_type")
+            usage = self._usage_event(
+                response, UsageOperation.FETCH, raw_envelope=raw_envelope
+            ) or self._estimated_fetch_usage(request)
             return FetchResponse(
                 provider=self.name,
                 document=FetchedDocument(
@@ -528,7 +616,7 @@ class FirecrawlAdapter(ProviderAdapter):
                     fetched_at=datetime.now(UTC),
                     metadata=document_metadata,
                 ),
-                usage=self._usage_event(response, UsageOperation.FETCH),
+                usage=usage,
                 provider_metadata=_response_metadata(
                     response,
                     excluded={"data", "usage", "request_id", "requestId"},
@@ -726,19 +814,10 @@ class FirecrawlAdapter(ProviderAdapter):
                 currency="credits",
                 notes="pricing unavailable on legacy SDK surface",
             )
-        if isinstance(request, SearchRequest):
-            units = search_credits(
-                results=request.limit,
-                scraped=request.limit,
-                page_credits=_search_page_credits(request),
-            )
-            operation = UsageOperation.SEARCH
-        else:
-            modifiers = request.pdf_pages
-            modifiers += _LLM_FORMAT_CREDITS * request.json_extract
-            modifiers += _ZERO_DATA_RETENTION_CREDITS * request.zero_data_retention
-            units = fetch_credits(Decimal("1"), modifiers)
-            operation = UsageOperation.FETCH
+        operation = (
+            UsageOperation.SEARCH if isinstance(request, SearchRequest) else UsageOperation.FETCH
+        )
+        units = firecrawl_request_credits(request)
         return CostEstimate(
             provider=self.name,
             operation=operation,
@@ -747,11 +826,22 @@ class FirecrawlAdapter(ProviderAdapter):
             notes="local estimate; vendor billing may settle asynchronously",
         )
 
-    def _usage_event(self, response: Any, operation: UsageOperation) -> UsageEvent | None:
+    def _usage_event(
+        self,
+        response: Any,
+        operation: UsageOperation,
+        *,
+        raw_envelope: dict[str, Any] | None = None,
+    ) -> UsageEvent | None:
         """Return an event when an envelope or scrape metadata reports credits."""
 
-        response_mapping = _as_mapping(response)
-        raw_credits = _reported_credits(response_mapping)
+        source_mapping = raw_envelope if raw_envelope is not None else _as_mapping(response)
+        raw_credits = _reported_credits(source_mapping)
+        if raw_credits is None and raw_envelope is not None:
+            response_mapping = _as_mapping(response)
+            raw_credits = _reported_credits(response_mapping)
+            if raw_credits is not None:
+                source_mapping = response_mapping
         if raw_credits is None:
             return None
         # A charge must be a JSON number; text is malformed even when numeric.
@@ -764,8 +854,10 @@ class FirecrawlAdapter(ProviderAdapter):
             units=credits,
             unit_kind=UnitKind.CREDIT,
             display_unit="credits",
+            cost_usd=credits * FIRECRAWL_HOBBY_MONTHLY_USD_PER_CREDIT,
+            cost_source=CostSource.ESTIMATED,
             observed_at=datetime.now(UTC),
-            request_id=response_mapping.get("request_id") or response_mapping.get("requestId"),
+            request_id=source_mapping.get("request_id") or source_mapping.get("requestId"),
         )
 
     def _estimated_search_usage(
@@ -790,6 +882,26 @@ class FirecrawlAdapter(ProviderAdapter):
             units=units,
             unit_kind=UnitKind.CREDIT,
             display_unit="credits",
+            cost_usd=units * FIRECRAWL_HOBBY_MONTHLY_USD_PER_CREDIT,
+            cost_source=CostSource.ESTIMATED,
+            observed_at=datetime.now(UTC),
+            metadata={"estimated": True, "metering_gap": True},
+        )
+
+    def _estimated_fetch_usage(self, request: FetchRequest) -> UsageEvent | None:
+        """Price a scrape when Firecrawl omits reported credits."""
+
+        if not self._supports_credit_quota:
+            return None
+        units = firecrawl_request_credits(request)
+        return UsageEvent(
+            provider=self.name,
+            operation=UsageOperation.FETCH,
+            units=units,
+            unit_kind=UnitKind.CREDIT,
+            display_unit="credits",
+            cost_usd=units * FIRECRAWL_HOBBY_MONTHLY_USD_PER_CREDIT,
+            cost_source=CostSource.ESTIMATED,
             observed_at=datetime.now(UTC),
             metadata={"estimated": True, "metering_gap": True},
         )
