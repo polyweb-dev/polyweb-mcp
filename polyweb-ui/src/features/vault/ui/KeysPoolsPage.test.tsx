@@ -454,7 +454,7 @@ describe("KeysPoolsPage", () => {
   describe("Parallel key and balance in one row", () => {
     const apiKey = { ...key, id: "par", provider_type: "parallel", label: "Parallel key" }
     const balanceKey = { ...apiKey, id: "par-bal", label: "Parallel key balance", auth_mode: "oauth" }
-    const renderPage = () => render(<NotificationsContext.Provider value={{ toasts: [], showToast: vi.fn(), dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
+    const renderPage = () => render(<MemoryRouter initialEntries={["/account/keys"]}><NotificationsContext.Provider value={{ toasts: [], showToast: vi.fn(), dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider></MemoryRouter>)
 
     it("shows one Parallel row with its balance status and balance actions", async () => {
       api.listVaultKeys.mockResolvedValue([apiKey, balanceKey])
@@ -465,7 +465,7 @@ describe("KeysPoolsPage", () => {
       expect(screen.queryByText("Parallel key balance")).toBeNull()
       expect(screen.getAllByRole("button", { name: /^Actions for / })).toHaveLength(1)
       await userEvent.click(screen.getByRole("button", { name: "Actions for Parallel key" }))
-      expect(screen.getByText("Create pool")).toBeInTheDocument()
+      expect(screen.getByText("Share with a project")).toBeInTheDocument()
       await userEvent.click(screen.getByText("Disconnect balance"))
       await userEvent.click(await screen.findByRole("button", { name: "Disconnect" }))
       await waitFor(() => expect(api.disconnectVaultOAuth).toHaveBeenCalledWith("par-bal"))
