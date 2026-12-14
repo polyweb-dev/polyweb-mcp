@@ -75,6 +75,8 @@ _STATUS_CODES: dict[StatusCode, TraceStatusCode] = {
 # Content-bearing attributes are projected into their own summary columns; they
 # are dropped from ``attributes_json`` so one fetch payload is stored once.
 _CONTENT_ATTRIBUTES = TRACE_CONTENT_ATTRIBUTES
+_COLUMN_CONTENT = _CONTENT_ATTRIBUTES - {TraceAttribute.REQUEST_OPTIONS}
+_SKIP_ATTRS = INTERNAL_ATTRIBUTES | {TraceAttribute.ERROR_REASON}
 
 _INSERT = """
 INSERT OR REPLACE INTO trace_spans (
@@ -264,6 +266,7 @@ def span_record(span: ReadableSpan) -> TraceSpanRecord:
     status = _STATUS_CODES.get(span.status.status_code, TraceStatusCode.UNSET)
     is_root = span.parent is None
     summary = _summary_attributes(attributes, is_root=is_root)
+    reason = attributes.get(TraceAttribute.ERROR_REASON)
     return TraceSpanRecord(
         span_id=format(context.span_id, "016x"),
         trace_id=format(context.trace_id, "032x"),
@@ -278,7 +281,7 @@ def span_record(span: ReadableSpan) -> TraceSpanRecord:
         status_code=status,
         # No exception text is ever persisted: the safe projection is the
         # low-cardinality ``error_type`` that the facade records.
-        status_message=None,
+        status_message=reason if isinstance(reason, str) and reason else None,
         outcome=_outcome(status, attributes, is_root=is_root, http_status=_http_status(attributes)),
         error_type=_error_type(span),
         user_id=summary.get("user_id"),
@@ -293,7 +296,7 @@ def span_record(span: ReadableSpan) -> TraceSpanRecord:
         attributes={
             key: value
             for key, value in attributes.items()
-            if key not in INTERNAL_ATTRIBUTES and not (is_root and key in _CONTENT_ATTRIBUTES)
+            if key not in _SKIP_ATTRS and not (is_root and key in _COLUMN_CONTENT)
         },
         events=_events(span),
         resource=_resource(span),
@@ -423,8 +426,11 @@ def _span_row_direct(span: ReadableSpan, *, captures_payload: bool) -> dict[str,
         key: value
         for key, value in attributes.items()
         if key not in INTERNAL_ATTRIBUTES
-        and not ((is_root or not captures_payload) and key in _CONTENT_ATTRIBUTES)
+        and key != TraceAttribute.ERROR_REASON
+        and not (is_root and key in _COLUMN_CONTENT)
+        and (captures_payload or key not in _CONTENT_ATTRIBUTES)
     }
+    reason = attributes.get(TraceAttribute.ERROR_REASON)
     return {
         "span_id": format(context.span_id, "016x"),
         "trace_id": format(context.trace_id, "032x"),
@@ -441,7 +447,7 @@ def _span_row_direct(span: ReadableSpan, *, captures_payload: bool) -> dict[str,
             started, ended, attributes.get(TraceAttribute.MONOTONIC_DURATION_NS)
         ),
         "status_code": status.value,
-        "status_message": None,
+        "status_message": reason if isinstance(reason, str) and reason else None,
         "outcome": _outcome(
             status, attributes, is_root=is_root, http_status=_http_status(attributes)
         ).value,

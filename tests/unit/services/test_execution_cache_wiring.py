@@ -261,10 +261,15 @@ async def test_cache_only_miss_traces_and_mcp_forward_log_level(
 ) -> None:
     db = tmp_path / "trace-504.db"
     repo = await SQLiteRepository.open(db)
-    adp, err = _priced(), om.TraceError(type="cache_only_miss", message="cache_only_miss")
+    adp = _priced()
 
-    def _chk(td: om.TraceDetail | None, inp: str | None, tier: str) -> om.TraceDetail:
-        want = (om.TraceOutcome.ERROR, err, inp, tier)
+    def _err(reason: str) -> om.TraceError:
+        return om.TraceError(
+            type="cache_only_miss", message=f"Cache-only request missed cache ({reason})"
+        )
+
+    def _chk(td: om.TraceDetail | None, inp: str | None, tier: str, reason: str) -> om.TraceDetail:
+        want = (om.TraceOutcome.ERROR, _err(reason), inp, tier)
         assert td and (td.outcome, td.error, td.input, td.cache_hit_tier) == want
         return td
 
@@ -299,6 +304,7 @@ async def test_cache_only_miss_traces_and_mcp_forward_log_level(
                         await repo.get_project_trace(resp.headers["x-trace-id"], project_id=uid),
                         inp,
                         tier,
+                        reason,
                     )
                     assert (td.cache_mode, td.cache_bypass_reason) == ("cached", reason)
                 cfg = Settings(execution_authority_url="http://t")
@@ -333,10 +339,10 @@ async def test_cache_only_miss_traces_and_mcp_forward_log_level(
             (om.TraceOperation.SEARCH, "POST /search", "mcp-cold", "miss", "cache_miss"),
             (om.TraceOperation.FETCH, "POST /fetch", None, "bypass", "compliance:zdr"),
         ):
-            td = _chk(by_op[op], inp, tier)
+            td = _chk(by_op[op], inp, tier, reason)
             assert (td.cache_mode, td.cache_bypass_reason) == ("cached", reason)
             child = next(sp for sp in td.spans if sp.name == cname)
-            assert child.outcome is om.TraceOutcome.ERROR and child.error == err
+            assert child.outcome is om.TraceOutcome.ERROR and child.error == _err(reason)
         leak = (
             "input_text LIKE '%a.test%' OR attributes_json LIKE '%a.test%' "
             "OR input_text LIKE '%meta-secret%' OR attributes_json LIKE '%meta-secret%'"

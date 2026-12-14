@@ -44,6 +44,8 @@ def register_observability_routes(app: FastAPI) -> None:
         limit: int = Query(default=DEFAULT_TRACE_LIMIT, ge=1),
         operation: TraceOperation | None = None,
         outcome: TraceOutcome | None = None,
+        provider: str | None = None,
+        request_id: str | None = None,
         cursor: str | None = None,
     ) -> TraceListResponse:
         """List one authorized project's newest-first trace summaries."""
@@ -56,6 +58,8 @@ def register_observability_routes(app: FastAPI) -> None:
             limit=limit,
             operation=operation,
             outcome=outcome,
+            provider=provider,
+            request_id=request_id,
             cursor=cursor,
         )
 

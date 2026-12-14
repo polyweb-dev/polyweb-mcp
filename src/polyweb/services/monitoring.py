@@ -59,7 +59,7 @@ from polyweb.models.contracts import (
     is_soft_quota_zero,
 )
 from polyweb.models.execution_failures import ExecutionError
-from polyweb.models.observability import AttemptBinding, ExecutionAttribution
+from polyweb.models.observability import AttemptBinding, ExecutionAttribution, TraceAttribute
 from polyweb.models.projects import PermissionAction
 from polyweb.models.provider_limits import (
     AuthMode,
@@ -420,6 +420,12 @@ def _attach_response_usage[ResponseT: SearchResponse | FetchResponse](
     return response if usage is None else response.model_copy(update={"usage": usage})
 
 
+def _annotate_leg_cost(req: SearchRequest | FetchRequest | None, cost: UsageCost | None) -> None:
+    ta = TraceAttribute
+    if cost and not (req and (getattr(req, "fanout", False) or req.routing.mode.value == "fanout")):
+        current_observability().annotate_root({ta.BILLED: cost.usd > 0, ta.COST_USD: str(cost.usd)})
+
+
 async def record_response_telemetry(
     repository: SQLiteRepository | None,
     response: SearchResponse | FetchResponse,
@@ -462,6 +468,8 @@ async def record_response_telemetry(
             measured = usage.model_copy(
                 update={"latency_ms": latency_ms, "status": status, "metadata": metadata}
             )
+            cost = _priced_usage(measured, auth_mode)
+            _annotate_leg_cost(request, cost)
             await repository.record_usage(
                 measured,
                 attribution=attribution,
@@ -469,7 +477,7 @@ async def record_response_telemetry(
                 credential_id=binding.credential_id if binding is not None else None,
                 binding_id=binding.binding_id if binding is not None else None,
                 pool_id=binding.pool_id if binding is not None else None,
-                cost=_priced_usage(measured, auth_mode),
+                cost=cost,
             )
     except Exception:
         logger.warning("response telemetry could not be persisted")
@@ -539,6 +547,7 @@ async def _record_failure_usage(
                 operation=operation,
                 units=Decimal("0"),
                 observed_at=datetime.now(UTC),
+                request_id=current_observability().current_trace_id(),
                 latency_ms=latency_ms,
                 status=UsageStatus.FAILURE,
                 metadata=metadata,
@@ -1292,6 +1301,7 @@ def _build_usage_write_spec(
         )
         if measured is None:
             return None
+        _annotate_leg_cost(request, cost)
         return UsageWriteSpec(
             event=measured,
             attribution=attribution,

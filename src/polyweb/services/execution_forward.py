@@ -61,6 +61,8 @@ class ExecutionForwardError(RuntimeError):
         category: str = "execution_unavailable",
         retry_after_seconds: int | None = None,
         provider: str | None = None,
+        error_code: str | None = None,
+        status_code: int | None = None,
         cache_hit_tier: Literal["miss", "bypass"] | None = None,
         reason: str | None = None,
         cache_mode: CacheMode | None = None,
@@ -69,6 +71,8 @@ class ExecutionForwardError(RuntimeError):
         self.category = category
         self.retry_after_seconds = retry_after_seconds
         self.provider = provider
+        self.error_code = error_code
+        self.status_code = status_code
         self.cache_hit_tier: Literal["miss", "bypass"] | None = cache_hit_tier
         self.reason: str | None = reason
         self.cache_mode: CacheMode | None = cache_mode
@@ -234,15 +238,15 @@ class ExecutionForwarder:
             raise ExecutionForwardError(
                 "provider spend is exhausted",
                 category="spend_exhausted",
-                provider=_safe_wire_provider(_wire_json(response)),
+                **_wm(response, "quota_exhausted"),
             )
         if response.status_code == 429:
             body = _wire_json(response)
-            if body is not None and body.get("code") == "quota_exhausted":
+            if _safe_wire_provider(body, "code") == "quota_exhausted":
                 raise ExecutionForwardError(
                     "provider spend is exhausted",
                     category="spend_exhausted",
-                    provider=_safe_wire_provider(body),
+                    **_wm(response, "quota_exhausted", body),
                 )
             retry_after = _retry_after_seconds(response)
             category, detail = _capacity_category(response, body=body)
@@ -255,12 +259,13 @@ class ExecutionForwarder:
                 message,
                 category=category,
                 retry_after_seconds=retry_after,
+                **_wm(response, category, body),
             )
         if response.status_code >= 500:
             _raise_server_refusal(response)
         if response.status_code >= 400:
             raise ExecutionForwardError(
-                "execution request was rejected", category="request_rejected"
+                "execution request was rejected", category="request_rejected", **_wm(response)
             )
 
     async def aclose(self) -> None:
@@ -296,10 +301,10 @@ def _wire_json(response: httpx.Response) -> dict[str, Any] | None:
     return body if isinstance(body, dict) else None
 
 
-def _safe_wire_provider(body: dict[str, Any] | None) -> str | None:
+def _safe_wire_provider(body: dict[str, Any] | None, key: str = "provider") -> str | None:
     if body is None:
         return None
-    raw = body.get("provider")
+    raw = body.get(key) or (d.get(key) if isinstance(d := body.get("detail"), dict) else None)
     if isinstance(raw, str) and _PROVIDER_RE.fullmatch(raw):
         return raw
     return None
@@ -333,6 +338,12 @@ def _cache_only_miss_detail(
     return f"Cache-only miss ({mode.value})", "miss", None, mode
 
 
+def _wm(r: httpx.Response, d: str | None = None, b: dict[str, Any] | None = None) -> dict[str, Any]:
+    b = _wire_json(r) if b is None else b
+    c = _safe_wire_provider(b, "code") or d
+    return {"provider": _safe_wire_provider(b), "error_code": c, "status_code": r.status_code}
+
+
 def _raise_server_refusal(response: httpx.Response) -> None:
     """Raise a safe category for 5xx responses, preserving cache-only 504 misses."""
     if response.status_code == 504 and (parsed := _cache_only_miss_detail(response)) is not None:
@@ -345,7 +356,7 @@ def _raise_server_refusal(response: httpx.Response) -> None:
             cache_mode=mode,
         )
     raise ExecutionForwardError(
-        "execution is temporarily unavailable", category="authority_unavailable"
+        "execution is temporarily unavailable", category="authority_unavailable", **_wm(response)
     )
 
 

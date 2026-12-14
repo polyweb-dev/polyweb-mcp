@@ -11,15 +11,26 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+import httpx
 import pytest
 
-from polyweb.infrastructure.observability import NO_OP_OBSERVABILITY
+from polyweb.infrastructure.observability import (
+    NO_OP_OBSERVABILITY,
+    bind_trace_capture,
+    error_reason_of,
+    error_type_of,
+    use_observability,
+)
+from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.trace_payloads import (
+    _aggregate_failure_billing,
     _annotate_cache_miss_root,
     _annotate_root,
     _annotate_root_error,
+    _failure_billing,
     _operation_name,
     _request_attributes,
+    _request_is_zdr,
     _search_results_payload,
 )
 from polyweb.models.cache import (
@@ -33,9 +44,17 @@ from polyweb.models.contracts import (
     FetchedDocument,
     FetchRequest,
     FetchResponse,
+    ProviderError,
+    RoutingMode,
+    RoutingPreference,
     SearchRequest,
     SearchResponse,
     SearchResult,
+)
+from polyweb.models.execution_failures import (
+    ExecutionAuthorityUnavailable,
+    ExecutionBindingMissing,
+    ExecutionQueueExpired,
 )
 from polyweb.models.observability import (
     TraceAttribute,
@@ -43,6 +62,18 @@ from polyweb.models.observability import (
     TraceOperation,
     TraceSearchOutput,
     parse_trace_output,
+)
+from polyweb.models.projects import ProjectTracePolicy, TraceDetailPolicy
+from polyweb.models.provider_limits import (
+    LimitOperation,
+    LimitStoreUnavailable,
+    local_funds_denial,
+)
+from polyweb.services.execution_forward import ExecutionForwardError
+from polyweb.services.execution_legs import (
+    _failed_fanout_outcome,
+    _provider_request_event_for_span,
+    _provider_response_event_for_span,
 )
 
 
@@ -331,3 +362,308 @@ def test_annotate_root_projects_cache_attributes_output_and_item_provenance(
         ic.tier.value if ic.tier else None,
         ic.age_seconds,
     )
+
+
+def test_annotate_root_error_populates_provider_reason_billing_routing_and_sanitized_options() -> (
+    None
+):
+    rt, ta = _RecordingRuntime(), TraceAttribute
+    req = SearchRequest(
+        query="replay probe",
+        limit=8,
+        routing=RoutingPreference(
+            mode=RoutingMode.REQUIRE, providers=["firecrawl"], allow_fallback=False
+        ),
+        provider_options={
+            "firecrawl": {
+                "country": "US",
+                "location": "token pw_secret_12345678",
+                "scrape_options": {
+                    "formats": ["markdown"],
+                    "headers": {"Authorization": "Bearer secret-header-val"},
+                },
+            }
+        },
+    )
+    _annotate_root_error(rt, ExecutionBindingMissing("no pool"), request=req)
+    a = rt.annotations[-1]
+    assert (a[ta.PROVIDER], a[ta.ERROR_TYPE], a[ta.BILLED], a[ta.COST_USD]) == (
+        "firecrawl",
+        "provider_not_configured",
+        False,
+        "0",
+    )
+    assert a[ta.ERROR_REASON] == "No eligible Firecrawl pool is configured for this project"
+    assert (a[ta.ROUTING_MODE], a[ta.ROUTING_PROVIDERS], a[ta.ROUTING_FALLBACK]) == (
+        "require",
+        ["firecrawl"],
+        False,
+    )
+    opts_raw = a[ta.REQUEST_OPTIONS]
+    assert a[ta.REQUEST_QUERY] == "replay probe"
+    assert "secret-header-val" not in opts_raw and "pw_secret_12345678" not in opts_raw
+    opts = json.loads(opts_raw)
+    assert (
+        opts["limit"] == 8
+        and "headers" not in opts["provider_options"]["firecrawl"]["scrape_options"]
+    )
+
+    fetch_req = FetchRequest(
+        url="https://example.com/probe-402",
+        routing=RoutingPreference(mode=RoutingMode.REQUIRE, providers=["firecrawl"]),
+    )
+    quota_err = ProviderOperationError(
+        ProviderError(provider="firecrawl", code="quota_exhausted", status_code=402, message="x")
+    )
+    charged_err = ProviderOperationError(
+        ProviderError(
+            provider="firecrawl",
+            code="fetch_failed",
+            message="post-charge",
+            details={"charged_document": True, "cost_usd": "0.002"},
+        )
+    )
+    actual_only_err = ProviderOperationError(
+        ProviderError(
+            provider="firecrawl",
+            code="fetch_failed",
+            message="actual",
+            details={"actual_usd": "0.004"},
+        )
+    )
+    actual_doc_err = ProviderOperationError(
+        ProviderError(
+            provider="firecrawl",
+            code="fetch_failed",
+            message="actual-doc",
+            details={"charged_document": True, "actual_usd": "0.005"},
+        )
+    )
+    doc_no_usd_err = ProviderOperationError(
+        ProviderError(
+            provider="firecrawl",
+            code="fetch_failed",
+            message="doc-only",
+            details={"charged_document": True},
+        )
+    )
+    timeout_err = ProviderOperationError(
+        ProviderError(provider="firecrawl", code="timeout_error", message="timed out")
+    )
+    budget_err = local_funds_denial(
+        "firecrawl", operation=LimitOperation.SEARCH, reasons=["budget_exhausted"]
+    )
+
+    def _pe(code: str, status: int | None = None, details: dict[str, Any] | None = None):
+        return ProviderOperationError(
+            ProviderError(
+                provider="firecrawl",
+                code=code,
+                status_code=status,
+                message="m",
+                details=details or {},
+            )
+        )
+
+    def _fwd(cause: Exception) -> ExecutionForwardError:
+        err = ExecutionForwardError("down", category="authority_unavailable")
+        err.__cause__ = cause
+        return err
+
+    quota_from_http = _pe("quota_exhausted", 402)
+    quota_from_http.__cause__ = httpx.HTTPStatusError(
+        "402",
+        request=httpx.Request("POST", "https://api.firecrawl.dev/v1/scrape"),
+        response=httpx.Response(402),
+    )
+
+    start_idx = len(rt.annotations)
+    for err, r, exp_code, exp_msg, exp_bill in (
+        (
+            quota_err,
+            fetch_req,
+            "quota_exhausted",
+            "Firecrawl quota or credits exhausted (HTTP 402)",
+            (False, "0"),
+        ),
+        (quota_from_http, fetch_req, "quota_exhausted", None, (False, "0")),
+        (
+            charged_err,
+            fetch_req,
+            "fetch_failed",
+            "Firecrawl failed to fetch the target page",
+            (True, "0.002"),
+        ),
+        (actual_only_err, fetch_req, "fetch_failed", None, (True, "0.004")),
+        (actual_doc_err, fetch_req, "fetch_failed", None, (True, "0.005")),
+        (doc_no_usd_err, fetch_req, "fetch_failed", None, (True, None)),
+        (timeout_err, req, "timeout_error", "Firecrawl request timed out", (None, None)),
+        (_pe("http_error", 408), req, "http_error", None, (None, None)),
+        (_pe("http_error", 502), req, "http_error", None, (None, None)),
+        (_pe("http_error", 504), req, "http_error", None, (None, None)),
+        (_pe("scrape_timeout", 408), fetch_req, "scrape_timeout", None, (None, None)),
+        (_pe("scrape_timeout"), fetch_req, "scrape_timeout", None, (None, None)),
+        (_pe("invalid_response", 422), req, "invalid_response", None, (None, None)),
+        (_pe("bad_request", 422), req, "bad_request", None, (False, "0")),
+        (
+            ExecutionForwardError("gw", category="authority_unavailable", status_code=502),
+            req,
+            "authority_unavailable",
+            None,
+            (None, None),
+        ),
+        (
+            ExecutionForwardError("gw", category="authority_unavailable", status_code=504),
+            req,
+            "authority_unavailable",
+            None,
+            (None, None),
+        ),
+        (
+            _fwd(httpx.ConnectError("refused")),
+            req,
+            "authority_unavailable",
+            None,
+            (False, "0"),
+        ),
+        (
+            _fwd(httpx.ConnectTimeout("connect timed out")),
+            req,
+            "authority_unavailable",
+            None,
+            (False, "0"),
+        ),
+        (
+            _fwd(httpx.PoolTimeout("pool exhausted")),
+            req,
+            "authority_unavailable",
+            None,
+            (False, "0"),
+        ),
+        (
+            _fwd(httpx.ReadTimeout("read timed out")),
+            req,
+            "authority_unavailable",
+            None,
+            (None, None),
+        ),
+        (
+            _fwd(httpx.RemoteProtocolError("peer closed")),
+            req,
+            "authority_unavailable",
+            None,
+            (None, None),
+        ),
+        (
+            _fwd(httpx.ReadError("reset")),
+            req,
+            "authority_unavailable",
+            None,
+            (None, None),
+        ),
+        (
+            _fwd(httpx.WriteTimeout("write timed out")),
+            req,
+            "authority_unavailable",
+            None,
+            (None, None),
+        ),
+        (
+            ExecutionAuthorityUnavailable("local authority down"),
+            req,
+            "authority_unavailable",
+            None,
+            (False, "0"),
+        ),
+        (
+            ExecutionQueueExpired("expired during upstream"),
+            req,
+            "queue_expired",
+            None,
+            (None, None),
+        ),
+        (
+            ExecutionQueueExpired("expired before dispatch"),
+            req,
+            "queue_expired",
+            None,
+            (False, "0"),
+        ),
+        (
+            budget_err,
+            req,
+            "budget_exhausted",
+            "Firecrawl budget exhausted; vendor call skipped",
+            (False, "0"),
+        ),
+    ):
+        _annotate_root_error(rt, err, request=r)
+        cur = rt.annotations[-1]
+        assert cur[ta.ERROR_TYPE] == exp_code
+        if exp_msg is not None:
+            assert cur[ta.ERROR_REASON] == exp_msg
+        assert (cur.get(ta.BILLED), cur.get(ta.COST_USD)) == exp_bill
+    assert rt.annotations[start_idx][ta.REQUEST_URL] == "https://example.com/probe-402"
+
+    # ZDR enforcement on top-level and Firecrawl provider-level options (success, failure, events).
+    zdr_reqs = (
+        FetchRequest(url="https://example.com/probe-402", zero_data_retention=True),
+        FetchRequest(
+            url="https://example.com/probe-402",
+            provider_options={"firecrawl": {"zero_data_retention": True}},
+        ),
+        SearchRequest(query="zdr q", provider_options={"firecrawl": {"enterprise": ["zdr"]}}),
+        SearchRequest(
+            query="zdr q",
+            provider_options={"firecrawl": {"scrape_options": {"zero_data_retention": True}}},
+        ),
+    )
+    _, s_resp = _search_pair()
+    _, f_resp = _fetch_pair()
+    full_policy = ProjectTracePolicy(detail=TraceDetailPolicy.FULL)
+    with use_observability(NO_OP_OBSERVABILITY):
+        bind_trace_capture(full_policy)
+        for zreq in zdr_reqs:
+            assert _request_is_zdr(zreq) is True
+            _annotate_root_error(rt, quota_err, request=zreq)
+            err_a = rt.annotations[-1]
+            assert not ({ta.REQUEST_URL, ta.REQUEST_QUERY, ta.REQUEST_OPTIONS} & err_a.keys())
+            resp_obj = f_resp if isinstance(zreq, FetchRequest) else s_resp
+            _annotate_root(rt, zreq, resp_obj)
+            ok_a = rt.annotations[-1]
+            assert not (
+                {ta.REQUEST_URL, ta.REQUEST_QUERY, ta.REQUEST_OPTIONS, ta.RESPONSE_OUTPUT_JSON}
+                & ok_a.keys()
+            )
+            ev = _provider_request_event_for_span(zreq)
+            assert "url" not in ev and "query" not in ev
+            rev = _provider_response_event_for_span(resp_obj, zreq)
+            assert not ({"url", "title", "results", "content_preview"} & rev.keys())
+
+    # Fan-out & multi-leg failure billing aggregation.
+    o_402 = _failed_fanout_outcome("a", quota_err, 5)
+    o_429 = _failed_fanout_outcome("b", _pe("rate_limited", 429), 5)
+    o_502 = _failed_fanout_outcome("c", _pe("http_error", 502), 5)
+    o_chg = _failed_fanout_outcome("d", actual_only_err, 5)
+    assert _aggregate_failure_billing(
+        [(o_402.billed, o_402.cost_usd), (o_429.billed, o_429.cost_usd)]
+    ) == (False, "0")
+    assert _aggregate_failure_billing(
+        [(o_502.billed, o_502.cost_usd), (o_402.billed, o_402.cost_usd)]
+    ) == (None, None)
+    assert _aggregate_failure_billing(
+        [(o_chg.billed, o_chg.cost_usd), (o_402.billed, o_402.cost_usd)]
+    ) == (True, "0.004")
+    assert _aggregate_failure_billing(
+        [(o_chg.billed, o_chg.cost_usd), (o_502.billed, o_502.cost_usd)]
+    ) == (True, None)
+    assert _failure_billing(_pe("rate_limited", 429)) == (False, "0")
+
+    # Non-finite retry_after_seconds must not raise OverflowError/ValueError.
+    for bad_retry in (float("inf"), float("nan")):
+        bad_rate = _pe("rate_limited", 429, {"retry_after_seconds": bad_retry})
+        assert error_reason_of(bad_rate) == "Firecrawl rate limit reached (HTTP 429)"
+    assert error_reason_of(RuntimeError("secret raw msg")) is None
+    store_err = LimitStoreUnavailable("sqlite busy")
+    assert error_type_of(store_err) == "execution_unavailable"
+    assert error_reason_of(store_err) == "Execution backend or store is temporarily unavailable"

@@ -109,15 +109,21 @@ class TraceAttribute:
     ACTOR_ID: Final[str] = "polyweb.actor.id"
     PROVIDER: Final[str] = "polyweb.provider.name"
     ROUTING_MODE: Final[str] = "polyweb.routing.mode"
+    ROUTING_PROVIDERS: Final[str] = "polyweb.routing.providers"
+    ROUTING_FALLBACK: Final[str] = "polyweb.routing.fallback"
     ROUTING_CANDIDATE_COUNT: Final[str] = "polyweb.routing.candidate_count"
     REQUEST_QUERY: Final[str] = "polyweb.request.query"
     REQUEST_URL: Final[str] = "polyweb.request.url"
     REQUEST_LIMIT: Final[str] = "polyweb.request.limit"
+    REQUEST_OPTIONS: Final[str] = "polyweb.request.options"
     RESPONSE_RESULT_COUNT: Final[str] = "polyweb.response.result_count"
     RESPONSE_CONTENT_LENGTH: Final[str] = "polyweb.response.content_length"
     RESPONSE_PARTIAL: Final[str] = "polyweb.response.partial"
     RESPONSE_OUTPUT_JSON: Final[str] = "polyweb.response.output_json"
     ERROR_TYPE: Final[str] = "error.type"
+    ERROR_REASON: Final[str] = "polyweb.error.reason"
+    BILLED: Final[str] = "polyweb.billing.billed"
+    COST_USD: Final[str] = "polyweb.billing.cost_usd"
     HTTP_REQUEST_METHOD: Final[str] = "http.request.method"
     HTTP_ROUTE: Final[str] = "http.route"
     HTTP_RESPONSE_STATUS_CODE: Final[str] = "http.response.status_code"
@@ -163,6 +169,7 @@ TRACE_CONTENT_ATTRIBUTES: Final[frozenset[str]] = frozenset(
         TraceAttribute.REQUEST_QUERY,
         TraceAttribute.REQUEST_URL,
         TraceAttribute.RESPONSE_OUTPUT_JSON,
+        TraceAttribute.REQUEST_OPTIONS,
     }
 )
 """Span attributes that carry request/response payload content."""
@@ -253,6 +260,12 @@ class TraceError(ContractModel):
 
     type: str
     message: str
+
+
+class TraceRequestedRouting(ContractModel):
+    mode: str
+    providers: list[str] = Field(default_factory=list)
+    fallback: bool = True
 
 
 class _TraceCacheFields(ContractModel):
@@ -382,6 +395,7 @@ class TraceSummary(_TraceCacheFields):
     """
 
     trace_id: str
+    request_id: str | None = None
     user_id: str | None = None
     actor_type: ActorType | None = None
     actor_id: str | None = None
@@ -397,6 +411,10 @@ class TraceSummary(_TraceCacheFields):
     outcome: TraceOutcome
     result_count: int | None = None
     error: TraceError | None = None
+    billed: bool | None = None
+    cost_usd: str | None = None
+    routing: TraceRequestedRouting | None = None
+    provider_options: dict[str, Any] | None = None
     cache_savings_usd: str | None = None
 
 
@@ -405,6 +423,7 @@ class TraceDetail(TraceSummary):
 
     input: str | None = None
     output: TraceOutput | None = None
+    request_options: dict[str, Any] | None = None
     spans: list[TraceSpanDetail] = Field(default_factory=list)
 
 

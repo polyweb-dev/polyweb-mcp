@@ -283,12 +283,16 @@ async def repository(tmp_path: Path) -> AsyncIterator[SQLiteRepository]:
 
 
 class _FailingAdapter(_StubAdapter):
+    def __init__(self, name: str, *, message: str = "HTTP 502 raw-upstream-canary") -> None:
+        super().__init__(name)
+        self._message = message
+
     async def search(self, request: SearchRequest) -> SearchResponse:
         raise ProviderOperationError(
             ProviderError(
                 provider=self._name,
                 code="http_error",
-                message="HTTP 502",
+                message=self._message,
                 retryable=False,
                 status_code=502,
             )
@@ -452,7 +456,7 @@ async def test_handled_provider_error_writes_error_trace_with_header(
         )
         assert response.status_code == 502
         assert response.json() == {
-            "detail": "HTTP 502",
+            "detail": "HTTP 502 raw-upstream-canary",
             "provider": "flaky",
             "code": "http_error",
             "status_code": 502,
@@ -470,8 +474,11 @@ async def test_handled_provider_error_writes_error_trace_with_header(
             f"/api/v1/projects/{pid}/traces/{items[0]['trace_id']}", headers=headers
         ).json()
 
-    assert detail["error"] == {"type": "http_error", "message": "http_error"}
-    assert "HTTP 502" not in str(detail["spans"])
+    expected_msg = "Flaky upstream request failed (HTTP 502)"
+    assert detail["error"] == {"type": "http_error", "message": expected_msg}
+    spans_dump = str(detail["spans"])
+    assert "raw-upstream-canary" not in spans_dump
+    assert expected_msg in spans_dump
     # No fabricated results on a failed request.
     assert detail["output"] is None
     assert detail["result_count"] is None

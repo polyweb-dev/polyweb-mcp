@@ -160,6 +160,7 @@ async def test_list_returns_newest_first_summary_only(
     for item in payload["items"]:
         assert set(item) == {
             "trace_id",
+            "request_id",
             "user_id",
             "actor_type",
             "actor_id",
@@ -175,6 +176,10 @@ async def test_list_returns_newest_first_summary_only(
             "outcome",
             "result_count",
             "error",
+            "billed",
+            "cost_usd",
+            "routing",
+            "provider_options",
             "cache_hit_tier",
             "cached_at",
             "cache_age_seconds",

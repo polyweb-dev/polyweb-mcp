@@ -261,6 +261,7 @@ async def test_list_rows_are_summary_only(repository: SQLiteRepository) -> None:
         assert "email" not in summary.model_dump(mode="json")
         assert set(summary.model_dump(mode="json")) == {
             "trace_id",
+            "request_id",
             "user_id",
             "actor_type",
             "actor_id",
@@ -276,6 +277,10 @@ async def test_list_rows_are_summary_only(repository: SQLiteRepository) -> None:
             "outcome",
             "result_count",
             "error",
+            "billed",
+            "cost_usd",
+            "routing",
+            "provider_options",
             "cache_hit_tier",
             "cached_at",
             "cache_age_seconds",

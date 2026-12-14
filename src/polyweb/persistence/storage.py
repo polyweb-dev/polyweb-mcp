@@ -69,8 +69,10 @@ from polyweb.models.observability import (
     TraceEventDetail,
     TraceOperation,
     TraceOutcome,
+    TraceRequestedRouting,
     TraceSpanDetail,
     TraceSpanKind,
+    TraceSpanName,
     TraceSummary,
     display_stage,
     parse_trace_output,
@@ -766,6 +768,26 @@ def _trace_cache_fields(attributes_json: object) -> _ProjectedTraceCacheFields:
     )
 
 
+def _json_dict(raw: object) -> dict[str, Any]:
+    with contextlib.suppress(ValueError):
+        d = json.loads(raw, parse_constant=_reject_json_constant) if isinstance(raw, str) else raw
+        return d if isinstance(d, dict) else {}
+    return {}
+
+
+def _trace_extra(raw: object) -> dict[str, Any]:
+    a, ta = _json_dict(raw), TraceAttribute
+    b, m, ps = a.get(ta.BILLED), a.get(ta.ROUTING_MODE), a.get(ta.ROUTING_PROVIDERS)
+    provs = [p for p in ps if isinstance(p, str) and p.strip()] if isinstance(ps, list) else []
+    fb, m_s = a.get(ta.ROUTING_FALLBACK) is not False, m.strip() if isinstance(m, str) else ""
+    r = TraceRequestedRouting(mode=m_s, providers=provs, fallback=fb) if m_s else None
+    po = _json_dict(a.get(ta.REQUEST_OPTIONS)).get("provider_options")
+    out: dict[str, Any] = {"billed": b if isinstance(b, bool) else None, "routing": r}
+    out["cost_usd"] = _optional_nonneg_decimal_str(a.get(ta.COST_USD))
+    out["provider_options"] = po if isinstance(po, dict) and po else None
+    return out
+
+
 def _trace_summary(
     row: Any, profile: TraceProfile | None = None, key: tuple[str, str] | None = None
 ) -> TraceSummary:
@@ -780,6 +802,7 @@ def _trace_summary(
     cache = _trace_cache_fields(getattr(row, "attributes_json", None))
     return TraceSummary(
         trace_id=str(row.trace_id),
+        request_id=str(row.trace_id),
         user_id=row.user_id,
         actor_type=_trace_actor_type(getattr(row, "actor_type", None)),
         actor_id=getattr(row, "actor_id", None),
@@ -795,6 +818,7 @@ def _trace_summary(
         outcome=_trace_outcome(str(row.outcome)),
         result_count=row.result_count,
         error=trace_error(row.status_message, row.error_type),
+        **_trace_extra(getattr(row, "attributes_json", None)),
         cache_hit_tier=cache.cache_hit_tier,
         cached_at=cache.cached_at,
         cache_age_seconds=cache.cache_age_seconds,
@@ -1227,6 +1251,8 @@ class SQLiteRepository:
         limit: int = 50,
         operation: TraceOperation | None = None,
         outcome: TraceOutcome | None = None,
+        provider: str | None = None,
+        request_id: str | None = None,
         before: TraceCursor | None = None,
     ) -> list[TraceSummary]:
         """Return one project's root traces newest first, summary columns only.
@@ -1244,6 +1270,8 @@ class SQLiteRepository:
             limit=limit,
             operation=operation,
             outcome=outcome,
+            provider=provider,
+            request_id=request_id,
             before=before,
         )
 
@@ -1277,6 +1305,8 @@ class SQLiteRepository:
         limit: int,
         operation: TraceOperation | None,
         outcome: TraceOutcome | None,
+        provider: str | None = None,
+        request_id: str | None = None,
         before: TraceCursor | None = None,
     ) -> list[TraceSummary]:
         statement = (
@@ -1301,6 +1331,10 @@ class SQLiteRepository:
             statement = statement.where(TraceSpanRow.operation == operation.value)
         if outcome is not None:
             statement = statement.where(TraceSpanRow.outcome == outcome.value)
+        if provider and provider.strip():
+            statement = statement.where(TraceSpanRow.provider == provider.strip())
+        if request_id and request_id.strip():
+            statement = statement.where(TraceSpanRow.trace_id == request_id.strip())
         async with self._session_factory() as session:
             rows = (await session.execute(statement)).all()
             keys = await self._trace_keys_in_session(
@@ -1444,10 +1478,15 @@ class SQLiteRepository:
             else None
         )
         summary = _trace_summary(root, profile, api_key)
+        ps = [s.provider for s in reversed(rows) if s.name == TraceSpanName.PROVIDER and s.provider]
+        if summary.provider is None and ps:
+            summary = summary.model_copy(update={"provider": ps[0]})
+        opts = _json_dict(_json_dict(root.attributes_json).get(TraceAttribute.REQUEST_OPTIONS))
         return TraceDetail(
             **summary.model_dump(),
             input=root.input_text,
             output=parse_trace_output(root.output_json),
+            request_options=opts or None,
             spans=[_trace_span_detail(row) for row in rows],
         )
 

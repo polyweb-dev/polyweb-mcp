@@ -31,8 +31,12 @@ from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
 from polyweb.infrastructure.observability import ObservabilityRuntime, _payload_capture_allowed
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.trace_payloads import (
+    _aggregate_failure_billing,
     _annotate_root,
+    _annotate_root_error,
+    _failure_billing,
     _operation_name,
+    _request_is_zdr,
 )
 from polyweb.models.contracts import (
     AGGREGATED_PROVIDER,
@@ -132,6 +136,8 @@ _DEFAULT_PREPARE_BACKOFF_AFTER = 2
 #: Adapter cache identity: provider, credential, credential generation,
 #: OAuth token generation (0 for API keys), and transport config.
 _AdapterKey = tuple[str, UUID, int, int, str]
+type _Req = SearchRequest | FetchRequest
+type _Item = _Leg | _FanoutLegOutcome
 
 
 def _terminal_out_of_credits(exc: BaseException) -> ProviderOperationError | None:
@@ -369,6 +375,7 @@ class _LegChain:
         self._request = request
         self._operation = operation
         self._context = context
+        self.failed: list[BaseException] = []
         self._project_max_concurrency = project_max_concurrency
         self._verified_blocked: dict[UUID, bool] = (
             verified_blocked if verified_blocked is not None else {}
@@ -927,6 +934,8 @@ class _FanoutLegOutcome:
     provider_latency_ms: int | None = None
     usage: UsageEvent | None = None
     cost: UsageCost | None = None
+    billed: bool | None = None
+    cost_usd: str | None = None
 
 
 def _fanout_elapsed_ms(leg_ms: int | None, started_ns: int) -> int:
@@ -938,8 +947,8 @@ def _fanout_elapsed_ms(leg_ms: int | None, started_ns: int) -> int:
 def _failed_fanout_outcome(
     provider: str, exc: Exception, elapsed_ms: int, *, provider_latency_ms: int | None = None
 ) -> _FanoutLegOutcome:
-    _, _, _, status, _, error = _handled_outcome(provider, exc, elapsed_ms)
-    return _FanoutLegOutcome(provider, None, elapsed_ms, status, 0, error, provider_latency_ms)
+    raw = _handled_outcome(provider, exc, elapsed_ms)
+    return _FanoutLegOutcome(*raw, provider_latency_ms, None, None, *_failure_billing(exc))
 
 
 def _succeeded_fanout_outcome(
@@ -1117,7 +1126,9 @@ def _build_fanout_response(
     )
 
 
-async def _fanout_outcomes[T](tasks: list[asyncio.Task[T]]) -> list[T]:
+async def _fanout_outcomes[T](
+    tasks: list[asyncio.Task[T]], req: SearchRequest | None = None, cands: Sequence[_Item] = ()
+) -> list[T]:
     """Await fanout tasks in candidate order, honoring a terminal 402.
 
     Tasks either complete with an outcome tuple or raise the terminal
@@ -1139,6 +1150,11 @@ async def _fanout_outcomes[T](tasks: list[asyncio.Task[T]]) -> list[T]:
             if not task.done():
                 task.cancel()
         await asyncio.shield(asyncio.gather(*tasks, return_exceptions=True))
+        raise
+    except Exception as exc:
+        if req is not None:
+            pre = [c for c in cands if isinstance(c, _FanoutLegOutcome)]
+            _annotate_leg_failure(req, cands, [*pre, *tasks], exc)
         raise
 
 
@@ -1285,6 +1301,7 @@ async def _failover_leg(chain: _LegChain, error: Exception) -> _Leg | None:
     denial ends the chain without awaiting the prefetch.
     """
 
+    chain.failed.append(error)
     if isinstance(error, LimitDeniedError) and "budget_exhausted" not in error.reasons:
         return None
     return await chain.following()
@@ -1309,26 +1326,23 @@ def _annotate_results(
         _annotate_root(observable, request, response)
 
 
-def _annotate_attempt_identity(
-    observability: ObservabilityRuntime,
-    request: SearchRequest | FetchRequest,
-    leg: _Leg,
-    operation: str,
+def _outcome_billing(o: object) -> tuple[bool | None, str | None]:
+    if isinstance(o, asyncio.Task):
+        o = None if not o.done() or o.cancelled() else (o.exception() or o.result())
+    if isinstance(o, BaseException):
+        return _failure_billing(o)
+    if isinstance(o, _FanoutLegOutcome):
+        c = o.cost
+        return ((True, str(c.usd)) if c.usd > 0 else (False, "0")) if c else (o.billed, o.cost_usd)
+    return (None, None)
+
+
+def _annotate_leg_failure(
+    req: _Req, pr: str | Sequence[_Item], items: Sequence[object], err: BaseException
 ) -> None:
-    """Keep the request identity on a failed root span.
-
-    The success path projects the same fields from the response. A failure
-    never reaches that projection, so the Activity row would lose its title
-    and the Provider column would show a dash.
-    """
-
-    attributes: dict[str, object] = {
-        TraceAttribute.OPERATION: operation,
-        TraceAttribute.PROVIDER: leg.provider,
-    }
-    if isinstance(request, SearchRequest):
-        attributes[TraceAttribute.REQUEST_QUERY] = request.query
-    observability.annotate_root(attributes)
+    p = pr if isinstance(pr, str) else pr[0].provider if len(pr) == 1 else AGGREGATED_PROVIDER
+    bill = _aggregate_failure_billing([_outcome_billing(o) for o in items])
+    _annotate_root_error(None, err, request=req, provider=p, billing=bill)
 
 
 def _provider_request_event(request: SearchRequest | FetchRequest) -> dict[str, Any]:
@@ -1383,7 +1397,7 @@ def _provider_response_event(response: SearchResponse | FetchResponse) -> dict[s
 def _provider_request_event_for_span(request: SearchRequest | FetchRequest) -> dict[str, Any]:
     """Skip content keys before building the event when payload capture is off."""
 
-    if _payload_capture_allowed():
+    if _payload_capture_allowed() and not _request_is_zdr(request):
         return _provider_request_event(request)
     if isinstance(request, SearchRequest):
         return {
@@ -1400,10 +1414,12 @@ def _provider_request_event_for_span(request: SearchRequest | FetchRequest) -> d
     }
 
 
-def _provider_response_event_for_span(response: SearchResponse | FetchResponse) -> dict[str, Any]:
+def _provider_response_event_for_span(
+    response: SearchResponse | FetchResponse, request: SearchRequest | FetchRequest | None = None
+) -> dict[str, Any]:
     """Skip serializing search result models when payload capture is off."""
 
-    if _payload_capture_allowed():
+    if _payload_capture_allowed() and not (request is not None and _request_is_zdr(request)):
         return _provider_response_event(response)
     if isinstance(response, SearchResponse):
         return {"result_count": len(response.results)}
