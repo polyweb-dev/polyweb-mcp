@@ -13,7 +13,12 @@ from polyweb.persistence.limit_repository import (
     _decimal,
     _decode_detail,
     _dispatch_attribution,
+    _dispatch_child_number,
+    _mark_child_dispatch_charged,
     _mark_dispatch,
+    _next_dispatch_id,
+    _parent_dispatch_already_used,
+    _release_child_dispatch_payload,
 )
 from polyweb.persistence.limit_rows import LimitAdmissionRow, NativePoolRow, RateAttemptRow
 
@@ -90,6 +95,60 @@ def test_mark_dispatch_rewrites_only_a_strict_payload(completed: bool) -> None:
     rails = LimitAdmissionRow(rate_reservations_json="[]")
     _mark_dispatch(rails, completed=completed)
     assert rails.rate_reservations_json == "[]"
+
+
+@pytest.mark.parametrize(
+    ("attempt_id", "candidate", "expected"),
+    [
+        ("att_1", "att_1#d1", 1),
+        ("att_1", "att_1#d12", 12),
+        ("att_1", "att_1", None),
+        ("att_1", "att_1#d0", None),
+        ("att_1", "att_1#d01", None),
+        ("att_1", "att_1#d-1", None),
+        ("att_1", "att_1#dx", None),
+        ("att_1", "attX1#d1", None),
+    ],
+)
+def test_dispatch_child_number_parses_only_canonical_positive_children(
+    attempt_id: str, candidate: str, expected: int | None
+) -> None:
+    assert _dispatch_child_number(attempt_id, candidate) == expected
+
+
+def test_next_dispatch_id_is_monotonic_across_stored_count_and_existing_rows() -> None:
+    assert _next_dispatch_id("a", 0, []) == (1, "a#d1")
+    assert _next_dispatch_id("a", 2, []) == (3, "a#d3")
+    assert _next_dispatch_id("a", 0, ["a#d1", "a#d4", "a#dnotnum"]) == (5, "a#d5")
+
+
+def test_child_dispatch_payload_charge_release_and_complete_preserve_prior_state() -> None:
+    row = LimitAdmissionRow(rate_reservations_json='{"kind":"strict","lease_seconds":5}')
+    assert not _parent_dispatch_already_used({"kind": "strict"})
+
+    _mark_dispatch(row, completed=True)
+    assert _parent_dispatch_already_used({"kind": "strict", "dispatch_completed": True})
+
+    _mark_child_dispatch_charged(row, number=1, child_id="att#d1")
+    assert _release_child_dispatch_payload(row, target_dispatch="att#d2") is False
+    assert _release_child_dispatch_payload(row, target_dispatch="att#d1") is True
+    assert _release_child_dispatch_payload(row, target_dispatch="att#d1") is False
+    assert '"dispatch_completed":true' in (row.rate_reservations_json or "")
+    assert '"dispatch_count":1' in (row.rate_reservations_json or "")
+
+    # Uncertain prior send (dispatch_completed=False) stays incomplete when child is released.
+    uncertain = LimitAdmissionRow(rate_reservations_json='{"kind":"strict","lease_seconds":5}')
+    _mark_child_dispatch_charged(uncertain, number=1, child_id="u#d1")
+    assert _release_child_dispatch_payload(uncertain, target_dispatch="u#d1") is True
+    assert '"dispatch_completed":false' in (uncertain.rate_reservations_json or "")
+
+    # Completing a charged child clears active_dispatch_id so it cannot be released later.
+    completed_child = LimitAdmissionRow(
+        rate_reservations_json='{"kind":"strict","lease_seconds":5}'
+    )
+    _mark_child_dispatch_charged(completed_child, number=1, child_id="c#d1")
+    _mark_dispatch(completed_child, completed=True)
+    assert _release_child_dispatch_payload(completed_child, target_dispatch="c#d1") is False
 
 
 @pytest.mark.parametrize(

@@ -1229,7 +1229,7 @@ class LimitRepository:
         The runner may retry inside one adapter call. A retry is a real send
         and consumes another strict unit, but it is the same logical attempt,
         so it keeps the attempt identity's concurrency slot and writes a child
-        rate debit with a deterministic ``#d<n>`` id. The strict windows are
+        rate debit with a monotonic ``#d<n>`` id. The strict windows are
         rechecked in the same serialized transaction before the send; at a
         one-unit ceiling the second send is denied before it happens.
         """
@@ -1248,8 +1248,15 @@ class LimitRepository:
                     created=created,
                     check_concurrency=True,
                 )
-                _mark_dispatch(row, completed=False)
-                await _insert_dispatch_children(session, attempt_id=attempt_id, created=created)
+                payload = _strict_spec_payload_of(row.rate_reservations_json)
+                existing_ids = await _existing_dispatch_child_ids(session, attempt_id)
+                next_number, child_id = _next_dispatch_id(
+                    attempt_id, _stored_dispatch_count(payload), existing_ids
+                )
+                _mark_child_dispatch_charged(row, number=next_number, child_id=child_id)
+                await _insert_dispatch_children(
+                    session, attempt_id=attempt_id, child_id=child_id, created=created
+                )
                 await session.commit()
             except (OperationalError, IntegrityError) as error:
                 await session.rollback()
@@ -1257,15 +1264,38 @@ class LimitRepository:
             except BaseException:
                 await session.rollback()
                 raise
+            bucket_ids = tuple(window.bucket_id for window in spec.windows)
             return StrictReservation(
                 attempt_id=attempt_id,
-                bucket_ids=tuple(window.bucket_id for window in spec.windows),
+                bucket_ids=bucket_ids,
                 pool_id=spec.pool_id,
                 created_at=created,
                 state="reserved",
+                dispatch_id=child_id,
                 charge_next_dispatch=self._dispatch_charger(attempt_id=attempt_id, spec=spec),
                 complete_dispatch=self._dispatch_completion(attempt_id),
+                release_dispatch=self._dispatch_release(
+                    attempt_id=attempt_id,
+                    bucket_ids=bucket_ids,
+                    dispatch_id=child_id,
+                ),
             )
+
+    def _dispatch_release(
+        self,
+        *,
+        attempt_id: str,
+        bucket_ids: tuple[str, ...],
+        dispatch_id: str | None = None,
+    ) -> Callable[[], Awaitable[bool]]:
+        async def release() -> bool:
+            return await self.release_strict(
+                attempt_id=attempt_id,
+                bucket_ids=bucket_ids,
+                dispatch_id=dispatch_id,
+            )
+
+        return release
 
     def _dispatch_completion(self, attempt_id: str) -> Callable[[], Awaitable[None]]:
         async def complete() -> None:
@@ -1285,21 +1315,35 @@ class LimitRepository:
             except (OperationalError, IntegrityError) as error:
                 raise LimitStoreUnavailable(f"attempt:{attempt_id}") from error
 
-    async def release_strict(self, *, attempt_id: str, bucket_ids: Sequence[str]) -> bool:
-        """Undo one never-dispatched reservation.
+    async def release_strict(
+        self,
+        *,
+        attempt_id: str,
+        bucket_ids: Sequence[str],
+        dispatch_id: str | None = None,
+    ) -> bool:
+        """Undo one never-dispatched reservation or charged retry dispatch.
 
-        The admission is marked released only while it is still reserved, and
-        in that same transaction the reservation's native grant reservation is
-        refunded and every rate row of the attempt (including per-dispatch
-        child rows) vanishes: an established non-dispatch never consumes
-        funds, rate units, or concurrency. A settled attempt always keeps its
-        debit, and a second release reports ``False`` and changes nothing.
+        When ``dispatch_id`` names an active ``#d<n>`` retry child, only that
+        unsent child's rate rows are deleted and the prior concurrency hold
+        state is restored; the admission row and every earlier sent or
+        uncertain debit survive. When ``dispatch_id`` is omitted (or equals
+        ``attempt_id``), the initial reservation is released only if no earlier
+        dispatch has already completed or spawned retry children: the admission
+        is marked ``released``, its native grant hold is refunded, and the
+        parent rate rows vanish. Idempotent: a completed, replaced, already
+        released, or settled dispatch reports ``False`` and changes nothing.
         The ``bucket_ids`` argument is retained for the documented strict
-        caller contract; deletion is keyed by the attempt id so no obligation
-        of the same attempt is left behind.
+        caller contract; deletion is keyed by the exact unsent dispatch id.
         """
 
         del bucket_ids
+        target_dispatch = None if dispatch_id in (None, attempt_id) else dispatch_id
+        if (
+            target_dispatch is not None
+            and _dispatch_child_number(attempt_id, target_dispatch) is None
+        ):
+            return False
         async with self._session_factory() as session:
             try:
                 await session.execute(text("BEGIN IMMEDIATE"))
@@ -1307,25 +1351,12 @@ class LimitRepository:
                 if row is None or row.state != "reserved":
                     await session.commit()
                     return False
-                reserved_crd = _decimal(row.reserved_crd_text) or Decimal("0")
-                if reserved_crd > 0:
-                    await _adjust_grant(
-                        session,
-                        row.provider,
-                        AuthMode(row.auth_mode),
-                        LimitOperation(row.operation),
-                        reserved_delta=-reserved_crd,
-                        window_start=row.grant_window_start,
+                if target_dispatch is not None:
+                    released = await _release_strict_child(
+                        session, row, target_dispatch=target_dispatch
                     )
-                await session.execute(
-                    update(LimitAdmissionRow)
-                    .where(LimitAdmissionRow.attempt_id == attempt_id)
-                    .values(state="released")
-                    .execution_options(synchronize_session=False)
-                )
-                await session.execute(
-                    delete(RateAttemptRow).where(RateAttemptRow.attempt_id == attempt_id)
-                )
+                else:
+                    released = await _release_strict_parent(session, row, attempt_id=attempt_id)
                 await session.commit()
             except (OperationalError, IntegrityError) as error:
                 await session.rollback()
@@ -1333,7 +1364,7 @@ class LimitRepository:
             except BaseException:
                 await session.rollback()
                 raise
-            return True
+            return released
 
     async def settle_strict(
         self,
@@ -1368,6 +1399,8 @@ class LimitRepository:
                     return False
                 if payload is not None:
                     payload["outcome"] = outcome
+                    payload.pop("active_dispatch_id", None)
+                    payload.pop("prior_dispatch_completed", None)
                     row.rate_reservations_json = _strict_payload_json(payload)
                 row.state = "finalized"
                 await session.commit()
@@ -1819,30 +1852,149 @@ def _progress_from_observation(observation: RateObservation, used: Decimal) -> R
     )
 
 
+def _dispatch_child_number(attempt_id: str, candidate: str) -> int | None:
+    """Return the positive ``n`` when ``candidate`` is ``<attempt_id>#d<n>``."""
+
+    prefix = f"{attempt_id}#d"
+    if not candidate.startswith(prefix):
+        return None
+    suffix = candidate[len(prefix) :]
+    if not suffix.isascii() or not suffix.isdigit():
+        return None
+    number = int(suffix)
+    return number if number >= 1 and str(number) == suffix else None
+
+
+def _stored_dispatch_count(payload: dict[str, Any] | None) -> int:
+    """Return the highest recorded child dispatch number in a strict payload."""
+
+    if payload is None:
+        return 0
+    raw = payload.get("dispatch_count")
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0
+
+
+def _next_dispatch_id(
+    attempt_id: str, stored_count: int, existing_ids: Sequence[str]
+) -> tuple[int, str]:
+    """Return the next monotonic ``(n, '<attempt_id>#d<n>')`` child dispatch id."""
+
+    highest = max(0, stored_count)
+    for candidate in existing_ids:
+        number = _dispatch_child_number(attempt_id, candidate)
+        if number is not None and number > highest:
+            highest = number
+    next_number = highest + 1
+    return next_number, f"{attempt_id}#d{next_number}"
+
+
+def _parent_dispatch_already_used(payload: dict[str, Any] | None) -> bool:
+    """Return whether the initial attempt dispatch already completed or spawned retries."""
+
+    if payload is None:
+        return False
+    return bool(payload.get("dispatch_completed")) or _stored_dispatch_count(payload) > 0
+
+
 def _mark_dispatch(row: LimitAdmissionRow, *, completed: bool) -> None:
     """Record on a strict row whether its latest send still holds concurrency."""
 
     payload = _strict_spec_payload_of(row.rate_reservations_json)
     if payload is not None:
         payload["dispatch_completed"] = completed
+        if completed:
+            payload.pop("active_dispatch_id", None)
+            payload.pop("prior_dispatch_completed", None)
         row.rate_reservations_json = _strict_payload_json(payload)
 
 
-async def _insert_dispatch_children(
-    session: AsyncSession, *, attempt_id: str, created: datetime
-) -> None:
-    """Debit one more send: copy each of the attempt's rate rows as ``#d<n>``.
+def _mark_child_dispatch_charged(row: LimitAdmissionRow, *, number: int, child_id: str) -> None:
+    """Record a newly charged child dispatch and capture prior concurrency state."""
 
-    ``n`` counts the children already written, so each retry gets its own
-    deterministic identity and a replayed insert is a no-op.
-    """
+    payload = _strict_spec_payload_of(row.rate_reservations_json)
+    if payload is None:
+        return
+    payload["prior_dispatch_completed"] = bool(payload.get("dispatch_completed", False))
+    payload["dispatch_completed"] = False
+    payload["dispatch_count"] = number
+    payload["active_dispatch_id"] = child_id
+    row.rate_reservations_json = _strict_payload_json(payload)
 
+
+def _release_child_dispatch_payload(row: LimitAdmissionRow, *, target_dispatch: str) -> bool:
+    """Clear an active unsent child dispatch from the strict payload if it matches."""
+
+    payload = _strict_spec_payload_of(row.rate_reservations_json)
+    if payload is None or payload.get("active_dispatch_id") != target_dispatch:
+        return False
+    payload["dispatch_completed"] = bool(payload.get("prior_dispatch_completed", False))
+    payload.pop("active_dispatch_id", None)
+    payload.pop("prior_dispatch_completed", None)
+    row.rate_reservations_json = _strict_payload_json(payload)
+    return True
+
+
+async def _existing_dispatch_child_ids(session: AsyncSession, attempt_id: str) -> list[str]:
+    """Return distinct stored ``<attempt_id>#d*`` rate-attempt ids using an exact prefix."""
+
+    prefix = f"{attempt_id}#d"
     existing = await session.scalars(
         select(RateAttemptRow.attempt_id)
-        .where(RateAttemptRow.attempt_id.like(f"{attempt_id}#d%"))
+        .where(func.substr(RateAttemptRow.attempt_id, 1, len(prefix)) == prefix)
         .distinct()
     )
-    child_id = f"{attempt_id}#d{len(set(existing.all())) + 1}"
+    return list(existing.all())
+
+
+async def _release_strict_child(
+    session: AsyncSession, row: LimitAdmissionRow, *, target_dispatch: str
+) -> bool:
+    """Delete one active unsent ``#d<n>`` child debit and restore prior concurrency state."""
+
+    if not _release_child_dispatch_payload(row, target_dispatch=target_dispatch):
+        return False
+    await session.execute(
+        delete(RateAttemptRow).where(RateAttemptRow.attempt_id == target_dispatch)
+    )
+    return True
+
+
+async def _release_strict_parent(
+    session: AsyncSession, row: LimitAdmissionRow, *, attempt_id: str
+) -> bool:
+    """Release an unused initial strict reservation, refusing if any send already happened."""
+
+    payload = _strict_spec_payload_of(row.rate_reservations_json)
+    if _parent_dispatch_already_used(payload):
+        return False
+    existing_ids = await _existing_dispatch_child_ids(session, attempt_id)
+    if any(_dispatch_child_number(attempt_id, cid) is not None for cid in existing_ids):
+        return False
+    reserved_crd = _decimal(row.reserved_crd_text) or Decimal("0")
+    if reserved_crd > 0:
+        await _adjust_grant(
+            session,
+            row.provider,
+            AuthMode(row.auth_mode),
+            LimitOperation(row.operation),
+            reserved_delta=-reserved_crd,
+            window_start=row.grant_window_start,
+        )
+    await session.execute(
+        update(LimitAdmissionRow)
+        .where(LimitAdmissionRow.attempt_id == attempt_id)
+        .values(state="released")
+        .execution_options(synchronize_session=False)
+    )
+    await session.execute(delete(RateAttemptRow).where(RateAttemptRow.attempt_id == attempt_id))
+    return True
+
+
+async def _insert_dispatch_children(
+    session: AsyncSession, *, attempt_id: str, child_id: str, created: datetime
+) -> None:
+    """Debit one more send: copy each of the attempt's parent rate rows as ``child_id``."""
+
     originals = await session.scalars(
         select(RateAttemptRow).where(RateAttemptRow.attempt_id == attempt_id)
     )

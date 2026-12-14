@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -803,3 +803,248 @@ async def test_complete_dispatch_store_failure_keeps_the_slot(
         await failing.complete_dispatch(f"complete-{seam}")
 
     assert "dispatch_completed" not in await _admission_payload(world.repo, f"complete-{seam}")
+
+
+class _FrozenClock:
+    """Controllable UTC datetime replacement for deterministic sliding-window tests."""
+
+    def __init__(self, current: datetime) -> None:
+        self.current = current
+
+    def now(self, tz: Any = None) -> datetime:
+        return self.current if tz is not None else self.current.replace(tzinfo=None)
+
+    def advance(self, seconds: int) -> datetime:
+        self.current += timedelta(seconds=seconds)
+        return self.current
+
+
+async def test_unsent_retry_release_refunds_only_child_and_expires_at_original_window(
+    world: CapacityWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POLYWEBMCP-101: abandoning a charged #d1 retry at t=30s refunds #d1, not t=0 parent."""
+    from polyweb.services.monitoring import _CapacityCharger
+
+    clock = _FrozenClock(datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC))
+    monkeypatch.setattr("polyweb.persistence.limit_repository.datetime", clock)
+
+    bucket = "a2:unsent-retry-60s"
+    spec = world.spec("a1", windows=(StrictWindowSpec(bucket, 60, 2),))
+    attempt_id = "retry-unsent-60s"
+
+    async def reserve() -> StrictReservation:
+        return await world.repo.limits.reserve_strict(
+            attempt_id=attempt_id,
+            provider="exa",
+            operation=LimitOperation.SEARCH,
+            auth_mode=_KEYED,
+            spec=spec,
+        )
+
+    async def settle(outcome: str) -> None:
+        await world.repo.limits.settle_strict(
+            attempt_id=attempt_id,
+            outcome=cast(Literal["completed", "failed", "uncertain"], outcome),
+        )
+
+    async def release(reservation: Any) -> None:
+        await world.repo.limits.release_strict(
+            attempt_id=attempt_id,
+            bucket_ids=tuple(reservation.bucket_ids),
+        )
+
+    charger = _CapacityCharger(
+        reserve=reserve,
+        settle=settle,
+        release=release,
+        limits=None,
+        request=None,
+    )
+
+    # t=0: initial send reaches upstream and gets a retryable 500 response.
+    send1 = await charger.begin(mark_started=True)
+    await charger.end(send1, result=type("_Resp", (), {"status_code": 500})(), retryable=True)
+    assert len(await _rows_of(world.repo, attempt_id)) == 1
+
+    # t=30s: retry charges #d1, then is abandoned before sending.
+    clock.advance(30)
+    send2 = await charger.begin(mark_started=False)
+    assert len(await _rows_of(world.repo, f"{attempt_id}#d1")) == 1
+
+    await charger.end(send2, error=RuntimeError("deadline expired before send"), retryable=False)
+    await charger.finalize(error=RuntimeError("deadline expired before send"))
+
+    # Parent t=0 debit must survive; unsent #d1 debit at t=30s must vanish.
+    parent_rows = await _rows_of(world.repo, attempt_id)
+    child_rows = await _rows_of(world.repo, f"{attempt_id}#d1")
+    assert len(parent_rows) == 1
+    assert datetime.fromisoformat(parent_rows[0].attempted_at) == datetime(
+        2026, 6, 1, 12, 0, 0, tzinfo=UTC
+    )
+    assert child_rows == []
+    assert await _attempt_units(world.repo, bucket) == Decimal("1")
+
+    # At t=30s the sent t=0 call still occupies a 1-unit 60s window.
+    one_per_min = world.spec("a1", windows=(StrictWindowSpec(bucket, 60, 1),))
+    with pytest.raises(LimitDeniedError) as at_30s:
+        await _strict(world.repo, attempt_id="probe-at-30s", spec=one_per_min)
+    assert bucket in at_30s.value.reasons
+
+    # At t=61s (past t=60s, well before t=90s) the 60s window must be free.
+    clock.advance(31)
+    admitted = await _strict(world.repo, attempt_id="probe-at-61s", spec=one_per_min)
+    assert admitted.state == "reserved"
+
+    admission = await world.repo.limits.get_admission(attempt_id)
+    assert admission is not None and admission.state == "finalized"
+    assert (await _admission_payload(world.repo, attempt_id))["outcome"] == "failed"
+
+
+async def test_unsent_retry_after_uncertain_send_preserves_uncertain_debit_and_hold(
+    world: CapacityWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unsent #d1 retry after an uncertain send refunds #d1 while keeping t=0 uncertain."""
+    from polyweb.services.monitoring import _CapacityCharger
+
+    clock = _FrozenClock(datetime(2026, 6, 1, 13, 0, 0, tzinfo=UTC))
+    monkeypatch.setattr("polyweb.persistence.limit_repository.datetime", clock)
+
+    bucket = "a2:unsent-retry-uncertain"
+    spec = replace(
+        world.spec("a1", windows=(StrictWindowSpec(bucket, 60, 2),)),
+        pool_max_concurrency=2,
+    )
+    attempt_id = "retry-uncertain"
+    resolved: list[tuple[str, str]] = []
+
+    async def reserve() -> StrictReservation:
+        return await world.repo.limits.reserve_strict(
+            attempt_id=attempt_id,
+            provider="exa",
+            operation=LimitOperation.SEARCH,
+            auth_mode=_KEYED,
+            spec=spec,
+        )
+
+    async def settle(outcome: str) -> None:
+        await world.repo.limits.settle_strict(
+            attempt_id=attempt_id,
+            outcome=cast(Literal["completed", "failed", "uncertain"], outcome),
+        )
+
+    async def release(reservation: Any) -> None:
+        await world.repo.limits.release_strict(
+            attempt_id=attempt_id,
+            bucket_ids=tuple(reservation.bucket_ids),
+            dispatch_id=reservation.dispatch_id,
+        )
+
+    async def resolve_dispatch(aid: str, outcome: str) -> None:
+        resolved.append((aid, outcome))
+
+    charger = _CapacityCharger(
+        reserve=reserve,
+        settle=settle,
+        release=release,
+        limits=None,
+        request=None,
+        resolve_dispatch=resolve_dispatch,
+    )
+
+    # t=0: initial send starts and hits a transport error (uncertain receipt).
+    send1 = await charger.begin(mark_started=True)
+    await charger.end(send1, error=ConnectionError("reset"), retryable=True)
+
+    # t=30s: retry charges #d1, then caller is cancelled before sending.
+    clock.advance(30)
+    await charger.begin(mark_started=False)
+    await charger.finalize(error=asyncio.CancelledError())
+
+    assert len(await _rows_of(world.repo, attempt_id)) == 1
+    assert await _rows_of(world.repo, f"{attempt_id}#d1") == []
+    assert resolved == [(attempt_id, "uncertain")]
+    admission = await world.repo.limits.get_admission(attempt_id)
+    assert admission is not None and admission.state == "finalized"
+    assert (await _admission_payload(world.repo, attempt_id))["outcome"] == "uncertain"
+
+    # Uncertain parent still holds 1 pool concurrency slot.
+    single_slot = replace(
+        world.spec("a1", windows=(StrictWindowSpec("a2:unsent-uncertain-slot", 60, 5),)),
+        pool_max_concurrency=1,
+    )
+    with pytest.raises(LimitDeniedError) as slot_denial:
+        await _strict(world.repo, attempt_id="blocked-by-uncertain", spec=single_slot)
+    assert slot_denial.value.reasons == ["pool_concurrent_cap"]
+
+
+async def test_release_strict_multi_dispatch_idempotency_and_monotonic_children(
+    world: CapacityWorld,
+) -> None:
+    """Releasing #d2 refunds only #d2, is idempotent, frees concurrency, and never reuses #d2."""
+    bucket = "a2:multi-dispatch-release"
+    spec = replace(
+        world.spec("a1", windows=(StrictWindowSpec(bucket, 60, 10),)),
+        pool_max_concurrency=1,
+    )
+    attempt_id = "multi_attempt"
+
+    first = await _strict(world.repo, attempt_id=attempt_id, spec=spec)
+    await _completer(first)()
+    # Completed initial send cannot be refunded as parent.
+    assert (
+        await world.repo.limits.release_strict(attempt_id=attempt_id, bucket_ids=[bucket]) is False
+    )
+    assert len(await _rows_of(world.repo, attempt_id)) == 1
+
+    # #d1 sent and completed.
+    d1 = await _charger(first)()
+    assert d1.dispatch_id == f"{attempt_id}#d1"
+    await _completer(d1)()
+    assert (
+        await world.repo.limits.release_strict(
+            attempt_id=attempt_id, bucket_ids=[bucket], dispatch_id=d1.dispatch_id
+        )
+        is False
+    )
+
+    # #d2 charged then abandoned before sending.
+    d2 = await _charger(d1)()
+    assert d2.dispatch_id == f"{attempt_id}#d2"
+    assert (
+        await world.repo.limits.release_strict(
+            attempt_id=attempt_id, bucket_ids=[bucket], dispatch_id="other#d2"
+        )
+        is False
+    )
+    assert (
+        await world.repo.limits.release_strict(
+            attempt_id=attempt_id, bucket_ids=[bucket], dispatch_id=d2.dispatch_id
+        )
+        is True
+    )
+    # Duplicate release is idempotent; parent release remains refused.
+    assert (
+        await world.repo.limits.release_strict(
+            attempt_id=attempt_id, bucket_ids=[bucket], dispatch_id=d2.dispatch_id
+        )
+        is False
+    )
+    assert (
+        await world.repo.limits.release_strict(attempt_id=attempt_id, bucket_ids=[bucket]) is False
+    )
+    assert len(await _rows_of(world.repo, attempt_id)) == 1
+    assert len(await _rows_of(world.repo, f"{attempt_id}#d1")) == 1
+    assert await _rows_of(world.repo, f"{attempt_id}#d2") == []
+
+    # Concurrency slot is free after #d2 release, and the next retry gets monotonic #d3.
+    d3 = await _charger(d1)()
+    assert d3.dispatch_id == f"{attempt_id}#d3"
+    # A stale duplicate release for #d2 cannot touch #d3.
+    assert (
+        await world.repo.limits.release_strict(
+            attempt_id=attempt_id, bucket_ids=[bucket], dispatch_id=d2.dispatch_id
+        )
+        is False
+    )
+    assert len(await _rows_of(world.repo, f"{attempt_id}#d3")) == 1
+    assert await _attempt_units(world.repo, bucket) == Decimal("3")

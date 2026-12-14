@@ -88,14 +88,16 @@ class StrictAttemptSpec:
 
 @dataclass(frozen=True)
 class StrictReservation:
-    """The stored reservation outcome of one strict attempt.
+    """The stored reservation outcome of one strict attempt or retry dispatch.
 
     ``state`` reports the persisted admission state: only ``reserved`` holds
     dispatchable capacity, ``released``/``completed``/``failed`` name a settled
-    attempt whose replay must never grant fresh capacity. ``charge_next_dispatch``
-    lets a dispatch path record one more actual upstream send under the same
-    attempt (a retry that reused an idempotent reservation) before the send
-    happens; it rechecks the strict windows first.
+    attempt whose replay must never grant fresh capacity. ``dispatch_id`` is
+    ``None`` for the initial attempt reservation and ``<attempt_id>#d<n>`` for
+    a charged retry dispatch. ``charge_next_dispatch`` lets a dispatch path
+    record one more actual upstream send under the same attempt before the send
+    happens; ``release_dispatch`` undoes only this dispatch when it was never
+    sent.
     """
 
     attempt_id: str
@@ -104,10 +106,14 @@ class StrictReservation:
     created_at: datetime
     state: str
     idempotent: bool = False
+    dispatch_id: str | None = None
     charge_next_dispatch: Callable[[], Awaitable["StrictReservation"]] | None = field(
         default=None, compare=False, repr=False
     )
     complete_dispatch: Callable[[], Awaitable[None]] | None = field(
+        default=None, compare=False, repr=False
+    )
+    release_dispatch: Callable[[], Awaitable[bool]] | None = field(
         default=None, compare=False, repr=False
     )
 
@@ -133,6 +139,10 @@ class AttemptReservation:
     @property
     def idempotent(self) -> bool:
         return bool(self.strict is not None and self.strict.idempotent)
+
+    @property
+    def dispatch_id(self) -> str | None:
+        return None if self.strict is None else self.strict.dispatch_id
 
     @property
     def charge_next_dispatch(self) -> Callable[[], Awaitable["StrictReservation"]] | None:
