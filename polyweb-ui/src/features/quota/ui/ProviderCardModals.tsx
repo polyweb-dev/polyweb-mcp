@@ -30,6 +30,8 @@ export interface ProviderCardModalsProps {
   providerUnits: Readonly<Record<string, ManualUnit>> | undefined
   observed: Record<string, BalancePrefill> | undefined
   refreshDashboard: () => Promise<void>
+  keyLabel?: string
+  scopeKey?: string
   onClose: () => void
 }
 
@@ -72,6 +74,8 @@ function manualModal(input: ProviderCardModalsProps): ReactNode {
       {...(input.providers !== undefined ? { providers: input.providers } : {})}
       {...(input.providerUnits !== undefined ? { providerUnits: input.providerUnits } : {})}
       {...(input.observed !== undefined ? { observed: input.observed } : {})}
+      {...(input.keyLabel !== undefined ? { keyLabel: input.keyLabel } : {})}
+      {...(input.scopeKey !== undefined ? { scopeKey: input.scopeKey } : {})}
       onClose={input.onClose}
       onSave={(payload, targetId) => saveManual(input, targetId ?? providerId, payload)}
       {...(manual.manual !== null ? { onDelete: manual.remove } : {})}

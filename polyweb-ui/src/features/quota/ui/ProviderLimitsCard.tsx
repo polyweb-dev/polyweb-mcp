@@ -7,7 +7,7 @@ import type { UsdUsageTotal, DashboardQuota, ProviderAuthLimits, ProviderLimits 
 import type { BackendManualQuota } from "@/domains/dashboard/api/manualQuotaWire"
 import type { ProviderConfig } from "@/domains/providers"
 import { manualUnit, type ManualUnit } from "../model/manualQuotaUnit"
-import type { OAuthSlotArgs } from "../model/oauthSlot"
+import type { OAuthSlotArgs, RateTierSlotArgs } from "../model/oauthSlot"
 import { TAVILY_CEILING_OF_ENV, cardEstimates, dashboardMinuteCeiling } from "../model/providerCardFunds"
 import { emptyUsageText, type ProviderCardRule } from "../model/providerCardRules"
 import { providerCardView, type ProviderCardView } from "../model/providerCardView"
@@ -23,13 +23,6 @@ import { ProviderCreditSummary, type ProviderCreditSummaryProps } from "./Provid
 import { ProviderInfoPopover } from "./ProviderInfoPopover"
 import { ProviderRateBars } from "./ProviderRateBars"
 import { KeyBalancesLayoutScope, KeyBalancesRefreshScope } from "../model/keyBalanceContext"
-
-export interface RateTierSlotArgs {
-  providerId: string
-  /** The active rail uses a key, so the tier control applies. */
-  keyed: boolean
-  onConfirmed: (environment: "dev" | "prod") => void
-}
 
 export interface ProviderLimitsCardProps {
   catalogProvider?: ProviderConfig

@@ -53,7 +53,7 @@ export function UsageTotals({ usdUsageTotals, providers }: UsageTotalsProps) {
   return (
     <section aria-labelledby="usage-totals-heading" className="space-y-4">
       <h3 id="usage-totals-heading" className="fs-section-title">Usage totals</h3>
-      <div className="fs-panel overflow-hidden">
+      <div className="fs-panel overflow-x-auto">
         {rows.length === 0 ? (
           <p className="px-4 py-8 text-center text-[13px] text-[var(--muted)]">No usage recorded yet</p>
         ) : (

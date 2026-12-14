@@ -8,5 +8,5 @@ export const KeyBalancesRefreshScope = createContext(true)
 export const KeyBalancesLayoutScope = createContext<{
   compact: boolean
   actionsTarget: HTMLElement | null
-  renderTable?: (keys: KeyBalance[], status: ReactNode, refresh: ReactNode) => ReactNode
+  renderTable?: (keys: KeyBalance[], status: ReactNode, refresh: ReactNode, reload?: () => Promise<void>) => ReactNode
 }>({ compact: false, actionsTarget: null })

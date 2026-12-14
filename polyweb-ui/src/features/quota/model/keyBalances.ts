@@ -1,5 +1,6 @@
 import { supportsOAuth, toBackendId } from "@/domains/providers"
 import { balanceLabel } from "@/domains/vault"
+import type { ManualQuotaScope } from "@/services/api/polywebApi"
 import { requestJson } from "@/shared/api/client"
 
 export interface KeyBalance {
@@ -7,7 +8,7 @@ export interface KeyBalance {
   label: string
   authMode: "api_key" | "oauth" | "keyless"
   oauthConnected: boolean | null
-  balance: { remaining: string | null; unit: string; observedAt: string | null } | null
+  balance: { poolId: string | null; remaining: string | null; allowance: string | null; unit: string; source: string | null; manualAnchor: boolean; observedAt: string | null } | null
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -23,7 +24,13 @@ function text(value: unknown): string {
 }
 
 function optionalText(value: unknown): string | null {
-  return value === null ? null : text(value)
+  return value === undefined || value === null ? null : text(value)
+}
+
+function optionalBool(value: unknown): boolean {
+  if (value === undefined || value === null) return false
+  if (typeof value !== "boolean") throw new Error("Invalid key balance")
+  return value
 }
 
 /** An API or keyless entry carries no OAuth flag; an OAuth key always says whether it is connected. */
@@ -45,12 +52,21 @@ export function decodeKeyBalances(value: unknown): KeyBalance[] {
       label: text(row.label),
       ...auth,
       balance: pool === null ? null : {
+        poolId: optionalText(pool.pool_id),
         remaining: optionalText(pool.remaining),
+        allowance: optionalText(pool.allowance),
         unit: text(pool.native_unit),
+        source: optionalText(pool.source),
+        manualAnchor: optionalBool(pool.manual_anchor),
         observedAt: optionalText(pool.observed_at),
       },
     }
   })
+}
+
+export function manualQuotaScopeOf(key: KeyBalance): ManualQuotaScope {
+  const poolId = key.balance?.poolId?.match(/#pool:([^#\s]+)$/)?.[1]
+  return poolId ? { poolId } : { credentialId: key.keyId }
 }
 
 function providerPath(providerId: string): string {

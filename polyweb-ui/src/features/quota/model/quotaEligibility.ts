@@ -1,3 +1,5 @@
+import type { KeyBalance } from "./keyBalances"
+
 /**
  * Manual-entry eligibility per provider.
  *
@@ -16,9 +18,16 @@
  * manual seed (Serper has no public balance REST API, so prepaid credit packs
  * are tracked via Manual Quota).
  */
-export const MANUAL_ENTRY_PROVIDERS = ["brave", "exa", "serper", "tinyfish"]
+export const MANUAL_ENTRY_PROVIDERS = ["brave", "exa", "serper", "keenable"]
+const NO_MANUAL_POOL = new Set(["tinyfish"])
 
 export function isManualQuotaEligible(providerId: string, budgetNotConfigured: boolean): boolean {
   if (!MANUAL_ENTRY_PROVIDERS.includes(providerId)) return false
   return budgetNotConfigured
+}
+
+/** Whether a vault key row in Key balances may open scoped Set balance. */
+export function canSetKeyBalance(providerId: string, key: KeyBalance | null): boolean {
+  if (key === null || key.authMode !== "api_key" || NO_MANUAL_POOL.has(providerId)) return false
+  return MANUAL_ENTRY_PROVIDERS.includes(providerId) || key.balance?.source === "vendor_402"
 }

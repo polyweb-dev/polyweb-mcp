@@ -44,6 +44,16 @@ type ProviderPatch = {
   tavily_key_environment?: "dev" | "prod"
 }
 
+export interface ManualQuotaScope { credentialId?: string; poolId?: string }
+
+function manualQuotaPath(backendId: string, scope?: ManualQuotaScope): string {
+  const params = new URLSearchParams()
+  if (scope?.poolId) params.set("pool_id", scope.poolId)
+  else if (scope?.credentialId) params.set("credential_id", scope.credentialId)
+  const q = params.toString()
+  return `/api/v1/providers/${backendId}/manual-quota${q ? `?${q}` : ""}`
+}
+
 export class PolywebApiService {
   /**
    * Every method of this service uses the one shared transport, so Bearer
@@ -119,24 +129,25 @@ export class PolywebApiService {
   }
 
   /** A provider-wide billing entry, or a successful null when none exists. */
-  async getManualQuota(backendId: string): Promise<BackendManualQuota | null> {
+  async getManualQuota(backendId: string, scope?: ManualQuotaScope): Promise<BackendManualQuota | null> {
     return decodeManualQuota(await this.request<unknown>(
-      `/api/v1/providers/${backendId}/manual-quota`
+      manualQuotaPath(backendId, scope)
     ))
   }
 
   putManualQuota(
     backendId: string,
-    payload: BackendManualQuotaPayload
+    payload: BackendManualQuotaPayload,
+    scope?: ManualQuotaScope
   ): Promise<BackendManualQuota> {
     return this.request<BackendManualQuota>(
-      `/api/v1/providers/${backendId}/manual-quota`,
+      manualQuotaPath(backendId, scope),
       { method: "PUT", body: JSON.stringify(payload) }
     )
   }
 
-  async deleteManualQuota(backendId: string): Promise<void> {
-    await this.request<unknown>(`/api/v1/providers/${backendId}/manual-quota`, {
+  async deleteManualQuota(backendId: string, scope?: ManualQuotaScope): Promise<void> {
+    await this.request<unknown>(manualQuotaPath(backendId, scope), {
       method: "DELETE",
     })
   }

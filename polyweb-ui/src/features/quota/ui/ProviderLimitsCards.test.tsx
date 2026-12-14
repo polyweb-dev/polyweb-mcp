@@ -5,6 +5,8 @@ import { installFetchStub, ok } from "@/test/fetchMock"
 import { isManualQuotaEligible } from "../model/quotaEligibility"
 import { manualEligibleProviders } from "../model/quotaRowModel"
 import { ProviderLimitsCards } from "./ProviderLimitsCards"
+import { ProviderUsageRow } from "./ProviderUsageRow"
+import { providerCardView } from "../model/providerCardView"
 import { KeyBalances } from "./KeyBalances"
 
 vi.mock("../model/useManualQuota", () => ({
@@ -774,7 +776,7 @@ describe("Quotas review r4b", () => {
       renderKeyBalances={(providerId, providerName) => <KeyBalances providerId={providerId} providerName={providerName}
         accountId="account" isAdmin refreshDashboard={() => Promise.resolve()} />} />)
     const row = (await screen.findByText("Tinyfish key")).closest("tr") as HTMLElement
-    expect(within(row).getAllByText("—")).toHaveLength(2)
+    expect(within(row).getAllByText("—")).toHaveLength(3)
     vi.unstubAllGlobals()
   })
   it("uses catalog prices in the popover and hides budgets for free providers", async () => {
@@ -795,7 +797,7 @@ describe("Quotas review r4b", () => {
     render(<ProviderLimitsCards providers={[{ id: "brave", name: "Brave Search", free: true, callCostUsd: { search: 0 } }] as never} providerLimits={[empty] as never}
       usdUsageTotals={[]} refreshDashboard={() => Promise.resolve()} manualEligible={new Set()} />)
     const table = screen.getByRole("table", { name: "Key balances" })
-    expect(Array.from(table.querySelectorAll("th")).map((cell) => cell.textContent)).toEqual(["Provider", "Key", "Balance", "Last refresh", "Provider controls"])
+    expect(Array.from(table.querySelectorAll("th")).map((cell) => cell.textContent)).toEqual(["Provider", "Key", "Balance", "Limits", "Last refresh", "Provider controls"])
     expect(screen.queryByText("Not reported")).toBeNull()
     const free = within(table).getByText("Free")
     const info = within(table).getByRole("button", { name: "Credit details for Brave Search" })
@@ -899,8 +901,8 @@ it("keeps Key balances rows readable without a fixed wide actions cell or clippi
   const cells = Array.from(row.querySelectorAll("td"))
   expect(cells[0]).toHaveClass("whitespace-nowrap")
   expect(cells[2]).toHaveClass("whitespace-nowrap")
-  expect(cells[4]).toHaveClass("fs-cell-actions")
-  expect(cells[4]).not.toHaveClass("min-w-80")
+  expect(cells[5]).toHaveClass("fs-cell-actions")
+  expect(cells[5]).not.toHaveClass("min-w-80")
   const refresh = within(row).getByRole("button", { name: "Refresh Tinyfish balances" })
   const statusSlot = refresh.previousElementSibling as HTMLElement
   expect(statusSlot).toHaveClass("w-16", "shrink-0", "text-right")
@@ -913,4 +915,99 @@ it("keeps Key balances rows readable without a fixed wide actions cell or clippi
   expect(updated.parentElement).toBe(statusSlot)
   expect(Array.from(refresh.parentElement?.children ?? [])).toHaveLength(3)
   vi.unstubAllGlobals()
+})
+
+describe("Key balances Limits column, keyless rows, and rate-tier slot", () => {
+  it("renders Keenable keyless row, Tinyfish 3-window progress bars, and Exa split ceilings", async () => {
+    installFetchStub(() => ok([]))
+    const mkBar = (bucket_id: string, operation: "search" | "fetch", window: "1h" | "1d", unit: "requests" | "urls", remaining: string, limit: string) => ({
+      bucket_id, operation, window, unit, remaining, limit, reset_at: "2026-10-01T00:00:00Z",
+      source: "local_attempts", confidence: "observed", kind: "rate", stale: false, enforceable: true,
+    })
+    const keenable = {
+      ...braveEntry(), provider: "keenable", active_auth_mode: "keyless",
+      auths: [{
+        ...braveEntry().auths[0]!, auth_mode: "keyless", aggregate_pool: null, usd_views: [],
+        fetch: { ...braveEntry().auths[0]!.search, operation: "fetch", supported: true, transport_available: true },
+        rate_progress: [
+          mkBar("keenable:keyless:search", "search", "1h", "requests", "1000.000", "1000"),
+          mkBar("keenable:keyless:fetch", "fetch", "1h", "requests", "950.000", "1000"),
+        ],
+      }],
+    }
+    const tinyfish = {
+      ...braveEntry(), provider: "tinyfish",
+      auths: [{
+        ...braveEntry().auths[0]!, aggregate_pool: null, usd_views: [],
+        fetch: { ...braveEntry().auths[0]!.search, operation: "fetch", supported: true, transport_available: true },
+        rate_progress: [
+          mkBar("tf-s-h", "search", "1h", "requests", "500", "500"),
+          mkBar("tf-s-d", "search", "1d", "requests", "12000", "12000"),
+          mkBar("tf-f-d", "fetch", "1d", "urls", "1000", "1000"),
+        ],
+      }],
+    }
+    render(
+      <ProviderLimitsCards
+        providers={[
+          { id: "keenable", name: "Keenable", free: true, keyless: true, keylessCallCostUsd: { search: "0", fetch: "0" } },
+          { id: "tinyfish", name: "Tinyfish", free: true },
+          { id: "exa", name: "Exa" },
+        ] as never}
+        providerLimits={[keenable, tinyfish, exaEntry()] as never}
+        usdUsageTotals={[]}
+        refreshDashboard={() => Promise.resolve()}
+        manualEligible={new Set(["exa"])}
+        renderKeyBalances={(id, name) => <KeyBalances providerId={id} providerName={name} accountId="a" isAdmin refreshDashboard={() => Promise.resolve()} />}
+      />,
+    )
+    const table = screen.getByRole("table", { name: "Key balances" })
+    const kRow = (await within(table).findByText("No key needed")).closest("tr") as HTMLElement
+    expect(within(kRow).getByText("Free")).toBeInTheDocument()
+    expect(within(kRow).getByText("1,000/1,000 req/hr")).toBeInTheDocument()
+    expect(within(kRow).getByText("950/1,000 req/hr")).toBeInTheDocument()
+    expect(within(kRow).getAllByRole("progressbar")).toHaveLength(2)
+    const tfRow = within(table).getByText("Tinyfish").closest("tr") as HTMLElement
+    expect(within(tfRow).getByText("500/500 req/hr")).toBeInTheDocument()
+    expect(within(tfRow).getByText("12,000/12,000 req/day")).toBeInTheDocument()
+    expect(within(tfRow).getByText("1,000/1,000 URLs/day")).toBeInTheDocument()
+    expect(within(tfRow).getAllByRole("progressbar")).toHaveLength(3)
+    const exaRow = within(table).getByText("Exa").closest("tr") as HTMLElement
+    expect(within(exaRow).getByText("Search 10/s · Fetch 100/s")).toBeInTheDocument()
+    expect(within(exaRow).queryByRole("progressbar")).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
+  it("renders the Tavily rate-tier slot inside ProviderUsageRow Limits and updates ceiling on confirm", async () => {
+    const user = userEvent.setup()
+    const base = braveEntry()
+    const tavily = {
+      ...base, provider: "tavily",
+      auths: [{
+        ...base.auths[0]!, aggregate_pool: null, usd_views: [],
+        detail: {
+          plan_name: "Tavily", native_unit: "CREDIT", native_balance: null, native_allowance: null,
+          usd_per_call: null, actual_spend_usd: null, reset_at: null, reset_rule: "unknown", usage_url: null,
+          source: "vendor_api", confidence: "observed", last_sync_at: null, stale: false, price_version: "v2",
+          balance_split_note: null, tier_split_known: true, aggregate_pool_id: null,
+          rate_windows: [{ bucket_id: "tavily:1m", limit: "100", window: "1m", scope: "key", unit: "requests", remaining: "95", reset_at: null, source: "local", confidence: "observed" }],
+        },
+      }],
+    }
+    const view = providerCardView({ providerId: "tavily", limits: tavily as never, usageTotals: [], latestQuota: undefined })!
+    render(
+      <table><tbody>
+        <ProviderUsageRow
+          providerId="tavily" providerName="Tavily" limits={tavily as never} view={view}
+          refreshDashboard={() => Promise.resolve()} manualEligible={false}
+          renderRateTier={({ onConfirmed }) => (
+            <button type="button" onClick={() => onConfirmed("prod")}>Switch to Prod</button>
+          )}
+        />
+      </tbody></table>,
+    )
+    expect(screen.getByText("95/100 req/min")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Switch to Prod" }))
+    expect(screen.getByText("1,000 req/min")).toBeInTheDocument()
+  })
 })

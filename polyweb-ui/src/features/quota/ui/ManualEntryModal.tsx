@@ -36,6 +36,10 @@ export interface ManualEntryVariant {
   observed?: Record<string, BalancePrefill>
   /** `balance` accepts the remaining balance of a USD vendor dashboard. */
   amountMode?: ManualAmountMode
+  /** Vault key label when editing a key/pool-scoped balance. */
+  keyLabel?: string
+  /** Scope identifier so switching keys remounts the form cleanly. */
+  scopeKey?: string
   onClose: () => void
   onSave: (payload: BackendManualQuotaPayload, providerId?: string) => Promise<unknown>
   onDelete?: () => Promise<unknown>
@@ -167,9 +171,9 @@ function saveFor(
   return targetSave(onSave, providerId)
 }
 
-/** A late entry read remounts the form, so the saved values win over the estimate. */
-function formKeyOf(targetId: string, unit: ManualUnit, isEditing: boolean): string {
-  return [targetId, unit.unitKind ?? "legacy", unit.displayUnit ?? "", unit.amountMode].join(":") +
+/** A late entry read or scope switch remounts the form cleanly. */
+function formKeyOf(targetId: string, unit: ManualUnit, isEditing: boolean, scopeKey = ""): string {
+  return [targetId, scopeKey, unit.unitKind ?? "legacy", unit.displayUnit ?? "", unit.amountMode].join(":") +
     (isEditing ? "-entry" : "-empty")
 }
 
@@ -200,7 +204,10 @@ export function ManualEntryModal(props: ManualEntryVariant): ReactNode {
   const placeholders = placeholdersFor(targetUnit.unitKind, targetUnit.amountMode)
   const own = target.id === providerId
   const isEditing = editingEntry(own, defaults)
-  const formKey = formKeyOf(target.id, targetUnit, isEditing)
+  const formKey = formKeyOf(target.id, targetUnit, isEditing, props.scopeKey)
+  const subtitle = props.keyLabel
+    ? `Enter the current balance for ${props.keyLabel} from the provider dashboard`
+    : BALANCE_ENTRY_NOTE
 
   return (
     <Modal
@@ -208,7 +215,7 @@ export function ManualEntryModal(props: ManualEntryVariant): ReactNode {
       onClose={onClose}
       maxWidth="md"
       title={<ProviderDialogTitle providerId={target.id} title={`${target.name} balance`} />}
-      subtitle={BALANCE_ENTRY_NOTE}
+      subtitle={subtitle}
     >
       <ManualEntryForm
         key={formKey}

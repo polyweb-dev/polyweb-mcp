@@ -378,7 +378,7 @@ Then("the Brave card should show {string} with no total", async ({ page }, remai
   const surface = providerQuotaSurface(page, "Brave")
   await expect(surface).toBeVisible()
   await expect(surface).toContainText(remaining)
-  await expect(surface.getByRole("progressbar")).toHaveCount(0)
+  await expect(surface.getByRole("progressbar", { name: barName("Brave") })).toHaveCount(0)
   await expect(surface.getByText(/^\/ \d/)).toHaveCount(0)
 })
 

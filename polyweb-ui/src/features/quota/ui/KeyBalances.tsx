@@ -149,7 +149,7 @@ export function KeyBalances(props: KeyBalancesProps) {
   if (renderTable) {
     const { status, button } = tableState({ keys: refreshKeys, refreshable, providerName, sync,
       onRefresh: () => void refresh(refreshKeys) })
-    return renderTable(keys, status, button)
+    return renderTable(keys, status, button, async () => { await resource.reload() })
   }
   return standardBalances({ keys, refreshKeys, providerName, refreshable, compact, target, sync, expanded, setExpanded, now,
     onRefresh: () => void refresh(refreshKeys) })
