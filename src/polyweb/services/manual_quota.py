@@ -35,7 +35,7 @@ from polyweb.models.contracts import (
 )
 from polyweb.models.credentials import CredentialOperation
 from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID, CredentialInstanceRead
-from polyweb.models.provider_limits import ProviderObservationScope
+from polyweb.models.provider_limits import ManualAnchorRejectedError, ProviderObservationScope
 from polyweb.persistence.credentials import CredentialRepository
 from polyweb.persistence.pools import UpstreamPoolRepository
 from polyweb.persistence.storage import SQLiteRepository
@@ -324,12 +324,13 @@ async def project_manual_record(
     A deletion that finds no manual record at the owner's pool changes
     nothing: a vendor 402 and the adapters that hold it stay as they are.
 
-    A record the limit store rejects (a newer vendor fact holds the pool)
-    raises :class:`ManualAnchorRejectedError` before anything else is
-    written, so no zero routing snapshot is stored as if it were the record
-    and no adapter is retired. The routing snapshot is stamped no earlier
-    than the owner's newest snapshot, so a stale adapter hydration written
-    just before it cannot outrank it.
+    A record the limit store rejects (a newer vendor fact holds the pool or
+    the scoped key's generation changed) or whose routing write is refused
+    raises :class:`ManualAnchorRejectedError` before any adapter is retired
+    or the runtime setting is changed, so no zero routing snapshot is stored
+    as if it were the record and no refused write reports success. The routing
+    snapshot is stamped no earlier than the owner's newest snapshot, so a
+    stale adapter hydration written just before it cannot outrank it.
     """
 
     if limits is None:
@@ -340,7 +341,7 @@ async def project_manual_record(
     if scope is None or (anchor is None and pool is None):
         return
     if repository is not None and pool is not None:
-        await repository.record_quota(
+        recorded = await repository.record_quota(
             QuotaSnapshot(
                 provider=provider.value,
                 source=QuotaSource.ESTIMATED,
@@ -356,6 +357,8 @@ async def project_manual_record(
             credential_generation=scope.observation.credential_generation,
             newest=True,
         )
+        if not recorded:
+            raise ManualAnchorRejectedError(pool.pool_id)
     if retire is not None:
         retire(set(scope.credential_ids))
 

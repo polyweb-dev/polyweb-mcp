@@ -48,6 +48,7 @@ from polyweb.models.provider_limits import (
     NativePool,
     NativeUsageSnapshot,
     ProviderLimitRecord,
+    ProviderObservationScope,
     RateObservation,
     RateProgressView,
     RateUnit,
@@ -496,17 +497,31 @@ class LimitRepository:
         observed_at: datetime,
         source: str = "manual_anchor",
         reason: str = "reconcile",
+        scope: ProviderObservationScope | None = None,
     ) -> bool:
         """Return one pool to an unknown balance after an operator delete.
 
         This path bypasses the preserve rule on purpose. A deleted manual anchor
         restores the unknown state, not zero and not the old estimate, so the
-        operator sees that no value is known.
+        operator sees that no value is known. When ``scope`` is supplied, the
+        credential generation is verified inside the write transaction so a
+        rotated or deactivated key cannot clear the pool.
         """
 
         async with self._session_factory() as session:
+            if scope is not None:
+                await session.execute(text("BEGIN IMMEDIATE"))
             row = await session.get(NativePoolRow, pool_id)
             if row is None:
+                return False
+            if scope is not None and not await _generation_is_current(
+                session,
+                row,
+                provider=row.provider,
+                credential_id=scope.credential_id,
+                upstream_pool_id=scope.upstream_pool_id,
+                credential_generation=scope.credential_generation,
+            ):
                 return False
             old_native = _decimal(row.remaining_text)
             old_allowance = _decimal(row.allowance_text)
@@ -557,6 +572,7 @@ class LimitRepository:
         observed_at: datetime,
         source: str = "manual_anchor",
         manual_anchor: bool = True,
+        scope: ProviderObservationScope | None = None,
     ) -> NativePool | None:
         """Store an operator anchor or a local reset as an estimated observation.
 
@@ -568,7 +584,8 @@ class LimitRepository:
         mistakes the unchanged old row for the record.
         """
 
-        await self.ensure_pool(pool)
+        if scope is None:
+            await self.ensure_pool(pool)
         outcome = await self._store_snapshot(
             NativeUsageSnapshot(
                 pool_id=pool.pool_id,
@@ -581,7 +598,11 @@ class LimitRepository:
                 observed_at=observed_at,
                 source=source,
                 confidence=Confidence.ESTIMATED,
-                credential_generation=pool.credential_generation,
+                credential_generation=(
+                    scope.credential_generation if scope is not None else pool.credential_generation
+                ),
+                credential_id=scope.credential_id if scope is not None else None,
+                upstream_pool_id=scope.upstream_pool_id if scope is not None else None,
             ),
             manual_anchor=manual_anchor,
         )
@@ -2398,6 +2419,33 @@ def _bounded_estimate(
     return estimate.model_copy(update=update)
 
 
+async def _generation_is_current(
+    session: AsyncSession,
+    row: NativePoolRow | None,
+    *,
+    provider: str,
+    credential_id: UUID | None,
+    upstream_pool_id: UUID | None,
+    credential_generation: int,
+) -> bool:
+    """Return whether a scoped write matches the active credential generation."""
+
+    if credential_id is not None:
+        credential = await session.get(ProviderCredentialRow, str(credential_id))
+        if (
+            credential is None
+            or credential.status != "active"
+            or credential.generation != credential_generation
+            or credential.provider_type != provider
+        ):
+            return False
+    return not (
+        row is not None
+        and upstream_pool_id is None
+        and credential_generation < row.credential_generation
+    )
+
+
 async def _current_generation(
     session: AsyncSession, row: NativePoolRow | None, snapshot: NativeUsageSnapshot
 ) -> bool:
@@ -2408,19 +2456,13 @@ async def _current_generation(
     row's generation describes a rotated key.
     """
 
-    if snapshot.credential_id is not None:
-        credential = await session.get(ProviderCredentialRow, str(snapshot.credential_id))
-        if (
-            credential is None
-            or credential.status != "active"
-            or credential.generation != snapshot.credential_generation
-            or credential.provider_type != snapshot.provider
-        ):
-            return False
-    return not (
-        row is not None
-        and snapshot.upstream_pool_id is None
-        and snapshot.credential_generation < row.credential_generation
+    return await _generation_is_current(
+        session,
+        row,
+        provider=snapshot.provider,
+        credential_id=snapshot.credential_id,
+        upstream_pool_id=snapshot.upstream_pool_id,
+        credential_generation=snapshot.credential_generation,
     )
 
 

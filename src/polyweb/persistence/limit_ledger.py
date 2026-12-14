@@ -307,17 +307,16 @@ async def _write_pool(
         # A first observation creates the row, so every NOT NULL column needs a
         # value: an observed pool is not a manual anchor, it holds no sync lease,
         # and it has no observed tier split unless the snapshot carries one.
-        await session.execute(
-            sqlite_insert(NativePoolRow).values(
-                pool_id=snapshot.pool_id,
-                manual_anchor=1 if manual_anchor else 0,
-                tier_split_known=1 if snapshot.tier_split_known else 0,
-                lease_owner=None,
-                lease_until=None,
-                next_sync_at=None,
-                **values,
-            )
-        )
+        insert_values = {
+            "pool_id": snapshot.pool_id,
+            "manual_anchor": 1 if manual_anchor else 0,
+            "tier_split_known": 1 if snapshot.tier_split_known else 0,
+            "lease_owner": None,
+            "lease_until": None,
+            "next_sync_at": None,
+            **values,
+        }
+        await session.execute(sqlite_insert(NativePoolRow).values(**insert_values))
         return
     await session.execute(
         update(NativePoolRow).where(NativePoolRow.pool_id == snapshot.pool_id).values(**values)
