@@ -124,3 +124,17 @@ Feature: Project settings
     And I apply the copy
     Then I see "Settings changed since the preview. Preview again."
     And project Alpha does not override "routing.fallback_policy"
+
+  @smoke
+  Scenario: Copy dialog wraps Tab and Shift+Tab without skipping controls
+    Given I am a member of project Alpha with role project_admin
+    And I am a member of project Beta with role project_member
+    When I open the Settings page of project Alpha
+    And I open the copy settings dialog
+    Then the copy dialog "combobox" "Source project" is focused
+    When I press Shift+Tab
+    Then the copy dialog "button" "Close" is focused
+    When I press Tab
+    Then the copy dialog "combobox" "Source project" is focused
+    When I press Tab
+    Then the copy dialog "button" "Changed values" is focused

@@ -271,3 +271,18 @@ Then("project {word} does not override {string}", async ({}, name: string, field
   await expect.poll(() => configRequests("POST", APPLY_PATH).length).toBeGreaterThan(0)
   expect(projectOverrides(projectStubId(name))).not.toHaveProperty([fieldId])
 })
+
+When("I press Shift+Tab", async ({ page }) => {
+  await page.keyboard.press("Shift+Tab")
+})
+
+Then(
+  "the copy dialog {string} {string} is focused",
+  async ({ page }, role: string, name: string) => {
+    const control = copyDialog(page).getByRole(role as Parameters<Locator["getByRole"]>[0], {
+      name,
+      exact: true,
+    })
+    await expect(control).toBeFocused()
+  }
+)

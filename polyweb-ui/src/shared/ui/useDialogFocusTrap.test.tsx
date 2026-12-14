@@ -52,12 +52,12 @@ const CLOSE_FIRST = (
 const button = (name: string) => screen.getByRole("button", { name })
 
 /**
- * Press Tab (or Shift+Tab) on the focused element. jsdom performs no default
- * Tab move, so these tests pin where the hook's own `focus()` call puts focus,
- * not where a browser's focus ends up after its default Tab action runs.
+ * Press Tab (or Shift+Tab) on the focused element and return `fireEvent.keyDown`'s
+ * dispatch result (`false` when the trap called `preventDefault()` to suppress
+ * the browser's own Tab move, `true` when it left default navigation alone).
  */
-function pressTab(options: { shiftKey?: boolean } = {}): void {
-  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Tab", ...options })
+function pressTab(options: { shiftKey?: boolean } = {}): boolean {
+  return fireEvent.keyDown(document.activeElement ?? document.body, { key: "Tab", ...options })
 }
 
 describe("useDialogFocusTrap", () => {
@@ -105,46 +105,46 @@ describe("useDialogFocusTrap", () => {
   it("focuses the first control on Tab from the last one", () => {
     render(<Page>{FORM}</Page>)
     button("Close").focus()
-    pressTab()
+    expect(pressTab()).toBe(false)
     expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus()
   })
 
   it("focuses the last control on Shift+Tab from the first one", () => {
     render(<Page>{FORM}</Page>)
     screen.getByRole("textbox", { name: "Name" }).focus()
-    pressTab({ shiftKey: true })
+    expect(pressTab({ shiftKey: true })).toBe(false)
     expect(button("Close")).toHaveFocus()
   })
 
   it("leaves Tab alone away from the dialog's ends", () => {
     render(<Page>{FORM}</Page>)
     button("Save").focus()
-    pressTab()
+    expect(pressTab()).toBe(true)
     expect(button("Save")).toHaveFocus()
-    pressTab({ shiftKey: true })
+    expect(pressTab({ shiftKey: true })).toBe(true)
     expect(button("Save")).toHaveFocus()
 
     const name = screen.getByRole("textbox", { name: "Name" })
     name.focus()
-    pressTab()
+    expect(pressTab()).toBe(true)
     expect(name).toHaveFocus()
 
     button("Close").focus()
-    pressTab({ shiftKey: true })
+    expect(pressTab({ shiftKey: true })).toBe(true)
     expect(button("Close")).toHaveFocus()
   })
 
   it("brings escaped focus back to the first body control on Tab", () => {
     render(<Page>{CLOSE_FIRST}</Page>)
     button("Open").focus()
-    pressTab()
+    expect(pressTab()).toBe(false)
     expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus()
   })
 
   it("leaves escaped focus on the trigger on Shift+Tab", () => {
     render(<Page>{FORM}</Page>)
     button("Open").focus()
-    pressTab({ shiftKey: true })
+    expect(pressTab({ shiftKey: true })).toBe(true)
     expect(button("Open")).toHaveFocus()
   })
 
@@ -155,7 +155,7 @@ describe("useDialogFocusTrap", () => {
       </Page>
     )
     button("Open").focus()
-    pressTab()
+    expect(pressTab()).toBe(false)
     expect(screen.getByRole("dialog", { name: "Form" })).toHaveFocus()
   })
 
@@ -163,22 +163,22 @@ describe("useDialogFocusTrap", () => {
     render(<Page>{null}</Page>)
     const dialog = screen.getByRole("dialog", { name: "Form" })
     dialog.focus()
-    pressTab()
+    expect(pressTab()).toBe(false)
     expect(dialog).toHaveFocus()
-    pressTab({ shiftKey: true })
+    expect(pressTab({ shiftKey: true })).toBe(false)
     expect(dialog).toHaveFocus()
   })
 
   it("ignores other keys and a Tab another handler already took", () => {
     render(<Page>{FORM}</Page>)
     button("Close").focus()
-    fireEvent.keyDown(button("Close"), { key: "Enter" })
+    expect(fireEvent.keyDown(button("Close"), { key: "Enter" })).toBe(true)
     expect(button("Close")).toHaveFocus()
 
     const taken = (event: KeyboardEvent) => event.preventDefault()
     window.addEventListener("keydown", taken, true)
     try {
-      pressTab()
+      expect(pressTab()).toBe(false)
     } finally {
       window.removeEventListener("keydown", taken, true)
     }
@@ -189,7 +189,7 @@ describe("useDialogFocusTrap", () => {
     const view = render(<Page>{FORM}</Page>)
     view.rerender(<button type="button">Open</button>)
     button("Open").focus()
-    pressTab()
+    expect(pressTab()).toBe(true)
     expect(button("Open")).toHaveFocus()
   })
 })

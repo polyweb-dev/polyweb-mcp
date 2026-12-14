@@ -48,16 +48,22 @@ function wrapTarget(elements: readonly HTMLElement[], active: Element, backwards
 }
 
 /**
- * Wraps Tab at both ends of the dialog. The only way a background element is
+ * Wraps Tab at both ends of the dialog and cancels the browser's own Tab move
+ * whenever the trap moves or holds focus. The only way a background element is
  * the active one while the dialog is open is that focus escaped, and the
  * previously focused node is the dialog's trigger — so restoring to it is
  * exactly the pre-open state and the browser continues from there.
  */
-function wrapTab(container: HTMLElement, backwards: boolean): void {
+function wrapTab(container: HTMLElement, event: KeyboardEvent): void {
   const active = document.activeElement
   if (active instanceof HTMLElement && container.contains(active)) {
-    wrapTarget(focusablesIn(container), active, backwards)?.focus()
-  } else if (!backwards) {
+    const elements = focusablesIn(container)
+    const target = elements.length === 0 ? container : wrapTarget(elements, active, event.shiftKey)
+    if (target === undefined) return
+    event.preventDefault()
+    target.focus()
+  } else if (!event.shiftKey) {
+    event.preventDefault()
     focusEntryOrContainer(container)
   }
 }
@@ -104,7 +110,7 @@ export function useDialogFocusTrap(): (node: HTMLElement | null) => void {
     const onKeyDown = (event: KeyboardEvent) => {
       const container = containerRef.current
       if (event.key !== "Tab" || event.defaultPrevented || container === null) return
-      wrapTab(container, event.shiftKey)
+      wrapTab(container, event)
     }
     document.addEventListener("keydown", onKeyDown, true)
     return () => {
