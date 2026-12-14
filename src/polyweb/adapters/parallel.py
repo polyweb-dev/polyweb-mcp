@@ -9,6 +9,9 @@ malformed payloads are the redaction-safe, non-retryable ``invalid_response``.
 """
 
 import logging
+import math
+import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, cast
@@ -65,6 +68,11 @@ _STATUS_ERROR_CODES = {
     403: "forbidden",
     422: "invalid_response",
 }
+#: Safe 402 message: names Parallel and reads as out of credits on every surface
+#: (REST detail, MCP error text, and the Playground fetch banner).
+PARALLEL_INSUFFICIENT_BALANCE = (
+    "Parallel is out of credits (HTTP 402): no balance left on the account of this API key"
+)
 SEARCH_USD_BY_MODE: dict[str, Decimal] = {
     "turbo": Decimal("0.001"),
     "fast": Decimal("0.001"),
@@ -101,23 +109,72 @@ def extract_cost_usd(url_count: int) -> Decimal:
     return Decimal("0.001") * Decimal(url_count)
 
 
-def usage_event_cost_usd(event: UsageEvent) -> Decimal | None:
-    """Price one recorded Parallel SKU usage event from its mode, bundles, and URL count.
+_INFERRED_MODES = ("turbo", "fast", "basic")
+_ADDITIONAL_RESULTS_SKU = "sku_search_additional_results"
 
-    Return ``None`` when the event is not a SKU request event, carries an
-    unknown legacy search mode, or has malformed pricing metadata.
+
+def _sku_tokens(item: Any) -> set[str]:
+    """Split one reported SKU name into lowercase word tokens."""
+
+    name = str(item.get("sku") or "") if isinstance(item, dict) else ""
+    return {token for token in re.findall(r"[a-z0-9]+", name.lower()) if isinstance(token, str)}
+
+
+def _mode_from_skus(skus: list[Any]) -> str | None:
+    """Infer the billed search mode from whole SKU name tokens (e.g. ``SEARCH_QUERY_TURBO``)."""
+
+    for item in skus:
+        tokens = _sku_tokens(item)
+        for candidate in _INFERRED_MODES:
+            if candidate in tokens:
+                return candidate
+    return None
+
+
+def _sku_count(skus: list[Any], matches: Callable[[Any], bool]) -> int | None:
+    """Return the summed count of the SKUs that ``matches`` selects, or ``None`` if none do."""
+
+    counts = [
+        _whole_count(item.get("count")) for item in skus if isinstance(item, dict) and matches(item)
+    ]
+    return sum(counts) if counts else None
+
+
+def _whole_count(value: Any) -> int:
+    """Round a reported SKU count up to whole units; a bool or a missing count is zero."""
+
+    if isinstance(value, bool) or value is None:
+        return 0
+    return math.ceil(float(value))
+
+
+def usage_event_cost_usd(event: UsageEvent) -> Decimal | None:
+    """Price one recorded Parallel SKU usage event from its mode, results, and URL count.
+
+    A mode the caller chose is kept; a SKU name only fills in an omitted mode.
+    Reported ``sku_search_additional_results`` and extract SKU counts take
+    precedence over the requested bundle and URL counts. Return ``None`` when
+    the event is not a SKU request event, carries an unknown legacy search
+    mode, or has malformed pricing metadata.
     """
 
     metadata = event.metadata
-    if event.unit_kind is not UnitKind.REQUEST or not isinstance(metadata.get("skus"), list):
+    skus = metadata.get("skus")
+    if event.unit_kind is not UnitKind.REQUEST or not isinstance(skus, list):
         return None
     try:
         if event.operation is UsageOperation.FETCH:
-            return extract_cost_usd(int(metadata.get("url_count", 1)))
+            urls = _sku_count(skus, lambda item: "extract" in _sku_tokens(item))
+            return extract_cost_usd(urls if urls is not None else int(metadata.get("url_count", 1)))
         mode = metadata.get("mode")
+        if mode in (None, "omitted"):
+            mode = _mode_from_skus(skus) or mode
         if isinstance(mode, str) and mode not in SEARCH_USD_BY_MODE and mode != "omitted":
             return None
-        bundles = int(metadata.get("extra_bundles", 0))
+        extra = _sku_count(
+            skus, lambda item: str(item.get("sku") or "").lower() == _ADDITIONAL_RESULTS_SKU
+        )
+        bundles = extra if extra is not None else int(metadata.get("extra_bundles", 0))
         return search_cost_usd(mode if isinstance(mode, str) else None, bundles)
     except (TypeError, ValueError):
         return None
@@ -446,7 +503,7 @@ class ParallelAdapter(ProviderAdapter):
             status = response.status_code
             raise self._error(
                 _STATUS_ERROR_CODES.get(status, "http_error"),
-                f"HTTP {status}",
+                PARALLEL_INSUFFICIENT_BALANCE if status == 402 else f"HTTP {status}",
                 retryable=status in RETRYABLE_STATUS_CODES,
                 status=status,
             ) from None
@@ -493,7 +550,7 @@ class ParallelAdapter(ProviderAdapter):
             skus.append({"sku": sku, "count": amount})
         metadata: dict[str, Any] = {"skus": skus}
         if operation is UsageOperation.SEARCH:
-            metadata.update({"mode": mode or "advanced", "extra_bundles": extra_bundles})
+            metadata.update({"mode": mode or "omitted", "extra_bundles": extra_bundles})
         else:
             metadata["url_count"] = url_count
         return UsageEvent(
@@ -605,6 +662,10 @@ class ParallelAdapter(ProviderAdapter):
 
     @staticmethod
     def _project_success_spend(usage: object, operation: UsageOperation) -> Decimal:
+        if isinstance(usage, UsageEvent):
+            reported = usage_event_cost_usd(usage)
+            if reported is not None:
+                return reported
         metadata = getattr(usage, "metadata", {})
         if not isinstance(metadata, dict):
             metadata = {}

@@ -2069,3 +2069,28 @@ async def test_hydrate_preserves_same_month_402_and_clears_expired_or_recovered_
         )
     finally:
         await caller.aclose()
+
+
+async def test_fetch_402_names_parallel_as_out_of_credits() -> None:
+    """A 402 reads as out of credits everywhere, so the Playground shows the quota banner."""
+    import re
+
+    wire = _Wire([httpx.Response(402, json={"error": "insufficient balance"})])
+    caller = make_client(wire)
+    try:
+        adapter = make_adapter(caller)
+        with pytest.raises(ProviderOperationError) as excinfo:
+            await adapter.fetch(
+                FetchRequest(
+                    project_id="00000000-0000-4000-8000-0000000000aa",
+                    url="https://www.example.com/guide",
+                )
+            )
+    finally:
+        await caller.aclose()
+
+    error = excinfo.value.error
+    assert (error.code, error.status_code) == ("insufficient_balance", 402)
+    assert error.message.startswith("Parallel")
+    # The same pattern as polyweb-ui FetchErrorBanner's quota classifier.
+    assert re.search(r"quota|out of credits|402", error.message, re.IGNORECASE)

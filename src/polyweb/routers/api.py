@@ -31,6 +31,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 from polyweb.adapters.base import ProviderAdapter
+from polyweb.adapters.parallel import PARALLEL_INSUFFICIENT_BALANCE
 from polyweb.adapters.registry import close_adapters
 from polyweb.configuration.config import get_settings, require_transport_port
 from polyweb.configuration.version import (
@@ -1079,11 +1080,39 @@ def _provider_operation_error_response(exc: Exception) -> JSONResponse:
             status_code=402,
             content={"detail": terminal.error.message, **err_meta(terminal)},
         )
+    if _parallel_insufficient_balance(exc):
+        return _parallel_balance_response(exc)
     raise exc
 
 
+def _parallel_insufficient_balance(exc: Exception) -> bool:
+    """Return whether one failure is Parallel's 402 (a soft signal, not a terminal lockout).
+
+    It stays out of the terminal out-of-credits rule so a fused search keeps the other
+    providers' results; a single-provider call answers 402 instead of a bare 500.
+    """
+
+    return (
+        isinstance(exc, ProviderOperationError)
+        and exc.error.provider == "parallel"
+        and exc.error.status_code == 402
+    )
+
+
+def _parallel_balance_response(exc: Exception) -> JSONResponse:
+    """Answer Parallel's insufficient balance as a structured 402 that names Parallel."""
+
+    return JSONResponse(
+        status_code=402,
+        content={"detail": PARALLEL_INSUFFICIENT_BALANCE, **err_meta(exc)},
+    )
+
+
 def _common_provider_error_response(exc: ProviderOperationError) -> JSONResponse | None:
-    """Return the shared 402/429 REST response for a provider error, else ``None``."""
+    """Return the shared 402/429 REST response for a provider error, else ``None``.
+
+    Parallel's insufficient balance answers 402 on search and fetch alike.
+    """
 
     terminal = _terminal_out_of_credits(exc)
     if terminal is not None:
@@ -1091,6 +1120,8 @@ def _common_provider_error_response(exc: ProviderOperationError) -> JSONResponse
             status_code=402,
             content={"detail": terminal.error.message, **err_meta(terminal)},
         )
+    if _parallel_insufficient_balance(exc):
+        return _parallel_balance_response(exc)
     return _provider_rate_response(exc)
 
 

@@ -724,3 +724,67 @@ async def test_tavily_402_single_attempt_zero_debit(
     except LimitDeniedError as denied:
         assert "credits_exhausted" in denied.reasons
     assert _FailingSDK.calls == 1
+
+
+def test_parallel_402_answers_402_not_500() -> None:
+    """Parallel's insufficient balance reaches the caller as a 402 that names the provider."""
+    import json
+
+    from polyweb.adapters.parallel import PARALLEL_INSUFFICIENT_BALANCE
+    from polyweb.infrastructure.resilience import ProviderOperationError
+    from polyweb.models.contracts import ProviderError
+    from polyweb.routers.api import _provider_operation_error_response
+
+    response = _provider_operation_error_response(
+        ProviderOperationError(
+            ProviderError(
+                provider="parallel",
+                code="insufficient_balance",
+                message=PARALLEL_INSUFFICIENT_BALANCE,
+                retryable=False,
+                status_code=402,
+            )
+        )
+    )
+    assert response.status_code == 402
+    assert json.loads(bytes(response.body).decode()) == {
+        "detail": PARALLEL_INSUFFICIENT_BALANCE,
+        "provider": "parallel",
+        "code": "insufficient_balance",
+        "retryable": False,
+        "retry_after_s": None,
+        "billed": False,
+        "request_id": None,
+    }
+
+
+def test_parallel_fetch_402_answers_402_not_502() -> None:
+    """PR #198 Major #2: Parallel's insufficient balance on /fetch must also answer 402, not 502."""
+    import json
+
+    from polyweb.adapters.parallel import PARALLEL_INSUFFICIENT_BALANCE
+    from polyweb.infrastructure.resilience import ProviderOperationError
+    from polyweb.models.contracts import ProviderError
+    from polyweb.routers.api import _fetch_provider_error_response
+
+    response = _fetch_provider_error_response(
+        ProviderOperationError(
+            ProviderError(
+                provider="parallel",
+                code="insufficient_balance",
+                message=PARALLEL_INSUFFICIENT_BALANCE,
+                retryable=False,
+                status_code=402,
+            )
+        )
+    )
+    assert response.status_code == 402
+    assert json.loads(bytes(response.body).decode()) == {
+        "detail": PARALLEL_INSUFFICIENT_BALANCE,
+        "provider": "parallel",
+        "code": "insufficient_balance",
+        "retryable": False,
+        "retry_after_s": None,
+        "billed": False,
+        "request_id": None,
+    }
