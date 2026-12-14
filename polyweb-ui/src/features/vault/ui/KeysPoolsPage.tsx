@@ -17,6 +17,7 @@ import { KeylessDefaultsDialog } from "./KeylessDefaultsDialog"
 import { KeysTable } from "./KeysTable"
 import { PoolProjectDialog } from "./PoolProjectDialog"
 import { VaultOAuthDialog } from "./VaultOAuthDialog"
+import { resolveVaultProjectName } from "./vaultTableTypes"
 import type { KeyAction, PoolAction, VaultRow } from "./vaultTableTypes"
 
 type Dialog =
@@ -146,7 +147,7 @@ function deletedKeyMessage(result: VaultKeyDeleteResult, pools: KeyPool[], proje
   if (result.deleted_pools.length === 0) return "Key deleted"
   const names = result.deleted_pools.map(({ id, project_id }) => {
     const pool = pools.find((entry) => entry.id === id)?.label ?? id
-    const project = project_id ? projects.find((entry) => entry.id === project_id)?.name ?? project_id : "Unassigned"
+    const project = project_id ? resolveVaultProjectName(project_id, projects) : "Unassigned"
     return `${pool} (${project})`
   })
   return `Key deleted. Deleted pools: ${names.join(", ")}`
@@ -250,7 +251,7 @@ function confirmMessage(dialog: Exclude<Dialog, { type: "add" }>, projects: Vaul
   const count = dialog.row.pools.length
   if (count === 0) return "Delete this key"
   const ids = [...new Set(dialog.row.pools.flatMap((pool) => pool.project_id ? [pool.project_id] : []))]
-  const names = ids.map((id) => projects.find((project) => project.id === id)?.name ?? id)
+  const names = [...new Set(ids.map((id) => resolveVaultProjectName(id, projects)))]
   const impact = names.length ? ` ${names.join(", ")} ${names.length === 1 ? "loses" : "lose"} access to ${providerTypeName(dialog.row.key.provider_type)}` : ""
   return `Delete this key and ${count === 1 ? "its pool" : `its ${count} pools`}${impact ? `.${impact}` : ""}`
 }

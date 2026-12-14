@@ -1,8 +1,8 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { MoreHorizontal } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 import { MENU_ITEM_CLASS, MENU_ITEM_DANGER_CLASS, MENU_TRIGGER_ICON_CLASS } from "./menuStyles"
-import { Popover, PopoverContent, PopoverTrigger } from "./popover"
+import { Popover, PopoverContent, PopoverTrigger, focusFirstPopoverAction, handlePopoverActionKeyDown } from "./popover"
 
 export interface RowAction {
   key: string
@@ -30,6 +30,14 @@ export interface RowActionsMenuProps {
  */
 export function RowActionsMenu({ label, actions, disabled = false }: RowActionsMenuProps) {
   const [open, setOpen] = useState(false)
+  const contentRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const frame = window.requestAnimationFrame(() => focusFirstPopoverAction(contentRef.current))
+    return () => window.cancelAnimationFrame(frame)
+  }, [open])
+
   if (actions.length === 0) return null
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -41,7 +49,8 @@ export function RowActionsMenu({ label, actions, disabled = false }: RowActionsM
         <MoreHorizontal aria-hidden="true" className="size-4" />
       </PopoverTrigger>
       {open && (
-        <PopoverContent align="end" sideOffset={4} className="w-52 p-1">
+        <PopoverContent ref={contentRef} aria-label={label} align="end" sideOffset={4} className="w-52 p-1"
+          onKeyDown={(event) => handlePopoverActionKeyDown(event, contentRef.current)}>
           {actions.map((action) => (
             <button
               key={action.key}

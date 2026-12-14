@@ -31,29 +31,36 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({
 
   return (
     <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
-      {toasts.map((toast) => (
-        <div
-          key={toast.id}
-          className="pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-md animate-in slide-in-from-bottom-3 duration-200"
-          style={{
-            background: "var(--elevated)",
-            border: "1px solid var(--border-subtle)",
-            borderLeft: `3px solid ${accentMap[toast.type]}`,
-          }}
-        >
-          <p className="text-[13px] flex-1" style={{ color: "var(--text-strong)" }}>
-            {toast.message}
-          </p>
-          <button
-            onClick={() => onDismiss(toast.id)}
-            className="p-0.5 rounded transition-colors"
-            style={{ color: "var(--muted)" }}
-            aria-label="Dismiss"
+      {toasts.map((toast) => {
+        const isError = toast.type === "error"
+        return (
+          <div
+            key={toast.id}
+            role={isError ? "alert" : "status"}
+            aria-live={isError ? "assertive" : "polite"}
+            aria-atomic="true"
+            className="pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-md animate-in slide-in-from-bottom-3 duration-200"
+            style={{
+              background: "var(--elevated)",
+              border: "1px solid var(--border-subtle)",
+              borderLeft: `3px solid ${accentMap[toast.type]}`,
+            }}
           >
-            <X className="size-3.5" />
-          </button>
-        </div>
-      ))}
+            <p className="text-[13px] flex-1" style={{ color: "var(--text-strong)" }}>
+              {toast.message}
+            </p>
+            <button
+              type="button"
+              onClick={() => onDismiss(toast.id)}
+              className="p-0.5 rounded transition-colors"
+              style={{ color: "var(--muted)" }}
+              aria-label="Dismiss"
+            >
+              <X aria-hidden="true" className="size-3.5" />
+            </button>
+          </div>
+        )
+      })}
     </div>
   )
 }

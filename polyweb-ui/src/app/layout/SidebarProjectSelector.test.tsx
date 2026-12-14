@@ -157,4 +157,68 @@ describe("ProjectSelector", () => {
     await user.click(screen.getByRole("menuitem", { name: "All projects" }))
     await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/projects"))
   })
+
+  it("refreshes the project list on open and blocks selecting a removed project", async () => {
+    const user = userEvent.setup()
+    let allowed = [P_A, P_B]
+    installFetchStub((req) => {
+      if (req.url === "/api/v1/system/access") {
+        return ok({ rollout_state: "preview", permissions: [] })
+      }
+      if (req.url === "/api/v1/projects?include_archived=true") return ok(allowed)
+      return err(404, null)
+    })
+    render(
+      <MemoryRouter initialEntries={[`/p/${P_A.id}`]}>
+        <ProjectsProvider accountId="acc">
+          <Routes>
+            <Route path="*" element={<><SelectorAtRoute /><PathProbe /></>} />
+          </Routes>
+        </ProjectsProvider>
+      </MemoryRouter>
+    )
+
+    const trigger = await screen.findByRole("button", { name: "Select project (current: Alpha)" })
+    // Member loses access to Beta in another admin session before opening the switcher.
+    allowed = [P_A]
+
+    await user.click(trigger)
+    const menu = await screen.findByRole("menu", { name: "Projects" })
+    await waitFor(() => expect(within(menu).queryByRole("menuitem", { name: /Beta/ })).toBeNull())
+    expect(within(menu).getByRole("menuitem", { name: /Alpha/ })).toBeInTheDocument()
+  })
+
+  it("blocks selecting a project whose access was revoked while the menu was already open", async () => {
+    const user = userEvent.setup()
+    let allowed = [P_A, P_B]
+    installFetchStub((req) => {
+      if (req.url === "/api/v1/system/access") {
+        return ok({ rollout_state: "preview", permissions: [] })
+      }
+      if (req.url === "/api/v1/projects?include_archived=true") return ok(allowed)
+      return err(404, null)
+    })
+    render(
+      <MemoryRouter initialEntries={[`/p/${P_A.id}`]}>
+        <ProjectsProvider accountId="acc">
+          <Routes>
+            <Route path="*" element={<><SelectorAtRoute /><PathProbe /></>} />
+          </Routes>
+        </ProjectsProvider>
+      </MemoryRouter>
+    )
+
+    const trigger = await screen.findByRole("button", { name: "Select project (current: Alpha)" })
+    await user.click(trigger)
+    const menu = await screen.findByRole("menu", { name: "Projects" })
+    const betaItem = within(menu).getByRole("menuitem", { name: /Beta/ })
+
+    // Access is revoked while the menu is open; clicking the stale Beta item must not navigate.
+    allowed = [P_A]
+    await user.click(betaItem)
+
+    await waitFor(() => expect(within(menu).queryByRole("menuitem", { name: /Beta/ })).toBeNull())
+    expect(screen.getByTestId("path").textContent).toBe(`/p/${P_A.id}`)
+    expect(window.localStorage.getItem(lastProjectKey("acc"))).toBeNull()
+  })
 })

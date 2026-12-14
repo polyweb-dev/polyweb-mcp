@@ -1,4 +1,4 @@
-import React from "react"
+import React, { useEffect } from "react"
 import { usePolyweb } from "@/context/usePolyweb"
 import { Section } from "@/shared/ui/Section"
 import { Switch } from "@/shared/ui/Switch"
@@ -16,7 +16,10 @@ const SINGLE_ATTEMPT_NOTE = "Off: each request tries one provider"
  * same two cells as plain values.
  */
 export const SettingsFailover: React.FC = () => {
-  const { fallbackConfig, updateFallbackConfig, canEditControls } = usePolyweb()
+  const { fallbackConfig, updateFallbackConfig, canEditControls, ensureRoutingLoaded } = usePolyweb()
+  useEffect(() => {
+    void ensureRoutingLoaded()
+  }, [ensureRoutingLoaded])
   const { enabled, maxAttempts } = fallbackConfig
 
   return (

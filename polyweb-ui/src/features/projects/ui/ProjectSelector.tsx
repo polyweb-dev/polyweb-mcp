@@ -29,7 +29,7 @@ export function ProjectSelector({
   currentProjectId,
   pathForProject,
 }: ProjectSelectorProps) {
-  const { accountId, availability, projects } = useProjectsOptional()
+  const { accountId, availability, projects, reloadProjects } = useProjectsOptional()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const navRef = useRef<HTMLElement>(null)
@@ -60,7 +60,17 @@ export function ProjectSelector({
     triggerRef.current?.focus()
   }
 
-  const choose = (projectId: string) => {
+  const toggle = () => {
+    setOpen((previous) => {
+      const next = !previous
+      if (next) void reloadProjects()
+      return next
+    })
+  }
+
+  const choose = async (projectId: string) => {
+    const allowed = (await reloadProjects()) ?? projects
+    if (!allowed.some((project) => project.id === projectId)) return
     writeLastProject(accountId, projectId)
     setOpen(false)
     onNavigate?.()
@@ -86,14 +96,14 @@ export function ProjectSelector({
         label={label}
         accessibleName={accessibleName}
         hasProject={shown !== null}
-        onToggle={() => setOpen((previous) => !previous)}
+        onToggle={toggle}
       />
       {open && (
         <ProjectSelectorMenu
           collapsed={collapsed}
           projects={[...projects].sort((a, b) => a.name.localeCompare(b.name))}
           currentId={currentProjectId}
-          onChoose={choose}
+          onChoose={(projectId) => void choose(projectId)}
           onList={goToList}
           onDismiss={dismiss}
         />

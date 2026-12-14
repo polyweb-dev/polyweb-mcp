@@ -7,6 +7,7 @@ import { OAuthStatusTag } from "@/shared/ui/OAuthStatusTag"
 import { RowActionsMenu } from "@/shared/ui/RowActionsMenu"
 import { Tag } from "@/shared/ui/Tag"
 import { VaultPoolsTable } from "./VaultPoolsTable"
+import { resolveVaultProjectName } from "./vaultTableTypes"
 import type { PoolAction, VaultRow } from "./vaultTableTypes"
 
 export function KeyRows({ row, open, projects, actions, onToggle, onPool }: {
@@ -19,7 +20,7 @@ export function KeyRows({ row, open, projects, actions, onToggle, onPool }: {
 }) {
   const item = row.key
   const projectIds = [...new Set(row.pools.flatMap((pool) => pool.project_id ? [pool.project_id] : []))]
-  const projectNames = projectIds.map((id) => projects.find((project) => project.id === id)?.name ?? id)
+  const projectNames = [...new Set(projectIds.map((id) => resolveVaultProjectName(id, projects)))]
   return <>
     <tr>
       <td><div className="flex items-center gap-2"><button type="button" aria-label={`Pools of ${item.label}`} aria-expanded={open} onClick={onToggle}><ChevronRight className={`size-4 ${open ? "rotate-90" : ""}`} /></button><ProviderBadge providerId={providerIdentity(item.provider_type).id} name={providerTypeName(item.provider_type)} /></div></td>

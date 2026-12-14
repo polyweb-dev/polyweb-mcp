@@ -1,3 +1,4 @@
+import type { KeyboardEvent } from "react"
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
 import { cn } from "cn"
 
@@ -67,4 +68,31 @@ function PopoverContent({
   )
 }
 
-export { Popover, PopoverTrigger, PopoverTitle, PopoverContent }
+function enabledMenuButtons(container: HTMLElement | null): HTMLButtonElement[] {
+  return container ? Array.from(container.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")) : []
+}
+
+/** Focus the first enabled action button inside an open menu popover. */
+function focusFirstPopoverAction(container: HTMLElement | null): void {
+  enabledMenuButtons(container)[0]?.focus()
+}
+
+function nextPopoverActionIndex(key: string, current: number, count: number): number | null {
+  if (key === "Home") return 0
+  if (key === "End") return count - 1
+  if (key === "ArrowDown") return current === -1 ? 0 : (current + 1) % count
+  if (key === "ArrowUp") return current === -1 ? count - 1 : (current - 1 + count) % count
+  return null
+}
+
+/** Predictable Arrow/Home/End keyboard focus traversal inside action popovers. */
+function handlePopoverActionKeyDown(event: KeyboardEvent<HTMLElement>, container: HTMLElement | null): void {
+  const buttons = enabledMenuButtons(container)
+  if (buttons.length === 0) return
+  const next = nextPopoverActionIndex(event.key, buttons.indexOf(document.activeElement as HTMLButtonElement), buttons.length)
+  if (next === null) return
+  event.preventDefault()
+  buttons[next]?.focus()
+}
+
+export { Popover, PopoverTrigger, PopoverTitle, PopoverContent, focusFirstPopoverAction, handlePopoverActionKeyDown }

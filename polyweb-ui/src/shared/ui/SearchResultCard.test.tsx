@@ -112,4 +112,28 @@ describe("SearchResultCard", () => {
     expect(screen.getByText("Distributed consensus explained")).toBeInTheDocument()
     expect(screen.queryByText("2024-05-01")).not.toBeInTheDocument()
   })
+
+  it("keeps the selection button name concise while preserving accessible snippet text", async () => {
+    const user = userEvent.setup()
+    const onSelect = vi.fn()
+    const longSnippet = "Consensus algorithm details. ".repeat(40).trim()
+    render(
+      <SearchResultCard
+        result={cardResult({ snippet: longSnippet })}
+        selected={false}
+        onSelect={onSelect}
+      />
+    )
+
+    const button = screen.getByRole("button", { name: "Distributed consensus explained" })
+    expect(button.textContent).toBe("Distributed consensus explained")
+    expect(button.textContent?.length ?? 0).toBeLessThan(250)
+
+    const snippet = screen.getByText(longSnippet)
+    expect(snippet).toBeInTheDocument()
+    expect(button.contains(snippet)).toBe(false)
+
+    await user.click(button)
+    expect(onSelect).toHaveBeenCalledTimes(1)
+  })
 })
