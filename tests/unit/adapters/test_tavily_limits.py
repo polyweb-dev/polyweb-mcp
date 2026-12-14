@@ -330,9 +330,40 @@ async def test_paid_plan_empties_the_free_tier_and_carries_the_paid_balance() ->
     assert (snapshot.remaining, snapshot.allowance) == (Decimal("3990"), Decimal("4000"))
 
 
-@pytest.mark.parametrize("field", ["paygo_usage", "paygo_limit"])
-async def test_any_paygo_figure_marks_paygo_access_observed(field: str) -> None:
-    adapter, snapshot = await _snapshot({"account": {field: 0}})
+@pytest.mark.parametrize("paygo_limit", [None, 0], ids=["null-limit", "zero-limit"])
+async def test_free_zero_paygo_usage_without_limit_does_not_confirm_paygo(
+    paygo_limit: int | None,
+) -> None:
+    """Free Researcher payload (paygo_limit=None) or a $0 PAYGO cap does not confirm PAYGO."""
+    adapter, snapshot = await _snapshot(
+        {
+            "account": {
+                "current_plan": "Researcher",
+                "plan_usage": 1,
+                "plan_limit": 1000,
+                "paygo_usage": 0,
+                "paygo_limit": paygo_limit,
+            },
+            "key": {"usage": 1, "limit": None},
+        }
+    )
+
+    assert snapshot.tiers == [
+        TierBalance(**_FREE_TIER, native_remaining=Decimal("999"), confidence=Confidence.OBSERVED),
+        TierBalance(**_PAYGO_TIER, confidence=Confidence.UNKNOWN),
+    ]
+    quota = await adapter.quota()
+    assert quota is not None and "paygo_confirmed" not in quota.metadata
+
+
+@pytest.mark.parametrize(
+    "account",
+    [{"paygo_limit": 500}, {"paygo_usage": 1}],
+)
+async def test_paygo_limit_or_nonzero_usage_marks_paygo_access_observed(
+    account: dict[str, int],
+) -> None:
+    adapter, snapshot = await _snapshot({"account": account})
 
     assert snapshot.tiers == [
         TierBalance(**_FREE_TIER, native_remaining=None, confidence=Confidence.UNKNOWN),

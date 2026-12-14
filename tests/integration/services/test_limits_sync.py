@@ -539,3 +539,93 @@ async def test_tavily_old_poll_cannot_replace_newer_terminal(repository) -> None
     )
     pool = await repository.limits.get_pool("tavily:keyed:credit")
     assert pool is not None and pool.remaining == Decimal("0")
+
+
+async def test_parallel_scoped_sync_projects_estimated_overage_and_observed_402(
+    repository,
+) -> None:
+    """Scoped Parallel sync preserves estimated $0 overage and hard-blocking vendor_402."""
+    import httpx
+    from pydantic import SecretStr
+
+    from polyweb.adapters.parallel import ParallelAdapter
+    from polyweb.configuration.provider_limits import provider_limit_defaults
+    from polyweb.models.contracts import QuotaSource
+    from polyweb.models.provider_limits import ProviderObservationScope
+    from polyweb.services.monitoring import is_hard_quota_exhausted
+
+    records = [r for r in provider_limit_defaults() if r.provider == "parallel"]
+    now = datetime.now(UTC)
+    svc = ProviderLimitsService(
+        repository.limits,
+        records=records,
+        tier_defaults=None,
+        clock=lambda: now,
+    )
+    await svc.initialize()
+    user = await seed_execution_user(repository, "parallel-sync")
+    async with repository.session() as session:
+        cred_repo = CredentialRepository(session)
+        cred_est = await cred_repo.insert_credential(
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            provider_type="parallel",
+            owner_scope=CredentialOwnerScope.SYSTEM,
+            owner_project_id=None,
+            label="parallel-est",
+            auth_mode="api_key",
+            created_by=user.id,
+        )
+        cred_402 = await cred_repo.insert_credential(
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            provider_type="parallel",
+            owner_scope=CredentialOwnerScope.SYSTEM,
+            owner_project_id=None,
+            label="parallel-402",
+            auth_mode="api_key",
+            created_by=user.id,
+        )
+        await session.commit()
+
+    http = httpx.AsyncClient()
+    est_adapter = ParallelAdapter(http, api_key=SecretStr("pk-est"), free_seed=Decimal("5"))
+    obs_adapter = ParallelAdapter(http, api_key=SecretStr("pk-402"), free_seed=Decimal("5"))
+    try:
+        est_adapter.record_success_spend(Decimal("5"))
+        est_sync = LimitSyncService(
+            repository.limits,
+            svc,
+            lambda: [est_adapter],
+            clock=lambda: now,
+            scope=ProviderObservationScope(credential_id=cred_est.id, credential_generation=1),
+            quota_repository=repository,
+        )
+        assert (await est_sync.sync_provider("parallel", now)).status == "synced"
+        est_latest = await repository.latest_quota("parallel", credential_id=cred_est.id)
+        assert est_latest is not None
+        assert est_latest.source is QuotaSource.ESTIMATED
+        assert est_latest.remaining == Decimal("0")
+        assert est_latest.metadata.get("native_source") == "local_ledger"
+        assert is_hard_quota_exhausted("parallel", est_latest, now=now) is False
+
+        obs_adapter.quota_after_error(402)
+        obs_sync = LimitSyncService(
+            repository.limits,
+            svc,
+            lambda: [obs_adapter],
+            clock=lambda: now,
+            scope=ProviderObservationScope(credential_id=cred_402.id, credential_generation=1),
+            quota_repository=repository,
+        )
+        assert (await obs_sync.sync_provider("parallel", now)).status == "synced"
+        obs_latest = await repository.latest_quota("parallel", credential_id=cred_402.id)
+        assert obs_latest is not None
+        assert obs_latest.source is QuotaSource.OBSERVED
+        assert obs_latest.remaining == Decimal("0")
+        assert obs_latest.metadata.get("native_source") == "vendor_402"
+        assert obs_latest.metadata.get("exhaustion") is True
+        assert obs_latest.metadata.get("exhaustion_status") == 402
+        assert is_hard_quota_exhausted("parallel", obs_latest, now=now) is True
+    finally:
+        await est_adapter.aclose()
+        await obs_adapter.aclose()
+        await http.aclose()

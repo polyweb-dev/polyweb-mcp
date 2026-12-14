@@ -271,13 +271,25 @@ async def test_credit_exhaustion_is_insufficient_balance(
     mock: _Mock, key: str, http: httpx.AsyncClient, adapters: list[ParallelAdapter]
 ) -> None:
     """A no-card org is refused at $0; the card-on-file default keeps serving."""
+    from polyweb.models.contracts import QuotaSource
+    from polyweb.services.monitoring import is_hard_quota_exhausted
 
     no_card = next(item.key for item in mock.store.keys("parallel") if item.label == "no-card")
-    error = (await _error(_adapter(http, no_card, adapters).search(_search()))).error
+    no_card_adapter = _adapter(http, no_card, adapters)
+    no_card_adapter.set_free_seed(Decimal("5"))
+    error = (await _error(no_card_adapter.search(_search()))).error
     assert (error.code, error.status_code, error.retryable) == ("insufficient_balance", 402, False)
+    observed = no_card_adapter.quota_after_error(402)
+    assert observed is not None and observed.source is QuotaSource.OBSERVED
+    assert is_hard_quota_exhausted("parallel", observed) is True
 
     mock.store.set_credits("parallel", Decimal(0))
-    result = await _adapter(http, key, adapters).search(_search())
+    card_adapter = _adapter(http, key, adapters)
+    card_adapter.set_free_seed(Decimal("5"))
+    estimated_zero = card_adapter.record_success_spend(Decimal("5"))
+    assert estimated_zero is not None and estimated_zero.remaining == Decimal("0")
+    assert is_hard_quota_exhausted("parallel", estimated_zero) is False
+    result = await card_adapter.search(_search())
     assert len(result.results) == 3
     assert mock.store.account("parallel").overage_used == Decimal("0.005")
 

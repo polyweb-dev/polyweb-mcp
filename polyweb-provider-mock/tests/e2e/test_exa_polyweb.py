@@ -255,3 +255,45 @@ async def test_latency_fault_delays_the_call(
     await adapter.search(_search())
 
     assert time.perf_counter() - started >= 0.4
+
+
+async def test_local_ledger_matches_mock_monthly_grant_and_onboarding_bonus(
+    store: MockStore, key: str, adapters: _Adapters
+) -> None:
+    from datetime import UTC, datetime
+
+    from polyweb.infrastructure.dates import next_month_start
+    from polyweb.services.monitoring import is_hard_quota_exhausted
+
+    adapter = adapters(key)
+    adapter.set_monthly_budget(Decimal("10"))
+
+    search = await adapter.search(_search())
+    adapter.quota_after_success(search)
+    fetch = await adapter.fetch(_fetch("https://docs.python.org/3/library/json.html"))
+    snap = adapter.quota_after_success(fetch)
+
+    assert snap is not None
+    assert snap.remaining == store.account("exa").remaining == Decimal("19.992")
+    assert snap.metadata["grant_remaining_usd"] == Decimal("9.992")
+    assert snap.metadata["bonus_remaining_usd"] == Decimal("10")
+
+    # Exhausting the $10 monthly grant still leaves the $10 onboarding bonus
+    # in both the mock and adapter.
+    principal = store.resolve("exa", key)
+    assert principal is not None
+    store.charge(principal, "search.auto", Decimal("9.992") / Decimal("0.007"))
+    adapter._spend = Decimal("10.000")
+    now = datetime.now(UTC)
+    after_grant = adapter._current_snapshot(now=now)
+    assert after_grant.remaining == Decimal("10.000")
+    assert is_hard_quota_exhausted("exa", after_grant) is False
+
+    # Mock still serves searches from the bonus, and rollover refills only the $10 grant.
+    bonus_call = await adapter.search(_search())
+    assert len(bonus_call.results) == 3
+    adapter._spend = Decimal("13.000")
+    next_month = adapter._current_snapshot(now=next_month_start(now))
+    assert (next_month.limit, next_month.remaining) == (Decimal("17.000"), Decimal("17.000"))
+    assert next_month.metadata["grant_remaining_usd"] == Decimal("10.000")
+    assert next_month.metadata["bonus_remaining_usd"] == Decimal("7.000")

@@ -279,3 +279,63 @@ def test_detail_falls_back_to_catalog_defaults_when_pool_and_overrides_absent() 
     assert detail_plain.rate_windows == []
     assert detail_plain.tier_split_known is False
     assert detail_plain.aggregate_pool_id is None
+
+
+def test_parallel_local_estimated_zero_admits_while_vendor_402_denies() -> None:
+    from polyweb.configuration.provider_limits import (
+        provider_limit_defaults,
+        provider_tier_defaults,
+    )
+    from polyweb.persistence.fast_capacity import NativePrecheckInputs
+    from polyweb.services.provider_limits import _FUNDS_DENIED, _FUNDS_OK, ProviderLimitsService
+
+    service = ProviderLimitsService(
+        None, records=provider_limit_defaults(), tier_defaults=provider_tier_defaults()
+    )
+    record = next(
+        r
+        for r in provider_limit_defaults()
+        if r.provider == "parallel"
+        and r.auth_mode is AuthMode.KEYED
+        and r.operation is LimitOperation.SEARCH
+    )
+    now = datetime(2026, 4, 10, 12, 0, tzinfo=UTC)
+    inputs = NativePrecheckInputs(
+        now=now,
+        scoped_pool=None,
+        daily_pool=None,
+        base_daily_pool=None,
+        grants=None,
+        observations=(),
+        window_used={},
+    )
+    estimated_zero = NativePool(
+        pool_id="parallel:keyed:usd",
+        provider="parallel",
+        auth_mode=AuthMode.KEYED,
+        native_unit=UnitKind.USD,
+        remaining=Decimal("0"),
+        allowance=Decimal("5"),
+        source="local_ledger",
+        confidence=Confidence.ESTIMATED,
+    )
+    vendor_402 = estimated_zero.model_copy(
+        update={"source": "vendor_402", "confidence": Confidence.OBSERVED}
+    )
+
+    assert service._funds_decision_from_snapshot(
+        record, request=None, pool_id=None, active_pool=estimated_zero, inputs=inputs
+    ) == (_FUNDS_OK, [])
+    assert service._funds_decision_from_snapshot(
+        record, request=None, pool_id=None, active_pool=vendor_402, inputs=inputs
+    ) == (_FUNDS_DENIED, ["funds_exhausted"])
+
+    you_keyed_search = next(
+        r
+        for r in provider_limit_defaults()
+        if r.provider == "you"
+        and r.auth_mode is AuthMode.KEYED
+        and r.operation is LimitOperation.SEARCH
+    )
+    assert service._daily_pool_id(you_keyed_search) is None
+    assert "you:keyless:free" not in {pool.pool_id for pool in service._declared_pools()}

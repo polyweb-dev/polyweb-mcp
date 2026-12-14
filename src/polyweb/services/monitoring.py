@@ -48,6 +48,7 @@ from polyweb.models.contracts import (
     ProviderError,
     ProviderHealth,
     QuotaSnapshot,
+    QuotaSource,
     SearchRequest,
     SearchResponse,
     UnitKind,
@@ -1934,17 +1935,20 @@ def is_hard_quota_exhausted(
     *,
     now: datetime | None = None,
 ) -> bool:
-    """Return whether a known positive allowance has reached an active hard zero.
+    """Return whether a known positive allowance or observed exhaustion has reached a hard zero.
 
     Soft zeros and terminal free zeros whose reset instant has elapsed (monthly
     resets for Tavily/Firecrawl/Exa/Keenable, daily 00:00 UTC reset for
     Tinyfish) do not block routing or leg admission.
     """
 
+    bounded = quota.limit is not None and quota.limit > Decimal("0")
+    observed_exhaustion = quota.source is QuotaSource.OBSERVED and bool(
+        quota.metadata.get("exhaustion")
+    )
     return (
         quota.remaining == Decimal("0")
-        and quota.limit is not None
-        and quota.limit > Decimal("0")
+        and (bounded or observed_exhaustion)
         and not is_soft_quota_zero(provider, quota)
         and not _free_zero_due(provider, quota, now or datetime.now(UTC))
     )

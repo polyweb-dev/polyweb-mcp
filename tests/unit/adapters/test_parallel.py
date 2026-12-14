@@ -1911,3 +1911,161 @@ async def test_final_3xx_status_maps_to_nonretryable_http_error(status: int) -> 
     assert error.retryable is False
     assert error.status_code == status
     assert excinfo.value.__cause__ is None
+
+
+async def test_parallel_catalog_and_estimated_zero_is_not_hard_exhaustion() -> None:
+    """Card-on-file Parallel orgs bill past $5/month; only vendor 402 is hard exhaustion."""
+    from polyweb.configuration.provider_limits import provider_tier_defaults
+    from polyweb.models.contracts import QuotaSource, is_soft_quota_zero
+    from polyweb.models.provider_limits import (
+        AuthMode,
+        Confidence,
+        FundingMode,
+        ResetRule,
+        UsageSyncRequest,
+    )
+    from polyweb.services.monitoring import is_hard_quota_exhausted
+
+    tiers = {tier.pool_id: tier for tier in provider_tier_defaults()["parallel:keyed"]}
+    free = tiers["parallel:keyed:free"]
+    assert free.native_allowance == Decimal("5")
+    assert free.reset_rule is ResetRule.MONTHLY_FIRST
+    assert free.funding_mode is FundingMode.RECURRING
+    assert free.confidence is Confidence.ESTIMATED
+
+    caller = make_client()
+    try:
+        adapter = make_adapter(caller)
+        adapter.set_free_seed(Decimal("5"))
+        estimated_zero = adapter.record_success_spend(Decimal("5"))
+        assert estimated_zero is not None
+        assert estimated_zero.remaining == Decimal("0")
+        assert estimated_zero.source is QuotaSource.ESTIMATED
+        assert is_soft_quota_zero("parallel", estimated_zero) is True
+        assert is_hard_quota_exhausted("parallel", estimated_zero) is False
+
+        observed_402 = adapter.quota_after_error(402)
+        assert observed_402 is not None
+        assert observed_402.source is QuotaSource.OBSERVED
+        assert observed_402.remaining == Decimal("0")
+        assert is_soft_quota_zero("parallel", observed_402) is False
+        assert is_hard_quota_exhausted("parallel", observed_402) is True
+
+        synced_402 = await adapter.usage_snapshot(
+            UsageSyncRequest(
+                provider="parallel",
+                auth_mode=AuthMode.KEYED,
+                observed_at=datetime.now(UTC),
+            )
+        )
+        assert synced_402 is not None
+        assert synced_402.source == "vendor_402"
+        assert synced_402.confidence is Confidence.OBSERVED
+        assert synced_402.remaining == Decimal("0")
+
+        unseeded = make_adapter(caller)
+        no_card_402 = unseeded.quota_after_error(402)
+        assert no_card_402 is not None
+        assert no_card_402.source is QuotaSource.OBSERVED
+        assert (no_card_402.remaining, no_card_402.limit) == (Decimal("0"), None)
+        assert is_hard_quota_exhausted("parallel", no_card_402) is True
+    finally:
+        await caller.aclose()
+
+
+async def test_hydrate_preserves_same_month_402_and_clears_expired_or_recovered_402() -> None:
+    """Same-month 402 stays OBSERVED across hydration; Month 2 or later spend clears it."""
+    from datetime import timedelta
+
+    from polyweb.infrastructure.dates import month_start
+    from polyweb.models.contracts import QuotaSource
+    from polyweb.models.provider_limits import AuthMode, Confidence, UsageSyncRequest
+    from polyweb.services.monitoring import is_hard_quota_exhausted
+
+    now = datetime.now(UTC)
+    current_month = month_start(now)
+    caller = make_client()
+    try:
+        # 1. Same-month 402 (and vendor_402 native_sync projection) stays OBSERVED hard zero.
+        for metadata in (
+            {"soft_zero": True, "window": "monthly", "exhaustion": True, "exhaustion_status": 402},
+            {
+                "native_sync": True,
+                "native_source": "vendor_402",
+                "exhaustion": True,
+                "exhaustion_status": 402,
+            },
+        ):
+            same_month_402 = QuotaSnapshot(
+                provider="parallel",
+                source=QuotaSource.OBSERVED,
+                remaining=Decimal("0"),
+                limit=Decimal("5"),
+                observed_at=current_month + timedelta(minutes=1),
+                reset_at=now + timedelta(days=1),
+                unit_kind=UnitKind.USD,
+                display_unit="USD",
+                metadata=metadata,
+            )
+            adapter = make_adapter(caller)
+            adapter.set_free_seed(Decimal("5"))
+            hydrated = await adapter.hydrate_quota(_LedgerReads([], latest=same_month_402))
+            assert hydrated is not None
+            assert adapter._soft_zero is True
+            assert hydrated.source is QuotaSource.OBSERVED
+            assert hydrated.remaining == Decimal("0")
+            assert hydrated.metadata.get("exhaustion") is True
+            assert hydrated.metadata.get("exhaustion_status") == 402
+            assert is_hard_quota_exhausted("parallel", hydrated, now=now) is True
+            qu = await adapter.quota()
+            assert qu is not None and qu.source is QuotaSource.OBSERVED
+            assert is_hard_quota_exhausted("parallel", qu, now=now) is True
+
+        # 2. Same-month 402 followed by a later spend clears soft_zero to ESTIMATED.
+        later_event = _spend("0.005", at=current_month + timedelta(minutes=5))
+        recovered = make_adapter(caller)
+        recovered.set_free_seed(Decimal("5"))
+        recovered_snap = await recovered.hydrate_quota(
+            _LedgerReads([later_event], latest=same_month_402)
+        )
+        assert recovered_snap is not None
+        assert recovered._soft_zero is False
+        assert recovered_snap.source is QuotaSource.ESTIMATED
+        assert is_hard_quota_exhausted("parallel", recovered_snap, now=now) is False
+
+        # 3. Prior-month 402 hydrated in Month 2 clears soft_zero and restores full $5 balance.
+        prior_402 = QuotaSnapshot(
+            provider="parallel",
+            source=QuotaSource.OBSERVED,
+            remaining=Decimal("0"),
+            limit=Decimal("5"),
+            observed_at=current_month - timedelta(days=5),
+            reset_at=current_month,
+            unit_kind=UnitKind.USD,
+            display_unit="USD",
+            metadata={
+                "soft_zero": True,
+                "window": "monthly",
+                "exhaustion": True,
+                "exhaustion_status": 402,
+            },
+        )
+        month2 = make_adapter(caller)
+        month2.set_free_seed(Decimal("5"))
+        month2_snap = await month2.hydrate_quota(_LedgerReads([], latest=prior_402))
+        assert month2_snap is not None
+        assert month2._soft_zero is False
+        assert month2_snap.source is QuotaSource.ESTIMATED
+        assert (month2_snap.remaining, month2_snap.limit) == (Decimal("5"), Decimal("5"))
+        assert is_hard_quota_exhausted("parallel", month2_snap, now=now) is False
+        month2_sync = await month2.usage_snapshot(
+            UsageSyncRequest(provider="parallel", auth_mode=AuthMode.KEYED, observed_at=now)
+        )
+        assert month2_sync is not None
+        assert (month2_sync.source, month2_sync.confidence, month2_sync.remaining) == (
+            "local_ledger",
+            Confidence.ESTIMATED,
+            Decimal("5"),
+        )
+    finally:
+        await caller.aclose()

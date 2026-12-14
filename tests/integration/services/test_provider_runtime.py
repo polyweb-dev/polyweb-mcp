@@ -770,7 +770,7 @@ async def test_exa_budget_denies_the_next_call_after_compose(
             ProviderConfigUpdate(exa_monthly_budget_usd=Decimal("0.010")),
         )
         await _record_usage(
-            world, provider="exa", units="0.010", unit_kind=UnitKind.USD, label="a1"
+            world, provider="exa", units="10.010", unit_kind=UnitKind.USD, label="a1"
         )
 
         with pytest.raises(ExecutionError, match="no eligible provider"):
@@ -1373,28 +1373,202 @@ async def test_exa_pool_usage_attribution_across_leave_rejoin_and_transfer(
         await set_links(a1_id, pool_1.id)
         await set_links(a2_id, pool_1.id)
         assert await ledger_sum(pool_id=pool_1.id) == (Decimal("4.00"), 3)
-        assert await rebuilt(world, "a2", config) == (Decimal("4.00"), Decimal("6.00"))
-        assert await rebuilt(world, "unrelated", config) == (Decimal("0.50"), Decimal("9.50"))
+        assert await rebuilt(world, "a2", config) == (Decimal("4.00"), Decimal("16.00"))
+        assert await rebuilt(world, "unrelated", config) == (Decimal("0.50"), Decimal("19.50"))
 
         # Phase 2 — Leave: a1 unlinks; pool-tagged $2 stays in pool_1, pre-join $2 returns to a1.
         await set_links(a1_id, pool_1.id, unlink=True)
         assert await ledger_sum(pool_id=pool_1.id) == (Decimal("2.00"), 2)
         assert await ledger_sum(credential_id=a1_id) == (Decimal("2.00"), 1)
-        assert await rebuilt(world, "a2", config) == (Decimal("2.00"), Decimal("8.00"))
-        assert await rebuilt(world, "a1", config) == (Decimal("2.00"), Decimal("8.00"))
+        assert await rebuilt(world, "a2", config) == (Decimal("2.00"), Decimal("18.00"))
+        assert await rebuilt(world, "a1", config) == (Decimal("2.00"), Decimal("18.00"))
 
         # Phase 3 — Rejoin: a1 relinks to pool_1; pre-join $2 counts once in pool_1 again.
         await set_links(a1_id, pool_1.id)
         assert await ledger_sum(pool_id=pool_1.id) == (Decimal("4.00"), 3)
-        assert await rebuilt(world, "a2", config) == (Decimal("4.00"), Decimal("6.00"))
+        assert await rebuilt(world, "a2", config) == (Decimal("4.00"), Decimal("16.00"))
 
         # Phase 4 — Transfer: a1 relinks directly to pool_2; pre-join $2 moves, pool_1 rows stay.
         await set_links(a1_id, pool_2.id)
         assert await ledger_sum(pool_id=pool_1.id) == (Decimal("2.00"), 2)
         assert await ledger_sum(pool_id=pool_2.id) == (Decimal("2.00"), 1)
-        assert await rebuilt(world, "a2", config) == (Decimal("2.00"), Decimal("8.00"))
-        assert await rebuilt(world, "a1", config) == (Decimal("2.00"), Decimal("8.00"))
-        assert await rebuilt(world, "unrelated", config) == (Decimal("0.50"), Decimal("9.50"))
+        assert await rebuilt(world, "a2", config) == (Decimal("2.00"), Decimal("18.00"))
+        assert await rebuilt(world, "a1", config) == (Decimal("2.00"), Decimal("18.00"))
+        assert await rebuilt(world, "unrelated", config) == (Decimal("0.50"), Decimal("19.50"))
     finally:
+        await world.aclose()
+        await http.aclose()
+
+
+async def test_exa_prepare_adapter_quota_hydrates_prior_month_bonus_overflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """prepare_adapter_quota preserves all-history Exa onboarding bonus deductions in Month 2."""
+
+    from datetime import timedelta
+
+    from polyweb.adapters.exa import ExaAdapter
+    from polyweb.infrastructure.dates import month_start
+    from polyweb.services.provider_runtime import ProviderObservationScope, prepare_adapter_quota
+
+    world = await build_execution_world(tmp_path, monkeypatch, provider="exa")
+    http = httpx.AsyncClient()
+    adapter = ExaAdapter(http, api_key=SecretStr("exa-test-key"), sdk_client=_FakeExaSdk())
+    try:
+        cred_id = world.credentials["a1"].credential_id
+        prior_month = month_start(datetime.now(UTC)) - timedelta(days=5)
+        await world.repository.record_usage(
+            UsageEvent(
+                provider="exa",
+                operation=UsageOperation.SEARCH,
+                units=Decimal("13.00"),
+                unit_kind=UnitKind.USD,
+                observed_at=prior_month,
+            ),
+            attribution=world.project,
+            credential_id=cred_id,
+        )
+        config = (await effective_config_for_name(world.repository, "exa", strict=True)).model_copy(
+            update={"exa_monthly_budget_usd": Decimal("10")}
+        )
+        await prepare_adapter_quota(
+            adapter,
+            world.repository,
+            config,
+            auth_mode="api_key",
+            scope=ProviderObservationScope(
+                credential_id=cred_id,
+                credential_generation=world.credentials["a1"].generation,
+            ),
+        )
+        snapshot = await adapter.quota()
+        assert snapshot is not None
+        assert (snapshot.limit, snapshot.remaining) == (Decimal("17"), Decimal("17"))
+        assert snapshot.metadata["grant_remaining_usd"] == Decimal("10")
+        assert snapshot.metadata["bonus_remaining_usd"] == Decimal("7")
+
+        stored = await world.repository.latest_quota("exa", credential_id=cred_id)
+        assert stored is not None
+        assert (stored.limit, stored.remaining) == (Decimal("17"), Decimal("17"))
+        assert stored.metadata["bonus_remaining_usd"] == Decimal("7")
+    finally:
+        await adapter.aclose()
+        await world.aclose()
+        await http.aclose()
+
+
+async def test_parallel_prepare_adapter_quota_preserves_same_month_402_and_clears_prior_month_402(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """prepare_adapter_quota keeps same-month 402 blocking on restart and clears prior-month 402."""
+
+    from datetime import timedelta
+
+    from polyweb.adapters.parallel import ParallelAdapter
+    from polyweb.infrastructure.dates import month_start
+    from polyweb.models.provider_limits import Confidence, UsageSyncRequest
+    from polyweb.services.monitoring import is_hard_quota_exhausted
+    from polyweb.services.provider_runtime import ProviderObservationScope, prepare_adapter_quota
+
+    world = await build_execution_world(
+        tmp_path, monkeypatch, provider="parallel", labels=("same", "prior")
+    )
+    http = httpx.AsyncClient()
+    adapters: list[ParallelAdapter] = []
+    try:
+        config = (
+            await effective_config_for_name(world.repository, "parallel", strict=True)
+        ).model_copy(update={"parallel_free_seed_usd": Decimal("5")})
+        now = datetime.now(UTC)
+
+        # (2a) Same-month 402 survives prepare_adapter_quota() restart without downgrading.
+        same_cred = world.credentials["same"]
+        initial = ParallelAdapter(http, api_key=SecretStr("pk-same"), free_seed=Decimal("5"))
+        adapters.append(initial)
+        observed_402 = initial.quota_after_error(402)
+        assert observed_402 is not None
+        await world.repository.record_quota(
+            observed_402,
+            credential_id=same_cred.credential_id,
+            credential_generation=same_cred.generation,
+        )
+        restarted = ParallelAdapter(http, api_key=SecretStr("pk-same"))
+        adapters.append(restarted)
+        await prepare_adapter_quota(
+            restarted,
+            world.repository,
+            config,
+            auth_mode="api_key",
+            scope=ProviderObservationScope(
+                credential_id=same_cred.credential_id,
+                credential_generation=same_cred.generation,
+            ),
+        )
+        same_latest = await world.repository.latest_quota(
+            "parallel", credential_id=same_cred.credential_id
+        )
+        assert same_latest is not None
+        assert same_latest.source is QuotaSource.OBSERVED
+        assert same_latest.remaining == Decimal("0")
+        assert same_latest.metadata.get("exhaustion") is True
+        assert same_latest.metadata.get("exhaustion_status") == 402
+        assert is_hard_quota_exhausted("parallel", same_latest, now=now) is True
+        assert restarted._soft_zero is True
+
+        # (2b) Prior-month 402 clears on Month 2 prepare_adapter_quota() and restores $5.
+        prior_cred = world.credentials["prior"]
+        current_month = month_start(now)
+        await world.repository.record_quota(
+            QuotaSnapshot(
+                provider="parallel",
+                source=QuotaSource.OBSERVED,
+                remaining=Decimal("0"),
+                limit=Decimal("5"),
+                observed_at=current_month - timedelta(days=5),
+                reset_at=current_month,
+                unit_kind=UnitKind.USD,
+                display_unit="USD",
+                metadata={
+                    "soft_zero": True,
+                    "window": "monthly",
+                    "exhaustion": True,
+                    "exhaustion_status": 402,
+                },
+            ),
+            credential_id=prior_cred.credential_id,
+            credential_generation=prior_cred.generation,
+        )
+        month2 = ParallelAdapter(http, api_key=SecretStr("pk-prior"))
+        adapters.append(month2)
+        await prepare_adapter_quota(
+            month2,
+            world.repository,
+            config,
+            auth_mode="api_key",
+            scope=ProviderObservationScope(
+                credential_id=prior_cred.credential_id,
+                credential_generation=prior_cred.generation,
+            ),
+        )
+        assert month2._soft_zero is False
+        month2_latest = await world.repository.latest_quota(
+            "parallel", credential_id=prior_cred.credential_id
+        )
+        assert month2_latest is not None
+        assert month2_latest.source is QuotaSource.ESTIMATED
+        assert (month2_latest.remaining, month2_latest.limit) == (Decimal("5"), Decimal("5"))
+        assert is_hard_quota_exhausted("parallel", month2_latest, now=now) is False
+        month2_sync = await month2.usage_snapshot(
+            UsageSyncRequest(provider="parallel", auth_mode=AuthMode.KEYED, observed_at=now)
+        )
+        assert month2_sync is not None
+        assert (month2_sync.source, month2_sync.confidence, month2_sync.remaining) == (
+            "local_ledger",
+            Confidence.ESTIMATED,
+            Decimal("5"),
+        )
+    finally:
+        for adapter in adapters:
+            await adapter.aclose()
         await world.aclose()
         await http.aclose()

@@ -21,6 +21,7 @@ import logging
 import os
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import select
 
@@ -29,6 +30,7 @@ from polyweb.models.contracts import QuotaSnapshot, QuotaSource
 from polyweb.models.credentials import CredentialAuthMode
 from polyweb.models.provider_limits import (
     AuthMode,
+    Confidence,
     LimitOperation,
     NativePool,
     NativeUsageSnapshot,
@@ -416,16 +418,17 @@ class LimitSyncService:
         pool = await self._repository.get_pool(pool_id)
         if pool is None or pool.stale or pool.observed_at is None:
             return
+        source, metadata = _scoped_quota_projection(pool)
         await self._quota_repository.record_quota(
             QuotaSnapshot(
                 provider=pool.provider,
-                source=QuotaSource.AUTHORITATIVE,
+                source=source,
                 remaining=pool.remaining,
                 limit=pool.allowance,
                 reset_at=pool.reset_at,
                 observed_at=pool.observed_at,
                 unit_kind=pool.native_unit,
-                metadata={"native_sync": True, "native_source": pool.source},
+                metadata=metadata,
             ),
             credential_id=self._scope.credential_id,
             pool_id=self._scope.upstream_pool_id,
@@ -459,6 +462,19 @@ class LimitSyncService:
         return max(
             (pool.credential_generation for pool in pools if "#" not in pool.pool_id), default=0
         )
+
+
+def _scoped_quota_projection(pool: NativePool) -> tuple[QuotaSource, dict[str, Any]]:
+    """Derive routing snapshot source and metadata from the stored native pool."""
+
+    metadata: dict[str, Any] = {"native_sync": True, "native_source": pool.source}
+    if pool.source == "local_ledger" and pool.confidence is Confidence.ESTIMATED:
+        return QuotaSource.ESTIMATED, metadata
+    if pool.source == "vendor_402":
+        metadata["exhaustion"] = True
+        metadata["exhaustion_status"] = 402
+        return QuotaSource.OBSERVED, metadata
+    return QuotaSource.AUTHORITATIVE, metadata
 
 
 def _adapter_auth_mode(adapter: ProviderAdapter) -> AuthMode:

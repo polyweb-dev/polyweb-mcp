@@ -1429,8 +1429,8 @@ async def test_quota_defaults_to_estimated_unknown_when_unbudgeted() -> None:
     budgeted = ExaAdapter(_FakeClient(), sdk_client=_FakeSDK(), monthly_budget=Decimal("10.00"))
     budgeted_snapshot = await budgeted.quota()
     assert budgeted_snapshot is not None
-    assert budgeted_snapshot.limit == Decimal("10.00")
-    assert budgeted_snapshot.remaining == Decimal("10.00")
+    assert budgeted_snapshot.limit == Decimal("20.00")
+    assert budgeted_snapshot.remaining == Decimal("20.00")
 
 
 # --- limits & budget tests ----------------------------------------------------
