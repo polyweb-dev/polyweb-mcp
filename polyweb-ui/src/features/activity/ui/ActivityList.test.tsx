@@ -379,7 +379,7 @@ describe("ActivityList", () => {
     expect(onSelect).toHaveBeenCalledWith(ERROR_TRACE_ID)
   })
 
-  it("shows provider, error reason, routing, and billing status on error and billed rows without bare RuntimeError", () => {
+  it("shows provider, error reason, and billing status on error and billed rows without routing subtitles or bare RuntimeError", () => {
     const rows = mapTraceList({
       items: [
         traceSummaryFixture({
@@ -426,13 +426,15 @@ describe("ActivityList", () => {
 
     const tableRows = screen.getAllByRole("row").slice(1)
     expect(tableRows[0]).toHaveTextContent("Firecrawl")
-    expect(tableRows[0]).toHaveTextContent("Require · no fallback")
+    // Routing mode lives in Trace detail only; the list cell keeps the provider alone.
+    expect(tableRows[0]).not.toHaveTextContent("Require")
+    expect(tableRows[0]).not.toHaveTextContent("no fallback")
     expect(tableRows[0]).toHaveTextContent("Firecrawl quota or credits exhausted (HTTP 402)")
     expect(within(tableRows[0]!).getByText("$0")).toHaveClass("text-[var(--text-strong)]")
     expect(within(tableRows[0]!).getByText("Unbilled")).toHaveClass("text-[var(--text)]")
 
     expect(tableRows[1]).toHaveTextContent("Brave Search")
-    expect(tableRows[1]).toHaveTextContent("Auto")
+    expect(tableRows[1]).not.toHaveTextContent("Auto")
     expect(tableRows[1]).toHaveTextContent("$0.005")
 
     expect(tableRows[2]).toHaveTextContent("Tavily")
