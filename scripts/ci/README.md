@@ -27,12 +27,17 @@ pytest, the xdist workers, and CLI or server subprocesses that inherit the envir
 Settings live in `scripts/ci/coverage.toml`: branch coverage of the `polyweb` package,
 with repository-relative paths.
 
-The settings track greenlets as well as threads (`concurrency`). SQLAlchemy's async session
-switches greenlets on every `await`; without greenlet tracking coverage.py loses its frame
-stack there and marks later lines as not executed, which inflated CRAP for tested async
-code. Greenlet tracking is not exact either: on `tests/integration/routers/test_vault_pools_api.py`
-it recorded 171 more lines and 81 more branches than thread-only tracking, but 52 lines that
-thread-only tracking did record were missed. Both results repeat exactly run to run.
+The settings pin `core = "ctrace"` and track greenlets as well as threads
+(`concurrency = ["greenlet", "thread"]`). SQLAlchemy's async session switches greenlets on
+every `await`. Without greenlet tracking, `CTracer` shares one shadow frame stack per OS
+thread, which corrupts measurement in both directions: it drops genuinely executed post-await
+lines (inflating CRAP for tested async code) and leaks line numbers from `asyncio`/`sqlalchemy`
+frames into `polyweb` files (recording phantom hits in uncalled functions and out-of-range
+arcs). With `core = "ctrace"` and `concurrency = ["greenlet", "thread"]`, executed lines match
+CPython 3.12's `sys.monitoring` (`core = "sysmon"`) exactly (0 missed lines, 0 phantom lines,
+0 out-of-range arcs) while retaining branch coverage (`sysmon` lacks branch support on Python
+3.12, and `pytrace` does not support greenlets). Do not union a thread-only run with a
+greenlet run: that re-injects thread-only phantom hits while doubling integration runtime.
 
 Reports land in `coverage/backend/unit/` or `coverage/backend/integration/`. The whole
 `coverage/` tree is gitignored. The helper writes them after test failures too, and the

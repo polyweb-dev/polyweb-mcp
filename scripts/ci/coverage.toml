@@ -4,11 +4,15 @@
 
 [tool.coverage.run]
 branch = true
-# SQLAlchemy's async session runs each await through greenlet switches. With only
-# the default thread tracking, coverage.py loses the frame stack at those switches
-# and records lines after an await as not executed (tests/integration PATCH of
-# /vault/pools/{id} measured KeyPoolService.update at 0%). Tracking greenlets too
-# recovers most of them; see scripts/ci/README.md.
+# SQLAlchemy's async session runs each await through greenlet switches. Without
+# "greenlet" in concurrency, CTracer shares one shadow data_stack per OS thread,
+# so greenlet switches both drop executed post-await lines (e.g. KeyPoolService.update
+# at 0%) AND leak line numbers from asyncio/sqlalchemy frames into polyweb files
+# (phantom hits in uncalled functions and out-of-range arcs). Pinning core="ctrace"
+# with concurrency=["greenlet", "thread"] tracks each greenlet's stack, matching
+# CPython 3.12 sys.monitoring line-for-line while retaining branch coverage (sysmon
+# cannot measure branches until Python 3.14, and pytrace rejects greenlet).
+core = "ctrace"
 concurrency = ["greenlet", "thread"]
 source_pkgs = ["polyweb"]
 # Alembic loads migration scripts by file path (not as `polyweb.*` imports),
