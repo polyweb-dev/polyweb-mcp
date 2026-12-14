@@ -25,7 +25,7 @@ export function CacheSavingsHeadline({ accountId, projectId, enabled }: {
   if (metrics.status !== "ready" || metrics.data.estimatedSavingsUsd <= 0) return null
   const { estimatedSavingsUsd, quotaCallsAvoided, speedupFactor } = metrics.data
   const facts = [
-    quotaCallsAvoided > 0 ? `${quotaCallsAvoided.toLocaleString("en-US")} provider calls avoided` : null,
+    quotaCallsAvoided > 0 ? `${quotaCallsAvoided.toLocaleString("en-US")} provider ${quotaCallsAvoided === 1 ? "call" : "calls"} avoided` : null,
     speedupFactor !== null && speedupFactor > 1 ? `cached answers ${speedupFactor.toFixed(1)}× faster` : null,
   ].filter((fact): fact is string => fact !== null)
   return (

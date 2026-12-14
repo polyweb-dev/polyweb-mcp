@@ -24,6 +24,12 @@ describe("CacheSavingsHeadline", () => {
     expect(api.getProjectCacheMetrics).toHaveBeenCalledWith("p1", 720, expect.anything())
   })
 
+  it("says call, not calls, when one call was avoided", async () => {
+    api.getProjectCacheMetrics.mockResolvedValue({ ...METRICS, quotaCallsAvoided: 1 })
+    render(<MemoryRouter><CacheSavingsHeadline accountId="a" projectId="p1" enabled /></MemoryRouter>)
+    expect(await screen.findByRole("region", { name: "Savings" })).toHaveTextContent("1 provider call avoided")
+  })
+
   it("stays hidden with nothing saved or without permission", async () => {
     api.getProjectCacheMetrics.mockResolvedValue({ ...METRICS, estimatedSavingsUsd: 0 })
     const { unmount } = render(<MemoryRouter><CacheSavingsHeadline accountId="a" projectId="p1" enabled /></MemoryRouter>)
