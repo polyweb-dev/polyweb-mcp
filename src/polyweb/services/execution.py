@@ -196,6 +196,7 @@ from polyweb.services.execution_legs import (
     _annotate_leg_failure,
     _annotate_results,
     _apply_keenable_rail,
+    _attach_fallback_waterfall,
     _build_fanout_response,
     _Candidate,
     _clear_keenable_rail,
@@ -217,7 +218,6 @@ from polyweb.services.execution_legs import (
     _LegChain,
     _local_402_denial,
     _material_from_fast_leg,
-    _missing_plan_error,
     _no_eligible_provider,
     _observation_pool_base,
     _operation_code,
@@ -226,9 +226,11 @@ from polyweb.services.execution_legs import (
     _prepare_fanout_fast,
     _provider_request_event_for_span,
     _provider_response_event_for_span,
+    _record_failed_attempt,
     _release_admission_reservation,
     _release_legs,
     _require_live_binding,
+    _route_single_leg,
     _succeeded_fanout_outcome,
     _sync_skipped,
     _terminal_out_of_credits,
@@ -968,7 +970,7 @@ class ExecutionService:
                 await begin_read_snapshot(session)
                 context = await self._live_context_in_session(session, context, operation)
                 bindings = await ProjectBindingRepository(session).list_for_project(
-                    project_id=context.project_id
+                    project_id=context.project_id, providers=providers
                 )
                 allocations = await PoolAllocationRepository(session).list_for_project(
                     project_id=context.project_id
@@ -1795,28 +1797,9 @@ class ExecutionService:
     ) -> SearchResponse | FetchResponse:
         """Run one dispatched attempt chain over the project's bindings."""
 
-        pl = plan or await self.plan_execution(request, operation, context)
-        policy, context = pl.policy, pl.context
-        cap, candidates = pl.project_max_concurrency, pl.candidates
-        if not candidates:
-            raise _missing_plan_error(request, is_fanout=False)
-        hop_limit = self._hop_limit(request, policy, len(candidates))
-        chain = _LegChain(
-            self,
-            candidates,
-            request,
-            operation,
-            context,
-            cap,
-            pl.verified_blocked,
-            pl.verified_denials,
-        )
+        observable = current_observability()
+        chain, hop_limit, leg = await _route_single_leg(self, request, operation, context, plan)
         try:
-            observable = current_observability()
-            with observable.span(TraceSpanName.ROUTE, attributes=_request_attributes(request)):
-                leg = await chain.next()
-            if leg is None:
-                raise chain.missing_error()
             hops = 1
             while True:
                 if hops < hop_limit:
@@ -1862,16 +1845,22 @@ class ExecutionService:
         # already retried once never gets another free retry downstream.
         retried = False
         while True:
+            started_ns, timing = time.perf_counter_ns(), ProviderTiming()
             try:
-                return await self._invoke_attempt(
+                response = await self._invoke_attempt(
                     leg,
                     request,
                     operation,
                     attribution=attribution,
                     candidates=candidates,
                     deadline=deadline,
+                    timing=timing,
+                )
+                return _attach_fallback_waterfall(
+                    response, leg, request, chain.attempts, started_ns, timing
                 )
             except ProviderOperationError as error:
+                _record_failed_attempt(chain, leg.provider, error, started_ns, timing)
                 if retried or not self._retry_allowed(error) or self._deadline_passed(deadline):
                     raise
                 delay, announced = self._retry_delay(error)
@@ -1886,7 +1875,8 @@ class ExecutionService:
                 chain.failed.append(error)
                 retried = True
                 await self._defer_retry(leg, delay, announced)
-            except LimitDeniedError:
+            except LimitDeniedError as error:
+                _record_failed_attempt(chain, leg.provider, error, started_ns, timing)
                 raise
             except Exception as error:
                 # Only a normalized provider failure is a routing candidate
@@ -2004,6 +1994,8 @@ class ExecutionService:
             )
             for binding, provider, credential_id, generation in usable
         ]
+        if len(candidates) <= 1:
+            return policy, live, snap.project_max_concurrency, candidates
         order_index = {provider: index for index, provider in enumerate(project_order)}
         candidates.sort(
             key=lambda candidate: self._rank_key(
@@ -2040,7 +2032,7 @@ class ExecutionService:
                 await begin_read_snapshot(session)
                 context = await self._live_context_in_session(session, context, code)
                 bindings = await ProjectBindingRepository(session).list_for_project(
-                    project_id=context.project_id
+                    project_id=context.project_id, providers=providers
                 )
                 allocations = await PoolAllocationRepository(session).list_for_project(
                     project_id=context.project_id
@@ -2068,11 +2060,13 @@ class ExecutionService:
                 inactive = await UpstreamPoolRepository(session).inactive_pool_credentials(
                     account_id=self._account_id, credential_ids=cids, operation=code
                 )
-                project_order = await effective_order(
-                    session,
-                    context.project_id,
-                    RoutingOperation(operation.value),
-                    {provider for _, provider, _, _ in usable},
+                provs = {provider for _, provider, _, _ in usable}
+                project_order: Sequence[str] = (
+                    await effective_order(
+                        session, context.project_id, RoutingOperation(operation.value), provs
+                    )
+                    if len(provs) > 1
+                    else ()
                 )
         except (CredentialStorageUnavailable, ProjectStorageUnavailable, OperationalError) as error:
             raise ExecutionStorageUnavailable("the credential store is unavailable") from error
@@ -2445,6 +2439,7 @@ class ExecutionService:
         attribution: ExecutionAttribution,
         candidates: int,
         deadline: float | None = None,
+        timing: ProviderTiming | None = None,
     ) -> SearchResponse | FetchResponse:
         """Run one attempt under its provider client span with request/response events.
 
@@ -2481,6 +2476,7 @@ class ExecutionService:
             span_call,
             attribution=attribution,
             deadline=deadline,
+            timing=timing,
         )
 
     @staticmethod

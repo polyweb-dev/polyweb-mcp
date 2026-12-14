@@ -117,7 +117,7 @@ def _response_billing_attributes(resp: SearchResponse | FetchResponse) -> dict[s
     ta = TraceAttribute
     if resp.cache and resp.cache.cached:
         return {ta.BILLED: False, ta.COST_USD: "0"}
-    wf = resp.waterfall if isinstance(resp, SearchResponse) else ()
+    wf = resp.waterfall
     known = [i.cost_usd for i in wf if i.cost_usd is not None]
     if known and all(i.cost_usd is not None or i.status != "success" for i in wf):
         return {ta.BILLED: (t := sum(known, Decimal("0"))) > 0, ta.COST_USD: str(t)}
@@ -380,7 +380,7 @@ def _annotate_fetch_root(
         TraceAttribute.PROVIDER: response.provider,
         TraceAttribute.REQUEST_LIMIT: request.max_chars,
         TraceAttribute.RESPONSE_RESULT_COUNT: 1,
-        TraceAttribute.RESPONSE_PARTIAL: False,
+        TraceAttribute.RESPONSE_PARTIAL: any(item.error for item in response.waterfall),
         **_cache_root_attributes(response, request),
         **_response_billing_attributes(response),
     }

@@ -93,7 +93,9 @@ class SerperAdapter(ProviderAdapter):
 
     async def _post(self, url: str, payload: dict[str, Any]) -> httpx.Response:
         wire_request = httpx.Request("POST", url, json=payload, headers=self._headers())
-        response = await self._client.send(wire_request, auth=None, follow_redirects=False)
+        response = await self._traced_http(
+            "POST", url, lambda: self._client.send(wire_request, auth=None, follow_redirects=False)
+        )
         if response.is_error and response.status_code not in RETRYABLE_STATUS_CODES:
             raise self._http_error(response)
         return response

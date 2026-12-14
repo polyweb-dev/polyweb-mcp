@@ -11,7 +11,9 @@ from pydantic import SecretStr, ValidationError
 from polyweb.adapters._text import join_unique_text, strip_markup
 from polyweb.adapters._youcom_support import (
     _BALANCE_URL,
+    _CONTENTS_URL,
     _FETCH_UNIT_PRICE,
+    _SEARCH_URL,
     _estimated_quota,
     _estimated_search_usd,
     _fetch_request,
@@ -296,10 +298,16 @@ class YoucomAdapter(ProviderAdapter):
         )
 
     async def _send_search(self, request: SearchRequest) -> httpx.Response:
-        return self._checked_response(await _search_request(self._owned_http, request))
+        res = await self._traced_http(
+            "POST", _SEARCH_URL, lambda: _search_request(self._owned_http, request)
+        )
+        return self._checked_response(res)
 
     async def _send_fetch(self, request: FetchRequest) -> httpx.Response:
-        return self._checked_response(await _fetch_request(self._owned_http, request))
+        res = await self._traced_http(
+            "POST", _CONTENTS_URL, lambda: _fetch_request(self._owned_http, request)
+        )
+        return self._checked_response(res)
 
     def _checked_response(self, response: httpx.Response) -> httpx.Response:
         """Surface a terminal 429 spend_cap_exceeded before the runner retries it."""

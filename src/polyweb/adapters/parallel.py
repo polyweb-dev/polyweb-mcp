@@ -278,7 +278,11 @@ class ParallelAdapter(ProviderAdapter):
         return body
 
     async def _request(self, url: str, body: dict[str, Any]) -> httpx.Response:
-        return await self._http.post(url, headers={"x-api-key": self._api_key}, json=body)
+        return await self._traced_http(
+            "POST",
+            url,
+            lambda: self._http.post(url, headers={"x-api-key": self._api_key}, json=body),
+        )
 
     def _search_response(self, request: SearchRequest, payload: dict[str, Any]) -> SearchResponse:
         request_id = self._require(payload, "search_id", str)

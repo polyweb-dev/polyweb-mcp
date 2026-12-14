@@ -484,9 +484,14 @@ class FirecrawlAdapter(ProviderAdapter):
                 defaults["include_domains"] = list(request.domains)
             kwargs.update(defaults)
             kwargs.update(option_values)
-            return await self._sdk.search(query=request.query, **kwargs)
-        except httpx.TransportError:
-            raise  # the shared ResilientRunner normalizes transport failures
+            return await self._traced_http(
+                "POST",
+                "https://api.firecrawl.dev/v2/search",
+                lambda: self._sdk.search(query=request.query, **kwargs),
+                on_error=lambda e: self._normalize_error(e, operation=UsageOperation.SEARCH),
+            )
+        except (httpx.TransportError, ProviderOperationError):
+            raise
         except Exception as exc:
             raise self._normalize_error(exc, operation=UsageOperation.SEARCH) from None
 
@@ -653,9 +658,14 @@ class FirecrawlAdapter(ProviderAdapter):
                 for name, value in kwargs.items()
                 if supports_kwargs or name in parameters
             }
-            return await scrape(**kwargs)
-        except httpx.TransportError:
-            raise  # the shared ResilientRunner normalizes transport failures
+            return await self._traced_http(
+                "POST",
+                "https://api.firecrawl.dev/v2/scrape",
+                lambda: scrape(**kwargs),
+                on_error=lambda e: self._normalize_error(e, operation=UsageOperation.FETCH),
+            )
+        except (httpx.TransportError, ProviderOperationError):
+            raise
         except Exception as exc:
             raise self._normalize_error(exc, operation=UsageOperation.FETCH) from None
 

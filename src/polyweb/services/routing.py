@@ -55,6 +55,15 @@ class RouteCandidate:
     quota: QuotaSnapshot | None
 
 
+def _scoped_adapters(
+    adapters: Sequence[ProviderAdapter], pref: RoutingPreference
+) -> Sequence[ProviderAdapter]:
+    if pref.mode is RoutingMode.REQUIRE or (pref.mode is RoutingMode.FANOUT and pref.providers):
+        allowed = frozenset(pref.providers)
+        return [a for a in adapters if a.name in allowed]
+    return adapters
+
+
 def select_route(
     request: SearchRequest | FetchRequest,
     adapters: Sequence[ProviderAdapter],
@@ -75,7 +84,7 @@ def select_route(
 
     preference = request.routing
     candidates: list[RouteCandidate] = []
-    for adapter in adapters:
+    for adapter in _scoped_adapters(adapters, preference):
         candidate = _eligible(request, adapter, health_snapshots, quota_snapshots, now=now)
         if candidate is not None:
             candidates.append(candidate)
@@ -101,6 +110,9 @@ def select_route(
                 code="no_eligible_provider",
                 providers=preference.providers,
             )
+
+    if len(candidates) <= 1:
+        return tuple(candidates)
 
     ranked = sorted(
         candidates,

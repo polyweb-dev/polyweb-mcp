@@ -56,6 +56,9 @@ class DispatchObserver(Protocol):
 _DISPATCH_OBSERVER: ContextVar[DispatchObserver | None] = ContextVar(
     "polyweb_dispatch_observer", default=None
 )
+_POST_RUN_HOOK: ContextVar[Callable[[], None] | None] = ContextVar(
+    "polyweb_post_run_hook", default=None
+)
 
 
 def install_dispatch_observer(observer: DispatchObserver | None) -> object:
@@ -664,7 +667,12 @@ class ResilientRunner:
         breaker = self._breaker(provider)
         probe = await breaker.begin()
         try:
-            return await self._attempt(provider, breaker, probe, operation)
+            result = await self._attempt(provider, breaker, probe, operation)
+            if (hook := _POST_RUN_HOOK.get()) is not None and not (
+                isinstance(result, httpx.Response) and result.is_error
+            ):
+                hook()
+            return result
         except asyncio.CancelledError:
             if probe.holds_probe:
                 await _await_uninterruptibly(

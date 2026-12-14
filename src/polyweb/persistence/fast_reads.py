@@ -875,7 +875,8 @@ def read_execution_plan_sync(
     matched_bindings = [
         b for b in bindings if operation in b.enabled_operations and b.credential_id in usable
     ]
-    if len(matched_bindings) > 1:
+    distinct_providers = {usable[b.credential_id].provider_type for b in matched_bindings}
+    if len(distinct_providers) > 1:
         order_row = conn.execute(
             "SELECT overrides FROM project_settings WHERE project_id = ? AND namespace = ?",
             (pid, order_namespace),

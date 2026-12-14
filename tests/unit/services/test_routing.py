@@ -648,3 +648,21 @@ def test_fanout_with_no_eligible_provider_raises_routing_error() -> None:
 
     assert exc_info.value.code == "no_eligible_provider"
     assert exc_info.value.providers == ("ghost",)
+
+
+def test_require_single_provider_skips_unselected_adapter_checks() -> None:
+    class _ForbiddenAdapter(Adapter):
+        @property
+        def capabilities(self) -> ProviderCapabilities:
+            raise AssertionError("unselected adapter should not be inspected in require mode")
+
+    adapters = [_ForbiddenAdapter("alpha"), adapter("beta"), _ForbiddenAdapter("gamma")]
+    snapshots = {"beta": health("beta", HealthStatus.HEALTHY)}
+    candidates = route(search_request(RoutingMode.REQUIRE, ("beta",)), adapters, snapshots)
+    assert names(candidates) == ["beta"]
+    with pytest.raises(RoutingError):
+        route(
+            search_request(RoutingMode.REQUIRE, ("beta",)),
+            adapters,
+            {"beta": health("beta", HealthStatus.UNAVAILABLE)},
+        )

@@ -28,7 +28,11 @@ from pydantic import SecretStr
 from polyweb.adapters.base import ProviderAdapter
 from polyweb.configuration.provider_config import ProviderConfig, system_support_mask
 from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
-from polyweb.infrastructure.observability import ObservabilityRuntime, _payload_capture_allowed
+from polyweb.infrastructure.observability import (
+    ObservabilityRuntime,
+    _payload_capture_allowed,
+    current_observability,
+)
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.trace_payloads import (
     _aggregate_failure_billing,
@@ -36,6 +40,7 @@ from polyweb.infrastructure.trace_payloads import (
     _annotate_root_error,
     _failure_billing,
     _operation_name,
+    _request_attributes,
     _request_is_zdr,
 )
 from polyweb.models.contracts import (
@@ -99,6 +104,7 @@ from polyweb.services.execution_capacity import (
 )
 from polyweb.services.execution_scope import execution_attribution
 from polyweb.services.monitoring import (
+    ProviderTiming,
     _adapter_auth_mode,
     _terminal_quota_402,
     is_observed_402_exhaustion,
@@ -376,6 +382,7 @@ class _LegChain:
         self._operation = operation
         self._context = context
         self.failed: list[BaseException] = []
+        self.attempts: list[_FanoutLegOutcome] = []
         self._project_max_concurrency = project_max_concurrency
         self._verified_blocked: dict[UUID, bool] = (
             verified_blocked if verified_blocked is not None else {}
@@ -943,6 +950,62 @@ class _FanoutLegOutcome:
     cost: UsageCost | None = None
     billed: bool | None = None
     cost_usd: str | None = None
+
+
+def _record_failed_attempt(
+    chain: _LegChain, provider: str, exc: Exception, started_ns: int, timing: ProviderTiming
+) -> None:
+    ms, p_ms = _fanout_elapsed_ms(None, started_ns), timing.measured_latency_ms
+    chain.attempts.append(_failed_fanout_outcome(provider, exc, ms, provider_latency_ms=p_ms))
+
+
+def _attach_fallback_waterfall[ResponseT: SearchResponse | FetchResponse](
+    response: ResponseT,
+    leg: _Leg,
+    req: SearchRequest | FetchRequest,
+    attempts: Sequence[_FanoutLegOutcome],
+    started_ns: int,
+    timing: ProviderTiming,
+) -> ResponseT:
+    if not attempts:
+        return response
+    ms, p_ms = _fanout_elapsed_ms(None, started_ns), timing.measured_latency_ms
+    auth = _adapter_auth_mode(leg.adapter)
+    if isinstance(response, SearchResponse) and isinstance(req, SearchRequest):
+        win = _succeeded_fanout_outcome(
+            response.provider, response, ms, provider_latency_ms=p_ms, auth_mode=auth, request=req
+        )
+    else:
+        u, c = resolve_response_usage(response, auth_mode=auth, request=req, latency_ms=p_ms)
+        win = _FanoutLegOutcome(response.provider, None, ms, "success", 1, None, p_ms, u, c)
+    return response.model_copy(update={"waterfall": _fanout_waterfall([*attempts, win])[0]})
+
+
+async def _route_single_leg(
+    svc: Any, req: _Req, op: UsageOperation, ctx: ProjectContext, plan: ExecutionPlan | None
+) -> tuple[_LegChain, int, _Leg]:
+    with current_observability().span(TraceSpanName.ROUTE, attributes=_request_attributes(req)):
+        pl = plan or await svc.plan_execution(req, op, ctx)
+        if not pl.candidates:
+            raise _missing_plan_error(req, is_fanout=False)
+        hop_limit: int = svc._hop_limit(req, pl.policy, len(pl.candidates))
+        chain = _LegChain(
+            svc,
+            pl.candidates,
+            req,
+            op,
+            pl.context,
+            pl.project_max_concurrency,
+            pl.verified_blocked,
+            pl.verified_denials,
+        )
+        try:
+            if (leg := await chain.next()) is None:
+                raise chain.missing_error()
+        except BaseException:
+            await chain.aclose()
+            raise
+    return chain, hop_limit, leg
 
 
 def _fanout_elapsed_ms(leg_ms: int | None, started_ns: int) -> int:

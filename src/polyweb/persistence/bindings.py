@@ -44,6 +44,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from polyweb.models.credentials import CredentialOperation
 from polyweb.models.projects import CredentialOwnerScope
+from polyweb.persistence.credentials import ProviderCredentialRow
 from polyweb.persistence.storage import Base
 from polyweb.persistence.timestamps import parse_timestamp, resolve_now, stored_timestamp
 
@@ -229,13 +230,21 @@ class ProjectBindingRepository:
         )
         return None if row is None else _stored(row)
 
-    async def list_for_project(self, *, project_id: UUID) -> list[StoredBinding]:
+    async def list_for_project(
+        self, *, project_id: UUID, providers: frozenset[str] | None = None
+    ) -> list[StoredBinding]:
         """List this project's bindings by priority, route label, and id."""
 
+        if providers is not None and not providers:
+            return []
+        statement = select(ProjectBindingRow).where(ProjectBindingRow.project_id == str(project_id))
+        if providers is not None:
+            statement = statement.join(
+                ProviderCredentialRow,
+                ProviderCredentialRow.id == ProjectBindingRow.credential_id,
+            ).where(ProviderCredentialRow.provider_type.in_(sorted(providers)))
         rows = await self._session.scalars(
-            select(ProjectBindingRow)
-            .where(ProjectBindingRow.project_id == str(project_id))
-            .order_by(
+            statement.order_by(
                 ProjectBindingRow.priority,
                 ProjectBindingRow.route_label,
                 ProjectBindingRow.id,

@@ -297,13 +297,18 @@ class BraveAdapter(ProviderAdapter):
             headers["User-Agent"] = user_agent
         options = request.provider_options.brave if request.provider_options is not None else None
         search_type = options.search_type if options is not None else "web"
+        endpoint = _LLM_CONTEXT_URL if search_type == "llm_context" else _SEARCH_URL
         wire_request = httpx.Request(
             "GET",
-            _LLM_CONTEXT_URL if search_type == "llm_context" else _SEARCH_URL,
+            endpoint,
             params=self._params(request, search_type=search_type),
             headers=headers,
         )
-        response = await self._client.send(wire_request, auth=None, follow_redirects=False)
+        response = await self._traced_http(
+            "GET",
+            endpoint,
+            lambda: self._client.send(wire_request, auth=None, follow_redirects=False),
+        )
         # Brave splits its 429 answer: RATE_LIMITED means rate pressure, and
         # QUOTA_LIMITED means a spent budget. The budget answer is final, so it
         # leaves this closure as a normalized non-retryable error and never

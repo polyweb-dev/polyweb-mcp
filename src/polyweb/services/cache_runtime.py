@@ -162,6 +162,7 @@ class OpHooks[RespT]:
     finish_miss: _FinishMissFn[RespT]
     flight_key: Callable[[], str]
     miss_context: Callable[[FlightOutcome[RespT] | None], MissContext]
+    prepare_lookup: Callable[[], Awaitable[None]] | None = None
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -396,11 +397,18 @@ def raise_cache_only_miss(
 
 
 async def guarded_lookup[RespT](
-    ctx: CallContext, lookup_fn: _LookupFn[RespT], *, observability: _Obs | None = None
+    ctx: CallContext,
+    lookup_fn: _LookupFn[RespT],
+    *,
+    observability: _Obs | None = None,
+    prepare_fn: Callable[[], Awaitable[None]] | None = None,
 ) -> tuple[RespT, HitMeta] | None:
-    """Run ``lookup_fn`` inside ``CACHE_LOOKUP`` span with fail-open timeout handling."""
-    obs, t0, ta = observability or current_observability(), time.perf_counter(), om.TraceAttribute
+    """Run optional fail-closed prep then ``lookup_fn`` inside ``CACHE_LOOKUP``."""
+    obs, ta = observability or current_observability(), om.TraceAttribute
     with obs.span(om.TraceSpanName.CACHE_LOOKUP, attributes={ta.OPERATION: ctx.operation}) as span:
+        if prepare_fn is not None:
+            await prepare_fn()
+        t0 = time.perf_counter()
         try:
             hit = await asyncio.wait_for(lookup_fn(), timeout=ctx.lookup_timeout_s)
         except Exception as exc:
@@ -501,7 +509,9 @@ async def orchestrate_cached_call[RespT](
     if not dec.allow_read:
         return await _handle_bypass(ctx, hooks, tel)
     t0 = time.perf_counter()
-    hit = await guarded_lookup(ctx, hooks.lookup, observability=obs)
+    hit = await guarded_lookup(
+        ctx, hooks.lookup, observability=obs, prepare_fn=hooks.prepare_lookup
+    )
     if hit is not None:
         _emit_hit(ctx, hit[1], (coalescer, tel, obs))
         return hooks.finish_hit(hit)
