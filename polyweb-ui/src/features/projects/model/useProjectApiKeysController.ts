@@ -28,6 +28,7 @@ export interface UseProjectApiKeysControllerOptions {
 }
 
 export interface ProjectApiKeysController {
+  accountId?: string
   keys: ScopedResource<ProjectApiKey[]>
   /** Creator name-only profiles by user id, or `null` when members are not readable. */
   identitiesByUserId: ReadonlyMap<string, IdentityProfile> | null
@@ -152,6 +153,7 @@ export function useProjectApiKeysController(
   }, [])
 
   return {
+    accountId,
     keys,
     identitiesByUserId,
     pending,

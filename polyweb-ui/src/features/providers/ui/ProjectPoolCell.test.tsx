@@ -56,4 +56,23 @@ describe("ProjectPoolCell", () => {
     )
     expect(container.innerHTML).not.toContain("owner@example.com")
   })
+
+  it("shows Supplied by You for a nameless self-owner and keeps named self unchanged", () => {
+    const namelessSelf = { ...pool, owner: { user_id: "owner", email: "owner@example.com" } as ProjectPool["owner"] }
+    const { container, rerender } = render(
+      <ProjectPoolCell pool={namelessSelf} operation="search" accountId="owner" />
+    )
+    expect(container.firstChild).toHaveAttribute(
+      "title",
+      "Pool: Alpha - Tinyfish. Key: Tinyfish key. Supplied by You"
+    )
+    expect(container.innerHTML).not.toContain("owner@example.com")
+
+    const namedSelf = { ...pool, owner: { user_id: "owner", username: "admin1" } }
+    rerender(<ProjectPoolCell pool={namedSelf} operation="search" accountId="owner" />)
+    expect(container.firstChild).toHaveAttribute(
+      "title",
+      "Pool: Alpha - Tinyfish. Key: Tinyfish key. Supplied by admin1"
+    )
+  })
 })

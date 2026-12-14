@@ -694,7 +694,26 @@ describe("mapTraceSummary actor identity", () => {
 
     expect(actor).toEqual({
       kind: "human",
+      actorId: "actor-123",
       displayName: "Jane Doe",
+      apiKeyName: null,
+      apiKeyPrefix: null,
+    })
+  })
+
+  it("falls back to user_id when actor_id is absent on a human row", () => {
+    const actor = mapTraceSummary(
+      traceSummaryFixture({
+        actor_type: "human",
+        actor_id: "   ",
+        user_id: "user-456",
+      })
+    )?.actor
+
+    expect(actor).toEqual({
+      kind: "human",
+      actorId: "user-456",
+      displayName: null,
       apiKeyName: null,
       apiKeyPrefix: null,
     })
@@ -739,6 +758,7 @@ describe("mapTraceSummary actor identity", () => {
 
     expect(actor).toEqual({
       kind: "human",
+      actorId: null,
       displayName: null,
       apiKeyName: null,
       apiKeyPrefix: null,
@@ -780,6 +800,7 @@ describe("mapTraceSummary actor identity", () => {
 
     expect(actor).toEqual({
       kind: "project_api_key",
+      actorId: null,
       displayName: null,
       apiKeyName: "test-key",
       apiKeyPrefix: "pw_live_ab12",
@@ -803,6 +824,7 @@ describe("mapTraceSummary actor identity", () => {
 
     expect(actor).toEqual({
       kind: "project_api_key",
+      actorId: null,
       displayName: null,
       apiKeyName: "test-key",
       apiKeyPrefix: "pw_live_ab12",
@@ -829,6 +851,7 @@ describe("mapTraceSummary actor identity", () => {
     )?.actor
     const expected = {
       kind: "project_api_key",
+      actorId: null,
       displayName: null,
       apiKeyName: null,
       apiKeyPrefix: null,
@@ -851,6 +874,7 @@ describe("mapTraceSummary actor identity", () => {
 
     expect(actor).toEqual({
       kind: "human",
+      actorId: null,
       displayName: "Jane",
       apiKeyName: null,
       apiKeyPrefix: null,
@@ -863,6 +887,7 @@ describe("mapTraceSummary actor identity", () => {
     expect(summary?.traceId).toBe(SUCCESS_TRACE_ID)
     expect(summary?.actor).toEqual({
       kind: null,
+      actorId: null,
       displayName: null,
       apiKeyName: null,
       apiKeyPrefix: null,
@@ -894,6 +919,7 @@ describe("mapTraceSummary actor identity", () => {
     expect(summary?.traceId).toBe(SUCCESS_TRACE_ID)
     expect(summary?.actor).toEqual({
       kind: null,
+      actorId: null,
       displayName: null,
       apiKeyName: null,
       apiKeyPrefix: null,
@@ -915,6 +941,7 @@ describe("mapTraceSummary actor identity", () => {
     expect(detail.traceId).toBe(SUCCESS_TRACE_ID)
     expect(detail.actor).toEqual({
       kind: "human",
+      actorId: "actor-123",
       displayName: "Jane Doe",
       apiKeyName: null,
       apiKeyPrefix: null,

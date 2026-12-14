@@ -22,6 +22,9 @@ export interface ContactIdentity extends IdentityProfile {
 /** Neutral label of a person who has neither a name nor a username. */
 export const UNKNOWN_USER_LABEL = "Unknown user"
 
+/** Fallback label when the caller is describing themselves without a saved name or username. */
+export const SELF_USER_LABEL = "You"
+
 function cleanPart(value: string | null | undefined): string | null {
   if (typeof value !== "string") return null
   const trimmed = value.trim()
@@ -45,11 +48,22 @@ export function displayNameFromProfile(profile: IdentityProfile): string | null 
 
 /**
  * Display label of a person anywhere an email must not appear: the full name,
- * else the username, else `Unknown user`. Never an email, even when the
- * profile object happens to carry one.
+ * else the username, else `You` when `isSelf` is true or `Unknown user`
+ * otherwise. Never an email, even when the profile object happens to carry one.
  */
-export function identityLabel(profile: IdentityProfile): string {
-  return displayNameFromProfile(profile) ?? UNKNOWN_USER_LABEL
+export function identityLabel(profile: IdentityProfile, isSelf = false): string {
+  return displayNameFromProfile(profile) ?? (isSelf ? SELF_USER_LABEL : UNKNOWN_USER_LABEL)
+}
+
+/**
+ * Display label when the caller may be the person being described (never an
+ * email): `Display (you)` when named and self, `You` when unnamed and self,
+ * else `identityLabel(profile)`.
+ */
+export function selfIdentityLabel(profile: IdentityProfile, isSelf: boolean): string {
+  const display = displayNameFromProfile(profile)
+  if (!isSelf) return display ?? UNKNOWN_USER_LABEL
+  return display === null ? SELF_USER_LABEL : `${display} (you)`
 }
 
 /**

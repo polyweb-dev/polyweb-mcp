@@ -1,7 +1,7 @@
 import { RefreshCw } from "lucide-react"
 import { useSearchParams } from "react-router"
 import type { TraceOperation, TraceOutcome } from "@/domains/activity"
-import { useProjectScope } from "@/domains/projects"
+import { useProjectScope, useProjectsOptional } from "@/domains/projects"
 import { Button } from "@/shared/ui/button"
 import { EmptyState } from "@/shared/ui/EmptyState"
 import { PageHeader } from "@/shared/ui/PageHeader"
@@ -67,6 +67,10 @@ function filterGroup<T>(
   )
 }
 
+function resolveAccountId(explicit: string | undefined, fromProjects: string): string | undefined {
+  return explicit ?? (fromProjects || undefined)
+}
+
 /**
  * Activity page of the URL project: the traces this project recorded for its
  * provider calls, newest first. The Operation and Outcome filters live in the
@@ -74,8 +78,10 @@ function filterGroup<T>(
  * list is payload-free; the query and results live behind the trace detail,
  * and closing it keeps the loaded rows.
  */
-export function ActivityPage() {
+export function ActivityPage(props: { accountId?: string }) {
   const { projectId } = useProjectScope()
+  const { accountId: projectsAccountId } = useProjectsOptional()
+  const accountId = resolveAccountId(props.accountId, projectsAccountId)
   const [params, setParams] = useSearchParams()
   const filters = filtersFromSearch(params)
   const controller = useActivityController(projectId, filters)
@@ -130,6 +136,7 @@ export function ActivityPage() {
         <>
           <ActivityList
             summaries={controller.summaries}
+            accountId={accountId}
             expandedTraceId={controller.expandedTraceId}
             detailsById={controller.detailsById}
             onSelect={controller.openTrace}
@@ -144,6 +151,7 @@ export function ActivityPage() {
       <TraceDetailDialog
         isOpen={selection !== null}
         trace={state.detail}
+        accountId={accountId}
         providerSpanId={selection?.providerSpanId ?? null}
         status={state.status === "idle" ? "loading" : state.status}
         error={state.error}

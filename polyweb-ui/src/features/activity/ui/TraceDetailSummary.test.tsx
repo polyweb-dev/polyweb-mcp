@@ -54,6 +54,33 @@ describe("TraceDetailSummary actor identity", () => {
     expect(second.container.innerHTML).not.toContain("ghost@example.com")
   })
 
+  it("shows You for nameless self, keeps named self unchanged, and shows Unknown user for nameless other", () => {
+    const SELF_ID = "11111111-1111-4111-8111-111111111111"
+    const OTHER_ID = "22222222-2222-4222-8222-222222222222"
+
+    const namelessSelf = mapTraceDetail(
+      traceDetailFixture({ actor_type: "human", user_id: SELF_ID, email: "self@example.com" })
+    )
+    const first = render(<TraceDetailSummary trace={namelessSelf} attempt={null} accountId={SELF_ID} />)
+    expect(railValues(screen.getByText("Initiated by").closest("dl")!)[2]).toBe("You")
+    expect(first.container.innerHTML).not.toContain("self@example.com")
+    first.unmount()
+
+    const namedSelf = mapTraceDetail(
+      traceDetailFixture({ actor_type: "human", actor_id: SELF_ID, username: "admin1" })
+    )
+    const second = render(<TraceDetailSummary trace={namedSelf} attempt={null} accountId={SELF_ID} />)
+    expect(railValues(screen.getByText("Initiated by").closest("dl")!)[2]).toBe("admin1")
+    second.unmount()
+
+    const namelessOther = mapTraceDetail(
+      traceDetailFixture({ actor_type: "human", actor_id: OTHER_ID, email: "other@example.com" })
+    )
+    const third = render(<TraceDetailSummary trace={namelessOther} attempt={null} accountId={SELF_ID} />)
+    expect(railValues(screen.getByText("Initiated by").closest("dl")!)[2]).toBe("Unknown user")
+    expect(third.container.innerHTML).not.toContain("other@example.com")
+  })
+
   it("shows the API key name with `API key · prefix` beneath it", () => {
     const trace = mapTraceDetail(
       traceDetailFixture({

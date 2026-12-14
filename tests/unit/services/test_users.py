@@ -244,6 +244,61 @@ async def test_provision_account_uses_safe_manager_and_returns_projection() -> N
     service.get_account.assert_awaited_once_with(created_id)
 
 
+async def test_provision_account_forwards_trimmed_profile_fields() -> None:
+    """provision_account forwards non-blank username/name fields and drops blank ones."""
+
+    from contextlib import asynccontextmanager
+
+    from polyweb.models.users import UserAccount
+    from polyweb.services.users import AuthService
+
+    created_id = uuid4()
+    created_row = _row()
+    created_row.id = created_id
+    expected = UserAccount(
+        id=created_id,
+        email="admin1@example.com",
+        username="admin1",
+        first_name="Ada",
+        is_active=True,
+        is_verified=False,
+    )
+    seen: dict[str, object] = {}
+
+    @asynccontextmanager
+    async def _manager_ctx(**kwargs: object):
+        manager = AsyncMock()
+
+        async def _create(payload: object, safe: bool = False) -> object:
+            seen["payload"] = payload
+            seen["safe"] = safe
+            return created_row
+
+        manager.create.side_effect = _create
+        yield manager
+
+    service = AuthService(auth_fixtures.test_settings(), repository=AsyncMock())
+    service.user_manager = _manager_ctx
+    service.get_account = AsyncMock(return_value=expected)
+
+    result = await service.provision_account(
+        "admin1@example.com",
+        SecretStr(_STRONG),
+        username="  admin1  ",
+        first_name=" Ada ",
+        last_name="   ",
+    )
+
+    assert result == expected
+    assert seen["safe"] is True
+    payload = seen["payload"]
+    assert getattr(payload, "username", None) == "admin1"
+    assert getattr(payload, "first_name", None) == "Ada"
+    assert getattr(payload, "last_name", None) is None
+    assert getattr(payload, "is_superuser", False) is False
+    assert not hasattr(payload, "role")
+
+
 async def test_provision_account_maps_storage_failure() -> None:
     """T2-PROVISION: an unreadable created account becomes storage-unavailable."""
 

@@ -116,9 +116,11 @@ function latencyCell(trace: TraceDetail, attempt: TraceProviderAttempt | null, i
 export function TraceDetailSummary({
   trace,
   attempt,
+  accountId,
 }: {
   trace: TraceDetail
   attempt: TraceProviderAttempt | null
+  accountId?: string
 }) {
   const isCached = attempt === null && isCacheHitTier(trace.cacheHitTier)
   const results = attempt === null ? trace.resultCount : attempt.resultCount
@@ -128,7 +130,7 @@ export function TraceDetailSummary({
         <dl className="grid min-w-0 grid-cols-2 sm:grid-cols-3 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.35fr)_minmax(0,1.15fr)_minmax(0,0.95fr)_minmax(0,0.65fr)]">
           {cell("Status", <TraceStatusPill outcome={attempt?.outcome ?? trace.outcome} />, 0)}
           {cell(isCached ? "Originally from" : "Provider", providerCell(trace, attempt, isCached), 1)}
-          {cell("Initiated by", <TraceActorCell actor={trace.actor} />, 2)}
+          {cell("Initiated by", <TraceActorCell actor={trace.actor} accountId={accountId} />, 2)}
           {latencyCell(trace, attempt, isCached)}
           {cell("Results", results === null ? "—" : String(results), 4)}
         </dl>

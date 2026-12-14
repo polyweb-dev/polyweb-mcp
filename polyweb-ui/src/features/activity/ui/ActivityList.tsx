@@ -115,6 +115,7 @@ function cacheProvenanceNote(summary: TraceSummary): ReactNode {
 
 interface TraceRowOptions {
   summary: TraceSummary
+  accountId?: string
   time: string
   expanded: boolean
   panelId: string
@@ -123,7 +124,7 @@ interface TraceRowOptions {
 }
 
 function traceRow(options: TraceRowOptions): ReactNode {
-  const { summary, time, expanded, panelId, onSelect, onToggleProviders } = options
+  const { summary, accountId, time, expanded, panelId, onSelect, onToggleProviders } = options
   const isCached = isCacheHitTier(summary.cacheHitTier)
   const hideEmptyProvider = summary.error?.type === "cache_only_miss" && !summary.provider
   const savedTitle = isCached && (summary.cacheSavingsUsd ?? 0) > 0 ? `Saved ${formatCacheSavingsUsd(summary.cacheSavingsUsd)}` : undefined
@@ -141,7 +142,7 @@ function traceRow(options: TraceRowOptions): ReactNode {
           {cacheProvenanceNote(summary)}
         </span>
       </td>
-      <td className="text-[var(--muted)]"><TraceActorCell actor={summary.actor} /></td>
+      <td className="text-[var(--muted)]"><TraceActorCell actor={summary.actor} accountId={accountId} /></td>
       <td>
         <TraceStatusPill outcome={summary.outcome} />
       </td>
@@ -158,6 +159,7 @@ function traceRow(options: TraceRowOptions): ReactNode {
 
 export interface ActivityListProps {
   summaries: TraceSummary[]
+  accountId?: string
   expandedTraceId: string | null
   detailsById: Readonly<Record<string, TraceLoadState>>
   onSelect: (traceId: string) => void
@@ -174,6 +176,7 @@ export interface ActivityListProps {
  */
 export function ActivityList({
   summaries,
+  accountId,
   expandedTraceId,
   detailsById,
   onSelect,
@@ -205,6 +208,7 @@ export function ActivityList({
               <Fragment key={summary.traceId}>
                 {traceRow({
                   summary,
+                  accountId,
                   time: timeLabel(summary.startedAt, now),
                   expanded,
                   panelId,

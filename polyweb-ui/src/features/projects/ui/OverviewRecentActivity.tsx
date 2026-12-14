@@ -83,7 +83,7 @@ export function OverviewRecentActivity({ accountId, projectId }: { accountId: st
                   </td>
                   <td>{operationLabel(summary)}</td>
                   <td className="fs-cell-strong">{providerCell(summary)}</td>
-                  <td className="text-[var(--muted)]"><TraceActorCell actor={summary.actor} /></td>
+                  <td className="text-[var(--muted)]"><TraceActorCell actor={summary.actor} accountId={accountId} /></td>
                   <td>
                     <StatusDot {...OUTCOME[summary.outcome]} />
                   </td>

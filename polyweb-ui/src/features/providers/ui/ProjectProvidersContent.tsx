@@ -17,6 +17,7 @@ import { ProvidersWithoutCapacity } from "./ProvidersWithoutCapacity"
 
 interface Props {
   projectId: string
+  accountId?: string
   revision: number
   controller: ProjectProvidersController
   owner: ScopedResource<ProviderOwner | null>
@@ -80,7 +81,7 @@ function buildProviderOrderContext(props: ReadyProps, ownerContact: string | nul
       if (pool) props.changeOperation(pool, operation, enabled)
     },
     operationPending: props.operationPending,
-    renderPool: (item, operation) => <ProjectPoolCell pool={findPoolByProvider(pools, item.provider)} operation={operation} />,
+    renderPool: (item, operation) => <ProjectPoolCell pool={findPoolByProvider(pools, item.provider)} operation={operation} accountId={props.accountId} />,
     renderMenu: (item) => renderProviderRowActions(item, props),
   }
 }

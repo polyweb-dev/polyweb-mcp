@@ -15,13 +15,22 @@ function otherOperationLabel(pool: ProjectPool, operation: PoolOperation): strin
   return pool.operations[0] === "search" ? "Search" : "Fetch"
 }
 
-export function ProjectPoolCell({ pool, operation }: { pool: ProjectPool | undefined; operation: PoolOperation }) {
+export function ProjectPoolCell({
+  pool,
+  operation,
+  accountId,
+}: {
+  pool: ProjectPool | undefined
+  operation: PoolOperation
+  accountId?: string
+}) {
   const free = useFreeProvider(pool?.provider_type ?? "")
   if (!pool) return <span className="text-[var(--muted)]">No pool</span>
   const budget = budgetText(pool, free)
   const rate = formatPoolRate(operationRate(pool.operation_limits?.[operation], pool.rate), { short: true })
   const otherOperation = otherOperationLabel(pool, operation)
-  return <div title={`Pool: ${pool.label}. Key: ${pool.key_label}. Supplied by ${identityLabel(pool.owner)}`}>
+  const isSelf = accountId !== undefined && accountId !== "" && pool.owner.user_id === accountId
+  return <div title={`Pool: ${pool.label}. Key: ${pool.key_label}. Supplied by ${identityLabel(pool.owner, isSelf)}`}>
     <span className="text-[12px] text-[var(--muted)]">{rate}{budget && ` · ${budget}`}{otherOperation && ` · ${otherOperation} only`}</span>
   </div>
 }

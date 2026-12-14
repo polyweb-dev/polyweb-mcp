@@ -99,4 +99,45 @@ describe("ProviderOwnerLine", () => {
     expect(screen.getByRole("note")).toHaveTextContent("Provider owner: Unknown user")
     expect(container.innerHTML).not.toContain("lead@example.com")
   })
+
+  it("shows You instead of Unknown user (you) when the signed-in owner has no saved name or username", () => {
+    const { container } = render(
+      <MemoryRouter>
+        <ProviderOwnerLine
+          owner={owner({ user_id: "me", email: "me@example.com" } as ProviderOwner)}
+          projectId="p1"
+          accountId="me"
+          isAdmin
+          canConfigure
+          onClaimed={vi.fn()}
+        />
+      </MemoryRouter>
+    )
+
+    const note = screen.getByRole("note")
+    expect(note).toHaveTextContent("Provider owner: You")
+    expect(note).not.toHaveTextContent("Unknown user")
+    expect(container.innerHTML).not.toContain("me@example.com")
+  })
+
+  it("asks the provider owner instead of Unknown user when another owner has no saved profile", () => {
+    const { container } = render(
+      <MemoryRouter>
+        <ProviderOwnerLine
+          owner={owner({ user_id: "u1", email: "lead@example.com" } as ProviderOwner)}
+          projectId="p1"
+          accountId="me"
+          isAdmin
+          canConfigure
+          onClaimed={vi.fn()}
+        />
+      </MemoryRouter>
+    )
+
+    expect(screen.getByRole("note")).toHaveTextContent("Provider owner: Unknown user")
+    expect(screen.getByText(/Only the provider owner can add or remove capacity/)).toHaveTextContent(
+      "Ask the provider owner"
+    )
+    expect(container.innerHTML).not.toContain("lead@example.com")
+  })
 })

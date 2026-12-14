@@ -67,9 +67,19 @@ describe("creatorLabel", () => {
 
   it("shows Unknown user, never an email, for a creator without a name or username", () => {
     expect(creatorLabel(creator, new Map([[creator, {}]]))).toBe("Unknown user")
-    // A stray email on the object is not part of the profile type and is never read.
+    // A stray email on the object is not part of the profile and is never read.
     const withStrayEmail = new Map([[creator, { email: "lead@example.com" } as object]])
     expect(creatorLabel(creator, withStrayEmail)).toBe("Unknown user")
+  })
+
+  it("shows You for nameless self, keeps named self unchanged, and shows Unknown user for nameless other", () => {
+    const other = "22222222-2222-4222-8222-222222222222"
+    expect(creatorLabel(creator, new Map([[creator, {}]]), creator)).toBe("You")
+    expect(
+      creatorLabel(creator, new Map([[creator, { email: "self@example.com" } as object]]), creator)
+    ).toBe("You")
+    expect(creatorLabel(creator, new Map([[creator, { username: "admin1" }]]), creator)).toBe("admin1")
+    expect(creatorLabel(other, new Map([[other, {}]]), creator)).toBe("Unknown user")
   })
 
   it("shows a short id without the member list or for an unreadable member", () => {

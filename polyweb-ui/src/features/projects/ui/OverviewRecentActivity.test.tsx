@@ -173,6 +173,36 @@ describe("OverviewRecentActivity actor identity", () => {
     expect(container.innerHTML).not.toContain("ghost@example.com")
   })
 
+  it("shows You for nameless self, keeps named self unchanged, and shows Unknown user for nameless other", async () => {
+    const { container } = stubRows([
+      traceSummaryFixture({
+        trace_id: HUMAN_TRACE_ID,
+        actor_type: "human",
+        actor_id: "a",
+        email: "self@example.com",
+      }),
+      traceSummaryFixture({
+        trace_id: KEY_TRACE_ID,
+        actor_type: "human",
+        actor_id: "a",
+        username: "admin1",
+      }),
+      traceSummaryFixture({
+        trace_id: LEGACY_TRACE_ID,
+        actor_type: "human",
+        actor_id: "other-account",
+        email: "other@example.com",
+      }),
+    ])
+
+    const table = await screen.findByRole("table", { name: "Recent activity" })
+    const rows = within(table).getAllByRole("row").slice(1)
+    expect(within(rows[0]!).getAllByRole("cell")[3]).toHaveTextContent(/^You$/)
+    expect(within(rows[1]!).getAllByRole("cell")[3]).toHaveTextContent(/^admin1$/)
+    expect(within(rows[2]!).getAllByRole("cell")[3]).toHaveTextContent(/^Unknown user$/)
+    expect(container.innerHTML).not.toContain("@example.com")
+  })
+
   it("shows two same-name humans by name only, with no email to tell them apart", async () => {
     const { container } = stubRows([
       traceSummaryFixture({

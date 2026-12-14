@@ -32,7 +32,7 @@ from typing import Never
 from uuid import UUID
 
 from fastapi_users import exceptions
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from polyweb.configuration.config import get_settings
 from polyweb.infrastructure.encrypted_store import (
@@ -59,6 +59,7 @@ from polyweb.services.users import (
     AuthService,
     AuthServiceError,
     AuthUserNotFound,
+    UsernameAlreadyExists,
 )
 
 #: One fixed message for every usage failure: raw argument text never appears.
@@ -114,6 +115,9 @@ def _parser() -> argparse.ArgumentParser:
         help="create one local account with the system_admin role through a masked prompt",
     )
     create.add_argument("--email", required=True, help="email address of the new account")
+    create.add_argument("--username", default=None, help="optional username for display")
+    create.add_argument("--first-name", default=None, help="optional first name for display")
+    create.add_argument("--last-name", default=None, help="optional last name for display")
     create.add_argument(
         "--database",
         type=Path,
@@ -179,11 +183,22 @@ def _prompt_password() -> SecretStr:
     return SecretStr(entered)
 
 
+def _parse_user_id(raw: str) -> UUID:
+    """Parse one account UUID argument with a fixed, secret-free error."""
+
+    try:
+        return UUID(raw)
+    except ValueError as error:
+        raise CliError("the account id must be a UUID") from error
+
+
 # Fixed, secret-free messages per failure type, checked in order. ``None``
 # means the exception's own text is already safe to show.
 _REPORT_MESSAGES: tuple[tuple[type[BaseException], str | None], ...] = (
     (DatabaseResetRequired, None),
     (CliError, None),
+    (ValidationError, "invalid account email or profile fields"),
+    (UsernameAlreadyExists, "an account with this username already exists"),
     (exceptions.UserAlreadyExists, "an account with this email address already exists"),
     (AuthUserNotFound, "no account has this id"),
     (
@@ -250,7 +265,13 @@ async def _execute(options: argparse.Namespace) -> int:
         # old schema.
         await service.open()
         if options.command == "create-admin":
-            account = await service.create_admin(options.email, _prompt_password())
+            account = await service.create_admin(
+                options.email,
+                _prompt_password(),
+                username=options.username,
+                first_name=options.first_name,
+                last_name=options.last_name,
+            )
             print(f"Account: {account}")
             print(f"System role: {_SYSTEM_ADMIN}")
             return 0
@@ -258,7 +279,7 @@ async def _execute(options: argparse.Namespace) -> int:
             repository = service.repository
             if repository is None:
                 raise CliError("the account database is unavailable")
-            target_ids = [UUID(str(value)) for value in options.user_ids]
+            target_ids = [_parse_user_id(str(value)) for value in options.user_ids]
             accounts = await ProjectService(
                 repository,
                 rollout_state=service.settings.projects_rollout_state,
@@ -268,7 +289,7 @@ async def _execute(options: argparse.Namespace) -> int:
                 print(f"Account: {deactivated.id}")
                 print("Active: false")
             return 0
-        user_id = UUID(str(options.user_id))
+        user_id = _parse_user_id(str(options.user_id))
         if options.command == "grant-system-admin":
             changed = await service.grant_system_admin(user_id)
             print(f"Account: {user_id}")
@@ -296,9 +317,6 @@ async def _run(arguments: Sequence[str] | None = None) -> int:
         return 2
     try:
         return await _execute(options)
-    except ValueError:
-        print("the account id must be a UUID", file=sys.stderr)
-        return 1
     except Exception as error:
         # One fixed message for anything else, so no raw value can reach output.
         return _report(error)

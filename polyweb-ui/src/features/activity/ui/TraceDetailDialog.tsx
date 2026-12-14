@@ -17,6 +17,7 @@ import { TraceInspectionWorkspace } from "./TraceInspectionWorkspace"
 
 export interface TraceDetailDialogProps {
   trace: TraceDetail | null
+  accountId?: string
   isOpen: boolean
   /** `missing` is the project's 404: the trace is not in this project. */
   status: "loading" | "ready" | "error" | "missing"
@@ -84,6 +85,7 @@ function errorText(error: string | null): string | undefined {
 
 interface ReadyViewOptions {
   trace: TraceDetail
+  accountId?: string
   attempt: TraceProviderAttempt | null
   providerSpanId: string | null
 }
@@ -93,7 +95,7 @@ interface ReadyViewOptions {
  * (status, provider, time, results), any failure, then one workspace that
  * switches between the recorded results and the stage timeline.
  */
-function readyView({ trace, attempt, providerSpanId }: ReadyViewOptions) {
+function readyView({ trace, accountId, attempt, providerSpanId }: ReadyViewOptions) {
   // Only a fused fanout is ranking across providers; a single-provider trace
   // (or one provider picked out of a fanout) shows that provider's own order.
   const mode: RankingMode =
@@ -104,7 +106,7 @@ function readyView({ trace, attempt, providerSpanId }: ReadyViewOptions) {
         <TraceDetailSection title={trace.operation === "fetch" ? "URL" : "Query"}>
           {inputValue(trace)}
         </TraceDetailSection>
-        <TraceDetailSummary trace={trace} attempt={attempt} />
+        <TraceDetailSummary trace={trace} attempt={attempt} accountId={accountId} />
       </div>
       <TraceDetailError trace={trace} />
       <TraceInspectionWorkspace
@@ -126,6 +128,7 @@ function readyView({ trace, attempt, providerSpanId }: ReadyViewOptions) {
  */
 export function TraceDetailDialog({
   trace,
+  accountId,
   isOpen,
   status,
   error,
@@ -168,7 +171,7 @@ export function TraceDetailDialog({
 
       {status === "ready" &&
         trace !== null &&
-        readyView({ trace, attempt: attemptFor(trace, providerSpanId), providerSpanId })}
+        readyView({ trace, accountId, attempt: attemptFor(trace, providerSpanId), providerSpanId })}
     </Modal>
   )
 }

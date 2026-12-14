@@ -3,7 +3,10 @@ import { render, screen } from "@testing-library/react"
 import { MemoryRouter } from "react-router"
 import { ActivityPage } from "./ActivityPage"
 
-vi.mock("@/domains/projects", () => ({ useProjectScope: () => ({ projectId: "p" }) }))
+vi.mock("@/domains/projects", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/domains/projects")>()),
+  useProjectScope: () => ({ projectId: "p" }),
+}))
 vi.mock("../model/useActivityController", () => ({
   useActivityController: () => ({ listStatus: "ready", summaries: [], selection: null, refresh: vi.fn() }),
   selectedTraceState: () => ({ status: "idle", detail: null, error: null }),

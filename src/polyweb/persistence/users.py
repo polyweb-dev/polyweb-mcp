@@ -35,10 +35,20 @@ _LOCAL_ID_REQUIRED_NULL = "(auth_provider != 'local') OR (auth_provider_id IS NU
 _PROVIDER_ALLOWED = "auth_provider IN ('local', 'workos')"
 
 
+class UsernameAlreadyExists(exceptions.UserAlreadyExists):
+    """Raised when a new account collides with an existing username."""
+
+
 def _is_unique_violation(error: IntegrityError) -> bool:
     """Return whether a constraint failure was a uniqueness conflict."""
     message = str(error.orig).lower()
     return "unique constraint failed" in message
+
+
+def _is_username_unique_violation(error: IntegrityError) -> bool:
+    """Return whether a uniqueness failure came from the username index."""
+    message = str(error.orig).lower()
+    return "user_username_lower_key" in message or "user.username" in message
 
 
 class LoginThrottleRow(Base):
@@ -193,6 +203,8 @@ class UserDatabase(SQLAlchemyUserDatabase[UserRow, UUID]):
             await self.session.rollback()
             # Only this flush can mean "the account already exists".
             if _is_unique_violation(error):
+                if _is_username_unique_violation(error):
+                    raise UsernameAlreadyExists() from error
                 raise exceptions.UserAlreadyExists() from error
             raise
         try:
@@ -240,6 +252,8 @@ class UserDatabase(SQLAlchemyUserDatabase[UserRow, UUID]):
         except IntegrityError as error:
             await self.session.rollback()
             if _is_unique_violation(error):
+                if _is_username_unique_violation(error):
+                    raise UsernameAlreadyExists() from error
                 raise exceptions.UserAlreadyExists() from error
             raise
         await self.session.refresh(user)
