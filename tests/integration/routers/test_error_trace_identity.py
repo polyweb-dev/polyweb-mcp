@@ -256,6 +256,17 @@ async def test_error_traces_populate_provider_reason_billing_routing_and_filters
             "provider_options": expected_po,
         }
         assert "super-secret-hdr" not in str(det1)
+        sent = det1["request"]
+        assert (sent["project_id"], sent["query"], sent["limit"]) == (
+            empty_pid,
+            "missing pool probe",
+            8,
+        )
+        assert sent["routing"] == {**fc_route, "allow_fallback": False}
+        assert sent["provider_options"]["firecrawl"]["scrape_options"] == {
+            "formats": ["markdown"],
+            "headers": "[REDACTED]",
+        }
 
         pid = str(
             (
@@ -347,6 +358,7 @@ async def test_error_traces_populate_provider_reason_billing_routing_and_filters
         mrow["provider_options"] is None
         and mdet["input"] is None
         and mdet["request_options"] is None
+        and mdet["request"] is None
     )
     with sqlite3.connect(repository.database_path) as con:
         dump = str(
@@ -547,6 +559,7 @@ async def test_zdr_enforced_across_full_traces_success_failure_and_firecrawl_opt
     for det in details:
         assert det["input"] is None and det["output"] is None
         assert det["provider_options"] is None and det["request_options"] is None
+        assert det["request"] is None
         for sp in det["spans"]:
             for ev in sp["events"]:
                 assert "url" not in ev["attributes"] and "query" not in ev["attributes"]
