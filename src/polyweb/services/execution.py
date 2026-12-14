@@ -2237,7 +2237,7 @@ class ExecutionService:
                 raise
         try:
             overall_start = time.perf_counter()
-            live_legs = [item for item in fanout_items if isinstance(item, _Leg)]
+            live_legs = [item for item in fanout_items if not isinstance(item, _FanoutLegOutcome)]
             tasks = [
                 asyncio.ensure_future(
                     self._fanout_leg_call(
@@ -2252,7 +2252,8 @@ class ExecutionService:
             ]
             live_outcomes = iter(await _fanout_outcomes(tasks))
             outcomes = [
-                next(live_outcomes) if isinstance(item, _Leg) else item for item in fanout_items
+                item if isinstance(item, _FanoutLegOutcome) else next(live_outcomes)
+                for item in fanout_items
             ]
             waterfall, successful_results, errors = _fanout_waterfall(outcomes)
             if not successful_results:

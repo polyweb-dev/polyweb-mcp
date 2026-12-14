@@ -1489,7 +1489,7 @@ async def _prepare_fanout_fast(
         raise
     if not all_legs:
         raise ExecutionBindingMissing(_FANOUT_NO_PROVIDER_DETAIL)
-    if not any(isinstance(entry, _Leg) for entry in fanout_items):
+    if all(isinstance(entry, _FanoutLegOutcome) for entry in fanout_items):
         _release_legs(all_legs)
         raise _no_live_fanout_error(
             fanout_request, first_denial=first_denial, non_402_blocked=non_402_blocked

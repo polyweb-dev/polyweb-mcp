@@ -461,7 +461,12 @@ def test_is_hard_quota_exhausted_recognizes_observed_exhaustion_without_limit() 
         display_unit="USD",
         metadata={"exhaustion": True, "exhaustion_status": 402, "soft_zero": True},
     )
-    assert is_hard_quota_exhausted("parallel", parallel_no_card) is True
+    assert (
+        is_hard_quota_exhausted(
+            "parallel", parallel_no_card, now=datetime(2026, 4, 30, 23, 59, tzinfo=UTC)
+        )
+        is True
+    )
 
     exa_unbudgeted_402 = QuotaSnapshot(
         provider="exa",
@@ -626,3 +631,32 @@ def test_is_observed_402_exhaustion_distinguishes_vendor_402_from_quota_only_zer
         metadata={"exhaustion": True, "exhaustion_status": 429},
     )
     assert is_observed_402_exhaustion("tinyfish", tinyfish_429, now=before_reset) is False
+
+
+def test_parallel_observed_402_expires_at_reset_instant() -> None:
+    """Parallel observed-402 snapshots block before reset_at and clear at/after reset_at."""
+
+    before = datetime(2026, 4, 30, 23, 59, tzinfo=UTC)
+    at_reset = datetime(2026, 5, 1, 0, 0, tzinfo=UTC)
+    after = datetime(2026, 5, 1, 0, 0, 1, tzinfo=UTC)
+    snap = QuotaSnapshot(
+        provider="parallel",
+        source=QuotaSource.OBSERVED,
+        remaining=Decimal("0"),
+        limit=None,
+        observed_at=datetime(2026, 4, 10, 12, 0, tzinfo=UTC),
+        reset_at=at_reset,
+        unit_kind=UnitKind.USD,
+        display_unit="USD",
+        metadata={
+            "soft_zero": True,
+            "window": "monthly",
+            "exhaustion": True,
+            "exhaustion_status": 402,
+        },
+    )
+    assert is_hard_quota_exhausted("parallel", snap, now=before) is True
+    assert is_observed_402_exhaustion("parallel", snap, now=before) is True
+    for ts in (at_reset, after):
+        assert is_hard_quota_exhausted("parallel", snap, now=ts) is False
+        assert is_observed_402_exhaustion("parallel", snap, now=ts) is False
