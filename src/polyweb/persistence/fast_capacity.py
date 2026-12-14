@@ -851,61 +851,80 @@ def _collect_window_used_sync(
     return dict(zip(rate_keys, _rate_used_batch_sync(conn, rate_queries), strict=True))
 
 
+def _resolve_scoped_native_pool_sync(
+    conn: sqlite3.Connection, spec: NativeCapacitySpec
+) -> NativePool | None:
+    if spec.scoped_pool_id is None:
+        return None
+    scoped_pool = _get_native_pool_sync(conn, spec.scoped_pool_id)
+    if scoped_pool is not None or spec.scoped_pool_id == spec.base_pool_id:
+        return scoped_pool
+    return _ensure_native_pool_sync(
+        conn,
+        NativePool(
+            pool_id=spec.scoped_pool_id,
+            provider=spec.provider,
+            auth_mode=spec.auth_mode,
+            native_unit=spec.default_native_unit,
+            source="credential_scope",
+            confidence=Confidence.UNKNOWN,
+        ),
+    )
+
+
+def _scoped_daily_seed(
+    pool_id: str, spec: NativeCapacitySpec, base_daily: NativePool | None
+) -> NativePool:
+    if base_daily is None:
+        return NativePool(
+            pool_id=pool_id,
+            provider=spec.provider,
+            auth_mode=spec.auth_mode,
+            native_unit=spec.default_native_unit,
+            source="credential_scope",
+            confidence=Confidence.UNKNOWN,
+        )
+    return NativePool(
+        pool_id=pool_id,
+        provider=spec.provider,
+        auth_mode=spec.auth_mode,
+        native_unit=base_daily.native_unit,
+        remaining=base_daily.remaining,
+        allowance=base_daily.allowance,
+        source=base_daily.source,
+        confidence=base_daily.confidence,
+        reset_at=base_daily.reset_at,
+    )
+
+
+def _resolve_daily_pools_sync(
+    conn: sqlite3.Connection, spec: NativeCapacitySpec
+) -> tuple[NativePool | None, NativePool | None]:
+    if spec.base_daily_pool_id is None:
+        return None, None
+    base_daily = _get_native_pool_sync(conn, spec.base_daily_pool_id)
+    if spec.scoped_daily_pool_id == spec.base_daily_pool_id:
+        return base_daily, base_daily
+    if spec.scoped_daily_pool_id is None:
+        return base_daily, None
+    daily_pool = _get_native_pool_sync(conn, spec.scoped_daily_pool_id)
+    if daily_pool is None:
+        daily_pool = _ensure_native_pool_sync(
+            conn, _scoped_daily_seed(spec.scoped_daily_pool_id, spec, base_daily)
+        )
+    return base_daily, daily_pool
+
+
 def _collect_native_inputs_sync(
     conn: sqlite3.Connection,
     spec: NativeCapacitySpec,
     *,
     now: datetime,
 ) -> tuple[NativePrecheckInputs, list[sqlite3.Row]]:
-    scoped_pool: NativePool | None = None
-    if spec.scoped_pool_id is not None:
-        scoped_pool = _get_native_pool_sync(conn, spec.scoped_pool_id)
-        if scoped_pool is None and spec.scoped_pool_id != spec.base_pool_id:
-            scoped_pool = _ensure_native_pool_sync(
-                conn,
-                NativePool(
-                    pool_id=spec.scoped_pool_id,
-                    provider=spec.provider,
-                    auth_mode=spec.auth_mode,
-                    native_unit=spec.default_native_unit,
-                    source="credential_scope",
-                    confidence=Confidence.UNKNOWN,
-                ),
-            )
-
-    base_daily: NativePool | None = None
-    daily_pool: NativePool | None = None
-    if spec.base_daily_pool_id is not None:
-        base_daily = _get_native_pool_sync(conn, spec.base_daily_pool_id)
-        if spec.scoped_daily_pool_id == spec.base_daily_pool_id:
-            daily_pool = base_daily
-        elif spec.scoped_daily_pool_id is not None:
-            daily_pool = _get_native_pool_sync(conn, spec.scoped_daily_pool_id)
-            if daily_pool is None:
-                daily_pool = _ensure_native_pool_sync(
-                    conn,
-                    NativePool(
-                        pool_id=spec.scoped_daily_pool_id,
-                        provider=spec.provider,
-                        auth_mode=spec.auth_mode,
-                        native_unit=(
-                            base_daily.native_unit
-                            if base_daily is not None
-                            else spec.default_native_unit
-                        ),
-                        remaining=base_daily.remaining if base_daily is not None else None,
-                        allowance=base_daily.allowance if base_daily is not None else None,
-                        source=base_daily.source if base_daily is not None else "credential_scope",
-                        confidence=(
-                            base_daily.confidence if base_daily is not None else Confidence.UNKNOWN
-                        ),
-                        reset_at=base_daily.reset_at if base_daily is not None else None,
-                    ),
-                )
-
+    scoped_pool = _resolve_scoped_native_pool_sync(conn, spec)
+    base_daily, daily_pool = _resolve_daily_pools_sync(conn, spec)
     observations = _read_observations_sync(conn, spec.provider)
     window_used = _collect_window_used_sync(conn, spec, observations, now=now)
-
     grant_rows, grants = _budget_grants_sync(conn, spec.provider, spec.auth_mode, now=now)
     return (
         NativePrecheckInputs(
