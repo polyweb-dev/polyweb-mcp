@@ -365,12 +365,18 @@ VendorSuccess(r) ==
 
 \* Step 5b: Vendor call FAILS (ProviderOperationError) -> finalize failure + failover if leg 1
 \* (execution.py:1577-1591, execution_capacity.py:249-264; monitoring.py:696-707; limit_repository.py:746-794)
-\* Definite vendor failure with no charge releases native funds reservation, retains pool budget
-\* estimate (execution_capacity.py:257 returns early when failure_price is None), frees DispatchGrant slot,
-\* and _single advances to leg 2 if available.
+\* Definite vendor failure with no charge releases native funds reservation and frees the
+\* DispatchGrant slot; _single advances to leg 2 if available. The pool budget estimate is
+\* retained for a failure whose cost is unknown (5xx, 408, transport), but refunded when the
+\* vendor's own answer was a 4xx refusal it does not bill (monitoring._status_refused ->
+\* execution_capacity.settle_pool_failure(refused=True) settles at 0).
 VendorFailAndFailover(r) ==
     /\ reqPhase[r] = "dispatched"
     /\ admState[r] = "reserved"
+    /\ \E refused \in BOOLEAN :
+          poolSpent' = IF refused /\ reqBudgetHeld[r] /\ poolSpent >= REQ_COST
+                       THEN poolSpent - REQ_COST
+                       ELSE poolSpent
     /\ admState' = [admState EXCEPT ![r] = "released"]
     /\ reqBudgetHeld' = [reqBudgetHeld EXCEPT ![r] = FALSE]
     /\ dispatchOpen' = [dispatchOpen EXCEPT ![r] = FALSE]
@@ -381,7 +387,7 @@ VendorFailAndFailover(r) ==
             /\ reqPhase' = [reqPhase EXCEPT ![r] = "idle"]
        ELSE /\ reqLeg' = reqLeg
             /\ reqPhase' = [reqPhase EXCEPT ![r] = "failed"]
-    /\ UNCHANGED <<now, fenceToken, poolSpent, nativeRemaining, nativeOverspend,
+    /\ UNCHANGED <<now, fenceToken, nativeRemaining, nativeOverspend,
                    admExpiresAt, reqToken, staleDispatchOk, cacheVars>>
 
 \* Environment Step: Authority takeover increments fencing_token

@@ -770,12 +770,12 @@ class _CapacityCharger:
                     # release the fair-queue slot it was holding.
                     settle_pool = getattr(token.reservation, "settle_pool_failure", None)
                     if callable(settle_pool):
-                        await settle_pool(token.error)
+                        await settle_pool(token.error, refused=_error_refused(token.error))
                     await complete()
                     token.dispatch_completed = True
                     await self._resolve(token, "failed")
                 else:
-                    await self._failure(token, token.error)
+                    await self._failure(token, token.error, refused=_error_refused(token.error))
                     token.finalized = True
                     await self._resolve(token, "failed")
             elif (
@@ -832,6 +832,16 @@ class _CapacityCharger:
             self._timing.end_send()
             await self._uncertain(winner, error=error)
             await self._resolve(winner, "uncertain")
+        elif (
+            winner.outcome == "success"
+            and response is None
+            and _status_refused(getattr(winner.response, "status_code", None))
+        ):
+            # The vendor's own HTTP answer was a 4xx (e.g. Parallel's 402 insufficient
+            # balance): a refused call is not billed. A target-site 403/404 inside an
+            # HTTP 200 (a billed Firecrawl document) is not a refusal and stays charged.
+            await self._failure(winner, error, refused=True)
+            await self._resolve(winner, "failed")
         elif winner.outcome == "success":
             if (
                 response is None
@@ -847,7 +857,8 @@ class _CapacityCharger:
             await _settle_reservation(winner.reservation, "failed", self._settle)
             await self._resolve(winner, "failed")
         else:
-            await self._failure(winner, winner.error or error)
+            failure = winner.error or error
+            await self._failure(winner, failure, refused=_error_refused(failure))
             await self._resolve(winner, "failed")
 
     async def _release_unsent(self, send: _DispatchSend, *, resolve: bool | None = None) -> None:
@@ -915,17 +926,20 @@ class _CapacityCharger:
                 await settle_pool(response)
         await _settle_reservation(send.reservation, "completed", self._settle)
 
-    async def _failure(self, send: _DispatchSend, error: BaseException | None) -> None:
+    async def _failure(
+        self, send: _DispatchSend, error: BaseException | None, *, refused: bool = False
+    ) -> None:
+        """Settle a failed send; ``refused`` means the vendor refused it with a 4xx."""
         admission = getattr(send.reservation, "admission", None)
         if admission is not None and self._limits is not None:
             await _finalize_native_failure(self._limits, admission, error, request=self._request)
             settle_pool = getattr(send.reservation, "settle_pool_failure", None)
             if callable(settle_pool):
-                await settle_pool(error)
+                await settle_pool(error, refused=refused)
             return
         settle_pool = getattr(send.reservation, "settle_pool_failure", None)
         if callable(settle_pool):
-            await settle_pool(error)
+            await settle_pool(error, refused=refused)
         await _settle_reservation(send.reservation, "failed", self._settle)
 
     async def _uncertain(self, send: _DispatchSend, *, error: BaseException | None) -> None:
@@ -950,6 +964,24 @@ async def _settle_reservation(
         return
     if settle is not None:
         await settle(outcome)
+
+
+def _status_refused(status: object) -> bool:
+    """Return whether a vendor HTTP status is a refusal it does not bill (4xx except 408)."""
+
+    return isinstance(status, int) and 400 <= status < 500 and status != 408
+
+
+def _error_refused(error: BaseException | None) -> bool:
+    """Return whether a send's own failure carries the vendor's 4xx refusal.
+
+    Only errors raised inside the HTTP exchange reach here; a target-site status
+    read from a returned document (a billed Firecrawl page that answered 404) is
+    raised after a successful exchange and is settled as a possible charge.
+    """
+
+    provider_error = getattr(error, "error", None)
+    return isinstance(provider_error, ProviderError) and _status_refused(provider_error.status_code)
 
 
 async def _finalize_native_failure(
