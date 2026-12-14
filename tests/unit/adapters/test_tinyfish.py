@@ -1295,16 +1295,7 @@ async def test_429_free_allowance_exhausted_is_terminal_and_resets_at_utc_midnig
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "body",
-    [
-        {"error": {"code": "RATE_LIMIT_EXCEEDED", "details": {"limit": 30, "window_seconds": 60}}},
-        {"error": {"code": "RATE_LIMIT_EXCEEDED", "details": {"reason": "invalid_or_usage_limit"}}},
-    ],
-)
-async def test_ordinary_429_stays_retryable_and_records_no_quota_exhaustion(
-    body: dict[str, object],
-) -> None:
+async def test_ordinary_429_stays_retryable_and_records_no_quota_exhaustion() -> None:
     from polyweb.infrastructure.resilience import ResilientRunner
 
     sleeps: list[float] = []
@@ -1312,6 +1303,9 @@ async def test_ordinary_429_stays_retryable_and_records_no_quota_exhaustion(
     async def sleeper(delay: float) -> None:
         sleeps.append(delay)
 
+    body = {
+        "error": {"code": "RATE_LIMIT_EXCEEDED", "details": {"limit": 30, "window_seconds": 60}}
+    }
     transport = _Transport(
         handler=lambda _: httpx.Response(429, headers={"Retry-After": "2"}, json=body)
     )
@@ -1325,16 +1319,65 @@ async def test_ordinary_429_stays_retryable_and_records_no_quota_exhaustion(
 
     error = raised.value.error
     assert (error.code, error.status_code, error.retryable) == ("rate_limited", 429, True)
-    assert error.details.get("retry_after_seconds") == 2
-    raw_error = body["error"]
-    assert isinstance(raw_error, dict)
-    raw_details = raw_error["details"]
-    assert isinstance(raw_details, dict)
-    assert error.details.get("reason") == raw_details.get("reason")
+    assert error.details == {"retry_after_seconds": 2}
     assert len(transport.requests) == 3
     assert sleeps == [2.0, 2.0]
     assert adapter.quota_after_error(429, operation=UsageOperation.SEARCH, error=error) is None
     assert adapter.quota_after_error(429, operation=UsageOperation.SEARCH) is None
+
+
+@pytest.mark.asyncio
+async def test_invalid_or_usage_429_is_non_retryable_and_does_not_poison_runner() -> None:
+    from polyweb.infrastructure.resilience import ResilientRunner
+
+    sleeps: list[float] = []
+
+    async def sleeper(delay: float) -> None:
+        sleeps.append(delay)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("query") == "valid":
+            return httpx.Response(200, json={"results": [], "total_results": 0})
+        return httpx.Response(
+            429,
+            headers={"Retry-After": "60"},
+            json={
+                "error": {
+                    "code": "RATE_LIMIT_EXCEEDED",
+                    "details": {"reason": "invalid_or_usage_limit"},
+                }
+            },
+        )
+
+    transport = _Transport(handler=handle)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+        runner = ResilientRunner(
+            client, max_attempts=3, circuit_failure_threshold=2, sleeper=sleeper
+        )
+        adapter = TinyfishAdapter(client, runner=runner, api_key=_VALID_KEY)
+        for _ in range(2):
+            with pytest.raises(ProviderOperationError) as raised:
+                await adapter.search(
+                    SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="bad")
+                )
+            error = raised.value.error
+            assert (error.code, error.status_code, error.retryable) == ("rate_limited", 429, False)
+            assert error.details == {
+                "retry_after_seconds": 60,
+                "reason": "invalid_or_usage_limit",
+            }
+            assert (
+                adapter.quota_after_error(429, operation=UsageOperation.SEARCH, error=error) is None
+            )
+
+        # A valid search right after repeated invalid_or_usage 429s must not sleep or trip breaker.
+        ok = await adapter.search(
+            SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="valid")
+        )
+        assert ok.provider == "tinyfish"
+
+    assert len(transport.requests) == 3
+    assert sleeps == []
 
 
 def test_next_utc_midnight_at_exact_midnight_returns_following_day() -> None:

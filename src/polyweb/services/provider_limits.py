@@ -851,7 +851,11 @@ class ProviderLimitsService:
                 upstream_pool_id=admission.upstream_pool_id,
             )
         if not charged_document or charged_native is None:
-            refund_buckets = _successful_only_buckets(record, admission)
+            refund_buckets = (
+                _successful_only_buckets(record, admission)
+                if error is not None and error.status_code is not None
+                else ()
+            )
             if refund_buckets:
                 await self._repository.release(
                     admission.attempt_id, error.code, refund_rate_buckets=refund_buckets
@@ -2277,7 +2281,9 @@ def _cooldown_seconds(windows: Sequence[RateWindow], now: datetime) -> int | Non
     resets = [
         window.reset_at
         for window in windows
-        if window.source == "vendor_retry_after" and window.reset_at is not None
+        if window.kind == "rate"
+        and window.source == "vendor_retry_after"
+        and window.reset_at is not None
     ]
     if not resets:
         return None

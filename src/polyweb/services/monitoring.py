@@ -794,8 +794,16 @@ class _CapacityCharger:
             await self._uncertain(winner, error=error)
             await self._resolve(winner, "uncertain")
         elif winner.outcome == "success":
-            await self._success(winner, response)
-            await self._resolve(winner, "completed")
+            if (
+                response is None
+                and isinstance(error, ProviderOperationError)
+                and error.error.status_code is not None
+            ):
+                await self._failure(winner, error)
+                await self._resolve(winner, "failed")
+            else:
+                await self._success(winner, response)
+                await self._resolve(winner, "completed")
         elif winner.dispatch_completed:
             await _settle_reservation(winner.reservation, "failed", self._settle)
             await self._resolve(winner, "failed")

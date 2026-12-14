@@ -519,7 +519,7 @@ async def test_fetch_daily_counts_successful_urls_only_and_invalid_limit_is_isol
     try:
         # Mock allows 1 successful fetch URL/day and 1 invalid request/minute.
         store.set_account_attributes("tinyfish", {"fetch_daily_free": 1, "invalid_per_minute": 1})
-        adapter = adapters(key)
+        adapter = adapters(key, attempts=3)
 
         async def _call_fetch(
             attempt_id: str, url: str = _URL, opts: dict[str, object] | None = None
@@ -556,13 +556,18 @@ async def test_fetch_daily_counts_successful_urls_only_and_invalid_limit_is_isol
         assert (css_422.code, css_422.status_code) == ("bad_request", 422)
         assert css_422.details.get("invalid_request") is True
 
-        # 2nd bad CSS selector -> HTTP 429 invalid_or_usage_limit (isolates invalid bucket only).
+        # 2nd bad CSS selector -> HTTP 429 invalid_or_usage_limit (non-retryable, isolated).
         css_429 = (
             await _error(_call_fetch("e2e-css-2", opts={"include_selectors": ["{bad"]}))
         ).error
-        assert (css_429.code, css_429.status_code, css_429.retryable) == ("rate_limited", 429, True)
+        assert (css_429.code, css_429.status_code, css_429.retryable) == (
+            "rate_limited",
+            429,
+            False,
+        )
         assert css_429.details.get("reason") == "invalid_or_usage_limit"
         assert isinstance(css_429.details.get("retry_after_seconds"), int)
+        assert adapters.delays == []
 
         # Before any successful fetch, Polyweb's fetch 1d bucket is still untouched (1000/1000),
         # while invalid_or_usage holds the 429 cooldown (remaining=0) and valid calls stay admitted.
@@ -579,7 +584,7 @@ async def test_fetch_daily_counts_successful_urls_only_and_invalid_limit_is_isol
             (TINYFISH_INVALID_OR_USAGE_BUCKET_ID, RateWindowName.MINUTE)
         ].remaining == Decimal("0")
 
-        # Valid search and valid fetch both still succeed despite the invalid_or_usage 429!
+        # Valid search and valid fetch both still succeed immediately with zero backoff sleep!
         ok_search = await tracked_call(
             None,
             adapter,
@@ -590,9 +595,11 @@ async def test_fetch_daily_counts_successful_urls_only_and_invalid_limit_is_isol
             context=_limit_context("search", pool_id, "e2e-search-ok"),
         )
         assert len(ok_search.results) == 3
+        assert adapters.delays == []
 
         ok_fetch = await _call_fetch("e2e-fetch-ok")
         assert ok_fetch.document.content.startswith("# ")
+        assert adapters.delays == []
 
         # Now 1 successful URL consumed both the mock's fetch_daily_free=1 and Polyweb's 1d bucket.
         after_ok = {

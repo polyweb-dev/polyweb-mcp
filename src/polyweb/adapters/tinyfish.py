@@ -114,10 +114,14 @@ class TinyfishAdapter(ProviderAdapter):
             headers["User-Agent"] = user_agent
         request = httpx.Request(method, url, json=json, params=params, headers=headers)
         response = await self._client.send(request, auth=None, follow_redirects=False)
-        # Surface all 429s before ResilientRunner consumes the response so
-        # free_allowance_exhausted stays terminal (non-retryable) and ordinary
-        # or invalid_or_usage_limit 429s preserve Retry-After and details.reason.
-        if response.status_code == 429:
+        # Surface 429s and non-retryable HTTP errors before ResilientRunner
+        # consumes the response: 429s preserve Retry-After and details.reason
+        # (keeping free_allowance_exhausted and invalid_or_usage_limit
+        # non-retryable), while non-retryable 4xx/5xx report error=exc cleanly
+        # to _CapacityCharger without losing failure accounting.
+        if response.status_code == 429 or (
+            response.is_error and response.status_code not in RETRYABLE_STATUS_CODES
+        ):
             raise self._http_error(response)
         return response
 
@@ -558,7 +562,7 @@ class TinyfishAdapter(ProviderAdapter):
             return self._error(
                 "rate_limited",
                 "rate limit exceeded",
-                retryable=True,
+                retryable=reason != "invalid_or_usage_limit",
                 status=429,
                 details=details,
             )

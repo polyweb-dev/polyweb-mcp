@@ -4,6 +4,7 @@ Tinyfish slice only. Real adapter with real catalog records and mock-transport
 HTTP. No vendor I/O, no live keys, no wallet calls.
 """
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -450,3 +451,174 @@ async def test_tinyfish_fetch_daily_counts_successful_urls_only_and_tracks_inval
     }
     assert bars[(LimitOperation.FETCH, "1d")].bucket_id == TINYFISH_FETCH_DAILY_BUCKET_ID
     assert bars[(LimitOperation.FETCH, "1d")].remaining == Decimal("999")
+
+
+async def test_tinyfish_capacity_charger_and_uncertain_failure_accounting(
+    repository: SQLiteRepository,
+) -> None:
+    """Exercise real _CapacityCharger + ResilientRunner and uncertain failure retention."""
+    from polyweb.infrastructure.resilience import ProviderOperationError, ResilientRunner
+    from polyweb.models.observability import ActorType, ExecutionAttribution
+    from polyweb.services.monitoring import tracked_call
+
+    svc = ProviderLimitsService(
+        repository.limits, records=_tinyfish_records(), clock=lambda: FIXED_AT
+    )
+    await svc.initialize()
+    pool_id = await _create_org_pool(repository, "tinyfish-org-charger")
+    attribution = ExecutionAttribution(
+        project_id=UUID("00000000-0000-4000-8000-0000000000aa"),
+        actor_type=ActorType.HUMAN,
+        actor_id=UUID("00000000-0000-4000-8000-000000000001"),
+    )
+
+    def _ctx(attempt_id: str) -> LimitCallContext:
+        return LimitCallContext(
+            **FIXTURE_ACTOR,
+            provider="tinyfish",
+            operation=LimitOperation.FETCH,
+            auth_mode=AuthMode.KEYED,
+            attempt_id=attempt_id,
+            requested_at=FIXED_AT,
+            upstream_pool_id=pool_id,
+        )
+
+    async def _remaining() -> dict[tuple[str, RateWindowName], Decimal | None]:
+        return {
+            (w.bucket_id.split("#", 1)[0], w.window): w.remaining
+            for w in await svc.rate_limits.window_details(
+                "tinyfish", AuthMode.KEYED, FIXED_AT, upstream_pool_id=pool_id
+            )
+        }
+
+    mode = "selector"
+    calls = 0
+    in_flight = asyncio.Event()
+    never = asyncio.Event()
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if mode == "selector":
+            return httpx.Response(
+                200,
+                json={"results": [], "errors": [{"error": "selector_not_matched"}]},
+            )
+        if mode == "422":
+            return httpx.Response(422, json={"error": {"message": "unsupported CSS selector"}})
+        if mode == "invalid_response":
+            return httpx.Response(200, json={"results": [], "errors": []})
+        if mode == "timeout":
+            raise httpx.ReadTimeout("timed out", request=request)
+        if mode == "cancel":
+            in_flight.set()
+            await never.wait()
+        return httpx.Response(500)
+
+    sleeps: list[float] = []
+    resolved: list[tuple[str, str]] = []
+
+    async def _sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    async def _resolve(attempt_id: str, outcome: str) -> None:
+        resolved.append((attempt_id, outcome))
+
+    req = FetchRequest(
+        project_id=UUID("00000000-0000-4000-8000-0000000000aa"),
+        url=cast(Any, "https://example.com/page"),
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        adapter = TinyfishAdapter(
+            client,
+            runner=ResilientRunner(client, max_attempts=2, sleeper=_sleep),
+            api_key=SecretStr("tinyfish-test-secret"),
+        )
+        # 1. _CapacityCharger + ResilientRunner: HTTP 200 per-URL selector_not_matched refunds
+        #    1,000/day; HTTP 422 refunds 1,000/day & debits 60/min invalid_or_usage; HTTP 200
+        #    invalid_response (status_code=None) keeps record_uncertain("missing_response").
+        for attempt_id, fail_mode, exp_code, exp_status, exp_min, exp_day, exp_inv in (
+            ("cap-selector", "selector", "selector_not_matched", 422, "149", "1000", "60"),
+            ("cap-422", "422", "bad_request", 422, "148", "1000", "59"),
+            ("cap-invalid-body", "invalid_response", "invalid_response", None, "147", "999", "59"),
+        ):
+            mode = fail_mode
+            with pytest.raises(ProviderOperationError) as raised:
+                await tracked_call(
+                    None,
+                    adapter,
+                    lambda a: a.fetch(req),
+                    operation=UsageOperation.FETCH,
+                    attribution=attribution,
+                    limits=svc,
+                    reserve=lambda aid=attempt_id: svc.admit_attempt(_ctx(aid), None),
+                    resolve_dispatch=_resolve,
+                )
+            assert (raised.value.error.code, raised.value.error.status_code) == (
+                exp_code,
+                exp_status,
+            )
+            rem = await _remaining()
+            assert rem[("tinyfish:keyed:fetch:urls", RateWindowName.MINUTE)] == Decimal(exp_min)
+            assert rem[(TINYFISH_FETCH_DAILY_BUCKET_ID, RateWindowName.DAY)] == Decimal(exp_day)
+            assert rem[(TINYFISH_INVALID_OR_USAGE_BUCKET_ID, RateWindowName.MINUTE)] == Decimal(
+                exp_inv
+            )
+        assert calls == 3
+        assert sleeps == []
+        assert resolved == [
+            ("cap-selector", "failed"),
+            ("cap-422", "failed"),
+            ("cap-invalid-body", "completed"),
+        ]
+
+        # 2. Legacy reserve=None tracked_call: transport_error, invalid_response, and CancelledError
+        #    all have uncertain receipt (status_code=None) and MUST keep successful_urls debited.
+        single_attempt = TinyfishAdapter(
+            client,
+            runner=ResilientRunner(client, max_attempts=1, sleeper=_sleep),
+            api_key=SecretStr("tinyfish-test-secret"),
+        )
+        for attempt_id, fail_mode, expected_code, expected_daily in (
+            ("uncertain-timeout", "timeout", "transport_error", Decimal("998")),
+            ("uncertain-invalid", "invalid_response", "invalid_response", Decimal("997")),
+        ):
+            mode = fail_mode
+            with pytest.raises(ProviderOperationError) as raised:
+                await tracked_call(
+                    None,
+                    single_attempt,
+                    lambda a: a.fetch(req),
+                    operation=UsageOperation.FETCH,
+                    attribution=attribution,
+                    limits=svc,
+                    context=_ctx(attempt_id),
+                )
+            assert (raised.value.error.code, raised.value.error.status_code) == (
+                expected_code,
+                None,
+            )
+            assert (await _remaining())[
+                (TINYFISH_FETCH_DAILY_BUCKET_ID, RateWindowName.DAY)
+            ] == expected_daily
+
+        mode = "cancel"
+        in_flight.clear()
+        task = asyncio.create_task(
+            tracked_call(
+                None,
+                single_attempt,
+                lambda a: a.fetch(req),
+                operation=UsageOperation.FETCH,
+                attribution=attribution,
+                limits=svc,
+                context=_ctx("uncertain-cancel"),
+            )
+        )
+        await in_flight.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert (await _remaining())[
+            (TINYFISH_FETCH_DAILY_BUCKET_ID, RateWindowName.DAY)
+        ] == Decimal("996")
