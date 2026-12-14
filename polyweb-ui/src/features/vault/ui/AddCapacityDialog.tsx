@@ -22,7 +22,7 @@ export function AddCapacityDialog({ item, provider, pool, projects, project, onC
   if (item && !pool && supportsOAuth(item.provider_type) && keyServesCalls(item)) {
     return <ExistingKeyCapacityDialog item={item} projects={projects} project={project} onClose={onClose} onSaved={onSaved} />
   }
-  if (item) return <PoolCapacityDialog item={item} pool={pool} projects={projects} project={project} onClose={onClose} onSaved={onSaved} />
+  if (item) return <PoolCapacityDialog item={item} pool={pool} projects={projects} project={project} onClose={onClose} onSaved={() => onSaved()} />
   if (!provider) return null
   return <NewKeyCapacityDialog provider={provider} projects={projects} project={project} onClose={onClose} onSaved={onSaved} />
 }

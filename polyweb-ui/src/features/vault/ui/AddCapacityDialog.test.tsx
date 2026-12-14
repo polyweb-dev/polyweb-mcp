@@ -57,7 +57,8 @@ describe("AddCapacityDialog", () => {
   })
 
   it("shows the budget usage below the paired amount and period and saves the pool", async () => {
-    render(<AddCapacityDialog item={item} pool={{ ...pool, project_id: "p1" }} projects={[{ id: "p1", name: "Alpha", available_providers: [] }]} onClose={vi.fn()} onSaved={vi.fn()} />)
+    const saved = vi.fn()
+    render(<AddCapacityDialog item={item} pool={{ ...pool, project_id: "p1" }} projects={[{ id: "p1", name: "Alpha", available_providers: [] }]} onClose={vi.fn()} onSaved={saved} />)
     const dialog = screen.getByRole("dialog", { name: "Edit pool" })
     expect(within(dialog).getByText("Alpha")).toBeInTheDocument()
     expect(within(dialog).getByText("Main")).toBeInTheDocument()
@@ -70,6 +71,8 @@ describe("AddCapacityDialog", () => {
     expect(screen.getByText("Brave Search has no Fetch")).toBeInTheDocument()
     await userEvent.click(screen.getByRole("button", { name: "Save pool" }))
     await waitFor(() => expect(api.updateKeyPool).toHaveBeenCalledWith("pool", expect.objectContaining({ budget: { limit: 20, period: "month" } })))
+    // The page shows the callback's argument as a toast notice, so the saved key must not leak into it.
+    await waitFor(() => expect(saved).toHaveBeenCalledWith())
   })
 
   it.each([null, { limit: 100, window_seconds: 60 }])("preserves an unlimited pool when the key capacity is %s", async (capacity) => {
