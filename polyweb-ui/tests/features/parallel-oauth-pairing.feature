@@ -6,4 +6,4 @@ Feature: Parallel OAuth connects a vault key's balance
     And I add a Parallel API key labelled "Alpha Parallel" with its balance connection
     Then the vault OAuth dialog shows the verification code and link
     When Parallel approves vault key "Alpha Parallel balance"
-    Then the vault key "Alpha Parallel balance" shows its balance connected
+    Then the vault key "Alpha Parallel" shows its balance connected

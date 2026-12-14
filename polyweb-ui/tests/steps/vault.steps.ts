@@ -167,7 +167,9 @@ When("Parallel approves vault key {string}", async ({}, label: string) => {
 
 Then("the vault key {string} shows its balance connected", async ({ page }, label: string) => {
   await expect(page.getByRole("dialog", { name: "Connect Parallel" })).toBeHidden()
-  await expect(page.getByRole("cell", { name: `${label} OAuth Connected` })).toBeVisible()
+  const row = page.getByRole("row").filter({ has: page.getByRole("button", { name: `Actions for ${label}`, exact: true }) })
+  await expect(row.getByText("Balance connected")).toBeVisible()
+  await expect(page.getByRole("button", { name: `Actions for ${label} balance` })).toHaveCount(0)
 })
 
 Given("the Brave key {string} reports {string} USD remaining", async ({}, label: string, remaining: string) => {

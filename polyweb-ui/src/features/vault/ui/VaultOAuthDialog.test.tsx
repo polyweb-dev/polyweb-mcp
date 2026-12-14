@@ -56,6 +56,17 @@ describe("VaultOAuthDialog", () => {
     expect(api.pollVaultOAuth).not.toHaveBeenCalled()
   })
 
+  it("aborts an in-flight status check when it closes", async () => {
+    vi.useFakeTimers()
+    api.pollVaultOAuth.mockReturnValue(new Promise(() => undefined))
+    const view = render(<VaultOAuthDialog keyId="k1" onClose={vi.fn()} onConnected={vi.fn()} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    const signal = api.pollVaultOAuth.mock.calls[0]?.[1] as AbortSignal
+    expect(signal.aborted).toBe(false)
+    view.unmount()
+    expect(signal.aborted).toBe(true)
+  })
+
   it("starts one device flow under StrictMode and when the callbacks change", async () => {
     const view = render(<StrictMode><VaultOAuthDialog keyId="k1" onClose={vi.fn()} onConnected={vi.fn()} /></StrictMode>)
     await screen.findByText(device.user_code)

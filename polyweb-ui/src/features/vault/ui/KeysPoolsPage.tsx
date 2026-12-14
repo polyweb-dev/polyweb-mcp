@@ -1,6 +1,7 @@
 import { useCallback, useContext, useState } from "react"
 import { useAuth } from "@/domains/auth"
 import { providerTypeName } from "@/domains/providers"
+import { createBalanceKeyFor } from "../model/capacityKeys"
 import { deleteKeyPool, deleteVaultKey, disconnectVaultOAuth, getVaultOAuth, keyServesCalls, listKeyPools, listVaultKeys, listVaultProjects, unassignKeyPool } from "@/domains/vault"
 import type { KeyPool, VaultKeyDeleteResult, VaultProject } from "@/domains/vault"
 import { ApiError } from "@/shared/api/http"
@@ -12,6 +13,7 @@ import { EmptyState } from "@/shared/ui/EmptyState"
 import { PageHeader } from "@/shared/ui/PageHeader"
 import { AddCapacityDialog } from "./AddCapacityDialog"
 import { BulkPoolsDialog } from "./BulkPoolsDialog"
+import { foldBalanceRows } from "../model/balanceRows"
 import { KeyDialog } from "./KeyDialog"
 import { KeylessDefaultsDialog } from "./KeylessDefaultsDialog"
 import { KeysTable } from "./KeysTable"
@@ -24,7 +26,7 @@ type Dialog =
   | { type: "add" }
   | { type: "bulk" }
   | { type: "keyless-defaults" }
-  | { type: KeyAction; row: VaultRow }
+  | { type: Exclude<KeyAction, "balance">; row: VaultRow }
   | { type: PoolAction; row: VaultRow; pool: KeyPool }
 
 async function loadVault(signal: AbortSignal): Promise<{ rows: VaultRow[]; projects: VaultProject[] }> {
@@ -36,7 +38,7 @@ async function loadVault(signal: AbortSignal): Promise<{ rows: VaultRow[]; proje
     ])
     return { key, pools, oauth }
   }))
-  return { rows, projects }
+  return { rows: foldBalanceRows(rows), projects }
 }
 
 /** The failed-load view: not deployed yet (404), or a retryable failure. */
@@ -62,9 +64,15 @@ function resolveToastMessage(dialog: Dialog | null, notice?: unknown): string | 
   return dialog ? successMessage(dialog) : null
 }
 
+/** Whether a row is a Parallel balance connection rather than a key that serves calls. */
+function isBalanceKey(row: VaultRow): boolean {
+  return !keyServesCalls(row.key)
+}
+
 async function runConfirmAction(
   dialog: Extract<Dialog, { row: VaultRow }>,
   projects: VaultProject[],
+  onBalanceDeleted: () => void,
 ): Promise<string | undefined> {
   if ("pool" in dialog) {
     if (dialog.type === "delete") await deleteKeyPool(dialog.pool.id)
@@ -72,6 +80,12 @@ async function runConfirmAction(
     return undefined
   }
   if (dialog.type === "delete") {
+    // The balance connection goes first: its revocation at the provider is the step that can
+    // fail, and the API key must still exist for the owner to retry.
+    if (dialog.row.balance) {
+      await deleteVaultKey(dialog.row.balance.key.id)
+      onBalanceDeleted()
+    }
     const result = await deleteVaultKey(dialog.row.key.id)
     return deletedKeyMessage(result, dialog.row.pools, projects)
   }
@@ -103,6 +117,8 @@ export function KeysPoolsPage() {
   const notifications = useContext(NotificationsContext)
   const reload = resource.reload
   const close = () => { setDialog(null); setError(null) }
+  const closeConnect = () => { close(); void reload() }
+  const [creatingBalance, setCreatingBalance] = useState(false)
   const saved = (notice?: unknown) => {
     const message = resolveToastMessage(dialog, notice)
     if (message !== null) notifications?.showToast(message, "success")
@@ -111,14 +127,32 @@ export function KeysPoolsPage() {
   }
   const connected = useCallback(() => { void reload() }, [reload])
   const { rows, projects } = readyVaultData(resource)
+  // A key row without a balance connection gets its balance key first, then the connect flow.
+  async function connectNewBalance(row: VaultRow) {
+    if (creatingBalance) return
+    setCreatingBalance(true)
+    try {
+      const key = await createBalanceKeyFor(row.key)
+      setDialog({ type: "connect", row: { key, pools: [], oauth: null } })
+    } catch {
+      notifications?.showToast("The balance connection did not start. Try again", "error")
+      void reload()
+    } finally {
+      setCreatingBalance(false)
+    }
+  }
   async function confirm() {
     if (!dialog || !hasRow(dialog)) return
     setPending(true)
     setError(null)
     try {
-      saved(await runConfirmAction(dialog, projects))
+      saved(await runConfirmAction(dialog, projects, () => {
+        // A retry after a later failure must not delete the balance key again.
+        setDialog({ ...dialog, row: { key: dialog.row.key, pools: dialog.row.pools, oauth: dialog.row.oauth } })
+      }))
     } catch {
       setError("The change did not save. Try again")
+      void reload()
     } finally {
       setPending(false)
     }
@@ -135,11 +169,14 @@ export function KeysPoolsPage() {
           resource,
           projects,
           onAdd: () => setDialog({ type: "add" }),
-          onKey: (type, row) => setDialog({ type, row }),
+          onKey: (type, row) => {
+            if (type === "balance") void connectNewBalance(row)
+            else setDialog({ type, row })
+          },
           onPool: (type, row, pool) => setDialog({ type, row, pool }),
         })}
       </div>
-      {renderDialogs({ dialog, rows, projects, close, saved, connected, pending, error, confirm })}
+      {renderDialogs({ dialog, rows, projects, close, closeConnect, saved, connected, pending, error, confirm })}
     </section>
   )
 }
@@ -159,6 +196,7 @@ interface DialogProps {
   rows: VaultRow[]
   projects: VaultProject[]
   close: () => void
+  closeConnect: () => void
   saved: (notice?: string) => void
   connected: () => void
   pending: boolean
@@ -197,10 +235,10 @@ function renderEditDialogs({ dialog, rows, projects, close, saved }: DialogProps
   </>
 }
 
-function renderActionDialogs({ dialog, projects, close, saved, connected, pending, error, confirm }: DialogProps) {
+function renderActionDialogs({ dialog, projects, close, closeConnect, saved, connected, pending, error, confirm }: DialogProps) {
   return <>
     {isPoolProjectDialog(dialog) && <PoolProjectDialog mode={dialog.type} item={dialog.row.key} pool={dialog.pool} projects={projects} onClose={close} onSaved={() => saved()} />}
-    {dialog?.type === "connect" && <VaultOAuthDialog keyId={dialog.row.key.id} onClose={close} onConnected={connected} />}
+    {dialog?.type === "connect" && <VaultOAuthDialog keyId={dialog.row.key.id} onClose={closeConnect} onConnected={connected} />}
     {isConfirmDialog(dialog) && <ConfirmDialog
       open title={confirmTitle(dialog, projects)} message={confirmMessage(dialog, projects)} confirmLabel={confirmLabel(dialog)} pending={pending} error={error} onClose={close} onConfirm={() => void confirm()} />}
   </>
@@ -221,7 +259,7 @@ function successMessage(dialog: Dialog): string | null {
   }
   if ("pool" in dialog && dialog.type === "delete") return "Pool deleted"
   if (dialog.type === "delete") return "Key deleted"
-  if (dialog.type === "disconnect") return "Key disconnected"
+  if (dialog.type === "disconnect") return hasRow(dialog) && isBalanceKey(dialog.row) ? "Balance disconnected" : "Key disconnected"
   return messages[dialog.type] ?? null
 }
 
@@ -244,15 +282,25 @@ function confirmTitle(dialog: Exclude<Dialog, { type: "add" }>, projects: VaultP
   return "pool" in dialog ? "Delete pool" : `Delete key ${dialog.row.key.label}`
 }
 
+/** What deleting one key also removes: its balance connection and its pools. */
+function deleteKeyMessage(row: VaultRow, projects: VaultProject[]): string {
+  const count = row.pools.length
+  const ids = [...new Set(row.pools.flatMap((pool) => pool.project_id ? [pool.project_id] : []))]
+  const names = [...new Set(ids.map((id) => resolveVaultProjectName(id, projects)))]
+  const impact = names.length ? ` ${names.join(", ")} ${names.length === 1 ? "loses" : "lose"} access to ${providerTypeName(row.key.provider_type)}` : ""
+  const balance = row.balance ? " and its balance connection" : ""
+  if (count === 0) return `Delete this key${balance}`
+  return `Delete this key${balance} and ${count === 1 ? "its pool" : `its ${count} pools`}${impact ? `.${impact}` : ""}`
+}
+
 function confirmMessage(dialog: Exclude<Dialog, { type: "add" }>, projects: VaultProject[]): string {
   if (!hasRow(dialog)) return "Confirm this change"
   if (dialog.type === "unassign") return `${providerTypeName(dialog.row.key.provider_type)} calls stop in this project. The pool stays in your vault`
-  if (dialog.type === "disconnect") return "Disconnect this key"
+  if (dialog.type === "disconnect") {
+    return isBalanceKey(dialog.row)
+      ? `Polyweb stops reading your ${providerTypeName(dialog.row.key.provider_type)} account balance. Calls keep using the API key`
+      : "Disconnect this key"
+  }
   if ("pool" in dialog) return "Delete this pool. This cannot be undone"
-  const count = dialog.row.pools.length
-  if (count === 0) return "Delete this key"
-  const ids = [...new Set(dialog.row.pools.flatMap((pool) => pool.project_id ? [pool.project_id] : []))]
-  const names = [...new Set(ids.map((id) => resolveVaultProjectName(id, projects)))]
-  const impact = names.length ? ` ${names.join(", ")} ${names.length === 1 ? "loses" : "lose"} access to ${providerTypeName(dialog.row.key.provider_type)}` : ""
-  return `Delete this key and ${count === 1 ? "its pool" : `its ${count} pools`}${impact ? `.${impact}` : ""}`
+  return deleteKeyMessage(dialog.row, projects)
 }

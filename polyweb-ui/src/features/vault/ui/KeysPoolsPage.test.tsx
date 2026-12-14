@@ -395,7 +395,7 @@ describe("KeysPoolsPage", () => {
     await user.click(await screen.findByRole("button", { name: "Disconnect" }))
     await user.click(within(screen.getByRole("dialog", { name: "Disconnect" })).getByRole("button", { name: "Disconnect" }))
     await waitFor(() => expect(api.disconnectVaultOAuth).toHaveBeenCalledWith("k-oauth"))
-    expect(showToast).toHaveBeenCalledWith("Key disconnected", "success")
+    expect(showToast).toHaveBeenCalledWith("Balance disconnected", "success")
   })
 
   it("keeps the confirmation dialog open with an error when deletion fails", async () => {
@@ -413,6 +413,91 @@ describe("KeysPoolsPage", () => {
     await user.click(within(dialog).getByRole("button", { name: "Delete pool" }))
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("The change did not save. Try again")
     expect(showToast).not.toHaveBeenCalled()
+  })
+
+  describe("Parallel key and balance in one row", () => {
+    const apiKey = { ...key, id: "par", provider_type: "parallel", label: "Parallel key" }
+    const balanceKey = { ...apiKey, id: "par-bal", label: "Parallel key balance", auth_mode: "oauth" }
+    const renderPage = () => render(<NotificationsContext.Provider value={{ toasts: [], showToast: vi.fn(), dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
+
+    it("shows one Parallel row with its balance status and balance actions", async () => {
+      api.listVaultKeys.mockResolvedValue([apiKey, balanceKey])
+      api.getVaultOAuth.mockResolvedValue({ status: "connected" })
+      api.disconnectVaultOAuth.mockResolvedValue(undefined)
+      renderPage()
+      expect(await screen.findByText("Balance connected")).toBeInTheDocument()
+      expect(screen.queryByText("Parallel key balance")).toBeNull()
+      expect(screen.getAllByRole("button", { name: /^Actions for / })).toHaveLength(1)
+      await userEvent.click(screen.getByRole("button", { name: "Actions for Parallel key" }))
+      expect(screen.getByText("Create pool")).toBeInTheDocument()
+      await userEvent.click(screen.getByText("Disconnect balance"))
+      await userEvent.click(await screen.findByRole("button", { name: "Disconnect" }))
+      await waitFor(() => expect(api.disconnectVaultOAuth).toHaveBeenCalledWith("par-bal"))
+    })
+
+    it("creates the balance key and starts the connect flow from the API key row", async () => {
+      api.listVaultKeys.mockResolvedValue([apiKey])
+      api.createVaultKey.mockResolvedValue(balanceKey)
+      api.startVaultOAuth.mockReturnValue(new Promise(() => undefined))
+      renderPage()
+      expect(await screen.findByText("Balance not connected")).toBeInTheDocument()
+      await userEvent.click(screen.getByRole("button", { name: "Actions for Parallel key" }))
+      await userEvent.click(screen.getByText("Connect balance"))
+      expect(await screen.findByRole("dialog", { name: "Connect Parallel" })).toBeInTheDocument()
+      expect(api.createVaultKey).toHaveBeenCalledWith(expect.objectContaining({ label: "Parallel key balance", auth_mode: "oauth" }))
+      expect(api.startVaultOAuth).toHaveBeenCalledWith("par-bal")
+    })
+
+    it("deletes the balance connection with its API key", async () => {
+      api.listVaultKeys.mockResolvedValue([apiKey, balanceKey])
+      api.getVaultOAuth.mockResolvedValue({ status: "connected" })
+      api.deleteVaultKey.mockResolvedValue({ deleted_pools: [] })
+      renderPage()
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for Parallel key" }))
+      await userEvent.click(screen.getByText("Delete key"))
+      expect(await screen.findByText("Delete this key and its balance connection")).toBeInTheDocument()
+      await userEvent.click(screen.getByRole("button", { name: "Delete key" }))
+      await waitFor(() => expect(api.deleteVaultKey).toHaveBeenCalledWith("par-bal"))
+      expect(api.deleteVaultKey).toHaveBeenCalledWith("par")
+    })
+
+    it("deletes the balance key before the API key so a revocation failure does not trap retry in 404", async () => {
+      api.listVaultKeys.mockResolvedValue([apiKey, balanceKey])
+      api.getVaultOAuth.mockResolvedValue({ status: "connected" })
+      api.deleteVaultKey.mockImplementation((id: string) =>
+        id === "par-bal" ? Promise.reject(new ApiError(502, "upstream unavailable", null)) : Promise.resolve({ deleted_pools: [] })
+      )
+      renderPage()
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for Parallel key" }))
+      await userEvent.click(screen.getByText("Delete key"))
+      await userEvent.click(await screen.findByRole("button", { name: "Delete key" }))
+      expect(await screen.findByRole("alert")).toHaveTextContent("The change did not save. Try again")
+      expect(api.deleteVaultKey).toHaveBeenCalledWith("par-bal")
+      expect(api.deleteVaultKey).not.toHaveBeenCalledWith("par")
+    })
+
+    it("ignores a second Connect balance click while balance key creation is already in flight", async () => {
+      api.listVaultKeys.mockResolvedValue([apiKey])
+      api.createVaultKey.mockReturnValue(new Promise(() => undefined))
+      renderPage()
+      expect(await screen.findByText("Balance not connected")).toBeInTheDocument()
+      await userEvent.click(screen.getByRole("button", { name: "Actions for Parallel key" }))
+      await userEvent.click(screen.getByText("Connect balance"))
+      await userEvent.click(screen.getByRole("button", { name: "Actions for Parallel key" }))
+      await userEvent.click(screen.getByText("Connect balance"))
+      expect(api.createVaultKey).toHaveBeenCalledTimes(1)
+    })
+
+    it("uses balance-specific confirmation wording when disconnecting a folded balance connection", async () => {
+      api.listVaultKeys.mockResolvedValue([apiKey, balanceKey])
+      api.getVaultOAuth.mockResolvedValue({ status: "connected" })
+      renderPage()
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for Parallel key" }))
+      await userEvent.click(screen.getByText("Disconnect balance"))
+      const dialog = await screen.findByRole("dialog")
+      expect(within(dialog).queryByText("Disconnect this key")).toBeNull()
+      expect(within(dialog).getByText(/balance/i)).toBeInTheDocument()
+    })
   })
 })
 

@@ -181,4 +181,40 @@ describe("KeyBalances", () => {
     expect(requestJson).not.toHaveBeenCalledWith("/api/v1/providers/tavily/limits/keys/keyless-1/sync", { method: "POST" })
     expect(requestJson).not.toHaveBeenCalledWith("/api/v1/providers/tavily/limits/keys/oauth-2/sync", { method: "POST" })
   })
+
+  it("reports Updated (not 'does not report usage') when refreshing Parallel with an API key and connected balance key", async () => {
+    const apiRow = { key_id: "par-api", label: "Parallel key", auth_mode: "api_key", oauth_connected: null, balance: null }
+    const oauthRow = {
+      key_id: "par-bal", label: "Parallel key balance", auth_mode: "oauth", oauth_connected: true,
+      balance: { remaining: "5.00", native_unit: "usd", observed_at: "2026-01-01T12:00:00Z" },
+    }
+    vi.mocked(requestJson).mockImplementation((url: string) => {
+      if (url === "/api/v1/providers/parallel/limits/keys") return Promise.resolve([apiRow, oauthRow])
+      if (url.endsWith("/par-api/sync")) return Promise.resolve({ status: "skipped", reason: "no_usage_endpoint" })
+      if (url.endsWith("/par-bal/sync")) return Promise.resolve({ status: "synced" })
+      return Promise.resolve([])
+    })
+    show()
+    await userEvent.click(await screen.findByRole("button", { name: "Refresh Parallel balances" }))
+    await waitFor(() => expect(refreshDashboard).toHaveBeenCalledOnce())
+    expect(screen.queryByText("This provider does not report usage")).toBeNull()
+    expect(screen.getByText("Updated")).toBeInTheDocument()
+  })
+
+  it("reports Updated when an unpaired Parallel API key sits beside a paired one", async () => {
+    const rows = [
+      { key_id: "par-api", label: "Parallel key", auth_mode: "api_key", oauth_connected: null, balance: null },
+      { key_id: "par-bal", label: "Parallel key balance", auth_mode: "oauth", oauth_connected: true, balance: null },
+      { key_id: "dev-par", label: "dev-parallel", auth_mode: "api_key", oauth_connected: null, balance: null },
+    ]
+    vi.mocked(requestJson).mockImplementation((url: string) => {
+      if (url === "/api/v1/providers/parallel/limits/keys") return Promise.resolve(rows)
+      if (url.endsWith("/par-bal/sync")) return Promise.resolve({ status: "synced" })
+      return Promise.resolve({ status: "skipped", reason: "no_usage_endpoint" })
+    })
+    show()
+    await userEvent.click(await screen.findByRole("button", { name: "Refresh Parallel balances" }))
+    await waitFor(() => expect(refreshDashboard).toHaveBeenCalledOnce())
+    expect(screen.getByText("Updated")).toBeInTheDocument()
+  })
 })

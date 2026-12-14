@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { decodeKeyBalances, listKeyBalances, syncKeyBalance } from "./keyBalances"
+import { decodeKeyBalances, foldBalanceKeys, listKeyBalances, syncKeyBalance, type KeyBalance } from "./keyBalances"
 import { requestJson } from "@/shared/api/client"
 
 vi.mock("@/shared/api/client", () => ({ requestJson: vi.fn() }))
@@ -86,5 +86,21 @@ describe("key balances", () => {
     await syncKeyBalance("youcom", "key/1")
     expect(requestJson).toHaveBeenNthCalledWith(1, "/api/v1/providers/you/limits/keys", { signal })
     expect(requestJson).toHaveBeenNthCalledWith(2, "/api/v1/providers/you/limits/keys/key%2F1/sync", { method: "POST" })
+  })
+})
+
+const row = (keyId: string, label: string, authMode: KeyBalance["authMode"]): KeyBalance =>
+  ({ keyId, label, authMode, oauthConnected: authMode === "oauth" ? true : null, balance: null })
+
+describe("foldBalanceKeys", () => {
+  it("folds a Parallel balance key into its API key, even when the label was cut to 100 characters", () => {
+    const long = "L".repeat(98)
+    const keys = [row("a", long, "api_key"), row("b", `${"L".repeat(92)} balance`, "oauth"), row("c", "Other", "api_key")]
+    expect(foldBalanceKeys("parallel", keys).map((key) => [key.keyId, key.label])).toEqual([["b", long], ["c", "Other"]])
+  })
+
+  it("keeps every row of a provider without a balance-only connection", () => {
+    const keys = [row("a", "Main", "api_key"), row("b", "Main balance", "oauth")]
+    expect(foldBalanceKeys("tavily", keys)).toEqual(keys)
   })
 })

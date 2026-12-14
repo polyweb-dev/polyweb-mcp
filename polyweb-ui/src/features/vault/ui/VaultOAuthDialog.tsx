@@ -52,7 +52,10 @@ export function VaultOAuthDialog({ keyId, onClose, onConnected }: {
       deadline = Date.now() + current.expires_in * 1000
       timer = window.setTimeout(() => void poll(current), current.interval * 1000)
     }, () => {
-      if (!controller.signal.aborted) setStatus("Cannot connect to Parallel")
+      if (controller.signal.aborted) return
+      // A failed start is not cached, so the next start (a new key or a reopened dialog) tries again.
+      started.current = null
+      setStatus("Cannot connect to Parallel")
     })
     return () => {
       controller.abort()
