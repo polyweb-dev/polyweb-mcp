@@ -9,7 +9,6 @@ derived in memory and are the only secret-adjacent value ever persisted.
 """
 
 import logging
-import time
 from contextlib import suppress
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -20,17 +19,14 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from pydantic import ConfigDict, ValidationError, model_validator
 
-from polyweb.adapters.base import ProviderAdapter
 from polyweb.configuration.provider_config import (
     ProviderConfigUpdate,
 )
-from polyweb.infrastructure.logging import redact_secrets
 from polyweb.infrastructure.secrets import AsyncSecretStore, ProviderName
 from polyweb.models.contracts import (
     BreakerState,
     CircuitBreakerState,
     CircuitBreakerStatusResponse,
-    HealthStatus,
     ManualQuota,
     ManualQuotaResponse,
     ManualQuotaUpdate,
@@ -48,6 +44,7 @@ from polyweb.persistence.projects import ProjectRepository
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.routers.auth import current_principal, require_admin, require_control_reader
 from polyweb.routers.control_errors import control_repository
+from polyweb.services.execution import ExecutionService
 from polyweb.services.manual_quota import (
     ManualQuotaScope,
     ManualQuotaScopeError,
@@ -61,6 +58,11 @@ from polyweb.services.manual_quota import load_manual_quota as load_shared_manua
 from polyweb.services.manual_quota import persist_manual_quota as persist_shared_manual_quota
 from polyweb.services.monitoring import latency_p95_ms
 from polyweb.services.projects import ProjectService
+from polyweb.services.provider_probe import (
+    ProviderProbeScopeError,
+    ProviderProbeUnavailable,
+    probe_provider_connection,
+)
 from polyweb.services.provider_runtime import (
     effective_provider_config,
     patch_provider_config,
@@ -218,37 +220,43 @@ def _register_provider_catalog_routes(app: FastAPI) -> None:
         return await _provider_entry(repository, name, request.app.state.secret_store)
 
 
+_ProbeKey = Annotated[
+    UUID | None,
+    Query(description="Probe this specific active key (credential id) of the provider."),
+]
+_ProbePool = Annotated[
+    UUID | None,
+    Query(description="Probe an active key belonging to this vault or shared pool."),
+]
+
+
 def _register_provider_operation_routes(app: FastAPI) -> None:
     """Register the provider health probe and circuit-breaker reset."""
 
     @app.post("/api/v1/providers/{provider_id}/test", response_model=ProviderTestResponse)
     async def test_provider(
-        _principal: _AdminPrincipal, provider_id: str, request: Request
+        _principal: _AdminPrincipal,
+        provider_id: str,
+        request: Request,
+        credential_id: _ProbeKey = None,
+        pool_id: _ProbePool = None,
     ) -> ProviderTestResponse:
         """Run a timed health probe; UNKNOWN counts as ok with explanatory detail."""
 
         name = _require_provider(provider_id)
-        adapter = await _ensure_provider_adapter(request, name)
-        started_at = time.perf_counter()
+        execution = getattr(request.app.state, "execution", None)
         try:
-            observation = await adapter.health()
-        except Exception as exc:
-            return ProviderTestResponse(
-                provider=name.value,
-                ok=False,
-                status=HealthStatus.UNAVAILABLE,
-                latency_ms=_elapsed_ms(started_at),
-                detail=redact_secrets(str(exc)) or "health probe failed",
-                checked_at=datetime.now(UTC),
+            return await probe_provider_connection(
+                name,
+                routes=request.app.state._routes,
+                execution=execution if isinstance(execution, ExecutionService) else None,
+                credential_id=credential_id,
+                pool_id=pool_id,
             )
-        return ProviderTestResponse(
-            provider=name.value,
-            ok=observation.status is not HealthStatus.UNAVAILABLE,
-            status=observation.status,
-            latency_ms=_elapsed_ms(started_at),
-            detail=_probe_detail(observation.status),
-            checked_at=observation.checked_at,
-        )
+        except ProviderProbeScopeError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+        except ProviderProbeUnavailable as error:
+            raise HTTPException(status_code=503, detail=str(error)) from None
 
     @app.post(
         "/api/v1/providers/{provider_id}/circuit-breaker/reset",
@@ -565,12 +573,6 @@ def _iso(value: datetime) -> str:
     return value.astimezone(UTC).isoformat()
 
 
-def _elapsed_ms(started_at: float) -> int:
-    """Return whole milliseconds elapsed since ``started_at`` (never negative)."""
-
-    return int((time.perf_counter() - started_at) * 1000)
-
-
 def _breaker_key(provider: ProviderName) -> str:
     return f"provider.{provider.value}.breaker"
 
@@ -710,37 +712,3 @@ async def _provider_entry(
             config.tavily_key_environment if provider is ProviderName.TAVILY else None
         ),
     )
-
-
-def _restart_hint(provider: str) -> str:
-    """Return the actionable 503 detail for an unconstructed provider."""
-
-    return (
-        f"provider {provider} has no administrative probe adapter; "
-        "create and bind a credential in the project credentials surface"
-    )
-
-
-def _probe_detail(status: HealthStatus) -> str | None:
-    """Return the explanatory detail for an unproven or failed probe."""
-
-    if status is HealthStatus.UNKNOWN:
-        return (
-            "provider health is unknown: no live connectivity probe is implemented for this adapter"
-        )
-    if status is HealthStatus.UNAVAILABLE:
-        return "provider reported unavailable: the endpoint is not reachable"
-    return None
-
-
-async def _ensure_provider_adapter(request: Request, provider: ProviderName) -> ProviderAdapter:
-    """Probe an explicitly injected adapter; credentials use their A4 surface.
-
-    Provider configuration remains available without any global credential.
-    No provider-name secret is read and no implicit keyless adapter is built.
-    """
-    routes: list[ProviderAdapter] = request.app.state._routes
-    adapter = next((route for route in routes if route.name == provider.value), None)
-    if adapter is None:
-        raise HTTPException(status_code=503, detail=_restart_hint(provider.value))
-    return adapter
