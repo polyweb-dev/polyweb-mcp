@@ -83,6 +83,14 @@ async def test_advertised_tool_schemas_are_fully_inlined() -> None:
         # Descriptions are dedented so clients do not see docstring indentation.
         description = tools[name].description or ""
         assert not any(line.startswith(" ") for line in description.splitlines())
+    gr = tools["get_result"]
+    assert not _contains_ref(gr.inputSchema)
+    assert gr.inputSchema["required"] == ["request_id"]
+    assert gr.inputSchema["properties"]["view"]["default"] == "summary"
+    assert set(gr.inputSchema["properties"]["view"]["enum"]) == {"full", "summary"}
+    assert not any(line.startswith(" ") for line in (gr.description or "").splitlines())
+    with pytest.raises(ToolError):
+        await server.call_tool("get_result", {"request_id": "abc", "view": "bogus"})
     # FastMCP's argument validator remains independent of the advertised schema.
     for name, invalid in (
         ("search", {"query": "x", "provider": "keenable"}),
@@ -518,3 +526,65 @@ async def test_mcp_initialize_handshake_reports_polyweb_version() -> None:
         async with create_connected_server_and_client_session(server) as session:
             init = await session.initialize()
             assert init.serverInfo.version == expected
+
+
+async def test_get_result_body_local_and_forwarded_contracts() -> None:
+    from polyweb.models.projects import (
+        DEFAULT_INSTALLATION_ACCOUNT_ID,
+        PermissionAction,
+        ProjectApiKeyPrincipal,
+        ProjectContext,
+    )
+    from polyweb.services.result_replay import ResultReplayStore
+
+    pid = uuid4()
+    rid = "4bf92f3577b34da6a3ce929d0e0e4736"
+    ctx = ProjectContext(
+        account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+        project_id=pid,
+        principal=ProjectApiKeyPrincipal(
+            api_key_id=uuid4(), project_id=pid, scopes=frozenset({"search.execute"})
+        ),
+        effective_permissions=frozenset({PermissionAction.SEARCH_EXECUTE}),
+    )
+    store = ResultReplayStore()
+    store.record(project_id=pid, request_id=rid, response=_SEARCH_RESPONSE)
+    local_state = cast(Any, {"forwarder": None, "execution": MagicMock(), "result_replay": store})
+    summary_out = await mcp_server._get_result_body(local_state, rid, "summary", ctx, _CREDENTIAL)
+    assert summary_out["request_id"] == rid and summary_out["result"] is None
+    assert summary_out["summary"]["kind"] == "search"
+    full_out = await mcp_server._get_result_body(local_state, rid, "full", ctx, _CREDENTIAL)
+    assert full_out["result"] == _SEARCH_RESPONSE.model_dump(mode="json")
+
+    with pytest.raises(McpToolError) as miss:
+        await mcp_server._get_result_body(local_state, "missing_id", "summary", ctx, _CREDENTIAL)
+    assert json.loads(str(miss.value))["code"] == "not_found"
+    assert json.loads(str(miss.value))["billed"] is False
+    assert json.loads(str(miss.value))["retryable"] is False
+
+    with pytest.raises(McpToolError) as bad:
+        await mcp_server._get_result_body(local_state, "../etc", "summary", ctx, _CREDENTIAL)
+    assert json.loads(str(bad.value))["code"] == "request_rejected"
+
+    fwd = MagicMock()
+    replayed = store.get(pid, rid, view="summary")
+    assert replayed is not None
+    fwd.get_result = AsyncMock(return_value=replayed)
+    fwd_state = cast(Any, {"forwarder": fwd, "execution": None})
+    assert await mcp_server._get_result_body(
+        fwd_state, rid, "summary", ctx, _CREDENTIAL, 9_999_999_999_999
+    ) == replayed.model_dump(mode="json")
+    fwd.get_result.side_effect = ExecutionForwardError(
+        "result not found", category="not_found", status_code=404, retryable=False, billed=False
+    )
+    with pytest.raises(McpToolError) as fwd_miss:
+        await mcp_server._get_result_body(fwd_state, rid, "summary", ctx, _CREDENTIAL)
+    assert json.loads(str(fwd_miss.value)) == {
+        "code": "not_found",
+        "detail": "result not found",
+        "provider": None,
+        "retryable": False,
+        "retry_after_s": None,
+        "billed": False,
+        "request_id": None,
+    }

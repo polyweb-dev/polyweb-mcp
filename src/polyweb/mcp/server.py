@@ -63,6 +63,7 @@ from polyweb.infrastructure.trace_payloads import (
     _request_attributes,
     _request_is_zdr,
 )
+from polyweb.mcp import tool_errors as te
 from polyweb.mcp.auth import (
     MCP_AUTH_ERROR,
     McpAuthenticationError,
@@ -72,6 +73,7 @@ from polyweb.mcp.auth import (
     tool_credential,
 )
 from polyweb.mcp.tool_errors import deadline_expired_error, tool_error, unavailable_error
+from polyweb.models import result_replay as rr_m
 from polyweb.models.cache import EffectiveCachePolicy
 from polyweb.models.contracts import (
     FetchRequest,
@@ -90,6 +92,7 @@ from polyweb.models.provider_limits import LimitDeniedError
 from polyweb.persistence.database_migrations import exit_if_database_reset_required
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.persistence.trace_policy import METADATA_ONLY_POLICY as _ZDR
+from polyweb.services import result_replay as rr_s
 from polyweb.services.api_keys import DEFAULT_USE_RECORDER
 from polyweb.services.cache_runtime import CacheOnlyMissError
 from polyweb.services.execution import (
@@ -142,6 +145,7 @@ class _ServerState(TypedDict):
     limits_stop: asyncio.Event | None
     execution: "ExecutionService | None"
     forwarder: "ExecutionForwarder | None"
+    result_replay: "rr_s.ResultReplayStore | None"
     observability: ObservabilityRuntime
 
 
@@ -472,6 +476,8 @@ async def _close_traces(state: _ServerState) -> None:
 
 async def _close_injected(state: _ServerState) -> None:
     await _close_traces(state)
+    if (replay := state.get("result_replay")) is not None:
+        replay.clear()
     if (execution := state["execution"]) is not None:
         state["execution"] = None
         await execution.aclose()
@@ -614,9 +620,9 @@ async def _local_call(
 
 
 def _log_forward_failure(error: ExecutionForwardError) -> None:
-    """Log unexpected forward failures at WARNING; expected cache-only misses at DEBUG."""
+    """Log unexpected forward failures at WARNING; expected misses at DEBUG."""
 
-    log = logger.debug if error.category == "cache_only_miss" else logger.warning
+    log = logger.debug if error.category in ("cache_only_miss", "not_found") else logger.warning
     log(
         "MCP execution forward failed: category=%s cause=%s",
         error.category,
@@ -694,6 +700,10 @@ async def _tool_body(
             if response.usage is not None and trace_id and response.usage.request_id is None:
                 u = response.usage.with_request_context(trace_id, vendor=False)
                 response = response.model_copy(update={"usage": u})
+            if forwarder is None and (st := state.get("result_replay")) is not None:
+                st.record_eligible(
+                    request, response, context.project_id, policy=trace_policy, fallback_id=trace_id
+                )
             _annotate_root(observability, request, response)
     except ExecutionForwardError as error:
         _log_forward_failure(error)
@@ -701,6 +711,67 @@ async def _tool_body(
     except (ExecutionError, LimitDeniedError, ProviderOperationError, CacheOnlyMissError) as error:
         raise tool_error(error, request_id=trace_id) from error
     return response.model_dump(mode="json")
+
+
+async def _get_result_body(
+    state: _ServerState,
+    rid: str,
+    view: rr_m.ReplayView,
+    ctx: ProjectContext,
+    cred: SecretStr | None,
+    dl: int | None = None,
+) -> dict[str, Any]:
+    fwd = state["forwarder"]
+    if fwd is None and state["execution"] is None:
+        logger.error("MCP execution unavailable: no forwarder or local execution backend")
+        raise unavailable_error()
+    if not rr_m.is_valid_request_id(rid):
+        f = te.ToolFailure("request_rejected", "invalid request_id", False, billed=False)
+        raise te.McpToolError(f)
+    if fwd is not None:
+        if cred is None:
+            raise McpAuthenticationError(MCP_AUTH_ERROR)
+        dl = dl or deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
+        try:
+            res = await fwd.get_result(rid, view=view, credential=cred, deadline_ms=dl)
+        except ExecutionForwardError as err:
+            _log_forward_failure(err)
+            raise tool_error(err) from err
+        return res.model_dump(mode="json")
+    st, ops = state.get("result_replay"), rr_s.allowed_replay_operations(ctx)
+    found = st.get(ctx.project_id, rid, view=view, allowed_operations=ops) if st else None
+    if found is None:
+        raise te.McpToolError(te.ToolFailure("not_found", "result not found", False, billed=False))
+    return found.model_dump(mode="json")
+
+
+def _register_replay_tool(
+    server: FastMCP, *, state: _ServerState, stdio_key: SecretStr | None
+) -> None:
+    @server.tool()
+    async def get_result(
+        ctx: Context[Any, Any, Any], request_id: str, view: rr_m.ReplayView = "summary"
+    ) -> dict[str, Any]:
+        """Retrieve a stored search/fetch result by request_id (default view="summary", or "full").
+
+        Never reruns a provider call or bills; expires after TTL and excludes ZDR requests.
+        Example arguments: {"request_id": "4bf92f3577b34da6a3ce929d0e0e4736", "view": "summary"}
+        """
+        dl = deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
+        try:
+            async with asyncio.timeout(max(0.001, (dl - int(time.time() * 1000)) / 1000.0)):
+                repo = state["repository"]
+                pr = await resolve_tool_principal(ctx, stdio_key=stdio_key, repository=repo)
+                if repo is None:
+                    raise RuntimeError("execution is temporarily unavailable")
+                act = PermissionAction(next(iter(pr.scopes), "search.execute"))
+                b = await resolve_execution_boundary(repo, pr, project_id=None, action=act)
+        except ExecutionScopeError as err:
+            raise _execution_tool_error(err) from err
+        except TimeoutError as err:
+            raise deadline_expired_error() from err
+        cred = tool_credential(ctx, stdio_key=stdio_key)
+        return await _get_result_body(state, request_id, view, b.context, cred, dl)
 
 
 def _register_tools(
@@ -813,6 +884,8 @@ def _register_tools(
             deadline_ms=deadline_ms,
             cache_policy=cache_policy,
         )
+
+    _register_replay_tool(server, state=state, stdio_key=stdio_key)
 
     # FastMCP's argument model remains the validation authority. Only its
     # separately stored advertised schema is expanded for clients lacking $ref support.
@@ -1072,6 +1145,7 @@ def create_server(
         "limits_stop": None,
         "execution": execution,
         "forwarder": forwarder,
+        "result_replay": rr_s.ResultReplayStore.from_settings(settings),
         # An injected composition has no generation lifecycle, so its trace
         # runtime is built here and lives as long as the injected repository.
         # The owned path builds a fresh runtime per generation instead.

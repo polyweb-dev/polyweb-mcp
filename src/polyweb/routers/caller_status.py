@@ -1,18 +1,21 @@
-"""Caller-authorized REST routes for project budget and provider health."""
+"""Caller-authorized REST routes for budget, provider health, and result replay."""
 
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 
 from polyweb.infrastructure.auth_asgi import current_verified_principal
 from polyweb.models import caller_status as cs
+from polyweb.models import result_replay as rr
 from polyweb.models.projects import PermissionAction, ProjectApiKeyPrincipal, ProjectContext
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services import caller_status as svc
 from polyweb.services import execution_scope as es
+from polyweb.services import result_replay as replay_svc
 from polyweb.services.authorization import human_principal
 
+_NO_STORE = {"Cache-Control": "no-store"}
 _ERR = {
     es.ExecutionUnauthenticated: (401, "not authenticated"),
     es.ExecutionStorageUnavailable: (503, "status is temporarily unavailable"),
@@ -49,3 +52,24 @@ def register_caller_status_routes(app: FastAPI) -> None:
     async def health(project_id: UUID | None = None) -> cs.CallerProviderHealthResponse:
         repo, ctx = await _ctx(app, project_id)
         return await svc.provider_health(repo, ctx, app.state.limits, app.state.execution)
+
+    @app.get("/results/{request_id}", response_model=rr.ResultReplayResponse)
+    async def get_result(
+        request_id: str,
+        response: Response,
+        view: rr.ReplayView = "full",
+        project_id: UUID | None = None,
+    ) -> rr.ResultReplayResponse:
+        response.headers["Cache-Control"] = "no-store"
+        _, ctx = await _ctx(app, project_id)
+        if not (ops := replay_svc.allowed_replay_operations(ctx)):
+            raise HTTPException(403, "result read is not permitted", _NO_STORE)
+        if not rr.is_valid_request_id(request_id):
+            raise HTTPException(400, "invalid request_id", _NO_STORE)
+        st: replay_svc.ResultReplayStore | None = getattr(app.state, "result_replay", None)
+        found = (
+            st.get(ctx.project_id, request_id, view=view, allowed_operations=ops) if st else None
+        )
+        if found is None:
+            raise HTTPException(404, "result not found", _NO_STORE)
+        return found

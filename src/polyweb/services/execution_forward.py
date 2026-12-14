@@ -20,7 +20,7 @@ from typing import Any, Final, Literal
 from uuid import UUID
 
 import httpx
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from polyweb.infrastructure.observability import _ALLOWLISTED_ERROR_CATEGORIES, error_reason_of
 from polyweb.infrastructure.observability_asgi import (
@@ -34,6 +34,7 @@ from polyweb.infrastructure.observability_asgi import (
 from polyweb.models import budget_period as _bp
 from polyweb.models.cache import CacheMode
 from polyweb.models.contracts import FetchRequest, FetchResponse, SearchRequest, SearchResponse
+from polyweb.models.result_replay import ReplayView, ResultReplayResponse, is_valid_request_id
 
 DEADLINE_HEADER = "x-polyweb-deadline-ms"
 
@@ -49,6 +50,18 @@ _SAFE_WIRE_DETAILS = (
     "the execution admission count bound is full",
 )
 _BILL_UNSET: object = object()
+_REPLAY_ERR: Final[dict[int, tuple[str, str]]] = {
+    400: ("request_rejected", "invalid request_id"),
+    401: ("authentication_required", "not authenticated"),
+    403: ("not_permitted", "result read is not permitted"),
+    404: ("not_found", "result not found"),
+}
+
+
+def _rerr(
+    msg: str, cat: str, code: int | None = None, retry: bool = False
+) -> ExecutionForwardError:
+    return ExecutionForwardError(msg, category=cat, status_code=code, retryable=retry, billed=False)
 
 
 class ExecutionForwardError(RuntimeError):
@@ -147,6 +160,44 @@ class ExecutionForwarder:
             deadline_ms=deadline_ms,
         )
         return FetchResponse.model_validate(body)
+
+    async def get_result(
+        self,
+        request_id: str,
+        *,
+        view: ReplayView = "summary",
+        credential: SecretStr,
+        deadline_ms: int | None = None,
+    ) -> ResultReplayResponse:
+        if not is_valid_request_id(request_id):
+            raise _rerr("invalid request_id", "request_rejected", 400)
+        path = f"/results/{request_id}"
+        h, to = self._forward_request_headers(
+            path,
+            {},
+            credential=credential,
+            project_id=None,
+            trace_id=None,
+            parent_span_id=None,
+            deadline_ms=deadline_ms,
+        )
+        kw: dict[str, Any] = {"params": {"view": view}, "headers": h}
+        if to is not None:
+            kw["timeout"] = to
+        try:
+            resp = await self._client.get(path, **kw)
+        except httpx.HTTPError as err:
+            msg = "execution is temporarily unavailable"
+            raise _rerr(msg, "authority_unavailable", retry=True) from err
+        if (code := resp.status_code) >= 400:
+            srv = ("authority_unavailable", "execution is temporarily unavailable")
+            fb = srv if code >= 500 else ("request_rejected", "execution request was rejected")
+            cat, msg = _REPLAY_ERR.get(code, fb)
+            raise _rerr(msg, cat, code, code >= 500)
+        try:
+            return ResultReplayResponse.model_validate(resp.json())
+        except (ValueError, ValidationError) as err:
+            raise _rerr("execution returned an invalid response", "invalid_response") from err
 
     async def _post(
         self,

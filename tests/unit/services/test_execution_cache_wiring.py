@@ -168,7 +168,11 @@ async def test_rest_and_mcp_cache_modes_504_and_shutdown(
                 assert adp.search_calls == 2 and adp.fetch_calls == 1
         assert app.state.cache is None and active_fast_executor(cdb) is None
         srv = create_server([adp], repository=repo, auth_service=svc, stdio_token=tok)
-        tools = {t.name: t.inputSchema["properties"]["request"] for t in await srv.list_tools()}
+        tools = {
+            t.name: t.inputSchema["properties"]["request"]
+            for t in await srv.list_tools()
+            if t.name in ("search", "fetch")
+        }
         for op in ("search", "fetch"):
             assert tools[op]["properties"]["cache_mode"]["enum"] == ["auto", "live", "cached"]
         async with srv._mcp_server.lifespan(srv._mcp_server):

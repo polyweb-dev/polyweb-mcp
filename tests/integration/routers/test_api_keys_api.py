@@ -344,12 +344,14 @@ def test_a_valid_key_is_rejected_by_every_non_execution_route(world: _World) -> 
         "binding_id": str(uuid4()),
         "pool_id": str(uuid4()),
         "entry_id": "entry-1",
+        "request_id": "0" * 32,
     }
     allowed_routes = {
         ("POST", "/search"),
         ("POST", "/fetch"),
         ("GET", "/budget"),
         ("GET", "/providers/health"),
+        ("GET", "/results/{request_id}"),
         ("GET", "/health"),
         ("GET", "/health/ready"),
         ("POST", "/auth/register"),
@@ -370,7 +372,14 @@ def test_a_valid_key_is_rejected_by_every_non_execution_route(world: _World) -> 
             assert response.json() == _GENERIC_401
             checked += 1
             checked_paths.add(route.path)
-    for method, path in (("POST", "/budget"), ("POST", "/providers/health")):
+    for method, path in (
+        ("POST", "/budget"),
+        ("POST", "/providers/health"),
+        ("POST", f"/results/{'0' * 32}"),
+        ("DELETE", f"/results/{'0' * 32}"),
+        ("GET", "/results/"),
+        ("GET", "/results/a/b"),
+    ):
         response = world.client.request(method, path, headers=_bearer(key["key"]), json={})
         assert response.status_code == 401, (method, path, response.status_code)
         assert response.json() == _GENERIC_401
