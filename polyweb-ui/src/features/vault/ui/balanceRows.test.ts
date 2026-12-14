@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest"
-import type { VaultKey } from "@/domains/vault"
+import type { KeyPool, VaultKey } from "@/domains/vault"
 import { foldBalanceRows } from "./balanceRows"
 import type { VaultRow } from "./vaultTableTypes"
 
 const base: VaultKey = {
   id: "", provider_type: "parallel", label: "", auth_mode: "api_key", status: "active", generation: 1,
   created_at: "", capacity: null, overcommit: true, contention_mode: "equal", pool_count: 0,
+}
+const samplePool: KeyPool = {
+  id: "pool-1", credential_id: "x", provider_type: "parallel", project_id: "p1", label: "Legacy pool",
+  rate: { limit: 60, window_seconds: 60 }, budget: null, budget_used_usd: 0, operations: ["search"], operation_limits: null,
 }
 const row = (id: string, label: string, auth_mode = "api_key", provider_type = "parallel"): VaultRow =>
   ({ key: { ...base, id, label, auth_mode, provider_type }, pools: [], oauth: auth_mode === "oauth" ? "connected" : null })
@@ -38,5 +42,18 @@ describe("foldBalanceRows", () => {
   it("leaves other providers' OAuth keys and API keys alone", () => {
     const rows = foldBalanceRows([row("t", "Tavily", "api_key", "tavily"), row("o", "Tavily balance", "oauth", "tavily")])
     expect(rows.map((entry) => entry.key.id)).toEqual(["t", "o"])
+  })
+
+  it("keeps a legacy OAuth key with existing pools as its own visible row", () => {
+    const pooledOAuth: VaultRow = { ...row("x", "Parallel key balance", "oauth"), pools: [samplePool] }
+    const rows = foldBalanceRows([row("a", "Parallel key"), pooledOAuth])
+    expect(rows.map((entry) => entry.key.id)).toEqual(["a", "x"])
+    expect(rows[0]?.balance).toBeUndefined()
+  })
+
+  it("does not arbitrarily fold one of multiple unmatched balance keys into the sole API key", () => {
+    const rows = foldBalanceRows([row("a", "Parallel key"), row("x", "Old login", "oauth"), row("y", "New login", "oauth")])
+    expect(rows.map((entry) => entry.key.id)).toEqual(["a", "x", "y"])
+    expect(rows[0]?.balance).toBeUndefined()
   })
 })
