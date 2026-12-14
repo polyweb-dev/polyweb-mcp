@@ -612,10 +612,28 @@ class ParallelAdapter(ProviderAdapter):
             return Decimal("0")
 
     def quota_after_error(self, status: int | None) -> QuotaSnapshot | None:
-        if status != 402 or self._free_seed is None:
+        if status != 402:
             return None
-        self._soft_zero = True
-        return self._local_snapshot()
+        observed_at = datetime.now(UTC)
+        if self._free_seed is not None:
+            self._rollover_if_needed(observed_at)
+            self._soft_zero = True
+        return QuotaSnapshot(
+            provider=self.name,
+            source=QuotaSource.OBSERVED,
+            remaining=Decimal("0"),
+            limit=self._free_seed,
+            reset_at=_month_end(observed_at),
+            observed_at=observed_at,
+            unit_kind=UnitKind.USD,
+            display_unit="USD",
+            metadata={
+                "soft_zero": True,
+                "window": "monthly",
+                "exhaustion": True,
+                "exhaustion_status": 402,
+            },
+        )
 
     def _rollover_if_needed(self, now: datetime) -> None:
         month = _month_start(now)

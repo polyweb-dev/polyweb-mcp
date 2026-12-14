@@ -131,7 +131,7 @@ class YoucomAdapter(ProviderAdapter):
             allowance=quota.limit,
             reset_at=quota.reset_at,
             credential_generation=request.credential_generation,
-            plan_name="Signup $100 credit + 100 Polyweb MCPes/day",
+            plan_name="Signup $10 + $90 verified credit (expires after 60 days)",
             usage_url="https://you.com/platform/analytics",
             rate_observations=[],
         )

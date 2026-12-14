@@ -51,6 +51,7 @@ from polyweb.models.provider_limits import (
     CRDState,
     CRDUsageTotal,
     CRDView,
+    ExhaustAction,
     FundingMode,
     LimitAdmission,
     LimitAuditEvent,
@@ -640,6 +641,8 @@ class ProviderLimitsService:
             precheck = self._tavily_precheck_for_pool(record, view, active_pool)
             if precheck is not None:
                 return precheck
+        if self._parallel_estimated_overage_allowed(record, view, active_pool):
+            return (_FUNDS_OK, [])
         if view.state is CRDState.UNMETERED:
             return (_FUNDS_OK, [])
         if view.state is CRDState.UNAVAILABLE:
@@ -1128,6 +1131,10 @@ class ProviderLimitsService:
             )
             if precheck is not None:
                 return precheck
+        if record.provider == "parallel" and await self._parallel_funds_overage_allowed(
+            record, view, pool_id=pool_id, session=session
+        ):
+            return (_FUNDS_OK, [])
         if view.state is CRDState.UNMETERED:
             return (_FUNDS_OK, [])
         if view.state is CRDState.UNAVAILABLE:
@@ -1186,6 +1193,42 @@ class ProviderLimitsService:
         if confirmed and _tavily_free_exhausted(pool, view) and self._grant_overage_allowed(view):
             return (_FUNDS_OK, [])
         return None
+
+    async def _parallel_funds_overage_allowed(
+        self,
+        record: ProviderLimitRecord,
+        view: CRDView,
+        *,
+        pool_id: str | None = None,
+        session: AsyncSession | None = None,
+    ) -> bool:
+        target_pool_id = pool_id or record.native_pool_id
+        if self._repository is None or target_pool_id is None:
+            return False
+        active_pool = await self._repository.get_pool(target_pool_id, session=session)
+        return self._parallel_estimated_overage_allowed(record, view, active_pool)
+
+    def _parallel_estimated_overage_allowed(
+        self, record: ProviderLimitRecord, view: CRDView, pool: NativePool | None
+    ) -> bool:
+        """Allow card-on-file Parallel orgs past an estimated $0 local balance.
+
+        Past the $5 monthly credit, Parallel bills the card on file and never
+        blocks (spend limits only notify). Only an observed/authoritative
+        exhaustion (e.g. vendor 402 on a no-card org) or an explicit local
+        grant ceiling of zero denies admission.
+        """
+
+        return (
+            record.provider == "parallel"
+            and record.auth_mode is AuthMode.KEYED
+            and record.budget is not None
+            and record.budget.on_exhausted is ExhaustAction.BILL
+            and pool is not None
+            and pool.source == "local_ledger"
+            and pool.confidence is Confidence.ESTIMATED
+            and self._grant_overage_allowed(view)
+        )
 
     def _tavily_paygo_confirmed(self, pool: NativePool) -> bool:
         """Return whether configuration or stored usage confirms PAID overage.
@@ -1590,7 +1633,7 @@ class ProviderLimitsService:
         for key, tiers in self._tiers.items():
             provider, _, auth_mode = key.partition(":")
             for tier in tiers:
-                if tier.reset_rule is not ResetRule.DAILY_ESTIMATE:
+                if tier.reset_rule is not ResetRule.DAILY_ESTIMATE or not tier.transport_available:
                     continue
                 if tier.native_allowance is None:
                     continue

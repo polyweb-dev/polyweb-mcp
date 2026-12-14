@@ -322,3 +322,29 @@ async def test_missing_url_fault_keeps_parse_errors(
 
     assert response.results == []
     assert response.usage_gap is not None and len(response.usage_gap["parse_errors"]) == 3
+
+
+async def test_signup_credit_metadata_and_unverified_balance(
+    store: MockStore, key: str, adapters: _Adapters
+) -> None:
+    from polyweb.configuration.provider_limits import provider_tier_defaults
+    from polyweb.models.provider_limits import ResetRule
+
+    unverified = next(item.key for item in store.keys("you") if item.label == "unverified")
+    req = UsageSyncRequest(provider="you", auth_mode=AuthMode.KEYED, observed_at=datetime.now(UTC))
+
+    verified_snap = await adapters(key).usage_snapshot(req)
+    unverified_snap = await adapters(unverified).usage_snapshot(req)
+
+    assert verified_snap is not None and verified_snap.remaining == Decimal("100")
+    assert unverified_snap is not None and unverified_snap.remaining == Decimal("10")
+    expected_plan = "Signup $10 + $90 verified credit (expires after 60 days)"
+    assert verified_snap.plan_name == expected_plan
+    assert unverified_snap.plan_name == expected_plan
+    assert "Polyweb MCPes" not in (verified_snap.plan_name or "")
+
+    tiers = provider_tier_defaults()
+    assert [t.pool_id for t in tiers["you:keyed"]] == ["you:keyed:free", "you:keyed:paid"]
+    assert tiers["you:keyless"][0].pool_id == "you:keyless:free"
+    assert tiers["you:keyless"][0].native_allowance == Decimal("100")
+    assert tiers["you:keyless"][0].reset_rule is ResetRule.DAILY_ESTIMATE

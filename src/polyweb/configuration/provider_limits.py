@@ -1,11 +1,11 @@
 """Documented provider limit catalog and approved CRD reference.
 
 The catalog holds one record per provider, operation, and auth mode. Eighteen
-keyed records cover the nine providers for search and fetch. Eight documented
-keyless operation records cover Keenable, Firecrawl, Tavily, and Parallel
-(search and fetch each). The catalog therefore holds 26 records: unsupported
-combinations have no record at all, and Tinyfish, Brave, Exa, Serper, and
-You.com keyless combinations are hidden.
+keyed records cover the nine providers for search and fetch. Ten documented
+keyless operation records cover Keenable, Firecrawl, Tavily, Parallel, and
+You.com (search and fetch each). The catalog therefore holds 28 records:
+unsupported combinations have no record at all, and Tinyfish, Brave, Exa, and
+Serper keyless combinations are hidden.
 
 The catalog also declares each provider's documented free and paid subpools.
 Those declarations are entitlement and reset documentation, not vendor
@@ -64,9 +64,9 @@ PROVIDER_IDS: Final[tuple[str, ...]] = (
 )
 
 # Keyless rails with no adapter transport in this phase.
-PROVIDER_AUTH_KEYLESS: Final[tuple[str, ...]] = ("firecrawl", "keenable", "parallel")
+PROVIDER_AUTH_KEYLESS: Final[tuple[str, ...]] = ("firecrawl", "keenable", "parallel", "you")
 
-CATALOG_RECORD_COUNT: Final[int] = 26
+CATALOG_RECORD_COUNT: Final[int] = 28
 
 # Tavily search and extract draw on one documented default bucket. The search
 # bucket ID stays the ID stored attempts already use, so prior minute counts
@@ -708,7 +708,8 @@ def _exa_records() -> list[ProviderLimitRecord]:
 
     Keyed search bills $0.007 for the first 10 results at 10 QPS (team scope),
     and fetch bills $0.001 per page at 100 QPS (team scope), both backed by
-    the shared $10.00 monthly USD pool.
+    the shared USD pool ($10.00 monthly grant refilled on the 1st plus the
+    one-time $10.00 never-expiring onboarding bonus on ``exa:keyed:bonus``).
     """
 
     search_rate = _rate(
@@ -786,10 +787,12 @@ def _you_records() -> list[ProviderLimitRecord]:
     """Build the documented You.com records.
 
     Keyed search bills $0.005 per call and fetch (contents) bills $0.001 per
-    live page, both backed by the shared one-time $100 signup USD pool (the
-    budget claims no monthly period, and the renewing 100-calls/day free
-    search allowance lives on the daily tier, not here). Each endpoint has
-    its own 10 req/sec team rate bucket, which stays detail-only.
+    live page, both backed by the shared one-time signup USD credit ($10 at
+    signup + $90 after verification, expiring after 60 days). Each keyed
+    endpoint has its own 10 req/sec team rate bucket, which stays detail-only.
+    The renewing 100-calls/day allowance belongs to the keyless MCP endpoint
+    (``api.you.com/mcp/free``, covering search, extract, and discover), which
+    has no adapter transport in this phase.
     """
 
     search_rate = _rate(
@@ -818,6 +821,7 @@ def _you_records() -> list[ProviderLimitRecord]:
         BudgetModel.USD,
         free_allowance="100",
         allowance_unit="USD",
+        allowance_period="60 days",
         cost_per_1k="5",
         native_cost=str(YOUCOM_USD_PER_SEARCH),
         usd_per_call=str(YOUCOM_USD_PER_SEARCH),
@@ -828,6 +832,7 @@ def _you_records() -> list[ProviderLimitRecord]:
         BudgetModel.USD,
         free_allowance="100",
         allowance_unit="USD",
+        allowance_period="60 days",
         cost_per_1k="1",
         native_cost=str(YOUCOM_USD_PER_PAGE),
         usd_per_call=str(YOUCOM_USD_PER_PAGE),
@@ -835,7 +840,7 @@ def _you_records() -> list[ProviderLimitRecord]:
         usage_api="https://api.you.com/v1/billing/account_balance",
     )
     profile = _profile("1", source="usd_native")
-    return [
+    records = [
         _record(
             "you",
             LimitOperation.SEARCH,
@@ -844,7 +849,7 @@ def _you_records() -> list[ProviderLimitRecord]:
             budget=search_budget,
             pool_unit=UnitKind.USD,
             profile=profile,
-            plan_name="Signup $100 credit + 100 Polyweb MCPes/day",
+            plan_name="Signup $10 + $90 verified credit (expires after 60 days)",
             usage_url="https://you.com/platform/analytics",
         ),
         _record(
@@ -855,10 +860,27 @@ def _you_records() -> list[ProviderLimitRecord]:
             budget=fetch_budget,
             pool_unit=UnitKind.USD,
             profile=profile,
-            plan_name="Signup $100 credit + 100 Polyweb MCPes/day",
+            plan_name="Signup $10 + $90 verified credit (expires after 60 days)",
             usage_url="https://you.com/platform/analytics",
         ),
     ]
+    for operation in (LimitOperation.SEARCH, LimitOperation.FETCH):
+        records.append(
+            _record(
+                "you",
+                operation,
+                AuthMode.KEYLESS,
+                transport_available=False,
+                rate=_unpublished_rate(),
+                budget=None,
+                profile=_profile(None, source="keyless_unpublished"),
+                plan_name=(
+                    "Keyless MCP (api.you.com/mcp/free: 100 calls/day for search, "
+                    "extract, discover)"
+                ),
+            )
+        )
+    return records
 
 
 def _serper_records() -> list[ProviderLimitRecord]:
@@ -1030,14 +1052,17 @@ def provider_tier_defaults() -> dict[str, list[TierBalance]]:
                 "free",
                 usd,
                 allowance="5",
-                # Brave reports its own reset instant in the monthly pair
-                # element, and its free credit window is a rolling 30-day
-                # period, so the header drives the reset and no calendar day
-                # is claimed.
-                reset_rule=ResetRule.VENDOR_PERIOD,
-                source="vendor_headers",
-                confidence=Confidence.OBSERVED,
-                label="USD 5 monthly search credit (no rollover)",
+                # Real free-credit Brave accounts report 0 (unlimited) in the
+                # monthly X-RateLimit-* header element, so the USD 5 credit is
+                # never observed from those headers and its reset anchor is
+                # undocumented.
+                reset_rule=ResetRule.UNKNOWN,
+                source="documented_plan",
+                confidence=Confidence.ESTIMATED,
+                label=(
+                    "USD 5 monthly search credit (not observed in headers; "
+                    "reset anchor undocumented)"
+                ),
             ),
             _tier(
                 "brave:keyed:postpaid",
@@ -1109,18 +1134,19 @@ def provider_tier_defaults() -> dict[str, list[TierBalance]]:
             label="Documented keyless public pool (rate limit not published)",
         ),
         "parallel:keyed": [
-            # No free allowance is claimed: the documented monthly credit
-            # varies by eligibility (card on file, one per org), so the
-            # tier keeps the USD unit with an unknown reset and no invented
-            # denominator. The local seed ledger supplies the numbers.
+            # Documented monthly credit with a card on file: $5/month, no
+            # rollover. Past $5, usage is billed to the card and never blocked
+            # (spend limits only notify), so an estimated $0 is not exhaustion.
             _tier(
                 "parallel:keyed:free",
                 "free",
                 usd,
-                reset_rule=ResetRule.UNKNOWN,
+                allowance="5",
+                reset_rule=ResetRule.MONTHLY_FIRST,
+                funding_mode=FundingMode.RECURRING,
                 source="documented_plan",
-                confidence=Confidence.UNKNOWN,
-                label="USD balance (pay-per-request, free credit varies)",
+                confidence=Confidence.ESTIMATED,
+                label="USD 5 monthly credit (card on file, no rollover)",
             ),
             _tier(
                 "parallel:keyed:postpaid",
@@ -1129,7 +1155,9 @@ def provider_tier_defaults() -> dict[str, list[TierBalance]]:
                 reset_rule=ResetRule.NEVER,
                 funding_mode=FundingMode.POSTPAID,
                 confidence=Confidence.UNKNOWN,
-                label="PAYGO overage (card billed, no cap documented)",
+                label=(
+                    "PAYGO overage (billed to card past $5; spend limits notify only, never block)"
+                ),
             ),
         ],
         "parallel:keyless": _keyless_documented_tier(
@@ -1172,10 +1200,9 @@ def provider_tier_defaults() -> dict[str, list[TierBalance]]:
             ),
         ],
         "you:keyed": [
-            # No monthly allowance is claimed: the documented $100 signup
-            # credit is one-time, so the free tier keeps a never reset and no
-            # period. The renewing 100-calls/day Polyweb MCP allowance is a
-            # separate daily-estimate tier, never a second monthly grant.
+            # One-time signup credit ($10 at signup + $90 after verification),
+            # forfeited after 60 days. The renewing 100-calls/day allowance
+            # belongs to the keyless MCP endpoint (you:keyless), not API keys.
             _tier(
                 "you:keyed:free",
                 "free",
@@ -1185,18 +1212,7 @@ def provider_tier_defaults() -> dict[str, list[TierBalance]]:
                 funding_mode=FundingMode.PREPAID,
                 source="documented_plan",
                 confidence=Confidence.ESTIMATED,
-                label="USD 100 signup credit (one-time, shared across products)",
-            ),
-            _tier(
-                "you:keyed:daily-search",
-                "free",
-                request,
-                allowance="100",
-                reset_rule=ResetRule.DAILY_ESTIMATE,
-                funding_mode=FundingMode.RECURRING,
-                source="documented_plan",
-                confidence=Confidence.ESTIMATED,
-                label="100 Polyweb MCP calls/day (renewing, search only)",
+                label="USD 10 + USD 90 after verification signup credit (expires after 60 days)",
             ),
             _tier(
                 "you:keyed:paid",
@@ -1206,6 +1222,23 @@ def provider_tier_defaults() -> dict[str, list[TierBalance]]:
                 funding_mode=FundingMode.PREPAID,
                 confidence=Confidence.UNKNOWN,
                 label="Purchased prepaid dollar credits",
+            ),
+        ],
+        "you:keyless": [
+            _tier(
+                "you:keyless:free",
+                "free",
+                request,
+                allowance="100",
+                reset_rule=ResetRule.DAILY_ESTIMATE,
+                funding_mode=FundingMode.NO_BUDGET,
+                source="documented_keyless",
+                confidence=Confidence.ESTIMATED,
+                transport_available=False,
+                label=(
+                    "100 calls/day via keyless MCP (api.you.com/mcp/free; "
+                    "search, extract, discover)"
+                ),
             ),
         ],
         "serper:keyed": [

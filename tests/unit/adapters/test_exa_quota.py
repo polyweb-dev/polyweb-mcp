@@ -173,12 +173,14 @@ async def test_budgeted_quota_calculation() -> None:
     snapshot = await adapter.quota()
     assert snapshot is not None
     assert snapshot.provider == "exa"
-    assert snapshot.limit == Decimal("10.00")
-    assert snapshot.remaining == Decimal("10.00")
+    assert snapshot.limit == Decimal("20.00")
+    assert snapshot.remaining == Decimal("20.00")
     assert snapshot.unit_kind is UnitKind.USD
     assert snapshot.display_unit == "USD"
     assert snapshot.source is QuotaSource.ESTIMATED
     assert snapshot.metadata["spend_usd"] == Decimal("0")
+    assert snapshot.metadata["grant_remaining_usd"] == Decimal("10.00")
+    assert snapshot.metadata["bonus_remaining_usd"] == Decimal("10")
     assert snapshot.metadata["window"] == "monthly"
     assert snapshot.reset_at is not None
 
@@ -199,9 +201,11 @@ async def test_search_accumulates_exact_usd_spend() -> None:
     # Update through quota_after_success
     snapshot = adapter.quota_after_success(response)
     assert snapshot is not None
-    assert snapshot.limit == Decimal("10.00")
-    assert snapshot.remaining == Decimal("9.993")
+    assert snapshot.limit == Decimal("20.00")
+    assert snapshot.remaining == Decimal("19.993")
     assert snapshot.metadata["spend_usd"] == Decimal("0.007")
+    assert snapshot.metadata["grant_remaining_usd"] == Decimal("9.993")
+    assert snapshot.metadata["bonus_remaining_usd"] == Decimal("10")
 
     # Second search
     sdk.search_response = _make_search_response(0.005)
@@ -210,7 +214,7 @@ async def test_search_accumulates_exact_usd_spend() -> None:
     )
     snapshot2 = adapter.quota_after_success(response2)
     assert snapshot2 is not None
-    assert snapshot2.remaining == Decimal("9.988")
+    assert snapshot2.remaining == Decimal("19.988")
     assert snapshot2.metadata["spend_usd"] == Decimal("0.012")
 
 
@@ -218,7 +222,7 @@ async def test_search_accumulates_exact_usd_spend() -> None:
 async def test_spend_clamped_at_zero_when_exceeding_budget() -> None:
     adapter = _make_adapter(budget=Decimal("0.010"))
     sdk: _FakeSDK = adapter._sdk
-    sdk.search_response = _make_search_response(0.015)
+    sdk.search_response = _make_search_response(10.015)
 
     response = await adapter.search(
         SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="test")
@@ -226,7 +230,58 @@ async def test_spend_clamped_at_zero_when_exceeding_budget() -> None:
     snapshot = adapter.quota_after_success(response)
     assert snapshot is not None
     assert snapshot.remaining == Decimal("0")
-    assert snapshot.metadata["spend_usd"] == Decimal("0.015")
+    assert snapshot.metadata["spend_usd"] == Decimal("10.015")
+    assert snapshot.metadata["grant_remaining_usd"] == Decimal("0")
+    assert snapshot.metadata["bonus_remaining_usd"] == Decimal("0")
+
+
+@pytest.mark.asyncio
+async def test_grant_spent_first_then_bonus_and_only_grant_refills_on_first() -> None:
+    """Spend draws $10 monthly grant first, then $10 bonus; 1st refills only $10 grant."""
+    from polyweb.models.provider_limits import AuthMode, UsageSyncRequest
+    from polyweb.services.monitoring import is_hard_quota_exhausted
+
+    adapter = _make_adapter(budget=Decimal("10.00"))
+    adapter._ledger_month = datetime(2026, 8, 1, tzinfo=UTC)
+
+    # Spend $10.00: monthly grant exhausted, $10.00 bonus still available (not hard exhaustion).
+    adapter._spend = Decimal("10.00")
+    mid = adapter._current_snapshot(now=datetime(2026, 8, 10, tzinfo=UTC))
+    assert (mid.limit, mid.remaining) == (Decimal("20.00"), Decimal("10.00"))
+    assert mid.metadata["grant_remaining_usd"] == Decimal("0")
+    assert mid.metadata["bonus_remaining_usd"] == Decimal("10.00")
+    assert is_hard_quota_exhausted("exa", mid) is False
+
+    # Spend $3.00 more (total $13.00): draws $3.00 from bonus, leaving $7.00.
+    adapter._spend = Decimal("13.00")
+    over = adapter._current_snapshot(now=datetime(2026, 8, 20, tzinfo=UTC))
+    assert (over.limit, over.remaining) == (Decimal("20.00"), Decimal("7.00"))
+    assert over.metadata["grant_remaining_usd"] == Decimal("0")
+    assert over.metadata["bonus_remaining_usd"] == Decimal("7.00")
+
+    # Rollover to Sept 1: ONLY the $10 monthly grant refills; $7 bonus is preserved ($17 total).
+    sept = adapter._current_snapshot(now=datetime(2026, 9, 1, 0, 0, 0, tzinfo=UTC))
+    assert (sept.limit, sept.remaining) == (Decimal("17.00"), Decimal("17.00"))
+    assert sept.metadata["grant_remaining_usd"] == Decimal("10.00")
+    assert sept.metadata["bonus_remaining_usd"] == Decimal("7.00")
+
+    # usage_snapshot carries the exact split across exa:keyed:free and exa:keyed:bonus.
+    native = await adapter.usage_snapshot(
+        UsageSyncRequest(
+            provider="exa", auth_mode=AuthMode.KEYED, observed_at=datetime(2026, 9, 1, tzinfo=UTC)
+        )
+    )
+    assert native is not None and native.tier_split_known is True
+    assert (native.remaining, native.allowance) == (Decimal("17.00"), Decimal("17.00"))
+    tiers = {tier.pool_id: tier for tier in native.tiers}
+    assert tiers["exa:keyed:free"].native_remaining == Decimal("10.00")
+    assert tiers["exa:keyed:bonus"].native_remaining == Decimal("7.00")
+
+    # Spend all $17 in September; Oct 1 refills ONLY the $10 grant (bonus stays $0).
+    adapter._spend = Decimal("17.00")
+    october = adapter._current_snapshot(now=datetime(2026, 10, 1, tzinfo=UTC))
+    assert (october.limit, october.remaining) == (Decimal("10.00"), Decimal("10.00"))
+    assert october.metadata["bonus_remaining_usd"] == Decimal("0")
 
 
 # --- Error Handling & Soft Zero ------------------------------------------------
@@ -238,7 +293,7 @@ def test_quota_after_error_402_produces_observed_zero() -> None:
     assert snapshot is not None
     assert snapshot.source is QuotaSource.OBSERVED
     assert snapshot.remaining == Decimal("0")
-    assert snapshot.limit == Decimal("10.00")
+    assert snapshot.limit == Decimal("20.00")
     assert snapshot.reset_at is None
     assert snapshot.metadata["soft_zero"] is True
     assert snapshot.metadata["exhaustion"] is True
@@ -335,10 +390,44 @@ async def test_hydrate_quota_reconstructs_current_month_spend() -> None:
 
     snapshot = await adapter.hydrate_quota(repo)
     assert snapshot is not None
-    assert snapshot.limit == Decimal("10.00")
-    # Only current month events (0.007 + 0.003 = 0.010) counted
-    assert snapshot.remaining == Decimal("9.990")
+    assert snapshot.limit == Decimal("20.00")
+    # Prior month spend ($0.050) stayed within the $10 monthly grant so the $10 bonus
+    # carried over intact; current month events ($0.007 + $0.003 = $0.010) draw from grant.
+    assert snapshot.remaining == Decimal("19.990")
     assert snapshot.metadata["spend_usd"] == Decimal("0.010")
+    assert snapshot.metadata["bonus_remaining_usd"] == Decimal("10")
+
+
+@pytest.mark.asyncio
+async def test_hydrate_quota_deducts_prior_month_overflow_from_onboarding_bonus() -> None:
+    now = datetime.now(UTC)
+    month_start = datetime(now.year, now.month, 1, tzinfo=UTC)
+    last_month = month_start - timedelta(days=5)
+    events = [
+        UsageEvent(
+            provider="exa",
+            operation=UsageOperation.SEARCH,
+            units=Decimal("13.00"),
+            unit_kind=UnitKind.USD,
+            status=UsageStatus.SUCCESS,
+            observed_at=last_month,
+        ),
+        UsageEvent(
+            provider="exa",
+            operation=UsageOperation.SEARCH,
+            units=Decimal("2.00"),
+            unit_kind=UnitKind.USD,
+            status=UsageStatus.SUCCESS,
+            observed_at=month_start + timedelta(hours=1),
+        ),
+    ]
+    adapter = _make_adapter(budget=Decimal("10.00"))
+    snapshot = await adapter.hydrate_quota(_MockRepository(events=events))
+    assert snapshot is not None
+    assert snapshot.limit == Decimal("17.00")
+    assert snapshot.remaining == Decimal("15.00")
+    assert snapshot.metadata["grant_remaining_usd"] == Decimal("8.00")
+    assert snapshot.metadata["bonus_remaining_usd"] == Decimal("7.00")
 
 
 @pytest.mark.asyncio
@@ -362,7 +451,7 @@ async def test_hydration_restores_the_block_only_from_a_stored_402(
 
     assert hydrated is not None and view is not None
     assert is_soft_quota_zero("exa", view) is blocked
-    assert view.remaining == (Decimal("0") if blocked else Decimal("10.00"))
+    assert view.remaining == (Decimal("0") if blocked else Decimal("20.00"))
 
 
 @pytest.mark.asyncio
@@ -391,7 +480,7 @@ async def test_month_rollover_resets_ledger() -> None:
     now = datetime(2026, 9, 15, 12, 0, 0, tzinfo=UTC)
     snapshot = adapter._current_snapshot(now=now)
     assert snapshot is not None
-    assert snapshot.remaining == Decimal("10.00")
+    assert snapshot.remaining == Decimal("20.00")
     assert snapshot.metadata["spend_usd"] == Decimal("0")
     assert adapter._ledger_month == datetime(2026, 9, 1, tzinfo=UTC)
 
@@ -597,7 +686,7 @@ async def test_fallback_spend_accumulates_into_monthly_sum() -> None:
     snapshot = adapter.quota_after_success(second)
 
     assert snapshot.metadata["spend_usd"] == Decimal("0.012")
-    assert snapshot.remaining == Decimal("9.988")
+    assert snapshot.remaining == Decimal("19.988")
 
 
 # --- Manual starting credits --------------------------------------------------
@@ -633,8 +722,8 @@ async def test_manual_credits_minus_spend_clamps_at_zero() -> None:
 async def test_explicit_none_credits_falls_back_to_monthly_budget() -> None:
     adapter = _make_adapter(budget=Decimal("10.00"), credits=None)
     snapshot = await adapter.quota()
-    assert snapshot.limit == Decimal("10.00")
-    assert snapshot.remaining == Decimal("10.00")
+    assert snapshot.limit == Decimal("20.00")
+    assert snapshot.remaining == Decimal("20.00")
     assert snapshot.metadata["limit_source"] == "monthly_budget"
 
 
@@ -656,8 +745,8 @@ async def test_set_manual_credits_round_trip_preserves_spend() -> None:
 
     adapter.set_manual_starting_credits(None)
     reverted = await adapter.quota()
-    assert reverted.limit == Decimal("10.00")
-    assert reverted.remaining == Decimal("9.993")
+    assert reverted.limit == Decimal("20.00")
+    assert reverted.remaining == Decimal("19.993")
 
 
 # --- Provenance + calendar aggregation ----------------------------------------
@@ -689,6 +778,6 @@ async def test_december_to_january_snapshot_resets_monthly_spend() -> None:
 
     snapshot = adapter._current_snapshot(now=datetime(2027, 1, 10, tzinfo=UTC))
 
-    assert snapshot.remaining == Decimal("10.00")
+    assert snapshot.remaining == Decimal("20.00")
     assert snapshot.metadata["spend_usd"] == Decimal("0")
     assert adapter._ledger_month == datetime(2027, 1, 1, tzinfo=UTC)

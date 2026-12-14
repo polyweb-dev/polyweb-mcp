@@ -1911,3 +1911,44 @@ async def test_final_3xx_status_maps_to_nonretryable_http_error(status: int) -> 
     assert error.retryable is False
     assert error.status_code == status
     assert excinfo.value.__cause__ is None
+
+
+async def test_parallel_catalog_and_estimated_zero_is_not_hard_exhaustion() -> None:
+    """Card-on-file Parallel orgs bill past $5/month; only vendor 402 is hard exhaustion."""
+    from polyweb.configuration.provider_limits import provider_tier_defaults
+    from polyweb.models.contracts import QuotaSource, is_soft_quota_zero
+    from polyweb.models.provider_limits import Confidence, FundingMode, ResetRule
+    from polyweb.services.monitoring import is_hard_quota_exhausted
+
+    tiers = {tier.pool_id: tier for tier in provider_tier_defaults()["parallel:keyed"]}
+    free = tiers["parallel:keyed:free"]
+    assert free.native_allowance == Decimal("5")
+    assert free.reset_rule is ResetRule.MONTHLY_FIRST
+    assert free.funding_mode is FundingMode.RECURRING
+    assert free.confidence is Confidence.ESTIMATED
+
+    caller = make_client()
+    try:
+        adapter = make_adapter(caller)
+        adapter.set_free_seed(Decimal("5"))
+        estimated_zero = adapter.record_success_spend(Decimal("5"))
+        assert estimated_zero is not None
+        assert estimated_zero.remaining == Decimal("0")
+        assert estimated_zero.source is QuotaSource.ESTIMATED
+        assert is_soft_quota_zero("parallel", estimated_zero) is True
+        assert is_hard_quota_exhausted("parallel", estimated_zero) is False
+
+        observed_402 = adapter.quota_after_error(402)
+        assert observed_402 is not None
+        assert observed_402.source is QuotaSource.OBSERVED
+        assert observed_402.remaining == Decimal("0")
+        assert is_soft_quota_zero("parallel", observed_402) is False
+        assert is_hard_quota_exhausted("parallel", observed_402) is True
+
+        unseeded = make_adapter(caller)
+        no_card_402 = unseeded.quota_after_error(402)
+        assert no_card_402 is not None
+        assert no_card_402.source is QuotaSource.OBSERVED
+        assert (no_card_402.remaining, no_card_402.limit) == (Decimal("0"), None)
+    finally:
+        await caller.aclose()

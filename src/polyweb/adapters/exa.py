@@ -58,17 +58,21 @@ from polyweb.models.contracts import (
 from polyweb.models.provider_limits import (
     AuthMode,
     Confidence,
+    FundingMode,
     NativeUsageSnapshot,
+    ResetRule,
+    TierBalance,
     UsageSyncRequest,
     native_pool_id,
 )
 
-__all__ = ["ExaAdapter"]
+__all__ = ["EXA_ONBOARDING_BONUS_USD", "ExaAdapter"]
 
 _NAME = "exa"
 _SEARCH_BASE_USD = Decimal("0.007")
 _SEARCH_INCREMENT_USD = Decimal("0.001")
 _CONTENTS_PAGE_USD = Decimal("0.001")
+EXA_ONBOARDING_BONUS_USD = Decimal("10")
 _FALLBACK_PRICING_DATE = "2026-09-18"
 _EXA_402_CODES = ("NO_MORE_CREDITS", "API_KEY_BUDGET_EXCEEDED", "TEAM_BUDGET_EXCEEDED")
 
@@ -205,6 +209,7 @@ class ExaAdapter(ProviderAdapter):
         api_key: SecretStr | None = None,
         monthly_budget: Decimal | None = None,
         manual_starting_credits: Decimal | None = None,
+        onboarding_bonus: Decimal = EXA_ONBOARDING_BONUS_USD,
     ) -> None:
         """Wrap operations in the shared resilience runner.
 
@@ -215,6 +220,9 @@ class ExaAdapter(ProviderAdapter):
         vault key; the caller's client is never mutated or closed here.
         ``manual_starting_credits`` takes precedence over ``monthly_budget``
         when the operator stores a prepaid balance through the manual-quota route.
+        When ``monthly_budget`` is configured, ``onboarding_bonus`` (default
+        USD 10, one-time, never expires) is spent only after the monthly grant
+        and preserved across calendar-month rollovers.
         """
         sdk = sdk_client or self._build_sdk(api_key)
         if client is None:
@@ -233,7 +241,9 @@ class ExaAdapter(ProviderAdapter):
             if manual_starting_credits is not None
             else None
         )
-        self._spend = Decimal("0")
+        self._initial_onboarding_bonus: Decimal = self._validate_budget(onboarding_bonus)
+        self._bonus_remaining: Decimal = self._initial_onboarding_bonus
+        self._spend: Decimal = Decimal("0")
         self._soft_zero = False
         self._ledger_month = _month_start(datetime.now(UTC))
         self._hydrated_month: datetime | None = None
@@ -254,6 +264,7 @@ class ExaAdapter(ProviderAdapter):
             return
         self._monthly_budget = parsed
         self._spend = Decimal("0")
+        self._bonus_remaining = self._initial_onboarding_bonus
         self._soft_zero = False
         self._ledger_month = _month_start(datetime.now(UTC))
         self._hydrated_month = None
@@ -273,33 +284,53 @@ class ExaAdapter(ProviderAdapter):
         if self._manual_starting_credits is not None:
             return self._manual_starting_credits, "manual_starting_credits"
         if self._monthly_budget is not None:
-            return self._monthly_budget, "monthly_budget"
+            return self._monthly_budget + self._bonus_remaining, "monthly_budget"
         return None, None
+
+    def _split_balances(self) -> tuple[Decimal | None, Decimal | None]:
+        """Return remaining (monthly_grant, onboarding_bonus) when using monthly_budget."""
+        if self._manual_starting_credits is not None or self._monthly_budget is None:
+            return None, None
+        if self._soft_zero:
+            return Decimal("0"), Decimal("0")
+        grant_remaining = max(Decimal("0"), self._monthly_budget - self._spend)
+        bonus_draw = max(Decimal("0"), self._spend - self._monthly_budget)
+        bonus_remaining = max(Decimal("0"), self._bonus_remaining - bonus_draw)
+        return grant_remaining, bonus_remaining
 
     def _rollover_if_needed(self, now: datetime) -> None:
         month = _month_start(now)
         if month == self._ledger_month:
             return
+        if self._monthly_budget is not None:
+            bonus_draw = max(Decimal("0"), self._spend - self._monthly_budget)
+            self._bonus_remaining = max(Decimal("0"), self._bonus_remaining - bonus_draw)
         self._ledger_month = month
         self._spend = Decimal("0")
         self._soft_zero = False
         self._hydrated_month = None
 
     def _current_snapshot(self, *, now: datetime | None = None) -> QuotaSnapshot:
-        limit, limit_source = self._effective_limit()
         observed_at = now or datetime.now(UTC)
         self._rollover_if_needed(observed_at)
+        limit, limit_source = self._effective_limit()
+        grant_remaining, bonus_remaining = self._split_balances()
         metadata: dict[str, Any] = {
             "window": "monthly",
             "spend_usd": self._spend,
             "soft_zero": self._soft_zero,
             "limit_source": limit_source,
         }
+        if grant_remaining is not None and bonus_remaining is not None:
+            metadata["grant_remaining_usd"] = grant_remaining
+            metadata["bonus_remaining_usd"] = bonus_remaining
         if self._soft_zero:
             metadata["exhaustion_status"] = 402
 
-        remaining = None
-        if limit is not None:
+        remaining: Decimal | None = None
+        if grant_remaining is not None and bonus_remaining is not None:
+            remaining = grant_remaining + bonus_remaining
+        elif limit is not None:
             remaining = Decimal("0") if self._soft_zero else max(Decimal("0"), limit - self._spend)
         return QuotaSnapshot(
             provider=self.name,
@@ -380,14 +411,25 @@ class ExaAdapter(ProviderAdapter):
             return None
         latest = await repository.latest_quota(self.name)
         events = await repository.list_provider_usage(provider=self.name)
-        current = [
+        usd_successes = [
             event
             for event in events
-            if event.observed_at >= month_start
-            and event.status.value == "success"
-            and event.unit_kind is UnitKind.USD
+            if event.status.value == "success" and event.unit_kind is UnitKind.USD
         ]
+        current = [event for event in usd_successes if event.observed_at >= month_start]
         self._spend = sum((event.units for event in current), Decimal("0"))
+        if self._monthly_budget is not None:
+            prior_by_month: dict[datetime, Decimal] = {}
+            for event in usd_successes:
+                if event.observed_at < month_start:
+                    bucket = _month_start(event.observed_at)
+                    units = self._validate_budget(event.units)
+                    prior_by_month[bucket] = prior_by_month.get(bucket, Decimal("0")) + units
+            bonus = self._initial_onboarding_bonus
+            for month_key in sorted(prior_by_month):
+                bonus_draw = max(Decimal("0"), prior_by_month[month_key] - self._monthly_budget)
+                bonus = max(Decimal("0"), bonus - bonus_draw)
+            self._bonus_remaining = bonus
         later_success = any(
             event.observed_at > latest.observed_at for event in current if latest is not None
         )
@@ -407,6 +449,36 @@ class ExaAdapter(ProviderAdapter):
         quota = self._current_snapshot(now=request.observed_at)
         source = "vendor_402" if self._soft_zero else "local_ledger"
         confidence = Confidence.OBSERVED if self._soft_zero else Confidence.ESTIMATED
+        grant_remaining, bonus_remaining = self._split_balances()
+        tiers: list[TierBalance] = []
+        if grant_remaining is not None and bonus_remaining is not None:
+            assert self._monthly_budget is not None
+            tiers = [
+                TierBalance(
+                    pool_id=f"{_NAME}:keyed:free",
+                    tier="free",
+                    native_unit=UnitKind.USD,
+                    native_remaining=grant_remaining,
+                    native_allowance=self._monthly_budget,
+                    reset_rule=ResetRule.MONTHLY_FIRST,
+                    funding_mode=FundingMode.RECURRING,
+                    source=source,
+                    confidence=confidence,
+                    label="USD 10 free monthly grant (resets on the 1st)",
+                ),
+                TierBalance(
+                    pool_id=f"{_NAME}:keyed:bonus",
+                    tier="free",
+                    native_unit=UnitKind.USD,
+                    native_remaining=bonus_remaining,
+                    native_allowance=self._initial_onboarding_bonus,
+                    reset_rule=ResetRule.NEVER,
+                    funding_mode=FundingMode.PREPAID,
+                    source=source,
+                    confidence=confidence,
+                    label="USD 10 onboarding bonus (one-time, no expiry)",
+                ),
+            ]
         return NativeUsageSnapshot(
             pool_id=native_pool_id(self.name, AuthMode.KEYED, UnitKind.USD),
             provider=self.name,
@@ -421,6 +493,8 @@ class ExaAdapter(ProviderAdapter):
             credential_generation=request.credential_generation,
             plan_name="Free $10 monthly grant + bonus",
             usage_url="https://dashboard.exa.ai/",
+            tiers=tiers,
+            tier_split_known=bool(tiers),
         )
 
     def _build_sdk(self, api_key: SecretStr | None = None) -> AsyncExa:

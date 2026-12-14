@@ -209,3 +209,50 @@ def test_brave_fetch_view_is_unavailable() -> None:
     view = cu.crd_view(fetch, None)
     assert view.state is CRDState.UNAVAILABLE
     assert view.remaining_crd is None
+
+
+async def test_brave_free_tier_is_estimated_and_zero_monthly_header_is_not_observed() -> None:
+    """Real free-credit Brave accounts send 0 (unlimited) in the monthly header element."""
+    from polyweb.configuration.provider_limits import provider_tier_defaults
+    from polyweb.models.provider_limits import Confidence, ResetRule
+
+    tiers = {tier.pool_id: tier for tier in provider_tier_defaults()["brave:keyed"]}
+    free = tiers["brave:keyed:free"]
+    assert free.native_allowance == Decimal("5")
+    assert free.source == "documented_plan"
+    assert free.confidence is Confidence.ESTIMATED
+    assert free.reset_rule is ResetRule.UNKNOWN
+
+    adapter, client = _adapter(
+        lambda request: httpx.Response(
+            200,
+            json=_payload(),
+            headers={
+                "X-RateLimit-Limit": "50, 0",
+                "X-RateLimit-Remaining": "49, 0",
+                "X-RateLimit-Reset": "1, 1204364",
+            },
+        )
+    )
+    try:
+        response = await adapter.search(
+            SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="q", limit=2)
+        )
+        snapshot = await adapter.usage_snapshot(
+            UsageSyncRequest(
+                provider="brave",
+                auth_mode=AuthMode.KEYED,
+                observed_at=datetime(2026, 3, 10, 12, 0, 0, tzinfo=UTC),
+            )
+        )
+    finally:
+        await client.aclose()
+
+    assert response.quota_snapshot is not None
+    assert (response.quota_snapshot.remaining, response.quota_snapshot.limit) == (None, None)
+    assert snapshot is not None
+    assert snapshot.source == "local_ledger"
+    assert snapshot.confidence is Confidence.ESTIMATED
+    assert (snapshot.remaining, snapshot.allowance, snapshot.reset_at) == (None, None, None)
+    assert len(snapshot.rate_observations) == 1
+    assert snapshot.rate_observations[0].remaining == Decimal("49")

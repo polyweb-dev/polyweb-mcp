@@ -270,3 +270,57 @@ async def test_quota_retry_after_and_rate_limit_cooldown_waited_out_by_later_cal
     assert second.metadata["search_calls"] == Decimal("100")
     # Retry-After 5 overrides the 1.0 backoff; the cooldown is slept again.
     assert sleeper.sleeps == [5.0, 5.0]
+
+
+async def test_youcom_catalog_and_usage_snapshot_reflect_signup_expiry_and_keyless_mcp() -> None:
+    from datetime import UTC, datetime
+
+    from polyweb.configuration.provider_limits import (
+        documented_keyless_operations,
+        provider_limit_defaults,
+        provider_tier_defaults,
+    )
+    from polyweb.models.provider_limits import (
+        AuthMode,
+        LimitOperation,
+        ResetRule,
+        UsageSyncRequest,
+    )
+
+    records = [r for r in provider_limit_defaults() if r.provider == "you"]
+    keyed = [r for r in records if r.auth_mode is AuthMode.KEYED]
+    keyless = [r for r in records if r.auth_mode is AuthMode.KEYLESS]
+    assert len(keyed) == 2 and len(keyless) == 2
+    for record in keyed:
+        assert record.plan_name == "Signup $10 + $90 verified credit (expires after 60 days)"
+        assert "Polyweb MCPes" not in (record.plan_name or "")
+        assert record.budget is not None
+        assert record.budget.allowance_period == "60 days"
+    for record in keyless:
+        assert record.transport_available is False
+        assert "api.you.com/mcp/free" in (record.plan_name or "")
+    assert documented_keyless_operations("you") == [LimitOperation.SEARCH, LimitOperation.FETCH]
+
+    tiers = provider_tier_defaults()
+    keyed_tiers = tiers["you:keyed"]
+    assert [t.pool_id for t in keyed_tiers] == ["you:keyed:free", "you:keyed:paid"]
+    assert "60 days" in (keyed_tiers[0].label or "")
+    assert "$10" in (keyed_tiers[0].label or "") or "USD 10" in (keyed_tiers[0].label or "")
+    keyless_tiers = tiers["you:keyless"]
+    assert len(keyless_tiers) == 1
+    assert keyless_tiers[0].pool_id == "you:keyless:free"
+    assert keyless_tiers[0].native_allowance == Decimal("100")
+    assert keyless_tiers[0].reset_rule is ResetRule.DAILY_ESTIMATE
+    assert keyless_tiers[0].transport_available is False
+    assert "api.you.com/mcp/free" in (keyless_tiers[0].label or "")
+
+    recorder = _WireRecorder(balance=10000)
+    async with _wired(recorder) as adapter:
+        snapshot = await adapter.usage_snapshot(
+            UsageSyncRequest(
+                provider="you", auth_mode=AuthMode.KEYED, observed_at=datetime.now(UTC)
+            )
+        )
+    assert snapshot is not None
+    assert snapshot.plan_name == "Signup $10 + $90 verified credit (expires after 60 days)"
+    assert "Polyweb MCPes" not in (snapshot.plan_name or "")

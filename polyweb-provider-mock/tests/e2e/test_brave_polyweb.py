@@ -98,6 +98,18 @@ async def test_fresh_plan_search_and_context_succeed(
     assert set(sources) == {str(result.url) for result in context.results}
     assert context.results[0].metadata["source"]["site_name"]
     assert usage is not None and usage.source == "local_ledger" and usage.remaining is None
+    from polyweb.configuration.provider_limits import provider_tier_defaults
+    from polyweb.models.provider_limits import Confidence, ResetRule
+
+    assert usage.confidence is Confidence.ESTIMATED and usage.allowance is None
+    free_tier = next(
+        t for t in provider_tier_defaults()["brave:keyed"] if t.pool_id == "brave:keyed:free"
+    )
+    assert (free_tier.source, free_tier.confidence, free_tier.reset_rule) == (
+        "documented_plan",
+        Confidence.ESTIMATED,
+        ResetRule.UNKNOWN,
+    )
     assert store.account("brave").credits_used == 2
     logged = store.log_tail("brave")
     assert [(entry.operation, entry.status, entry.key_label) for entry in logged] == [

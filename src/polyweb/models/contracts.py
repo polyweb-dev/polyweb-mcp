@@ -351,8 +351,13 @@ def is_soft_quota_zero(provider: str, snapshot: QuotaSnapshot) -> bool:
         # Confirmed PAYGO access keeps metered calls running past the free
         # balance, so a zero free-plan balance is not hard exhaustion here.
         return True
+    if provider == "parallel" and snapshot.source is QuotaSource.ESTIMATED:
+        # Past the $5/month card-on-file credit, Parallel bills the card and
+        # never blocks (spend limits only notify), so an estimated $0 is never
+        # hard exhaustion; only an observed/authoritative 402 blocks routing.
+        return True
     return (
-        provider in ("parallel", "exa")
+        provider == "exa"
         and snapshot.source is QuotaSource.ESTIMATED
         and (snapshot.metadata.get("soft_zero") is not False)
     )

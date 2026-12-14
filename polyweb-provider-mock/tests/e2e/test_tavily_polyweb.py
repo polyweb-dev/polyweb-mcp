@@ -311,3 +311,30 @@ async def test_paygo_limit_and_key_limit_are_terminal_quota_exhausted(
         assert (error.code, error.status_code, error.retryable) == ("quota_exhausted", 402, False)
     assert store.log_tail("tavily")[-2].status == 433
     assert snapshot is not None
+
+
+async def test_free_researcher_usage_does_not_confirm_paygo_while_postpaid_does(
+    store: MockStore, key: str, adapters: _Adapters
+) -> None:
+    from polyweb.models.provider_limits import Confidence
+
+    free_adapter = adapters(key)
+    free_snap = await free_adapter.usage_snapshot(
+        UsageSyncRequest(provider="tavily", auth_mode=AuthMode.KEYED, observed_at=datetime.now(UTC))
+    )
+    assert free_snap is not None
+    paygo_tier = next(t for t in free_snap.tiers if t.pool_id == "tavily:keyed:paygo")
+    assert paygo_tier.confidence is Confidence.UNKNOWN
+    free_quota = await free_adapter.quota()
+    assert free_quota is not None and "paygo_confirmed" not in free_quota.metadata
+
+    store.set_funding("tavily", "postpaid", overage_limit=Decimal(50))
+    paid_adapter = adapters(key)
+    paid_snap = await paid_adapter.usage_snapshot(
+        UsageSyncRequest(provider="tavily", auth_mode=AuthMode.KEYED, observed_at=datetime.now(UTC))
+    )
+    assert paid_snap is not None
+    paid_tier = next(t for t in paid_snap.tiers if t.pool_id == "tavily:keyed:paygo")
+    assert paid_tier.confidence is Confidence.OBSERVED
+    paid_quota = await paid_adapter.quota()
+    assert paid_quota is not None and paid_quota.metadata.get("paygo_confirmed") is True

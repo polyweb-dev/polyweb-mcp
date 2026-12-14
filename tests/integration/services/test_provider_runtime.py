@@ -770,7 +770,7 @@ async def test_exa_budget_denies_the_next_call_after_compose(
             ProviderConfigUpdate(exa_monthly_budget_usd=Decimal("0.010")),
         )
         await _record_usage(
-            world, provider="exa", units="0.010", unit_kind=UnitKind.USD, label="a1"
+            world, provider="exa", units="10.010", unit_kind=UnitKind.USD, label="a1"
         )
 
         with pytest.raises(ExecutionError, match="no eligible provider"):
@@ -1373,28 +1373,28 @@ async def test_exa_pool_usage_attribution_across_leave_rejoin_and_transfer(
         await set_links(a1_id, pool_1.id)
         await set_links(a2_id, pool_1.id)
         assert await ledger_sum(pool_id=pool_1.id) == (Decimal("4.00"), 3)
-        assert await rebuilt(world, "a2", config) == (Decimal("4.00"), Decimal("6.00"))
-        assert await rebuilt(world, "unrelated", config) == (Decimal("0.50"), Decimal("9.50"))
+        assert await rebuilt(world, "a2", config) == (Decimal("4.00"), Decimal("16.00"))
+        assert await rebuilt(world, "unrelated", config) == (Decimal("0.50"), Decimal("19.50"))
 
         # Phase 2 — Leave: a1 unlinks; pool-tagged $2 stays in pool_1, pre-join $2 returns to a1.
         await set_links(a1_id, pool_1.id, unlink=True)
         assert await ledger_sum(pool_id=pool_1.id) == (Decimal("2.00"), 2)
         assert await ledger_sum(credential_id=a1_id) == (Decimal("2.00"), 1)
-        assert await rebuilt(world, "a2", config) == (Decimal("2.00"), Decimal("8.00"))
-        assert await rebuilt(world, "a1", config) == (Decimal("2.00"), Decimal("8.00"))
+        assert await rebuilt(world, "a2", config) == (Decimal("2.00"), Decimal("18.00"))
+        assert await rebuilt(world, "a1", config) == (Decimal("2.00"), Decimal("18.00"))
 
         # Phase 3 — Rejoin: a1 relinks to pool_1; pre-join $2 counts once in pool_1 again.
         await set_links(a1_id, pool_1.id)
         assert await ledger_sum(pool_id=pool_1.id) == (Decimal("4.00"), 3)
-        assert await rebuilt(world, "a2", config) == (Decimal("4.00"), Decimal("6.00"))
+        assert await rebuilt(world, "a2", config) == (Decimal("4.00"), Decimal("16.00"))
 
         # Phase 4 — Transfer: a1 relinks directly to pool_2; pre-join $2 moves, pool_1 rows stay.
         await set_links(a1_id, pool_2.id)
         assert await ledger_sum(pool_id=pool_1.id) == (Decimal("2.00"), 2)
         assert await ledger_sum(pool_id=pool_2.id) == (Decimal("2.00"), 1)
-        assert await rebuilt(world, "a2", config) == (Decimal("2.00"), Decimal("8.00"))
-        assert await rebuilt(world, "a1", config) == (Decimal("2.00"), Decimal("8.00"))
-        assert await rebuilt(world, "unrelated", config) == (Decimal("0.50"), Decimal("9.50"))
+        assert await rebuilt(world, "a2", config) == (Decimal("2.00"), Decimal("18.00"))
+        assert await rebuilt(world, "a1", config) == (Decimal("2.00"), Decimal("18.00"))
+        assert await rebuilt(world, "unrelated", config) == (Decimal("0.50"), Decimal("19.50"))
     finally:
         await world.aclose()
         await http.aclose()
