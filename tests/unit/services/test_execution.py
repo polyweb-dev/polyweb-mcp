@@ -475,6 +475,46 @@ async def test_preparation_backoff_coalesces_concurrent_retries_and_resets_on_in
     await cache.aclose()
 
 
+async def test_adapter_cache_on_evict_fires_only_when_no_live_entry_remains() -> None:
+    """on_evict runs on retire/LRU/aclose, never while a rotated live entry remains."""
+
+    evicted: list[tuple[str, UUID]] = []
+    cache = CredentialAdapterCache(max_entries=2, on_evict=lambda p, cid: evicted.append((p, cid)))
+    cred_a, cred_b, cred_c = uuid4(), uuid4(), uuid4()
+    gen1 = ("keenable", cred_a, 1, 0, "cfg-1")
+    gen2 = ("keenable", cred_a, 2, 0, "cfg-1")
+    cfg2 = ("keenable", cred_a, 2, 0, "cfg-2")
+    key_b = ("keenable", cred_b, 1, 0, "cfg-1")
+    key_c = ("keenable", cred_c, 1, 0, "cfg-1")
+
+    l1 = await cache.lease(gen1, _Adapter)
+    l2 = await cache.lease(gen2, _Adapter)
+    cache.retire_other_generations(cred_a, 2, keep=gen2)
+    l1.release()
+    assert evicted == []
+
+    l_cfg2 = await cache.lease(cfg2, _Adapter)
+    cache.retire_other_configs("keenable", cred_a, 2, keep=cfg2)
+    l2.release()
+    assert evicted == []
+
+    l_cfg2.release()
+    cache.retire_credentials({cred_a})
+    assert evicted == [("keenable", cred_a)]
+
+    # LRU eviction triggers on_evict for the dropped idle credential.
+    (await cache.lease(key_b, _Adapter)).release()
+    (await cache.lease(key_c, _Adapter)).release()
+    (await cache.lease(gen2, _Adapter)).release()
+    assert evicted == [("keenable", cred_a), ("keenable", cred_b)]
+
+    # aclose notifies remaining cached entries exactly once.
+    await cache.aclose()
+    assert set(evicted[2:]) == {("keenable", cred_c), ("keenable", cred_a)}
+    await cache.aclose()
+    assert len(evicted) == 4
+
+
 def test_leg_quota_blocked_unblocks_tinyfish_at_utc_midnight() -> None:
     """Tinyfish's daily free-allowance zero blocks before 00:00 UTC and clears at 00:00 UTC."""
     from datetime import UTC, datetime

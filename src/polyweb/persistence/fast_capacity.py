@@ -1370,7 +1370,7 @@ def _evaluate_and_reserve_capacity(
             attempt_id=req.attempt_id,
             provider=req.provider,
             operation=req.operation,
-            auth_mode=req.auth_mode,
+            auth_mode=core.auth_mode,
             admission=native_admission,
             spec=req.strict_spec,
             core=core,

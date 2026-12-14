@@ -120,7 +120,6 @@ from polyweb.models.projects import (
 )
 from polyweb.models.provider_limits import (
     DEFAULT_ATTEMPT_LEASE_SECONDS,
-    AuthMode,
     LimitCallContext,
     LimitDeniedError,
     LimitOperation,
@@ -197,8 +196,10 @@ from polyweb.services.execution_legs import (
     _AdmissionGate,
     _annotate_attempt_identity,
     _annotate_results,
+    _apply_keenable_rail,
     _build_fanout_response,
     _Candidate,
+    _clear_keenable_rail,
     _config_fingerprint,
     _escapes_fanout,
     _execute_action,
@@ -212,12 +213,14 @@ from polyweb.services.execution_legs import (
     _fast_usable_bindings,
     _filter_pinned_binding,
     _filter_required_providers,
+    _finalize_adapter_lease,
     _Leg,
     _LegChain,
     _local_402_denial,
     _material_from_fast_leg,
     _missing_plan_error,
     _no_eligible_provider,
+    _observation_pool_base,
     _operation_code,
     _partition_plan_legs,
     _placement_from_fast_leg,
@@ -359,7 +362,12 @@ class ExecutionService:
             ),
         )
         self._authorization = ScopedAuthorizationService(repository, account_id=account_id)
-        self._adapter_cache = CredentialAdapterCache(max_entries=max_cache_adapters)
+        self._adapter_cache = CredentialAdapterCache(
+            max_entries=max_cache_adapters,
+            on_evict=lambda provider, credential_id: _clear_keenable_rail(
+                self.limits, provider, credential_id
+            ),
+        )
         self._client = client
         self._admission_locks: dict[UUID, asyncio.Lock] = {}
         self._quota_tasks: set[asyncio.Task[Any]] = set()
@@ -431,7 +439,7 @@ class ExecutionService:
     def limits(self) -> Any:
         """The provider-rails limit service (may be unset in a lean composition)."""
 
-        return self._limits
+        return getattr(self, "_limits", None)
 
     def set_limits(self, limits: Any) -> None:
         """Attach the rails after a generation that starts them lazily."""
@@ -543,10 +551,10 @@ class ExecutionService:
             for item in await self._vault_usage_credentials(provider)
             if item.owner_user_id == owner_id
         ]
-        base = self._limits.observation_pool_id(provider, AuthMode.KEYED)
         results = []
         for item in credentials:
             credential = item.credential
+            base = _observation_pool_base(self._limits, provider, credential.auth_mode)
             scope = ProviderObservationScope(
                 credential_id=credential.id,
                 upstream_pool_id=await self._observation_upstream_pool(credential.id),
@@ -1276,8 +1284,7 @@ class ExecutionService:
             )
 
         async def prepare(adapter: ProviderAdapter) -> None:
-            if self._limits is not None and credential.provider_type == ProviderName.KEENABLE.value:
-                self._limits.apply_keenable_auth_mode(_adapter_auth_mode(adapter))
+            _apply_keenable_rail(self.limits, credential, adapter)
             # Best effort, as a failed read must not fail the request: the
             # adapter then starts from its constructor state.
             try:
@@ -1301,19 +1308,9 @@ class ExecutionService:
                 raise
 
         lease = await self._adapter_cache.lease(key, build, prepare)
-        if lease.prepared:
-            self._adapter_cache.retire_other_configs(
-                credential.provider_type, credential.credential_id, credential.generation, key
-            )
-            self._adapter_cache.retire_other_generations(
-                credential.credential_id, credential.generation, key
-            )
-            self._adapter_cache.retire_other_tokens(
-                credential.credential_id,
-                token_generation,
-                key,
-            )
-        return lease
+        return _finalize_adapter_lease(
+            self._adapter_cache, self.limits, credential, token_generation, key, lease
+        )
 
     def _own_client(self) -> Any:
         """Build and remember the process-owned HTTP client for adapters.

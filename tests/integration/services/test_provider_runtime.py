@@ -1572,3 +1572,290 @@ async def test_parallel_prepare_adapter_quota_preserves_same_month_402_and_clear
             await adapter.aclose()
         await world.aclose()
         await http.aclose()
+
+
+async def test_keyed_and_keyless_keenable_credentials_keep_separate_rails_under_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POLYWEBMCP-32: ExecutionService keeps keyed & keyless Keenable rails independent."""
+
+    from datetime import timedelta
+
+    import polyweb.services.execution as execution_module
+    from polyweb.adapters.keenable import KeenableAdapter
+    from polyweb.models.contracts import RoutingMode, RoutingPreference
+    from polyweb.models.credentials import CredentialOperation as Op
+    from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID as ACC_ID
+    from polyweb.models.projects import CredentialOwnerScope as Scope
+    from polyweb.models.provider_limits import LimitDeniedError, NativeUsageSnapshot
+    from polyweb.persistence.bindings import ProjectBindingRepository
+    from polyweb.persistence.credentials import CredentialRepository
+    from polyweb.persistence.limit_rows import LimitAdmissionRow, RateAttemptRow
+    from tests.fixtures.a2_execution import fetch_request, search_request
+
+    world = await build_execution_world(
+        tmp_path, monkeypatch, provider="keenable", labels=("keyed",)
+    )
+    monkeypatch.setattr(execution_module, "schedule_quota_refresh", lambda *args, **kwargs: None)
+    pid, uid, ops = (
+        world.project.project_id,
+        world.project.actor_id,
+        frozenset({Op.SEARCH, Op.FETCH}),
+    )
+    async with world.repository.session() as session:
+        creds, binds = CredentialRepository(session), ProjectBindingRepository(session)
+        kl_cred = await creds.insert_credential(
+            account_id=ACC_ID,
+            provider_type="keenable",
+            owner_scope=Scope.SYSTEM,
+            owner_project_id=None,
+            owner_user_id=uid,
+            label="public",
+            auth_mode="keyless",
+            created_by=uid,
+        )
+        await creds.upsert_grant(
+            credential_id=kl_cred.id, project_id=pid, permitted_operations=ops, granted_by=uid
+        )
+        kl_bind = await binds.create(
+            project_id=pid,
+            credential_id=kl_cred.id,
+            credential_scope=Scope.SYSTEM,
+            route_label="public",
+            created_by=uid,
+            priority=1,
+        )
+        assert await binds.set_enabled_operations(
+            project_id=pid, binding_id=kl_bind.id, operations=ops, expected_version=kl_bind.version
+        )
+        await session.commit()
+
+    calls: list[tuple[str, bool]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        has_key, is_fetch = "x-api-key" in req.headers, "fetch" in req.url.path
+        calls.append((req.url.path, has_key))
+        body: dict[str, Any] = (
+            {"content": "doc", "title": "T"}
+            if is_fetch
+            else {"results": [{"title": "k", "url": "https://example.com/k"}]}
+        )
+        if has_key:
+            body["usage"] = {"credits": 2 if is_fetch else 3, "paid": False}
+        return httpx.Response(200, json=body)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    _install_factory(
+        monkeypatch, "keenable", lambda client, api_key=None: KeenableAdapter(http, api_key=api_key)
+    )
+    k_id, kl_id = world.credentials["keyed"].credential_id, kl_cred.id
+    k_r = RoutingPreference(
+        mode=RoutingMode.REQUIRE,
+        providers=("keenable",),
+        binding_id=world.credentials["keyed"].binding_id,
+    )
+    kl_r = RoutingPreference(
+        mode=RoutingMode.REQUIRE, providers=("keenable",), binding_id=kl_bind.id
+    )
+    kw = {"attribution": world.project, "context": world.context}
+    try:
+        assert world.limits is not None
+        k_pool_id = f"{world.limits.observation_pool_id('keenable', AuthMode.KEYED)}#cred:{k_id}"
+        await world.repository.limits.apply_snapshot(
+            NativeUsageSnapshot(
+                pool_id=k_pool_id,
+                provider="keenable",
+                auth_mode=AuthMode.KEYED,
+                native_unit=UnitKind.REQUEST,
+                observed_at=datetime.now(UTC) - timedelta(seconds=10),
+                remaining=Decimal("100000"),
+                allowance=Decimal("100000"),
+                credential_generation=world.credentials["keyed"].generation,
+            )
+        )
+
+        # Fast path (pre_dispatch_sync) then slow path (admit_attempt).
+        await world.service.search(search_request(world, routing=k_r), **kw)
+        await world.service.search(search_request(world, query="kl-fast", routing=kl_r), **kw)
+        await world.service.fetch(
+            fetch_request(world, url="https://example.com/fast", routing=kl_r), **kw
+        )
+        saved_fast, world.repository._fast = world.repository._fast, None
+        try:
+            await world.service.fetch(
+                fetch_request(world, url="https://example.com/k-slow", routing=k_r), **kw
+            )
+            await world.service.search(search_request(world, query="kl-slow", routing=kl_r), **kw)
+        finally:
+            world.repository._fast = saved_fast
+
+        assert (world.limits.keenable_auth_mode(k_id), world.limits.keenable_auth_mode(kl_id)) == (
+            AuthMode.KEYED,
+            AuthMode.KEYLESS,
+        )
+        view = await world.limits.provider_view("keenable")
+        assert view.active_auth_mode is AuthMode.KEYED
+        assert (
+            await world.limits.provider_view("keenable", credential_id=kl_id)
+        ).active_auth_mode is AuthMode.KEYLESS
+        k_pool = await world.repository.limits.get_pool(k_pool_id)
+        assert k_pool is not None and k_pool.remaining == Decimal("99995")
+        k_auth, kl_auth = view.auth(AuthMode.KEYED), view.auth(AuthMode.KEYLESS)
+        assert k_auth is not None and kl_auth is not None and k_auth.rate_progress == []
+        bars = {bar.bucket_id: bar for bar in kl_auth.rate_progress}
+        assert (
+            bars["keenable:keyless:search:requests"].remaining,
+            bars["keenable:keyless:fetch:requests"].remaining,
+        ) == (
+            Decimal("998"),
+            Decimal("999"),
+        )
+
+        async with world.repository.session() as session:
+            adms = list(
+                (
+                    await session.scalars(
+                        select(LimitAdmissionRow).where(LimitAdmissionRow.provider == "keenable")
+                    )
+                ).all()
+            )
+            rates = list(
+                (
+                    await session.scalars(
+                        select(RateAttemptRow).where(RateAttemptRow.provider == "keenable")
+                    )
+                ).all()
+            )
+        assert [(a.auth_mode, a.pool_id) for a in adms if a.credential_id == str(k_id)] == [
+            ("keyed", k_pool_id)
+        ] * 2
+        assert [(a.auth_mode, a.pool_id) for a in adms if a.credential_id == str(kl_id)] == [
+            ("keyless", None)
+        ] * 3
+        assert {r.bucket_id for r in rates if r.credential_id == str(k_id)} == {
+            f"keenable:keyed:requests#cred:{k_id}"
+        }
+        assert {r.bucket_id for r in rates if r.credential_id == str(kl_id)} == {
+            f"keenable:keyless:search:requests#cred:{kl_id}",
+            f"keenable:keyless:fetch:requests#cred:{kl_id}",
+        }
+
+        await world.limits.record_terminal_402("keenable", AuthMode.KEYED, credential_id=k_id)
+        with pytest.raises(LimitDeniedError) as denied:
+            await world.service.search(search_request(world, query="blocked", routing=k_r), **kw)
+        assert denied.value.status_code == 402
+        assert (
+            await world.service.search(search_request(world, query="open", routing=kl_r), **kw)
+        ).provider == "keenable"
+        usage_rows = {
+            item.key_id: item.balance
+            for item in await world.service.vault_key_usage("keenable", uid)
+        }
+        assert usage_rows[kl_id] is None
+    finally:
+        await world.aclose()
+        await http.aclose()
+
+    assert calls == [
+        ("/v1/search", True),
+        ("/v1/search/public", False),
+        ("/v1/fetch/public", False),
+        ("/v1/fetch", True),
+        ("/v1/search/public", False),
+        ("/v1/search/public", False),
+    ]
+
+
+async def test_keenable_rail_lifecycle_rotation_eviction_set_limits_and_db_prune(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POLYWEBMCP-32: rotation keeps rail; set_limits re-registers; retire/evict/DB-delete clear."""
+
+    from dataclasses import replace
+
+    from sqlalchemy import update
+
+    from polyweb.adapters.keenable import KeenableAdapter
+    from polyweb.persistence.credentials import ProviderCredentialRow
+    from polyweb.services.provider_limits import ProviderLimitsService
+
+    world = await build_execution_world(
+        tmp_path, monkeypatch, provider="keenable", labels=("keyed", "public", "other")
+    )
+    http = httpx.AsyncClient()
+    _install_factory(
+        monkeypatch, "keenable", lambda client, api_key=None: KeenableAdapter(http, api_key=api_key)
+    )
+    service = ExecutionService(
+        repository=world.repository,
+        secret_store=world.store,
+        client=http,
+        limits=world.limits,
+        max_cache_adapters=2,
+        enable_cache=False,
+    )
+    k_id = world.credentials["keyed"].credential_id
+    kl_id = world.credentials["public"].credential_id
+    try:
+        assert world.limits is not None
+        config = await effective_config_for_name(world.repository, "keenable", strict=True)
+        k_cred = _resolved(world, "keyed", auth_mode="api_key")
+        kl_cred = _resolved(world, "public", auth_mode="keyless")
+        other_cred = _resolved(world, "other", auth_mode="keyless")
+
+        # Lease keyed + keyless -> KEYED active rail.
+        (await service._lease_adapter(k_cred, config)).release()
+        (await service._lease_adapter(kl_cred, config)).release()
+        assert (await world.limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYED
+
+        # Generation rotation preserves keyed rail instead of wiping it when gen 1 drops.
+        k_gen2 = replace(k_cred, generation=k_cred.generation + 1)
+        (await service._lease_adapter(k_gen2, config)).release()
+        assert world.limits.keenable_auth_mode(k_id) is AuthMode.KEYED
+        assert (await world.limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYED
+
+        # Swapping limits via set_limits re-registers rail on cached adapter hits (prepared=False).
+        new_limits = ProviderLimitsService(world.repository.limits)
+        await new_limits.initialize()
+        service.set_limits(new_limits)
+        assert new_limits.keenable_auth_mode(k_id) is None
+        cached_k = await service._lease_adapter(k_gen2, config)
+        cached_kl = await service._lease_adapter(kl_cred, config)
+        assert (cached_k.prepared, cached_kl.prepared) == (False, False)
+        cached_k.release()
+        cached_kl.release()
+        assert (new_limits.keenable_auth_mode(k_id), new_limits.keenable_auth_mode(kl_id)) == (
+            AuthMode.KEYED,
+            AuthMode.KEYLESS,
+        )
+        assert (await new_limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYED
+
+        # Retiring the keyed credential clears its rail -> view transitions back to KEYLESS.
+        service.retire_credential_adapters({k_id})
+        assert new_limits.keenable_auth_mode(k_id) is None
+        assert (await new_limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYLESS
+
+        # Re-lease keyed, touch keyless so keyed is LRU, then lease a 3rd cred to evict keyed.
+        (await service._lease_adapter(k_gen2, config)).release()
+        (await service._lease_adapter(kl_cred, config)).release()
+        assert (await new_limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYED
+        (await service._lease_adapter(other_cred, config)).release()
+        assert new_limits.keenable_auth_mode(k_id) is None
+        assert (await new_limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYLESS
+
+        # Cross-process deletion: stale rail on limits is pruned by provider_view("keenable").
+        new_limits.apply_keenable_auth_mode(AuthMode.KEYED, credential_id=k_id)
+        assert (await new_limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYED
+        async with world.repository.session() as session:
+            await session.execute(
+                update(ProviderCredentialRow)
+                .where(ProviderCredentialRow.id == str(k_id))
+                .values(status="deleted")
+            )
+            await session.commit()
+        assert (await new_limits.provider_view("keenable")).active_auth_mode is AuthMode.KEYLESS
+        assert new_limits.keenable_auth_mode(k_id) is None
+    finally:
+        await service.aclose()
+        await world.aclose()
+        await http.aclose()
