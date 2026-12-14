@@ -1,33 +1,48 @@
-import { useState } from "react"
+import { useContext, useState } from "react"
 import type { ProjectPool } from "@/domains/projects"
+import { providerTypeName } from "@/domains/providers"
 import { updateKeyPool } from "@/domains/vault"
 import type { PoolOperation } from "@/domains/vault"
+import { NotificationsContext } from "@/shared/notifications/context"
 
+const OPERATION_LABEL: Record<PoolOperation, string> = { search: "Search", fetch: "Fetch" }
+
+/**
+ * Turns search or fetch on or off for one key of the project. A change saves
+ * at once; turning one off offers Undo in the toast, which saves the old
+ * operations back. A key keeps at least one operation.
+ */
 export function usePoolOperation(reload: () => void) {
-  const [change, setChange] = useState<{ pool: ProjectPool; operation: PoolOperation } | null>(null)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const notifications = useContext(NotificationsContext)
 
-  const save = async (pool: ProjectPool, operation: PoolOperation, enabled: boolean) => {
+  const write = async (pool: ProjectPool, operations: PoolOperation[]): Promise<boolean> => {
     setPending(true)
     setError(null)
     try {
-      const operations = enabled ? [...pool.operations, operation] : pool.operations.filter((entry) => entry !== operation)
       await updateKeyPool(pool.pool_id, { operations })
-      setChange(null)
       reload()
+      return true
     } catch {
       setError("The pool did not update. Try again")
+      return false
     } finally {
       setPending(false)
     }
   }
+  const turnOff = async (pool: ProjectPool, operation: PoolOperation) => {
+    const before = [...pool.operations]
+    if (!(await write(pool, before.filter((entry) => entry !== operation)))) return
+    notifications?.showToast(`${OPERATION_LABEL[operation]} turned off for ${providerTypeName(pool.provider_type)}`, "success", {
+      action: { label: "Undo", onAction: () => void write(pool, before) },
+    })
+  }
   const toggle = (pool: ProjectPool, operation: PoolOperation, enabled: boolean) => {
     setError(null)
     if (!enabled && pool.operations.length <= 1) setError("A pool must allow at least one operation")
-    else if (!enabled) setChange({ pool, operation })
-    else void save(pool, operation, true)
+    else if (!enabled) void turnOff(pool, operation)
+    else void write(pool, [...pool.operations, operation])
   }
-  return { change, pending, error, toggle, close: () => setChange(null),
-    confirm: () => { if (change) void save(change.pool, change.operation, false) } }
+  return { pending, error, toggle }
 }

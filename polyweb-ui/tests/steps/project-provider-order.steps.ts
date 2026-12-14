@@ -43,15 +43,16 @@ Then("the Fetch order remains unchanged", async ({ page }) => {
   await expect(fetchPanel.getByRole("table", { name: "Fetch provider order" }).locator("tbody tr").first()).toContainText("Tavily")
 })
 
-When("I confirm stopping Tavily Search", async ({ page }) => {
+When("I turn off Tavily Search", async ({ page }) => {
   await page.getByRole("tab", { name: /^Search/ }).click()
   await expect(page.getByRole("tabpanel")).toHaveCount(1)
   const searchPanel = page.getByRole("tabpanel", { name: /^Search/ })
+  // Turning an operation off happens at once and offers Undo in a toast.
   await searchPanel.getByRole("switch", { name: "Use Tavily for Search" }).click()
-  const dialog = page.getByRole("dialog", { name: "Stop Tavily Search" })
-  await expect(dialog).toContainText("Fetch stays on")
-  await dialog.getByRole("button", { name: "Stop Search" }).click()
-  await expect(dialog).toBeHidden()
+  const toast = page.getByRole("status").filter({ hasText: "Search turned off for Tavily" })
+  await expect(toast).toBeVisible()
+  await expect(toast.getByRole("button", { name: "Undo", exact: true })).toBeVisible()
+  await expect(searchPanel.getByRole("switch", { name: "Use Tavily for Search" })).not.toBeChecked()
 })
 
 When("I reload the Providers page", async ({ page }) => {

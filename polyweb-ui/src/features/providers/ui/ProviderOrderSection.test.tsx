@@ -124,7 +124,9 @@ describe("Provider order section", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Move Exa priority up" }))
     await waitFor(() => expect(mocks.put).toHaveBeenCalledWith("project", "search", { strategy: "custom", order: ["exa", "tavily"] }))
     expect(await screen.findByRole("combobox", { name: "Order by" })).toHaveTextContent("Custom")
-    expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(mocks.put).toHaveBeenLastCalledWith("project", "search", expect.objectContaining({ strategy: expect.any(String) })))
+    expect(mocks.put.mock.lastCall?.[2]).not.toEqual({ strategy: "custom", order: ["exa", "tavily"] })
   })
 
   it("saves a drag as a full custom order", async () => {

@@ -1,12 +1,16 @@
 import React, { useCallback, useState } from "react";
-import { NotificationsContext, type ToastNotification } from "./context";
+import { NotificationsContext, type ToastNotification, type ToastOptions } from "./context";
 
 let toastSequence = 0;
 
-function scheduleDismiss(id: string, dismiss: (id: string) => void) {
+/** A toast with an action (Undo) stays a little longer, so there is time to press it. */
+const DISMISS_MS = 4500;
+const ACTION_DISMISS_MS = 8000;
+
+function scheduleDismiss(id: string, dismiss: (id: string) => void, ms: number) {
   setTimeout(() => {
     if (typeof window !== "undefined") dismiss(id);
-  }, 4500);
+  }, ms);
 }
 
 export const NotificationsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -21,11 +25,12 @@ export const NotificationsProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   const showToast = useCallback(
-    (message: string, type: ToastNotification["type"] = "info") => {
+    (message: string, type: ToastNotification["type"] = "info", options?: ToastOptions) => {
       toastSequence += 1;
       const id = `toast-${toastSequence}`;
-      setToasts((previous) => [...previous, { id, message, type }]);
-      scheduleDismiss(id, dismissToast);
+      const action = options?.action;
+      setToasts((previous) => [...previous, action ? { id, message, type, action } : { id, message, type }]);
+      scheduleDismiss(id, dismissToast, action ? ACTION_DISMISS_MS : DISMISS_MS);
       return id;
     },
     [dismissToast],

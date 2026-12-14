@@ -6,7 +6,18 @@ import type { RecordedRequest } from "@/test/fetchMock"
 import { PROJECT_ALPHA_ID, PROJECT_MEMBER_PERMISSIONS } from "@/test/accessFixtures"
 import { renderAddCapacity } from "@/test/renderAddCapacity"
 import { installWorkspaceStub, renderInProject } from "@/test/workspaceHarness"
+import { NotificationsContext } from "@/shared/notifications/context"
+import type { ToastOptions } from "@/shared/notifications/context"
 import { ProjectProvidersPage } from "./ProjectProvidersPage"
+
+/** Render the page with a toast spy; returns the spy so a test can press the toast's action. */
+function renderWithToasts() {
+  const showToast = vi.fn<(message: string, type?: string, options?: ToastOptions) => void>()
+  renderInProject(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}>
+    <ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />
+  </NotificationsContext.Provider>)
+  return showToast
+}
 
 vi.mock("@/shared/notifications/useNotifications", () => ({ useNotifications: () => ({ showToast: vi.fn() }) }))
 
@@ -392,15 +403,15 @@ describe("ProjectProvidersPage pool capacity", () => {
     expect(stub.requests.some((req) => req.url.startsWith("/api/v1/account/vault"))).toBe(false)
   })
 
-  it("confirms before unassigning and never calls retired project writes", async () => {
+  it("unassigns at once with Undo and never calls retired project writes", async () => {
     const stub = capacityStub()
-    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
+    const showToast = renderWithToasts()
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Actions for Tavily" }))
     await user.click(await screen.findByRole("button", { name: "Unassign" }))
-    expect(stub.requests.some((req) => req.url.endsWith("/unassign"))).toBe(false)
-    const dialog = await screen.findByRole("dialog", { name: "Unassign pool" })
-    await user.click(within(dialog).getByRole("button", { name: "Unassign" }))
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith("Tavily removed from this project", "success", expect.anything()))
+    showToast.mock.calls[0]?.[2]?.action?.onAction()
+    await waitFor(() => expect(stub.requests.some((req) => req.method === "POST" && req.url === "/api/v1/account/vault/pools/pool-1/assign")).toBe(true))
     await waitFor(() => expect(stub.requests.some((req) => req.method === "POST" && req.url === "/api/v1/account/vault/pools/pool-1/unassign")).toBe(true))
     expect(stub.requests.some((req) => req.url.includes("/credentials") || (req.method !== "GET" && req.url.includes("/bindings")) || req.url.includes("/allocations"))).toBe(false)
   })
@@ -438,25 +449,24 @@ describe("ProjectProvidersPage pool operations", () => {
     } })
   }
 
-  it("confirms removal and patches the serving pool", async () => {
+  it("turns an operation off at once and patches the serving pool", async () => {
     const requests = stub(["search", "fetch"])
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
-    const dialog = await screen.findByRole("dialog", { name: "Stop Tavily Search" })
-    expect(requests.requests.some((req) => req.method === "PATCH")).toBe(false)
-    await userEvent.click(within(dialog).getByRole("button", { name: "Stop Search" }))
     await waitFor(() => expect(requests.requests.find((req) => req.method === "PATCH")?.body).toEqual({ operations: ["fetch"] }))
     expect(await screen.findByRole("switch", { name: "Use Tavily for Search" })).not.toBeChecked()
   })
 
-  it("does not change the pool when removal is canceled", async () => {
+  it("puts the operation back when Undo is pressed", async () => {
     const requests = stub(["search", "fetch"])
-    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
+    const showToast = renderWithToasts()
     await userEvent.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
-    const dialog = await screen.findByRole("dialog", { name: "Stop Tavily Search" })
-    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))
-    expect(requests.requests.some((req) => req.method === "PATCH")).toBe(false)
-    expect(screen.getByRole("switch", { name: "Use Tavily for Search" })).toBeChecked()
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith("Search turned off for Tavily", "success", expect.anything()))
+    showToast.mock.calls[0]?.[2]?.action?.onAction()
+    await waitFor(() => expect(requests.requests.filter((req) => req.method === "PATCH").map((req) => req.body)).toEqual([
+      { operations: ["fetch"] }, { operations: ["search", "fetch"] },
+    ]))
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Use Tavily for Search" })).toBeChecked())
   })
 
   it("keeps the Fetch tab selected after its pool changes", async () => {
@@ -464,8 +474,6 @@ describe("ProjectProvidersPage pool operations", () => {
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("tab", { name: "Fetch 1" }))
     await userEvent.click(screen.getByRole("switch", { name: "Use Tavily for Fetch" }))
-    const dialog = await screen.findByRole("dialog", { name: "Stop Tavily Fetch" })
-    await userEvent.click(within(dialog).getByRole("button", { name: "Stop Fetch" }))
     await waitFor(() => expect(requests.requests.find((req) => req.method === "PATCH")?.body).toEqual({ operations: ["search"] }))
     expect(await screen.findByRole("tab", { name: "Fetch 0" })).toHaveAttribute("aria-selected", "true")
   })
