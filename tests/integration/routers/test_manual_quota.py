@@ -1296,3 +1296,100 @@ async def test_failed_projection_is_an_error_not_a_silent_success(
         await repository.close()
         await http.aclose()
         get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["put", "delete"])
+async def test_failed_settings_write_returns_503_and_retry_converges(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    auth_secret: str,
+    caplog: pytest.LogCaptureFixture,
+    method: str,
+) -> None:
+    """POLYWEBMCP-53: a settings-write failure returns 503 and one retry converges."""
+
+    import logging
+    from uuid import UUID
+
+    from polyweb.configuration.config import get_settings
+
+    expected_detail = "the limit store could not apply the record and nothing was saved; retry"
+    http = _offline_client()
+    repository, app = await _open_key_world(tmp_path, monkeypatch, "keenable", http)
+    try:
+        with TestClient(app, raise_server_exceptions=False) as client:
+            pair = await register_system_admin_login(
+                client, repository, temp_email(f"settings-fail-{method}")
+            )
+            await seed_execution_project(repository, user_id=account_id_from_pair(pair))
+            world = _KeyWorld(client, app, raw_auth_headers(pair["access_token"]))
+            key_id = world.add_key("keenable", "only")
+            pool_id = world.scoped_pool_id("keenable", key_id)
+            await _block_like_a_vendor_402(world, "keenable", key_id)
+            url = "/api/v1/providers/keenable/manual-quota"
+
+            if method == "delete":
+                seeded = client.put(url, json=_payload("10", "0"), headers=world.headers)
+                assert seeded.status_code == 200, seeded.text
+
+            real_set_runtime_setting = repository.set_runtime_setting
+            fail_write = True
+
+            async def flaky_set_runtime_setting(key: str, value: Any) -> None:
+                if fail_write and key.startswith("manual_quota:"):
+                    raise RuntimeError("runtime settings write failed")
+                await real_set_runtime_setting(key, value)
+
+            monkeypatch.setattr(repository, "set_runtime_setting", flaky_set_runtime_setting)
+            caplog.clear()
+            with caplog.at_level(logging.ERROR):
+                failed = (
+                    client.put(url, json=_payload("10", "0"), headers=world.headers)
+                    if method == "put"
+                    else client.delete(url, headers=world.headers)
+                )
+
+            assert failed.status_code == 503, failed.text
+            assert failed.json()["detail"] == expected_detail
+            assert any(record.exc_info for record in caplog.records)
+            pre_retry_get = client.get(url, headers=world.headers).json()
+            pre_retry_pool = await repository.limits.get_pool(pool_id)
+            if method == "put":
+                assert pre_retry_get is None
+                assert pre_retry_pool is not None and pre_retry_pool.remaining == Decimal("10")
+            else:
+                assert pre_retry_get is not None
+                assert _as_decimal(pre_retry_get["remaining"]) == Decimal("10")
+                assert pre_retry_pool is not None and pre_retry_pool.remaining is None
+
+            fail_write = False
+            retried = (
+                client.put(url, json=_payload("10", "0"), headers=world.headers)
+                if method == "put"
+                else client.delete(url, headers=world.headers)
+            )
+            got = client.get(url, headers=world.headers).json()
+            pool = await repository.limits.get_pool(pool_id)
+            routing = await repository.latest_quota("keenable", credential_id=UUID(key_id))
+
+            if method == "put":
+                assert retried.status_code == 200, retried.text
+                assert got is not None and got["credential_id"] == key_id
+                assert _as_decimal(got["remaining"]) == Decimal("10")
+                assert pool is not None and (pool.source, pool.remaining) == (
+                    "manual_anchor",
+                    Decimal("10"),
+                )
+                assert routing is not None and routing.remaining == Decimal("10")
+                assert routing.metadata.get("manual_anchor") is True
+            else:
+                assert retried.status_code == 204, retried.text
+                assert got is None
+                assert pool is not None and pool.remaining is None
+                assert routing is not None and routing.remaining is None
+                assert routing.metadata.get("manual_anchor") is False
+    finally:
+        await repository.close()
+        await http.aclose()
+        get_settings.cache_clear()
