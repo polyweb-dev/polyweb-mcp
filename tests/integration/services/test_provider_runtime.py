@@ -1258,3 +1258,143 @@ async def test_pooled_key_counts_its_usage_from_before_it_joined_the_pool(
         await http.aclose()
 
     assert (first, second) == (Decimal("997"), Decimal("997"))
+
+
+async def _rebuilt_exa_spend_and_remaining(
+    world: ExecutionWorld, label: str, config: ProviderConfig
+) -> tuple[Decimal, Decimal | None]:
+    restarted = _restarted(world)
+    try:
+        lease = await restarted._lease_adapter(_resolved(world, label), config)
+        try:
+            snapshot = await lease.adapter.quota()
+        finally:
+            lease.release()
+    finally:
+        await restarted.aclose()
+    assert snapshot is not None
+    spend = snapshot.metadata["spend_usd"]
+    assert isinstance(spend, Decimal)
+    return spend, snapshot.remaining
+
+
+async def test_exa_pool_usage_attribution_across_leave_rejoin_and_transfer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POLYWEBMCP-36: current-membership attribution across join, leave, rejoin, and transfer."""
+
+    from datetime import timedelta
+
+    from polyweb.adapters.exa import ExaAdapter
+    from polyweb.infrastructure.dates import month_start
+    from polyweb.models.credentials import CredentialOperation
+    from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID
+    from polyweb.models.schema_enums import UpstreamScope
+    from polyweb.persistence.pools import UpstreamPoolRepository
+
+    world = await build_execution_world(
+        tmp_path, monkeypatch, provider="exa", labels=("a1", "a2", "unrelated")
+    )
+    http = httpx.AsyncClient()
+    _install_factory(
+        monkeypatch,
+        "exa",
+        lambda client, api_key=None: ExaAdapter(http, api_key=api_key, sdk_client=_FakeExaSdk()),
+    )
+    a1_id = world.credentials["a1"].credential_id
+    a2_id = world.credentials["a2"].credential_id
+    unrelated_id = world.credentials["unrelated"].credential_id
+    base = month_start(datetime.now(UTC))
+    both_ops = (CredentialOperation.SEARCH, CredentialOperation.FETCH)
+
+    async def set_links(cid: Any, pool_id: Any, *, unlink: bool = False) -> None:
+        async with world.repository.session() as session:
+            pools = UpstreamPoolRepository(session)
+            for op in both_ops:
+                if unlink:
+                    assert await pools.unlink_credential(
+                        credential_id=cid, operation=op, pool_id=pool_id
+                    )
+                else:
+                    await pools.link_credential(
+                        credential_id=cid, operation=op, pool_id=pool_id, provider_type="exa"
+                    )
+            await session.commit()
+
+    async def ledger_sum(*, pool_id: Any = None, credential_id: Any = None) -> tuple[Decimal, int]:
+        rows = await world.repository.list_provider_usage(
+            provider="exa", since=base, pool_id=pool_id, credential_id=credential_id
+        )
+        return sum((row.units for row in rows), Decimal("0")), len(rows)
+
+    try:
+        async with world.repository.session() as session:
+            pools = UpstreamPoolRepository(session)
+            pool_1, pool_2 = [
+                await pools.create_pool(
+                    account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+                    provider_type="exa",
+                    upstream_scope=UpstreamScope.ACCOUNT,
+                    pool_key=key,
+                    label=key,
+                    constraints=[],
+                )
+                for key in ("exa-pool-1", "exa-pool-2")
+            ]
+            await session.commit()
+
+        # Prior-month unpooled spend (excluded) + current-month pre-join unpooled + unrelated key.
+        for cid, units, observed_at, pid in (
+            (a1_id, "3.00", base - timedelta(seconds=1), None),
+            (a1_id, "2.00", base + timedelta(seconds=1), None),
+            (a1_id, "1.00", base + timedelta(seconds=2), pool_1.id),
+            (a2_id, "1.00", base + timedelta(seconds=3), pool_1.id),
+            (unrelated_id, "0.50", base + timedelta(seconds=4), None),
+        ):
+            await world.repository.record_usage(
+                UsageEvent(
+                    provider="exa",
+                    operation=UsageOperation.SEARCH,
+                    units=Decimal(units),
+                    unit_kind=UnitKind.USD,
+                    observed_at=observed_at,
+                ),
+                attribution=world.project,
+                credential_id=cid,
+                pool_id=pid,
+            )
+
+        config = (await effective_config_for_name(world.repository, "exa", strict=True)).model_copy(
+            update={"exa_monthly_budget_usd": Decimal("10")}
+        )
+        rebuilt = _rebuilt_exa_spend_and_remaining
+
+        # Phase 1 — Join: a1 and a2 link to pool_1 for both operations; pre-join $2 counts once.
+        await set_links(a1_id, pool_1.id)
+        await set_links(a2_id, pool_1.id)
+        assert await ledger_sum(pool_id=pool_1.id) == (Decimal("4.00"), 3)
+        assert await rebuilt(world, "a2", config) == (Decimal("4.00"), Decimal("6.00"))
+        assert await rebuilt(world, "unrelated", config) == (Decimal("0.50"), Decimal("9.50"))
+
+        # Phase 2 — Leave: a1 unlinks; pool-tagged $2 stays in pool_1, pre-join $2 returns to a1.
+        await set_links(a1_id, pool_1.id, unlink=True)
+        assert await ledger_sum(pool_id=pool_1.id) == (Decimal("2.00"), 2)
+        assert await ledger_sum(credential_id=a1_id) == (Decimal("2.00"), 1)
+        assert await rebuilt(world, "a2", config) == (Decimal("2.00"), Decimal("8.00"))
+        assert await rebuilt(world, "a1", config) == (Decimal("2.00"), Decimal("8.00"))
+
+        # Phase 3 — Rejoin: a1 relinks to pool_1; pre-join $2 counts once in pool_1 again.
+        await set_links(a1_id, pool_1.id)
+        assert await ledger_sum(pool_id=pool_1.id) == (Decimal("4.00"), 3)
+        assert await rebuilt(world, "a2", config) == (Decimal("4.00"), Decimal("6.00"))
+
+        # Phase 4 — Transfer: a1 relinks directly to pool_2; pre-join $2 moves, pool_1 rows stay.
+        await set_links(a1_id, pool_2.id)
+        assert await ledger_sum(pool_id=pool_1.id) == (Decimal("2.00"), 2)
+        assert await ledger_sum(pool_id=pool_2.id) == (Decimal("2.00"), 1)
+        assert await rebuilt(world, "a2", config) == (Decimal("2.00"), Decimal("8.00"))
+        assert await rebuilt(world, "a1", config) == (Decimal("2.00"), Decimal("8.00"))
+        assert await rebuilt(world, "unrelated", config) == (Decimal("0.50"), Decimal("9.50"))
+    finally:
+        await world.aclose()
+        await http.aclose()

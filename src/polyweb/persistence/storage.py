@@ -1530,16 +1530,24 @@ class SQLiteRepository:
         reads), so the provider is required; project reads use
         :meth:`list_project_usage`.
 
-        An explicit ``pool_id`` narrows the ledger to that shared pool's usage,
-        including the usage its member keys recorded without a pool (before
-        they joined it), so the pool never under-counts. Otherwise a
-        ``credential_id`` narrows it to that credential's unpooled usage, the
-        same balance owner :meth:`latest_quota` reads. Legacy rows
-        without a credential or pool stay in every narrowed ledger, so a
-        rebuilt adapter over-counts rather than forgets old usage. With one key
-        per provider those rows are that key's own usage. With several keys the
-        owner is unknown and each key counts them, which fails safe but can
-        block a key early until the period ends.
+        Attribution follows current pool membership: rows recorded with a
+        ``pool_id`` belong permanently to that pool, while unpooled rows
+        (``pool_id IS NULL``) follow their credential's current pool link. An
+        explicit ``pool_id`` therefore returns rows tagged with that pool plus
+        unpooled rows from its current members (usage recorded before joining):
+        when a member leaves, its pre-join unpooled rows return to its own
+        credential ledger while its pool-tagged rows stay in the pool; when it
+        rejoins, those unpooled rows count in the pool again; when it transfers
+        to another pool, those unpooled rows move to the destination pool while
+        rows tagged with the prior pool remain there. Otherwise a
+        ``credential_id`` narrows the ledger to that credential's unpooled
+        usage (``pool_id IS NULL``), the same balance owner
+        :meth:`latest_quota` reads. Legacy rows without a credential or pool
+        stay in every narrowed ledger, so a rebuilt adapter over-counts rather
+        than forgets old usage. With one key per provider those rows are that
+        key's own usage. With several keys the owner is unknown and each key
+        counts them, which fails safe but can block a key early until the
+        period ends.
         """
 
         scope: ColumnElement[bool] = UsageEventRow.provider == provider
