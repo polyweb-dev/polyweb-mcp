@@ -33,6 +33,7 @@ from polyweb.models.provider_limits import (
     RateReservation,
 )
 from polyweb.persistence.limit_ledger import (
+    _WINDOW_SECONDS,
     _decimal,
     _dump,
     _instant,
@@ -346,6 +347,56 @@ def _strict_spec_payload_of(stored_json: str | None) -> dict[str, Any] | None:
 
 def _strict_payload_json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, separators=(",", ":"), sort_keys=True)
+
+
+def _durable_dispatch_templates(row: LimitAdmissionRow) -> list[tuple[str, str, int, Decimal]]:
+    """Derive ``(bucket_id, window_text, window_seconds, units)`` from the durable admission."""
+
+    payload = _strict_spec_payload_of(row.rate_reservations_json)
+    if payload is None:
+        return []
+    templates: list[tuple[str, str, int, Decimal]] = []
+    seen: set[str] = set()
+    native = payload.get("native")
+    if isinstance(native, dict):
+        raw_native = native.get("rate_reservations")
+        for res in _load_reservations(raw_native if isinstance(raw_native, str) else None):
+            if res.bucket_id not in seen:
+                seen.add(res.bucket_id)
+                templates.append(
+                    (res.bucket_id, res.window.value, _WINDOW_SECONDS[res.window], res.units)
+                )
+    parsed_units = _decimal(str(payload.get("units_per_attempt", "1")))
+    units = Decimal("1") if parsed_units is None else parsed_units
+    for item in payload.get("windows", []):
+        if not isinstance(item, dict):
+            continue
+        bucket_id, raw_secs = item.get("bucket_id"), item.get("window_seconds")
+        if (
+            isinstance(bucket_id, str)
+            and bucket_id
+            and bucket_id not in seen
+            and isinstance(raw_secs, int)
+            and not isinstance(raw_secs, bool)
+        ):
+            seen.add(bucket_id)
+            secs = max(1, raw_secs)
+            templates.append((bucket_id, str(secs), secs, units))
+    return templates
+
+
+def _admission_dispatch_attribution(row: LimitAdmissionRow) -> dict[str, Any]:
+    """Return attribution columns copied from a durable admission row."""
+
+    return {
+        "project_id": row.project_id,
+        "credential_id": row.credential_id,
+        "binding_id": row.binding_id,
+        "upstream_pool_id": row.upstream_pool_id,
+        "request_id": row.request_id,
+        "actor_type": row.actor_type,
+        "actor_id": row.actor_id,
+    }
 
 
 _RateWindowKeys = frozenset[tuple[str, str, str | None]]

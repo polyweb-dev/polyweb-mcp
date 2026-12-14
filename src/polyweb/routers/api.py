@@ -147,6 +147,7 @@ from polyweb.services.provider_runtime import (
     clear_config_cache,
     initialize_provider_configs,
 )
+from polyweb.services.rate_attempt_purge import RateAttemptPurgeService
 from polyweb.services.users import AuthService
 
 logger = logging.getLogger(__name__)
@@ -339,6 +340,7 @@ def create_app(
     app.state._control_lock = asyncio.Lock()
     app.state.limits = None
     app.state.limits_sync = None
+    app.state.rate_attempt_purger = None
     app.state._limits_task = None
     app.state.execution = None
     app.state.cache = None
@@ -843,9 +845,11 @@ async def _start_limits(
     app.state.limits_sync = LimitSyncService(
         repo.limits, limits, lambda: routes, credential_sync=sync_system_credentials
     )
-    # Credential-scoped observations are scheduled only by admitted execution
-    # and by the admin's manual refresh, which polls the provider's active
-    # vault credentials. There is no global vendor polling schedule.
+    purger = RateAttemptPurgeService(repo.limits)
+    app.state.rate_attempt_purger = purger
+    app.state._limits_task = asyncio.create_task(
+        purger.run(stop), name="polyweb-rate-attempt-purge"
+    )
 
 
 async def _stop_limits(app: FastAPI, stop: asyncio.Event) -> None:
@@ -862,6 +866,7 @@ async def _stop_limits(app: FastAPI, stop: asyncio.Event) -> None:
         with suppress(Exception, asyncio.CancelledError):
             await task
     app.state._limits_task = None
+    app.state.rate_attempt_purger = None
     app.state.limits = None
     app.state.limits_sync = None
 

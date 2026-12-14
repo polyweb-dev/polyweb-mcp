@@ -75,6 +75,7 @@ from polyweb.persistence.fast_reads import (
     read_runtime_settings_sync,
 )
 from polyweb.persistence.limit_ledger import (
+    _MIN_UTC,
     _WINDOW_SECONDS,
     _admission_values,
     _attribution_values,
@@ -85,6 +86,8 @@ from polyweb.persistence.limit_ledger import (
     _pool_values,
     _text,
     is_expired_keenable_402,
+    safe_window_cutoff,
+    safe_window_expires_at,
 )
 from polyweb.persistence.limit_strict import (
     StrictAttemptSpec,
@@ -457,7 +460,7 @@ def _window_retry_after_sync(
     now: datetime,
     over: Decimal,
 ) -> int:
-    start = now - timedelta(seconds=window_seconds)
+    start = safe_window_cutoff(now, window_seconds) or _MIN_UTC
     rows = conn.execute(
         """
         SELECT attempted_at, CAST(units_text AS NUMERIC)
@@ -479,7 +482,7 @@ def _window_retry_after_sync(
             break
     if sufficient_at is None or freed < over:
         return window_seconds
-    ready_at = sufficient_at + timedelta(seconds=window_seconds)
+    ready_at = safe_window_expires_at(sufficient_at, window_seconds)
     return max(1, math.ceil((ready_at - now).total_seconds()))
 
 
@@ -989,7 +992,10 @@ def _check_strict_capacity_sync(
         window_totals = _rate_used_batch_sync(
             conn,
             [
-                (window.bucket_id, created - timedelta(seconds=window.window_seconds))
+                (
+                    window.bucket_id,
+                    safe_window_cutoff(created, window.window_seconds) or _MIN_UTC,
+                )
                 for window in spec.windows
             ],
         )
@@ -1190,7 +1196,7 @@ def _rate_attempt_params(
         RateUnit.REQUESTS.value,
         _text(units) or "0",
         attempted_ts,
-        _timestamp(attempted_at + timedelta(seconds=window_seconds)),
+        _timestamp(safe_window_expires_at(attempted_at, window_seconds)),
         attribution["project_id"],
         attribution["credential_id"],
         attribution["binding_id"],

@@ -17,6 +17,7 @@ from pydantic import ConfigDict, Field, StrictBool, StrictInt, field_validator, 
 from polyweb.models.contracts import ContractModel, UsageOperation
 from polyweb.models.credentials import CredentialOperation
 from polyweb.models.projects import CredentialOwnerScope
+from polyweb.models.provider_limits import MAX_RATE_WINDOW_SECONDS
 from polyweb.models.schema_enums import PoolStatus, UpstreamScope
 
 RateAlgorithm = Literal["fixed_window", "rolling_window", "token_bucket"]
@@ -39,7 +40,7 @@ class RateConstraint(ContractModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     algorithm: RateAlgorithm
-    window_seconds: StrictInt = Field(ge=1)
+    window_seconds: StrictInt = Field(ge=1, le=MAX_RATE_WINDOW_SECONDS)
     limit: StrictInt = Field(ge=0)
 
 
@@ -147,7 +148,7 @@ class AllocationPut(ContractModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     base_rate: StrictInt = Field(ge=0)
-    rate_window_seconds: StrictInt = Field(ge=1)
+    rate_window_seconds: StrictInt = Field(ge=1, le=MAX_RATE_WINDOW_SECONDS)
     borrow_enabled: StrictBool = False
     max_rate: StrictInt | None = Field(default=None, ge=0)
     weight: StrictInt = Field(default=1, ge=1)

@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from polyweb.models.credentials import CredentialCreate
+from polyweb.models.provider_limits import MAX_RATE_WINDOW_SECONDS
 
 BudgetPeriod = Literal["day", "week", "month"]
 ContentionMode = Literal["equal", "ratio"]
@@ -18,12 +19,12 @@ class VaultModel(BaseModel):
 
 class PoolRate(VaultModel):
     limit: int | None = Field(default=None, ge=0)
-    window_seconds: int = Field(default=60, gt=0)
+    window_seconds: int = Field(default=60, gt=0, le=MAX_RATE_WINDOW_SECONDS)
 
 
 class OperationRate(VaultModel):
     rate_limit: int | None = Field(ge=0)
-    rate_window_seconds: int = Field(gt=0)
+    rate_window_seconds: int = Field(gt=0, le=MAX_RATE_WINDOW_SECONDS)
 
 
 OperationLimit = int | None | OperationRate

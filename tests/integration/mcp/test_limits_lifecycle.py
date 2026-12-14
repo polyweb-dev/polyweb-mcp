@@ -146,7 +146,7 @@ async def test_one_schedule_task_per_generation_with_clean_close(
     await first.__aenter__()
     try:
         after_first = set(asyncio.all_tasks())
-        assert after_first == before  # No provider-wide OAuth/quota schedule remains.
+        assert len(after_first - before) == 1  # One rate-attempt purge task per generation.
         second = server._mcp_server.lifespan(server)
         await second.__aenter__()
         try:

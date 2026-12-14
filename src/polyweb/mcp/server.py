@@ -116,6 +116,7 @@ from polyweb.services.provider_runtime import (
     clear_config_cache,
     initialize_provider_configs,
 )
+from polyweb.services.rate_attempt_purge import RateAttemptPurgeService
 from polyweb.services.users import AuthService
 
 # Canonical definitions live in :mod:`polyweb.adapters.registry`; the names
@@ -157,10 +158,11 @@ async def _start_limits_generation(state: _ServerState, routes: Sequence[Provide
     await limits.initialize()
     stop = asyncio.Event()
     sync = LimitSyncService(repository.limits, limits, lambda: state["routes"] or [])
+    purger = RateAttemptPurgeService(repository.limits)
     state["limits"] = limits
     state["limits_sync"] = sync
     state["limits_stop"] = stop
-    state["limits_task"] = None
+    state["limits_task"] = asyncio.create_task(purger.run(stop), name="polyweb-rate-attempt-purge")
 
 
 async def _start_injected_limits(state: _ServerState, routes: Sequence[ProviderAdapter]) -> None:

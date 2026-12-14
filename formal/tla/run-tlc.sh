@@ -41,6 +41,7 @@ MODELS=(
 EXTRA_MUTANTS=(
   "ExecutionBudgetFailoverCancelMutant"
   "ExecutionBudgetFailoverCacheMutant"
+  "StrictDispatchReleasePurgeMutant"
   "CacheTelemetryFlushUnlockMutant"
   "CacheTelemetryFlushOrphanMutant"
 )

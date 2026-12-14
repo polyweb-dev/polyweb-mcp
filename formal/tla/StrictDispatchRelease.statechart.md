@@ -1,13 +1,14 @@
 # Strict Multi-Dispatch Reservation & Unsent Release
 
 - **Spec:** [`formal/tla/StrictDispatchRelease.tla`](StrictDispatchRelease.tla) ([`.cfg`](StrictDispatchRelease.cfg))
-- **Mutant:** [`formal/tla/StrictDispatchReleaseMutant.tla`](StrictDispatchReleaseMutant.tla) ([`.cfg`](StrictDispatchReleaseMutant.cfg))
-- **TLC result:** `PASS` — all 6 invariants (`TypeOK`, `SentDebitsSurvive`, `UnsentReleasedRowsVanish`, `ReleasedAdmissionImpliesNoSentDispatch`, `ConcurrencyHoldExact`, `WindowCountsOnlySentDebits`) verified across **2,088 distinct states** (9,786 generated) in ~1.8s with zero violations; mutant **KILLED** (`StrictDispatchReleaseMutant` caught by `SentDebitsSurvive` in 96 distinct states).
+- **Mutants:** [`formal/tla/StrictDispatchReleaseMutant.tla`](StrictDispatchReleaseMutant.tla) ([`.cfg`](StrictDispatchReleaseMutant.cfg)), [`formal/tla/StrictDispatchReleasePurgeMutant.tla`](StrictDispatchReleasePurgeMutant.tla) ([`.cfg`](StrictDispatchReleasePurgeMutant.cfg))
+- **TLC result:** `PASS` — all 8 invariants (`TypeOK`, `SentDebitsSurvive`, `UnsentReleasedRowsVanish`, `ReleasedAdmissionImpliesNoSentDispatch`, `ConcurrencyHoldExact`, `WindowCountsOnlySentDebits`, `ReservedParentRowSurvivesPurge`, `PurgeRespectsActiveWindow`) verified across **7,163 distinct states** (30,140 generated) with zero violations; both mutants **KILLED**.
 
 ## Covered Code
 
-- `src/polyweb/persistence/limit_repository.py`: `LimitRepository.reserve_strict`, `charge_strict_dispatch`, `complete_dispatch`, `release_strict` (`_release_strict_child`, `_release_strict_parent`), `settle_strict`
-- `src/polyweb/persistence/limit_strict.py`: `StrictReservation` (`dispatch_id`, `release_dispatch`), `_open_reserved_count`
+- `src/polyweb/persistence/limit_repository.py`: `LimitRepository.reserve_strict`, `charge_strict_dispatch`, `complete_dispatch`, `release_strict` (`_release_strict_child`, `_release_strict_parent`), `settle_strict`, `purge_expired_attempts`
+- `src/polyweb/persistence/limit_purge.py`: `purge_expired_rate_attempts` (active-window and reserved-admission guards)
+- `src/polyweb/persistence/limit_strict.py`: `StrictReservation` (`dispatch_id`, `release_dispatch`), `_open_reserved_count`, `_durable_dispatch_templates`
 - `src/polyweb/services/monitoring.py`: `_CapacityCharger.end`, `_release_unsent`, `finalize`, `_finalize_group`, `_finalize_started`
 
 ## Statechart
@@ -42,7 +43,9 @@ stateDiagram-v2
 | `UnsentReleasedRowsVanish` | Releasing an unsent dispatch deletes its exact `RateAttemptRow`. | An abandoned `#d<n>` row at `t=30s` stretches a 60s window until `t=90s`. | **PASS** |
 | `ReleasedAdmissionImpliesNoSentDispatch` | An admission with any sent or uncertain dispatch never transitions to `"released"`. | Sent or uncertain attempts look refunded and drop their terminal outcome/concurrency hold. | **PASS** |
 | `ConcurrencyHoldExact` | Releasing an unsent `#d<n>` restores `prior_dispatch_completed`, freeing the slot after a completed send while preserving an uncertain predecessor's hold. | Unsent retries either leak durable concurrency slots or release an in-flight uncertain hold. | **PASS** |
-| `WindowCountsOnlySentDebits` | Once settled or released, every row still counted in the trailing window belongs to a sent dispatch. | Buckets stay throttled past the expiry of the last real upstream call. | **PASS** |
+| `WindowCountsOnlySentDebits` | Once settled or released, every row still counted in the active trailing window belongs to a sent dispatch. | Buckets stay throttled past the expiry of the last real upstream call. | **PASS** |
+| `ReservedParentRowSurvivesPurge` | While an admission is still `reserved`, purge never deletes its parent `RateAttemptRow` (POLYWEBMCP-30 P2). | A subsequent `charge_strict_dispatch` retry copies zero parent rows and becomes untracked. | **PASS** (mutant killed in 52 states) |
+| `PurgeRespectsActiveWindow` | Purge deletes a row only after settlement and strictly past both its original window and the bucket's current (possibly widened) active window (POLYWEBMCP-30 P1/P2). | Widening a bucket then purging deletes in-window rows so admission denies before purge and admits after. | **PASS** |
 
 ## Bounds & Assumptions
 

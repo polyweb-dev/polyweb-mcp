@@ -1048,3 +1048,282 @@ async def test_release_strict_multi_dispatch_idempotency_and_monotonic_children(
     )
     assert len(await _rows_of(world.repo, f"{attempt_id}#d3")) == 1
     assert await _attempt_units(world.repo, bucket) == Decimal("3")
+
+
+# ----------------------------------------- expired rate-attempt purge (POLYWEBMCP-30)
+
+
+async def test_purge_retains_active_longest_window_purges_unrelated_and_uses_indexes(
+    world: CapacityWorld,
+) -> None:
+    """AC2/AC3 + P3: retain inside active 30d window, purge older & unrelated, no table scan."""
+    from sqlalchemy import text
+
+    from polyweb.persistence.limit_purge import (
+        PURGE_EXPIRED_ATTEMPTS_SQL,
+        _prepare_cutoff_tables,
+        active_rate_window_cutoffs,
+    )
+
+    thirty_days = 2_592_000
+    long_bucket = f"project:{world.a.project_id}:{world.pool_id}:search:ceiling"
+    short_bucket = f"project:{world.b.project_id}:{world.pool_id}:search:ceiling"
+    async with world.repo.session() as session:
+        await session.execute(
+            text(
+                "UPDATE project_pool_allocations SET rate_window_seconds = :w "
+                "WHERE project_id = :p AND pool_id = :pool"
+            ),
+            {"w": thirty_days, "p": str(world.a.project_id), "pool": str(world.pool_id)},
+        )
+        await session.execute(
+            text(
+                "UPDATE project_pool_allocations SET rate_window_seconds = 60 "
+                "WHERE project_id = :p AND pool_id = :pool"
+            ),
+            {"p": str(world.b.project_id), "pool": str(world.pool_id)},
+        )
+        await session.commit()
+
+    long_spec = world.spec("a1", windows=(StrictWindowSpec(long_bucket, thirty_days, 10),))
+    short_spec = world.spec("b1", windows=(StrictWindowSpec(short_bucket, 60, 10),))
+    long_res = await _strict(world.repo, attempt_id="purge-long-live", spec=long_spec)
+    short_res = await _strict(world.repo, attempt_id="purge-short-expired", spec=short_spec)
+    assert await world.repo.limits.settle_strict(attempt_id="purge-long-live", outcome="completed")
+    assert await world.repo.limits.settle_strict(
+        attempt_id="purge-short-expired", outcome="completed"
+    )
+    t0 = max(long_res.created_at, short_res.created_at)
+    await world.repo.limits.record_rate_attempt(
+        attempt_id="purge-long-old",
+        bucket_id=long_bucket,
+        provider="exa",
+        auth_mode=_KEYED,
+        operation=LimitOperation.SEARCH,
+        window=RateWindowName.MINUTE,
+        units=Decimal("1"),
+        attempted_at=t0 - timedelta(days=35),
+        **FIXTURE_ACTOR,
+    )
+    await world.repo.limits.record_rate_attempt(
+        attempt_id="purge-catalog-old",
+        bucket_id="exa:keyed:1m",
+        provider="exa",
+        auth_mode=_KEYED,
+        operation=LimitOperation.SEARCH,
+        window=RateWindowName.MINUTE,
+        units=Decimal("1"),
+        attempted_at=t0 - timedelta(days=3),
+        **FIXTURE_ACTOR,
+    )
+
+    at_10d = t0 + timedelta(days=10)
+    assert await world.repo.limits.purge_expired_attempts(at_10d) == 3
+    assert len(await _rows_of(world.repo, "purge-long-live")) == 1
+    assert await _rows_of(world.repo, "purge-short-expired") == []
+    assert await _rows_of(world.repo, "purge-long-old") == []
+    assert await _rows_of(world.repo, "purge-catalog-old") == []
+
+    # Verify the exact DELETE statement uses indexes and performs no full-table SCAN.
+    async with world.repo.session() as session:
+        exact_cutoffs, catalog_cutoffs = await active_rate_window_cutoffs(session, at_10d)
+        await _prepare_cutoff_tables(
+            session, exact_cutoffs=exact_cutoffs, catalog_cutoffs=catalog_cutoffs
+        )
+        plan_rows = (
+            await session.execute(
+                text("EXPLAIN QUERY PLAN " + PURGE_EXPIRED_ATTEMPTS_SQL),
+                {"now_ts": at_10d.isoformat()},
+            )
+        ).all()
+        details = [str(row[-1]) for row in plan_rows]
+    assert any(
+        "SEARCH provider_rate_attempts USING INDEX provider_rate_attempts_expires_at" in line
+        for line in details
+    ), details
+    assert not any("SCAN provider_rate_attempts" in line for line in details), details
+
+    assert await world.repo.limits.purge_expired_attempts(t0 + timedelta(days=30, seconds=1)) == 1
+    assert await _rows_of(world.repo, "purge-long-live") == []
+
+
+async def test_purge_after_widening_bucket_window_still_denies_admission(
+    world: CapacityWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1: widening a stable bucket from 60s to 30d then purging still denies next admission."""
+    from sqlalchemy import text
+
+    from polyweb.persistence.key_pools import KeyPoolRepository, KeyPoolValues
+
+    t0 = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
+    clock = _FrozenClock(t0)
+    monkeypatch.setattr("polyweb.persistence.limit_repository.datetime", clock)
+
+    async with world.repo.session() as session:
+        pool = await KeyPoolRepository(session).create(
+            credential_id=world.credentials["a1"],
+            provider_type="exa",
+            created_by=world.a.actor_id,
+            values=KeyPoolValues(
+                label="widen-pool",
+                rate_limit=1,
+                rate_window_seconds=60,
+                operations=frozenset({"search"}),
+            ),
+            project_id=world.a.project_id,
+        )
+        await session.commit()
+
+    bucket = f"key-pool:{pool.id}:ceiling"
+    narrow_spec = world.spec("a1", windows=(StrictWindowSpec(bucket, 60, 1),))
+    await _strict(world.repo, attempt_id="widen-attempt-1", spec=narrow_spec)
+    assert await world.repo.limits.settle_strict(attempt_id="widen-attempt-1", outcome="completed")
+
+    # Widen the stable key-pool bucket from 60s to 30 days (2_592_000s) after 10 days.
+    thirty_days = 2_592_000
+    clock.advance(10 * 86_400)
+    async with world.repo.session() as session:
+        await session.execute(
+            text("UPDATE key_pools SET rate_window_seconds = :w WHERE id = :id"),
+            {"w": thirty_days, "id": str(pool.id)},
+        )
+        await session.commit()
+
+    wide_spec = world.spec("a1", windows=(StrictWindowSpec(bucket, thirty_days, 1),))
+    with pytest.raises(LimitDeniedError) as before_purge:
+        await _strict(world.repo, attempt_id="widen-denied-before", spec=wide_spec)
+    assert before_purge.value.reasons == [bucket]
+
+    assert await world.repo.limits.purge_expired_attempts(clock.current) == 0
+    assert len(await _rows_of(world.repo, "widen-attempt-1")) == 1
+
+    with pytest.raises(LimitDeniedError) as after_purge:
+        await _strict(world.repo, attempt_id="widen-denied-after", spec=wide_spec)
+    assert after_purge.value.reasons == [bucket]
+
+    # Once past the widened 30d window, purge removes it and admission succeeds.
+    clock.advance(20 * 86_400 + 1)
+    assert await world.repo.limits.purge_expired_attempts(clock.current) == 1
+    admitted = await _strict(world.repo, attempt_id="widen-admitted-after-30d", spec=wide_spec)
+    assert admitted.state == "reserved"
+
+
+async def test_retry_charge_after_purge_and_missing_parent_still_debits(
+    world: CapacityWorld,
+) -> None:
+    """P2: purge retains reserved parent rows, and durable fallback charges even if absent."""
+    from sqlalchemy import delete
+
+    bucket = "p2:retry-after-purge"
+    spec = world.spec("a1", windows=(StrictWindowSpec(bucket, 60, 10),))
+    first = await _strict(world.repo, attempt_id="p2-attempt", spec=spec)
+    await _completer(first)()
+
+    assert await world.repo.limits.purge_expired_attempts(first.created_at + timedelta(days=5)) == 0
+    assert len(await _rows_of(world.repo, "p2-attempt")) == 1
+
+    d1 = await _charger(first)()
+    assert d1.dispatch_id == "p2-attempt#d1"
+    assert len(await _rows_of(world.repo, "p2-attempt#d1")) == 1
+    await _completer(d1)()
+
+    # Defense-in-depth: even if parent rows were deleted out-of-band, retry still charges.
+    async with world.repo.session() as session:
+        await session.execute(
+            delete(RateAttemptRow).where(RateAttemptRow.attempt_id == "p2-attempt")
+        )
+        await session.commit()
+    d2 = await _charger(d1)()
+    assert d2.dispatch_id == "p2-attempt#d2"
+    d2_rows = await _rows_of(world.repo, "p2-attempt#d2")
+    assert len(d2_rows) == 1 and d2_rows[0].bucket_id == bucket
+
+    assert await world.repo.limits.settle_strict(attempt_id="p2-attempt", outcome="completed")
+    assert await world.repo.limits.purge_expired_attempts(d2.created_at + timedelta(days=2)) == 2
+
+
+async def test_purge_overflow_safe_for_huge_window_and_scheduled_in_app_lifespan(
+    world: CapacityWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P3 overflow-safe cutoff + AC1 scheduled purge job runs and stops in API lifespan."""
+    from sqlalchemy import text
+
+    from polyweb.routers.api import create_app
+    from polyweb.services.rate_attempt_purge import RateAttemptPurgeService
+
+    huge_bucket = f"project:{world.a.project_id}:{world.pool_id}:search:ceiling"
+    async with world.repo.session() as session:
+        await session.execute(
+            text(
+                "UPDATE project_pool_allocations SET rate_window_seconds = :w "
+                "WHERE project_id = :p AND pool_id = :pool"
+            ),
+            {"w": 10**15, "p": str(world.a.project_id), "pool": str(world.pool_id)},
+        )
+        await session.commit()
+
+    now = datetime.now(UTC)
+    await world.repo.limits.record_rate_attempt(
+        attempt_id="overflow-keep",
+        bucket_id=huge_bucket,
+        provider="exa",
+        auth_mode=_KEYED,
+        operation=LimitOperation.SEARCH,
+        window=RateWindowName.MINUTE,
+        units=Decimal("1"),
+        attempted_at=now - timedelta(days=5),
+        **FIXTURE_ACTOR,
+    )
+    await world.repo.limits.record_rate_attempt(
+        attempt_id="overflow-purge-unrelated",
+        bucket_id="unrelated:bucket:1m",
+        provider="exa",
+        auth_mode=_KEYED,
+        operation=LimitOperation.SEARCH,
+        window=RateWindowName.MINUTE,
+        units=Decimal("1"),
+        attempted_at=now - timedelta(days=5),
+        **FIXTURE_ACTOR,
+    )
+
+    assert await world.repo.limits.purge_expired_attempts(now) == 1
+    assert len(await _rows_of(world.repo, "overflow-keep")) == 1
+    assert await _rows_of(world.repo, "overflow-purge-unrelated") == []
+
+    # AC1: FastAPI lifespan schedules RateAttemptPurgeService and removes expired rows.
+    await world.repo.limits.record_rate_attempt(
+        attempt_id="scheduled-expired",
+        bucket_id="scheduled:bucket:1m",
+        provider="exa",
+        auth_mode=_KEYED,
+        operation=LimitOperation.SEARCH,
+        window=RateWindowName.MINUTE,
+        units=Decimal("1"),
+        attempted_at=now - timedelta(days=5),
+        **FIXTURE_ACTOR,
+    )
+    await world.repo.limits.record_rate_attempt(
+        attempt_id="scheduled-live",
+        bucket_id="scheduled:bucket:1h",
+        provider="exa",
+        auth_mode=_KEYED,
+        operation=LimitOperation.SEARCH,
+        window=RateWindowName.HOUR,
+        units=Decimal("1"),
+        attempted_at=now,
+        **FIXTURE_ACTOR,
+    )
+    monkeypatch.setattr(
+        "polyweb.routers.api.RateAttemptPurgeService",
+        lambda repo_limits: RateAttemptPurgeService(repo_limits, interval_seconds=0.02),
+    )
+    app = create_app([], repository=world.repo)
+    async with app.router.lifespan_context(app):
+        assert app.state._limits_task is not None and not app.state._limits_task.done()
+        for _ in range(50):
+            if not await _rows_of(world.repo, "scheduled-expired"):
+                break
+            await asyncio.sleep(0.02)
+        assert await _rows_of(world.repo, "scheduled-expired") == []
+        assert len(await _rows_of(world.repo, "scheduled-live")) == 1
+    assert app.state._limits_task is None
