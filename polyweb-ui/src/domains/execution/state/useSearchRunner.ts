@@ -8,7 +8,6 @@ import { clampLimit, withTimeout } from "@/domains/execution/model/requestUtils"
 import { toBackendId } from "@/domains/providers";
 import { useAppDispatch } from "@/store/hooks";
 import {
-  clearSearch,
   searchFailed,
   searchFinished,
   searchStarted,
@@ -77,7 +76,6 @@ export function useSearchRunner({ projectId, showToast, catalogNameOf }: SearchR
         if (controller.signal.aborted) return null;
         const cacheMiss = cacheOnlyMissMessage(error);
         const message = cacheMiss ?? errorMessage(error, "Search failed");
-        if (cacheMiss !== null) dispatch(clearSearch());
         dispatch(searchFailed(message));
         if (cacheMiss === null) showToast(message, "error");
         return null;

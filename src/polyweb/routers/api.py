@@ -525,7 +525,9 @@ def _register_exception_handlers(app: FastAPI) -> None:
 def _register_operation_routes(app: FastAPI) -> None:
     """Register the project-scoped ``/search`` and ``/fetch`` operations."""
 
-    async def search(request: SearchRequest, http_request: Request) -> SearchResponse:
+    async def search(
+        request: SearchRequest, http_request: Request
+    ) -> SearchResponse | JSONResponse:
         """Search through the project's best available provider or all concurrently."""
 
         deadline = _request_deadline(http_request)
@@ -676,7 +678,7 @@ async def _search_route(
     context: ProjectContext,
     deadline: float | None = None,
     cache_policy: EffectiveCachePolicy | None = None,
-) -> SearchResponse:
+) -> SearchResponse | JSONResponse:
     """REST search body: the shared execution service with one mapping layer."""
 
     execution: ExecutionService | None = app.state.execution
@@ -712,6 +714,8 @@ async def _search_route(
         ) from error
     except ExecutionError as error:
         raise HTTPException(status_code=503, detail=error.detail) from error
+    except ProviderOperationError as exc:
+        return _search_provider_error_response(exc)
 
 
 async def _fetch_route(
@@ -1036,6 +1040,63 @@ def _provider_operation_error_response(exc: Exception) -> JSONResponse:
     raise exc
 
 
+def _common_provider_error_response(exc: ProviderOperationError) -> JSONResponse | None:
+    """Return the shared 402/429 REST response for a provider error, else ``None``."""
+
+    terminal = _terminal_out_of_credits(exc)
+    if terminal is not None:
+        return JSONResponse(
+            status_code=402,
+            content={"detail": terminal.error.message, "provider": terminal.error.provider},
+        )
+    return _provider_rate_response(exc)
+
+
+def _structured_provider_error_response(
+    exc: ProviderOperationError, *, status_code: int
+) -> JSONResponse:
+    """Serialize one provider failure with its structured REST diagnostics."""
+
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "detail": exc.error.message,
+            "provider": exc.error.provider,
+            "code": exc.error.code,
+            "status_code": exc.error.status_code,
+        },
+    )
+
+
+def _search_provider_error_status(exc: ProviderOperationError) -> int:
+    """Map a non-402/429 search provider error onto its REST HTTP status.
+
+    Invalid caller options (``bad_request`` or upstream 400/422) map to 422 so
+    caller input failures stay distinct from upstream failures. Upstream
+    unavailability (HTTP 503 or open circuit) maps to 503, upstream timeouts
+    (HTTP 408/504 or ``timeout_error``) map to 504, and all other upstream
+    provider failures map to 502 Bad Gateway.
+    """
+
+    error = exc.error
+    if error.code == "bad_request" or error.status_code in (400, 422):
+        return 422
+    if error.status_code == 503 or error.code == "circuit_open":
+        return 503
+    if error.status_code in (408, 504) or error.code == "timeout_error":
+        return 504
+    return 502
+
+
+def _search_provider_error_response(exc: ProviderOperationError) -> JSONResponse:
+    """Return the structured HTTP response for a search ProviderOperationError."""
+
+    common = _common_provider_error_response(exc)
+    if common is not None:
+        return common
+    return _structured_provider_error_response(exc, status_code=_search_provider_error_status(exc))
+
+
 def _fetch_provider_error_response(exc: ProviderOperationError) -> JSONResponse:
     """Return the structured HTTP response for a fetch ProviderOperationError.
 
@@ -1045,24 +1106,10 @@ def _fetch_provider_error_response(exc: ProviderOperationError) -> JSONResponse:
     HTTP 502 Bad Gateway with structured diagnostics.
     """
 
-    terminal = _terminal_out_of_credits(exc)
-    if terminal is not None:
-        return JSONResponse(
-            status_code=402,
-            content={"detail": terminal.error.message, "provider": terminal.error.provider},
-        )
-    rate = _provider_rate_response(exc)
-    if rate is not None:
-        return rate
-    return JSONResponse(
-        status_code=502,
-        content={
-            "detail": exc.error.message,
-            "provider": exc.error.provider,
-            "code": exc.error.code,
-            "status_code": exc.error.status_code,
-        },
-    )
+    common = _common_provider_error_response(exc)
+    if common is not None:
+        return common
+    return _structured_provider_error_response(exc, status_code=502)
 
 
 def _provider_rate_response(exc: ProviderOperationError) -> JSONResponse | None:

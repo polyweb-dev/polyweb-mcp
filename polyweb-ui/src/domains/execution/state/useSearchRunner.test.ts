@@ -191,9 +191,26 @@ describe("useSearchRunner project request", () => {
     expect(args.showToast).not.toHaveBeenCalled()
   })
 
-  it("keeps the UI id of a pinned provider and the last-good result after a failure", async () => {
+  it("clears stale search results on both caller input (422) and upstream provider (503) failures, then recovers", async () => {
     searchMock.mockResolvedValueOnce(traced(searchResponseFixture({ provider: "you" })))
-    searchMock.mockRejectedValueOnce(new ApiError(503, "no provider is configured", null))
+    searchMock.mockRejectedValueOnce(
+      new ApiError(422, "offset is only supported by Brave Web Search", {
+        detail: "offset is only supported by Brave Web Search",
+        provider: "brave",
+        code: "bad_request",
+        status_code: null,
+      }),
+    )
+    searchMock.mockResolvedValueOnce(traced(searchResponseFixture({ provider: "exa" })))
+    searchMock.mockRejectedValueOnce(
+      new ApiError(503, "HTTP 503", {
+        detail: "HTTP 503",
+        provider: "firecrawl",
+        code: "http_error",
+        status_code: 503,
+      }),
+    )
+    searchMock.mockResolvedValueOnce(traced(searchResponseFixture({ provider: "tavily" })))
     const store = freshStore()
     const { result } = renderHook(() => useSearchRunner(deps()), { wrapper: wrapper(store) })
 
@@ -206,12 +223,36 @@ describe("useSearchRunner project request", () => {
     })
     expect(store.getState().playground.activeSearch?.selectedProviderId).toBe("youcom")
 
+    // Caller input failure (422 bad_request) must clear stale results.
     await act(async () => {
-      await result.current({ query: "second", maxResults: 6, timeoutMs: 1000 })
+      await result.current({ query: "invalid brave option", providerIds: ["brave"], maxResults: 6, timeoutMs: 1000 })
     })
-    expect(store.getState().playground.activeSearch?.selectedProviderId).toBe("youcom")
-    expect(store.getState().playground.searchError).toContain("no provider is configured")
+    expect(store.getState().playground.activeSearch).toBeNull()
+    expect(store.getState().playground.searchError).toContain("offset is only supported by Brave Web Search")
     expect(store.getState().playground.searchStatus).toBe("failed")
+
+    // Subsequent successful search populates fresh results cleanly.
+    await act(async () => {
+      await result.current({ query: "recovered", maxResults: 6, timeoutMs: 1000 })
+    })
+    expect(store.getState().playground.activeSearch?.selectedProviderId).toBe("exa")
+    expect(store.getState().playground.searchError).toBeNull()
+
+    // Upstream provider failure (503) must also clear stale results.
+    await act(async () => {
+      await result.current({ query: "firecrawl outage", providerIds: ["firecrawl"], maxResults: 6, timeoutMs: 1000 })
+    })
+    expect(store.getState().playground.activeSearch).toBeNull()
+    expect(store.getState().playground.searchError).toContain("HTTP 503")
+    expect(store.getState().playground.searchStatus).toBe("failed")
+
+    // Recovery after provider failure restores fresh results.
+    await act(async () => {
+      await result.current({ query: "final recovery", maxResults: 6, timeoutMs: 1000 })
+    })
+    expect(store.getState().playground.activeSearch?.selectedProviderId).toBe("tavily")
+    expect(store.getState().playground.searchError).toBeNull()
+    expect(store.getState().playground.searchStatus).toBe("succeeded")
   })
 
   it("reports a timeout as a friendly error instead of a silent cancel", async () => {

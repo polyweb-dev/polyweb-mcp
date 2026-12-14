@@ -97,10 +97,12 @@ The response carries an `X-Trace-Id` header for the trace of this call.
 | `403` | The key lacks `search.execute`. | Create a key with the scope. |
 | `404` | `project_id` is not a project you can use. | Omit it or use the key's project. |
 | `409` | The project is archived. | Ask a project admin to unarchive it. |
-| `422` | Invalid fields, or `project_id is required` with a sign-in token. | Fix the body. |
+| `422` | Invalid fields, unsupported provider option combinations (`bad_request`), or `project_id is required` with a sign-in token. | Fix the body. |
 | `429` | Queue full, queue wait expired, deadline expired, or a rate limit. Upstream rate limits add `provider`, `code`, and `status_code` to the body. | Wait for `Retry-After`, then retry. |
-| `500` | Every provider that was tried failed. | Retry, or change routing. |
-| `503` | Storage or the execution service is unavailable. | Retry later. |
+| `500` | Every provider in a fan-out search failed. | Retry, or change routing. |
+| `502` | Upstream provider failure (`provider`, `code`, and `status_code` in the body). | Retry, or change routing. |
+| `503` | Upstream provider unavailable (HTTP 503 or open circuit), or storage/execution service unavailable. | Retry later. |
+| `504` | Upstream provider timed out, or a `cache_mode: "cached"` miss (`code: "cache_only_miss"`). | Retry, or switch cache mode. |
 
 ## Next steps
 

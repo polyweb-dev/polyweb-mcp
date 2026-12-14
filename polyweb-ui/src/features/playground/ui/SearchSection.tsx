@@ -33,7 +33,7 @@ export function SearchSection({ controller, renderTraceDetails }: SearchSectionP
         ) : parseCacheOnlyMissMessage(controller.searchError) !== null ? (
           <FetchErrorBanner error={controller.searchError} />
         ) : (
-          <p className="text-[13px]" style={{ color: "var(--status-danger)" }}>
+          <p role="alert" className="text-[13px]" style={{ color: "var(--status-danger)" }}>
             {controller.searchError}
           </p>
         ))}
