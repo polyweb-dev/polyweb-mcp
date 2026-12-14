@@ -526,24 +526,37 @@ class CredentialService:
                     credential = entry.credential
                     if credential_id is not None and credential.id != credential_id:
                         continue
-                    material = await self._load_material(session, credential)
-                    if material is None:
-                        continue
-                    plaintext, token_generation = material
-                    resolved.append(
-                        ResolvedCredential(
-                            credential_id=credential.id,
-                            provider_type=credential.provider_type,
-                            generation=credential.generation,
-                            permitted_operations=ALL_CREDENTIAL_OPERATIONS,
-                            secret=SecretStr(plaintext),
-                            auth_mode=credential.auth_mode,
-                            token_generation=token_generation,
-                        )
-                    )
+                    resolved_item = await self.load_credential_material(session, credential)
+                    if resolved_item is not None:
+                        resolved.append(resolved_item)
         except OperationalError as error:
             raise CredentialStorageUnavailable("the credential store is unavailable") from error
         return resolved
+
+    async def load_credential_material(
+        self, session: AsyncSession, credential: CredentialInstanceRead
+    ) -> ResolvedCredential | None:
+        """Load one active credential's secret material inside an open read session.
+
+        Internal seam for authorized administrative callers (usage polling and
+        connection probes). Returns ``None`` when the credential's secret slot
+        or OAuth access token is missing, disconnected, or expired.
+        """
+
+        self._rollout.require_management()
+        material = await self._load_material(session, credential)
+        if material is None:
+            return None
+        plaintext, token_generation = material
+        return ResolvedCredential(
+            credential_id=credential.id,
+            provider_type=credential.provider_type,
+            generation=credential.generation,
+            permitted_operations=ALL_CREDENTIAL_OPERATIONS,
+            secret=SecretStr(plaintext),
+            auth_mode=credential.auth_mode,
+            token_generation=token_generation,
+        )
 
     async def _load_material(
         self, session: AsyncSession, credential: CredentialInstanceRead

@@ -11,8 +11,9 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
+import httpx
 import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
@@ -800,6 +801,156 @@ async def test_provider_test_without_constructed_adapter_returns_503(
 
 
 @pytest.mark.asyncio
+async def test_provider_test_owned_composition_keyed_healthy_and_vendor_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, auth_secret: str, vault_env: None
+) -> None:
+    """POLYWEBMCP-29: owned composition leases per-credential adapters and reports vendor status."""
+    healthy_secret, failing_secret = (
+        "exa-healthy-probe-secret-9001",
+        "exa-failing-probe-secret-4010",
+    )
+    closed_keys: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        if token == healthy_secret:
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(401, json={"error": f"unauthorized token {token}"})
+
+    transport = httpx.MockTransport(handler)
+
+    class _HttpProbeAdapter(ControlAdapter):
+        def __init__(self, key: str) -> None:
+            super().__init__("exa", health_status=HealthStatus.HEALTHY)
+            self._key = key
+            self._http = httpx.AsyncClient(transport=transport)
+
+        async def health(self) -> ProviderHealth:
+            resp = await self._http.get(
+                "https://api.exa.ai/health", headers={"Authorization": f"Bearer {self._key}"}
+            )
+            if resp.status_code == 200:
+                return ProviderHealth(
+                    provider=self.name, status=HealthStatus.HEALTHY, checked_at=datetime.now(UTC)
+                )
+            raise RuntimeError(f"vendor HTTP {resp.status_code}: {resp.text}")
+
+        async def aclose(self) -> None:
+            closed_keys.append(self._key)
+            await self._http.aclose()
+
+    def _factory(name: str) -> Any:
+        if name != "exa":
+            return None
+
+        def _build(_client: Any, api_key: SecretStr | None = None) -> ProviderAdapter:
+            assert api_key is not None
+            return _HttpProbeAdapter(api_key.get_secret_value())
+
+        return _build
+
+    monkeypatch.setattr("polyweb.services.execution.adapter_factory", _factory)
+    app = create_app(database=tmp_path / "owned-keyed-probe.db")
+
+    with TestClient(app) as client:
+        assert app.state._routes == [] and app.state.execution is not None
+        pair = await register_system_admin_login(
+            client, app.state.repository, temp_email("owned-probe-keyed")
+        )
+        headers = raw_auth_headers(pair["access_token"])
+        healthy_id = client.post(
+            "/api/v1/account/vault/keys",
+            headers=headers,
+            json={"provider_type": "exa", "label": "healthy key", "secret": healthy_secret},
+        ).json()["id"]
+        failing_id = client.post(
+            "/api/v1/account/vault/keys",
+            headers=headers,
+            json={"provider_type": "exa", "label": "failing key", "secret": failing_secret},
+        ).json()["id"]
+        failing_pool_id = client.post(
+            f"/api/v1/account/vault/keys/{failing_id}/pools",
+            headers=headers,
+            json={"label": "failing pool", "operations": ["search"]},
+        ).json()["id"]
+
+        ok_probe = client.post("/api/v1/providers/exa/test", headers=headers)
+        assert ok_probe.status_code == 200, ok_probe.text
+        ok_body = ok_probe.json()
+        assert set(ok_body) == {"provider", "ok", "status", "latency_ms", "detail", "checked_at"}
+        assert ok_body["provider"] == "exa" and ok_body["ok"] is True
+        assert ok_body["status"] == "healthy" and ok_body["detail"] is None
+        assert healthy_secret not in ok_probe.text
+        assert all(e.active == 0 for e in app.state.execution._adapter_cache._entries.values())
+
+        for query in (f"credential_id={failing_id}", f"pool_id={failing_pool_id}"):
+            bad = client.post(f"/api/v1/providers/exa/test?{query}", headers=headers)
+            assert bad.status_code == 200, bad.text
+            assert bad.json()["ok"] is False and bad.json()["status"] == "unavailable"
+            assert "401" in (bad.json()["detail"] or "") and failing_secret not in bad.text
+            assert all(e.active == 0 for e in app.state.execution._adapter_cache._entries.values())
+
+        for bad_query in (
+            f"credential_id={healthy_id}&pool_id={failing_pool_id}",
+            f"credential_id={uuid4()}",
+            f"pool_id={uuid4()}",
+        ):
+            assert (
+                client.post(f"/api/v1/providers/exa/test?{bad_query}", headers=headers).status_code
+                == 422
+            )
+
+    assert sorted(closed_keys) == sorted([healthy_secret, failing_secret])
+
+
+@pytest.mark.asyncio
+async def test_provider_test_owned_composition_keyless_and_unconfigured(
+    tmp_path: Path, auth_secret: str, vault_env: None
+) -> None:
+    """POLYWEBMCP-29: keyless providers build real adapters; unconfigured keyed ones stay 503."""
+    app = create_app(database=tmp_path / "owned-keyless-probe.db")
+
+    with TestClient(app) as client:
+        assert app.state._routes == []
+        pair = await register_system_admin_login(
+            client, app.state.repository, temp_email("owned-probe-keyless")
+        )
+        headers = raw_auth_headers(pair["access_token"])
+
+        unconfigured = client.post("/api/v1/providers/exa/test", headers=headers)
+        assert unconfigured.status_code == 503 and "exa" in unconfigured.text
+
+        keyless = client.post("/api/v1/providers/keenable/test", headers=headers)
+        assert keyless.status_code == 200 and keyless.json()["ok"] is True
+        assert keyless.json()["provider"] == "keenable" and keyless.json()["status"] == "unknown"
+
+        for key in client.get("/api/v1/account/vault/keys", headers=headers).json():
+            if key["provider_type"] == "keenable":
+                assert (
+                    client.delete(
+                        f"/api/v1/account/vault/keys/{key['id']}", headers=headers
+                    ).status_code
+                    == 200
+                )
+        public_probe = client.post("/api/v1/providers/keenable/test", headers=headers)
+        assert public_probe.status_code == 200 and public_probe.json()["ok"] is True
+
+        raw_exa_key = "real-exa-adapter-probe-key-7777"
+        assert (
+            client.post(
+                "/api/v1/account/vault/keys",
+                headers=headers,
+                json={"provider_type": "exa", "label": "real exa", "secret": raw_exa_key},
+            ).status_code
+            == 201
+        )
+        exa_probe = client.post("/api/v1/providers/exa/test", headers=headers)
+        assert exa_probe.status_code == 200 and exa_probe.json()["ok"] is True
+        assert raw_exa_key not in exa_probe.text
+        assert all(e.active == 0 for e in app.state.execution._adapter_cache._entries.values())
+
+
+@pytest.mark.asyncio
 async def test_circuit_breaker_reset_returns_closed_persisted_state(
     repository: SQLiteRepository,
     auth_secret: str,
@@ -1108,8 +1259,11 @@ async def test_secret_write_constructs_missing_adapter_on_demand(
         assert response.status_code == 200, response.text
         assert response.json()["provider"] == "exa" and replacement.search_calls == 1
         assert "on-demand-key" not in response.text
-        # Admin probes cannot reconstruct singleton credentials from the execution key.
-        assert client.post("/api/v1/providers/exa/test", headers=headers).status_code == 503
+        # POLYWEBMCP-29: admin probe leases the credential's adapter instead of returning 503.
+        probe = client.post("/api/v1/providers/exa/test", headers=headers)
+        assert probe.status_code == 200, probe.text
+        assert probe.json()["provider"] == "exa" and probe.json()["ok"] is True
+        assert "on-demand-key" not in probe.text
 
 
 @pytest.mark.asyncio
