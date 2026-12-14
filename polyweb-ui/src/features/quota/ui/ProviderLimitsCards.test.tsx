@@ -872,3 +872,28 @@ it("renders a keyless row in the Key balances table without per-row actions", as
   expect(within(keylessRow).queryByRole("alert")).toBeNull()
   vi.unstubAllGlobals()
 })
+
+it("keeps Key balances rows readable without a fixed wide actions cell or clipping wrapper", async () => {
+  installFetchStub((request) => request.url.includes("/limits/keys") ? ok([
+    { key_id: "tiny-1", label: "dev-tinyfish", auth_mode: "api_key", oauth_connected: null,
+      balance: { remaining: "997", native_unit: "CREDIT", observed_at: "2026-01-01T12:00:00Z" } },
+  ]) : ok([]))
+  const entry = { ...braveEntry(), provider: "tinyfish" }
+  entry.auths[0]!.usd_views = []
+  render(<ProviderLimitsCards providers={[{ id: "tinyfish", name: "Tinyfish", free: true }] as never}
+    providerLimits={[entry] as never} usdUsageTotals={[]} refreshDashboard={() => Promise.resolve()}
+    manualEligible={new Set()} refreshableProviders={new Set(["tinyfish"])}
+    renderKeyBalances={(providerId, providerName) => <KeyBalances providerId={providerId} providerName={providerName}
+      accountId="account" isAdmin refreshDashboard={() => Promise.resolve()} />} />)
+  const table = screen.getByRole("table", { name: "Key balances" })
+  const wrapper = table.parentElement as HTMLElement
+  expect(wrapper).toHaveClass("relative", "min-w-0", "overflow-x-auto")
+  expect(wrapper).not.toHaveClass("overflow-hidden")
+  const row = (await screen.findByText("dev-tinyfish")).closest("tr") as HTMLElement
+  const cells = Array.from(row.querySelectorAll("td"))
+  expect(cells[0]).toHaveClass("whitespace-nowrap")
+  expect(cells[2]).toHaveClass("whitespace-nowrap")
+  expect(cells[4]).toHaveClass("fs-cell-actions")
+  expect(cells[4]).not.toHaveClass("min-w-80")
+  vi.unstubAllGlobals()
+})
