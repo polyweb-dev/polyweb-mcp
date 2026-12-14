@@ -974,6 +974,14 @@ describe("SB-STRUCTURE: account row placement and header collapse", () => {
     expect(nav.contains(trigger)).toBe(false)
   })
 
+  it("keeps a scrollable navigation container in project mode so Settings and Account stay reachable on short viewports", () => {
+    renderSidebar({}, "/p/alpha")
+    const aside = asideEl()
+    const scrollable = Array.from(aside.querySelectorAll<HTMLElement>("*"))
+      .filter((el) => /\boverflow-y-auto\b/.test(el.className))
+    expect(scrollable.length).toBeGreaterThan(0)
+  })
+
   it("header collapse sits beside the brand with no separate bottom row", () => {
     renderSidebar()
     const aside = asideEl()

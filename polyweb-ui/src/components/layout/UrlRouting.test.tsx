@@ -265,6 +265,44 @@ describe("C4-5: sidebar active sync, collapse/drawer/persistence preserved", () 
     }
   })
 
+  it("waits for system access before renderAt('/account') returns (repro for CI #1518 race)", async () => {
+    installImmediateLocks()
+    installFakeChannel()
+    const account = adminAccountFixture()
+    let delayed = false
+    const baseHandler: FetchHandler = (req) => {
+      const access = answerWorkspaceAccess(req, {
+        systemPermissions: [...personaSystemPermissions(account), "vault.manage"],
+        projects: [projectFixture()],
+        projectPermissions: { [PROJECT_ALPHA_ID]: PROJECT_ADMIN_PERMISSIONS },
+      })
+      if (access !== null) return access
+      if (req.url === "/api/v1/providers" && req.method === "GET") return ok(allProvidersFixture())
+      if (req.url === "/api/v1/routing/config" && req.method === "GET") return ok(routingConfigFixture())
+      if (req.url.startsWith("/dashboard")) return ok(dashboardFixture())
+      return err(404, { detail: "unhandled test route" })
+    }
+    installAuthStub({ account }, (req) => {
+      if (req.url === "/api/v1/system/access" && !delayed) {
+        delayed = true
+        return new Promise((resolve) => setTimeout(() => resolve(baseHandler(req)), 30))
+      }
+      return baseHandler(req)
+    })
+    render(
+      <MemoryRouter initialEntries={["/account"]}>
+        <App />
+        <LocationProbe />
+      </MemoryRouter>
+    )
+    // Same wait conditions as renderAt() — resolves before systemAccess arrives, so Provider catalog is missing:
+    await waitFor(() => expect(screen.queryByRole("navigation", { name: "Settings" })).not.toBeNull())
+    await waitFor(() => expect(screen.queryByText("Loading workspace…")).toBeNull())
+    expect(
+      within(screen.getByRole("navigation", { name: "Settings" })).getByRole("link", { name: "Provider catalog", exact: true })
+    ).toBeInTheDocument()
+  })
+
   it("collapse toggle still works without touching the URL", async () => {
     const user = userEvent.setup()
     await renderAt("/system/quotas")
