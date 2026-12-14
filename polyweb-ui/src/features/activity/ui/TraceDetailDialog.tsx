@@ -62,15 +62,18 @@ function subtitleOf(trace: TraceDetail | null): string | undefined {
 function inputValue(trace: TraceDetail) {
   if (trace.input === null) {
     const noun = trace.operation === "fetch" ? "URL" : "Query"
+    const optionsOmitted = trace.requestOptions === null && trace.providerOptions === null
     return (
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="inline-flex flex-wrap items-center gap-2">
           <span className="text-[12px] text-[var(--muted)]">{noun} not stored</span>
           <Tag title="Only timing and metadata were stored for this trace">Metadata only</Tag>
         </span>
-        <span className="text-[11px] text-[var(--muted)]">
-          Request options not stored under metadata-only or ZDR policy
-        </span>
+        {optionsOmitted && (
+          <span className="text-[11px] text-[var(--muted)]">
+            Request options not stored under metadata-only or zero-data-retention policy
+          </span>
+        )}
       </div>
     )
   }
@@ -100,7 +103,8 @@ function requestOptionsSection(trace: TraceDetail) {
         value={options}
         ariaLabel="Request options JSON"
         defaultExpandedDepth={3}
-        className="max-h-36"
+        tabIndex={0}
+        className="max-h-[min(45svh,380px)] overflow-y-auto overscroll-contain rounded-sm pr-1 [scrollbar-color:var(--scrollbar-thumb-hover)_var(--elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--signal)]/50"
       />
     </section>
   )

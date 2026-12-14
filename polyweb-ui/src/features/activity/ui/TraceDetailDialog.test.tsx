@@ -360,11 +360,29 @@ describe("TraceDetailDialog", () => {
     const optionsRegion = screen.getByRole("region", { name: "Request options" })
     expect(within(optionsRegion).getByText("Sanitized")).toBeInTheDocument()
     expect(within(optionsRegion).getByText(/"country"/)).toBeInTheDocument()
+    const optionsViewer = within(optionsRegion).getByRole("group", { name: "Request options JSON" })
+    expect(optionsViewer).toHaveAttribute("tabindex", "0")
+    expect(optionsViewer.className).toContain("overflow-y-auto")
+    expect(optionsViewer.className).not.toContain("max-h-36")
+
+    const partialMeta = mapTraceDetail(
+      errorTraceDetailFixture({
+        input: null,
+        request_options: null,
+        provider_options: { firecrawl: { country: "US" } },
+      })
+    )
+    rerender(
+      <TraceDetailDialog trace={partialMeta} isOpen status="ready" error={null} onClose={() => {}} onRetry={() => {}} />
+    )
+    expect(screen.queryByText(/Request options not stored/)).not.toBeInTheDocument()
+    expect(screen.getByRole("region", { name: "Request options" })).toBeInTheDocument()
 
     const legacyRuntimeErr = mapTraceDetail(
       errorTraceDetailFixture({
         input: null,
         request_options: null,
+        provider_options: null,
         error: { type: "RuntimeError", message: "RuntimeError" },
       })
     )
@@ -374,7 +392,8 @@ describe("TraceDetailDialog", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("The request failed")
     expect(screen.getByRole("alert")).not.toHaveTextContent("RuntimeError")
     expect(screen.queryByRole("region", { name: "Request options" })).not.toBeInTheDocument()
-    expect(screen.getByText(/Request options not stored/)).toBeInTheDocument()
+    expect(screen.getByText(/Request options not stored under metadata-only or zero-data-retention policy/)).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain("ZDR")
   })
 
   it("opens metadata-only traces on a compact summary with a Timeline action", async () => {

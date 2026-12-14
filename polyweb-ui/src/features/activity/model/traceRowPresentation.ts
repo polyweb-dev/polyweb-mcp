@@ -19,6 +19,7 @@ export interface TraceBillingDisplay {
   primary: string
   secondary: string | null
   detailText: string
+  srLabel: string | null
   tooltip: string
   muted: boolean
 }
@@ -54,22 +55,23 @@ export function formatTraceBilling(
   outcome: TraceOutcome
 ): TraceBillingDisplay {
   if (billed === false) {
-    return { primary: "$0", secondary: "Unbilled", detailText: "Unbilled ($0)", tooltip: "Confirmed unbilled ($0)", muted: true }
+    return { primary: "$0", secondary: "Unbilled", detailText: "$0 Unbilled", srLabel: null, tooltip: "Confirmed unbilled ($0)", muted: false }
   }
   if (billed === true) {
     const cost = costUsd !== null ? formatCostTotal(costUsd) : "—"
     if (cost !== "—") {
-      return { primary: cost, secondary: null, detailText: `Billed (${cost})`, tooltip: `Billed ${cost}`, muted: false }
+      return { primary: cost, secondary: null, detailText: `${cost} Billed`, srLabel: null, tooltip: `Billed ${cost}`, muted: false }
     }
-    return { primary: "Billed", secondary: null, detailText: "Billed", tooltip: "Billed (exact cost unavailable)", muted: false }
+    return { primary: "Billed", secondary: null, detailText: "Billed", srLabel: null, tooltip: "Billed (exact cost unavailable)", muted: false }
   }
   const uncertain = outcome === "error"
   return {
     primary: "—",
     secondary: null,
     detailText: uncertain ? "Billing uncertain" : "—",
+    srLabel: uncertain ? "Billing uncertain" : null,
     tooltip: uncertain ? "Billing uncertain (upstream outcome not confirmed)" : "Billing not recorded",
-    muted: true,
+    muted: !uncertain,
   }
 }
 

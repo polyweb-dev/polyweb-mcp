@@ -410,6 +410,15 @@ describe("ActivityList", () => {
           cost_usd: null,
           error: { type: "RuntimeError", message: "RuntimeError" },
         }),
+        traceSummaryFixture({
+          trace_id: "d".repeat(32),
+          provider: "exa",
+          outcome: "error",
+          result_count: null,
+          billed: null,
+          cost_usd: null,
+          error: { type: "http_error", message: "Exa upstream request failed (HTTP 502)" },
+        }),
       ],
       generated_at: "2026-09-29T09:25:00.000000Z",
     })
@@ -419,8 +428,8 @@ describe("ActivityList", () => {
     expect(tableRows[0]).toHaveTextContent("Firecrawl")
     expect(tableRows[0]).toHaveTextContent("Require · no fallback")
     expect(tableRows[0]).toHaveTextContent("Firecrawl quota or credits exhausted (HTTP 402)")
-    expect(tableRows[0]).toHaveTextContent("$0")
-    expect(tableRows[0]).toHaveTextContent("Unbilled")
+    expect(within(tableRows[0]!).getByText("$0")).toHaveClass("text-[var(--text-strong)]")
+    expect(within(tableRows[0]!).getByText("Unbilled")).toHaveClass("text-[var(--text)]")
 
     expect(tableRows[1]).toHaveTextContent("Brave Search")
     expect(tableRows[1]).toHaveTextContent("Auto")
@@ -429,6 +438,10 @@ describe("ActivityList", () => {
     expect(tableRows[2]).toHaveTextContent("Tavily")
     expect(tableRows[2]).toHaveTextContent("Billed")
     expect(tableRows[2]).toHaveTextContent("The request failed")
+
+    const uncertainCharge = within(tableRows[3]!).getAllByRole("cell")[5]!
+    expect(within(uncertainCharge).getByText("Billing uncertain")).toHaveClass("sr-only")
+    expect(within(uncertainCharge).getByText("—")).toHaveAttribute("aria-hidden", "true")
     expect(container.textContent).not.toContain("RuntimeError")
   })
 })

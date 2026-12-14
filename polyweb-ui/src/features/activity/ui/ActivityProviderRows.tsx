@@ -106,7 +106,7 @@ function attemptStatus(attempt: TraceProviderAttempt): ReactNode {
   const display = formatTraceErrorDisplay(attempt.error)
   const title = display.code === null ? display.message : `${display.message} (${display.code})`
   return (
-    <span className="flex min-w-0 max-w-[136px] flex-col leading-4 xl:max-w-[235px]">
+    <span className="flex min-w-0 max-w-[180px] flex-col leading-4 xl:max-w-[310px]">
       <TraceStatusPill outcome={attempt.outcome} />
       <span
         title={title}

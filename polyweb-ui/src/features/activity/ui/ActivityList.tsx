@@ -143,7 +143,7 @@ function statusCell(summary: TraceSummary): ReactNode {
   if (display === null) return <TraceStatusPill outcome={summary.outcome} />
   const title = display.code === null ? display.message : `${display.message} (${display.code})`
   return (
-    <span className="flex min-w-0 max-w-[126px] flex-col leading-4 xl:max-w-[310px]">
+    <span className="flex min-w-0 max-w-[180px] flex-col leading-4 xl:max-w-[310px]">
       <TraceStatusPill outcome={summary.outcome} />
       <span title={title} className="truncate text-[11px] text-[color-mix(in_srgb,var(--status-danger)_78%,var(--text))]">
         {display.message}
@@ -153,18 +153,21 @@ function statusCell(summary: TraceSummary): ReactNode {
 }
 
 function chargeCell(summary: TraceSummary): ReactNode {
-  const billing = formatTraceBilling(summary.billed, summary.costUsd, summary.outcome)
-  if (billing.secondary === null) {
+  const b = formatTraceBilling(summary.billed, summary.costUsd, summary.outcome)
+  if (b.srLabel !== null) {
     return (
-      <span title={billing.tooltip} className={cn("whitespace-nowrap", billing.muted ? "text-[var(--muted)]" : "text-[var(--text-strong)]")}>
-        {billing.primary}
+      <span title={b.tooltip} className="whitespace-nowrap text-[var(--text)]">
+        <span aria-hidden="true">{b.primary}</span><span className="sr-only">{b.srLabel}</span>
       </span>
     )
   }
+  if (b.secondary === null) {
+    return <span title={b.tooltip} className={cn("whitespace-nowrap", b.muted ? "text-[var(--muted)]" : "text-[var(--text-strong)]")}>{b.primary}</span>
+  }
   return (
-    <span title={billing.tooltip} className="inline-flex flex-col items-end leading-4">
-      <span className="whitespace-nowrap text-[var(--muted)]">{billing.primary}</span>
-      <span className="whitespace-nowrap text-[11px] text-[var(--muted)]">{billing.secondary}</span>
+    <span title={b.tooltip} className="inline-flex flex-col items-end leading-4">
+      <span className="whitespace-nowrap text-[var(--text-strong)]">{b.primary}</span>{" "}
+      <span className="whitespace-nowrap text-[11px] text-[var(--text)]">{b.secondary}</span>
     </span>
   )
 }
@@ -232,7 +235,7 @@ export function ActivityList({
   const [now] = useState(Date.now)
   return (
     <div className="fs-panel relative min-w-0 overflow-x-auto">
-      <table aria-label="Activity" className="fs-table max-xl:[&>thead>tr>th]:px-1.5 max-xl:[&>tbody>tr>td:not(.fs-cell-actions):not(.pl-8)]:px-1.5">
+      <table aria-label="Activity" className="fs-table max-xl:[&>thead>tr>th]:px-1.5 max-xl:[&>thead>tr>th:nth-last-child(2)]:w-[1%] max-xl:[&>thead>tr>th:nth-last-child(2)]:px-1 max-xl:[&>tbody>tr>td:not(.fs-cell-actions):not(.pl-8)]:px-1.5 max-xl:[&>tbody>tr>td:nth-last-child(2)]:w-[1%] max-xl:[&>tbody>tr>td:nth-last-child(2)]:px-1 max-xl:[&>tbody>tr>td.fs-cell-actions]:pl-0.5 max-xl:[&>tbody>tr>td.fs-cell-actions]:pr-1.5">
         <thead>
           <tr>
             {COLUMNS.map((column) => (

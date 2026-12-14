@@ -237,7 +237,10 @@ describe("TraceDetailSummary total latency of an inconsistent root", () => {
     const rail = screen.getByText("Provider").closest("dl")!
     expect(within(rail).getByText("Firecrawl")).toBeInTheDocument()
     const meta = screen.getByLabelText("Billing and routing")
-    expect(within(meta).getByText("Unbilled ($0)")).toBeInTheDocument()
+    expect(meta.className).toContain("lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.35fr)_minmax(0,1.15fr)_minmax(0,0.95fr)_minmax(0,0.65fr)]")
+    const unbilledVal = within(meta).getByText("$0 Unbilled")
+    expect(unbilledVal).toBeInTheDocument()
+    expect(unbilledVal.className).not.toContain("text-[var(--muted)]")
     expect(within(meta).getByText("Require · Firecrawl")).toBeInTheDocument()
     expect(within(meta).getByText("Disabled")).toBeInTheDocument()
 
@@ -253,7 +256,9 @@ describe("TraceDetailSummary total latency of an inconsistent root", () => {
     )
     rerender(<TraceDetailSummary trace={uncertain} attempt={null} />)
     const uncertainMeta = screen.getByLabelText("Billing and routing")
-    expect(within(uncertainMeta).getByText("Billing uncertain")).toBeInTheDocument()
+    const uncertainVal = within(uncertainMeta).getByText("Billing uncertain")
+    expect(uncertainVal).toBeInTheDocument()
+    expect(uncertainVal.className).not.toContain("text-[var(--muted)]")
     expect(within(uncertainMeta).getByText("Prefer · Tavily")).toBeInTheDocument()
     expect(within(uncertainMeta).getByText("Allowed")).toBeInTheDocument()
   })
