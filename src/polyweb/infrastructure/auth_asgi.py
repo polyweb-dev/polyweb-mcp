@@ -82,6 +82,9 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
 #: Authenticated provider-execution routes whose JSON bodies may carry the
 #: larger provider-options payload.
 OPERATION_ROUTES: frozenset[tuple[str, str]] = frozenset({("POST", "/search"), ("POST", "/fetch")})
+API_KEY_ROUTES: frozenset[tuple[str, str]] = OPERATION_ROUTES | frozenset(
+    {("GET", "/budget"), ("GET", "/providers/health")}
+)
 
 #: Search, Fetch and MCP requests can carry the provider options object, which
 #: is larger than the small registration and login payloads.
@@ -502,6 +505,7 @@ class BearerAuthMiddleware:
 
 
 __all__ = [
+    "API_KEY_ROUTES",
     "MAX_PUBLIC_AUTH_BODY_BYTES",
     "MAX_PUBLIC_OPERATION_BODY_BYTES",
     "OPERATION_ROUTES",

@@ -731,6 +731,13 @@ class CredentialAdapterCache:
         entry = self._entries.get(key)
         return entry is not None and entry.adapter is adapter and not entry.retired
 
+    def live_adapters(self, credential_ids: set[UUID]) -> list[tuple[UUID, int, ProviderAdapter]]:
+        return [
+            (k[1], k[2], e.adapter)
+            for k, e in list(self._entries.items())
+            if not e.retired and k[1] in credential_ids
+        ]
+
     def release(self, key: _AdapterKey, entry: _CacheEntry) -> None:
         entry.active = max(0, entry.active - 1)
         if entry.retired and entry.active == 0:
