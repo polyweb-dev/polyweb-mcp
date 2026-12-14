@@ -27,9 +27,11 @@ export interface TraceInspectionWorkspaceProps {
   mode: RankingMode
   /** Trace-level actions shown at the end of the view switch row. */
   actions?: ReactNode
+  /** What was sent with the call; when given, a Request view shows it. */
+  request?: ReactNode
 }
 
-type TraceView = "results" | "timeline"
+type TraceView = "results" | "timeline" | "request"
 
 interface Selection {
   view: TraceView
@@ -40,6 +42,7 @@ interface Selection {
 const AGGREGATED_PROVIDER = "aggregated"
 const RESULTS_LABEL = "Results"
 const TIMELINE_LABEL = "Timeline"
+const REQUEST_LABEL = "Request"
 const NO_RESULTS_MESSAGE = "No results were recorded for this trace"
 
 /** Each pane scrolls on its own, so the dialog only grows as tall as it needs. */
@@ -133,6 +136,7 @@ function scopeText({ view, output, attempt, mode }: ScopeTextOptions): ReactNode
   if (view === "timeline") {
     return "Select a stage to see its timing and recorded data"
   }
+  if (view === "request") return "Options sent with this call, with secrets removed"
   if (attempt !== null) {
     return (
       <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5">
@@ -146,13 +150,25 @@ function scopeText({ view, output, attempt, mode }: ScopeTextOptions): ReactNode
   return resultCountText(output.results.length, mode)
 }
 
-function viewSwitcher(view: TraceView, onChange: (view: TraceView) => void, hasOutput: boolean) {
+interface ViewSwitcherOptions {
+  view: TraceView
+  onChange: (view: TraceView) => void
+  hasOutput: boolean
+  hasRequest: boolean
+}
+
+function viewSwitcher({ view, onChange, hasOutput, hasRequest }: ViewSwitcherOptions) {
   const resultsLabel = hasOutput ? RESULTS_LABEL : "Summary"
+  const views: Array<[TraceView, string]> = [
+    ["results", resultsLabel],
+    ["timeline", TIMELINE_LABEL],
+    ...(hasRequest ? [["request", REQUEST_LABEL] as [TraceView, string]] : []),
+  ]
   return (
     <SegmentedControl
-      options={[resultsLabel, TIMELINE_LABEL]}
-      value={view === "timeline" ? TIMELINE_LABEL : resultsLabel}
-      onChange={(label) => onChange(label === TIMELINE_LABEL ? "timeline" : "results")}
+      options={views.map(([, label]) => label)}
+      value={views.find(([id]) => id === view)?.[1] ?? resultsLabel}
+      onChange={(label) => onChange(views.find(([, text]) => text === label)?.[0] ?? "results")}
       ariaLabel="Trace detail views"
     />
   )
@@ -263,7 +279,7 @@ function timelineView({ trace, selection, onSelectSpan }: SelectionPaneOptions) 
  * selected stage. One switch flips between them; a trace without recorded
  * output starts on its compact summary.
  */
-export function TraceInspectionWorkspace({ trace, output, attempt, mode, actions }: TraceInspectionWorkspaceProps) {
+export function TraceInspectionWorkspace({ trace, output, attempt, mode, actions, request }: TraceInspectionWorkspaceProps) {
   const [identity, setIdentity] = useState(() => identityOf(trace, attempt))
   const [selection, setSelection] = useState(() => initialSelection(trace, output))
   const current = identityOf(trace, attempt)
@@ -289,7 +305,12 @@ export function TraceInspectionWorkspace({ trace, output, attempt, mode, actions
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col gap-2">
       <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
-        {viewSwitcher(selection.view, (view) => setSelection((previous) => ({ ...previous, view })), output !== null)}
+        {viewSwitcher({
+          view: selection.view,
+          onChange: (view) => setSelection((previous) => ({ ...previous, view })),
+          hasOutput: output !== null,
+          hasRequest: request !== undefined && request !== null,
+        })}
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
           <p className="min-w-0 text-[12px] text-[var(--muted)]">
             {scopeText({ view: selection.view, trace, output, attempt, mode })}
@@ -300,6 +321,7 @@ export function TraceInspectionWorkspace({ trace, output, attempt, mode, actions
       <div className="min-h-0 min-w-0">
         {selection.view === "results" && resultsView(options)}
         {selection.view === "timeline" && timelineView(options)}
+        {selection.view === "request" && <div className="min-w-0 py-2">{request}</div>}
       </div>
     </div>
   )

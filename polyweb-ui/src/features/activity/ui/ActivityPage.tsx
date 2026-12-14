@@ -10,6 +10,7 @@ import { ProviderSelect } from "@/shared/ui/ProviderSelect"
 import { SegmentedControl } from "@/shared/ui/SegmentedControl"
 import type { SelectOption } from "@/shared/ui/select"
 import { filtersFromSearch, filtersToSearch } from "../model/activityFilters"
+import { useTraceLink } from "../model/useTraceLink"
 import type { ActivityFilters } from "../model/activityFilters"
 import { selectedTraceState, useActivityController } from "../model/useActivityController"
 import { ActivityList } from "./ActivityList"
@@ -119,6 +120,7 @@ export function ActivityPage(props: { accountId?: string }) {
   const setFilters = (next: Partial<ActivityFilters>) =>
     setParams((current) => filtersToSearch(current, { ...filters, ...next }), { replace: true })
   const selection = controller.selection
+  const traceLink = useTraceLink(controller)
   const state = selectedTraceState(controller)
 
   return (
@@ -171,9 +173,9 @@ export function ActivityPage(props: { accountId?: string }) {
             accountId={accountId}
             expandedTraceId={controller.expandedTraceId}
             detailsById={controller.detailsById}
-            onSelect={controller.openTrace}
+            onSelect={traceLink.open}
             onToggleProviders={controller.toggleProviders}
-            onInspect={controller.openTrace}
+            onInspect={traceLink.open}
             onRetry={controller.retryTrace}
           />
           <ActivityLoadMore controller={controller} />
@@ -187,7 +189,7 @@ export function ActivityPage(props: { accountId?: string }) {
         providerSpanId={selection?.providerSpanId ?? null}
         status={state.status === "idle" ? "loading" : state.status}
         error={state.error}
-        onClose={controller.closeTrace}
+        onClose={traceLink.close}
         onRetry={() => selection !== null && controller.retryTrace(selection.traceId)}
       />
     </div>
