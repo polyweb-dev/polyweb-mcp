@@ -40,13 +40,16 @@ export function draftKey(provider: string, label: string, authMode: string): Vau
     created_at: "", capacity: null, overcommit: true, contention_mode: "equal", pool_count: 0 }
 }
 
-/** Create the balance-only OAuth key next to an API key; ``undefined`` when it cannot be saved. */
-export async function createBalanceKey(provider: string, label: string): Promise<VaultKey | undefined> {
-  try {
-    return await createVaultKey({ provider_type: provider, label: `${label} balance`,
-      auth_mode: "oauth", overcommit: true, contention_mode: "equal" })
-  } catch {
-    // The API key is saved, so a failed balance key never blocks the next step.
-    return undefined
-  }
+const BALANCE_SUFFIX = " balance"
+const LABEL_MAX_LENGTH = 100
+
+/** The balance key's label: the API key's label plus " balance", cut to fit the 100-character limit. */
+export function balanceLabel(label: string): string {
+  return `${label.slice(0, LABEL_MAX_LENGTH - BALANCE_SUFFIX.length)}${BALANCE_SUFFIX}`
+}
+
+/** Create the balance-only OAuth key next to an API key; rejects when it cannot be saved. */
+export function createBalanceKey(provider: string, label: string): Promise<VaultKey> {
+  return createVaultKey({ provider_type: provider, label: balanceLabel(label),
+    auth_mode: "oauth", overcommit: true, contention_mode: "equal" })
 }

@@ -13,8 +13,9 @@ import { ProviderSelect } from "@/shared/ui/ProviderSelect"
 import { Select } from "@/shared/ui/select"
 import { NumericField } from "@/shared/ui/NumericField"
 import { Switch } from "@/shared/ui/Switch"
+import { BalanceNotSaved } from "./BalanceNotSaved"
 import { BalanceOption } from "./BalanceOption"
-import { createBalanceKey, keyStepRules } from "./capacityKeys"
+import { createBalanceKey, initialAuthMode, keyStepRules } from "../model/capacityKeys"
 import { KeyFormFields } from "./KeyFormFields"
 import { keySaveError } from "./keySaveError"
 import { VaultOAuthDialog } from "./VaultOAuthDialog"
@@ -69,10 +70,6 @@ function offersBalance(mode: Mode, provider: string): boolean {
 
 const TITLES: Record<Mode, string> = { add: "Add key", rotate: "Rotate key", settings: "Edit key" }
 const ACTIONS: Record<Mode, string> = { add: "Add key", rotate: "Rotate key", settings: "Save settings" }
-
-function initialAuthMode(provider: string): string {
-  return credentialAuthModes(provider)[0]?.value ?? "api_key"
-}
 
 function buildKeyPolicy({ label, capacity, windowSeconds, overcommit, contention }: {
   label: string
@@ -186,6 +183,7 @@ export function KeyDialog({ mode, item, onClose, onSaved }: {
   const [submitted, setSubmitted] = useState(false)
   const [connectBalance, setConnectBalance] = useState(true)
   const [balanceKey, setBalanceKey] = useState<VaultKey>()
+  const [balanceFailed, setBalanceFailed] = useState(false)
   const authMode = keyStepRules(provider, auth).authMode
   const withBalance = offersBalance(mode, provider) && connectBalance
 
@@ -206,9 +204,8 @@ export function KeyDialog({ mode, item, onClose, onSaved }: {
     setError(null)
     try {
       await submitKeyChange({ mode, item, provider, auth: authMode, secret, policy })
-      const balance = withBalance ? await createBalanceKey(provider, policy.label) : undefined
-      if (balance) setBalanceKey(balance)
-      else onSaved()
+      if (!withBalance) onSaved()
+      else await createBalanceKey(provider, policy.label).then(setBalanceKey, () => setBalanceFailed(true))
     } catch (err) {
       setError(keySaveError(mode, err))
     } finally {
@@ -219,6 +216,7 @@ export function KeyDialog({ mode, item, onClose, onSaved }: {
   }
 
   if (balanceKey) return <VaultOAuthDialog keyId={balanceKey.id} onClose={onSaved} onConnected={onSaved} />
+  if (balanceFailed) return <BalanceNotSaved provider={provider} saved="The key" onClose={onSaved} />
   return (
     <Modal isOpen onClose={onClose} title={dialogTitle(mode, provider)} maxWidth="lg">
       <form noValidate onSubmit={(event) => void save(event)} className="space-y-4">

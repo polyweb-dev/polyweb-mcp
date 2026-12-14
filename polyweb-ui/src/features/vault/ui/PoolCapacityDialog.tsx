@@ -1,7 +1,7 @@
 import { useState } from "react"
 import type { FormEvent, ReactNode } from "react"
 import { providerIdentity, providerTypeName, StopOperationConfirm, supportedOperationsOf, useFreeProvider } from "@/domains/providers"
-import { assignKeyPool, createKeyPool, listKeyPools, poolDialogTitle, updateKeyPool } from "@/domains/vault"
+import { assignKeyPool, createKeyPool, listKeyPools, poolDialogTitle, unassignKeyPool, updateKeyPool } from "@/domains/vault"
 import type { KeyPool, KeyPoolInput, PoolOperation, VaultKey, VaultProject } from "@/domains/vault"
 import { conflictDetail } from "@/shared/api/conflict"
 import { Button } from "@/shared/ui/button"
@@ -256,11 +256,14 @@ function removedAssignedOperation(pool: KeyPool | undefined, selected: PoolOpera
   return pool?.project_id ? pool.operations.find((op) => !selected.includes(op)) : undefined
 }
 
-/** An unassigned pool of this key with the same name, left from an earlier setup, is reused. */
+/**
+ * An unassigned pool of this key with the same name and no spend, left from an earlier setup, is
+ * reused. A pool that already spent is never reused: its spend would count against the new budget.
+ */
 async function leftoverPool(keyId: string, payload: KeyPoolInput): Promise<KeyPool | undefined> {
   if (!payload.project_id) return undefined
   const pools = await listKeyPools(keyId)
-  return pools.find((entry) => entry.project_id === null && entry.label === payload.label)
+  return pools.find((entry) => entry.project_id === null && entry.label === payload.label && entry.budget_used_usd === 0)
 }
 
 async function savePoolChange(itemId: string, pool: KeyPool | undefined, payload: KeyPoolInput, reuse: boolean) {
@@ -268,8 +271,14 @@ async function savePoolChange(itemId: string, pool: KeyPool | undefined, payload
   const leftover = reuse ? await leftoverPool(itemId, payload) : undefined
   if (!leftover || !payload.project_id) return createKeyPool(itemId, payload)
   const { project_id: projectId, ...settings } = payload
-  await updateKeyPool(leftover.id, settings)
-  return assignKeyPool(leftover.id, projectId)
+  // Assigning is the step a project can refuse, so it runs first and leaves the settings untouched.
+  await assignKeyPool(leftover.id, projectId)
+  try {
+    return await updateKeyPool(leftover.id, settings)
+  } catch (err) {
+    await unassignKeyPool(leftover.id).catch(() => undefined)
+    throw err
+  }
 }
 
 function renderRateAndBudgetControls({
@@ -328,7 +337,8 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
   project?: VaultProject
   newKey?: NewPoolKey
   onClose: () => void
-  onSaved: () => void
+  /** Runs after the pool saves, with the key it uses; the dialog stays busy until it settles. */
+  onSaved: (key: VaultKey) => void | Promise<void>
 }) {
   const free = useFreeProvider(item.provider_type)
   const eligible = eligibleProjects(projects, item.provider_type, fixedProject)
@@ -355,22 +365,25 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
   const name = poolName(label, project)
   const operationRates: Record<PoolOperation, string> = { search: searchRate, fetch: fetchRate }
 
+  /** Save the key (when typed here) and the pool; resolve the key the pool uses, or null. */
+  async function saveKeyAndPool(): Promise<VaultKey | null> {
+    const payload = buildPoolInput({ name, pool, projectId, rate, windowSeconds, hasBudget, budget, period, selected, separate, rates: operationRates })
+    const key = newKey ? await newKey.save() : item
+    // A key typed into this dialog is new, so it has no leftover pool to reuse.
+    if (key) await savePoolChange(key.id, pool, payload, !newKey?.isNew)
+    return key
+  }
+
   async function save() {
     setPending(true)
     setError(null)
-    try {
-      const payload = buildPoolInput({ name, pool, projectId, rate, windowSeconds, hasBudget, budget, period, selected, separate, rates: operationRates })
-      const key = newKey ? await newKey.save() : item
-      if (!key) return
-      // A key typed into this dialog is new, so it has no leftover pool to reuse.
-      await savePoolChange(key.id, pool, payload, !newKey?.isNew)
-      onSaved()
-    } catch (err) {
+    const key = await saveKeyAndPool().catch((err: unknown) => {
       setError(poolSaveError(err))
-    } finally {
-      setPending(false)
-      setConfirm(null)
-    }
+      return null
+    })
+    if (key) await onSaved(key)
+    setPending(false)
+    setConfirm(null)
   }
 
   function submit(event: FormEvent) {
