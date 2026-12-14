@@ -54,7 +54,18 @@ Vendor error codes differ by provider. Branch on `status_code` and `retryable` f
 
 ## Watching spend
 
-The cost of a call varies by provider and options, so read it from the result instead of counting calls. The [Usage](/dashboard/usage/) page totals cost and calls per provider for a project. System admins see allowances across all projects under [System providers and quotas](/dashboard/system-admin/).
+The cost of a call varies by provider and options, so read it from the result instead of counting calls. The [Usage](/dashboard/usage/) page totals cost and calls per provider for a project. System admins see per-key balances and limits across all projects in **System → Quotas → Key balances** (see [System providers and quotas](/dashboard/system-admin/)).
+
+## Unblocking a key after a `402`
+
+When a provider rejects a request with HTTP `402` for spent funds, Polyweb marks that key as **Out of credits**. Polyweb then stops routing calls to that key. If you add credits in the vendor console, Polyweb keeps the block until it reads the new balance.
+
+After you add credits with the vendor, open **System → Quotas → Key balances** and use one of two paths:
+
+- **Automatic or manual vendor refresh**: for providers with a balance API (Tavily, Firecrawl, Parallel with connected OAuth, You.com), select **Refresh** on the key row or wait for the next automatic sync. Polyweb clears the block once the vendor reports positive funds.
+- **Per-key Set balance**: use this path for providers without a balance API (Brave Search, Exa, Serper, Keenable keyed), or to unblock any `402`-blocked paid key immediately. Select **Set balance** on that key row, enter the new allowance and remaining balance, and select **Save balance**.
+
+See [System providers and quotas](/dashboard/system-admin/) for field details and screenshots.
 
 <!-- TODO(owner): LIMITS.md proposes a unified "SC" unit (1 SC-search = 1 standard search call). It is research only and is not in the code, so it is left out here. -->
 
@@ -63,7 +74,7 @@ The cost of a call varies by provider and options, so read it from the result in
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `429` on bursts of calls | Rate limit | Wait for `Retry-After`, then retry with backoff |
-| `402` | Budget spent or no access | Top up the provider account, wait for its reset, or route to another provider |
+| `402` | Budget spent or no access | Add credits with the vendor, then unblock the key in **System → Quotas → Key balances** via **Refresh** or **Set balance**, wait for reset, or route to another provider |
 | `429` with Brave code `QUOTA_LIMITED` | Brave credits are used up | Add credits. Retrying will not help |
 | `402` from Tinyfish Search | Account lacks Search access | Enable Search on the Tinyfish account |
 | Fetch rejected for Brave | Brave has no fetch | Route fetch to another provider |
