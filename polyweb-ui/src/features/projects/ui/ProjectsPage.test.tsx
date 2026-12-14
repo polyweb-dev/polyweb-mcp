@@ -42,6 +42,13 @@ function renderPage(permissions: string[], projects: unknown[] = []) {
   }
 }
 
+/** Opens the New project dialog from the first "New project" button on the page. */
+async function openCreate(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
+  const [button] = await screen.findAllByRole("button", { name: "New project" })
+  await user.click(button as HTMLElement)
+  return screen.findByLabelText("Project name")
+}
+
 describe("ProjectsPage", () => {
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -94,6 +101,8 @@ describe("ProjectsPage", () => {
     renderPage(["project.create"])
     await screen.findByText("No projects yet")
     expect(screen.getByText("Create your first project to get started.")).toBeInTheDocument()
+    await openCreate(userEvent.setup())
+    expect(screen.getByRole("dialog", { name: "New project" })).toBeInTheDocument()
     expect(screen.getByLabelText("First administrator email (optional)")).toHaveValue("")
     expect(
       screen.getByText("Leave blank to make yourself the administrator.")
@@ -162,9 +171,10 @@ describe("ProjectsPage", () => {
   it("sends no admin identifier on a name-only submit and navigates to the created project", async () => {
     const { stub } = renderPage(["project.create"], [])
     const user = userEvent.setup()
-    const nameField = await screen.findByLabelText("Project name")
+    const nameField = await openCreate(user)
     await user.type(nameField, "New")
     expect(screen.getByLabelText("First administrator email (optional)")).toHaveValue("")
+    await user.click(screen.getByRole("checkbox", { name: /^Start with free providers/ }))
     await user.click(screen.getByRole("button", { name: "Create project" }))
     expect(await screen.findByTestId("location")).toHaveTextContent("/p/p-new")
     const table = await screen.findByRole("table", { name: "Projects" })
@@ -173,6 +183,15 @@ describe("ProjectsPage", () => {
     expect(posts).toHaveLength(1)
     expect(posts[0]?.body).toEqual({ name: "New" })
     expect(Object.keys(posts[0]?.body as object).sort()).toEqual(["name"])
+  })
+
+  it("sets up free providers for the new project by default", async () => {
+    renderPage(["project.create"], [])
+    const user = userEvent.setup()
+    await user.type(await openCreate(user), "New")
+    expect(screen.getByRole("checkbox", { name: /^Start with free providers/ })).toBeChecked()
+    await user.click(screen.getByRole("button", { name: "Create project" }))
+    expect(await screen.findByTestId("location")).toHaveTextContent("/account/keys")
   })
 
   it("asks for a refresh when the created project is missing from the reloaded list", async () => {
@@ -191,7 +210,7 @@ describe("ProjectsPage", () => {
         </ProjectsProvider>
       </MemoryRouter>
     )
-    const nameField = await screen.findByLabelText("Project name")
+    const nameField = await openCreate(user)
     await user.type(nameField, "New")
     await user.click(screen.getByRole("button", { name: "Create project" }))
     await screen.findByText("Project created. Refresh the list to open it.")
@@ -214,7 +233,7 @@ describe("ProjectsPage", () => {
         </ProjectsProvider>
       </MemoryRouter>
     )
-    await user.type(await screen.findByLabelText("Project name"), "New")
+    await user.type(await openCreate(user), "New")
     await user.type(screen.getByLabelText("First administrator email (optional)"), "boss@example.com")
     await user.click(screen.getByRole("button", { name: "Create project" }))
     await screen.findByText("Project created. Refresh the list to open it.")
@@ -238,7 +257,7 @@ describe("ProjectsPage", () => {
         </ProjectsProvider>
       </MemoryRouter>
     )
-    await user.type(await screen.findByLabelText("Project name"), "New")
+    await user.type(await openCreate(user), "New")
     await user.type(
       screen.getByLabelText("First administrator email (optional)"),
       "ghost@example.com"
@@ -262,7 +281,7 @@ describe("ProjectsPage", () => {
         </ProjectsProvider>
       </MemoryRouter>
     )
-    await screen.findByLabelText("Project name")
+    await openCreate(user)
     await user.click(screen.getByRole("button", { name: "Create project" }))
     expect(await screen.findByRole("alert")).toHaveTextContent("Enter a project name")
     expect(screen.getByLabelText("Project name")).toHaveAttribute("aria-invalid", "true")

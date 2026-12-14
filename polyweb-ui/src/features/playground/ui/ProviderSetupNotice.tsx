@@ -15,9 +15,9 @@ export function ProviderSetupNotice({ projectId, providerName }: { projectId: st
       className="rounded border border-[var(--border-subtle)] px-3 py-2 text-[13px] text-[var(--text)]"
     >
       {providerName === undefined ? (
-        <>No provider is set up for this project. Create or assign a provider pool to run it.{" "}</>
+        <>No provider is set up for this project yet.{" "}</>
       ) : (
-        <>No {providerName} pool is set up for this project. Create or assign a {providerName} pool to run it.{" "}</>
+        <>{providerName} is not set up for this project yet.{" "}</>
       )}
       <Link to={`/p/${projectId}/providers`} className="text-[var(--signal)] hover:underline">
         Set up providers

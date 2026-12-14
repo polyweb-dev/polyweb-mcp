@@ -2,6 +2,7 @@ import { useState } from "react"
 import type { FormEvent } from "react"
 import { useNavigate } from "react-router"
 import { Button } from "@/shared/ui/button"
+import { Checkbox } from "@/shared/ui/Checkbox"
 import { FormActions } from "@/shared/ui/FormActions"
 import { TextField } from "@/shared/ui/TextField"
 import {
@@ -36,14 +37,21 @@ function serverErrors(message: string): CreateErrors {
  * system administrator naming someone else's account); the creator still
  * retains administration. After a successful create the provider reloads
  * the list once: when the new project is listed the form navigates to its
- * overview, otherwise it notes the project was created and asks to refresh
+ * overview (or, with "Start with free providers", to the free-provider setup
+ * for it, which returns to the project), otherwise it notes the project was created and asks to refresh
  * the list to open it, since the refreshed list may not be ready yet.
  */
-export function ProjectCreateForm() {
+export function ProjectCreateForm({ bare = false, onCreated }: {
+  /** `true` inside a dialog that already titles the form: no panel, no heading. */
+  bare?: boolean
+  /** Called before opening a newly created project, so a dialog can close. */
+  onCreated?: () => void
+} = {}) {
   const { reloadProjects } = useProjects()
   const navigate = useNavigate()
   const [name, setName] = useState("")
   const [adminEmail, setAdminEmail] = useState("")
+  const [startFree, setStartFree] = useState(true)
   const [pending, setPending] = useState(false)
   const [errors, setErrors] = useState<CreateErrors>(NO_ERRORS)
   const [note, setNote] = useState<string | null>(null)
@@ -68,7 +76,9 @@ export function ProjectCreateForm() {
           : await createProject({ name: trimmedName, initial_admin_email: trimmedEmail })
       const fresh = await reloadProjects()
       if (fresh !== null && fresh.some((project) => project.id === created.id)) {
-        navigate(`/p/${created.id}`)
+        onCreated?.()
+        // Free providers are set up on the keys page, which then returns to the project.
+        navigate(startFree ? `/account/keys?free=${encodeURIComponent(created.id)}` : `/p/${created.id}`)
       } else {
         setName("")
         setNote(NOT_A_MEMBER_MESSAGE)
@@ -81,13 +91,15 @@ export function ProjectCreateForm() {
   }
 
   return (
-    <section aria-labelledby="project-create-heading" className="fs-panel p-4">
-      <h3 id="project-create-heading" className="fs-section-title">
-        New project
-      </h3>
+    <section aria-labelledby={bare ? undefined : "project-create-heading"} className={bare ? undefined : "fs-panel p-4"}>
+      {!bare && (
+        <h3 id="project-create-heading" className="fs-section-title">
+          New project
+        </h3>
+      )}
       <form
         aria-label="Create project"
-        className="mt-4 space-y-4"
+        className={bare ? "space-y-4" : "mt-4 space-y-4"}
         onSubmit={(event) => void submit(event)}
         noValidate
       >
@@ -112,11 +124,15 @@ export function ProjectCreateForm() {
           hint="Leave blank to make yourself the administrator."
           error={errors.email}
         />
-        {errors.form !== null && (
-          <p role="alert" className="fs-field-error">
-            {errors.form}
-          </p>
-        )}
+        <Checkbox
+          id="project-create-start-free"
+          checked={startFree}
+          onChange={setStartFree}
+          disabled={pending}
+          label="Start with free providers"
+          description="Set up the providers that need no API key, so the project can search right away"
+        />
+        {errors.form !== null && <p role="alert" className="fs-field-error">{errors.form}</p>}
         <FormActions
           start={note === null ? undefined : <span role="status">{note}</span>}
         >

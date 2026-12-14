@@ -31,9 +31,9 @@ function keyRow(key: KeyBalance, now: number, compact: boolean) {
   return (
     <li key={key.keyId} className={compact ? "grid grid-cols-2 gap-4" : "border-t border-[var(--border-subtle)] pt-2"}>
       <span className="min-w-0 break-words"><strong className="font-medium">{key.label}</strong>
-        {!compact && <span className="block text-[var(--muted)]">{balanceText(key)}</span>}
+        {!compact && <span className="block text-[var(--muted)]" title={balanceText(key) === "—" ? "The provider has not reported a balance for this key yet" : undefined}>{balanceText(key)}</span>}
       </span>
-      <span className="text-[var(--muted)]" title={observedAt ? formatDateTime(observedAt) : undefined}>
+      <span className="text-[var(--muted)]" title={observedAt ? formatDateTime(observedAt) : "Not checked yet. Refresh to read it from the provider"}>
         {observedAt && Number.isFinite(timestamp) ? formatRelativeTime(timestamp, now) : "—"}
       </span>
     </li>

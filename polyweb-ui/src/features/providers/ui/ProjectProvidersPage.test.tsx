@@ -6,7 +6,18 @@ import type { RecordedRequest } from "@/test/fetchMock"
 import { PROJECT_ALPHA_ID, PROJECT_MEMBER_PERMISSIONS } from "@/test/accessFixtures"
 import { renderAddCapacity } from "@/test/renderAddCapacity"
 import { installWorkspaceStub, renderInProject } from "@/test/workspaceHarness"
+import { NotificationsContext } from "@/shared/notifications/context"
+import type { ToastOptions } from "@/shared/notifications/context"
 import { ProjectProvidersPage } from "./ProjectProvidersPage"
+
+/** Render the page with a toast spy; returns the spy so a test can press the toast's action. */
+function renderWithToasts() {
+  const showToast = vi.fn<(message: string, type?: string, options?: ToastOptions) => void>()
+  renderInProject(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}>
+    <ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />
+  </NotificationsContext.Provider>)
+  return showToast
+}
 
 vi.mock("@/shared/notifications/useNotifications", () => ({ useNotifications: () => ({ showToast: vi.fn() }) }))
 
@@ -164,7 +175,7 @@ describe("ProjectProvidersPage view", () => {
     const table = await screen.findByRole("table", { name: "Search provider order" })
     for (const control of within(table).queryAllByRole("switch")) expect(control).toBeDisabled()
     expect(within(table).queryByRole("button", { name: "Actions for Tavily" })).toBeNull()
-    expect(screen.queryByRole("button", { name: "Add provider capacity" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Set up provider" })).toBeNull()
   })
 
   it("shows project health as degraded for all viewers even when credential health differs", async () => {
@@ -284,13 +295,13 @@ describe("ProjectProvidersPage pool capacity", () => {
     // pool means no row menu, and the provider is listed as missing capacity.
     expect(within(row).getByText("No key needed")).toBeInTheDocument()
     expect(within(row).queryByRole("button", { name: "Actions for Keenable" })).toBeNull()
-    const missing = screen.getByRole("table", { name: "Without capacity" })
+    const missing = screen.getByRole("table", { name: "Add a provider" })
     expect(within(missing).getByText("Keenable")).toBeInTheDocument()
     // The guidance button leads to the usable create/assign flow for Keenable:
     // one dialog with a secret-free keyless key and the pool settings.
-    await userEvent.click(within(missing).getByRole("button", { name: "Add capacity for Keenable" }))
+    await userEvent.click(within(missing).getByRole("button", { name: "Set up Keenable" }))
     await screen.findByLabelText("Label")
-    const dialog = screen.getByRole("dialog", { name: "Add Keenable capacity" })
+    const dialog = screen.getByRole("dialog", { name: "Set up Keenable" })
     expect(within(dialog).queryByLabelText("API key")).toBeNull()
     expect(within(dialog).getByLabelText("Label")).toHaveValue("Keenable key")
   })
@@ -305,10 +316,10 @@ describe("ProjectProvidersPage pool capacity", () => {
     const row = within(table).getByText("Keenable").closest("tr")
     if (!row) throw new Error("Missing Keenable row")
     // An assigned pool removes the provider from missing capacity.
-    expect(within(screen.getByRole("table", { name: "Without capacity" })).queryByText("Keenable")).toBeNull()
+    expect(within(screen.getByRole("table", { name: "Add a provider" })).queryByText("Keenable")).toBeNull()
     await userEvent.click(within(row).getByRole("button", { name: "Actions for Keenable" }))
-    expect(screen.getByRole("button", { name: "Edit pool" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Unassign" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Edit limits" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Remove from project" })).toBeInTheDocument()
     // A second pool for the same project and provider would conflict and could
     // orphan a key: the upgrade path is Unassign, then Add capacity.
     expect(screen.queryByRole("button", { name: "Add a key for higher limits" })).toBeNull()
@@ -317,15 +328,15 @@ describe("ProjectProvidersPage pool capacity", () => {
   it("does not expose an echoed secret after a vault key failure", async () => {
     keylessStub("acc", [], true, [CAPACITY_POOL])
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
-    await userEvent.click(await screen.findByRole("button", { name: "Add capacity for Keenable" }))
+    await userEvent.click(await screen.findByRole("button", { name: "Set up Keenable" }))
     await screen.findByLabelText("Label")
-    const dialog = screen.getByRole("dialog", { name: "Add Keenable capacity" })
+    const dialog = screen.getByRole("dialog", { name: "Set up Keenable" })
     // Keenable now defaults to keyless: explicitly choose the API key mode so
     // the secret field exists, exactly as a keyed upgrade does.
     await userEvent.click(within(dialog).getByRole("combobox", { name: "Authentication" }))
     await userEvent.click(await screen.findByRole("option", { name: "API key" }))
     await userEvent.type(within(dialog).getByLabelText("API key"), "fake-provider-key-123")
-    await userEvent.click(within(dialog).getByRole("button", { name: "Create pool" }))
+    await userEvent.click(within(dialog).getByRole("button", { name: "Turn on Keenable" }))
     expect(await within(dialog).findByRole("alert")).not.toHaveTextContent("fake-provider-key-123")
     expect(within(dialog).getByLabelText("API key")).toHaveValue("")
   })
@@ -336,8 +347,8 @@ describe("ProjectProvidersPage pool capacity", () => {
       { ...VAULT_KEY, id: "k2", provider_type: "keenable", label: "Second" },
     ], false, [CAPACITY_POOL])
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
-    await userEvent.click(await screen.findByRole("button", { name: "Add capacity for Keenable" }))
-    const dialog = await screen.findByRole("dialog", { name: "Add Keenable capacity" })
+    await userEvent.click(await screen.findByRole("button", { name: "Set up Keenable" }))
+    const dialog = await screen.findByRole("dialog", { name: "Set up Keenable" })
     expect(within(dialog).getByRole("combobox", { name: "Provider" })).toHaveTextContent("Keenable")
     await userEvent.click(within(dialog).getByRole("combobox", { name: "Provider" }))
     expect(within(dialog).getByRole("option", { name: "Keenable" })).toBeInTheDocument()
@@ -356,20 +367,20 @@ describe("ProjectProvidersPage pool capacity", () => {
   it("shows pool details and providers without capacity to the owner", async () => {
     capacityStub()
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
-    expect(await screen.findByText(/Provider owner: owner/)).toHaveTextContent("(you)")
+    expect(await screen.findByText("Provider owner: You")).toBeInTheDocument()
     expect(await screen.findByTitle(/Pool: Tavily pool\./)).toBeInTheDocument()
     expect(screen.getByText("60/min · $2.00 of $10.00 this month")).toBeInTheDocument()
-    const missing = screen.getByRole("table", { name: "Without capacity" })
-    expect(within(missing).getByRole("button", { name: "Add capacity for Parallel" })).toBeInTheDocument()
+    const missing = screen.getByRole("table", { name: "Add a provider" })
+    expect(within(missing).getByRole("button", { name: "Set up Parallel" })).toBeInTheDocument()
     expect(within(missing).queryByText("Tavily")).toBeNull()
-    expect(screen.queryByRole("button", { name: "Add provider capacity" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Set up provider" })).toBeNull()
   })
 
   it("opens capacity with the provider and project preset", async () => {
     const stub = capacityStub()
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
-    await userEvent.click(await screen.findByRole("button", { name: "Add capacity for Parallel" }))
-    const dialog = await screen.findByRole("dialog", { name: "Add Parallel capacity" })
+    await userEvent.click(await screen.findByRole("button", { name: "Set up Parallel" }))
+    const dialog = await screen.findByRole("dialog", { name: "Set up Parallel" })
     expect(within(dialog).queryByRole("combobox", { name: "Project" })).toBeNull()
     expect(within(dialog).getByText("Alpha")).toBeInTheDocument()
     expect(within(dialog).queryByLabelText("Pool name")).toBeNull()
@@ -377,7 +388,7 @@ describe("ProjectProvidersPage pool capacity", () => {
     expect(within(dialog).queryByLabelText("Search requests")).toBeNull()
     // No balance key exists yet, so the Parallel pool form offers the balance connection.
     await userEvent.click(await within(dialog).findByRole("checkbox", { name: "Connect your Parallel account to show the balance" }))
-    await userEvent.click(within(dialog).getByRole("button", { name: "Create pool" }))
+    await userEvent.click(within(dialog).getByRole("button", { name: "Turn on Parallel" }))
     await waitFor(() => expect(stub.requests.find((req) => req.method === "POST" && req.url === "/api/v1/account/vault/keys/par/pools")?.body)
       .toMatchObject({ project_id: PROJECT_ALPHA_ID, label: "Alpha", operations: ["search", "fetch"] }))
   })
@@ -386,21 +397,21 @@ describe("ProjectProvidersPage pool capacity", () => {
     const stub = capacityStub("another", [...PROJECT_MEMBER_PERMISSIONS, "providers.supply"])
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     expect(await screen.findByText(/Provider owner: owner/)).toBeInTheDocument()
-    expect(await screen.findByText("The provider owner must add capacity")).toBeInTheDocument()
+    expect(await screen.findByText("The provider owner can set this up")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /Add (provider )?capacity/ })).toBeNull()
     expect(screen.queryByRole("button", { name: "Actions for Tavily" })).toBeNull()
     expect(stub.requests.some((req) => req.url.startsWith("/api/v1/account/vault"))).toBe(false)
   })
 
-  it("confirms before unassigning and never calls retired project writes", async () => {
+  it("removes at once with Undo and never calls retired project writes", async () => {
     const stub = capacityStub()
-    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
+    const showToast = renderWithToasts()
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Actions for Tavily" }))
-    await user.click(await screen.findByRole("button", { name: "Unassign" }))
-    expect(stub.requests.some((req) => req.url.endsWith("/unassign"))).toBe(false)
-    const dialog = await screen.findByRole("dialog", { name: "Unassign pool" })
-    await user.click(within(dialog).getByRole("button", { name: "Unassign" }))
+    await user.click(await screen.findByRole("button", { name: "Remove from project" }))
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith("Tavily removed from this project", "success", expect.anything()))
+    showToast.mock.calls[0]?.[2]?.action?.onAction()
+    await waitFor(() => expect(stub.requests.some((req) => req.method === "POST" && req.url === "/api/v1/account/vault/pools/pool-1/assign")).toBe(true))
     await waitFor(() => expect(stub.requests.some((req) => req.method === "POST" && req.url === "/api/v1/account/vault/pools/pool-1/unassign")).toBe(true))
     expect(stub.requests.some((req) => req.url.includes("/credentials") || (req.method !== "GET" && req.url.includes("/bindings")) || req.url.includes("/allocations"))).toBe(false)
   })
@@ -413,7 +424,7 @@ describe("ProjectProvidersPage pool capacity", () => {
     } })
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     expect(await screen.findByText("Provider capacity is not available yet")).toBeInTheDocument()
-    expect(screen.queryByRole("table", { name: "Without capacity" })).toBeNull()
+    expect(screen.queryByRole("table", { name: "Add a provider" })).toBeNull()
   })
 })
 
@@ -438,25 +449,24 @@ describe("ProjectProvidersPage pool operations", () => {
     } })
   }
 
-  it("confirms removal and patches the serving pool", async () => {
+  it("turns an operation off at once and patches the serving pool", async () => {
     const requests = stub(["search", "fetch"])
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
-    const dialog = await screen.findByRole("dialog", { name: "Stop Tavily Search" })
-    expect(requests.requests.some((req) => req.method === "PATCH")).toBe(false)
-    await userEvent.click(within(dialog).getByRole("button", { name: "Stop Search" }))
     await waitFor(() => expect(requests.requests.find((req) => req.method === "PATCH")?.body).toEqual({ operations: ["fetch"] }))
     expect(await screen.findByRole("switch", { name: "Use Tavily for Search" })).not.toBeChecked()
   })
 
-  it("does not change the pool when removal is canceled", async () => {
+  it("puts the operation back when Undo is pressed", async () => {
     const requests = stub(["search", "fetch"])
-    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
+    const showToast = renderWithToasts()
     await userEvent.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
-    const dialog = await screen.findByRole("dialog", { name: "Stop Tavily Search" })
-    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))
-    expect(requests.requests.some((req) => req.method === "PATCH")).toBe(false)
-    expect(screen.getByRole("switch", { name: "Use Tavily for Search" })).toBeChecked()
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith("Search turned off for Tavily", "success", expect.anything()))
+    showToast.mock.calls[0]?.[2]?.action?.onAction()
+    await waitFor(() => expect(requests.requests.filter((req) => req.method === "PATCH").map((req) => req.body)).toEqual([
+      { operations: ["fetch"] }, { operations: ["search", "fetch"] },
+    ]))
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Use Tavily for Search" })).toBeChecked())
   })
 
   it("keeps the Fetch tab selected after its pool changes", async () => {
@@ -464,8 +474,6 @@ describe("ProjectProvidersPage pool operations", () => {
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("tab", { name: "Fetch 1" }))
     await userEvent.click(screen.getByRole("switch", { name: "Use Tavily for Fetch" }))
-    const dialog = await screen.findByRole("dialog", { name: "Stop Tavily Fetch" })
-    await userEvent.click(within(dialog).getByRole("button", { name: "Stop Fetch" }))
     await waitFor(() => expect(requests.requests.find((req) => req.method === "PATCH")?.body).toEqual({ operations: ["search"] }))
     expect(await screen.findByRole("tab", { name: "Fetch 0" })).toHaveAttribute("aria-selected", "true")
   })
@@ -474,7 +482,7 @@ describe("ProjectProvidersPage pool operations", () => {
     const requests = stub(["search"])
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
-    expect(await screen.findByRole("alert")).toHaveTextContent("A pool must allow at least one operation")
+    expect(await screen.findByRole("alert")).toHaveTextContent("A key must allow search or fetch")
     expect(requests.requests.some((req) => req.method === "PATCH")).toBe(false)
   })
 

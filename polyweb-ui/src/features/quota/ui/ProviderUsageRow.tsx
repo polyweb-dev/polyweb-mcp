@@ -47,10 +47,15 @@ function keyBalanceText(key: KeyBalance | null, fallback: string | null): string
   return "—"
 }
 
+/** Why a balance shows a dash, as a hover hint; nothing when a value shows. */
+function balanceHint(key: KeyBalance | null, fallback: string | null): string | undefined {
+  return keyBalanceText(key, fallback) === "—" ? "The provider has not reported a balance yet. Connect a balance or refresh" : undefined
+}
+
 function keyRefreshTime(key: KeyBalance | null, now: number): ReactNode {
   const observedAt = key?.balance?.observedAt
   const timestamp = observedAt ? Date.parse(observedAt) : NaN
-  return <span title={observedAt ? formatDateTime(observedAt) : undefined}>
+  return <span title={observedAt ? formatDateTime(observedAt) : "Not checked yet. Refresh to read it from the provider"}>
     {observedAt && Number.isFinite(timestamp) ? formatRelativeTime(timestamp, now) : "—"}
   </span>
 }
@@ -128,7 +133,7 @@ function keyTableRows(input: TableRowsInput): ReactNode {
     <tr key={key?.keyId ?? "empty"}>
       {index === 0 && <td rowSpan={rows.length} className="fs-cell-strong whitespace-nowrap align-middle">{input.identity}</td>}
       <td className="align-middle">{keyLabel(key, input.keyStatus)}</td>
-      <td className="tnum whitespace-nowrap align-middle">
+      <td className="tnum whitespace-nowrap align-middle" title={balanceHint(key, hasKeys ? null : input.fallback)}>
         {keyBalanceText(key, hasKeys ? null : input.fallback)}
       </td>
       <td className="tnum whitespace-nowrap align-middle text-[var(--muted)]">{keyRefreshTime(key, input.now)}</td>

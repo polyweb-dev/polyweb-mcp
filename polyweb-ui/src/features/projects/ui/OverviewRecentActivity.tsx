@@ -10,6 +10,7 @@ import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { Section } from "@/shared/ui/Section"
 import { StatusDot, type StatusTone } from "@/shared/ui/StatusDot"
 import { SectionLink } from "./SectionLink"
+import { LoadingRows } from "@/shared/ui/LoadingRows"
 
 const RECENT_LIMIT = 6
 
@@ -49,9 +50,7 @@ export function OverviewRecentActivity({ accountId, projectId }: { accountId: st
       actions={<SectionLink to={activityPath}>View all activity</SectionLink>}
     >
       {traces.status === "loading" && (
-        <p role="status" className="text-[13px] text-[var(--muted)]">
-          Loading activity…
-        </p>
+        <LoadingRows label="Loading activity…" />
       )}
       {traces.status === "error" && (
         <p className="text-[13px] text-[var(--muted)]">Recent activity is unavailable right now</p>
@@ -60,6 +59,7 @@ export function OverviewRecentActivity({ accountId, projectId }: { accountId: st
         <EmptyState
           title="No searches or fetches yet"
           description="Calls from the Playground and from API keys show up here"
+          action={<SectionLink to={`/p/${projectId}/playground`}>Try a search in the Playground</SectionLink>}
         />
       )}
       {traces.status === "ready" && traces.data.items.length > 0 && (

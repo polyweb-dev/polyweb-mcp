@@ -25,7 +25,7 @@ export function ProjectPoolCell({
   accountId?: string
 }) {
   const free = useFreeProvider(pool?.provider_type ?? "")
-  if (!pool) return <span className="text-[var(--muted)]">No pool</span>
+  if (!pool) return <span className="text-[var(--muted)]">No key</span>
   const budget = budgetText(pool, free)
   const rate = formatPoolRate(operationRate(pool.operation_limits?.[operation], pool.rate), { short: true })
   const otherOperation = otherOperationLabel(pool, operation)

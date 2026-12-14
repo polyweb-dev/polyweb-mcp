@@ -94,7 +94,7 @@ describe("Provider order section", () => {
     render(<ProviderOrderSection context={context()} />)
     expect(await screen.findByRole("tab", { name: "Search 2" })).toBeInTheDocument()
     expect(screen.getByText("$0.0076")).toBeInTheDocument()
-    expect(screen.getByText(/Not in this list: Brave/)).toHaveTextContent("Its pool does not allow Search")
+    expect(screen.getByText(/Not in this list: Brave/)).toHaveTextContent("Its key does not allow Search")
     await userEvent.click(screen.getByRole("tab", { name: "Fetch 1" }))
     expect(screen.getByText("Free")).toBeInTheDocument()
     expect(screen.queryByText(/Not in this list/)).not.toBeInTheDocument()
@@ -124,7 +124,9 @@ describe("Provider order section", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Move Exa priority up" }))
     await waitFor(() => expect(mocks.put).toHaveBeenCalledWith("project", "search", { strategy: "custom", order: ["exa", "tavily"] }))
     expect(await screen.findByRole("combobox", { name: "Order by" })).toHaveTextContent("Custom")
-    expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(mocks.put).toHaveBeenLastCalledWith("project", "search", expect.objectContaining({ strategy: expect.any(String) })))
+    expect(mocks.put.mock.lastCall?.[2]).not.toEqual({ strategy: "custom", order: ["exa", "tavily"] })
   })
 
   it("saves a drag as a full custom order", async () => {
@@ -194,10 +196,12 @@ describe("Provider order section", () => {
     const { rerender } = render(<ProviderOrderSection context={context({ ownerContact: "owner@example.com" })} />)
     expect(await screen.findByText(/Ask owner@example.com/)).toBeInTheDocument()
     rerender(<ProviderOrderSection context={context({ isOwner: true })} />)
-    expect(screen.getByRole("link", { name: "Change pools" })).toHaveAttribute("href", "/account/keys")
+    expect(screen.getByText("No provider serves Search yet")).toBeInTheDocument()
+    expect(screen.getByText(/Set up a provider below and turn on Search/)).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "Change pools" })).toBeNull()
   })
 
-  it("shows the warning when the project has no providers", async () => {
+  it("shows the empty state, not a second warning, when the project has no providers", async () => {
     const empty = document()
     empty.search.providers = []
     empty.search.notAllowed = []
@@ -205,7 +209,8 @@ describe("Provider order section", () => {
     mocks.get.mockResolvedValue(empty)
     render(<ProviderOrderSection context={context()} />)
     await waitFor(() => expect(mocks.get).toHaveBeenCalled())
-    expect(await screen.findByText("No provider can serve Search in this project")).toBeInTheDocument()
+    expect(await screen.findByText("No provider serves Search yet")).toBeInTheDocument()
+    expect(screen.queryByText("No provider can serve Search in this project")).toBeNull()
   })
 
   it("explains a system-disabled keyless provider and offers an admin link", async () => {

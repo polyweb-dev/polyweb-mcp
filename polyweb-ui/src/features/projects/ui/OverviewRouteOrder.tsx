@@ -12,7 +12,7 @@ function orderList(label: string, providers: readonly OrderProvider[], destinati
   return (
     <div>
       <h4 className="mb-2 text-[13px] font-medium text-[var(--text-strong)]">{label}</h4>
-      {providers.length === 0 ? <p className="text-[13px] text-[var(--muted)]">No providers</p> : (
+      {providers.length === 0 ? <p className="text-[13px] text-[var(--muted)]">No providers yet. <SectionLink to={destination}>Set one up</SectionLink></p> : (
         <ol aria-label={label} className="fs-panel divide-y divide-[var(--hairline)]">
           {providers.slice(0, 3).map((provider, index) => {
             const identity = providerIdentity(provider.provider)

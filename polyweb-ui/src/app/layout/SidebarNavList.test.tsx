@@ -9,28 +9,26 @@ import {
 } from "@/test/accessFixtures"
 
 const ADMIN_LABELS = [
-  "Providers",
+  "Account",
+  "Provider keys",
+  "Provider catalog",
   "Quotas",
   "Cache",
   "Updates",
-  "Projects",
-  "Keys and pools",
-  "Account",
 ]
 
 const ADMIN_HREFS = [
+  "/account",
+  "/account/keys",
   "/system/providers",
   "/system/quotas",
   "/system/cache",
   "/system/updates",
-  "/projects",
-  "/account/keys",
-  "/account",
 ]
 
 function navLinks(): HTMLElement[] {
   return within(
-    screen.getByRole("navigation", { name: "Primary" })
+    screen.getByRole("navigation", { name: "Settings" })
   ).getAllByRole("link")
 }
 
@@ -52,44 +50,44 @@ afterEach(() => {
 describe("NavList permission filter", () => {
   it("shows Keys and pools only when vault.manage is present", () => {
     const view = renderNav(["vault.manage"])
-    expect(screen.getByRole("link", { name: "Keys and pools" })).toHaveAttribute("href", "/account/keys")
+    expect(screen.getByRole("link", { name: "Provider keys" })).toHaveAttribute("href", "/account/keys")
     view.unmount()
     renderNav([])
-    expect(screen.queryByRole("link", { name: "Keys and pools" })).toBeNull()
+    expect(screen.queryByRole("link", { name: "Provider keys" })).toBeNull()
   })
 
-  it("shows all seven links in order with exact hrefs for the system administrator", () => {
+  it("shows all six links in order with exact hrefs for the system administrator", () => {
     renderNav([...SYSTEM_ADMIN_PERMISSIONS, "vault.manage"])
 
     const links = navLinks()
-    expect(links).toHaveLength(7)
+    expect(links).toHaveLength(6)
     expect(ariaLabels(links)).toEqual(ADMIN_LABELS)
     expect(links.map((link) => link.getAttribute("href"))).toEqual(ADMIN_HREFS)
     expect(links[0]?.getAttribute("title")).toBeNull()
   })
 
-  it("shows four links without Accounts with system.settings.read only", () => {
+  it("shows three links without Accounts with system.settings.read only", () => {
     renderNav(SETTINGS_READER_PERMISSIONS)
 
     const links = navLinks()
-    expect(links).toHaveLength(4)
+    expect(links).toHaveLength(3)
     expect(ariaLabels(links)).toEqual([
-      "Providers",
-      "Quotas",
-      "Projects",
       "Account",
+      "Provider catalog",
+      "Quotas",
     ])
     expect(
       screen.queryByRole("link", { name: "Accounts" })
     ).not.toBeInTheDocument()
   })
 
-  it("shows exactly Projects and Account without system permissions", () => {
+  it("shows only Account without system permissions", () => {
     renderNav([])
 
     const links = navLinks()
-    expect(links).toHaveLength(2)
-    expect(ariaLabels(links)).toEqual(["Projects", "Account"])
+    expect(links).toHaveLength(1)
+    expect(ariaLabels(links)).toEqual(["Account"])
+    expect(screen.queryByText("Administration")).not.toBeInTheDocument()
     expect(screen.queryByRole("link", { name: "Playground" })).not.toBeInTheDocument()
     expect(screen.queryByRole("link", { name: "Activity" })).not.toBeInTheDocument()
     expect(
@@ -103,24 +101,24 @@ describe("NavList permission filter", () => {
   it("hides every gated link while the system access is unknown", () => {
     renderNav(undefined)
 
-    expect(ariaLabels(navLinks())).toEqual(["Projects", "Account"])
+    expect(ariaLabels(navLinks())).toEqual(["Account"])
   })
 
   it("shows Cache and Updates, but no Accounts link, with system.settings.write alone", () => {
     renderNav(["system.settings.write"])
 
-    expect(ariaLabels(navLinks())).toEqual(["Cache", "Updates", "Projects", "Account"])
+    expect(ariaLabels(navLinks())).toEqual(["Account", "Cache", "Updates"])
   })
 
-  it("shows Providers (hosting the Credentials tab) with system.credentials.manage alone", () => {
+  it("shows Provider catalog (hosting the Credentials tab) with system.credentials.manage alone", () => {
     renderNav(["system.credentials.manage"])
-    expect(ariaLabels(navLinks())).toEqual(["Providers", "Projects", "Account"])
-    expect(screen.getByRole("link", { name: "Providers" })).toHaveAttribute("href", "/system/providers")
+    expect(ariaLabels(navLinks())).toEqual(["Account", "Provider catalog"])
+    expect(screen.getByRole("link", { name: "Provider catalog" })).toHaveAttribute("href", "/system/providers")
   })
 
   it("does not show Capacity with allocation management alone", () => {
     renderNav(["system.allocations.manage"])
-    expect(ariaLabels(navLinks())).toEqual(["Projects", "Account"])
+    expect(ariaLabels(navLinks())).toEqual(["Account"])
   })
 
   it("does not show the Accounts link to a system administrator", () => {
@@ -137,7 +135,7 @@ describe("NavList collapsed mode", () => {
     renderNav([...SYSTEM_ADMIN_PERMISSIONS, "vault.manage"], true)
 
     const links = navLinks()
-    expect(links).toHaveLength(7)
+    expect(links).toHaveLength(6)
     for (const label of ADMIN_LABELS) {
       const link = screen.getByRole("link", { name: label })
       expect(link.getAttribute("aria-label")).toBe(label)

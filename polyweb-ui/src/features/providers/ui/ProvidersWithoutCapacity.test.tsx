@@ -11,14 +11,15 @@ const providers = ["you", "exa", "brave"].map((provider_type) => {
 })
 
 describe("ProvidersWithoutCapacity", () => {
-  it("sorts the compact list by display name and adds capacity from its row", async () => {
+  it("sorts the list by display name and sets a provider up from its row", async () => {
     const add = vi.fn()
     render(<ProvidersWithoutCapacity providers={providers} isOwner onAdd={add} />)
-    const table = screen.getByRole("table", { name: "Without capacity" })
-    expect(within(table).getAllByRole("row").map((item) => item.textContent)).toEqual([
-      "Brave SearchAdd capacity", "ExaAdd capacity", "You.comAdd capacity",
-    ])
-    await userEvent.click(screen.getByRole("button", { name: "Add capacity for Brave Search" }))
+    expect(screen.getByRole("heading", { name: "Add a provider" })).toBeInTheDocument()
+    const table = screen.getByRole("table", { name: "Add a provider" })
+    const rows = within(table).getAllByRole("row")
+    expect(rows.map((row) => row.querySelector("td")?.textContent)).toEqual(["Brave Search", "Exa", "You.com"])
+    expect(within(rows[0] as HTMLElement).getByRole("button", { name: "Set up Brave Search" })).toHaveTextContent("Set up")
+    await userEvent.click(screen.getByRole("button", { name: "Set up Brave Search" }))
     expect(add).toHaveBeenCalledExactlyOnceWith("brave")
     expect(providers.map((provider) => provider.providerType)).toEqual(["you", "exa", "brave"])
   })
@@ -26,7 +27,7 @@ describe("ProvidersWithoutCapacity", () => {
   it("shows no actions for a viewer and omits an empty section", () => {
     const { rerender } = render(<ProvidersWithoutCapacity providers={providers} isOwner={false} onAdd={vi.fn()} />)
     expect(screen.queryByRole("button")).toBeNull()
-    expect(screen.getAllByText("The provider owner must add capacity")).toHaveLength(3)
+    expect(screen.getAllByText("The provider owner can set this up")).toHaveLength(3)
     rerender(<ProvidersWithoutCapacity providers={[]} isOwner onAdd={vi.fn()} />)
     expect(screen.queryByRole("table")).toBeNull()
   })

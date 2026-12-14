@@ -93,10 +93,19 @@ async function renderApp(route = "/account", account: UserAccount = adminAccount
       <LocationProbe />
     </MemoryRouter>
   )
-  await screen.findByRole("navigation", { name: "Primary" })
-  // The project selector renders once the system access and the project list
-  // have loaded, so every permitted link is present from here on.
-  await screen.findByRole("navigation", { name: "Projects" })
+  // Settings pages show the Settings navigation; every other page shows the
+  // project selector. Either one renders once the workspace access has loaded,
+  // so every permitted link is present from here on.
+  await waitFor(() => expect(
+    screen.queryByRole("navigation", { name: "Settings" }) ?? screen.queryByRole("navigation", { name: "Projects" })
+  ).not.toBeNull())
+  await waitFor(() => expect(screen.queryByText("Loading workspace…")).toBeNull())
+  // The Settings links that need system permissions appear once those load.
+  if (personaSystemPermissions(account).includes("system.settings.read")) {
+    await waitFor(() => expect(
+      screen.queryByRole("navigation", { name: "Settings" }) === null || screen.queryByRole("link", { name: "Provider catalog" }) !== null
+    ).toBe(true))
+  }
   return result
 }
 
@@ -105,9 +114,8 @@ function testPath(): string {
 }
 
 const EXPECTED_VIEWS: Array<{ link: string; heading: string; path: string }> = [
-  { link: "Providers", heading: "Providers", path: "/system/providers" },
+  { link: "Provider catalog", heading: "Provider catalog", path: "/system/providers" },
   { link: "Quotas", heading: "Quotas", path: "/system/quotas" },
-  { link: "Projects", heading: "Projects", path: "/projects" },
   { link: "Account", heading: "Account", path: "/account" },
 ]
 
@@ -167,7 +175,7 @@ describe("AC-SB-8b: legacy header topbar is gone", () => {
 describe("AC-SB-8c (C4, P1-FINAL, R-UI, U1, U2): sidebar links swap intact views via the URL", () => {
   it("sidebar exposes workspaces as links with exact route hrefs", async () => {
     await renderApp()
-    const nav = screen.getByRole("navigation", { name: "Primary" })
+    const nav = screen.getByRole("navigation", { name: "Settings" })
     for (const { link, path } of EXPECTED_VIEWS) {
       expect(
         within(nav).getByRole("link", { name: link, exact: true })
@@ -181,7 +189,7 @@ describe("AC-SB-8c (C4, P1-FINAL, R-UI, U1, U2): sidebar links swap intact views
       const user = userEvent.setup()
       await renderApp("/account")
       await user.click(
-        within(screen.getByRole("navigation", { name: "Primary" })).getByRole(
+        within(screen.getByRole("navigation", { name: "Settings" })).getByRole(
           "link",
           { name: link, exact: true }
         )
@@ -197,24 +205,24 @@ describe("AC-SB-8c (C4, P1-FINAL, R-UI, U1, U2): sidebar links swap intact views
     }
   )
 
-  it("deep link '/system/credentials' redirects to Keys and pools", async () => {
+  it("deep link '/system/credentials' redirects to Provider keys", async () => {
     await renderApp("/system/credentials", adminAccountFixture(), true)
     await waitFor(() => {
       expect(
-        within(screen.getByRole("main")).getByRole("heading", { name: "Keys and pools" })
+        within(screen.getByRole("main")).getByRole("heading", { name: "Provider keys" })
       ).toBeInTheDocument()
     })
     expect(testPath()).toBe("/account/keys")
     expect(await screen.findByRole("button", { name: "Add key" })).toBeInTheDocument()
-    const nav = screen.getByRole("navigation", { name: "Primary" })
+    const nav = screen.getByRole("navigation", { name: "Settings" })
     expect(within(nav).queryByRole("link", { name: "System credentials" })).not.toBeInTheDocument()
     expect(within(nav).queryByRole("link", { name: "Capacity", exact: true })).not.toBeInTheDocument()
   })
 
-  it("deep link '/system/capacity' redirects to Keys and pools", async () => {
+  it("deep link '/system/capacity' redirects to Provider keys", async () => {
     await renderApp("/system/capacity", adminAccountFixture(), true)
     await waitFor(() => {
-      expect(within(screen.getByRole("main")).getByRole("heading", { name: "Keys and pools" })).toBeInTheDocument()
+      expect(within(screen.getByRole("main")).getByRole("heading", { name: "Provider keys" })).toBeInTheDocument()
     })
     expect(testPath()).toBe("/account/keys")
   })
@@ -224,7 +232,7 @@ describe("AC-SB-8c (C4, P1-FINAL, R-UI, U1, U2): sidebar links swap intact views
     await renderApp("/account")
     for (const { link, heading, path } of EXPECTED_VIEWS) {
       await user.click(
-        within(screen.getByRole("navigation", { name: "Primary" })).getByRole(
+        within(screen.getByRole("navigation", { name: "Settings" })).getByRole(
           "link",
           { name: link, exact: true }
         )
@@ -246,7 +254,7 @@ describe("AC-SB-8d (C4): shell keeps the link+router contract", () => {
   it("sidebar nav has links with hrefs and no button nav items", async () => {
     await renderApp()
     const aside = document.querySelector("aside") as HTMLElement
-    const nav = within(aside).getByRole("navigation", { name: "Primary" })
+    const nav = within(aside).getByRole("navigation", { name: "Settings" })
     // EXPECTED_VIEWS plus the System Cache and Updates links; their pages are covered by dedicated tests.
     expect(within(nav).getAllByRole("link")).toHaveLength(EXPECTED_VIEWS.length + 2)
     expect(within(nav).getByRole("link", { name: "Cache", exact: true })).toHaveAttribute("href", "/system/cache")
@@ -263,7 +271,7 @@ describe("AC-SB-8d (C4): shell keeps the link+router contract", () => {
     expect(testPath()).toBe("/account")
     for (const { link, path } of EXPECTED_VIEWS) {
       await user.click(
-        within(screen.getByRole("navigation", { name: "Primary" })).getByRole(
+        within(screen.getByRole("navigation", { name: "Settings" })).getByRole(
           "link",
           { name: link, exact: true }
         )
@@ -286,7 +294,7 @@ describe("AC-SB-8d (C4): shell keeps the link+router contract", () => {
     await waitFor(() => {
       expect(
         within(screen.getByRole("main")).getByRole("heading", {
-          name: "Providers",
+          name: "Provider catalog",
         })
       ).toBeInTheDocument()
     })
@@ -326,14 +334,14 @@ describe("AC-SB-8e: Providers catalog", () => {
     const user = userEvent.setup()
     await renderApp("/account")
     await user.click(
-      within(screen.getByRole("navigation", { name: "Primary" })).getByRole(
+      within(screen.getByRole("navigation", { name: "Settings" })).getByRole(
         "link",
-        { name: "Providers", exact: true }
+        { name: "Provider catalog", exact: true }
       )
     )
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Providers" })
+        screen.getByRole("heading", { name: "Provider catalog" })
       ).toBeInTheDocument()
     })
     expect(within(screen.getByRole("main")).queryByRole("tablist")).not.toBeInTheDocument()
@@ -381,12 +389,7 @@ describe("Retired Accounts route", () => {
       ).toBeInTheDocument()
     })
     expect(testPath()).toBe("/projects")
-    expect(
-      within(screen.getByRole("navigation", { name: "Primary" })).queryByRole(
-        "link",
-        { name: "Accounts", exact: true }
-      )
-    ).not.toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "Accounts", exact: true })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "New account" })).not.toBeInTheDocument()
     expect(screen.queryByLabelText("Account role")).not.toBeInTheDocument()
     expect(screen.queryByLabelText("Account UUID")).not.toBeInTheDocument()
@@ -400,12 +403,7 @@ describe("Retired Accounts route", () => {
       ).toBeInTheDocument()
     })
     expect(testPath()).toBe("/projects")
-    expect(
-      within(screen.getByRole("navigation", { name: "Primary" })).queryByRole(
-        "link",
-        { name: "Accounts", exact: true }
-      )
-    ).not.toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "Accounts", exact: true })).not.toBeInTheDocument()
     expect(screen.queryByLabelText("Account role")).not.toBeInTheDocument()
     expect(screen.queryByLabelText("Account UUID")).not.toBeInTheDocument()
   })
@@ -428,7 +426,7 @@ describe("SB-ACTIONS (R-UI): shell Sign out exits the session", () => {
       ).toBeInTheDocument()
     })
     expect(
-      screen.queryByRole("navigation", { name: "Primary" })
+      screen.queryByRole("navigation", { name: "Settings" })
     ).not.toBeInTheDocument()
   })
 
@@ -441,7 +439,7 @@ describe("SB-ACTIONS (R-UI): shell Sign out exits the session", () => {
     )
     await screen.findByRole("dialog", { name: "User account" })
     await user.click(
-      within(screen.getByRole("navigation", { name: "Primary" })).getByRole(
+      within(screen.getByRole("navigation", { name: "Settings" })).getByRole(
         "link",
         { name: "Quotas", exact: true }
       )

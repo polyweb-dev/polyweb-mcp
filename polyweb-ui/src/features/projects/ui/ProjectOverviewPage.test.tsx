@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { render, screen, within } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { MemoryRouter } from "react-router"
 import { err, installFetchStub, ok } from "@/test/fetchMock"
+import { apiKeyFixture } from "@/test/accessFixtures"
+import { traceListFixture } from "@/test/fixtures/activity"
 import { ProjectsProvider, ProjectScopeProvider } from "@/domains/projects"
 import { ProjectOverviewPage } from "./ProjectOverviewPage"
 
@@ -86,9 +88,12 @@ function providersView(bindingOps: string[] = [], withCredential = true) {
 
 function renderPage(
   permissions: string[] = ["project.read", "members.read"],
-  providerResponse: Response = ok(providersView(["search"]))
+  providerResponse: Response = ok(providersView(["search"])),
+  extra: Record<string, () => Response> = {}
 ) {
   return installFetchStub((req) => {
+    const path = req.url.split("?")[0]
+    if (extra[path]) return extra[path]()
     if (req.url === "/api/v1/projects/p1/dashboard") return ok(DASHBOARD)
     if (req.url === "/api/v1/system/access") return ok({ rollout_state: "preview", permissions: [] })
     if (req.url === "/api/v1/projects?include_archived=true") return ok([PROJECT])
@@ -101,8 +106,8 @@ function renderPage(
   })
 }
 
-function renderOverview(permissions?: string[], providerResponse?: Response) {
-  const stub = renderPage(permissions, providerResponse)
+function renderOverview(permissions?: string[], providerResponse?: Response, extra?: Record<string, () => Response>) {
+  const stub = renderPage(permissions, providerResponse, extra)
   render(
     <MemoryRouter>
       <ProjectsProvider accountId="acc">
@@ -255,21 +260,59 @@ describe("ProjectOverviewPage", () => {
     expect(within(summary).queryByText("Not reported")).not.toBeInTheDocument()
   })
 
-  it("shows the setup checklist while no provider can execute", async () => {
+  it("shows the setup guide while no provider can execute", async () => {
     renderOverview(["project.read", "providers.read", "providers.configure"], ok(providersView([], false)))
-    expect(
-      await screen.findByRole("heading", { name: "Set up this project" })
-    ).toBeInTheDocument()
-    expect(
-      screen.getByRole("link", { name: "Add provider capacity" })
-    ).toHaveAttribute("href", "/p/p1/providers")
-    expect(
-      screen.getByRole("link", { name: "Turn on search or fetch for a provider" })
-    ).toHaveAttribute("href", "/p/p1/providers")
-    expect(screen.getByRole("link", { name: "Run a first search" })).toHaveAttribute(
-      "href",
-      "/p/p1/playground"
+    expect(await screen.findByRole("heading", { name: "Get started" })).toBeInTheDocument()
+    expect(screen.getByText(/0 of 1 done/)).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Turn on a search provider" })).toHaveAttribute("href", "/p/p1/providers")
+  })
+
+  it("ticks steps from traces and API key use and keeps the guide until all are done", async () => {
+    renderOverview(
+      ["project.read", "providers.read", "providers.configure", "traces.read", "tokens.manage"],
+      ok(providersView(["search"])),
+      {
+        "/api/v1/projects/p1/traces": () => ok(traceListFixture()),
+        "/api/v1/projects/p1/api-keys": () => ok([apiKeyFixture({ last_used_at: null })]),
+      }
     )
+    expect(await screen.findByRole("heading", { name: "Get started" })).toBeInTheDocument()
+    expect(screen.getByText(/2 of 3 done/)).toBeInTheDocument()
+    expect(screen.getByText("Turn on a search provider")).not.toHaveAttribute("href")
+    expect(screen.getByRole("link", { name: "Connect your agent with an API key" })).toHaveAttribute("href", "/p/p1/api-keys")
+  })
+
+  it("celebrates once all three steps are done, then hides for good", async () => {
+    window.localStorage.removeItem("polyweb:setup-guide-hidden:p1")
+    renderOverview(
+      ["project.read", "providers.read", "providers.configure", "traces.read", "tokens.manage"],
+      ok(providersView(["search"])),
+      {
+        "/api/v1/projects/p1/traces": () => ok(traceListFixture()),
+        "/api/v1/projects/p1/api-keys": () => ok([apiKeyFixture({ last_used_at: "2026-12-01T10:00:00Z" })]),
+      }
+    )
+    expect(await screen.findByRole("heading", { name: "You're all set" })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Done" }))
+    expect(screen.queryByRole("heading", { name: "You're all set" })).toBeNull()
+    window.localStorage.removeItem("polyweb:setup-guide-hidden:p1")
+  })
+
+  it("opens a clearly labelled sample of a busy project", async () => {
+    renderOverview(["project.read", "providers.read", "providers.configure"], ok(providersView([], false)))
+    fireEvent.click(await screen.findByRole("button", { name: "See an example" }))
+    const example = await screen.findByRole("dialog", { name: "Example: a busy project" })
+    expect(example).toHaveTextContent("Sample data")
+    expect(within(example).getByRole("table", { name: "Sample recent activity" })).toBeInTheDocument()
+  })
+
+  it("hides the guide for good once the user hides it", async () => {
+    window.localStorage.removeItem("polyweb:setup-guide-hidden:p1")
+    renderOverview(["project.read", "providers.read", "providers.configure"], ok(providersView([], false)))
+    fireEvent.click(await screen.findByRole("button", { name: "Hide the setup guide" }))
+    expect(screen.queryByRole("heading", { name: "Get started" })).toBeNull()
+    expect(window.localStorage.getItem("polyweb:setup-guide-hidden:p1")).toBe("1")
+    window.localStorage.removeItem("polyweb:setup-guide-hidden:p1")
   })
 
   it("hides the setup checklist once a provider can execute", async () => {
@@ -279,7 +322,7 @@ describe("ProjectOverviewPage", () => {
     )
     await screen.findByRole("heading", { name: "Alpha" })
     await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(screen.queryByRole("heading", { name: "Set up this project" })).toBeNull()
+    expect(screen.queryByRole("heading", { name: "Get started" })).toBeNull()
   })
 
   it("asks a project admin instead of linking actions without providers.configure", async () => {
@@ -287,6 +330,6 @@ describe("ProjectOverviewPage", () => {
     expect(
       await screen.findByText("Ask a project admin to set up a provider")
     ).toBeInTheDocument()
-    expect(screen.queryByRole("link", { name: "Add provider capacity" })).toBeNull()
+    expect(screen.queryByRole("link", { name: "Turn on a search provider" })).toBeNull()
   })
 })

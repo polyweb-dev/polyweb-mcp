@@ -10,6 +10,7 @@ import { JsonViewer } from "@/shared/ui/JsonViewer"
 import { Modal } from "@/shared/ui/Modal"
 import { Tag } from "@/shared/ui/Tag"
 import { TraceCopyJsonButton } from "./TraceCopyJsonButton"
+import { TraceCopyLinkButton } from "./TraceCopyLinkButton"
 import { TraceDetailError } from "./TraceDetailError"
 import { TraceDetailSection } from "./TraceDetailSection"
 import { TraceDetailSummary } from "./TraceDetailSummary"
@@ -148,7 +149,7 @@ function readyView({ trace, accountId, attempt, providerSpanId }: ReadyViewOptio
         output={scopedOutput(trace, providerSpanId)}
         attempt={attempt}
         mode={mode}
-        actions={<TraceCopyJsonButton trace={trace} />}
+        actions={<span className="flex gap-1.5"><TraceCopyLinkButton traceId={trace.traceId} /><TraceCopyJsonButton trace={trace} /></span>}
       />
     </div>
   )

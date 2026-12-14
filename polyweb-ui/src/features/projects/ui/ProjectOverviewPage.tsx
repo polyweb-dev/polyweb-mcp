@@ -3,9 +3,13 @@ import { PROJECT_PERMISSIONS, hasPermission, useProjectScope, useProjects } from
 import { getProjectProviderView, hasEffectiveRoute } from "@/domains/providers"
 import { getProjectOrder } from "@/domains/routing"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
+import { BudgetWarnings } from "./BudgetWarnings"
+import { CacheSavingsHeadline } from "./CacheSavingsHeadline"
 import { OverviewRecentActivity } from "./OverviewRecentActivity"
 import { OverviewRouteOrder } from "./OverviewRouteOrder"
 import { ProjectOverviewHeader } from "./ProjectOverviewHeader"
+import { useSetupProgress } from "../model/useSetupProgress"
+import { setupSteps } from "../model/setupSteps"
 import { ProjectSetupChecklist } from "./ProjectSetupChecklist"
 import { ProjectUsageSummary } from "./ProjectUsageSummary"
 
@@ -22,7 +26,6 @@ function useProviderView(accountId: string, projectId: string, enabled: boolean)
   const providers = view.status === "ready" ? view.data.providers : []
   return {
     ready: enabled && view.status === "ready",
-    hasCredential: providers.some((provider) => provider.credentials.length > 0),
     hasEffective: hasEffectiveRoute(providers),
   }
 }
@@ -43,24 +46,29 @@ export function ProjectOverviewPage() {
   const canReadProviders = hasPermission(access, PROJECT_PERMISSIONS.providersRead)
   const loadOrder = useCallback((signal: AbortSignal) => getProjectOrder(projectId, signal), [projectId])
   const order = useScopedResource({ scopeKey: `overview-order:${accountId}:${projectId}`, load: loadOrder, enabled: canReadProviders })
-  const providerView = useProviderView(
+  const providerView = useProviderView(accountId, projectId, canReadProviders)
+  const progress = useSetupProgress({
     accountId,
     projectId,
-    canReadProviders
-  )
+    canReadTraces,
+    canManageKeys: hasPermission(access, PROJECT_PERMISSIONS.tokensManage),
+  })
 
   return (
     <section className="flex flex-1 flex-col space-y-6">
       <ProjectOverviewHeader project={project} projectId={projectId} access={access} />
 
-      {providerView.ready && !providerView.hasEffective && (
+      {providerView.ready && progress.ready && (
         <ProjectSetupChecklist
+          key={projectId}
           projectId={projectId}
           canConfigure={canConfigureProviders}
-          hasCredential={providerView.hasCredential}
-          hasEffective={providerView.hasEffective}
+          steps={setupSteps(projectId, { ...progress, hasEffective: providerView.hasEffective })}
         />
       )}
+
+      <BudgetWarnings accountId={accountId} projectId={projectId} enabled={canReadProviders} />
+      <CacheSavingsHeadline accountId={accountId} projectId={projectId} enabled={hasPermission(access, PROJECT_PERMISSIONS.settingsRead)} />
 
       {hasPermission(access, PROJECT_PERMISSIONS.usageRead) && (
         <ProjectUsageSummary accountId={accountId} projectId={projectId} order={order.status === "ready" ? order.data : undefined} />

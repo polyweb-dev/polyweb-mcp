@@ -33,7 +33,7 @@ function renderUnassignedOwner({ projectId, accountId, isAdmin, canClaimed }: {
   isAdmin: boolean
   canClaimed: () => void
 }) {
-  return <><p role="note">Provider owner: —</p>
+  return <><p role="note">Provider owner: none yet</p>
     <p>This project has no provider owner{!isAdmin && ". Ask a project admin"}</p>
     {isAdmin && <ClaimProviderOwnership projectId={projectId} accountId={accountId} onClaimed={canClaimed} />}</>
 }
@@ -46,7 +46,8 @@ function renderAssignedOwner({ current, projectId, isAdmin, canConfigure, isOwne
   isOwner: boolean
 }) {
   const ownerName = displayNameFromProfile(current)
-  const ownerText = selfIdentityLabel(current, isOwner)
+  // The owner reads "You" rather than their own name.
+  const ownerText = isOwner ? "You" : selfIdentityLabel(current, false)
   const canTransfer = isAdmin
   const needsAdminHelp = !isOwner && !isAdmin && !canConfigure
   return <>

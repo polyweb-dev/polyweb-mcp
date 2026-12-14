@@ -9,6 +9,11 @@ import { useProvisionRun } from "./useProvisionRun"
 import { summarizeOutcomes } from "../model/bulkPools"
 import type { BulkVaultRow, ProviderOutcome } from "../model/bulkPools"
 
+/** The preselected project, once the project list has it (it loads after the dialog opens). */
+function listedProject(projects: readonly VaultProject[], projectId: string | undefined): string {
+  return projectId !== undefined && projects.some((project) => project.id === projectId) ? projectId : ""
+}
+
 /**
  * One-shot provisioning of the supported keyless free-tier pools for one
  * project. For each supported keyless provider the dialog skips it when the
@@ -18,28 +23,31 @@ import type { BulkVaultRow, ProviderOutcome } from "../model/bulkPools"
  * preserved. Every call is a plain local record write — no vendor request is
  * made.
  */
-export function KeylessDefaultsDialog({ rows, projects, onClose, onSaved }: {
+export function KeylessDefaultsDialog({ rows, projects, initialProjectId, onClose, onSaved }: {
   rows: BulkVaultRow[]
   projects: readonly VaultProject[]
+  /** Project to preselect, when it is one the caller may set up. */
+  initialProjectId?: string
   onClose: () => void
   onSaved: (notice: string) => void
 }) {
   const supported = keylessProviderTypes()
-  const [projectId, setProjectId] = useState("")
+  const [chosenId, setProjectId] = useState("")
+  const projectId = chosenId || listedProject(projects, initialProjectId)
   const projectName = projects.find((project) => project.id === projectId)?.name ?? "project"
   const notice = (outcomes: readonly ProviderOutcome[]) =>
     outcomes.length > 0 && outcomes.every((outcome) => outcome.status === "created")
-      ? `Keyless defaults ready for ${projectName}`
-      : `Keyless defaults for ${projectName}: ${summarizeOutcomes(outcomes)}`
+      ? `Free providers ready for ${projectName}`
+      : `Free providers for ${projectName}: ${summarizeOutcomes(outcomes)}`
   const run = useProvisionRun({
     mode: "defaults", rows, projects, providerTypes: supported, projectId, projectName,
     notice, onClose, onSaved,
   })
   const attempted = run.outcomes.length > 0
   return (
-    <Modal isOpen onClose={run.dismiss} title="Keyless defaults" maxWidth="lg">
+    <Modal isOpen onClose={run.dismiss} title="Free providers for a project" maxWidth="lg">
       <div className="space-y-4">
-        <p>Create the supported keyless free-tier pools ({supported.map(providerTypeName).join(", ")}) for one project. No API key is needed; existing pools and keys are reused.</p>
+        <p>Turn on the free tiers of {supported.map(providerTypeName).join(", ")} for one project. No API key is needed, and anything already set up is reused.</p>
         <Field id="defaults-project" label="Project" hint="Only projects where you are the provider owner">
           <Select id="defaults-project" value={projectId} onValueChange={setProjectId} disabled={run.pending || attempted}
             options={projects.map((entry) => ({ value: entry.id, label: entry.name }))} placeholder="No available projects" />
@@ -55,7 +63,7 @@ export function KeylessDefaultsDialog({ rows, projects, onClose, onSaved }: {
           attempted={attempted}
           pending={run.pending}
           canSave={projectId !== "" && supported.length > 0}
-          createLabel="Create defaults"
+          createLabel="Turn on free providers"
           onDismiss={run.dismiss}
           onSave={() => void run.save()}
         />

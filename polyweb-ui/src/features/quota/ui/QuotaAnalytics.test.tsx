@@ -183,14 +183,14 @@ describe("QuotaAnalytics shell (UI7)", () => {
       }
       if (status === "connected") {
         expect(await screen.findByRole("button", { name: "Refresh Parallel balances" })).toBeInTheDocument()
-        expect(screen.queryByRole("link", { name: "Connect in Keys and pools" })).toBeNull()
+        expect(screen.queryByRole("link", { name: "Connect in Provider keys" })).toBeNull()
       } else {
         expect(screen.queryByRole("button", { name: "Refresh Parallel balances" })).toBeNull()
         if (status === "api-only" || status === "empty") {
-          expect(screen.queryByRole("link", { name: "Connect in Keys and pools" })).toBeNull()
+          expect(screen.queryByRole("link", { name: "Connect in Provider keys" })).toBeNull()
           if (status === "empty") expect(await screen.findByText("No keys")).toBeInTheDocument()
         } else {
-          expect(await screen.findByRole("link", { name: "Connect in Keys and pools" })).toHaveAttribute("href", "/account/keys")
+          expect(await screen.findByRole("link", { name: "Connect in Provider keys" })).toHaveAttribute("href", "/account/keys")
         }
       }
       expect(stub.requests.some((req) => req.url.includes("/account/vault/keys"))).toBe(false)

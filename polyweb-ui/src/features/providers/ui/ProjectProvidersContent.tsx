@@ -14,6 +14,7 @@ import type { ProjectProvidersController } from "../model/useProjectProvidersCon
 import { ProjectPoolCell } from "./ProjectPoolCell"
 import { ProviderOrderSection } from "./ProviderOrderSection"
 import { ProvidersWithoutCapacity } from "./ProvidersWithoutCapacity"
+import { LoadingRows } from "@/shared/ui/LoadingRows"
 
 interface Props {
   projectId: string
@@ -57,8 +58,8 @@ function renderProviderRowActions(
     <RowActionsMenu
       label={`Actions for ${item.name}`}
       actions={[
-        { key: "edit", label: "Edit pool", icon: Pencil, onSelect: () => props.edit(pool) },
-        { key: "unassign", label: "Unassign", icon: MinusCircle, danger: true, onSelect: () => props.unassign(pool) },
+        { key: "edit", label: "Edit limits", icon: Pencil, onSelect: () => props.edit(pool) },
+        { key: "unassign", label: "Remove from project", icon: MinusCircle, danger: true, onSelect: () => props.unassign(pool) },
       ]}
     />
   )
@@ -105,7 +106,7 @@ function renderReadyContent(props: ReadyProps) {
 
 export function ProjectProvidersContent(props: Props) {
   const { controller, pools, reload } = props
-  if (controller.view.status === "loading" || pools.status === "loading") return <p role="status">Loading providers…</p>
+  if (controller.view.status === "loading" || pools.status === "loading") return <LoadingRows label="Loading providers…" rows={4} />
   const error = controller.view.status === "error" ? controller.view.error : pools.status === "error" ? pools.error : null
   if (error !== null) return <div role="alert"><p>{error instanceof ApiError && error.status === 404
     ? "Provider capacity is not available yet" : "Providers and capacity could not be loaded"}</p>
