@@ -8,6 +8,16 @@ import { mapTraceDetail } from "@/domains/activity"
 import type { TraceDetail } from "@/domains/activity"
 import { TraceDetailDialog } from "./TraceDetailDialog"
 import { ActivityPage } from "./ActivityPage"
+
+function viewSwitch() {
+  return within(screen.getByRole("group", { name: "Trace detail views" }))
+}
+
+/** Choose the Request view of the trace workspace, if it is not already shown. */
+async function openRequestView() {
+  const request = viewSwitch().getByRole("button", { name: "Request" })
+  if (request.getAttribute("aria-pressed") !== "true") await userEvent.click(request)
+}
 import { installFetchStub, err, ok } from "@/test/fetchMock"
 import {
   AGGREGATED_TRACE_ID,
@@ -339,7 +349,7 @@ describe("TraceDetailDialog", () => {
     ).toHaveAttribute("aria-pressed", "true")
   })
 
-  it("shows sanitized request options and replayable input under full detail and hides bare RuntimeError", () => {
+  it("shows sanitized request options in a Request view, not above the results, and hides bare RuntimeError", async () => {
     const detail = mapTraceDetail(
       errorTraceDetailFixture({
         operation: "search",
@@ -357,6 +367,9 @@ describe("TraceDetailDialog", () => {
     )
     expect(screen.getByRole("alert")).toHaveTextContent("Firecrawl budget exhausted; vendor call skipped")
     expect(screen.getByRole("alert")).toHaveTextContent("budget_exhausted")
+    // Request options stay out of the way until the Request view is chosen.
+    expect(screen.queryByRole("region", { name: "Request options" })).not.toBeInTheDocument()
+    await openRequestView()
     const optionsRegion = screen.getByRole("region", { name: "Request options" })
     expect(within(optionsRegion).getByText("Sanitized")).toBeInTheDocument()
     expect(within(optionsRegion).getByText(/"country"/)).toBeInTheDocument()
@@ -376,6 +389,7 @@ describe("TraceDetailDialog", () => {
       <TraceDetailDialog trace={partialMeta} isOpen status="ready" error={null} onClose={() => {}} onRetry={() => {}} />
     )
     expect(screen.queryByText(/Request options not stored/)).not.toBeInTheDocument()
+    await openRequestView()
     expect(screen.getByRole("region", { name: "Request options" })).toBeInTheDocument()
 
     const legacyRuntimeErr = mapTraceDetail(
@@ -392,6 +406,7 @@ describe("TraceDetailDialog", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("The request failed")
     expect(screen.getByRole("alert")).not.toHaveTextContent("RuntimeError")
     expect(screen.queryByRole("region", { name: "Request options" })).not.toBeInTheDocument()
+    expect(viewSwitch().queryByRole("button", { name: "Request" })).not.toBeInTheDocument()
     expect(screen.getByText(/Request options not stored under metadata-only or zero-data-retention policy/)).toBeInTheDocument()
     expect(document.body.textContent).not.toContain("ZDR")
   })

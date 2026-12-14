@@ -142,7 +142,6 @@ function readyView({ trace, accountId, attempt, providerSpanId }: ReadyViewOptio
         <TraceDetailSummary trace={trace} attempt={attempt} accountId={accountId} />
       </div>
       <TraceDetailError trace={trace} />
-      {attempt === null && requestOptionsSection(trace)}
       <TraceInspectionWorkspace
         key={`${trace.traceId}:${providerSpanId ?? "all"}`}
         trace={trace}
@@ -150,6 +149,7 @@ function readyView({ trace, accountId, attempt, providerSpanId }: ReadyViewOptio
         attempt={attempt}
         mode={mode}
         actions={<span className="flex gap-1.5"><TraceCopyLinkButton traceId={trace.traceId} /><TraceCopyJsonButton trace={trace} /></span>}
+        request={attempt === null ? requestOptionsSection(trace) ?? undefined : undefined}
       />
     </div>
   )
