@@ -57,8 +57,7 @@ function initialKeyCapacity(item?: VaultKey) {
   }
 }
 
-/** A new key of a provider with a keyless tier picks its authentication. Parallel always
- * adds an API key: its OAuth grant only reads the balance, offered by ``BalanceOption``. */
+/** A keyless-tier provider picks its authentication; Parallel's OAuth is only the balance option. */
 function offersAuthChoice(mode: Mode, provider: string): boolean {
   return mode === "add" && !supportsOAuth(provider) && supportsKeyless(provider)
 }

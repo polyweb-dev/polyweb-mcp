@@ -256,10 +256,7 @@ function removedAssignedOperation(pool: KeyPool | undefined, selected: PoolOpera
   return pool?.project_id ? pool.operations.find((op) => !selected.includes(op)) : undefined
 }
 
-/**
- * An unassigned pool of this key with the same name and no spend, left from an earlier setup, is
- * reused. A pool that already spent is never reused: its spend would count against the new budget.
- */
+/** Reuse an unassigned, unspent pool of this key with the same name (spend would count against the new budget). */
 async function leftoverPool(keyId: string, payload: KeyPoolInput): Promise<KeyPool | undefined> {
   if (!payload.project_id) return undefined
   const pools = await listKeyPools(keyId)
@@ -320,13 +317,11 @@ function renderRateAndBudgetControls({
   </>
 }
 
-/** The key part of the form: its fields replace the key line, and ``save`` runs just before the pool. */
+/** Key fields shown in place of the key line; ``save`` resolves the key (null if invalid) before the pool saves. */
 export interface NewPoolKey {
   fields: ReactNode
   submitLabel: string
-  /** False when the section only adds options to an existing key (it keeps its leftover pools). */
   isNew: boolean
-  /** The saved key, or null when the key fields are not valid yet (they show their own errors). */
   save: () => Promise<VaultKey | null>
 }
 
@@ -337,7 +332,6 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
   project?: VaultProject
   newKey?: NewPoolKey
   onClose: () => void
-  /** Runs after the pool saves, with the key it uses; the dialog stays busy until it settles. */
   onSaved: (key: VaultKey) => void | Promise<void>
 }) {
   const free = useFreeProvider(item.provider_type)
@@ -365,11 +359,9 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
   const name = poolName(label, project)
   const operationRates: Record<PoolOperation, string> = { search: searchRate, fetch: fetchRate }
 
-  /** Save the key (when typed here) and the pool; resolve the key the pool uses, or null. */
   async function saveKeyAndPool(): Promise<VaultKey | null> {
     const payload = buildPoolInput({ name, pool, projectId, rate, windowSeconds, hasBudget, budget, period, selected, separate, rates: operationRates })
     const key = newKey ? await newKey.save() : item
-    // A key typed into this dialog is new, so it has no leftover pool to reuse.
     if (key) await savePoolChange(key.id, pool, payload, !newKey?.isNew)
     return key
   }

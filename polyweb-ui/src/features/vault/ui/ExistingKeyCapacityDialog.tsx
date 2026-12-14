@@ -22,11 +22,7 @@ async function balanceState(item: VaultKey, signal: AbortSignal): Promise<Balanc
   return { kind: "disconnected", key: keys.find((key) => key.label === balanceLabel(item.label)) ?? keys[0] }
 }
 
-/**
- * A new pool on an existing API key whose provider also offers a balance-only connection (Parallel).
- * When that connection is missing or not connected, the pool form offers it, so the pool and the
- * balance are still set up from one dialog.
- */
+/** A new pool on an existing Parallel API key; it also offers the balance connection while that is not connected. */
 export function ExistingKeyCapacityDialog({ item, projects, project, onClose, onSaved }: {
   item: VaultKey
   projects: readonly VaultProject[]

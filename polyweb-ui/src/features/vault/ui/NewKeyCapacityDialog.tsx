@@ -11,10 +11,7 @@ import { keySaveError } from "./keySaveError"
 import { PoolCapacityDialog } from "./PoolCapacityDialog"
 import { VaultOAuthDialog } from "./VaultOAuthDialog"
 
-/**
- * The pool form for a provider with no key yet: it also takes the new key (and, for Parallel, the
- * optional balance connection), so the key, the limits and the budget are saved with one button.
- */
+/** The pool form for a provider with no key yet: key, optional Parallel balance, limits and budget in one save. */
 export function NewKeyCapacityDialog({ provider, projects, project, onClose, onSaved }: {
   provider: string
   projects: readonly VaultProject[]
@@ -55,8 +52,7 @@ export function NewKeyCapacityDialog({ provider, projects, project, onClose, onS
       return null
     }
   }
-  // The pool always runs on the API key; the OAuth key only reads the balance. Its label follows the
-  // saved key, so an edit after the key saved never mismatches the two.
+  // The pool runs on the API key; the balance key's label follows the saved key, not later edits.
   async function poolSaved(key: VaultKey) {
     if (!withBalance) return onSaved()
     try {

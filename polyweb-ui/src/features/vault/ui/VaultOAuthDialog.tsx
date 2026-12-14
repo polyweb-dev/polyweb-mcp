@@ -17,10 +17,7 @@ export function VaultOAuthDialog({ keyId, onClose, onConnected }: {
   const [status, setStatus] = useState("Connect to Parallel")
   const [copyError, setCopyError] = useState(false)
   const clipboard = useClipboard()
-  // One device flow per opened dialog. Each start makes the server store a new device code, so a
-  // second start (React StrictMode re-running this effect, or a re-render passing a new
-  // onConnected) would leave the server polling a code the user never sees. Cancelling the request
-  // in the browser does not stop the server from storing it, so the start is never repeated.
+  // One device flow per dialog: every start stores a new server-side code (StrictMode or a re-render would orphan one).
   const started = useRef<{ keyId: string; device: Promise<VaultOAuthDevice> } | null>(null)
   const connectedRef = useRef(onConnected)
   useEffect(() => { connectedRef.current = onConnected }, [onConnected])

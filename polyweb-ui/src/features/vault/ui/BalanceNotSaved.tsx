@@ -12,9 +12,7 @@ export function BalanceNotSaved({ provider, saved, onClose }: {
 }) {
   const name = providerTypeName(provider)
   return <Modal isOpen onClose={onClose} title={`${name} balance not connected`} maxWidth="md">
-    <div className="text-[13px] leading-5 text-[var(--text)]">
-      {`${saved} is saved, but the ${name} balance connection did not save. You can connect it later.`}
-    </div>
+    <p className="text-[13px] leading-5">{saved} is saved, but the {name} balance connection did not save. You can connect it later.</p>
     <FormActions><Button type="button" size="form" autoFocus onClick={() => onClose()}>OK</Button></FormActions>
   </Modal>
 }
