@@ -415,3 +415,39 @@ describe("KeysPoolsPage", () => {
     expect(showToast).not.toHaveBeenCalled()
   })
 })
+
+describe("KeysPoolsPage Parallel balance exits", () => {
+  const parallel = { ...key, id: "par", provider_type: "parallel", label: "Prod", pool_count: 0 }
+
+  async function addParallelKey() {
+    const showToast = vi.fn()
+    render(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
+    const user = userEvent.setup()
+    await user.click((await screen.findAllByRole("button", { name: "Add key" }))[0]!)
+    const dialog = screen.getByRole("dialog", { name: "Add key" })
+    await user.click(within(dialog).getByRole("combobox", { name: "Provider" }))
+    await user.click(await screen.findByRole("option", { name: "Parallel" }))
+    await user.clear(within(dialog).getByLabelText("Label"))
+    await user.type(within(dialog).getByLabelText("Label"), "Prod")
+    await user.type(within(dialog).getByLabelText("API key"), "secret")
+    await user.click(within(dialog).getByRole("button", { name: "Add key and connect" }))
+    return { user, showToast }
+  }
+
+  it("toasts text, not the click event, when Connect Parallel is cancelled", async () => {
+    api.createVaultKey.mockResolvedValueOnce(parallel).mockResolvedValueOnce({ ...parallel, id: "bal", auth_mode: "oauth" })
+    api.startVaultOAuth.mockReturnValue(new Promise(() => {}))
+    const { user, showToast } = await addParallelKey()
+    await user.click(within(await screen.findByRole("dialog", { name: "Connect Parallel" })).getByRole("button", { name: "Cancel" }))
+    expect(showToast).toHaveBeenCalledWith("Key saved", "success")
+  })
+
+  it("toasts text, not the click event, when the balance-not-saved notice is dismissed", async () => {
+    api.createVaultKey.mockResolvedValueOnce(parallel).mockRejectedValueOnce(new ApiError(500, "boom", null))
+    const { user, showToast } = await addParallelKey()
+    const notice = await screen.findByRole("dialog", { name: "Parallel balance not connected" })
+    expect(within(notice).queryByRole("button", { name: "Cancel" })).toBeNull()
+    await user.click(within(notice).getByRole("button", { name: "OK" }))
+    expect(showToast).toHaveBeenCalledWith("Key saved", "success")
+  })
+})

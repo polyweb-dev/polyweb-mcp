@@ -79,7 +79,7 @@ export function ConfirmDialog({
         </p>
       )}
       <FormActions>
-        <Button type="button" size="form" variant="outline" autoFocus onClick={onClose}>
+        <Button type="button" size="form" variant="outline" autoFocus onClick={() => onClose()}>
           Cancel
         </Button>
         <Button
@@ -87,7 +87,7 @@ export function ConfirmDialog({
           size="form"
           variant={shown.tone === "danger" ? "destructive" : "default"}
           disabled={pending}
-          onClick={onConfirm}
+          onClick={() => onConfirm()}
         >
           {shown.confirmLabel}
         </Button>

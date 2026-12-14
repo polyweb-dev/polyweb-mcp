@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Copy, ExternalLink, LoaderCircle } from "lucide-react"
 import { pollVaultOAuth, startVaultOAuth } from "@/domains/vault"
 import type { VaultOAuthDevice } from "@/domains/vault"
@@ -17,9 +17,14 @@ export function VaultOAuthDialog({ keyId, onClose, onConnected }: {
   const [status, setStatus] = useState("Connect to Parallel")
   const [copyError, setCopyError] = useState(false)
   const clipboard = useClipboard()
+  // One device flow per dialog: every start stores a new server-side code (StrictMode or a re-render would orphan one).
+  const started = useRef<{ keyId: string; device: Promise<VaultOAuthDevice> } | null>(null)
+  const connectedRef = useRef(onConnected)
+  useEffect(() => { connectedRef.current = onConnected }, [onConnected])
 
   useEffect(() => {
     const controller = new AbortController()
+    if (started.current?.keyId !== keyId) started.current = { keyId, device: startVaultOAuth(keyId) }
     let timer: number | undefined
     let deadline = 0
     const poll = async (current: VaultOAuthDevice) => {
@@ -34,13 +39,13 @@ export function VaultOAuthDialog({ keyId, onClose, onConnected }: {
           timer = window.setTimeout(() => void poll(current), (result.interval ?? current.interval) * 1000)
         } else {
           setStatus(result.status === "connected" ? "Connected" : "The connection did not complete")
-          if (result.status === "connected") onConnected()
+          if (result.status === "connected") connectedRef.current()
         }
       } catch {
         if (!controller.signal.aborted) setStatus("Cannot check the connection")
       }
     }
-    startVaultOAuth(keyId, controller.signal).then((current) => {
+    started.current.device.then((current) => {
       if (controller.signal.aborted) return
       setDevice(current)
       setStatus("Waiting for approval")
@@ -53,7 +58,7 @@ export function VaultOAuthDialog({ keyId, onClose, onConnected }: {
       controller.abort()
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [keyId, onConnected])
+  }, [keyId])
 
   return <Modal isOpen onClose={onClose} title={<><ProviderLogo providerId="parallel" name="Parallel" />Connect Parallel</>} maxWidth="md">
     {device && <ol className="list-decimal space-y-4 pl-5 marker:text-[var(--muted)]">
@@ -71,6 +76,6 @@ export function VaultOAuthDialog({ keyId, onClose, onConnected }: {
     <p role="status" className="mt-4 flex items-center gap-2">
       {status === "Waiting for approval" && <LoaderCircle aria-hidden="true" className="size-4 animate-spin motion-reduce:animate-none" />}{status}
     </p>
-    <FormActions><Button size="form" variant="outline" onClick={onClose}>Cancel</Button></FormActions>
+    <FormActions><Button size="form" variant="outline" onClick={() => onClose()}>Cancel</Button></FormActions>
   </Modal>
 }

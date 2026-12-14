@@ -142,20 +142,16 @@ Then("keyless Keenable is first in the Search order", async ({ page }) => {
   await expect(row).toContainText("No key needed")
 })
 
-When("I add a Parallel OAuth vault key labelled {string}", async ({ page }, label: string) => {
+When("I add a Parallel API key labelled {string} with its balance connection", async ({ page }, label: string) => {
   await page.getByRole("button", { name: "Add key", exact: true }).first().click()
   const dialog = page.getByRole("dialog", { name: "Add key" })
   await chooseOption(dialog, "Provider", "Parallel")
-  await chooseOption(dialog, "Authentication", "OAuth")
-  await expect(dialog.getByLabel("API key", { exact: true })).toHaveCount(0)
+  // Parallel calls need the API key; OAuth is only the optional balance connection.
+  await expect(dialog.getByRole("combobox", { name: "Authentication" })).toHaveCount(0)
+  await expect(dialog.getByRole("checkbox", { name: "Connect your Parallel account to show the balance" })).toBeChecked()
   await dialog.getByLabel("Label", { exact: true }).fill(label)
-  await dialog.getByRole("button", { name: "Add key", exact: true }).click()
-  await expect(dialog).toBeHidden()
-})
-
-When("I connect the vault key {string}", async ({ page }, label: string) => {
-  await page.getByRole("button", { name: `Actions for ${label}` }).click()
-  await page.getByRole("button", { name: "Connect", exact: true }).click()
+  await dialog.getByLabel("API key", { exact: true }).fill("par-test-key")
+  await dialog.getByRole("button", { name: "Add key and connect", exact: true }).click()
 })
 
 Then("the vault OAuth dialog shows the verification code and link", async ({ page }) => {
@@ -169,8 +165,9 @@ When("Parallel approves vault key {string}", async ({}, label: string) => {
   approveVaultOAuth(label)
 })
 
-Then("the vault OAuth dialog shows Connected", async ({ page }) => {
-  await expect(page.getByRole("dialog", { name: "Connect Parallel" }).getByRole("status")).toHaveText("Connected")
+Then("the vault key {string} shows its balance connected", async ({ page }, label: string) => {
+  await expect(page.getByRole("dialog", { name: "Connect Parallel" })).toBeHidden()
+  await expect(page.getByRole("cell", { name: `${label} OAuth Connected` })).toBeVisible()
 })
 
 Given("the Brave key {string} reports {string} USD remaining", async ({}, label: string, remaining: string) => {
