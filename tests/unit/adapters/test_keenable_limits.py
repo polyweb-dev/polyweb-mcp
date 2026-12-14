@@ -773,5 +773,16 @@ async def test_org_reset_day_402_lift_and_hydration_period_start() -> None:
         lifted_q = await lifted.hydrate_quota(_RecordingStubRepo([], after_402))
         assert lifted_q is not None and lifted_q.remaining == Decimal("100000")
         assert lifted_q.reset_at == datetime(2026, 5, 15, 0, tzinfo=UTC)
+
+        # Post-rollover 402 on a cached adapter (rebuilt on Apr 1) without calling quota() first.
+        post_reset_402 = await rebuilt.quota_after_error(402)
+        assert post_reset_402 is not None and post_reset_402.remaining == Decimal("0")
+        assert post_reset_402.reset_at == datetime(2026, 5, 15, 0, tzinfo=UTC)
+        assert post_reset_402.metadata.get("vendor_402") is True
+        assert post_reset_402.metadata.get("exhaustion") is True
+        post_reset_usage = await rebuilt.usage_snapshot(
+            UsageSyncRequest(provider="keenable", auth_mode=AuthMode.KEYED, observed_at=now[0])
+        )
+        assert post_reset_usage is not None and post_reset_usage.remaining == Decimal("0")
     finally:
         await client.aclose()

@@ -719,9 +719,11 @@ class KeenableAdapter(ProviderAdapter):
 
     async def quota_after_error(self, status: int | None) -> QuotaSnapshot | None:
         if status == 402 and self._auth()[0] == _KEYED:
+            now = self._clock()
+            self._rollover_if_needed(now)
             self._hard_exhausted = True
             self._credits_remaining = None
-            return await self.quota()
+            return self._snapshot_sync(now=now)
         return None
 
     def _observe_credits(self, credits: Decimal, reported: object) -> None:

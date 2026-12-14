@@ -66,15 +66,12 @@ def _month_anchor(year: int, month: int, day: int) -> datetime:
 
 def reset_day_from_billing_period(billing_start: date, billing_end: date | None = None) -> int:
     """Infer the monthly reset day (1..31) from a billing period, undoing short-month clamping."""
-    start_day = billing_start.day
     if billing_end is not None:
         end_of_month = calendar.monthrange(billing_start.year, billing_start.month)[1]
-        gap = (billing_end.year - billing_start.year) * 12 + (
-            billing_end.month - billing_start.month
-        )
-        if start_day == end_of_month and gap == 1 and billing_end.day > start_day:
+        gap = (billing_end.year - billing_start.year) * 12 + billing_end.month - billing_start.month
+        if billing_start.day == end_of_month and gap == 1 and billing_end.day > billing_start.day:
             return billing_end.day
-    return start_day
+    return billing_start.day
 
 
 def reset_day_from_manual_payload(payload: object) -> int | None:
