@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import time
 from collections.abc import Callable, Coroutine, Sequence
 from contextlib import suppress
 from contextvars import ContextVar
@@ -100,6 +101,9 @@ class _LegResolver(Protocol):
 
 
 _DEFAULT_ADAPTER_CACHE_SIZE = 32
+_DEFAULT_PREPARE_BACKOFF_BASE_SECONDS = 1.0
+_DEFAULT_PREPARE_BACKOFF_MAX_SECONDS = 60.0
+_DEFAULT_PREPARE_BACKOFF_AFTER = 2
 
 
 #: Adapter cache identity: provider, credential, credential generation,
@@ -418,13 +422,15 @@ class _AdapterLease:
 
 
 class _CacheEntry:
-    __slots__ = ("active", "adapter", "ready", "retired")
+    __slots__ = ("active", "adapter", "ready", "retired", "retry_at", "settled")
 
     def __init__(self, adapter: ProviderAdapter) -> None:
         self.adapter = adapter
         self.active = 0
         self.retired = False
         self.ready: asyncio.Task[None] | None = None
+        self.retry_at: float | None = None
+        self.settled = False
 
     def preparation_failed(self) -> bool:
         """Return whether this entry's preparation ended with an error."""
@@ -436,6 +442,13 @@ class _CacheEntry:
             and not ready.cancelled()
             and ready.exception() is not None
         )
+
+    def needs_retry(self, now: float) -> bool:
+        """Return whether a failed preparation is due to be retried."""
+
+        if not self.preparation_failed():
+            return False
+        return self.retry_at is None or now >= self.retry_at
 
 
 class CredentialAdapterCache:
@@ -451,13 +464,26 @@ class CredentialAdapterCache:
     correctness; the bounded LRU only retires idle adapters early.
     """
 
-    def __init__(self, max_entries: int = _DEFAULT_ADAPTER_CACHE_SIZE) -> None:
+    def __init__(
+        self,
+        max_entries: int = _DEFAULT_ADAPTER_CACHE_SIZE,
+        *,
+        prepare_backoff_base: float = _DEFAULT_PREPARE_BACKOFF_BASE_SECONDS,
+        prepare_backoff_max: float = _DEFAULT_PREPARE_BACKOFF_MAX_SECONDS,
+        prepare_backoff_after: int = _DEFAULT_PREPARE_BACKOFF_AFTER,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._lock = asyncio.Lock()
         self._max_entries = max(1, max_entries)
+        self._prepare_backoff_base = max(0.0, float(prepare_backoff_base))
+        self._prepare_backoff_max = max(0.0, float(prepare_backoff_max))
+        self._prepare_backoff_after = max(1, prepare_backoff_after)
+        self._clock = clock
         self._entries: dict[_AdapterKey, _CacheEntry] = {}
         self._order: list[_AdapterKey] = []
         self._closing: set[asyncio.Task[None]] = set()
         self._draining: list[_CacheEntry] = []
+        self._prepare_failures: dict[_AdapterKey, int] = {}
 
     async def lease(
         self,
@@ -470,52 +496,130 @@ class CredentialAdapterCache:
         ``prepare`` runs once per built adapter, outside the cache lock. Every
         lease of that entry waits for it, so no request uses an adapter before
         its saved quota state is restored. A failed preparation does not fail
-        the request: the entry is retired, so the next lease builds and
-        prepares a new adapter. A retired entry is never leased again.
+        the request: the first failure retires the entry so the next lease
+        retries immediately; repeated failures keep the unprepared adapter
+        cached until a bounded exponential backoff expires, spacing retries
+        while requests proceed. A retired entry is never leased again.
         """
 
-        if not self._lock.locked():
-            entry = self._entries.get(key)
-            if (
-                entry is not None
-                and not entry.retired
-                and not entry.preparation_failed()
-                and (entry.ready is None or entry.ready.done())
-            ):
-                if self._order and self._order[-1] != key:
-                    with suppress(ValueError):
-                        self._order.remove(key)
-                    self._order.append(key)
-                entry.active += 1
-                return _AdapterLease(self, key, entry, prepared=False)
+        fast = self._try_fast_lease(key)
+        if fast is not None:
+            return fast
         async with self._lock:
-            entry = self._entries.get(key)
-            if entry is not None and entry.preparation_failed():
-                self._retire_entry(key, entry)
-            created = entry is None or entry.retired
-            if created:
-                entry = _CacheEntry(builder())
-                if prepare is not None:
-                    entry.ready = asyncio.get_running_loop().create_task(prepare(entry.adapter))
-                self._entries[key] = entry
-            assert entry is not None
-            with suppress(ValueError):
-                self._order.remove(key)
-            self._order.append(key)
-            entry.active += 1
-            self._trim_locked()
-            ready = entry.ready
-            prepared = created or (ready is not None and not ready.done())
-            lease = _AdapterLease(self, key, entry, prepared=prepared)
+            lease, entry, ready = self._acquire_locked(key, builder, prepare)
         if ready is not None and not ready.done():
             try:
                 await asyncio.shield(ready)
             except Exception:
-                self._retire_entry(key, entry)
+                self._settle_preparation(key, entry)
             except BaseException:
                 lease.release()
                 raise
+            else:
+                self._settle_preparation(key, entry)
         return lease
+
+    def _try_fast_lease(self, key: _AdapterKey) -> _AdapterLease | None:
+        if self._lock.locked():
+            return None
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        self._settle_preparation(key, entry)
+        if (
+            entry.retired
+            or (entry.ready is not None and not entry.ready.done())
+            or entry.needs_retry(self._clock())
+        ):
+            return None
+        if self._order and self._order[-1] != key:
+            with suppress(ValueError):
+                self._order.remove(key)
+            self._order.append(key)
+        entry.active += 1
+        return _AdapterLease(self, key, entry, prepared=False)
+
+    def _acquire_locked(
+        self,
+        key: _AdapterKey,
+        builder: Callable[[], ProviderAdapter],
+        prepare: Callable[[ProviderAdapter], Coroutine[Any, Any, None]] | None,
+    ) -> tuple[_AdapterLease, _CacheEntry, asyncio.Task[None] | None]:
+        entry = self._entries.get(key)
+        if entry is not None:
+            self._settle_preparation(key, entry)
+            if not entry.retired and entry.needs_retry(self._clock()):
+                self._retire_entry(key, entry)
+        created = entry is None or entry.retired
+        if created:
+            entry = _CacheEntry(builder())
+            if prepare is not None:
+                ready_task = asyncio.get_running_loop().create_task(prepare(entry.adapter))
+                entry.ready = ready_task
+                ready_task.add_done_callback(
+                    lambda _task, _key=key, _entry=entry: self._settle_preparation(_key, _entry)
+                )
+            self._entries[key] = entry
+        assert entry is not None
+        with suppress(ValueError):
+            self._order.remove(key)
+        self._order.append(key)
+        entry.active += 1
+        self._trim_locked()
+        ready = entry.ready
+        prepared = created or (ready is not None and not ready.done())
+        return _AdapterLease(self, key, entry, prepared=prepared), entry, ready
+
+    def _settle_preparation(self, key: _AdapterKey, entry: _CacheEntry) -> None:
+        """Record one completed preparation outcome idempotently."""
+
+        ready = entry.ready
+        if entry.settled or ready is None or not ready.done():
+            return
+        entry.settled = True
+        if ready.cancelled():
+            return
+        exc = ready.exception()
+        if entry.retired or self._entries.get(key) is not entry:
+            return
+        if exc is None:
+            self._prepare_failures.pop(key, None)
+            entry.retry_at = None
+            return
+        failures = self._record_prepare_failure(key)
+        delay = self._prepare_retry_delay(failures)
+        if delay <= 0.0:
+            self._retire_entry(key, entry)
+        else:
+            entry.retry_at = self._clock() + delay
+
+    def _record_prepare_failure(self, key: _AdapterKey) -> int:
+        failures = self._prepare_failures.pop(key, 0) + 1
+        self._prepare_failures[key] = failures
+        if len(self._prepare_failures) > self._max_entries:
+            for stale_key in list(self._prepare_failures):
+                if len(self._prepare_failures) <= self._max_entries:
+                    break
+                if stale_key != key and stale_key not in self._entries:
+                    self._prepare_failures.pop(stale_key, None)
+        return failures
+
+    def _prepare_retry_delay(self, failures: int) -> float:
+        if failures < self._prepare_backoff_after:
+            return 0.0
+        if self._prepare_backoff_base <= 0.0 or self._prepare_backoff_max <= 0.0:
+            return 0.0
+        if self._prepare_backoff_base >= self._prepare_backoff_max:
+            return self._prepare_backoff_max
+        exponent = failures - self._prepare_backoff_after
+        if exponent >= 60:
+            return self._prepare_backoff_max
+        return min(self._prepare_backoff_max, self._prepare_backoff_base * float(1 << exponent))
+
+    def _forget_failures(self, predicate: Callable[[_AdapterKey], bool]) -> None:
+        for key in list(self._prepare_failures):
+            if predicate(key):
+                self._prepare_failures.pop(key, None)
 
     def serves(self, key: _AdapterKey, adapter: ProviderAdapter) -> bool:
         """Return whether ``adapter`` is the live, not retired adapter of ``key``."""
@@ -539,6 +643,7 @@ class CredentialAdapterCache:
         for key in list(self._entries):
             if key[1] in credential_ids:
                 self._retire_entry(key)
+        self._forget_failures(lambda key: key[1] in credential_ids)
 
     def retire_other_configs(
         self, provider: str, credential_id: UUID, generation: int, keep: _AdapterKey
@@ -549,6 +654,9 @@ class CredentialAdapterCache:
             if key == keep or key[:3] != (provider, credential_id, generation):
                 continue
             self._retire_entry(key)
+        self._forget_failures(
+            lambda key: key != keep and key[:3] == (provider, credential_id, generation)
+        )
 
     def retire_other_generations(
         self, credential_id: UUID, generation: int, keep: _AdapterKey
@@ -559,6 +667,9 @@ class CredentialAdapterCache:
             if key == keep or key[1] != credential_id or key[2] == generation:
                 continue
             self._retire_entry(key)
+        self._forget_failures(
+            lambda key: key != keep and key[1] == credential_id and key[2] != generation
+        )
 
     def retire_other_tokens(
         self, credential_id: UUID, token_generation: int, keep: _AdapterKey
@@ -569,6 +680,9 @@ class CredentialAdapterCache:
             if key == keep or key[1] != credential_id or key[3] == token_generation:
                 continue
             self._retire_entry(key)
+        self._forget_failures(
+            lambda key: key != keep and key[1] == credential_id and key[3] != token_generation
+        )
 
     def _retire_entry(self, key: _AdapterKey, entry: _CacheEntry | None = None) -> None:
         entry = entry if entry is not None else self._entries.get(key)
@@ -603,6 +717,7 @@ class CredentialAdapterCache:
             )
             if calm is None:
                 return
+            self._prepare_failures.pop(calm, None)
             self._retire_entry(calm)
 
     def _retire(self, entry: _CacheEntry) -> None:
@@ -635,6 +750,7 @@ class CredentialAdapterCache:
         async with self._lock:
             entries = [*self._entries.values(), *self._draining]
             self._entries, self._order, self._draining = {}, [], []
+            self._prepare_failures.clear()
         preparing = [entry.ready for entry in entries if entry.ready is not None]
         for task in preparing:
             task.cancel()
