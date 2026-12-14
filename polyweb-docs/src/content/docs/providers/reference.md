@@ -166,7 +166,7 @@ Good for fast Google search across nine verticals (`search`, `news`, `images`, `
 
 - Search dispatches `POST https://google.serper.dev/{search_type}` and maps `limit` to `num`. Shared `country_code` and `language` supply defaults for `gl` and `hl` when omitted in `providerOptions.serper`.
 - Standard search costs 1 credit (`<=10` results; 2 credits for `>10` results or `shopping`; 3 credits for `maps`). Webpage scraping typically costs 2 credits (settled to the response-reported credit charge).
-- Serper does not expose a public balance REST API. Use **Manual Quota** (**Set balance**) in the dashboard to track prepaid credit packs in native `credits`.
+- Serper does not expose a public balance REST API. Use per-key **Set balance** in **System → Quotas → Key balances** to track prepaid credit packs in `credits` and unblock keys after you add credits. See [System providers and quotas](/dashboard/system-admin/).
 - Extra SERP blocks (`knowledgeGraph`, `answerBox`, `peopleAlsoAsk`, `relatedSearches`, `searchParameters`) are returned in `provider_metadata`.
 
 ```json

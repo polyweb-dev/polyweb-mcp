@@ -58,7 +58,7 @@ See [Authentication and keys](/concepts/authentication/) for the full table of a
 | A new binding returns nothing | A new binding starts with no operations enabled | Enable `search` or `fetch` on the binding |
 | `fetch` fails on Brave | Brave supports search only | Route `fetch` to another provider |
 | `429` from a provider | Rate limit | Wait for `Retry-After`, then retry with backoff |
-| `402` from a provider | Budget spent or no access | Top up, wait for the reset, or switch provider. Do not retry immediately |
+| `402` from a provider | Budget spent or no access | Add credits with the vendor, then unblock the key via **Refresh** or **Set balance** in **System → Quotas → Key balances** (see [System providers and quotas](/dashboard/system-admin/)), wait for reset, or switch provider. Do not retry immediately |
 | Results are `partial` in a fanout call | One provider failed | Read `waterfall` in the answer. See [Routing](/concepts/routing/) |
 | Keenable works but another provider does not | Keenable has a keyless tier. Other providers need a key | Add that provider's key in the vault |
 
