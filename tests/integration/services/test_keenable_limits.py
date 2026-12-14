@@ -991,3 +991,137 @@ async def test_manual_billing_period_drives_keenable_hydration_and_402_lift(
         assert keyed_view.aggregate_pool.reset_at == datetime(2026, 5, 15, 0, tzinfo=UTC)
     finally:
         await client.aclose()
+
+
+async def test_keyed_and_keyless_credentials_admit_on_independent_rails(
+    repository: SQLiteRepository,
+) -> None:
+    """POLYWEBMCP-32: keyed and keyless credentials keep separate rails across admission APIs."""
+
+    from uuid import UUID
+
+    from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID as ACC_ID
+    from polyweb.models.projects import CredentialOwnerScope as Scope
+    from polyweb.persistence.credentials import CredentialRepository
+
+    service = _service(repository)
+    await service.initialize()
+    project = await seed_execution_project(repository)
+    async with repository.session() as session:
+        creds = CredentialRepository(session)
+        k_cred = await creds.insert_credential(
+            account_id=ACC_ID,
+            provider_type="keenable",
+            owner_scope=Scope.PROJECT,
+            owner_project_id=project.project_id,
+            label="keyed",
+            auth_mode="api_key",
+            created_by=project.actor_id,
+        )
+        kl_cred = await creds.insert_credential(
+            account_id=ACC_ID,
+            provider_type="keenable",
+            owner_scope=Scope.SYSTEM,
+            owner_project_id=None,
+            owner_user_id=project.actor_id,
+            label="public",
+            auth_mode="keyless",
+            created_by=project.actor_id,
+        )
+        await session.commit()
+    k_id, kl_id = k_cred.id, kl_cred.id
+    k_pool = f"{_pool_id()}#cred:{k_id}"
+
+    async def _snap(remaining: str, *, at: datetime = FIXED_AT, source: str = "vendor_api") -> None:
+        await repository.limits.apply_snapshot(
+            NativeUsageSnapshot(
+                pool_id=k_pool,
+                provider="keenable",
+                auth_mode=AuthMode.KEYED,
+                native_unit=UnitKind.REQUEST,
+                observed_at=at,
+                source=source,
+                remaining=Decimal(remaining),
+                allowance=Decimal("100000"),
+                credential_generation=1,
+            )
+        )
+
+    def _ctx(
+        op: LimitOperation, mode: AuthMode, aid: str, cid: UUID, at: datetime = FIXED_AT
+    ) -> LimitCallContext:
+        return LimitCallContext(
+            **FIXTURE_ACTOR,
+            provider="keenable",
+            operation=op,
+            auth_mode=mode,
+            attempt_id=aid,
+            requested_at=at,
+            credential_id=cid,
+        )
+
+    await _snap("100000")
+    service.apply_keenable_auth_mode(AuthMode.KEYED, credential_id=k_id)
+    service.apply_keenable_auth_mode(AuthMode.KEYLESS, credential_id=kl_id)
+    assert (service.keenable_auth_mode(k_id), service.keenable_auth_mode(kl_id)) == (
+        AuthMode.KEYED,
+        AuthMode.KEYLESS,
+    )
+
+    for idx in range(9):
+        op = LimitOperation.SEARCH if idx % 2 == 0 else LimitOperation.FETCH
+        adm = await service.admit(_ctx(op, AuthMode.KEYED, f"k-{idx}", k_id))
+        assert (adm.auth_mode, adm.pool_id) == (AuthMode.KEYED, k_pool)
+        assert [r.bucket_id for r in adm.rate_reservations] == [
+            f"keenable:keyed:requests#cred:{k_id}"
+        ]
+    tenth = await service.admit_attempt(
+        _ctx(LimitOperation.FETCH, AuthMode.KEYED, "k-10", k_id), None
+    )
+    assert tenth.admission is not None and tenth.admission.auth_mode is AuthMode.KEYED
+    with pytest_assert_429() as keyed_429:
+        await service.admit(_ctx(LimitOperation.SEARCH, AuthMode.KEYED, "k-11", k_id))
+    assert isinstance(keyed_429.value, LimitDeniedError) and keyed_429.value.status_code == 429
+
+    for idx in range(10):
+        kl = await service.admit(_ctx(LimitOperation.SEARCH, AuthMode.KEYLESS, f"kl-{idx}", kl_id))
+        assert (kl.auth_mode, kl.pool_id) == (AuthMode.KEYLESS, None)
+        assert {r.bucket_id for r in kl.rate_reservations} == {
+            f"keenable:keyless:search:requests#cred:{kl_id}"
+        }
+    with pytest_assert_429() as kl_429:
+        await service.admit(_ctx(LimitOperation.SEARCH, AuthMode.KEYLESS, "kl-11", kl_id))
+    assert isinstance(kl_429.value, LimitDeniedError) and kl_429.value.status_code == 429
+
+    await _snap("0", at=FIXED_AT.replace(second=1), source="vendor_402")
+    with pytest_assert_402() as keyed_402:
+        await service.admit(
+            _ctx(LimitOperation.FETCH, AuthMode.KEYED, "k-402", k_id, FIXED_AT.replace(second=2))
+        )
+    assert keyed_402.value.status_code == 402
+    kl_f = await service.admit_attempt(
+        _ctx(LimitOperation.FETCH, AuthMode.KEYED, "kl-f-1", kl_id), None
+    )
+    assert kl_f.admission is not None and (kl_f.admission.auth_mode, kl_f.admission.pool_id) == (
+        AuthMode.KEYLESS,
+        None,
+    )
+    assert {r.bucket_id for r in kl_f.admission.rate_reservations} == {
+        f"keenable:keyless:fetch:requests#cred:{kl_id}"
+    }
+
+    view = await service.provider_view("keenable")
+    assert view.active_auth_mode is AuthMode.KEYED
+    assert (
+        await service.provider_view("keenable", credential_id=kl_id)
+    ).active_auth_mode is AuthMode.KEYLESS
+    k_auth, kl_auth = view.auth(AuthMode.KEYED), view.auth(AuthMode.KEYLESS)
+    assert k_auth is not None and kl_auth is not None and k_auth.rate_progress == []
+    bars = {bar.bucket_id: bar for bar in kl_auth.rate_progress}
+    assert (
+        bars["keenable:keyless:search:requests"].remaining,
+        bars["keenable:keyless:fetch:requests"].remaining,
+    ) == (
+        Decimal("990"),
+        Decimal("999"),
+    )

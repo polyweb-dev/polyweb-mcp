@@ -649,7 +649,7 @@ async def try_fast_dispatch(
         attempt_id=attempt_id,
         provider=current.provider,
         operation=LimitOperation(seam._operation.value),
-        auth_mode=seam._auth_mode,
+        auth_mode=native_spec.auth_mode if native_spec is not None else seam._auth_mode,
         leg_check=LegCheckSpec(
             account_id=service._account_id,
             context=current.context,

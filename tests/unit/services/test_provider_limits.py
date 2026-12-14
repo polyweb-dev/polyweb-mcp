@@ -1,12 +1,15 @@
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from uuid import UUID, uuid4
 
+from polyweb.configuration.provider_limits import provider_limit_defaults
 from polyweb.models.contracts import UnitKind
 from polyweb.models.provider_limits import (
     AuthMode,
     BudgetBlock,
     Confidence,
     CRDGrantsSummary,
+    LimitCallContext,
     LimitOperation,
     NativePool,
     ProviderLimitRecord,
@@ -17,7 +20,12 @@ from polyweb.models.provider_limits import (
     ResetRule,
     TierBalance,
 )
-from polyweb.services.provider_limits import _detail, _with_scoped_observations
+from polyweb.persistence.fast_capacity import NativeCapacitySpec
+from polyweb.services.provider_limits import (
+    ProviderLimitsService,
+    _detail,
+    _with_scoped_observations,
+)
 
 IDENTITIES = {"cred:1": ("cred:1", {0})}
 
@@ -339,3 +347,64 @@ def test_parallel_local_estimated_zero_admits_while_vendor_402_denies() -> None:
     )
     assert service._daily_pool_id(you_keyed_search) is None
     assert "you:keyless:free" not in {pool.pool_id for pool in service._declared_pools()}
+
+
+async def test_keenable_per_credential_rails_stay_independent_and_preserve_legacy_fallback() -> (
+    None
+):
+    """POLYWEBMCP-32: per-credential Keenable rails never flip one another across views or specs."""
+
+    now = datetime(2026, 3, 10, 12, 0, tzinfo=UTC)
+    records = [r for r in provider_limit_defaults() if r.provider == "keenable"]
+    svc = ProviderLimitsService(None, records=records, tier_defaults={}, clock=lambda: now)
+    keyed_id, keyless_id = uuid4(), uuid4()
+
+    svc.apply_keenable_auth_mode(AuthMode.KEYLESS)
+    assert svc.keenable_auth_mode() is AuthMode.KEYLESS
+    assert (await svc.provider_view("keenable")).active_auth_mode is AuthMode.KEYLESS
+    svc.apply_keenable_auth_mode(AuthMode.KEYED)
+    assert (await svc.provider_view("keenable")).active_auth_mode is AuthMode.KEYED
+
+    svc.apply_keenable_auth_mode(AuthMode.KEYED, credential_id=keyed_id)
+    svc.apply_keenable_auth_mode(AuthMode.KEYLESS, credential_id=keyless_id)
+    assert (svc.keenable_auth_mode(keyed_id), svc.keenable_auth_mode(keyless_id)) == (
+        AuthMode.KEYED,
+        AuthMode.KEYLESS,
+    )
+    assert (await svc.provider_view("keenable")).active_auth_mode is AuthMode.KEYED
+    assert (
+        await svc.provider_view("keenable", credential_id=keyless_id)
+    ).active_auth_mode is AuthMode.KEYLESS
+
+    def _spec(op: LimitOperation, mode: AuthMode, cid: UUID) -> NativeCapacitySpec:
+        return svc.build_native_capacity_spec(
+            LimitCallContext(
+                provider="keenable",
+                operation=op,
+                auth_mode=mode,
+                attempt_id=f"s-{op.value}-{cid}",
+                requested_at=now,
+                credential_id=cid,
+            )
+        )
+
+    k_spec = _spec(LimitOperation.SEARCH, AuthMode.KEYLESS, keyed_id)
+    assert (k_spec.auth_mode, k_spec.scoped_pool_id) == (
+        AuthMode.KEYED,
+        f"keenable:keyed:request#cred:{keyed_id}",
+    )
+    assert [(w.bucket_id, w.window, w.limit) for w in k_spec.rate_windows] == [
+        (f"keenable:keyed:requests#cred:{keyed_id}", RateWindowName.SECOND, Decimal("10"))
+    ]
+    for op in (LimitOperation.SEARCH, LimitOperation.FETCH):
+        kl_spec = _spec(op, AuthMode.KEYED, keyless_id)
+        bucket = f"keenable:keyless:{op.value}:requests#cred:{keyless_id}"
+        assert (kl_spec.auth_mode, kl_spec.scoped_pool_id) == (AuthMode.KEYLESS, None)
+        assert [(w.bucket_id, w.window, w.limit) for w in kl_spec.rate_windows] == [
+            (bucket, RateWindowName.SECOND, Decimal("10")),
+            (bucket, RateWindowName.HOUR, Decimal("1000")),
+        ]
+
+    svc.clear_keenable_auth_mode(keyed_id)
+    assert svc.keenable_auth_mode(keyed_id) is None
+    assert (await svc.provider_view("keenable")).active_auth_mode is AuthMode.KEYLESS

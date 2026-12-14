@@ -155,6 +155,7 @@ class ProviderLimitsService:
         # PAYGO overage confirmation. Catalog defaults keep the pre-seed state.
         self._tavily_auth_mode: AuthMode | None = None
         self._keenable_auth_mode: AuthMode | None = None
+        self._keenable_credential_auth_modes: dict[UUID, AuthMode] = {}
         self._tavily_key_environment: Literal["dev", "prod"] = "dev"
         self._tavily_paygo_enabled: bool = False
 
@@ -266,10 +267,40 @@ class ProviderLimitsService:
         for record in self._tavily_keyed_records():
             await self._apply_tavily_rate(record, rate)
 
-    def apply_keenable_auth_mode(self, auth_mode: AuthMode) -> None:
-        """Store the auth rail selected by the active Keenable adapter."""
+    def apply_keenable_auth_mode(
+        self, auth_mode: AuthMode, *, credential_id: UUID | None = None
+    ) -> None:
+        """Store the auth rail selected by a Keenable adapter.
 
+        When ``credential_id`` is provided, the rail is recorded only for that
+        credential so keyed and keyless Keenable credentials active in the same
+        process keep independent rails without overwriting one another. Legacy
+        single-adapter callers that omit ``credential_id`` keep the unscoped
+        fallback slot.
+        """
+
+        if credential_id is not None:
+            self._keenable_credential_auth_modes[credential_id] = auth_mode
+            return
         self._keenable_auth_mode = auth_mode
+
+    def keenable_auth_mode(self, credential_id: UUID | None = None) -> AuthMode | None:
+        """Return the recorded Keenable auth rail for one credential, or the active rail."""
+
+        if credential_id is not None:
+            return self._keenable_credential_auth_modes.get(credential_id)
+        if self._keenable_credential_auth_modes:
+            return (
+                AuthMode.KEYED
+                if AuthMode.KEYED in self._keenable_credential_auth_modes.values()
+                else AuthMode.KEYLESS
+            )
+        return self._keenable_auth_mode
+
+    def clear_keenable_auth_mode(self, credential_id: UUID) -> None:
+        """Forget one credential's recorded Keenable auth rail."""
+
+        self._keenable_credential_auth_modes.pop(credential_id, None)
 
     async def _apply_tavily_rate(self, record: ProviderLimitRecord, rate: RateBlock) -> None:
         """Apply one rate limit to a record's shared minute bucket, when it moves."""
@@ -427,6 +458,16 @@ class ProviderLimitsService:
             for record in self._records
         )
 
+    def _resolve_call_context(self, context: LimitCallContext) -> LimitCallContext:
+        """Bind a Keenable credential's admission context to its recorded auth rail."""
+
+        if context.provider != "keenable" or context.credential_id is None:
+            return context
+        rail = self._keenable_credential_auth_modes.get(context.credential_id)
+        if rail is None or rail is context.auth_mode:
+            return context
+        return context.model_copy(update={"auth_mode": rail})
+
     async def admit(self, context: LimitCallContext) -> LimitAdmission:
         """Reserve funds and rate units, or raise a local denial.
 
@@ -434,7 +475,8 @@ class ProviderLimitsService:
         window has no capacity, and a local denial consumes no reservation.
         """
 
-        record, admission = await self._admission_candidate(context)
+        resolved = self._resolve_call_context(context)
+        record, admission = await self._admission_candidate(resolved)
         if self._repository is None:
             return admission.model_copy(update={"local_only": True})
         # The repository rechecks rate capacity inside its transaction and may
@@ -494,22 +536,23 @@ class ProviderLimitsService:
     def build_native_capacity_spec(self, context: LimitCallContext) -> NativeCapacitySpec:
         """Build the single-hop native gate specification for ``pre_dispatch_sync``."""
 
-        record = self._record(context.provider, context.operation, context.auth_mode)
+        resolved = self._resolve_call_context(context)
+        record = self._record(resolved.provider, resolved.operation, resolved.auth_mode)
         base_pool_id = record.native_pool_id
-        scoped_pool_id = self._scoped_pool_id(base_pool_id, record, context)
+        scoped_pool_id = self._scoped_pool_id(base_pool_id, record, resolved)
         base_daily_id = self._daily_pool_id(record)
         scoped_daily_id = (
-            self._scoped_pool_id(base_daily_id, record, context)
+            self._scoped_pool_id(base_daily_id, record, resolved)
             if base_daily_id is not None
             else None
         )
-        windows = tuple(self._rates._windows(context))
-        request = _as_request(context)
+        windows = tuple(self._rates._windows(resolved))
+        request = _as_request(resolved)
 
         def evaluate(inputs: NativePrecheckInputs) -> NativePrecheckResult:
             return self._evaluate_native_snapshot(
                 record=record,
-                context=context,
+                context=resolved,
                 request=request,
                 windows=windows,
                 scoped_pool_id=scoped_pool_id,
@@ -518,9 +561,9 @@ class ProviderLimitsService:
             )
 
         return NativeCapacitySpec(
-            provider=context.provider,
-            operation=context.operation,
-            auth_mode=context.auth_mode,
+            provider=resolved.provider,
+            operation=resolved.operation,
+            auth_mode=resolved.auth_mode,
             scoped_pool_id=scoped_pool_id,
             base_pool_id=base_pool_id,
             default_native_unit=record.native_unit or UnitKind.REQUEST,
@@ -694,17 +737,18 @@ class ProviderLimitsService:
         row of the same attempt.
         """
 
-        record, admission = await self._admission_candidate(context)
+        resolved = self._resolve_call_context(context)
+        record, admission = await self._admission_candidate(resolved)
         if self._repository is None:
             return AttemptReservation(
-                attempt_id=context.attempt_id,
+                attempt_id=resolved.attempt_id,
                 admission=admission.model_copy(update={"local_only": True}),
             )
         return await self._repository.reserve_attempt(
-            attempt_id=context.attempt_id,
-            provider=context.provider,
-            operation=context.operation,
-            auth_mode=context.auth_mode,
+            attempt_id=resolved.attempt_id,
+            provider=resolved.provider,
+            operation=resolved.operation,
+            auth_mode=resolved.auth_mode,
             admission=admission,
             spec=spec,
             record=record,
@@ -1108,6 +1152,8 @@ class ProviderLimitsService:
 
         if context is None:
             return base
+        if base is None and record.budget is None:
+            return None
         if context.upstream_pool_id is not None:
             scope = f"pool:{context.upstream_pool_id}"
         elif context.credential_id is not None:
@@ -1310,7 +1356,9 @@ class ProviderLimitsService:
 
     # ----------------------------------------------------------------- views
 
-    async def provider_view(self, provider: str) -> ProviderLimitsResponse:
+    async def provider_view(
+        self, provider: str, *, credential_id: UUID | None = None
+    ) -> ProviderLimitsResponse:
         """Return the dashboard payload for one provider and both auth modes.
 
         A canonical provider without a catalog record still gets a payload with
@@ -1333,7 +1381,7 @@ class ProviderLimitsService:
         card_pools = _with_scoped_observations(pools, identities)
         return ProviderLimitsResponse(
             provider=provider,
-            active_auth_mode=self._active_mode(provider, records),
+            active_auth_mode=self._active_mode(provider, records, credential_id=credential_id),
             auths=[
                 await self._auth_limits(provider, auth_mode, records, card_pools, now)
                 for auth_mode in _auth_modes(records)
@@ -1408,19 +1456,28 @@ class ProviderLimitsService:
             raise LimitStoreUnavailable(provider)
         return self._repository
 
-    def _active_mode(self, provider: str, records: Sequence[ProviderLimitRecord]) -> AuthMode:
+    def _active_mode(
+        self,
+        provider: str,
+        records: Sequence[ProviderLimitRecord],
+        *,
+        credential_id: UUID | None = None,
+    ) -> AuthMode:
         """Return the rail the runtime executes with, when the catalog is known.
 
         Tavily and Keenable adapters decide their rails from credentials, so
-        their stored adapter-derived modes win where available. Other providers
-        keep the catalog-derived fallback an empty record list has provided so
-        far.
+        their stored adapter-derived modes win where available. Keenable tracks
+        each credential's rail independently so building a keyless adapter
+        never flips an active keyed credential's rail. Other providers keep
+        the catalog-derived fallback an empty record list has provided so far.
         """
 
         if provider == "tavily" and self._tavily_auth_mode is not None and records:
             return self._tavily_auth_mode
-        if provider == "keenable" and self._keenable_auth_mode is not None and records:
-            return self._keenable_auth_mode
+        if provider == "keenable" and records:
+            keenable_mode = self.keenable_auth_mode(credential_id)
+            if keenable_mode is not None:
+                return keenable_mode
         return _active_auth_mode(records) if records else AuthMode.KEYED
 
     # ------------------------------------------------------------- internals

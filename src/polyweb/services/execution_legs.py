@@ -95,6 +95,7 @@ from polyweb.services.execution_capacity import (
 )
 from polyweb.services.execution_scope import execution_attribution
 from polyweb.services.monitoring import (
+    _adapter_auth_mode,
     _terminal_quota_402,
     is_observed_402_exhaustion,
     resolve_response_usage,
@@ -220,6 +221,25 @@ def _execute_action(operation: UsageOperation | CredentialOperation) -> Permissi
     if operation.value == UsageOperation.SEARCH.value:
         return PermissionAction.SEARCH_EXECUTE
     return PermissionAction.FETCH_EXECUTE
+
+
+def _apply_keenable_rail(
+    limits: Any, credential: ResolvedCredential, adapter: ProviderAdapter
+) -> None:
+    """Record one Keenable credential's auth-mode rail on the limits service."""
+
+    if limits is None or credential.provider_type != ProviderName.KEENABLE.value:
+        return
+    limits.apply_keenable_auth_mode(
+        _adapter_auth_mode(adapter), credential_id=credential.credential_id
+    )
+
+
+def _observation_pool_base(limits: Any, provider: str, auth_mode: str) -> str | None:
+    """Return the catalog native pool ID matching one credential's auth mode."""
+
+    rail = AuthMode.KEYLESS if auth_mode == "keyless" else AuthMode.KEYED
+    return cast(str | None, limits.observation_pool_id(provider, rail))
 
 
 def _sync_skipped(provider: str, now: datetime, reason: str) -> SyncResult:

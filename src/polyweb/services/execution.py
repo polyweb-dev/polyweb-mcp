@@ -120,7 +120,6 @@ from polyweb.models.projects import (
 )
 from polyweb.models.provider_limits import (
     DEFAULT_ATTEMPT_LEASE_SECONDS,
-    AuthMode,
     LimitCallContext,
     LimitDeniedError,
     LimitOperation,
@@ -197,6 +196,7 @@ from polyweb.services.execution_legs import (
     _AdmissionGate,
     _annotate_attempt_identity,
     _annotate_results,
+    _apply_keenable_rail,
     _build_fanout_response,
     _Candidate,
     _config_fingerprint,
@@ -218,6 +218,7 @@ from polyweb.services.execution_legs import (
     _material_from_fast_leg,
     _missing_plan_error,
     _no_eligible_provider,
+    _observation_pool_base,
     _operation_code,
     _partition_plan_legs,
     _placement_from_fast_leg,
@@ -543,10 +544,10 @@ class ExecutionService:
             for item in await self._vault_usage_credentials(provider)
             if item.owner_user_id == owner_id
         ]
-        base = self._limits.observation_pool_id(provider, AuthMode.KEYED)
         results = []
         for item in credentials:
             credential = item.credential
+            base = _observation_pool_base(self._limits, provider, credential.auth_mode)
             scope = ProviderObservationScope(
                 credential_id=credential.id,
                 upstream_pool_id=await self._observation_upstream_pool(credential.id),
@@ -1276,8 +1277,7 @@ class ExecutionService:
             )
 
         async def prepare(adapter: ProviderAdapter) -> None:
-            if self._limits is not None and credential.provider_type == ProviderName.KEENABLE.value:
-                self._limits.apply_keenable_auth_mode(_adapter_auth_mode(adapter))
+            _apply_keenable_rail(self._limits, credential, adapter)
             # Best effort, as a failed read must not fail the request: the
             # adapter then starts from its constructor state.
             try:
