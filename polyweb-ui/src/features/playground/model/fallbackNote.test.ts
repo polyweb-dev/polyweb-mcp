@@ -21,4 +21,11 @@ describe("fallbackNote", () => {
   it("is null for a fused answer", () => {
     expect(fallbackNote({ selectedProviderId: "aggregated", waterfall: [item("exa", "failed")] })).toBeNull()
   })
+
+  it("deduplicates repeated failed attempts for the same provider before fallback", () => {
+    expect(fallbackNote({
+      selectedProviderId: "brave",
+      waterfall: [item("exa", "rate_limited"), item("exa", "rate_limited"), item("brave", "success")],
+    })).toBe("EXA (rate limited)")
+  })
 })

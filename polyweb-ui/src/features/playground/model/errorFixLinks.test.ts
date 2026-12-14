@@ -14,4 +14,16 @@ describe("errorFixLinks", () => {
   it("offers nothing for an unrelated error", () => {
     expect(errorFixLinks("Something broke", "p1")).toEqual([])
   })
+
+  it("matches real backend adapter messages for 402 credit exhaustion and 429 limits", () => {
+    // Exa 402 (src/polyweb/adapters/exa.py:850)
+    expect(errorFixLinks("Exa credits or spend budget exhausted. Wait until monthly reset or top up.", "p1").map((link) => link.to))
+      .toEqual(["/system/quotas", "/account/keys"])
+    // You.com 429 spend cap (src/polyweb/adapters/youcom.py:332)
+    expect(errorFixLinks("API key spend cap exceeded", "p1").map((link) => link.to))
+      .toEqual(["/system/quotas", "/account/keys"])
+    // Tavily 429 (src/polyweb/adapters/tavily.py:979)
+    expect(errorFixLinks("usage limit exceeded", "p1"))
+      .toEqual([{ label: "Review providers", to: "/p/p1/providers" }])
+  })
 })
