@@ -2392,11 +2392,9 @@ def _bounded_estimate(
         return None
     update: dict[str, Any] = {
         "source": row.source,
+        "allowance": _decimal(row.allowance_text),
         "reset_at": _instant(row.reset_at) or estimate.reset_at,
     }
-    trusted_allowance = _decimal(row.allowance_text)
-    if trusted_allowance is not None:
-        update["allowance"] = trusted_allowance
     return estimate.model_copy(update=update)
 
 
