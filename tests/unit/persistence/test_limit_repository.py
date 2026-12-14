@@ -1,17 +1,21 @@
 """Pure value helpers of the limit repository: no database."""
 
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
 
+from polyweb.models.contracts import UnitKind
+from polyweb.models.provider_limits import AuthMode, Confidence, NativeUsageSnapshot
 from polyweb.persistence.limit_repository import (
+    _bounded_estimate,
     _child_dispatch_window_seconds,
     _decimal,
     _decode_detail,
     _dispatch_attribution,
     _mark_dispatch,
 )
-from polyweb.persistence.limit_rows import LimitAdmissionRow, RateAttemptRow
+from polyweb.persistence.limit_rows import LimitAdmissionRow, NativePoolRow, RateAttemptRow
 
 
 @pytest.mark.parametrize("text", ["NaN", "-NaN", "sNaN", "Infinity", "-Infinity", "inf"])
@@ -86,3 +90,53 @@ def test_mark_dispatch_rewrites_only_a_strict_payload(completed: bool) -> None:
     rails = LimitAdmissionRow(rate_reservations_json="[]")
     _mark_dispatch(rails, completed=completed)
     assert rails.rate_reservations_json == "[]"
+
+
+@pytest.mark.parametrize(
+    ("trusted_allowance_text", "expected_allowance"),
+    [
+        (None, None),
+        ("0", Decimal("0")),
+        ("10", Decimal("10")),
+    ],
+)
+def test_bounded_estimate_preserves_trusted_allowance_state(
+    trusted_allowance_text: str | None,
+    expected_allowance: Decimal | None,
+) -> None:
+    """An accepted lower estimate never invents an allowance for an unknown trusted row."""
+
+    trusted_reset = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    estimate_reset = datetime(2026, 5, 1, 0, 0, tzinfo=UTC)
+    row = NativePoolRow(
+        pool_id="parallel:keyed:USD",
+        provider="parallel",
+        auth_mode=AuthMode.KEYED.value,
+        native_unit=UnitKind.USD.value,
+        remaining_text="4",
+        allowance_text=trusted_allowance_text,
+        source="vendor_api",
+        confidence=Confidence.OBSERVED.value,
+        reset_at=trusted_reset.isoformat(),
+    )
+    estimate = NativeUsageSnapshot(
+        pool_id="parallel:keyed:USD",
+        provider="parallel",
+        auth_mode=AuthMode.KEYED,
+        native_unit=UnitKind.USD,
+        observed_at=datetime(2026, 3, 10, 12, 1, tzinfo=UTC),
+        remaining=Decimal("3"),
+        allowance=Decimal("1000"),
+        source="local_estimate",
+        confidence=Confidence.ESTIMATED,
+        reset_at=estimate_reset,
+    )
+
+    bounded = _bounded_estimate(row, estimate, Decimal("4"))
+
+    assert bounded is not None
+    assert bounded.allowance == expected_allowance
+    assert bounded.remaining == Decimal("3")
+    assert bounded.confidence is Confidence.ESTIMATED
+    assert bounded.source == "vendor_api"
+    assert bounded.reset_at == trusted_reset
