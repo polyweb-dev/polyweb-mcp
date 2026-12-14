@@ -13,7 +13,11 @@ export const NotificationsProvider: React.FC<{ children: React.ReactNode }> = ({
   const [toasts, setToasts] = useState<ToastNotification[]>([]);
 
   const dismissToast = useCallback((id: string) => {
-    setToasts((previous) => previous.filter((toast) => toast.id !== id));
+    setToasts((previous) =>
+      previous.some((toast) => toast.id === id)
+        ? previous.filter((toast) => toast.id !== id)
+        : previous,
+    );
   }, []);
 
   const showToast = useCallback(
@@ -22,6 +26,7 @@ export const NotificationsProvider: React.FC<{ children: React.ReactNode }> = ({
       const id = `toast-${toastSequence}`;
       setToasts((previous) => [...previous, { id, message, type }]);
       scheduleDismiss(id, dismissToast);
+      return id;
     },
     [dismissToast],
   );

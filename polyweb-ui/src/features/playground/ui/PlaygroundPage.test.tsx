@@ -47,8 +47,8 @@ describe("SearchPlayground.test.tsx", () => {
 /**
  * RED update: search now flows through the live backend (mocked fetch).
  * Results show real mapped fixture titles with a SINGLE-entry waterfall and
- * no per-attempt trace note; failures show a banner while
- * keeping the last-good results.
+ * no per-attempt trace note; failures show a banner and clear stale prior
+ * results so they cannot be mistaken for results of the failed query.
  */
 function renderWithBackend(
   searchHandler?: (req: { url: string }) => Response,
@@ -153,7 +153,7 @@ describe("SearchPlayground (live backend)", () => {
     expect(screen.queryByText("Live backend result one")).not.toBeInTheDocument()
   })
 
-  it("keeps the last-good results visible when a later search fails", async () => {
+  it("clears stale prior-query results when a later search fails", async () => {
     let shouldFail = false
     renderWithBackend(() =>
       shouldFail ? err(503, { detail: "backend went away" }) : ok(searchResponseFixture())
@@ -173,7 +173,7 @@ describe("SearchPlayground (live backend)", () => {
     await waitFor(() => {
       expect(screen.getByText(/backend went away/i)).toBeInTheDocument()
     })
-    expect(screen.getByText("Live backend result one")).toBeInTheDocument()
+    expect(screen.queryByText("Live backend result one")).not.toBeInTheDocument()
   })
 
   it("resets an ineligible search-only provider when switching to Fetch", async () => {
@@ -1715,7 +1715,7 @@ describe("PG-S1 AC-PG-S1-2: submit docks the form and keeps it docked while load
   })
 })
 
-describe("PG-S1 AC-PG-S1-3: errors pin docked-top; last-good results survive failure", () => {
+describe("PG-S1 AC-PG-S1-3: errors pin docked-top; stale results clear on failure", () => {
   afterEach(() => {
     vi.unstubAllGlobals()
   })
@@ -1741,7 +1741,7 @@ describe("PG-S1 AC-PG-S1-3: errors pin docked-top; last-good results survive fai
     expect(screen.queryByText("Live backend result one")).not.toBeInTheDocument()
   })
 
-  it("success-then-failure keeps the last-good results docked beneath the form", async () => {
+  it("success-then-failure clears stale results while keeping the composer docked", async () => {
     let shouldFail = false
     renderWithBackend(() =>
       shouldFail
@@ -1765,9 +1765,9 @@ describe("PG-S1 AC-PG-S1-3: errors pin docked-top; last-good results survive fai
     await waitFor(() => {
       expect(screen.getByText(/backend went away/i)).toBeInTheDocument()
     })
-    // Last-good results are NOT cleared by the later failure.
-    expect(screen.getByText("Live backend result one")).toBeInTheDocument()
-    expect(screen.getByText("Live backend result two")).toBeInTheDocument()
+    // Stale prior-query results are cleared so they cannot be mistaken for the failed query.
+    expect(screen.queryByText("Live backend result one")).not.toBeInTheDocument()
+    expect(screen.queryByText("Live backend result two")).not.toBeInTheDocument()
     const wrapper = screen.getByTestId("search-layout")
     expect(wrapper).toHaveAttribute("data-state", "docked")
     expect(wrapper.className).toContain("top-docked")
@@ -4286,7 +4286,7 @@ describe("PG-S5 AC-PG-S5-4 regressions: per-card fetch + composer + 422", () => 
     ).toBeInTheDocument()
   })
 
-  it("422 validation surfaces the joined loc:msg banner with last-good results intact", async () => {
+  it("422 validation surfaces the joined loc:msg banner and clears stale results", async () => {
     let calls = 0
     renderWithBackend(() => {
       calls += 1
@@ -4314,9 +4314,9 @@ describe("PG-S5 AC-PG-S5-4 regressions: per-card fetch + composer + 422", () => 
         screen.getByText("body.limit: Input should be less than or equal to 100")
       ).toBeInTheDocument()
     })
-    // Last-good results survive the validation failure.
-    expect(screen.getByText("Live backend result one")).toBeInTheDocument()
-    expect(screen.getByText("Live backend result two")).toBeInTheDocument()
+    // Stale prior-query results are cleared on caller input failure too.
+    expect(screen.queryByText("Live backend result one")).not.toBeInTheDocument()
+    expect(screen.queryByText("Live backend result two")).not.toBeInTheDocument()
   })
 })
 

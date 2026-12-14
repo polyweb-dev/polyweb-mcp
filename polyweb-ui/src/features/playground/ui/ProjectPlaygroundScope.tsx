@@ -20,12 +20,13 @@ export function ProjectPlaygroundScope({
   projectId: string
   children: ReactNode
 }) {
-  const { showToast } = useNotifications()
+  const { showToast, dismissToast } = useNotifications()
   return (
     <AppStoreProvider accountId={accountId} projectId={projectId}>
       <ProjectExecutionProvider
         projectId={projectId}
         showToast={showToast}
+        dismissToast={dismissToast}
         catalogNameOf={catalogNameOf}
       >
         {children}

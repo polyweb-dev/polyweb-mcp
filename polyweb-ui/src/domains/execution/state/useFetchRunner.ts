@@ -1,7 +1,8 @@
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { apiService } from "@/services/api/polywebApi";
-import { cacheOnlyMissMessage, errorMessage } from "@/shared/api/http";
+import { cacheOnlyMissMessage } from "@/shared/api/http";
 import type { BackendFetchRequest } from "@/domains/execution/api/wire";
+import { formatExecutionError } from "@/domains/execution/model/providerError";
 import type { FetchRequest, FetchResponse } from "@/domains/execution/model/types";
 import { mapFetchResponse } from "@/services/api/mappers";
 import { withTimeout } from "@/domains/execution/model/requestUtils";
@@ -13,12 +14,14 @@ import {
   fetchStarted,
   fetchSucceeded,
 } from "@/store/playgroundSlice";
-import type { ShowToast } from "./projectExecutionContext";
+import type { DismissToast, ShowToast } from "./projectExecutionContext";
 import { useScopedRequest } from "./useScopedRequest";
 
 interface FetchRunnerDeps {
   projectId: string;
   showToast: ShowToast;
+  dismissToast?: DismissToast;
+  catalogNameOf?: (id: string) => string | undefined;
 }
 
 /** Wire body of one project fetch: the server routes across the project bindings. */
@@ -42,13 +45,27 @@ export function fetchBody(projectId: string, request: FetchRequest): BackendFetc
  * Unmount or a project switch aborts the request, and a late result never
  * dispatches.
  */
-export function useFetchRunner({ projectId, showToast }: FetchRunnerDeps) {
+export function useFetchRunner({
+  projectId,
+  showToast,
+  dismissToast,
+  catalogNameOf,
+}: FetchRunnerDeps) {
   const dispatch = useAppDispatch();
   const { begin, end } = useScopedRequest();
+  const errorToastIdRef = useRef<string | null>(null);
+
+  const clearErrorToast = useCallback(() => {
+    if (errorToastIdRef.current !== null) {
+      dismissToast?.(errorToastIdRef.current);
+      errorToastIdRef.current = null;
+    }
+  }, [dismissToast]);
 
   return useCallback(
     async (request: FetchRequest): Promise<FetchResponse | null> => {
       const controller = begin();
+      clearErrorToast();
       // Starting a fetch also drops the previous document (fetchStarted).
       dispatch(fetchStarted());
       const startedAt = performance.now();
@@ -61,20 +78,25 @@ export function useFetchRunner({ projectId, showToast }: FetchRunnerDeps) {
         const response = mapFetchResponse(wire, {
           wallClockMs: Math.round(performance.now() - startedAt),
         });
+        clearErrorToast();
         dispatch(fetchSucceeded(response));
         return response;
       } catch (error) {
         if (controller.signal.aborted) return null;
         const cacheMiss = cacheOnlyMissMessage(error);
-        const message = cacheMiss ?? errorMessage(error, "Document fetch failed");
+        const message =
+          cacheMiss ?? formatExecutionError(error, "Document fetch failed", catalogNameOf);
         dispatch(fetchFailed(message));
-        if (cacheMiss === null) showToast(message, "error");
+        if (cacheMiss === null) {
+          const toastId = showToast(message, "error");
+          errorToastIdRef.current = typeof toastId === "string" ? toastId : null;
+        }
         return null;
       } finally {
         if (!controller.signal.aborted) dispatch(fetchFinished());
         end(controller);
       }
     },
-    [begin, end, dispatch, projectId, showToast],
+    [begin, catalogNameOf, clearErrorToast, end, dispatch, projectId, showToast],
   );
 }

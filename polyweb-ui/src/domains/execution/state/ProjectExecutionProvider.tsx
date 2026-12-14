@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { ReactNode } from "react";
 import { ProjectExecutionContext } from "./projectExecutionContext";
-import type { ShowToast } from "./projectExecutionContext";
+import type { DismissToast, ShowToast } from "./projectExecutionContext";
 import { useFetchRunner } from "./useFetchRunner";
 import { useSearchRunner } from "./useSearchRunner";
 
@@ -16,16 +16,18 @@ import { useSearchRunner } from "./useSearchRunner";
 export function ProjectExecutionProvider({
   projectId,
   showToast,
+  dismissToast,
   catalogNameOf,
   children,
 }: {
   projectId: string;
   showToast: ShowToast;
+  dismissToast?: DismissToast;
   catalogNameOf: (id: string) => string | undefined;
   children: ReactNode;
 }) {
-  const runSearch = useSearchRunner({ projectId, showToast, catalogNameOf });
-  const runFetch = useFetchRunner({ projectId, showToast });
+  const runSearch = useSearchRunner({ projectId, showToast, dismissToast, catalogNameOf });
+  const runFetch = useFetchRunner({ projectId, showToast, dismissToast, catalogNameOf });
   const value = useMemo(
     () => ({ projectId, runSearch, runFetch }),
     [projectId, runSearch, runFetch],

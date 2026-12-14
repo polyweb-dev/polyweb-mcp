@@ -74,8 +74,9 @@ const playgroundSlice = createSlice({
       state.cacheMode = action.payload
     },
 
-    // A new search clears its error but keeps the last-good result: a failed
-    // retry must not blank the results the user is reading.
+    // A new search clears its previous error while keeping in-flight results
+    // visible until it settles; a failed search clears stale results so they
+    // cannot be mistaken for the failed query.
     searchStarted(state) {
       state.searchStatus = "loading"
       state.searchError = null
@@ -86,6 +87,7 @@ const playgroundSlice = createSlice({
       state.searchError = null
     },
     searchFailed(state, action: PayloadAction<string>) {
+      state.activeSearch = null
       state.searchStatus = "failed"
       state.searchError = action.payload
     },
@@ -111,6 +113,7 @@ const playgroundSlice = createSlice({
       state.fetchError = null
     },
     fetchFailed(state, action: PayloadAction<string>) {
+      state.activeFetch = null
       state.fetchStatus = "failed"
       state.fetchError = action.payload
     },

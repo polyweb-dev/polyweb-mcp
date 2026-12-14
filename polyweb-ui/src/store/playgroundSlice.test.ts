@@ -172,17 +172,16 @@ describe("playgroundSlice search lifecycle", () => {
     expect(state.searchError).toBeNull()
   })
 
-  it("keeps the last-good result while recording the error when a later search fails", () => {
+  it("clears stale results while recording the error when a later search fails", () => {
     const good = searchResponse()
     const succeeded = playgroundReducer(
       playgroundReducer(initialPlaygroundState, searchStarted()),
       searchSucceeded(good)
     )
-    const failed = playgroundReducer(
-      playgroundReducer(succeeded, searchStarted()),
-      searchFailed("backend went away")
-    )
-    expect(failed.activeSearch).toEqual(good)
+    const loading = playgroundReducer(succeeded, searchStarted())
+    expect(loading.activeSearch).toEqual(good)
+    const failed = playgroundReducer(loading, searchFailed("backend went away"))
+    expect(failed.activeSearch).toBeNull()
     expect(failed.searchStatus).toBe("failed")
     expect(failed.searchError).toBe("backend went away")
   })
@@ -233,11 +232,9 @@ describe("playgroundSlice fetch lifecycle", () => {
     expect(state.fetchError).toBeNull()
   })
 
-  it("records the fetch error while leaving the dropped document empty", () => {
-    const state = playgroundReducer(
-      playgroundReducer(initialPlaygroundState, fetchStarted()),
-      fetchFailed("fetch exploded")
-    )
+  it("records the fetch error and clears any prior document", () => {
+    const withDoc = playgroundReducer(initialPlaygroundState, fetchSucceeded(fetchResponse()))
+    const state = playgroundReducer(withDoc, fetchFailed("fetch exploded"))
     expect(state.activeFetch).toBeNull()
     expect(state.fetchStatus).toBe("failed")
     expect(state.fetchError).toBe("fetch exploded")

@@ -7,7 +7,8 @@ import type {
   SearchResponse,
 } from "@/domains/execution/model/types";
 
-export type ShowToast = (message: string, type?: ToastNotification["type"]) => void;
+export type ShowToast = (message: string, type?: ToastNotification["type"]) => string | void;
+export type DismissToast = (id: string) => void;
 
 /** Search and fetch commands of one project playground scope. */
 export interface ProjectExecutionValue {

@@ -422,7 +422,12 @@ async def test_fetch_route_mirrors_search_tracing(
     assert detail["result_count"] == 1
 
 
-async def test_unhandled_provider_error_writes_error_trace_without_header(
+class _CrashingAdapter(_StubAdapter):
+    async def search(self, request: SearchRequest) -> SearchResponse:
+        raise RuntimeError("unexpected adapter crash")
+
+
+async def test_handled_provider_error_writes_error_trace_with_header(
     monkeypatch: pytest.MonkeyPatch,
     repository: SQLiteRepository,
     auth_secret: str,
@@ -444,13 +449,18 @@ async def test_unhandled_provider_error_writes_error_trace_without_header(
         response = client.post(
             "/search", json={"project_id": pid, "query": "consensus"}, headers=headers
         )
-        assert response.status_code == 500
-        # Unhandled failures propagate above the tracing middleware, so the
-        # 500 cannot carry the header — the trace is still persisted.
-        assert "x-trace-id" not in response.headers
+        assert response.status_code == 502
+        assert response.json() == {
+            "detail": "HTTP 502",
+            "provider": "flaky",
+            "code": "http_error",
+            "status_code": 502,
+        }
+        trace_id = _trace_id_of(response)
         items = client.get(f"/api/v1/projects/{pid}/traces", headers=headers).json()["items"]
 
     assert len(items) == 1
+    assert items[0]["trace_id"] == trace_id
     assert items[0]["outcome"] == "error"
     assert items[0]["error"]["type"] == "http_error"
 
@@ -464,6 +474,36 @@ async def test_unhandled_provider_error_writes_error_trace_without_header(
     # No fabricated results on a failed request.
     assert detail["output"] is None
     assert detail["result_count"] is None
+
+
+async def test_unhandled_runtime_error_writes_error_trace_without_header(
+    monkeypatch: pytest.MonkeyPatch,
+    repository: SQLiteRepository,
+    auth_secret: str,
+) -> None:
+    """Truly unhandled exceptions still propagate above tracing without x-trace-id."""
+    await allow_full_trace_capture(repository)
+    app = create_app([_CrashingAdapter("broken")], repository=repository)
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        pair = register_and_login(client, temp_email("trace-crash"))
+        headers = raw_auth_headers(pair["access_token"])
+        pid = str(
+            (
+                await _seed_bound_project(
+                    repository, user_id=account_id_from_pair(pair), app=app, monkeypatch=monkeypatch
+                )
+            ).project_id
+        )
+        response = client.post(
+            "/search", json={"project_id": pid, "query": "consensus"}, headers=headers
+        )
+        assert response.status_code == 500
+        assert "x-trace-id" not in response.headers
+        items = client.get(f"/api/v1/projects/{pid}/traces", headers=headers).json()["items"]
+
+    assert len(items) == 1
+    assert items[0]["outcome"] == "error"
 
 
 async def test_handled_routing_error_carries_header_and_error_outcome(
@@ -770,3 +810,198 @@ async def test_fetch_chained_fallback_succeeds_on_second_candidate(
     data = resp.json()
     assert data["provider"] == "second"
     assert data["document"]["content"] == "second content"
+
+
+class _FailingSearchAdapter(_StubAdapter):
+    def __init__(self, name: str, *, error: ProviderError) -> None:
+        super().__init__(name)
+        self._error = error
+
+    async def search(self, request: SearchRequest) -> SearchResponse:
+        raise ProviderOperationError(self._error)
+
+
+@pytest.mark.parametrize(
+    ("provider", "code", "message", "upstream_status"),
+    [
+        ("brave", "bad_request", "offset is only supported by Brave Web Search", None),
+        ("parallel", "bad_request", "Parallel /v1/search does not support extra_bundles", None),
+        ("exa", "bad_request", "bad request", 400),
+        ("brave", "http_error", "HTTP 422", 422),
+    ],
+)
+async def test_search_endpoint_maps_invalid_caller_options_to_422(
+    monkeypatch: pytest.MonkeyPatch,
+    repository: SQLiteRepository,
+    auth_secret: str,
+    provider: str,
+    code: str,
+    message: str,
+    upstream_status: int | None,
+) -> None:
+    """Caller option failures return structured JSON 422 rather than plain-text 500."""
+    adapter = _FailingSearchAdapter(
+        provider,
+        error=ProviderError(
+            provider=provider,
+            code=code,
+            message=message,
+            retryable=False,
+            status_code=upstream_status,
+        ),
+    )
+    app = create_app([adapter], repository=repository)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        pair = register_and_login(client, temp_email(f"rest-search-422-{provider}"))
+        headers = raw_auth_headers(pair["access_token"])
+        pid = str(
+            (
+                await _seed_bound_project(
+                    repository, user_id=account_id_from_pair(pair), app=app, monkeypatch=monkeypatch
+                )
+            ).project_id
+        )
+        resp = client.post(
+            "/search",
+            json={"project_id": pid, "query": "invalid option probe"},
+            headers=headers,
+        )
+    assert resp.status_code == 422
+    assert resp.headers["content-type"].startswith("application/json")
+    assert _trace_id_of(resp)
+    assert resp.json() == {
+        "detail": message,
+        "provider": provider,
+        "code": code,
+        "status_code": upstream_status,
+    }
+
+
+@pytest.mark.parametrize(
+    ("provider", "code", "message", "upstream_status", "expected_status"),
+    [
+        ("firecrawl", "http_error", "HTTP 503", 503, 503),
+        ("firecrawl", "circuit_open", "circuit is open; operation not attempted", None, 503),
+        ("tavily", "timeout_error", "request timed out", None, 504),
+        ("firecrawl", "http_error", "HTTP 504", 504, 504),
+        ("brave", "http_error", "HTTP 502", 502, 502),
+        ("exa", "invalid_api_key", "invalid API key", 401, 502),
+    ],
+)
+async def test_search_endpoint_maps_upstream_failures_to_structured_5xx(
+    monkeypatch: pytest.MonkeyPatch,
+    repository: SQLiteRepository,
+    auth_secret: str,
+    provider: str,
+    code: str,
+    message: str,
+    upstream_status: int | None,
+    expected_status: int,
+) -> None:
+    """Upstream provider failures map to structured JSON 502/503/504, distinct from caller 422."""
+    adapter = _FailingSearchAdapter(
+        provider,
+        error=ProviderError(
+            provider=provider,
+            code=code,
+            message=message,
+            retryable=False,
+            status_code=upstream_status,
+        ),
+    )
+    app = create_app([adapter], repository=repository)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        pair = register_and_login(client, temp_email(f"rest-search-{expected_status}-{provider}"))
+        headers = raw_auth_headers(pair["access_token"])
+        pid = str(
+            (
+                await _seed_bound_project(
+                    repository, user_id=account_id_from_pair(pair), app=app, monkeypatch=monkeypatch
+                )
+            ).project_id
+        )
+        resp = client.post(
+            "/search",
+            json={"project_id": pid, "query": "upstream failure probe"},
+            headers=headers,
+        )
+    assert resp.status_code == expected_status
+    assert resp.headers["content-type"].startswith("application/json")
+    assert _trace_id_of(resp)
+    assert resp.json() == {
+        "detail": message,
+        "provider": provider,
+        "code": code,
+        "status_code": upstream_status,
+    }
+
+
+async def test_search_endpoint_preserves_402_and_429_mappings(
+    monkeypatch: pytest.MonkeyPatch,
+    repository: SQLiteRepository,
+    auth_secret: str,
+) -> None:
+    """Existing terminal 402 and upstream 429 (with Retry-After) mappings stay intact."""
+    quota_adapter = _FailingSearchAdapter(
+        "tavily",
+        error=ProviderError(
+            provider="tavily",
+            code="quota_exhausted",
+            message="Tavily is out of Credits. Wait until reset or upgrade.",
+            retryable=False,
+            status_code=402,
+        ),
+    )
+    rate_adapter = _FailingSearchAdapter(
+        "brave",
+        error=ProviderError(
+            provider="brave",
+            code="rate_limited",
+            message="rate limit exceeded",
+            retryable=False,
+            status_code=429,
+            details={"retry_after_seconds": 7},
+        ),
+    )
+    app = create_app([quota_adapter, rate_adapter], repository=repository)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        pair = register_and_login(client, temp_email("rest-search-402-429"))
+        headers = raw_auth_headers(pair["access_token"])
+        pid = str(
+            (
+                await _seed_bound_project(
+                    repository, user_id=account_id_from_pair(pair), app=app, monkeypatch=monkeypatch
+                )
+            ).project_id
+        )
+        resp_402 = client.post(
+            "/search",
+            json={
+                "project_id": pid,
+                "query": "quota probe",
+                "routing": {"mode": "require", "providers": ["tavily"], "allow_fallback": False},
+            },
+            headers=headers,
+        )
+        resp_429 = client.post(
+            "/search",
+            json={
+                "project_id": pid,
+                "query": "rate probe",
+                "routing": {"mode": "require", "providers": ["brave"], "allow_fallback": False},
+            },
+            headers=headers,
+        )
+    assert resp_402.status_code == 402
+    assert resp_402.json() == {
+        "detail": "Tavily is out of Credits. Wait until reset or upgrade.",
+        "provider": "tavily",
+    }
+    assert resp_429.status_code == 429
+    assert resp_429.headers.get("retry-after") == "7"
+    assert resp_429.json() == {
+        "detail": "rate limit exceeded",
+        "provider": "brave",
+        "code": "rate_limited",
+        "status_code": 429,
+    }

@@ -8,7 +8,7 @@ export interface ToastNotification {
 
 interface NotificationsValue {
   toasts: ToastNotification[];
-  showToast: (message: string, type?: ToastNotification["type"]) => void;
+  showToast: (message: string, type?: ToastNotification["type"]) => string | void;
   dismissToast: (id: string) => void;
 }
 
