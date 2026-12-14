@@ -75,7 +75,10 @@ _STATUS_CODES: dict[StatusCode, TraceStatusCode] = {
 # Content-bearing attributes are projected into their own summary columns; they
 # are dropped from ``attributes_json`` so one fetch payload is stored once.
 _CONTENT_ATTRIBUTES = TRACE_CONTENT_ATTRIBUTES
-_COLUMN_CONTENT = _CONTENT_ATTRIBUTES - {TraceAttribute.REQUEST_OPTIONS}
+_COLUMN_CONTENT = _CONTENT_ATTRIBUTES - {
+    TraceAttribute.REQUEST_OPTIONS,
+    TraceAttribute.REQUEST_BODY,
+}
 _SKIP_ATTRS = INTERNAL_ATTRIBUTES | {TraceAttribute.ERROR_REASON}
 
 _INSERT = """
