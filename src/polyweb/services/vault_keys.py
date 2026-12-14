@@ -48,6 +48,7 @@ from polyweb.persistence.key_pools import KeyPoolRepository, StoredKeyPool
 from polyweb.persistence.oauth_grants import CredentialOAuthGrantRepository
 from polyweb.persistence.projects import ProjectRepository
 from polyweb.persistence.storage import SQLiteRepository
+from polyweb.persistence.transactions import DEFAULT_WRITE_ATTEMPTS
 from polyweb.services.audit_events import record_system_event
 from polyweb.services.authorization import AuthorizationDenied
 from polyweb.services.control_access import run_control_read, run_control_write
@@ -403,10 +404,19 @@ class VaultOAuthService(CredentialOAuthService):
         secret_store: EncryptedDbSecretStore,
         owner_id: UUID,
         *,
+        account_id: UUID = DEFAULT_INSTALLATION_ACCOUNT_ID,
         http_client: httpx.AsyncClient | None = None,
         clock: Callable[[], datetime] | None = None,
+        max_write_attempts: int = DEFAULT_WRITE_ATTEMPTS,
     ) -> None:
-        super().__init__(repository, secret_store, http_client=http_client, clock=clock)
+        super().__init__(
+            repository,
+            secret_store,
+            account_id=account_id,
+            http_client=http_client,
+            clock=clock,
+            max_write_attempts=max_write_attempts,
+        )
         self._owner_id = owner_id
 
     async def poll(

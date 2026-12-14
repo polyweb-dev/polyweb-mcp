@@ -46,6 +46,7 @@ from polyweb.infrastructure.encrypted_store import (
     SecretSlotConflict,
 )
 from polyweb.infrastructure.secrets import KEYLESS_PROVIDER_TYPES, ProviderName
+from polyweb.infrastructure.singleflight import SingleFlightCoalescer
 from polyweb.models.credentials import (
     ALL_CREDENTIAL_OPERATIONS,
     CredentialAuthMode,
@@ -85,12 +86,21 @@ from polyweb.services.authorization import (
     project_query,
     system_query,
 )
+from polyweb.services.control_errors import (
+    ControlStorageUnavailable,
+    ResourceConflict,
+    ResourceNotFound,
+    UpstreamUnavailable,
+)
 from polyweb.services.parallel_oauth import REFRESH_SKEW_SECONDS
 from polyweb.services.projects import ProjectsRolloutGate
 
 _T = TypeVar("_T")
 
 logger = logging.getLogger(__name__)
+
+#: One in-flight OAuth refresh per credential, shared by concurrent balance polls.
+_OAUTH_REFRESHES = SingleFlightCoalescer()
 
 #: Audit actions of credential and grant lifecycle events.
 CREDENTIAL_CREATED: Final[str] = "credential.created"
@@ -544,9 +554,10 @@ class CredentialService:
                         resolved.append(resolved_item)
             # A refresh writes in its own transactions, so it runs only after the
             # read snapshot above is closed and never nests a second connection.
+            # A failed refresh still serves the current access token while it is
+            # valid; an expired or refresh_failed grant then loads as None.
             for credential, owner_id in refresh_due:
-                if not await self._refresh_vault_oauth(credential, owner_id):
-                    continue
+                await self._refresh_vault_oauth(credential, owner_id)
                 async with self._repository.session() as session:
                     await begin_read_snapshot(session)
                     resolved_item = await self.load_credential_material(session, credential)
@@ -619,7 +630,11 @@ class CredentialService:
             owner_scope=credential.owner_scope,
             owner_project_id=credential.owner_project_id,
         )
-        if grant is None or grant.status is not OAuthGrantStatus.CONNECTED:
+        if (
+            grant is None
+            or grant.status is not OAuthGrantStatus.CONNECTED
+            or grant.client_id is None
+        ):
             return False
         skew = timedelta(seconds=REFRESH_SKEW_SECONDS)
         return grant.access_expires_at is not None and grant.access_expires_at <= (
@@ -631,10 +646,10 @@ class CredentialService:
     ) -> bool:
         """Refresh one vault OAuth grant outside any read session; return whether it succeeded.
 
-        The vault service finds the key through its owner, as the device flow
-        does. ``refresh`` owns its write transactions and marks the grant
-        ``refresh_failed`` with the vendor error code when the vendor rejects the
-        refresh token, so the failure stays visible on the key.
+        Concurrent polls of one credential share a single refresh: Parallel rotates
+        single-use refresh tokens, so a second refresh with the old token would be
+        rejected and mark a healthy grant ``refresh_failed``. ``refresh`` owns its
+        write transactions and records a vendor rejection on the grant itself.
         """
 
         # Local import: vault_keys imports this module.
@@ -645,13 +660,23 @@ class CredentialService:
             self._repository,
             self._secret_store,
             owner_id,
+            account_id=self._account_id,
             http_client=self._http_client,
             clock=self._clock,
+            max_write_attempts=self._max_write_attempts,
         )
         try:
-            status = await service.refresh(OAuthTarget(), credential.id)
-        except Exception:
-            logger.warning("OAuth token refresh failed for credential %s", credential.id)
+            status, _ = await _OAUTH_REFRESHES.do(
+                str(credential.id), lambda: service.refresh(OAuthTarget(), credential.id)
+            )
+        except ControlStorageUnavailable as error:
+            raise CredentialStorageUnavailable("the credential store is unavailable") from error
+        except (UpstreamUnavailable, ResourceNotFound, ResourceConflict) as error:
+            logger.warning(
+                "OAuth token refresh failed for credential %s: %s",
+                credential.id,
+                type(error).__name__,
+            )
             return False
         return status.status is OAuthGrantStatus.CONNECTED
 

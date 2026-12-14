@@ -43,6 +43,7 @@ from decimal import Decimal
 from typing import Any, ClassVar, TypeGuard, cast
 from uuid import UUID, uuid4
 
+import httpx
 from sqlalchemy.exc import OperationalError
 
 from polyweb.adapters.base import ProviderAdapter
@@ -361,7 +362,8 @@ class ExecutionService:
                 if rollout_state is not None
                 else get_settings().projects_rollout_state
             ),
-            http_client=client,
+            # Test seams pass stand-in clients; only a real client may refresh OAuth.
+            http_client=client if isinstance(client, httpx.AsyncClient) else None,
         )
         self._authorization = ScopedAuthorizationService(repository, account_id=account_id)
         self._adapter_cache = CredentialAdapterCache(
