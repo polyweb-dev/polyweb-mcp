@@ -262,8 +262,16 @@ def test_rate_window_bounds_and_overflow_safe_purge_helpers() -> None:
         RateWindow,
         RateWindowName,
     )
-    from polyweb.models.providers import AllocationPut, RateConstraint
-    from polyweb.models.vault import OperationRate, PoolRate
+    from polyweb.models.providers import AllocationPut, PoolCreate, PoolUpdate, RateConstraint
+    from polyweb.models.schema_enums import UpstreamScope
+    from polyweb.models.vault import (
+        KeyPoolCreate,
+        KeyPoolUpdate,
+        OperationRate,
+        PoolRate,
+        VaultKeyCreate,
+        VaultKeyUpdate,
+    )
     from polyweb.persistence.limit_ledger import safe_window_cutoff, safe_window_expires_at
     from polyweb.persistence.limit_purge import (
         build_cutoff_map,
@@ -274,19 +282,57 @@ def test_rate_window_bounds_and_overflow_safe_purge_helpers() -> None:
     )
     from polyweb.persistence.limit_strict import _durable_dispatch_templates
 
-    assert PoolRate(limit=10, window_seconds=MAX_RATE_WINDOW_SECONDS).window_seconds == 2_592_000
-    assert OperationRate(rate_limit=5, rate_window_seconds=MAX_RATE_WINDOW_SECONDS)
-    assert RateConstraint(
-        algorithm="rolling_window", window_seconds=MAX_RATE_WINDOW_SECONDS, limit=5
+    over = MAX_RATE_WINDOW_SECONDS + 1
+    # Read/value models stay unbounded so legacy >30d DB rows remain readable.
+    assert PoolRate(limit=10, window_seconds=over).window_seconds == over
+    assert OperationRate(rate_limit=5, rate_window_seconds=over).rate_window_seconds == over
+    assert (
+        RateConstraint(algorithm="rolling_window", window_seconds=over, limit=5).window_seconds
+        == over
     )
+    # Write contracts accept <=30d and reject >30d.
+    ok_rate = PoolRate(limit=10, window_seconds=MAX_RATE_WINDOW_SECONDS)
+    ok_op = {"search": OperationRate(rate_limit=5, rate_window_seconds=MAX_RATE_WINDOW_SECONDS)}
+    ok_c = [
+        RateConstraint(algorithm="rolling_window", window_seconds=MAX_RATE_WINDOW_SECONDS, limit=5)
+    ]
+    assert VaultKeyCreate(
+        provider_type="keenable", label="k", auth_mode="keyless", capacity=ok_rate
+    )
+    assert VaultKeyUpdate(capacity=ok_rate)
+    assert KeyPoolCreate(label="p", rate=ok_rate, operation_limits=ok_op)
+    assert KeyPoolUpdate(rate=ok_rate, operation_limits=ok_op)
+    assert PoolCreate(
+        provider_type="exa",
+        upstream_scope=UpstreamScope.ACCOUNT,
+        pool_key="k",
+        label="p",
+        constraints=ok_c,
+    )
+    assert PoolUpdate(constraints=ok_c)
     assert AllocationPut(base_rate=5, rate_window_seconds=MAX_RATE_WINDOW_SECONDS)
+
+    bad_rate = PoolRate(limit=10, window_seconds=over)
+    bad_op = {"search": OperationRate(rate_limit=5, rate_window_seconds=over)}
+    bad_c = [RateConstraint(algorithm="rolling_window", window_seconds=over, limit=5)]
     for factory in (
-        lambda: PoolRate(limit=10, window_seconds=MAX_RATE_WINDOW_SECONDS + 1),
-        lambda: OperationRate(rate_limit=5, rate_window_seconds=MAX_RATE_WINDOW_SECONDS + 1),
-        lambda: RateConstraint(
-            algorithm="rolling_window", window_seconds=MAX_RATE_WINDOW_SECONDS + 1, limit=5
+        lambda: VaultKeyCreate(
+            provider_type="keenable", label="k", auth_mode="keyless", capacity=bad_rate
         ),
-        lambda: AllocationPut(base_rate=5, rate_window_seconds=MAX_RATE_WINDOW_SECONDS + 1),
+        lambda: VaultKeyUpdate(capacity=bad_rate),
+        lambda: KeyPoolCreate(label="p", rate=bad_rate),
+        lambda: KeyPoolCreate(label="p", operation_limits=bad_op),
+        lambda: KeyPoolUpdate(rate=bad_rate),
+        lambda: KeyPoolUpdate(operation_limits=bad_op),
+        lambda: PoolCreate(
+            provider_type="exa",
+            upstream_scope=UpstreamScope.ACCOUNT,
+            pool_key="k",
+            label="p",
+            constraints=bad_c,
+        ),
+        lambda: PoolUpdate(constraints=bad_c),
+        lambda: AllocationPut(base_rate=5, rate_window_seconds=over),
     ):
         with pytest.raises(ValidationError):
             factory()

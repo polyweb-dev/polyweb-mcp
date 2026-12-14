@@ -340,7 +340,6 @@ def create_app(
     app.state._control_lock = asyncio.Lock()
     app.state.limits = None
     app.state.limits_sync = None
-    app.state.rate_attempt_purger = None
     app.state._limits_task = None
     app.state.execution = None
     app.state.cache = None
@@ -846,18 +845,13 @@ async def _start_limits(
         repo.limits, limits, lambda: routes, credential_sync=sync_system_credentials
     )
     purger = RateAttemptPurgeService(repo.limits)
-    app.state.rate_attempt_purger = purger
     app.state._limits_task = asyncio.create_task(
         purger.run(stop), name="polyweb-rate-attempt-purge"
     )
 
 
 async def _stop_limits(app: FastAPI, stop: asyncio.Event) -> None:
-    """Stop the limit services before the repository and adapters close.
-
-    No limit schedule task starts any more, so ``_limits_task`` is normally
-    ``None``; a leftover task is still cancelled and awaited.
-    """
+    """Stop the rate-attempt purge task and limit services before repository/adapters close."""
 
     stop.set()
     task = getattr(app.state, "_limits_task", None)
@@ -866,7 +860,6 @@ async def _stop_limits(app: FastAPI, stop: asyncio.Event) -> None:
         with suppress(Exception, asyncio.CancelledError):
             await task
     app.state._limits_task = None
-    app.state.rate_attempt_purger = None
     app.state.limits = None
     app.state.limits_sync = None
 

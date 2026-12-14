@@ -1,10 +1,10 @@
 """Wire contracts for vault keys and their project pools."""
 
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer
 
 from polyweb.models.credentials import CredentialCreate
 from polyweb.models.provider_limits import MAX_RATE_WINDOW_SECONDS
@@ -19,15 +19,32 @@ class VaultModel(BaseModel):
 
 class PoolRate(VaultModel):
     limit: int | None = Field(default=None, ge=0)
-    window_seconds: int = Field(default=60, gt=0, le=MAX_RATE_WINDOW_SECONDS)
+    window_seconds: int = Field(default=60, gt=0)
 
 
 class OperationRate(VaultModel):
     rate_limit: int | None = Field(ge=0)
-    rate_window_seconds: int = Field(gt=0, le=MAX_RATE_WINDOW_SECONDS)
+    rate_window_seconds: int = Field(gt=0)
 
 
 OperationLimit = int | None | OperationRate
+
+
+def _bound_pool_rate(v: PoolRate) -> PoolRate:
+    if v.window_seconds > MAX_RATE_WINDOW_SECONDS:
+        raise ValueError(f"window_seconds must be <= {MAX_RATE_WINDOW_SECONDS}")
+    return v
+
+
+def _bound_op_limits(v: dict[str, OperationLimit]) -> dict[str, OperationLimit]:
+    for item in v.values():
+        if isinstance(item, OperationRate) and item.rate_window_seconds > MAX_RATE_WINDOW_SECONDS:
+            raise ValueError(f"rate_window_seconds must be <= {MAX_RATE_WINDOW_SECONDS}")
+    return v
+
+
+_WritePoolRate = Annotated[PoolRate, AfterValidator(_bound_pool_rate)]
+_WriteOpLimits = Annotated[dict[str, OperationLimit], AfterValidator(_bound_op_limits)]
 
 
 class PoolBudget(VaultModel):
@@ -45,14 +62,14 @@ class PoolBudget(VaultModel):
 
 
 class VaultKeyCreate(CredentialCreate):
-    capacity: PoolRate | None = None
+    capacity: _WritePoolRate | None = None
     overcommit: bool = True
     contention_mode: ContentionMode = "equal"
 
 
 class VaultKeyUpdate(VaultModel):
     label: str | None = Field(default=None, min_length=1, max_length=100)
-    capacity: PoolRate | None = None
+    capacity: _WritePoolRate | None = None
     overcommit: bool | None = None
     contention_mode: ContentionMode | None = None
 
@@ -74,18 +91,18 @@ class VaultKeyRead(VaultModel):
 class KeyPoolCreate(VaultModel):
     label: str = Field(min_length=1, max_length=100)
     project_id: UUID | None = None
-    rate: PoolRate = Field(default_factory=PoolRate)
+    rate: _WritePoolRate = Field(default_factory=PoolRate)
     budget: PoolBudget | None = None
     operations: frozenset[str] | None = None
-    operation_limits: dict[str, OperationLimit] | None = None
+    operation_limits: _WriteOpLimits | None = None
 
 
 class KeyPoolUpdate(VaultModel):
     label: str | None = Field(default=None, min_length=1, max_length=100)
-    rate: PoolRate | None = None
+    rate: _WritePoolRate | None = None
     budget: PoolBudget | None = None
     operations: frozenset[str] | None = None
-    operation_limits: dict[str, OperationLimit] | None = None
+    operation_limits: _WriteOpLimits | None = None
 
 
 class KeyPoolRead(VaultModel):

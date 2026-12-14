@@ -351,52 +351,28 @@ def _strict_payload_json(payload: dict[str, Any]) -> str:
 
 def _durable_dispatch_templates(row: LimitAdmissionRow) -> list[tuple[str, str, int, Decimal]]:
     """Derive ``(bucket_id, window_text, window_seconds, units)`` from the durable admission."""
-
-    payload = _strict_spec_payload_of(row.rate_reservations_json)
-    if payload is None:
+    if (payload := _strict_spec_payload_of(row.rate_reservations_json)) is None:
         return []
-    templates: list[tuple[str, str, int, Decimal]] = []
+    out: list[tuple[str, str, int, Decimal]] = []
     seen: set[str] = set()
-    native = payload.get("native")
-    if isinstance(native, dict):
-        raw_native = native.get("rate_reservations")
-        for res in _load_reservations(raw_native if isinstance(raw_native, str) else None):
-            if res.bucket_id not in seen:
-                seen.add(res.bucket_id)
-                templates.append(
-                    (res.bucket_id, res.window.value, _WINDOW_SECONDS[res.window], res.units)
-                )
-    parsed_units = _decimal(str(payload.get("units_per_attempt", "1")))
-    units = Decimal("1") if parsed_units is None else parsed_units
+    nat = payload.get("native")
+    raw_nat = nat.get("rate_reservations") if isinstance(nat, dict) else None
+    for res in _load_reservations(raw_nat if isinstance(raw_nat, str) else None):
+        if res.bucket_id not in seen:
+            seen.add(res.bucket_id)
+            out.append((res.bucket_id, res.window.value, _WINDOW_SECONDS[res.window], res.units))
+    parsed = _decimal(str(payload.get("units_per_attempt", "1")))
+    units = Decimal("1") if parsed is None else parsed
     for item in payload.get("windows", []):
         if not isinstance(item, dict):
             continue
-        bucket_id, raw_secs = item.get("bucket_id"), item.get("window_seconds")
-        if (
-            isinstance(bucket_id, str)
-            and bucket_id
-            and bucket_id not in seen
-            and isinstance(raw_secs, int)
-            and not isinstance(raw_secs, bool)
-        ):
-            seen.add(bucket_id)
-            secs = max(1, raw_secs)
-            templates.append((bucket_id, str(secs), secs, units))
-    return templates
-
-
-def _admission_dispatch_attribution(row: LimitAdmissionRow) -> dict[str, Any]:
-    """Return attribution columns copied from a durable admission row."""
-
-    return {
-        "project_id": row.project_id,
-        "credential_id": row.credential_id,
-        "binding_id": row.binding_id,
-        "upstream_pool_id": row.upstream_pool_id,
-        "request_id": row.request_id,
-        "actor_type": row.actor_type,
-        "actor_id": row.actor_id,
-    }
+        bid, secs = item.get("bucket_id"), item.get("window_seconds")
+        ok = isinstance(bid, str) and bid and bid not in seen
+        if ok and isinstance(secs, int) and not isinstance(secs, bool):
+            seen.add(bid)
+            w = max(1, secs)
+            out.append((bid, str(w), w, units))
+    return out
 
 
 _RateWindowKeys = frozenset[tuple[str, str, str | None]]

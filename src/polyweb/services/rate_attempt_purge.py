@@ -18,14 +18,13 @@ DEFAULT_RATE_ATTEMPT_PURGE_INTERVAL_SECONDS = 300.0
 
 def rate_attempt_purge_interval_seconds() -> float:
     """Return the configured sweep interval in seconds from environment or default."""
+    d = DEFAULT_RATE_ATTEMPT_PURGE_INTERVAL_SECONDS
     raw = os.environ.get("POLYWEB_RATE_ATTEMPT_PURGE_SECONDS")
     try:
-        configured = float(raw) if raw is not None else DEFAULT_RATE_ATTEMPT_PURGE_INTERVAL_SECONDS
+        val = d if raw is None else float(raw)
     except ValueError:
-        return DEFAULT_RATE_ATTEMPT_PURGE_INTERVAL_SECONDS
-    if not math.isfinite(configured):
-        return DEFAULT_RATE_ATTEMPT_PURGE_INTERVAL_SECONDS
-    return max(1.0, min(86_400.0, configured))
+        return d
+    return max(1.0, min(86_400.0, val)) if math.isfinite(val) else d
 
 
 class RateAttemptPurgeService:
@@ -39,30 +38,12 @@ class RateAttemptPurgeService:
         interval_seconds: float | None = None,
         enabled: bool = True,
     ) -> None:
-        if interval_seconds is None:
-            interval = rate_attempt_purge_interval_seconds()
-        elif (
-            isinstance(interval_seconds, bool)
-            or not isinstance(interval_seconds, (int, float))
-            or not math.isfinite(interval_seconds)
-            or interval_seconds <= 0.0
-        ):
+        iv = rate_attempt_purge_interval_seconds() if interval_seconds is None else interval_seconds
+        bad = isinstance(iv, bool) or not isinstance(iv, (int, float))
+        if bad or not math.isfinite(iv) or iv <= 0:
             raise ValueError("interval_seconds must be a positive finite number")
-        else:
-            interval = float(interval_seconds)
-        self._repository = repository
+        self._repository, self._enabled, self._interval = repository, enabled, float(iv)
         self._clock = clock or (lambda: datetime.now(UTC))
-        self._interval = interval
-        self._enabled = enabled
-
-    @property
-    def interval_seconds(self) -> float:
-        return self._interval
-
-    async def purge_once(self, now: datetime | None = None) -> int:
-        if not self._enabled or self._repository is None:
-            return 0
-        return await self._repository.purge_expired_attempts(now or self._clock())
 
     async def run(self, stop: asyncio.Event) -> None:
         if not self._enabled or self._repository is None:
@@ -71,8 +52,8 @@ class RateAttemptPurgeService:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=self._interval)
             if stop.is_set():
-                break
+                return
             try:
-                await self.purge_once()
+                await self._repository.purge_expired_attempts(self._clock())
             except Exception:
                 logger.warning("rate attempt purge tick failed", exc_info=True)

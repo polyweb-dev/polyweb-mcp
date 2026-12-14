@@ -106,7 +106,6 @@ from polyweb.persistence.limit_strict import (
     AttemptReservation,
     StrictAttemptSpec,
     StrictReservation,
-    _admission_dispatch_attribution,
     _durable_dispatch_templates,
     _native_payload,
     _open_reserved_count,
@@ -2027,25 +2026,23 @@ async def _insert_dispatch_children(
             attempted_at=created,
             attribution=_dispatch_attribution(original),
         )
-    fallback_attribution = _admission_dispatch_attribution(row)
-    operation = LimitOperation(row.operation)
-    auth_mode = AuthMode(row.auth_mode)
-    for bucket_id, window_text, window_seconds, units in _durable_dispatch_templates(row):
-        if bucket_id in seen_buckets:
-            continue
-        await _insert_attempt_units(
-            session,
-            attempt_id=child_id,
-            bucket_id=bucket_id,
-            provider=row.provider,
-            auth_mode=auth_mode,
-            operation=operation,
-            window_text=window_text,
-            window_seconds=window_seconds,
-            units=units,
-            attempted_at=created,
-            attribution=fallback_attribution,
-        )
+    fallback_attr = _dispatch_attribution(row)
+    op, auth = LimitOperation(row.operation), AuthMode(row.auth_mode)
+    for bid, wtxt, wsec, units in _durable_dispatch_templates(row):
+        if bid not in seen_buckets:
+            await _insert_attempt_units(
+                session,
+                attempt_id=child_id,
+                bucket_id=bid,
+                provider=row.provider,
+                auth_mode=auth,
+                operation=op,
+                window_text=wtxt,
+                window_seconds=wsec,
+                units=units,
+                attempted_at=created,
+                attribution=fallback_attr,
+            )
 
 
 def _child_dispatch_window_seconds(original: RateAttemptRow) -> int:
@@ -2058,7 +2055,7 @@ def _child_dispatch_window_seconds(original: RateAttemptRow) -> int:
     return max(1, int((ended - started).total_seconds()))
 
 
-def _dispatch_attribution(original: RateAttemptRow) -> dict[str, Any]:
+def _dispatch_attribution(original: RateAttemptRow | LimitAdmissionRow) -> dict[str, Any]:
     """Return the attribution columns a child dispatch row copies from its parent."""
 
     return {

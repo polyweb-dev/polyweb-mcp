@@ -60,24 +60,18 @@ _MAX_UTC = datetime.max.replace(tzinfo=UTC)
 
 def safe_window_cutoff(now: datetime, window_seconds: int) -> datetime | None:
     """Return ``now - timedelta(seconds=window_seconds)``, or ``None`` on underflow."""
-
     utc_now = now.astimezone(UTC)
-    if window_seconds <= 0:
-        return utc_now
     try:
-        return utc_now - timedelta(seconds=window_seconds)
+        return utc_now if window_seconds <= 0 else utc_now - timedelta(seconds=window_seconds)
     except OverflowError:
         return None
 
 
 def safe_window_expires_at(attempted_at: datetime, window_seconds: int) -> datetime:
     """Return ``attempted_at + timedelta(seconds=window_seconds)``, clamped at UTC max."""
-
     utc_start = attempted_at.astimezone(UTC)
-    if window_seconds <= 0:
-        return utc_start
     try:
-        return utc_start + timedelta(seconds=window_seconds)
+        return utc_start if window_seconds <= 0 else utc_start + timedelta(seconds=window_seconds)
     except OverflowError:
         return _MAX_UTC
 

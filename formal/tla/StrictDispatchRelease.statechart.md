@@ -1,8 +1,8 @@
 # Strict Multi-Dispatch Reservation & Unsent Release
 
 - **Spec:** [`formal/tla/StrictDispatchRelease.tla`](StrictDispatchRelease.tla) ([`.cfg`](StrictDispatchRelease.cfg))
-- **Mutants:** [`formal/tla/StrictDispatchReleaseMutant.tla`](StrictDispatchReleaseMutant.tla) ([`.cfg`](StrictDispatchReleaseMutant.cfg)), [`formal/tla/StrictDispatchReleasePurgeMutant.tla`](StrictDispatchReleasePurgeMutant.tla) ([`.cfg`](StrictDispatchReleasePurgeMutant.cfg))
-- **TLC result:** `PASS` — all 8 invariants (`TypeOK`, `SentDebitsSurvive`, `UnsentReleasedRowsVanish`, `ReleasedAdmissionImpliesNoSentDispatch`, `ConcurrencyHoldExact`, `WindowCountsOnlySentDebits`, `ReservedParentRowSurvivesPurge`, `PurgeRespectsActiveWindow`) verified across **7,163 distinct states** (30,140 generated) with zero violations; both mutants **KILLED**.
+- **Mutants:** [`formal/tla/StrictDispatchReleaseMutant.tla`](StrictDispatchReleaseMutant.tla) ([`.cfg`](StrictDispatchReleaseMutant.cfg)), [`formal/tla/StrictDispatchReleasePurgeMutant.tla`](StrictDispatchReleasePurgeMutant.tla) ([`.cfg`](StrictDispatchReleasePurgeMutant.cfg)), [`formal/tla/StrictDispatchReleaseWindowMutant.tla`](StrictDispatchReleaseWindowMutant.tla) ([`.cfg`](StrictDispatchReleaseWindowMutant.cfg))
+- **TLC result:** `PASS` — all 8 invariants (`TypeOK`, `SentDebitsSurvive`, `UnsentReleasedRowsVanish`, `ReleasedAdmissionImpliesNoSentDispatch`, `ConcurrencyHoldExact`, `WindowCountsOnlySentDebits`, `ReservedParentRowSurvivesPurge`, `PurgeRespectsActiveWindow`) verified across **7,163 distinct states** (30,140 generated) with zero violations; all 3 mutants **KILLED**.
 
 ## Covered Code
 
@@ -18,6 +18,7 @@ stateDiagram-v2
     [*] --> ReservedUnsent : reserve_strict (parent d0 row at t0)
     ReservedUnsent --> Released : release_strict(dispatch_id=None) [no sent/child]
     ReservedUnsent --> SentInFlight : StartDispatch(d0)
+    ReservedUnsent --> ReservedUnsent : WidenWindow [activeWindow WINDOW -> WINDOW+1; PurgeExpired blocked]
     SentInFlight --> RetryableCompleted : complete_dispatch (dispatch_completed=true, activeChild=0)
     SentInFlight --> UncertainOpen : TransportUncertain (dispatch_completed=false)
     SentInFlight --> Succeeded : VendorSucceed
@@ -29,6 +30,9 @@ stateDiagram-v2
     RetryableCompleted --> FinalizedFailed : settle_strict(failed) [all sent rows kept]
     UncertainOpen --> FinalizedUncertain : settle_strict(uncertain) [concurrency held, sent rows kept]
     Succeeded --> FinalizedCompleted : settle_strict(completed) [all sent rows kept]
+    FinalizedFailed --> FinalizedFailed : WidenWindow / PurgeExpired [age >= max(WINDOW, activeWindow)]
+    FinalizedUncertain --> FinalizedUncertain : WidenWindow / PurgeExpired [age >= max(WINDOW, activeWindow)]
+    FinalizedCompleted --> FinalizedCompleted : WidenWindow / PurgeExpired [age >= max(WINDOW, activeWindow)]
     Released --> [*]
     FinalizedFailed --> [*]
     FinalizedUncertain --> [*]
@@ -39,13 +43,13 @@ stateDiagram-v2
 
 | Invariant | Plain-English Promise | User Harm if Broken | Status |
 | :--- | :--- | :--- | :--- |
-| `SentDebitsSurvive` | Every dispatch that started upstream I/O (sent or uncertain) retains its original `RateAttemptRow`. | Releasing a later unsent retry erases real upstream consumption from the rate window. | **PASS** (mutant killed in 96 states) |
+| `SentDebitsSurvive` | Every dispatch that started upstream I/O (sent or uncertain) retains its original `RateAttemptRow`. | Releasing a later unsent retry erases real upstream consumption from the rate window. | **PASS** (mutant killed in 72 distinct states) |
 | `UnsentReleasedRowsVanish` | Releasing an unsent dispatch deletes its exact `RateAttemptRow`. | An abandoned `#d<n>` row at `t=30s` stretches a 60s window until `t=90s`. | **PASS** |
 | `ReleasedAdmissionImpliesNoSentDispatch` | An admission with any sent or uncertain dispatch never transitions to `"released"`. | Sent or uncertain attempts look refunded and drop their terminal outcome/concurrency hold. | **PASS** |
 | `ConcurrencyHoldExact` | Releasing an unsent `#d<n>` restores `prior_dispatch_completed`, freeing the slot after a completed send while preserving an uncertain predecessor's hold. | Unsent retries either leak durable concurrency slots or release an in-flight uncertain hold. | **PASS** |
 | `WindowCountsOnlySentDebits` | Once settled or released, every row still counted in the active trailing window belongs to a sent dispatch. | Buckets stay throttled past the expiry of the last real upstream call. | **PASS** |
-| `ReservedParentRowSurvivesPurge` | While an admission is still `reserved`, purge never deletes its parent `RateAttemptRow` (POLYWEBMCP-30 P2). | A subsequent `charge_strict_dispatch` retry copies zero parent rows and becomes untracked. | **PASS** (mutant killed in 52 states) |
-| `PurgeRespectsActiveWindow` | Purge deletes a row only after settlement and strictly past both its original window and the bucket's current (possibly widened) active window (POLYWEBMCP-30 P1/P2). | Widening a bucket then purging deletes in-window rows so admission denies before purge and admits after. | **PASS** |
+| `ReservedParentRowSurvivesPurge` | While an admission is still `reserved`, purge never deletes its parent `RateAttemptRow` (POLYWEBMCP-30 P2). | A subsequent `charge_strict_dispatch` retry copies zero parent rows and becomes untracked. | **PASS** (mutant killed in 52 distinct states) |
+| `PurgeRespectsActiveWindow` | Purge deletes a row only after settlement and strictly past both its original window and the bucket's current (possibly widened) active window (POLYWEBMCP-30 P1/P2). | Widening a bucket then purging deletes in-window rows so admission denies before purge and admits after. | **PASS** (mutant killed in 59 distinct states) |
 
 ## Bounds & Assumptions
 

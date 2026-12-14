@@ -40,12 +40,14 @@ class RateConstraint(ContractModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     algorithm: RateAlgorithm
-    window_seconds: StrictInt = Field(ge=1, le=MAX_RATE_WINDOW_SECONDS)
+    window_seconds: StrictInt = Field(ge=1)
     limit: StrictInt = Field(ge=0)
 
 
 def _validate_constraints(constraints: list[RateConstraint]) -> list[RateConstraint]:
     windows = [constraint.window_seconds for constraint in constraints]
+    if any(window > MAX_RATE_WINDOW_SECONDS for window in windows):
+        raise ValueError(f"window_seconds must be <= {MAX_RATE_WINDOW_SECONDS}")
     if len(windows) != len(set(windows)):
         raise ValueError("a pool has at most one rate constraint per window")
     return constraints

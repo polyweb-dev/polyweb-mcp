@@ -143,6 +143,17 @@ class _ServerState(TypedDict):
     observability: ObservabilityRuntime
 
 
+type _RetiringGeneration = tuple[
+    httpx.AsyncClient | None,
+    list[ProviderAdapter] | None,
+    SQLiteRepository | None,
+    "ExecutionService | None",
+    ObservabilityRuntime,
+    asyncio.Event | None,
+    "asyncio.Task[None] | None",
+]
+
+
 async def _start_limits_generation(state: _ServerState, routes: Sequence[ProviderAdapter]) -> None:
     """Seed the limit catalog and build this generation's limit and sync services.
 
@@ -207,11 +218,7 @@ def _take_limit_cells(
 
 
 async def _stop_limits_task(stop: asyncio.Event | None, task: "asyncio.Task[None] | None") -> None:
-    """Signal the limit stop event and await a leftover limit task, if any.
-
-    No limit schedule task starts any more (see :func:`_start_limits_generation`),
-    so ``task`` is normally ``None``.
-    """
+    """Signal the limit stop event and cancel/await the generation's rate-attempt purge task."""
 
     if stop is not None:
         stop.set()
@@ -224,8 +231,8 @@ async def _stop_limits_task(stop: asyncio.Event | None, task: "asyncio.Task[None
 async def _stop_limits_generation(state: _ServerState) -> None:
     """Stop this generation's limit services before the repository and adapters close."""
 
-    await _stop_limits_task(state["limits_stop"], state["limits_task"])
-    _take_limit_cells(state)
+    stop, task = _take_limit_cells(state)
+    await _stop_limits_task(stop, task)
 
 
 def _trace_database(
@@ -491,19 +498,40 @@ async def shutdown_injected_observability(server: FastMCP) -> None:
         await closer()
 
 
-async def _detach_generation(state: _ServerState, *, owns_repository: bool) -> None:
+def _take_generation(state: _ServerState, *, owns_repository: bool) -> _RetiringGeneration:
+    """Synchronously detach every owned generation cell from ``state``."""
+    stop, task = _take_limit_cells(state)
+    repo = state["repository"] if owns_repository else None
+    detached: _RetiringGeneration = (
+        state["client"],
+        state["routes"],
+        repo,
+        state["execution"],
+        state["observability"],
+        stop,
+        task,
+    )
+    state["client"] = state["routes"] = state["secret_store"] = state["execution"] = None
+    state["observability"] = NO_OP_OBSERVABILITY
+    if owns_repository:
+        state["repository"] = None
+    return detached
+
+
+async def _detach_generation(
+    state: _ServerState, *, owns_repository: bool, detached: _RetiringGeneration | None = None
+) -> None:
     """Detach the active generation from the state cells, then close it."""
 
-    client = state["client"]
-    owned_routes = state["routes"]
-    owned_repo = state["repository"] if owns_repository else None
-    execution = state["execution"]
-    state["execution"] = None
-    await _stop_limits_generation(state)
-    state["client"] = None
-    state["routes"] = None
-    state["secret_store"] = None
-    await _close_traces(state)
+    client, owned_routes, owned_repo, execution, runtime, limit_stop, limit_task = (
+        detached
+        if detached is not None
+        else _take_generation(state, owns_repository=owns_repository)
+    )
+    await _stop_limits_task(limit_stop, limit_task)
+    if runtime is not NO_OP_OBSERVABILITY:
+        await asyncio.to_thread(runtime.force_flush, DEFAULT_FLUSH_TIMEOUT_MILLIS)
+        await asyncio.to_thread(runtime.shutdown)
     if execution is not None:
         await execution.aclose()
     # Queued API key bookkeeping finishes before any repository can close.
@@ -511,7 +539,6 @@ async def _detach_generation(state: _ServerState, *, owns_repository: bool) -> N
     if owned_repo is not None:
         clear_quota_poll_cache(owned_repo, owned_routes or [])
         clear_config_cache(owned_repo)
-        state["repository"] = None
         await owned_repo.close()
     await close_adapters(owned_routes or [], client)
 
@@ -919,6 +946,7 @@ class _SessionLifecycle:
 
     async def _exit(self) -> None:
         state = self._state
+        retiring_generation: _RetiringGeneration | None = None
         limit_stop: asyncio.Event | None = None
         limit_task: asyncio.Task[None] | None = None
         retiring_execution: ExecutionService | None = None
@@ -933,6 +961,8 @@ class _SessionLifecycle:
                 limit_stop, limit_task = _take_limit_cells(state)
                 retiring_execution = state["execution"]
                 state["execution"] = None
+            elif last_exit:
+                retiring_generation = _take_generation(state, owns_repository=self._owns_repository)
             if last_exit:
                 retiring_forwarder = state["forwarder"]
                 state["forwarder"] = None
@@ -941,8 +971,10 @@ class _SessionLifecycle:
             # last exit: intermediate exits keep everything usable, and
             # detaching under the lock lets a session that enters during
             # a delayed teardown build its own fresh generation.
-            if last_exit:
-                await _detach_generation(state, owns_repository=self._owns_repository)
+            if retiring_generation is not None:
+                await _detach_generation(
+                    state, owns_repository=self._owns_repository, detached=retiring_generation
+                )
         else:
             if last_exit:
                 await self._stop_injected(limit_stop, limit_task, retiring_execution)
