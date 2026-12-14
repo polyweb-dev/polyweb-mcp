@@ -789,7 +789,11 @@ def _handled_outcome(
         if provider_span is not None:
             provider_span.record_exception(exc)
     status = "failed"
-    if getattr(getattr(exc, "error", None), "status_code", None) == 429:
+    error = getattr(exc, "error", None)
+    if (
+        getattr(error, "status_code", None) == 429
+        and getattr(error, "code", None) != "quota_exhausted"
+    ):
         status = "rate_limited"
     return (provider, None, elapsed_ms, status, 0, str(exc))
 

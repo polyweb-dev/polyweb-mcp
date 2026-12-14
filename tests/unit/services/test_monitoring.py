@@ -310,3 +310,101 @@ async def test_admit_call_propagates_denial_and_wraps_unexpected_store_errors() 
             cast(ProviderLimitsService, broken_limits), adapter, UsageOperation.SEARCH, None
         )
     assert isinstance(store_exc.value.__cause__, RuntimeError)
+
+
+@pytest.mark.asyncio
+async def test_key_scoped_429_quota_exhaustion_scopes_to_credential_and_skips_cooldown() -> None:
+    from uuid import uuid4
+
+    from polyweb.infrastructure.resilience import ProviderOperationError
+    from polyweb.models.contracts import QuotaSnapshot, QuotaSource, UnitKind
+    from polyweb.services.monitoring import (
+        _free_zero_due,
+        _record_adapter_quota,
+        _record_vendor_cooldown,
+    )
+
+    cred_id = uuid4()
+    pool_id = uuid4()
+    recorded: list[tuple[QuotaSnapshot, Any, Any]] = []
+
+    class _Repo:
+        async def record_quota(
+            self, snapshot: QuotaSnapshot, *, credential_id: Any = None, pool_id: Any = None
+        ) -> bool:
+            recorded.append((snapshot, credential_id, pool_id))
+            return True
+
+    class _KeyCappedAdapter:
+        name = "you"
+
+        def quota_after_error(
+            self, status: int | None, *, error: ProviderError | None = None
+        ) -> QuotaSnapshot | None:
+            if status != 429 or error is None or error.code != "quota_exhausted":
+                return None
+            return QuotaSnapshot(
+                provider="you",
+                source=QuotaSource.OBSERVED,
+                remaining=Decimal("0"),
+                observed_at=datetime(2026, 11, 17, 12, 0, tzinfo=UTC),
+                unit_kind=UnitKind.USD,
+                display_unit="USD",
+                metadata={"exhaustion": True, "scope": "key", "reason": "spend_cap_exceeded"},
+            )
+
+    err = ProviderError(
+        provider="you",
+        code="quota_exhausted",
+        message="API key spend cap exceeded",
+        retryable=False,
+        status_code=429,
+        details={"reason": "spend_cap_exceeded", "scope": "key", "retry_after_seconds": 60},
+    )
+    await _record_adapter_quota(
+        cast(Any, _Repo()),
+        cast(ProviderAdapter, _KeyCappedAdapter()),
+        "quota_after_error",
+        429,
+        error=err,
+        credential_id=cred_id,
+        upstream_pool_id=pool_id,
+    )
+    assert len(recorded) == 1
+    assert recorded[0][1] == cred_id
+    assert recorded[0][2] is None
+
+    cooldown_calls: list[Any] = []
+
+    class _RateLimits:
+        async def record_vendor_cooldown(self, **kwargs: Any) -> None:
+            cooldown_calls.append(kwargs)
+
+    class _Limits:
+        rate_limits = _RateLimits()
+
+    await _record_vendor_cooldown(
+        cast(Any, _Limits()),
+        cast(ProviderAdapter, _KeyCappedAdapter()),
+        ProviderOperationError(err),
+        credential_id=cred_id,
+        upstream_pool_id=pool_id,
+    )
+    assert cooldown_calls == []
+
+    tinyfish_snap = QuotaSnapshot(
+        provider="tinyfish",
+        source=QuotaSource.OBSERVED,
+        remaining=Decimal("0"),
+        limit=Decimal("1000"),
+        reset_at=datetime(2026, 11, 18, 0, 0, tzinfo=UTC),
+        observed_at=datetime(2026, 11, 17, 15, 0, tzinfo=UTC),
+        metadata={"exhaustion": True, "exhaustion_status": 429},
+    )
+    assert (
+        _free_zero_due("tinyfish", tinyfish_snap, datetime(2026, 11, 17, 23, 59, tzinfo=UTC))
+        is False
+    )
+    assert (
+        _free_zero_due("tinyfish", tinyfish_snap, datetime(2026, 11, 18, 0, 0, tzinfo=UTC)) is True
+    )

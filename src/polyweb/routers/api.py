@@ -1070,13 +1070,17 @@ def _provider_rate_response(exc: ProviderOperationError) -> JSONResponse | None:
 
     The delay comes only from the adapter's parsed numeric Retry-After detail;
     an absent or malformed value keeps the response retriable without inventing
-    a delay. Provider message content is not reflected beyond the normalized
-    error object already used for local denials.
+    a delay. Terminal ``quota_exhausted`` 429s suppress ``Retry-After`` so
+    callers do not treat an exhausted allowance as a short retryable throttle.
+    Provider message content is not reflected beyond the normalized error
+    object already used for local denials.
     """
 
     if exc.error.status_code != 429 and exc.error.code != "rate_limited":
         return None
-    retry_after = _provider_retry_after_seconds(exc)
+    retry_after = (
+        None if exc.error.code == "quota_exhausted" else _provider_retry_after_seconds(exc)
+    )
     headers = None if retry_after is None else {"Retry-After": str(retry_after)}
     return JSONResponse(
         status_code=429,

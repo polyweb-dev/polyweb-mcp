@@ -9,7 +9,6 @@ database, configuration, or provider calls happen here.
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
 
 from polyweb.adapters.base import ProviderAdapter
 from polyweb.models.contracts import (
@@ -20,8 +19,8 @@ from polyweb.models.contracts import (
     RoutingMode,
     RoutingPreference,
     SearchRequest,
-    is_soft_quota_zero,
 )
+from polyweb.services.monitoring import is_hard_quota_exhausted
 
 _HEALTH_ORDER = (HealthStatus.HEALTHY, HealthStatus.DEGRADED, HealthStatus.UNKNOWN)
 _UNKNOWN_HEALTH_CHECKED_AT = datetime(1970, 1, 1, tzinfo=UTC)
@@ -61,6 +60,8 @@ def select_route(
     adapters: Sequence[ProviderAdapter],
     health_snapshots: Mapping[str, ProviderHealth],
     quota_snapshots: Mapping[str, QuotaSnapshot],
+    *,
+    now: datetime | None = None,
 ) -> tuple[RouteCandidate, ...]:
     """Return ordered route candidates for ``request``.
 
@@ -75,7 +76,7 @@ def select_route(
     preference = request.routing
     candidates: list[RouteCandidate] = []
     for adapter in adapters:
-        candidate = _eligible(request, adapter, health_snapshots, quota_snapshots)
+        candidate = _eligible(request, adapter, health_snapshots, quota_snapshots, now=now)
         if candidate is not None:
             candidates.append(candidate)
 
@@ -119,6 +120,8 @@ def _eligible(
     adapter: ProviderAdapter,
     health_snapshots: Mapping[str, ProviderHealth],
     quota_snapshots: Mapping[str, QuotaSnapshot],
+    *,
+    now: datetime | None = None,
 ) -> RouteCandidate | None:
     """Return a candidate for ``adapter`` or ``None`` when it must be excluded."""
 
@@ -141,21 +144,16 @@ def _eligible(
         )
 
     quota = quota_snapshots.get(adapter.name)
-    if quota is not None and _hard_quota_exhaustion(adapter.name, quota):
+    if quota is not None and _hard_quota_exhaustion(adapter.name, quota, now=now):
         return None
 
     return RouteCandidate(adapter=adapter, health=health, quota=quota)
 
 
-def _hard_quota_exhaustion(name: str, quota: QuotaSnapshot) -> bool:
-    """Return whether a known positive allowance has reached zero."""
+def _hard_quota_exhaustion(name: str, quota: QuotaSnapshot, *, now: datetime | None = None) -> bool:
+    """Return whether a known positive allowance has reached an active hard zero."""
 
-    return (
-        quota.remaining == Decimal("0")
-        and quota.limit is not None
-        and quota.limit > Decimal("0")
-        and not is_soft_quota_zero(name, quota)
-    )
+    return is_hard_quota_exhausted(name, quota, now=now)
 
 
 def _preference_rank(name: str, preference: RoutingPreference) -> int:

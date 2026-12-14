@@ -66,6 +66,18 @@ async def test_error_mapping_and_redaction() -> None:
         (413, {"detail": "big"}, {}, E.VALIDATION_ERROR, False, {}),
         (422, b22, {}, E.VALIDATION_ERROR, False, {"detail": "b.q: req; r"}),
         (429, b29, {"retry-after": "12"}, E.RATE_LIMITED, True, {"retry_after_s": 12}),
+        (
+            429,
+            {
+                "detail": "daily free allowance exhausted",
+                "provider": "tinyfish",
+                "code": "quota_exhausted",
+            },
+            {"retry-after": "60"},
+            E.PAYMENT_REQUIRED,
+            False,
+            {"provider": "tinyfish", "server_code": "quota_exhausted", "retry_after_s": None},
+        ),
         (500, {"detail": "boom"}, {}, E.SERVER_ERROR, True, {}),
         (502, {"detail": "up"}, {}, E.UPSTREAM_UNAVAILABLE, True, {}),
         (503, {"status": "degraded"}, {}, E.SERVICE_UNAVAILABLE, True, {"detail": "degraded"}),

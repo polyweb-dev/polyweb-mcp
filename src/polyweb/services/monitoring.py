@@ -1424,13 +1424,15 @@ async def _record_failure_telemetry_for(
         credential_id=credential_id,
         upstream_pool_id=upstream_pool_id,
     )
-    status = getattr(getattr(exc, "error", None), "status_code", None)
+    provider_error = getattr(exc, "error", None)
+    status = getattr(provider_error, "status_code", None)
     await _record_adapter_quota(
         repository,
         adapter,
         "quota_after_error",
         status,
         operation=operation,
+        error=provider_error if isinstance(provider_error, ProviderError) else None,
         credential_id=credential_id,
         upstream_pool_id=upstream_pool_id,
     )
@@ -1616,7 +1618,11 @@ async def _record_vendor_cooldown(
     if limits is None:
         return
     provider_error = getattr(error, "error", None)
-    if not isinstance(provider_error, ProviderError) or provider_error.status_code != 429:
+    if (
+        not isinstance(provider_error, ProviderError)
+        or provider_error.status_code != 429
+        or provider_error.code == "quota_exhausted"
+    ):
         return
     retry_after = _vendor_retry_after_seconds(provider_error.details)
     if retry_after is None:
@@ -1797,15 +1803,17 @@ def normalize_degenerate_quota(snapshot: QuotaSnapshot) -> QuotaSnapshot:
 
 
 def _free_zero_due(provider: str, snapshot: QuotaSnapshot, now: datetime) -> bool:
-    """Return True when Tavily's or Firecrawl's terminal free zero has passed its reset instant.
+    """Return True when a terminal free zero has passed its reset instant.
 
-    The stored exhaustion mark (``vendor_402`` or the generic ``exhaustion``
-    flag) identifies the terminal zero; the monthly reset instant is the only
-    trigger, so no vendor read is needed to expire it.
+    Covers monthly-resetting free allowances (Tavily, Firecrawl, Exa) and
+    Tinyfish's daily 00:00 UTC free-allowance reset. The stored exhaustion mark
+    (``vendor_402`` or the generic ``exhaustion`` flag) identifies the terminal
+    zero; the reset instant is the only trigger, so no vendor read is needed to
+    expire it.
     """
 
     if (
-        provider not in ("tavily", "firecrawl", "exa")
+        provider not in ("tavily", "firecrawl", "exa", "tinyfish")
         or snapshot.remaining != Decimal("0")
         or snapshot.reset_at is None
     ):
@@ -1813,6 +1821,28 @@ def _free_zero_due(provider: str, snapshot: QuotaSnapshot, now: datetime) -> boo
     metadata = snapshot.metadata
     exhausted = metadata.get("vendor_402") is True or metadata.get("exhaustion") is True
     return exhausted and now >= snapshot.reset_at
+
+
+def is_hard_quota_exhausted(
+    provider: str,
+    quota: QuotaSnapshot,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Return whether a known positive allowance has reached an active hard zero.
+
+    Soft zeros and terminal free zeros whose reset instant has elapsed (monthly
+    resets for Tavily/Firecrawl/Exa, daily 00:00 UTC reset for Tinyfish) do not
+    block routing or leg admission.
+    """
+
+    return (
+        quota.remaining == Decimal("0")
+        and quota.limit is not None
+        and quota.limit > Decimal("0")
+        and not is_soft_quota_zero(provider, quota)
+        and not _free_zero_due(provider, quota, now or datetime.now(UTC))
+    )
 
 
 async def _expire_free_zero(
@@ -1877,8 +1907,8 @@ async def effective_quota(
     """Return the routable quota view with stale zero states expired locally.
 
     No vendor read happens on this path: Parallel's soft zero clears once a
-    later successful event proves balance, and Tavily's terminal free zero
-    expires at its monthly reset instant.
+    later successful event proves balance, and terminal free zeros expire at
+    their monthly or daily 00:00 UTC reset instant.
     """
 
     if repository is None:
@@ -1907,6 +1937,7 @@ async def _record_adapter_quota(
     argument: object,
     *,
     operation: UsageOperation | None = None,
+    error: ProviderError | None = None,
     credential_id: UUID | None = None,
     upstream_pool_id: UUID | None = None,
 ) -> None:
@@ -1924,14 +1955,23 @@ async def _record_adapter_quota(
         return
     try:
         parameters = inspect.signature(method).parameters
+        kwargs: dict[str, Any] = {}
         if operation is not None and "operation" in parameters:
-            result = method(argument, operation=operation)
-        else:
-            result = method(argument)
+            kwargs["operation"] = operation
+        if error is not None and "error" in parameters:
+            kwargs["error"] = error
+        result = method(argument, **kwargs)
         snapshot = await result if inspect.isawaitable(result) else result
         if isinstance(snapshot, QuotaSnapshot):
+            # A key-scoped exhaustion (e.g. You.com spend_cap_exceeded) affects
+            # only that API key, never a shared upstream account pool.
+            target_pool_id = (
+                None
+                if credential_id is not None and snapshot.metadata.get("scope") == "key"
+                else upstream_pool_id
+            )
             await repository.record_quota(
-                snapshot, credential_id=credential_id, pool_id=upstream_pool_id
+                snapshot, credential_id=credential_id, pool_id=target_pool_id
             )
     except Exception:
         logger.warning("local quota state could not be persisted")

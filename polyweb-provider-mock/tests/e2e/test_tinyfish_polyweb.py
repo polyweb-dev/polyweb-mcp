@@ -208,15 +208,6 @@ async def test_exhaustion_is_terminal_quota_exhausted(
     assert len(store.log_tail("tinyfish")) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Polyweb bug: TinyfishAdapter._http_error maps every 429 to retryable rate_limited, "
-        "but Tinyfish answers a used daily free allowance (wallet spending off) with 429 "
-        "RATE_LIMIT_EXCEEDED and details.reason=free_allowance_exhausted, which should be "
-        "terminal quota_exhausted"
-    ),
-)
 @pytest.mark.parametrize("how", ["allowance", "fault"])
 async def test_free_allowance_429_is_terminal_quota_exhausted(
     store: MockStore, key: str, adapters: _Adapters, how: str
@@ -228,8 +219,13 @@ async def test_free_allowance_429_is_terminal_quota_exhausted(
 
     error = (await _error(adapters(key, attempts=3).fetch(FetchRequest(url=_URL)))).error
 
-    assert (error.code, error.retryable) == ("quota_exhausted", False)
+    assert (error.code, error.status_code, error.retryable) == ("quota_exhausted", 429, False)
+    assert error.details.get("reason") == "free_allowance_exhausted"
+    reset_at = datetime.fromisoformat(str(error.details["reset_at"]))
+    assert (reset_at.hour, reset_at.minute, reset_at.second, reset_at.tzinfo) == (0, 0, 0, UTC)
+    assert reset_at > datetime.now(UTC)
     assert len(store.log_tail("tinyfish")) == 1
+    assert adapters.delays == []
 
 
 async def test_invalid_and_revoked_keys(store: MockStore, key: str, adapters: _Adapters) -> None:

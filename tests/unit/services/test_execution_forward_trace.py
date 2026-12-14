@@ -1,11 +1,16 @@
+import json
 from typing import Any
 from uuid import uuid4
 
+import httpx
+import pytest
 from pydantic import SecretStr
 
 from polyweb.infrastructure.observability_asgi import trusted_trace_parent
+from polyweb.mcp.tool_errors import McpToolError, tool_error
+from polyweb.models.contracts import SearchRequest
 from polyweb.models.projects import ProjectApiKeyPrincipal
-from polyweb.services.execution_forward import ExecutionForwarder
+from polyweb.services.execution_forward import ExecutionForwarder, ExecutionForwardError
 
 
 def test_forwarded_trace_uses_verified_project_with_omitted_body_project() -> None:
@@ -33,3 +38,80 @@ def test_forwarded_trace_uses_verified_project_with_omitted_body_project() -> No
     assert trusted_trace_parent(scope) == (trace_id, span_id)
     scope["state"]["user"] = principal.model_copy(update={"project_id": uuid4()})
     assert trusted_trace_parent(scope) is None
+
+
+@pytest.mark.asyncio
+async def test_forwarded_429_quota_exhausted_maps_to_non_retryable_spend_exhausted() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            429,
+            headers={"Retry-After": "60"},
+            json={
+                "detail": "daily free allowance exhausted",
+                "provider": "tinyfish",
+                "code": "quota_exhausted",
+                "status_code": 429,
+            },
+        )
+
+    async with httpx.AsyncClient(
+        base_url="http://authority.local", transport=httpx.MockTransport(handler)
+    ) as client:
+        forwarder = ExecutionForwarder("http://authority.local", client=client)
+        with pytest.raises(ExecutionForwardError) as raised:
+            await forwarder.search(
+                SearchRequest(query="quota"),
+                credential=SecretStr("pw_test_key"),
+            )
+
+    err = raised.value
+    assert err.category == "spend_exhausted"
+    assert err.provider == "tinyfish"
+    assert err.retry_after_seconds is None
+    assert str(err) == "provider spend is exhausted"
+
+    mcp_err = tool_error(err)
+    assert isinstance(mcp_err, McpToolError)
+    assert json.loads(str(mcp_err)) == {
+        "code": "spend_exhausted",
+        "detail": "provider spend is exhausted",
+        "provider": "tinyfish",
+        "retryable": False,
+        "retry_after_s": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_forwarded_ordinary_429_stays_retryable_rate_limited() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            429,
+            headers={"Retry-After": "7"},
+            json={
+                "detail": "rate limit exceeded",
+                "provider": "tinyfish",
+                "code": "rate_limited",
+                "status_code": 429,
+            },
+        )
+
+    async with httpx.AsyncClient(
+        base_url="http://authority.local", transport=httpx.MockTransport(handler)
+    ) as client:
+        forwarder = ExecutionForwarder("http://authority.local", client=client)
+        with pytest.raises(ExecutionForwardError) as raised:
+            await forwarder.search(
+                SearchRequest(query="rate"),
+                credential=SecretStr("pw_test_key"),
+            )
+
+    err = raised.value
+    assert err.category == "rate_limited"
+    assert err.retry_after_seconds == 7
+
+    mcp_err = tool_error(err)
+    assert isinstance(mcp_err, McpToolError)
+    payload = json.loads(str(mcp_err))
+    assert payload["code"] == "rate_limited"
+    assert payload["retryable"] is True
+    assert payload["retry_after_s"] == 7

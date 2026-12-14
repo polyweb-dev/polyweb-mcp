@@ -216,6 +216,56 @@ def test_unknown_remaining_quota_keeps_provider_eligible() -> None:
     assert names(candidates) == ["alpha", "beta"]
 
 
+def test_tinyfish_daily_free_zero_excludes_before_midnight_and_unblocks_at_reset() -> None:
+    adapters = [adapter("tinyfish"), adapter("you")]
+    health_snapshots = {
+        "tinyfish": health("tinyfish", HealthStatus.HEALTHY),
+        "you": health("you", HealthStatus.HEALTHY),
+    }
+    reset_at = datetime(2026, 11, 18, 0, 0, 0, tzinfo=UTC)
+    quota_snapshots = {
+        "tinyfish": QuotaSnapshot(
+            provider="tinyfish",
+            source=QuotaSource.OBSERVED,
+            remaining=Decimal("0"),
+            limit=Decimal("12000"),
+            reset_at=reset_at,
+            observed_at=datetime(2026, 11, 17, 15, 0, 0, tzinfo=UTC),
+            metadata={
+                "exhaustion": True,
+                "exhaustion_status": 429,
+                "reason": "free_allowance_exhausted",
+            },
+        )
+    }
+
+    before_reset = select_route(
+        search_request(),
+        adapters,
+        health_snapshots,
+        quota_snapshots,
+        now=datetime(2026, 11, 17, 23, 59, 59, tzinfo=UTC),
+    )
+    at_reset = select_route(
+        search_request(),
+        adapters,
+        health_snapshots,
+        quota_snapshots,
+        now=reset_at,
+    )
+    after_reset = select_route(
+        search_request(),
+        adapters,
+        health_snapshots,
+        quota_snapshots,
+        now=datetime(2026, 11, 18, 0, 5, 0, tzinfo=UTC),
+    )
+
+    assert names(before_reset) == ["you"]
+    assert names(at_reset) == ["tinyfish", "you"]
+    assert names(after_reset) == ["tinyfish", "you"]
+
+
 # --- Quota source provenance ------------------------------------------------
 
 

@@ -60,6 +60,7 @@ class ExecutionForwardError(RuntimeError):
         *,
         category: str = "execution_unavailable",
         retry_after_seconds: int | None = None,
+        provider: str | None = None,
         cache_hit_tier: Literal["miss", "bypass"] | None = None,
         reason: str | None = None,
         cache_mode: CacheMode | None = None,
@@ -67,6 +68,7 @@ class ExecutionForwardError(RuntimeError):
         super().__init__(message)
         self.category = category
         self.retry_after_seconds = retry_after_seconds
+        self.provider = provider
         self.cache_hit_tier: Literal["miss", "bypass"] | None = cache_hit_tier
         self.reason: str | None = reason
         self.cache_mode: CacheMode | None = cache_mode
@@ -229,10 +231,21 @@ class ExecutionForwarder:
         if response.status_code == 403:
             raise ExecutionForwardError("execution is not permitted", category="not_permitted")
         if response.status_code == 402:
-            raise ExecutionForwardError("provider spend is exhausted", category="spend_exhausted")
+            raise ExecutionForwardError(
+                "provider spend is exhausted",
+                category="spend_exhausted",
+                provider=_safe_wire_provider(_wire_json(response)),
+            )
         if response.status_code == 429:
+            body = _wire_json(response)
+            if body is not None and body.get("code") == "quota_exhausted":
+                raise ExecutionForwardError(
+                    "provider spend is exhausted",
+                    category="spend_exhausted",
+                    provider=_safe_wire_provider(body),
+                )
             retry_after = _retry_after_seconds(response)
-            category, detail = _capacity_category(response)
+            category, detail = _capacity_category(response, body=body)
             message = "execution capacity is rate limited or its queue is full"
             if detail is not None:
                 message = f"{message}: {detail}"
@@ -271,7 +284,25 @@ def _retry_after_seconds(response: httpx.Response) -> int | None:
 
 
 _CACHE_REASON_RE = re.compile(r"[a-z0-9_]+(?::[a-z0-9_]+)?")
+_PROVIDER_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 _CACHE_MODES: Final[dict[str, CacheMode]] = {mode.value: mode for mode in CacheMode}
+
+
+def _wire_json(response: httpx.Response) -> dict[str, Any] | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _safe_wire_provider(body: dict[str, Any] | None) -> str | None:
+    if body is None:
+        return None
+    raw = body.get("provider")
+    if isinstance(raw, str) and _PROVIDER_RE.fullmatch(raw):
+        return raw
+    return None
 
 
 def _parse_cache_mode(raw: object) -> CacheMode:
@@ -318,14 +349,13 @@ def _raise_server_refusal(response: httpx.Response) -> None:
     )
 
 
-def _capacity_category(response: httpx.Response) -> tuple[str, str | None]:
+def _capacity_category(
+    response: httpx.Response, *, body: dict[str, Any] | None = None
+) -> tuple[str, str | None]:
     """Map a capacity refusal to one allowlisted category and safe detail."""
 
-    try:
-        body = response.json()
-    except ValueError:
-        return ("rate_limited", None)
-    detail = body.get("detail") if isinstance(body, dict) else None
+    parsed = body if body is not None else _wire_json(response)
+    detail = parsed.get("detail") if isinstance(parsed, dict) else None
     if isinstance(detail, str) and detail in _SAFE_WIRE_DETAILS:
         if "count bound" in detail or "admission count" in detail:
             return ("queue_saturated", detail)
