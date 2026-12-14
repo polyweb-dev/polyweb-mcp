@@ -8,7 +8,6 @@ import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { TraceActorCell } from "@/domains/activity"
 import { formatTraceBilling, formatTraceRouting } from "../model/traceRowPresentation"
-import { traceStory } from "../model/traceStory"
 import { TraceStatusPill } from "./TraceStatusPill"
 
 const AGGREGATED_PROVIDER = "aggregated"
@@ -39,12 +38,6 @@ function cell(label: string, value: ReactNode, index: number): ReactNode {
       <dd className="min-w-0 text-[12px] leading-4 break-words text-[var(--text-strong)] tnum">{value}</dd>
     </div>
   )
-}
-
-/** How the whole call was answered; shown only when no single provider is picked out. */
-function storyLine(trace: TraceDetail, attempt: TraceProviderAttempt | null): ReactNode {
-  const story = attempt === null ? traceStory(trace) : null
-  return story === null ? null : <p className="text-[12px] text-[var(--text)]">{story}</p>
 }
 
 /**
@@ -180,7 +173,6 @@ export function TraceDetailSummary({
         {attempt === null && billingAndRoutingStrip(trace)}
         {attempt === null && cacheProvenanceStrip(trace, isCached)}
       </div>
-      {storyLine(trace, attempt)}
       {attempt !== null && (
         <p className="text-[12px] text-[var(--muted)]">
           Showing this provider's response; the timeline covers the whole trace
