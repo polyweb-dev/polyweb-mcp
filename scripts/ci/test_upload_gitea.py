@@ -23,6 +23,7 @@ REPO = SCRIPT_DIR.parent.parent
 BASELINE_FETCHERS = {
     "ui-mutation": "fetch_baseline.py",
     "api-mutation": "fetch_mutmut_baseline.py",
+    "code-quality-crap": "fetch_crap_coverage.py",
 }
 
 
@@ -91,6 +92,8 @@ class ArtifactTests(unittest.TestCase):
                 "polyweb-ui/test-results/results.json",
                 "polyweb-ui/test-results/video.webm",
                 "polyweb-ui/coverage/index.html",
+                "polyweb-ui/coverage/lcov.info",
+                "polyweb-ui/test-results/debug.info",
             ]:
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text("example")
@@ -99,10 +102,19 @@ class ArtifactTests(unittest.TestCase):
                 {path.relative_to(root).as_posix() for path in files},
                 {
                     "polyweb-ui/coverage/index.html",
+                    "polyweb-ui/coverage/lcov.info",
                     "polyweb-ui/playwright-report/index.html",
                     "polyweb-ui/test-results/results.json",
                 },
             )
+
+    def test_tree_hashes_fingerprints_repo_and_handles_non_git_dirs(self) -> None:
+        hashes = uploader.tree_hashes(REPO)
+        self.assertEqual(set(hashes), {"ui", "backend", "provider_mock"})
+        for value in hashes.values():
+            self.assertRegex(value, r"^[0-9a-f]{64}$")
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(uploader.tree_hashes(Path(directory)), {})
 
     def test_size_and_file_count_limits(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
