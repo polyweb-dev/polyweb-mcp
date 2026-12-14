@@ -741,6 +741,14 @@ def make_room(
         cpus = sum(worker_cpus(w["profile"]) for w in workers.values())
         return len(workers) < max_workers and cpus + worker_cpus(profile) <= max_cpus
 
+    needed_cpus = worker_cpus(profile)
+    reserved_count = sum(1 for name in workers if name in reserved)
+    reserved_cpus = sum(
+        worker_cpus(worker["profile"]) for name, worker in workers.items() if name in reserved
+    )
+    if reserved_count >= max_workers or reserved_cpus + needed_cpus > max_cpus:
+        return False
+
     for name in list(workers):
         if fits():
             return True
@@ -749,6 +757,54 @@ def make_room(
         ):
             return False
     return fits()
+
+
+def _find_available_worker(workers: dict[str, Any], reserved: set[str], profile: str) -> str | None:
+    """Pick an unreserved, non-draining worker compatible with ``profile``.
+
+    Prefers an exact profile match over a legacy ``combined`` worker, and an
+    already-warm worker over a still-booting one.
+    """
+    candidates = [
+        (name, worker)
+        for name, worker in workers.items()
+        if name not in reserved and compatible(worker, profile) and not worker.get("draining")
+    ]
+    if not candidates:
+        return None
+    candidates.sort(
+        key=lambda item: (
+            item[1]["profile"] != profile,
+            not item[1].get("seen_running"),
+        )
+    )
+    return candidates[0][0]
+
+
+def _reserve_pending_workers(
+    pending: list[dict[str, Any]],
+    workers: dict[str, Any],
+    reserved: set[str],
+    now: float,
+) -> list[str]:
+    """Reserve existing warm or booting workers for matching pending workflows.
+
+    Runs before capacity reclamation so ``make_room`` cannot delete a still-booting
+    or idle worker that a later pending workflow of its profile needs. Returns the
+    profiles of pending workflows that still need a new VM.
+    """
+    unmatched: list[str] = []
+    for task in pending:
+        profile = task_profile(task)
+        if profile is None:
+            continue
+        available = _find_available_worker(workers, reserved, profile)
+        if available is not None:
+            reserved.add(available)
+            workers[available]["last_busy"] = now
+        else:
+            unmatched.append(profile)
+    return unmatched
 
 
 def seal_single_use_workers(
@@ -860,25 +916,11 @@ def manage_queue(
             retire_worker(name, workers, state, drain, reason=reason, now=now)
 
     reserved = set(busy)
+    unmatched_profiles = _reserve_pending_workers(
+        qinfo.get("pending", []) or [], workers, reserved, now
+    )
     failed_profiles: set[str] = set()
-    for task in qinfo.get("pending", []) or []:
-        profile = task_profile(task)
-        if profile is None:
-            continue
-        available = next(
-            (
-                name
-                for name, worker in workers.items()
-                if name not in reserved
-                and compatible(worker, profile)
-                and not worker.get("draining")
-            ),
-            None,
-        )
-        if available is not None:
-            reserved.add(available)
-            workers[available]["last_busy"] = now
-            continue
+    for profile in unmatched_profiles:
         if profile in failed_profiles or not make_room(
             workers, reserved, profile, state, max_workers, max_cpus, drain
         ):
