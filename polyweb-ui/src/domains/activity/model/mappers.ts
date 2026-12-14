@@ -19,6 +19,7 @@ import type {
   TraceOperation,
   TraceOutcome,
   TraceOutput,
+  TraceRouting,
   TraceSearchResult,
   TraceSpanKind,
   TraceStage,
@@ -27,6 +28,7 @@ import type {
 
 const TRACE_ID = /^[0-9a-f]{32}$/
 const SPAN_ID = /^[0-9a-f]{16}$/
+const NONNEG_DECIMAL = /^\d+(?:\.\d+)?$/
 const OPERATIONS: readonly TraceOperation[] = ["search", "fetch"]
 const OUTCOMES: readonly TraceOutcome[] = ["success", "partial", "error"]
 const KINDS: readonly TraceSpanKind[] = ["internal", "server", "client"]
@@ -164,6 +166,35 @@ function itemCacheMeta(record: Record<string, unknown>) {
   })
 }
 
+function asOptionalBoolean(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null
+}
+
+function asCostUsd(value: unknown): string | null {
+  if (typeof value === "string") {
+    const trimmed = value.trim()
+    return NONNEG_DECIMAL.test(trimmed) ? trimmed : null
+  }
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? String(value) : null
+}
+
+function asRouting(value: unknown): TraceRouting | null {
+  const record = asRecord(value)
+  const mode = asNonBlankText(record?.mode)?.trim() ?? null
+  if (record === null || mode === null) return null
+  const providers = Array.isArray(record.providers)
+    ? record.providers
+        .filter((item): item is string => typeof item === "string" && item.trim() !== "")
+        .map((item) => item.trim())
+    : []
+  return { mode, providers, fallback: record.fallback !== false }
+}
+
+function asNonEmptyRecord(value: unknown): Record<string, unknown> | null {
+  const record = asRecord(value)
+  return record !== null && Object.keys(record).length > 0 ? record : null
+}
+
 function asError(value: unknown): TraceError | null {
   const record = asRecord(value)
   if (record === null) return null
@@ -194,9 +225,10 @@ export function mapTraceSummary(payload: unknown): TraceSummary | null {
   const durationMs = asCount(record.duration_ms)
   if (traceId === null || !TRACE_ID.test(traceId)) return null
   if (startedAt === null || durationMs === null) return null
-  const provider = asString(record.provider)
+  const provider = asNonBlankText(record.provider)?.trim() ?? null
   return {
     traceId,
+    requestId: asNonBlankText(record.request_id)?.trim() ?? null,
     operation: asOperation(record.operation),
     startedAt,
     durationMs,
@@ -205,6 +237,10 @@ export function mapTraceSummary(payload: unknown): TraceSummary | null {
     outcome: asOutcome(record.outcome),
     resultCount: asCount(record.result_count),
     error: asError(record.error),
+    billed: asOptionalBoolean(record.billed),
+    costUsd: asCostUsd(record.cost_usd),
+    routing: asRouting(record.routing),
+    providerOptions: asNonEmptyRecord(record.provider_options),
     actor: mapTraceActor(record),
     ...summaryCacheMeta(record),
   }
@@ -379,6 +415,15 @@ function mapStages(timings: readonly SpanTiming[], envelope: SpanEnvelope | null
   return stages
 }
 
+function inferredProviderOf(summary: TraceSummary, stages: readonly TraceStage[]): string | null {
+  if (summary.provider !== null) return summary.provider
+  for (let index = stages.length - 1; index >= 0; index -= 1) {
+    const stage = stages[index]
+    if (stage?.name === "polyweb.provider" && stage.providerId) return stage.providerId
+  }
+  return null
+}
+
 /**
  * Decode one detail payload; throws when the summary itself is unusable.
  *
@@ -401,14 +446,19 @@ export function mapTraceDetail(payload: unknown): TraceDetail {
   const rootShort =
     envelope !== null && envelope.spansTotalMs - summary.durationMs >= ENVELOPE_TOLERANCE_MS
   const durationMs = rootShort ? envelope.spansTotalMs : summary.durationMs
+  const stages = mapStages(timings, envelope, summaryStartMs)
+  const inferredProvider = inferredProviderOf(summary, stages)
   return {
     ...summary,
+    provider: inferredProvider,
+    providerLabel: providerLabel(inferredProvider),
     // Event offsets and "Started at" follow the corrected start.
     startedAt: earlierStart ? envelope.startedAt : summary.startedAt,
     durationMs,
     input: asString(record.input),
     output: mapOutput(record.output),
-    stages: mapStages(timings, envelope, summaryStartMs),
+    requestOptions: asNonEmptyRecord(record.request_options),
+    stages,
     totalMs: Math.max(durationMs, envelope?.totalMs ?? 0, 1),
   }
 }

@@ -8,7 +8,7 @@ import { PROJECT_ALPHA_ID } from "@/test/accessFixtures"
 import { traceListFixture, traceSummaryFixture } from "@/test/fixtures/activity"
 
 const TRACES = `/api/v1/projects/${PROJECT_ALPHA_ID}/traces`
-const ALL: ActivityFilters = { operation: null, outcome: null }
+const ALL: ActivityFilters = { operation: null, outcome: null, provider: null }
 const EXTRA_ID = "f".repeat(32)
 
 function renderList(filters: ActivityFilters = ALL) {
@@ -44,10 +44,10 @@ describe("useTraceList", () => {
     const { result, rerender } = renderList()
     await waitFor(() => expect(gates).toHaveLength(1))
 
-    rerender({ filters: { operation: "fetch", outcome: "error" }, token: 0 })
+    rerender({ filters: { operation: "fetch", outcome: "error", provider: "firecrawl" }, token: 0 })
     await waitFor(() => expect(gates).toHaveLength(2))
     expect(stub.requests[0]?.signal?.aborted).toBe(true)
-    expect(stub.requests[1]?.url).toBe(`${TRACES}?limit=50&operation=fetch&outcome=error`)
+    expect(stub.requests[1]?.url).toBe(`${TRACES}?limit=50&operation=fetch&outcome=error&provider=firecrawl`)
 
     await act(async () => {
       gates[0]?.resolve(ok(traceListFixture()))
@@ -84,7 +84,7 @@ describe("useTraceList", () => {
     await waitFor(() => expect(result.current.moreStatus).toBe("loading"))
     const moreRequest = stub.requests.find((req) => req.url.includes("cursor="))
 
-    rerender({ filters: { operation: "search", outcome: null }, token: 0 })
+    rerender({ filters: { operation: "search", outcome: null, provider: null }, token: 0 })
     expect(moreRequest?.signal?.aborted).toBe(true)
     await waitFor(() => expect(result.current.listStatus).toBe("ready"))
 

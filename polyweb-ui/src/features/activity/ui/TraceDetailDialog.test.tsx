@@ -322,13 +322,13 @@ describe("TraceDetailDialog", () => {
     expect(screen.queryByText(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/)).not.toBeInTheDocument()
   })
 
-  it("shows an error callout with role=alert and no results for failed traces", () => {
+  it("shows an error callout with role=alert, stable error code, and no results for failed traces", () => {
     renderDialog(mapTraceDetail(errorTraceDetailFixture()))
 
     const alert = screen.getByRole("alert")
     expect(alert).toHaveTextContent("HTTP 502")
-    // The raw error type stays out of the callout.
-    expect(alert).not.toHaveTextContent("http_error")
+    expect(alert).toHaveTextContent("http_error")
+    expect(alert).not.toHaveTextContent("RuntimeError")
     expect(screen.getByText("URL")).toBeInTheDocument()
     // Said once: the trace opens on its timeline with the one absence line.
     expect(screen.getAllByText(/no results were recorded/i)).toHaveLength(1)
@@ -337,6 +337,44 @@ describe("TraceDetailDialog", () => {
         name: "Summary",
       })
     ).toHaveAttribute("aria-pressed", "true")
+  })
+
+  it("shows sanitized request options and replayable input under full detail and hides bare RuntimeError", () => {
+    const detail = mapTraceDetail(
+      errorTraceDetailFixture({
+        operation: "search",
+        provider: "firecrawl",
+        input: "replayable probe query",
+        billed: false,
+        cost_usd: "0",
+        routing: { mode: "require", providers: ["firecrawl"], fallback: false },
+        error: { type: "budget_exhausted", message: "Firecrawl budget exhausted; vendor call skipped" },
+        request_options: { limit: 5, provider_options: { firecrawl: { country: "US" } } },
+      })
+    )
+    const { rerender } = render(
+      <TraceDetailDialog trace={detail} isOpen status="ready" error={null} onClose={() => {}} onRetry={() => {}} />
+    )
+    expect(screen.getByRole("alert")).toHaveTextContent("Firecrawl budget exhausted; vendor call skipped")
+    expect(screen.getByRole("alert")).toHaveTextContent("budget_exhausted")
+    const optionsRegion = screen.getByRole("region", { name: "Request options" })
+    expect(within(optionsRegion).getByText("Sanitized")).toBeInTheDocument()
+    expect(within(optionsRegion).getByText(/"country"/)).toBeInTheDocument()
+
+    const legacyRuntimeErr = mapTraceDetail(
+      errorTraceDetailFixture({
+        input: null,
+        request_options: null,
+        error: { type: "RuntimeError", message: "RuntimeError" },
+      })
+    )
+    rerender(
+      <TraceDetailDialog trace={legacyRuntimeErr} isOpen status="ready" error={null} onClose={() => {}} onRetry={() => {}} />
+    )
+    expect(screen.getByRole("alert")).toHaveTextContent("The request failed")
+    expect(screen.getByRole("alert")).not.toHaveTextContent("RuntimeError")
+    expect(screen.queryByRole("region", { name: "Request options" })).not.toBeInTheDocument()
+    expect(screen.getByText(/Request options not stored/)).toBeInTheDocument()
   })
 
   it("opens metadata-only traces on a compact summary with a Timeline action", async () => {
@@ -857,9 +895,11 @@ describe("TraceDetailDialog inspector workspace", () => {
         spans: [rootSpan("e1", "POST /search", "Search request", rawErr)], error: rawErr,
       }))))
       expect(screen.getByRole("alert")).toHaveTextContent("Http error")
+      expect(screen.getByRole("alert")).toHaveTextContent("http_error")
       await user.click(screen.getByRole("button", { name: "Timeline" }))
-      expect(within(screen.getByRole("region", { name: "Search request details" })).getByText("Http error")).toHaveAttribute("style", expect.stringContaining("var(--status-danger)"))
-      expect(document.body.textContent).not.toContain("http_error")
+      const spanAlert = within(screen.getByRole("region", { name: "Search request details" })).getByText("Http error")
+      expect(spanAlert.parentElement).toHaveAttribute("style", expect.stringContaining("var(--status-danger)"))
+      expect(document.body.textContent).not.toContain("RuntimeError")
       expect(errorSpy).not.toHaveBeenCalled()
     } finally {
       errorSpy.mockRestore()

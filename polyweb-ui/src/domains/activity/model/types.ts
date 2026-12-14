@@ -14,6 +14,13 @@ export interface TraceError {
   message: string
 }
 
+/** Caller-requested routing recorded on a trace summary/detail. */
+export interface TraceRouting {
+  mode: string
+  providers: string[]
+  fallback: boolean
+}
+
 /** One Activity list row. Deliberately carries no query and no results. */
 export type TraceActorType = "human" | "project_api_key"
 
@@ -40,6 +47,7 @@ export interface TraceCacheFields {
 
 export interface TraceSummary extends TraceCacheFields {
   traceId: string
+  requestId: string | null
   operation: TraceOperation | null
   startedAt: string
   durationMs: number
@@ -48,6 +56,10 @@ export interface TraceSummary extends TraceCacheFields {
   outcome: TraceOutcome
   resultCount: number | null
   error: TraceError | null
+  billed: boolean | null
+  costUsd: string | null
+  routing: TraceRouting | null
+  providerOptions: Record<string, unknown> | null
   actor: TraceActor
   cacheTtlRemainingSeconds?: number
   cacheSavingsUsd?: number
@@ -115,6 +127,7 @@ export interface TraceStage {
 export interface TraceDetail extends TraceSummary {
   input: string | null
   output: TraceOutput | null
+  requestOptions: Record<string, unknown> | null
   stages: TraceStage[]
   totalMs: number
 }

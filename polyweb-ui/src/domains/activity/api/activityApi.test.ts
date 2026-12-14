@@ -30,18 +30,19 @@ describe("activityApi project traces", () => {
     expect(page.nextCursor).toBe("next-page")
   })
 
-  it("listProjectTraces() encodes limit/operation/outcome/cursor as query params", async () => {
+  it("listProjectTraces() encodes limit/operation/outcome/provider/cursor as query params", async () => {
     const stub = installFetchStub(() => ok(traceListFixture()))
 
     const page = await listProjectTraces(PROJECT_ALPHA_ID, {
       limit: 50,
       operation: "fetch",
       outcome: "error",
+      provider: "firecrawl",
       cursor: "opaque/cursor=",
     })
 
     expect(stub.requests[0]?.url).toBe(
-      `${TRACES}?limit=50&operation=fetch&outcome=error&cursor=opaque%2Fcursor%3D`
+      `${TRACES}?limit=50&operation=fetch&outcome=error&provider=firecrawl&cursor=opaque%2Fcursor%3D`
     )
     expect(page.nextCursor).toBeNull()
   })

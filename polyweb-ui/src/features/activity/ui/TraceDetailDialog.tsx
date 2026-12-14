@@ -6,6 +6,7 @@ import {
 } from "@/domains/activity"
 import { formatDateTime } from "@/shared/lib/formatTime"
 import { Button } from "@/shared/ui/button"
+import { JsonViewer } from "@/shared/ui/JsonViewer"
 import { Modal } from "@/shared/ui/Modal"
 import { Tag } from "@/shared/ui/Tag"
 import { TraceCopyJsonButton } from "./TraceCopyJsonButton"
@@ -62,10 +63,15 @@ function inputValue(trace: TraceDetail) {
   if (trace.input === null) {
     const noun = trace.operation === "fetch" ? "URL" : "Query"
     return (
-      <span className="inline-flex items-center gap-2">
-        <span className="text-[12px] text-[var(--muted)]">{noun} not stored</span>
-        <Tag title="Only timing was stored for this trace">Metadata only</Tag>
-      </span>
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="inline-flex flex-wrap items-center gap-2">
+          <span className="text-[12px] text-[var(--muted)]">{noun} not stored</span>
+          <Tag title="Only timing and metadata were stored for this trace">Metadata only</Tag>
+        </span>
+        <span className="text-[11px] text-[var(--muted)]">
+          Request options not stored under metadata-only or ZDR policy
+        </span>
+      </div>
     )
   }
   return (
@@ -75,6 +81,28 @@ function inputValue(trace: TraceDetail) {
     >
       {trace.input}
     </p>
+  )
+}
+
+function requestOptionsSection(trace: TraceDetail) {
+  const options = trace.requestOptions ?? trace.providerOptions
+  if (options === null) return null
+  return (
+    <section
+      aria-label="Request options"
+      className="min-w-0 rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] px-3 py-2"
+    >
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <h4 className="m-0 text-[11px] leading-4 text-[var(--muted)]">Request options</h4>
+        <Tag title="Secrets and credentials are stripped before persistence">Sanitized</Tag>
+      </div>
+      <JsonViewer
+        value={options}
+        ariaLabel="Request options JSON"
+        defaultExpandedDepth={3}
+        className="max-h-36"
+      />
+    </section>
   )
 }
 
@@ -109,6 +137,7 @@ function readyView({ trace, accountId, attempt, providerSpanId }: ReadyViewOptio
         <TraceDetailSummary trace={trace} attempt={attempt} accountId={accountId} />
       </div>
       <TraceDetailError trace={trace} />
+      {attempt === null && requestOptionsSection(trace)}
       <TraceInspectionWorkspace
         key={`${trace.traceId}:${providerSpanId ?? "all"}`}
         trace={trace}

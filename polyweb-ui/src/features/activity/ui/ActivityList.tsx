@@ -8,6 +8,7 @@ import { formatCacheAge, formatCacheSavingsUsd, formatCacheTierDetail, formatPol
 import { formatDateTime, formatLatency, formatRelativeTime } from "@/shared/lib/formatTime"
 import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
+import { formatTraceBilling, formatTraceErrorDisplay, formatTraceRouting } from "../model/traceRowPresentation"
 import type { TraceLoadState } from "../model/useActivityController"
 import { ActivityProviderRows } from "./ActivityProviderRows"
 import { ActivityRowAction } from "./ActivityRowAction"
@@ -22,6 +23,7 @@ const COLUMNS = [
   { label: "Provider", className: "" },
   { label: "Initiated by", className: "" },
   { label: "Status", className: "" },
+  { label: "Charge", className: "text-right" },
   { label: "Latency", className: "text-right" },
   { label: "Results", className: "text-right" },
 ]
@@ -113,6 +115,60 @@ function cacheProvenanceNote(summary: TraceSummary): ReactNode {
   return null
 }
 
+function providerCell(options: TraceRowOptions, isCached: boolean): ReactNode {
+  const { summary, time, expanded, panelId, onToggleProviders } = options
+  const hideEmptyProvider = summary.error?.type === "cache_only_miss" && !summary.provider
+  const routing = summary.routing === null ? null : formatTraceRouting(summary.routing, summary.provider)
+  const primary = (
+    <span className="inline-flex flex-nowrap items-center gap-x-2">
+      {summary.provider === AGGREGATED_PROVIDER &&
+        providerExpander(time, expanded, panelId, () => onToggleProviders(summary.traceId))}
+      {!hideEmptyProvider && providerValue(summary, isCached)}
+      {cacheProvenanceNote(summary)}
+    </span>
+  )
+  if (routing === null) return primary
+  return (
+    <span className="flex min-w-0 max-w-[124px] flex-col leading-4 xl:max-w-[190px]">
+      {primary}
+      <span title={routing.tooltip} className="truncate text-[11px] font-normal text-[var(--muted)]">
+        {routing.compact}
+      </span>
+    </span>
+  )
+}
+
+function statusCell(summary: TraceSummary): ReactNode {
+  const display = summary.error && summary.error.type !== "cache_only_miss" ? formatTraceErrorDisplay(summary.error) : null
+  if (display === null) return <TraceStatusPill outcome={summary.outcome} />
+  const title = display.code === null ? display.message : `${display.message} (${display.code})`
+  return (
+    <span className="flex min-w-0 max-w-[126px] flex-col leading-4 xl:max-w-[310px]">
+      <TraceStatusPill outcome={summary.outcome} />
+      <span title={title} className="truncate text-[11px] text-[color-mix(in_srgb,var(--status-danger)_78%,var(--text))]">
+        {display.message}
+      </span>
+    </span>
+  )
+}
+
+function chargeCell(summary: TraceSummary): ReactNode {
+  const billing = formatTraceBilling(summary.billed, summary.costUsd, summary.outcome)
+  if (billing.secondary === null) {
+    return (
+      <span title={billing.tooltip} className={cn("whitespace-nowrap", billing.muted ? "text-[var(--muted)]" : "text-[var(--text-strong)]")}>
+        {billing.primary}
+      </span>
+    )
+  }
+  return (
+    <span title={billing.tooltip} className="inline-flex flex-col items-end leading-4">
+      <span className="whitespace-nowrap text-[var(--muted)]">{billing.primary}</span>
+      <span className="whitespace-nowrap text-[11px] text-[var(--muted)]">{billing.secondary}</span>
+    </span>
+  )
+}
+
 interface TraceRowOptions {
   summary: TraceSummary
   accountId?: string
@@ -124,28 +180,17 @@ interface TraceRowOptions {
 }
 
 function traceRow(options: TraceRowOptions): ReactNode {
-  const { summary, accountId, time, expanded, panelId, onSelect, onToggleProviders } = options
+  const { summary, accountId, time, onSelect } = options
   const isCached = isCacheHitTier(summary.cacheHitTier)
-  const hideEmptyProvider = summary.error?.type === "cache_only_miss" && !summary.provider
   const savedTitle = isCached && (summary.cacheSavingsUsd ?? 0) > 0 ? `Saved ${formatCacheSavingsUsd(summary.cacheSavingsUsd)}` : undefined
   return (
     <tr onClick={() => onSelect(summary.traceId)} className="relative cursor-pointer">
       <td className="tnum whitespace-nowrap text-[var(--muted)]" title={formatDateTime(summary.startedAt)}>{time}</td>
-      <td>{operationLabel(summary)}</td>
-      <td className="fs-cell-strong whitespace-nowrap">
-        <span className="inline-flex flex-nowrap items-center gap-x-2">
-          {summary.provider === AGGREGATED_PROVIDER &&
-            providerExpander(time, expanded, panelId, () =>
-              onToggleProviders(summary.traceId)
-            )}
-          {!hideEmptyProvider && providerValue(summary, isCached)}
-          {cacheProvenanceNote(summary)}
-        </span>
-      </td>
+      <td className="whitespace-nowrap">{operationLabel(summary)}</td>
+      <td className="fs-cell-strong whitespace-nowrap">{providerCell(options, isCached)}</td>
       <td className="text-[var(--muted)]"><TraceActorCell actor={summary.actor} accountId={accountId} /></td>
-      <td>
-        <TraceStatusPill outcome={summary.outcome} />
-      </td>
+      <td>{statusCell(summary)}</td>
+      <td className="tnum whitespace-nowrap text-right">{chargeCell(summary)}</td>
       <td className={cn("tnum whitespace-nowrap text-right", isCached && "font-medium text-[var(--accent-seafoam)]")} title={savedTitle}>
         {formatLatency(summary.durationMs)}
       </td>
@@ -187,7 +232,7 @@ export function ActivityList({
   const [now] = useState(Date.now)
   return (
     <div className="fs-panel relative min-w-0 overflow-x-auto">
-      <table aria-label="Activity" className="fs-table max-xl:[&>thead>tr>th]:px-2.5 max-xl:[&>tbody>tr>td:not(.fs-cell-actions):not(.pl-8)]:px-2.5">
+      <table aria-label="Activity" className="fs-table max-xl:[&>thead>tr>th]:px-1.5 max-xl:[&>tbody>tr>td:not(.fs-cell-actions):not(.pl-8)]:px-1.5">
         <thead>
           <tr>
             {COLUMNS.map((column) => (

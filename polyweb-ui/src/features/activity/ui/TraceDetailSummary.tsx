@@ -7,6 +7,7 @@ import { formatLatency } from "@/shared/lib/formatTime"
 import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { TraceActorCell } from "@/domains/activity"
+import { formatTraceBilling, formatTraceRouting } from "../model/traceRowPresentation"
 import { TraceStatusPill } from "./TraceStatusPill"
 
 const AGGREGATED_PROVIDER = "aggregated"
@@ -99,6 +100,35 @@ function cacheProvenanceStrip(trace: TraceDetail, isCached: boolean): ReactNode 
   return <dl aria-label="Cache provenance" className="flex min-w-0 flex-wrap items-start gap-x-5 gap-y-1.5 border-t border-[var(--hairline)] px-2.5 py-1.5 xl:px-3">{items}</dl>
 }
 
+function metaFact(label: string, value: ReactNode, title?: string): ReactNode {
+  return (
+    <div key={label} className="min-w-0">
+      <dt className="text-[10px] leading-4 text-[var(--muted)]">{label}</dt>
+      <dd title={title} className="min-w-0 text-[12px] leading-4 text-[var(--text-strong)] tnum [overflow-wrap:anywhere]">{value}</dd>
+    </div>
+  )
+}
+
+function billingFact(trace: TraceDetail): ReactNode {
+  if (trace.billed === null && trace.costUsd === null && trace.outcome !== "error") return null
+  const billing = formatTraceBilling(trace.billed, trace.costUsd, trace.outcome)
+  return metaFact("Charge", <span className={billing.muted ? "text-[var(--muted)]" : undefined}>{billing.detailText}</span>, billing.tooltip)
+}
+
+function billingAndRoutingStrip(trace: TraceDetail): ReactNode {
+  const routing = trace.routing === null ? null : formatTraceRouting(trace.routing, trace.provider)
+  const charge = billingFact(trace)
+  if (charge === null && routing === null) return null
+  const routingText = routing?.providersText ? `${routing.modeLabel} · ${routing.providersText}` : routing?.modeLabel
+  return (
+    <dl aria-label="Billing and routing" className="flex min-w-0 flex-wrap items-start gap-x-5 gap-y-1.5 border-t border-[var(--hairline)] px-2.5 py-1.5 xl:px-3">
+      {charge}
+      {routing !== null && metaFact("Routing", routingText, routing.tooltip)}
+      {routing !== null && metaFact("Fallback", routing.fallbackLabel)}
+    </dl>
+  )
+}
+
 function latencyCell(trace: TraceDetail, attempt: TraceProviderAttempt | null, isCached: boolean): ReactNode {
   const label = attempt === null ? "Total latency" : "Provider latency"
   const text = formatLatency(attempt === null ? trace.durationMs : attempt.durationMs)
@@ -134,6 +164,7 @@ export function TraceDetailSummary({
           {latencyCell(trace, attempt, isCached)}
           {cell("Results", results === null ? "—" : String(results), 4)}
         </dl>
+        {attempt === null && billingAndRoutingStrip(trace)}
         {attempt === null && cacheProvenanceStrip(trace, isCached)}
       </div>
       {attempt !== null && (
