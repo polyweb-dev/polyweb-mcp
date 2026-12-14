@@ -28,7 +28,7 @@ function keysTable(page: Page): Locator {
 function keyRows(page: Page, label: string): Locator {
   return keysTable(page)
     .getByRole("row")
-    .filter({ has: page.getByRole("cell", { name: label, exact: true }) })
+    .filter({ has: page.getByText(label, { exact: true }) })
 }
 
 function latestRawKey(): string {
@@ -154,7 +154,7 @@ Then(
 
 When("I rotate the API key {string} with the default options", async ({ page }, label: string) => {
   await page.getByRole("button", { name: `Actions for ${label}`, exact: true }).click()
-  await page.getByRole("button", { name: "Rotate", exact: true }).click()
+  await page.getByRole("button", { name: "Rotate key", exact: true }).click()
   const dialog = page.getByRole("dialog", { name: `Rotate ${label}` })
   await expect(dialog).toBeVisible()
   const overlap = dialog.getByLabel("Old key stays valid for", { exact: true })
@@ -187,7 +187,7 @@ Then(
 
 When("I revoke the API key {string} and confirm", async ({ page }, label: string) => {
   await page.getByRole("button", { name: `Actions for ${label}`, exact: true }).click()
-  await page.getByRole("button", { name: "Revoke", exact: true }).click()
+  await page.getByRole("button", { name: "Revoke key", exact: true }).click()
   await page
     .getByRole("dialog", { name: `Revoke ${label}` })
     .getByRole("button", { name: "Revoke key", exact: true })
@@ -247,7 +247,7 @@ Then("the first tab lists the API key {string}", async ({ page }, label: string)
 })
 
 Then("the first tab does not list the API key {string}", async ({ page }, label: string) => {
-  await expect(page.getByRole("cell", { name: label, exact: true })).toHaveCount(0)
+  await expect(keyRows(page, label)).toHaveCount(0)
 })
 
 Then("the second tab lists the API key {string}", async ({ page: _page }, label: string) => {
@@ -258,7 +258,7 @@ Then("the second tab lists the API key {string}", async ({ page: _page }, label:
 Then(
   "the second tab does not list the API key {string}",
   async ({ page: _page }, label: string) => {
-    await expect(secondTab().getByRole("cell", { name: label, exact: true })).toHaveCount(0)
+    await expect(keyRows(secondTab(), label)).toHaveCount(0)
   }
 )
 

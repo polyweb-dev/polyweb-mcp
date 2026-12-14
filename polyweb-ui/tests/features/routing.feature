@@ -12,13 +12,13 @@ Feature: Provider and playground workflows
     And the playground should not show multi-hop fallback text
 
   @stub
-  Scenario: Tavily card tier slot shows compact labels beside buttons with no numeric rate text
+  Scenario: Tavily card tier slot shows compact labels inside the card with no numeric rate text
     Given the sidebar session belongs to a system administrator
     And the Tavily stored key environment is "dev"
     And the stubbed provider limits show "Tavily finite credits"
     When I navigate directly to "/system/quotas"
     Then I should see the "Quotas" heading
-    And the Tavily card tier slot should sit beside the card buttons
+    And the Tavily card tier slot should render inside the card
     And the Tavily card tier options should be compact without numeric rate text
     And the Tavily card rate tier should show "dev"
     And the Tavily card should contain no outside rate text
@@ -38,9 +38,11 @@ Feature: Provider and playground workflows
     Then I should see the "Quotas" heading
     When I open the credit details for "Tavily"
     Then the Tavily rate row should show "Search and fetch rate limit 100 requests per minute"
-    When I choose the Tavily card rate tier "prod"
+    When I cancel the Tavily quota details
+    And I choose the Tavily card rate tier "prod"
     Then exactly one Tavily rate tier PATCH should carry "prod"
-    And the Tavily rate row should show "Search and fetch rate limit Limit 1,000 requests per minute"
+    When I open the credit details for "Tavily"
+    Then the Tavily rate row should show "Search and fetch rate limit Limit 1,000 requests per minute"
     And the Tavily card should contain no outside rate text
     Given the stubbed provider limits show "Tavily prod credits"
     When I reload the web application
@@ -62,9 +64,11 @@ Feature: Provider and playground workflows
     Then I should see the "Quotas" heading
     When I open the credit details for "Tavily"
     Then the Tavily rate row should show "Search and fetch rate limit 1,000 requests per minute"
-    When I choose the Tavily card rate tier "dev"
+    When I cancel the Tavily quota details
+    And I choose the Tavily card rate tier "dev"
     Then exactly one Tavily rate tier PATCH should carry "dev"
-    And the Tavily rate row should show "Search and fetch rate limit Limit 100 requests per minute"
+    When I open the credit details for "Tavily"
+    Then the Tavily rate row should show "Search and fetch rate limit Limit 100 requests per minute"
     And the Tavily card should contain no outside rate text
     Given the stubbed provider limits show "Tavily finite credits"
     When I reload the web application
@@ -87,9 +91,11 @@ Feature: Provider and playground workflows
     Then I should see the "Quotas" heading
     When I open the credit details for "Tavily"
     Then the Tavily rate row should show "Search and fetch rate limit 100 requests per minute"
-    When I choose the Tavily card rate tier "prod"
+    When I cancel the Tavily quota details
+    And I choose the Tavily card rate tier "prod"
     Then exactly one Tavily rate tier PATCH should carry "prod"
-    And the Tavily rate row should show "Search and fetch rate limit Limit 1,000 requests per minute"
+    When I open the credit details for "Tavily"
+    Then the Tavily rate row should show "Search and fetch rate limit Limit 1,000 requests per minute"
     And the Tavily card should contain no outside rate text
     And no Tavily usage requests should exist
     And no Tavily provider test requests should exist
@@ -151,14 +157,13 @@ Feature: Provider and playground workflows
     And no Tavily force-sync requests should exist
 
   @stub
-  Scenario: Tavily card tier with keyless access shows compact text and sends no PATCH
+  Scenario: Tavily keyless access shows no allowance card or rate tier control and sends no PATCH
     Given the sidebar session belongs to a system administrator
     And the Tavily key is keyless
     And the stubbed provider limits show "Tavily keyless credits"
     When I navigate directly to "/system/quotas"
     Then I should see the "Quotas" heading
-    And the Tavily card keyless rate text should show "Keyless access"
-    And the Tavily card should contain no outside rate text
+    And Tavily should have no allowance card or rate tier control
     And no Tavily rate tier PATCH should exist
     And no Tavily usage requests should exist
     And no Tavily provider test requests should exist
@@ -187,6 +192,7 @@ Feature: Provider and playground workflows
     And the Tavily provider PATCH readback will be missing
     When I navigate directly to "/system/quotas"
     Then I should see the "Quotas" heading
+    And the Tavily card rate tier should show "dev"
     When the Tavily providers refresh will fail with "status down"
     And I choose the Tavily card rate tier "prod"
     Then exactly one Tavily rate tier PATCH should carry "prod"
@@ -244,7 +250,7 @@ Feature: Provider and playground workflows
     Then exactly one Tavily rate tier PATCH should carry "prod"
     When I reload the web application
     And I select the "Quotas" header tab
-    Then the Tavily card keyless rate text should show "Keyless access"
+    Then Tavily should have no allowance card or rate tier control
     And no Tavily usage requests should exist
     And no Tavily provider test requests should exist
     And no Tavily force-sync requests should exist

@@ -215,6 +215,38 @@ describe("useProviderStatus database authority", () => {
     expect(harness.showToast).toHaveBeenCalledWith(expect.stringContaining("db down"), "error")
   })
 
+  it("preserves previously loaded providers when a subsequent refresh fails", async () => {
+    const harness = stateHarness()
+    const listSpy = vi
+      .spyOn(apiService, "listProviders")
+      .mockResolvedValueOnce(allProvidersFixture() as never)
+      .mockRejectedValueOnce(new Error("providers down"))
+
+    const { result } = renderHook(() =>
+      useProviderStatus({
+        setProviders: harness.setProviders,
+        setProvidersLoading: harness.setProvidersLoading,
+        setProvidersError: harness.setProvidersError,
+        showToast: harness.showToast,
+        canReadControls: true,
+      }),
+    )
+
+    await act(async () => {
+      await result.current.refreshProviders()
+    })
+    const before = harness.getState()
+    expect(before).toHaveLength(9)
+
+    await act(async () => {
+      await result.current.refreshProviders()
+    })
+    expect(listSpy).toHaveBeenCalledTimes(2)
+    expect(harness.getState()).toEqual(before)
+    expect(harness.setProvidersError).toHaveBeenLastCalledWith(expect.stringContaining("providers down"))
+    expect(harness.showToast).toHaveBeenCalledWith(expect.stringContaining("providers down"), "error")
+  })
+
   it("returns an empty catalog with clear flags when canReadControls is false", async () => {
     let providersState: ProviderConfig[] = [
       {

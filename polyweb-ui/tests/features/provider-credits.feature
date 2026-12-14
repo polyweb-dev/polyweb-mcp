@@ -12,15 +12,15 @@ Feature: Provider credit units display honestly
     And the stubbed credit totals show "Brave no use"
     When I navigate directly to "/system/quotas"
     Then the Brave credit bar should show "90" percent
-    And the Brave card should show "4,500 / 5,000 USD"
-    And the Brave USD value should carry "$4.5 left" hover text
+    And the Brave card should show "$4.50 / $5.00 USD"
+    And the Brave USD value should carry "$4.50 left" hover text
     And the Brave card should show one credit bar
     And the usage view should not show "USD left"
     And the usage view should not show "∞"
-    And the Brave card should show the "Refresh" action
+    And the Brave card should offer no Refresh action
     And the Brave card should show the "Set balance" action
-    And the Brave card should show the "Budget limit" action
-    And the Brave card should show the "Balance history" action
+    And the Brave card should show the "Set budget" action
+    And the Brave card should show the "View balance history" action
     And the Brave card subtitle should contain "Reported by provider"
 
   @stub @ui7 @unknown
@@ -38,6 +38,7 @@ Feature: Provider credit units display honestly
   Scenario: U7-B04 Known funds without allowance show amounts but no bar
     Given the stubbed provider limits show "Brave funds without allowance"
     And the stubbed credit totals show "Brave no use"
+    And the Brave key "Brave work" reports "4.5" USD remaining
     When I navigate directly to "/system/quotas"
     Then the Brave card should show "$4.50 left" with no total
     And the Brave card should show no credit bar
@@ -48,8 +49,9 @@ Feature: Provider credit units display honestly
     Given the stubbed provider limits show "Brave free credits"
     And the stubbed credit totals show "Brave no use"
     When I navigate directly to "/system/quotas"
-    Then the usage view should show "Usage not reported"
+    Then the Brave card should show "950 of 1,000 requests left this hour"
     And the Brave card should show no credit bar
+    And the Brave card should not show "$"
 
   @stub @ui7 @debit
   Scenario: U7-B06 One debit refresh moves 4500 to 4495
@@ -61,7 +63,7 @@ Feature: Provider credit units display honestly
     And the stubbed credit totals show "Brave one search use"
     And I reload the page
     Then the Brave credit bar should show "89.9" percent
-    And the Brave card should show "4,495 / 5,000 USD"
+    And the Brave card should show "$4.495 / $5.00 USD"
     And the Brave USD value should carry "$4.495 left" hover text
 
   @stub @ui7 @totals
@@ -78,7 +80,7 @@ Feature: Provider credit units display honestly
     And the stubbed credit totals show "Brave no use"
     When I navigate directly to "/system/quotas"
     And I open the credit details for "Brave"
-    Then the credit details should show "Search cost in USD"
+    Then the credit details should show "Search cost (USD)"
     And the credit details should show "Searches left"
     And the credit details should show "Rate limit"
     And the credit details should show "Last sync"
@@ -92,7 +94,9 @@ Feature: Provider credit units display honestly
     When I navigate directly to "/system/quotas"
     Then the usage view should not show "Fetch credit units left"
     And the usage view should not show "Fetch grant"
-    And the price note should have no "fetch" row for "Brave"
+    When I open the credit details for "Brave"
+    Then the credit details should show "Search cost (USD)"
+    And the credit details should not show "Fetch cost (USD)"
 
   @stub @ui7 @manual
   Scenario: U7-B10 USD manual modal saves 5.00 allowance with 4.12 balance
@@ -100,7 +104,7 @@ Feature: Provider credit units display honestly
     And the stubbed credit totals show "Brave no use"
     When I navigate directly to "/system/quotas"
     And I open the credit manual entry for "Brave"
-    Then the manual entry should show "Credit mode"
+    Then the manual entry should show "Balance type"
     And the manual entry should show "Allowance (USD)"
     And the manual entry should show "Balance remaining (USD)"
 
@@ -129,7 +133,7 @@ Feature: Provider credit units display honestly
     And the stubbed credit history shows "Brave credit history"
     When I navigate directly to "/system/quotas"
     And I open the credit history for "Brave"
-    Then the history modal should show "Balance history"
+    Then the history modal should show "Brave Search balance history"
     And the history modal should show "Time"
     And the history modal should show "Old balance"
     And the history modal should show "New balance"
@@ -140,7 +144,8 @@ Feature: Provider credit units display honestly
     And the stubbed credit totals show "Brave one search use"
     When I navigate directly to "/system/quotas"
     Then the usage view should show "Usage totals"
-    And the usage view should show "Cost (USD)"
+    And the usage view should show "Cost"
+    And the usage view should show "$0.005"
     And the usage view should not show "Provider quota view"
 
   @stub @ui7 @race @serial
@@ -175,7 +180,7 @@ Feature: Provider credit units display honestly
     Then the Tavily credit bar should show "100" percent
     And the Tavily card should show "1,000 / 1,000 Tavily credits"
     And the Tavily card should show one credit bar
-    And the Tavily card should show the "Credits left" bar title
+    And the Tavily card should show the "Balance left" bar title
     And the Tavily credit percent should be vertically centered on its track
     And the Tavily card should show no minute bar
     And the Tavily card outside the popover should not show "requests per minute"
@@ -185,9 +190,9 @@ Feature: Provider credit units display honestly
     And the usage view should not show "USD left"
     And the usage view should not show "∞"
     And the Tavily card should show the "Refresh" action
-    And the Tavily card should show the "Set balance" action
-    And the Tavily card should show the "Budget limit" action
-    And the Tavily card should show the "Balance history" action
+    And the Tavily card should offer no Set balance action
+    And the Tavily card should show the "Set budget" action
+    And the Tavily card should show the "View balance history" action
     And the Tavily card subtitle should contain "Reported by provider"
 
   @stub @ui7 @tavily @debit
@@ -226,8 +231,9 @@ Feature: Provider credit units display honestly
   Scenario: U7-T04 Keyless access reports no Credits quota and no invented headroom
     Given the stubbed provider limits show "Tavily keyless credits"
     And the stubbed credit totals show "Tavily no use"
+    And a Tavily vault key "Tavily key" exists
     When I navigate directly to "/system/quotas"
-    Then the usage view should show "Keyless ? usage not reported"
+    Then Tavily should have no allowance card or rate tier control
     And the Tavily card should show no credit bar
     And the Tavily card should show no minute bar
     And the Tavily card outside the popover should not show "requests per minute"
@@ -248,21 +254,14 @@ Feature: Provider credit units display honestly
     And the Tavily card should show no minute bar
     And the Tavily card outside the popover should not show "requests per minute"
     When I open the credit details for "Tavily"
-    Then the credit details should show "Search cost"
-    And the credit details should show "1 Tavily credit"
-    And the credit details should show "Extract cost"
-    And the credit details should show "per 5 URLs"
-    And the credit details should show "(advanced: 2 Tavily credits)"
+    Then the credit details should show "Search cost (USD)"
+    And the credit details should show "$0.0080"
+    And the credit details should show "Fetch cost (USD)"
+    And the credit details should show "$0.0016"
     And the credit details should show "Searches left"
     And the credit details should show "Fetches left"
-    And the credit details should show "Search cost in USD"
-    And the credit details should show "8 USD"
-    And the credit details should show "(≈ $0.008)"
-    And the credit details should show "Fetch cost in USD"
-    And the credit details should show "1.6 USD"
-    And the credit details should show "(≈ $0.0016)"
     And the credit details should show "Search and fetch rate limit 100 requests per minute"
-    And the credit details should show rows in order "Search cost, Extract cost, Searches left, Fetches left, Search cost in USD, Fetch cost in USD, Search and fetch rate limit"
+    And the credit details should show rows in order "Search cost (USD), Fetch cost (USD), Searches left, Fetches left, Search and fetch rate limit"
     And the credit details should not show "Minute headroom"
     And the credit details should not show "Extract cost in USD"
     And the Tavily card outside the popover should not show "requests per minute"
@@ -275,7 +274,7 @@ Feature: Provider credit units display honestly
     Then the Tavily card should show "0 / 1,000 Tavily credits"
     And the Tavily credit bar should show "0" percent
     And the Tavily card should show one credit bar
-    And the Tavily card should show the "Credits left" bar title
+    And the Tavily card should show the "Balance left" bar title
     And the Tavily card should show no minute bar
     And the usage view should not show "pay-as-you-go"
     And the usage view should not show "∞"
@@ -318,20 +317,19 @@ Feature: Provider credit units display honestly
     And the stubbed credit history shows "Tavily credit history"
     When I navigate directly to "/system/quotas"
     And I open the credit history for "Tavily"
-    Then the history modal should show "Balance history"
+    Then the history modal should show "Tavily balance history"
     And the history modal should show "1,000 credits"
     And the history modal should show "999 credits"
 
   @stub @ui7 @tavily @totals
-  Scenario: U7-T10 Native totals stay in Credits with extract labels
+  Scenario: U7-T10 Usage totals show Tavily searches, fetched URLs, and USD cost
     Given the stubbed provider limits show "Tavily finite credits"
     And the stubbed credit totals show "Tavily search and extract use"
     When I navigate directly to "/system/quotas"
-    Then the usage view should show "Native spend"
-    And the usage view should show "Cost (USD)"
+    Then the usage view should show "Usage totals"
+    And the usage view should show "Cost"
     And the usage view should show "URLs fetched"
-    And the usage view should show "1.2 Tavily credits"
-    And the usage view should show "9.6"
+    And the usage view should show "$0.0096"
 
   @stub @ui7 @tavily @disclosure
   Scenario: U7-T11 USD stays absent while the disclosure is closed
@@ -339,11 +337,11 @@ Feature: Provider credit units display honestly
     And the stubbed credit totals show "Tavily no use"
     When I navigate directly to "/system/quotas"
     Then the Tavily card should show "1,000 / 1,000 Tavily credits"
-    And the Tavily card outside the popover should not show "(≈ $0.008)"
-    And the Tavily card outside the popover should not show "(≈ $0.0016)"
+    And the Tavily card outside the popover should not show "$0.0080"
+    And the Tavily card outside the popover should not show "$0.0016"
     And the Tavily card outside the popover should not show "requests per minute"
     And the Tavily card outside the popover should not show "Search and fetch rate limit"
-    And the usage view should not show "$0.008"
+    And the usage view should not show "$0.0080"
 
   @stub @ui7 @tavily @disclosure
   Scenario: U7-T12 USD appears once the disclosure is open
@@ -351,11 +349,11 @@ Feature: Provider credit units display honestly
     And the stubbed credit totals show "Tavily no use"
     When I navigate directly to "/system/quotas"
     And I open the credit details for "Tavily"
-    Then the credit details should show "8 USD"
-    And the credit details should show "(≈ $0.008)"
-    And the credit details should show "1.6 USD"
-    And the credit details should show "(≈ $0.0016)"
-    And the Tavily card outside the popover should not show "(≈ $0.008)"
+    Then the credit details should show "Search cost (USD)"
+    And the credit details should show "$0.0080"
+    And the credit details should show "Fetch cost (USD)"
+    And the credit details should show "$0.0016"
+    And the Tavily card outside the popover should not show "$0.0080"
     And the Tavily card outside the popover should not show "requests per minute"
 
   @stub @ui7 @tavily @rate
@@ -372,13 +370,14 @@ Feature: Provider credit units display honestly
     And the credit details should show "Retry after"
     And the credit details should show "45 s"
     And the credit details should not show "Minute headroom"
-    And the credit details should show rows in order "Search cost, Extract cost, Searches left, Fetches left, Search cost in USD, Fetch cost in USD, Search and fetch rate limit"
+    And the credit details should show rows in order "Search cost (USD), Fetch cost (USD), Searches left, Fetches left, Search and fetch rate limit"
 
   @stub @ui7 @tavily @402
   Scenario: U7-T14 Out-of-Credits 402 reaches the user at once
     Given the stubbed provider limits show "Tavily finite credits"
     And the stubbed credit totals show "Tavily no use"
     And the stubbed session works in project Alpha
+    And project Alpha has a "tavily" pool for search
     When I open the "playground" section of project Alpha
     And I pin the playground provider to "Tavily"
     And I submit the playground search query "tavily out of credits probe"
@@ -390,14 +389,15 @@ Feature: Provider credit units display honestly
     And the stubbed credit totals show "Brave no use"
     When I navigate directly to "/system/quotas"
     Then the Brave credit bar should show "90" percent
-    And the Brave card should show "4,500 / 5,000 USD"
+    And the Brave card should show "$4.50 / $5.00 USD"
     And the Brave card should show one credit bar
     And the Tavily credit bar should show "100" percent
     And the Tavily card should show "1,000 / 1,000 Tavily credits"
     And the Tavily card should show one credit bar
-    And the Tavily card should show the "Credits left" bar title
+    And the Tavily card should show the "Balance left" bar title
     And the Tavily card should show no minute bar
-    And the price note should show "0.005 USD"
+    When I open the credit details for "Brave"
+    Then the credit details should show "$0.0050"
 
   @stub @ui7 @tavily @rate
   Scenario: U7-T16 Dev consumed headroom shows 90 of 100 requests per minute
@@ -513,8 +513,9 @@ Feature: Provider credit units display honestly
     And the Tavily stored key environment is "dev"
     And the stubbed provider limits show "Tavily finite credits"
     And the stubbed credit totals show "Tavily no use"
-    And the Tavily dashboard refresh will fail with "dashboard down"
     When I navigate directly to "/system/quotas"
+    Then the Tavily card rate tier should show "dev"
+    When the Tavily dashboard refresh will fail with "dashboard down"
     And I choose the Tavily card rate tier "prod"
     Then exactly one Tavily rate tier PATCH should carry "prod"
     And the Tavily card rate tier should show "prod"
@@ -534,13 +535,14 @@ Feature: Provider credit units display honestly
     And no Tavily provider test requests should exist
 
   @stub @ui7 @tavily @tier
-  Scenario: U7-T26 Keyless card shows keyless access without numeric rate
+  Scenario: U7-T26 Keyless Tavily shows no allowance card or rate tier control
     Given the sidebar session belongs to a system administrator
     And the Tavily key is keyless
     And the stubbed provider limits show "Tavily keyless credits"
     And the stubbed credit totals show "Tavily no use"
+    And a Tavily vault key "Tavily key" exists
     When I navigate directly to "/system/quotas"
-    Then the Tavily card keyless rate text should show "Keyless access"
+    Then Tavily should have no allowance card or rate tier control
     And no Tavily rate tier PATCH should exist
     When I open the credit details for "Tavily"
     Then the credit details should not show "Search and fetch rate limit"
@@ -558,8 +560,8 @@ Feature: Provider credit units display honestly
     And the Tavily card outside the popover should not show "requests per minute"
 
   @stub @ui7 @tavily @viewport
-  Scenario: U7-T28 Narrow viewport keeps Tavily details inside the viewport
-    Given I use a narrow viewport
+  Scenario: U7-T28 Compact desktop viewport keeps Tavily details inside the viewport
+    Given I use a compact desktop viewport
     And the stubbed provider limits show "Tavily finite credits"
     And the stubbed credit totals show "Tavily no use"
     When I navigate directly to "/system/quotas"
@@ -567,17 +569,17 @@ Feature: Provider credit units display honestly
     Then the Tavily details popover should stay within the viewport
 
   @stub @ui7 @tavily @precision
-  Scenario: U7-T29 Fractional USD and USD keep fractions while long zeros trim
+  Scenario: U7-T29 Fractional USD prices keep four-decimal precision while long zeros trim
     Given the stubbed provider limits show "Tavily long zero decimals"
     And the stubbed credit totals show "Tavily no use"
     When I navigate directly to "/system/quotas"
     And I open the credit details for "Tavily"
-    Then the credit details should show "1.6 USD"
-    And the credit details should show "(≈ $0.008)"
-    And the credit details should show "(≈ $0.0016)"
-    And the credit details should not show "1.600000000"
+    Then the credit details should show "$0.0080"
+    And the credit details should show "$0.0016"
+    And the credit details should not show "1.000000000"
     And the credit details should not show "0.008000000"
-    And the Tavily card outside the popover should not show "(≈ $0.008)"
+    And the credit details should not show "0.001600000"
+    And the Tavily card outside the popover should not show "$0.0080"
 
   @stub @ui7 @tavily @stale
   Scenario: U7-T30 Stale vendor read keeps reset line with unknown rate headroom
@@ -587,7 +589,7 @@ Feature: Provider credit units display honestly
     Then the Tavily card should show "1,000 / 1,000 Tavily credits"
     And the Tavily card should show one credit bar
     And the Tavily card outside the popover should not show "Resets"
-    And the usage view should show "stale"
+    And the usage view should show "The last provider reading is out of date"
     When I open the credit details for "Tavily"
     Then the credit details should show "Monthly Tavily credits"
     And the Tavily card outside the popover should not show "requests per minute"

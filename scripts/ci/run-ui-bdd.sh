@@ -55,7 +55,7 @@ cores=$(nproc)
 default_workers=$(( cores < 12 ? cores : 12 ))
 export PLAYWRIGHT_WORKERS="${PLAYWRIGHT_WORKERS:-$default_workers}"
 echo "Playwright workers: ${PLAYWRIGHT_WORKERS} (nproc ${cores})"
-grep_args=(--grep "${PLAYWRIGHT_GREP:-@smoke}")
+grep_args=(--grep "${PLAYWRIGHT_GREP:-@stub}")
 if [[ -n "${PLAYWRIGHT_GREP_INVERT:-}" ]]; then
   grep_args+=(--grep-invert "$PLAYWRIGHT_GREP_INVERT")
 fi

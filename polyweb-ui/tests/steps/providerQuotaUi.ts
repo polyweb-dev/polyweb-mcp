@@ -1,11 +1,27 @@
 import type { Locator, Page } from "@playwright/test"
 
-/** The provider's measurable card or its compact balance/unreported-usage row. */
-export function providerQuotaSurface(page: Page, provider: string): Locator {
-  const name = provider === "Brave" ? "Brave Search" : provider
-  const quiet = page.getByRole("list", { name: "Provider balances and unreported usage", exact: true })
-    .getByRole("listitem")
-  return page.locator("article").or(quiet).filter({
+function displayName(provider: string): string {
+  return provider.toLowerCase() === "brave" ? "Brave Search" : provider
+}
+
+/** The provider's measurable card under Allowance left. */
+export function providerQuotaCard(page: Page, provider: string): Locator {
+  const name = displayName(provider)
+  return page.locator("article").filter({
     has: page.getByRole("heading", { name, exact: true }),
   })
+}
+
+/** The provider's row inside the Key balances table. */
+export function providerKeyBalanceRow(page: Page, provider: string): Locator {
+  const name = displayName(provider)
+  return page
+    .getByRole("table", { name: "Key balances", exact: true })
+    .locator("tbody tr")
+    .filter({ has: page.locator("td.fs-cell-strong").getByText(name, { exact: true }) })
+}
+
+/** The provider's measurable card when present, else its Key balances row. */
+export function providerQuotaSurface(page: Page, provider: string): Locator {
+  return providerQuotaCard(page, provider).or(providerKeyBalanceRow(page, provider)).first()
 }

@@ -122,7 +122,7 @@ Feature: Project settings
     And I preview the copy
     And project Alpha settings change elsewhere
     And I apply the copy
-    Then I see "Settings changed since the preview. Preview again."
+    Then I see "Settings changed since the preview. Preview again"
     And project Alpha does not override "routing.fallback_policy"
 
   @smoke

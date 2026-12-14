@@ -64,14 +64,13 @@ export const DashboardProvider: React.FC<{
     } catch (error) {
       if (!isCurrent()) return false;
       const message = errorMessage(error, "Unable to load usage telemetry");
-      clearDashboardState();
       setUsageError(message);
       showToast(message, "error");
       return false;
     } finally {
       if (isCurrent()) setUsageLoading(false);
     }
-  }, [catalogNameOf, clearDashboardState, showToast]);
+  }, [catalogNameOf, showToast]);
 
   const { refresh: refreshDashboard, ensureLoaded: ensureDashboardLoaded } = useControlLoader({
     canReadControls,

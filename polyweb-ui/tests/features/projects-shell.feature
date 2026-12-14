@@ -12,8 +12,8 @@ Feature: Project shell and membership UX
   Scenario: An account without memberships sees the empty state
     Given I hold no project memberships
     When I open the workspace page "/projects"
-    Then I see "You are not a member of any project."
-    And I see "Ask a system administrator to add you."
+    Then I see "You are not a member of any project"
+    And I see "Ask a system administrator to add you"
     And the create project form is absent
     When I open the workspace page "/p/aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
     Then I see "Project unavailable"

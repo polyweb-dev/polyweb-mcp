@@ -10,7 +10,9 @@ When("I open Keys and pools", async ({ page }) => {
 })
 
 When("I add a Brave Search vault key labelled {string} with a fake secret", async ({ page }, label: string) => {
-  await page.goto("/account/keys")
+  if (new URL(page.url()).pathname !== "/account/keys") {
+    await page.goto("/account/keys")
+  }
   await expect(page.getByRole("heading", { name: "Keys and pools" })).toBeVisible()
   await page.getByRole("button", { name: "Add key", exact: true }).first().click()
   const dialog = page.getByRole("dialog", { name: "Add key" })
@@ -39,7 +41,9 @@ export function lastCreatedPoolKeyLabel(): string {
 
 /** Create pool is an action in the key's portaled popup, not an inline row button. */
 export async function openVaultPoolDialog(page: Page, keyLabel: string): Promise<Locator> {
-  await page.goto("/account/keys")
+  if (new URL(page.url()).pathname !== "/account/keys") {
+    await page.goto("/account/keys")
+  }
   await expect(page.getByRole("heading", { name: "Keys and pools" })).toBeVisible()
   await page.getByRole("button", { name: `Actions for ${keyLabel}`, exact: true }).click()
   await page.locator('[data-slot="popover-content"]').getByRole("button", { name: "Create pool", exact: true }).click()
@@ -94,8 +98,9 @@ When("I create a Search pool for project Alpha on key {string}", async ({ page }
 
 Then("the Search provider order shows {string} for {string}", async ({ page }, pool: string, provider: string) => {
   const row = page.getByRole("table", { name: "Search provider order" }).getByRole("row").filter({ hasText: provider })
-  await expect(row).toContainText(pool)
-  await expect(row.getByLabel("Allowed operations").getByText("Search", { exact: true })).toBeVisible()
+  const expectedPool = lastCreatedPoolLabel() || pool
+  await expect(row.locator(`[title*="Pool: ${expectedPool}"]`)).toBeVisible()
+  await expect(row.getByRole("switch", { name: `Use ${provider} for Search` })).toHaveAttribute("aria-checked", "true")
 })
 
 Then("the fake vault secret is sent once and is not exposed in the browser", async ({ page }) => {
@@ -115,12 +120,12 @@ Given("Search has a keyed provider and keyless Keenable", async ({ page }) => {
   await chooseOption(dialog, "Provider", "Brave Search")
   await dialog.getByLabel("Label", { exact: true }).fill("Alpha Brave")
   await dialog.getByLabel("API key", { exact: true }).fill("fake-brave-api-key")
-  await dialog.getByRole("button", { name: "Save key", exact: true }).click()
+  await dialog.getByRole("button", { name: "Add key", exact: true }).click()
   await expect(dialog).toBeHidden()
-  await page.getByRole("row").filter({ hasText: "Alpha Brave" }).getByRole("button", { name: "Create pool" }).click()
-  const pool = page.getByRole("dialog", { name: "Create pool" })
+  const pool = await openVaultPoolDialog(page, "Alpha Brave")
   await chooseOption(pool, "Project", "Alpha")
-  await pool.getByLabel("Pool name").fill("Alpha Search")
+  const nameField = pool.getByLabel("Pool name")
+  if ((await nameField.count()) > 0) await nameField.fill("Alpha Search")
   await pool.getByRole("button", { name: "Create pool", exact: true }).click()
   await expect(pool).toBeHidden()
 })
@@ -144,7 +149,7 @@ When("I add a Parallel OAuth vault key labelled {string}", async ({ page }, labe
   await chooseOption(dialog, "Authentication", "OAuth")
   await expect(dialog.getByLabel("API key", { exact: true })).toHaveCount(0)
   await dialog.getByLabel("Label", { exact: true }).fill(label)
-  await dialog.getByRole("button", { name: "Save key", exact: true }).click()
+  await dialog.getByRole("button", { name: "Add key", exact: true }).click()
   await expect(dialog).toBeHidden()
 })
 
@@ -156,8 +161,8 @@ When("I connect the vault key {string}", async ({ page }, label: string) => {
 Then("the vault OAuth dialog shows the verification code and link", async ({ page }) => {
   const dialog = page.getByRole("dialog", { name: "Connect Parallel" })
   await expect(dialog.getByText("WXYZ-1234")).toBeVisible()
-  await expect(dialog.getByRole("link", { name: "Open verification page" })).toHaveAttribute("href", "https://parallel.example/device")
-  await expect(dialog.getByRole("status")).toHaveText("Wait for approval.")
+  await expect(dialog.getByRole("link", { name: "Open the Parallel verification page" })).toHaveAttribute("href", "https://parallel.example/device")
+  await expect(dialog.getByRole("status")).toHaveText("Waiting for approval")
 })
 
 When("Parallel approves vault key {string}", async ({}, label: string) => {
@@ -173,7 +178,7 @@ Given("the Brave key {string} reports {string} USD remaining", async ({}, label:
 })
 
 Then("the Brave key balance shows {string} and {string}", async ({ page }, label: string, balance: string) => {
-  const balances = page.locator('[aria-label="Brave Search key balances"]')
-  await expect(balances).toContainText(label)
-  await expect(balances).toContainText(balance)
+  const row = page.getByRole("table", { name: "Key balances" }).getByRole("row").filter({ hasText: label })
+  await expect(row).toContainText(label)
+  await expect(row).toContainText(balance)
 })

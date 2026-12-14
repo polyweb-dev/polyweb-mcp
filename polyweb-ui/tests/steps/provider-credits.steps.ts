@@ -1,6 +1,7 @@
 import { expect } from "@playwright/test"
 import { Given, When, Then } from "./fixtures"
-import { providerQuotaSurface } from "./providerQuotaUi"
+import { providerQuotaCard, providerQuotaSurface } from "./providerQuotaUi"
+import { seedVaultKey } from "./vaultStub"
 import {
   braveCreditLimits,
   braveCreditLimitsAfterDebit,
@@ -40,7 +41,7 @@ import {
 
 /** Catalog display name of the stubbed provider id. */
 function barName(provider: string): string {
-  return (provider === "Brave" ? "Brave Search" : provider) + " credit units remaining"
+  return (provider === "Brave" ? "Brave Search" : provider) + " balance remaining"
 }
 
 function braveNoUse(): unknown[] {
@@ -302,7 +303,9 @@ async function openCardMenuItem(
   provider: string,
   label: string,
 ): Promise<void> {
-  await page.getByRole("button", { name: new RegExp("Actions for " + provider, "i") }).first().click()
+  await providerQuotaSurface(page, provider)
+    .getByRole("button", { name: new RegExp("Actions for " + provider, "i") })
+    .click()
   await page.getByRole("button", { name: label, exact: true }).click()
 }
 
@@ -328,17 +331,19 @@ When("I open the credit manual entry for {string}", async ({ page }, provider: s
 })
 
 When("I open the credit grant for {string}", async ({ page }, provider: string) => {
-  await openCardMenuItem(page, provider, "Budget limit")
+  await openCardMenuItem(page, provider, "Set budget")
   await expect(page.getByText("Search budget (USD)")).toBeVisible()
 })
 
 When("I open the credit history for {string}", async ({ page }, provider: string) => {
-  await openCardMenuItem(page, provider, "Balance history")
-  await expect(page.getByRole("heading", { name: "Balance history", exact: true })).toBeVisible()
+  await openCardMenuItem(page, provider, "View balance history")
+  await expect(page.getByRole("heading", { name: /balance history$/i })).toBeVisible()
 })
 
 When("I open the credit details for {string}", async ({ page }, provider: string) => {
-  await page.getByRole("button", { name: new RegExp("Credit details for " + provider, "i") }).click()
+  await providerQuotaSurface(page, provider)
+    .getByRole("button", { name: new RegExp("Credit details for " + provider, "i") })
+    .click()
   await expect(page.getByText("Quota details")).toBeVisible()
 })
 
@@ -355,7 +360,7 @@ Then("the Brave credit bar should show {string} percent", async ({ page }, value
 
 Then("the Brave card should show {string}", async ({ page }, value: string) => {
   const card = providerQuotaSurface(page, "Brave")
-  const fraction = value.match(/(\d[\d.,]*)\s*\/\s*(\d[\d.,]*)\s*Usd/)
+  const fraction = value.match(/(\$?\d[\d.,]*)\s*\/\s*(\$?\d[\d.,]*)\s*USD/i)
   if (fraction !== null) {
     const remaining = fraction[1] as string
     const total = fraction[2] as string
@@ -377,8 +382,18 @@ Then("the Brave card should show {string} with no total", async ({ page }, remai
   await expect(surface.getByText(/^\/ \d/)).toHaveCount(0)
 })
 
+Then("the Brave card should not show {string}", async ({ page }, text: string) => {
+  await expect(providerQuotaSurface(page, "Brave")).not.toContainText(text)
+})
+
 Then("the Brave card should show the {string} action", async ({ page }, label: string) => {
   await expectCardAction(page, providerQuotaSurface(page, "Brave"), label)
+})
+
+Then("the Brave card should offer no Refresh action", async ({ page }) => {
+  const card = providerQuotaSurface(page, "Brave")
+  await expect(card).toBeVisible()
+  await expect(card.getByRole("button", { name: /Refresh/i })).toHaveCount(0)
 })
 
 Then("the Brave card subtitle should contain {string}", async ({ page }, text: string) => {
@@ -387,7 +402,16 @@ Then("the Brave card subtitle should contain {string}", async ({ page }, text: s
 })
 
 Then("the credit details should show {string}", async ({ page }, text: string) => {
-  await expect(page.getByText(text, { exact: false }).first()).toBeVisible()
+  const popover = page.locator('[data-slot="popover-content"]')
+  await expect(popover).toBeVisible()
+  const ratePrefix = "Search and fetch rate limit "
+  if (text.startsWith(ratePrefix)) {
+    const value = text.slice(ratePrefix.length).trim()
+    await expect(popover.getByText("Search and fetch rate limit", { exact: true })).toBeVisible()
+    await expect(popover.getByText(value, { exact: true })).toBeVisible()
+    return
+  }
+  await expect(popover).toContainText(text)
 })
 
 Then("the Brave USD value should carry {string} hover text", async ({ page }, text: string) => {
@@ -488,6 +512,13 @@ Then("the Tavily card should show the {string} action", async ({ page }, label: 
   await expectCardAction(page, tavilyCard(page), label)
 })
 
+Then("the Tavily card should offer no Set balance action", async ({ page }) => {
+  const card = tavilyCard(page)
+  await card.getByRole("button", { name: /^Actions for /i }).click()
+  await expect(page.getByRole("button", { name: "Set balance", exact: true })).toHaveCount(0)
+  await page.keyboard.press("Escape")
+})
+
 Then("the Tavily card subtitle should contain {string}", async ({ page }, text: string) => {
   await expect(tavilyCard(page)).toContainText(text)
 })
@@ -549,15 +580,23 @@ Then("the credit details should show rows in order {string}", async ({ page }, o
 })
 
 Then("the credit details should eventually show {string}", async ({ page }, text: string) => {
-  await expect(page.locator('[data-slot="popover-content"]')).toContainText(text, { timeout: 10_000 })
+  const popover = page.locator('[data-slot="popover-content"]')
+  const ratePrefix = "Search and fetch rate limit "
+  if (text.startsWith(ratePrefix)) {
+    const value = text.slice(ratePrefix.length).trim()
+    await expect(popover.getByText("Search and fetch rate limit", { exact: true })).toBeVisible({ timeout: 10_000 })
+    await expect(popover.getByText(value, { exact: true })).toBeVisible({ timeout: 10_000 })
+    return
+  }
+  await expect(popover).toContainText(text, { timeout: 10_000 })
 })
 
 Then("the credit details should not show {string}", async ({ page }, text: string) => {
-  await expect(page.locator("body")).not.toContainText(text)
+  await expect(page.locator('[data-slot="popover-content"]')).not.toContainText(text)
 })
 
 When("I open the Tavily credit grant", async ({ page }) => {
-  await openCardMenuItem(page, "Tavily", "Budget limit")
+  await openCardMenuItem(page, "Tavily", "Set budget")
   await expect(page.getByText("Search budget (USD)")).toBeVisible()
 })
 
@@ -570,7 +609,7 @@ When("I type {string} into the {string} grant field", async ({ page }, value: st
 })
 
 When("I save the credit grant", async ({ page }) => {
-  await page.getByRole("button", { name: /Save budget limit/i }).click()
+  await page.getByRole("button", { name: /^Save budget$/i }).click()
 })
 
 Then("the submitted grant should carry {string} {string}", async ({}, field: string, value: string) => {
@@ -635,6 +674,18 @@ Then("the Tavily card read-only rate text should show {string}", async ({ page }
   const card = tavilyCard(page)
   await expect(card.getByText(text, { exact: true })).toBeVisible()
   await expect(tavilyCardTierSelect(page)).toHaveCount(0)
+})
+
+Given("a Tavily vault key {string} exists", async ({}, label: string) => {
+  seedVaultKey("tavily", label)
+})
+
+Then("Tavily should have no allowance card or rate tier control", async ({ page }) => {
+  await expect(providerQuotaCard(page, "Tavily")).toHaveCount(0)
+  await expect(
+    page.getByRole("combobox", { name: "Tavily rate tier (key environment)", exact: true })
+  ).toHaveCount(0)
+  await expect(page.getByRole("progressbar", { name: tavilyBarName() })).toHaveCount(0)
 })
 
 Then("the Tavily card keyless rate text should show {string}", async ({ page }, text: string) => {

@@ -19,7 +19,7 @@ Feature: Providers settings merge (P1-FINAL)
 
   Scenario: Provider registry is one table with a per-row Health column
     When I navigate directly to "/system/providers"
-    Then the merged provider table should expose headers "Provider, Endpoint, Cost per call, Health, Search, Fetch, Enabled"
+    Then the merged provider table should expose headers "Provider, Endpoint, Cost per call, Health, Search, Fetch, On"
     And the merged provider table should show the "api.search.brave.com" endpoint
     And the page should not contain "Provider registry"
     And the page should not contain "Priority dispatch"

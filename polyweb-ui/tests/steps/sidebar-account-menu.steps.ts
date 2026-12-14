@@ -280,11 +280,14 @@ When("I choose Sign out for the outcome check", async ({ page }) => {
 
 /**
  * Every Primary link of a system administrator, in contract order: the
- * System group (Providers, Quotas), then Projects, Keys and pools, and Account.
+ * System group (Providers, Quotas, Cache, Updates), then Projects, Keys and pools,
+ * and Account.
  */
 const ALL_PRIMARY_LINKS: Array<[string, string]> = [
   ["Providers", "/system/providers"],
   ["Quotas", "/system/quotas"],
+  ["Cache", "/system/cache"],
+  ["Updates", "/system/updates"],
   ["Projects", "/projects"],
   ["Keys and pools", "/account/keys"],
   ["Account", "/account"],
@@ -298,7 +301,7 @@ async function expectPrimaryLinks(page: Page, labels: string[]): Promise<void> {
   }
 }
 
-Then("the sidebar shows five links in order with exact hrefs", async ({ page }) => {
+Then("the sidebar shows seven links in order with exact hrefs", async ({ page }) => {
   const nav = page.getByRole("navigation", { name: "Primary" })
   await expectPrimaryLinks(
     page,
@@ -344,7 +347,8 @@ Then(
     const trigger = userMenuTrigger(page)
     const identity = (await trigger.getAttribute("title")) === null ? trigger : dialog
     await expect(identity.getByText(name, { exact: true }).first()).toBeVisible()
-    await expect(identity.getByText(body.email, { exact: true }).first()).toBeVisible()
+    // Email stays hidden whenever a display name or username is present.
+    await expect(identity.getByText(body.email, { exact: true })).toHaveCount(0)
     await expect(dialog.getByRole("link", { name: "Account", exact: true })).toHaveAttribute("href", "/account")
     // No role or account-type label: authority is never a property of the account.
     expect((await dialog.textContent()) ?? "").not.toMatch(ROLE_LABEL_PATTERN)
@@ -367,8 +371,8 @@ Then("the sidebar shows no separate Sign out button", async ({ page }) => {
 Then("the collapsed trigger keeps a complete accessible name", async ({ page }) => {
   const trigger = userMenuTrigger(page)
   await expect(trigger).toHaveAttribute("aria-label", "Open user menu")
-  const { body } = await currentAccount(page)
-  await expect(trigger).toHaveAttribute("title", body.email)
+  const { name } = await currentAccount(page)
+  await expect(trigger).toHaveAttribute("title", name)
 })
 
 Then("the account popup closes and trigger focus returns", async ({ page }) => {
@@ -419,6 +423,8 @@ Then("each permitted sidebar link keeps its route and view", async ({ page }) =>
   const expected: Array<{ link: string; heading: string; path: string }> = [
     { link: "Providers", heading: "Providers", path: "/system/providers" },
     { link: "Quotas", heading: "Quotas", path: "/system/quotas" },
+    { link: "Cache", heading: "Cache", path: "/system/cache" },
+    { link: "Updates", heading: "System updates", path: "/system/updates" },
     { link: "Projects", heading: "Projects", path: "/projects" },
     { link: "Keys and pools", heading: "Keys and pools", path: "/account/keys" },
     { link: "Account", heading: "Account", path: "/account" },
@@ -597,14 +603,14 @@ Then("the outside and popup avatars use larger centered circles", async ({ page 
   const trigger = userMenuTrigger(page)
   const outside = trigger.locator('span[aria-hidden="true"]')
   await expect(outside).toHaveCount(1)
-  for (const token of ["size-8", "grid", "place-items-center", "leading-none", "rounded-full"]) {
+  for (const token of ["size-7", "grid", "place-items-center", "leading-none", "rounded-full"]) {
     await expect(outside).toHaveClass(new RegExp(`(^| )${token}( |$)`))
   }
   const outsideBox = await outside.boundingBox()
   expect(outsideBox).not.toBeNull()
   const root = await rootPixels(page)
-  expect(outsideBox?.width).toBe(2 * root)
-  expect(outsideBox?.height).toBe(2 * root)
+  expect(outsideBox?.width).toBe(1.75 * root)
+  expect(outsideBox?.height).toBe(1.75 * root)
   await expect(outside).toHaveText(/^[A-Z?\]]$/)
 
   const dialog = accountDialog(page)
@@ -684,7 +690,7 @@ Then(
     const aside = page.locator("aside")
     const divider = aside.locator("div.mx-2")
     await expect(divider).toHaveCount(1)
-    for (const token of ["mb-1", "h-px"]) {
+    for (const token of ["mb-2", "h-px"]) {
       await expect(divider).toHaveClass(new RegExp(`(^| )${token}( |$)`))
     }
     await expect(divider).toHaveAttribute("aria-hidden", "true")
@@ -711,7 +717,7 @@ Then("the drawer account row keeps the same inset divider", async ({ page }) => 
   await expect(drawer).toBeVisible()
   const divider = drawer.locator("div.mx-2")
   await expect(divider).toHaveCount(1)
-  for (const token of ["mb-1", "h-px"]) {
+  for (const token of ["mb-2", "h-px"]) {
     await expect(divider).toHaveClass(new RegExp(`(^| )${token}( |$)`))
   }
   const dividerBox = await divider.boundingBox()
@@ -725,13 +731,13 @@ Then("the drawer account row keeps the same inset divider", async ({ page }) => 
   }
 })
 
-Then("the outside row shows the display name and email without a role", async ({ page }) => {
+Then("the outside row shows the display name without email or role", async ({ page }) => {
   const { name, body } = await currentAccount(page)
   const trigger = userMenuTrigger(page)
   await expect(trigger).toBeVisible()
-  // Display name: "first last" when present, otherwise the username.
+  // Display name: "first last" when present, otherwise the username; email stays hidden.
   await expect(trigger).toContainText(name)
-  await expect(trigger).toContainText(body.email)
+  await expect(trigger).not.toContainText(body.email)
   expect((await trigger.textContent()) ?? "").not.toMatch(ROLE_LABEL_PATTERN)
 })
 

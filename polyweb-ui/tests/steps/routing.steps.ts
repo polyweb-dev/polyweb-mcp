@@ -21,16 +21,13 @@ import {
   tavilyConsumedProdLimits,
   tavilyCreditLimits,
   tavilyGrantLimits,
+  tavilyKeylessLimits,
   tavilyProdCreditLimits,
 } from "./backendStub"
 
 When("I click the {string} button", async ({ page }, buttonLabel: string) => {
   await page.getByRole("button", { name: buttonLabel, exact: true }).click()
 })
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-}
 
 // ---------------------------------------------------------------------------
 // Tavily rate-tier dropdown (PLAN 5.2 BDD list, Settings registry) plus the
@@ -155,6 +152,7 @@ Given(
 Given("the Tavily key becomes keyless before the PATCH settles", async ({ page }) => {
   void page
   setStubbedSecretPresence("tavily", "keyless_public")
+  setStubbedProviderLimits(tavilyKeylessLimits())
 })
 
 When("I reload the web application", async ({ page }) => {
@@ -197,7 +195,7 @@ When("I choose the Tavily card rate tier with the keyboard", async ({ page }) =>
 })
 
 When("I open the Tavily quota details with the keyboard", async ({ page }) => {
-  const trigger = page.getByRole("button", { name: /Credit details for Tavily/i })
+  const trigger = tavilyArticle(page).getByRole("button", { name: /Credit details for Tavily/i })
   await trigger.focus()
   await expect(trigger).toBeFocused()
   await page.keyboard.press("Enter")
@@ -248,23 +246,21 @@ Then("the Tavily rate tier should be disabled while pending", async ({ page }) =
 })
 
 Then(
-  "the Tavily card tier slot should sit beside the card buttons",
+  "the Tavily card tier slot should render inside the card",
   async ({ page }) => {
+    const card = tavilyArticle(page)
     const select = tavilyCardTierSelect(page)
     await expect(select).toBeVisible()
-    // The slot composes beside the buttons in one flexible action group:
-    // the select shares its grandparent flex container with a card button.
-    const group = select.locator("xpath=../..")
-    await expect(group.getByRole("button").first()).toBeVisible()
-    expect(await group.getAttribute("class")).toContain("flex")
+    await expect(card.getByText("Rate tier", { exact: true })).toBeVisible()
+    const cardBox = await card.boundingBox()
     const selectBox = await select.boundingBox()
-    const buttonBox = await group.getByRole("button").first().boundingBox()
+    expect(cardBox).not.toBeNull()
     expect(selectBox).not.toBeNull()
-    expect(buttonBox).not.toBeNull()
-    if (selectBox !== null && buttonBox !== null) {
-      const selectCenter = selectBox.y + selectBox.height / 2
-      const buttonCenter = buttonBox.y + buttonBox.height / 2
-      expect(Math.abs(selectCenter - buttonCenter)).toBeLessThanOrEqual(48)
+    if (cardBox !== null && selectBox !== null) {
+      expect(selectBox.x).toBeGreaterThanOrEqual(cardBox.x)
+      expect(selectBox.y).toBeGreaterThanOrEqual(cardBox.y)
+      expect(selectBox.x + selectBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1)
+      expect(selectBox.y + selectBox.height).toBeLessThanOrEqual(cardBox.y + cardBox.height + 1)
     }
   }
 )
@@ -333,7 +329,7 @@ Then("no Tavily rate tier PATCH should exist", async ({ page }) => {
 })
 
 Then("the Tavily Credits should still show {string}", async ({ page }, text: string) => {
-  await expect(page.getByText(new RegExp(escapeRegExp(text)))).toBeVisible()
+  await expect(tavilyArticle(page).getByText(text, { exact: true }).first()).toBeVisible()
 })
 
 Then("an inline Tavily rate tier error should show {string}", async ({ page }, text: string) => {

@@ -8,6 +8,10 @@ Feature: Provider search and fetch against the stubbed backend
 
   Background:
     Given the stubbed session works in project Alpha
+    And project Alpha has a "brave" pool for search
+    And project Alpha has a "parallel" pool for search and fetch
+    And project Alpha has a "tinyfish" pool for search and fetch
+    And project Alpha has a "serper" pool for search and fetch
     When I open the "playground" section of project Alpha
 
   @stub @brave @search

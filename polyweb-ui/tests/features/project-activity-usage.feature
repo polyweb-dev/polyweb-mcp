@@ -43,12 +43,12 @@ Feature: Project activity and usage
     And the trace detail opens in Summary
     When I close the trace detail dialog
     And I open the detail of the results-not-stored trace
-    Then the trace detail should say "The results of this trace were not stored."
+    Then the trace detail should say "The results of this trace were not stored"
     And the trace detail should say "results not stored probe"
     And the trace detail should not say "Metadata only"
     When I close the trace detail dialog
     And I open the detail of the pruned trace
-    Then the trace detail should say "This trace is not available in this project."
+    Then the trace detail should say "This trace is not available in this project"
 
   Scenario: Usage shows this project's totals only and links to Activity
     Given the stubbed session works in project Beta

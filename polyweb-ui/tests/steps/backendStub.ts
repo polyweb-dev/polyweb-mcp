@@ -86,6 +86,43 @@ let systemCacheConfigGets = 0
 export const systemCacheConfigGetCount = (): number => systemCacheConfigGets
 export const resetSystemCacheConfigGetCount = (): void => { systemCacheConfigGets = 0 }
 
+/**
+ * Every app API prefix proxied by Vite (vite.config.ts) plus legacy control
+ * prefixes. Bare `/providers` is intentionally excluded because it is a legacy
+ * SPA route redirecting to `/system/providers`.
+ */
+const UNSTUBBED_API_PREFIXES = [
+  "/api",
+  "/search",
+  "/fetch",
+  "/stats",
+  "/dashboard",
+  "/auth",
+  "/users",
+  "/health",
+  "/budget",
+  "/providers/health",
+] as const
+
+function isAppApiPath(pathname: string): boolean {
+  return UNSTUBBED_API_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  )
+}
+
+const unstubbedApiCalls: string[] = []
+const catchAllInstalledPages = new WeakSet<Page>()
+
+/** App API requests that escaped every stub route and hit the catch-all. */
+export function unstubbedApiRequests(): string[] {
+  return [...unstubbedApiCalls]
+}
+
+/** Clear recorded unstubbed API requests once per scenario (fixtures.ts Before). */
+export function resetUnstubbedApiRequests(): void {
+  unstubbedApiCalls.length = 0
+}
+
 export function setStubbedSystemPermissions(permissions: readonly string[]): void {
   stubbedSystemPermissions = [...permissions]
 }
@@ -2501,6 +2538,32 @@ export async function installBackendStub(page: Page): Promise<void> {
         ? { secret_presence: stubbedSecretPresence[row.provider_id] }
         : {}),
     }))
+
+  // Lowest-priority catch-all for every app API prefix. Registered once per
+  // page before all specific stub routes so Playwright's LIFO matcher invokes
+  // it only when no stub handled the call (even when installBackendStub is
+  // re-invoked mid-scenario by installAll). Returns 501 so zero @stub traffic
+  // ever falls through the Vite proxy; the fixtures.ts After hook fails the
+  // scenario if anything hits it.
+  if (!catchAllInstalledPages.has(page)) {
+    catchAllInstalledPages.add(page)
+    await page.route(
+      (url) => isAppApiPath(url.pathname),
+      (route) => {
+        const request = route.request()
+        if (request.resourceType() === "document") return route.fallback()
+        const url = new URL(request.url())
+        const entry = `${request.method()} ${url.pathname}${url.search}`
+        unstubbedApiCalls.push(entry)
+        return json(
+          route,
+          { detail: `Unstubbed API request intercepted by BDD stub catch-all: ${entry}` },
+          501
+        )
+      }
+    )
+  }
+
   await page.route("**/api/v1/routing/config", (route) => {
     if (route.request().method() === "GET") return json(route, routingConfig)
     if (route.request().method() === "PUT") {
@@ -2516,7 +2579,7 @@ export async function installBackendStub(page: Page): Promise<void> {
         provider_id: "brave",
         free: false,
         keyless: false,
-        call_cost_usd: { search: "0.005", fetch: "0.005" },
+        call_cost_usd: { search: "0.005" },
         keyless_call_cost_usd: {},
       },
       {
@@ -2529,15 +2592,15 @@ export async function installBackendStub(page: Page): Promise<void> {
       {
         provider_id: "tavily",
         free: false,
-        keyless: false,
-        call_cost_usd: { search: "0.008", fetch: "0.008" },
-        keyless_call_cost_usd: {},
+        keyless: true,
+        call_cost_usd: { search: "0.008", fetch: "0.0016" },
+        keyless_call_cost_usd: { search: "0", fetch: "0" },
       },
       {
         provider_id: "exa",
         free: false,
         keyless: false,
-        call_cost_usd: { search: "0.005", fetch: "0.005" },
+        call_cost_usd: { search: "0.007", fetch: "0.001" },
         keyless_call_cost_usd: {},
       },
       {
@@ -2551,21 +2614,21 @@ export async function installBackendStub(page: Page): Promise<void> {
         provider_id: "you",
         free: false,
         keyless: false,
-        call_cost_usd: { search: "0.005", fetch: "0.005" },
+        call_cost_usd: { search: "0.005", fetch: "0.001" },
         keyless_call_cost_usd: {},
       },
       {
         provider_id: "parallel",
         free: false,
         keyless: false,
-        call_cost_usd: { search: "0.005", fetch: "0.005" },
+        call_cost_usd: { search: "0.005", fetch: "0.001" },
         keyless_call_cost_usd: {},
       },
       {
         provider_id: "tinyfish",
-        free: false,
+        free: true,
         keyless: false,
-        call_cost_usd: { search: "0.005", fetch: "0.005" },
+        call_cost_usd: { search: "0", fetch: "0" },
         keyless_call_cost_usd: {},
       },
       {
@@ -2980,6 +3043,28 @@ export async function installBackendStub(page: Page): Promise<void> {
       return json(route, { expired_removed: 0, evicted_removed: 0, purged_removed: 0, vector_removed: 0, freed_bytes: 0, remaining_entries: 0, remaining_bytes: 0, ran_at: FIXED_AT })
     }
     return route.fallback()
+  })
+
+  // System updates plan stub (System > Updates page).
+  await page.route((url) => url.pathname === "/api/v1/system/updates/plan", (route) => {
+    if (route.request().method() !== "GET") return route.fallback()
+    return json(route, {
+      installed: {
+        version: "0.1.0",
+        git_sha: "stub0000",
+        channel: "dev",
+        built_at: FIXED_AT,
+        alembic_head: "head",
+        docs_url: "https://docs.polyweb.dev",
+        release_notes_url: "https://github.com/sharathnirmala/polyweb-mcp/releases",
+      },
+      channel: "dev",
+      updater_configured: false,
+      available_version: null,
+      plan: null,
+      active_job: null,
+      status_message: "Host updater is not configured in this environment.",
+    })
   })
 
   // Project scenarios install a bridge with project membership and ownership.

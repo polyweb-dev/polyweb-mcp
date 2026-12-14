@@ -110,9 +110,17 @@ Feature: App-shell URL routing (C4)
 
     Examples:
       | path            | section   |
-      | /admin/users    | overview  |
       | /routing        | providers |
       | /system/routing | providers |
+
+  Scenario: Retired /admin/users path redirects to the projects list
+    Given the projects backend is stubbed
+    And I am a member of project Alpha with role project_admin
+    When I open the workspace page "/projects"
+    And I select project Alpha from the project selector
+    And I navigate directly to "/admin/users"
+    Then the page URL path should be "/projects"
+    And I should see the "Projects" heading
 
   Scenario: C4-7 shell keeps the sidebar shell with no legacy header topbar
     Given the stubbed session works in project Alpha

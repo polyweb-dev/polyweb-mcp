@@ -23,7 +23,7 @@ describe("ProviderOperationControl", () => {
     expect(screen.getByText("Brave Search does not support fetch")).toBeInTheDocument()
     const dash = screen.getByText("—")
     await user.hover(dash)
-    expect(await screen.findByText("Not supported")).toBeInTheDocument()
+    expect(await screen.findByRole("tooltip", { name: "Not supported" })).toBeInTheDocument()
   })
 
   it("keeps the unsupported dash while global access stays OFF and for read-only roles", () => {

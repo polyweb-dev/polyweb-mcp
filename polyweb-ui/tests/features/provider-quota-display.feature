@@ -16,8 +16,8 @@ Feature: Provider quota display stays honest
     When I navigate directly to "/system/quotas"
     Then I should see the "Quotas" heading
     And the Brave credit bar should show "90" percent
-    And the Brave card should show "4,500 / 5,000 USD"
-    And the Brave USD value should carry "$4.5 left" hover text
+    And the Brave card should show "$4.50 / $5.00 USD"
+    And the Brave USD value should carry "$4.50 left" hover text
     And the Brave card subtitle should contain "Reported by provider"
     And the Brave key balance shows "Brave work" and "$1,234.50 left"
     And the usage view should not show "USD left"
@@ -30,7 +30,8 @@ Feature: Provider quota display stays honest
     And the stubbed credit totals show "Brave no use"
     When I navigate directly to "/system/quotas"
     Then I should see the "Quotas" heading
-    And the usage view should show "How credit units are priced"
+    And the usage view should show "Allowance left"
+    And the usage view should not show "Parallel"
     And the usage view should not show "∞"
     And the usage view should not show "Tier split unavailable"
 
@@ -40,7 +41,7 @@ Feature: Provider quota display stays honest
     And the stubbed credit totals show "Brave no use"
     When I navigate directly to "/system/quotas"
     And I open the credit manual entry for "brave"
-    Then the manual entry should show "Credit mode"
+    Then the manual entry should show "Balance type"
     And the manual entry should show "Allowance (USD)"
     And the manual entry should show "Balance remaining (USD)"
     When I cancel the credit dialog
@@ -76,19 +77,23 @@ Feature: Provider quota display stays honest
     Then I should see the "Quotas" heading
     And the Tavily credit bar should show "100" percent
     And the Tavily card should show "1,000 / 1,000 Tavily credits"
-    And the usage view should show "Native spend"
-    And the usage view should show "1.2 Tavily credits"
+    And the usage view should show "Usage totals"
+    And the usage view should show "URLs fetched"
+    And the usage view should show "$0.0096"
     Given the stubbed session works in project Alpha
+    And project Alpha has a "tavily" pool for search
     When I open the "playground" section of project Alpha
     And I pin the playground provider to "Tavily"
     And I submit the playground search query "stubbed query"
-    Then the search telemetry should show "Credits"
+    Then the search telemetry should show "Cost"
+    And the search telemetry should show "$0.0080"
 
   @stub @quota @tavily
   Scenario: Tavily out-of-Credits 402 reaches the user at once
     Given the stubbed provider limits show "Tavily finite credits"
     And the stubbed credit totals show "Tavily no use"
     And the stubbed session works in project Alpha
+    And project Alpha has a "tavily" pool for search
     When I open the "playground" section of project Alpha
     And I pin the playground provider to "Tavily"
     And I submit the playground search query "tavily out of credits probe"

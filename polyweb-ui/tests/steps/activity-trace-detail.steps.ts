@@ -38,6 +38,10 @@ Given("project {word} has a {string} pool for search", async ({}, name: string, 
   seedVaultPool(provider, projectStubId(name), ["search"])
 })
 
+Given("project {word} has a {string} pool for search and fetch", async ({}, name: string, provider: string) => {
+  seedVaultPool(provider, projectStubId(name), ["search", "fetch"])
+})
+
 Then(
   "the playground cards should show titles, urls, two-line snippets, and scores",
   async ({ page }) => {
