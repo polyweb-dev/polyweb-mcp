@@ -800,3 +800,80 @@ async def test_december_to_january_snapshot_resets_monthly_spend() -> None:
     assert snapshot.remaining == Decimal("20.00")
     assert snapshot.metadata["spend_usd"] == Decimal("0")
     assert adapter._ledger_month == datetime(2027, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_exa_fallback_includes_highlights_text_summary_type_and_fetch_content_types() -> None:
+    from polyweb.models.contracts import CostSource, FetchRequest
+
+    adapter = _make_adapter(budget=Decimal("10.00"))
+    sdk: _FakeSDK = adapter._sdk
+    sdk.search_response = _make_costless_search_response(
+        [
+            Result(
+                id="d1",
+                url="https://example.com/1",
+                title="One",
+                text="Body 1",
+                highlights=["h1"],
+                summary="s1",
+            ),
+            Result(
+                id="d2",
+                url="https://example.com/2",
+                title="Two",
+                text="Body 2",
+                highlights=["h2"],
+            ),
+        ]
+    )
+    # Default search with highlights: 0.007 base + 2 highlights + 1 summary = 0.010 (estimated).
+    resp = await adapter.search(
+        SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="hl")
+    )
+    assert resp.usage is not None
+    assert (resp.usage.units, resp.usage.cost_usd, resp.usage.cost_source) == (
+        Decimal("0.010"),
+        Decimal("0.010"),
+        CostSource.ESTIMATED,
+    )
+    assert resp.usage.metadata["highlights_count"] == 2
+
+    # Explicit type=deep + text=True: 0.012 base + 2 highlights + 2 text + 1 summary = 0.017.
+    deep_resp = await adapter.search(
+        SearchRequest(
+            project_id="00000000-0000-4000-8000-0000000000aa",
+            query="deep",
+            provider_options={"exa": {"type": "deep", "contents": {"text": True}}},
+        )
+    )
+    assert deep_resp.usage is not None
+    assert deep_resp.usage.cost_usd == Decimal("0.017")
+    assert deep_resp.usage.cost_source is CostSource.ESTIMATED
+
+    # Reported costDollars preserves cost_source="reported".
+    sdk.search_response = _make_search_response(0.007)
+    reported = await adapter.search(
+        SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="reported")
+    )
+    assert reported.usage is not None
+    assert (reported.usage.cost_usd, reported.usage.cost_source) == (
+        Decimal("0.007"),
+        CostSource.REPORTED,
+    )
+
+    # Fetch with highlights + summary (no text) charges 2 content types per page = 0.002.
+    sdk.contents_response = _make_costless_contents_response([_fallback_result(1)])
+    fetch_req = FetchRequest(
+        project_id="00000000-0000-4000-8000-0000000000aa",
+        url="https://example.com/1",
+        provider_options={"exa": {"text": False, "highlights": True, "summary": True}},
+    )
+    fetched = await adapter.fetch(fetch_req)
+    assert fetched.usage is not None
+    assert (fetched.usage.units, fetched.usage.cost_usd, fetched.usage.cost_source) == (
+        Decimal("0.002"),
+        Decimal("0.002"),
+        CostSource.ESTIMATED,
+    )
+    assert (await adapter.estimate_cost(fetch_req)).units == Decimal("0.002")

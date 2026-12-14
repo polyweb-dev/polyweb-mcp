@@ -22,9 +22,14 @@ import pytest
 from pydantic import SecretStr
 
 from polyweb.adapters import FirecrawlAdapter
-from polyweb.adapters.firecrawl import scrape_page_credits, search_credits
+from polyweb.adapters.firecrawl import (
+    firecrawl_request_credits,
+    scrape_page_credits,
+    search_credits,
+)
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.models.contracts import (
+    CostSource,
     FetchRequest,
     SearchRequest,
     UnitKind,
@@ -87,7 +92,7 @@ def _adapter() -> FirecrawlAdapter:
     )
 
 
-def _web(count: int, *, scraped: bool = False) -> dict[str, Any]:
+def _web(count: int, *, scraped: bool = False, credits_used: int | None = None) -> dict[str, Any]:
     results = []
     for index in range(count):
         url = f"https://example.com/{index}"
@@ -99,7 +104,10 @@ def _web(count: int, *, scraped: bool = False) -> dict[str, Any]:
                 "metadata": {"url": url, "sourceURL": url, "title": f"Result {index}"},
             }
         results.append(item)
-    return {"success": True, "data": {"web": results}, "creditsUsed": 999}
+    body: dict[str, Any] = {"success": True, "data": {"web": results}}
+    if credits_used is not None:
+        body["creditsUsed"] = credits_used
+    return body
 
 
 def _search(limit: int, **firecrawl: Any) -> SearchRequest:
@@ -111,8 +119,8 @@ def _search(limit: int, **firecrawl: Any) -> SearchRequest:
 
 
 async def test_recorded_search_over_three_channels_charges_one_bundle(vendor: _Vendor) -> None:
-    # Live capture: limit 1 over web, news and images returned 3 results and
-    # reported creditsUsed 2, which the SDK's SearchData discards.
+    # Live capture reports creditsUsed=2 on the raw HTTP envelope; the adapter
+    # preserves that vendor charge instead of falling back to estimation.
     vendor.bodies.append(_recorded("search__channels"))
 
     response = await _adapter().search(
@@ -126,7 +134,37 @@ async def test_recorded_search_over_three_channels_charges_one_bundle(vendor: _V
     assert response.usage.units == Decimal("2")
     assert response.usage.unit_kind is UnitKind.CREDIT
     assert response.usage.display_unit == "credits"
-    assert response.usage.metadata == _ESTIMATED
+    assert response.usage.cost_usd == Decimal("0.0076")
+    assert response.usage.cost_source is CostSource.ESTIMATED
+    assert response.usage.metadata == {}
+
+
+@pytest.mark.parametrize(
+    ("field", "reported", "expected"),
+    [("creditsUsed", 9, "9"), ("credits_used", 11, "11")],
+)
+async def test_sdk_search_and_fetch_parse_raw_credits_and_fallback_when_omitted(
+    vendor: _Vendor, field: str, reported: int, expected: str
+) -> None:
+    search_body = _web(2, scraped=True)
+    search_body[field] = reported
+    vendor.bodies.append(search_body)
+    search_resp = await _adapter().search(_search(2, scrape_options={"formats": ["markdown"]}))
+    assert search_resp.usage is not None
+    assert search_resp.usage.units == Decimal(expected)
+    assert search_resp.usage.metadata == {}
+
+    vendor.bodies.append({"success": True, "data": {"markdown": "# no credits"}})
+    fetch_resp = await _adapter().fetch(
+        FetchRequest(
+            project_id=_PROJECT,
+            url="https://example.com",
+            provider_options={"firecrawl": {"formats": [{"type": "json", "prompt": "title"}]}},
+        )
+    )
+    assert fetch_resp.usage is not None
+    assert fetch_resp.usage.units == Decimal("5")
+    assert fetch_resp.usage.metadata == _ESTIMATED
 
 
 @pytest.mark.parametrize(
@@ -369,6 +407,7 @@ async def test_a_malformed_reported_charge_is_an_invalid_response_not_free(
         ({"json_extract": True}, "5"),
         ({"pdf_pages": 3}, "4"),
         ({"pdf_pages": 2, "json_extract": True, "zero_data_retention": True}, "8"),
+        ({"provider_options": {"firecrawl": {"formats": ["json"], "lockdown": True}}}, "9"),
     ],
 )
 async def test_fetch_estimate_adds_each_page_modifier(flags: dict[str, Any], units: str) -> None:
@@ -379,3 +418,4 @@ async def test_fetch_estimate_adds_each_page_modifier(flags: dict[str, Any], uni
     assert estimate.operation is UsageOperation.FETCH
     assert estimate.units == Decimal(units)
     assert estimate.currency == "CREDIT"
+    assert firecrawl_request_credits(request) == Decimal(units)

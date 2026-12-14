@@ -428,3 +428,69 @@ async def test_search_highlight_extraction_is_forwarded_and_retained_in_metadata
         "highlights": {"total_max_tokens": 1024},
     }
     assert response.results[0].metadata["contents"] == {"highlights": highlights}
+
+
+async def test_youcom_parses_ydc_usage_header_and_estimates_livecrawl_fallback() -> None:
+    from decimal import Decimal
+
+    import httpx
+
+    from polyweb.models.contracts import CostSource, FetchRequest, UnitKind
+
+    header_payload = json.dumps(
+        {
+            "v": 1,
+            "usage": [{"sku": "web_search", "count": 1}, {"sku": "live_crawl_page", "count": 2}],
+            "estimated_cost_usd": "0.007000",
+            "pricing": "plan",
+        }
+    )
+    search_body = {
+        "results": {
+            "web": [
+                {"title": "A", "url": "https://example.com/a", "contents": {"markdown": "# A"}},
+                {"title": "B", "url": "https://example.com/b", "contents": {"markdown": "# B"}},
+            ]
+        }
+    }
+    fetch_body = [{"url": "https://example.com/a", "title": "A", "markdown": "# A"}]
+    recorder = _WireRecorder(
+        responses=[
+            httpx.Response(200, json=search_body, headers={"X-YDC-Usage": header_payload}),
+            httpx.Response(200, json=search_body, headers={"X-YDC-Usage": "not-json"}),
+            httpx.Response(
+                200,
+                json=fetch_body,
+                headers={"X-YDC-Usage": json.dumps({"estimated_cost_usd": "0.001"})},
+            ),
+        ]
+    )
+    req = SearchRequest(
+        project_id="00000000-0000-4000-8000-0000000000aa",
+        query="livecrawl",
+        limit=2,
+        provider_options={"you": {"livecrawl": "web"}},
+    )
+    async with _wired(recorder) as adapter:
+        reported = await adapter.search(req)
+        fallback = await adapter.search(req)
+        fetched = await adapter.fetch(
+            FetchRequest(
+                project_id="00000000-0000-4000-8000-0000000000aa", url="https://example.com/a"
+            )
+        )
+        estimate = await adapter.estimate_cost(req)
+
+    assert reported.usage is not None and reported.usage_gap is None
+    assert (reported.usage.units, reported.usage.cost_usd, reported.usage.cost_source) == (
+        Decimal("0.007000"),
+        Decimal("0.007000"),
+        CostSource.REPORTED,
+    )
+    assert reported.usage.unit_kind is UnitKind.USD
+    assert reported.usage.metadata["pricing"] == "plan"
+    assert fallback.usage is None and fallback.usage_gap is not None
+    assert fallback.usage_gap["units"] == Decimal("0.007")
+    assert estimate.units == Decimal("0.007")
+    assert fetched.usage is not None and fetched.usage.cost_source is CostSource.REPORTED
+    assert fetched.usage.cost_usd == Decimal("0.001")

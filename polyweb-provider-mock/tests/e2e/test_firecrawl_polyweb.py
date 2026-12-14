@@ -92,12 +92,12 @@ async def test_search_fetch_and_credit_usage_succeed_and_debit(
     snapshot = await adapter.usage_snapshot(_sync())
 
     assert len(search.results) == 3 and search.results[0].snippet
-    # The SDK drops the search envelope's creditsUsed, as with the live API, so
-    # the adapter prices the search itself: 3 results are one bundle of 2 credits,
-    # the same 2 credits the mock debits (3 used = 2 search + 1 scrape below).
+    # The adapter captures raw creditsUsed=2 from the HTTP 200 search envelope
+    # (3 used = 2 search + 1 scrape below).
     assert search.usage is not None
     assert search.usage.units == Decimal(2)
-    assert search.usage.metadata == {"estimated": True, "metering_gap": True}
+    assert search.usage.cost_usd == Decimal("0.0076")
+    assert search.usage.metadata == {}
     assert fetch.document.content.startswith("# Library Json")
     assert fetch.document.title == "Library Json"
     assert fetch.usage is not None and fetch.usage.units == Decimal(1)

@@ -1108,6 +1108,15 @@ async def test_fanout_search_reports_per_leg_billing_aggregate_usage_and_consist
     usage = data["usage"]
     assert usage is not None and usage["provider"] == "aggregated"
     assert (usage["unit_kind"], Decimal(usage["units"])) == ("USD", Decimal("0.01") + keenable_usd)
+    assert (Decimal(usage["cost_usd"]), usage["cost_source"]) == (
+        Decimal("0.01") + keenable_usd,
+        "estimated",
+    )
+    assert (Decimal(exa_row["usage"]["cost_usd"]), exa_row["usage"]["cost_source"]) == (
+        Decimal("0.01"),
+        "reported",
+    )
+    assert Decimal(tiny_row["usage"]["cost_usd"]) == Decimal("0")
     assert usage["metadata"]["unpriced_providers"] == ["unmetered_custom"]
     assert usage["metadata"]["cost_complete"] is False
 

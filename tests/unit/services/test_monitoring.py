@@ -485,3 +485,92 @@ def test_is_hard_quota_exhausted_recognizes_observed_exhaustion_without_limit() 
         )
         is False
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "usage", "usage_gap", "expected_usd", "expected_source"),
+    [
+        ("exa", ("0.0042", UnitKind.USD, {}), None, Decimal("0.0042"), "reported"),
+        (
+            "exa",
+            ("0.010", UnitKind.USD, {"source": "estimated"}),
+            None,
+            Decimal("0.010"),
+            "estimated",
+        ),
+        ("brave", ("1", UnitKind.REQUEST, {}), None, Decimal("0.005"), "estimated"),
+        ("firecrawl", ("5", UnitKind.CREDIT, {}), None, Decimal("0.0190"), "estimated"),
+        (
+            "you",
+            None,
+            {"units": Decimal("0.007"), "estimated": True},
+            Decimal("0.007"),
+            "estimated",
+        ),
+        (
+            "tinyfish",
+            ("1", UnitKind.REQUEST, {"cost_usd": Decimal("0")}),
+            None,
+            Decimal("0"),
+            "estimated",
+        ),
+        ("keenable", ("2", UnitKind.CREDIT, {"paid": False}), None, Decimal("0"), "reported"),
+        ("custom", ("1", UnitKind.REQUEST, {}), None, None, None),
+    ],
+)
+async def test_tracked_call_attaches_normalized_cost_usd_and_source(
+    provider: str,
+    usage: tuple[str, UnitKind, dict[str, Any]] | None,
+    usage_gap: dict[str, Any] | None,
+    expected_usd: Decimal | None,
+    expected_source: str | None,
+) -> None:
+    from uuid import UUID
+
+    from polyweb.models.contracts import SearchResponse, UsageEvent
+    from polyweb.models.observability import ExecutionAttribution
+    from polyweb.services.monitoring import tracked_call
+
+    now = datetime(2026, 4, 10, 12, 0, tzinfo=UTC)
+    event = (
+        UsageEvent(
+            provider=provider,
+            operation=UsageOperation.SEARCH,
+            units=Decimal(usage[0]),
+            unit_kind=usage[1],
+            observed_at=now,
+            metadata=usage[2],
+        )
+        if usage is not None
+        else None
+    )
+
+    class _Adapter:
+        name = provider
+        limit_auth_mode = AuthMode.KEYED
+
+        async def search(self, req: SearchRequest) -> SearchResponse:
+            return SearchResponse(
+                query=req.query, provider=provider, results=[], usage=event, usage_gap=usage_gap
+            )
+
+    req = SearchRequest(query="pricing")
+    attr = ExecutionAttribution(
+        project_id=UUID("00000000-0000-4000-8000-0000000000aa"),
+        actor_type="human",
+        actor_id=UUID("00000000-0000-4000-8000-0000000000bb"),
+    )
+    resp = await tracked_call(
+        None,
+        cast(ProviderAdapter, _Adapter()),
+        lambda a: a.search(req),
+        operation=UsageOperation.SEARCH,
+        attribution=attr,
+        request=req,
+    )
+    assert resp.usage is not None
+    assert resp.usage.cost_usd == expected_usd
+    assert (resp.usage.cost_source.value if resp.usage.cost_source else None) == expected_source
+    if usage is not None:
+        assert (resp.usage.units, resp.usage.unit_kind) == (Decimal(usage[0]), usage[1])

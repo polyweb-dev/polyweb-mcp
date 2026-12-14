@@ -7,6 +7,8 @@ borrowed HTTPX transport lives in
 :mod:`polyweb.infrastructure.borrowed_transport`.
 """
 
+import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from math import isfinite
@@ -17,11 +19,16 @@ import httpx
 
 from polyweb.infrastructure.dates import parse_iso_datetime
 from polyweb.models.contracts import (
+    CostSource,
     FetchRequest,
     QuotaSnapshot,
     QuotaSource,
     SearchRequest,
+    SearchResult,
     UnitKind,
+    UsageEvent,
+    UsageOperation,
+    parse_decimal,
 )
 from polyweb.models.provider_options import YouExtractionOptions, YouSearchOptions
 
@@ -33,6 +40,89 @@ _BALANCE_URL = "https://api.you.com/v1/billing/account_balance"
 _MAX_SEARCH_RESULTS = 100
 _SEARCH_URL = "https://ydc-index.io/v1/search"
 _CONTENTS_URL = "https://ydc-index.io/v1/contents"
+_USAGE_HEADER = "X-YDC-Usage"
+
+
+def _search_livecrawls_pages(request: SearchRequest) -> bool:
+    options = request.provider_options.you if request.provider_options is not None else None
+    if options is None:
+        return False
+    return options.livecrawl is not None or (
+        options.extraction is not None
+        and options.extraction.mode == "full_page"
+        and options.extraction.source == "fetch"
+    )
+
+
+def you_request_usd(request: SearchRequest | FetchRequest) -> Decimal:
+    """Estimate expected You.com USD cost for admission and ``estimate_cost``."""
+    if isinstance(request, FetchRequest):
+        return _FETCH_UNIT_PRICE * Decimal(request.url_count)
+    if not _search_livecrawls_pages(request):
+        return _SEARCH_UNIT_PRICE
+    return _SEARCH_UNIT_PRICE + _FETCH_UNIT_PRICE * Decimal(min(request.limit, _MAX_SEARCH_RESULTS))
+
+
+def _estimated_search_usd(request: SearchRequest, results: Sequence[SearchResult]) -> Decimal:
+    """Estimate completed You.com search USD cost from returned live-crawled pages."""
+    if not _search_livecrawls_pages(request):
+        return _SEARCH_UNIT_PRICE
+    live_pages = sum(
+        isinstance(c := r.metadata.get("contents"), dict)
+        and isinstance(c.get("markdown") or c.get("html"), str)
+        for r in results
+    )
+    return _SEARCH_UNIT_PRICE + _FETCH_UNIT_PRICE * Decimal(live_pages)
+
+
+def _reported_usage_header(
+    response: httpx.Response,
+    operation: UsageOperation,
+    *,
+    observed_at: datetime,
+    parse_errors: Sequence[dict[str, object]] = (),
+) -> UsageEvent | None:
+    """Parse vendor-reported usage from You.com's ``X-YDC-Usage`` header, if present."""
+    raw = response.headers.get(_USAGE_HEADER)
+    if not raw or not raw.strip():
+        return None
+    try:
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            return None
+        raw_cost = payload.get("estimated_cost_usd")
+        raw_cost = payload.get("cost_usd") if raw_cost is None else raw_cost
+        if isinstance(raw_cost, float):
+            if not isfinite(raw_cost):
+                return None
+            raw_cost = str(raw_cost)
+        cost_usd = parse_decimal(raw_cost)
+    except (TypeError, ValueError):
+        return None
+    metadata: dict[str, Any] = {}
+    if isinstance(raw_usage := payload.get("usage"), list):
+        skus = [
+            {"sku": e["sku"], "count": e["count"]}
+            for e in raw_usage
+            if isinstance(e, dict) and isinstance(e.get("sku"), str) and type(e.get("count")) is int
+        ]
+        if skus:
+            metadata["skus"] = skus
+    if isinstance(payload.get("pricing"), str):
+        metadata["pricing"] = payload["pricing"]
+    if parse_errors:
+        metadata["parse_errors"] = list(parse_errors)
+    return UsageEvent(
+        provider="you",
+        operation=operation,
+        units=cost_usd,
+        unit_kind=UnitKind.USD,
+        display_unit="USD",
+        cost_usd=cost_usd,
+        cost_source=CostSource.REPORTED,
+        observed_at=observed_at,
+        metadata=metadata,
+    )
 
 
 def _search_domain_params(

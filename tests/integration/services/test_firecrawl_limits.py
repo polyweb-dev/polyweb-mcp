@@ -281,3 +281,96 @@ async def test_terminal_402_recording_clamps_balance_and_denies(
         )
     assert excinfo.value.status_code == 402
     assert "funds_exhausted" in excinfo.value.reasons
+
+
+async def test_rich_search_reserves_scrape_credits_denies_underfunded_and_reconciles(
+    repository: SQLiteRepository,
+) -> None:
+    from typing import Any, cast
+
+    from polyweb.models.contracts import CostSource, SearchResponse, UsageEvent, UsageOperation
+    from polyweb.services.monitoring import tracked_call
+    from tests.fixtures.execution import seed_execution_project
+
+    service = _service(repository)
+    await service.initialize()
+    await repository.limits.apply_snapshot(_snapshot(Decimal("15")))
+
+    rich_req = SearchRequest(
+        project_id="00000000-0000-4000-8000-0000000000aa",
+        query="rich",
+        limit=10,
+        provider_options={"firecrawl": {"scrape_options": {"formats": ["markdown"]}}},
+    )
+    adm = await service.admit(
+        LimitCallContext(
+            **FIXTURE_ACTOR,
+            provider="firecrawl",
+            operation=LimitOperation.SEARCH,
+            auth_mode=AuthMode.KEYED,
+            attempt_id="fc-rich-10",
+            requested_at=FIXED_AT,
+            request=rich_req,
+        )
+    )
+    # 2 base bundle + 10 scraped markdown pages = 12 credits (45.6 CRD).
+    assert adm.reserved_native == Decimal("12")
+    assert adm.reserved_crd == Decimal("45.6")
+    # Reconcile against actual 5-credit charge (3 results scraped -> 7 refunded).
+    actual_usage = UsageEvent(
+        provider="firecrawl",
+        operation=UsageOperation.SEARCH,
+        units=Decimal("5"),
+        unit_kind=UnitKind.CREDIT,
+        display_unit="credits",
+        observed_at=FIXED_AT,
+    )
+    await service.record_success(
+        adm,
+        SearchResponse(query="rich", provider="firecrawl", results=[], usage=actual_usage),
+        request=rich_req,
+    )
+    pool = await repository.limits.get_pool(FIRECRAWL_POOL)
+    assert pool is not None and pool.remaining == Decimal("10")
+
+    # Remaining 10 credits must deny another 12-credit rich search locally.
+    with pytest.raises(LimitDeniedError) as denied:
+        await service.admit(
+            LimitCallContext(
+                **FIXTURE_ACTOR,
+                provider="firecrawl",
+                operation=LimitOperation.SEARCH,
+                auth_mode=AuthMode.KEYED,
+                attempt_id="fc-rich-denied",
+                requested_at=FIXED_AT,
+                request=rich_req,
+            )
+        )
+    assert denied.value.status_code == 402
+    assert "funds_exhausted" in denied.value.reasons
+
+    # tracked_call returns normalized usage + persists usage_events row with cost_usd/cost_source.
+    class _StubFirecrawl:
+        name = "firecrawl"
+        limit_auth_mode = AuthMode.KEYED
+
+        async def search(self, _req: SearchRequest) -> SearchResponse:
+            return SearchResponse(
+                query="rich", provider="firecrawl", results=[], usage=actual_usage
+            )
+
+    attribution = await seed_execution_project(repository)
+    resp = await tracked_call(
+        repository,
+        cast(Any, _StubFirecrawl()),
+        lambda a: a.search(rich_req),
+        operation=UsageOperation.SEARCH,
+        attribution=attribution,
+        request=rich_req,
+    )
+    assert resp.usage is not None
+    assert resp.usage.units == Decimal("5")
+    assert resp.usage.cost_usd == Decimal("0.0190")
+    assert resp.usage.cost_source is CostSource.ESTIMATED
+    totals = await repository.project_usage_totals(project_id=attribution.project_id)
+    assert len(totals) == 1 and totals[0].cost_usd == Decimal("0.0190")

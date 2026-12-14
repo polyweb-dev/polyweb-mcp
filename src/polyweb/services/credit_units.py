@@ -20,6 +20,9 @@ from polyweb.adapters._serper_support import (
     SERPER_SCRAPE_MAX_RESERVATION_CREDITS,
     estimate_serper_search_credits,
 )
+from polyweb.adapters._youcom_support import you_request_usd
+from polyweb.adapters.exa import exa_request_usd
+from polyweb.adapters.firecrawl import firecrawl_request_credits
 from polyweb.models.contracts import FetchRequest, SearchRequest, UnitKind
 from polyweb.models.provider_limits import (
     CRDPriceProfile,
@@ -112,30 +115,24 @@ def _tavily_native_cost(request: SearchRequest | FetchRequest, cost: Decimal) ->
 
 
 def _firecrawl_native_cost(request: SearchRequest | FetchRequest, cost: Decimal) -> Decimal | None:
-    """Price a Firecrawl search per 10-result bundle and a scrape with its modifiers."""
+    """Price a Firecrawl search (bundles + scrape add-ons) or scrape with its modifiers."""
 
-    if isinstance(request, SearchRequest):
-        bundles = (Decimal(request.limit) + Decimal("9")) // Decimal("10")
-        return bundles * Decimal("2")
-    if isinstance(request, FetchRequest):
-        modifiers = Decimal(request.pdf_pages)
-        if request.json_extract:
-            modifiers += Decimal("4")
-        if request.zero_data_retention:
-            modifiers += Decimal("1")
-        return Decimal("1") + modifiers
-    return cost
+    del cost
+    return firecrawl_request_credits(request)
 
 
 def _exa_native_cost(request: SearchRequest | FetchRequest, cost: Decimal) -> Decimal | None:
-    """Price an Exa search's results beyond ten and a contents fetch per URL."""
+    """Price an Exa search by tier/limit/contents and a contents fetch per URL/type."""
 
-    if isinstance(request, SearchRequest):
-        extra = max(0, request.limit - 10)
-        return cost + Decimal(extra) * Decimal("0.001")
-    if isinstance(request, FetchRequest):
-        return Decimal(request.url_count) * Decimal("0.001")
-    return cost
+    del cost
+    return exa_request_usd(request)
+
+
+def _you_native_cost(request: SearchRequest | FetchRequest, cost: Decimal) -> Decimal | None:
+    """Price a You.com search (including livecrawl pages) and a contents fetch per URL."""
+
+    del cost
+    return you_request_usd(request)
 
 
 def _serper_native_cost(request: SearchRequest | FetchRequest, cost: Decimal) -> Decimal | None:
@@ -158,6 +155,7 @@ _PROVIDER_NATIVE_COST: Final[Mapping[str, _NativeCostRule]] = {
     "firecrawl": _firecrawl_native_cost,
     "exa": _exa_native_cost,
     "serper": _serper_native_cost,
+    "you": _you_native_cost,
 }
 
 

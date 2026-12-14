@@ -392,7 +392,32 @@ def resolve_response_usage(
     measured = usage.model_copy(
         update={"latency_ms": latency_ms, "status": status, "metadata": metadata}
     )
-    return measured, _priced_usage(measured, auth_mode)
+    cost = _priced_usage(measured, auth_mode)
+    priced = measured.model_copy(
+        update={
+            "cost_usd": None if cost is None else cost.usd,
+            "cost_source": None if cost is None else cost.source,
+        }
+    )
+    return priced, cost
+
+
+def _attach_response_usage[ResponseT: SearchResponse | FetchResponse](
+    response: ResponseT,
+    *,
+    auth_mode: AuthMode,
+    request: SearchRequest | FetchRequest | None,
+) -> ResponseT:
+    if response.usage is None and response.usage_gap is None and request is None:
+        return response
+    usage, _ = resolve_response_usage(
+        response,
+        auth_mode=auth_mode,
+        request=request,
+        latency_ms=response.usage.latency_ms if response.usage is not None else None,
+        status=response.usage.status if response.usage is not None else UsageStatus.SUCCESS,
+    )
+    return response if usage is None else response.model_copy(update={"usage": usage})
 
 
 async def record_response_telemetry(
@@ -1157,7 +1182,9 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
         upstream_pool_id=upstream_pool_id,
         fast_resolve_dispatch=fast_resolve_dispatch,
     ):
-        return response
+        return _attach_response_usage(
+            response, auth_mode=_adapter_auth_mode(adapter), request=request
+        )
     await _finalize_capacity_path(
         charger=charger,
         admission=admission,
@@ -1184,7 +1211,7 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
         credential_id=credential_id,
         upstream_pool_id=upstream_pool_id,
     )
-    return response
+    return _attach_response_usage(response, auth_mode=_adapter_auth_mode(adapter), request=request)
 
 
 def _can_fast_settle_success(
