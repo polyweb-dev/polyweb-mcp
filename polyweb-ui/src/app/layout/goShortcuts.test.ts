@@ -24,4 +24,17 @@ describe("goShortcuts", () => {
     expect(isShortcutEvent({ ...base, target: input })).toBe(false)
     expect(isShortcutEvent({ ...base, metaKey: true, target: document.body })).toBe(false)
   })
+
+  it("ignores keys pressed inside a nested contenteditable child or ARIA textbox", () => {
+    const editable = document.createElement("div")
+    editable.setAttribute("contenteditable", "true")
+    const child = document.createElement("span")
+    editable.appendChild(child)
+    const textbox = document.createElement("div")
+    textbox.setAttribute("role", "textbox")
+    const base = { metaKey: false, ctrlKey: false, altKey: false }
+
+    expect(isShortcutEvent({ ...base, target: child })).toBe(false)
+    expect(isShortcutEvent({ ...base, target: textbox })).toBe(false)
+  })
 })

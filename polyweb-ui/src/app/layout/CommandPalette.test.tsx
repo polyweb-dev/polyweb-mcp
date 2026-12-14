@@ -46,4 +46,24 @@ describe("CommandPalette", () => {
     await userEvent.type(box, "zzz")
     expect(screen.getByText("No matches")).toBeInTheDocument()
   })
+
+  it("clears the previous query when toggled closed and reopened with Ctrl+K", async () => {
+    renderPalette()
+    await userEvent.keyboard("{Control>}k{/Control}")
+    const box = await screen.findByRole("combobox", { name: "Search projects, pages and actions" })
+    await userEvent.type(box, "zzz")
+    expect(box).toHaveValue("zzz")
+
+    // Close via Ctrl+K, then reopen via Ctrl+K
+    await userEvent.keyboard("{Control>}k{/Control}")
+    expect(screen.queryByRole("dialog", { name: "Find" })).toBeNull()
+    await userEvent.keyboard("{Control>}k{/Control}")
+    expect(await screen.findByRole("combobox", { name: "Search projects, pages and actions" })).toHaveValue("")
+  })
+
+  it("does not hijack Ctrl+Shift+K (browser DevTools console shortcut)", async () => {
+    renderPalette()
+    await userEvent.keyboard("{Control>}{Shift>}k{/Shift}{/Control}")
+    expect(screen.queryByRole("dialog", { name: "Find" })).toBeNull()
+  })
 })
