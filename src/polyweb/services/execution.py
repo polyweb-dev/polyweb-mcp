@@ -365,7 +365,7 @@ class ExecutionService:
         self._adapter_cache = CredentialAdapterCache(
             max_entries=max_cache_adapters,
             on_evict=lambda provider, credential_id: _clear_keenable_rail(
-                self._limits, provider, credential_id
+                self.limits, provider, credential_id
             ),
         )
         self._client = client
@@ -439,7 +439,7 @@ class ExecutionService:
     def limits(self) -> Any:
         """The provider-rails limit service (may be unset in a lean composition)."""
 
-        return self._limits
+        return getattr(self, "_limits", None)
 
     def set_limits(self, limits: Any) -> None:
         """Attach the rails after a generation that starts them lazily."""
@@ -1284,7 +1284,7 @@ class ExecutionService:
             )
 
         async def prepare(adapter: ProviderAdapter) -> None:
-            _apply_keenable_rail(self._limits, credential, adapter)
+            _apply_keenable_rail(self.limits, credential, adapter)
             # Best effort, as a failed read must not fail the request: the
             # adapter then starts from its constructor state.
             try:
@@ -1309,7 +1309,7 @@ class ExecutionService:
 
         lease = await self._adapter_cache.lease(key, build, prepare)
         return _finalize_adapter_lease(
-            self._adapter_cache, self._limits, credential, token_generation, key, lease
+            self._adapter_cache, self.limits, credential, token_generation, key, lease
         )
 
     def _own_client(self) -> Any:
