@@ -307,8 +307,8 @@ describe("ProjectProvidersPage pool capacity", () => {
     // An assigned pool removes the provider from missing capacity.
     expect(within(screen.getByRole("table", { name: "Without capacity" })).queryByText("Keenable")).toBeNull()
     await userEvent.click(within(row).getByRole("button", { name: "Actions for Keenable" }))
-    expect(screen.getByRole("button", { name: "Edit pool" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Unassign" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Edit limits" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Remove from project" })).toBeInTheDocument()
     // A second pool for the same project and provider would conflict and could
     // orphan a key: the upgrade path is Unassign, then Add capacity.
     expect(screen.queryByRole("button", { name: "Add a key for higher limits" })).toBeNull()
@@ -356,7 +356,7 @@ describe("ProjectProvidersPage pool capacity", () => {
   it("shows pool details and providers without capacity to the owner", async () => {
     capacityStub()
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
-    expect(await screen.findByText(/Provider owner: owner/)).toHaveTextContent("(you)")
+    expect(await screen.findByText("Provider owner: You")).toBeInTheDocument()
     expect(await screen.findByTitle(/Pool: Tavily pool\./)).toBeInTheDocument()
     expect(screen.getByText("60/min · $2.00 of $10.00 this month")).toBeInTheDocument()
     const missing = screen.getByRole("table", { name: "Without capacity" })
@@ -397,7 +397,7 @@ describe("ProjectProvidersPage pool capacity", () => {
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Actions for Tavily" }))
-    await user.click(await screen.findByRole("button", { name: "Unassign" }))
+    await user.click(await screen.findByRole("button", { name: "Remove from project" }))
     expect(stub.requests.some((req) => req.url.endsWith("/unassign"))).toBe(false)
     const dialog = await screen.findByRole("dialog", { name: "Unassign pool" })
     await user.click(within(dialog).getByRole("button", { name: "Unassign" }))

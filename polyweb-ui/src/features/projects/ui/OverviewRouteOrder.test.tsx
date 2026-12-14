@@ -7,7 +7,7 @@ it("shows a load error instead of an empty order", () => {
   render(<MemoryRouter><OverviewRouteOrder projectId="p" canConfigure={false}
     order={{ status: "error", error: new Error("unavailable") }} /></MemoryRouter>)
   expect(screen.getByRole("alert")).toHaveTextContent("The provider order did not load")
-  expect(screen.queryByText("No providers")).not.toBeInTheDocument()
+  expect(screen.queryByText(/^No providers yet/)).not.toBeInTheDocument()
 })
 
 it("shows empty search and fetch orders separately", () => {
@@ -16,7 +16,7 @@ it("shows empty search and fetch orders separately", () => {
     order={{ status: "ready", data: { revision: 1, search: empty, fetch: empty } }} /></MemoryRouter>)
   expect(screen.getByRole("heading", { name: "Search order" })).toBeInTheDocument()
   expect(screen.getByRole("heading", { name: "Fetch order" })).toBeInTheDocument()
-  expect(screen.getAllByText("No providers")).toHaveLength(2)
+  expect(screen.getAllByText(/^No providers yet/)).toHaveLength(2)
 })
 
 it("links each remaining provider count to its operation", () => {

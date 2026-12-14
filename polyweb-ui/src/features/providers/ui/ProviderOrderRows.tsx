@@ -3,6 +3,7 @@ import { useDragReorder } from "@/shared/lib/useDragReorder"
 import { useFlipReorder } from "@/shared/ui/useFlipReorder"
 import { ProviderOrderRow } from "./ProviderOrderRow"
 import type { ProviderOrderContext } from "../model/providerOrderContext"
+import { HelpTip } from "@/shared/ui/HelpTip"
 
 export function ProviderOrderRows(props: {
   context: ProviderOrderContext
@@ -31,9 +32,9 @@ export function ProviderOrderRows(props: {
           {showOperation && <col className="w-[96px]" />}<col className="w-[44px]" />
         </colgroup>
         <thead><tr>
-          <th scope="col">Order</th><th scope="col">Provider</th><th scope="col">Pool</th>
+          <th scope="col">Order</th><th scope="col">Provider</th><th scope="col">Limits<HelpTip term="Limits">How many calls per minute and how many dollars per period this project may spend through this key</HelpTip></th>
           <th scope="col" title={`Catalog price for one ${operation} with this access mode`}>Cost per call</th>
-          <th scope="col">Health</th>{showOperation && <th scope="col">On</th>}<th scope="col"><span className="sr-only">Actions</span></th>
+          <th scope="col">Health<HelpTip term="Health">Whether the provider has been answering lately. Unhealthy providers move to the end of the order until they recover</HelpTip></th>{showOperation && <th scope="col">On</th>}<th scope="col"><span className="sr-only">Actions</span></th>
         </tr></thead>
         <tbody ref={tbody}>
           {displayed.map((item, index) => {

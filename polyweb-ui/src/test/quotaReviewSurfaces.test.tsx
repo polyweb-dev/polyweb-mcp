@@ -271,7 +271,7 @@ describe("RF2: null limits render as — on simulator / settings", () => {
     await waitForUsage()
     // UI7-05: the native grid left the page. Empty totals show empty texts,
     // not an em-dash blank. The em-dash above covers the Settings modal only.
-    expect(screen.getByText("No usage recorded yet")).toBeInTheDocument()
+    expect(screen.getByText(/^No usage recorded yet/)).toBeInTheDocument()
     const body = document.body.textContent ?? ""
     expect(body).not.toContain("∞")
   })
@@ -357,7 +357,7 @@ describe("RF4: visible unavailable/confidence semantics in Settings modal + Usag
     // empty texts.
     renderUsage(dashboardFixture({ latest_quota: [] }))
     await waitForUsage()
-    expect(screen.getByText("No usage recorded yet")).toBeInTheDocument()
+    expect(screen.getByText(/^No usage recorded yet/)).toBeInTheDocument()
   })
 
   it("page shows Brave spend in USD without the retired price note (UI7-06)", async () => {

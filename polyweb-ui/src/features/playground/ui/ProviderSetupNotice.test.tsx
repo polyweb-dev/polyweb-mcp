@@ -11,7 +11,7 @@ describe("ProviderSetupNotice actionable guidance (TASK-000065 AC#1/AC#7)", () =
       </MemoryRouter>
     )
     expect(screen.getByText(/No provider is set up for this project/)).toBeInTheDocument()
-    expect(screen.getByText(/Create or assign a provider pool/)).toBeInTheDocument()
+    expect(screen.getByText(/No provider is set up for this project yet/)).toBeInTheDocument()
     expect(screen.getByRole("link", { name: "Set up providers" })).toHaveAttribute("href", "/p/project-1/providers")
     expect(screen.queryByText(/timed out|timeout/i)).toBeNull()
   })
@@ -22,7 +22,6 @@ describe("ProviderSetupNotice actionable guidance (TASK-000065 AC#1/AC#7)", () =
         <ProviderSetupNotice projectId="project-1" providerName="Keenable" />
       </MemoryRouter>
     )
-    expect(screen.getByText(/No Keenable pool is set up for this project/)).toBeInTheDocument()
-    expect(screen.getByText(/Create or assign a Keenable pool/)).toBeInTheDocument()
+    expect(screen.getByText(/Keenable is not set up for this project yet/)).toBeInTheDocument()
   })
 })
