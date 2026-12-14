@@ -345,28 +345,35 @@ def test_a_valid_key_is_rejected_by_every_non_execution_route(world: _World) -> 
         "pool_id": str(uuid4()),
         "entry_id": "entry-1",
     }
+    allowed_routes = {
+        ("POST", "/search"),
+        ("POST", "/fetch"),
+        ("GET", "/budget"),
+        ("GET", "/providers/health"),
+        ("GET", "/health"),
+        ("GET", "/health/ready"),
+        ("POST", "/auth/register"),
+        ("POST", "/auth/jwt/login"),
+    }
     checked = 0
     checked_paths: set[str] = set()
     for route in _api_routes(world.client.app.routes):
-        if route.path in {
-            "/search",
-            "/fetch",
-            "/health",
-            "/health/ready",
-            "/auth/register",
-            "/auth/jwt/login",
-        }:
-            continue
         path = route.path
         for name, value in substitutions.items():
             path = path.replace("{" + name + "}", value)
         assert "{" not in path, route.path
         for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
+            if (method, route.path) in allowed_routes:
+                continue
             response = world.client.request(method, path, headers=_bearer(key["key"]), json={})
             assert response.status_code == 401, (method, route.path, response.status_code)
             assert response.json() == _GENERIC_401
             checked += 1
             checked_paths.add(route.path)
+    for method, path in (("POST", "/budget"), ("POST", "/providers/health")):
+        response = world.client.request(method, path, headers=_bearer(key["key"]), json={})
+        assert response.status_code == 401, (method, path, response.status_code)
+        assert response.json() == _GENERIC_401
     assert checked >= 40
     # Every live control-plane route family is in the sweep (none was skipped).
     control_routes = {

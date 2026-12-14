@@ -40,7 +40,7 @@ from polyweb.configuration.version import (
 )
 from polyweb.infrastructure import trace_payloads as _tp
 from polyweb.infrastructure.auth_asgi import (
-    OPERATION_ROUTES,
+    API_KEY_ROUTES,
     BearerAuthMiddleware,
     current_verified_principal,
 )
@@ -103,6 +103,7 @@ from polyweb.routers.auth import register_auth_routes, require_control_reader
 from polyweb.routers.bindings import register_binding_routes
 from polyweb.routers.cache import register_cache_routes
 from polyweb.routers.cache_projects import register_project_cache_routes
+from polyweb.routers.caller_status import register_caller_status_routes
 from polyweb.routers.control import register_control_routes
 from polyweb.routers.credentials import register_project_credential_read_routes
 from polyweb.routers.limits import limit_denial_response, register_limit_routes
@@ -357,6 +358,7 @@ def create_app(
     # Register hot execution paths (/search, /fetch) first so Starlette matches
     # them immediately without scanning dozens of control-plane routes.
     _register_operation_routes(app)
+    register_caller_status_routes(app)
     register_auth_routes(app)
     register_project_routes(app)
     register_project_routing_routes(app)
@@ -457,7 +459,7 @@ def _add_middleware(app: FastAPI, browser_origins: frozenset[str]) -> None:
         verify_token=lambda token: _verify_access_token(app, token),
         verify_refresh_token=lambda token: _verify_refresh_token(app, token),
         verify_api_key=lambda token: _verify_api_key(app, token),
-        api_key_routes=OPERATION_ROUTES,
+        api_key_routes=API_KEY_ROUTES,
         registration_limit=lambda peer: _reserve_registration(app, peer),
     )
     # Added last, so arrival time is stamped before authentication and body

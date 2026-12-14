@@ -14,6 +14,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any, Literal, Protocol, TypeVar, cast
 
 import httpx
@@ -178,6 +179,7 @@ _QUOTED_FIELD_RE = re.compile(
 
 __all__ = [
     "RETRYABLE_STATUS_CODES",
+    "BreakerSnapshot",
     "CircuitOpenError",
     "ProviderOperationError",
     "ResilientRunner",
@@ -186,6 +188,14 @@ __all__ = [
     "reset_retry_budget",
     "set_retry_budget",
 ]
+
+
+@dataclass(frozen=True)
+class BreakerSnapshot:
+    state: Literal["closed", "open", "half_open"]
+    consecutive_failures: int
+    retry_after_seconds: int | None
+    rate_limited_retry_after_seconds: int | None
 
 
 def _is_sensitive_key(key: str) -> bool:
@@ -663,6 +673,17 @@ class ResilientRunner:
             raise
         finally:
             await _await_uninterruptibly(lambda: breaker.release(probe))
+
+    def breaker_snapshot(self, provider: str) -> BreakerSnapshot | None:
+        b = self._breakers.get(provider)
+        if b is None:
+            return None
+        now, state, retry = b._clock(), b._state, None
+        if state == "open" and b._opened_at is not None:
+            rem = b._opened_at + b._cooldown - now
+            state, retry = ("open", max(1, math.ceil(rem))) if rem > 0 else ("half_open", None)
+        rl = (b._rate_limited_until - now) if b._rate_limited_until is not None else 0
+        return BreakerSnapshot(state, b._failures, retry, max(1, math.ceil(rl)) if rl > 0 else None)
 
     def _breaker(self, provider: str) -> _CircuitBreaker:
         breaker = self._breakers.get(provider)
