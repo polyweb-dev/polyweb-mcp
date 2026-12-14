@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -17,12 +18,16 @@ import httpx
 import pytest
 from pydantic import AnyHttpUrl, SecretStr
 
+from polyweb.adapters.parallel import usage_event_cost_usd
 from polyweb.infrastructure.cryptography import MasterKey, SecretCodec
 from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.models.contracts import (
     FetchRequest,
     SearchRequest,
+    UnitKind,
+    UsageEvent,
+    UsageOperation,
 )
 from polyweb.models.credentials import CredentialAuthMode
 from polyweb.models.observability import ActorType, ExecutionAttribution
@@ -373,3 +378,84 @@ async def test_a_billed_firecrawl_document_with_a_target_404_keeps_its_charge(
         ),
     )
     assert spent > 0
+
+
+@pytest.mark.asyncio
+async def test_a_serper_402_refusal_is_not_counted_against_the_pool_budget(
+    tmp_path: Path,
+) -> None:
+    """PR #198 Major #1: 4xx refusals raised inside runner.run (Serper/SDKs) must refund pools."""
+    spent = await _pool_spend_after_one_failed_call(
+        tmp_path,
+        "serper",
+        httpx.Response(402, json={"message": "Not enough credits"}),
+        lambda project_id: SearchRequest(project_id=project_id, query="refused"),
+    )
+    assert spent == 0
+
+
+@pytest.mark.asyncio
+async def test_a_retried_parallel_429_is_not_counted_against_the_pool_budget(
+    tmp_path: Path,
+) -> None:
+    """PR #198 Major #1: retried vendor 429 attempts must refund pool holds, not debit retries."""
+    spent = await _pool_spend_after_one_failed_call(
+        tmp_path,
+        "parallel",
+        httpx.Response(429, headers={"Retry-After": "0"}, json={"error": "rate_limited"}),
+        lambda project_id: SearchRequest(project_id=project_id, query="rate-limited"),
+    )
+    assert spent == 0
+
+
+@pytest.mark.asyncio
+async def test_a_parallel_408_request_timeout_keeps_its_pool_budget_hold(
+    tmp_path: Path,
+) -> None:
+    """PR #198 Minor #6: HTTP 408 Request Timeout is uncertain, not a guaranteed free refusal."""
+    spent = await _pool_spend_after_one_failed_call(
+        tmp_path,
+        "parallel",
+        httpx.Response(408, json={"error": "request_timeout"}),
+        lambda project_id: SearchRequest(project_id=project_id, query="timeout"),
+    )
+    assert spent > 0
+
+
+def test_usage_event_cost_usd_preserves_explicit_advanced_mode() -> None:
+    """PR #198 Major #3: explicit advanced mode is not clobbered by substring SKU matches."""
+    now = datetime(2026, 12, 14, tzinfo=UTC)
+    explicit_advanced = UsageEvent(
+        provider="parallel",
+        operation=UsageOperation.SEARCH,
+        units=Decimal(1),
+        unit_kind=UnitKind.REQUEST,
+        observed_at=now,
+        metadata={
+            "mode": "advanced",
+            "extra_bundles": 0,
+            "skus": [{"sku": "sku_search_fast_path", "count": 1}],
+        },
+    )
+    assert usage_event_cost_usd(explicit_advanced) == Decimal("0.005")
+
+
+def test_usage_event_cost_usd_prices_additional_result_skus() -> None:
+    """PR #198 Major #3: Parallel's sku_search_additional_results count must be priced."""
+    now = datetime(2026, 12, 14, tzinfo=UTC)
+    with_extra_results = UsageEvent(
+        provider="parallel",
+        operation=UsageOperation.SEARCH,
+        units=Decimal(6),
+        unit_kind=UnitKind.REQUEST,
+        observed_at=now,
+        metadata={
+            "mode": "omitted",
+            "extra_bundles": 0,
+            "skus": [
+                {"sku": "sku_search", "count": 1},
+                {"sku": "sku_search_additional_results", "count": 5},
+            ],
+        },
+    )
+    assert usage_event_cost_usd(with_extra_results) == Decimal("0.010")
