@@ -1981,6 +1981,30 @@ def is_hard_quota_exhausted(
     )
 
 
+def is_observed_402_exhaustion(
+    provider: str,
+    quota: QuotaSnapshot,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Return whether ``quota`` records an active observed vendor-402 funds exhaustion.
+
+    Unlike generic quota-only zeros (which exclude a leg as ineligible / 503),
+    an active observed 402 records confirmed provider funds exhaustion that
+    surfaces locally as a 402 ``budget_exhausted`` denial (and as a failed
+    fanout waterfall leg) without issuing another vendor attempt.
+    """
+
+    return bool(
+        is_hard_quota_exhausted(provider, quota, now=now)
+        and quota.source is QuotaSource.OBSERVED
+        and (
+            quota.metadata.get("vendor_402") is True
+            or quota.metadata.get("exhaustion_status") == 402
+        )
+    )
+
+
 async def _expire_free_zero(
     repository: SQLiteRepository, snapshot: QuotaSnapshot, now: datetime
 ) -> QuotaSnapshot:

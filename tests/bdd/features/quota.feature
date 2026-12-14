@@ -278,8 +278,9 @@ Feature: Quota and usage accounting (QUOTA.md acceptance)
     When I run an Exa search with 3 results and no cost telemetry
     Then the Exa usage should carry fallback estimate USD 0.007
     When I run an Exa metered search costing USD 0.005
+    # Documented USD 10.00 monthly grant + USD 10.00 one-time onboarding bonus = USD 20.00 total.
     And I hydrate the Exa monthly ledger against a USD 10.00 budget
-    Then the Exa remaining should be USD 9.988 of USD 10.00
+    Then the Exa remaining should be USD 19.988 of USD 20.00
 
   @exa @ac-exa
   Scenario: Exa manual starting credits anchor remaining spend
