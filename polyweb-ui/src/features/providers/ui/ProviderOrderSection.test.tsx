@@ -125,8 +125,27 @@ describe("Provider order section", () => {
     await waitFor(() => expect(mocks.put).toHaveBeenCalledWith("project", "search", { strategy: "custom", order: ["exa", "tavily"] }))
     expect(await screen.findByRole("combobox", { name: "Order by" })).toHaveTextContent("Custom")
     await userEvent.click(screen.getByRole("button", { name: "Undo" }))
-    await waitFor(() => expect(mocks.put).toHaveBeenLastCalledWith("project", "search", expect.objectContaining({ strategy: expect.any(String) })))
-    expect(mocks.put.mock.lastCall?.[2]).not.toEqual({ strategy: "custom", order: ["exa", "tavily"] })
+    await waitFor(() => expect(mocks.put).toHaveBeenLastCalledWith("project", "search", { strategy: "lowest_cost" }))
+  })
+
+  it("clears inline Undo when a membership reload increments revision", async () => {
+    const changed = document()
+    changed.search.strategy = "custom"
+    changed.search.hasSavedCustom = true
+    changed.search.providers.reverse()
+    mocks.put.mockResolvedValueOnce(changed)
+    const view = render(<ProviderOrderSection context={context({ revision: 0 })} />)
+    await userEvent.click(await screen.findByRole("button", { name: "Move Exa priority up" }))
+    expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument()
+
+    // Membership changed (e.g., pool unassigned or operation toggled); old order is now stale (409).
+    const reloaded = document()
+    reloaded.revision = 2
+    reloaded.search.providers = reloaded.search.providers.slice(0, 1)
+    mocks.get.mockResolvedValueOnce(reloaded)
+    view.rerender(<ProviderOrderSection context={context({ revision: 1 })} />)
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2))
+    expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument()
   })
 
   it("saves a drag as a full custom order", async () => {

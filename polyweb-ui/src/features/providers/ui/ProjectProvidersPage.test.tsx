@@ -1,3 +1,4 @@
+import { useContext } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -8,6 +9,8 @@ import { renderAddCapacity } from "@/test/renderAddCapacity"
 import { installWorkspaceStub, renderInProject } from "@/test/workspaceHarness"
 import { NotificationsContext } from "@/shared/notifications/context"
 import type { ToastOptions } from "@/shared/notifications/context"
+import { NotificationsProvider } from "@/shared/notifications/NotificationsContext"
+import { ToastContainer } from "@/shared/ui/ToastContainer"
 import { ProjectProvidersPage } from "./ProjectProvidersPage"
 
 /** Render the page with a toast spy; returns the spy so a test can press the toast's action. */
@@ -500,5 +503,65 @@ describe("ProjectProvidersPage pool operations", () => {
     const table = await screen.findByRole("table", { name: "Search provider order" })
     expect(within(table).queryByRole("columnheader", { name: "On" })).toBeNull()
     expect(within(table).queryByRole("switch")).toBeNull()
+  })
+
+  it("surfaces an error toast when unassign Undo fails after leaving the page", async () => {
+    installProvidersStub({
+      permissions: [...PROJECT_MEMBER_PERMISSIONS, "providers.configure", "providers.supply"],
+      onMutation: (req) => {
+        if (req.method === "GET" && req.url === `${BASE}/provider-owner`) return ok({ user_id: "acc", username: "owner" })
+        if (req.method === "GET" && req.url === `${BASE}/pools`) return ok([CAPACITY_POOL])
+        if (req.method === "POST" && req.url === "/api/v1/account/vault/pools/pool-1/unassign") {
+          return ok({ ...CAPACITY_POOL, id: "pool-1", credential_id: "k1", project_id: null, budget_used_usd: 0, operation_limits: null })
+        }
+        if (req.method === "POST" && req.url === "/api/v1/account/vault/pools/pool-1/assign") {
+          return err(409, { detail: "Pool was assigned elsewhere" })
+        }
+        return null
+      },
+    })
+    const showToast = vi.fn<(message: string, type?: string, options?: ToastOptions) => void>()
+    const view = renderInProject(
+      <NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}>
+        <ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />
+      </NotificationsContext.Provider>
+    )
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for Tavily" }))
+    await userEvent.click(await screen.findByRole("button", { name: "Unassign" }))
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith("Tavily removed from this project", "success", expect.anything()))
+
+    // Simulate navigating away while the 8s global toast is still visible.
+    view.unmount()
+    showToast.mock.calls[0]?.[2]?.action?.onAction()
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith(expect.any(String), "error"))
+  })
+
+  it("dismisses a stale pool-operation Undo toast after a newer change on the same pool", async () => {
+    stub(["search", "fetch"])
+    const user = userEvent.setup()
+    function LiveToasts() {
+      const ctx = useContext(NotificationsContext)
+      return ctx ? <ToastContainer toasts={ctx.toasts} onDismiss={ctx.dismissToast} /> : null
+    }
+    renderInProject(
+      <NotificationsProvider>
+        <ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />
+        <LiveToasts />
+      </NotificationsProvider>
+    )
+
+    // Turn Search off (Toast 1), turn Search back on, then turn Fetch off (Toast 2).
+    await user.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
+    expect(await screen.findByText("Search turned off for Tavily")).toBeInTheDocument()
+
+    await user.click(screen.getByRole("switch", { name: "Use Tavily for Search" }))
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Use Tavily for Search" })).toBeChecked())
+
+    await user.click(screen.getByRole("tab", { name: "Fetch 1" }))
+    await user.click(await screen.findByRole("switch", { name: "Use Tavily for Fetch" }))
+    expect(await screen.findByText("Fetch turned off for Tavily")).toBeInTheDocument()
+
+    // Stale Toast 1 must not stay live where clicking Undo would overwrite the newer Fetch-off change.
+    expect(screen.queryByText("Search turned off for Tavily")).not.toBeInTheDocument()
   })
 })
