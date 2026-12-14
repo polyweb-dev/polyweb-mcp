@@ -6,6 +6,7 @@ keyed pool, keyless has no budget, reported credits debit native units,
 paid stays separate, 402 outranks paid unknown, success clears exhaustion.
 """
 
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -16,13 +17,14 @@ from pydantic import SecretStr
 
 from polyweb.adapters.keenable import KeenableAdapter
 from polyweb.infrastructure.resilience import ProviderOperationError, ResilientRunner
-from polyweb.models.contracts import SearchRequest, UnitKind
+from polyweb.models.contracts import FetchRequest, SearchRequest, UnitKind
 from polyweb.models.provider_limits import (
     AuthMode,
     Confidence,
     LimitOperation,
     UsageSyncRequest,
 )
+from polyweb.routers.api import _fetch_provider_error_response
 
 FIXED_AT = datetime(2026, 3, 10, 12, 0, 0, tzinfo=UTC)
 _KEY = SecretStr("keenable-test-secret")
@@ -528,3 +530,140 @@ async def test_spent_free_allowance_without_a_vendor_balance_stays_unknown() -> 
     assert snapshot is not None
     assert (snapshot.source, snapshot.remaining) == ("local_ledger", None)
     assert snapshot.confidence is Confidence.ESTIMATED
+
+
+# ----------------------------- POLYWEBMCP-48: billing envelope & keyless 402
+
+
+@pytest.mark.parametrize(
+    ("top_usage", "expected_credits", "expected_paid", "expected_remaining", "expected_sku"),
+    [
+        pytest.param(
+            {"duration_ms": 12, "cache": "miss"},
+            Decimal("3"),
+            True,
+            "4200",
+            "search.pro",
+            id="unrelated-top-level-usage-falls-back-to-mcp",
+        ),
+        pytest.param(
+            {"credits": 2, "paid": True, "credits_remaining": 9100, "sku": "search.pro"},
+            Decimal("2"),
+            True,
+            "9100",
+            "search.pro",
+            id="genuine-http-billing-keeps-precedence",
+        ),
+    ],
+)
+async def test_billing_envelope_selection_preserves_exact_credits_and_balance(
+    top_usage: dict[str, object],
+    expected_credits: Decimal,
+    expected_paid: bool,
+    expected_remaining: str,
+    expected_sku: str,
+) -> None:
+    """N1 / AC #1-#2: unrelated top-level ``usage`` falls back to MCP; real HTTP billing wins."""
+
+    payload: dict[str, object] = {
+        "results": [{"title": "k", "url": "https://example.com/k"}],
+        "usage": top_usage,
+        "_meta": {
+            "keenable/usage": {
+                "credits": 3,
+                "paid": True,
+                "credits_remaining": 4200,
+                "sku": "search.pro",
+            }
+        },
+    }
+    adapter, client = _adapter(lambda request: httpx.Response(200, json=payload))
+    try:
+        response = await adapter.search(SearchRequest(project_id=_PROJECT, query="q", limit=1))
+        snapshot = await adapter.usage_snapshot(
+            UsageSyncRequest(provider="keenable", auth_mode=AuthMode.KEYED, observed_at=FIXED_AT)
+        )
+    finally:
+        await client.aclose()
+
+    assert response.usage is not None
+    assert response.usage.units == expected_credits
+    assert response.usage.metadata["paid"] is expected_paid
+    assert response.usage.metadata["credits_remaining"] == expected_remaining
+    assert response.usage.metadata["sku"] == expected_sku
+    assert snapshot is not None
+    assert (snapshot.source, snapshot.confidence) == ("vendor_api", Confidence.OBSERVED)
+    assert snapshot.remaining == Decimal(expected_remaining)
+
+
+@pytest.mark.parametrize(
+    "bad_usage",
+    [{"credits": None}, {"amount": None}, {"paid": "yes"}, {"credits": -1}],
+)
+async def test_malformed_top_level_billing_raises_invalid_response_without_fallback(
+    bad_usage: dict[str, object],
+) -> None:
+    """N1 / AC #2: malformed top-level billing values fail strictly without MCP fallback."""
+
+    payload: dict[str, object] = {
+        "results": [{"title": "k", "url": "https://example.com/k"}],
+        "usage": bad_usage,
+        "_meta": {"keenable/usage": {"credits": 2, "paid": True, "credits_remaining": 4000}},
+    }
+    adapter, client = _adapter(lambda request: httpx.Response(200, json=payload))
+    try:
+        with pytest.raises(ProviderOperationError) as exc_info:
+            await adapter.search(SearchRequest(project_id=_PROJECT, query="q", limit=1))
+        quota = await adapter.quota()
+    finally:
+        await client.aclose()
+
+    assert exc_info.value.error.code == "invalid_response"
+    assert quota is not None and quota.remaining == Decimal("100000")
+
+
+async def test_keyless_402_is_non_terminal_http_error_and_contrasts_with_keyed_402() -> None:
+    """N17 / AC #3: keyless 402 is non-retryable ``http_error`` (fetch 502); keyed is terminal."""
+
+    search_req = SearchRequest(project_id=_PROJECT, query="q", limit=1)
+    fetch_req = FetchRequest(project_id=_PROJECT, url="https://example.com/page")
+    results: dict[bool, tuple[list[object], ProviderOperationError, ProviderOperationError, object]]
+    results = {}
+    for keyless in (True, False):
+        calls: list[object] = []
+        adapter, client = _adapter(
+            lambda req: httpx.Response(402, json={"error": "HTTP 402"}), calls, keyless=keyless
+        )
+        try:
+            with pytest.raises(ProviderOperationError) as search_exc:
+                await adapter.search(search_req)
+            with pytest.raises(ProviderOperationError) as fetch_exc:
+                await adapter.fetch(fetch_req)
+            quota_after = await adapter.quota_after_error(402)
+            assert (await adapter.quota() is None) is keyless
+        finally:
+            await client.aclose()
+        results[keyless] = (calls, search_exc.value, fetch_exc.value, quota_after)
+
+    keyless_calls, keyless_search, keyless_fetch, keyless_quota_after = results[True]
+    assert len(keyless_calls) == 2
+    for err in (keyless_search.error, keyless_fetch.error):
+        assert (err.code, err.status_code, err.retryable) == ("http_error", 402, False)
+    assert keyless_quota_after is None
+    keyless_rest = _fetch_provider_error_response(keyless_fetch)
+    assert keyless_rest.status_code == 502
+    assert json.loads(bytes(keyless_rest.body)) == {
+        "detail": "HTTP 402",
+        "provider": "keenable",
+        "code": "http_error",
+        "status_code": 402,
+    }
+
+    keyed_calls, keyed_search, keyed_fetch, keyed_quota_after = results[False]
+    assert len(keyed_calls) == 2
+    for err in (keyed_search.error, keyed_fetch.error):
+        assert (err.code, err.status_code, err.retryable) == ("quota_exhausted", 402, False)
+    assert keyed_quota_after is not None and keyed_quota_after.remaining == Decimal("0")
+    keyed_rest = _fetch_provider_error_response(keyed_fetch)
+    assert keyed_rest.status_code == 402
+    assert json.loads(bytes(keyed_rest.body)) == {"detail": "HTTP 402", "provider": "keenable"}
