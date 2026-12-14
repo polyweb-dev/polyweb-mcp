@@ -7,7 +7,8 @@ POST https://api.fetch.tinyfish.ai.
 """
 
 import json
-from datetime import UTC, datetime
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, NoReturn, cast
 
@@ -30,6 +31,8 @@ from polyweb.models.contracts import (
     ProviderCapabilities,
     ProviderError,
     ProviderHealth,
+    QuotaSnapshot,
+    QuotaSource,
     SearchRequest,
     SearchResponse,
     SearchResult,
@@ -57,6 +60,7 @@ class TinyfishAdapter(ProviderAdapter):
         *,
         runner: ResilientRunner | None = None,
         api_key: SecretStr | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         if api_key is None or not api_key.get_secret_value().strip():
             raise self._error(
@@ -67,6 +71,8 @@ class TinyfishAdapter(ProviderAdapter):
         self._client = client
         self._runner = runner or ResilientRunner(client)
         self._api_key = api_key
+        self._clock = clock or (lambda: datetime.now(UTC))
+        self._last_free_allowance_reset_at: datetime | None = None
 
     @property
     def name(self) -> str:
@@ -101,7 +107,13 @@ class TinyfishAdapter(ProviderAdapter):
         if user_agent is not None:
             headers["User-Agent"] = user_agent
         request = httpx.Request(method, url, json=json, params=params, headers=headers)
-        return await self._client.send(request, auth=None, follow_redirects=False)
+        response = await self._client.send(request, auth=None, follow_redirects=False)
+        # Tinyfish answers an exhausted daily free allowance (wallet spending off)
+        # with 429 RATE_LIMIT_EXCEEDED and details.reason="free_allowance_exhausted".
+        # Surface it here as a non-retryable error before ResilientRunner retries it.
+        if response.status_code == 429 and _is_free_allowance_exhausted(response):
+            raise self._http_error(response)
+        return response
 
     async def search(self, request: SearchRequest) -> SearchResponse:
         try:
@@ -112,6 +124,7 @@ class TinyfishAdapter(ProviderAdapter):
         try:
             if response.is_error:
                 raise self._http_error(response) from None
+            self._last_free_allowance_reset_at = None
             payload = response.json()
             if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
                 raise self._error("invalid_response", "malformed search response")
@@ -306,6 +319,7 @@ class TinyfishAdapter(ProviderAdapter):
         try:
             if response.is_error:
                 raise self._http_error(response) from None
+            self._last_free_allowance_reset_at = None
             payload = response.json()
             if not isinstance(payload, dict):
                 raise self._error("invalid_response", "malformed fetch response")
@@ -407,6 +421,46 @@ class TinyfishAdapter(ProviderAdapter):
     async def aclose(self) -> None:
         pass
 
+    def quota_after_error(
+        self,
+        status: int | None,
+        *,
+        operation: UsageOperation | None = None,
+        error: ProviderError | None = None,
+    ) -> QuotaSnapshot | None:
+        """Record observed daily-allowance exhaustion resetting at next 00:00 UTC."""
+        if status != 429:
+            return None
+        if error is not None:
+            if error.code != "quota_exhausted":
+                return None
+            reset_at = parse_iso_datetime(error.details.get("reset_at")) or _next_utc_midnight(
+                self._clock()
+            )
+        else:
+            reset_at = self._last_free_allowance_reset_at
+            if reset_at is None:
+                return None
+        self._last_free_allowance_reset_at = None
+        now = self._clock()
+        is_fetch = operation is UsageOperation.FETCH
+        return QuotaSnapshot(
+            provider=self.name,
+            source=QuotaSource.OBSERVED,
+            remaining=Decimal("0"),
+            limit=Decimal("1000") if is_fetch else Decimal("12000"),
+            reset_at=reset_at,
+            observed_at=now,
+            unit_kind=UnitKind.REQUEST,
+            display_unit="urls" if is_fetch else "requests",
+            metadata={
+                "window": "daily",
+                "exhaustion": True,
+                "exhaustion_status": 429,
+                "reason": "free_allowance_exhausted",
+            },
+        )
+
     def _http_error(self, response: httpx.Response) -> ProviderOperationError:
         status = response.status_code
         if status == 401:
@@ -416,6 +470,20 @@ class TinyfishAdapter(ProviderAdapter):
                 "quota_exhausted", "insufficient credits", retryable=False, status=402
             )
         if status == 429:
+            if _is_free_allowance_exhausted(response):
+                reset_at = _next_utc_midnight(self._clock())
+                self._last_free_allowance_reset_at = reset_at
+                return self._error(
+                    "quota_exhausted",
+                    "daily free allowance exhausted",
+                    retryable=False,
+                    status=429,
+                    details={
+                        "reason": "free_allowance_exhausted",
+                        "reset_at": reset_at.isoformat(),
+                    },
+                )
+            self._last_free_allowance_reset_at = None
             return self._error("rate_limited", "rate limit exceeded", retryable=True, status=429)
         return self._error(
             "http_error",
@@ -426,6 +494,7 @@ class TinyfishAdapter(ProviderAdapter):
 
     def _remap_error(self, exc: ProviderOperationError) -> ProviderOperationError:
         if exc.error.status_code == 429 and exc.error.code == "http_error":
+            self._last_free_allowance_reset_at = None
             return self._error("rate_limited", "rate limit exceeded", retryable=True, status=429)
         return exc
 
@@ -436,6 +505,7 @@ class TinyfishAdapter(ProviderAdapter):
         *,
         retryable: bool = False,
         status: int | None = None,
+        details: dict[str, Any] | None = None,
     ) -> ProviderOperationError:
         return ProviderOperationError(
             ProviderError(
@@ -444,6 +514,7 @@ class TinyfishAdapter(ProviderAdapter):
                 message=message,
                 retryable=retryable,
                 status_code=status,
+                details=details or {},
             )
         )
 
@@ -534,3 +605,25 @@ def _fetch_content_type(format_value: Any, raw_content: Any) -> str:
     if format_val != "html" and isinstance(raw_content, (dict, list)):
         return "application/json"
     return _FETCH_CONTENT_TYPES.get(format_val, "text/markdown")
+
+
+def _is_free_allowance_exhausted(response: httpx.Response) -> bool:
+    """Return True when a 429 body signals an exhausted daily free allowance."""
+    try:
+        payload: Any = response.json()
+    except Exception:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    error = payload.get("error")
+    details = error.get("details") if isinstance(error, dict) else payload.get("details")
+    if not isinstance(details, dict):
+        return False
+    reason: object = details.get("reason")
+    return isinstance(reason, str) and reason.strip().lower() == "free_allowance_exhausted"
+
+
+def _next_utc_midnight(now: datetime) -> datetime:
+    """Return the next 00:00 UTC boundary strictly after ``now``."""
+    utc_now = now.astimezone(UTC)
+    return datetime(utc_now.year, utc_now.month, utc_now.day, tzinfo=UTC) + timedelta(days=1)

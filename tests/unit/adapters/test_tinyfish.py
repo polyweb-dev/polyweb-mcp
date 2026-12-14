@@ -1194,3 +1194,107 @@ async def test_fetch_highlights_without_full_page_text_become_document_content()
     }
     assert response.document.content == "The first matching passage.\n\nThe next matching passage."
     assert response.document.metadata["highlights"] == highlights
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operation", "expected_limit", "expected_unit"),
+    [
+        (UsageOperation.SEARCH, Decimal("12000"), "requests"),
+        (UsageOperation.FETCH, Decimal("1000"), "urls"),
+    ],
+)
+async def test_429_free_allowance_exhausted_is_terminal_and_resets_at_utc_midnight(
+    operation: UsageOperation,
+    expected_limit: Decimal,
+    expected_unit: str,
+) -> None:
+    from polyweb.infrastructure.resilience import ResilientRunner
+    from polyweb.models.contracts import QuotaSource
+
+    frozen = datetime(2026, 11, 17, 14, 30, 15, tzinfo=UTC)
+    expected_reset = datetime(2026, 11, 18, 0, 0, 0, tzinfo=UTC)
+    sleeps: list[float] = []
+
+    async def sleeper(delay: float) -> None:
+        sleeps.append(delay)
+
+    transport = _Transport(
+        handler=lambda _: httpx.Response(
+            429,
+            headers={"Retry-After": "34185"},
+            json={
+                "error": {
+                    "code": "RATE_LIMIT_EXCEEDED",
+                    "message": "Daily free allowance used",
+                    "details": {"reason": "free_allowance_exhausted"},
+                }
+            },
+        )
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+        runner = ResilientRunner(client, max_attempts=3, sleeper=sleeper)
+        adapter = TinyfishAdapter(client, runner=runner, api_key=_VALID_KEY, clock=lambda: frozen)
+        with pytest.raises(ProviderOperationError) as raised:
+            if operation is UsageOperation.SEARCH:
+                await adapter.search(
+                    SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="quota")
+                )
+            else:
+                await adapter.fetch(_fetch_request("https://example.com/page"))
+
+    error = raised.value.error
+    assert (error.code, error.status_code, error.retryable) == ("quota_exhausted", 429, False)
+    assert error.details == {
+        "reason": "free_allowance_exhausted",
+        "reset_at": expected_reset.isoformat(),
+    }
+    assert len(transport.requests) == 1
+    assert sleeps == []
+
+    snapshot = adapter.quota_after_error(429, operation=operation, error=error)
+    assert snapshot is not None
+    assert snapshot.source is QuotaSource.OBSERVED
+    assert snapshot.remaining == Decimal("0")
+    assert snapshot.limit == expected_limit
+    assert snapshot.display_unit == expected_unit
+    assert snapshot.reset_at == expected_reset
+    assert snapshot.metadata["exhaustion"] is True
+    assert snapshot.metadata["reason"] == "free_allowance_exhausted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"error": {"code": "RATE_LIMIT_EXCEEDED", "details": {"limit": 30, "window_seconds": 60}}},
+        {"error": {"code": "RATE_LIMIT_EXCEEDED", "details": {"reason": "invalid_or_usage_limit"}}},
+    ],
+)
+async def test_ordinary_429_stays_retryable_and_records_no_quota_exhaustion(
+    body: dict[str, object],
+) -> None:
+    from polyweb.infrastructure.resilience import ResilientRunner
+
+    sleeps: list[float] = []
+
+    async def sleeper(delay: float) -> None:
+        sleeps.append(delay)
+
+    transport = _Transport(
+        handler=lambda _: httpx.Response(429, headers={"Retry-After": "2"}, json=body)
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+        runner = ResilientRunner(client, max_attempts=3, sleeper=sleeper)
+        adapter = TinyfishAdapter(client, runner=runner, api_key=_VALID_KEY)
+        with pytest.raises(ProviderOperationError) as raised:
+            await adapter.search(
+                SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="rate")
+            )
+
+    error = raised.value.error
+    assert (error.code, error.status_code, error.retryable) == ("rate_limited", 429, True)
+    assert len(transport.requests) == 3
+    assert sleeps == [2.0, 2.0]
+    assert adapter.quota_after_error(429, operation=UsageOperation.SEARCH, error=error) is None
+    assert adapter.quota_after_error(429, operation=UsageOperation.SEARCH) is None

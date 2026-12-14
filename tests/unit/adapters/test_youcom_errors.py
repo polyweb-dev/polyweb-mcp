@@ -121,3 +121,60 @@ async def test_429_exhausting_retries_is_remapped_to_rate_limited() -> None:
     assert excinfo.value.error.code == "rate_limited"
     assert excinfo.value.error.retryable is True
     assert excinfo.value.error.status_code == 429
+    assert adapter.quota_after_error(429, error=excinfo.value.error) is None
+    assert adapter.quota_after_error(429) is None
+
+
+@pytest.mark.parametrize("operation", ["search", "fetch", "quota"])
+async def test_429_spend_cap_exceeded_is_terminal_quota_exhausted_without_retry(
+    operation: str,
+) -> None:
+    from decimal import Decimal
+
+    from polyweb.models.contracts import FetchRequest, QuotaSource
+
+    recorder = _WireRecorder(
+        responses=[
+            httpx.Response(
+                429,
+                headers={"Retry-After": "10"},
+                json={
+                    "error": "spend_cap_exceeded",
+                    "message": "This API key has reached its spending cap",
+                },
+            )
+        ]
+        * 3
+    )
+    sleeper = _FakeSleeper()
+    async with _wired(recorder, sleeper=sleeper) as adapter:
+        with pytest.raises(ProviderOperationError) as excinfo:
+            if operation == "search":
+                await adapter.search(
+                    SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="cap")
+                )
+            elif operation == "fetch":
+                await adapter.fetch(
+                    FetchRequest(
+                        project_id="00000000-0000-4000-8000-0000000000aa",
+                        url="https://example.com/doc",
+                    )
+                )
+            else:
+                await adapter.quota()
+
+    error = excinfo.value.error
+    assert len(recorder.requests) == 1
+    assert sleeper.sleeps == []
+    assert (error.code, error.status_code, error.retryable) == ("quota_exhausted", 429, False)
+    assert error.details == {"reason": "spend_cap_exceeded", "scope": "key"}
+
+    snapshot = adapter.quota_after_error(429, error=error)
+    assert snapshot is not None
+    assert snapshot.source is QuotaSource.OBSERVED
+    assert snapshot.remaining == Decimal("0")
+    assert snapshot.limit is None
+    assert snapshot.reset_at is None
+    assert snapshot.metadata["exhaustion"] is True
+    assert snapshot.metadata["reason"] == "spend_cap_exceeded"
+    assert snapshot.metadata["scope"] == "key"

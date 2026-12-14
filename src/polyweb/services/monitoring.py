@@ -1368,13 +1368,15 @@ async def _record_failure_telemetry_for(
         credential_id=credential_id,
         upstream_pool_id=upstream_pool_id,
     )
-    status = getattr(getattr(exc, "error", None), "status_code", None)
+    provider_error = getattr(exc, "error", None)
+    status = getattr(provider_error, "status_code", None)
     await _record_adapter_quota(
         repository,
         adapter,
         "quota_after_error",
         status,
         operation=operation,
+        error=provider_error if isinstance(provider_error, ProviderError) else None,
         credential_id=credential_id,
         upstream_pool_id=upstream_pool_id,
     )
@@ -1560,7 +1562,11 @@ async def _record_vendor_cooldown(
     if limits is None:
         return
     provider_error = getattr(error, "error", None)
-    if not isinstance(provider_error, ProviderError) or provider_error.status_code != 429:
+    if (
+        not isinstance(provider_error, ProviderError)
+        or provider_error.status_code != 429
+        or provider_error.code == "quota_exhausted"
+    ):
         return
     retry_after = _vendor_retry_after_seconds(provider_error.details)
     if retry_after is None:
@@ -1749,7 +1755,7 @@ def _free_zero_due(provider: str, snapshot: QuotaSnapshot, now: datetime) -> boo
     """
 
     if (
-        provider not in ("tavily", "firecrawl", "exa")
+        provider not in ("tavily", "firecrawl", "exa", "tinyfish")
         or snapshot.remaining != Decimal("0")
         or snapshot.reset_at is None
     ):
@@ -1851,6 +1857,7 @@ async def _record_adapter_quota(
     argument: object,
     *,
     operation: UsageOperation | None = None,
+    error: ProviderError | None = None,
     credential_id: UUID | None = None,
     upstream_pool_id: UUID | None = None,
 ) -> None:
@@ -1868,14 +1875,23 @@ async def _record_adapter_quota(
         return
     try:
         parameters = inspect.signature(method).parameters
+        kwargs: dict[str, Any] = {}
         if operation is not None and "operation" in parameters:
-            result = method(argument, operation=operation)
-        else:
-            result = method(argument)
+            kwargs["operation"] = operation
+        if error is not None and "error" in parameters:
+            kwargs["error"] = error
+        result = method(argument, **kwargs)
         snapshot = await result if inspect.isawaitable(result) else result
         if isinstance(snapshot, QuotaSnapshot):
+            # A key-scoped exhaustion (e.g. You.com spend_cap_exceeded) affects
+            # only that API key, never a shared upstream account pool.
+            target_pool_id = (
+                None
+                if credential_id is not None and snapshot.metadata.get("scope") == "key"
+                else upstream_pool_id
+            )
             await repository.record_quota(
-                snapshot, credential_id=credential_id, pool_id=upstream_pool_id
+                snapshot, credential_id=credential_id, pool_id=target_pool_id
             )
     except Exception:
         logger.warning("local quota state could not be persisted")

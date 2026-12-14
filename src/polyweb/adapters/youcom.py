@@ -1,6 +1,8 @@
 """You.com (YDC Index) provider adapter built on the shared HTTPX client."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any, cast
 
 import httpx
@@ -35,6 +37,7 @@ from polyweb.models.contracts import (
     ProviderCapabilities,
     ProviderError,
     QuotaSnapshot,
+    QuotaSource,
     SearchRequest,
     SearchResponse,
     SearchResult,
@@ -61,9 +64,12 @@ class YoucomAdapter(ProviderAdapter):
         *,
         runner: ResilientRunner | None = None,
         api_key: SecretStr | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._runner = runner or ResilientRunner(client)
         self._owned_http = self._build_client(client, api_key)
+        self._clock = clock or (lambda: datetime.now(UTC))
+        self._key_spend_cap_exhausted = False
 
     def _build_client(
         self, client: httpx.AsyncClient, api_key: SecretStr | None = None
@@ -132,9 +138,7 @@ class YoucomAdapter(ProviderAdapter):
 
     async def search(self, request: SearchRequest) -> SearchResponse:
         try:
-            response = await self._runner.run(
-                self.name, lambda: _search_request(self._owned_http, request)
-            )
+            response = await self._runner.run(self.name, lambda: self._send_search(request))
             payload = self._payload(response, "search")
             items = self._search_items(payload)
             results: list[SearchResult] = []
@@ -237,9 +241,7 @@ class YoucomAdapter(ProviderAdapter):
 
     async def fetch(self, request: FetchRequest) -> FetchResponse:
         try:
-            response = await self._runner.run(
-                self.name, lambda: _fetch_request(self._owned_http, request)
-            )
+            response = await self._runner.run(self.name, lambda: self._send_fetch(request))
             pages = self._payload(response, "fetch")
             if not isinstance(pages, list):
                 raise self._error("invalid_response", "malformed fetch response")
@@ -284,13 +286,38 @@ class YoucomAdapter(ProviderAdapter):
             metadata=_page_metadata(match, truncated),
         )
 
+    async def _send_search(self, request: SearchRequest) -> httpx.Response:
+        return self._checked_response(await _search_request(self._owned_http, request))
+
+    async def _send_fetch(self, request: FetchRequest) -> httpx.Response:
+        return self._checked_response(await _fetch_request(self._owned_http, request))
+
+    def _checked_response(self, response: httpx.Response) -> httpx.Response:
+        """Surface a terminal 429 spend_cap_exceeded before the runner retries it."""
+        if response.status_code == 429 and _is_spend_cap_exceeded(response):
+            raise self._http_error(response)
+        return response
+
     def _payload(self, response: httpx.Response, operation: str) -> Any:
         if response.is_error:
-            raise self._status_error(response.status_code)
+            raise self._http_error(response)
+        self._key_spend_cap_exhausted = False
         try:
             return response.json()
         except ValueError:
             raise self._error("invalid_response", f"malformed {operation} response") from None
+
+    def _http_error(self, response: httpx.Response) -> ProviderOperationError:
+        if response.status_code == 429 and _is_spend_cap_exceeded(response):
+            self._key_spend_cap_exhausted = True
+            return self._error(
+                "quota_exhausted",
+                "API key spend cap exceeded",
+                retryable=False,
+                status=429,
+                details={"reason": "spend_cap_exceeded", "scope": "key"},
+            )
+        return self._status_error(response.status_code)
 
     def _status_error(self, status: int) -> ProviderOperationError:
         mapping = {
@@ -305,8 +332,41 @@ class YoucomAdapter(ProviderAdapter):
 
     def _remap_error(self, exc: ProviderOperationError) -> ProviderOperationError:
         if exc.error.status_code == 429 and exc.error.code == "http_error":
+            self._key_spend_cap_exhausted = False
             return self._error("rate_limited", "rate limit exceeded", retryable=True, status=429)
         return exc
+
+    def quota_after_error(
+        self,
+        status: int | None,
+        *,
+        error: ProviderError | None = None,
+    ) -> QuotaSnapshot | None:
+        """Record observed per-key quota exhaustion after 429 spend_cap_exceeded."""
+        if status != 429:
+            return None
+        if error is not None:
+            if error.code != "quota_exhausted":
+                return None
+        elif not self._key_spend_cap_exhausted:
+            return None
+        self._key_spend_cap_exhausted = False
+        return QuotaSnapshot(
+            provider=self.name,
+            source=QuotaSource.OBSERVED,
+            remaining=Decimal("0"),
+            limit=None,
+            reset_at=None,
+            observed_at=self._clock(),
+            unit_kind=UnitKind.USD,
+            display_unit="USD",
+            metadata={
+                "exhaustion": True,
+                "exhaustion_status": 429,
+                "reason": "spend_cap_exceeded",
+                "scope": "key",
+            },
+        )
 
     async def estimate_cost(self, request: SearchRequest | FetchRequest) -> CostEstimate:
         if isinstance(request, SearchRequest):
@@ -337,7 +397,7 @@ class YoucomAdapter(ProviderAdapter):
 
     async def _quota_request(self) -> httpx.Response:
         """GET the account balance on the owned resolver-auth scoped client."""
-        return await self._owned_http.get(_BALANCE_URL)
+        return self._checked_response(await self._owned_http.get(_BALANCE_URL))
 
     def _error(
         self,
@@ -346,6 +406,7 @@ class YoucomAdapter(ProviderAdapter):
         *,
         retryable: bool = False,
         status: int | None = None,
+        details: dict[str, Any] | None = None,
     ) -> ProviderOperationError:
         return ProviderOperationError(
             ProviderError(
@@ -354,5 +415,25 @@ class YoucomAdapter(ProviderAdapter):
                 message=message,
                 retryable=retryable,
                 status_code=status,
+                details=details or {},
             )
         )
+
+
+def _is_spend_cap_exceeded(response: httpx.Response) -> bool:
+    """Return True when a 429 body signals an API key spend-cap exhaustion."""
+    try:
+        payload: Any = response.json()
+    except Exception:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    error: object = payload.get("error")
+    if isinstance(error, str) and error.strip().lower() == "spend_cap_exceeded":
+        return True
+    if isinstance(error, dict):
+        nested: object = error.get("code")
+        if isinstance(nested, str) and nested.strip().lower() == "spend_cap_exceeded":
+            return True
+    code: object = payload.get("code")
+    return isinstance(code, str) and code.strip().lower() == "spend_cap_exceeded"

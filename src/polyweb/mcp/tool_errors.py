@@ -168,10 +168,10 @@ def _provider_failure(
 
 
 def _provider_code(error: ProviderError) -> str:
+    if error.code == "quota_exhausted" or error.status_code == 402:
+        return "spend_exhausted"
     if error.status_code == 429 or error.code == "rate_limited":
         return "rate_limited"
-    if error.status_code == 402:
-        return "spend_exhausted"
     return "provider_error"
 
 

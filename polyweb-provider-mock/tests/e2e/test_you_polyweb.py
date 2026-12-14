@@ -41,11 +41,17 @@ class _Adapters:
     def __init__(self, origin: str) -> None:
         self.origin = origin
         self.opened: list[tuple[YoucomAdapter, httpx.AsyncClient]] = []
+        self.delays: list[float] = []
 
-    def __call__(self, key: str) -> YoucomAdapter:
+    async def _sleep(self, delay: float) -> None:
+        self.delays.append(delay)
+
+    def __call__(self, key: str, *, attempts: int = 1) -> YoucomAdapter:
         client = create_async_client(polyweb_settings(self.origin))
         adapter = YoucomAdapter(
-            client, api_key=SecretStr(key), runner=ResilientRunner(client, max_attempts=1)
+            client,
+            api_key=SecretStr(key),
+            runner=ResilientRunner(client, max_attempts=attempts, sleeper=self._sleep),
         )
         self.opened.append((adapter, client))
         return adapter
@@ -168,16 +174,23 @@ async def test_empty_wallet_is_insufficient_credits(
     assert quota.remaining == Decimal(0)
 
 
-async def test_key_spend_cap_surfaces_as_a_rate_limit(
-    store: MockStore, adapters: _Adapters
+async def test_key_spend_cap_is_terminal_quota_exhausted(
+    store: MockStore, key: str, adapters: _Adapters
 ) -> None:
     capped = next(item.key for item in store.keys("you") if item.label == "capped")
     principal = store.resolve("you", capped)
     assert principal is not None
     store.charge(principal, "search", Decimal(200))
-    error = (await _error(adapters(capped).search(_search()))).error
+    error = (await _error(adapters(capped, attempts=3).search(_search()))).error
 
-    assert (error.code, error.status_code, error.retryable) == ("rate_limited", 429, True)
+    assert (error.code, error.status_code, error.retryable) == ("quota_exhausted", 429, False)
+    assert error.details == {"reason": "spend_cap_exceeded", "scope": "key"}
+    assert len(store.log_tail("you")) == 1
+    assert adapters.delays == []
+
+    # Spend cap is per key: another key on the same account still succeeds.
+    other = await adapters(key).search(_search())
+    assert len(other.results) == 3
 
 
 @pytest.mark.parametrize(

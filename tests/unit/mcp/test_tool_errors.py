@@ -118,6 +118,14 @@ def test_local_funds_denial_is_spend_exhausted_and_not_retryable() -> None:
     ("status", "code", "details", "expected_code", "retryable", "retry_after"),
     [
         (402, "quota_exhausted", {}, "spend_exhausted", False, None),
+        (
+            429,
+            "quota_exhausted",
+            {"reason": "free_allowance_exhausted"},
+            "spend_exhausted",
+            False,
+            None,
+        ),
         (429, "rate_limited", {"retry_after_seconds": 30}, "rate_limited", True, 30),
         (None, "rate_limited", {"retry_after_seconds": 2.9}, "rate_limited", True, 2),
         (429, "rate_limited", {"retry_after_seconds": True}, "rate_limited", True, None),
