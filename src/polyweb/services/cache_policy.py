@@ -16,6 +16,7 @@ from uuid import UUID
 from pydantic import AnyHttpUrl
 
 from polyweb.infrastructure.cache_scrubber import detect_sensitive_text, detect_sensitive_url
+from polyweb.infrastructure.trace_payloads import _request_is_zdr
 from polyweb.models import provider_options as po
 from polyweb.models.cache import (
     CacheMode,
@@ -211,8 +212,6 @@ def _min_optional(*values: int | None) -> int | None:
 
 
 def _firecrawl_scrape_hard_bypass(scrape: po.FirecrawlScrapeOptions) -> str | None:
-    if scrape.zero_data_retention is True:
-        return "compliance:zdr"
     if scrape.store_in_cache is False:
         return "provider_opt:store_in_cache_false"
     if scrape.headers or scrape.actions or scrape.profile is not None:
@@ -223,8 +222,6 @@ def _firecrawl_scrape_hard_bypass(scrape: po.FirecrawlScrapeOptions) -> str | No
 def _firecrawl_search_hard_bypass(fc: po.FirecrawlSearchOptions | None) -> str | None:
     if fc is None:
         return None
-    if fc.enterprise and "zdr" in fc.enterprise:
-        return "compliance:zdr"
     return _firecrawl_scrape_hard_bypass(fc.scrape_options) if fc.scrape_options else None
 
 
@@ -249,6 +246,8 @@ def _search_hard_bypass_reason(request: SearchRequest, policy: EffectiveCachePol
         return "ttl_zero"
     if sensitive := detect_sensitive_text(request.query):
         return sensitive
+    if _request_is_zdr(request):
+        return "compliance:zdr"
     return _search_provider_hard_bypass(request.provider_options)
 
 
@@ -276,7 +275,7 @@ def _fetch_hard_bypass_reason(request: FetchRequest, policy: EffectiveCachePolic
         return "cache_disabled"
     if policy.fetch_cache_ttl_seconds <= 0:
         return "ttl_zero"
-    if request.zero_data_retention:
+    if _request_is_zdr(request):
         return "compliance:zdr"
     if sensitive := detect_sensitive_url(str(request.url)):
         return sensitive

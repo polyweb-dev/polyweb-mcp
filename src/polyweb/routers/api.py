@@ -64,7 +64,12 @@ from polyweb.infrastructure.observability_asgi import (
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.runtime_gc import freeze_startup_gc
 from polyweb.infrastructure.secrets import AsyncSecretStore
-from polyweb.infrastructure.trace_payloads import _annotate_cache_miss_root
+from polyweb.infrastructure.trace_payloads import (
+    _annotate_cache_miss_root,
+    _annotate_root_error,
+    _execution_started,
+    _request_is_zdr,
+)
 from polyweb.models.cache import EffectiveCachePolicy
 from polyweb.models.contracts import (
     FetchRequest,
@@ -96,6 +101,7 @@ from polyweb.persistence.database_migrations import (
     upgrade_database,
 )
 from polyweb.persistence.storage import SQLiteRepository
+from polyweb.persistence.trace_policy import METADATA_ONLY_POLICY
 from polyweb.routers.api_keys import register_api_key_routes
 from polyweb.routers.auth import register_auth_routes, require_control_reader
 from polyweb.routers.bindings import register_binding_routes
@@ -536,7 +542,7 @@ def _register_operation_routes(app: FastAPI) -> None:
         try:
             async with asyncio.timeout(max(0.001, deadline - time.monotonic())):
                 attribution, context, cache_policy = await _resolve_execution(
-                    app, request.project_id, PermissionAction.SEARCH_EXECUTE
+                    app, request, PermissionAction.SEARCH_EXECUTE
                 )
                 return await _search_route(
                     app,
@@ -547,7 +553,7 @@ def _register_operation_routes(app: FastAPI) -> None:
                     cache_policy=cache_policy,
                 )
         except TimeoutError as error:
-            raise _deadline_expired() from error
+            raise _deadline_expired(request) from error
 
     async def fetch(request: FetchRequest, http_request: Request) -> FetchResponse | JSONResponse:
         """Fetch a URL's content through the project's best available provider."""
@@ -556,7 +562,7 @@ def _register_operation_routes(app: FastAPI) -> None:
         try:
             async with asyncio.timeout(max(0.001, deadline - time.monotonic())):
                 attribution, context, cache_policy = await _resolve_execution(
-                    app, request.project_id, PermissionAction.FETCH_EXECUTE
+                    app, request, PermissionAction.FETCH_EXECUTE
                 )
                 return await _fetch_route(
                     app,
@@ -567,7 +573,7 @@ def _register_operation_routes(app: FastAPI) -> None:
                     cache_policy=cache_policy,
                 )
         except TimeoutError as error:
-            raise _deadline_expired() from error
+            raise _deadline_expired(request) from error
 
     app.post("/search", response_model=SearchResponse)(search)
     app.post("/fetch", response_model=FetchResponse)(fetch)
@@ -672,6 +678,15 @@ def _register_monitoring_routes(app: FastAPI, routes: list[ProviderAdapter]) -> 
         )
 
 
+@asynccontextmanager
+async def _trace_route_errors(request: SearchRequest | FetchRequest) -> AsyncGenerator[None, None]:
+    try:
+        yield
+    except (ExecutionError, LimitDeniedError, LimitStoreUnavailable) as error:
+        _annotate_root_error(None, error, request=request)
+        raise
+
+
 async def _search_route(
     app: FastAPI,
     request: SearchRequest,
@@ -687,15 +702,17 @@ async def _search_route(
     if execution is None:
         # A composition without the execution service cannot execute safely:
         # fail closed before any binding or provider read happens.
+        _annotate_root_error(None, ExecutionStorageUnavailable("unavailable"), request=request)
         raise HTTPException(status_code=503, detail="execution is temporarily unavailable")
     try:
-        return await execution.search(
-            request,
-            attribution=attribution,
-            context=context,
-            deadline=deadline,
-            cache_policy=cache_policy,
-        )
+        async with _trace_route_errors(request):
+            return await execution.search(
+                request,
+                attribution=attribution,
+                context=context,
+                deadline=deadline,
+                cache_policy=cache_policy,
+            )
     except CacheOnlyMissError as error:
         _annotate_cache_miss_root(
             current_observability(), request, error, cache_hit_tier=error.tier.value
@@ -733,15 +750,17 @@ async def _fetch_route(
 
     execution: ExecutionService | None = app.state.execution
     if execution is None:
+        _annotate_root_error(None, ExecutionStorageUnavailable("unavailable"), request=request)
         raise HTTPException(status_code=503, detail="execution is temporarily unavailable")
     try:
-        return await execution.fetch(
-            request,
-            attribution=attribution,
-            context=context,
-            deadline=deadline,
-            cache_policy=cache_policy,
-        )
+        async with _trace_route_errors(request):
+            return await execution.fetch(
+                request,
+                attribution=attribution,
+                context=context,
+                deadline=deadline,
+                cache_policy=cache_policy,
+            )
     except CacheOnlyMissError as error:
         _annotate_cache_miss_root(
             current_observability(), request, error, cache_hit_tier=error.tier.value
@@ -912,12 +931,16 @@ def _trace_database(repo: SQLiteRepository | None, database: str | Path | None) 
 _DEADLINE_HEADER = "x-polyweb-deadline-ms"
 
 
-def _deadline_expired() -> HTTPException:
+def _deadline_expired(request: SearchRequest | FetchRequest | None = None) -> HTTPException:
     """Return the retriable REST refusal for an elapsed logical deadline."""
 
+    phase = "during the provider call" if _execution_started() else "before dispatch"
+    detail = f"the execution request deadline expired {phase}"
+    if request is not None:
+        _annotate_root_error(None, ExecutionQueueExpired(detail), request=request)
     return HTTPException(
         status_code=429,
-        detail="the execution request deadline expired before dispatch",
+        detail=detail,
         headers={"Retry-After": "1"},
     )
 
@@ -972,7 +995,7 @@ def _execution_scope_http_error(error: ExecutionScopeError) -> HTTPException:
 
 
 async def _resolve_execution(
-    app: FastAPI, project_id: Any, action: PermissionAction
+    app: FastAPI, request: SearchRequest | FetchRequest, action: PermissionAction
 ) -> tuple[ExecutionAttribution, ProjectContext, EffectiveCachePolicy]:
     """Resolve the request's execution scope and bind its trusted telemetry.
 
@@ -994,14 +1017,14 @@ async def _resolve_execution(
         boundary = await resolve_execution_boundary(
             repository,
             principal,
-            project_id=project_id,
+            project_id=request.project_id,
             action=action,
         )
     except ExecutionScopeError as error:
         raise _execution_scope_http_error(error) from error
     attribution = execution_attribution(boundary.context)
     bind_execution_attribution(attribution)
-    bind_trace_capture(boundary.trace_policy)
+    bind_trace_capture(METADATA_ONLY_POLICY if _request_is_zdr(request) else boundary.trace_policy)
     return attribution, boundary.context, boundary.cache_policy
 
 

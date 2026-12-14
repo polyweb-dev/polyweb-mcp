@@ -61,6 +61,8 @@ class ExecutionForwardError(RuntimeError):
         category: str = "execution_unavailable",
         retry_after_seconds: int | None = None,
         provider: str | None = None,
+        error_code: str | None = None,
+        status_code: int | None = None,
         cache_hit_tier: Literal["miss", "bypass"] | None = None,
         reason: str | None = None,
         cache_mode: CacheMode | None = None,
@@ -69,6 +71,8 @@ class ExecutionForwardError(RuntimeError):
         self.category = category
         self.retry_after_seconds = retry_after_seconds
         self.provider = provider
+        self.error_code = error_code
+        self.status_code = status_code
         self.cache_hit_tier: Literal["miss", "bypass"] | None = cache_hit_tier
         self.reason: str | None = reason
         self.cache_mode: CacheMode | None = cache_mode
@@ -231,18 +235,24 @@ class ExecutionForwarder:
         if response.status_code == 403:
             raise ExecutionForwardError("execution is not permitted", category="not_permitted")
         if response.status_code == 402:
+            body = _wire_json(response)
             raise ExecutionForwardError(
                 "provider spend is exhausted",
                 category="spend_exhausted",
-                provider=_safe_wire_provider(_wire_json(response)),
+                provider=_safe_wire_provider(body),
+                error_code=_safe_wire_provider(body, "code") or "quota_exhausted",
+                status_code=402,
             )
         if response.status_code == 429:
             body = _wire_json(response)
-            if body is not None and body.get("code") == "quota_exhausted":
+            code = _safe_wire_provider(body, "code")
+            if code == "quota_exhausted":
                 raise ExecutionForwardError(
                     "provider spend is exhausted",
                     category="spend_exhausted",
                     provider=_safe_wire_provider(body),
+                    error_code="quota_exhausted",
+                    status_code=429,
                 )
             retry_after = _retry_after_seconds(response)
             category, detail = _capacity_category(response, body=body)
@@ -255,12 +265,20 @@ class ExecutionForwarder:
                 message,
                 category=category,
                 retry_after_seconds=retry_after,
+                provider=_safe_wire_provider(body),
+                error_code=code or category,
+                status_code=429,
             )
         if response.status_code >= 500:
             _raise_server_refusal(response)
         if response.status_code >= 400:
+            body = _wire_json(response)
             raise ExecutionForwardError(
-                "execution request was rejected", category="request_rejected"
+                "execution request was rejected",
+                category="request_rejected",
+                provider=_safe_wire_provider(body),
+                error_code=_safe_wire_provider(body, "code"),
+                status_code=response.status_code,
             )
 
     async def aclose(self) -> None:
@@ -296,10 +314,11 @@ def _wire_json(response: httpx.Response) -> dict[str, Any] | None:
     return body if isinstance(body, dict) else None
 
 
-def _safe_wire_provider(body: dict[str, Any] | None) -> str | None:
+def _safe_wire_provider(body: dict[str, Any] | None, key: str = "provider") -> str | None:
     if body is None:
         return None
-    raw = body.get("provider")
+    detail = body.get("detail")
+    raw = body.get(key) or (detail.get(key) if isinstance(detail, dict) else None)
     if isinstance(raw, str) and _PROVIDER_RE.fullmatch(raw):
         return raw
     return None
@@ -344,8 +363,13 @@ def _raise_server_refusal(response: httpx.Response) -> None:
             reason=reason,
             cache_mode=mode,
         )
+    body = _wire_json(response)
     raise ExecutionForwardError(
-        "execution is temporarily unavailable", category="authority_unavailable"
+        "execution is temporarily unavailable",
+        category="authority_unavailable",
+        provider=_safe_wire_provider(body),
+        error_code=_safe_wire_provider(body, "code"),
+        status_code=response.status_code,
     )
 
 

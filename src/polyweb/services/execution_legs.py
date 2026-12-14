@@ -31,8 +31,12 @@ from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
 from polyweb.infrastructure.observability import ObservabilityRuntime, _payload_capture_allowed
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.trace_payloads import (
+    _aggregate_failure_billing,
     _annotate_root,
+    _annotate_root_error,
+    _failure_billing,
     _operation_name,
+    _request_is_zdr,
 )
 from polyweb.models.contracts import (
     AGGREGATED_PROVIDER,
@@ -319,6 +323,7 @@ class _LegChain:
         self._request = request
         self._operation = operation
         self._context = context
+        self.failed: list[BaseException] = []
         self._project_max_concurrency = project_max_concurrency
         self._verified_blocked: dict[UUID, bool] = (
             verified_blocked if verified_blocked is not None else {}
@@ -859,6 +864,8 @@ class _FanoutLegOutcome:
     provider_latency_ms: int | None = None
     usage: UsageEvent | None = None
     cost: UsageCost | None = None
+    billed: bool | None = None
+    cost_usd: str | None = None
 
 
 def _fanout_elapsed_ms(leg_ms: int | None, started_ns: int) -> int:
@@ -870,8 +877,8 @@ def _fanout_elapsed_ms(leg_ms: int | None, started_ns: int) -> int:
 def _failed_fanout_outcome(
     provider: str, exc: Exception, elapsed_ms: int, *, provider_latency_ms: int | None = None
 ) -> _FanoutLegOutcome:
-    _, _, _, status, _, error = _handled_outcome(provider, exc, elapsed_ms)
-    return _FanoutLegOutcome(provider, None, elapsed_ms, status, 0, error, provider_latency_ms)
+    raw = _handled_outcome(provider, exc, elapsed_ms)
+    return _FanoutLegOutcome(*raw, provider_latency_ms, None, None, *_failure_billing(exc))
 
 
 def _succeeded_fanout_outcome(
@@ -1217,6 +1224,7 @@ async def _failover_leg(chain: _LegChain, error: Exception) -> _Leg | None:
     denial ends the chain without awaiting the prefetch.
     """
 
+    chain.failed.append(error)
     if isinstance(error, LimitDeniedError) and "budget_exhausted" not in error.reasons:
         return None
     return await chain.following()
@@ -1261,6 +1269,25 @@ def _annotate_attempt_identity(
     if isinstance(request, SearchRequest):
         attributes[TraceAttribute.REQUEST_QUERY] = request.query
     observability.annotate_root(attributes)
+
+
+def _annotate_chain_failure(
+    req: SearchRequest | FetchRequest, prov: str, errs: Sequence[BaseException]
+) -> None:
+    bill = _aggregate_failure_billing([_failure_billing(e) for e in errs])
+    _annotate_root_error(None, errs[-1], request=req, provider=prov, billing=bill)
+
+
+def _annotate_fanout_failure(
+    req: SearchRequest,
+    cands: Sequence[_Leg | _FanoutLegOutcome],
+    outs: Sequence[_FanoutLegOutcome],
+    err: BaseException,
+) -> None:
+    prov = cands[0].provider if len(cands) == 1 else AGGREGATED_PROVIDER
+    b = [(True, str(o.cost.usd)) if o.cost and o.cost.usd else (o.billed, o.cost_usd) for o in outs]
+    bill = _aggregate_failure_billing(b)
+    _annotate_root_error(None, err, request=req, provider=prov, billing=bill)
 
 
 def _provider_request_event(request: SearchRequest | FetchRequest) -> dict[str, Any]:
@@ -1315,7 +1342,7 @@ def _provider_response_event(response: SearchResponse | FetchResponse) -> dict[s
 def _provider_request_event_for_span(request: SearchRequest | FetchRequest) -> dict[str, Any]:
     """Skip content keys before building the event when payload capture is off."""
 
-    if _payload_capture_allowed():
+    if _payload_capture_allowed() and not _request_is_zdr(request):
         return _provider_request_event(request)
     if isinstance(request, SearchRequest):
         return {

@@ -31,6 +31,8 @@ single redaction hook.
 import asyncio
 import json
 import logging
+import math
+import re
 import threading
 import time
 from collections import deque
@@ -67,6 +69,8 @@ from polyweb.models.observability import (
     TRACE_SCHEMA_VERSION,
     ExecutionAttribution,
     TraceAttribute,
+    TraceSpanName,
+    sanitize_cache_code,
 )
 from polyweb.models.projects import ProjectTracePolicy
 
@@ -409,6 +413,46 @@ def _swallow() -> Generator[None, None, None]:
         logger.warning("dropped an observability record", exc_info=False)
 
 
+_PROVIDER_SLUG_RE: Final[re.Pattern[str]] = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+_EXC_CATEGORIES: Final[dict[str, str]] = {
+    "ExecutionError": "execution_failed",
+    "ExecutionStorageUnavailable": "execution_unavailable",
+    "ExecutionBindingMissing": "provider_not_configured",
+    "ExecutionNotPermitted": "not_permitted",
+    "ExecutionAllFailed": "all_providers_failed",
+    "ExecutionRequestInvalid": "request_rejected",
+    "ExecutionQueueSaturated": "queue_saturated",
+    "ExecutionQueueExpired": "queue_expired",
+    "ExecutionAuthorityUnavailable": "authority_unavailable",
+    "LimitStoreUnavailable": "execution_unavailable",
+}
+_REASON_TEMPLATES: Final[dict[str, str]] = {
+    "budget_exhausted": "{label} budget exhausted; vendor call skipped",
+    "budget_price_unknown": "{label} request has no known price under a finite budget",
+    "quota_exhausted": "{label} quota or credits exhausted{http}",
+    "spend_exhausted": "{label} spend or budget is exhausted",
+    "rate_limited": "{label} rate limit reached{http}{retry}",
+    "all_providers_failed": "All candidate providers failed to complete the request",
+    "http_error": "{label} upstream request failed{http}",
+    "bad_request": "{label} rejected the request options{http}",
+    "timeout_error": "{label} request timed out",
+    "circuit_open": "{label} circuit breaker is open; upstream temporarily skipped",
+    "unauthorized": "{label} rejected the configured credential{http}",
+    "bot_blocked": "{label} target blocked automated access{http}",
+    "fetch_failed": "{label} failed to fetch the target page{http}",
+    "invalid_response": "{label} returned an invalid response",
+    "network_error": "{label} network request failed",
+    "provider_error": "{label} request failed{http}",
+    "provider_not_configured": "No eligible {who} pool is configured for this project",
+    "cache_only_miss": "Cache-only request missed cache{detail}",
+    "queue_saturated": "Execution queue capacity is full{retry}",
+    "queue_expired": "Execution request deadline expired before completion",
+    "authority_unavailable": "Execution authority is temporarily unavailable",
+    "execution_unavailable": "Execution backend or store is temporarily unavailable",
+    "authentication_required": "Authentication is required for this request",
+    "not_permitted": "Execution is not permitted for this project",
+    "execution_failed": "{label} execution failed",
+}
 _ALLOWLISTED_ERROR_CATEGORIES: Final[frozenset[str]] = frozenset(
     {
         "cache_only_miss",
@@ -423,7 +467,14 @@ _ALLOWLISTED_ERROR_CATEGORIES: Final[frozenset[str]] = frozenset(
         "spend_exhausted",
         "request_rejected",
     }
-)
+) | frozenset(_REASON_TEMPLATES)
+
+
+def provider_of_error(error: BaseException, *, fallback: str | None = None) -> str | None:
+    """Return the validated provider name carried by ``error``, else ``None``."""
+    holders = (getattr(error, "error", None), getattr(error, "failure", None), error)
+    cands = (fallback, *(getattr(h, "provider", None) for h in holders))
+    return next((v for v in cands if isinstance(v, str) and _PROVIDER_SLUG_RE.fullmatch(v)), None)
 
 
 def error_type_of(error: BaseException) -> str:
@@ -436,14 +487,49 @@ def error_type_of(error: BaseException) -> str:
     back to the exception class name.
     """
 
+    allow = _ALLOWLISTED_ERROR_CATEGORIES
+    if isinstance(c := getattr(error, "error_code", None), str) and c in allow:
+        return c
     provider_error = getattr(error, "error", None)
     code = getattr(provider_error, "code", None)
     if isinstance(code, str) and code:
         return code
+    if (
+        isinstance(fc := getattr(getattr(error, "failure", None), "code", None), str)
+        and fc in allow
+    ):
+        return fc
     category = getattr(error, "category", None)
     if isinstance(category, str) and category in _ALLOWLISTED_ERROR_CATEGORIES:
         return category
+    for cls in type(error).__mro__:
+        if (mapped := _EXC_CATEGORIES.get(cls.__name__)) is not None:
+            return mapped
     return type(error).__name__
+
+
+def error_reason_of(error: BaseException, *, provider: str | None = None) -> str | None:
+    """Return a safe static-template human reason for a structured failure, else ``None``."""
+    code, pe = error_type_of(error), getattr(error, "error", None)
+    if code not in _ALLOWLISTED_ERROR_CATEGORIES and pe is None:
+        return None
+    slug = provider_of_error(error, fallback=provider)
+    label = "All providers" if slug == "aggregated" else (slug.capitalize() if slug else "Provider")
+    s_raw = getattr(pe, "status_code", None) or getattr(error, "status_code", None)
+    http = f" (HTTP {s_raw})" if type(s_raw) is int and 100 <= s_raw < 600 else ""
+    d, f = getattr(pe, "details", None), getattr(error, "failure", None)
+    r_raw = getattr(error, "retry_after_seconds", None) or getattr(f, "retry_after_s", None)
+    r_raw = d.get("retry_after_seconds") if r_raw is None and isinstance(d, dict) else r_raw
+    ok_r = isinstance(r_raw, (int, float)) and not isinstance(r_raw, bool) and math.isfinite(r_raw)
+    retry = f"; retry after {int(r_raw)}s" if ok_r and r_raw >= 1 else ""
+    if code == "request_rejected":
+        return f"{label} rejected the request{http}" if slug else "Execution request is invalid"
+    if tpl := _REASON_TEMPLATES.get(code):
+        r = sanitize_cache_code(getattr(error, "reason", None))
+        who, detail = label if slug else "provider", f" ({r})" if r else ""
+        return tpl.format(label=label, who=who, http=http, retry=retry, detail=detail)
+    safe = sanitize_cache_code(code)
+    return f"{label} request failed ({safe}){http}" if safe else f"{label} request failed{http}"
 
 
 class _NoOpSpan:
@@ -641,11 +727,12 @@ def bind_trace_capture(policy: ProjectTracePolicy) -> None:
 class _OtelSpan:
     """Span handle backed by a live OpenTelemetry SDK span."""
 
-    __slots__ = ("_duration_ms", "_span")
+    __slots__ = ("_duration_ms", "_error_annotated", "_had_provider", "_has_error_reason", "_span")
 
     def __init__(self, span: Span) -> None:
         self._span = span
         self._duration_ms: int | None = None
+        self._error_annotated = self._had_provider = self._has_error_reason = False
 
     @property
     def trace_id(self) -> str | None:
@@ -657,6 +744,8 @@ class _OtelSpan:
         return self._duration_ms
 
     def set_attributes(self, attributes: Mapping[str, object]) -> None:
+        self._has_error_reason |= bool(attributes.get(TraceAttribute.ERROR_REASON))
+        self._had_provider |= bool(attributes.get(TraceAttribute.PROVIDER))
         with _swallow():
             self._span.set_attributes(cast("Mapping[str, Any]", _span_attributes(attributes)))
 
@@ -699,6 +788,8 @@ class _OtelSpan:
 
         with _swallow():
             self._span.set_attribute(TraceAttribute.ERROR_TYPE, error_type_of(error))
+            if not self._has_error_reason and (reason := error_reason_of(error)) is not None:
+                self._span.set_attribute(TraceAttribute.ERROR_REASON, reason)
             self._span.set_status(Status(StatusCode.ERROR))
 
 
@@ -772,6 +863,8 @@ class OtelObservability:
             set_status_on_exception=False,
         ) as span:
             handle = _OtelSpan(span)
+            if name == TraceSpanName.PROVIDER and isinstance(root := _ROOT_SPAN.get(), _OtelSpan):
+                root._had_provider = True
             token = _ROOT_SPAN.set(handle) if kind is SpanKindName.SERVER else None
             cell, exc_token = _ensure_exception_cell()
             started_ns = time.perf_counter_ns()
@@ -996,8 +1089,10 @@ __all__ = [
     "build_observability",
     "build_span_processors",
     "current_observability",
+    "error_reason_of",
     "error_type_of",
     "is_sensitive_key",
+    "provider_of_error",
     "scrubbed_json_dumps",
     "trace_content_attributes",
     "use_observability",

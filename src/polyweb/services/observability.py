@@ -119,6 +119,8 @@ async def list_project_traces(
     limit: int = DEFAULT_TRACE_LIMIT,
     operation: TraceOperation | None = None,
     outcome: TraceOutcome | None = None,
+    provider: str | None = None,
+    request_id: str | None = None,
     cursor: str | None = None,
 ) -> TraceListResponse:
     """Return one authorized project's newest root traces, summary-only."""
@@ -132,6 +134,8 @@ async def list_project_traces(
             limit=window + 1,
             operation=operation,
             outcome=outcome,
+            provider=provider,
+            request_id=request_id,
             before=before,
         )
     except OperationalError as error:

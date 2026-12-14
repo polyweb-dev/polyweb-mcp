@@ -69,7 +69,6 @@ from polyweb.infrastructure.resilience import (
 from polyweb.infrastructure.secrets import ProviderName
 from polyweb.infrastructure.trace_payloads import (
     _annotate_root,
-    _annotate_root_error,
     _operation_name,
     _request_attributes,
 )
@@ -195,7 +194,8 @@ from polyweb.services.execution_legs import (
     _acquire_admission_lock,
     _AdapterLease,
     _AdmissionGate,
-    _annotate_attempt_identity,
+    _annotate_chain_failure,
+    _annotate_fanout_failure,
     _annotate_results,
     _build_fanout_response,
     _Candidate,
@@ -1833,16 +1833,12 @@ class ExecutionService:
                         attribution=attribution,
                         candidates=hop_limit,
                         deadline=deadline,
-                        observable=observable,
+                        chain=chain,
                     )
                 except (ProviderOperationError, LimitDeniedError) as error:
                     following = await _failover_leg(chain, error)
                     if following is None:
-                        if isinstance(error, ProviderOperationError):
-                            _annotate_root_error(observable, error)
-                            _annotate_attempt_identity(
-                                observable, request, leg, _operation_name(request).value
-                            )
+                        _annotate_chain_failure(request, leg.provider, chain.failed)
                         raise
                     leg = following
                     hops += 1
@@ -1861,7 +1857,7 @@ class ExecutionService:
         attribution: ExecutionAttribution,
         candidates: int,
         deadline: float | None,
-        observable: ObservabilityRuntime,
+        chain: _LegChain,
     ) -> SearchResponse | FetchResponse:
         """Run one leg with at most one retry; raise its final provider error."""
 
@@ -1891,16 +1887,18 @@ class ExecutionService:
                     raise
                 if not consume_retry_budget():
                     raise
+                chain.failed.append(error)
                 retried = True
                 await self._defer_retry(leg, delay, announced)
+            except LimitDeniedError:
+                raise
             except Exception as error:
                 # Only a normalized provider failure is a routing candidate
                 # for the next binding. An unexpected crash (for example a
                 # local programming error) propagates immediately: silently
                 # treating it as a failed leg could turn a broken primary
                 # into a successful fallback answer.
-                _annotate_root_error(observable, error)
-                _annotate_attempt_identity(observable, request, leg, _operation_name(request).value)
+                _annotate_chain_failure(request, leg.provider, [*chain.failed, error])
                 raise
 
     @staticmethod
@@ -2259,7 +2257,7 @@ class ExecutionService:
             if not successful_results:
                 first_err = errors[0] if errors else "all providers failed"
                 failure = ExecutionAllFailed(f"all search providers failed: {first_err}")
-                _annotate_root_error(observable, failure)
+                _annotate_fanout_failure(request, fanout_items, outcomes, failure)
                 raise failure
             with observable.span(
                 TraceSpanName.RESULTS,

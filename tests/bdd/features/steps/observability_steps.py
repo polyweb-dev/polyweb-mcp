@@ -64,6 +64,7 @@ _FETCH_TITLE = "Example Article"
 
 _LIST_ITEM_KEYS = {
     "trace_id",
+    "request_id",
     "user_id",
     "actor_type",
     "actor_id",
@@ -79,6 +80,10 @@ _LIST_ITEM_KEYS = {
     "outcome",
     "result_count",
     "error",
+    "billed",
+    "cost_usd",
+    "routing",
+    "provider_options",
     "cache_hit_tier",
     "cached_at",
     "cache_age_seconds",

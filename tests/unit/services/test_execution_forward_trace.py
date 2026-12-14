@@ -6,10 +6,13 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+from polyweb.infrastructure.observability import error_reason_of, error_type_of
 from polyweb.infrastructure.observability_asgi import trusted_trace_parent
 from polyweb.mcp.tool_errors import McpToolError, tool_error
 from polyweb.models.contracts import SearchRequest
 from polyweb.models.projects import ProjectApiKeyPrincipal
+from polyweb.models.provider_limits import LimitOperation, local_funds_denial
+from polyweb.routers.api import limit_denial_response
 from polyweb.services.execution_forward import ExecutionForwarder, ExecutionForwardError
 
 
@@ -115,3 +118,31 @@ async def test_forwarded_ordinary_429_stays_retryable_rate_limited() -> None:
     assert payload["code"] == "rate_limited"
     assert payload["retryable"] is True
     assert payload["retry_after_s"] == 7
+
+
+@pytest.mark.asyncio
+async def test_forwarded_402_nested_detail_extracts_provider_and_budget_code() -> None:
+    denial = local_funds_denial(
+        "firecrawl", operation=LimitOperation.SEARCH, reasons=["budget_exhausted"]
+    )
+    wire = limit_denial_response(denial)
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            wire.status_code, content=wire.body, headers={"content-type": "application/json"}
+        )
+
+    async with httpx.AsyncClient(
+        base_url="http://authority.local", transport=httpx.MockTransport(handler)
+    ) as client:
+        forwarder = ExecutionForwarder("http://authority.local", client=client)
+        with pytest.raises(ExecutionForwardError) as raised:
+            await forwarder.search(SearchRequest(query="budget"), credential=SecretStr("pw_test"))
+
+    err = raised.value
+    assert (err.provider, err.error_code, err.status_code) == ("firecrawl", "budget_exhausted", 402)
+    assert error_type_of(err) == "budget_exhausted"
+    assert error_reason_of(err) == "Firecrawl budget exhausted; vendor call skipped"
+    mcp_payload = json.loads(str(tool_error(err)))
+    assert mcp_payload["provider"] == "firecrawl"
+    assert mcp_payload["code"] == "spend_exhausted"

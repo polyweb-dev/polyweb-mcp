@@ -61,6 +61,7 @@ from polyweb.infrastructure.trace_payloads import (
     _annotate_root,
     _annotate_root_error,
     _request_attributes,
+    _request_is_zdr,
 )
 from polyweb.mcp.auth import (
     MCP_AUTH_ERROR,
@@ -88,6 +89,7 @@ from polyweb.models.projects import PermissionAction, ProjectContext, ProjectTra
 from polyweb.models.provider_limits import LimitDeniedError
 from polyweb.persistence.database_migrations import exit_if_database_reset_required
 from polyweb.persistence.storage import SQLiteRepository
+from polyweb.persistence.trace_policy import METADATA_ONLY_POLICY
 from polyweb.services.api_keys import DEFAULT_USE_RECORDER
 from polyweb.services.cache_runtime import CacheOnlyMissError
 from polyweb.services.execution import (
@@ -283,7 +285,7 @@ def _annotate_tool_error(
                 observability, request, error, cache_hit_tier=error.cache_hit_tier or "miss"
             )
             return
-    _annotate_root_error(observability, error)
+    _annotate_root_error(observability, error, request=request)
 
 
 @asynccontextmanager
@@ -309,7 +311,8 @@ async def _tool_root(
 
     with use_observability(observability):
         bind_execution_attribution(attribution)
-        bind_trace_capture(trace_policy)
+        zdr = request is not None and _request_is_zdr(request)
+        bind_trace_capture(METADATA_ONLY_POLICY if zdr else trace_policy)
         try:
             with observability.span(name, kind=SpanKindName.SERVER, attributes=attributes):
                 try:
