@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import { ConfirmDialog } from "./ConfirmDialog"
 
@@ -68,5 +68,15 @@ describe("ConfirmDialog", () => {
       />
     )
     expect(within(screen.getByRole("dialog", { name: "Confirm action" })).getByRole("button", { name: "Confirm" })).toBeInTheDocument()
+  })
+
+  it("calls its handlers with no arguments, never the click event", async () => {
+    const onConfirm = vi.fn()
+    const onClose = vi.fn()
+    render(<ConfirmDialog open title="Remove?" message="Remove it" confirmLabel="Remove" pending={false} onConfirm={onConfirm} onClose={onClose} />)
+    screen.getByRole("button", { name: "Remove" }).click()
+    screen.getByRole("button", { name: "Cancel" }).click()
+    expect(onConfirm).toHaveBeenCalledWith()
+    expect(onClose).toHaveBeenCalledWith()
   })
 })

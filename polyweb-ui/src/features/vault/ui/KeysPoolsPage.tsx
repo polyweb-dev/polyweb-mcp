@@ -56,8 +56,9 @@ function readyVaultData(resource: VaultResource): { rows: VaultRow[]; projects: 
   return resource.status === "ready" ? resource.data : { rows: [], projects: [] }
 }
 
-function resolveToastMessage(dialog: Dialog | null, notice?: string): string | null {
-  if (notice !== undefined) return notice
+function resolveToastMessage(dialog: Dialog | null, notice?: unknown): string | null {
+  // A click handler wired straight to onSaved passes its event; only text is a notice.
+  if (typeof notice === "string") return notice
   return dialog ? successMessage(dialog) : null
 }
 
@@ -102,7 +103,7 @@ export function KeysPoolsPage() {
   const notifications = useContext(NotificationsContext)
   const reload = resource.reload
   const close = () => { setDialog(null); setError(null) }
-  const saved = (notice?: string) => {
+  const saved = (notice?: unknown) => {
     const message = resolveToastMessage(dialog, notice)
     if (message !== null) notifications?.showToast(message, "success")
     close()
@@ -158,7 +159,7 @@ interface DialogProps {
   rows: VaultRow[]
   projects: VaultProject[]
   close: () => void
-  saved: () => void
+  saved: (notice?: string) => void
   connected: () => void
   pending: boolean
   error: string | null
@@ -187,18 +188,18 @@ function renderDialogs(props: DialogProps) {
 function renderEditDialogs({ dialog, rows, projects, close, saved }: DialogProps) {
   if (!dialog) return null
   return <>
-    {dialog.type === "add" && <KeyDialog mode="add" onClose={close} onSaved={saved} />}
+    {dialog.type === "add" && <KeyDialog mode="add" onClose={close} onSaved={() => saved()} />}
     {dialog.type === "bulk" && <BulkPoolsDialog rows={rows.filter((row) => keyServesCalls(row.key))} projects={projects} onClose={close} onSaved={saved} />}
     {dialog.type === "keyless-defaults" && <KeylessDefaultsDialog rows={rows} projects={projects} onClose={close} onSaved={saved} />}
-    {isKeyEditDialog(dialog) && <KeyDialog mode={dialog.type} item={dialog.row.key} onClose={close} onSaved={saved} />}
-    {dialog.type === "create" && <AddCapacityDialog item={dialog.row.key} projects={projects} onClose={close} onSaved={saved} />}
-    {"pool" in dialog && dialog.type === "edit" && <AddCapacityDialog item={dialog.row.key} pool={dialog.pool} projects={projects} onClose={close} onSaved={saved} />}
+    {isKeyEditDialog(dialog) && <KeyDialog mode={dialog.type} item={dialog.row.key} onClose={close} onSaved={() => saved()} />}
+    {dialog.type === "create" && <AddCapacityDialog item={dialog.row.key} projects={projects} onClose={close} onSaved={() => saved()} />}
+    {"pool" in dialog && dialog.type === "edit" && <AddCapacityDialog item={dialog.row.key} pool={dialog.pool} projects={projects} onClose={close} onSaved={() => saved()} />}
   </>
 }
 
 function renderActionDialogs({ dialog, projects, close, saved, connected, pending, error, confirm }: DialogProps) {
   return <>
-    {isPoolProjectDialog(dialog) && <PoolProjectDialog mode={dialog.type} item={dialog.row.key} pool={dialog.pool} projects={projects} onClose={close} onSaved={saved} />}
+    {isPoolProjectDialog(dialog) && <PoolProjectDialog mode={dialog.type} item={dialog.row.key} pool={dialog.pool} projects={projects} onClose={close} onSaved={() => saved()} />}
     {dialog?.type === "connect" && <VaultOAuthDialog keyId={dialog.row.key.id} onClose={close} onConnected={connected} />}
     {isConfirmDialog(dialog) && <ConfirmDialog
       open title={confirmTitle(dialog, projects)} message={confirmMessage(dialog, projects)} confirmLabel={confirmLabel(dialog)} pending={pending} error={error} onClose={close} onConfirm={() => void confirm()} />}

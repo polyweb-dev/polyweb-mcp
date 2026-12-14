@@ -50,6 +50,7 @@ describe("VaultOAuthDialog", () => {
     await act(async () => { await Promise.resolve() })
     act(() => screen.getByRole("button", { name: "Cancel" }).click())
     expect(close).toHaveBeenCalledOnce()
+    expect(close).toHaveBeenCalledWith()
     view.unmount()
     await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
     expect(api.pollVaultOAuth).not.toHaveBeenCalled()

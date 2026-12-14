@@ -79,6 +79,6 @@ export function VaultOAuthDialog({ keyId, onClose, onConnected }: {
     <p role="status" className="mt-4 flex items-center gap-2">
       {status === "Waiting for approval" && <LoaderCircle aria-hidden="true" className="size-4 animate-spin motion-reduce:animate-none" />}{status}
     </p>
-    <FormActions><Button size="form" variant="outline" onClick={onClose}>Cancel</Button></FormActions>
+    <FormActions><Button size="form" variant="outline" onClick={() => onClose()}>Cancel</Button></FormActions>
   </Modal>
 }
