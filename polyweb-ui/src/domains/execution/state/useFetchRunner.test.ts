@@ -3,6 +3,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest"
 import { act, renderHook } from "@testing-library/react"
 import { Provider } from "react-redux"
 import { fetchBody, useFetchRunner } from "./useFetchRunner"
+import { catalogNameOf } from "@/domains/providers"
 import { apiService } from "@/services/api/polywebApi"
 import { ApiError } from "@/shared/api/http"
 import { makeStore, type AppStore } from "@/store/store"
@@ -142,5 +143,44 @@ describe("useFetchRunner project request", () => {
     expect(store.getState().playground.fetchError).toBe(
       "Cache bypassed. Caching is disabled for this project. Switch cache mode to Live to fetch upstream"
     )
+  })
+
+  it("formats opaque 502 provider errors with the provider name and dismisses stale error toasts on retry", async () => {
+    fetchMock.mockRejectedValueOnce(
+      new ApiError(502, "HTTP 502", {
+        detail: "HTTP 502",
+        provider: "firecrawl",
+        code: "http_error",
+        status_code: 502,
+      })
+    )
+    fetchMock.mockResolvedValueOnce(fetchResponseFixture() as never)
+    const showToast = vi.fn(() => "toast-fetch-1")
+    const dismissToast = vi.fn()
+    const store = makeStore(ADMIN_ACCOUNT_ID, PROJECT_ALPHA_ID)
+    const { result } = renderHook(
+      () =>
+        useFetchRunner({
+          projectId: PROJECT_ALPHA_ID,
+          showToast,
+          dismissToast,
+          catalogNameOf,
+        }),
+      { wrapper: wrapper(store) }
+    )
+
+    await act(async () => {
+      await result.current({ url: "https://example.com", format: "markdown", timeoutMs: 1000 })
+    })
+    const expected =
+      "Firecrawl returned an upstream error (HTTP 502). Try again or choose another provider."
+    expect(store.getState().playground.fetchError).toBe(expected)
+    expect(showToast).toHaveBeenCalledWith(expected, "error")
+
+    await act(async () => {
+      await result.current({ url: "https://example.com", format: "markdown", timeoutMs: 1000 })
+    })
+    expect(dismissToast).toHaveBeenCalledWith("toast-fetch-1")
+    expect(store.getState().playground.fetchStatus).toBe("succeeded")
   })
 })

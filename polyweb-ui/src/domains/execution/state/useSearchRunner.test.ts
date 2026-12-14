@@ -3,6 +3,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest"
 import { act, renderHook } from "@testing-library/react"
 import { Provider } from "react-redux"
 import { searchBody, useSearchRunner } from "./useSearchRunner"
+import { catalogNameOf } from "@/domains/providers"
 import { apiService } from "@/services/api/polywebApi"
 import { ApiError } from "@/shared/api/http"
 import { makeStore, type AppStore } from "@/store/store"
@@ -27,10 +28,12 @@ function wrapper(store: AppStore) {
 }
 
 function deps() {
+  let seq = 0
   return {
     projectId: PROJECT_ALPHA_ID,
-    showToast: vi.fn(),
-    catalogNameOf: (id: string) => id,
+    showToast: vi.fn(() => `toast-${++seq}`),
+    dismissToast: vi.fn(),
+    catalogNameOf,
   }
 }
 
@@ -211,8 +214,9 @@ describe("useSearchRunner project request", () => {
       }),
     )
     searchMock.mockResolvedValueOnce(traced(searchResponseFixture({ provider: "tavily" })))
+    const args = deps()
     const store = freshStore()
-    const { result } = renderHook(() => useSearchRunner(deps()), { wrapper: wrapper(store) })
+    const { result } = renderHook(() => useSearchRunner(args), { wrapper: wrapper(store) })
 
     await act(async () => {
       await result.current({ query: "first", providerIds: ["youcom"], maxResults: 500, timeoutMs: 1000 })
@@ -223,33 +227,39 @@ describe("useSearchRunner project request", () => {
     })
     expect(store.getState().playground.activeSearch?.selectedProviderId).toBe("youcom")
 
-    // Caller input failure (422 bad_request) must clear stale results.
+    // Caller input failure (422 bad_request) must clear stale results and preserve the descriptive reason.
     await act(async () => {
       await result.current({ query: "invalid brave option", providerIds: ["brave"], maxResults: 6, timeoutMs: 1000 })
     })
     expect(store.getState().playground.activeSearch).toBeNull()
-    expect(store.getState().playground.searchError).toContain("offset is only supported by Brave Web Search")
+    expect(store.getState().playground.searchError).toBe("offset is only supported by Brave Web Search")
+    expect(args.showToast).toHaveBeenLastCalledWith("offset is only supported by Brave Web Search", "error")
     expect(store.getState().playground.searchStatus).toBe("failed")
 
-    // Subsequent successful search populates fresh results cleanly.
+    // Subsequent successful search dismisses the stale 422 error toast and populates fresh results cleanly.
     await act(async () => {
       await result.current({ query: "recovered", maxResults: 6, timeoutMs: 1000 })
     })
+    expect(args.dismissToast).toHaveBeenCalledWith("toast-1")
     expect(store.getState().playground.activeSearch?.selectedProviderId).toBe("exa")
     expect(store.getState().playground.searchError).toBeNull()
 
-    // Upstream provider failure (503) must also clear stale results.
+    // Upstream provider failure (503) clears stale results and formats opaque HTTP 503 with the provider name.
     await act(async () => {
       await result.current({ query: "firecrawl outage", providerIds: ["firecrawl"], maxResults: 6, timeoutMs: 1000 })
     })
+    const expected503 =
+      "Firecrawl is temporarily unavailable (HTTP 503). Try again or choose another provider."
     expect(store.getState().playground.activeSearch).toBeNull()
-    expect(store.getState().playground.searchError).toContain("HTTP 503")
+    expect(store.getState().playground.searchError).toBe(expected503)
+    expect(args.showToast).toHaveBeenLastCalledWith(expected503, "error")
     expect(store.getState().playground.searchStatus).toBe("failed")
 
-    // Recovery after provider failure restores fresh results.
+    // Recovery after provider failure dismisses the stale 503 error toast and restores fresh results.
     await act(async () => {
       await result.current({ query: "final recovery", maxResults: 6, timeoutMs: 1000 })
     })
+    expect(args.dismissToast).toHaveBeenCalledWith("toast-2")
     expect(store.getState().playground.activeSearch?.selectedProviderId).toBe("tavily")
     expect(store.getState().playground.searchError).toBeNull()
     expect(store.getState().playground.searchStatus).toBe("succeeded")
