@@ -81,7 +81,7 @@ describe("ActivityList", () => {
     vi.unstubAllGlobals()
   })
 
-  it("renders eight visible headers ending in Actions", () => {
+  it("renders nine visible headers ending in Actions", () => {
     render(<ActivityList {...listProps()} />)
 
     const headers = screen.getAllByRole("columnheader")
@@ -91,6 +91,7 @@ describe("ActivityList", () => {
       "Provider",
       "Initiated by",
       "Status",
+      "Charge",
       "Latency",
       "Results",
       "Actions",
@@ -205,6 +206,7 @@ describe("ActivityList", () => {
       "Provider",
       "Initiated by",
       "Status",
+      "Charge",
       "Latency",
       "Results",
       "Actions",
@@ -212,30 +214,31 @@ describe("ActivityList", () => {
     // Scope by the attempt latency: the parent list has other Keenable rows.
     const keenableRow = screen.getByText(ms(2025)).closest("tr")!
     const keenableCells = within(keenableRow).getAllByRole("cell", { hidden: true })
-    expect(keenableCells).toHaveLength(8)
+    expect(keenableCells).toHaveLength(9)
     expect(keenableCells[1]).toHaveTextContent("Response")
     expect(keenableCells[2]).toHaveTextContent("Keenable")
     expect(keenableCells[3]?.textContent).toBe("")
     expect(keenableCells[3]).toHaveAttribute("aria-hidden", "true")
     expect(keenableCells[4]).toHaveTextContent("Success")
-    expect(keenableCells[5]).toHaveTextContent(ms(2025))
-    expect(keenableCells[6]).toHaveTextContent("3")
+    expect(keenableCells[5]?.textContent).toBe("")
+    expect(keenableCells[6]).toHaveTextContent(ms(2025))
+    expect(keenableCells[7]).toHaveTextContent("3")
     expect(
-      within(keenableCells[7]!).getByRole("button", { name: "View details" })
+      within(keenableCells[8]!).getByRole("button", { name: "View details" })
     ).toBeInTheDocument()
     const tavilyRow = screen.getByText(ms(3223)).closest("tr")!
     const tavilyCells = within(tavilyRow).getAllByRole("cell", { hidden: true })
-    expect(tavilyCells).toHaveLength(8)
+    expect(tavilyCells).toHaveLength(9)
     expect(tavilyCells[2]).toHaveTextContent("Tavily")
     expect(tavilyCells[3]?.textContent).toBe("")
     expect(tavilyCells[4]).toHaveTextContent("Success")
-    expect(tavilyCells[5]).toHaveTextContent(ms(3223))
+    expect(tavilyCells[6]).toHaveTextContent(ms(3223))
     // Every nested attempt leaves Initiated by empty instead of repeating an actor.
     for (const latency of [2025, 3223, 1450, 1780, 2050, 2310, 830]) {
       const cells = within(screen.getByText(ms(latency)).closest("tr")!).getAllByRole("cell", {
         hidden: true,
       })
-      expect(cells).toHaveLength(8)
+      expect(cells).toHaveLength(9)
       expect(cells[3]?.textContent).toBe("")
       expect(cells[3]?.textContent).not.toContain("—")
     }
@@ -274,7 +277,7 @@ describe("ActivityList", () => {
     )
     expect(screen.getByRole("status")).toHaveTextContent(/loading provider responses/i)
     const loadingCell = screen.getByRole("status").closest("td")!
-    expect(loadingCell).toHaveAttribute("colspan", "8")
+    expect(loadingCell).toHaveAttribute("colspan", "9")
     expect(within(loadingCell.closest("tr")!).getAllByRole("cell")).toHaveLength(1)
 
     rerender(
@@ -291,7 +294,7 @@ describe("ActivityList", () => {
     const alert = screen.getByRole("alert")
     expect(alert).toHaveTextContent(/provider responses unavailable/i)
     const errorCell = alert.closest("td")!
-    expect(errorCell).toHaveAttribute("colspan", "8")
+    expect(errorCell).toHaveAttribute("colspan", "9")
     expect(within(errorCell.closest("tr")!).getAllByRole("cell")).toHaveLength(1)
     // The retry control lives inside the same spanning panel row.
     expect(within(errorCell).getByRole("button", { name: "Retry" })).toBeInTheDocument()
@@ -374,6 +377,72 @@ describe("ActivityList", () => {
 
     expect(onSelect).toHaveBeenCalledTimes(1)
     expect(onSelect).toHaveBeenCalledWith(ERROR_TRACE_ID)
+  })
+
+  it("shows provider, error reason, routing, and billing status on error and billed rows without bare RuntimeError", () => {
+    const rows = mapTraceList({
+      items: [
+        traceSummaryFixture({
+          trace_id: "a".repeat(32),
+          provider: "firecrawl",
+          outcome: "error",
+          result_count: 0,
+          billed: false,
+          cost_usd: "0",
+          routing: { mode: "require", providers: ["firecrawl"], fallback: false },
+          error: { type: "quota_exhausted", message: "Firecrawl quota or credits exhausted (HTTP 402)" },
+        }),
+        traceSummaryFixture({
+          trace_id: "b".repeat(32),
+          provider: "brave",
+          outcome: "success",
+          result_count: 5,
+          billed: true,
+          cost_usd: "0.0050",
+          routing: { mode: "auto", providers: [], fallback: true },
+        }),
+        traceSummaryFixture({
+          trace_id: "c".repeat(32),
+          provider: "tavily",
+          outcome: "error",
+          result_count: null,
+          billed: true,
+          cost_usd: null,
+          error: { type: "RuntimeError", message: "RuntimeError" },
+        }),
+        traceSummaryFixture({
+          trace_id: "d".repeat(32),
+          provider: "exa",
+          outcome: "error",
+          result_count: null,
+          billed: null,
+          cost_usd: null,
+          error: { type: "http_error", message: "Exa upstream request failed (HTTP 502)" },
+        }),
+      ],
+      generated_at: "2026-09-29T09:25:00.000000Z",
+    })
+    const { container } = render(<ActivityList {...listProps({ summaries: rows })} />)
+
+    const tableRows = screen.getAllByRole("row").slice(1)
+    expect(tableRows[0]).toHaveTextContent("Firecrawl")
+    expect(tableRows[0]).toHaveTextContent("Require · no fallback")
+    expect(tableRows[0]).toHaveTextContent("Firecrawl quota or credits exhausted (HTTP 402)")
+    expect(within(tableRows[0]!).getByText("$0")).toHaveClass("text-[var(--text-strong)]")
+    expect(within(tableRows[0]!).getByText("Unbilled")).toHaveClass("text-[var(--text)]")
+
+    expect(tableRows[1]).toHaveTextContent("Brave Search")
+    expect(tableRows[1]).toHaveTextContent("Auto")
+    expect(tableRows[1]).toHaveTextContent("$0.005")
+
+    expect(tableRows[2]).toHaveTextContent("Tavily")
+    expect(tableRows[2]).toHaveTextContent("Billed")
+    expect(tableRows[2]).toHaveTextContent("The request failed")
+
+    const uncertainCharge = within(tableRows[3]!).getAllByRole("cell")[5]!
+    expect(within(uncertainCharge).getByText("Billing uncertain")).toHaveClass("sr-only")
+    expect(within(uncertainCharge).getByText("—")).toHaveAttribute("aria-hidden", "true")
+    expect(container.textContent).not.toContain("RuntimeError")
   })
 })
 
@@ -725,6 +794,17 @@ describe("ActivityPage list states", () => {
     })
     expect(screen.getByTestId("location-probe")).toHaveTextContent(
       `/p/${PROJECT_ALPHA_ID}/activity?operation=fetch&outcome=error`
+    )
+
+    await user.click(screen.getByRole("combobox", { name: "Provider" }))
+    await user.click(screen.getByRole("option", { name: "Firecrawl" }))
+    await waitFor(() => {
+      expect(
+        stub.requestsTo(`${TRACES}?limit=50&operation=fetch&outcome=error&provider=firecrawl`)
+      ).toHaveLength(1)
+    })
+    expect(screen.getByTestId("location-probe")).toHaveTextContent(
+      `/p/${PROJECT_ALPHA_ID}/activity?operation=fetch&outcome=error&provider=firecrawl`
     )
   })
 

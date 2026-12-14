@@ -6,6 +6,7 @@ export interface JsonViewerProps {
   ariaLabel: string
   defaultExpandedDepth?: number
   className?: string
+  tabIndex?: number
 }
 
 /** Scalar classes map onto the three restrained accents, plus muted for absence. */
@@ -195,6 +196,7 @@ export function JsonViewer({
   ariaLabel,
   defaultExpandedDepth = 1,
   className,
+  tabIndex,
 }: JsonViewerProps) {
   // Every hook lives here; nested nodes are plain render calls, so no second component is needed.
   const [expanded, setExpanded] = useState<Readonly<Record<string, boolean | undefined>>>({})
@@ -210,7 +212,7 @@ export function JsonViewer({
   }
 
   return (
-    <div role="group" aria-label={ariaLabel} className={cn(WRAPPER_CLASS, className)}>
+    <div role="group" aria-label={ariaLabel} tabIndex={tabIndex} className={cn(WRAPPER_CLASS, className)}>
       {renderJsonNode(value, rootContext)}
     </div>
   )

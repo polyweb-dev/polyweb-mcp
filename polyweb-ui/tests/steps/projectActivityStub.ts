@@ -92,6 +92,7 @@ function shiftTrace(trace: Json, startedAt: string): Json {
 
 const SUMMARY_KEYS = [
   "trace_id",
+  "request_id",
   "user_id",
   "operation",
   "started_at",
@@ -100,6 +101,10 @@ const SUMMARY_KEYS = [
   "outcome",
   "result_count",
   "error",
+  "billed",
+  "cost_usd",
+  "routing",
+  "provider_options",
 ] as const
 
 function summaryOf(trace: Json): Json {
@@ -225,6 +230,7 @@ interface CursorPayload {
   o: number
   op: string | null
   oc: string | null
+  pr: string | null
 }
 
 function encodeCursor(payload: CursorPayload): string {
@@ -237,7 +243,7 @@ function decodeCursor(raw: string): CursorPayload | null {
     if (parsed === null || typeof parsed !== "object") return null
     const cursor = parsed as Partial<CursorPayload>
     if (typeof cursor.p !== "string" || typeof cursor.o !== "number") return null
-    return { p: cursor.p, o: cursor.o, op: cursor.op ?? null, oc: cursor.oc ?? null }
+    return { p: cursor.p, o: cursor.o, op: cursor.op ?? null, oc: cursor.oc ?? null, pr: cursor.pr ?? null }
   } catch {
     return null
   }
@@ -263,11 +269,12 @@ export function projectTraceList(projectId: string, params: URLSearchParams): Tr
   if (outcome !== null && outcome !== "success" && outcome !== "partial" && outcome !== "error") {
     return { status: 422, body: { detail: "outcome must be success, partial or error" } }
   }
+  const provider = params.get("provider")?.trim() || null
   let offset = 0
   const rawCursor = params.get("cursor")
   if (rawCursor !== null) {
     const cursor = decodeCursor(rawCursor)
-    if (cursor === null || cursor.p !== projectId || cursor.op !== operation || cursor.oc !== outcome) {
+    if (cursor === null || cursor.p !== projectId || cursor.op !== operation || cursor.oc !== outcome || cursor.pr !== provider) {
       return { status: 400, body: { detail: { code: "INVALID_CURSOR" } } }
     }
     offset = cursor.o
@@ -275,7 +282,8 @@ export function projectTraceList(projectId: string, params: URLSearchParams): Tr
   const matching = projectTraces(projectId).filter(
     (trace) =>
       (operation === null || trace.operation === operation) &&
-      (outcome === null || trace.outcome === outcome)
+      (outcome === null || trace.outcome === outcome) &&
+      (provider === null || trace.provider === provider)
   )
   const items = matching.slice(offset, offset + limit)
   const nextOffset = offset + items.length
@@ -286,7 +294,7 @@ export function projectTraceList(projectId: string, params: URLSearchParams): Tr
       generated_at: GENERATED_AT,
       next_cursor:
         nextOffset < matching.length
-          ? encodeCursor({ p: projectId, o: nextOffset, op: operation, oc: outcome })
+          ? encodeCursor({ p: projectId, o: nextOffset, op: operation, oc: outcome, pr: provider })
           : null,
     },
   }

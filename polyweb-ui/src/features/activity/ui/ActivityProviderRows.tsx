@@ -4,13 +4,14 @@ import { providerIdentity } from "@/domains/providers"
 import { formatLatency } from "@/shared/lib/formatTime"
 import { Button } from "@/shared/ui/button"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
+import { formatTraceErrorDisplay } from "../model/traceRowPresentation"
 import type { TraceLoadState } from "../model/useActivityController"
 import { ActivityRowAction } from "./ActivityRowAction"
 import { TraceStatusPill } from "./TraceStatusPill"
 
 /** Nested rows sit one shade above the page so the hierarchy is visible. */
 const CHILD_CELL = "bg-[color-mix(in_srgb,var(--elevated)_55%,transparent)]"
-const COLUMN_COUNT = 8
+const COLUMN_COUNT = 9
 
 export interface ActivityProviderRowsProps {
   /** Id the parent row's expander points at with `aria-controls`. */
@@ -100,6 +101,23 @@ function messageRow(
   )
 }
 
+function attemptStatus(attempt: TraceProviderAttempt): ReactNode {
+  if (attempt.error === null) return <TraceStatusPill outcome={attempt.outcome} />
+  const display = formatTraceErrorDisplay(attempt.error)
+  const title = display.code === null ? display.message : `${display.message} (${display.code})`
+  return (
+    <span className="flex min-w-0 max-w-[180px] flex-col leading-4 xl:max-w-[310px]">
+      <TraceStatusPill outcome={attempt.outcome} />
+      <span
+        title={title}
+        className="truncate text-[11px] text-[color-mix(in_srgb,var(--status-danger)_78%,var(--text))]"
+      >
+        {display.message}
+      </span>
+    </span>
+  )
+}
+
 function attemptRow(
   attempt: TraceProviderAttempt,
   first: boolean,
@@ -119,9 +137,8 @@ function attemptRow(
       <td className={`${CHILD_CELL} text-[var(--muted)]`}>Response</td>
       <td className={`${CHILD_CELL} fs-cell-strong`}>{providerValue(attempt)}</td>
       <td className={CHILD_CELL} aria-hidden="true" />
-      <td className={CHILD_CELL}>
-        <TraceStatusPill outcome={attempt.outcome} />
-      </td>
+      <td className={CHILD_CELL}>{attemptStatus(attempt)}</td>
+      <td className={CHILD_CELL} aria-hidden="true" />
       <td className={`${CHILD_CELL} tnum text-right`}>{formatLatency(attempt.durationMs)}</td>
       <td className={`${CHILD_CELL} tnum text-right text-[var(--muted)]`}>
         {resultLabel(attempt)}

@@ -16,6 +16,7 @@ export interface TraceListQuery {
   limit?: number
   operation?: TraceOperation
   outcome?: TraceOutcome
+  provider?: string
   cursor?: string
 }
 
@@ -37,6 +38,9 @@ export async function listProjectTraces(
   if (query.limit !== undefined) params.set("limit", String(query.limit))
   if (query.operation !== undefined) params.set("operation", query.operation)
   if (query.outcome !== undefined) params.set("outcome", query.outcome)
+  if (query.provider !== undefined && query.provider.trim() !== "") {
+    params.set("provider", query.provider.trim())
+  }
   if (query.cursor !== undefined) params.set("cursor", query.cursor)
   const search = params.toString()
   const path = `${tracesPath(projectId)}${search ? `?${search}` : ""}`

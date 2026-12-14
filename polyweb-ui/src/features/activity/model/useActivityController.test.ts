@@ -16,7 +16,7 @@ import { PROJECT_ALPHA_ID, PROJECT_BETA_ID } from "@/test/accessFixtures"
 import type { ActivityFilters } from "./activityFilters"
 
 const TRACES = `/api/v1/projects/${PROJECT_ALPHA_ID}/traces`
-const ALL: ActivityFilters = { operation: null, outcome: null }
+const ALL: ActivityFilters = { operation: null, outcome: null, provider: null }
 
 /** Render the controller of one project; `rerender` takes new filters. */
 function renderController(filters: ActivityFilters = ALL, projectId: string = PROJECT_ALPHA_ID) {
@@ -99,7 +99,7 @@ describe("useActivityController list", () => {
       expect(result.current.listStatus).toBe("ready")
     })
 
-    rerender({ projectId: PROJECT_ALPHA_ID, filters: { operation: "fetch", outcome: null } })
+    rerender({ projectId: PROJECT_ALPHA_ID, filters: { operation: "fetch", outcome: null, provider: null } })
     await waitFor(() => {
       expect(stub.requestsTo(`${TRACES}?limit=50&operation=fetch`)).toHaveLength(1)
     })
@@ -110,14 +110,14 @@ describe("useActivityController list", () => {
       listHandler: (url) =>
         ok(traceListFixture({ next_cursor: url.includes("cursor=") ? null : "page-2" })),
     })
-    const { result, rerender } = renderController({ operation: "search", outcome: "error" })
+    const { result, rerender } = renderController({ operation: "search", outcome: "error", provider: null })
 
     await waitFor(() => {
       expect(result.current.hasMore).toBe(true)
     })
     expect(stub.requestsTo(`${TRACES}?limit=50&operation=search&outcome=error`)).toHaveLength(1)
 
-    rerender({ projectId: PROJECT_ALPHA_ID, filters: { operation: null, outcome: "partial" } })
+    rerender({ projectId: PROJECT_ALPHA_ID, filters: { operation: null, outcome: "partial", provider: null } })
     await waitFor(() => {
       expect(stub.requestsTo(`${TRACES}?limit=50&outcome=partial`)).toHaveLength(1)
     })
@@ -175,7 +175,7 @@ describe("useActivityController list", () => {
       expect(gates).toHaveLength(1)
     })
 
-    rerender({ projectId: PROJECT_ALPHA_ID, filters: { operation: "fetch", outcome: null } })
+    rerender({ projectId: PROJECT_ALPHA_ID, filters: { operation: "fetch", outcome: null, provider: null } })
     await waitFor(() => {
       expect(gates).toHaveLength(2)
     })
@@ -500,7 +500,7 @@ describe("useActivityController pages, retention and project scope", () => {
 
   it("appends the next cursor page on loadMore and stops at the last page", async () => {
     const stub = pagedStub()
-    const { result } = renderController({ operation: "search", outcome: null })
+    const { result } = renderController({ operation: "search", outcome: null, provider: null })
 
     await waitFor(() => {
       expect(result.current.hasMore).toBe(true)

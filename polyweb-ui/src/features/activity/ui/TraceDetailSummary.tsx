@@ -7,9 +7,12 @@ import { formatLatency } from "@/shared/lib/formatTime"
 import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { TraceActorCell } from "@/domains/activity"
+import { formatTraceBilling, formatTraceRouting } from "../model/traceRowPresentation"
 import { TraceStatusPill } from "./TraceStatusPill"
 
 const AGGREGATED_PROVIDER = "aggregated"
+const SUMMARY_GRID =
+  "grid min-w-0 grid-cols-2 sm:grid-cols-3 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.35fr)_minmax(0,1.15fr)_minmax(0,0.95fr)_minmax(0,0.65fr)]"
 
 /**
  * Internal dividers: the rail reads as one strip, not four floating cards.
@@ -99,6 +102,39 @@ function cacheProvenanceStrip(trace: TraceDetail, isCached: boolean): ReactNode 
   return <dl aria-label="Cache provenance" className="flex min-w-0 flex-wrap items-start gap-x-5 gap-y-1.5 border-t border-[var(--hairline)] px-2.5 py-1.5 xl:px-3">{items}</dl>
 }
 
+type MetaCell = readonly [label: string, value: ReactNode, spanClass: string, title?: string]
+
+function billingCell(trace: TraceDetail, hasRouting: boolean): MetaCell | null {
+  if (trace.billed === null && trace.costUsd === null && trace.outcome !== "error") return null
+  const b = formatTraceBilling(trace.billed, trace.costUsd, trace.outcome)
+  const value = <span className={b.muted ? "text-[var(--muted)]" : undefined}>{b.detailText}</span>
+  return ["Charge", value, hasRouting ? "lg:col-span-1" : "col-span-full", b.tooltip]
+}
+
+function billingAndRoutingStrip(trace: TraceDetail): ReactNode {
+  const routing = trace.routing === null ? null : formatTraceRouting(trace.routing, trace.provider)
+  const charge = billingCell(trace, routing !== null)
+  if (charge === null && routing === null) return null
+  const routingText = routing?.providersText ? `${routing.modeLabel} · ${routing.providersText}` : routing?.modeLabel
+  const items: MetaCell[] = [
+    ...(charge ? [charge] : []),
+    ...(routing ? [
+      ["Routing", routingText, charge ? "lg:col-span-2" : "lg:col-span-3", routing.tooltip] as const,
+      ["Fallback", routing.fallbackLabel, "lg:col-span-2"] as const,
+    ] : []),
+  ]
+  return (
+    <dl aria-label="Billing and routing" className={cn(SUMMARY_GRID, "border-t border-[var(--hairline)]")}>
+      {items.map(([label, value, spanClass, title], index) => (
+        <div key={label} className={cn("min-w-0 px-2.5 py-1.5 xl:px-3", divider(index), spanClass)}>
+          <dt className="text-[10px] leading-4 text-[var(--muted)]">{label}</dt>
+          <dd title={title} className="min-w-0 text-[12px] leading-4 break-words text-[var(--text-strong)] tnum">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
 function latencyCell(trace: TraceDetail, attempt: TraceProviderAttempt | null, isCached: boolean): ReactNode {
   const label = attempt === null ? "Total latency" : "Provider latency"
   const text = formatLatency(attempt === null ? trace.durationMs : attempt.durationMs)
@@ -127,13 +163,14 @@ export function TraceDetailSummary({
   return (
     <div className="min-w-0 space-y-1">
       <div className="min-w-0 overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--elevated)]">
-        <dl className="grid min-w-0 grid-cols-2 sm:grid-cols-3 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.35fr)_minmax(0,1.15fr)_minmax(0,0.95fr)_minmax(0,0.65fr)]">
+        <dl className={SUMMARY_GRID}>
           {cell("Status", <TraceStatusPill outcome={attempt?.outcome ?? trace.outcome} />, 0)}
           {cell(isCached ? "Originally from" : "Provider", providerCell(trace, attempt, isCached), 1)}
           {cell("Initiated by", <TraceActorCell actor={trace.actor} accountId={accountId} />, 2)}
           {latencyCell(trace, attempt, isCached)}
           {cell("Results", results === null ? "—" : String(results), 4)}
         </dl>
+        {attempt === null && billingAndRoutingStrip(trace)}
         {attempt === null && cacheProvenanceStrip(trace, isCached)}
       </div>
       {attempt !== null && (

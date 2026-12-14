@@ -116,6 +116,55 @@ describe("mapTraceSummary", () => {
       "error"
     )
   })
+
+  it("decodes billing, routing, request_id, and sanitized options on summary and detail", () => {
+    const summary = mapTraceSummary(
+      traceSummaryFixture({
+        request_id: SUCCESS_TRACE_ID,
+        billed: false,
+        cost_usd: "0",
+        routing: { mode: "require", providers: ["firecrawl"], fallback: false },
+        provider_options: { firecrawl: { country: "US" } },
+      })
+    )
+    expect(summary).toMatchObject({
+      requestId: SUCCESS_TRACE_ID,
+      billed: false,
+      costUsd: "0",
+      routing: { mode: "require", providers: ["firecrawl"], fallback: false },
+      providerOptions: { firecrawl: { country: "US" } },
+    })
+
+    const detail = mapTraceDetail(
+      errorTraceDetailFixture({
+        provider: null,
+        billed: true,
+        cost_usd: "0.0050",
+        request_options: { limit: 5, provider_options: { firecrawl: { safe: true } } },
+        spans: [
+          {
+            span_id: "2200000000000000",
+            parent_span_id: null,
+            name: "polyweb.provider",
+            stage: "Provider request",
+            kind: "client",
+            provider: "firecrawl",
+            started_at: "2026-09-29T09:20:00.006000Z",
+            ended_at: "2026-09-29T09:20:00.500000Z",
+            duration_ms: 494,
+            outcome: "error",
+            error: { type: "quota_exhausted", message: "Firecrawl quota or credits exhausted (HTTP 402)" },
+            events: [],
+          },
+        ],
+      })
+    )
+    expect(detail.provider).toBe("firecrawl")
+    expect(detail.providerLabel).toBe("Firecrawl")
+    expect(detail.billed).toBe(true)
+    expect(detail.costUsd).toBe("0.0050")
+    expect(detail.requestOptions).toEqual({ limit: 5, provider_options: { firecrawl: { safe: true } } })
+  })
 })
 
 describe("mapTraceList", () => {

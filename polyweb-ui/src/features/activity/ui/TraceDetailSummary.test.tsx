@@ -205,4 +205,61 @@ describe("TraceDetailSummary total latency of an inconsistent root", () => {
       errorSpy.mockRestore()
     }
   })
+
+  it("shows billing status, requested routing, and span-inferred provider in detail summary", () => {
+    const unbilled = mapTraceDetail(
+      traceDetailFixture({
+        provider: null,
+        outcome: "error",
+        result_count: 0,
+        billed: false,
+        cost_usd: "0",
+        routing: { mode: "require", providers: ["firecrawl"], fallback: false },
+        spans: [
+          {
+            span_id: "aa00000000000001",
+            parent_span_id: null,
+            name: "polyweb.provider",
+            stage: "Provider request",
+            kind: "client",
+            provider: "firecrawl",
+            started_at: "2026-09-29T09:15:00.000000Z",
+            ended_at: "2026-09-29T09:15:00.120000Z",
+            duration_ms: 120,
+            outcome: "error",
+            error: { type: "quota_exhausted", message: "Firecrawl quota or credits exhausted (HTTP 402)" },
+            events: [],
+          },
+        ],
+      })
+    )
+    const { rerender } = render(<TraceDetailSummary trace={unbilled} attempt={null} />)
+    const rail = screen.getByText("Provider").closest("dl")!
+    expect(within(rail).getByText("Firecrawl")).toBeInTheDocument()
+    const meta = screen.getByLabelText("Billing and routing")
+    expect(meta.className).toContain("lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.35fr)_minmax(0,1.15fr)_minmax(0,0.95fr)_minmax(0,0.65fr)]")
+    const unbilledVal = within(meta).getByText("$0 Unbilled")
+    expect(unbilledVal).toBeInTheDocument()
+    expect(unbilledVal.className).not.toContain("text-[var(--muted)]")
+    expect(within(meta).getByText("Require · Firecrawl")).toBeInTheDocument()
+    expect(within(meta).getByText("Disabled")).toBeInTheDocument()
+
+    const uncertain = mapTraceDetail(
+      traceDetailFixture({
+        provider: "tavily",
+        outcome: "error",
+        billed: null,
+        cost_usd: null,
+        routing: { mode: "prefer", providers: ["tavily"], fallback: true },
+        spans: [],
+      })
+    )
+    rerender(<TraceDetailSummary trace={uncertain} attempt={null} />)
+    const uncertainMeta = screen.getByLabelText("Billing and routing")
+    const uncertainVal = within(uncertainMeta).getByText("Billing uncertain")
+    expect(uncertainVal).toBeInTheDocument()
+    expect(uncertainVal.className).not.toContain("text-[var(--muted)]")
+    expect(within(uncertainMeta).getByText("Prefer · Tavily")).toBeInTheDocument()
+    expect(within(uncertainMeta).getByText("Allowed")).toBeInTheDocument()
+  })
 })

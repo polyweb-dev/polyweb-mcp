@@ -42,7 +42,7 @@ function appendPage(rows: TraceSummary[], page: TraceSummary[]): TraceSummary[] 
  * so a client that resolves after an abort can never publish stale rows.
  */
 export function useTraceList(projectId: string, filters: ActivityFilters, reloadToken: number) {
-  const { operation, outcome } = filters
+  const { operation, outcome, provider } = filters
   const [state, setState] = useState<TraceListState>(FIRST_PAGE_LOADING)
   const generationRef = useRef(0)
   const moreRef = useRef<AbortController | null>(null)
@@ -57,9 +57,10 @@ export function useTraceList(projectId: string, filters: ActivityFilters, reload
       limit: TRACE_PAGE_SIZE,
       ...(operation === null ? {} : { operation }),
       ...(outcome === null ? {} : { outcome }),
+      ...(provider === null ? {} : { provider }),
       ...(cursor === null ? {} : { cursor }),
     }),
-    [operation, outcome]
+    [operation, outcome, provider]
   )
 
   useEffect(() => {

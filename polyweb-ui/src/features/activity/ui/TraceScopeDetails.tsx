@@ -22,6 +22,7 @@ export function TraceScopeDetails({ trace }: { trace: TraceDetail }) {
       <AdvancedSection label="Trace metadata">
         <dl className="mt-2 grid min-w-0 grid-cols-2 gap-x-3 gap-y-2">
           {field("Trace ID", trace.traceId)}
+          {trace.requestId !== null && field("Request ID", trace.requestId)}
           {field("Operation", trace.operation ?? "Not recorded")}
           {field("Summary provider ID", trace.provider ?? "Not recorded")}
           {field("Started at", <span title={trace.startedAt}>{formatDateTime(trace.startedAt)}</span>)}

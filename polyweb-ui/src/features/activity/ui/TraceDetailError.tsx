@@ -1,19 +1,19 @@
 import { Info } from "lucide-react"
 import type { TraceDetail, TraceError } from "@/domains/activity"
 import { cacheOnlyMissCopy } from "@/shared/lib/cacheProvenance"
+import { Tag } from "@/shared/ui/Tag"
+import { formatTraceErrorDisplay } from "../model/traceRowPresentation"
 
-/** Plain words for an error that recorded only its type, e.g. `http_error`. */
-function humanize(type: string): string {
-  const words = type.replace(/[_.-]+/g, " ").trim()
-  return words === "" ? "The request failed" : words.charAt(0).toUpperCase() + words.slice(1)
+function codeBadge(code: string | null) {
+  if (code === null) return null
+  return (
+    <Tag tone="danger" className="mono text-[11px]">
+      <code>{code}</code>
+    </Tag>
+  )
 }
 
-function errorText(error: TraceError): string {
-  const message = error.message.trim()
-  return message === "" || message === error.type ? humanize(error.type) : message
-}
-
-/** Plain-language failure callout for a trace or span that did not complete. */
+/** Plain-language failure callout with stable error code (never raw exception names). */
 export function TraceDetailError({ trace, error, compact }: { trace: TraceDetail; error?: TraceError | null; compact?: boolean }) {
   const err = error === undefined ? trace.error : error
   if (err === null) return null
@@ -30,19 +30,27 @@ export function TraceDetailError({ trace, error, compact }: { trace: TraceDetail
       </div>
     )
   }
-  const display = errorText(err)
-  if (compact) return <p className="min-w-0 text-[12px]" style={{ color: "var(--status-danger)" }}>{display}</p>
+  const display = formatTraceErrorDisplay(err)
+  if (compact) {
+    return (
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-[12px]" style={{ color: "var(--status-danger)" }}>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{display.message}</span>
+        {codeBadge(display.code)}
+      </div>
+    )
+  }
   return (
-    <p
+    <div
       role="alert"
-      className="rounded-md border p-3 text-[13px]"
+      className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-[13px]"
       style={{
         borderColor: "color-mix(in srgb, var(--status-danger) 45%, transparent)",
         color: "var(--status-danger)",
         background: "var(--elevated)",
       }}
     >
-      {display}
-    </p>
+      <span className="min-w-0 [overflow-wrap:anywhere]">{display.message}</span>
+      {codeBadge(display.code)}
+    </div>
   )
 }

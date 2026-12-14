@@ -16,6 +16,12 @@ export interface BackendTraceError {
   message: string
 }
 
+export interface BackendTraceRouting {
+  mode: string
+  providers?: string[] | null
+  fallback?: boolean | null
+}
+
 export interface BackendTraceCacheFields {
   cache_hit_tier?: string | null
   cached_at?: string | null
@@ -26,6 +32,7 @@ export interface BackendTraceCacheFields {
 /** Fast, scannable list row: never carries the query or the results. */
 export interface BackendTraceSummary extends BackendTraceCacheFields {
   trace_id: string
+  request_id?: string | null
   user_id?: string | null
   actor_type?: "human" | "project_api_key" | null
   actor_id?: string | null
@@ -42,6 +49,10 @@ export interface BackendTraceSummary extends BackendTraceCacheFields {
   outcome: BackendTraceOutcome
   result_count: number | null
   error: BackendTraceError | null
+  billed?: boolean | null
+  cost_usd?: string | number | null
+  routing?: BackendTraceRouting | null
+  provider_options?: Record<string, unknown> | null
   cache_ttl_remaining_seconds?: number | null
   cache_savings_usd?: string | number | null
   cache_saved_cost_usd?: string | number | null
@@ -105,6 +116,7 @@ export interface BackendTraceSpan {
 export interface BackendTraceDetail extends BackendTraceSummary {
   input: string | null
   output: BackendTraceOutput | null
+  request_options?: Record<string, unknown> | null
   spans: BackendTraceSpan[]
 }
 
