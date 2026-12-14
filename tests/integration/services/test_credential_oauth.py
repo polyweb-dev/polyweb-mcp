@@ -65,9 +65,9 @@ from polyweb.persistence.projects import ProjectRepository
 from polyweb.persistence.storage import RuntimeSettingRow
 from polyweb.persistence.transactions import begin_read_snapshot
 from polyweb.services.authorization import AuthorizationDenied
-from polyweb.services.control_errors import ResourceNotFound
+from polyweb.services.control_errors import ControlStorageUnavailable, ResourceNotFound
 from polyweb.services.credential_oauth import CredentialOAuthService, OAuthTarget
-from polyweb.services.credentials import CredentialService
+from polyweb.services.credentials import CredentialService, CredentialStorageUnavailable
 from polyweb.services.key_pools import KeyPoolService
 from polyweb.services.projects import ProjectService
 from polyweb.services.vault_keys import VaultKeyService, VaultOAuthService
@@ -837,3 +837,125 @@ async def test_failed_refresh_marks_credential_with_visible_status(world: _World
     # A later poll does not retry a failed grant; the owner must reconnect.
     assert await _polled_tokens(world, key.id) == []
     assert world.vendor.token_calls.count("refresh") == 1
+
+
+@pytest.mark.asyncio
+async def test_balance_poll_serves_still_valid_token_when_refresh_returns_503(
+    world: _World,
+) -> None:
+    """PR #197 Blocker #2: transient refresh 503 inside skew must not drop a valid access token."""
+
+    key = await _vault_oauth_key(world, "parallel-refresh-503-unexpired")
+    initial_token = world.vendor.access_tokens[-1]
+    initial_gen = (await _vault_grant(world, key.id)).token_generation
+    # 50 s remain on the access token: inside REFRESH_SKEW_SECONDS, but still valid.
+    world.clock[0] = world.clock[0] + timedelta(seconds=3550)
+
+    def transient_503(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/token"):
+            return httpx.Response(503, json={"error": "temporarily_unavailable"})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transient_503)) as flaky_http:
+        service = CredentialService(
+            world.repository,
+            world.store,
+            http_client=flaky_http,
+            clock=lambda: world.clock[0],
+        )
+        materials = await service.system_materials("parallel", credential_id=key.id)
+
+    assert [(item.secret.get_secret_value(), item.token_generation) for item in materials] == [
+        (initial_token, initial_gen)
+    ]
+    status = await world.vault_oauth().status(world.initiator, _SYSTEM, key.id)
+    assert status.status is OAuthGrantStatus.CONNECTED
+
+
+@pytest.mark.asyncio
+async def test_concurrent_balance_polls_coalesce_refresh_and_do_not_kill_rotating_grant(
+    world: _World,
+) -> None:
+    """PR #197 Blocker #1: overlapping polls on a rotating refresh token must not kill the grant."""
+
+    key = await _vault_oauth_key(world, "parallel-refresh-concurrent-race")
+    world.clock[0] = world.clock[0] + timedelta(seconds=3550)
+
+    # Simulate Parallel's single-use rotating refresh tokens: the first refresh rotates the
+    # refresh token, and a concurrent refresh presenting the old token receives invalid_grant.
+    first_rotated = asyncio.Event()
+    second_rejected = asyncio.Event()
+    release_first = asyncio.Event()
+    refresh_attempts = 0
+    revoked_tokens: list[str] = []
+    rotated_refresh = "fake-parallel-rotated-refresh-token"
+
+    async def rotating_vendor(request: httpx.Request) -> httpx.Response:
+        nonlocal refresh_attempts
+        if request.url.path.endswith("/token/revoke"):
+            revoked_tokens.append(request.content.decode())
+            return httpx.Response(200, json={})
+        if request.url.path.endswith("/token"):
+            refresh_attempts += 1
+            attempt = refresh_attempts
+            if attempt == 1:
+                first_rotated.set()
+                await release_first.wait()
+                return httpx.Response(
+                    200,
+                    json={
+                        "access_token": "fake-parallel-rotated-access-token",
+                        "refresh_token": rotated_refresh,
+                        "expires_in": 3600,
+                        "scope": "balance:read",
+                    },
+                )
+            second_rejected.set()
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(rotating_vendor)) as racing_http:
+        service = CredentialService(
+            world.repository,
+            world.store,
+            http_client=racing_http,
+            clock=lambda: world.clock[0],
+        )
+        poll_one = asyncio.create_task(service.system_materials("parallel", credential_id=key.id))
+        await asyncio.wait_for(first_rotated.wait(), timeout=2.0)
+        poll_two = asyncio.create_task(service.system_materials("parallel", credential_id=key.id))
+
+        # If poll_two is NOT coalesced, wait until it receives 400 and commits refresh_failed;
+        # if poll_two IS coalesced behind poll_one, the short timeout releases poll_one cleanly.
+        try:
+            await asyncio.wait_for(second_rejected.wait(), timeout=0.15)
+            await asyncio.wait_for(poll_two, timeout=2.0)
+        except TimeoutError:
+            pass
+        release_first.set()
+        first_result, second_result = await asyncio.gather(poll_one, poll_two)
+
+    status = await world.vault_oauth().status(world.initiator, _SYSTEM, key.id)
+    assert status.status is OAuthGrantStatus.CONNECTED
+    assert refresh_attempts == 1
+    assert not any(rotated_refresh in body for body in revoked_tokens)
+    assert len(first_result) == 1
+    assert len(second_result) == 1
+
+
+@pytest.mark.asyncio
+async def test_balance_poll_refresh_propagates_storage_unavailable(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #197 Blocker #3: DB outage during refresh must raise CredentialStorageUnavailable."""
+
+    key = await _vault_oauth_key(world, "parallel-refresh-db-outage")
+    world.clock[0] = world.clock[0] + timedelta(seconds=3550)
+
+    async def locked_refresh(*_args: Any, **_kwargs: Any) -> Any:
+        raise ControlStorageUnavailable("database is locked")
+
+    monkeypatch.setattr(VaultOAuthService, "refresh", locked_refresh)
+
+    with pytest.raises(CredentialStorageUnavailable):
+        await world.credentials(with_http=True).system_materials("parallel", credential_id=key.id)
