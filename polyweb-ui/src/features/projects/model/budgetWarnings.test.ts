@@ -19,4 +19,16 @@ describe("budgetWarnings", () => {
     expect(budgetWarningText(near!, "Tavily")).toBe("Tavily has used 85% of its $10.00 monthly budget")
     expect(budgetWarningText(reached!, "Tavily")).toMatch(/^Tavily has reached its \$10\.00 monthly budget/)
   })
+
+  it("treats a $0.00 budget cap as reached instead of silently dropping it", () => {
+    const warnings = budgetWarnings([pool("zero", 0, 0)])
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]?.reached).toBe(true)
+  })
+
+  it("does not miss an exact 80% warning due to IEEE-754 float drift (e.g. $2.40 of $3.00)", () => {
+    const warnings = budgetWarnings([pool("three", 2.4, 3)])
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]?.percent).toBe(80)
+  })
 })
