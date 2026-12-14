@@ -192,11 +192,15 @@ class KeenableAdapter(ProviderAdapter):
         self._credits_remaining: Decimal | None = None
         self._ledger_month = monthly_period_start(self._clock(), reset_day=self._reset_day)
         self._hydrated_month: datetime | None = None
-        # Keyless access is a shared rolling rate-limit pool rather than a
-        # monthly credit allowance.  Keep only local successful-call times so
-        # a tracked request can expose an honest observed headroom snapshot;
-        # the vendor's shared-pool traffic from other clients remains unknown.
-        self._keyless_calls: deque[datetime] = deque()
+        # Keyless access has separate per-IP rolling rate-limit pools for
+        # search and fetch rather than a monthly credit allowance.  Keep only
+        # local successful-call times per operation so a tracked request can
+        # expose an honest observed headroom snapshot; vendor traffic from
+        # other clients on the same IP remains unknown.
+        self._keyless_calls: dict[UsageOperation, deque[datetime]] = {
+            UsageOperation.SEARCH: deque(),
+            UsageOperation.FETCH: deque(),
+        }
 
     def set_reset_day(self, reset_day: int | None) -> None:
         """Apply the organization monthly reset day (1..31), or ``None`` for calendar month."""
@@ -315,7 +319,9 @@ class KeenableAdapter(ProviderAdapter):
                     results=results,
                     total_results=len(results),
                     usage=usage,
-                    quota_snapshot=(self._keyless_snapshot() if mode == _KEYLESS else None),
+                    quota_snapshot=(
+                        self._keyless_snapshot(UsageOperation.SEARCH) if mode == _KEYLESS else None
+                    ),
                     provider_metadata=_search_tier_metadata(
                         mode,
                         _requested_search_mode(request),
@@ -493,19 +499,19 @@ class KeenableAdapter(ProviderAdapter):
     ) -> UsageEvent:
         mode, _headers = self._auth()
         if mode != _KEYED:
-            self._record_keyless_call()
+            self._record_keyless_call(operation)
             return UsageEvent(
                 provider=self.name,
                 operation=operation,
                 # The public tier is free in dollars, but it still consumes
-                # one request from the rolling hourly rate limit.  Keep the
-                # usage dimension aligned with that limit and expose the
-                # monetary zero as metadata rather than conflating FREE with
-                # an unmetered/no-request event.
+                # one request from that operation's rolling hourly rate limit.
+                # Keep the usage dimension aligned with that limit and expose
+                # the monetary zero as metadata rather than conflating FREE
+                # with an unmetered/no-request event.
                 units=Decimal("1"),
                 unit_kind=UnitKind.REQUEST,
                 display_unit="requests",
-                observed_at=datetime.now(UTC),
+                observed_at=self._clock(),
                 # ``mode`` is the historical access-tier key read by quota
                 # hydration; ``access_tier`` names it unambiguously.
                 metadata={"mode": mode, "access_tier": mode, "cost_usd": Decimal("0")},
@@ -581,22 +587,29 @@ class KeenableAdapter(ProviderAdapter):
 
         mode, _headers = self._auth()
         if mode == _KEYLESS:
-            # Rebuild the local rolling-hour observation after an adapter or
-            # process restart.  These rows are deliberately filtered by their
-            # explicit keyless/request metadata; keyed credits must never be
-            # interpreted as public-pool rate usage.
-            now = datetime.now(UTC)
+            # Rebuild the per-operation local rolling-hour observations after
+            # an adapter or process restart.  These rows are deliberately
+            # filtered by their explicit keyless/request metadata; keyed
+            # credits must never be interpreted as public-pool rate usage.
+            now = self._clock()
             cutoff = now - timedelta(hours=1)
             events = await repository.list_provider_usage(provider=self.name, since=cutoff)
-            self._keyless_calls.clear()
-            self._keyless_calls.extend(
-                event.observed_at
-                for event in events
-                if event.status.value == "success"
-                and event.unit_kind is UnitKind.REQUEST
-                and event.metadata.get("mode") == _KEYLESS
+            for calls in self._keyless_calls.values():
+                calls.clear()
+            keyless_events = sorted(
+                (
+                    event
+                    for event in events
+                    if event.status.value == "success"
+                    and event.unit_kind is UnitKind.REQUEST
+                    and event.metadata.get("mode") == _KEYLESS
+                    and event.operation in self._keyless_calls
+                ),
+                key=lambda event: event.observed_at,
             )
-            return self._keyless_snapshot()
+            for event in keyless_events:
+                self._keyless_calls[event.operation].append(event.observed_at)
+            return self._keyless_snapshot(UsageOperation.SEARCH)
         await self._discover_reset_day(repository)
         now = self._clock()
         period_start, period_end = monthly_period_bounds(now, reset_day=self._reset_day)
@@ -705,17 +718,32 @@ class KeenableAdapter(ProviderAdapter):
             credential_generation=request.credential_generation,
         )
 
-    async def quota_after_success(self, response: object) -> QuotaSnapshot | None:
+    async def quota_after_success(
+        self, response: object, *, operation: UsageOperation | None = None
+    ) -> QuotaSnapshot | None:
         mode, _headers = self._auth()
         if mode == _KEYLESS:
             # This method is invoked by ``tracked_call`` after a successful
             # operation.  Keyless ``quota()`` intentionally stays ``None`` so
-            # refresh_quotas never treats the shared pool as a pollable
+            # refresh_quotas never treats the public pools as a pollable
             # monthly balance; this observed rolling view is request-driven.
-            del response
-            return self._keyless_snapshot()
+            resolved = self._resolve_keyless_operation(response, operation)
+            return self._keyless_snapshot(resolved)
         del response
         return await self.quota()
+
+    def _resolve_keyless_operation(
+        self, response: object, operation: UsageOperation | None
+    ) -> UsageOperation:
+        if operation is not None:
+            return operation
+        if isinstance(response, FetchResponse):
+            return UsageOperation.FETCH
+        usage = getattr(response, "usage", None)
+        usage_op = getattr(usage, "operation", None)
+        if isinstance(usage_op, UsageOperation) and usage_op in self._keyless_calls:
+            return usage_op
+        return UsageOperation.SEARCH
 
     async def quota_after_error(self, status: int | None) -> QuotaSnapshot | None:
         if status == 402 and self._auth()[0] == _KEYED:
@@ -822,22 +850,22 @@ class KeenableAdapter(ProviderAdapter):
             metadata=metadata,
         )
 
-    def _record_keyless_call(self) -> None:
-        """Record one local keyless call and discard entries older than 1 hour."""
+    def _record_keyless_call(self, operation: UsageOperation) -> None:
+        """Record one local keyless call for ``operation`` and prune entries older than 1 hour."""
 
-        now = datetime.now(UTC)
+        now = self._clock()
         cutoff = now - timedelta(hours=1)
-        calls = self._keyless_calls
+        calls = self._keyless_calls.setdefault(operation, deque())
         while calls and calls[0] <= cutoff:
             calls.popleft()
         calls.append(now)
 
-    def _keyless_snapshot(self) -> QuotaSnapshot:
-        """Project local rolling-hour observations for the public tier."""
+    def _keyless_snapshot(self, operation: UsageOperation = UsageOperation.SEARCH) -> QuotaSnapshot:
+        """Project local rolling-hour observations for one public-tier operation pool."""
 
-        now = datetime.now(UTC)
+        now = self._clock()
         cutoff = now - timedelta(hours=1)
-        calls = self._keyless_calls
+        calls = self._keyless_calls.setdefault(operation, deque())
         while calls and calls[0] <= cutoff:
             calls.popleft()
         remaining = max(Decimal("0"), _KEYLESS_HOURLY_LIMIT - Decimal(len(calls)))
@@ -853,6 +881,7 @@ class KeenableAdapter(ProviderAdapter):
             display_unit="requests",
             metadata={
                 "mode": _KEYLESS,
+                "operation": operation.value,
                 "window": "hourly",
                 "per_second_limit": _KEYLESS_PER_SECOND_LIMIT,
                 "scope": "shared_pool_local_observation",

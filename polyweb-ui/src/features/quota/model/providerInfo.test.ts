@@ -662,6 +662,44 @@ describe("providerInfo wholeRequests", () => {
     expect(providerInfo(base, "keenable", true).facts.map((fact) => fact.value)).toContain("1000 requests per second")
   })
 
+  it("shows Keenable keyless search and fetch per-IP rate limits separately", () => {
+    const base = auth({
+      auth_mode: "keyless",
+      search: record("keenable", {
+        auth_mode: "keyless",
+        supported: true,
+        transport_available: true,
+        rate: {
+          windows: [
+            { ...window("10", "requests"), bucket_id: "keenable:keyless:search:requests" },
+          ],
+          published: true,
+        } as never,
+      }),
+      fetch: record("keenable", {
+        operation: "fetch",
+        auth_mode: "keyless",
+        supported: true,
+        transport_available: true,
+        rate: {
+          windows: [
+            { ...window("10", "requests"), bucket_id: "keenable:keyless:fetch:requests" },
+          ],
+          published: true,
+        } as never,
+      }),
+    })
+    const facts = providerInfo(base, "keenable", true).facts
+    expect(
+      facts
+        .filter((fact) => fact.label === "Search rate limit" || fact.label === "Fetch rate limit")
+        .map((fact) => [fact.label, fact.value, fact.note]),
+    ).toEqual([
+      ["Search rate limit", "10 requests per second", "(per IP address)"],
+      ["Fetch rate limit", "10 requests per second", "(per IP address)"],
+    ])
+  })
+
   it("floors Exa whole calls and shows search and fetch rate limits separately", () => {
     const base = auth({
       search: record("exa", {

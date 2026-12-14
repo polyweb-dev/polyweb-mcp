@@ -4254,9 +4254,15 @@ def step_keenable_keyless_contract(context: Any) -> None:
     )
 
 
-@then("Keenable keyless search and fetch share 10 per second and 1000 per hour with no budget")
-def step_keenable_keyless_shared(context: Any) -> None:
-    for record in (context.keenable_keyless_search, context.keenable_keyless_fetch):
+@then(
+    "Keenable keyless search and fetch have separate 10 per second "
+    "and 1000 per hour windows with no budget"
+)
+def step_keenable_keyless_separate(context: Any) -> None:
+    for record, expected_bucket in (
+        (context.keenable_keyless_search, "keenable:keyless:search:requests"),
+        (context.keenable_keyless_fetch, "keenable:keyless:fetch:requests"),
+    ):
         assert record.budget is None
         assert record.rate is not None
         assert len(record.rate.windows) == 2
@@ -4264,13 +4270,13 @@ def step_keenable_keyless_shared(context: Any) -> None:
         hour = next(w for w in record.rate.windows if w.window is RateWindowName.HOUR)
         assert second.limit == Decimal("10")
         assert second.scope is RateScope.IP
-        assert second.bucket_id == "keenable:keyless:requests"
+        assert second.bucket_id == expected_bucket
         assert hour.limit == Decimal("1000")
         assert hour.scope is RateScope.IP
-        assert hour.bucket_id == "keenable:keyless:requests"
+        assert hour.bucket_id == expected_bucket
     assert (
         context.keenable_keyless_search.rate.windows[0].bucket_id
-        == context.keenable_keyless_fetch.rate.windows[0].bucket_id
+        != context.keenable_keyless_fetch.rate.windows[0].bucket_id
     )
 
 
@@ -4741,7 +4747,7 @@ def step_keenable_totals_once(context: Any) -> None:
     assert by_op[LimitOperation.FETCH].normalized_crd == Decimal("4")
 
 
-@given("a Keenable keyless pool with exhausted shared windows")
+@given("a Keenable keyless pool with exhausted search windows")
 def step_keenable_keyless_exhausted(context: Any) -> None:
     _open_repo(context)
     context.service = _service(context, _keenable_records())

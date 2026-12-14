@@ -312,22 +312,33 @@ class RateLimitService:
         except Exception:
             logger.warning("vendor rate cooldown could not be recorded")
 
-    async def progress(self, provider: str, now: datetime | None = None) -> list[RateProgressView]:
+    async def progress(
+        self,
+        provider: str,
+        now: datetime | None = None,
+        *,
+        auth_mode: AuthMode | None = None,
+    ) -> list[RateProgressView]:
         """Return hour and day bars, including documented local-only windows.
 
         A documented hourly or daily window with no vendor observation becomes an
         age-based local bar labelled estimated. Second and minute windows never
-        become bars.
+        become bars. When ``auth_mode`` is supplied, only bars belonging to
+        that rail are returned.
         """
 
         instant = now or self._clock()
         if self._repository is None:
-            return _catalog_progress(self._records, provider)
-        stored = await self._repository.list_rate_progress(provider, instant)
+            return _catalog_progress(self._records, provider, auth_mode=auth_mode)
+        stored = (
+            await self._repository.list_rate_progress(provider, instant, auth_mode=auth_mode)
+            if auth_mode is not None
+            else await self._repository.list_rate_progress(provider, instant)
+        )
         seen = {(view.bucket_id, view.window) for view in stored}
         extra = [
             view
-            for view in _catalog_progress(self._records, provider)
+            for view in _catalog_progress(self._records, provider, auth_mode=auth_mode)
             if (view.bucket_id, view.window) not in seen
         ]
         for view in extra:
@@ -660,13 +671,18 @@ def _wait_seconds(
 
 
 def _catalog_progress(
-    records: Sequence[ProviderLimitRecord], provider: str
+    records: Sequence[ProviderLimitRecord],
+    provider: str,
+    *,
+    auth_mode: AuthMode | None = None,
 ) -> list[RateProgressView]:
     """Return hour and day bars declared by the catalog for one provider."""
 
     views: list[RateProgressView] = []
     for record in records:
         if record.provider != provider or record.rate is None:
+            continue
+        if auth_mode is not None and record.auth_mode is not auth_mode:
             continue
         for window in record.rate.windows:
             if window.window.value not in ("1h", "1d"):

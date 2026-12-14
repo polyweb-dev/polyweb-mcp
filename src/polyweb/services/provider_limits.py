@@ -178,25 +178,22 @@ class ProviderLimitsService:
         if stored:
             self._records = stored
             self._rates.replace_records(stored)
-        await self._reconcile_tavily_versions()
+        await self._reconcile_catalog_versions()
         for pool in self._declared_pools():
             await self._repository.ensure_pool(pool)
 
-    async def _reconcile_tavily_versions(self) -> None:
-        """Re-sync stored Tavily rows whose catalog version is newer.
+    async def _reconcile_catalog_versions(self) -> None:
+        """Re-sync stored catalog rows whose built-in catalog version is newer.
 
-        Seeding is insert-only, so an existing database still holds a
-        version-1 Tavily row after the version-2 catalog arrives. The stored
+        Seeding is insert-only, so an existing database still holds older
+        version-1 rows after a version-2 catalog arrives (for example Tavily
+        v2 or Keenable's split keyless search/fetch buckets). The stored
         record's own version satisfies the update precondition, and a
         conflicting later operator edit keeps its row and is logged instead
         of raised. Catalog defaults come from ``provider_limit_defaults``.
         """
 
-        defaults = {
-            record.key: record
-            for record in provider_limit_defaults()
-            if record.provider == "tavily"
-        }
+        defaults = {record.key: record for record in provider_limit_defaults()}
         for stored in list(self._records):
             default = defaults.get(stored.key)
             if default is None or stored.version >= default.version:
@@ -218,7 +215,7 @@ class ProviderLimitsService:
                     )
                 )
             except LimitVersionConflict:
-                logger.warning("tavily catalog row could not be reconciled")
+                logger.warning("%s catalog row could not be reconciled", stored.provider)
                 continue
             self._refresh_record(refreshed)
 
@@ -1419,7 +1416,10 @@ class ProviderLimitsService:
                 for record in auth_records
             ],
             rate_progress=self._daily_bar(
-                provider, auth_mode, pools, await self._rates.progress(provider, now)
+                provider,
+                auth_mode,
+                pools,
+                await self._rates.progress(provider, now, auth_mode=auth_mode),
             ),
             grants=grants,
             detail=_detail(

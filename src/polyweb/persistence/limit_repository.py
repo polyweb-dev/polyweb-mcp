@@ -1796,7 +1796,9 @@ class LimitRepository:
             await session.commit()
         return _rowcount(result)
 
-    async def list_rate_progress(self, provider: str, now: datetime) -> list[RateProgressView]:
+    async def list_rate_progress(
+        self, provider: str, now: datetime, *, auth_mode: AuthMode | None = None
+    ) -> list[RateProgressView]:
         """Return stored hour and day rate capacity for one provider.
 
         Only documented hourly and daily buckets become bars. Second and minute
@@ -1806,6 +1808,8 @@ class LimitRepository:
 
         views: list[RateProgressView] = []
         for observation in await self.list_observations(provider):
+            if auth_mode is not None and observation.auth_mode is not auth_mode:
+                continue
             if observation.window.value not in _SLOW_WINDOWS:
                 continue
             if observation.reset_at is not None and observation.reset_at <= now:

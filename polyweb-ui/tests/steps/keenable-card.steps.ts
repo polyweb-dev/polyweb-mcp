@@ -54,6 +54,8 @@ function keenableRecord(
   authMode: string,
   profile: Record<string, unknown>,
 ): Record<string, unknown> {
+  const bucket =
+    authMode === "keyed" ? "keenable:keyed:requests" : `keenable:keyless:${operation}:requests`
   return {
     provider: "keenable",
     operation,
@@ -61,12 +63,41 @@ function keenableRecord(
     supported: true,
     transport_available: true,
     native_pool_id: authMode === "keyed" ? "keenable:keyed:request" : null,
-    rate: null,
+    rate:
+      authMode === "keyless"
+        ? {
+            published: true,
+            windows: [
+              {
+                bucket_id: bucket,
+                limit: "10",
+                window: "1s",
+                scope: "ip",
+                unit: "requests",
+                remaining: null,
+                reset_at: null,
+                source: "documented_keyless",
+                confidence: "observed",
+              },
+              {
+                bucket_id: bucket,
+                limit: "1000",
+                window: "1h",
+                scope: "ip",
+                unit: "requests",
+                remaining: null,
+                reset_at: null,
+                source: "documented_keyless",
+                confidence: "observed",
+              },
+            ],
+          }
+        : null,
     budget: null,
     conversion_profile: profile,
     plan_name: authMode === "keyed" ? "Monthly free requests" : "Keyless public pool",
     usage_url: authMode === "keyed" ? "https://app.keenable.ai/console" : null,
-    version: 1,
+    version: authMode === "keyless" ? 2 : 1,
   }
 }
 
@@ -132,7 +163,7 @@ function keenableCreditLimits(
     ]
   }
   const progress = (operation: string): Record<string, unknown> => ({
-    bucket_id: "keenable:keyless:requests",
+    bucket_id: `keenable:keyless:${operation}:requests`,
     operation,
     window: "1h",
     unit: "requests",
@@ -192,7 +223,7 @@ function keenableCreditLimits(
             balance_split_note: null,
             rate_windows: [
               {
-                bucket_id: "keenable:keyless:requests",
+                bucket_id: "keenable:keyless:search:requests",
                 limit: "10",
                 window: "1s",
                 scope: "ip",
@@ -203,7 +234,7 @@ function keenableCreditLimits(
                 confidence: "observed",
               },
               {
-                bucket_id: "keenable:keyless:requests",
+                bucket_id: "keenable:keyless:search:requests",
                 limit: "1000",
                 window: "1h",
                 scope: "ip",
@@ -294,15 +325,15 @@ Then(
       })
     } else if (kind === "search") {
       bar = page.getByRole("progressbar", {
-        name: "Keenable search and fetch limits remaining",
+        name: "Keenable search hourly requests remaining",
       })
     } else if (kind === "fetch") {
       bar = page.getByRole("progressbar", {
-        name: "Keenable search and fetch limits remaining",
+        name: "Keenable fetch hourly requests remaining",
       })
     } else if (kind === "rate") {
       bar = page
-        .getByRole("progressbar", { name: /Keenable search and fetch limits remaining/i })
+        .getByRole("progressbar", { name: /Keenable (search|fetch) hourly requests remaining/i })
         .first()
     } else {
       throw new Error(`Unknown Keenable bar kind: ${kind}`)
@@ -320,12 +351,11 @@ Then(
 )
 
 Then("the Keenable rate bar occupies a line below its text", async ({ page }) => {
-  const text = page.getByText("Search and fetch limits", { exact: true })
-  const bar = page
-    .getByRole("progressbar", {
-      name: "Keenable search and fetch limits remaining",
-    })
-    .first()
+  const card = providerQuotaSurface(page, "Keenable")
+  const text = card.getByText("Search", { exact: true })
+  const bar = card.getByRole("progressbar", {
+    name: "Keenable search hourly requests remaining",
+  })
   await expect(text).toBeVisible()
   await expect(bar).toBeVisible()
   const textBox = await text.boundingBox()
@@ -337,7 +367,9 @@ Then("the Keenable rate bar occupies a line below its text", async ({ page }) =>
 })
 
 Then("the Keenable request counts contain no decimal part", async ({ page }) => {
-  await expect(page.getByText("1,000 of 1,000 requests left this hour", { exact: true })).toBeVisible()
+  await expect(
+    page.getByText("1,000 of 1,000 requests left this hour", { exact: true }).first(),
+  ).toBeVisible()
   await expect(page.getByText("1000.00000000")).toHaveCount(0)
 })
 

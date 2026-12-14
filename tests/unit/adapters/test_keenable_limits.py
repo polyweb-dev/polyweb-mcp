@@ -70,7 +70,11 @@ def _ok_handler(
 
 
 def test_keenable_catalog_shared_profiles() -> None:
-    from polyweb.configuration.provider_limits import provider_limit_defaults
+    from polyweb.configuration.provider_limits import (
+        provider_limit_defaults,
+        provider_tier_defaults,
+    )
+    from polyweb.models.provider_limits import RateScope, RateWindowName, ResetRule
     from polyweb.services import credit_units as cu
 
     records = [r for r in provider_limit_defaults() if r.provider == "keenable"]
@@ -87,10 +91,29 @@ def test_keenable_catalog_shared_profiles() -> None:
         assert record.budget.standard_native_cost == Decimal("1")
         assert cu.request_cost_crd(record) == Decimal("4")
         assert record.conversion_profile.estimated is True
+        assert record.rate is not None
+        assert [(w.bucket_id, w.window, w.limit, w.scope) for w in record.rate.windows] == [
+            ("keenable:keyed:requests", RateWindowName.SECOND, Decimal("10"), RateScope.ORG)
+        ]
     for record in keyless:
         assert record.budget is None
         assert record.native_unit is None
         assert record.native_pool_id is None
+        assert record.version == 2
+        assert record.rate is not None
+        expected_bucket = f"keenable:keyless:{record.operation.value}:requests"
+        assert [(w.bucket_id, w.window, w.limit, w.scope) for w in record.rate.windows] == [
+            (expected_bucket, RateWindowName.SECOND, Decimal("10"), RateScope.IP),
+            (expected_bucket, RateWindowName.HOUR, Decimal("1000"), RateScope.IP),
+        ]
+    purchased = next(
+        tier
+        for tier in provider_tier_defaults()["keenable:keyed"]
+        if tier.pool_id == "keenable:keyed:purchased"
+    )
+    assert purchased.reset_rule is ResetRule.NEVER
+    assert purchased.label is not None and "never expire" in purchased.label.lower()
+    assert "expiry unknown" not in purchased.label.lower()
 
 
 async def test_keyless_snapshot_has_no_budget() -> None:
@@ -784,5 +807,89 @@ async def test_org_reset_day_402_lift_and_hydration_period_start() -> None:
             UsageSyncRequest(provider="keenable", auth_mode=AuthMode.KEYED, observed_at=now[0])
         )
         assert post_reset_usage is not None and post_reset_usage.remaining == Decimal("0")
+    finally:
+        await client.aclose()
+
+
+async def test_keyless_search_and_fetch_rolling_logs_stay_independent() -> None:
+    """POLYWEBMCP-22 AC1: keyless search and fetch maintain separate rolling-hour logs."""
+    from datetime import timedelta
+
+    from polyweb.models.contracts import UsageEvent, UsageOperation, UsageStatus
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/search/public"):
+            return httpx.Response(
+                200, json={"results": [{"title": "k", "url": "https://example.com/k"}]}
+            )
+        return httpx.Response(200, json={"content": "page body", "title": "Page"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=30.0)
+    try:
+        adapter = KeenableAdapter(client, clock=lambda: FIXED_AT)
+        f1 = await adapter.fetch(FetchRequest(project_id=_PROJECT, url="https://example.com/a"))
+        f2 = await adapter.fetch(FetchRequest(project_id=_PROJECT, url="https://example.com/b"))
+        s1 = await adapter.search(SearchRequest(project_id=_PROJECT, query="q", limit=1))
+
+        assert s1.quota_snapshot is not None
+        assert s1.quota_snapshot.remaining == Decimal("999")
+        assert s1.quota_snapshot.metadata["operation"] == "search"
+
+        fetch_snap = await adapter.quota_after_success(f2, operation=UsageOperation.FETCH)
+        inferred_fetch_snap = await adapter.quota_after_success(f1)
+        search_snap = await adapter.quota_after_success(s1)
+        assert fetch_snap is not None and fetch_snap.remaining == Decimal("998")
+        assert fetch_snap.metadata["operation"] == "fetch"
+        assert inferred_fetch_snap is not None and inferred_fetch_snap.remaining == Decimal("998")
+        assert search_snap is not None and search_snap.remaining == Decimal("999")
+
+        history = [
+            UsageEvent(
+                provider="keenable",
+                operation=UsageOperation.FETCH,
+                units=Decimal("1"),
+                unit_kind=UnitKind.REQUEST,
+                display_unit="requests",
+                observed_at=FIXED_AT - timedelta(minutes=20),
+                status=UsageStatus.SUCCESS,
+                metadata={"mode": "keyless"},
+            ),
+            UsageEvent(
+                provider="keenable",
+                operation=UsageOperation.FETCH,
+                units=Decimal("1"),
+                unit_kind=UnitKind.REQUEST,
+                display_unit="requests",
+                observed_at=FIXED_AT - timedelta(minutes=10),
+                status=UsageStatus.SUCCESS,
+                metadata={"mode": "keyless"},
+            ),
+            UsageEvent(
+                provider="keenable",
+                operation=UsageOperation.FETCH,
+                units=Decimal("1"),
+                unit_kind=UnitKind.REQUEST,
+                display_unit="requests",
+                observed_at=FIXED_AT - timedelta(minutes=5),
+                status=UsageStatus.SUCCESS,
+                metadata={"mode": "keyless"},
+            ),
+            UsageEvent(
+                provider="keenable",
+                operation=UsageOperation.SEARCH,
+                units=Decimal("1"),
+                unit_kind=UnitKind.REQUEST,
+                display_unit="requests",
+                observed_at=FIXED_AT - timedelta(minutes=15),
+                status=UsageStatus.SUCCESS,
+                metadata={"mode": "keyless"},
+            ),
+        ]
+        rebuilt = KeenableAdapter(client, clock=lambda: FIXED_AT)
+        hydrated_search = await rebuilt.hydrate_quota(_StubRepo(history, None))
+        assert hydrated_search is not None and hydrated_search.remaining == Decimal("999")
+        hydrated_fetch = await rebuilt.quota_after_success(f1, operation=UsageOperation.FETCH)
+        assert hydrated_fetch is not None and hydrated_fetch.remaining == Decimal("997")
+        assert hydrated_fetch.reset_at == FIXED_AT + timedelta(minutes=40)
     finally:
         await client.aclose()

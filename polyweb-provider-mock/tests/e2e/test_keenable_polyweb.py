@@ -19,7 +19,7 @@ import pytest
 from polyweb.adapters.keenable import KeenableAdapter
 from polyweb.infrastructure.http import create_async_client
 from polyweb.infrastructure.resilience import ProviderOperationError, ResilientRunner
-from polyweb.models.contracts import FetchRequest, SearchRequest
+from polyweb.models.contracts import FetchRequest, SearchRequest, UsageOperation
 from pydantic import SecretStr
 
 from polyweb_provider_mock.faults import FaultKind, FaultParams, FaultSpec
@@ -126,6 +126,46 @@ async def test_keyless_hourly_pool_exhaustion_is_retryable(
 
     assert (error.code, error.status_code, error.retryable) == ("http_error", 429, True)
     assert store.log_tail("keenable")[-1].status == 429
+
+
+async def test_keyless_search_and_fetch_pools_are_independent(
+    store: MockStore, adapters: _Adapters
+) -> None:
+    """Exhausting keyless search must not consume fetch headroom and vice versa."""
+    adapter = adapters(None)
+
+    fetch_one = await adapter.fetch(FetchRequest(project_id=_PROJECT, url="https://example.com/"))
+    fetch_two = await adapter.fetch(FetchRequest(project_id=_PROJECT, url=_URL))
+    search_one = await adapter.search(_search(limit=2))
+
+    assert search_one.quota_snapshot is not None
+    assert search_one.quota_snapshot.remaining == Decimal("999")
+    fetch_snap = await adapter.quota_after_success(fetch_two, operation=UsageOperation.FETCH)
+    assert fetch_snap is not None and fetch_snap.remaining == Decimal("998")
+    assert (await adapter.quota_after_success(fetch_one)).remaining == Decimal("998")
+
+    # Exhaust keyless search hourly window on the mock; fetch stays unaffected.
+    store.count_window(public_windows("search", "127.0.0.1")[0], 1000)
+    search_err = (await _error(adapter.search(_search()))).error
+    assert (search_err.code, search_err.status_code, search_err.retryable) == (
+        "http_error",
+        429,
+        True,
+    )
+
+    fetch_three = await adapter.fetch(FetchRequest(project_id=_PROJECT, url="https://example.com/"))
+    assert fetch_three.document.title == "Example Domain"
+    fetch_after = await adapter.quota_after_success(fetch_three, operation=UsageOperation.FETCH)
+    assert fetch_after is not None and fetch_after.remaining == Decimal("997")
+
+    # Exhaust keyless fetch hourly window on the mock; fetch is now independently 429.
+    store.count_window(public_windows("fetch", "127.0.0.1")[0], 1000)
+    fetch_err = (await _error(adapter.fetch(FetchRequest(project_id=_PROJECT, url=_URL)))).error
+    assert (fetch_err.code, fetch_err.status_code, fetch_err.retryable) == (
+        "http_error",
+        429,
+        True,
+    )
 
 
 async def test_rate_limit_fault_is_retried_with_retry_after(
