@@ -145,11 +145,11 @@ def test_routing_preference_requires_non_empty_providers_in_require_mode() -> No
 
 @pytest.mark.parametrize("mode", ["require", "prefer"])
 def test_fetch_request_rejects_search_only_brave_provider(mode: str) -> None:
-    with pytest.raises(ValidationError, match=r"brave.*fetch"):
+    with pytest.raises(ValidationError, match=r"provider 'brave' does not support 'fetch'"):
         FetchRequest.model_validate(
             {
                 "url": "https://example.com",
-                "routing": {"mode": mode, "providers": ["brave"]},
+                "routing": {"mode": mode, "providers": ["brave", "brave"]},
             }
         )
     search = SearchRequest.model_validate(

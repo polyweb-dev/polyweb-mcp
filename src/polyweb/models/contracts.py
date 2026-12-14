@@ -183,9 +183,13 @@ class FetchRequest(ContractModel):
 
     @model_validator(mode="after")
     def validate_supported_providers(self) -> Self:
-        unsupported = [
-            provider for provider in self.routing.providers if provider == ProviderName.BRAVE.value
-        ]
+        unsupported = list(
+            dict.fromkeys(
+                provider
+                for provider in self.routing.providers
+                if provider == ProviderName.BRAVE.value
+            )
+        )
         if unsupported:
             joined = ", ".join(unsupported)
             raise ValueError(f"provider {joined!r} does not support 'fetch'")

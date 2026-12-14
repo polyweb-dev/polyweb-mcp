@@ -1112,13 +1112,13 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
             # writes no usage event, whether it happened before the first send
             # or before a retry.
             raise
+        if charger is None:
+            provider_timing.end_send()
         if _is_caller_bad_request(exc):
             # Caller-caused 400/422 bad_request rejections reflect invalid input,
             # not provider health: leave global health and failure telemetry untouched.
             consume_queue_wait()
             raise
-        if charger is None:
-            provider_timing.end_send()
         await _record_failure_telemetry_for(
             repository,
             adapter,

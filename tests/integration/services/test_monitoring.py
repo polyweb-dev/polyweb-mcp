@@ -2680,6 +2680,7 @@ async def test_tracked_call_isolates_caller_bad_request_from_global_provider_hea
     async def fail(_adapter: ProviderAdapter) -> SearchResponse:
         raise error
 
+    timing = monitoring.ProviderTiming()
     with pytest.raises(ProviderOperationError):
         await monitoring.tracked_call(
             repository,
@@ -2687,8 +2688,10 @@ async def test_tracked_call_isolates_caller_bad_request_from_global_provider_hea
             fail,
             operation=UsageOperation.SEARCH,
             attribution=attribution,
+            timing=timing,
         )
 
+    assert timing._open_started is None
     latest = await repository.latest_health("brave")
     assert latest is not None
     expected_status = HealthStatus.DEGRADED if expected_degraded else HealthStatus.HEALTHY
