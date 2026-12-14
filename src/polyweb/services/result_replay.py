@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
@@ -20,12 +21,17 @@ from polyweb.models import result_replay as rr
 from polyweb.models.projects import PermissionAction, ProjectContext, ProjectTracePolicy
 
 _SUMMARY: Final[TypeAdapter[rr.ResultSummary]] = TypeAdapter(rr.ResultSummary)
+_NON_WS: Final[re.Pattern[str]] = re.compile(r"\S")
 type _Entry = tuple[rr.ReplayOperation, datetime, datetime, bytes, bytes]
 
 
 def _cut(text: str, n: int) -> str:
-    s = " ".join(text.split())
-    return s if len(s) <= n else s[: n - 1].rstrip() + "…"
+    if (m := _NON_WS.search(text)) is None:
+        return ""
+    end = m.start() + max(n * 4, n + 1)
+    s = " ".join(text[m.start() : end].split())
+    truncated = len(s) > n or (end < len(text) and _NON_WS.search(text, end) is not None)
+    return s[: n - 1].rstrip() + "…" if truncated else s
 
 
 def _cost_and_latency(r: ct.SearchResponse | ct.FetchResponse) -> tuple[Decimal | None, int | None]:

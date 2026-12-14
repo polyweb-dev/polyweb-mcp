@@ -87,7 +87,7 @@ API_KEY_ROUTES: frozenset[tuple[str, str]] = OPERATION_ROUTES | frozenset(
     {("GET", "/budget"), ("GET", "/providers/health")}
 )
 API_KEY_ROUTE_PATTERNS: frozenset[tuple[str, re.Pattern[str]]] = frozenset(
-    {("GET", re.compile(r"^/results/(?!\.\.?$)[^/]+$"))}
+    {("GET", re.compile(r"^/results/(?!\.\.?$)[^/%\x00-\x1f]+$"))}
 )
 
 #: Search, Fetch and MCP requests can carry the provider options object, which

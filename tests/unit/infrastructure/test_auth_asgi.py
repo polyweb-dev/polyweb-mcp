@@ -570,6 +570,10 @@ def test_api_key_without_configured_key_verifier_is_rejected() -> None:
         ("GET", "/results/", 401),
         ("GET", "/results/..", 401),
         ("GET", "/results/a/b", 401),
+        ("GET", "/results/%2e%2e", 401),
+        ("GET", "/results/abc%2fdef", 401),
+        ("GET", "/results/abc\x00def", 401),
+        ("GET", "/results/abc\x1fdef", 401),
     ],
 )
 def test_api_key_route_patterns_gate_results_endpoint(

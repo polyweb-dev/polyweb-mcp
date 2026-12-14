@@ -200,6 +200,21 @@ def test_compact_summaries_and_zdr_suppression() -> None:
     assert f_sum.cost_usd == Decimal("0.01") and f_sum.latency_ms == 250 and f_sum.cached is False
     assert f_sum.content_preview.endswith("…") and len(f_sum.content_preview) <= 400
 
+    # Large / whitespace-heavy preview edge cases (prefix-sliced without full-document split).
+    ws_only = build_result_summary(_fetch_resp(content="  \n\t  "), 64)
+    assert isinstance(ws_only, FetchResultSummary) and ws_only.content_preview == ""
+    padded = build_result_summary(
+        _fetch_resp(content=" " * 2000 + "hello   world" + " " * 2000), 64
+    )
+    assert isinstance(padded, FetchResultSummary) and padded.content_preview == "hello world"
+    exact = build_result_summary(_fetch_resp(content="a" * 400), 400)
+    assert isinstance(exact, FetchResultSummary) and exact.content_preview == "a" * 400
+    sparse = build_result_summary(_fetch_resp(content="head" + " " * 2000 + "tail"), 2048)
+    assert isinstance(sparse, FetchResultSummary) and sparse.content_preview == "head…"
+    huge = build_result_summary(_fetch_resp(content="word   " * 200_000), 1_400_000)
+    assert isinstance(huge, FetchResultSummary)
+    assert huge.content_preview.endswith("…") and len(huge.content_preview) == 400
+
     # ZDR / HIPAA / metadata-only policy suppression matrix.
     full_pol = ProjectTracePolicy(detail=TraceDetailPolicy.FULL)
     meta_pol = ProjectTracePolicy(detail=TraceDetailPolicy.METADATA)
