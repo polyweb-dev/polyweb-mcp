@@ -1,7 +1,7 @@
 import type { NativePool } from "@/domains/dashboard"
 import { formatRelativeTime } from "@/shared/lib/formatTime"
 
-export function balanceStatement(pool: NativePool | null): string | null {
+export function balanceStatement(pool: Pick<NativePool, "source" | "manual_anchor" | "observed_at"> | null): string | null {
   if (pool === null) return null
   if (pool.source === "local_ledger" && !pool.manual_anchor) {
     const observed = pool.observed_at === null ? NaN : Date.parse(pool.observed_at)

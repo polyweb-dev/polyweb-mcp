@@ -1,6 +1,8 @@
 import type { RateBarView, RateProgressView } from "@/domains/dashboard"
 import { callsText, formatQuotaCount, rateBarModel } from "./usdDisplay"
+import { formatDateTime } from "@/shared/lib/formatTime"
 import { groupDigits } from "./numberText"
+import type { ProviderInfoFact } from "./providerInfoTypes"
 
 /** One shown rate row: the bar view and its known count text. */
 export interface RateBarRow {
@@ -57,4 +59,15 @@ export function rateBarRows(
     })
     .map((entry) => rateBarModel({ progress: entry }))
     .map((bar) => ({ bar, text: rateText(bar, sharedBar) }))
+}
+
+const WINDOW_WORDS = { "1h": ["hour", "this hour"], "1d": ["day", "today"] } as const
+
+/** The popover facts of the rate windows the table shows as percents: "1,000 of 1,000 requests left this hour". */
+export function rateWindowFacts(rows: RateBarRow[], sharedTitle: string | null): ProviderInfoFact[] {
+  return rows.map(({ bar, text }) => {
+    const [noun, period] = WINDOW_WORDS[bar.window as "1h" | "1d"]
+    const value = bar.percentRemaining === null ? "Limit not reported" : `${text} ${bar.unit === "urls" ? "URLs" : "requests"} left ${period}`
+    return { label: `${sharedTitle ?? (bar.operation === "search" ? "Search" : "Fetch")} · ${noun}`, value, note: bar.resetAt === null ? null : "Resets " + formatDateTime(bar.resetAt) }
+  })
 }

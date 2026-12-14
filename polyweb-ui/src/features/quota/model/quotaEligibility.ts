@@ -15,8 +15,8 @@ import type { KeyBalance } from "./keyBalances"
  * (GET /v1/billing/account_balance -> ESTIMATED QuotaSnapshot -> latestQuota),
  * and "you" holds no catalog budget record, so the backend offers no
  * manual_anchor pool for it either. Brave, Exa, Serper, and Keenable keep the
- * manual seed (Tinyfish has no manual pool; Serper has no public balance API,
- * are tracked via Manual Quota).
+ * manual seed: Serper has no public balance API, so Set balance tracks it.
+ * Tinyfish has no manual pool.
  */
 export const MANUAL_ENTRY_PROVIDERS = ["brave", "exa", "serper", "keenable"]
 const NO_MANUAL_POOL = new Set(["tinyfish"])

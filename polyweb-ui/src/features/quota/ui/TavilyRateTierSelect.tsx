@@ -42,10 +42,10 @@ const ACCESSIBLE_NAME = "Tavily rate tier (key environment)"
 const CONTROL_ID = "tavily-rate-tier"
 const READONLY_CLASS = "text-[12px] text-[var(--muted)]"
 
-/** The card uses a compact field without numeric rate text. */
+/** The table row uses a compact field without numeric rate text, inline beside the minute ceiling. */
 function tierControlPresentation(compact: boolean) {
   return compact
-    ? { wrapper: "w-48 min-w-0", title: "Rate tier" }
+    ? { wrapper: "w-36 min-w-0 [&_.fs-label]:sr-only [&_.fs-select-trigger]:text-[12px]", title: "Rate tier" }
     : { wrapper: "w-72 min-w-0", title: "Rate tier (key environment)" }
 }
 

@@ -24,8 +24,9 @@ vi.mock("@/test/fetchMock", async (importOriginal) => {
 })
 
 /**
- * UI7 card list: reported cards only, per-provider totals, no invented
- * cards for unreported providers. Covers UI7-02 and UI7-05.
+ * UI7 Key balances table: one row group per reported provider with its own
+ * figures, no invented rows for unreported providers, and no cards or bars.
+ * Covers UI7-02 and UI7-05.
  */
 
 function braveEntry() {
@@ -314,12 +315,12 @@ describe("ProviderLimitsCards", () => {
         manualEligible={new Set<string>()}
       />,
     )
-    expect(screen.getByText("1,320 credits left")).toBeInTheDocument()
+    expect(screen.getByRole("table", { name: "Key balances" }).querySelector('td[data-label="Balance"]')).toHaveTextContent("1,320 credits left")
     expect(screen.queryByText("Provider balance not reported")).toBeNull()
     expect(screen.getByRole("button", { name: /refresh/i })).toBeInTheDocument()
   })
 
-  it("renders the reported Brave card with its own totals only (UI7-02, final-polish 3c)", () => {
+  it("renders the reported Brave balance in its table row with its own figures only (UI7-02, final-polish 3c)", () => {
     render(
       <ProviderLimitsCards
         providers={[{ id: "brave", name: "Brave" }, { id: "parallel", name: "Parallel" }] as never}
@@ -331,23 +332,21 @@ describe("ProviderLimitsCards", () => {
         manualEligible={new Set(["brave"])}
       />,
     )
-    expect(screen.queryByText("1 reported")).toBeNull()
-    expect(screen.getByText("Allowance left")).not.toBeNull()
-    // CARD-3: no "Usd left" label; the fraction "4500 / 5000 Usd" renders as split spans.
-    expect(screen.queryByText("Usd left")).toBe(null)
+    expect(screen.queryByText("Allowance left")).toBeNull()
+    expect(screen.queryByRole("article")).toBeNull()
+    expect(screen.queryByRole("progressbar")).toBeNull()
+    const balance = screen.getByRole("table", { name: "Key balances" }).querySelector('td[data-label="Balance"]') as HTMLElement
+    // Dollars only: the remaining amount, the total, no percent and no "USD left" label.
+    expect(balance).toHaveTextContent(/^\$4\.50 \/ \$5\.00$/)
+    expect(within(balance).getByText("$4.50")).toHaveClass("tnum", "text-[var(--text-strong)]")
+    expect(within(balance).getByText("/ $5.00")).toHaveClass("text-[var(--muted)]")
+    expect(screen.queryByText("90%")).toBeNull()
     expect(screen.queryByText("USD left")).toBe(null)
-    expect(screen.getByText("$4.50")).not.toBeNull()
-    expect(screen.getByText("/ $5.00")).not.toBeNull()
-    expect(screen.getByText("USD")).not.toBeNull()
-    expect(screen.queryByText("4500 Usd")).toBe(null)
-    const usdValue = screen.getByText("$4.50")
-    expect(usdValue.getAttribute("title")).toBe("$4.50 left")
-    expect(usdValue.getAttribute("aria-label")).toBe("$4.50 left")
     expect(screen.queryByText("USD use (priced)")).toBe(null)
     expect(screen.queryByText("Parallel")).toBe(null)
   })
 
-  it("holds logo, name, statement, ordered actions, and trailing fraction (CARD-3)", () => {
+  it("holds logo, name, source statement on hover, and actions in the provider row (CARD-3)", () => {
     render(
       <ProviderLimitsCards
         providers={[{ id: "brave", name: "Brave" }, { id: "parallel", name: "Parallel" }] as never}
@@ -359,16 +358,13 @@ describe("ProviderLimitsCards", () => {
         manualEligible={new Set(["brave"])}
       />,
     )
-    expect(screen.getByTestId("provider-logo-brave")).not.toBeNull()
-    expect(screen.getByRole("heading", { name: "Brave" })).not.toBeNull()
-    expect(screen.getByText("Reported by provider")).not.toBeNull()
-    expect(screen.getByRole("button", { name: "Actions for Brave" })).not.toBeNull()
-    const creditRow = screen.getByText("$4.50").closest("span")?.parentElement?.parentElement
-    const children = Array.from(creditRow?.children ?? [])
-    expect(children.length).toBe(1)
-    expect(children[0]?.textContent?.replace(/\s+/g, "")).toContain("$4.50/$5.00USD")
-    const bar = screen.getByRole("progressbar", { name: "Brave balance remaining" })
-    expect((bar.compareDocumentPosition(creditRow as Node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true)
+    const row = screen.getByTestId("provider-logo-brave").closest("tr") as HTMLElement
+    expect(within(row).getByText("Brave")).toBeInTheDocument()
+    expect(within(row).getByRole("button", { name: "Credit details for Brave" })).toBeInTheDocument()
+    expect(within(row).getByRole("button", { name: "Actions for Brave" })).toBeInTheDocument()
+    const figure = within(row).getByText("$4.50").closest("[title]") as HTMLElement
+    expect(figure.getAttribute("title")).toContain("Reported by provider")
+    expect(within(row).queryByText("Reported by provider")).toBeNull()
   })
 
   it("shows an honest empty state with no invented card (UI7-05)", () => {
@@ -417,7 +413,7 @@ describe("ProviderLimitsCards", () => {
       />,
     )
 
-    expect(screen.getByRole("heading", { name: "Exa" })).not.toBeNull()
+    expect(within(screen.getByRole("table", { name: "Key balances" })).getByText("Exa")).not.toBeNull()
     expect(screen.getByTestId("provider-logo-exa")).not.toBeNull()
     expect(screen.queryByRole("button", { name: "Refresh limits for Exa" })).toBeNull()
     await user.click(screen.getByRole("button", { name: "Actions for Exa" }))
@@ -571,7 +567,7 @@ describe("ProviderLimitsCards rate-tier slot (FIX)", () => {
     }
   }
 
-  it("renders the tier slot inside the Tavily card only with OAuth intact", () => {
+  it("renders the tier slot inside the Tavily row only with OAuth intact", () => {
     const calls: string[] = []
     let confirmedKind = "missing"
     render(
@@ -595,10 +591,10 @@ describe("ProviderLimitsCards rate-tier slot (FIX)", () => {
     )
     expect([...new Set(calls)]).toEqual(["tavily"])
     expect(confirmedKind).toBe("function")
-    const tavilyArticle = screen.getByRole("heading", { name: "Tavily" }).closest("article") as HTMLElement
-    expect(tavilyArticle.querySelector('[data-testid="tier-slot"]')).not.toBeNull()
-    const braveArticle = screen.getByRole("heading", { name: "Brave" }).closest("article") as HTMLElement
-    expect(braveArticle.querySelector('[data-testid="tier-slot"]')).toBeNull()
+    const tavilyRow = screen.getByTestId("provider-logo-tavily").closest("tr") as HTMLElement
+    expect(within(tavilyRow).getAllByTestId("tier-slot")).toHaveLength(1)
+    const braveRow = screen.getByTestId("provider-logo-brave").closest("tr") as HTMLElement
+    expect(within(braveRow).queryByTestId("tier-slot")).toBeNull()
     expect(screen.getByTestId("oauth-tavily")).not.toBeNull()
     expect(screen.getByTestId("oauth-brave")).not.toBeNull()
   })
@@ -638,9 +634,9 @@ describe("ProviderLimitsCards rate-tier slot (FIX)", () => {
 })
 
 /**
- * Display order: providers that report usage become cards, least remaining
- * first; providers that report nothing collapse into one compact list.
- * Display-only: Settings registry priority (dispatch order) is untouched.
+ * Display order: every provider is one row group of the Key balances table,
+ * sorted by name, whether it reports usage or not. Display-only: Settings
+ * registry priority (dispatch order) is untouched.
  */
 describe("ProviderLimitsCards display order", () => {
   function entryFor(providerId: string, remaining: string) {
@@ -649,7 +645,7 @@ describe("ProviderLimitsCards display order", () => {
     return entry
   }
 
-  it("orders reporting cards by least remaining first", () => {
+  it("orders provider rows by name in one table with no cards", () => {
     const providers = [
       { id: "parallel", name: "Parallel" },
       { id: "exa", name: "Exa" },
@@ -666,11 +662,9 @@ describe("ProviderLimitsCards display order", () => {
       />,
     )
 
-    expect(screen.getAllByRole("article")).toHaveLength(3)
-    const visible = screen
-      .getAllByRole("heading")
-      .map((heading) => heading.textContent)
-      .filter((text) => ["Parallel", "Exa", "Firecrawl"].includes(text ?? ""))
+    expect(screen.queryByRole("article")).toBeNull()
+    const visible = Array.from(screen.getByRole("table", { name: "Key balances" }).querySelectorAll('td[data-label="Provider"]'))
+      .map((cell) => cell.textContent)
     expect(visible).toEqual(["Exa", "Firecrawl", "Parallel"])
   })
 
@@ -693,6 +687,8 @@ describe("ProviderLimitsCards display order", () => {
     const list = screen.getByRole("table", { name: "Key balances" })
     expect(list.textContent).toContain("Brave")
     expect(list.textContent).not.toContain("Provider balance not reported")
+    expect(list.querySelector('td[data-label="Balance"]')).toHaveTextContent("Not set")
+    expect(list.textContent).not.toContain("—")
     expect(screen.queryByRole("button", { name: "Refresh limits for Brave" })).toBeNull()
     expect(screen.getByRole("button", { name: "Actions for Brave" })).not.toBeNull()
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull()
@@ -738,7 +734,8 @@ describe("Quotas review r4b", () => {
         accountId="account" isAdmin refreshDashboard={() => Promise.resolve()} />} />)
     const first = (await screen.findByText("First key")).closest("tr") as HTMLElement
     const second = screen.getByText("Second key").closest("tr") as HTMLElement
-    expect(within(first).getByText("4,500 credits left")).toBeInTheDocument()
+    expect(first.querySelector('td[data-label="Balance"]')).toHaveTextContent("4,500 credits left")
+    expect(first.querySelector('td[data-label="Provider"]')).toHaveTextContent("All keys$4.50 / $5.00")
     expect(within(second).queryByText("Not refreshed yet")).toBeNull()
     expect(within(second).queryByText(/\$4\.50/)).toBeNull()
     expect(within(first).getByRole("button", { name: "Refresh Brave balances" })).toBeInTheDocument()
@@ -776,7 +773,8 @@ describe("Quotas review r4b", () => {
       renderKeyBalances={(providerId, providerName) => <KeyBalances providerId={providerId} providerName={providerName}
         accountId="account" isAdmin refreshDashboard={() => Promise.resolve()} />} />)
     const row = (await screen.findByText("Tinyfish key")).closest("tr") as HTMLElement
-    expect(within(row).getAllByText("—")).toHaveLength(3)
+    expect(within(row).queryByText("—")).toBeNull()
+    expect(within(row).getByText("Not published")).toBeInTheDocument()
     vi.unstubAllGlobals()
   })
   it("uses catalog prices in the popover and hides budgets for free providers", async () => {
@@ -788,17 +786,20 @@ describe("Quotas review r4b", () => {
     expect(screen.getAllByText("Free").length).toBeGreaterThan(0)
     expect(screen.queryByText("$0.005")).toBeNull()
     await userEvent.keyboard("{Escape}")
-    expect(screen.queryByRole("button", { name: "Actions for Keenable" })).toBeNull()
-    expect(screen.queryByRole("menuitem", { name: "Set budget" })).toBeNull()
-    expect(screen.getByText("Free")).toBeInTheDocument()
+    // A free provider keeps its balance history in the row menu but never offers a budget.
+    await userEvent.click(screen.getByRole("button", { name: "Actions for Keenable" }))
+    expect(await screen.findByRole("button", { name: "View balance history" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Set budget" })).toBeNull()
+    expect(screen.getAllByText("Free").length).toBeGreaterThan(0)
   })
-  it("puts unreported providers in a single table with three columns", () => {
+  it("puts unreported providers in a single table without a Last refresh column or dashes", () => {
     const empty = { ...braveEntry(), auths: braveEntry().auths.map((auth) => ({ ...auth, aggregate_pool: null, usd_views: [], rate_progress: [] })) }
     render(<ProviderLimitsCards providers={[{ id: "brave", name: "Brave Search", free: true, callCostUsd: { search: 0 } }] as never} providerLimits={[empty] as never}
       usdUsageTotals={[]} refreshDashboard={() => Promise.resolve()} manualEligible={new Set()} />)
     const table = screen.getByRole("table", { name: "Key balances" })
-    expect(Array.from(table.querySelectorAll("th")).map((cell) => cell.textContent)).toEqual(["Provider", "Key", "Balance", "Limits", "Last refresh", "Provider controls"])
-    expect(screen.queryByText("Not reported")).toBeNull()
+    expect(Array.from(table.querySelectorAll("th")).map((cell) => cell.textContent)).toEqual(["Provider", "Key", "Balance", "Limits", "Provider controls"])
+    expect(table.querySelector('td[data-label="Balance"]')).toHaveTextContent("Free tier")
+    expect(table.textContent).not.toContain("—")
     const free = within(table).getByText("Free")
     const info = within(table).getByRole("button", { name: "Credit details for Brave Search" })
     expect(free.compareDocumentPosition(info) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -864,10 +865,10 @@ it("renders a keyless row in the Key balances table without per-row actions", as
       accountId="account" isAdmin refreshDashboard={() => Promise.resolve()} />} />)
   const apiRow = (await screen.findByText("dev-tavily")).closest("tr") as HTMLElement
   const keylessRow = screen.getByText("dev-tavily-keyless").closest("tr") as HTMLElement
-  expect(within(apiRow).getByText("999 credits left")).toBeInTheDocument()
+  expect(apiRow.querySelector('td[data-label="Balance"]')).toHaveTextContent("999 credits left")
   expect(within(apiRow).getByRole("button", { name: "Refresh Tavily balances" })).toBeInTheDocument()
   expect(within(apiRow).getByRole("button", { name: "Actions for Tavily" })).toBeInTheDocument()
-  expect(within(keylessRow).getByText("983 credits left")).toBeInTheDocument()
+  expect(keylessRow.querySelector('td[data-label="Balance"]')).toHaveTextContent("983 credits left")
   expect(within(keylessRow).queryByRole("button")).toBeNull()
   expect(within(keylessRow).queryByRole("link")).toBeNull()
   expect(within(keylessRow).queryByText("Disconnected")).toBeNull()
@@ -899,10 +900,11 @@ it("keeps Key balances rows readable without a fixed wide actions cell or clippi
   expect(table.className).toContain("max-xl:[&>tbody>tr>td:not(.fs-cell-strong):not(.fs-cell-actions)]:px-1.5")
   const row = (await screen.findByText("dev-tinyfish")).closest("tr") as HTMLElement
   const cells = Array.from(row.querySelectorAll("td"))
-  expect(cells[0]).toHaveClass("whitespace-nowrap")
-  expect(cells[2]).toHaveClass("whitespace-nowrap")
-  expect(cells[5]).toHaveClass("fs-cell-actions")
-  expect(cells[5]).not.toHaveClass("min-w-80")
+  expect(cells[0]).toHaveClass("whitespace-nowrap", "md:w-px")
+  expect(cells[0]).not.toHaveClass("w-px")
+  expect(cells.map((cell) => cell.dataset.label)).toEqual(["Provider", "Key", "Balance", "Limits", undefined])
+  expect(cells[4]).toHaveClass("fs-cell-actions")
+  expect(cells[4]).not.toHaveClass("min-w-80")
   const refresh = within(row).getByRole("button", { name: "Refresh Tinyfish balances" })
   const statusSlot = refresh.previousElementSibling as HTMLElement
   expect(statusSlot).toHaveClass("w-16", "shrink-0", "text-right")
@@ -918,7 +920,7 @@ it("keeps Key balances rows readable without a fixed wide actions cell or clippi
 })
 
 describe("Key balances Limits column, keyless rows, and rate-tier slot", () => {
-  it("renders Keenable keyless row, Tinyfish 3-window progress bars, and Exa split ceilings", async () => {
+  it("renders Keenable keyless row, Tinyfish 3-window percentages without bars, and Exa split ceilings", async () => {
     installFetchStub(() => ok([]))
     const mkBar = (bucket_id: string, operation: "search" | "fetch", window: "1h" | "1d", unit: "requests" | "urls", remaining: string, limit: string) => ({
       bucket_id, operation, window, unit, remaining, limit, reset_at: "2026-10-01T00:00:00Z",
@@ -962,26 +964,28 @@ describe("Key balances Limits column, keyless rows, and rate-tier slot", () => {
       />,
     )
     const table = screen.getByRole("table", { name: "Key balances" })
+    expect(within(table).queryByRole("progressbar")).toBeNull()
     const kRow = (await within(table).findByText("No key needed")).closest("tr") as HTMLElement
     expect(within(kRow).getByText("Free")).toBeInTheDocument()
-    expect(within(kRow).getByText("1,000/1,000 req/hr left")).toBeInTheDocument()
-    expect(within(kRow).getByText("950/1,000 req/hr left")).toBeInTheDocument()
-    expect(within(kRow).getAllByRole("progressbar")).toHaveLength(2)
+    // Rate windows show a label and a toned percent; exact counts and resets live in the hover text and name.
+    const kSearch = within(kRow).getByRole("group", { name: /^Keenable search hourly requests remaining: 1,000\/1,000 req\/hr left/ })
+    expect(kSearch).toHaveTextContent("Search · hour100%")
+    expect(kSearch.getAttribute("title")).toMatch(/^1,000\/1,000 req\/hr left · Observed · Resets /)
+    const kFetch = within(kRow).getByRole("group", { name: /^Keenable fetch hourly requests remaining: 950\/1,000 req\/hr left/ })
+    expect(within(kFetch).getByText("95%")).toHaveClass("text-[var(--status-healthy)]")
+    expect(within(kRow).queryByText("1,000/1,000 req/hr left")).toBeNull()
     const tfRow = within(table).getByText("Tinyfish").closest("tr") as HTMLElement
-    expect(within(tfRow).getByText("Search · hour")).toBeInTheDocument()
-    expect(within(tfRow).getByText("Search · day")).toBeInTheDocument()
-    expect(within(tfRow).getByText("500/500 req/hr left")).toBeInTheDocument()
-    expect(within(tfRow).getByText("12,000/12,000 req/day left")).toBeInTheDocument()
-    expect(within(tfRow).getByText("1,000/1,000 URLs/day left")).toBeInTheDocument()
-    expect(within(tfRow).getAllByRole("progressbar")).toHaveLength(3)
+    expect(within(tfRow).getAllByRole("group").map((group) => group.textContent)).toEqual(["Search · hour100%", "Search · day100%", "Fetch · day100%"])
+    expect(within(tfRow).getByRole("group", { name: /Tinyfish search daily requests remaining: 12,000\/12,000 req\/day left/ })).toBeInTheDocument()
+    expect(within(tfRow).getByRole("group", { name: /Tinyfish fetch daily URLs remaining: 1,000\/1,000 URLs\/day left/ })).toBeInTheDocument()
     const exaRow = within(table).getByText("Exa").closest("tr") as HTMLElement
     expect(within(exaRow).getByText("Search 10 req/s")).toBeInTheDocument()
     expect(within(exaRow).getByText("Fetch 100 req/s")).toBeInTheDocument()
-    expect(within(exaRow).queryByRole("progressbar")).toBeNull()
+    expect(within(exaRow).queryByRole("group")).toBeNull()
     vi.unstubAllGlobals()
   })
 
-  it("renders the Tavily rate-tier slot once on mixed keyed+keyless rows and keeps keyless at — after confirm", async () => {
+  it("renders the Tavily rate-tier slot once on mixed keyed+keyless rows and keeps keyless quiet after confirm", async () => {
     const user = userEvent.setup()
     installFetchStub((req) => req.url.includes("/limits/keys") ? ok([
       { key_id: "k1", label: "dev-tavily", auth_mode: "api_key", oauth_connected: null, balance: null },
@@ -1028,7 +1032,9 @@ describe("Key balances Limits column, keyless rows, and rate-tier slot", () => {
     expect(within(devRow).getByText("1,000 req/min")).toBeInTheDocument()
     expect(within(prodRow).getByText("1,000 req/min")).toBeInTheDocument()
     expect(within(keylessRow).queryByText(/req\/min/)).toBeNull()
-    expect(within(keylessRow).getAllByText("—")).toHaveLength(3)
+    expect(within(keylessRow).queryByText("—")).toBeNull()
+    expect(within(keylessRow).getByText("Rate-limited")).toBeInTheDocument()
+    expect(within(keylessRow).getByText("Not published")).toBeInTheDocument()
     vi.unstubAllGlobals()
   })
 

@@ -48,11 +48,11 @@ describe("quota reporting evidence", () => {
     expect(reportsVendorUsage(auth({ auth_mode: "keyless", search: record("unbilled_keyless", "https://api.vendor.com/usage") }))).toBe(false)
   })
 
-  it("keeps bonus and denominator-free balances out of the measured card grid", () => {
+  it("states bonus and denominator-free balances as an amount only, with no fraction", () => {
     for (const aggregate of [pool({ remaining: "6" }), pool({ allowance: null })]) {
       const active = auth({ aggregate_pool: aggregate })
       const view = providerCardView({ providerId: "sample", limits: { provider: "sample", active_auth_mode: "keyed", auths: [active], documented_keyless_operations: [], generated_at: "2026-11-08T00:00:00Z", version: 1 }, usageTotals: [], latestQuota: undefined })
-      expect(view?.measurable).toBe(false)
+      expect(view?.model.percentRemaining ?? null).toBeNull()
       expect(view?.amountText).toMatch(/^\$[56]\.00 left$/)
       expect(view?.refreshable).toBe(false)
     }
@@ -65,6 +65,5 @@ describe("quota reporting evidence", () => {
     const view = providerCardView({ providerId: "sample", limits: { provider: "sample", active_auth_mode: "keyed", auths: [active], documented_keyless_operations: [], generated_at: "2026-11-08T00:00:00Z", version: 1 }, usageTotals: [], latestQuota: undefined })
     expect(view?.amountText).toBe("42 credits left")
     expect(view?.reports).toBe(true)
-    expect(view?.measurable).toBe(false)
   })
 })

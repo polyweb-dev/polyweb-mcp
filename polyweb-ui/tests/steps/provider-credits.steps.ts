@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test"
 import { Given, When, Then } from "./fixtures"
-import { providerQuotaCard, providerQuotaSurface } from "./providerQuotaUi"
+import { expectBalanceHover, expectSurfaceText, providerQuotaSurface } from "./providerQuotaUi"
 import { seedVaultKey } from "./vaultStub"
 import {
   braveCreditLimits,
@@ -40,10 +40,6 @@ import {
  */
 
 /** Catalog display name of the stubbed provider id. */
-function barName(provider: string): string {
-  return (provider === "Brave" ? "Brave Search" : provider) + " balance remaining"
-}
-
 function braveNoUse(): unknown[] {
   return []
 }
@@ -351,54 +347,59 @@ When("I cancel the credit dialog", async ({ page }) => {
   await page.keyboard.press("Escape")
 })
 
-Then("the Brave credit bar should show {string} percent", async ({ page }, value: string) => {
-  const bar = page.getByRole("progressbar", { name: barName("Brave") })
-  await expect(bar).toBeVisible()
-  await expect(bar).toHaveAttribute("aria-valuenow", value)
-  await expect(page.locator("main")).toContainText(value === "90" ? "90%" : value + "%")
-})
-
-Then("the Brave card should show {string}", async ({ page }, value: string) => {
-  const card = providerQuotaSurface(page, "Brave")
-  const fraction = value.match(/(\$?\d[\d.,]*)\s*\/\s*(\$?\d[\d.,]*)\s*USD/i)
-  if (fraction !== null) {
-    const remaining = fraction[1] as string
-    const total = fraction[2] as string
-    await expect(card.getByText(remaining, { exact: true })).toBeVisible()
-    await expect(card.getByText(`/ ${total}`, { exact: true })).toBeVisible()
-    await expect(card.getByText("USD", { exact: true }).first()).toBeVisible()
-    const normalized = ((await card.textContent()) ?? "").replace(/\s+/g, "")
-    expect(normalized).toContain(remaining + "/" + total + "USD")
+/** "$4.50 / $5.00" or "1,000 / 1,000 credits" as split spans of one figure in the provider's rows. */
+async function expectFigure(surface: import("@playwright/test").Locator, value: string): Promise<void> {
+  const fraction = value.match(/^(\$?\d[\d.,]*)\s*\/\s*(\$?\d[\d.,]*)(?:\s+(\S.*))?$/)
+  if (fraction === null) {
+    await expectSurfaceText(surface, value)
     return
   }
-  await expect(card).toContainText(value)
+  const [, remaining, total, unit] = fraction as unknown as [string, string, string, string | undefined]
+  await expect(surface.getByText(`/ ${total}`, { exact: true }).first()).toBeVisible()
+  await expectSurfaceText(surface, `${remaining} / ${total}${unit === undefined ? "" : " " + unit}`)
+}
+
+Then("the {word} balance should show {string}", async ({ page }, provider: string, value: string) => {
+  await expectFigure(providerQuotaSurface(page, provider), value)
 })
 
-Then("the Brave card should show {string} with no total", async ({ page }, remaining: string) => {
+Then("the {word} balance hover text should contain {string}", async ({ page }, provider: string, text: string) => {
+  await expectBalanceHover(providerQuotaSurface(page, provider), text)
+})
+
+Then("the {word} row should show no bar or percent", async ({ page }, provider: string) => {
+  const surface = providerQuotaSurface(page, provider)
+  await expect(surface.first()).toBeVisible()
+  await expect(page.getByRole("progressbar")).toHaveCount(0)
+  await expect(surface.locator('td[data-label="Balance"]').getByText(/%/)).toHaveCount(0)
+  await expect(page.getByText("Allowance left", { exact: true })).toHaveCount(0)
+})
+
+Then("the Brave row should show {string} with no total", async ({ page }, remaining: string) => {
   const surface = providerQuotaSurface(page, "Brave")
-  await expect(surface).toBeVisible()
-  await expect(surface).toContainText(remaining)
-  await expect(surface.getByRole("progressbar", { name: barName("Brave") })).toHaveCount(0)
+  await expectSurfaceText(surface, remaining)
+  await expect(surface.getByRole("progressbar")).toHaveCount(0)
   await expect(surface.getByText(/^\/ \d/)).toHaveCount(0)
 })
 
-Then("the Brave card should not show {string}", async ({ page }, text: string) => {
-  await expect(providerQuotaSurface(page, "Brave")).not.toContainText(text)
+Then("the Brave row should not show {string}", async ({ page }, text: string) => {
+  await expectSurfaceText(providerQuotaSurface(page, "Brave"), text, false)
 })
 
-Then("the Brave card should show the {string} action", async ({ page }, label: string) => {
+Then("the Brave row should show the {string} action", async ({ page }, label: string) => {
   await expectCardAction(page, providerQuotaSurface(page, "Brave"), label)
 })
 
-Then("the Brave card should offer no Refresh action", async ({ page }) => {
-  const card = providerQuotaSurface(page, "Brave")
-  await expect(card).toBeVisible()
-  await expect(card.getByRole("button", { name: /Refresh/i })).toHaveCount(0)
+Then("the Brave row should offer no Refresh action", async ({ page }) => {
+  const surface = providerQuotaSurface(page, "Brave")
+  await expect(surface.first()).toBeVisible()
+  await expect(surface.getByRole("button", { name: /Refresh/i })).toHaveCount(0)
 })
 
-Then("the Brave card subtitle should contain {string}", async ({ page }, text: string) => {
-  const card = providerQuotaSurface(page, "Brave")
-  await expect(card).toContainText(text)
+Then("the Brave rate window {string} should show {string} with {string} on hover", async ({ page }, label: string, percent: string, count: string) => {
+  const window = providerQuotaSurface(page, "Brave").getByRole("group").filter({ hasText: label })
+  await expect(window).toContainText(percent)
+  await expect(window).toHaveAttribute("title", new RegExp("^" + count.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")))
 })
 
 Then("the credit details should show {string}", async ({ page }, text: string) => {
@@ -413,26 +414,6 @@ Then("the credit details should show {string}", async ({ page }, text: string) =
   }
   await expect(popover).toContainText(text)
 })
-
-Then("the Brave USD value should carry {string} hover text", async ({ page }, text: string) => {
-  const card = providerQuotaSurface(page, "Brave")
-  const value = card.locator('span[title="' + text + '"]')
-  await expect(value.first()).toBeVisible()
-  await expect(value.first()).toHaveAttribute("title", text)
-  await expect(value.first()).toHaveAttribute("aria-label", text)
-})
-
-Then("the Brave card should show one credit bar", async ({ page }) => {
-  const card = providerQuotaSurface(page, "Brave")
-  await expect(card.getByRole("progressbar", { name: barName("Brave") })).toHaveCount(1)
-})
-
-Then("the Brave card should show no credit bar", async ({ page }) => {
-  const card = providerQuotaSurface(page, "Brave")
-  await expect(card).toBeVisible()
-  await expect(card.getByRole("progressbar", { name: barName("Brave") })).toHaveCount(0)
-})
-
 
 Then("the price note should show {string}", async ({ page }, text: string) => {
   await expect(page.locator("main")).toContainText(text)
@@ -464,106 +445,35 @@ Then("the history modal should show {string}", async ({ page }, text: string) =>
 /**
  * Tavily native Credits (provider-credits.feature U7-T*, quota-display Q-T*).
  *
- * Mirrors the Brave structure with Tavily fields: the native bar carries the
- * aria label "Tavily native Credits remaining", the fraction reads in Credits,
- * and USD stays inside the info disclosure. Brave steps above are untouched.
+ * Mirrors the Brave structure with Tavily fields: the balance reads in
+ * credits with no bar, and USD stays inside the hover text and the info
+ * disclosure.
  */
-
-/** Catalog display name of the Tavily native bar. */
-function tavilyBarName(): string {
-  return "Tavily native Credits remaining"
-}
 
 function tavilyCard(page: import("@playwright/test").Page) {
   return providerQuotaSurface(page, "Tavily")
 }
 
-Then("the Tavily credit bar should show {string} percent", async ({ page }, value: string) => {
-  const bar = page.getByRole("progressbar", { name: tavilyBarName() })
-  await expect(bar).toBeVisible()
-  await expect(bar).toHaveAttribute("aria-valuenow", value)
-  await expect(page.locator("main")).toContainText(value + "%")
-})
-
-Then("the Tavily card should show {string}", async ({ page }, value: string) => {
-  const card = tavilyCard(page)
-  const fraction = value.match(/(\d[\d.,]*)\s*\/\s*(\d[\d.,]*)\s*Tavily credits/)
-  if (fraction !== null) {
-    const remaining = fraction[1] as string
-    const total = fraction[2] as string
-    await expect(card.getByText(remaining, { exact: true })).toBeVisible()
-    await expect(card.getByText(`/ ${total}`, { exact: true })).toBeVisible()
-    await expect(card.getByText("Tavily credits", { exact: true }).first()).toBeVisible()
-    const normalized = ((await card.textContent()) ?? "").replace(/\s+/g, "")
-    expect(normalized).toContain(remaining + "/" + total + "Tavilycredits")
-    return
-  }
-  await expect(card).toContainText(value)
-})
-
-Then("the Tavily card should show {string} with no total", async ({ page }, remaining: string) => {
-  const card = tavilyCard(page)
-  await expect(card.getByText(remaining, { exact: true })).toBeVisible()
-  await expect(card.getByText("Tavily credits", { exact: true }).first()).toBeVisible()
-  await expect(card.getByText(/^\/ \d/)).toHaveCount(0)
-})
-
-Then("the Tavily card should show the {string} action", async ({ page }, label: string) => {
+Then("the Tavily row should show the {string} action", async ({ page }, label: string) => {
   await expectCardAction(page, tavilyCard(page), label)
 })
 
-Then("the Tavily card should offer no Set balance action", async ({ page }) => {
+Then("the Tavily row should offer no Set balance action", async ({ page }) => {
   const card = tavilyCard(page)
   await card.getByRole("button", { name: /^Actions for /i }).click()
   await expect(page.getByRole("button", { name: "Set balance", exact: true })).toHaveCount(0)
   await page.keyboard.press("Escape")
 })
 
-Then("the Tavily card subtitle should contain {string}", async ({ page }, text: string) => {
-  await expect(tavilyCard(page)).toContainText(text)
-})
-
-Then("the Tavily card should show one credit bar", async ({ page }) => {
+Then("the Tavily row should show no minute bar", async ({ page }) => {
   const card = tavilyCard(page)
-  await expect(card.getByRole("progressbar", { name: tavilyBarName() })).toHaveCount(1)
-  await expect(card.getByRole("progressbar")).toHaveCount(1)
-})
-
-Then("the Tavily card should show no credit bar", async ({ page }) => {
-  const card = tavilyCard(page)
-  await expect(card).toBeVisible()
-  await expect(card.getByRole("progressbar", { name: tavilyBarName() })).toHaveCount(0)
   await expect(card.getByRole("progressbar")).toHaveCount(0)
+  await expectSurfaceText(card, "Minute headroom", false)
+  await expectSurfaceText(card, "requests/minute", false)
 })
 
-Then("the Tavily card should show the {string} bar title", async ({ page }, title: string) => {
-  const card = tavilyCard(page)
-  await expect(card.getByText(title, { exact: true }).first()).toBeVisible()
-})
-
-Then("the Tavily credit percent should be vertically centered on its track", async ({ page }) => {
-  const card = tavilyCard(page)
-  const bar = card.getByRole("progressbar", { name: tavilyBarName() })
-  await expect(bar).toBeVisible()
-  const percent = card.getByText(/^\d+(\.\d)?%$/).first()
-  await expect(percent).toBeVisible()
-  const barBox = await bar.boundingBox()
-  const percentBox = await percent.boundingBox()
-  if (barBox === null || percentBox === null) throw new Error("Missing bar geometry")
-  const barCenter = barBox.y + barBox.height / 2
-  const percentCenter = percentBox.y + percentBox.height / 2
-  expect(Math.abs(barCenter - percentCenter)).toBeLessThanOrEqual(2)
-})
-
-Then("the Tavily card should show no minute bar", async ({ page }) => {
-  const card = tavilyCard(page)
-  await expect(card.getByRole("progressbar", { name: /search and extract limits remaining/i })).toHaveCount(0)
-  await expect(card).not.toContainText("Minute headroom")
-  await expect(card).not.toContainText("requests/minute")
-})
-
-Then("the Tavily card outside the popover should not show {string}", async ({ page }, text: string) => {
-  await expect(tavilyCard(page)).not.toContainText(text)
+Then("the Tavily row outside the popover should not show {string}", async ({ page }, text: string) => {
+  await expectSurfaceText(tavilyCard(page), text, false)
 })
 
 Then("the credit details should show rows in order {string}", async ({ page }, order: string) => {
@@ -645,11 +555,11 @@ async function chooseCardTier(page: import("@playwright/test").Page, env: string
   await page.getByRole("option", { name: tierLabel(env), exact: true }).click()
 }
 
-When("I choose the Tavily card rate tier {string}", async ({ page }, env: string) => {
+When("I choose the Tavily row rate tier {string}", async ({ page }, env: string) => {
   await chooseCardTier(page, env)
 })
 
-When("I choose the Tavily card rate tier {string} without waiting", async ({ page }, env: string) => {
+When("I choose the Tavily row rate tier {string} without waiting", async ({ page }, env: string) => {
   await chooseCardTier(page, env)
 })
 
@@ -658,19 +568,18 @@ When("I replace the Tavily credential while the PATCH is pending", async ({ page
   setStubbedSecretPresence("tavily", "missing")
 })
 
-Then("the Tavily card rate tier should be disabled while pending", async ({ page }) => {
+Then("the Tavily row rate tier should be disabled while pending", async ({ page }) => {
   await expect(tavilyCardTierSelect(page)).toBeDisabled()
 })
 
-Then("the Tavily card rate tier should show {string}", async ({ page }, env: string) => {
+Then("the Tavily row rate tier should show {string}", async ({ page }, env: string) => {
   const select = tavilyCardTierSelect(page)
   await expect(select).toBeVisible()
   await expect(select).toContainText(tierLabel(env))
-  await expect(tavilyCard(page)).not.toContainText("1000 requests/min")
-  await expect(tavilyCard(page)).not.toContainText("100 requests/min")
+  await expectSurfaceText(tavilyCard(page), "requests/min", false)
 })
 
-Then("the Tavily card read-only rate text should show {string}", async ({ page }, text: string) => {
+Then("the Tavily row read-only rate text should show {string}", async ({ page }, text: string) => {
   const card = tavilyCard(page)
   await expect(card.getByText(text, { exact: true })).toBeVisible()
   await expect(tavilyCardTierSelect(page)).toHaveCount(0)
@@ -680,15 +589,14 @@ Given("a Tavily vault key {string} exists", async ({}, label: string) => {
   seedVaultKey("tavily", label)
 })
 
-Then("Tavily should have no allowance card or rate tier control", async ({ page }) => {
-  await expect(providerQuotaCard(page, "Tavily")).toHaveCount(0)
+Then("Tavily should have no rate tier control or bar", async ({ page }) => {
   await expect(
     page.getByRole("combobox", { name: "Tavily rate tier (key environment)", exact: true })
   ).toHaveCount(0)
-  await expect(page.getByRole("progressbar", { name: tavilyBarName() })).toHaveCount(0)
+  await expect(page.getByRole("progressbar")).toHaveCount(0)
 })
 
-Then("the Tavily card keyless rate text should show {string}", async ({ page }, text: string) => {
+Then("the Tavily row keyless rate text should show {string}", async ({ page }, text: string) => {
   const card = tavilyCard(page)
   await expect(card.getByText(text, { exact: true })).toBeVisible()
   await expect(tavilyCardTierSelect(page)).toHaveCount(0)
