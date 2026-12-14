@@ -982,3 +982,147 @@ async def test_fanout_all_fail_first_error_deterministic(
     finally:
         clear_config_cache()
         clear_quota_poll_cache()
+
+
+async def test_fanout_search_reports_per_leg_billing_aggregate_usage_and_consistent_trace_timing(
+    monkeypatch: pytest.MonkeyPatch, repository: SQLiteRepository, auth_secret: str
+) -> None:
+    """POLYWEBMCP-81: billed, free, unknown, and failed legs + consistent trace timing."""
+    import asyncio
+    from uuid import UUID
+
+    import httpx
+    from pydantic import SecretStr
+
+    from polyweb.adapters.exa import ExaAdapter
+    from polyweb.adapters.keenable import KeenableAdapter
+    from polyweb.adapters.tinyfish import TinyfishAdapter
+    from polyweb.services.execution import _AttemptSeam
+
+    class _UnmeteredCustomAdapter(FakeSearchAdapter):
+        async def search(self, request: SearchRequest) -> SearchResponse:
+            self.search_calls += 1
+            await asyncio.sleep(0.03)
+            return SearchResponse(
+                query=request.query, provider=self.name, results=self._results, total_results=1
+            )
+
+    async def _wire(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        if "keenable" in host:
+            await asyncio.sleep(0.04)
+            hit = {"title": "Keen", "url": "https://example.com/keenable", "snippet": "k"}
+            return httpx.Response(
+                200, json={"results": [hit], "usage": {"credits": 1, "paid": True}}
+            )
+        if "exa" in host:
+            await asyncio.sleep(0.05)
+            hit = {"title": "Exa", "url": "https://example.com/exa", "id": "e1", "score": 0.9}
+            return httpx.Response(200, json={"results": [hit], "costDollars": {"total": 0.01}})
+        if "tinyfish" in host:
+            await asyncio.sleep(0.03)
+            hit = {"title": "Tiny", "url": "https://example.com/tinyfish", "snippet": "t"}
+            return httpx.Response(
+                200, json={"query": "q", "results": [hit], "total_results": 1, "page": 0}
+            )
+        return httpx.Response(404)
+
+    orig_reserve = _AttemptSeam.reserve
+
+    async def _delayed_keenable_reserve(self: _AttemptSeam) -> object:
+        if self._leg.provider == "keenable":
+            await asyncio.sleep(0.12)
+        return await orig_reserve(self)
+
+    orig_async_send = httpx.AsyncHTTPTransport.handle_async_request
+
+    async def _stub_send(self: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        if request.url.host in ("testserver", "127.0.0.1", "localhost"):
+            return await orig_async_send(self, request)
+        return await _wire(request)
+
+    monkeypatch.setattr(_AttemptSeam, "reserve", _delayed_keenable_reserve)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _stub_send)
+
+    http_client = httpx.AsyncClient()
+    adapters = [
+        KeenableAdapter(http_client, api_key=SecretStr("keenable-test-key")),
+        ExaAdapter(http_client, api_key=SecretStr("exa-test-key")),
+        TinyfishAdapter(http_client, api_key=SecretStr("tinyfish-test-key")),
+        _UnmeteredCustomAdapter(
+            "unmetered_custom",
+            [
+                SearchResult(
+                    title="Custom", url=AnyHttpUrl("https://example.com/custom"), snippet="c"
+                )
+            ],
+        ),
+        FakeSearchAdapter("flaky_leg", fail=True),
+    ]
+    await allow_full_trace_capture(repository)
+    app = create_app(adapters, repository=repository)
+    try:
+        with TestClient(app) as client:
+            pair = register_and_login(client, temp_email("fanout-billing"))
+            headers = raw_auth_headers(pair["access_token"])
+            seeded = await seed_app_bound_project(
+                repository, user_id=account_id_from_pair(pair), app=app, monkeypatch=monkeypatch
+            )
+            pid = str(seeded.project_id)
+            response = client.post(
+                "/search",
+                json={"project_id": pid, "query": "fanout billing", "fanout": True},
+                headers=headers,
+            )
+            assert response.status_code == 200, response.text
+            data = response.json()
+            detail = client.get(
+                f"/api/v1/projects/{pid}/traces/{_trace_id_of(response)}", headers=headers
+            ).json()
+    finally:
+        await http_client.aclose()
+
+    by_provider = {item["provider"]: item for item in data["waterfall"]}
+    assert set(by_provider) == {"keenable", "exa", "tinyfish", "unmetered_custom", "flaky_leg"}
+
+    # Billed legs report usage and charges; free leg is zero; unknown and failed are null.
+    exa_row, keen_row, tiny_row = (
+        by_provider["exa"],
+        by_provider["keenable"],
+        by_provider["tinyfish"],
+    )
+    assert exa_row["cost_credits"] == pytest.approx(0.01)
+    assert Decimal(exa_row["cost_usd"]) == Decimal("0.01")
+    assert (exa_row["cost_source"], exa_row["usage"]["unit_kind"]) == ("reported", "USD")
+    keenable_usd = Decimal(keen_row["cost_usd"])
+    assert keen_row["cost_credits"] == pytest.approx(1.0) and keenable_usd > 0
+    assert (keen_row["cost_source"], keen_row["usage"]["unit_kind"]) == ("estimated", "CREDIT")
+    assert tiny_row["cost_credits"] == 0.0 and Decimal(tiny_row["cost_usd"]) == Decimal("0")
+    assert (tiny_row["cost_source"], tiny_row["usage"]["unit_kind"]) == ("estimated", "REQUEST")
+    for absent_leg in ("unmetered_custom", "flaky_leg"):
+        row = by_provider[absent_leg]
+        assert all(row[k] is None for k in ("cost_credits", "cost_usd", "cost_source", "usage"))
+    assert by_provider["flaky_leg"]["status"] == "failed"
+
+    # Aggregate usage sums priced legs and tracks unpriced legs without DB double-counting.
+    usage = data["usage"]
+    assert usage is not None and usage["provider"] == "aggregated"
+    assert (usage["unit_kind"], Decimal(usage["units"])) == ("USD", Decimal("0.01") + keenable_usd)
+    assert usage["metadata"]["unpriced_providers"] == ["unmetered_custom"]
+    assert usage["metadata"]["cost_complete"] is False
+
+    totals = {t.provider: t for t in await repository.project_usage_totals(project_id=UUID(pid))}
+    assert set(totals) == {"keenable", "exa", "tinyfish"}
+    assert (totals["exa"].event_count, totals["exa"].cost_usd) == (1, Decimal("0.01"))
+    assert (totals["keenable"].event_count, totals["keenable"].cost_usd) == (1, keenable_usd)
+    assert (totals["tinyfish"].event_count, totals["tinyfish"].cost_usd) == (1, Decimal("0"))
+
+    # Waterfall latency_ms equals polyweb.provider; provider_latency_ms tracks provider.http.
+    prov_spans = {s["provider"]: s for s in detail["spans"] if s["name"] == "polyweb.provider"}
+    for name, row in by_provider.items():
+        assert row["latency_ms"] == prov_spans[name]["duration_ms"]
+    keen_http = next(s for s in detail["spans"] if s["name"] == "polyweb.provider.http")
+    assert keen_row["latency_ms"] >= 150 and keen_http["duration_ms"] < 110
+    assert keen_row["latency_ms"] - keen_row["provider_latency_ms"] >= 90
+    assert abs(keen_row["provider_latency_ms"] - keen_http["duration_ms"]) <= 25
+    assert keen_row["usage"]["latency_ms"] == keen_row["provider_latency_ms"]

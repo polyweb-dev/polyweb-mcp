@@ -1140,3 +1140,61 @@ class TestKeenableTraceSpans:
         assert "X-API-Key" not in blob
         assert "Authorization" not in blob
         assert "Bearer" not in blob
+
+    @pytest.mark.asyncio
+    async def test_provider_http_span_excludes_pre_dispatch_admission_and_retry_backoff(
+        self,
+    ) -> None:
+        """PROVIDER_HTTP measures only wire HTTP, never observer admission wait or retry backoff."""
+        import asyncio
+
+        from polyweb.infrastructure.resilience import (
+            ResilientRunner,
+            install_dispatch_observer,
+            reset_dispatch_observer,
+        )
+        from polyweb.models.observability import TraceAttribute
+
+        attempts = 0
+
+        async def handler(_: httpx.Request) -> httpx.Response:
+            nonlocal attempts
+            attempts += 1
+            await asyncio.sleep(0.02)
+            if attempts == 1:
+                return httpx.Response(503, json={"error": "temporary outage"})
+            item = {"title": "OK", "url": "https://example.com/ok", "snippet": "after retry"}
+            return httpx.Response(200, json={"results": [item]})
+
+        class _DelayedObserver:
+            async def begin(self) -> object:
+                await asyncio.sleep(0.12)
+                return object()
+
+            async def end(self, token: object, **outcome: object) -> None:
+                del token, outcome
+
+        runtime, exporter = _memory_runtime()
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        runner = ResilientRunner(client, max_attempts=2, base_delay=0.12, random_source=lambda: 1.0)
+        adapter = KeenableAdapter(client, runner=runner, api_key=SecretStr("keen-timing-key"))
+        token = install_dispatch_observer(_DelayedObserver())
+        try:
+            with use_observability(runtime), runtime.span(TraceSpanName.PROVIDER):
+                response = await adapter.search(
+                    SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="timing")
+                )
+        finally:
+            reset_dispatch_observer(token)
+            await client.aclose()
+
+        assert attempts == 2 and len(response.results) == 1
+        finished = exporter.get_finished_spans()
+        http_spans = [s for s in finished if s.name == TraceSpanName.PROVIDER_HTTP]
+        assert len(http_spans) == 2
+        for span in http_spans:
+            dur_ms = round(int(span.attributes[TraceAttribute.MONOTONIC_DURATION_NS]) / 1_000_000)
+            assert dur_ms < 80, f"PROVIDER_HTTP included admission/backoff wait: {dur_ms} ms"
+        prov = next(s for s in finished if s.name == TraceSpanName.PROVIDER)
+        prov_ms = round(int(prov.attributes[TraceAttribute.MONOTONIC_DURATION_NS]) / 1_000_000)
+        assert prov_ms >= 350, f"expected full leg span >= 350 ms, got {prov_ms} ms"

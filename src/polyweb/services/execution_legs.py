@@ -19,6 +19,7 @@ from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Protocol, cast, runtime_checkable
 from uuid import UUID
 
@@ -34,6 +35,8 @@ from polyweb.infrastructure.trace_payloads import (
     _operation_name,
 )
 from polyweb.models.contracts import (
+    AGGREGATED_PROVIDER,
+    CostSource,
     FetchRequest,
     FetchResponse,
     ProviderHealth,
@@ -44,7 +47,12 @@ from polyweb.models.contracts import (
     RoutingPreference,
     SearchRequest,
     SearchResponse,
+    SearchResult,
+    UnitKind,
+    UsageCost,
+    UsageEvent,
     UsageOperation,
+    UsageStatus,
 )
 from polyweb.models.credentials import CredentialOperation
 from polyweb.models.execution_failures import (
@@ -62,7 +70,7 @@ from polyweb.models.projects import (
     ProjectContext,
     ProjectStatus,
 )
-from polyweb.models.provider_limits import LimitDeniedError, SyncResult
+from polyweb.models.provider_limits import AuthMode, LimitDeniedError, SyncResult
 from polyweb.models.schema_enums import PoolStatus
 from polyweb.persistence.bindings import StoredBinding
 from polyweb.persistence.fast_reads import FastLegSnapshot
@@ -76,7 +84,7 @@ from polyweb.services.execution_capacity import (
     _PoolPlacement,
 )
 from polyweb.services.execution_scope import execution_attribution
-from polyweb.services.monitoring import _terminal_quota_402
+from polyweb.services.monitoring import _terminal_quota_402, resolve_response_usage
 
 
 class _LegResolver(Protocol):
@@ -798,30 +806,206 @@ def _handled_outcome(
     return (provider, None, elapsed_ms, status, 0, str(exc))
 
 
+_LegacyFanoutOutcome = tuple[str, SearchResponse | None, int, str, int, str | None]
+
+
+@dataclass(frozen=True, slots=True)
+class _FanoutLegOutcome:
+    """Resolved execution, timing, and billing outcome of one fan-out leg."""
+
+    provider: str
+    response: SearchResponse | None
+    latency_ms: int
+    status: str
+    results_count: int
+    error: str | None = None
+    provider_latency_ms: int | None = None
+    usage: UsageEvent | None = None
+    cost: UsageCost | None = None
+
+
+def _fanout_elapsed_ms(leg_ms: int | None, started_ns: int) -> int:
+    return (
+        leg_ms if leg_ms is not None else round((time.perf_counter_ns() - started_ns) / 1_000_000)
+    )
+
+
+def _failed_fanout_outcome(
+    provider: str, exc: Exception, elapsed_ms: int, *, provider_latency_ms: int | None = None
+) -> _FanoutLegOutcome:
+    _, _, _, status, _, error = _handled_outcome(provider, exc, elapsed_ms)
+    return _FanoutLegOutcome(provider, None, elapsed_ms, status, 0, error, provider_latency_ms)
+
+
+def _succeeded_fanout_outcome(
+    provider: str,
+    response: SearchResponse,
+    elapsed_ms: int,
+    *,
+    provider_latency_ms: int | None = None,
+    auth_mode: AuthMode = AuthMode.KEYED,
+    request: SearchRequest | None = None,
+) -> _FanoutLegOutcome:
+    usage, cost = resolve_response_usage(
+        response, auth_mode=auth_mode, request=request, latency_ms=provider_latency_ms
+    )
+    return _FanoutLegOutcome(
+        provider,
+        response,
+        elapsed_ms,
+        "success",
+        len(response.results),
+        None,
+        provider_latency_ms,
+        usage,
+        cost,
+    )
+
+
+def _waterfall_cost_credits(usage: UsageEvent | None, cost: UsageCost | None) -> float | None:
+    if (cost is not None and cost.usd == 0) or (
+        usage is not None and usage.unit_kind is UnitKind.FREE
+    ):
+        return 0.0
+    if usage is None or (usage.units == 0 and cost is None):
+        return None
+    return float(usage.units)
+
+
+def _coerce_fanout_outcome(raw: _FanoutLegOutcome | _LegacyFanoutOutcome) -> _FanoutLegOutcome:
+    if isinstance(raw, _FanoutLegOutcome):
+        return raw
+    provider, response, elapsed, status, count, error = raw
+    usage, cost = resolve_response_usage(response, latency_ms=elapsed) if response else (None, None)
+    return _FanoutLegOutcome(
+        provider,
+        response,
+        elapsed,
+        status,
+        count,
+        error,
+        elapsed if response else None,
+        usage,
+        cost,
+    )
+
+
 def _fanout_waterfall(
-    outcomes: Sequence[tuple[str, SearchResponse | None, int, str, int, str | None]],
+    outcomes: Sequence[_FanoutLegOutcome | _LegacyFanoutOutcome],
 ) -> tuple[list[ProviderTraceItem], list[tuple[str, SearchResponse]], list[str]]:
-    """Split handled fanout outcome tuples into the fusion waterfall inputs."""
+    """Split handled fanout outcomes into waterfall rows, successes, and errors."""
 
     waterfall: list[ProviderTraceItem] = []
     successful_results: list[tuple[str, SearchResponse]] = []
     errors: list[str] = []
-    for provider, response, elapsed, status, count, error in outcomes:
+    for raw in outcomes:
+        item = _coerce_fanout_outcome(raw)
         waterfall.append(
             ProviderTraceItem(
-                provider=provider,
-                latency_ms=elapsed,
-                status=status,
-                results_count=count,
-                cost_credits=0.0,
-                error=error,
+                provider=item.provider,
+                latency_ms=item.latency_ms,
+                provider_latency_ms=item.provider_latency_ms,
+                status=item.status,
+                results_count=item.results_count,
+                cost_credits=_waterfall_cost_credits(item.usage, item.cost),
+                usage=item.usage,
+                cost_usd=None if item.cost is None else item.cost.usd,
+                cost_source=None if item.cost is None else item.cost.source,
+                error=item.error,
             )
         )
-        if response is not None:
-            successful_results.append((provider, response))
-        elif error is not None:
-            errors.append(error)
+        if item.response is not None:
+            successful_results.append((item.provider, item.response))
+        elif item.error is not None:
+            errors.append(item.error)
     return waterfall, successful_results, errors
+
+
+def _aggregate_fanout_usage(
+    waterfall: Sequence[ProviderTraceItem],
+    *,
+    participating: list[str],
+    fused_count: int,
+    total_elapsed_ms: int,
+    observed_at: datetime,
+) -> UsageEvent | None:
+    """Build in-memory response ``UsageEvent`` (never persisted as priced DB row)."""
+
+    succeeded = [item for item in waterfall if item.status == "success"]
+    if not succeeded:
+        return None
+    if len(succeeded) == 1:
+        return succeeded[0].usage
+    priced = [item for item in succeeded if item.cost_usd is not None]
+    unpriced = [item.provider for item in succeeded if item.cost_usd is None]
+    total_usd = sum((item.cost_usd for item in priced if item.cost_usd is not None), Decimal("0"))
+    if not priced or (total_usd == 0 and unpriced):
+        return None
+    complete = not unpriced
+    is_est = not complete or any(item.cost_source is not CostSource.REPORTED for item in priced)
+    failed = [item.provider for item in waterfall if item.status != "success"]
+    is_free = total_usd == 0 and complete
+    return UsageEvent(
+        provider=AGGREGATED_PROVIDER,
+        operation=UsageOperation.SEARCH,
+        units=Decimal("0") if is_free else total_usd,
+        unit_kind=UnitKind.FREE if is_free else UnitKind.USD,
+        display_unit="free" if is_free else "USD",
+        observed_at=observed_at,
+        latency_ms=total_elapsed_ms,
+        status=UsageStatus.SUCCESS,
+        metadata={
+            "participating_providers": list(participating),
+            "fused_count": fused_count,
+            "priced_providers": [item.provider for item in priced],
+            "unpriced_providers": unpriced,
+            "cost_complete": complete,
+            "cost_source": CostSource.ESTIMATED.value if is_est else CostSource.REPORTED.value,
+            "estimated": is_est,
+            **({"failed_providers": failed} if failed else {}),
+        },
+    )
+
+
+def _fanout_bookkeeping_event(
+    participating: list[str], fused_count: int, total_elapsed_ms: int, observed_at: datetime
+) -> UsageEvent:
+    return UsageEvent(
+        provider=AGGREGATED_PROVIDER,
+        operation=UsageOperation.SEARCH,
+        units=Decimal("0"),
+        observed_at=observed_at,
+        latency_ms=total_elapsed_ms,
+        status=UsageStatus.SUCCESS,
+        metadata={"participating_providers": participating, "fused_count": fused_count},
+    )
+
+
+def _build_fanout_response(
+    request: SearchRequest,
+    *,
+    fused_results: list[SearchResult],
+    participating: list[str],
+    waterfall: list[ProviderTraceItem],
+    total_elapsed_ms: int,
+    observed_at: datetime,
+) -> SearchResponse:
+    usage = _aggregate_fanout_usage(
+        waterfall,
+        participating=participating,
+        fused_count=len(fused_results),
+        total_elapsed_ms=total_elapsed_ms,
+        observed_at=observed_at,
+    )
+    return SearchResponse(
+        query=request.query,
+        results=fused_results,
+        provider=AGGREGATED_PROVIDER if len(participating) > 1 else participating[0],
+        total_results=len(fused_results),
+        usage=usage,
+        participating_providers=participating,
+        waterfall=waterfall,
+    )
 
 
 async def _fanout_outcomes[T](tasks: list[asyncio.Task[T]]) -> list[T]:

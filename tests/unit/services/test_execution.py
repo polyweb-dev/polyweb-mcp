@@ -520,3 +520,93 @@ def test_leg_quota_blocked_unblocks_tinyfish_at_utc_midnight() -> None:
     other_leg = cast(Any, SimpleNamespace(binding_id=binding_id, provider="brave"))
     other_quota = quota.model_copy(update={"provider": "brave"})
     assert ExecutionService._leg_quota_blocked(other_leg, {binding_id: other_quota}, now=reset_at)
+
+
+def test_fanout_waterfall_and_aggregate_usage_edge_cases() -> None:
+    """Waterfall rows and aggregate usage handle free, unknown, and single-survivor legs."""
+    from datetime import UTC, datetime
+    from decimal import Decimal
+
+    from polyweb.models.contracts import CostSource, UnitKind, UsageEvent
+    from polyweb.services.execution_legs import (
+        _aggregate_fanout_usage,
+        _failed_fanout_outcome,
+        _succeeded_fanout_outcome,
+    )
+
+    now = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+    req = SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="q", limit=5)
+
+    def _ok(
+        provider: str,
+        elapsed: int,
+        send: int,
+        *,
+        usage: UsageEvent | None = None,
+        gap: dict[str, Any] | None = None,
+    ) -> Any:
+        hit = SearchResult(title=provider, url=cast(Any, f"https://example.com/{provider}"))
+        resp = SearchResponse(
+            query="q", provider=provider, results=[hit], total_results=1, usage=usage, usage_gap=gap
+        )
+        return _succeeded_fanout_outcome(
+            provider, resp, elapsed, provider_latency_ms=send, auth_mode=AuthMode.KEYED, request=req
+        )
+
+    def _ev(provider: str, units: str, kind: UnitKind, **meta: Any) -> UsageEvent:
+        return UsageEvent(
+            provider=provider,
+            operation=UsageOperation.SEARCH,
+            units=Decimal(units),
+            unit_kind=kind,
+            observed_at=now,
+            metadata=meta,
+        )
+
+    keen = _ok("keenable", 140, 40, usage=_ev("keenable", "1", UnitKind.CREDIT, paid=False))
+    tiny = _ok("tinyfish", 35, 30, usage=_ev("tinyfish", "1", UnitKind.REQUEST, cost_usd=0))
+    you = _ok("you", 50, 48, gap={"units": Decimal("0.005"), "currency": "USD", "estimated": True})
+    unknown = _ok("mystery", 25, 25)
+    failed = _failed_fanout_outcome("broken", RuntimeError("boom"), 15, provider_latency_ms=None)
+
+    wf_free, _, _ = _fanout_waterfall([keen, tiny])
+    assert (wf_free[0].cost_credits, wf_free[0].cost_usd, wf_free[0].cost_source) == (
+        0.0,
+        Decimal("0"),
+        CostSource.REPORTED,
+    )
+    assert wf_free[1].cost_credits == 0.0
+    agg_free = _aggregate_fanout_usage(
+        wf_free,
+        participating=["keenable", "tinyfish"],
+        fused_count=2,
+        total_elapsed_ms=140,
+        observed_at=now,
+    )
+    assert agg_free is not None and agg_free.unit_kind is UnitKind.FREE and agg_free.units == 0
+    assert agg_free.metadata["cost_complete"] is True
+
+    wf_unk, _, _ = _fanout_waterfall([tiny, unknown])
+    assert wf_unk[1].cost_credits is None and wf_unk[1].cost_usd is None
+    assert (
+        _aggregate_fanout_usage(
+            wf_unk,
+            participating=["tinyfish", "mystery"],
+            fused_count=2,
+            total_elapsed_ms=40,
+            observed_at=now,
+        )
+        is None
+    )
+
+    wf_one, _, _ = _fanout_waterfall([failed, you])
+    assert wf_one[0].provider_latency_ms is None and wf_one[0].cost_credits is None
+    assert wf_one[1].cost_usd == Decimal("0.005")
+    agg_one = _aggregate_fanout_usage(
+        wf_one, participating=["you"], fused_count=1, total_elapsed_ms=50, observed_at=now
+    )
+    assert agg_one is not None and (agg_one.provider, agg_one.units, agg_one.latency_ms) == (
+        "you",
+        Decimal("0.005"),
+        48,
+    )

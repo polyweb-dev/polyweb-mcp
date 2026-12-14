@@ -367,6 +367,33 @@ def _priced_usage(event: UsageEvent, auth_mode: AuthMode) -> UsageCost | None:
         return None
 
 
+def resolve_response_usage(
+    response: SearchResponse | FetchResponse,
+    *,
+    auth_mode: AuthMode = AuthMode.KEYED,
+    request: SearchRequest | FetchRequest | None = None,
+    latency_ms: int | None = None,
+    status: UsageStatus = UsageStatus.SUCCESS,
+    queue_wait_ms: int | None = None,
+) -> tuple[UsageEvent | None, UsageCost | None]:
+    """Resolve one successful response's canonical usage event and USD cost."""
+
+    usage = (
+        response.usage
+        or _estimated_gap_event(response)
+        or _catalog_fallback_event(response, auth_mode, request)
+    )
+    if usage is None:
+        return None, None
+    metadata = dict(usage.metadata)
+    if queue_wait_ms is not None:
+        metadata["queue_wait_ms"] = max(0, queue_wait_ms)
+    measured = usage.model_copy(
+        update={"latency_ms": latency_ms, "status": status, "metadata": metadata}
+    )
+    return measured, _priced_usage(measured, auth_mode)
+
+
 async def record_response_telemetry(
     repository: SQLiteRepository | None,
     response: SearchResponse | FetchResponse,
@@ -521,15 +548,17 @@ class ProviderTiming:
     wait, admission, retry backoff, and settlement are never included.
     """
 
-    __slots__ = ("_open_started", "seconds")
+    __slots__ = ("_open_started", "has_send", "seconds")
 
     def __init__(self) -> None:
         self.seconds = 0.0
         self._open_started: float | None = None
+        self.has_send = False
 
     def begin_send(self) -> None:
         """Mark one actual send as started."""
 
+        self.has_send = True
         self._open_started = time.perf_counter()
 
     def end_send(self) -> None:
@@ -545,6 +574,12 @@ class ProviderTiming:
         """Return the accumulated actual send duration in whole milliseconds."""
 
         return int(max(0.0, self.seconds) * 1000)
+
+    @property
+    def measured_latency_ms(self) -> int | None:
+        """Return accumulated send duration in ms, or ``None`` when no send started."""
+
+        return self.latency_ms if self.has_send else None
 
 
 class _DispatchSend:
@@ -1207,29 +1242,21 @@ def _build_usage_write_spec(
     queue_wait_ms: int | None,
 ) -> UsageWriteSpec | None:
     try:
-        usage = (
-            response.usage
-            or _estimated_gap_event(response)
-            or _catalog_fallback_event(response, auth_mode, request)
+        measured, cost = resolve_response_usage(
+            response,
+            auth_mode=auth_mode,
+            request=request,
+            latency_ms=_measured_latency_ms(adapter_name, latency_ms),
+            queue_wait_ms=queue_wait_ms,
         )
-        if usage is None:
+        if measured is None:
             return None
-        metadata = dict(usage.metadata)
-        if queue_wait_ms is not None:
-            metadata["queue_wait_ms"] = max(0, queue_wait_ms)
-        measured = usage.model_copy(
-            update={
-                "latency_ms": _measured_latency_ms(adapter_name, latency_ms),
-                "status": UsageStatus.SUCCESS,
-                "metadata": metadata,
-            }
-        )
         return UsageWriteSpec(
             event=measured,
             attribution=attribution,
             trace_id=current_observability().current_trace_id(),
             binding=binding,
-            cost=_priced_usage(measured, auth_mode),
+            cost=cost,
         )
     except Exception:
         logger.warning("response telemetry could not be persisted")

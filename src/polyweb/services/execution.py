@@ -55,6 +55,7 @@ from polyweb.infrastructure.http import create_async_client
 from polyweb.infrastructure.observability import (
     NO_OP_OBSERVABILITY,
     ObservabilityRuntime,
+    SpanHandle,
     SpanKindName,
     current_observability,
 )
@@ -74,7 +75,6 @@ from polyweb.infrastructure.trace_payloads import (
 )
 from polyweb.models.cache import EffectiveCachePolicy
 from polyweb.models.contracts import (
-    AGGREGATED_PROVIDER,
     FallbackPolicy,
     FetchRequest,
     FetchResponse,
@@ -87,7 +87,6 @@ from polyweb.models.contracts import (
     SearchResponse,
     UsageEvent,
     UsageOperation,
-    UsageStatus,
 )
 from polyweb.models.credentials import CredentialOperation
 from polyweb.models.execution_failures import (
@@ -199,17 +198,21 @@ from polyweb.services.execution_legs import (
     _AdmissionGate,
     _annotate_attempt_identity,
     _annotate_results,
+    _build_fanout_response,
     _Candidate,
     _config_fingerprint,
     _escapes_fanout,
     _execute_action,
+    _failed_fanout_outcome,
     _failover_leg,
+    _fanout_bookkeeping_event,
+    _fanout_elapsed_ms,
     _fanout_outcomes,
     _fanout_waterfall,
+    _FanoutLegOutcome,
     _fast_usable_bindings,
     _filter_pinned_binding,
     _filter_required_providers,
-    _handled_outcome,
     _is_blocked,
     _Leg,
     _LegChain,
@@ -223,9 +226,13 @@ from polyweb.services.execution_legs import (
     _release_admission_reservation,
     _release_legs,
     _require_live_binding,
+    _succeeded_fanout_outcome,
     _sync_skipped,
     _terminal_out_of_credits,
     _validate_fast_leg_context,
+)
+from polyweb.services.execution_legs import (
+    _handled_outcome as _handled_outcome,
 )
 from polyweb.services.execution_legs import (
     _provider_response_event as _provider_response_event,
@@ -2267,34 +2274,22 @@ class ExecutionService:
                 )
                 participating = [name for name, _ in successful_results]
                 total_elapsed_ms = int((time.perf_counter() - overall_start) * 1000)
+                observed_at = datetime.now(UTC)
                 with suppress(Exception):
                     await self._record_fanout_usage(
-                        UsageEvent(
-                            provider=AGGREGATED_PROVIDER,
-                            operation=UsageOperation.SEARCH,
-                            units=Decimal("0"),
-                            observed_at=datetime.now(UTC),
-                            latency_ms=total_elapsed_ms,
-                            status=UsageStatus.SUCCESS,
-                            metadata={
-                                "participating_providers": participating,
-                                "fused_count": len(fused_results),
-                            },
+                        _fanout_bookkeeping_event(
+                            participating, len(fused_results), total_elapsed_ms, observed_at
                         ),
                         attribution=attribution,
                         trace_id=observable.current_trace_id(),
                     )
-                response = SearchResponse(
-                    query=request.query,
-                    results=fused_results,
-                    provider=(
-                        AGGREGATED_PROVIDER
-                        if len(successful_results) > 1
-                        else successful_results[0][0]
-                    ),
-                    total_results=len(fused_results),
-                    participating_providers=participating,
+                response = _build_fanout_response(
+                    request,
+                    fused_results=fused_results,
+                    participating=participating,
                     waterfall=waterfall,
+                    total_elapsed_ms=total_elapsed_ms,
+                    observed_at=observed_at,
                 )
                 results_span.set_attributes(
                     {TraceAttribute.RESPONSE_RESULT_COUNT: len(fused_results)}
@@ -2312,15 +2307,12 @@ class ExecutionService:
         attribution: ExecutionAttribution,
         candidates_count: int,
         deadline: float | None = None,
-    ) -> tuple[str, SearchResponse | None, int, str, int, str | None]:
-        """Run one fanout leg, converting handled failures to the outcome tuple.
-
-        Only the terminal vendor 402 escapes: the surrounding outcome collector
-        cancels the pending legs and re-raises it, mirroring the pre-binding
-        fanout contract.
-        """
+    ) -> _FanoutLegOutcome:
+        """Run one fanout leg, converting handled failures to the outcome record."""
 
         timing = ProviderTiming()
+        started_ns = time.perf_counter_ns()
+        leg_ms: int | None = None
         attributes = {
             TraceAttribute.OPERATION: TraceOperation.SEARCH.value,
             TraceAttribute.PROVIDER: leg.provider,
@@ -2329,22 +2321,29 @@ class ExecutionService:
         }
 
         async def call(target: ProviderAdapter) -> SearchResponse:
+            nonlocal leg_ms
             observable = current_observability()
-            with observable.span(
-                TraceSpanName.PROVIDER,
-                kind=SpanKindName.CLIENT,
-                attributes=attributes,
-            ) as span:
-                span.add_event(
-                    TRACE_EVENT_PROVIDER_REQUEST,
-                    attributes=_provider_request_event_for_span(request),
+            span_ns = time.perf_counter_ns()
+            span_ref: SpanHandle | None = None
+            try:
+                with observable.span(
+                    TraceSpanName.PROVIDER, kind=SpanKindName.CLIENT, attributes=attributes
+                ) as span:
+                    span_ref = span
+                    span.add_event(
+                        TRACE_EVENT_PROVIDER_REQUEST,
+                        attributes=_provider_request_event_for_span(request),
+                    )
+                    response = await target.search(request)
+                    span.add_event(
+                        TRACE_EVENT_PROVIDER_RESPONSE,
+                        attributes=_provider_response_event_for_span(response),
+                    )
+                    return response
+            finally:
+                leg_ms = _fanout_elapsed_ms(
+                    None if span_ref is None else span_ref.duration_ms, span_ns
                 )
-                response = await target.search(request)
-                span.add_event(
-                    TRACE_EVENT_PROVIDER_RESPONSE,
-                    attributes=_provider_response_event_for_span(response),
-                )
-                return response
 
         try:
             response = await self._tracked_attempt(
@@ -2357,18 +2356,21 @@ class ExecutionService:
                 timing=timing,
             )
         except Exception as exc:
-            elapsed = timing.latency_ms
             if _escapes_fanout(exc):
                 raise
-            return _handled_outcome(leg.provider, exc, elapsed)
-        elapsed = timing.latency_ms
-        return (
+            return _failed_fanout_outcome(
+                leg.provider,
+                exc,
+                _fanout_elapsed_ms(leg_ms, started_ns),
+                provider_latency_ms=timing.measured_latency_ms,
+            )
+        return _succeeded_fanout_outcome(
             leg.provider,
             response,
-            elapsed,
-            "success",
-            len(response.results),
-            None,
+            _fanout_elapsed_ms(leg_ms, started_ns),
+            provider_latency_ms=timing.measured_latency_ms,
+            auth_mode=_adapter_auth_mode(leg.adapter),
+            request=request,
         )
 
     async def _tracked_attempt[ResponseT: SearchResponse | FetchResponse](

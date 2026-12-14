@@ -114,12 +114,26 @@ class SearchResult(ContractModel):
 
 
 class ProviderTraceItem(ContractModel):
+    """Per-provider waterfall row: ``latency_ms`` matches ``polyweb.provider`` span duration;
+    ``provider_latency_ms`` is upstream send time only (matching ``polyweb.provider.http``
+    and ``usage.latency_ms``). ``cost_credits``/``cost_usd`` stay ``None`` when unknown.
+    """
+
     provider: str
     latency_ms: int = Field(default=0, ge=0)
+    provider_latency_ms: int | None = Field(default=None, ge=0)
     status: str = "success"
     results_count: int = Field(default=0, ge=0)
-    cost_credits: float = 0.0
+    cost_credits: float | None = Field(default=None, ge=0)
+    usage: "UsageEvent | None" = None
+    cost_usd: Decimal | None = Field(default=None, ge=0)
+    cost_source: "CostSource | None" = None
     error: str | None = None
+
+    @field_validator("cost_usd", mode="before")
+    @classmethod
+    def validate_cost_usd(cls, value: object) -> Decimal | None:
+        return None if value is None else parse_decimal(value)
 
 
 class SearchResponse(ContractModel):
@@ -591,5 +605,6 @@ class ManualQuotaResponse(ContractModel):
             raise ValueError(str(exc)) from exc
 
 
+ProviderTraceItem.model_rebuild()
 SearchResponse.model_rebuild()
 FetchResponse.model_rebuild()
