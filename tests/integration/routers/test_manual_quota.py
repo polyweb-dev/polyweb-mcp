@@ -1393,3 +1393,190 @@ async def test_failed_settings_write_returns_503_and_retry_converges(
         await repository.close()
         await http.aclose()
         get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["exa", "keenable"])
+@pytest.mark.parametrize("method", ["put", "delete"])
+async def test_rotated_key_stale_scope_returns_409_without_mutating_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    auth_secret: str,
+    provider: str,
+    method: str,
+) -> None:
+    """POLYWEBMCP-33: rotating a key after scope resolution rejects PUT/DELETE with 409."""
+
+    from uuid import UUID
+
+    import polyweb.routers.control as control_module
+    from polyweb.configuration.config import get_settings
+
+    http = _offline_client()
+    repository, app = await _open_key_world(tmp_path, monkeypatch, provider, http)
+    try:
+        with TestClient(app) as client:
+            pair = await register_system_admin_login(
+                client, repository, temp_email(f"stale-scope-{provider}-{method}")
+            )
+            await seed_execution_project(repository, user_id=account_id_from_pair(pair))
+            world = _KeyWorld(client, app, raw_auth_headers(pair["access_token"]))
+            key_id = world.add_key(provider, "only")
+            pool_id = world.scoped_pool_id(provider, key_id)
+            url = f"/api/v1/providers/{provider}/manual-quota"
+            params = {"credential_id": key_id}
+            setting_key = f"manual_quota:{provider}#cred:{key_id}"
+
+            await _block_like_a_vendor_402(world, provider, key_id)
+            if method == "delete":
+                seeded = client.put(
+                    url, params=params, json=_payload("10", "0"), headers=world.headers
+                )
+                assert seeded.status_code == 200, seeded.text
+
+            stale_scope, only_owner = await control_module._record_scope(
+                repository, ProviderName(provider), UUID(key_id), None
+            )
+            assert stale_scope is not None
+            assert stale_scope.observation.credential_generation == 1
+
+            rotated = client.post(
+                f"/api/v1/account/vault/keys/{key_id}/rotate",
+                json={"secret": f"{provider}-rotated-key", "expected_generation": 1},
+                headers=world.headers,
+            )
+            assert rotated.status_code == 200, rotated.text
+            assert rotated.json()["generation"] == 2
+
+            retired_calls: list[set[UUID]] = []
+            real_retire = app.state.execution.retire_credential_adapters
+
+            def track_retire(credential_ids: set[UUID]) -> None:
+                retired_calls.append(set(credential_ids))
+                real_retire(credential_ids)
+
+            monkeypatch.setattr(app.state.execution, "retire_credential_adapters", track_retire)
+
+            async def return_stale_scope(*args: Any, **kwargs: Any) -> Any:
+                return stale_scope, only_owner
+
+            monkeypatch.setattr(control_module, "_record_scope", return_stale_scope)
+
+            response = (
+                client.put(url, params=params, json=_payload("20", "0"), headers=world.headers)
+                if method == "put"
+                else client.delete(url, params=params, headers=world.headers)
+            )
+
+            assert response.status_code == 409, response.text
+            assert retired_calls == [], "refused write must not retire adapters"
+
+            pool = await repository.limits.get_pool(pool_id)
+            routing = await repository.latest_quota(provider, credential_id=UUID(key_id))
+            stored_setting = await repository.get_runtime_setting(setting_key)
+            if method == "put":
+                assert pool is not None and (pool.source, pool.remaining) == (
+                    "vendor_402",
+                    Decimal("0"),
+                )
+                assert routing is not None and routing.remaining == Decimal("0")
+                assert routing.metadata.get("manual_anchor") is not True
+                assert stored_setting is None
+            else:
+                assert pool is not None and (pool.source, pool.remaining) == (
+                    "manual_anchor",
+                    Decimal("10"),
+                )
+                assert routing is not None and routing.remaining == Decimal("10")
+                assert routing.metadata.get("manual_anchor") is True
+                assert isinstance(stored_setting, dict)
+                assert _as_decimal(stored_setting["allowance"]) == Decimal("10")
+    finally:
+        await repository.close()
+        await http.aclose()
+        get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["put", "delete"])
+async def test_refused_routing_write_after_native_write_returns_409(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    auth_secret: str,
+    method: str,
+) -> None:
+    """POLYWEBMCP-33: a routing write refused after the native write returns 409."""
+
+    from uuid import UUID
+
+    from sqlalchemy import update
+
+    from polyweb.configuration.config import get_settings
+    from polyweb.persistence.credentials import ProviderCredentialRow
+
+    http = _offline_client()
+    repository, app = await _open_key_world(tmp_path, monkeypatch, "keenable", http)
+    try:
+        with TestClient(app) as client:
+            pair = await register_system_admin_login(
+                client, repository, temp_email(f"routing-refuse-{method}")
+            )
+            await seed_execution_project(repository, user_id=account_id_from_pair(pair))
+            world = _KeyWorld(client, app, raw_auth_headers(pair["access_token"]))
+            key_id = world.add_key("keenable", "only")
+            url = "/api/v1/providers/keenable/manual-quota"
+            params = {"credential_id": key_id}
+            setting_key = f"manual_quota:keenable#cred:{key_id}"
+
+            await _block_like_a_vendor_402(world, "keenable", key_id)
+            if method == "delete":
+                seeded = client.put(
+                    url, params=params, json=_payload("10", "0"), headers=world.headers
+                )
+                assert seeded.status_code == 200, seeded.text
+
+            retired_calls: list[set[UUID]] = []
+            real_retire = app.state.execution.retire_credential_adapters
+
+            def track_retire(credential_ids: set[UUID]) -> None:
+                retired_calls.append(set(credential_ids))
+                real_retire(credential_ids)
+
+            monkeypatch.setattr(app.state.execution, "retire_credential_adapters", track_retire)
+
+            real_record_quota = repository.record_quota
+            routing_results: list[bool] = []
+
+            async def rotate_then_record_quota(*args: Any, **kwargs: Any) -> bool:
+                async with repository.session() as session:
+                    await session.execute(
+                        update(ProviderCredentialRow)
+                        .where(ProviderCredentialRow.id == key_id)
+                        .values(generation=2)
+                    )
+                    await session.commit()
+                written = await real_record_quota(*args, **kwargs)
+                routing_results.append(written)
+                return written
+
+            monkeypatch.setattr(repository, "record_quota", rotate_then_record_quota)
+
+            response = (
+                client.put(url, params=params, json=_payload("20", "0"), headers=world.headers)
+                if method == "put"
+                else client.delete(url, params=params, headers=world.headers)
+            )
+
+            assert routing_results == [False]
+            assert response.status_code == 409, response.text
+            assert retired_calls == [], "refused routing write must not retire adapters"
+            stored_setting = await repository.get_runtime_setting(setting_key)
+            if method == "put":
+                assert stored_setting is None
+            else:
+                assert isinstance(stored_setting, dict)
+                assert _as_decimal(stored_setting["allowance"]) == Decimal("10")
+    finally:
+        await repository.close()
+        await http.aclose()
+        get_settings.cache_clear()

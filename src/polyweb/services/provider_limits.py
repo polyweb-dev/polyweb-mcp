@@ -333,7 +333,12 @@ class ProviderLimitsService:
         if pool is None:
             return None
         if scope is not None:
-            pool = await self._scoped_anchor_pool(pool, scope)
+            pool = pool.model_copy(
+                update={
+                    "pool_id": scope.native_pool_id(pool.pool_id),
+                    "credential_generation": scope.credential_generation,
+                }
+            )
         stored = await self._repository.get_pool(pool.pool_id)
         if stored is not None and _is_fresh_vendor_value(stored):
             # A fresh vendor observation stands. It is never replaced silently by
@@ -342,40 +347,43 @@ class ProviderLimitsService:
                 raise ManualAnchorRejectedError(pool.pool_id)
             return None
         if anchor is None:
-            if stored is None or not _holds_manual_record(stored):
-                return None
-            # The explicit clear path bypasses the preserve rule, so a deleted
-            # anchor restores the unknown state rather than the old estimate.
-            await self._repository.clear_pool_values(
-                pool.pool_id,
-                observed_at=self._clock(),
-                source="manual_anchor",
-            )
-            return await self._repository.get_pool(pool.pool_id)
+            return await self._clear_manual_anchor(pool.pool_id, stored, scope)
         recorded = await self._repository.record_manual_anchor(
             pool,
             remaining=_anchor_decimal(anchor, "remaining"),
             allowance=_anchor_decimal(anchor, "allowance"),
             reset_at=_anchor_instant(anchor, "billing_end"),
             observed_at=_anchor_instant(anchor, "updated_at") or self._clock(),
+            scope=scope,
         )
         if recorded is None:
             raise ManualAnchorRejectedError(pool.pool_id)
         return recorded
 
-    async def _scoped_anchor_pool(
-        self, pool: NativePool, scope: ProviderObservationScope
-    ) -> NativePool:
-        """Return the scoped pool of one key or shared pool, keeping its stored generation."""
+    async def _clear_manual_anchor(
+        self,
+        pool_id: str,
+        stored: NativePool | None,
+        scope: ProviderObservationScope | None,
+    ) -> NativePool | None:
+        """Clear a stored manual anchor, rejecting a stale scoped credential generation."""
 
         assert self._repository is not None
-        pool_id = scope.native_pool_id(pool.pool_id)
-        stored = await self._repository.get_pool(pool_id)
-        if stored is not None:
-            generation = stored.credential_generation
-        else:
-            generation = 0 if scope.upstream_pool_id is not None else scope.credential_generation
-        return pool.model_copy(update={"pool_id": pool_id, "credential_generation": generation})
+        if stored is None or not _holds_manual_record(stored):
+            return None
+        # The explicit clear path bypasses the preserve rule, so a deleted
+        # anchor restores the unknown state rather than the old estimate.
+        cleared = await self._repository.clear_pool_values(
+            pool_id,
+            observed_at=self._clock(),
+            source="manual_anchor",
+            scope=scope,
+        )
+        if not cleared:
+            if scope is not None:
+                raise ManualAnchorRejectedError(pool_id)
+            return None
+        return await self._repository.get_pool(pool_id)
 
     def _manual_anchor_pool(self, provider: str) -> NativePool | None:
         """Return the finite paid pool a manual anchor may fill, if any."""
