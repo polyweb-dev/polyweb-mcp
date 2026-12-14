@@ -71,6 +71,7 @@ _API_KEY_HEADER = "X-API-Key"
 # Credential headers a caller client may set as defaults; stripped after
 # merging so exactly the adapter-selected header is sent.
 _CREDENTIAL_HEADERS = frozenset({_TITLE_HEADER, _API_KEY_HEADER, "Authorization"})
+_BILLING_USAGE_KEYS = frozenset({"credits", "amount", "paid", "credits_remaining"})
 _PATHS = {
     _KEYLESS: ("/v1/search/public", "/v1/fetch/public"),
     _KEYED: ("/v1/search", "/v1/fetch"),
@@ -516,8 +517,9 @@ class KeenableAdapter(ProviderAdapter):
         """
 
         raw = payload.get("usage") if payload else None
-        if not isinstance(raw, dict):
-            raw = payload.get("_meta", {}).get("keenable/usage") if payload else None
+        if not (isinstance(raw, dict) and _BILLING_USAGE_KEYS.intersection(raw)):
+            meta = payload.get("_meta") if payload else None
+            raw = meta.get("keenable/usage") if isinstance(meta, dict) else None
         if not isinstance(raw, dict):
             return Decimal("1"), False, {}
         credits = raw.get("credits", raw.get("amount", 1))
@@ -811,8 +813,9 @@ class KeenableAdapter(ProviderAdapter):
 
     def _http_error(self, response: httpx.Response) -> ProviderOperationError:
         status = response.status_code
+        code = "quota_exhausted" if status == 402 and self._auth()[0] == _KEYED else "http_error"
         return self._error(
-            "quota_exhausted" if status == 402 else "http_error",
+            code,
             f"HTTP {status}",
             retryable=status in RETRYABLE_STATUS_CODES,
             status=status,
