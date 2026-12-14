@@ -819,6 +819,7 @@ function keenableKeylessFetchView(): UsdView {
 }
 
 function keenableKeylessRecord(operation: "search" | "fetch"): LimitRecord {
+  const bucket = `keenable:keyless:${operation}:requests`
   return {
     provider: "keenable",
     operation,
@@ -826,7 +827,33 @@ function keenableKeylessRecord(operation: "search" | "fetch"): LimitRecord {
     supported: true,
     transport_available: true,
     native_pool_id: null,
-    rate: null,
+    rate: {
+      windows: [
+        {
+          bucket_id: bucket,
+          limit: "10",
+          window: "1s",
+          scope: "ip",
+          unit: "requests",
+          remaining: null,
+          reset_at: null,
+          source: "documented_keyless",
+          confidence: "observed",
+        },
+        {
+          bucket_id: bucket,
+          limit: "1000",
+          window: "1h",
+          scope: "ip",
+          unit: "requests",
+          remaining: null,
+          reset_at: null,
+          source: "documented_keyless",
+          confidence: "observed",
+        },
+      ],
+      published: true,
+    },
     budget: null,
     conversion_profile: {
       native_usd_per_unit: "0",
@@ -837,7 +864,7 @@ function keenableKeylessRecord(operation: "search" | "fetch"): LimitRecord {
     },
     plan_name: "Keyless public pool",
     usage_url: null,
-    version: 1,
+    version: 2,
   }
 }
 
@@ -855,11 +882,25 @@ function keenableKeylessAuth(): ProviderAuthLimits {
     usd_views: [keenableKeylessSearchView(), keenableKeylessFetchView()],
     rate_progress: [
       {
-        bucket_id: "keenable:keyless:requests",
+        bucket_id: "keenable:keyless:search:requests",
         operation: "search",
         window: "1h",
         unit: "requests",
         remaining: "990",
+        limit: "1000",
+        reset_at: null,
+        source: "documented_keyless",
+        confidence: "observed",
+        kind: "rate",
+        stale: false,
+        enforceable: true,
+      },
+      {
+        bucket_id: "keenable:keyless:fetch:requests",
+        operation: "fetch",
+        window: "1h",
+        unit: "requests",
+        remaining: "995",
         limit: "1000",
         reset_at: null,
         source: "documented_keyless",
@@ -888,7 +929,7 @@ function keenableKeylessAuth(): ProviderAuthLimits {
       balance_split_note: null,
       rate_windows: [
         {
-          bucket_id: "keenable:keyless:requests",
+          bucket_id: "keenable:keyless:search:requests",
           limit: "10",
           window: "1s",
           scope: "ip",
@@ -899,7 +940,7 @@ function keenableKeylessAuth(): ProviderAuthLimits {
           confidence: "observed",
         },
         {
-          bucket_id: "keenable:keyless:requests",
+          bucket_id: "keenable:keyless:search:requests",
           limit: "1000",
           window: "1h",
           scope: "ip",
@@ -937,7 +978,7 @@ function keenableDecimalKeylessLimits(): ProviderLimits {
         ...auth,
         rate_progress: [
           {
-            bucket_id: "keenable:keyless:requests",
+            bucket_id: "keenable:keyless:search:requests",
             operation: "search",
             window: "1h",
             unit: "requests",
@@ -951,11 +992,11 @@ function keenableDecimalKeylessLimits(): ProviderLimits {
             enforceable: true,
           },
           {
-            bucket_id: "keenable:keyless:requests",
+            bucket_id: "keenable:keyless:fetch:requests",
             operation: "fetch",
             window: "1h",
             unit: "requests",
-            remaining: "990.00000000",
+            remaining: "995.00000000",
             limit: "1000.00000000",
             reset_at: null,
             source: "documented_keyless",
@@ -983,7 +1024,7 @@ function keenableAuthoritativeKeylessLimits(): ProviderLimits {
         ...auth,
         rate_progress: [
           {
-            bucket_id: "keenable:keyless:requests",
+            bucket_id: "keenable:keyless:search:requests",
             operation: "search",
             window: "1h",
             unit: "requests",
@@ -997,7 +1038,7 @@ function keenableAuthoritativeKeylessLimits(): ProviderLimits {
             enforceable: true,
           },
           {
-            bucket_id: "keenable:keyless:requests",
+            bucket_id: "keenable:keyless:fetch:requests",
             operation: "fetch",
             window: "1h",
             unit: "requests",
@@ -1088,7 +1129,7 @@ describe("ProviderLimitsCard Keenable", () => {
     vi.unstubAllGlobals()
   })
 
-  it("shows unmetered keyless funds with a separate shared hourly rate bar", async () => {
+  it("shows unmetered keyless funds with separate search and fetch hourly rate bars", async () => {
     installFetchStub(() => ok({ events: [], next_cursor: null }))
     render(
       <ProviderLimitsCard
@@ -1103,8 +1144,22 @@ describe("ProviderLimitsCard Keenable", () => {
     expect(screen.getByText("Free", { exact: true })).not.toBeNull()
     expect(screen.queryByText("Free - unmetered")).toBeNull()
     expect(screen.queryByRole("progressbar", { name: "Keenable balance remaining" })).toBeNull()
-    expect(screen.getByText("Search, Fetch")).not.toBeNull()
+    expect(screen.queryByText("Search, Fetch")).toBeNull()
+    expect(screen.getByText("Search")).not.toBeNull()
+    expect(screen.getByText("Fetch")).not.toBeNull()
     expect(screen.getByText("990 of 1,000 requests left this hour")).not.toBeNull()
+    expect(screen.getByText("995 of 1,000 requests left this hour")).not.toBeNull()
+    expect(
+      screen.getByRole("progressbar", { name: "Keenable search hourly requests remaining" }),
+    ).not.toBeNull()
+    expect(
+      screen.getByRole("progressbar", { name: "Keenable fetch hourly requests remaining" }),
+    ).not.toBeNull()
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: "Credit details for Keenable" }))
+    expect(await screen.findByText("Search rate limit")).not.toBeNull()
+    expect(screen.getByText("Fetch rate limit")).not.toBeNull()
     vi.unstubAllGlobals()
   })
 
@@ -1119,7 +1174,7 @@ describe("ProviderLimitsCard Keenable", () => {
     vi.unstubAllGlobals()
   })
 
-  it("keenable hourly requests use whole counts on one shared bar line", () => {
+  it("keenable hourly requests use whole counts on separate search and fetch bars", () => {
     installFetchStub(() => ok({ events: [], next_cursor: null }))
     render(
       <ProviderLimitsCard
@@ -1131,15 +1186,21 @@ describe("ProviderLimitsCard Keenable", () => {
         manualEligible
       />,
     )
-    // One shared row covers both operations: the duplicate bucket and window
-    // collapses to the first entry, and decimal counts floor to whole calls.
-    expect(screen.getByText("Search, Fetch")).not.toBeNull()
+    expect(screen.queryByText("Search, Fetch")).toBeNull()
+    expect(screen.getByText("Search")).not.toBeNull()
+    expect(screen.getByText("Fetch")).not.toBeNull()
     expect(screen.getByText("990 of 1,000 requests left this hour")).not.toBeNull()
+    expect(screen.getByText("995 of 1,000 requests left this hour")).not.toBeNull()
     expect(screen.queryByText("990.00000000")).toBeNull()
-    const bar = screen.getByRole("progressbar", {
-      name: "Keenable search and fetch limits remaining",
+    expect(screen.queryByText("995.00000000")).toBeNull()
+    const searchBar = screen.getByRole("progressbar", {
+      name: "Keenable search hourly requests remaining",
     })
-    expect(bar.getAttribute("class")).toContain("w-full")
+    const fetchBar = screen.getByRole("progressbar", {
+      name: "Keenable fetch hourly requests remaining",
+    })
+    expect(searchBar.getAttribute("class")).toContain("w-full")
+    expect(fetchBar.getAttribute("class")).toContain("w-full")
     vi.unstubAllGlobals()
   })
 
@@ -1194,12 +1255,13 @@ describe("ProviderLimitsCard Keenable", () => {
         manualEligible
       />,
     )
-    expect(screen.getByText("Search, Fetch")).not.toBeNull()
+    expect(screen.getByText("Search")).not.toBeNull()
+    expect(screen.getByText("Fetch")).not.toBeNull()
     expect(screen.queryByText("authoritative")).toBeNull()
     vi.unstubAllGlobals()
   })
 
-  it("keenable keyed rate rows suppress authoritative confidence on the shared bar", () => {
+  it("keenable keyed rate rows suppress authoritative confidence on the bar", () => {
     installFetchStub(() => ok({ events: [], next_cursor: null }))
     render(
       <ProviderLimitsCard
@@ -1211,7 +1273,7 @@ describe("ProviderLimitsCard Keenable", () => {
         manualEligible
       />,
     )
-    expect(screen.getByText("Search, Fetch")).not.toBeNull()
+    expect(screen.getByText("Search")).not.toBeNull()
     expect(screen.getByText("500 of 1,000 requests left this hour")).not.toBeNull()
     expect(screen.queryByText("authoritative")).toBeNull()
     vi.unstubAllGlobals()

@@ -343,30 +343,27 @@ def _keenable_records() -> list[ProviderLimitRecord]:
     keyed_profile = _profile(
         str(KEENABLE_LIST_USD_PER_REQUEST), source="list_price_assumed", estimated=True
     )
-    keyless_shared = "keenable:keyless:requests"
-    keyless_rate = _rate(
-        _request_window(
-            "keenable",
-            AuthMode.KEYLESS,
-            "search",
-            "10",
-            scope=RateScope.IP,
-            source="documented_keyless",
-            bucket=keyless_shared,
-        ),
-        _request_window(
-            "keenable",
-            AuthMode.KEYLESS,
-            "search",
-            "1000",
-            window=RateWindowName.HOUR,
-            scope=RateScope.IP,
-            source="documented_keyless",
-            bucket=keyless_shared,
-        ),
-    )
     records: list[ProviderLimitRecord] = []
     for operation in (LimitOperation.SEARCH, LimitOperation.FETCH):
+        keyless_rate = _rate(
+            _request_window(
+                "keenable",
+                AuthMode.KEYLESS,
+                operation.value,
+                "10",
+                scope=RateScope.IP,
+                source="documented_keyless",
+            ),
+            _request_window(
+                "keenable",
+                AuthMode.KEYLESS,
+                operation.value,
+                "1000",
+                window=RateWindowName.HOUR,
+                scope=RateScope.IP,
+                source="documented_keyless",
+            ),
+        )
         records.append(
             _record(
                 "keenable",
@@ -389,6 +386,7 @@ def _keenable_records() -> list[ProviderLimitRecord]:
                 budget=None,
                 profile=_profile("0", source="unbilled_keyless"),
                 plan_name="Keyless public pool",
+                version=2,
             )
         )
     return records
@@ -1010,9 +1008,10 @@ def provider_tier_defaults() -> dict[str, list[TierBalance]]:
                 "keenable:keyed:purchased",
                 "paid",
                 request,
+                reset_rule=ResetRule.NEVER,
                 funding_mode=FundingMode.PREPAID,
                 confidence=Confidence.UNKNOWN,
-                label="Purchased credits (expiry unknown)",
+                label="Purchased credits (never expire)",
             ),
         ],
         "keenable:keyless": [

@@ -62,17 +62,22 @@ function rateFact(
   }
 }
 
-/** Rate facts for one provider, keeping Exa's and You.com's operation ceilings distinct. */
+/** Rate facts for one provider, keeping per-operation ceilings distinct. */
 export function providerRateFacts(
   auth: ProviderAuthLimits,
   providerId: string | undefined,
   wholeRequests: boolean,
 ): ProviderRateFact[] {
-  if (providerId === "exa" || providerId === "youcom") {
-    return [
+  if (
+    providerId === "exa" ||
+    providerId === "youcom" ||
+    (providerId === "keenable" && auth.auth_mode === "keyless")
+  ) {
+    const perOperation = [
       rateFact(operationWindows(auth, "search"), wholeRequests, "Search rate limit"),
       rateFact(operationWindows(auth, "fetch"), wholeRequests, "Fetch rate limit"),
     ].filter((fact): fact is ProviderRateFact => fact !== null)
+    if (perOperation.length > 0) return perOperation
   }
   const rate = rateFact(auth.detail?.rate_windows ?? [], wholeRequests, "Rate limit")
   return rate === null ? [] : [rate]

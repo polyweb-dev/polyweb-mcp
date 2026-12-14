@@ -33,7 +33,6 @@ const DEFAULT_RULE: ProviderCardRule = {
 const RULES: Readonly<Record<string, Partial<ProviderCardRule>>> = {
   keenable: {
     sharedRateBars: true,
-    sharedRateTitle: "Search, Fetch",
     wholeRequests: true,
     keylessHasNoUsage: true,
   },

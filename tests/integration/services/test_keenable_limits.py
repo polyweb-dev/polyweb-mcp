@@ -412,11 +412,44 @@ class pytest_assert_402:
         return True
 
 
-async def test_keyless_operations_share_rate_capacity(
+async def test_keyless_search_and_fetch_have_independent_rate_capacity(
     repository: SQLiteRepository,
 ) -> None:
+    """POLYWEBMCP-22 AC1+AC2: keyless search and fetch use separate per-IP buckets and bars."""
+    from polyweb.models.provider_limits import RateBlock, RateScope, RateWindow, RateWindowName
+
+    # Seed legacy v1 shared-bucket keyless rows first to verify initialize() upgrades them.
+    legacy_rate = RateBlock(
+        windows=[
+            RateWindow(
+                bucket_id="keenable:keyless:requests",
+                limit=Decimal("10"),
+                window=RateWindowName.SECOND,
+                scope=RateScope.IP,
+                source="documented_keyless",
+            ),
+            RateWindow(
+                bucket_id="keenable:keyless:requests",
+                limit=Decimal("1000"),
+                window=RateWindowName.HOUR,
+                scope=RateScope.IP,
+                source="documented_keyless",
+            ),
+        ],
+        published=True,
+    )
+    legacy_records = [
+        record.model_copy(update={"rate": legacy_rate, "version": 1})
+        if record.auth_mode is AuthMode.KEYLESS
+        else record
+        for record in _keenable_records()
+    ]
+    await repository.limits.seed_records(legacy_records)
+
     service = _service(repository)
     await service.initialize()
+
+    # Exhaust keyless search per-second capacity (10/s).
     for index in range(10):
         await service.admit(
             LimitCallContext(
@@ -433,15 +466,69 @@ async def test_keyless_operations_share_rate_capacity(
             LimitCallContext(
                 **FIXTURE_ACTOR,
                 provider="keenable",
+                operation=LimitOperation.SEARCH,
+                auth_mode=AuthMode.KEYLESS,
+                attempt_id="keenable-kl-s-denied",
+                requested_at=FIXED_AT,
+            )
+        )
+        raise AssertionError("11th keyless search must be denied on search bucket")
+    except LimitDeniedError as exc:
+        assert exc.status_code == 429
+
+    # Keyless fetch stays unaffected and has its own independent 10/s and 1000/h windows.
+    for index in range(2):
+        fetch_adm = await service.admit(
+            LimitCallContext(
+                **FIXTURE_ACTOR,
+                provider="keenable",
+                operation=LimitOperation.FETCH,
+                auth_mode=AuthMode.KEYLESS,
+                attempt_id=f"keenable-kl-f-{index}",
+                requested_at=FIXED_AT,
+            )
+        )
+        assert fetch_adm.attempt_id == f"keenable-kl-f-{index}"
+
+    view = await service.provider_view("keenable")
+    keyless_auth = view.auth(AuthMode.KEYLESS)
+    keyed_auth = view.auth(AuthMode.KEYED)
+    assert keyless_auth is not None and keyed_auth is not None
+    assert keyed_auth.rate_progress == []
+    bars = {bar.bucket_id: bar for bar in keyless_auth.rate_progress}
+    assert set(bars) == {"keenable:keyless:search:requests", "keenable:keyless:fetch:requests"}
+    assert bars["keenable:keyless:search:requests"].operation is LimitOperation.SEARCH
+    assert bars["keenable:keyless:search:requests"].remaining == Decimal("990")
+    assert bars["keenable:keyless:fetch:requests"].operation is LimitOperation.FETCH
+    assert bars["keenable:keyless:fetch:requests"].remaining == Decimal("998")
+
+    # Exhausting the remaining 8 keyless fetch per-second slots denies the 11th fetch.
+    for index in range(2, 10):
+        await service.admit(
+            LimitCallContext(
+                **FIXTURE_ACTOR,
+                provider="keenable",
+                operation=LimitOperation.FETCH,
+                auth_mode=AuthMode.KEYLESS,
+                attempt_id=f"keenable-kl-f-{index}",
+                requested_at=FIXED_AT,
+            )
+        )
+    try:
+        await service.admit(
+            LimitCallContext(
+                **FIXTURE_ACTOR,
+                provider="keenable",
                 operation=LimitOperation.FETCH,
                 auth_mode=AuthMode.KEYLESS,
                 attempt_id="keenable-kl-f-denied",
                 requested_at=FIXED_AT,
             )
         )
-        raise AssertionError("keyless fetch must share the exhausted bucket")
+        raise AssertionError("11th keyless fetch must be denied on fetch bucket")
     except LimitDeniedError as exc:
         assert exc.status_code == 429
+
     keyed = await service.admit(
         LimitCallContext(
             **FIXTURE_ACTOR,

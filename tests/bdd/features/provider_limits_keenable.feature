@@ -14,10 +14,10 @@ Feature: Keenable keyed and keyless limits through mock transport
     When I read the Keenable keyed pool contract
     Then Keenable keyed search and fetch share pool keenable:keyed:request with 10 per second and 100000 monthly
 
-  Scenario: K03 Keenable keyless shares rate windows with no budget
+  Scenario: K03 Keenable keyless uses separate per-IP rate windows with no budget
     Given the Keenable catalog records
     When I read the Keenable keyless rate contract
-    Then Keenable keyless search and fetch share 10 per second and 1000 per hour with no budget
+    Then Keenable keyless search and fetch have separate 10 per second and 1000 per hour windows with no budget
 
   Scenario: K04 Keenable reported credits debit one shared pool
     Given a Keenable pool with full monthly funds
@@ -46,6 +46,6 @@ Feature: Keenable keyed and keyless limits through mock transport
     And the Keenable totals count each attempt once with separate search and fetch rows
 
   Scenario: K03b Keenable keyless local denial makes zero vendor calls
-    Given a Keenable keyless pool with exhausted shared windows
+    Given a Keenable keyless pool with exhausted search windows
     When I request one Keenable keyless search
     Then the Keenable keyless gate denies with local 429 and zero vendor calls

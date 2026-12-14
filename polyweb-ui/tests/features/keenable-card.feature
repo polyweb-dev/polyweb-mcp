@@ -37,12 +37,13 @@ Feature: Keenable card shared bar
       | 0              | 0       | red    |
 
   @keenable-cr1 @stub @rows
-  Scenario: K09 Keenable search and fetch rate rows share one hourly pool
+  Scenario: K09 Keenable search and fetch rate rows show separate hourly pools
     Given the Keenable card fixture uses "keyless" access with "1000.00000000" capacity
     When I navigate directly to "/system/quotas"
     And I open the Keenable quota details
     Then the Keenable details should show "1,000 of 1,000 requests left this hour"
-    And the Keenable details should show "Rate limit"
+    And the Keenable details should show "Search rate limit"
+    And the Keenable details should show "Fetch rate limit"
     And the Keenable rate bar occupies a line below its text
 
   @keenable-cr1 @stub @counts
@@ -61,7 +62,7 @@ Feature: Keenable card shared bar
     And I open the Keenable quota details
     Then the Keenable keyless details contain no authoritative label
     And the Keenable details should show "1,000 of 1,000 requests left this hour"
-    And the Keenable details should show "Rate limit"
+    And the Keenable details should show "Search rate limit"
 
   @keenable-cr1 @stub @actions
   Scenario: K09 Keenable actions and details control stay reachable with Escape return
