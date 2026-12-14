@@ -61,6 +61,8 @@ interface Headline {
   amountNote: string | null
 }
 
+export const ABOVE_ALLOWANCE_NOTE = "Includes credits above the plan allowance"
+
 /**
  * The honest headline of one funds model. A fraction needs a known allowance
  * at least as large as the remaining amount; otherwise the card shows the
@@ -79,7 +81,7 @@ function headlineOf(auth: ProviderAuthLimits, model: CreditCardModel): Headline 
   return {
     model: { ...model, percentRemaining: null },
     amountText: leftText(auth, remaining),
-    amountNote: "Includes credits above the plan allowance",
+    amountNote: ABOVE_ALLOWANCE_NOTE,
   }
 }
 

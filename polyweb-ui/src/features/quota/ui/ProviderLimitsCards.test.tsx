@@ -567,6 +567,52 @@ describe("ProviderLimitsCards rate-tier slot (FIX)", () => {
     }
   }
 
+  const tavilyKeys = (balance: unknown) => installFetchStub((request) => request.url.includes("/limits/keys")
+    ? ok([{ key_id: "dev-tavily", label: "dev-tavily", auth_mode: "api_key", oauth_connected: null, balance }]) : ok([]))
+  const renderTavily = (limits: unknown, catalog: Record<string, unknown> = {}) => render(
+    <ProviderLimitsCards providers={[{ id: "tavily", name: "Tavily", hasKey: true, keyVaultStatus: "configured", ...catalog }] as never}
+      providerLimits={[limits] as never} usdUsageTotals={[]} refreshDashboard={() => Promise.resolve()}
+      manualEligible={new Set<string>()} refreshableProviders={new Set(["tavily"])}
+      renderKeyBalances={(providerId, providerName) => <KeyBalances providerId={providerId} providerName={providerName}
+        accountId="account" isAdmin refreshDashboard={() => Promise.resolve()} />} />)
+  const balanceTitle = (row: HTMLElement) => row.querySelector('td[data-label="Balance"] [title]')?.getAttribute("title") ?? ""
+
+  it("keeps the provider notes on a single key whose balance is the provider total", async () => {
+    tavilyKeys({ remaining: "999", allowance: "1000", native_unit: "CREDIT", source: "vendor_api", observed_at: "2026-09-06T10:05:00Z" })
+    const limits = tavilyEntry()
+    limits.auths[0]!.aggregate_pool.stale = true
+    renderTavily(limits)
+    const row = (await screen.findByText("dev-tavily")).closest("tr") as HTMLElement
+    expect(row.querySelector('td[data-label="Provider"]')).not.toHaveTextContent("All keys")
+    expect(row.querySelector('td[data-label="Balance"]')).toHaveTextContent("999 / 1,000 credits")
+    expect(balanceTitle(row)).toContain("The last provider reading is out of date")
+    vi.unstubAllGlobals()
+  })
+
+  it("drops the denominator of a key balance above its plan allowance", async () => {
+    tavilyKeys({ remaining: "1200", allowance: "1000", native_unit: "CREDIT", source: "vendor_api", observed_at: "2026-09-06T10:05:00Z" })
+    renderTavily(tavilyEntry())
+    const row = (await screen.findByText("dev-tavily")).closest("tr") as HTMLElement
+    const balance = row.querySelector('td[data-label="Balance"]') as HTMLElement
+    expect(balance).toHaveTextContent("1,200 credits left")
+    expect(balance).not.toHaveTextContent("/ 1,000")
+    expect(balanceTitle(row)).toContain("Includes credits above the plan allowance")
+    vi.unstubAllGlobals()
+  })
+
+  it("never labels a paid key Free tier on a keyless-active Tavily rail", async () => {
+    tavilyKeys(null)
+    const limits = tavilyEntry()
+    const keyed = { ...limits.auths[0]!, aggregate_pool: null, usd_views: [] }
+    const keyless = { ...keyed, auth_mode: "keyless" }
+    renderTavily({ ...limits, active_auth_mode: "keyless", auths: [keyed, keyless] },
+      { free: false, keylessCallCostUsd: { search: "0", fetch: "0" } })
+    const row = (await screen.findByText("dev-tavily")).closest("tr") as HTMLElement
+    expect(row.querySelector('td[data-label="Balance"]')).toHaveTextContent("Not checked")
+    expect(row.querySelector('td[data-label="Balance"]')).not.toHaveTextContent("Free tier")
+    vi.unstubAllGlobals()
+  })
+
   it("renders the tier slot inside the Tavily row only with OAuth intact", () => {
     const calls: string[] = []
     let confirmedKind = "missing"
@@ -756,7 +802,11 @@ describe("Quotas review r4b", () => {
       renderKeyBalances={(providerId, providerName) => <KeyBalances providerId={providerId} providerName={providerName}
         accountId="account" isAdmin refreshDashboard={() => Promise.resolve()} />} />)
     const row = (await screen.findByText("You key")).closest("tr") as HTMLElement
-    expect(within(row).queryByText(/\$100\.00 left.*manual/)).toBeNull()
+    const balance = row.querySelector('td[data-label="Balance"]') as HTMLElement
+    expect(balance).not.toHaveTextContent("$100.00")
+    expect(balance).toHaveTextContent("Not checked")
+    // The provider-wide figure stays visible, labelled for all keys, never as the key's own.
+    expect(row.querySelector('td[data-label="Provider"]')).toHaveTextContent("All keys$100.00 left")
     vi.unstubAllGlobals()
   })
   it("includes stored keys even when the active rail is keyless", async () => {
@@ -1069,6 +1119,43 @@ describe("Key balances Limits column, keyless rows, and rate-tier slot", () => {
     expect(within(dialog).getByLabelText("Allowance (requests)")).toBeInTheDocument()
     expect(within(dialog).getByLabelText("Balance remaining (requests)")).toBeInTheDocument()
     expect(within(dialog).queryByText(/\(units\)/)).toBeNull()
+    vi.unstubAllGlobals()
+  })
+})
+
+describe("Key balances details popover on a mixed rail", () => {
+  it("lists the keyless rate windows the table shows when the keyed rail is active", async () => {
+    installFetchStub((req) => req.url.includes("/limits/keys") ? ok([
+      { key_id: "k-keyed", label: "dev-keenable", auth_mode: "api_key", oauth_connected: null, balance: null },
+      { key_id: "k-keyless", label: "dev-keenable-keyless", auth_mode: "keyless", oauth_connected: null, balance: null },
+    ]) : ok([]))
+    const bar = (operation: "search" | "fetch", remaining: string) => ({
+      bucket_id: `keenable:keyless:${operation}`, operation, window: "1h", unit: "requests", remaining, limit: "1000",
+      reset_at: "2026-10-01T00:00:00Z", source: "local_attempts", confidence: "observed", kind: "rate", stale: false, enforceable: true,
+    })
+    const base = braveEntry()
+    const keyedAuth = { ...base.auths[0]!, aggregate_pool: null, usd_views: [], rate_progress: [] }
+    const keylessAuth = {
+      ...keyedAuth, auth_mode: "keyless",
+      fetch: { ...keyedAuth.search, operation: "fetch", supported: true, transport_available: true },
+      rate_progress: [bar("search", "1000.000"), bar("fetch", "950.000")],
+    }
+    const keenable = { ...base, provider: "keenable", active_auth_mode: "keyed", auths: [keyedAuth, keylessAuth] }
+    render(
+      <ProviderLimitsCards
+        providers={[{ id: "keenable", name: "Keenable", free: true, keyless: true }] as never}
+        providerLimits={[keenable] as never} usdUsageTotals={[]} refreshDashboard={() => Promise.resolve()}
+        manualEligible={new Set(["keenable"])}
+        renderKeyBalances={(id, name) => <KeyBalances providerId={id} providerName={name} accountId="a" isAdmin refreshDashboard={() => Promise.resolve()} />}
+      />,
+    )
+    const keylessRow = (await screen.findByText("dev-keenable-keyless")).closest("tr") as HTMLElement
+    expect(within(keylessRow).getByRole("group", { name: /^Keenable fetch hourly requests remaining: 950\/1,000/ })).toBeInTheDocument()
+    expect(keylessRow.querySelector('td[data-label="Balance"]')).toHaveTextContent("Free tier")
+    await userEvent.click(screen.getByRole("button", { name: "Credit details for Keenable" }))
+    expect(await screen.findByText("1,000 of 1,000 requests left this hour")).toBeInTheDocument()
+    expect(screen.getByText("950 of 1,000 requests left this hour")).toBeInTheDocument()
+    expect(screen.getAllByText(/^Resets /).length).toBeGreaterThan(0)
     vi.unstubAllGlobals()
   })
 })

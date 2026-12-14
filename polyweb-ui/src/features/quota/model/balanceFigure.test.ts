@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { emptyBalanceText, keySourceText, nativeFigure, percentLabel, percentTone } from "./balanceFigure"
+import { emptyBalanceText, keyNotes, keySourceText, nativeFigure, percentLabel, percentTone } from "./balanceFigure"
 import type { KeyBalance } from "./keyBalances"
 
 const key = (authMode: KeyBalance["authMode"]): KeyBalance => ({ keyId: "k", label: "dev", authMode, oauthConnected: null, balance: null })
@@ -16,6 +16,21 @@ describe("balanceFigure", () => {
     expect(credits).toMatchObject({ amount: "997", total: "1,000", unit: "credits" })
     expect(credits.usd).toBe("≈ $7.98 value")
     expect(nativeFigure("40", null, "REQUEST", null)).toMatchObject({ amount: "40", total: null, unit: "requests", usd: null })
+  })
+
+  it("never values an unpriced credit balance at $0.00", () => {
+    const unpriced = { native_usd_per_unit: null, cost_basis: "priced_native_use", price_version: "", source: "", estimated: false }
+    expect(nativeFigure("997", "1000", "CREDIT", unpriced as never).usd).toBeNull()
+    expect(nativeFigure("997", "1000", "CREDIT", null).usd).toBeNull()
+  })
+
+  it("drops a denominator below the remaining amount and notes the bonus credits", () => {
+    expect(nativeFigure("6", "5", "USD", null)).toMatchObject({ amount: "$6.00", total: null })
+    expect(nativeFigure("1200", "1000", "CREDIT", null)).toMatchObject({ amount: "1,200", total: null, unit: "credits" })
+    expect(nativeFigure("5", "5", "USD", null)).toMatchObject({ total: "$5.00" })
+    expect(keyNotes("1200", "1000")).toEqual(["Includes credits above the plan allowance"])
+    expect(keyNotes("999", "1000")).toEqual([])
+    expect(keyNotes(null, "1000")).toEqual([])
   })
 
   it("names every empty balance instead of a bare dash", () => {

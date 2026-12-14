@@ -5,13 +5,15 @@
  * figure is never invented: unknown parts stay null.
  */
 import type { UsdConversionProfile } from "@/domains/dashboard"
-import { formatCallCost, formatCostTotal } from "@/domains/providers"
+import { formatCostTotal } from "@/domains/providers"
 import { balanceStatement } from "./balanceStatement"
 import type { KeyBalance } from "./keyBalances"
 import { groupDigits, nativeUnitLabel } from "./numberText"
-import type { ProviderCardView } from "./providerCardView"
+import { ABOVE_ALLOWANCE_NOTE, type ProviderCardView } from "./providerCardView"
 import { MANUAL_ENTRY_PROVIDERS } from "./quotaEligibility"
 import { DEFAULT_TAVILY_PROFILE, formatCreditValue, profileOf, tavilyCreditsToUsd } from "./tavilyCredits"
+
+const FREE_TIER = "Free tier"
 
 export type PercentTone = "healthy" | "warning" | "danger"
 
@@ -42,7 +44,9 @@ const count = (amount: string): string => groupDigits(formatCreditValue(amount) 
 const figureOf = (amount: string, phrased = false): BalanceFigure => ({ amount, total: null, unit: null, phrased, usd: null })
 
 function usdValue(credits: string, profile: UsdConversionProfile | null): string | null {
-  const value = Number(profile === null ? NaN : tavilyCreditsToUsd(credits, profile))
+  // An unpriced profile converts to null, which must never read as $0.00.
+  const raw = profile === null ? null : tavilyCreditsToUsd(credits, profile)
+  const value = raw === null ? NaN : Number(raw)
   return Number.isFinite(value) ? "≈ " + value.toLocaleString("en-US", { style: "currency", currency: "USD" }) + " value" : null
 }
 
@@ -51,8 +55,14 @@ export function creditProfile(view: ProviderCardView): UsdConversionProfile | nu
   return view.nativeDisplay === null ? profileOf(view.auth) : (view.nativeDisplay.profile ?? DEFAULT_TAVILY_PROFILE)
 }
 
-/** One native amount with its total: USD as dollars, credits and requests as counts. */
-export function nativeFigure(remaining: string, allowance: string | null, unit: string, profile: UsdConversionProfile | null): BalanceFigure {
+/** Credits above the plan allowance, so a fraction would read above its own total. */
+function aboveAllowance(remaining: string, allowance: string | null): boolean {
+  return allowance !== null && Number(remaining) > Number(allowance)
+}
+
+/** One native amount with its total: USD as dollars, credits and requests as counts. A total below the amount is dropped. */
+export function nativeFigure(remaining: string, rawAllowance: string | null, unit: string, profile: UsdConversionProfile | null): BalanceFigure {
+  const allowance = aboveAllowance(remaining, rawAllowance) ? null : rawAllowance
   if (unit.trim().toUpperCase() === "USD") {
     return { amount: formatCostTotal(remaining), total: allowance === null ? null : formatCostTotal(allowance), unit: null, usd: null }
   }
@@ -84,7 +94,7 @@ function finiteBalance(view: ProviderCardView): ProviderBalance {
 export function providerBalance(view: ProviderCardView): ProviderBalance {
   const native = nativeBalance(view)
   if (native !== undefined) return native
-  if (view.model.state === "unmetered") return { status: formatCallCost(0) }
+  if (view.model.state === "unmetered") return { status: FREE_TIER }
   if (view.fallback !== null) return { figure: figureOf(formatCostTotal(view.fallback.usd)) }
   if (view.amountText !== null) return { figure: figureOf(view.amountText, true) }
   return finiteBalance(view)
@@ -107,12 +117,17 @@ export function providerNotes(view: ProviderCardView): string[] {
   ].filter((note): note is string => note !== null)
 }
 
+/** The notes of one key balance: credits above its plan allowance. */
+export function keyNotes(remaining: string | null, allowance: string | null): string[] {
+  return remaining !== null && aboveAllowance(remaining, allowance) ? [ABOVE_ALLOWANCE_NOTE] : []
+}
+
 /** The quiet state of a row without a balance, instead of a bare dash. */
 export function emptyBalanceText(providerId: string, key: KeyBalance | null, keyless: boolean, free: boolean): string {
-  if (key === null ? keyless : key.authMode === "keyless") return free ? "Free tier" : "Rate-limited"
+  if (key === null ? keyless : key.authMode === "keyless") return free ? FREE_TIER : "Rate-limited"
   const manual = MANUAL_ENTRY_PROVIDERS.includes(providerId)
   if (key !== null && manual) return "Not set"
-  if (free) return "Free tier"
+  if (free) return FREE_TIER
   return manual ? "Not set" : "Not checked"
 }
 

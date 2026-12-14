@@ -14,7 +14,9 @@ import type { ProviderConfig } from "@/domains/providers"
 import { manualUnit, manualUnitFromNative, type ManualUnit } from "../model/manualQuotaUnit"
 import type { ProviderCardView } from "../model/providerCardView"
 import { providerInfo, type BalancePrefill } from "../model/providerInfo"
-import { rateBarRows, rateWindowFacts } from "../model/rateBarRows"
+import { rateBarRows, rateWindowFacts, type RateBarRow } from "../model/rateBarRows"
+import { confirmedFree } from "../model/quotaReporting"
+import { operationAvailable } from "../model/usdCardModel"
 import { canSetKeyBalance } from "../model/quotaEligibility"
 import { BALANCE_ENTRY_ACTION } from "../model/quotaLabels"
 import { refreshNote } from "../model/refreshNote"
@@ -26,7 +28,7 @@ import { ProviderCardModals } from "./ProviderCardModals"
 import { ProviderLimitsCell } from "./ProviderLimitsCell"
 import { BalanceCell } from "./BalanceCell"
 import { FigureLine } from "./FigureLine"
-import { creditProfile, emptyBalanceText, keySourceText, nativeFigure, providerBalance, providerNotes, shownBalance, type BalanceFigure, type ProviderBalance } from "../model/balanceFigure"
+import { creditProfile, emptyBalanceText, keyNotes, keySourceText, nativeFigure, providerBalance, providerNotes, shownBalance, type ProviderBalance } from "../model/balanceFigure"
 import type { OAuthSlotArgs, RateTierSlotArgs } from "../model/oauthSlot"
 import { TAVILY_CEILING_OF_ENV, cardEstimates } from "../model/providerCardFunds"
 import { ProviderInfoPopover } from "./ProviderInfoPopover"
@@ -52,14 +54,16 @@ export interface ProviderUsageRowProps {
 interface ActiveKeyModal { key: KeyBalance; reload: () => Promise<void> }
 interface ConfirmedTier { ceiling: string; providerId: string; authMode: string | null }
 
-function keyBalanceCell(key: KeyBalance, profile: UsdConversionProfile | null, now: number): ReactNode {
+/** One key's own balance; `notes` are the provider notes when no "All keys" figure carries them. */
+function keyBalanceCell(key: KeyBalance, profile: UsdConversionProfile | null, now: number, notes: string[]): ReactNode {
   const b = key.balance
   if (b === null) return null
   const out = b.source === "vendor_402"
   if (!out && b.remaining === null) return null
   const figure = b.remaining === null ? null : nativeFigure(b.remaining, b.allowance, b.unit, profile)
   const caption = out ? (b.remaining === null ? null : nativeLeftText(b.remaining, b.unit)) : (b.manualAnchor ? "Manual" : null)
-  return <BalanceCell figure={figure} status={null} out={out} caption={[caption]} details={[keySourceText(b), figure?.usd]}
+  const details = [keySourceText(b), figure?.usd, ...new Set([...keyNotes(b.remaining, b.allowance), ...notes])]
+  return <BalanceCell figure={figure} status={null} out={out} caption={[caption]} details={details}
     observedAt={b.observedAt} now={now} />
 }
 
@@ -148,18 +152,62 @@ function rowActionsCell(input: {
 }
 
 /** The provider balance on the lead row; other rows show their quiet state. */
-function rowBalanceCell(b: { provider: ProviderBalance; statement: string | null; notes: string[]; observedAt: string | null; empty: string; now: number }, lead: boolean): ReactNode {
+function rowBalanceCell(b: { provider: ProviderBalance; statement: string | null; notes: string[]; observedAt: string | null; manual: boolean; empty: string; now: number }, lead: boolean): ReactNode {
   const { figure, status } = shownBalance(lead ? b.provider : null)
-  return <BalanceCell figure={figure} status={status ?? b.empty} details={lead ? [b.statement, figure?.usd, ...b.notes] : []}
+  return <BalanceCell figure={figure} status={status ?? b.empty} caption={[figure !== null && b.manual ? "Manual" : null]} details={lead && b.provider !== null ? [b.statement, figure?.usd, ...b.notes] : []}
     observedAt={figure === null ? null : b.observedAt} now={b.now} />
 }
 
-/** The provider-wide figure beside the key rows, unless one key's own balance already states it. */
-function providerTotal(provider: ProviderBalance, keys: KeyBalance[], view: ProviderCardView): BalanceFigure | null {
+/**
+ * The provider-wide balance beside the key rows, never in a key's own Balance
+ * cell, unless one key's own balance already states it. A free tier is
+ * already the Free tag.
+ */
+function providerTotal(provider: ProviderBalance, keys: KeyBalance[], view: ProviderCardView): ProviderBalance {
+  if (provider === null || keys.length === 0) return null
+  if (!("figure" in provider)) return view.model.state === "unmetered" ? null : provider
+  return soleKeyIsPool(keys, view) ? null : provider
+}
+
+/** Exactly one key states its own balance, and it equals the provider pool. */
+function soleKeyIsPool(keys: KeyBalance[], view: ProviderCardView): boolean {
   const owned = keys.filter((key) => key.balance?.remaining != null)
-  if (provider === null || !("figure" in provider) || owned.length === 0) return null
   const pool = view.auth.aggregate_pool?.remaining
-  return owned.length === 1 && pool != null && Number(owned[0]?.balance?.remaining) === Number(pool) ? null : provider.figure
+  return owned.length === 1 && pool != null && Number(owned[0]?.balance?.remaining) === Number(pool)
+}
+
+/** A provider the retired card measured: a percent, rate rows, or an unpriced Tavily fraction. */
+function measuredView(view: ProviderCardView): boolean {
+  const credits = view.nativeDisplay?.credits
+  return view.model.percentRemaining !== null || view.hasRateRows || (credits?.remaining != null && credits.allowance != null)
+}
+
+/** A keyed row is free only when its own rail is: a paid key on a keyless-active rail is not. */
+function keyedRailFree(catalog: ProviderConfig | undefined, keyedAuth: ProviderAuthLimits): boolean {
+  return catalogFree(catalog, "keyed") ?? confirmedFree(keyedAuth)
+}
+
+/** The rate windows of the shown rails for the details popover: the active rail, else every rail the table shows. */
+function popoverWindows(view: ProviderCardView, auths: ProviderAuthLimits[]): RateBarRow[] {
+  if (view.rule.noRateBars) return []
+  const rowsOf = (auth: ProviderAuthLimits) => rateBarRows(auth.rate_progress, auth === view.auth ? view.fetchAvailable : operationAvailable(auth, "fetch"), view.rule.sharedRateBars)
+  const active = rowsOf(view.auth)
+  return active.length > 0 ? active : auths.flatMap(rowsOf)
+}
+
+/** The rails the key rows show: one per auth mode of the keys, or the active rail without keys. */
+function shownAuths(limits: ProviderLimits, view: ProviderCardView, keys: KeyBalance[]): ProviderAuthLimits[] {
+  const modes = new Set(keys.map((key) => (key.authMode === "keyless" ? "keyless" : "keyed")))
+  return modes.size === 0 ? [view.auth] : [...modes].map((mode) => limits.auths.find((a) => a.auth_mode === mode) ?? view.auth)
+}
+
+/** The provider-wide balance under the provider badge, labelled for every key. */
+function allKeysNode(total: NonNullable<ProviderBalance>, details: (string | null)[]): ReactNode {
+  const { figure, status } = shownBalance(total)
+  return <div title={[details[0], figure?.usd, ...details.slice(1)].filter(Boolean).join("\n")} className="mt-1 flex flex-col text-[12px] leading-tight max-md:items-end">
+    <span className="text-[11px] text-[var(--muted)]">All keys</span>
+    {figure === null ? <span className="whitespace-nowrap text-[var(--muted)]">{status}</span> : <FigureLine figure={figure} />}
+  </div>
 }
 
 function keyTableRows(input: TableRowsInput): ReactNode {
@@ -235,9 +283,10 @@ export function ProviderUsageRow(props: ProviderUsageRowProps): ReactNode {
   const keyedAuth = limits.auths.find((a) => a.auth_mode === "keyed") ?? view.auth
   const ceiling = confirmedRowCeiling(view.rule.rateTier, keyedAuth, confirmedTier, providerId)
   const base = catalogQuotaInfo(providerInfo(view.auth, providerId, view.rule.wholeRequests, ceiling ?? undefined), props.catalogProvider, view.auth.auth_mode)
-  const windows = view.rule.noRateBars ? [] : rateBarRows(view.auth.rate_progress, view.fetchAvailable, view.rule.sharedRateBars)
-  const info = { ...base, facts: [...base.facts, ...rateWindowFacts(windows, view.rule.sharedRateTitle)] }
+  const info = { ...base, facts: [...base.facts, ...rateWindowFacts(popoverWindows(view, [view.auth]), view.rule.sharedRateTitle)] }
+  const infoFor = (keys: KeyBalance[]) => ({ ...base, facts: [...base.facts, ...rateWindowFacts(popoverWindows(view, shownAuths(limits, view, keys)), view.rule.sharedRateTitle)] })
   const free = catalogFree(props.catalogProvider, view.auth.auth_mode) ?? view.free
+  const keyedFree = keyedRailFree(props.catalogProvider, keyedAuth)
   const estimates = cardEstimates(providerId, props.latestQuota, view.model, manualState.estimate)
   const oauthActions = props.renderOAuthActions?.({ providerId, providerName, ...estimates, onPairedChange: setPaired })
   const scopeModal = scopeModalProps(activeKey, keyedAuth, providerId, props.observed)
@@ -263,16 +312,18 @@ export function ProviderUsageRow(props: ProviderUsageRowProps): ReactNode {
   const provider = providerBalance(view)
   const profile = creditProfile(view)
   const notes = providerNotes(view)
-  const identityOf = (total: BalanceFigure | null) => <><div className="flex items-center gap-1 xl:gap-2 whitespace-nowrap">
+  const identityOf = (total: ProviderBalance, keys: KeyBalance[]) => <><div className="flex items-center gap-1 xl:gap-2 whitespace-nowrap">
     <ProviderBadge providerId={providerId} name={providerName} className="whitespace-nowrap max-xl:gap-1" />
     {free && <Tag tone="neutral" className="max-xl:px-1 max-xl:text-[10px]">Free</Tag>}
-    <ProviderInfoPopover providerId={providerId} providerName={providerName} info={info} auth={view.auth}
+    <ProviderInfoPopover providerId={providerId} providerName={providerName} info={infoFor(keys)} auth={view.auth}
       {...(view.nativeDisplay === null ? {} : { nativeDisplay: view.nativeDisplay })} />
-  </div>{total !== null && <div title={[info.statement, total.usd, ...notes].filter(Boolean).join("\n")} className="mt-1 flex flex-col text-[12px] leading-tight max-md:items-end"><span className="text-[11px] text-[var(--muted)]">All keys</span><FigureLine figure={total} /></div>}{modals}</>
-  const balanceFor = (keys: KeyBalance[]) => (key: KeyBalance | null, lead: boolean): ReactNode =>
-    (key === null ? null : keyBalanceCell(key, profile, now)) ?? rowBalanceCell({
-      provider: keys.some((k) => k.balance?.remaining != null) ? null : provider, statement: info.statement, notes,
-      observedAt: view.auth.aggregate_pool?.observed_at ?? null, empty: emptyBalanceText(providerId, key, view.keyless, free), now,
+  </div>{total !== null && allKeysNode(total, [info.statement, ...notes])}{modals}</>
+  // Only a row without keys shows the provider-wide balance; a key without its own balance shows its quiet state.
+  const balanceFor = (total: ProviderBalance) => (key: KeyBalance | null, lead: boolean): ReactNode =>
+    (key === null ? null : keyBalanceCell(key, profile, now, total === null ? notes : [])) ?? rowBalanceCell({
+      provider: key === null ? provider : null, statement: info.statement, notes, manual: view.auth.aggregate_pool?.manual_anchor === true,
+      observedAt: view.auth.aggregate_pool?.observed_at ?? null, now,
+      empty: emptyBalanceText(providerId, key, view.keyless, key !== null && key.authMode !== "keyless" ? keyedFree : free),
     }, lead)
   const rateTierSlot = rateTierControl(props, keyedAuth, setConfirmedTier)
   const limitsFor = (key: KeyBalance | null, showTier: boolean): ReactNode => {
@@ -282,14 +333,15 @@ export function ProviderUsageRow(props: ProviderUsageRowProps): ReactNode {
     return <ProviderLimitsCell providerId={providerId} providerName={providerName} view={view} auth={rowAuth}
       confirmedCeiling={keylessRow ? null : ceiling} rateTierSlot={!keylessRow && showTier ? rateTierSlot : null} />
   }
-  const measured = view.model.percentRemaining !== null || view.hasRateRows
+  const measured = measuredView(view)
   const renderTable = (keys: KeyBalance[], keyStatus: ReactNode, refresh: ReactNode, reload = () => Promise.resolve()) => {
     const menuManual = manualEligible && !free && !keys.some((key) => canSetKeyBalance(providerId, key))
     const menu = rowMenuNode(providerName, view, { menuManual, free }, (next) => { setActiveKey(null); setModal(next) })
+    const total = providerTotal(provider, keys, view)
     return keyTableRows({
-      providerId, keys, keyStatus, refresh, identity: identityOf(providerTotal(provider, keys, view)), limitsFor, menu, oauthActions, measured,
+      providerId, keys, keyStatus, refresh, identity: identityOf(total, keys), limitsFor, menu, oauthActions, measured,
       // Without keys, a provider the retired card measured keeps its own Refresh.
-      actions: rowActionsNode(props, controller, props.keyBalances != null && (keys.length > 0 || !measured)), keyless: view.keyless, balanceFor: balanceFor(keys), onSetKeyBalance: (key) => { setActiveKey({ key, reload }); setModal("manual") },
+      actions: rowActionsNode(props, controller, props.keyBalances != null && (keys.length > 0 || !measured)), keyless: view.keyless, balanceFor: balanceFor(total), onSetKeyBalance: (key) => { setActiveKey({ key, reload }); setModal("manual") },
     })
   }
   return props.keyBalances == null ? renderTable([], null, null) : (
