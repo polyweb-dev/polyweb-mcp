@@ -125,6 +125,14 @@ async def test_fresh_seed_accounts_memberships_and_encrypted_bindings(tmp_path: 
             rows = list((await session.scalars(select(UserRow))).all())
             assert len(rows) == 5
             assert all(row.hashed_password != DEV_PASSWORD for row in rows)
+            assert {row.email: row.username for row in rows} == {
+                email: email.split("@", 1)[0] for email in USER_EMAILS
+            }
+        owner = await service.provider_owner(users[0], projects[0].id)
+        assert owner is not None
+        assert owner.username == "admin1"
+        assert "email" not in owner.model_dump()
+        async with repository.session() as session:
             owners = (
                 await session.execute(
                     text(

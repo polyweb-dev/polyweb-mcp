@@ -114,6 +114,9 @@ def _parser() -> argparse.ArgumentParser:
         help="create one local account with the system_admin role through a masked prompt",
     )
     create.add_argument("--email", required=True, help="email address of the new account")
+    create.add_argument("--username", default=None, help="optional username for display")
+    create.add_argument("--first-name", default=None, help="optional first name for display")
+    create.add_argument("--last-name", default=None, help="optional last name for display")
     create.add_argument(
         "--database",
         type=Path,
@@ -250,7 +253,13 @@ async def _execute(options: argparse.Namespace) -> int:
         # old schema.
         await service.open()
         if options.command == "create-admin":
-            account = await service.create_admin(options.email, _prompt_password())
+            account = await service.create_admin(
+                options.email,
+                _prompt_password(),
+                username=options.username,
+                first_name=options.first_name,
+                last_name=options.last_name,
+            )
             print(f"Account: {account}")
             print(f"System role: {_SYSTEM_ADMIN}")
             return 0

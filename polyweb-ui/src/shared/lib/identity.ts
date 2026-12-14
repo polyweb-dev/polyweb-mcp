@@ -53,6 +53,17 @@ export function identityLabel(profile: IdentityProfile): string {
 }
 
 /**
+ * Display label when the caller may be the person being described (never an
+ * email): `Display (you)` when named and self, `You` when unnamed and self,
+ * else `identityLabel(profile)`.
+ */
+export function selfIdentityLabel(profile: IdentityProfile, isSelf: boolean): string {
+  const display = displayNameFromProfile(profile)
+  if (!isSelf) return display ?? UNKNOWN_USER_LABEL
+  return display === null ? "You" : `${display} (you)`
+}
+
+/**
  * Email-allowed contact label (Members page, account popup): the display name
  * when present, else the email.
  */

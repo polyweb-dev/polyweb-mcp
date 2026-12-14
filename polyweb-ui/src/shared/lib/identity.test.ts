@@ -5,6 +5,7 @@ import {
   identityDetailLabel,
   identityInitial,
   identityLabel,
+  selfIdentityLabel,
   UNKNOWN_USER_LABEL,
   contactLabel,
 } from "./identity"
@@ -62,6 +63,16 @@ describe("memberIdentity.test.ts", () => {
       expect(identityInitial("ops-lead", "ops@example.com")).toBe("O")
       expect(identityInitial(null, "lead@example.com")).toBe("L")
       expect(identityInitial(null, "  lead@example.com  ")).toBe("L")
+    })
+
+    it("formats self-aware labels without leaking emails or saying Unknown user (you)", () => {
+      expect(selfIdentityLabel({ first_name: "Ada", last_name: "Lovelace" }, true)).toBe("Ada Lovelace (you)")
+      expect(selfIdentityLabel({ username: "admin1" }, true)).toBe("admin1 (you)")
+      expect(selfIdentityLabel({}, true)).toBe("You")
+      expect(selfIdentityLabel({ email: "admin1@example.com" } as object, true)).toBe("You")
+      expect(selfIdentityLabel({ username: "admin1" }, false)).toBe("admin1")
+      expect(selfIdentityLabel({}, false)).toBe("Unknown user")
+      expect(selfIdentityLabel({ email: "admin1@example.com" } as object, false)).toBe("Unknown user")
     })
   })
 })

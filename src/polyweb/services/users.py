@@ -38,7 +38,7 @@ from fastapi_users.authentication.strategy.jwt import JWTStrategyDestroyNotSuppo
 from fastapi_users.jwt import SecretType, decode_jwt, generate_jwt
 from fastapi_users.manager import UUIDIDMixin
 from fastapi_users.password import PasswordHelperProtocol
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -155,6 +155,46 @@ def _new_refresh_token() -> str:
     """Return one new opaque refresh credential."""
 
     return secrets.token_urlsafe(REFRESH_TOKEN_BYTES)
+
+
+class _AccountCreate(schemas.BaseUserCreate):
+    """Trusted account creation payload with optional display profile fields."""
+
+    username: str | None = Field(default=None, min_length=1, max_length=64)
+    first_name: str | None = Field(default=None, min_length=1, max_length=100)
+    last_name: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+def _clean_profile_part(value: str | None) -> str | None:
+    """Trim an optional profile value; blank text becomes ``None``."""
+
+    if value is None:
+        return None
+    trimmed = value.strip()
+    return trimmed or None
+
+
+def _account_create_payload(
+    email: str,
+    password: SecretStr,
+    *,
+    username: str | None = None,
+    first_name: str | None = None,
+    last_name: str | None = None,
+) -> schemas.BaseUserCreate:
+    """Build the safe library create payload, including only non-blank profile fields."""
+
+    profile: dict[str, str] = {}
+    for key, value in (
+        ("username", _clean_profile_part(username)),
+        ("first_name", _clean_profile_part(first_name)),
+        ("last_name", _clean_profile_part(last_name)),
+    ):
+        if value is not None:
+            profile[key] = value
+    if not profile:
+        return schemas.BaseUserCreate(email=email, password=password.get_secret_value())
+    return _AccountCreate(email=email, password=password.get_secret_value(), **profile)
 
 
 def _principal(user: UserRow, family_id: UUID) -> UserPrincipal:
@@ -673,7 +713,15 @@ class AuthService:
             )
             await session.commit()
 
-    async def create_admin(self, email: str, password: SecretStr) -> UUID:
+    async def create_admin(
+        self,
+        email: str,
+        password: SecretStr,
+        *,
+        username: str | None = None,
+        first_name: str | None = None,
+        last_name: str | None = None,
+    ) -> UUID:
         """Create one active local account and grant it ``system_admin`` (trusted bootstrap).
 
         The account is created as an ordinary account first, through the
@@ -686,7 +734,13 @@ class AuthService:
         async with self._session() as session:
             manager = self._manager(session)
             user = await manager.create(
-                schemas.BaseUserCreate(email=email, password=password.get_secret_value())
+                _account_create_payload(
+                    email,
+                    password,
+                    username=username,
+                    first_name=first_name,
+                    last_name=last_name,
+                )
             )
         try:
             await self.grant_system_admin(user.id)
@@ -694,7 +748,15 @@ class AuthService:
             raise AuthRoleAssignmentFailed(user.id) from error
         return user.id
 
-    async def provision_account(self, email: str, password: SecretStr) -> UserAccount:
+    async def provision_account(
+        self,
+        email: str,
+        password: SecretStr,
+        *,
+        username: str | None = None,
+        first_name: str | None = None,
+        last_name: str | None = None,
+    ) -> UserAccount:
         """Create one ordinary standalone account for an authorized provisioner.
 
         The library manager owns the password rule, the duplicate-email check, and
@@ -708,7 +770,13 @@ class AuthService:
 
         async with self.user_manager(provision_workspace=False) as manager:
             created = await manager.create(
-                schemas.BaseUserCreate(email=email, password=password.get_secret_value()),
+                _account_create_payload(
+                    email,
+                    password,
+                    username=username,
+                    first_name=first_name,
+                    last_name=last_name,
+                ),
                 safe=True,
             )
         account = await self.get_account(created.id)

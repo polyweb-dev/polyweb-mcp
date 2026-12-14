@@ -150,11 +150,12 @@ def reserve_database(database: Path, name: str = DEV_DATABASE) -> Path:
 
 
 async def seed_users(auth: AuthService, password: SecretStr) -> list[UserPrincipal]:
-    """Create real password hashes and explicit system-admin assignments."""
+    """Create real password hashes, usernames, and explicit system-admin assignments."""
 
     users: list[UserPrincipal] = []
     for index, email in enumerate(USER_EMAILS):
-        account = await auth.provision_account(email, password)
+        username = email.split("@", 1)[0]
+        account = await auth.provision_account(email, password, username=username)
         if index < 2:
             await auth.grant_system_admin(account.id)
         users.append(
