@@ -349,6 +349,32 @@ def _preserve_known_values(
     )
 
 
+def _to_utc(value: datetime) -> datetime:
+    return value.astimezone(UTC) if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def is_expired_keenable_402(
+    *,
+    provider: str,
+    auth_mode: AuthMode | str,
+    source: str,
+    reset_at: datetime | None,
+    observed_at: datetime | None,
+    now: datetime,
+) -> bool:
+    """Return whether a keyed Keenable terminal 402 has passed its reset instant."""
+    mode = auth_mode.value if isinstance(auth_mode, AuthMode) else auth_mode
+    if provider != "keenable" or mode != AuthMode.KEYED.value or source != "vendor_402":
+        return False
+    now_utc = _to_utc(now)
+    if reset_at is not None:
+        return now_utc >= _to_utc(reset_at)
+    return observed_at is not None and (_to_utc(observed_at).year, _to_utc(observed_at).month) < (
+        now_utc.year,
+        now_utc.month,
+    )
+
+
 async def _pool_remaining(session: AsyncSession, pool_id: str | None) -> Decimal | None:
     if pool_id is None:
         return None

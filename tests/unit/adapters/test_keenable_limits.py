@@ -667,3 +667,122 @@ async def test_keyless_402_is_non_terminal_http_error_and_contrasts_with_keyed_4
     keyed_rest = _fetch_provider_error_response(keyed_fetch)
     assert keyed_rest.status_code == 402
     assert json.loads(bytes(keyed_rest.body)) == {"detail": "HTTP 402", "provider": "keenable"}
+
+
+# ----------------------------- POLYWEBMCP-27: organization creation-day reset
+
+
+class _RecordingStubRepo(_StubRepo):
+    def __init__(self, events: list[object], latest: object | None) -> None:
+        super().__init__(events, latest)
+        self.since_calls: list[object] = []
+
+    async def list_provider_usage(self, provider: str, since: object | None = None) -> list[object]:
+        self.since_calls.append(since)
+        return await super().list_provider_usage(provider, since)
+
+
+@pytest.mark.parametrize(
+    ("reset_day", "now", "expected_reset"),
+    [
+        (15, datetime(2026, 4, 1, 0, tzinfo=UTC), datetime(2026, 4, 15, 0, tzinfo=UTC)),
+        (15, datetime(2026, 4, 15, 0, tzinfo=UTC), datetime(2026, 5, 15, 0, tzinfo=UTC)),
+        (31, datetime(2026, 2, 15, 12, tzinfo=UTC), datetime(2026, 2, 28, 0, tzinfo=UTC)),
+        (31, datetime(2026, 4, 10, 12, tzinfo=UTC), datetime(2026, 4, 30, 0, tzinfo=UTC)),
+        (31, datetime(2028, 2, 15, 12, tzinfo=UTC), datetime(2028, 2, 29, 0, tzinfo=UTC)),
+        (None, datetime(2026, 3, 20, 12, tzinfo=UTC), datetime(2026, 4, 1, 0, tzinfo=UTC)),
+    ],
+)
+async def test_keyed_reset_at_follows_org_reset_day_or_calendar_fallback(
+    reset_day: int | None, now: datetime, expected_reset: datetime
+) -> None:
+    """POLYWEBMCP-27 AC1: keyed reset_at follows org day (with clamping) or calendar month."""
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_ok_handler()), timeout=30.0)
+    try:
+        adapter = KeenableAdapter(client, api_key=_KEY, reset_day=reset_day, clock=lambda: now)
+        quota = await adapter.quota()
+        native = await adapter.usage_snapshot(
+            UsageSyncRequest(provider="keenable", auth_mode=AuthMode.KEYED, observed_at=now)
+        )
+    finally:
+        await client.aclose()
+    assert quota is not None and quota.reset_at == expected_reset
+    assert native is not None and native.reset_at == expected_reset
+
+
+async def test_org_reset_day_402_lift_and_hydration_period_start() -> None:
+    """POLYWEBMCP-27 AC1+AC2: hydration starts on org day; 402 survives Apr 1 and lifts Apr 15."""
+    from polyweb.models.contracts import UsageEvent, UsageOperation, UsageStatus
+
+    now = [datetime(2026, 3, 20, 12, tzinfo=UTC)]
+    events = [
+        UsageEvent(
+            provider="keenable",
+            operation=UsageOperation.SEARCH,
+            units=Decimal(u),
+            unit_kind=UnitKind.CREDIT,
+            display_unit="credits",
+            observed_at=ts,
+            status=UsageStatus.SUCCESS,
+            metadata={"paid": False},
+        )
+        for ts, u in (
+            (datetime(2026, 3, 10, 12, tzinfo=UTC), "5"),
+            (datetime(2026, 3, 20, 12, tzinfo=UTC), "3"),
+            (datetime(2026, 4, 2, 12, tzinfo=UTC), "2"),
+        )
+    ]
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_ok_handler()), timeout=30.0)
+    try:
+        adapter = KeenableAdapter(client, api_key=_KEY, reset_day=15, clock=lambda: now[0])
+        after_402 = await adapter.quota_after_error(402)
+        assert after_402 is not None and after_402.remaining == Decimal("0")
+        assert after_402.reset_at == datetime(2026, 4, 15, 0, tzinfo=UTC)
+        assert after_402.metadata.get("vendor_402") is True
+
+        # April 1 (past calendar 1st, before org reset): 402 holds in-memory and after rebuild.
+        now[0] = datetime(2026, 4, 1, 12, tzinfo=UTC)
+        assert (await adapter.quota()).remaining == Decimal("0")
+        rebuilt = KeenableAdapter(client, api_key=_KEY, reset_day=15, clock=lambda: now[0])
+        assert (await rebuilt.hydrate_quota(_RecordingStubRepo([], after_402))).remaining == 0
+
+        # April 5 hydration: org day 15 counts Mar 20 + Apr 2; unknown day falls back to Apr 1.
+        apr5 = datetime(2026, 4, 5, 12, tzinfo=UTC)
+        org_repo, cal_repo = _RecordingStubRepo(events, None), _RecordingStubRepo(events, None)
+        org_q = await KeenableAdapter(
+            client, api_key=_KEY, reset_day=15, clock=lambda: apr5
+        ).hydrate_quota(org_repo)
+        cal_q = await KeenableAdapter(client, api_key=_KEY, clock=lambda: apr5).hydrate_quota(
+            cal_repo
+        )
+        assert org_repo.since_calls == [datetime(2026, 3, 15, 0, tzinfo=UTC)]
+        assert org_q is not None and (org_q.remaining, org_q.reset_at) == (
+            Decimal("99995"),
+            datetime(2026, 4, 15, 0, tzinfo=UTC),
+        )
+        assert cal_repo.since_calls == [datetime(2026, 4, 1, 0, tzinfo=UTC)]
+        assert cal_q is not None and (cal_q.remaining, cal_q.reset_at) == (
+            Decimal("99998"),
+            datetime(2026, 5, 1, 0, tzinfo=UTC),
+        )
+
+        # April 15 00:00 UTC (org reset): 402 lifts in-memory and after rebuild.
+        now[0] = datetime(2026, 4, 15, 0, tzinfo=UTC)
+        assert (await adapter.quota()).remaining == Decimal("100000")
+        lifted = KeenableAdapter(client, api_key=_KEY, reset_day=15, clock=lambda: now[0])
+        lifted_q = await lifted.hydrate_quota(_RecordingStubRepo([], after_402))
+        assert lifted_q is not None and lifted_q.remaining == Decimal("100000")
+        assert lifted_q.reset_at == datetime(2026, 5, 15, 0, tzinfo=UTC)
+
+        # Post-rollover 402 on a cached adapter (rebuilt on Apr 1) without calling quota() first.
+        post_reset_402 = await rebuilt.quota_after_error(402)
+        assert post_reset_402 is not None and post_reset_402.remaining == Decimal("0")
+        assert post_reset_402.reset_at == datetime(2026, 5, 15, 0, tzinfo=UTC)
+        assert post_reset_402.metadata.get("vendor_402") is True
+        assert post_reset_402.metadata.get("exhaustion") is True
+        post_reset_usage = await rebuilt.usage_snapshot(
+            UsageSyncRequest(provider="keenable", auth_mode=AuthMode.KEYED, observed_at=now[0])
+        )
+        assert post_reset_usage is not None and post_reset_usage.remaining == Decimal("0")
+    finally:
+        await client.aclose()

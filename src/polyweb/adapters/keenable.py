@@ -10,6 +10,7 @@ rolling hourly rate limit.
 """
 
 from collections import deque
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
@@ -20,13 +21,12 @@ from pydantic import SecretStr, ValidationError
 
 from polyweb.adapters.base import ProviderAdapter, parse_error_record
 from polyweb.infrastructure.dates import (
-    month_start as _month_start,
-)
-from polyweb.infrastructure.dates import (
-    next_month_start as _next_month_start,
-)
-from polyweb.infrastructure.dates import (
+    monthly_period_bounds,
+    monthly_period_start,
+    next_monthly_reset,
     parse_iso_datetime,
+    reset_day_from_manual_payload,
+    validate_reset_day,
 )
 from polyweb.infrastructure.observability import SpanKindName, current_observability
 from polyweb.infrastructure.resilience import (
@@ -174,24 +174,39 @@ class KeenableAdapter(ProviderAdapter):
         *,
         runner: ResilientRunner | None = None,
         api_key: SecretStr | None = None,
+        reset_day: int | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         """Wrap the caller-owned ``client`` in the shared resilience runner."""
         self._client = client
         self._runner = runner or ResilientRunner(client)
         self._api_key = api_key
+        self._clock = clock or (lambda: datetime.now(UTC))
+        self._reset_day = validate_reset_day(reset_day)
+        self._reset_day_configured = reset_day is not None
         self._allowance_limit = Decimal("100000")
         self._allowance_spend = Decimal("0")
         self._paid_spend = Decimal("0")
         self._paid_usage_seen = False
         self._hard_exhausted = False
         self._credits_remaining: Decimal | None = None
-        self._ledger_month = _month_start(datetime.now(UTC))
+        self._ledger_month = monthly_period_start(self._clock(), reset_day=self._reset_day)
         self._hydrated_month: datetime | None = None
         # Keyless access is a shared rolling rate-limit pool rather than a
         # monthly credit allowance.  Keep only local successful-call times so
         # a tracked request can expose an honest observed headroom snapshot;
         # the vendor's shared-pool traffic from other clients remains unknown.
         self._keyless_calls: deque[datetime] = deque()
+
+    def set_reset_day(self, reset_day: int | None) -> None:
+        """Apply the organization monthly reset day (1..31), or ``None`` for calendar month."""
+        validated = validate_reset_day(reset_day)
+        self._reset_day_configured = True
+        if validated == self._reset_day:
+            return
+        self._reset_day = validated
+        self._ledger_month = monthly_period_start(self._clock(), reset_day=self._reset_day)
+        self._hydrated_month = None
 
     @property
     def name(self) -> str:
@@ -504,7 +519,7 @@ class KeenableAdapter(ProviderAdapter):
             units=credits,
             unit_kind=UnitKind.CREDIT,
             display_unit="credits",
-            observed_at=datetime.now(UTC),
+            observed_at=self._clock(),
             metadata={"mode": mode, "access_tier": mode, **metadata},
         )
 
@@ -540,6 +555,21 @@ class KeenableAdapter(ProviderAdapter):
             metadata["credits_remaining"] = str(remaining)
         return parsed, paid, metadata
 
+    async def _discover_reset_day(self, repository: Any) -> None:
+        reader = (
+            None if self._reset_day_configured else getattr(repository, "get_runtime_setting", None)
+        )
+        if not callable(reader):
+            return
+        try:
+            discovered = reset_day_from_manual_payload(await reader(f"manual_quota:{_NAME}"))
+        except Exception:
+            return
+        if discovered is not None and discovered != self._reset_day:
+            self._reset_day = discovered
+            self._ledger_month = monthly_period_start(self._clock(), reset_day=self._reset_day)
+            self._hydrated_month = None
+
     async def hydrate_quota(self, repository: Any) -> QuotaSnapshot | None:
         """Restore keyed allowance or keyless rolling-window counters.
 
@@ -567,17 +597,18 @@ class KeenableAdapter(ProviderAdapter):
                 and event.metadata.get("mode") == _KEYLESS
             )
             return self._keyless_snapshot()
-        now = datetime.now(UTC)
-        month_start = _month_start(now)
+        await self._discover_reset_day(repository)
+        now = self._clock()
+        period_start, period_end = monthly_period_bounds(now, reset_day=self._reset_day)
         self._rollover_if_needed(now)
-        if self._hydrated_month == month_start:
+        if self._hydrated_month == period_start:
             return None
         latest = await repository.latest_quota(self.name)
-        events = await repository.list_provider_usage(provider=self.name)
+        events = await repository.list_provider_usage(provider=self.name, since=period_start)
         current = [
             event
             for event in events
-            if event.observed_at >= month_start
+            if period_start <= event.observed_at < period_end
             and event.status.value == "success"
             and event.unit_kind is UnitKind.CREDIT
         ]
@@ -593,22 +624,27 @@ class KeenableAdapter(ProviderAdapter):
         later_success = any(
             event.observed_at > latest.observed_at for event in current if latest is not None
         )
-        self._hard_exhausted = bool(
+        in_period = (
             latest is not None
+            and period_start <= latest.observed_at < period_end
+            and (latest.reset_at is None or now < latest.reset_at)
+        )
+        self._hard_exhausted = bool(
+            in_period
+            and latest is not None
             and latest.remaining == Decimal("0")
             and not later_success
-            and latest.observed_at >= month_start
         )
         reported = _reported_balance(latest)
         self._credits_remaining = None
-        if reported is not None and latest is not None and latest.observed_at >= month_start:
+        if reported is not None and in_period and latest is not None:
             later = sum(
                 (event.units for event in current if event.observed_at > latest.observed_at),
                 Decimal("0"),
             )
             self._credits_remaining = max(Decimal("0"), Decimal(str(reported)) - later)
-        self._hydrated_month = month_start
-        return self._snapshot_sync()
+        self._hydrated_month = period_start
+        return self._snapshot_sync(now=now)
 
     async def quota(self) -> QuotaSnapshot | None:
         """Return the keyed local monthly allowance; keyless has no quota."""
@@ -616,8 +652,9 @@ class KeenableAdapter(ProviderAdapter):
         mode, _headers = self._auth()
         if mode != _KEYED:
             return None
-        self._rollover_if_needed(datetime.now(UTC))
-        return self._snapshot_sync()
+        now = self._clock()
+        self._rollover_if_needed(now)
+        return self._snapshot_sync(now=now)
 
     async def usage_snapshot(self, request: UsageSyncRequest) -> NativeUsageSnapshot | None:
         """Return the keyed monthly request ledger; keyless has no budget.
@@ -638,8 +675,13 @@ class KeenableAdapter(ProviderAdapter):
         auth_mode = self.limit_auth_mode
         if auth_mode is not AuthMode.KEYED:
             return None
-        self._rollover_if_needed(datetime.now(UTC))
-        quota = self._snapshot_sync()
+        self._rollover_if_needed(self._clock())
+        if (
+            monthly_period_start(request.observed_at, reset_day=self._reset_day)
+            > self._ledger_month
+        ):
+            self._rollover_if_needed(request.observed_at)
+        quota = self._snapshot_sync(now=request.observed_at)
         source = "local_ledger"
         if self._hard_exhausted:
             confidence = Confidence.OBSERVED
@@ -677,9 +719,11 @@ class KeenableAdapter(ProviderAdapter):
 
     async def quota_after_error(self, status: int | None) -> QuotaSnapshot | None:
         if status == 402 and self._auth()[0] == _KEYED:
+            now = self._clock()
+            self._rollover_if_needed(now)
             self._hard_exhausted = True
             self._credits_remaining = None
-            return await self.quota()
+            return self._snapshot_sync(now=now)
         return None
 
     def _observe_credits(self, credits: Decimal, reported: object) -> None:
@@ -703,7 +747,8 @@ class KeenableAdapter(ProviderAdapter):
             return None
         if not credits.is_finite() or credits < 0:
             raise ValueError("usage credits must be finite and non-negative")
-        self._rollover_if_needed(datetime.now(UTC))
+        now = self._clock()
+        self._rollover_if_needed(now)
         # A valid successful usage report proves the vendor still serves this
         # key, so a previously recorded hard exhaustion no longer stands.
         self._hard_exhausted = False
@@ -712,13 +757,13 @@ class KeenableAdapter(ProviderAdapter):
             self._paid_usage_seen = True
         else:
             self._allowance_spend += credits
-        return self._snapshot_sync()
+        return self._snapshot_sync(now=now)
 
     def _rollover_if_needed(self, now: datetime) -> None:
-        month = _month_start(now)
-        if month == self._ledger_month:
+        period = monthly_period_start(now, reset_day=self._reset_day)
+        if period == self._ledger_month:
             return
-        self._ledger_month = month
+        self._ledger_month = period
         self._allowance_spend = Decimal("0")
         self._paid_spend = Decimal("0")
         self._paid_usage_seen = False
@@ -726,7 +771,7 @@ class KeenableAdapter(ProviderAdapter):
         self._credits_remaining = None
         self._hydrated_month = None
 
-    def _snapshot_sync(self) -> QuotaSnapshot:
+    def _snapshot_sync(self, *, now: datetime | None = None) -> QuotaSnapshot:
         """Project the keyed balance from the strongest fact this adapter holds.
 
         A vendor 402 hard exhaustion outranks everything: the remaining is a
@@ -750,13 +795,16 @@ class KeenableAdapter(ProviderAdapter):
             remaining = None
         else:
             remaining = free
-        observed_at = datetime.now(UTC)
+        observed_at = now or self._clock()
         metadata: dict[str, object] = {
             "free": free,
             "free_spend": self._allowance_spend,
             "soft_zero": False,
             "window": "monthly",
         }
+        if self._hard_exhausted:
+            metadata["vendor_402"] = True
+            metadata["exhaustion"] = True
         if self._paid_usage_seen:
             metadata["paid"] = self._paid_spend
             metadata["paid_spend"] = self._paid_spend
@@ -767,7 +815,7 @@ class KeenableAdapter(ProviderAdapter):
             source=QuotaSource.OBSERVED,
             remaining=remaining,
             limit=max(self._allowance_limit, remaining or Decimal("0")),
-            reset_at=_next_month_start(observed_at),
+            reset_at=next_monthly_reset(observed_at, reset_day=self._reset_day),
             observed_at=observed_at,
             unit_kind=UnitKind.CREDIT,
             display_unit="credits",

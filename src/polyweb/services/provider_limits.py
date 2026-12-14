@@ -11,6 +11,7 @@ in the audit trail. An unpriced request against a finite ceiling is a safe
 configuration error instead of an invented charge.
 """
 
+import calendar
 import contextlib
 import logging
 from collections.abc import Callable, Mapping, Sequence
@@ -32,6 +33,7 @@ from polyweb.configuration.provider_limits import (
     provider_limit_defaults,
     provider_tier_defaults,
 )
+from polyweb.infrastructure.dates import next_monthly_reset
 from polyweb.models.contracts import (
     FetchRequest,
     FetchResponse,
@@ -89,6 +91,7 @@ from polyweb.persistence.fast_capacity import (
     NativePrecheckInputs,
     NativePrecheckResult,
 )
+from polyweb.persistence.limit_ledger import is_expired_keenable_402
 from polyweb.persistence.limit_repository import (
     AttemptReservation,
     LimitRepository,
@@ -629,10 +632,11 @@ class ProviderLimitsService:
             if base_daily is not None and (pool_id is None or pool_id == base_daily.pool_id)
             else None
         )
+        active_for_view = _effective_active_pool(active_pool, inputs.now)
         view = (
             daily
             if daily is not None and _covers(daily)
-            else crd_view(record, active_pool, request=request)
+            else crd_view(record, active_for_view, request=request)
         )
         view = effective_crd(view, grant_remaining)
         if record.provider == "tavily":
@@ -865,6 +869,7 @@ class ProviderLimitsService:
         *,
         credential_id: UUID | None = None,
         upstream_pool_id: UUID | None = None,
+        reset_at: datetime | None = None,
     ) -> None:
         """Write one terminal out-of-Credits observation after a vendor 402.
 
@@ -914,6 +919,7 @@ class ProviderLimitsService:
         if pool is None:
             return
         now = self._clock()
+        effective_reset = _terminal_402_reset_at(provider, auth_mode, pool, now, reset_at)
         with contextlib.suppress(Exception):
             await self._repository.apply_snapshot(
                 NativeUsageSnapshot(
@@ -926,7 +932,7 @@ class ProviderLimitsService:
                     confidence=Confidence.OBSERVED,
                     remaining=Decimal("0"),
                     allowance=pool.allowance,
-                    reset_at=pool.reset_at or _next_month_start(now),
+                    reset_at=effective_reset,
                     credential_generation=pool.credential_generation,
                     plan_name=record.plan_name,
                 )
@@ -1550,7 +1556,7 @@ class ProviderLimitsService:
         if daily is not None and _covers(daily):
             view = daily
         else:
-            view = crd_view(record, pool, request=request)
+            view = crd_view(record, _effective_active_pool(pool, now), request=request)
         return effective_crd(view, grant_remaining)
 
     async def _daily_pool(
@@ -1657,30 +1663,30 @@ class ProviderLimitsService:
         with the free allowance, because paid funds are not free Credits.
         """
 
-        if self._repository is None or provider not in ("tavily", "exa"):
+        if self._repository is None or provider not in ("tavily", "exa", "keenable"):
             return
-        processed: set[str] = set()
         keyed_records = [
             r for r in self._records if r.provider == provider and r.auth_mode is AuthMode.KEYED
         ]
-        for record in keyed_records:
-            allowance = record.budget.free_allowance if record.budget is not None else None
-            pool_id = record.native_pool_id
-            if pool_id is None or allowance is None or pool_id in processed:
-                continue
-            processed.add(pool_id)
-            pool = pools.get(pool_id)
+        for target_pool_id, allowance in _monthly_refresh_targets(provider, keyed_records, pools):
+            pool = pools.get(target_pool_id)
             if pool is None or not _free_month_expired(pool, now):
                 continue
             if _tavily_paygo_observed(pool):
                 continue
+            next_reset = (
+                _keenable_refreshed_reset(pool, now)
+                if provider == "keenable"
+                else _next_month_start(now)
+            )
             refreshed = await self._repository.record_manual_anchor(
                 pool,
                 remaining=allowance,
                 allowance=allowance,
-                reset_at=_next_month_start(now),
+                reset_at=next_reset,
                 observed_at=now,
                 source=_TAVILY_MONTHLY_RESET_SOURCE,
+                manual_anchor=provider != "keenable",
             )
             if refreshed is None:
                 continue
@@ -1887,6 +1893,62 @@ def _tavily_paygo_observed(pool: NativePool) -> bool:
     )
 
 
+def _monthly_refresh_targets(
+    provider: str,
+    records: Sequence[ProviderLimitRecord],
+    pools: Mapping[str, NativePool],
+) -> list[tuple[str, Decimal]]:
+    seen: set[str] = set()
+    targets: list[tuple[str, Decimal]] = []
+    for record in records:
+        allowance = record.budget.free_allowance if record.budget is not None else None
+        base_id = record.native_pool_id
+        if base_id is None or allowance is None or base_id in seen:
+            continue
+        seen.add(base_id)
+        if provider == "keenable":
+            targets.extend(
+                (pid, allowance) for pid in pools if pid == base_id or pid.startswith(f"{base_id}#")
+            )
+        else:
+            targets.append((base_id, allowance))
+    return targets
+
+
+def _effective_active_pool(pool: NativePool | None, now: datetime) -> NativePool | None:
+    if pool is not None and is_expired_keenable_402(
+        provider=pool.provider,
+        auth_mode=pool.auth_mode,
+        source=pool.source,
+        reset_at=pool.reset_at,
+        observed_at=pool.observed_at,
+        now=now,
+    ):
+        return pool.model_copy(update={"remaining": None})
+    return pool
+
+
+def _terminal_402_reset_at(
+    provider: str, auth_mode: AuthMode, pool: NativePool, now: datetime, explicit: datetime | None
+) -> datetime:
+    if explicit is not None and explicit > now:
+        return explicit
+    if pool.reset_at is not None and pool.reset_at > now:
+        return pool.reset_at
+    if provider == "keenable" and auth_mode is AuthMode.KEYED and pool.reset_at is not None:
+        return next_monthly_reset(now, reset_day=pool.reset_at.day)
+    return _next_month_start(now)
+
+
+def _keenable_refreshed_reset(pool: NativePool, now: datetime) -> datetime | None:
+    if pool.reset_at is None:
+        return _next_month_start(now)
+    last_day = calendar.monthrange(pool.reset_at.year, pool.reset_at.month)[1]
+    if pool.reset_at.day == last_day and last_day < 31:
+        return None
+    return next_monthly_reset(now, reset_day=pool.reset_at.day)
+
+
 def _free_month_expired(pool: NativePool, now: datetime) -> bool:
     """Return whether a keyed Credits pool's exhausted month has ended.
 
@@ -1899,8 +1961,8 @@ def _free_month_expired(pool: NativePool, now: datetime) -> bool:
     exhausted = pool.source == _TAVILY_TERMINAL_SOURCE or pool.remaining == Decimal("0")
     if not exhausted:
         return False
-    if pool.reset_at is not None and now >= pool.reset_at:
-        return True
+    if pool.reset_at is not None:
+        return now >= pool.reset_at
     observed = pool.observed_at
     if observed is None:
         return False

@@ -266,6 +266,65 @@ def test_tinyfish_daily_free_zero_excludes_before_midnight_and_unblocks_at_reset
     assert names(after_reset) == ["tinyfish", "you"]
 
 
+def test_keenable_keyed_402_excludes_across_month_start_and_unblocks_at_org_reset() -> None:
+    adapters = [adapter("keenable"), adapter("tavily")]
+    health_snapshots = {
+        "keenable": health("keenable", HealthStatus.HEALTHY),
+        "tavily": health("tavily", HealthStatus.HEALTHY),
+    }
+    reset_at = datetime(2026, 4, 15, 0, 0, 0, tzinfo=UTC)
+    quota_snapshots = {
+        "keenable": QuotaSnapshot(
+            provider="keenable",
+            source=QuotaSource.OBSERVED,
+            remaining=Decimal("0"),
+            limit=Decimal("100000"),
+            reset_at=reset_at,
+            observed_at=datetime(2026, 3, 20, 12, 0, 0, tzinfo=UTC),
+            metadata={
+                "window": "monthly",
+                "soft_zero": False,
+                "vendor_402": True,
+                "exhaustion": True,
+            },
+        )
+    }
+
+    on_month_start = select_route(
+        search_request(),
+        adapters,
+        health_snapshots,
+        quota_snapshots,
+        now=datetime(2026, 4, 1, 0, 0, 0, tzinfo=UTC),
+    )
+    before_reset = select_route(
+        search_request(),
+        adapters,
+        health_snapshots,
+        quota_snapshots,
+        now=datetime(2026, 4, 14, 23, 59, 59, tzinfo=UTC),
+    )
+    at_reset = select_route(
+        search_request(),
+        adapters,
+        health_snapshots,
+        quota_snapshots,
+        now=reset_at,
+    )
+    after_reset = select_route(
+        search_request(),
+        adapters,
+        health_snapshots,
+        quota_snapshots,
+        now=datetime(2026, 4, 15, 0, 5, 0, tzinfo=UTC),
+    )
+
+    assert names(on_month_start) == ["tavily"]
+    assert names(before_reset) == ["tavily"]
+    assert names(at_reset) == ["keenable", "tavily"]
+    assert names(after_reset) == ["keenable", "tavily"]
+
+
 # --- Quota source provenance ------------------------------------------------
 
 
