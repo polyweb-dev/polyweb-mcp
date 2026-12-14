@@ -1939,14 +1939,14 @@ def _free_zero_due(provider: str, snapshot: QuotaSnapshot, now: datetime) -> boo
     """Return True when a terminal free zero has passed its reset instant.
 
     Covers monthly-resetting free allowances (Tavily, Firecrawl, Exa, keyed
-    Keenable on its organization creation day) and Tinyfish's daily 00:00 UTC
-    free-allowance reset. The stored exhaustion mark (``vendor_402`` or the
-    generic ``exhaustion`` flag) identifies the terminal zero; the reset
+    Keenable on its organization creation day, Parallel) and Tinyfish's daily
+    00:00 UTC free-allowance reset. The stored exhaustion mark (``vendor_402``
+    or the generic ``exhaustion`` flag) identifies the terminal zero; the reset
     instant is the only trigger, so no vendor read is needed to expire it.
     """
 
     if (
-        provider not in ("tavily", "firecrawl", "exa", "tinyfish", "keenable")
+        provider not in ("tavily", "firecrawl", "exa", "tinyfish", "keenable", "parallel")
         or snapshot.remaining != Decimal("0")
         or snapshot.reset_at is None
     ):
@@ -1965,8 +1965,8 @@ def is_hard_quota_exhausted(
     """Return whether a known positive allowance or observed exhaustion has reached a hard zero.
 
     Soft zeros and terminal free zeros whose reset instant has elapsed (monthly
-    resets for Tavily/Firecrawl/Exa/Keenable, daily 00:00 UTC reset for
-    Tinyfish) do not block routing or leg admission.
+    resets for Tavily/Firecrawl/Exa/Keenable/Parallel, daily 00:00 UTC reset
+    for Tinyfish) do not block routing or leg admission.
     """
 
     bounded = quota.limit is not None and quota.limit > Decimal("0")
@@ -1978,6 +1978,30 @@ def is_hard_quota_exhausted(
         and (bounded or observed_exhaustion)
         and not is_soft_quota_zero(provider, quota)
         and not _free_zero_due(provider, quota, now or datetime.now(UTC))
+    )
+
+
+def is_observed_402_exhaustion(
+    provider: str,
+    quota: QuotaSnapshot,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Return whether ``quota`` records an active observed vendor-402 funds exhaustion.
+
+    Unlike generic quota-only zeros (which exclude a leg as ineligible / 503),
+    an active observed 402 records confirmed provider funds exhaustion that
+    surfaces locally as a 402 ``budget_exhausted`` denial (and as a failed
+    fanout waterfall leg) without issuing another vendor attempt.
+    """
+
+    return bool(
+        is_hard_quota_exhausted(provider, quota, now=now)
+        and quota.source is QuotaSource.OBSERVED
+        and (
+            quota.metadata.get("vendor_402") is True
+            or quota.metadata.get("exhaustion_status") == 402
+        )
     )
 
 

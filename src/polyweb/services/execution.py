@@ -189,7 +189,6 @@ from polyweb.services.execution_legs import (
     _ADMISSION_GATE,
     _DEFAULT_ADAPTER_CACHE_SIZE,
     _FANOUT_NO_PROVIDER_DETAIL,
-    _PINNED_BINDING_DETAIL,
     _RETRY_NOT_BEFORE,
     CredentialAdapterCache,
     ExecutionPlan,
@@ -213,14 +212,16 @@ from polyweb.services.execution_legs import (
     _fast_usable_bindings,
     _filter_pinned_binding,
     _filter_required_providers,
-    _is_blocked,
     _Leg,
     _LegChain,
+    _local_402_denial,
     _material_from_fast_leg,
     _missing_plan_error,
     _no_eligible_provider,
     _operation_code,
+    _partition_plan_legs,
     _placement_from_fast_leg,
+    _prepare_fanout_fast,
     _provider_request_event_for_span,
     _provider_response_event_for_span,
     _release_admission_reservation,
@@ -245,6 +246,7 @@ from polyweb.services.monitoring import (
     _adapter_auth_mode,
     add_queue_wait,
     is_hard_quota_exhausted,
+    is_observed_402_exhaustion,
     is_quota_refresh_due,
     normalize_degenerate_quota,
     tracked_call,
@@ -1332,32 +1334,38 @@ class ExecutionService:
         request: SearchRequest | FetchRequest,
         operation: UsageOperation,
         legs: Sequence[_Leg],
-    ) -> list[tuple[_Leg, ProviderAdapter]]:
+    ) -> list[_Leg | _FanoutLegOutcome]:
         """Order eligible legs by health, request preference and project order."""
 
         preference = request.routing
         candidates = self._preferred_legs(request, operation, legs)
         policy = await routing_policy(self._repository)
         health, quotas = await self._health_and_quota(candidates)
-        usable = [leg for leg in candidates if not self._leg_blocked(leg, health, quotas)]
-        if not usable:
-            # A hard quota zero and an unavailable credential share one refusal.
-            raise _no_eligible_provider(preference, operation)
+        usable, denied_map = _partition_plan_legs(
+            candidates, health, quotas, operation, preference, is_blocked=self._leg_blocked
+        )
+        pool = [*usable, *(leg for leg in candidates if leg.binding_id in denied_map)]
         async with self._repository.session() as session:
             await begin_read_snapshot(session)
             project_order = await effective_order(
                 session,
                 usable[0].context.project_id,
                 RoutingOperation(operation.value),
-                {leg.provider for leg in usable},
+                {leg.provider for leg in pool},
             )
         order_index = {provider: index for index, provider in enumerate(project_order)}
-        ordered = self._rank(usable, preference.providers, order_index, health)
+        ordered = self._rank(pool, preference.providers, order_index, health)
         if preference.mode is RoutingMode.FANOUT:
-            return [(leg, leg.adapter) for leg in ordered]
+            return [
+                _failed_fanout_outcome(leg.provider, denied_map[leg.binding_id], 0)
+                if leg.binding_id in denied_map
+                else leg
+                for leg in ordered
+            ]
+        ordered_usable = [leg for leg in ordered if leg.binding_id not in denied_map]
         if not preference.allow_fallback or (policy.fallback_policy is FallbackPolicy.FIRST_ONLY):
-            ordered = ordered[:1]
-        return [(leg, leg.adapter) for leg in ordered]
+            ordered_usable = ordered_usable[:1]
+        return list(ordered_usable)
 
     def _preferred_legs(
         self,
@@ -1797,7 +1805,16 @@ class ExecutionService:
         if not candidates:
             raise _missing_plan_error(request, is_fanout=False)
         hop_limit = self._hop_limit(request, policy, len(candidates))
-        chain = _LegChain(self, candidates, request, operation, context, cap, pl.verified_blocked)
+        chain = _LegChain(
+            self,
+            candidates,
+            request,
+            operation,
+            context,
+            cap,
+            pl.verified_blocked,
+            pl.verified_denials,
+        )
         try:
             observable = current_observability()
             with observable.span(TraceSpanName.ROUTE, attributes=_request_attributes(request)):
@@ -2140,56 +2157,32 @@ class ExecutionService:
         ) as error:
             raise ExecutionStorageUnavailable("the credential store is unavailable") from error
 
+    async def _candidate_block_outcome(
+        self,
+        leg: _Leg,
+        health: ProviderHealth | None,
+        operation: UsageOperation | None = None,
+    ) -> tuple[bool, LimitDeniedError | None]:
+        """Return ``(blocked, local_402_denial)`` for one resolved candidate leg."""
+
+        if health is not None and health.status is HealthStatus.UNAVAILABLE:
+            return True, None
+        quota = leg.prefetched_quota if leg.quota_prefetched else await self._leg_quota(leg)
+        if quota is None or not self._leg_quota_blocked(leg, {leg.binding_id: quota}):
+            return False, None
+        if is_observed_402_exhaustion(leg.provider, quota):
+            return True, _local_402_denial(leg.provider, operation)
+        return True, None
+
     async def candidate_blocked(self, leg: _Leg, health: ProviderHealth | None) -> bool:
         """Return whether credential health or a hard quota zero blocks one leg."""
 
-        if health is not None and health.status is HealthStatus.UNAVAILABLE:
-            return True
-        quota = leg.prefetched_quota if leg.quota_prefetched else await self._leg_quota(leg)
-        return quota is not None and self._leg_quota_blocked(leg, {leg.binding_id: quota})
+        blocked, _ = await self._candidate_block_outcome(leg, health)
+        return blocked
 
     _candidate_blocked = candidate_blocked
 
     # ------------------------------------------------------ fanout semantics
-
-    async def _prepare_fanout_fast(
-        self,
-        fanout_request: SearchRequest,
-        resolved: ExecutionPlan,
-    ) -> tuple[list[_Leg], list[_Leg]]:
-        """Resolve and filter all fanout legs in one SQLite read hop."""
-
-        live, project_cap = resolved.context, resolved.project_max_concurrency
-        ranked = resolved.candidates
-        all_legs: list[_Leg] = []
-        candidates: list[_Leg] = []
-        pinned = fanout_request.routing.binding_id
-        try:
-            for item in ranked:
-                leg = await self.resolve_candidate_leg(
-                    live, item, CredentialOperation.SEARCH, project_max_concurrency=project_cap
-                )
-                if leg is None:
-                    continue
-                all_legs.append(leg)
-                if not self._leg_allows(leg, fanout_request, UsageOperation.SEARCH):
-                    continue
-                if pinned is not None and leg.binding.id != pinned:
-                    continue
-                if await _is_blocked(resolved.verified_blocked, self, leg, item.health):
-                    continue
-                candidates.append(leg)
-        except BaseException:
-            _release_legs(all_legs)
-            raise
-        if not all_legs:
-            raise ExecutionBindingMissing(_FANOUT_NO_PROVIDER_DETAIL)
-        if not candidates:
-            _release_legs(all_legs)
-            if pinned is not None:
-                raise ExecutionBindingMissing(_PINNED_BINDING_DETAIL)
-            raise _no_eligible_provider(fanout_request.routing, UsageOperation.SEARCH)
-        return all_legs, candidates
 
     async def _record_fanout_usage(
         self,
@@ -2229,7 +2222,7 @@ class ExecutionService:
                 resolved = plan or await self.plan_execution(
                     fanout_request, UsageOperation.SEARCH, context, prefetch_all=True
                 )
-                legs, candidates = await self._prepare_fanout_fast(fanout_request, resolved)
+                legs, fanout_items = await _prepare_fanout_fast(self, fanout_request, resolved)
         else:
             legs = await self._usable_legs(
                 context, CredentialOperation.SEARCH, providers=self._provider_subset(request)
@@ -2238,26 +2231,30 @@ class ExecutionService:
                 raise ExecutionBindingMissing(_FANOUT_NO_PROVIDER_DETAIL)
             try:
                 with observable.span(TraceSpanName.ROUTE, attributes=_request_attributes(request)):
-                    chain = await self._plan(fanout_request, UsageOperation.SEARCH, legs)
-                    candidates = [leg for leg, _adapter in chain]
+                    fanout_items = await self._plan(fanout_request, UsageOperation.SEARCH, legs)
             except BaseException:
                 _release_legs(legs)
                 raise
         try:
             overall_start = time.perf_counter()
+            live_legs = [item for item in fanout_items if not isinstance(item, _FanoutLegOutcome)]
             tasks = [
                 asyncio.ensure_future(
                     self._fanout_leg_call(
                         leg,
                         request,
                         attribution=attribution,
-                        candidates_count=len(candidates),
+                        candidates_count=len(fanout_items),
                         deadline=deadline,
                     )
                 )
-                for leg in candidates
+                for leg in live_legs
             ]
-            outcomes = await _fanout_outcomes(tasks)
+            live_outcomes = iter(await _fanout_outcomes(tasks))
+            outcomes = [
+                item if isinstance(item, _FanoutLegOutcome) else next(live_outcomes)
+                for item in fanout_items
+            ]
             waterfall, successful_results, errors = _fanout_waterfall(outcomes)
             if not successful_results:
                 first_err = errors[0] if errors else "all providers failed"
@@ -2268,7 +2265,7 @@ class ExecutionService:
                 TraceSpanName.RESULTS,
                 attributes={
                     TraceAttribute.OPERATION: TraceOperation.SEARCH.value,
-                    TraceAttribute.ROUTING_CANDIDATE_COUNT: len(candidates),
+                    TraceAttribute.ROUTING_CANDIDATE_COUNT: len(fanout_items),
                 },
             ) as results_span:
                 fused_results = reciprocal_rank_fusion(

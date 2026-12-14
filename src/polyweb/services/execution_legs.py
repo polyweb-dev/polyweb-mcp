@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -39,6 +39,7 @@ from polyweb.models.contracts import (
     CostSource,
     FetchRequest,
     FetchResponse,
+    HealthStatus,
     ProviderHealth,
     ProviderTraceItem,
     QuotaSnapshot,
@@ -72,7 +73,13 @@ from polyweb.models.projects import (
     ProjectStatus,
 )
 from polyweb.models.provider_access import ALL_BITS, is_operation_enabled
-from polyweb.models.provider_limits import AuthMode, LimitDeniedError, SyncResult
+from polyweb.models.provider_limits import (
+    AuthMode,
+    LimitDeniedError,
+    LimitOperation,
+    SyncResult,
+    local_funds_denial,
+)
 from polyweb.models.provider_names import ProviderName
 from polyweb.models.schema_enums import PoolStatus
 from polyweb.persistence.bindings import StoredBinding
@@ -87,7 +94,11 @@ from polyweb.services.execution_capacity import (
     _PoolPlacement,
 )
 from polyweb.services.execution_scope import execution_attribution
-from polyweb.services.monitoring import _terminal_quota_402, resolve_response_usage
+from polyweb.services.monitoring import (
+    _terminal_quota_402,
+    is_observed_402_exhaustion,
+    resolve_response_usage,
+)
 
 
 class _LegResolver(Protocol):
@@ -300,6 +311,7 @@ class _LegChain:
         context: ProjectContext,
         project_max_concurrency: int | None,
         verified_blocked: dict[UUID, bool] | None = None,
+        verified_denials: dict[UUID, LimitDeniedError] | None = None,
     ) -> None:
         self._service = service
         self._candidates = list(candidates)
@@ -308,7 +320,14 @@ class _LegChain:
         self._operation = operation
         self._context = context
         self._project_max_concurrency = project_max_concurrency
-        self._verified_blocked: dict[UUID, bool] = verified_blocked or {}
+        self._verified_blocked: dict[UUID, bool] = (
+            verified_blocked if verified_blocked is not None else {}
+        )
+        self._verified_denials: dict[UUID, LimitDeniedError] = (
+            verified_denials if verified_denials is not None else {}
+        )
+        self._first_denial: LimitDeniedError | None = None
+        self._non_402_blocked = False
         self._legs: list[_Leg] = []
         self._prefetch: asyncio.Task[_Leg | None] | None = None
         self.resolved = 0
@@ -346,7 +365,20 @@ class _LegChain:
                 leg.lease.release()
                 continue
             self.pinned_capable += 1
-            if await _is_blocked(self._verified_blocked, service, leg, candidate.health):
+            blocked, denial = await _check_block_state(
+                self._verified_blocked,
+                self._verified_denials,
+                service,
+                leg,
+                candidate.health,
+                self._operation,
+            )
+            if blocked:
+                if denial is not None:
+                    if self._first_denial is None:
+                        self._first_denial = denial
+                else:
+                    self._non_402_blocked = True
                 leg.lease.release()
                 continue
             self._legs.append(leg)
@@ -365,9 +397,11 @@ class _LegChain:
         task, self._prefetch = self._prefetch, None
         return None if task is None else await task
 
-    def missing_error(self) -> ExecutionBindingMissing:
+    def missing_error(self) -> ExecutionBindingMissing | LimitDeniedError:
         """Rebuild the original planner's refusal once every candidate failed."""
 
+        if self._first_denial is not None and not self._non_402_blocked:
+            return self._first_denial
         preference = self._request.routing
         required = preference.mode is RoutingMode.REQUIRE and bool(preference.providers)
         if self.resolved == 0:
@@ -1329,13 +1363,172 @@ class ExecutionPlan:
     project_max_concurrency: int | None
     candidates: tuple[_Candidate, ...]
     verified_blocked: dict[UUID, bool] = field(default_factory=dict)
+    verified_denials: dict[UUID, LimitDeniedError] = field(default_factory=dict)
 
 
-async def _is_blocked(
-    verified: dict[UUID, bool], resolver: _LegResolver, leg: _Leg, health: ProviderHealth | None
-) -> bool:
-    cached = verified.get(leg.binding_id)
-    return cached if cached is not None else await resolver._candidate_blocked(leg, health)
+@runtime_checkable
+class _BlockOutcomeResolver(Protocol):
+    """Optional resolver seam returning both block status and observed-402 local denial."""
+
+    async def _candidate_block_outcome(
+        self,
+        leg: _Leg,
+        health: ProviderHealth | None,
+        operation: UsageOperation | None = None,
+    ) -> tuple[bool, LimitDeniedError | None]: ...
+
+
+def _local_402_denial(provider: str, operation: UsageOperation | None) -> LimitDeniedError:
+    """Build the local 402 funds denial for an active observed-402 leg."""
+
+    limit_op = (
+        LimitOperation(operation.value)
+        if operation in (UsageOperation.SEARCH, UsageOperation.FETCH)
+        else None
+    )
+    reason = "credits_exhausted" if provider == "tavily" else "funds_exhausted"
+    return local_funds_denial(provider, operation=limit_op, reasons=[reason])
+
+
+async def _check_block_state(
+    verified_blocked: dict[UUID, bool],
+    verified_denials: dict[UUID, LimitDeniedError],
+    resolver: _LegResolver | LegUsabilityResolver,
+    leg: _Leg,
+    health: ProviderHealth | None,
+    operation: UsageOperation,
+) -> tuple[bool, LimitDeniedError | None]:
+    """Return ``(blocked, local_402_denial)`` using cached verification when present."""
+
+    cached = verified_blocked.get(leg.binding_id)
+    if cached is not None:
+        return cached, verified_denials.get(leg.binding_id)
+    if isinstance(resolver, _BlockOutcomeResolver):
+        blocked, denial = await resolver._candidate_block_outcome(leg, health, operation)
+    elif isinstance(resolver, LegUsabilityResolver):
+        blocked, denial = await resolver.candidate_blocked(leg, health), None
+    else:
+        blocked, denial = await resolver._candidate_blocked(leg, health), None
+    verified_blocked[leg.binding_id] = blocked
+    if denial is not None:
+        verified_denials[leg.binding_id] = denial
+    return blocked, denial
+
+
+def _no_live_fanout_error(
+    fanout_request: SearchRequest,
+    *,
+    first_denial: LimitDeniedError | None,
+    non_402_blocked: bool,
+) -> ExecutionBindingMissing | LimitDeniedError:
+    if first_denial is not None and not non_402_blocked:
+        return first_denial
+    if fanout_request.routing.binding_id is not None:
+        return ExecutionBindingMissing(_PINNED_BINDING_DETAIL)
+    return _no_eligible_provider(fanout_request.routing, UsageOperation.SEARCH)
+
+
+async def _classify_fanout_candidate(
+    resolver: LegUsabilityResolver,
+    fanout_request: SearchRequest,
+    resolved: ExecutionPlan,
+    item: _Candidate,
+    all_legs: list[_Leg],
+) -> tuple[_Leg | _FanoutLegOutcome | None, LimitDeniedError | None, bool]:
+    leg = await resolver.resolve_candidate_leg(
+        resolved.context,
+        item,
+        CredentialOperation.SEARCH,
+        project_max_concurrency=resolved.project_max_concurrency,
+    )
+    if leg is None:
+        return None, None, False
+    all_legs.append(leg)
+    pinned = fanout_request.routing.binding_id
+    if not resolver.leg_allows(leg, fanout_request, UsageOperation.SEARCH) or (
+        pinned is not None and leg.binding.id != pinned
+    ):
+        return None, None, False
+    blocked, denial = await _check_block_state(
+        resolved.verified_blocked,
+        resolved.verified_denials,
+        resolver,
+        leg,
+        item.health,
+        UsageOperation.SEARCH,
+    )
+    if not blocked:
+        return leg, None, False
+    if denial is not None:
+        return _failed_fanout_outcome(leg.provider, denial, 0), denial, False
+    return None, None, True
+
+
+async def _prepare_fanout_fast(
+    resolver: LegUsabilityResolver,
+    fanout_request: SearchRequest,
+    resolved: ExecutionPlan,
+) -> tuple[list[_Leg], list[_Leg | _FanoutLegOutcome]]:
+    """Resolve and filter all fanout legs in one SQLite read hop."""
+
+    all_legs: list[_Leg] = []
+    fanout_items: list[_Leg | _FanoutLegOutcome] = []
+    first_denial: LimitDeniedError | None = None
+    non_402_blocked = False
+    try:
+        for item in resolved.candidates:
+            entry, denial, other_blocked = await _classify_fanout_candidate(
+                resolver, fanout_request, resolved, item, all_legs
+            )
+            if entry is not None:
+                fanout_items.append(entry)
+            first_denial = first_denial or denial
+            non_402_blocked = non_402_blocked or other_blocked
+    except BaseException:
+        _release_legs(all_legs)
+        raise
+    if not all_legs:
+        raise ExecutionBindingMissing(_FANOUT_NO_PROVIDER_DETAIL)
+    if all(isinstance(entry, _FanoutLegOutcome) for entry in fanout_items):
+        _release_legs(all_legs)
+        raise _no_live_fanout_error(
+            fanout_request, first_denial=first_denial, non_402_blocked=non_402_blocked
+        )
+    return all_legs, fanout_items
+
+
+def _partition_plan_legs(
+    candidates: Sequence[_Leg],
+    health: Mapping[UUID, ProviderHealth],
+    quotas: Mapping[UUID, QuotaSnapshot],
+    operation: UsageOperation,
+    preference: RoutingPreference,
+    *,
+    is_blocked: Callable[[_Leg, Mapping[UUID, ProviderHealth], Mapping[UUID, QuotaSnapshot]], bool],
+) -> tuple[list[_Leg], dict[UUID, LimitDeniedError]]:
+    """Split capable legs into live candidates and observed-402 denials, or raise."""
+
+    usable: list[_Leg] = []
+    denied_map: dict[UUID, LimitDeniedError] = {}
+    other_blocked = False
+    for leg in candidates:
+        obs = health.get(leg.binding_id)
+        quota = quotas.get(leg.binding_id)
+        if (
+            (obs is None or obs.status is not HealthStatus.UNAVAILABLE)
+            and quota is not None
+            and is_observed_402_exhaustion(leg.provider, quota)
+        ):
+            denied_map[leg.binding_id] = _local_402_denial(leg.provider, operation)
+        elif is_blocked(leg, health, quotas):
+            other_blocked = True
+        else:
+            usable.append(leg)
+    if not usable:
+        if denied_map and not other_blocked:
+            raise next(iter(denied_map.values()))
+        raise _no_eligible_provider(preference, operation)
+    return usable, denied_map
 
 
 @runtime_checkable
@@ -1452,7 +1645,7 @@ async def _check_candidate_usability(
     candidate: _Candidate,
     request: SearchRequest | FetchRequest,
     operation: UsageOperation,
-) -> tuple[bool, str | None]:
+) -> tuple[bool, str | None, LimitDeniedError | None, bool]:
     leg = await resolver.resolve_candidate_leg(
         plan.context,
         candidate,
@@ -1460,13 +1653,19 @@ async def _check_candidate_usability(
         project_max_concurrency=plan.project_max_concurrency,
     )
     if leg is None:
-        return False, None
+        return False, None, None, False
     try:
         if not resolver.leg_allows(leg, request, operation):
-            return True, None
-        blocked = await resolver.candidate_blocked(leg, candidate.health)
-        plan.verified_blocked[candidate.binding.id] = blocked
-        return True, (None if blocked else leg.provider)
+            return True, None, None, False
+        blocked, denial = await _check_block_state(
+            plan.verified_blocked,
+            plan.verified_denials,
+            resolver,
+            leg,
+            candidate.health,
+            operation,
+        )
+        return True, (None if blocked else leg.provider), denial, (blocked and denial is None)
     finally:
         leg.lease.release()
 
@@ -1547,19 +1746,26 @@ async def verify_pre_admission_usability(
 ) -> str:
     """Verify at least one qualifying binding is usable before any cache lookup."""
     candidates = _filter_pre_admission_candidates(plan.candidates, request, is_fanout=is_fanout)
-    resolved, usable = 0, []
+    resolved, usable, non_402_blocked = 0, [], False
+    first_denial: LimitDeniedError | None = None
     for candidate in candidates:
-        did_resolve, provider = await _check_candidate_usability(
+        did_resolve, provider, denial, blocked_other = await _check_candidate_usability(
             resolver, plan, candidate, request, operation
         )
         if did_resolve:
             resolved += 1
+        if denial is not None and first_denial is None:
+            first_denial = denial
+        if blocked_other:
+            non_402_blocked = True
         if provider is not None:
             if not is_fanout:
                 return _cache_provider_key(request.routing, provider, candidates, operation)
             usable.append(provider)
     if usable:
         return f"fanout:{','.join(sorted(set(usable)))}"
+    if first_denial is not None and not non_402_blocked:
+        raise first_denial
     raise _missing_usable_leg_error(
         request, operation, candidates, resolved=resolved, is_fanout=is_fanout
     )

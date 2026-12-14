@@ -610,3 +610,234 @@ def test_fanout_waterfall_and_aggregate_usage_edge_cases() -> None:
         Decimal("0.005"),
         48,
     )
+
+
+async def test_observed_402_denial_surfaces_402_in_require_and_waterfall_in_fanout() -> None:
+    """Observed 402 yields local 402 in require/single, skips in auto, and logs in fanout."""
+    from datetime import UTC, datetime
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from polyweb.configuration.provider_config import ProviderConfig
+    from polyweb.models.contracts import (
+        HealthStatus,
+        ProviderHealth,
+        QuotaSnapshot,
+        QuotaSource,
+        RoutingConfigResponse,
+        RoutingMode,
+        RoutingPreference,
+    )
+    from polyweb.models.credentials import CredentialOperation
+    from polyweb.models.execution_failures import ExecutionBindingMissing
+    from polyweb.models.projects import CredentialOwnerScope
+    from polyweb.models.provider_limits import LimitDeniedError
+    from polyweb.persistence.bindings import StoredBinding
+    from polyweb.services.execution_legs import (
+        ExecutionPlan,
+        _Candidate,
+        _FanoutLegOutcome,
+        _Leg,
+        _LegChain,
+        _local_402_denial,
+        _partition_plan_legs,
+        _prepare_fanout_fast,
+        verify_pre_admission_usability,
+    )
+
+    now = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+    pid = uuid4()
+
+    def _cand(provider: str) -> _Candidate:
+        bid, cid = uuid4(), uuid4()
+        binding = StoredBinding(
+            bid,
+            pid,
+            cid,
+            CredentialOwnerScope.PROJECT,
+            provider,
+            frozenset({CredentialOperation.SEARCH}),
+            1,
+            {},
+            uuid4(),
+            now,
+            now,
+            1,
+        )
+        return _Candidate(binding, provider, cid, 1, ProviderConfig(), None)
+
+    c_tav, c_brv = _cand("tavily"), _cand("brave")
+
+    class _Resolver:
+        def __init__(self, *, tav_402: bool, tav_other_block: bool = False) -> None:
+            self.tav_402 = tav_402
+            self.tav_other_block = tav_other_block
+
+        async def resolve_candidate_leg(
+            self,
+            context: Any,
+            candidate: _Candidate,
+            operation: CredentialOperation,
+            *,
+            project_max_concurrency: int | None,
+        ) -> _Leg:
+            del context, operation, project_max_concurrency
+            lease = SimpleNamespace(release=lambda: None, adapter=None)
+            return cast(
+                _Leg,
+                SimpleNamespace(
+                    binding=candidate.binding,
+                    binding_id=candidate.binding.id,
+                    provider=candidate.provider,
+                    lease=lease,
+                ),
+            )
+
+        async def _resolve_leg(
+            self,
+            context: Any,
+            binding: StoredBinding,
+            operation: CredentialOperation,
+            *,
+            project_max_concurrency: int | None,
+            expected_generation: int,
+            prefetched_leg: Any = None,
+        ) -> _Leg:
+            del expected_generation, prefetched_leg
+            cand = c_tav if binding.id == c_tav.binding.id else c_brv
+            return await self.resolve_candidate_leg(
+                context, cand, operation, project_max_concurrency=project_max_concurrency
+            )
+
+        def leg_allows(self, leg: Any, request: Any, operation: Any) -> bool:
+            del leg, request, operation
+            return True
+
+        _leg_allows = leg_allows
+
+        async def _candidate_block_outcome(
+            self,
+            leg: _Leg,
+            health: ProviderHealth | None,
+            operation: UsageOperation | None = None,
+        ) -> tuple[bool, LimitDeniedError | None]:
+            del health
+            if leg.provider == "tavily":
+                if self.tav_402:
+                    return True, _local_402_denial("tavily", operation)
+                if self.tav_other_block:
+                    return True, None
+            return False, None
+
+        async def candidate_blocked(self, leg: _Leg, health: ProviderHealth | None) -> bool:
+            blocked, _ = await self._candidate_block_outcome(leg, health)
+            return blocked
+
+        _candidate_blocked = candidate_blocked
+
+    ctx = cast(Any, SimpleNamespace(project_id=pid))
+    req_req = SearchRequest(
+        project_id=pid,
+        query="q",
+        routing=RoutingPreference(mode=RoutingMode.REQUIRE, providers=["tavily"]),
+    )
+    req_auto = SearchRequest(project_id=pid, query="q")
+    req_fan = SearchRequest(
+        project_id=pid,
+        query="q",
+        routing=RoutingPreference(mode=RoutingMode.FANOUT, providers=["tavily", "brave"]),
+    )
+
+    resolver_402 = _Resolver(tav_402=True)
+    # REQUIRE with only observed-402 leg -> local 402 LimitDeniedError (cached + uncached paths).
+    plan_req = ExecutionPlan(RoutingConfigResponse(), ctx, 4, (c_tav,))
+    with pytest.raises(LimitDeniedError) as exc_req:
+        await verify_pre_admission_usability(
+            resolver_402, plan_req, req_req, UsageOperation.SEARCH, is_fanout=False
+        )
+    assert exc_req.value.status_code == 402 and exc_req.value.error.code == "budget_exhausted"
+
+    chain = _LegChain(resolver_402, (c_tav,), req_req, UsageOperation.SEARCH, ctx, 4, {}, {})
+    assert await chain.next() is None
+    err = chain.missing_error()
+    assert isinstance(err, LimitDeniedError) and err.status_code == 402
+
+    # AUTO skips observed-402 leg and picks healthy sibling.
+    plan_auto = ExecutionPlan(RoutingConfigResponse(), ctx, 4, (c_tav, c_brv))
+    assert (
+        await verify_pre_admission_usability(
+            resolver_402, plan_auto, req_auto, UsageOperation.SEARCH, is_fanout=False
+        )
+        == "auto:brave,tavily"
+    )
+    chain_auto = _LegChain(
+        resolver_402,
+        (c_tav, c_brv),
+        req_auto,
+        UsageOperation.SEARCH,
+        ctx,
+        4,
+        plan_auto.verified_blocked,
+        plan_auto.verified_denials,
+    )
+    selected = await chain_auto.next()
+    assert selected is not None and selected.provider == "brave"
+
+    # FANOUT keeps observed-402 leg as failed waterfall outcome alongside healthy sibling.
+    plan_fan = ExecutionPlan(RoutingConfigResponse(), ctx, 4, (c_tav, c_brv))
+    assert (
+        await verify_pre_admission_usability(
+            resolver_402, plan_fan, req_fan, UsageOperation.SEARCH, is_fanout=True
+        )
+        == "fanout:brave"
+    )
+    _, items = await _prepare_fanout_fast(resolver_402, req_fan, plan_fan)
+    assert len(items) == 2
+    assert isinstance(items[0], _FanoutLegOutcome) and items[0].provider == "tavily"
+    assert "budget_exhausted" in (items[0].error or "")
+    assert getattr(items[1], "provider", None) == "brave"
+
+    # Non-402 block still raises ExecutionBindingMissing (503).
+    resolver_503 = _Resolver(tav_402=False, tav_other_block=True)
+    with pytest.raises(ExecutionBindingMissing, match="no required provider is eligible: tavily"):
+        await verify_pre_admission_usability(
+            resolver_503,
+            ExecutionPlan(RoutingConfigResponse(), ctx, 4, (c_tav,)),
+            req_req,
+            UsageOperation.SEARCH,
+            is_fanout=False,
+        )
+
+    # Slow-path partition matches: observed-402 raises LimitDeniedError, UNAVAILABLE keeps 503.
+    tav_leg = cast(_Leg, SimpleNamespace(binding_id=c_tav.binding.id, provider="tavily"))
+    tav_402_q = QuotaSnapshot(
+        provider="tavily",
+        source=QuotaSource.OBSERVED,
+        remaining=Decimal("0"),
+        limit=Decimal("1000"),
+        observed_at=now,
+        metadata={"exhaustion": True, "exhaustion_status": 402, "vendor_402": True},
+    )
+    with pytest.raises(LimitDeniedError) as slow_exc:
+        _partition_plan_legs(
+            [tav_leg],
+            {},
+            {tav_leg.binding_id: tav_402_q},
+            UsageOperation.SEARCH,
+            req_req.routing,
+            is_blocked=lambda *_: True,
+        )
+    assert slow_exc.value.status_code == 402
+    with pytest.raises(ExecutionBindingMissing):
+        _partition_plan_legs(
+            [tav_leg],
+            {
+                tav_leg.binding_id: ProviderHealth(
+                    provider="tavily", status=HealthStatus.UNAVAILABLE, checked_at=now
+                )
+            },
+            {tav_leg.binding_id: tav_402_q},
+            UsageOperation.SEARCH,
+            req_req.routing,
+            is_blocked=lambda *_: True,
+        )

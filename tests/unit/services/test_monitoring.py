@@ -35,6 +35,7 @@ from polyweb.services.monitoring import (
     _finalize_native_failure,
     _free_zero_due,
     is_hard_quota_exhausted,
+    is_observed_402_exhaustion,
 )
 from polyweb.services.provider_limits import ProviderLimitsService
 
@@ -460,7 +461,12 @@ def test_is_hard_quota_exhausted_recognizes_observed_exhaustion_without_limit() 
         display_unit="USD",
         metadata={"exhaustion": True, "exhaustion_status": 402, "soft_zero": True},
     )
-    assert is_hard_quota_exhausted("parallel", parallel_no_card) is True
+    assert (
+        is_hard_quota_exhausted(
+            "parallel", parallel_no_card, now=datetime(2026, 4, 30, 23, 59, tzinfo=UTC)
+        )
+        is True
+    )
 
     exa_unbudgeted_402 = QuotaSnapshot(
         provider="exa",
@@ -574,3 +580,83 @@ async def test_tracked_call_attaches_normalized_cost_usd_and_source(
     assert (resp.usage.cost_source.value if resp.usage.cost_source else None) == expected_source
     if usage is not None:
         assert (resp.usage.units, resp.usage.unit_kind) == (Decimal(usage[0]), usage[1])
+
+
+def test_is_observed_402_exhaustion_distinguishes_vendor_402_from_quota_only_zeros() -> None:
+    """Only active observed 402 exhaustions map to local 402 denials."""
+
+    before_reset = datetime(2026, 4, 30, 23, 59, tzinfo=UTC)
+    at_reset = datetime(2026, 5, 1, 0, 0, tzinfo=UTC)
+    tavily_402 = QuotaSnapshot(
+        provider="tavily",
+        source=QuotaSource.OBSERVED,
+        remaining=Decimal("0"),
+        limit=None,
+        observed_at=datetime(2026, 4, 10, 12, 0, tzinfo=UTC),
+        reset_at=at_reset,
+        unit_kind=UnitKind.CREDIT,
+        display_unit="Credits",
+        metadata={
+            "window": "monthly",
+            "exhaustion": True,
+            "exhaustion_status": 402,
+            "vendor_402": True,
+        },
+    )
+    assert is_observed_402_exhaustion("tavily", tavily_402, now=before_reset) is True
+    assert is_observed_402_exhaustion("tavily", tavily_402, now=at_reset) is False
+
+    tavily_paygo_402 = tavily_402.model_copy(
+        update={"metadata": {**tavily_402.metadata, "paygo_confirmed": True}}
+    )
+    assert is_observed_402_exhaustion("tavily", tavily_paygo_402, now=before_reset) is False
+
+    authoritative_zero = QuotaSnapshot(
+        provider="exa",
+        source=QuotaSource.AUTHORITATIVE,
+        remaining=Decimal("0"),
+        limit=Decimal("10"),
+        observed_at=datetime(2026, 4, 10, 12, 0, tzinfo=UTC),
+    )
+    assert is_hard_quota_exhausted("exa", authoritative_zero, now=before_reset) is True
+    assert is_observed_402_exhaustion("exa", authoritative_zero, now=before_reset) is False
+
+    tinyfish_429 = QuotaSnapshot(
+        provider="tinyfish",
+        source=QuotaSource.OBSERVED,
+        remaining=Decimal("0"),
+        limit=Decimal("12000"),
+        observed_at=datetime(2026, 4, 10, 12, 0, tzinfo=UTC),
+        reset_at=at_reset,
+        metadata={"exhaustion": True, "exhaustion_status": 429},
+    )
+    assert is_observed_402_exhaustion("tinyfish", tinyfish_429, now=before_reset) is False
+
+
+def test_parallel_observed_402_expires_at_reset_instant() -> None:
+    """Parallel observed-402 snapshots block before reset_at and clear at/after reset_at."""
+
+    before = datetime(2026, 4, 30, 23, 59, tzinfo=UTC)
+    at_reset = datetime(2026, 5, 1, 0, 0, tzinfo=UTC)
+    after = datetime(2026, 5, 1, 0, 0, 1, tzinfo=UTC)
+    snap = QuotaSnapshot(
+        provider="parallel",
+        source=QuotaSource.OBSERVED,
+        remaining=Decimal("0"),
+        limit=None,
+        observed_at=datetime(2026, 4, 10, 12, 0, tzinfo=UTC),
+        reset_at=at_reset,
+        unit_kind=UnitKind.USD,
+        display_unit="USD",
+        metadata={
+            "soft_zero": True,
+            "window": "monthly",
+            "exhaustion": True,
+            "exhaustion_status": 402,
+        },
+    )
+    assert is_hard_quota_exhausted("parallel", snap, now=before) is True
+    assert is_observed_402_exhaustion("parallel", snap, now=before) is True
+    for ts in (at_reset, after):
+        assert is_hard_quota_exhausted("parallel", snap, now=ts) is False
+        assert is_observed_402_exhaustion("parallel", snap, now=ts) is False
