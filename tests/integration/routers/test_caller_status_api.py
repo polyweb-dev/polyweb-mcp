@@ -29,6 +29,7 @@ from polyweb.routers.api import create_app
 from polyweb.services import execution as execution_mod
 from polyweb.services.pool_budget import reserve
 from polyweb.services.projects import ProjectService
+from tests.fixtures.api_keys import expire_key, key_for_account
 from tests.fixtures.auth import (
     TEMP_PASSWORD,
     grant_system_admin,
@@ -228,6 +229,19 @@ async def test_caller_status_auth_rbac_and_cross_project_isolation(
         assert by_prov["exa"]["configured"] is False
         assert by_prov["exa"]["status"] == "unconfigured"
 
+        revoked = await key_for_account(repo, admin_a, proj_a)
+        expired = await key_for_account(repo, admin_a, proj_a)
+        del_resp = await client.delete(
+            f"/api/v1/projects/{proj_a}/api-keys/{revoked.api_key_id}", headers=hdr_a
+        )
+        assert del_resp.status_code in {200, 204}, del_resp.text
+        await expire_key(repo, expired)
+        for bad_hdrs in (revoked.headers(), expired.headers()):
+            for path in ("/budget", "/providers/health"):
+                rejected = await client.get(path, headers=bad_hdrs)
+                assert rejected.status_code == 401
+                assert "Bearer" in rejected.headers.get("www-authenticate", "")
+
         await ProjectService(repo).archive_project(actor_a, proj_a)
         assert (await client.get("/budget", headers=search_key_a)).status_code == 409
         assert (await client.get("/providers/health", headers=search_key_a)).status_code == 409
@@ -342,6 +356,15 @@ async def test_caller_provider_health_sustained_outage_and_exhaustion(
             "tavily-secret",
             operations=["search"],
         )
+        parallel_cred, _ = await _add_pool(
+            client,
+            hdr_admin,
+            proj_id,
+            "parallel",
+            "Parallel Pool",
+            "parallel-secret",
+            operations=["search", "fetch"],
+        )
 
         # Simulate sustained You.com 503 outage through YoucomAdapter + ResilientRunner.
         async def no_sleep(_seconds: float) -> None:
@@ -398,10 +421,14 @@ async def test_caller_provider_health_sustained_outage_and_exhaustion(
             "exa", AuthMode.KEYED, credential_id=exa_cred, reset_at=now + timedelta(hours=6)
         )
         async with repo.session() as session:
-            tavily_link = await UpstreamPoolRepository(session).pool_for_credential(
+            up_repo = UpstreamPoolRepository(session)
+            tavily_link = await up_repo.pool_for_credential(
                 credential_id=tavily_cred, operation=CredentialOperation.SEARCH
             )
-            assert tavily_link is not None
+            parallel_link = await up_repo.pool_for_credential(
+                credential_id=parallel_cred, operation=CredentialOperation.SEARCH
+            )
+            assert tavily_link is not None and parallel_link is not None
         await app.state.limits.rate_limits.record_vendor_cooldown(
             "tavily",
             AuthMode.KEYED,
@@ -409,6 +436,15 @@ async def test_caller_provider_health_sustained_outage_and_exhaustion(
             now,
             credential_id=tavily_cred,
             upstream_pool_id=tavily_link.pool_id,
+            operation=LimitOperation.SEARCH,
+        )
+        await app.state.limits.rate_limits.record_vendor_cooldown(
+            "parallel",
+            AuthMode.KEYED,
+            40,
+            now,
+            credential_id=parallel_cred,
+            upstream_pool_id=parallel_link.pool_id,
             operation=LimitOperation.SEARCH,
         )
         assert you_pool is not None
@@ -450,6 +486,15 @@ async def test_caller_provider_health_sustained_outage_and_exhaustion(
             and tavily["reason"] == "rate_limited"
         )
         assert tavily["retry_after_seconds"] is not None and tavily["retry_after_seconds"] > 0
+
+        parallel = by_prov["parallel"]
+        assert (
+            parallel["status"] == "degraded"
+            and parallel["routable"] is True
+            and parallel["reason"] == "partial_rate_limited"
+        )
+        assert parallel["retry_after_seconds"] is not None and parallel["retry_after_seconds"] > 0
+        assert parallel["reset_at"] is not None
 
         assert (
             by_prov["serper"]["configured"] is False

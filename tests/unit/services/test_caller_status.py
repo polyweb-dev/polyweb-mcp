@@ -2,11 +2,13 @@
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
 import pytest
 
+from polyweb.configuration.provider_config import ProviderConfig
 from polyweb.infrastructure.resilience import (
     BreakerSnapshot,
     ProviderOperationError,
@@ -17,14 +19,33 @@ from polyweb.models.caller_status import (
     ProviderBudgetEntry,
     ProviderQuotaBalance,
 )
-from polyweb.models.contracts import BreakerState, HealthStatus, ProviderHealth
+from polyweb.models.contracts import (
+    BreakerState,
+    HealthStatus,
+    ProviderHealth,
+    QuotaSnapshot,
+    QuotaSource,
+    UnitKind,
+)
 from polyweb.models.credentials import CredentialOperation
+from polyweb.models.provider_limits import (
+    AuthMode,
+    Confidence,
+    LimitOperation,
+    NativePool,
+    RateAdmission,
+    RateDenial,
+    RateWindowName,
+    TierBalance,
+)
 from polyweb.services.caller_status import (
     HealthSignals,
+    _Reader,
     aggregate_provider_health,
     classify_binding_health,
     window_reset_at,
 )
+from polyweb.services.provider_limits import ProviderLimitsService
 
 NOW = datetime(2026, 3, 18, 12, 30, tzinfo=UTC)
 
@@ -54,7 +75,7 @@ def test_window_reset_at(instant, period, expected):
 
 
 @pytest.mark.parametrize(
-    ("entry_kw", "sig_kw", "status", "routable", "reason", "cb", "retry"),
+    ("entry_kw", "sig_kw", "status", "routable", "reason", "cb", "retry", "reset_at"),
     [
         (
             {},
@@ -64,6 +85,7 @@ def test_window_reset_at(instant, period, expected):
             "provider_disabled",
             BreakerState.CLOSED,
             None,
+            None,
         ),
         (
             {"operations": ()},
@@ -72,6 +94,7 @@ def test_window_reset_at(instant, period, expected):
             False,
             "provider_disabled",
             BreakerState.CLOSED,
+            None,
             None,
         ),
         (
@@ -87,6 +110,7 @@ def test_window_reset_at(instant, period, expected):
             "budget_exhausted",
             BreakerState.CLOSED,
             90,
+            NOW + timedelta(seconds=90),
         ),
         (
             {
@@ -101,6 +125,7 @@ def test_window_reset_at(instant, period, expected):
             "quota_exhausted",
             BreakerState.CLOSED,
             120,
+            NOW + timedelta(seconds=120),
         ),
         (
             {},
@@ -110,6 +135,7 @@ def test_window_reset_at(instant, period, expected):
             "circuit_open",
             BreakerState.OPEN,
             45,
+            NOW + timedelta(seconds=45),
         ),
         (
             {},
@@ -122,6 +148,33 @@ def test_window_reset_at(instant, period, expected):
             "rate_limited",
             BreakerState.CLOSED,
             35,
+            NOW + timedelta(seconds=35),
+        ),
+        (
+            {},
+            {
+                "breaker": BreakerSnapshot("closed", 0, None, 60),
+                "rate": (15, NOW + timedelta(seconds=15)),
+            },
+            "rate_limited",
+            False,
+            "rate_limited",
+            BreakerState.CLOSED,
+            60,
+            NOW + timedelta(seconds=60),
+        ),
+        (
+            {},
+            {
+                "rate": (45, NOW + timedelta(seconds=45)),
+                "rate_partial": True,
+            },
+            "degraded",
+            True,
+            "partial_rate_limited",
+            BreakerState.CLOSED,
+            45,
+            NOW + timedelta(seconds=45),
         ),
         (
             {},
@@ -137,6 +190,7 @@ def test_window_reset_at(instant, period, expected):
             "provider_unavailable",
             BreakerState.CLOSED,
             None,
+            None,
         ),
         (
             {},
@@ -146,6 +200,7 @@ def test_window_reset_at(instant, period, expected):
             "circuit_half_open",
             BreakerState.HALF_OPEN,
             None,
+            None,
         ),
         (
             {},
@@ -154,6 +209,7 @@ def test_window_reset_at(instant, period, expected):
             True,
             "recent_failures",
             BreakerState.CLOSED,
+            None,
             None,
         ),
         (
@@ -170,11 +226,12 @@ def test_window_reset_at(instant, period, expected):
             None,
             BreakerState.CLOSED,
             None,
+            None,
         ),
-        ({}, {}, "unknown", True, None, BreakerState.CLOSED, None),
+        ({}, {}, "unknown", True, None, BreakerState.CLOSED, None, None),
     ],
 )
-def test_classify_binding_health(entry_kw, sig_kw, status, routable, reason, cb, retry):
+def test_classify_binding_health(entry_kw, sig_kw, status, routable, reason, cb, retry, reset_at):
     result = classify_binding_health(_entry(**entry_kw), HealthSignals(now=NOW, **sig_kw))
     assert (
         result.status,
@@ -182,12 +239,14 @@ def test_classify_binding_health(entry_kw, sig_kw, status, routable, reason, cb,
         result.reason,
         result.circuit_state,
         result.retry_after_seconds,
+        result.reset_at,
     ) == (
         status,
         routable,
         reason,
         cb,
         retry,
+        reset_at,
     )
 
 
@@ -284,3 +343,224 @@ async def test_resilient_runner_breaker_snapshot():
             await runner.run("brave", lambda: client.get("https://api.example/rl"))
         rl_snap = runner.breaker_snapshot("brave")
         assert rl_snap is not None and rl_snap.rate_limited_retry_after_seconds == 15
+
+
+class _QuotaRepoStub:
+    def __init__(self, snap: QuotaSnapshot | None = None, pool: NativePool | None = None) -> None:
+        self._snap = snap
+        self.limits = SimpleNamespace(get_pool=self._get_pool)
+        self._pool = pool
+
+    async def _get_pool(self, _pool_id: str) -> NativePool | None:
+        return self._pool
+
+    async def latest_quota(self, _provider: str, **_kwargs) -> QuotaSnapshot | None:
+        return self._snap
+
+
+def _snap(prov: str, source: QuotaSource, **kw) -> QuotaSnapshot:
+    base = {"provider": prov, "source": source, "unit_kind": UnitKind.CREDIT, "observed_at": NOW}
+    return QuotaSnapshot(**(base | kw))
+
+
+def _pool(prov: str, **kw) -> NativePool:
+    base = {
+        "pool_id": f"{prov}:keyed:credits",
+        "provider": prov,
+        "auth_mode": AuthMode.KEYED,
+        "native_unit": UnitKind.CREDIT,
+        "allowance": Decimal("1000"),
+        "remaining": Decimal("0"),
+        "observed_at": NOW,
+        "source": "vendor_api",
+        "confidence": Confidence.OBSERVED,
+    }
+    return NativePool(**(base | kw))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("prov", "snap", "pool", "cfg", "exp_rem", "exp_allow", "exp_ex"),
+    [
+        (
+            "firecrawl",
+            _snap(
+                "firecrawl",
+                QuotaSource.AUTHORITATIVE,
+                limit=Decimal("0"),
+                remaining=Decimal("0"),
+                reset_at=NOW + timedelta(days=5),
+            ),
+            None,
+            ProviderConfig(),
+            None,
+            None,
+            False,
+        ),
+        (
+            "firecrawl",
+            _snap("firecrawl", QuotaSource.AUTHORITATIVE, limit=None, remaining=Decimal("0")),
+            None,
+            ProviderConfig(),
+            Decimal("0"),
+            None,
+            False,
+        ),
+        (
+            "tavily",
+            _snap(
+                "tavily",
+                QuotaSource.OBSERVED,
+                limit=Decimal("1000"),
+                remaining=Decimal("0"),
+                reset_at=NOW - timedelta(seconds=1),
+                observed_at=NOW - timedelta(days=5),
+                metadata={"exhaustion": True, "vendor_402": True},
+            ),
+            None,
+            ProviderConfig(),
+            None,
+            Decimal("1000"),
+            False,
+        ),
+        (
+            "keenable",
+            None,
+            _pool(
+                "keenable",
+                allowance=Decimal("500"),
+                reset_at=None,
+                observed_at=datetime(2026, 2, 15, tzinfo=UTC),
+                source="vendor_402",
+            ),
+            ProviderConfig(),
+            None,
+            Decimal("500"),
+            False,
+        ),
+        (
+            "keenable",
+            None,
+            _pool(
+                "keenable",
+                allowance=Decimal("500"),
+                reset_at=None,
+                observed_at=datetime(2026, 3, 2, tzinfo=UTC),
+                source="vendor_402",
+            ),
+            ProviderConfig(),
+            Decimal("0"),
+            Decimal("500"),
+            True,
+        ),
+        (
+            "tavily",
+            None,
+            _pool(
+                "tavily",
+                tiers=[
+                    TierBalance(
+                        pool_id="tavily:keyed:paygo",
+                        tier="paid",
+                        native_unit=UnitKind.CREDIT,
+                        confidence=Confidence.OBSERVED,
+                    )
+                ],
+            ),
+            ProviderConfig(),
+            Decimal("0"),
+            Decimal("1000"),
+            False,
+        ),
+        (
+            "tavily",
+            None,
+            _pool("tavily", source="vendor_402"),
+            ProviderConfig(tavily_paygo_enabled=True),
+            Decimal("0"),
+            Decimal("1000"),
+            False,
+        ),
+        (
+            "tavily",
+            None,
+            _pool(
+                "tavily",
+                tiers=[
+                    TierBalance(
+                        pool_id="tavily:keyed:plan",
+                        tier="paid",
+                        native_unit=UnitKind.CREDIT,
+                        native_allowance=Decimal("1000"),
+                        native_remaining=Decimal("400"),
+                        confidence=Confidence.OBSERVED,
+                    )
+                ],
+            ),
+            ProviderConfig(tavily_paygo_enabled=True),
+            Decimal("0"),
+            Decimal("1000"),
+            True,
+        ),
+    ],
+)
+async def test_reader_quota_exhaustion_parity(prov, snap, pool, cfg, exp_rem, exp_allow, exp_ex):
+    cr = SimpleNamespace(id=uuid4(), provider_type=prov, auth_mode="keyed", generation=1)
+    reader = _Reader(_QuotaRepoStub(snap, pool), ProviderLimitsService(None), None, NOW)
+    quota = await reader._quota(cr, None, AuthMode.KEYED, cfg)
+    assert (quota.remaining, quota.allowance, quota.exhausted) == (exp_rem, exp_allow, exp_ex)
+
+
+@pytest.mark.asyncio
+async def test_reader_rate_wait_partial_vs_full():
+    cr = SimpleNamespace(id=uuid4(), provider_type="parallel", auth_mode="keyed", generation=1)
+    ops = (CredentialOperation.SEARCH, CredentialOperation.FETCH)
+    results: dict[LimitOperation, RateAdmission] = {}
+
+    async def admit(ctx):
+        return results[ctx.operation]
+
+    lim = SimpleNamespace(rate_limits=SimpleNamespace(admit=admit))
+    reader = _Reader(SimpleNamespace(), lim, None, NOW)
+    ok = RateAdmission(
+        admitted=True, provider="parallel", auth_mode=AuthMode.KEYED, attempt_id="status"
+    )
+    deny_45 = RateAdmission(
+        admitted=False,
+        provider="parallel",
+        auth_mode=AuthMode.KEYED,
+        attempt_id="status",
+        retry_after_seconds=45,
+        denials=[
+            RateDenial(
+                bucket_id="b1", window=RateWindowName.MINUTE, reset_at=NOW + timedelta(seconds=45)
+            )
+        ],
+    )
+    deny_20 = RateAdmission(
+        admitted=False,
+        provider="parallel",
+        auth_mode=AuthMode.KEYED,
+        attempt_id="status",
+        retry_after_seconds=20,
+        denials=[
+            RateDenial(
+                bucket_id="b2", window=RateWindowName.MINUTE, reset_at=NOW + timedelta(seconds=20)
+            )
+        ],
+    )
+
+    results = {LimitOperation.SEARCH: deny_45, LimitOperation.FETCH: ok}
+    assert await reader._rate_wait(cr, AuthMode.KEYED, ops, None) == (
+        (45, NOW + timedelta(seconds=45)),
+        True,
+    )
+
+    results = {LimitOperation.SEARCH: deny_45, LimitOperation.FETCH: deny_20}
+    assert await reader._rate_wait(cr, AuthMode.KEYED, ops, None) == (
+        (20, NOW + timedelta(seconds=20)),
+        False,
+    )
+
+    results = {LimitOperation.SEARCH: ok, LimitOperation.FETCH: ok}
+    assert await reader._rate_wait(cr, AuthMode.KEYED, ops, None) == ((None, None), False)
