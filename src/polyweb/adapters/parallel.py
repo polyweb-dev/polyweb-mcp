@@ -546,10 +546,8 @@ class ParallelAdapter(ProviderAdapter):
             if event.observed_at >= month_start and event.status.value == "success"
         ]
         ledger_spend = sum((self._event_spend(event) for event in current_events), Decimal("0"))
-        snapshot_spend = self._snapshot_spend(snapshot)
-        if snapshot is not None and self._snapshot_expired(snapshot, now):
-            snapshot_spend = Decimal("0")
-            self._soft_zero = False
+        expired = snapshot is not None and self._snapshot_expired(snapshot, now)
+        snapshot_spend = Decimal("0") if expired else self._snapshot_spend(snapshot)
         later_spend = sum(
             (
                 self._event_spend(event)
@@ -558,16 +556,23 @@ class ParallelAdapter(ProviderAdapter):
             ),
             Decimal("0"),
         )
-        manual = snapshot is not None and snapshot.metadata.get("manual_anchor") is True
+        manual = (
+            snapshot is not None and not expired and snapshot.metadata.get("manual_anchor") is True
+        )
         self._spend = (
             snapshot_spend + later_spend
             if manual
             else max(ledger_spend, snapshot_spend + later_spend)
         )
-        if snapshot is not None:
-            self._soft_zero = bool(snapshot.metadata.get("soft_zero", False))
-            if later_spend > 0:
-                self._soft_zero = False
+        self._soft_zero = bool(
+            snapshot is not None
+            and not expired
+            and later_spend == Decimal("0")
+            and (
+                bool(snapshot.metadata.get("soft_zero", False))
+                or snapshot.metadata.get("exhaustion_status") == 402
+            )
+        )
         self._hydrated_seed = self._free_seed
         self._hydrated_month = month_start
         return self._local_snapshot()
@@ -674,16 +679,21 @@ class ParallelAdapter(ProviderAdapter):
         assert seed is not None
         remaining = Decimal("0") if self._soft_zero else max(Decimal("0"), seed - self._spend)
         observed_at = datetime.now(UTC)
+        source = QuotaSource.OBSERVED if self._soft_zero else QuotaSource.ESTIMATED
+        metadata: dict[str, Any] = {"soft_zero": self._soft_zero, "window": "monthly"}
+        if self._soft_zero:
+            metadata["exhaustion"] = True
+            metadata["exhaustion_status"] = 402
         return QuotaSnapshot(
             provider=self.name,
-            source=QuotaSource.ESTIMATED,
+            source=source,
             remaining=remaining,
             limit=seed,
             reset_at=_month_end(observed_at),
             observed_at=observed_at,
             unit_kind=UnitKind.USD,
             display_unit="USD",
-            metadata={"soft_zero": self._soft_zero, "window": "monthly"},
+            metadata=metadata,
         )
 
     def _error(
