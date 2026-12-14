@@ -834,13 +834,21 @@ class LimitRepository:
             await session.commit()
         return True
 
-    async def release(self, attempt_id: str, reason: str, *, refund_rate: bool = False) -> bool:
+    async def release(
+        self,
+        attempt_id: str,
+        reason: str,
+        *,
+        refund_rate: bool = False,
+        refund_rate_buckets: Sequence[str] = (),
+    ) -> bool:
         """Release a reservation after a definite failure.
 
         ``refund_rate`` is the established non-dispatch path: it also deletes
         the attempt's rate rows because no vendor call happened. A definite
         vendor failure keeps its consumed rate units (the call did happen) and
-        only refunds the unused funds reservation.
+        only refunds the unused funds reservation, plus any ``successful_only``
+        rate buckets listed in ``refund_rate_buckets``.
         """
 
         async with self._session_factory() as session:
@@ -864,6 +872,13 @@ class LimitRepository:
             if refund_rate:
                 await session.execute(
                     delete(RateAttemptRow).where(RateAttemptRow.attempt_id == attempt_id)
+                )
+            elif refund_rate_buckets:
+                await session.execute(
+                    delete(RateAttemptRow).where(
+                        RateAttemptRow.attempt_id == attempt_id,
+                        RateAttemptRow.bucket_id.in_(tuple(refund_rate_buckets)),
+                    )
                 )
             await _insert_event(
                 session,

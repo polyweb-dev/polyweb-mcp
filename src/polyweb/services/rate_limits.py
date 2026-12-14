@@ -14,10 +14,12 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from polyweb.models.observability import ActorType
 from polyweb.models.provider_limits import (
     AuthMode,
     Confidence,
@@ -95,7 +97,7 @@ class RateLimitService:
         denials: list[RateDenial] = []
         retry_after: int | None = None
         for window in windows:
-            if window.kind == "free_daily_allowance":
+            if window.kind != "rate":
                 continue
             limit, remaining, observed_at, reset_at = _window_capacity_from_snapshot(
                 window, observations=observations, window_used=window_used, now=now
@@ -230,7 +232,13 @@ class RateLimitService:
         await self._repository.observe_rate(observation)
 
     async def window_details(
-        self, provider: str, auth_mode: AuthMode, now: datetime
+        self,
+        provider: str,
+        auth_mode: AuthMode,
+        now: datetime,
+        *,
+        credential_id: UUID | None = None,
+        upstream_pool_id: UUID | None = None,
     ) -> list[RateWindow]:
         """Return the rail's catalog windows with live measured capacity.
 
@@ -241,23 +249,75 @@ class RateLimitService:
         ones this method exists for.
         """
 
+        matching = sorted(
+            (
+                record
+                for record in self._records
+                if (
+                    record.provider == provider
+                    and record.auth_mode is auth_mode
+                    and record.rate is not None
+                )
+            ),
+            key=lambda rec: 0 if rec.operation is LimitOperation.SEARCH else 1,
+        )
         catalog = [
             window
-            for record in self._records
-            if (
-                record.provider == provider
-                and record.auth_mode is auth_mode
-                and record.rate is not None
-            )
-            for window in record.rate.windows
+            for record in matching
+            for window in (record.rate.windows if record.rate is not None else ())
         ]
         windows = _unique_windows(catalog)
+        suffix = _scope_suffix(credential_id, upstream_pool_id)
+        if suffix is not None:
+            windows = [
+                window.model_copy(update={"bucket_id": f"{window.bucket_id}#{suffix}"})
+                for window in windows
+            ]
         if self._repository is None:
             return windows
         measured: list[RateWindow] = []
         for window in windows:
             measured.append(await self._window_detail(provider, window, now))
         return measured
+
+    async def record_invalid_or_usage_attempt(
+        self,
+        *,
+        attempt_id: str,
+        provider: str,
+        auth_mode: AuthMode,
+        operation: LimitOperation,
+        attempted_at: datetime,
+        actor_type: ActorType | None,
+        actor_id: UUID | None,
+        credential_id: UUID | None = None,
+        upstream_pool_id: UUID | None = None,
+    ) -> None:
+        """Record one consumed slot in a provider's invalid-request/usage bucket."""
+
+        if self._repository is None or actor_type is None or actor_id is None:
+            return
+        resolved = self._minute_bucket(
+            provider, auth_mode, operation=operation, bucket_kind="invalid_or_usage"
+        )
+        if resolved is None:
+            return
+        bucket_id, window = resolved
+        suffix = _scope_suffix(credential_id, upstream_pool_id)
+        if suffix is not None:
+            bucket_id = f"{bucket_id}#{suffix}"
+        await self._repository.record_rate_attempt(
+            attempt_id=attempt_id,
+            bucket_id=bucket_id,
+            provider=provider,
+            auth_mode=auth_mode,
+            operation=operation,
+            window=window.window,
+            units=_UNITS_PER_ATTEMPT,
+            attempted_at=attempted_at,
+            actor_type=actor_type,
+            actor_id=actor_id,
+        )
 
     async def record_vendor_cooldown(
         self,
@@ -268,6 +328,8 @@ class RateLimitService:
         *,
         credential_id: UUID | None = None,
         upstream_pool_id: UUID | None = None,
+        operation: LimitOperation | None = None,
+        bucket_kind: Literal["rate", "invalid_or_usage"] = "rate",
     ) -> None:
         """Record one vendor 429 cooldown as rate state, never as budget state.
 
@@ -279,7 +341,9 @@ class RateLimitService:
 
         if self._repository is None or retry_after_seconds < 0:
             return
-        resolved = self._minute_bucket(provider, auth_mode)
+        resolved = self._minute_bucket(
+            provider, auth_mode, operation=operation, bucket_kind=bucket_kind
+        )
         if resolved is None:
             return
         bucket_id, window = resolved
@@ -304,7 +368,7 @@ class RateLimitService:
                     remaining=remaining,
                     reset_at=attempted_at + timedelta(seconds=retry_after_seconds),
                     observed_at=attempted_at,
-                    operation=self._operation_for(provider, catalog_bucket_id),
+                    operation=operation or self._operation_for(provider, catalog_bucket_id),
                     source="vendor_retry_after",
                     confidence=Confidence.OBSERVED,
                 )
@@ -390,7 +454,7 @@ class RateLimitService:
         allowance permits a funded paid search and never returns 429.
         """
 
-        if window.kind == "free_daily_allowance":
+        if window.kind != "rate":
             return None, None, 0
         units = _UNITS_PER_ATTEMPT
         limit, remaining, observed_at, reset_at = await self._capacity(
@@ -541,16 +605,35 @@ class RateLimitService:
             return None
         return max(matching, key=lambda observation: observation.observed_at)
 
-    def _minute_bucket(self, provider: str, auth_mode: AuthMode) -> tuple[str, RateWindow] | None:
+    def _minute_bucket(
+        self,
+        provider: str,
+        auth_mode: AuthMode,
+        *,
+        operation: LimitOperation | None = None,
+        bucket_kind: Literal["rate", "invalid_or_usage"] = "rate",
+    ) -> tuple[str, RateWindow] | None:
         """Return the rail's documented minute bucket and window, when one exists."""
 
-        for record in self._records:
-            if record.provider != provider or record.auth_mode is not auth_mode:
-                continue
-            if record.rate is None:
-                continue
+        candidates = [
+            record
+            for record in self._records
+            if (
+                record.provider == provider
+                and record.auth_mode is auth_mode
+                and record.rate is not None
+            )
+        ]
+        if operation is not None:
+            candidates.sort(key=lambda rec: 0 if rec.operation is operation else 1)
+        for record in candidates:
+            assert record.rate is not None
             window = next(
-                (item for item in record.rate.windows if item.window is RateWindowName.MINUTE),
+                (
+                    item
+                    for item in record.rate.windows
+                    if item.window is RateWindowName.MINUTE and item.kind == bucket_kind
+                ),
                 None,
             )
             if window is not None:
@@ -685,7 +768,7 @@ def _catalog_progress(
         if auth_mode is not None and record.auth_mode is not auth_mode:
             continue
         for window in record.rate.windows:
-            if window.window.value not in ("1h", "1d"):
+            if window.window.value not in ("1h", "1d") or window.kind == "invalid_or_usage":
                 continue
             views.append(
                 RateProgressView(

@@ -7,6 +7,7 @@ POST https://api.fetch.tinyfish.ai.
 """
 
 import json
+import math
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -113,10 +114,10 @@ class TinyfishAdapter(ProviderAdapter):
             headers["User-Agent"] = user_agent
         request = httpx.Request(method, url, json=json, params=params, headers=headers)
         response = await self._client.send(request, auth=None, follow_redirects=False)
-        # Tinyfish answers an exhausted daily free allowance (wallet spending off)
-        # with 429 RATE_LIMIT_EXCEEDED and details.reason="free_allowance_exhausted".
-        # Surface it here as a non-retryable error before ResilientRunner retries it.
-        if response.status_code == 429 and _is_free_allowance_exhausted(response):
+        # Surface all 429s before ResilientRunner consumes the response so
+        # free_allowance_exhausted stays terminal (non-retryable) and ordinary
+        # or invalid_or_usage_limit 429s preserve Retry-After and details.reason.
+        if response.status_code == 429:
             raise self._http_error(response)
         return response
 
@@ -525,9 +526,16 @@ class TinyfishAdapter(ProviderAdapter):
             return self._error("forbidden", message, retryable=False, status=403)
         if status in (400, 422):
             message = self._provider_error_message(response) or f"HTTP {status}"
-            return self._error("bad_request", message, retryable=False, status=status)
+            return self._error(
+                "bad_request",
+                message,
+                retryable=False,
+                status=status,
+                details={"invalid_request": True},
+            )
         if status == 429:
-            if _is_free_allowance_exhausted(response):
+            reason = _rate_limit_reason(response)
+            if reason == "free_allowance_exhausted":
                 reset_at = _next_utc_midnight(self._clock())
                 self._last_free_allowance_reset_at = reset_at
                 return self._error(
@@ -541,7 +549,19 @@ class TinyfishAdapter(ProviderAdapter):
                     },
                 )
             self._last_free_allowance_reset_at = None
-            return self._error("rate_limited", "rate limit exceeded", retryable=True, status=429)
+            details: dict[str, Any] = {}
+            retry_after = _retry_after_seconds(response, self._clock)
+            if retry_after is not None:
+                details["retry_after_seconds"] = retry_after
+            if reason is not None:
+                details["reason"] = reason
+            return self._error(
+                "rate_limited",
+                "rate limit exceeded",
+                retryable=True,
+                status=429,
+                details=details,
+            )
         return self._error(
             "http_error",
             f"HTTP {status}",
@@ -689,20 +709,42 @@ def _fetch_content_type(format_value: Any, raw_content: Any) -> str:
     return _FETCH_CONTENT_TYPES.get(format_val, "text/markdown")
 
 
-def _is_free_allowance_exhausted(response: httpx.Response) -> bool:
-    """Return True when a 429 body signals an exhausted daily free allowance."""
+def _rate_limit_reason(response: httpx.Response) -> str | None:
+    """Return the normalized ``details.reason`` from a Tinyfish error body, if any."""
     try:
         payload: Any = response.json()
     except Exception:
-        return False
+        return None
     if not isinstance(payload, dict):
-        return False
+        return None
     error = payload.get("error")
     details = error.get("details") if isinstance(error, dict) else payload.get("details")
     if not isinstance(details, dict):
-        return False
+        return None
     reason: object = details.get("reason")
-    return isinstance(reason, str) and reason.strip().lower() == "free_allowance_exhausted"
+    if not isinstance(reason, str):
+        return None
+    normalized = reason.strip().lower()
+    return normalized or None
+
+
+def _retry_after_seconds(response: httpx.Response, clock: Callable[[], datetime]) -> int | None:
+    """Parse ``Retry-After`` (numeric seconds or HTTP-date) into whole seconds."""
+    raw = response.headers.get("retry-after")
+    if raw is None:
+        return None
+    try:
+        seconds = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        retry_at = parse_http_date(raw)
+        if retry_at is None:
+            return None
+        now = clock()
+        utc_now = now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
+        seconds = (retry_at - utc_now).total_seconds()
+    if not math.isfinite(seconds):
+        return None
+    return max(0, math.ceil(seconds))
 
 
 def _next_utc_midnight(now: datetime) -> datetime:

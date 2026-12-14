@@ -838,8 +838,26 @@ class ProviderLimitsService:
         if self._repository is None:
             return
         record = self._record(admission.provider, admission.operation, admission.auth_mode)
+        if isinstance(error.details, dict) and error.details.get("invalid_request") is True:
+            await self._rates.record_invalid_or_usage_attempt(
+                attempt_id=admission.attempt_id,
+                provider=admission.provider,
+                auth_mode=admission.auth_mode,
+                operation=admission.operation,
+                attempted_at=self._clock(),
+                actor_type=admission.actor_type,
+                actor_id=admission.actor_id,
+                credential_id=admission.credential_id,
+                upstream_pool_id=admission.upstream_pool_id,
+            )
         if not charged_document or charged_native is None:
-            await self._repository.release(admission.attempt_id, error.code)
+            refund_buckets = _successful_only_buckets(record, admission)
+            if refund_buckets:
+                await self._repository.release(
+                    admission.attempt_id, error.code, refund_rate_buckets=refund_buckets
+                )
+            else:
+                await self._repository.release(admission.attempt_id, error.code)
             return
         await self._repository.finalize(
             LimitDebit(
@@ -1386,12 +1404,11 @@ class ProviderLimitsService:
         free_tiers = [tier for tier in tiers if tier.tier == "free"]
         paid_tiers = [tier for tier in tiers if tier.tier == "paid"]
         unknown_tiers = [tier for tier in tiers if tier.tier == "unknown"]
-        # The Tavily rail exposes live minute headroom and its vendor cooldown
-        # through the detail windows; the hourly/daily progress contract above
-        # stays untouched.
+        # Tavily and Tinyfish expose live minute headroom (and vendor cooldowns)
+        # through the detail windows; hourly/daily progress bars stay untouched.
         rate_windows = (
             await self._rates.window_details(provider, auth_mode, now)
-            if provider == "tavily"
+            if provider in ("tavily", "tinyfish")
             else None
         )
         return ProviderAuthLimits(
@@ -1778,6 +1795,34 @@ class ProviderLimitsService:
         "admit_attempt": admit_attempt,
         "record_success": record_success,
     }
+
+
+def _successful_only_buckets(
+    record: ProviderLimitRecord, admission: LimitAdmission
+) -> tuple[str, ...]:
+    """Return scoped rate buckets on ``admission`` that only count successful calls."""
+
+    if record.rate is None:
+        return ()
+    successful_base = {window.bucket_id for window in record.rate.windows if window.successful_only}
+    if not successful_base:
+        return ()
+    buckets = [
+        reservation.bucket_id
+        for reservation in admission.rate_reservations
+        if reservation.bucket_id.split("#", 1)[0] in successful_base
+    ]
+    if buckets:
+        return tuple(dict.fromkeys(buckets))
+    if admission.upstream_pool_id is not None:
+        suffix: str | None = f"pool:{admission.upstream_pool_id}"
+    elif admission.credential_id is not None:
+        suffix = f"cred:{admission.credential_id}"
+    else:
+        suffix = None
+    return tuple(
+        f"{bucket}#{suffix}" if suffix is not None else bucket for bucket in sorted(successful_base)
+    )
 
 
 def _is_fresh_vendor_value(pool: NativePool) -> bool:

@@ -75,6 +75,12 @@ TAVILY_DEFAULT_BUCKET_ID: Final[str] = "tavily:keyed:search:requests"
 TAVILY_RPM_DEV: Final[Decimal] = Decimal("100")
 TAVILY_RPM_PROD: Final[Decimal] = Decimal("1000")
 
+# Tinyfish fetch counts successful URLs only toward its 1,000/day free window
+# (separate from the 150/min all-URLs window), and shares one 60/min bucket
+# across invalid requests and usage reads.
+TINYFISH_FETCH_DAILY_BUCKET_ID: Final[str] = "tinyfish:keyed:fetch:successful_urls"
+TINYFISH_INVALID_OR_USAGE_BUCKET_ID: Final[str] = "tinyfish:keyed:invalid_or_usage:requests"
+
 # Example-only reference prices. They are documented vendor prices, not account
 # confirmations, so the conversion profiles that use them stay estimated.
 KEENABLE_LIST_USD_PER_REQUEST: Final[Decimal] = Decimal("0.004")
@@ -100,6 +106,8 @@ def _request_window(
     unit: RateUnit = RateUnit.REQUESTS,
     source: str = "documented",
     bucket: str | None = None,
+    kind: Literal["rate", "free_daily_allowance", "invalid_or_usage"] = "rate",
+    successful_only: bool = False,
 ) -> RateWindow:
     """Build one documented rate window with a stable shared bucket ID."""
 
@@ -110,6 +118,8 @@ def _request_window(
         scope=scope,
         unit=unit,
         source=source,
+        kind=kind,
+        successful_only=successful_only,
     )
 
 
@@ -265,6 +275,16 @@ def _keyless_documented_tier(
 
 
 def _tinyfish_records() -> list[ProviderLimitRecord]:
+    invalid_or_usage = _request_window(
+        "tinyfish",
+        AuthMode.KEYED,
+        "invalid_or_usage",
+        "60",
+        window=RateWindowName.MINUTE,
+        scope=RateScope.ORG,
+        bucket=TINYFISH_INVALID_OR_USAGE_BUCKET_ID,
+        kind="invalid_or_usage",
+    )
     search_rate = _rate(
         _request_window(
             "tinyfish",
@@ -272,7 +292,7 @@ def _tinyfish_records() -> list[ProviderLimitRecord]:
             "search",
             "30",
             window=RateWindowName.MINUTE,
-            scope=RateScope.KEY,
+            scope=RateScope.ORG,
         ),
         _request_window(
             "tinyfish",
@@ -280,8 +300,17 @@ def _tinyfish_records() -> list[ProviderLimitRecord]:
             "search",
             "500",
             window=RateWindowName.HOUR,
-            scope=RateScope.KEY,
+            scope=RateScope.ORG,
         ),
+        _request_window(
+            "tinyfish",
+            AuthMode.KEYED,
+            "search",
+            "12000",
+            window=RateWindowName.DAY,
+            scope=RateScope.ORG,
+        ),
+        invalid_or_usage,
     )
     fetch_rate = _rate(
         _request_window(
@@ -290,7 +319,7 @@ def _tinyfish_records() -> list[ProviderLimitRecord]:
             "fetch",
             "150",
             window=RateWindowName.MINUTE,
-            scope=RateScope.KEY,
+            scope=RateScope.ORG,
             unit=RateUnit.URLS,
         ),
         _request_window(
@@ -299,9 +328,12 @@ def _tinyfish_records() -> list[ProviderLimitRecord]:
             "fetch",
             "1000",
             window=RateWindowName.DAY,
-            scope=RateScope.KEY,
+            scope=RateScope.ORG,
             unit=RateUnit.URLS,
+            bucket=TINYFISH_FETCH_DAILY_BUCKET_ID,
+            successful_only=True,
         ),
+        invalid_or_usage,
     )
     free_profile = _profile("0", source="unbilled_free")
     return [
@@ -313,6 +345,7 @@ def _tinyfish_records() -> list[ProviderLimitRecord]:
             budget=None,
             profile=free_profile,
             plan_name="Free within rate limits",
+            version=2,
         ),
         _record(
             "tinyfish",
@@ -322,6 +355,7 @@ def _tinyfish_records() -> list[ProviderLimitRecord]:
             budget=None,
             profile=free_profile,
             plan_name="Free within rate limits",
+            version=2,
         ),
     ]
 
