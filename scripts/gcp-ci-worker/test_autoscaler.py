@@ -155,6 +155,100 @@ class QueueTests(unittest.TestCase):
         self.spawn.assert_called_once()
         self.assertEqual(self.spawn.call_args.args[0], "mutation")
 
+    def test_booting_mutation_worker_is_reserved_before_reclaiming_capacity(self):
+        # POLYWEBMCP-70: a pending standard workflow earlier in the queue must not
+        # trigger make_room to delete a still-booting 64-vCPU mutation worker that
+        # a later pending heavy workflow needs.
+        state = {
+            "workers": {
+                "heavy-vm": worker("heavy-vm", "mutation", created_at=970, last_busy=970),
+            }
+        }
+        drain = unittest.mock.Mock(return_value=True)
+        self.manage(
+            {"pending": [task("standard"), task("heavy")]},
+            state,
+            now=1000,
+            max_cpus=64,
+            drain=drain,
+        )
+        drain.assert_not_called()
+        self.destroy.assert_not_called()
+        self.spawn.assert_not_called()
+        self.assertIn("heavy-vm", state["workers"])
+        self.assertEqual(state["workers"]["heavy-vm"]["last_busy"], 1000)
+
+    def test_unneeded_booting_worker_is_still_reclaimed_for_other_profile(self):
+        # If no pending heavy workflow needs the booting mutation worker (e.g. its
+        # pipeline was cancelled while booting), capacity reclamation still frees it.
+        state = {
+            "workers": {
+                "heavy-vm": worker("heavy-vm", "mutation", created_at=970, last_busy=970),
+            }
+        }
+        self.manage({"pending": [task("standard")]}, state, now=1000, max_cpus=64)
+        self.destroy.assert_called_once_with("heavy-vm")
+        self.spawn.assert_called_once()
+        self.assertEqual(self.spawn.call_args.args[0], "standard")
+
+    def test_excess_booting_worker_beyond_pending_demand_is_reclaimed_keeping_warm(self):
+        # Two standard workers exist for one pending standard workflow; keep the warm
+        # worker and reclaim only the excess booting worker so heavy fits in 80 vCPUs.
+        state = {
+            "workers": {
+                "s-warm": worker(
+                    "s-warm", "standard", created_at=900, last_busy=990, seen_running=True
+                ),
+                "s-boot": worker("s-boot", "standard", created_at=980, last_busy=980),
+            }
+        }
+        self.manage({"pending": [task("heavy"), task("standard")]}, state, now=1000, max_cpus=80)
+        self.destroy.assert_called_once_with("s-boot")
+        self.assertIn("s-warm", state["workers"])
+        self.spawn.assert_called_once()
+        self.assertEqual(self.spawn.call_args.args[0], "mutation")
+
+    def test_make_room_skips_reclaim_when_reserved_workers_still_block_budget(self):
+        # Reserved standard worker (16 vCPUs) already prevents heavy (64 vCPUs) from
+        # fitting in 64 vCPUs; do not needlessly delete an unrelated idle medium worker.
+        state = {
+            "workers": {
+                "s-boot": worker("s-boot", "standard", created_at=980, last_busy=980),
+                "med-idle": worker("med-idle", "medium", created_at=950, last_busy=980),
+            }
+        }
+        self.manage({"pending": [task("heavy"), task("standard")]}, state, now=1000, max_cpus=64)
+        self.destroy.assert_not_called()
+        self.spawn.assert_not_called()
+        self.assertEqual(set(state["workers"]), {"s-boot", "med-idle"})
+
+    def test_multiple_pending_profiles_reserve_matching_workers_before_reclaim(self):
+        # Within 24 vCPUs, preserve the booting standard worker (16 vCPUs) for the
+        # later pending standard workflow and reclaim the unneeded medium worker (8 vCPUs)
+        # so the earlier pending small workflow (4 vCPUs) fits.
+        state = {
+            "workers": {
+                "s1": worker("s1", "standard", created_at=980, last_busy=980),
+                "med1": worker("med1", "medium", created_at=970, last_busy=970),
+            }
+        }
+        self.manage({"pending": [task("small"), task("standard")]}, state, now=1000, max_cpus=24)
+        self.destroy.assert_called_once_with("med1")
+        self.assertIn("s1", state["workers"])
+        self.spawn.assert_called_once()
+        self.assertEqual(self.spawn.call_args.args[0], "small")
+
+    def test_exact_profile_worker_is_preferred_over_combined_worker(self):
+        state = {
+            "workers": {
+                "comb": worker("comb", "combined", created_at=980, last_busy=980),
+                "std": worker("std", "standard", created_at=980, last_busy=980),
+            }
+        }
+        self.manage({"pending": [task("standard"), task("heavy")]}, state, now=1000, max_cpus=80)
+        self.destroy.assert_not_called()
+        self.spawn.assert_not_called()
+
     def test_idle_matching_worker_is_reused(self):
         self.manage({"pending": [task()]}, {"workers": {"vm": worker()}})
         self.spawn.assert_not_called()
