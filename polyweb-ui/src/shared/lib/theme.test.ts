@@ -1,8 +1,42 @@
-import { afterEach, describe, expect, it } from "vitest"
-import { readThemePreference, resolveTheme, setThemePreference } from "./theme"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { readThemePreference, resolveTheme, setThemePreference, startTheme } from "./theme"
+
+function stubMatchMedia(initialMatches: boolean) {
+  let matches = initialMatches
+  const listeners = new Set<() => void>()
+  const original = Object.getOwnPropertyDescriptor(window, "matchMedia")
+  const mql = {
+    get matches() {
+      return matches
+    },
+    media: "(prefers-color-scheme: light)",
+    addEventListener: (_type: string, listener: () => void) => {
+      listeners.add(listener)
+    },
+    removeEventListener: (_type: string, listener: () => void) => {
+      listeners.delete(listener)
+    },
+  }
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: vi.fn(() => mql),
+  })
+  return {
+    setMatches(next: boolean) {
+      matches = next
+      for (const listener of listeners) listener()
+    },
+    restore() {
+      if (original) Object.defineProperty(window, "matchMedia", original)
+      else Reflect.deleteProperty(window, "matchMedia")
+    },
+  }
+}
 
 describe("theme", () => {
   afterEach(() => {
+    vi.restoreAllMocks()
     window.localStorage.clear()
     delete document.documentElement.dataset.theme
   })
@@ -22,5 +56,39 @@ describe("theme", () => {
   it("keeps an explicit choice regardless of the system", () => {
     expect(resolveTheme("dark")).toBe("dark")
     expect(resolveTheme("light")).toBe("light")
+  })
+
+  it("keeps the in-memory preference for this page view when localStorage is blocked", () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError")
+    })
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError")
+    })
+
+    setThemePreference("light")
+    expect(document.documentElement.dataset.theme).toBe("light")
+    expect(readThemePreference()).toBe("light")
+  })
+
+  it("follows live OS color-scheme changes in System mode even when localStorage is blocked", () => {
+    const media = stubMatchMedia(false)
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError")
+    })
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError")
+    })
+
+    try {
+      startTheme()
+      setThemePreference("system")
+      expect(document.documentElement.dataset.theme).toBe("dark")
+
+      media.setMatches(true)
+      expect(document.documentElement.dataset.theme).toBe("light")
+    } finally {
+      media.restore()
+    }
   })
 })
