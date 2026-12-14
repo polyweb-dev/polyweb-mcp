@@ -225,4 +225,45 @@ describe("KeyDialog", () => {
     expect(api.createVaultKey).toHaveBeenCalledTimes(1)
     expect(api.startVaultOAuth).not.toHaveBeenCalled()
   })
+
+  it("fits the generated balance key label within 100 characters and surfaces creation failure", async () => {
+    const user = userEvent.setup()
+    const onSaved = vi.fn()
+    const longLabel = "P".repeat(95)
+    api.createVaultKey
+      .mockResolvedValueOnce({ ...existingKey, id: "key-long", provider_type: "parallel", label: longLabel })
+      .mockRejectedValueOnce(new ApiError(422, "Invalid request", null))
+    render(<KeyDialog mode="add" onClose={vi.fn()} onSaved={onSaved} />)
+
+    await user.click(screen.getByRole("combobox", { name: "Provider" }))
+    await user.click(await screen.findByRole("option", { name: "Parallel" }))
+    await user.clear(screen.getByLabelText("Label"))
+    await user.type(screen.getByLabelText("Label"), longLabel)
+    await user.type(screen.getByLabelText("API key"), "par-secret")
+    await user.click(screen.getByRole("button", { name: "Add key and connect" }))
+
+    await waitFor(() => expect(api.createVaultKey).toHaveBeenCalledTimes(2))
+    const balancePayload = api.createVaultKey.mock.calls[1]?.[0] as { label: string }
+    expect(balancePayload.label.length).toBeLessThanOrEqual(100)
+    expect(onSaved).not.toHaveBeenCalled()
+  })
+
+  it("does not restart the OAuth device flow when the parent re-renders with a new onSaved", async () => {
+    const user = userEvent.setup()
+    api.createVaultKey
+      .mockResolvedValueOnce({ ...existingKey, id: "key-1", provider_type: "parallel", label: "Parallel key" })
+      .mockResolvedValueOnce({ ...existingKey, id: "key-oauth", provider_type: "parallel", label: "Parallel key balance", auth_mode: "oauth" })
+    api.startVaultOAuth.mockResolvedValue({ user_code: "ABCD-EFGH", verification_uri: "https://example.com", interval: 5, expires_in: 600 })
+    const view = render(<KeyDialog mode="add" onClose={vi.fn()} onSaved={() => undefined} />)
+
+    await user.click(screen.getByRole("combobox", { name: "Provider" }))
+    await user.click(await screen.findByRole("option", { name: "Parallel" }))
+    await user.type(screen.getByLabelText("API key"), "par-secret")
+    await user.click(screen.getByRole("button", { name: "Add key and connect" }))
+    await screen.findByRole("dialog", { name: "Connect Parallel" })
+
+    view.rerender(<KeyDialog mode="add" onClose={vi.fn()} onSaved={() => undefined} />)
+    await waitFor(() => expect(api.startVaultOAuth).toHaveBeenCalled())
+    expect(api.startVaultOAuth).toHaveBeenCalledTimes(1)
+  })
 })

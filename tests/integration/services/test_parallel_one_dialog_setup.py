@@ -39,7 +39,7 @@ from polyweb.models.schema_enums import OAuthGrantStatus
 from polyweb.models.vault import KeyPoolCreate, VaultKeyCreate
 from polyweb.persistence.key_pools import KeyPoolRepository
 from polyweb.persistence.oauth_grants import CredentialOAuthGrantRow, oauth_secret_slot
-from polyweb.services.control_errors import ResourceConflict
+from polyweb.services.control_errors import ResourceConflict, ResourceInvalid
 from polyweb.services.execution import ExecutionService
 from polyweb.services.key_pools import KeyPoolService
 from polyweb.services.projects import ProjectService
@@ -251,5 +251,68 @@ async def test_a_new_pool_names_the_rule_it_breaks(tmp_path: Path) -> None:
                 admin, second.id, KeyPoolCreate(label="Other", project_id=project.id)
             )
         assert taken.value.code == "PROJECT_HAS_PROVIDER_POOL"
+    finally:
+        await boot.repository.close()
+
+
+@pytest.mark.asyncio
+async def test_oauth_balance_only_key_cannot_back_a_pool_server_side(tmp_path: Path) -> None:
+    """PR #199 Blocker #3: Parallel's balance-only OAuth key must be rejected by KeyPoolService."""
+    boot = await bootstrap_fresh_alpha(tmp_path / "oauth-pool-reject.db")
+    try:
+        admin = temp_principal(boot.admin_user)
+        store = EncryptedDbSecretStore(boot.repository, SecretCodec(MasterKey(b"0" * 32)))
+        vault = VaultKeyService(boot.repository, store)
+        pools = KeyPoolService(boot.repository)
+        project = await ProjectService(boot.repository).create_project(
+            admin, ProjectCreate(name="ProjOAuthReject", slug=f"proj-{uuid4().hex[:8]}")
+        )
+        oauth_key = await vault.create(
+            admin,
+            VaultKeyCreate(
+                provider_type="parallel",
+                label="Parallel balance",
+                auth_mode=CredentialAuthMode.OAUTH,
+            ),
+        )
+        with pytest.raises((ResourceInvalid, ResourceConflict)):
+            await pools.create(
+                admin, oauth_key.id, KeyPoolCreate(label="Illegal", project_id=project.id)
+            )
+    finally:
+        await boot.repository.close()
+
+
+@pytest.mark.asyncio
+async def test_assigning_pool_to_project_with_provider_pool_names_conflict_code(
+    tmp_path: Path,
+) -> None:
+    """PR #199 Major #8: assign() must emit PROJECT_HAS_PROVIDER_POOL, not generic POOL_CONFLICT."""
+    boot = await bootstrap_fresh_alpha(tmp_path / "assign-conflict.db")
+    try:
+        admin = temp_principal(boot.admin_user)
+        store = EncryptedDbSecretStore(boot.repository, SecretCodec(MasterKey(b"0" * 32)))
+        vault = VaultKeyService(boot.repository, store)
+        pools = KeyPoolService(boot.repository)
+        project = await ProjectService(boot.repository).create_project(
+            admin, ProjectCreate(name="ProjAssignConflict", slug=f"proj-{uuid4().hex[:8]}")
+        )
+        first, second = [
+            await vault.create(
+                admin,
+                VaultKeyCreate(
+                    provider_type="parallel",
+                    label=label,
+                    auth_mode=CredentialAuthMode.API_KEY,
+                    secret=SecretStr(f"secret-{label}"),
+                ),
+            )
+            for label in ("first", "second")
+        ]
+        await pools.create(admin, first.id, KeyPoolCreate(label="Live", project_id=project.id))
+        unassigned = await pools.create(admin, second.id, KeyPoolCreate(label="Waiting"))
+        with pytest.raises(ResourceConflict) as conflict:
+            await pools.assign(admin, unassigned.id, project.id)
+        assert conflict.value.code == "PROJECT_HAS_PROVIDER_POOL"
     finally:
         await boot.repository.close()

@@ -259,5 +259,59 @@ describe("AddCapacityDialog", () => {
       await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
       expect(api.createVaultKey).not.toHaveBeenCalled()
     })
+
+    it("does not silently reuse a leftover unassigned pool that already has spend", async () => {
+      api.listKeyPools.mockResolvedValue([{ ...pool, id: "spent-leftover", label: "Alpha", project_id: null, budget_used_usd: 15 }])
+      api.assignKeyPool.mockResolvedValue({})
+      render(<AddCapacityDialog item={item} projects={[alpha]} project={alpha} onClose={vi.fn()} onSaved={vi.fn()} />)
+      await userEvent.click(screen.getByRole("switch", { name: "Budget" }))
+      await userEvent.type(screen.getByLabelText("Budget (USD)"), "50")
+      await userEvent.click(screen.getByRole("button", { name: "Create pool" }))
+      await waitFor(() => expect(api.listKeyPools).toHaveBeenCalled())
+      expect(api.updateKeyPool).not.toHaveBeenCalledWith("spent-leftover", expect.anything())
+      expect(api.assignKeyPool).not.toHaveBeenCalledWith("spent-leftover", "p1")
+    })
+
+    it("keeps submit disabled while createBalanceKey is still in flight", async () => {
+      api.createKeyPool.mockResolvedValue({})
+      api.createVaultKey.mockReturnValue(new Promise(() => undefined))
+      render(<AddCapacityDialog item={parallelKey} projects={[alpha]} project={alpha} onClose={vi.fn()} onSaved={vi.fn()} />)
+      await screen.findByRole("checkbox", { name: "Connect your Parallel account to show the balance" })
+      const submit = screen.getByRole("button", { name: "Create pool and connect" })
+      await userEvent.click(submit)
+      await waitFor(() => expect(api.createVaultKey).toHaveBeenCalledTimes(1))
+      expect(submit).toBeDisabled()
+    })
+
+    it("keeps the created key label aligned with the balance key when pool save is retried", async () => {
+      api.createVaultKey
+        .mockResolvedValueOnce({ ...parallelKey, id: "created-api", label: "Prod Parallel" })
+        .mockResolvedValueOnce({ ...balanceKey, id: "created-bal", label: "Prod Parallel balance" })
+      api.createKeyPool.mockRejectedValueOnce(new Error("boom")).mockResolvedValueOnce({})
+      api.startVaultOAuth.mockReturnValue(new Promise(() => undefined))
+      render(<AddCapacityDialog provider="parallel" projects={[alpha]} project={alpha} onClose={vi.fn()} onSaved={vi.fn()} />)
+      await userEvent.clear(screen.getByLabelText("Label"))
+      await userEvent.type(screen.getByLabelText("Label"), "Prod Parallel")
+      await userEvent.type(screen.getByLabelText("API key"), "secret")
+      await userEvent.click(screen.getByRole("button", { name: "Create pool and connect" }))
+      expect(await screen.findByRole("alert")).toHaveTextContent("The pool did not save. Try again")
+      await userEvent.clear(screen.getByLabelText("Label"))
+      await userEvent.type(screen.getByLabelText("Label"), "Edited After Save")
+      await userEvent.click(screen.getByRole("button", { name: "Create pool and connect" }))
+      await screen.findByRole("dialog", { name: "Connect Parallel" })
+      expect(api.createVaultKey).toHaveBeenNthCalledWith(2, expect.objectContaining({ label: "Prod Parallel balance" }))
+    })
+
+    it("recognizes a connected balance key even when an older disconnected one appears first", async () => {
+      const stale = { ...balanceKey, id: "stale-bal", label: "Old balance" }
+      const live = { ...balanceKey, id: "live-bal", label: "Parallel key balance" }
+      api.listVaultKeys.mockResolvedValue([parallelKey, stale, live])
+      api.getVaultOAuth.mockImplementation((id: string) =>
+        Promise.resolve({ status: id === "live-bal" ? "connected" : "disconnected" })
+      )
+      render(<AddCapacityDialog item={parallelKey} projects={[alpha]} project={alpha} onClose={vi.fn()} onSaved={vi.fn()} />)
+      await waitFor(() => expect(api.getVaultOAuth).toHaveBeenCalled())
+      expect(screen.queryByRole("checkbox", { name: "Connect your Parallel account to show the balance" })).toBeNull()
+    })
   })
 })
