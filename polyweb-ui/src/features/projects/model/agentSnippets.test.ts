@@ -23,4 +23,15 @@ describe("agentSnippets", () => {
     expect(snippets[4].code).toContain("https://r/search")
     expect(JSON.parse(snippets[1].code).mcpServers.polyweb.headers.Authorization).toBe("Bearer pw_secret")
   })
+
+  it("does not instruct users to paste a live API key into git-tracked workspace .vscode/mcp.json", () => {
+    const snippets = agentSnippets("pw_secret", { mcpUrl: "https://m/mcp", restOrigin: "https://r" })
+    const vscode = snippets.find((snippet) => snippet.id === "vscode")
+    expect(vscode).toBeDefined()
+    const embedsLiveKeyInWorkspaceFile =
+      vscode !== undefined &&
+      vscode.hint.includes(".vscode/mcp.json") &&
+      vscode.code.includes("pw_secret")
+    expect(embedsLiveKeyInWorkspaceFile).toBe(false)
+  })
 })
