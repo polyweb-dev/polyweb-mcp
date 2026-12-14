@@ -73,12 +73,11 @@ async def test_migrated_pool_is_readable_editable_and_preserves_windows(
             await session.commit()
         path = f"{BASE}/pools/{pool_id}"
         assert client.get(path, headers=headers).json()["operation_limits"] == limits
-        assert (
-            client.get(f"{BASE}/keys/{key['id']}/pools", headers=headers).json()[0][
-                "operation_limits"
-            ]
-            == limits
-        )
+        key_pools_by_id = {
+            item["id"]: item
+            for item in client.get(f"{BASE}/keys/{key['id']}/pools", headers=headers).json()
+        }
+        assert key_pools_by_id[pool_id]["operation_limits"] == limits
         updated = client.patch(path, headers=headers, json={"label": "renamed"})
         assert updated.status_code == 200, updated.text
         assert updated.json()["operation_limits"] == limits
@@ -119,11 +118,13 @@ async def test_migrated_pool_is_readable_editable_and_preserves_windows(
             await session.commit()
         keys_resp = client.get(f"{BASE}/keys", headers=headers)
         assert keys_resp.status_code == 200
-        assert keys_resp.json()[0]["capacity"] == {"limit": 50, "window_seconds": legacy_win}
+        keys_by_id = {item["id"]: item for item in keys_resp.json()}
+        assert keys_by_id[key["id"]]["capacity"] == {"limit": 50, "window_seconds": legacy_win}
         proj_pools = client.get(f"/api/v1/projects/{project.project_id}/pools", headers=headers)
         assert proj_pools.status_code == 200
-        assert proj_pools.json()[0]["rate"]["window_seconds"] == legacy_win
-        assert proj_pools.json()[0]["operation_limits"] == legacy_limits
+        proj_pools_by_id = {item["pool_id"]: item for item in proj_pools.json()}
+        assert proj_pools_by_id[pool_id]["rate"]["window_seconds"] == legacy_win
+        assert proj_pools_by_id[pool_id]["operation_limits"] == legacy_limits
         renamed_legacy = client.patch(path, headers=headers, json={"label": "renamed-legacy"})
         assert renamed_legacy.status_code == 200, renamed_legacy.text
         assert renamed_legacy.json()["rate"]["window_seconds"] == legacy_win
