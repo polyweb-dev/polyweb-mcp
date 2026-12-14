@@ -5,9 +5,12 @@ import {
   useProjectScope,
 } from "@/domains/projects"
 import { PageHeader } from "@/shared/ui/PageHeader"
+import { Section } from "@/shared/ui/Section"
+import { API_KEY_PLACEHOLDER } from "../model/agentSnippets"
 import { useProjectApiKeysController } from "../model/useProjectApiKeysController"
 import { ApiKeyRevealDialog } from "./ApiKeyRevealDialog"
 import { ApiKeysPanel } from "./ApiKeysPanel"
+import { ConnectAgentSnippets } from "./ConnectAgentSnippets"
 import { IssueApiKeyForm } from "./IssueApiKeyForm"
 import { RotateApiKeyDialog } from "./RotateApiKeyDialog"
 
@@ -58,6 +61,13 @@ export function ProjectApiKeysPage({ accountId }: { accountId: string }) {
         </div>
         {!archived && <IssueApiKeyForm controller={controller} permittedScopes={permittedScopes} />}
       </div>
+
+      <Section
+        title="Connect an agent"
+        description={`Use any key of this project in place of ${API_KEY_PLACEHOLDER}`}
+      >
+        <ConnectAgentSnippets apiKey={API_KEY_PLACEHOLDER} />
+      </Section>
 
       <RotateApiKeyDialog controller={controller} />
       <ApiKeyRevealDialog rawKey={controller.revealedKey} onDone={controller.dismissReveal} />
