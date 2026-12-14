@@ -112,12 +112,10 @@ function testPath(): string {
 
 async function followLink(label: string) {
   const user = userEvent.setup()
-  await user.click(
-    within(screen.getByRole("navigation", { name: "Settings" })).getByRole(
-      "link",
-      { name: label, exact: true }
-    )
-  )
+  // Permission-gated links (Provider catalog, Quotas) appear once system
+  // access has loaded, so wait for the link instead of expecting it at once.
+  const navigation = await screen.findByRole("navigation", { name: "Settings" })
+  await user.click(await within(navigation).findByRole("link", { name: label, exact: true }))
 }
 
 async function expectView(label: string, heading: string, path: string) {
