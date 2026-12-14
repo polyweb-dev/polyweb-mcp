@@ -200,6 +200,30 @@ def test_detail_projects_observed_pool_cooldown_and_provider_notes() -> None:
     assert detail.tier_split_known is True
     assert detail.aggregate_pool_id == pool.pool_id
 
+    # An invalid_or_usage cooldown must never leak into ProviderLimitDetail.retry_after_seconds.
+    invalid_cooldown = RateWindow(
+        bucket_id="tinyfish:keyed:invalid_or_usage:requests",
+        limit=Decimal("60"),
+        window=RateWindowName.MINUTE,
+        scope=RateScope.ORG,
+        source="vendor_retry_after",
+        reset_at=now + timedelta(seconds=60),
+        kind="invalid_or_usage",
+    )
+    isolated = _detail(
+        record, {pool.pool_id: pool}, [tier], None, rate_windows=[invalid_cooldown], now=now
+    )
+    mixed = _detail(
+        record,
+        {pool.pool_id: pool},
+        [tier],
+        None,
+        rate_windows=[cooldown_window, invalid_cooldown],
+        now=now,
+    )
+    assert isolated is not None and isolated.retry_after_seconds is None
+    assert mixed is not None and mixed.retry_after_seconds == 17
+
 
 def test_detail_falls_back_to_catalog_defaults_when_pool_and_overrides_absent() -> None:
     catalog_window = RateWindow(

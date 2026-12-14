@@ -209,7 +209,8 @@ class RateWindow(ContractModel):
     reset_at: datetime | None = None
     source: str = "documented"
     confidence: Confidence = Confidence.AUTHORITATIVE
-    kind: Literal["rate", "free_daily_allowance"] = "rate"
+    kind: Literal["rate", "free_daily_allowance", "invalid_or_usage"] = "rate"
+    successful_only: bool = False
 
     @property
     def detail_only(self) -> bool:

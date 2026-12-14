@@ -674,3 +674,99 @@ def test_window_capacity_from_snapshot_branches() -> None:
     assert _window_capacity_from_snapshot(
         unbounded, observations=[], window_used={}, now=FIXED
     ) == (None, None, None, None)
+
+
+async def test_invalid_or_usage_window_never_blocks_valid_calls_and_cooldowns_stay_isolated() -> (
+    None
+):
+    from uuid import UUID
+
+    from polyweb.configuration.provider_limits import (
+        TINYFISH_INVALID_OR_USAGE_BUCKET_ID,
+        provider_limit_defaults,
+    )
+
+    fake = _FakeRateRepository()
+    tinyfish_records = [r for r in provider_limit_defaults() if r.provider == "tinyfish"]
+    service = RateLimitService(fake, tinyfish_records, clock=lambda: FIXED)
+    pool_id = UUID("00000000-0000-0000-0000-0000000000cc")
+
+    # Exhausting invalid_or_usage via vendor 429 cooldown must not block valid search or fetch.
+    await service.record_vendor_cooldown(
+        "tinyfish",
+        AuthMode.KEYED,
+        40,
+        FIXED,
+        upstream_pool_id=pool_id,
+        operation=LimitOperation.FETCH,
+        bucket_kind="invalid_or_usage",
+    )
+    search_ok = await service.admit(
+        LimitCallContext(
+            **FIXTURE_ACTOR,
+            provider="tinyfish",
+            operation=LimitOperation.SEARCH,
+            auth_mode=AuthMode.KEYED,
+            attempt_id="tf-search-ok",
+            requested_at=FIXED + timedelta(seconds=5),
+            upstream_pool_id=pool_id,
+        )
+    )
+    fetch_ok = await service.admit(
+        LimitCallContext(
+            **FIXTURE_ACTOR,
+            provider="tinyfish",
+            operation=LimitOperation.FETCH,
+            auth_mode=AuthMode.KEYED,
+            attempt_id="tf-fetch-ok",
+            requested_at=FIXED + timedelta(seconds=5),
+            upstream_pool_id=pool_id,
+        )
+    )
+    assert search_ok.admitted is True
+    assert fetch_ok.admitted is True
+    assert all(
+        not r.bucket_id.startswith(TINYFISH_INVALID_OR_USAGE_BUCKET_ID)
+        for r in (*search_ok.reservations, *fetch_ok.reservations)
+    )
+    details = await service.window_details(
+        "tinyfish", AuthMode.KEYED, FIXED + timedelta(seconds=5), upstream_pool_id=pool_id
+    )
+    invalid_win = next(w for w in details if w.kind == "invalid_or_usage")
+    assert invalid_win.remaining == Decimal("0")
+    assert invalid_win.reset_at == FIXED + timedelta(seconds=40)
+
+    # A normal fetch 429 cooldown isolates fetch without blocking search.
+    await service.record_vendor_cooldown(
+        "tinyfish",
+        AuthMode.KEYED,
+        30,
+        FIXED,
+        upstream_pool_id=pool_id,
+        operation=LimitOperation.FETCH,
+    )
+    fetch_denied = await service.admit(
+        LimitCallContext(
+            **FIXTURE_ACTOR,
+            provider="tinyfish",
+            operation=LimitOperation.FETCH,
+            auth_mode=AuthMode.KEYED,
+            attempt_id="tf-fetch-denied",
+            requested_at=FIXED + timedelta(seconds=5),
+            upstream_pool_id=pool_id,
+        )
+    )
+    search_still_ok = await service.admit(
+        LimitCallContext(
+            **FIXTURE_ACTOR,
+            provider="tinyfish",
+            operation=LimitOperation.SEARCH,
+            auth_mode=AuthMode.KEYED,
+            attempt_id="tf-search-still-ok",
+            requested_at=FIXED + timedelta(seconds=5),
+            upstream_pool_id=pool_id,
+        )
+    )
+    assert fetch_denied.admitted is False
+    assert fetch_denied.retry_after_seconds == 25
+    assert search_still_ok.admitted is True

@@ -867,7 +867,11 @@ async def test_fetch_target_failures_map_to_retryable_provider_errors(
 
 
 def test_tinyfish_rate_catalog() -> None:
-    from polyweb.configuration.provider_limits import provider_limit_defaults
+    from polyweb.configuration.provider_limits import (
+        TINYFISH_FETCH_DAILY_BUCKET_ID,
+        TINYFISH_INVALID_OR_USAGE_BUCKET_ID,
+        provider_limit_defaults,
+    )
     from polyweb.models.provider_limits import (
         AuthMode,
         LimitOperation,
@@ -882,34 +886,59 @@ def test_tinyfish_rate_catalog() -> None:
     fetch = next(r for r in records if r.operation is LimitOperation.FETCH)
     assert search.auth_mode is AuthMode.KEYED
     assert fetch.auth_mode is AuthMode.KEYED
+    assert search.version == 2
+    assert fetch.version == 2
     assert search.rate is not None
     assert fetch.rate is not None
-    assert len(search.rate.windows) == 2
-    assert len(fetch.rate.windows) == 2
-    search_by_window = {w.window: w for w in search.rate.windows}
-    fetch_by_window = {w.window: w for w in fetch.rate.windows}
-    assert set(search_by_window) == {RateWindowName.MINUTE, RateWindowName.HOUR}
-    assert set(fetch_by_window) == {RateWindowName.MINUTE, RateWindowName.DAY}
-    minute_search = search_by_window[RateWindowName.MINUTE]
-    hour_search = search_by_window[RateWindowName.HOUR]
-    assert minute_search.limit == Decimal("30")
-    assert minute_search.scope is RateScope.KEY
-    assert minute_search.unit is RateUnit.REQUESTS
-    assert hour_search.limit == Decimal("500")
-    assert hour_search.scope is RateScope.KEY
-    assert hour_search.unit is RateUnit.REQUESTS
-    minute_fetch = fetch_by_window[RateWindowName.MINUTE]
-    day_fetch = fetch_by_window[RateWindowName.DAY]
-    assert minute_fetch.limit == Decimal("150")
-    assert minute_fetch.scope is RateScope.KEY
-    assert minute_fetch.unit is RateUnit.URLS
-    assert day_fetch.limit == Decimal("1000")
-    assert day_fetch.scope is RateScope.KEY
-    assert day_fetch.unit is RateUnit.URLS
+    assert len(search.rate.windows) == 4
+    assert len(fetch.rate.windows) == 3
+
+    search_by_key = {(w.window, w.kind): w for w in search.rate.windows}
+    fetch_by_key = {(w.window, w.kind): w for w in fetch.rate.windows}
+    assert set(search_by_key) == {
+        (RateWindowName.MINUTE, "rate"),
+        (RateWindowName.HOUR, "rate"),
+        (RateWindowName.DAY, "rate"),
+        (RateWindowName.MINUTE, "invalid_or_usage"),
+    }
+    assert set(fetch_by_key) == {
+        (RateWindowName.MINUTE, "rate"),
+        (RateWindowName.DAY, "rate"),
+        (RateWindowName.MINUTE, "invalid_or_usage"),
+    }
+    for window in (*search.rate.windows, *fetch.rate.windows):
+        assert window.scope is RateScope.ORG
+
+    minute_search = search_by_key[(RateWindowName.MINUTE, "rate")]
+    hour_search = search_by_key[(RateWindowName.HOUR, "rate")]
+    day_search = search_by_key[(RateWindowName.DAY, "rate")]
+    invalid_search = search_by_key[(RateWindowName.MINUTE, "invalid_or_usage")]
+    assert (minute_search.limit, minute_search.unit) == (Decimal("30"), RateUnit.REQUESTS)
+    assert (hour_search.limit, hour_search.unit) == (Decimal("500"), RateUnit.REQUESTS)
+    assert (day_search.limit, day_search.unit) == (Decimal("12000"), RateUnit.REQUESTS)
+    assert (invalid_search.limit, invalid_search.unit) == (Decimal("60"), RateUnit.REQUESTS)
     assert minute_search.bucket_id == "tinyfish:keyed:search:requests"
     assert hour_search.bucket_id == "tinyfish:keyed:search:requests"
+    assert day_search.bucket_id == "tinyfish:keyed:search:requests"
+    assert invalid_search.bucket_id == TINYFISH_INVALID_OR_USAGE_BUCKET_ID
+
+    minute_fetch = fetch_by_key[(RateWindowName.MINUTE, "rate")]
+    day_fetch = fetch_by_key[(RateWindowName.DAY, "rate")]
+    invalid_fetch = fetch_by_key[(RateWindowName.MINUTE, "invalid_or_usage")]
+    assert (minute_fetch.limit, minute_fetch.unit, minute_fetch.successful_only) == (
+        Decimal("150"),
+        RateUnit.URLS,
+        False,
+    )
+    assert (day_fetch.limit, day_fetch.unit, day_fetch.successful_only) == (
+        Decimal("1000"),
+        RateUnit.URLS,
+        True,
+    )
     assert minute_fetch.bucket_id == "tinyfish:keyed:fetch:urls"
-    assert day_fetch.bucket_id == "tinyfish:keyed:fetch:urls"
+    assert day_fetch.bucket_id == TINYFISH_FETCH_DAILY_BUCKET_ID
+    assert day_fetch.bucket_id != minute_fetch.bucket_id
+    assert invalid_fetch == invalid_search
     assert minute_search.bucket_id != minute_fetch.bucket_id
     assert search.rate.published is True
     assert fetch.rate.published is True
@@ -1266,16 +1295,7 @@ async def test_429_free_allowance_exhausted_is_terminal_and_resets_at_utc_midnig
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "body",
-    [
-        {"error": {"code": "RATE_LIMIT_EXCEEDED", "details": {"limit": 30, "window_seconds": 60}}},
-        {"error": {"code": "RATE_LIMIT_EXCEEDED", "details": {"reason": "invalid_or_usage_limit"}}},
-    ],
-)
-async def test_ordinary_429_stays_retryable_and_records_no_quota_exhaustion(
-    body: dict[str, object],
-) -> None:
+async def test_ordinary_429_stays_retryable_and_records_no_quota_exhaustion() -> None:
     from polyweb.infrastructure.resilience import ResilientRunner
 
     sleeps: list[float] = []
@@ -1283,6 +1303,9 @@ async def test_ordinary_429_stays_retryable_and_records_no_quota_exhaustion(
     async def sleeper(delay: float) -> None:
         sleeps.append(delay)
 
+    body = {
+        "error": {"code": "RATE_LIMIT_EXCEEDED", "details": {"limit": 30, "window_seconds": 60}}
+    }
     transport = _Transport(
         handler=lambda _: httpx.Response(429, headers={"Retry-After": "2"}, json=body)
     )
@@ -1296,10 +1319,65 @@ async def test_ordinary_429_stays_retryable_and_records_no_quota_exhaustion(
 
     error = raised.value.error
     assert (error.code, error.status_code, error.retryable) == ("rate_limited", 429, True)
+    assert error.details == {"retry_after_seconds": 2}
     assert len(transport.requests) == 3
     assert sleeps == [2.0, 2.0]
     assert adapter.quota_after_error(429, operation=UsageOperation.SEARCH, error=error) is None
     assert adapter.quota_after_error(429, operation=UsageOperation.SEARCH) is None
+
+
+@pytest.mark.asyncio
+async def test_invalid_or_usage_429_is_non_retryable_and_does_not_poison_runner() -> None:
+    from polyweb.infrastructure.resilience import ResilientRunner
+
+    sleeps: list[float] = []
+
+    async def sleeper(delay: float) -> None:
+        sleeps.append(delay)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("query") == "valid":
+            return httpx.Response(200, json={"results": [], "total_results": 0})
+        return httpx.Response(
+            429,
+            headers={"Retry-After": "60"},
+            json={
+                "error": {
+                    "code": "RATE_LIMIT_EXCEEDED",
+                    "details": {"reason": "invalid_or_usage_limit"},
+                }
+            },
+        )
+
+    transport = _Transport(handler=handle)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+        runner = ResilientRunner(
+            client, max_attempts=3, circuit_failure_threshold=2, sleeper=sleeper
+        )
+        adapter = TinyfishAdapter(client, runner=runner, api_key=_VALID_KEY)
+        for _ in range(2):
+            with pytest.raises(ProviderOperationError) as raised:
+                await adapter.search(
+                    SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="bad")
+                )
+            error = raised.value.error
+            assert (error.code, error.status_code, error.retryable) == ("rate_limited", 429, False)
+            assert error.details == {
+                "retry_after_seconds": 60,
+                "reason": "invalid_or_usage_limit",
+            }
+            assert (
+                adapter.quota_after_error(429, operation=UsageOperation.SEARCH, error=error) is None
+            )
+
+        # A valid search right after repeated invalid_or_usage 429s must not sleep or trip breaker.
+        ok = await adapter.search(
+            SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="valid")
+        )
+        assert ok.provider == "tinyfish"
+
+    assert len(transport.requests) == 3
+    assert sleeps == []
 
 
 def test_next_utc_midnight_at_exact_midnight_returns_following_day() -> None:
@@ -1438,6 +1516,7 @@ async def test_http_400_403_422_keep_provider_message_and_scrub_key(
 
     error = raised.value.error
     assert (error.code, error.status_code, error.retryable) == (expected_code, status, False)
+    assert error.details.get("invalid_request") is (True if status in (400, 422) else None)
     assert vendor_message in error.message
     assert key_text not in error.message
     assert key_text not in str(raised.value)

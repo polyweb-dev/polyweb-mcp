@@ -827,7 +827,7 @@ def _collect_window_used_sync(
     rate_keys: list[tuple[str, RateWindowName]] = []
     rate_queries: list[tuple[str, datetime]] = []
     for window in spec.rate_windows:
-        if window.kind == "free_daily_allowance":
+        if window.kind != "rate":
             continue
         matching = [
             obs

@@ -794,8 +794,16 @@ class _CapacityCharger:
             await self._uncertain(winner, error=error)
             await self._resolve(winner, "uncertain")
         elif winner.outcome == "success":
-            await self._success(winner, response)
-            await self._resolve(winner, "completed")
+            if (
+                response is None
+                and isinstance(error, ProviderOperationError)
+                and error.error.status_code is not None
+            ):
+                await self._failure(winner, error)
+                await self._resolve(winner, "failed")
+            else:
+                await self._success(winner, response)
+                await self._resolve(winner, "completed")
         elif winner.dispatch_completed:
             await _settle_reservation(winner.reservation, "failed", self._settle)
             await self._resolve(winner, "failed")
@@ -1455,6 +1463,7 @@ async def _record_failure_telemetry_for(
         limits,
         adapter,
         exc,
+        operation=operation,
         credential_id=credential_id,
         upstream_pool_id=upstream_pool_id,
     )
@@ -1684,6 +1693,7 @@ async def _record_vendor_cooldown(
     adapter: ProviderAdapter,
     error: Exception,
     *,
+    operation: UsageOperation | None = None,
     credential_id: UUID | None = None,
     upstream_pool_id: UUID | None = None,
 ) -> None:
@@ -1712,15 +1722,28 @@ async def _record_vendor_cooldown(
     record = getattr(getattr(limits, "rate_limits", None), "record_vendor_cooldown", None)
     if not callable(record):
         return
+    kwargs: dict[str, Any] = {
+        "provider": adapter.name,
+        "auth_mode": _adapter_auth_mode(adapter),
+        "retry_after_seconds": retry_after,
+        "attempted_at": datetime.now(UTC),
+        "credential_id": credential_id,
+        "upstream_pool_id": upstream_pool_id,
+    }
+    params = inspect.signature(record).parameters
+    accepts_varkw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if (
+        operation is not None
+        and operation is not UsageOperation.COST_ESTIMATE
+        and ("operation" in params or accepts_varkw)
+    ):
+        kwargs["operation"] = LimitOperation(operation.value)
+    if provider_error.details.get("reason") == "invalid_or_usage_limit" and (
+        "bucket_kind" in params or accepts_varkw
+    ):
+        kwargs["bucket_kind"] = "invalid_or_usage"
     with contextlib.suppress(Exception):
-        await record(
-            provider=adapter.name,
-            auth_mode=_adapter_auth_mode(adapter),
-            retry_after_seconds=retry_after,
-            attempted_at=datetime.now(UTC),
-            credential_id=credential_id,
-            upstream_pool_id=upstream_pool_id,
-        )
+        await record(**kwargs)
 
 
 # Cache-only quota contract: a ``quota()`` read in this module must never

@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import httpx
@@ -377,3 +378,240 @@ async def test_fetch_selector_and_forbidden_errors_preserve_diagnostics(
     forbidden = await fetch_err({"highlights": {"query": "domain examples", "max_snippets": 2}})
     assert (forbidden.code, forbidden.status_code, forbidden.retryable) == ("forbidden", 403, False)
     assert forbidden.message == "highlights is not enabled for this account"
+
+
+async def _open_limits_env(tmp_path: Path) -> tuple[Any, Any, UUID]:
+    from polyweb.configuration.provider_limits import provider_limit_defaults
+    from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID
+    from polyweb.models.schema_enums import UpstreamScope
+    from polyweb.persistence.pools import UpstreamPoolRepository
+    from polyweb.persistence.storage import SQLiteRepository
+    from polyweb.services.provider_limits import ProviderLimitsService
+
+    repo = await SQLiteRepository.open(tmp_path / "polyweb-tinyfish.db")
+    records = [r for r in provider_limit_defaults() if r.provider == "tinyfish"]
+    limits = ProviderLimitsService(repo.limits, records=records)
+    await limits.initialize()
+    async with repo.session() as session:
+        pool = await UpstreamPoolRepository(session).create_pool(
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            provider_type="tinyfish",
+            upstream_scope=UpstreamScope.ACCOUNT,
+            pool_key="tinyfish-e2e-org",
+            label="tinyfish-e2e-org",
+            constraints=[],
+        )
+        await session.commit()
+    return repo, limits, pool.id
+
+
+def _limit_context(operation: str, pool_id: UUID, attempt_id: str) -> Any:
+    from polyweb.models.observability import ActorType
+    from polyweb.models.provider_limits import AuthMode, LimitCallContext, LimitOperation
+
+    return LimitCallContext(
+        provider="tinyfish",
+        operation=LimitOperation(operation),
+        auth_mode=AuthMode.KEYED,
+        attempt_id=attempt_id,
+        requested_at=datetime.now(UTC),
+        upstream_pool_id=pool_id,
+        actor_type=ActorType.HUMAN,
+        actor_id=UUID("00000000-0000-4000-8000-000000000001"),
+    )
+
+
+async def test_org_scoped_limits_shared_across_keys_and_search_daily_allowance(
+    store: MockStore, key: str, adapters: _Adapters, tmp_path: Path
+) -> None:
+    from polyweb.models.contracts import UsageOperation
+    from polyweb.models.observability import ActorType, ExecutionAttribution
+    from polyweb.models.provider_limits import AuthMode, RateWindowName
+    from polyweb.services.monitoring import tracked_call
+
+    secondary = next(item.key for item in store.keys("tinyfish") if item.label == "secondary")
+    repo, limits, pool_id = await _open_limits_env(tmp_path)
+    attribution = ExecutionAttribution(
+        project_id=_PROJECT,
+        actor_type=ActorType.HUMAN,
+        actor_id=UUID("00000000-0000-4000-8000-000000000001"),
+    )
+    try:
+        # Both keys belong to the same Tinyfish account and share one org pool.
+        store.set_account_attributes("tinyfish", {"search_per_minute": 1})
+        res = await tracked_call(
+            None,
+            adapters(key),
+            lambda a: a.search(_search("org key 1")),
+            operation=UsageOperation.SEARCH,
+            attribution=attribution,
+            limits=limits,
+            context=_limit_context("search", pool_id, "e2e-org-1"),
+        )
+        assert len(res.results) == 3
+
+        # Secondary key hits the same org 1-minute window in the mock.
+        err = (
+            await _error(
+                tracked_call(
+                    None,
+                    adapters(secondary),
+                    lambda a: a.search(_search("org key 2")),
+                    operation=UsageOperation.SEARCH,
+                    attribution=attribution,
+                    limits=limits,
+                    context=_limit_context("search", pool_id, "e2e-org-2"),
+                )
+            )
+        ).error
+        assert (err.code, err.status_code) == ("rate_limited", 429)
+        assert isinstance(err.details.get("retry_after_seconds"), int)
+
+        # Exhausting the 12,000/day search allowance in the mock surfaces terminal quota_exhausted.
+        store.set_account_attributes("tinyfish", {"search_per_minute": 30})
+        account = store.account("tinyfish").id
+        store.count_window(
+            WindowSpec(f"tinyfish:{account}:search:day", 12_000, 86400, aligned=True), 12_000
+        )
+        adapter = adapters(key)
+        daily_err = (await _error(adapter.search(_search("over daily")))).error
+        assert (daily_err.code, daily_err.status_code, daily_err.retryable) == (
+            "quota_exhausted",
+            429,
+            False,
+        )
+        snap = adapter.quota_after_error(429, operation=UsageOperation.SEARCH, error=daily_err)
+        assert snap is not None and snap.limit == Decimal("12000")
+
+        details = await limits.rate_limits.window_details(
+            "tinyfish", AuthMode.KEYED, datetime.now(UTC), upstream_pool_id=pool_id
+        )
+        day_search = next(
+            w
+            for w in details
+            if w.bucket_id.startswith("tinyfish:keyed:search:requests")
+            and w.window is RateWindowName.DAY
+        )
+        assert day_search.limit == Decimal("12000")
+        assert day_search.remaining == Decimal("11998")
+    finally:
+        await repo.close()
+
+
+async def test_fetch_daily_counts_successful_urls_only_and_invalid_limit_is_isolated(
+    store: MockStore, key: str, adapters: _Adapters, tmp_path: Path
+) -> None:
+    from polyweb.configuration.provider_limits import (
+        TINYFISH_FETCH_DAILY_BUCKET_ID,
+        TINYFISH_INVALID_OR_USAGE_BUCKET_ID,
+    )
+    from polyweb.models.contracts import UsageOperation
+    from polyweb.models.observability import ActorType, ExecutionAttribution
+    from polyweb.models.provider_limits import AuthMode, RateWindowName
+    from polyweb.services.monitoring import tracked_call
+
+    repo, limits, pool_id = await _open_limits_env(tmp_path)
+    attribution = ExecutionAttribution(
+        project_id=_PROJECT,
+        actor_type=ActorType.HUMAN,
+        actor_id=UUID("00000000-0000-4000-8000-000000000001"),
+    )
+    try:
+        # Mock allows 1 successful fetch URL/day and 1 invalid request/minute.
+        store.set_account_attributes("tinyfish", {"fetch_daily_free": 1, "invalid_per_minute": 1})
+        adapter = adapters(key, attempts=3)
+
+        async def _call_fetch(
+            attempt_id: str, url: str = _URL, opts: dict[str, object] | None = None
+        ) -> Any:
+            req = (
+                FetchRequest(project_id=_PROJECT, url=url, provider_options={"tinyfish": opts})
+                if opts is not None
+                else FetchRequest(project_id=_PROJECT, url=url)
+            )
+            return await tracked_call(
+                None,
+                adapter,
+                lambda a: a.fetch(req),
+                operation=UsageOperation.FETCH,
+                attribution=attribution,
+                limits=limits,
+                context=_limit_context("fetch", pool_id, attempt_id),
+            )
+
+        # Failed URLs (blocked, invalid_url, unmatched selector) consume 0 daily fetch units.
+        for idx, (url, opts) in enumerate(
+            [
+                ("https://blocked.example.org/a", None),
+                ("https://site.invalid/a", None),
+                (_URL, {"include_selectors": [".nav"]}),
+            ]
+        ):
+            await _error(_call_fetch(f"e2e-fail-{idx}", url=url, opts=opts))
+
+        # 1st bad CSS selector -> HTTP 422 (spends 1 invalid_or_usage slot, 0 fetch daily units).
+        css_422 = (
+            await _error(_call_fetch("e2e-css-1", opts={"include_selectors": ["{bad"]}))
+        ).error
+        assert (css_422.code, css_422.status_code) == ("bad_request", 422)
+        assert css_422.details.get("invalid_request") is True
+
+        # 2nd bad CSS selector -> HTTP 429 invalid_or_usage_limit (non-retryable, isolated).
+        css_429 = (
+            await _error(_call_fetch("e2e-css-2", opts={"include_selectors": ["{bad"]}))
+        ).error
+        assert (css_429.code, css_429.status_code, css_429.retryable) == (
+            "rate_limited",
+            429,
+            False,
+        )
+        assert css_429.details.get("reason") == "invalid_or_usage_limit"
+        assert isinstance(css_429.details.get("retry_after_seconds"), int)
+        assert adapters.delays == []
+
+        # Before any successful fetch, Polyweb's fetch 1d bucket is still untouched (1000/1000),
+        # while invalid_or_usage holds the 429 cooldown (remaining=0) and valid calls stay admitted.
+        before_ok = {
+            (w.bucket_id.split("#", 1)[0], w.window): w
+            for w in await limits.rate_limits.window_details(
+                "tinyfish", AuthMode.KEYED, datetime.now(UTC), upstream_pool_id=pool_id
+            )
+        }
+        assert before_ok[(TINYFISH_FETCH_DAILY_BUCKET_ID, RateWindowName.DAY)].remaining == Decimal(
+            "1000"
+        )
+        assert before_ok[
+            (TINYFISH_INVALID_OR_USAGE_BUCKET_ID, RateWindowName.MINUTE)
+        ].remaining == Decimal("0")
+
+        # Valid search and valid fetch both still succeed immediately with zero backoff sleep!
+        ok_search = await tracked_call(
+            None,
+            adapter,
+            lambda a: a.search(_search("valid after invalid 429")),
+            operation=UsageOperation.SEARCH,
+            attribution=attribution,
+            limits=limits,
+            context=_limit_context("search", pool_id, "e2e-search-ok"),
+        )
+        assert len(ok_search.results) == 3
+        assert adapters.delays == []
+
+        ok_fetch = await _call_fetch("e2e-fetch-ok")
+        assert ok_fetch.document.content.startswith("# ")
+        assert adapters.delays == []
+
+        # Now 1 successful URL consumed both the mock's fetch_daily_free=1 and Polyweb's 1d bucket.
+        after_ok = {
+            (w.bucket_id.split("#", 1)[0], w.window): w
+            for w in await limits.rate_limits.window_details(
+                "tinyfish", AuthMode.KEYED, datetime.now(UTC), upstream_pool_id=pool_id
+            )
+        }
+        assert after_ok[(TINYFISH_FETCH_DAILY_BUCKET_ID, RateWindowName.DAY)].remaining == Decimal(
+            "999"
+        )
+        exhausted = (await _error(_call_fetch("e2e-fetch-exhausted"))).error
+        assert (exhausted.code, exhausted.status_code) == ("quota_exhausted", 429)
+    finally:
+        await repo.close()
