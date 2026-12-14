@@ -3,6 +3,8 @@ import { PROJECT_PERMISSIONS, hasPermission, useProjectScope, useProjects } from
 import { getProjectProviderView, hasEffectiveRoute } from "@/domains/providers"
 import { getProjectOrder } from "@/domains/routing"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
+import { BudgetWarnings } from "./BudgetWarnings"
+import { CacheSavingsHeadline } from "./CacheSavingsHeadline"
 import { OverviewRecentActivity } from "./OverviewRecentActivity"
 import { OverviewRouteOrder } from "./OverviewRouteOrder"
 import { ProjectOverviewHeader } from "./ProjectOverviewHeader"
@@ -61,6 +63,9 @@ export function ProjectOverviewPage() {
           hasEffective={providerView.hasEffective}
         />
       )}
+
+      <BudgetWarnings accountId={accountId} projectId={projectId} enabled={canReadProviders} />
+      <CacheSavingsHeadline accountId={accountId} projectId={projectId} enabled={hasPermission(access, PROJECT_PERMISSIONS.settingsRead)} />
 
       {hasPermission(access, PROJECT_PERMISSIONS.usageRead) && (
         <ProjectUsageSummary accountId={accountId} projectId={projectId} order={order.status === "ready" ? order.data : undefined} />
