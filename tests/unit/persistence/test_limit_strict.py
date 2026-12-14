@@ -687,6 +687,7 @@ def test_concurrency_denial_is_a_retryable_local_429_naming_the_cap() -> None:
 def test_attempt_reservation_exposes_its_strict_half() -> None:
     assert AttemptReservation(attempt_id="a").bucket_ids == ()
     assert AttemptReservation(attempt_id="a").idempotent is False
+    assert AttemptReservation(attempt_id="a").dispatch_id is None
     assert AttemptReservation(attempt_id="a").charge_next_dispatch is None
 
     async def charge() -> StrictReservation:
@@ -699,11 +700,13 @@ def test_attempt_reservation_exposes_its_strict_half() -> None:
         created_at=_NOW,
         state="reserved",
         idempotent=True,
+        dispatch_id="a#d1",
         charge_next_dispatch=charge,
     )
     reservation = AttemptReservation(attempt_id="a", strict=strict)
     assert reservation.bucket_ids == ("pool:p",)
     assert reservation.idempotent is True
+    assert reservation.dispatch_id == "a#d1"
     assert reservation.charge_next_dispatch is charge
     assert not AttemptReservation(
         attempt_id="a", strict=replace(strict, idempotent=False)

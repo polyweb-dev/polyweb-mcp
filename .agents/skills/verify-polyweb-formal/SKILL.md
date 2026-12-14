@@ -5,7 +5,7 @@ description: "Run/maintain Polyweb's TLA+ formal suite (execution authority/budg
 
 # Verify Polyweb Formal Models (TLA+ / TLC)
 
-This project-local skill formally model-checks Polyweb's eight highest-risk concurrent and stateful control paths (plus 12 paired mutants) using TLA+ and TLC (`tla2tools.jar` `v1.7.4`, SHA256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`).
+This project-local skill formally model-checks Polyweb's nine highest-risk concurrent and stateful control paths (plus 13 paired mutants) using TLA+ and TLC (`tla2tools.jar` `v1.7.4`, SHA256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`).
 
 Read every TLC result (passing state graphs and failing shortest counterexample traces) alongside the plain-English Mermaid diagrams in `formal/tla/*.statechart.md` so operators and reviewers can act on findings without learning TLA+. (Upstream `pstack/skills/statechart` is not vendored in this repo to avoid ~10.6k lines of vendored TypeScript/Lean scripts; install it from `github.com/cursor/plugins` if you want automated `.tla` → Mermaid generation.) To bring these models back into sync after merges or edits that skipped this skill, run `/maintain-formal-verification-skill`.
 
@@ -98,6 +98,12 @@ Check whether your change modifies any of the covered files or functions below (
   - `src/polyweb/persistence/cache/sqlite_vec_store.py` & `qdrant_store.py`: `upsert_pointer`, `delete_if_version`, `delete_by_keys`
 - **Bounds & assumptions:** 2 concurrent background workers (`w1`, `w2`), `MAX_VER = 3`, monotonic `entry_version` CAS (`TLA-06`) and per-key upsert serialization.
 
+### 9. `StrictDispatchRelease` (`formal/tla/StrictDispatchRelease.tla`)
+- **Statechart:** `formal/tla/StrictDispatchRelease.statechart.md`
+- **Mutant:** `formal/tla/StrictDispatchReleaseMutant.tla` (`SentDebitsSurvive` — pre-fix POLYWEBMCP-101 bug deleting parent `d0` instead of the unsent `#d<n>` child)
+- **Covered files & functions:** `src/polyweb/persistence/limit_repository.py` (`reserve_strict`, `charge_strict_dispatch`, `complete_dispatch`, `release_strict`, `settle_strict`), `src/polyweb/persistence/limit_strict.py` (`StrictReservation`, `_open_reserved_count`), and `src/polyweb/services/monitoring.py` (`_CapacityCharger.end`, `_release_unsent`, `finalize`).
+- **Bounds & assumptions:** `MAX_RETRIES = 2` (`d0`, `#d1`, `#d2`), `WINDOW = 2`, `MAX_TIME = 3`; SQLite `BEGIN IMMEDIATE` serializes each repository call.
+
 ## How to Run
 
 ### Locally via Docker (when Java is not installed on the host)
@@ -114,7 +120,7 @@ bash formal/tla/run-tlc.sh
 Trigger the manual workflow `.woodpecker/formal-tla.yaml` (`workflow: "formal-tla"`). Reports and counterexample logs are written to `test_reports/formal-tla/` (including `summary.json`, `sany-*.log`, `tlc-*.log`, and `tlc-*-violation-*.log`) and uploaded to Gitea as package `polyweb-formal-tla`.
 
 ### Exit Codes of `formal/tla/run-tlc.sh`
-- `0`: All SANY checks passed, all 12 mutants were killed, zero unexpected invariant violations occurred, and every tracked open finding under `formal/tla/known-findings/<Model>.<Invariant>.txt` still matches reality (no stale xfail markers).
+- `0`: All SANY checks passed, all 13 mutants were killed, zero unexpected invariant violations occurred, and every tracked open finding under `formal/tla/known-findings/<Model>.<Invariant>.txt` still matches reality (no stale xfail markers).
 - `1`: SANY passed and all mutants were killed, **and** either an untracked invariant was violated (regression) or a tracked marker in `formal/tla/known-findings/` now passes (strict xpass — delete that marker file in the PR that fixes the bug so it can never regress).
 - `2`: SANY syntax/semantic failure, TLC runtime/deadlock error, or a mutant survived (the check lost its ability to fail).
 

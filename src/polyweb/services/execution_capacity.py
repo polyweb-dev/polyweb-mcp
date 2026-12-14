@@ -317,16 +317,26 @@ def _attempt_id(reservation: Any) -> str:
     )
 
 
+async def _release_strict_reservation(repository_limits: Any, reservation: Any) -> None:
+    """Release one strict reservation, forwarding ``dispatch_id`` for child dispatches."""
+
+    kwargs: dict[str, Any] = {
+        "attempt_id": reservation.attempt_id,
+        "bucket_ids": tuple(getattr(reservation, "bucket_ids", ())),
+    }
+    dispatch_id = getattr(reservation, "dispatch_id", None)
+    if dispatch_id is not None:
+        kwargs["dispatch_id"] = dispatch_id
+    await repository_limits.release_strict(**kwargs)
+
+
 async def _release_capacity(reservation: Any, repository_limits: Any, limits: Any) -> None:
     """Undo a reservation that provably never reached the vendor."""
 
     try:
         strict = getattr(reservation, "strict", None)
         if strict is not None:
-            await repository_limits.release_strict(
-                attempt_id=strict.attempt_id,
-                bucket_ids=tuple(getattr(strict, "bucket_ids", ())),
-            )
+            await _release_strict_reservation(repository_limits, strict)
         admission = getattr(reservation, "admission", None)
         if admission is not None and limits is not None:
             with suppress(Exception):
@@ -334,10 +344,7 @@ async def _release_capacity(reservation: Any, repository_limits: Any, limits: An
         if strict is None and admission is None:
             attempt_id = getattr(reservation, "attempt_id", None)
             if attempt_id:
-                await repository_limits.release_strict(
-                    attempt_id=attempt_id,
-                    bucket_ids=tuple(getattr(reservation, "bucket_ids", ())),
-                )
+                await _release_strict_reservation(repository_limits, reservation)
     except Exception:
         # The durable row stays open; restart treats it as uncertain rather
         # than pretending it never happened.

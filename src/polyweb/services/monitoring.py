@@ -549,6 +549,7 @@ class _DispatchSend:
     """One actual upstream send observed inside an adapter call."""
 
     __slots__ = (
+        "dispatch_completed",
         "error",
         "finalized",
         "outcome",
@@ -560,6 +561,7 @@ class _DispatchSend:
 
     def __init__(self, reservation: Any) -> None:
         self.reservation = reservation
+        self.dispatch_completed = False
         self.finalized = False
         self.resolved = False
         self.started = False
@@ -573,6 +575,15 @@ class _DispatchSend:
             getattr(self.reservation, "attempt_id", None)
             or getattr(getattr(self.reservation, "strict", None), "attempt_id", "")
         )
+
+    @property
+    def dispatch_id(self) -> str | None:
+        value = getattr(self.reservation, "dispatch_id", None)
+        if value is not None:
+            return str(value)
+        strict = getattr(self.reservation, "strict", None)
+        strict_dispatch = getattr(strict, "dispatch_id", None)
+        return None if strict_dispatch is None else str(strict_dispatch)
 
 
 class _CapacityCharger:
@@ -685,7 +696,7 @@ class _CapacityCharger:
                     if callable(settle_pool):
                         await settle_pool(token.error)
                     await complete()
-                    token.finalized = True
+                    token.dispatch_completed = True
                     await self._resolve(token, "failed")
                 else:
                     await self._failure(token, token.error)
@@ -706,37 +717,82 @@ class _CapacityCharger:
         response: SearchResponse | FetchResponse | None = None,
         error: BaseException | None = None,
     ) -> None:
-        groups: dict[str, _DispatchSend] = {}
+        groups: dict[str, list[_DispatchSend]] = {}
         for send in self._sends:
-            groups[send.attempt_id] = send
-        for send in groups.values():
-            if send.finalized:
-                continue
-            if send.outcome == "open":
-                if not send.started:
-                    await self._release_unsent(send)
-                    continue
-                self._timing.end_send()
-                await self._uncertain(send, error=error)
-                await self._resolve(send, "uncertain")
-            elif send.outcome == "success":
-                await self._success(send, response)
-                await self._resolve(send, "completed")
-            else:
-                await self._failure(send, send.error or error)
-                await self._resolve(send, "failed")
+            groups.setdefault(send.attempt_id, []).append(send)
+        for sends in groups.values():
+            await self._finalize_group(sends, response=response, error=error)
 
-    async def _release_unsent(self, send: _DispatchSend) -> None:
-        """Undo a reservation that provably never began a provider send."""
+    async def _finalize_group(
+        self,
+        sends: list[_DispatchSend],
+        *,
+        response: SearchResponse | FetchResponse | None,
+        error: BaseException | None,
+    ) -> None:
+        started = [send for send in sends if send.started]
+        for send in sends:
+            if not send.started and not send.finalized:
+                await self._release_unsent(send, resolve=not started)
+        if started:
+            await self._finalize_started(started, response=response, error=error)
+
+    async def _finalize_started(
+        self,
+        started: list[_DispatchSend],
+        *,
+        response: SearchResponse | FetchResponse | None,
+        error: BaseException | None,
+    ) -> None:
+        winner = next((send for send in reversed(started) if send.outcome == "success"), None)
+        if winner is None:
+            winner = next((send for send in reversed(started) if send.outcome == "open"), None)
+        if winner is None:
+            winner = started[-1]
+        if winner.finalized:
+            return
+        winner.finalized = True
+        if winner.outcome == "open":
+            self._timing.end_send()
+            await self._uncertain(winner, error=error)
+            await self._resolve(winner, "uncertain")
+        elif winner.outcome == "success":
+            await self._success(winner, response)
+            await self._resolve(winner, "completed")
+        elif winner.dispatch_completed:
+            await _settle_reservation(winner.reservation, "failed", self._settle)
+            await self._resolve(winner, "failed")
+        else:
+            await self._failure(winner, winner.error or error)
+            await self._resolve(winner, "failed")
+
+    async def _release_unsent(self, send: _DispatchSend, *, resolve: bool | None = None) -> None:
+        """Undo a reservation or retry dispatch that provably never began a provider send."""
 
         if send.finalized:
             return
         send.finalized = True
         send.outcome = "released"
-        if self._release is not None:
+        own_release = getattr(send.reservation, "release_dispatch", None)
+        if send.dispatch_id is not None and callable(own_release):
+            with contextlib.suppress(Exception):
+                await own_release()
+        elif self._release is not None:
             with contextlib.suppress(Exception):
                 await self._release(send.reservation)
-        await self._resolve(send, "failed")
+        should_resolve = not self._has_started_sibling(send) if resolve is None else resolve
+        if should_resolve:
+            await self._resolve(send, "failed")
+        else:
+            finish = getattr(send.reservation, "finish", None)
+            if callable(finish):
+                finish()
+
+    def _has_started_sibling(self, send: _DispatchSend) -> bool:
+        return any(
+            other is not send and other.attempt_id == send.attempt_id and other.started
+            for other in self._sends
+        )
 
     async def _resolve(self, send: _DispatchSend, outcome: str) -> None:
         """Resolve the authority recovery record and free the fair-queue slot."""
