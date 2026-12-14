@@ -86,6 +86,7 @@ from polyweb.persistence.limit_ledger import (
     _pool_values,
     _text,
     is_expired_keenable_402,
+    is_parallel_estimated_overage_pool,
     safe_window_cutoff,
     safe_window_expires_at,
 )
@@ -936,12 +937,17 @@ def _check_native_funds_sync(
             reset_at=scoped_pool.reset_at,
             observed_at=scoped_pool.observed_at,
             now=admission.created_at,
+        ) or is_parallel_estimated_overage_pool(
+            provider=scoped_pool.provider,
+            auth_mode=scoped_pool.auth_mode,
+            source=scoped_pool.source,
+            confidence=scoped_pool.confidence,
         ):
             return
         stored = scoped_pool.remaining
     else:
         pool_row = conn.execute(
-            "SELECT provider, auth_mode, source, remaining_text, reset_at, observed_at "
+            "SELECT provider, auth_mode, source, confidence, remaining_text, reset_at, observed_at "
             "FROM provider_native_pools WHERE pool_id = ?",
             (pool_id,),
         ).fetchone()
@@ -954,6 +960,11 @@ def _check_native_funds_sync(
             reset_at=_instant(pool_row["reset_at"]),
             observed_at=_instant(pool_row["observed_at"]),
             now=admission.created_at,
+        ) or is_parallel_estimated_overage_pool(
+            provider=pool_row["provider"],
+            auth_mode=pool_row["auth_mode"],
+            source=pool_row["source"],
+            confidence=pool_row["confidence"],
         ):
             return
         stored = _decimal(pool_row["remaining_text"])

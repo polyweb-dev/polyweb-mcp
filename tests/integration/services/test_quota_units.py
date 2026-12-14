@@ -2377,19 +2377,19 @@ class TestExaMonthlyLedger:
 
         latest = await repo.latest_quota("exa")
         assert latest is not None
-        assert latest.limit == Decimal("10.00")
-        assert latest.remaining == Decimal("9.990")
+        assert latest.limit == Decimal("20.00")
+        assert latest.remaining == Decimal("19.990")
         assert latest.unit_kind == _opt(_unit_kind(), "USD")
         assert latest.display_unit == "USD"
-        assert latest.remaining_percent == Decimal("99.9")
+        assert latest.remaining_percent == Decimal("99.95")
 
         stats = await monitoring_module.collect_stats(repo, adapter_names=["exa"])
         payload = stats.model_dump(mode="json")
         exa_quota = next(q for q in payload["latest_quota"] if q["provider"] == "exa")
-        assert Decimal(exa_quota["limit"]) == Decimal("10.00")
-        assert Decimal(exa_quota["remaining"]) == Decimal("9.99")
+        assert Decimal(exa_quota["limit"]) == Decimal("20.00")
+        assert Decimal(exa_quota["remaining"]) == Decimal("19.99")
         assert exa_quota["unit_kind"] == "USD"
-        assert Decimal(exa_quota["remaining_percent"]) == Decimal("99.9")
+        assert Decimal(exa_quota["remaining_percent"]) == Decimal("99.95")
 
     async def test_observed_zero_on_402_cleared_on_subsequent_success(
         self, repo: SQLiteRepository, monkeypatch: pytest.MonkeyPatch
@@ -2426,7 +2426,7 @@ class TestExaMonthlyLedger:
             assert latest is not None
             assert latest.source is QuotaSource.OBSERVED
             assert latest.remaining == Decimal("0")
-            assert latest.limit == Decimal("10.00")
+            assert latest.limit == Decimal("20.00")
             assert latest.reset_at is None
             assert latest.metadata.get("soft_zero") is True
             assert latest.metadata.get("exhaustion") is True
@@ -2455,7 +2455,9 @@ class TestExaMonthlyLedger:
 
             latest_after = await repo.latest_quota("exa")
             assert latest_after is not None
-            assert latest_after.remaining == Decimal("9.995")
+            assert latest_after.limit == Decimal("20.00")
+            assert latest_after.remaining == Decimal("19.995")
+            assert latest_after.remaining_percent == Decimal("99.975")
             assert latest_after.metadata.get("soft_zero") is not True
             assert contracts_module.is_soft_quota_zero("exa", latest_after) is False
         finally:
@@ -2550,8 +2552,9 @@ class TestExaMonthlyLedger:
             adapter = ExaAdapter(client, api_key=TEST_API_KEY, monthly_budget=Decimal("10.00"))
             snapshot = await adapter.hydrate_quota(repo)
             assert snapshot is not None
-            assert snapshot.limit == Decimal("10.00")
-            assert snapshot.remaining == Decimal("9.987")
+            assert snapshot.limit == Decimal("20.00")
+            assert snapshot.remaining == Decimal("19.987")
+            assert snapshot.remaining_percent == Decimal("99.935")
             assert snapshot.unit_kind == _opt(kind, "USD")
             assert snapshot.display_unit == "USD"
         finally:
@@ -2667,7 +2670,9 @@ class TestExaMonthlyLedger:
             latest_after = await repo.latest_quota("exa")
             assert latest_after is not None
             assert latest_after.source is QuotaSource.ESTIMATED
-            assert latest_after.remaining == Decimal("9.995")
+            assert latest_after.limit == Decimal("20.00")
+            assert latest_after.remaining == Decimal("19.995")
+            assert latest_after.remaining_percent == Decimal("99.975")
             assert latest_after.metadata.get("soft_zero") is not True
         finally:
             if adapter is not None:

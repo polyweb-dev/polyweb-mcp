@@ -1917,7 +1917,13 @@ async def test_parallel_catalog_and_estimated_zero_is_not_hard_exhaustion() -> N
     """Card-on-file Parallel orgs bill past $5/month; only vendor 402 is hard exhaustion."""
     from polyweb.configuration.provider_limits import provider_tier_defaults
     from polyweb.models.contracts import QuotaSource, is_soft_quota_zero
-    from polyweb.models.provider_limits import Confidence, FundingMode, ResetRule
+    from polyweb.models.provider_limits import (
+        AuthMode,
+        Confidence,
+        FundingMode,
+        ResetRule,
+        UsageSyncRequest,
+    )
     from polyweb.services.monitoring import is_hard_quota_exhausted
 
     tiers = {tier.pool_id: tier for tier in provider_tier_defaults()["parallel:keyed"]}
@@ -1945,10 +1951,23 @@ async def test_parallel_catalog_and_estimated_zero_is_not_hard_exhaustion() -> N
         assert is_soft_quota_zero("parallel", observed_402) is False
         assert is_hard_quota_exhausted("parallel", observed_402) is True
 
+        synced_402 = await adapter.usage_snapshot(
+            UsageSyncRequest(
+                provider="parallel",
+                auth_mode=AuthMode.KEYED,
+                observed_at=datetime.now(UTC),
+            )
+        )
+        assert synced_402 is not None
+        assert synced_402.source == "vendor_402"
+        assert synced_402.confidence is Confidence.OBSERVED
+        assert synced_402.remaining == Decimal("0")
+
         unseeded = make_adapter(caller)
         no_card_402 = unseeded.quota_after_error(402)
         assert no_card_402 is not None
         assert no_card_402.source is QuotaSource.OBSERVED
         assert (no_card_402.remaining, no_card_402.limit) == (Decimal("0"), None)
+        assert is_hard_quota_exhausted("parallel", no_card_402) is True
     finally:
         await caller.aclose()

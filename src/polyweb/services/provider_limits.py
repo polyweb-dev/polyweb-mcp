@@ -92,7 +92,10 @@ from polyweb.persistence.fast_capacity import (
     NativePrecheckInputs,
     NativePrecheckResult,
 )
-from polyweb.persistence.limit_ledger import is_expired_keenable_402
+from polyweb.persistence.limit_ledger import (
+    is_expired_keenable_402,
+    is_parallel_estimated_overage_pool,
+)
 from polyweb.persistence.limit_repository import (
     AttemptReservation,
     LimitRepository,
@@ -1225,8 +1228,12 @@ class ProviderLimitsService:
             and record.budget is not None
             and record.budget.on_exhausted is ExhaustAction.BILL
             and pool is not None
-            and pool.source == "local_ledger"
-            and pool.confidence is Confidence.ESTIMATED
+            and is_parallel_estimated_overage_pool(
+                provider=pool.provider,
+                auth_mode=pool.auth_mode,
+                source=pool.source,
+                confidence=pool.confidence,
+            )
             and self._grant_overage_allowed(view)
         )
 

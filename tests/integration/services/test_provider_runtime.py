@@ -1398,3 +1398,60 @@ async def test_exa_pool_usage_attribution_across_leave_rejoin_and_transfer(
     finally:
         await world.aclose()
         await http.aclose()
+
+
+async def test_exa_prepare_adapter_quota_hydrates_prior_month_bonus_overflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """prepare_adapter_quota preserves all-history Exa onboarding bonus deductions in Month 2."""
+
+    from datetime import timedelta
+
+    from polyweb.adapters.exa import ExaAdapter
+    from polyweb.infrastructure.dates import month_start
+    from polyweb.services.provider_runtime import ProviderObservationScope, prepare_adapter_quota
+
+    world = await build_execution_world(tmp_path, monkeypatch, provider="exa")
+    http = httpx.AsyncClient()
+    adapter = ExaAdapter(http, api_key=SecretStr("exa-test-key"), sdk_client=_FakeExaSdk())
+    try:
+        cred_id = world.credentials["a1"].credential_id
+        prior_month = month_start(datetime.now(UTC)) - timedelta(days=5)
+        await world.repository.record_usage(
+            UsageEvent(
+                provider="exa",
+                operation=UsageOperation.SEARCH,
+                units=Decimal("13.00"),
+                unit_kind=UnitKind.USD,
+                observed_at=prior_month,
+            ),
+            attribution=world.project,
+            credential_id=cred_id,
+        )
+        config = (await effective_config_for_name(world.repository, "exa", strict=True)).model_copy(
+            update={"exa_monthly_budget_usd": Decimal("10")}
+        )
+        await prepare_adapter_quota(
+            adapter,
+            world.repository,
+            config,
+            auth_mode="api_key",
+            scope=ProviderObservationScope(
+                credential_id=cred_id,
+                credential_generation=world.credentials["a1"].generation,
+            ),
+        )
+        snapshot = await adapter.quota()
+        assert snapshot is not None
+        assert (snapshot.limit, snapshot.remaining) == (Decimal("17"), Decimal("17"))
+        assert snapshot.metadata["grant_remaining_usd"] == Decimal("10")
+        assert snapshot.metadata["bonus_remaining_usd"] == Decimal("7")
+
+        stored = await world.repository.latest_quota("exa", credential_id=cred_id)
+        assert stored is not None
+        assert (stored.limit, stored.remaining) == (Decimal("17"), Decimal("17"))
+        assert stored.metadata["bonus_remaining_usd"] == Decimal("7")
+    finally:
+        await adapter.aclose()
+        await world.aclose()
+        await http.aclose()

@@ -525,3 +525,235 @@ async def test_tavily_shared_pool_both_views_after_debit(repository) -> None:
     by_operation = {v.operation: v for v in auth.crd_views}
     assert by_operation[LimitOperation.SEARCH].shared_pool_id == "tavily:keyed:credit"
     assert by_operation[LimitOperation.FETCH].shared_pool_id == "tavily:keyed:credit"
+
+
+@pytest.mark.parametrize(
+    ("source", "confidence", "expect_denied"),
+    [
+        ("local_ledger", "estimated", False),
+        ("vendor_402", "observed", True),
+    ],
+    ids=["estimated-local-ledger-admits", "observed-vendor-402-denies"],
+)
+async def test_parallel_zero_pool_admission_across_admit_attempt_and_pre_dispatch_sync(
+    repository: SQLiteRepository,
+    source: str,
+    confidence: str,
+    expect_denied: bool,
+) -> None:
+    """Parallel estimated $0 overage admits in all 3 durable paths while vendor_402 denies 402."""
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from polyweb.configuration.config import get_settings
+    from polyweb.configuration.provider_limits import (
+        provider_limit_defaults,
+        provider_tier_defaults,
+    )
+    from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore, load_secret_codec
+    from polyweb.models.credentials import CredentialOperation
+    from polyweb.models.observability import ExecutionAttribution
+    from polyweb.models.projects import (
+        API_KEY_SCOPES,
+        DEFAULT_INSTALLATION_ACCOUNT_ID,
+        ProjectApiKeyPrincipal,
+    )
+    from polyweb.models.provider_limits import Confidence, LimitAdmission
+    from polyweb.persistence.fast_capacity import (
+        LegCheckSpec,
+        PreDispatchRequest,
+        _check_native_funds_sync,
+        pre_dispatch_sync,
+    )
+    from polyweb.persistence.fast_reads import read_execution_plan_sync
+    from polyweb.services.provider_runtime import initialize_provider_configs
+    from tests.fixtures.api_keys import key_for_account
+    from tests.fixtures.execution import seed_execution_project
+    from tests.fixtures.latency import seed_latency_pools
+
+    assert repository.fast is not None
+    await initialize_provider_configs(repository)
+    store = EncryptedDbSecretStore(repository, load_secret_codec(get_settings()))
+    project = await seed_execution_project(repository)
+    await seed_latency_pools(
+        repository,
+        project_id=project.project_id,
+        actor_id=project.actor_id,
+        store=store,
+        providers=("parallel",),
+        secrets={"parallel": "parallel-test-key"},
+    )
+    key = await key_for_account(repository, project.actor_id, project.project_id)
+    principal = ProjectApiKeyPrincipal(
+        api_key_id=key.api_key_id, project_id=key.project_id, scopes=API_KEY_SCOPES
+    )
+    plan = await repository.fast.read(
+        lambda conn: read_execution_plan_sync(
+            conn,
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            project_id=key.project_id,
+            principal=principal,
+            operation=CredentialOperation.SEARCH,
+            provider_filter=frozenset({"parallel"}),
+            order_namespace="routing",
+            prefetch_single_leg=True,
+        ),
+        snapshot=True,
+    )
+    assert plan.context is not None and plan.prefetched_leg is not None
+    leg = plan.prefetched_leg
+    assert leg.binding is not None and leg.credential is not None and leg.secret_slot_name
+    credential = leg.credential
+    binding = leg.binding
+    upstream_pool_id = leg.pool.id if leg.pool else None
+    expected_secret = store.decrypt_slot_values(leg.secret_slot_name, leg.runtime_settings)
+    assert expected_secret is not None
+
+    now = datetime.now(UTC)
+    records = provider_limit_defaults()
+    svc = ProviderLimitsService(
+        repository.limits,
+        records=records,
+        tier_defaults=provider_tier_defaults(),
+        clock=lambda: now,
+    )
+    await svc.initialize()
+    record = next(
+        r
+        for r in records
+        if r.provider == "parallel"
+        and r.auth_mode is AuthMode.KEYED
+        and r.operation is LimitOperation.SEARCH
+    )
+
+    def _p_ctx(attempt: str) -> LimitCallContext:
+        return LimitCallContext(
+            project_id=key.project_id,
+            actor_type=principal.actor_type,
+            actor_id=principal.actor_id,
+            credential_id=credential.id,
+            binding_id=binding.id,
+            upstream_pool_id=upstream_pool_id,
+            provider="parallel",
+            operation=LimitOperation.SEARCH,
+            auth_mode=AuthMode.KEYED,
+            attempt_id=attempt,
+            requested_at=now,
+        )
+
+    scoped_pool_id = svc._scoped_pool_id(record.native_pool_id, record, _p_ctx("seed"))
+    assert scoped_pool_id is not None
+    conf = Confidence(confidence)
+    for pool_id in (record.native_pool_id, scoped_pool_id):
+        assert pool_id is not None
+        await repository.limits.apply_snapshot(
+            NativeUsageSnapshot(
+                pool_id=pool_id,
+                provider="parallel",
+                auth_mode=AuthMode.KEYED,
+                native_unit=UnitKind.USD,
+                observed_at=now,
+                source=source,
+                confidence=conf,
+                remaining=Decimal("0"),
+                allowance=Decimal("5"),
+                credential_generation=leg.credential.generation,
+            )
+        )
+
+    attribution = ExecutionAttribution(
+        project_id=key.project_id,
+        actor_type=principal.actor_type,
+        actor_id=principal.actor_id,
+    )
+    fast_attempt = f"p-fast-{uuid4().hex[:8]}"
+    fast_req = PreDispatchRequest(
+        attempt_id=fast_attempt,
+        provider="parallel",
+        operation=LimitOperation.SEARCH,
+        auth_mode=AuthMode.KEYED,
+        leg_check=LegCheckSpec(
+            account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+            context=plan.context,
+            expected_attribution=attribution,
+            binding=leg.binding,
+            operation=CredentialOperation.SEARCH,
+            provider="parallel",
+            credential_id=leg.credential.id,
+            expected_generation=leg.credential.generation,
+            expected_auth_mode=leg.credential.auth_mode,
+            expected_token_generation=leg.oauth_token_generation,
+            expected_secret=expected_secret,
+            expected_pool=leg.pool,
+            expected_allocation=leg.allocation,
+            expected_config_raw=leg.runtime_settings.get("provider.parallel"),
+            decide_allowed=lambda _ctx: True,
+            decrypt_slot=store.decrypt_slot_values,
+            deadline_passed=lambda: False,
+        ),
+        native_spec=svc.build_native_capacity_spec(_p_ctx(fast_attempt)),
+        strict_spec=None,
+        budget_spec=None,
+        dispatch_spec=None,
+        clock=lambda: now,
+    )
+    probe_admission = LimitAdmission(
+        project_id=key.project_id,
+        actor_type=principal.actor_type,
+        actor_id=principal.actor_id,
+        credential_id=leg.credential.id,
+        binding_id=leg.binding.id,
+        upstream_pool_id=leg.pool.id if leg.pool else None,
+        attempt_id=f"p-probe-{uuid4().hex[:8]}",
+        provider="parallel",
+        operation=LimitOperation.SEARCH,
+        auth_mode=AuthMode.KEYED,
+        pool_id=scoped_pool_id,
+        reserved_native=Decimal("0.005"),
+        reserved_crd=Decimal("5"),
+        created_at=now,
+        expires_at=now + timedelta(minutes=5),
+    )
+
+    if expect_denied:
+        with pytest.raises(LimitDeniedError) as admit_exc:
+            await svc.admit(_p_ctx(f"p-admit-{uuid4().hex[:8]}"))
+        assert (admit_exc.value.status_code, admit_exc.value.reasons) == (402, ["funds_exhausted"])
+
+        with pytest.raises(LimitDeniedError) as attempt_exc:
+            await svc.admit_attempt(_p_ctx(f"p-attempt-{uuid4().hex[:8]}"), None)
+        assert (attempt_exc.value.status_code, attempt_exc.value.reasons) == (
+            402,
+            ["funds_exhausted"],
+        )
+
+        outcome = await repository.fast.write_tx(lambda conn: pre_dispatch_sync(conn, fast_req))
+        assert outcome.admission is None and outcome.denial is not None
+        assert (outcome.denial.status_code, outcome.denial.reasons) == (402, ["funds_exhausted"])
+
+        with pytest.raises(LimitDeniedError) as db_sync_exc:
+            await repository.fast.read(
+                lambda conn: _check_native_funds_sync(conn, probe_admission, scoped_pool=None)
+            )
+        assert (db_sync_exc.value.status_code, db_sync_exc.value.reasons) == (
+            402,
+            ["funds_exhausted"],
+        )
+
+        with pytest.raises(LimitDeniedError) as repo_exc:
+            await repository.limits.reserve(probe_admission, record=record)
+        assert (repo_exc.value.status_code, repo_exc.value.reasons) == (402, ["funds_exhausted"])
+    else:
+        admitted = await svc.admit(_p_ctx(f"p-admit-{uuid4().hex[:8]}"))
+        assert admitted.pool_id == scoped_pool_id
+
+        attempt_res = await svc.admit_attempt(_p_ctx(f"p-attempt-{uuid4().hex[:8]}"), None)
+        assert attempt_res.admission is not None and attempt_res.admission.pool_id == scoped_pool_id
+
+        outcome = await repository.fast.write_tx(lambda conn: pre_dispatch_sync(conn, fast_req))
+        assert outcome.denial is None and outcome.admission is not None
+        assert outcome.admission.pool_id == scoped_pool_id
+
+        await repository.fast.read(
+            lambda conn: _check_native_funds_sync(conn, probe_admission, scoped_pool=None)
+        )

@@ -444,3 +444,44 @@ def test_free_zero_due_lifts_keenable_402_at_org_reset_not_month_start(
     )
     assert _free_zero_due("keenable", snapshot, now) is expected_due
     assert is_hard_quota_exhausted("keenable", snapshot, now=now) is (not expected_due)
+
+
+def test_is_hard_quota_exhausted_recognizes_observed_exhaustion_without_limit() -> None:
+    """Observed exhaustion snapshots with limit=None block unless expired by reset_at."""
+
+    parallel_no_card = QuotaSnapshot(
+        provider="parallel",
+        source=QuotaSource.OBSERVED,
+        remaining=Decimal("0"),
+        limit=None,
+        observed_at=datetime(2026, 4, 10, 12, 0, tzinfo=UTC),
+        reset_at=datetime(2026, 5, 1, 0, 0, tzinfo=UTC),
+        unit_kind=UnitKind.USD,
+        display_unit="USD",
+        metadata={"exhaustion": True, "exhaustion_status": 402, "soft_zero": True},
+    )
+    assert is_hard_quota_exhausted("parallel", parallel_no_card) is True
+
+    exa_unbudgeted_402 = QuotaSnapshot(
+        provider="exa",
+        source=QuotaSource.OBSERVED,
+        remaining=Decimal("0"),
+        limit=None,
+        observed_at=datetime(2026, 4, 10, 12, 0, tzinfo=UTC),
+        reset_at=datetime(2026, 5, 1, 0, 0, tzinfo=UTC),
+        unit_kind=UnitKind.USD,
+        display_unit="USD",
+        metadata={"exhaustion": True, "exhaustion_status": 402, "soft_zero": True},
+    )
+    assert (
+        is_hard_quota_exhausted(
+            "exa", exa_unbudgeted_402, now=datetime(2026, 4, 30, 23, 59, tzinfo=UTC)
+        )
+        is True
+    )
+    assert (
+        is_hard_quota_exhausted(
+            "exa", exa_unbudgeted_402, now=datetime(2026, 5, 1, 0, 0, tzinfo=UTC)
+        )
+        is False
+    )

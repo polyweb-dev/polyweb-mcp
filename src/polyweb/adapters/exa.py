@@ -72,9 +72,15 @@ _NAME = "exa"
 _SEARCH_BASE_USD = Decimal("0.007")
 _SEARCH_INCREMENT_USD = Decimal("0.001")
 _CONTENTS_PAGE_USD = Decimal("0.001")
+_EXA_FREE_MONTHLY_GRANT_USD = Decimal("10")
 EXA_ONBOARDING_BONUS_USD = Decimal("10")
+_ALL_HISTORY_SINCE = datetime(1970, 1, 1, tzinfo=UTC)
 _FALLBACK_PRICING_DATE = "2026-09-18"
 _EXA_402_CODES = ("NO_MORE_CREDITS", "API_KEY_BUDGET_EXCEEDED", "TEAM_BUDGET_EXCEEDED")
+
+
+def _format_usd(amount: Decimal) -> str:
+    return format(amount.normalize(), "f")
 
 
 def _detect_402_vendor_code(exc: Exception) -> str | None:
@@ -302,7 +308,7 @@ class ExaAdapter(ProviderAdapter):
         month = _month_start(now)
         if month == self._ledger_month:
             return
-        if self._monthly_budget is not None:
+        if self._monthly_budget is not None and self._manual_starting_credits is None:
             bonus_draw = max(Decimal("0"), self._spend - self._monthly_budget)
             self._bonus_remaining = max(Decimal("0"), self._bonus_remaining - bonus_draw)
         self._ledger_month = month
@@ -410,7 +416,7 @@ class ExaAdapter(ProviderAdapter):
         if self._hydrated_month == month_start:
             return None
         latest = await repository.latest_quota(self.name)
-        events = await repository.list_provider_usage(provider=self.name)
+        events = await repository.list_provider_usage(provider=self.name, since=_ALL_HISTORY_SINCE)
         usd_successes = [
             event
             for event in events
@@ -418,7 +424,7 @@ class ExaAdapter(ProviderAdapter):
         ]
         current = [event for event in usd_successes if event.observed_at >= month_start]
         self._spend = sum((event.units for event in current), Decimal("0"))
-        if self._monthly_budget is not None:
+        if self._monthly_budget is not None and self._manual_starting_credits is None:
             prior_by_month: dict[datetime, Decimal] = {}
             for event in usd_successes:
                 if event.observed_at < month_start:
@@ -451,8 +457,17 @@ class ExaAdapter(ProviderAdapter):
         confidence = Confidence.OBSERVED if self._soft_zero else Confidence.ESTIMATED
         grant_remaining, bonus_remaining = self._split_balances()
         tiers: list[TierBalance] = []
+        plan_name = "Free $10 monthly grant + bonus"
         if grant_remaining is not None and bonus_remaining is not None:
             assert self._monthly_budget is not None
+            is_free_grant = self._monthly_budget == _EXA_FREE_MONTHLY_GRANT_USD
+            grant_label = (
+                "USD 10 free monthly grant (resets on the 1st)"
+                if is_free_grant
+                else f"USD {_format_usd(self._monthly_budget)} monthly budget (resets on the 1st)"
+            )
+            if not is_free_grant:
+                plan_name = f"USD {_format_usd(self._monthly_budget)} monthly budget + bonus"
             tiers = [
                 TierBalance(
                     pool_id=f"{_NAME}:keyed:free",
@@ -464,7 +479,7 @@ class ExaAdapter(ProviderAdapter):
                     funding_mode=FundingMode.RECURRING,
                     source=source,
                     confidence=confidence,
-                    label="USD 10 free monthly grant (resets on the 1st)",
+                    label=grant_label,
                 ),
                 TierBalance(
                     pool_id=f"{_NAME}:keyed:bonus",
@@ -476,7 +491,10 @@ class ExaAdapter(ProviderAdapter):
                     funding_mode=FundingMode.PREPAID,
                     source=source,
                     confidence=confidence,
-                    label="USD 10 onboarding bonus (one-time, no expiry)",
+                    label=(
+                        f"USD {_format_usd(self._initial_onboarding_bonus)} onboarding bonus"
+                        " (one-time, no expiry)"
+                    ),
                 ),
             ]
         return NativeUsageSnapshot(
@@ -491,7 +509,7 @@ class ExaAdapter(ProviderAdapter):
             allowance=quota.limit,
             reset_at=quota.reset_at,
             credential_generation=request.credential_generation,
-            plan_name="Free $10 monthly grant + bonus",
+            plan_name=plan_name,
             usage_url="https://dashboard.exa.ai/",
             tiers=tiers,
             tier_split_known=bool(tiers),

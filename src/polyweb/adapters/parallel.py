@@ -207,14 +207,16 @@ class ParallelAdapter(ProviderAdapter):
             return None
         self._rollover_if_needed(datetime.now(UTC))
         quota = self._local_snapshot()
+        source = "vendor_402" if self._soft_zero else "local_ledger"
+        confidence = Confidence.OBSERVED if self._soft_zero else Confidence.ESTIMATED
         return NativeUsageSnapshot(
             pool_id=native_pool_id(self.name, AuthMode.KEYED, UnitKind.USD),
             provider=self.name,
             auth_mode=AuthMode.KEYED,
             native_unit=UnitKind.USD,
             observed_at=request.observed_at,
-            source="local_ledger",
-            confidence=Confidence.ESTIMATED,
+            source=source,
+            confidence=confidence,
             remaining=quota.remaining,
             allowance=quota.limit,
             reset_at=quota.reset_at,

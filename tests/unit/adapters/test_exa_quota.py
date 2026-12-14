@@ -283,6 +283,25 @@ async def test_grant_spent_first_then_bonus_and_only_grant_refills_on_first() ->
     assert (october.limit, october.remaining) == (Decimal("10.00"), Decimal("10.00"))
     assert october.metadata["bonus_remaining_usd"] == Decimal("0")
 
+    # Manual starting credits rollover must not deduct from onboarding bonus.
+    manual = _make_adapter(budget=Decimal("10.00"), credits=Decimal("25.00"))
+    manual._ledger_month = datetime(2026, 8, 1, tzinfo=UTC)
+    manual._spend = Decimal("18.00")
+    manual._rollover_if_needed(datetime(2026, 9, 1, tzinfo=UTC))
+    assert manual._bonus_remaining == Decimal("10")
+
+    # Custom non-free monthly budget uses an accurate budget label instead of free-grant copy.
+    custom = _make_adapter(budget=Decimal("50.00"))
+    custom_native = await custom.usage_snapshot(
+        UsageSyncRequest(
+            provider="exa", auth_mode=AuthMode.KEYED, observed_at=datetime(2026, 9, 1, tzinfo=UTC)
+        )
+    )
+    assert custom_native is not None
+    assert custom_native.plan_name == "USD 50 monthly budget + bonus"
+    custom_tiers = {tier.pool_id: tier for tier in custom_native.tiers}
+    assert custom_tiers["exa:keyed:free"].label == "USD 50 monthly budget (resets on the 1st)"
+
 
 # --- Error Handling & Soft Zero ------------------------------------------------
 

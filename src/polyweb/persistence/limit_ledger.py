@@ -395,6 +395,24 @@ def is_expired_keenable_402(
     )
 
 
+def is_parallel_estimated_overage_pool(
+    *,
+    provider: str,
+    auth_mode: AuthMode | str,
+    source: str,
+    confidence: Confidence | str,
+) -> bool:
+    """Return whether a keyed Parallel pool is an estimated local ledger allowing card overage."""
+    mode = auth_mode.value if isinstance(auth_mode, AuthMode) else auth_mode
+    conf = confidence.value if isinstance(confidence, Confidence) else confidence
+    return (
+        provider == "parallel"
+        and mode == AuthMode.KEYED.value
+        and source == "local_ledger"
+        and conf == Confidence.ESTIMATED.value
+    )
+
+
 async def _pool_remaining(session: AsyncSession, pool_id: str | None) -> Decimal | None:
     if pool_id is None:
         return None

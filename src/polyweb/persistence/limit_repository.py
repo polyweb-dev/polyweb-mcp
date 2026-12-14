@@ -87,6 +87,7 @@ from polyweb.persistence.limit_ledger import (
     _update_values,
     _write_pool,
     is_expired_keenable_402,
+    is_parallel_estimated_overage_pool,
     safe_window_cutoff,
     safe_window_expires_at,
 )
@@ -2943,6 +2944,11 @@ async def _native_funds_denial(session: AsyncSession, admission: LimitAdmission)
         reset_at=_instant(pool_row.reset_at),
         observed_at=_instant(pool_row.observed_at),
         now=admission.created_at,
+    ) or is_parallel_estimated_overage_pool(
+        provider=pool_row.provider,
+        auth_mode=pool_row.auth_mode,
+        source=pool_row.source,
+        confidence=pool_row.confidence,
     ):
         return False
     stored = _decimal(pool_row.remaining_text)

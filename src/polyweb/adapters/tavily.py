@@ -512,13 +512,13 @@ class _UsageFacts:
 
     @property
     def paygo_observed(self) -> bool:
-        """Return whether the payload proves active PAYGO billing or a PAYGO cap.
+        """Return whether the payload proves active PAYGO billing or a positive PAYGO cap.
 
         A free Researcher account reports ``paygo_usage: 0`` with
-        ``paygo_limit: null``, so zero usage without a configured limit must
-        not confirm PAYGO overage billing.
+        ``paygo_limit: null``, and a zero ``paygo_limit`` provides no overage
+        headroom, so neither confirms PAYGO overage billing.
         """
-        return self.paygo_limit is not None or (
+        return (self.paygo_limit is not None and self.paygo_limit > 0) or (
             self.paygo_usage is not None and self.paygo_usage > 0
         )
 
