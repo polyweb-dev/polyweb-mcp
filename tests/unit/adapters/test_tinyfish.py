@@ -1366,35 +1366,44 @@ async def test_search_parses_mixed_date_formats_against_response_time(
 
 
 @pytest.mark.asyncio
-async def test_fetch_selector_not_matched_names_unmatched_selectors_and_preserves_details() -> None:
-    transport = _Transport(
-        handler=lambda _: httpx.Response(
-            200,
-            json={
-                "results": [],
-                "errors": [
-                    {
-                        "url": "https://example.com/page",
-                        "error": "selector_not_matched",
-                        "unmatched_selectors": [".nav", "#missing"],
-                        "candidate_selectors": ["main", "article", "#content"],
-                    }
-                ],
+@pytest.mark.parametrize(
+    ("unmatched", "candidates", "expected_message", "expected_details"),
+    [
+        (
+            [".nav", "#missing"],
+            ["main", "article", "#content"],
+            "fetch failed: no include selector matched (.nav, #missing)",
+            {
+                "unmatched_selectors": [".nav", "#missing"],
+                "candidate_selectors": ["main", "article", "#content"],
             },
-        )
+        ),
+        ([], [], "fetch failed: no include selector matched", {}),
+    ],
+)
+async def test_fetch_selector_not_matched_names_unmatched_selectors_and_preserves_details(
+    unmatched: list[str],
+    candidates: list[str],
+    expected_message: str,
+    expected_details: dict[str, object],
+) -> None:
+    entry: dict[str, object] = {
+        "url": "https://example.com/page",
+        "error": "selector_not_matched",
+        "unmatched_selectors": unmatched,
+        "candidate_selectors": candidates,
+    }
+    adapter = _adapter(
+        _Transport(handler=lambda _: httpx.Response(200, json={"results": [], "errors": [entry]}))
     )
-    adapter = _adapter(transport)
 
     with pytest.raises(ProviderOperationError) as raised:
         await adapter.fetch(_fetch_request("https://example.com/page"))
 
     error = raised.value.error
     assert (error.code, error.status_code, error.retryable) == ("selector_not_matched", 422, False)
-    assert ".nav" in error.message and "#missing" in error.message
-    assert error.details == {
-        "unmatched_selectors": [".nav", "#missing"],
-        "candidate_selectors": ["main", "article", "#content"],
-    }
+    assert error.message == expected_message
+    assert error.details == expected_details
 
 
 @pytest.mark.asyncio
@@ -1431,4 +1440,29 @@ async def test_http_400_403_422_keep_provider_message_and_scrub_key(
     assert (error.code, error.status_code, error.retryable) == (expected_code, status, False)
     assert vendor_message in error.message
     assert key_text not in error.message
+    assert key_text not in str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_http_400_scrubs_api_key_before_500_char_truncation() -> None:
+    key_text = _VALID_KEY.get_secret_value()
+    # Place the API key straddling the 500-char boundary so truncating first would leak a prefix.
+    raw_message = f"{'x' * 485}{key_text}{'y' * 50}"
+    transport = _Transport(
+        handler=lambda _: httpx.Response(
+            400,
+            json={"error": {"code": "INVALID_INPUT", "message": raw_message}},
+        )
+    )
+    adapter = _adapter(transport)
+
+    with pytest.raises(ProviderOperationError) as raised:
+        await adapter.fetch(_fetch_request("https://example.com/page"))
+
+    error = raised.value.error
+    assert (error.code, error.status_code, error.retryable) == ("bad_request", 400, False)
+    assert len(error.message) == 500
+    assert error.message.endswith("...")
+    assert "[REDACTED]" in error.message
+    assert key_text[:12] not in error.message
     assert key_text not in str(raised.value)

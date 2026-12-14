@@ -24,6 +24,7 @@ from uuid import UUID
 import httpx
 import pytest
 from polyweb.adapters.tinyfish import TinyfishAdapter
+from polyweb.infrastructure.dates import parse_http_date
 from polyweb.infrastructure.http import create_async_client
 from polyweb.infrastructure.resilience import ProviderOperationError, ResilientRunner
 from polyweb.models.contracts import FetchRequest, ProviderError, SearchRequest
@@ -304,6 +305,12 @@ async def test_search_parses_recorded_and_mock_mixed_dates(
     store: MockStore, key: str, adapters: _Adapters
 ) -> None:
     adapter = adapters(key)
+    captured_dates: list[str | None] = []
+
+    async def capture_date(response: httpx.Response) -> None:
+        captured_dates.append(response.headers.get("date"))
+
+    adapters.clients[-1].event_hooks["response"].append(capture_date)
 
     news = await adapter.search(
         SearchRequest(
@@ -318,18 +325,21 @@ async def test_search_parses_recorded_and_mock_mixed_dates(
 
     recorded = json.loads((_RECORDINGS / "search__filters.json").read_text(encoding="utf-8"))
     store.save_fixture("tinyfish", "search", "python asyncio", recorded["response_body"])
-    before = datetime.now(UTC).replace(microsecond=0)
+    captured_dates.clear()
     filtered = await adapter.search(
         SearchRequest(project_id=_PROJECT, query="python asyncio", limit=10)
     )
-    after = datetime.now(UTC) + timedelta(seconds=1)
+
+    assert len(captured_dates) == 1
+    captured_date = captured_dates[0]
+    assert captured_date is not None
+    expected_response_time = parse_http_date(captured_date)
+    assert expected_response_time is not None
 
     assert filtered.results[0].metadata["date"] == "Sep 7, 2026"
     assert filtered.results[0].published_at == datetime(2026, 9, 7, 0, 0, tzinfo=UTC)
     assert filtered.results[1].metadata["date"] == "4 days ago"
-    relative = filtered.results[1].published_at
-    assert relative is not None
-    assert before - timedelta(days=4) <= relative <= after - timedelta(days=4)
+    assert filtered.results[1].published_at == expected_response_time - timedelta(days=4)
     assert filtered.results[6].metadata["date"] == "2026-03-20T13:03:48Z"
     assert filtered.results[6].published_at == datetime(2026, 3, 20, 13, 3, 48, tzinfo=UTC)
 
