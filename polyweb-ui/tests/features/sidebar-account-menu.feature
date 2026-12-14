@@ -5,16 +5,17 @@ Feature: Sidebar account menu
   the sidebar is collapsed. Sign out stays in the popup only. Accounts carry no role: navigation follows the system
   permissions from GET /api/v1/system/access. A system administrator holds
   every system permission, a settings reader holds only system.settings.read,
-  and a member holds no system permission. Playground, Activity and Usage
-  are project sections (U2), so the Primary navigation lists the global
-  workspaces only. The System group lists "Providers", "Quotas", "Cache", and
-  "Updates", then "Projects", "Keys and pools", and "Account".
+  and a member holds no system permission. Project pages show the Project
+  navigation with a "Settings" entry at its foot; Settings-area pages show the
+  Settings navigation with a "Back to …" link. The Settings navigation lists
+  the Personal group ("Account", "Provider keys") then the Administration
+  group ("Provider catalog", "Quotas", "Cache", "Updates").
 
   @sidebar-account-menu @stub
   Scenario: B1 System administrator sidebar keeps its links in order
     Given the sidebar session belongs to a system administrator
     When I open the workspace for the sidebar check
-    Then the sidebar shows seven links in order with exact hrefs
+    Then the Settings navigation shows every link in order with exact hrefs
     And the sidebar shows the Account link
     And the sidebar shows no Accounts link
 
@@ -24,12 +25,12 @@ Feature: Sidebar account menu
     When I open the workspace for the sidebar check
     Then the sidebar shows <count> links without an Accounts link
     And the sidebar shows no Accounts link
-    And the Primary navigation lists exactly "<links>"
+    And the Settings navigation lists exactly "<links>"
 
     Examples:
-      | account         | count | links                                         |
-      | settings reader | 4     | Providers, Quotas, Projects, Account |
-      | member          | 2     | Projects, Account                             |
+      | account         | count | links                             |
+      | settings reader | 3     | Account, Provider catalog, Quotas |
+      | member          | 1     | Account                           |
 
   @sidebar-account-menu @stub
   Scenario Outline: B2b A retired or unauthorized direct URL redirects home

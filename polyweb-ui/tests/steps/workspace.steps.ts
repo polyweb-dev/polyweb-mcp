@@ -29,20 +29,55 @@ When("I follow the {string} sidebar link", async ({ page }, label: string) => {
   await followSidebarLink(page, label)
 })
 
-async function followSidebarLink(page: import("@playwright/test").Page, label: string) {
-  const primaryNavigation = page.getByRole("navigation", { name: "Primary", exact: true })
-  let link = primaryNavigation.getByRole("link", { name: label, exact: true })
+/** Links that live in the Settings area's navigation, not the project one. */
+const SETTINGS_AREA_LINKS = new Set([
+  "Account",
+  "Provider keys",
+  "Provider catalog",
+  "Quotas",
+  "Cache",
+  "Updates",
+])
+
+type Page = import("@playwright/test").Page
+type Locator = import("@playwright/test").Locator
+
+/**
+ * The sidebar body: the desktop sidebar, or the mobile "Navigation" drawer
+ * once opened. The sidebar has two modes — project navigation with a
+ * "Settings" entry at its foot, and the Settings area with a "Back to …" link —
+ * so wait for either mode's anchor, or the mobile drawer trigger.
+ */
+async function sidebarBody(page: Page): Promise<Locator> {
+  const anchor = page.getByRole("link", { name: /^(Settings|Back to )/ })
   const openNavigation = page.getByRole("button", { name: "Open navigation", exact: true })
-  // Permission-gated links appear once system access has loaded (U1), so wait
-  // for the desktop link or the mobile drawer trigger before choosing a path.
-  await expect(link.or(openNavigation).first()).toBeVisible()
-  if (!(await link.isVisible())) {
-    await openNavigation.click()
-    link = page
-      .getByRole("dialog", { name: "Navigation" })
-      .getByRole("link", { name: label, exact: true })
+  await expect(anchor.or(openNavigation).first()).toBeVisible({ timeout: 15_000 })
+  if (await anchor.first().isVisible()) return page.locator("body")
+  await openNavigation.click()
+  return page.getByRole("dialog", { name: "Navigation" })
+}
+
+/**
+ * Follow a sidebar link by its label. Settings-area pages (account, keys,
+ * system administration) are reached through the "Settings" entry first;
+ * permission-gated links appear once system access has loaded (U1).
+ */
+async function followSidebarLink(page: Page, label: string) {
+  let body = await sidebarBody(page)
+  if (SETTINGS_AREA_LINKS.has(label)) {
+    const settingsNav = body.getByRole("navigation", { name: "Settings", exact: true })
+    if (!(await settingsNav.isVisible())) {
+      await body.getByRole("link", { name: /^Settings(,|$)/ }).click()
+      await expect(page.getByRole("navigation", { name: "Settings", exact: true }).or(
+        page.getByRole("button", { name: "Open navigation", exact: true })
+      ).first()).toBeVisible()
+      body = await sidebarBody(page)
+    }
+    await body.getByRole("navigation", { name: "Settings", exact: true })
+      .getByRole("link", { name: new RegExp(`^${label}(,|$)`) }).click()
+    return
   }
-  await link.click()
+  await body.getByRole("link", { name: label, exact: true }).click()
 }
 
 Then("I should see the {string} heading", async ({ page }, heading: string) => {

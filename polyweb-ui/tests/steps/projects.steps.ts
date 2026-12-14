@@ -284,6 +284,11 @@ Then("I see the heading {string}", async ({ page }, text: string) => {
   })
 })
 
+When("I start a new project", async ({ page }) => {
+  // The create form opens from the projects page's "New project" button.
+  await page.getByRole("main").getByRole("button", { name: "New project", exact: true }).first().click()
+})
+
 When("I fill {string} with {string}", async ({ page }, label: string, value: string) => {
   await page.getByLabel(label).fill(value)
 })
@@ -295,6 +300,11 @@ Then("the create project form is absent", async ({ page }) => {
 })
 
 When("I submit the create project form", async ({ page }) => {
+  // "Start with free providers" (on by default) detours through the keys
+  // page; this contract covers plain creation, so turn it off first.
+  const startFree = page.getByRole("switch", { name: /Start with free providers/ })
+    .or(page.getByRole("checkbox", { name: /Start with free providers/ }))
+  if ((await startFree.count()) > 0 && (await startFree.first().isChecked())) await startFree.first().click()
   await page.getByRole("button", { name: "Create project" }).click()
 })
 

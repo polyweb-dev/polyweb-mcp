@@ -1,11 +1,11 @@
 Feature: Provider settings workbench
   System Providers is a catalog with the fallback policy under it. Provider
-  secrets are managed separately in Account > Keys and pools.
+  secrets are managed separately in Settings > Provider keys.
 
   Background:
     Given I navigate to the web application
     When I navigate directly to "/system/providers"
-    Then I should see the "Providers" heading
+    Then I should see the "Provider catalog" heading
 
   @smoke @stub
   Scenario: System Providers has no Keys or Cache tab and the registry has no secret input

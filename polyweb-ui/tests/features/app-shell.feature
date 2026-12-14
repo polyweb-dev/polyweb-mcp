@@ -25,6 +25,6 @@ Feature: Dashboard application shell
     When I follow the "Quotas" sidebar link
     Then I should see the "Quotas" heading
     And the page URL path should be "/system/quotas"
-    When I follow the "Providers" sidebar link
-    Then I should see the "Providers" heading
+    When I follow the "Provider catalog" sidebar link
+    Then I should see the "Provider catalog" heading
     And the page URL path should be "/system/providers"

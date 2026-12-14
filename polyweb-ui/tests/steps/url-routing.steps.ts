@@ -46,7 +46,8 @@ Then(
     const link = page.getByRole("link", { name: label, exact: true })
     await expect(link).toBeVisible()
     await expect(link).toHaveAttribute("aria-current", "page")
-    const nav = page.getByRole("navigation", { name: "Primary" })
+    // One current marker across the sidebar's Project or Settings navigation.
+    const nav = page.getByRole("navigation", { name: /^(Project|Settings)$/ })
     await expect(nav.locator('[aria-current="page"]')).toHaveCount(1)
   }
 )
@@ -66,24 +67,27 @@ Then("the shell should expose no header element", async ({ page }) => {
 })
 
 /**
- * Primary links of the default stubbed session, a system administrator (every
- * system permission), in contract order: Playground and Activity moved to the
- * Project navigation; the System group is Providers, Quotas, Cache and Updates.
+ * Settings-area links of the default stubbed session, a system administrator
+ * (every system permission), in contract order: the Personal group (Account,
+ * Provider keys) then the Administration group (Provider catalog, Quotas,
+ * Cache, Updates). Project pages live in the separate Project navigation.
  */
 const SYSTEM_ADMINISTRATOR_LINKS = [
-  "Providers",
+  "Account",
+  "Provider keys",
+  "Provider catalog",
   "Quotas",
   "Cache",
   "Updates",
-  "Projects",
-  "Keys and pools",
-  "Account",
 ]
 
 Then(
   "the sidebar navigation should expose the system administrator links",
   async ({ page }) => {
-    const nav = page.getByRole("navigation", { name: "Primary" })
+    const nav = page.getByRole("navigation", { name: "Settings", exact: true })
+    if (!(await nav.isVisible())) {
+      await page.getByRole("link", { name: /^Settings(,|$)/ }).click()
+    }
     await expect(nav).toBeVisible()
     const links = nav.getByRole("link")
     await expect(links).toHaveCount(SYSTEM_ADMINISTRATOR_LINKS.length)
@@ -92,7 +96,7 @@ Then(
     await expect(nav.locator('a[href="/providers"]')).toHaveCount(0)
     await expect(nav.getByRole("link", { name: "System credentials", exact: true })).toHaveCount(0)
     for (const [index, label] of SYSTEM_ADMINISTRATOR_LINKS.entries()) {
-      await expect(links.nth(index)).toHaveAccessibleName(label)
+      await expect(links.nth(index)).toHaveAccessibleName(new RegExp(`^${label}(,|$)`))
     }
   }
 )

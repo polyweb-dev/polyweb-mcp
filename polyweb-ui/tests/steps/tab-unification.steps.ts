@@ -320,10 +320,11 @@ Then("every playground filter toggle should live inside a group", async ({ page 
 })
 
 Then("the header navigation should expose zero tab roles", async ({ page }) => {
-  const navigation = page.getByRole("navigation", { name: "Primary" })
-  await expect(navigation.getByRole("tab")).toHaveCount(0)
-  await expect(navigation.getByRole("tablist")).toHaveCount(0)
-  await expect(navigation.getByRole("link")).toHaveCount(7)
+  // The project sidebar holds the Project navigation and a Settings entry;
+  // neither the sidebar nor its navigation uses tab roles.
+  await expect(page.getByRole("link", { name: /^Settings(,|$)/ })).toBeVisible()
+  await expect(page.getByRole("navigation").getByRole("tab")).toHaveCount(0)
+  await expect(page.getByRole("navigation").getByRole("tablist")).toHaveCount(0)
   const projectNavigation = page.getByRole("navigation", { name: "Project" })
   await expect(projectNavigation.getByRole("tab")).toHaveCount(0)
   await expect(projectNavigation.getByRole("tablist")).toHaveCount(0)

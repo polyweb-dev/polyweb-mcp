@@ -81,7 +81,7 @@ Feature: C2 tab unification
     And the activity list should not contain provider "Brave Search"
 
   Scenario: The provider catalog has no retired Keys tab
-    When I select the "Providers" header tab
+    When I select the "Provider catalog" header tab
     Then the settings page should not expose a "Keys" tab
 
   Scenario: No hand-rolled mimics in tab and filter slots
