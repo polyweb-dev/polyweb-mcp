@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from polyweb.infrastructure.auth_asgi import (
+    API_KEY_ROUTE_PATTERNS,
     MAX_PUBLIC_AUTH_BODY_BYTES,
     MAX_PUBLIC_OPERATION_BODY_BYTES,
     OPERATION_ROUTES,
@@ -558,3 +559,27 @@ def test_api_key_without_configured_key_verifier_is_rejected() -> None:
     status, _, _ = _run(guard, method="POST", path="/search", headers=_bearer(_GOOD_KEY))
     assert status == 401
     assert "state_user" not in seen
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "expected"),
+    [
+        ("GET", "/results/4bf92f3577b34da6a3ce929d0e0e4736", 200),
+        ("POST", "/results/4bf92f3577b34da6a3ce929d0e0e4736", 401),
+        ("DELETE", "/results/4bf92f3577b34da6a3ce929d0e0e4736", 401),
+        ("GET", "/results/", 401),
+        ("GET", "/results/..", 401),
+        ("GET", "/results/a/b", 401),
+    ],
+)
+def test_api_key_route_patterns_gate_results_endpoint(
+    method: str, path: str, expected: int
+) -> None:
+    recorder = _Recorder()
+    guard, seen = _key_guard(recorder, api_key_route_patterns=API_KEY_ROUTE_PATTERNS)
+    status, _, _ = _run(guard, method=method, path=path, headers=_bearer(_GOOD_KEY))
+    assert status == expected
+    if expected == 200:
+        assert seen["state_user"] == _KEY_PRINCIPAL
+    else:
+        assert "state_user" not in seen and recorder.keys == []

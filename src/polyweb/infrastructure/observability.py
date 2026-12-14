@@ -451,6 +451,7 @@ _REASON_TEMPLATES: Final[dict[str, str]] = {
     "execution_unavailable": "Execution backend or store is temporarily unavailable",
     "authentication_required": "Authentication is required for this request",
     "not_permitted": "Execution is not permitted for this project",
+    "not_found": "Requested result was not found",
     "execution_failed": "{label} execution failed",
 }
 _ALLOWLISTED_ERROR_CATEGORIES: Final[frozenset[str]] = frozenset(

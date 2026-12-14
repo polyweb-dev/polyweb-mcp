@@ -40,6 +40,7 @@ from polyweb.configuration.version import (
 )
 from polyweb.infrastructure import trace_payloads as _tp
 from polyweb.infrastructure.auth_asgi import (
+    API_KEY_ROUTE_PATTERNS,
     API_KEY_ROUTES,
     BearerAuthMiddleware,
     current_verified_principal,
@@ -52,6 +53,7 @@ from polyweb.infrastructure.http import create_async_client
 from polyweb.infrastructure.observability import (
     NO_OP_OBSERVABILITY,
     ObservabilityRuntime,
+    _payload_capture_allowed,
     bind_execution_attribution,
     bind_trace_capture,
     build_observability,
@@ -116,6 +118,7 @@ from polyweb.routers.settings import register_settings_routes
 from polyweb.routers.system_updates import register_system_update_routes
 from polyweb.routers.vault_keys import router as vault_keys_router
 from polyweb.routers.vault_pools import router as vault_pools_router
+from polyweb.services import result_replay as _rr
 from polyweb.services.api_keys import DEFAULT_USE_RECORDER, ApiKeyVerifier
 from polyweb.services.authorization import human_principal
 from polyweb.services.cache_runtime import CacheOnlyMissError
@@ -267,6 +270,8 @@ async def _teardown_app_lifespan(
     execution = app.state.execution
     app.state.execution = None
     app.state.cache = None
+    if (replay := getattr(app.state, "result_replay", None)) is not None:
+        replay.clear()
     if execution is not None:
         await execution.aclose()
     # Queued API key bookkeeping (use stamps, denial events) finishes before
@@ -347,6 +352,7 @@ def create_app(
     app.state._limits_task = None
     app.state.execution = None
     app.state.cache = None
+    app.state.result_replay = _rr.ResultReplayStore.from_settings(get_settings())
     app.state.auth_service = accounts
     app.state._owns_auth_service = owns_auth_service
     app.state.auth_browser_origins = browser_origins
@@ -460,6 +466,7 @@ def _add_middleware(app: FastAPI, browser_origins: frozenset[str]) -> None:
         verify_refresh_token=lambda token: _verify_refresh_token(app, token),
         verify_api_key=lambda token: _verify_api_key(app, token),
         api_key_routes=API_KEY_ROUTES,
+        api_key_route_patterns=API_KEY_ROUTE_PATTERNS,
         registration_limit=lambda peer: _reserve_registration(app, peer),
     )
     # Added last, so arrival time is stamped before authentication and body
@@ -706,13 +713,15 @@ async def _search_route(
         return _err_resp(503, str(e), e, request)
     try:
         async with _trace_route_errors(request):
-            return await execution.search(
+            response = await execution.search(
                 request,
                 attribution=attribution,
                 context=context,
                 deadline=deadline,
                 cache_policy=cache_policy,
             )
+            _rec_replay(app, request, response, context.project_id)
+            return response
     except CacheOnlyMissError as error:
         _annotate_cache_miss_root(
             current_observability(), request, error, cache_hit_tier=error.tier.value
@@ -751,13 +760,15 @@ async def _fetch_route(
         return _err_resp(503, str(e), e, request)
     try:
         async with _trace_route_errors(request):
-            return await execution.fetch(
+            response = await execution.fetch(
                 request,
                 attribution=attribution,
                 context=context,
                 deadline=deadline,
                 cache_policy=cache_policy,
             )
+            _rec_replay(app, request, response, context.project_id)
+            return response
     except CacheOnlyMissError as error:
         _annotate_cache_miss_root(
             current_observability(), request, error, cache_hit_tier=error.tier.value
@@ -989,6 +1000,14 @@ def _execution_scope_http_error(error: ExecutionScopeError) -> HTTPException:
     if isinstance(error, ExecutionForbidden):
         return HTTPException(status_code=403, detail="execution is not permitted")
     return HTTPException(status_code=404, detail="project is unavailable")
+
+
+def _rec_replay(
+    app: FastAPI, req: SearchRequest | FetchRequest, resp: SearchResponse | FetchResponse, pid: Any
+) -> None:
+    if (st := getattr(app.state, "result_replay", None)) is not None:
+        tid = current_observability().current_trace_id()
+        st.record_eligible(req, resp, pid, capture=_payload_capture_allowed(), fallback_id=tid)
 
 
 async def _resolve_execution(

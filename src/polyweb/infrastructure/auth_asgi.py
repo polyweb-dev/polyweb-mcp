@@ -37,6 +37,7 @@ Policy (PLAN P3):
 
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from typing import Any
@@ -84,6 +85,9 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
 OPERATION_ROUTES: frozenset[tuple[str, str]] = frozenset({("POST", "/search"), ("POST", "/fetch")})
 API_KEY_ROUTES: frozenset[tuple[str, str]] = OPERATION_ROUTES | frozenset(
     {("GET", "/budget"), ("GET", "/providers/health")}
+)
+API_KEY_ROUTE_PATTERNS: frozenset[tuple[str, re.Pattern[str]]] = frozenset(
+    {("GET", re.compile(r"^/results/(?!\.\.?$)[^/]+$"))}
 )
 
 #: Search, Fetch and MCP requests can carry the provider options object, which
@@ -296,6 +300,7 @@ class BearerAuthMiddleware:
         verify_refresh_token: VerifyToken | None = None,
         verify_api_key: VerifyApiKey | None = None,
         api_key_routes: frozenset[tuple[str, str]] = frozenset(),
+        api_key_route_patterns: frozenset[tuple[str, re.Pattern[str]]] = frozenset(),
         registration_limit: RegistrationLimit | None = None,
         public_routes: frozenset[tuple[str, str]] = PUBLIC_ROUTES,
         operation_routes: frozenset[tuple[str, str]] = OPERATION_ROUTES,
@@ -307,6 +312,7 @@ class BearerAuthMiddleware:
         self._verify_refresh_token = verify_refresh_token
         self._verify_api_key = verify_api_key
         self._api_key_routes = api_key_routes
+        self._api_key_route_patterns = api_key_route_patterns
         self._registration_limit = registration_limit
         self._public_routes = public_routes
         self._operation_routes = operation_routes
@@ -398,7 +404,7 @@ class BearerAuthMiddleware:
         if token is None:
             return None
         if token.startswith(PROJECT_API_KEY_PREFIX):
-            if (method, path) not in self._api_key_routes or self._verify_api_key is None:
+            if not self._allows_api_key(method, path) or self._verify_api_key is None:
                 return None
             return await self._verified(self._verify_api_key, token)
         verifier = self._verifier_for(method, path)
@@ -423,6 +429,11 @@ class BearerAuthMiddleware:
         except Exception:
             logger.warning("credential verification failed", exc_info=False)
             return None
+
+    def _allows_api_key(self, method: str, path: str) -> bool:
+        return (method, path) in self._api_key_routes or any(
+            m == method and p.fullmatch(path) is not None for m, p in self._api_key_route_patterns
+        )
 
     def _refresh_verifier(self) -> VerifyToken | None:
         """Return the verifier for the opaque refresh credential."""
@@ -510,6 +521,7 @@ class BearerAuthMiddleware:
 
 __all__ = [
     "API_KEY_ROUTES",
+    "API_KEY_ROUTE_PATTERNS",
     "MAX_PUBLIC_AUTH_BODY_BYTES",
     "MAX_PUBLIC_OPERATION_BODY_BYTES",
     "OPERATION_ROUTES",

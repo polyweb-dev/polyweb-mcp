@@ -274,6 +274,12 @@ class Settings(BaseSettings):
     cache_db: str | None = None
     cache_allow_private_endpoints: bool = False
 
+    # Scoped, time-limited response replay store (POLYWEBMCP-83b).
+    result_replay_ttl_seconds: int = Field(default=900, ge=0)
+    result_replay_max_entries: int = Field(default=500, ge=1)
+    result_replay_max_total_bytes: int = Field(default=32 * 1024 * 1024, ge=1024)
+    result_replay_max_entry_bytes: int = Field(default=4 * 1024 * 1024, ge=1024)
+
     @field_validator("cache_db", mode="before")
     @classmethod
     def _normalize_cache_db(cls, value: Any) -> str | None:
