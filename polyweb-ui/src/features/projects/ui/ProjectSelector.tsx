@@ -34,11 +34,20 @@ export function ProjectSelector({
   const [open, setOpen] = useState(false)
   const navRef = useRef<HTMLElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const selectionTokenRef = useRef(0)
+
+  useEffect(
+    () => () => {
+      selectionTokenRef.current += 1
+    },
+    []
+  )
 
   useEffect(() => {
     if (!open) return
     const onPointerDown = (event: PointerEvent) => {
       if (navRef.current !== null && !navRef.current.contains(event.target as Node)) {
+        selectionTokenRef.current += 1
         setOpen(false)
       }
     }
@@ -56,21 +65,23 @@ export function ProjectSelector({
     shown !== null ? `Select project (current: ${shown.name})` : "Select project"
 
   const dismiss = () => {
+    selectionTokenRef.current += 1
     setOpen(false)
     triggerRef.current?.focus()
   }
 
   const toggle = () => {
-    setOpen((previous) => {
-      const next = !previous
-      if (next) void reloadProjects()
-      return next
-    })
+    const next = !open
+    if (!next) selectionTokenRef.current += 1
+    setOpen(next)
+    if (next) void reloadProjects()
   }
 
   const choose = async (projectId: string) => {
-    const allowed = (await reloadProjects()) ?? projects
-    if (!allowed.some((project) => project.id === projectId)) return
+    const token = ++selectionTokenRef.current
+    const allowed = await reloadProjects()
+    if (token !== selectionTokenRef.current) return
+    if (allowed === null || !allowed.some((project) => project.id === projectId)) return
     writeLastProject(accountId, projectId)
     setOpen(false)
     onNavigate?.()
@@ -78,6 +89,7 @@ export function ProjectSelector({
   }
 
   const goToList = () => {
+    selectionTokenRef.current += 1
     setOpen(false)
     onNavigate?.()
     navigate("/projects")

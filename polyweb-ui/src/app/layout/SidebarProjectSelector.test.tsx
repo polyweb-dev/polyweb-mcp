@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter, Route, Routes, useLocation } from "react-router"
 import { err, installFetchStub, ok } from "@/test/fetchMock"
@@ -28,14 +28,7 @@ function PathProbe() {
   return <div data-testid="path">{pathname}</div>
 }
 
-function renderSelector(route: string, systemOk = true, projects: unknown[] = [P_A, P_B]) {
-  installFetchStub((req) => {
-    if (req.url === "/api/v1/system/access") {
-      return systemOk ? ok({ rollout_state: "preview", permissions: [] }) : err(404, null)
-    }
-    if (req.url === "/api/v1/projects?include_archived=true") return ok(projects)
-    return err(404, null)
-  })
+function mountSelector(route: string) {
   return render(
     <MemoryRouter initialEntries={[route]}>
       <ProjectsProvider accountId="acc">
@@ -45,6 +38,17 @@ function renderSelector(route: string, systemOk = true, projects: unknown[] = [P
       </ProjectsProvider>
     </MemoryRouter>
   )
+}
+
+function renderSelector(route: string, systemOk = true, projects: unknown[] = [P_A, P_B]) {
+  installFetchStub((req) => {
+    if (req.url === "/api/v1/system/access") {
+      return systemOk ? ok({ rollout_state: "preview", permissions: [] }) : err(404, null)
+    }
+    if (req.url === "/api/v1/projects?include_archived=true") return ok(projects)
+    return err(404, null)
+  })
+  return mountSelector(route)
 }
 
 describe("ProjectSelector", () => {
@@ -168,15 +172,7 @@ describe("ProjectSelector", () => {
       if (req.url === "/api/v1/projects?include_archived=true") return ok(allowed)
       return err(404, null)
     })
-    render(
-      <MemoryRouter initialEntries={[`/p/${P_A.id}`]}>
-        <ProjectsProvider accountId="acc">
-          <Routes>
-            <Route path="*" element={<><SelectorAtRoute /><PathProbe /></>} />
-          </Routes>
-        </ProjectsProvider>
-      </MemoryRouter>
-    )
+    mountSelector(`/p/${P_A.id}`)
 
     const trigger = await screen.findByRole("button", { name: "Select project (current: Alpha)" })
     // Member loses access to Beta in another admin session before opening the switcher.
@@ -198,15 +194,7 @@ describe("ProjectSelector", () => {
       if (req.url === "/api/v1/projects?include_archived=true") return ok(allowed)
       return err(404, null)
     })
-    render(
-      <MemoryRouter initialEntries={[`/p/${P_A.id}`]}>
-        <ProjectsProvider accountId="acc">
-          <Routes>
-            <Route path="*" element={<><SelectorAtRoute /><PathProbe /></>} />
-          </Routes>
-        </ProjectsProvider>
-      </MemoryRouter>
-    )
+    mountSelector(`/p/${P_A.id}`)
 
     const trigger = await screen.findByRole("button", { name: "Select project (current: Alpha)" })
     await user.click(trigger)
@@ -218,6 +206,79 @@ describe("ProjectSelector", () => {
     await user.click(betaItem)
 
     await waitFor(() => expect(within(menu).queryByRole("menuitem", { name: /Beta/ })).toBeNull())
+    expect(screen.getByTestId("path").textContent).toBe(`/p/${P_A.id}`)
+    expect(window.localStorage.getItem(lastProjectKey("acc"))).toBeNull()
+  })
+
+  it("does not navigate with stale projects when reload fails during selection", async () => {
+    const user = userEvent.setup()
+    let failProjectsReload = false
+    let failedCalls = 0
+    installFetchStub((req) => {
+      if (req.url === "/api/v1/system/access") {
+        return ok({ rollout_state: "preview", permissions: [] })
+      }
+      if (req.url === "/api/v1/projects?include_archived=true") {
+        if (failProjectsReload) {
+          failedCalls += 1
+          return err(500, { detail: "unavailable" })
+        }
+        return ok([P_A, P_B])
+      }
+      return err(404, null)
+    })
+    mountSelector(`/p/${P_A.id}`)
+
+    const trigger = await screen.findByRole("button", { name: "Select project (current: Alpha)" })
+    await user.click(trigger)
+    const menu = await screen.findByRole("menu", { name: "Projects" })
+    const betaItem = within(menu).getByRole("menuitem", { name: /Beta/ })
+
+    failProjectsReload = true
+    await user.click(betaItem)
+
+    await waitFor(() => expect(failedCalls).toBe(1))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(screen.getByTestId("path").textContent).toBe(`/p/${P_A.id}`)
+    expect(window.localStorage.getItem(lastProjectKey("acc"))).toBeNull()
+  })
+
+  it("cancels a pending project selection if the menu is dismissed before reload settles", async () => {
+    const user = userEvent.setup()
+    let deferReload = false
+    const deferred: { release: (() => void) | null } = { release: null }
+    installFetchStub((req) => {
+      if (req.url === "/api/v1/system/access") {
+        return ok({ rollout_state: "preview", permissions: [] })
+      }
+      if (req.url === "/api/v1/projects?include_archived=true") {
+        if (deferReload) {
+          return new Promise<Response>((resolve) => {
+            deferred.release = () => resolve(ok([{ ...P_A, name: "Alpha refreshed" }, P_B]))
+          })
+        }
+        return ok([P_A, P_B])
+      }
+      return err(404, null)
+    })
+    mountSelector(`/p/${P_A.id}`)
+
+    const trigger = await screen.findByRole("button", { name: "Select project (current: Alpha)" })
+    await user.click(trigger)
+    const menu = await screen.findByRole("menu", { name: "Projects" })
+    const betaItem = within(menu).getByRole("menuitem", { name: /Beta/ })
+
+    deferReload = true
+    await user.click(betaItem)
+    await waitFor(() => expect(deferred.release).not.toBeNull())
+
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Projects" })).toBeNull())
+
+    deferred.release?.()
+    await screen.findByRole("button", { name: "Select project (current: Alpha refreshed)" })
     expect(screen.getByTestId("path").textContent).toBe(`/p/${P_A.id}`)
     expect(window.localStorage.getItem(lastProjectKey("acc"))).toBeNull()
   })

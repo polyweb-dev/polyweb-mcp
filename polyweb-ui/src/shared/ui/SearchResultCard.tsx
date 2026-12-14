@@ -73,7 +73,7 @@ export function SearchResultCard({
   const buttonTitle = result.title.trim() || result.url.trim() || "Search result"
   const accessibleName = buttonTitle.length > MAX_ACCESSIBLE_TITLE_LENGTH ? conciseTitleLabel(result) : undefined
   return (
-    <article className={cn("relative flex min-w-0 items-start gap-3 rounded-lg border p-3.5 transition-colors", cardClass)}>
+    <article className={cn("relative isolate flex min-w-0 items-start gap-3 rounded-lg border p-3.5 transition-colors", cardClass)}>
       <div className="min-w-0 flex-1">
         <h4 className="text-[14px] font-medium text-[var(--text-strong)] [overflow-wrap:anywhere]">
           <button
