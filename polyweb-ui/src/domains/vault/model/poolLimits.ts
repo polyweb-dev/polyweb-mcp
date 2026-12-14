@@ -12,6 +12,11 @@ export function keyServesCalls(key: Pick<VaultKey, "auth_mode">): boolean {
   return key.auth_mode !== "oauth"
 }
 
+/** A balance key's label: its API key's label plus " balance", cut to the 100-character limit. */
+export function balanceLabel(label: string): string {
+  return `${label.slice(0, 100 - " balance".length)} balance`
+}
+
 export function hasAllowedOperations(operations: readonly PoolOperation[]): boolean {
   return operations.length > 0
 }

@@ -9,6 +9,8 @@ import { nativeLeftText } from "../model/numberText"
 import { syncText } from "../model/providerRefresh"
 import { KeyBalancesLayoutScope, KeyBalancesRefreshScope } from "../model/keyBalanceContext"
 
+const NO_USAGE = syncText({ status: "skipped", reason: "no_usage_endpoint" })
+
 interface KeyBalancesProps {
   providerId: string
   providerName: string
@@ -45,7 +47,9 @@ function keyList(keys: KeyBalance[], expanded: boolean, now: number, compact: bo
 
 function refreshResult(results: PromiseSettledResult<unknown>[]): string {
   const notes = results.map((result) => result.status === "fulfilled" ? syncText(result.value) : "Refresh failed")
-  return notes.find((value) => value !== "Updated") ?? "Updated"
+  // A key that reports no usage (a Parallel API key beside its balance key) does not hide the others.
+  const reported = notes.length > 1 ? notes.filter((value) => value !== NO_USAGE) : notes
+  return reported.find((value) => value !== "Updated") ?? reported[0] ?? NO_USAGE
 }
 
 function canPoll(key: KeyBalance): boolean {
@@ -140,7 +144,7 @@ export function KeyBalances(props: KeyBalancesProps) {
     const error = balanceError(() => void resource.reload())
     return renderTable ? renderTable([], error, null) : error
   }
-  const keys = foldBalanceKeys(resource.data)
+  const keys = foldBalanceKeys(providerId, resource.data)
   const refreshKeys = keys.filter(canPoll)
   if (renderTable) {
     const { status, button } = tableState({ keys: refreshKeys, refreshable, providerName, sync,

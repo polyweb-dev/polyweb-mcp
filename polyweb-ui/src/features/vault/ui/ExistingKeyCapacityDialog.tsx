@@ -1,10 +1,10 @@
 import { useState } from "react"
-import { getVaultOAuth, keyServesCalls, listVaultKeys } from "@/domains/vault"
+import { balanceLabel, getVaultOAuth, keyServesCalls, listVaultKeys } from "@/domains/vault"
 import type { VaultKey, VaultProject } from "@/domains/vault"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import { BalanceNotSaved } from "./BalanceNotSaved"
 import { BalanceOption } from "./BalanceOption"
-import { balanceLabel, createBalanceKey } from "../model/capacityKeys"
+import { createBalanceKey } from "../model/capacityKeys"
 import { PoolCapacityDialog } from "./PoolCapacityDialog"
 import { VaultOAuthDialog } from "./VaultOAuthDialog"
 

@@ -200,4 +200,21 @@ describe("KeyBalances", () => {
     expect(screen.queryByText("This provider does not report usage")).toBeNull()
     expect(screen.getByText("Updated")).toBeInTheDocument()
   })
+
+  it("reports Updated when an unpaired Parallel API key sits beside a paired one", async () => {
+    const rows = [
+      { key_id: "par-api", label: "Parallel key", auth_mode: "api_key", oauth_connected: null, balance: null },
+      { key_id: "par-bal", label: "Parallel key balance", auth_mode: "oauth", oauth_connected: true, balance: null },
+      { key_id: "dev-par", label: "dev-parallel", auth_mode: "api_key", oauth_connected: null, balance: null },
+    ]
+    vi.mocked(requestJson).mockImplementation((url: string) => {
+      if (url === "/api/v1/providers/parallel/limits/keys") return Promise.resolve(rows)
+      if (url.endsWith("/par-bal/sync")) return Promise.resolve({ status: "synced" })
+      return Promise.resolve({ status: "skipped", reason: "no_usage_endpoint" })
+    })
+    show()
+    await userEvent.click(await screen.findByRole("button", { name: "Refresh Parallel balances" }))
+    await waitFor(() => expect(refreshDashboard).toHaveBeenCalledOnce())
+    expect(screen.getByText("Updated")).toBeInTheDocument()
+  })
 })

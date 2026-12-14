@@ -1,5 +1,5 @@
 import { authModeNeedsSecret, credentialAuthModes, supportsKeyless, supportsOAuth } from "@/domains/providers"
-import { createVaultKey } from "@/domains/vault"
+import { balanceLabel, createVaultKey } from "@/domains/vault"
 import type { VaultKey } from "@/domains/vault"
 
 /** What the inline key step asks for one provider and auth selection. */
@@ -38,14 +38,6 @@ export async function createCapacityKey(key: NewKey): Promise<VaultKey> {
 export function draftKey(provider: string, label: string, authMode: string): VaultKey {
   return { id: "", provider_type: provider, label, auth_mode: authMode, status: "active", generation: 0,
     created_at: "", capacity: null, overcommit: true, contention_mode: "equal", pool_count: 0 }
-}
-
-const BALANCE_SUFFIX = " balance"
-const LABEL_MAX_LENGTH = 100
-
-/** The balance key's label: the API key's label plus " balance", cut to fit the 100-character limit. */
-export function balanceLabel(label: string): string {
-  return `${label.slice(0, LABEL_MAX_LENGTH - BALANCE_SUFFIX.length)}${BALANCE_SUFFIX}`
 }
 
 /** Create the balance-only OAuth key next to an API key; rejects when it cannot be saved. */
