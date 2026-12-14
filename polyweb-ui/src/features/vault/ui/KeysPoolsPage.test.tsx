@@ -395,7 +395,7 @@ describe("KeysPoolsPage", () => {
     await user.click(await screen.findByRole("button", { name: "Disconnect" }))
     await user.click(within(screen.getByRole("dialog", { name: "Disconnect" })).getByRole("button", { name: "Disconnect" }))
     await waitFor(() => expect(api.disconnectVaultOAuth).toHaveBeenCalledWith("k-oauth"))
-    expect(showToast).toHaveBeenCalledWith("Key disconnected", "success")
+    expect(showToast).toHaveBeenCalledWith("Balance disconnected", "success")
   })
 
   it("keeps the confirmation dialog open with an error when deletion fails", async () => {
@@ -445,7 +445,7 @@ describe("KeysPoolsPage", () => {
       await userEvent.click(screen.getByText("Connect balance"))
       expect(await screen.findByRole("dialog", { name: "Connect Parallel" })).toBeInTheDocument()
       expect(api.createVaultKey).toHaveBeenCalledWith(expect.objectContaining({ label: "Parallel key balance", auth_mode: "oauth" }))
-      expect(api.startVaultOAuth).toHaveBeenCalledWith("par-bal", expect.anything())
+      expect(api.startVaultOAuth).toHaveBeenCalledWith("par-bal")
     })
 
     it("deletes the balance connection with its API key", async () => {

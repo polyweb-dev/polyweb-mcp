@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { KeyPool, VaultKey } from "@/domains/vault"
 import { foldBalanceRows } from "./balanceRows"
-import type { VaultRow } from "./vaultTableTypes"
+import type { VaultRow } from "./vaultRow"
 
 const base: VaultKey = {
   id: "", provider_type: "parallel", label: "", auth_mode: "api_key", status: "active", generation: 1,

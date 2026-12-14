@@ -63,3 +63,25 @@ export async function listKeyBalances(providerId: string, signal: AbortSignal): 
 export async function syncKeyBalance(providerId: string, keyId: string): Promise<unknown> {
   return requestJson<unknown>(`${providerPath(providerId)}/${encodeURIComponent(keyId)}/sync`, { method: "POST" })
 }
+
+/**
+ * Show a balance-only OAuth key (Parallel) as the API key it belongs to: one row per key, whose
+ * balance and refresh come from the OAuth connection, because the API key reports no usage. The
+ * balance key matches by the "<label> balance" name the setup dialog gives it; any other key keeps
+ * its own row.
+ */
+export function foldBalanceKeys(keys: readonly KeyBalance[]): KeyBalance[] {
+  const apiKeys = keys.filter((key) => key.authMode === "api_key")
+  const balances = keys.filter((key) => key.authMode === "oauth")
+  const owner = new Map<string, KeyBalance>()
+  for (const balance of balances) {
+    const match = apiKeys.find((key) => `${key.label} balance` === balance.label)
+    if (match) owner.set(balance.keyId, match)
+  }
+  const owners = new Set([...owner.values()].map((key) => key.keyId))
+  return keys.flatMap((key) => {
+    if (owners.has(key.keyId)) return []
+    const apiKey = owner.get(key.keyId)
+    return apiKey ? [{ ...key, label: apiKey.label }] : [key]
+  })
+}

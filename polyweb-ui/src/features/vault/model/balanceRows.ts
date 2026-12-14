@@ -1,16 +1,17 @@
 import { supportsOAuth } from "@/domains/providers"
 import { keyServesCalls } from "@/domains/vault"
-import type { VaultRow } from "./vaultTableTypes"
+import type { VaultRow } from "./vaultRow"
 
+/** A balance-only OAuth key with no pools; a pooled OAuth key keeps its own row so its pools stay visible. */
 function isBalanceRow(row: VaultRow): boolean {
-  return !keyServesCalls(row.key) && supportsOAuth(row.key.provider_type)
+  return !keyServesCalls(row.key) && supportsOAuth(row.key.provider_type) && row.pools.length === 0
 }
 
 /**
  * Fold each balance-only OAuth key (Parallel) into the API key row it belongs to, so a provider
  * shows one row per key. The balance key matches its API key by the "<label> balance" name the
- * setup dialogs give it, else by being the provider's only API key. One that matches neither (for
- * example after renaming one of several keys) keeps its own row, so it is never hidden.
+ * setup dialogs give it, else by being the provider's only unpaired API key and only unpaired
+ * balance key. One that matches neither keeps its own row, so it is never hidden.
  */
 export function foldBalanceRows(rows: readonly VaultRow[]): VaultRow[] {
   const paired = new Map<string, VaultRow>()
@@ -27,8 +28,10 @@ export function foldBalanceRows(rows: readonly VaultRow[]): VaultRow[] {
     pair(balance, unpaired(balance.key.provider_type).find((row) => `${row.key.label} balance` === balance.key.label))
   }
   for (const balance of balances) {
-    const owners = unpaired(balance.key.provider_type)
-    pair(balance, owners.length === 1 ? owners[0] : undefined)
+    const provider = balance.key.provider_type
+    const owners = unpaired(provider)
+    const loose = balances.filter((row) => row.key.provider_type === provider && !folded.has(row.key.id))
+    pair(balance, owners.length === 1 && loose.length === 1 ? owners[0] : undefined)
   }
   return rows.filter((row) => !folded.has(row.key.id)).map((row) => {
     const balance = paired.get(row.key.id)

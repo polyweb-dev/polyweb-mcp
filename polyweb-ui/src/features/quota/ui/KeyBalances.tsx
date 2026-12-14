@@ -4,7 +4,7 @@ import { useContext, useState } from "react"
 import { formatDateTime, formatRelativeTime } from "@/shared/lib/formatTime"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import { Button } from "@/shared/ui/button"
-import { listKeyBalances, syncKeyBalance, type KeyBalance } from "../model/keyBalances"
+import { foldBalanceKeys, listKeyBalances, syncKeyBalance, type KeyBalance } from "../model/keyBalances"
 import { nativeLeftText } from "../model/numberText"
 import { syncText } from "../model/providerRefresh"
 import { KeyBalancesLayoutScope, KeyBalancesRefreshScope } from "../model/keyBalanceContext"
@@ -140,7 +140,7 @@ export function KeyBalances(props: KeyBalancesProps) {
     const error = balanceError(() => void resource.reload())
     return renderTable ? renderTable([], error, null) : error
   }
-  const keys = resource.data
+  const keys = foldBalanceKeys(resource.data)
   const refreshKeys = keys.filter(canPoll)
   if (renderTable) {
     const { status, button } = tableState({ keys: refreshKeys, refreshable, providerName, sync,

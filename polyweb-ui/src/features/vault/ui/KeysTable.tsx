@@ -4,7 +4,7 @@ import { providerTypeName } from "@/domains/providers"
 import type { KeyPool, VaultProject } from "@/domains/vault"
 import { keyServesCalls } from "@/domains/vault"
 import { KeyRows } from "./KeyRows"
-import { offersBalance } from "./balanceRows"
+import { offersBalance } from "../model/balanceRows"
 import type { KeyAction, PoolAction, VaultRow } from "./vaultTableTypes"
 
 /** Connect or disconnect the balance folded into an API key row; a missing one is created first. */
