@@ -33,6 +33,21 @@ export interface LatencyWaterfallProps {
   compactRuler?: boolean
   /** Gives the shared ruler/row track more room by reserving less value-column width. */
   expandedTrack?: boolean
+  /**
+   * Replays the timeline once on mount: each bar grows from its start at its
+   * real relative speed, compressed into about a second. Off under reduced motion.
+   */
+  replay?: boolean
+}
+
+/** Length of one replay of the whole axis, in milliseconds. */
+const REPLAY_MS = 1200
+
+/** Replay timing of one bar: it starts and grows in proportion to the real timings. */
+function replayStyle(segment: PlacedSegment): CSSProperties {
+  const delay = Math.round((segment.leftPct / 100) * REPLAY_MS)
+  const duration = Math.max(150, Math.round((segment.widthPct / 100) * REPLAY_MS))
+  return { animation: `pw-bar-grow ${duration}ms ease-out ${delay}ms both`, transformOrigin: "left" }
 }
 
 /** A segment whose geometry is already clamped inside the track. */
@@ -101,28 +116,29 @@ function placedSegments(row: LatencyWaterfallRow, totalMs: number): readonly Pla
   return placed
 }
 
-function renderSegments(segments: readonly PlacedSegment[]) {
+function renderSegments(segments: readonly PlacedSegment[], replay: boolean) {
   return segments.map((segment, index) => (
     <span
       key={`${index}:${segment.leftPct}`}
-      className="absolute inset-y-0 transition-[width] duration-300 motion-reduce:transition-none"
+      className="absolute inset-y-0 transition-[width] duration-300 motion-reduce:transition-none motion-reduce:[animation:none]"
       style={{
         left: `${segment.leftPct}%`,
         width: `${segment.widthPct}%`,
         background: segment.color,
+        ...(replay ? replayStyle(segment) : {}),
       }}
     />
   ))
 }
 
-function renderTrack(segments: readonly PlacedSegment[]) {
+function renderTrack(segments: readonly PlacedSegment[], replay = false) {
   return (
     <div
       aria-hidden="true"
       className="relative h-2 w-full overflow-hidden rounded-sm"
       style={{ background: "var(--surface)", boxShadow: "inset 0 0 0 1px var(--border-subtle)" }}
     >
-      {renderSegments(segments)}
+      {renderSegments(segments, replay)}
     </div>
   )
 }
@@ -238,13 +254,13 @@ function renderRulerRow(
   )
 }
 
-function renderRow(row: LatencyWaterfallRow, totalMs: number, rowGridClass: string) {
+function renderRow(row: LatencyWaterfallRow, totalMs: number, rowGridClass: string, replay: boolean) {
   const cells = (
     <>
       <span className={LABEL_CELL_CLASS} style={labelIndent(row.depth)}>
         {row.label}
       </span>
-      <div className={TRACK_CELL_CLASS}>{renderTrack(placedSegments(row, totalMs))}</div>
+      <div className={TRACK_CELL_CLASS}>{renderTrack(placedSegments(row, totalMs), replay)}</div>
       <span className={VALUE_CELL_CLASS}>{row.value}</span>
     </>
   )
@@ -287,6 +303,7 @@ export function LatencyWaterfall({
   stickyRuler = false,
   compactRuler = false,
   expandedTrack = false,
+  replay = false,
 }: LatencyWaterfallProps) {
   const hasScale = Number.isFinite(totalMs) && totalMs > 0
   const rowGridClass = cn(
@@ -309,7 +326,7 @@ export function LatencyWaterfall({
       )}
       <ol role="list" aria-label={ariaLabel} className="m-0 list-none space-y-1 p-0">
         {hasRows ? (
-          rows.map((row) => renderRow(row, totalMs, rowGridClass))
+          rows.map((row) => renderRow(row, totalMs, rowGridClass, replay))
         ) : (
           <li className="text-[12px] text-[var(--muted)]">No timing was recorded.</li>
         )}

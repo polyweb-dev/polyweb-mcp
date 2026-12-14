@@ -13,6 +13,7 @@ import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import type { RenderTraceDetails } from "../model/traceDetailsSlot"
 import type { PlaygroundController } from "../model/usePlaygroundController"
 import { usageTelemetry } from "../model/usageTelemetry"
+import { fallbackNote } from "../model/fallbackNote"
 import { ResultCard } from "./ResultCard"
 import { ResultInspector } from "./ResultInspector"
 import { WaterfallPanel } from "./WaterfallPanel"
@@ -61,6 +62,12 @@ function cacheSourceNode(cache: ResponseCacheInfo): ReactNode {
   )
 }
 
+/** Providers the route passed over before this live answer, when any. */
+function fallbackItem(search: SearchResponse, cached: boolean): ReactNode {
+  const note = cached ? null : fallbackNote(search)
+  return note === null ? null : telemetryItem("Fell back from", note)
+}
+
 function renderTelemetryItems(activeSearch: SearchResponse, usage: { label: string; value: string }): ReactNode {
   const cache = activeSearch.cache
   const isCached = cache?.cached === true
@@ -72,6 +79,7 @@ function renderTelemetryItems(activeSearch: SearchResponse, usage: { label: stri
         ? telemetryItem("Saved", <span className="text-[var(--accent-seafoam)]">{formatCacheSavingsUsd(cache?.estimatedSavingsUsd)}</span>)
         : telemetryItem(usage.label, usage.value)}
       {telemetryItem(isCached ? "Originally from" : "Resolved by", resolvedBy(activeSearch))}
+      {fallbackItem(activeSearch, isCached)}
       {cache && telemetryItem("Source", cacheSourceNode(cache))}
       {showAge && telemetryItem("Age", <span title={cache.cachedAt}>{formatCacheAge(cache.ageSeconds, cache.cachedAt)}</span>)}
     </div>

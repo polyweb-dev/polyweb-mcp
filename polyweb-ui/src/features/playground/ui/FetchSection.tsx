@@ -1,5 +1,6 @@
 import type { PlaygroundController } from "../model/usePlaygroundController"
 import { FetchComposer } from "./FetchComposer"
+import { ErrorFixLinks } from "./ErrorFixLinks"
 import { FetchErrorBanner } from "./FetchErrorBanner"
 import { FetchResult } from "./FetchResult"
 import { isNoProviderConfigured } from "./noProviderConfigured"
@@ -23,7 +24,10 @@ export function FetchSection({ controller }: { controller: PlaygroundController 
         (isNoProviderConfigured(controller.fetchError) ? (
           <ProviderSetupNotice projectId={controller.projectId} providerName={pinnedProviderName(controller)} />
         ) : (
-          <FetchErrorBanner error={controller.fetchError} />
+          <div className="space-y-2">
+            <FetchErrorBanner error={controller.fetchError} />
+            <ErrorFixLinks error={controller.fetchError} projectId={controller.projectId} />
+          </div>
         ))}
 
       {/* Fetch result — Widescreen 2-column layout */}

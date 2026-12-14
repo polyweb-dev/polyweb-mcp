@@ -435,3 +435,15 @@ input[type="radio"] {
     background-color: var(--scrollbar-thumb-active);
   }
 }
+
+/* Playground waterfall replay: a bar grows from its start (see LatencyWaterfall replay). */
+@keyframes pw-bar-grow {
+  from {
+    transform: scaleX(0);
+    opacity: 0.4;
+  }
+  to {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
