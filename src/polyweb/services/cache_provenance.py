@@ -121,6 +121,7 @@ def is_cacheable_fetch_response(response: FetchResponse, *, ttl_seconds: int | N
     document = response.document
     if (
         not _ttl_and_usage_ok(response.usage, ttl_seconds)
+        or (response.waterfall and all(step.status != "success" for step in response.waterfall))
         or detect_soft_block_content(document.content, title=document.title) is not None
         or detect_sensitive_url(str(document.url)) is not None
     ):

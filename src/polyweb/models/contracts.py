@@ -210,6 +210,7 @@ class FetchResponse(ContractModel):
     document: FetchedDocument
     usage: "UsageEvent | None" = None
     usage_gap: dict[str, Any] | None = Field(default=None, exclude=True)
+    waterfall: list[ProviderTraceItem] = Field(default_factory=list)
     provider_metadata: dict[str, Any] | None = None
     cache: ResponseCacheInfo | None = None
 

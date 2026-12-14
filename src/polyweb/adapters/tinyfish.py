@@ -113,7 +113,9 @@ class TinyfishAdapter(ProviderAdapter):
         if user_agent is not None:
             headers["User-Agent"] = user_agent
         request = httpx.Request(method, url, json=json, params=params, headers=headers)
-        response = await self._client.send(request, auth=None, follow_redirects=False)
+        response = await self._traced_http(
+            method, url, lambda: self._client.send(request, auth=None, follow_redirects=False)
+        )
         # Surface 429s and non-retryable HTTP errors before ResilientRunner
         # consumes the response: 429s preserve Retry-After and details.reason
         # (keeping free_allowance_exhausted and invalid_or_usage_limit

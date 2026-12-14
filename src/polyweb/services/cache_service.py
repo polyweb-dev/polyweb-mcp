@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Final, Literal
+from typing import Any, Final, Literal
 from uuid import UUID
 
 from polyweb.infrastructure import observability as oi
@@ -158,6 +158,36 @@ def _fetch_plan(
     return _Call(ctx, req, obs, url, ph, wk), icls
 
 
+async def _prepare_key(
+    mode: cm.CacheMode, c: _Call[Any], prep: Callable[[], Awaitable[str]] | None, *, is_search: bool
+) -> Callable[[], Awaitable[None]] | None:
+    if prep is None:
+        return None
+    dec = c.ctx.decision
+
+    async def _run() -> None:
+        pk = await prep()
+        if not (dec.allow_read or dec.allow_write):
+            return
+        hfn = cp.search_context_hash if is_search else cp.fetch_extraction_profile_hash
+        c.k2 = hfn(c.req, provider_key=pk)
+        if dec.allow_write:
+            ws = dec.write_scope
+            c.wkey = (
+                cp.exact_search_key(scope=ws, normalized_query=c.k1, context_hash=c.k2)
+                if is_search
+                else cp.document_fetch_key(
+                    scope=ws, canonical_url=c.k1, extraction_profile_hash=c.k2
+                )
+            )
+
+    if dec.allow_read:
+        return _run
+    if mode is cm.CacheMode.CACHED or dec.allow_write:
+        await _run()
+    return None
+
+
 def _refine_search(ic: _Cls | None, q: _SReq, rs: _SResp, pol: _Pol, now: datetime) -> _Cls | None:
     if ic is None:
         return None
@@ -233,7 +263,7 @@ def _finish_fetch(c: _Call[_FReq], item: _Item[_FResp], is_f: bool = False) -> _
     if isinstance(info, rt.HitMeta):
         sl = prov.slice_fetch_response(resp, max_chars=c.req.max_chars)
         usage = _hit_usage(c.ctx, info, sl.provider, c.obs, is_f)
-        base = sl.model_copy(update={"usage": usage})
+        base = sl.model_copy(update={"usage": usage, "waterfall": []})
         tier, cat, ttl, ts = cm.CacheHitTier.URL, info.category, info.ttl_seconds, info.stored_at
         sav, tag, reason, mode = info.savings_usd, (etag if is_f else c.extra), None, None
     else:
@@ -368,10 +398,12 @@ class CacheService:
         provider_key: str,
         upstream: rt.SearchUpstreamFn,
         now: datetime | None = None,
+        prepare_provider_key: Callable[[], Awaitable[str]] | None = None,
     ) -> _SResp:
         now_utc, obs = _utc(now or self._clock()), self._observability or oi.current_observability()
         c, icls = _search_plan(request, policy, account_id, attribution, provider_key, now_utc, obs)
         ctx, ws = c.ctx, c.ctx.decision.write_scope
+        prep = await _prepare_key(request.cache_mode, c, prepare_provider_key, is_search=True)
         hooks = rt.OpHooks(
             lambda: self._lookup_search(c),
             lambda: _timed_up(
@@ -383,6 +415,7 @@ class CacheService:
             lambda outcome, *, is_follower: _finish_search(c, outcome, is_follower),
             lambda: rt.flight_key(ws, c.wkey, request.limit, project_id=ctx.project_id),
             lambda out: rt.MissContext(out.response.provider if out else None),
+            prepare_lookup=prep,
         )
         sf, tel, orch = self._search_sf, self._telemetry, rt.orchestrate_cached_call
         return await orch(ctx, hooks, coalescer=sf, telemetry=tel, observability=obs)
@@ -453,10 +486,12 @@ class CacheService:
         provider_key: str,
         upstream: rt.FetchUpstreamFn,
         now: datetime | None = None,
+        prepare_provider_key: Callable[[], Awaitable[str]] | None = None,
     ) -> _FResp:
         now_utc, obs = _utc(now or self._clock()), self._observability or oi.current_observability()
         c, icls = _fetch_plan(request, policy, account_id, attribution, provider_key, now_utc, obs)
         ctx, ws = c.ctx, c.ctx.decision.write_scope
+        prep = await _prepare_key(request.cache_mode, c, prepare_provider_key, is_search=False)
         hooks = rt.OpHooks(
             lambda: self._lookup_fetch(c),
             lambda: _timed_up(
@@ -466,6 +501,7 @@ class CacheService:
             lambda outcome, *, is_follower: _finish_fetch(c, outcome, is_follower),
             lambda: rt.flight_key(ws, c.wkey, request.max_chars, project_id=ctx.project_id),
             lambda out: rt.MissContext(out.response.provider if out else None),
+            prepare_lookup=prep,
         )
         sf, tel, orch = self._fetch_sf, self._telemetry, rt.orchestrate_cached_call
         return await orch(ctx, hooks, coalescer=sf, telemetry=tel, observability=obs)

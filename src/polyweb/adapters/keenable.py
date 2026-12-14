@@ -169,6 +169,8 @@ def _search_tier_metadata(
 class KeenableAdapter(ProviderAdapter):
     """Search, fetch, and cost-estimate operations against the Keenable API."""
 
+    _AUTO_PARSE_SPAN = False
+
     def __init__(
         self,
         client: httpx.AsyncClient,

@@ -690,11 +690,14 @@ class TavilyAdapter(ProviderAdapter):
     async def _search_sdk(self, request: SearchRequest) -> dict[str, Any]:
         kwargs = self._search_kwargs(request)
         try:
-            return cast(dict[str, Any], await self._sdk.search(**kwargs))
-        except httpx.TransportError:
-            raise  # the shared ResilientRunner normalizes transport failures
-        except Exception as exc:
-            raise self._normalize_error(exc) from None
+            fn = self._normalize_error
+            res = await self._traced_http(
+                "POST",
+                "https://api.tavily.com/search",
+                lambda: self._sdk.search(**kwargs),
+                on_error=fn,
+            )
+            return cast(dict[str, Any], res)
         finally:
             self._clear_probe()
 
@@ -823,11 +826,14 @@ class TavilyAdapter(ProviderAdapter):
     async def _fetch_sdk(self, request: FetchRequest) -> dict[str, Any]:
         kwargs = self._fetch_kwargs(request)
         try:
-            return cast(dict[str, Any], await self._sdk.extract(**kwargs))
-        except httpx.TransportError:
-            raise  # the shared ResilientRunner normalizes transport failures
-        except Exception as exc:
-            raise self._normalize_error(exc) from None
+            fn = self._normalize_error
+            res = await self._traced_http(
+                "POST",
+                "https://api.tavily.com/extract",
+                lambda: self._sdk.extract(**kwargs),
+                on_error=fn,
+            )
+            return cast(dict[str, Any], res)
         finally:
             self._clear_probe()
 

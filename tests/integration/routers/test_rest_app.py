@@ -818,6 +818,11 @@ async def test_fetch_chained_fallback_succeeds_on_second_candidate(
     data = resp.json()
     assert data["provider"] == "second"
     assert data["document"]["content"] == "second content"
+    assert [(item["provider"], item["status"]) for item in data["waterfall"]] == [
+        ("first", "failed"),
+        ("second", "success"),
+    ]
+    assert "blocked" in (data["waterfall"][0]["error"] or "")
 
 
 class _FailingSearchAdapter(_StubAdapter):
@@ -1091,3 +1096,74 @@ async def test_search_endpoint_preserves_402_and_429_mappings(
         "code": "rate_limited",
         "status_code": 429,
     }
+
+
+async def test_unpinned_fallback_records_waterfall_and_preserves_provider_health(
+    monkeypatch: pytest.MonkeyPatch,
+    repository: SQLiteRepository,
+    auth_secret: str,
+) -> None:
+    """Unpinned Brave llm_context+offset falls back with visible waterfall and clean health."""
+    import httpx
+    from pydantic import SecretStr
+
+    from polyweb.adapters.brave import BraveAdapter
+
+    wire_calls = 0
+
+    def _never_called(_: httpx.Request) -> httpx.Response:
+        nonlocal wire_calls
+        wire_calls += 1
+        return httpx.Response(500)
+
+    brave_client = httpx.AsyncClient(transport=httpx.MockTransport(_never_called))
+    brave = BraveAdapter(brave_client, api_key=SecretStr("test-brave-key"))
+    exa = _StubAdapter("exa")
+    app = create_app([brave, exa], repository=repository)
+    try:
+        with TestClient(app) as client:
+            pair = register_and_login(client, temp_email("rest-unpinned-waterfall"))
+            headers = raw_auth_headers(pair["access_token"])
+            pid = str(
+                (
+                    await _seed_bound_project(
+                        repository,
+                        user_id=account_id_from_pair(pair),
+                        app=app,
+                        monkeypatch=monkeypatch,
+                    )
+                ).project_id
+            )
+            resp = client.post(
+                "/search",
+                json={
+                    "project_id": pid,
+                    "query": "unpinned fallback",
+                    "routing": {"mode": "prefer", "providers": ["brave"], "allow_fallback": True},
+                    "provider_options": {"brave": {"search_type": "llm_context", "offset": 1}},
+                },
+                headers=headers,
+            )
+            trace_id = resp.headers["X-Trace-Id"]
+            detail = client.get(f"/api/v1/projects/{pid}/traces/{trace_id}", headers=headers).json()
+    finally:
+        await brave_client.aclose()
+
+    assert resp.status_code == 200
+    assert wire_calls == 0
+    data = resp.json()
+    assert data["provider"] == "exa"
+    assert [(item["provider"], item["status"]) for item in data["waterfall"]] == [
+        ("brave", "failed"),
+        ("exa", "success"),
+    ]
+    assert "offset" in (data["waterfall"][0]["error"] or "").lower()
+    assert data["waterfall"][1]["results_count"] == len(data["results"])
+    assert await repository.latest_health("brave") is None
+    assert detail["outcome"] == "partial"
+    provider_spans = [s for s in detail["spans"] if s["name"] == "polyweb.provider"]
+    assert [(s["provider"], s["outcome"]) for s in provider_spans] == [
+        ("brave", "error"),
+        ("exa", "success"),
+    ]
+    assert not any(s["name"] == "polyweb.provider.http" for s in detail["spans"])

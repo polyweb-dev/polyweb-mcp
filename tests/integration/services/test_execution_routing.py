@@ -232,6 +232,10 @@ async def test_fetch_chained_fallback_preserves_success_and_terminal_error(
             )
             assert response.provider == "exa"
             assert response.document.content == "fake document"
+            assert [(i.provider, i.status) for i in response.waterfall] == [
+                ("exa", "failed"),
+                ("exa", "success"),
+            ]
         assert [adapter.fetch_calls for adapter in world.adapters.values()] == [1, 1]
     finally:
         await world.aclose()
@@ -591,6 +595,8 @@ async def test_chained_fallback_returns_the_first_success_inside_the_hop_limit(
             response = await call
             assert response.provider == "exa"
             expected = [1] * succeeds_at + [0] * (len(_CHAIN_LABELS) - succeeds_at)
+            expected_wf = [] if succeeds_at == 1 else ["failed"] * (succeeds_at - 1) + ["success"]
+            assert [item.status for item in response.waterfall] == expected_wf
         else:
             with pytest.raises(ProviderOperationError):
                 await call
@@ -648,5 +654,139 @@ async def test_leg_chain_prepares_only_the_next_leg_while_one_runs(
                 attempted = sum(1 for item in events[: position + 1] if item.startswith("called:"))
                 resolved = sum(1 for item in events[:position] if item.startswith("resolved:"))
                 assert resolved <= attempted + 1, f"more than one leg ahead at {events}"
+    finally:
+        await world.aclose()
+
+
+async def test_pinned_require_fast_path_skips_multi_provider_reads_and_retains_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pinned single-provider require skips multi-provider reads while keeping all guards."""
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from opentelemetry import trace as ot
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from polyweb.infrastructure.observability import OtelObservability, use_observability
+    from polyweb.models.cache import CacheMode, EffectiveCachePolicy
+    from polyweb.models.contracts import HealthStatus, ProviderHealth, RoutingMode, UsageOperation
+    from polyweb.models.execution_failures import ExecutionBindingMissing, ExecutionNotPermitted
+    from polyweb.models.observability import TraceSpanName
+    from polyweb.models.projects import ProjectApiKeyPrincipal
+    from polyweb.persistence import fast_reads
+    from polyweb.persistence.cache.sqlite_store import SQLiteCacheStore
+    from polyweb.services import execution as ex_mod
+    from polyweb.services.cache_service import CacheService
+    from polyweb.services.provider_runtime import routing_policy
+    from tests.fixtures.a2_execution import RecordingAdapter
+    from tests.fixtures.execution import install_adapter_map
+    from tests.fixtures.latency import seed_latency_pools, warm_route_caches
+
+    providers = ("exa", "firecrawl", "tavily", "parallel", "you", "brave", "keenable")
+    world = await build_execution_world(tmp_path, monkeypatch, labels=(), limits=False)
+    try:
+        adapters, secrets = [RecordingAdapter(p) for p in providers], {}
+        await seed_latency_pools(
+            world.repository,
+            project_id=world.project.project_id,
+            actor_id=world.project.actor_id,
+            store=world.store,
+            providers=providers,
+            secrets=secrets,
+        )
+        install_adapter_map(monkeypatch, adapters, secrets=secrets)
+        await warm_route_caches(world.repository, providers)
+
+        fast_sql: list[str] = []
+        orig_read = fast_reads.read_execution_plan_sync
+
+        def _spy(conn: Any, **kw: Any) -> Any:
+            conn.set_trace_callback(fast_sql.append)
+            try:
+                return orig_read(conn, **kw)
+            finally:
+                conn.set_trace_callback(None)
+
+        monkeypatch.setattr("polyweb.services.execution.read_execution_plan_sync", _spy)
+        pinned = search_request(
+            world,
+            routing=RoutingPreference(mode=RoutingMode.REQUIRE, providers=("keenable",)),
+            cache_mode=CacheMode.LIVE,
+        )
+        await world.service.plan_execution(pinned, UsageOperation.SEARCH, world.context)
+        pinned_sql = list(fast_sql)
+        fast_sql.clear()
+        await world.service.plan_execution(
+            search_request(world, cache_mode=CacheMode.LIVE), UsageOperation.SEARCH, world.context
+        )
+        assert not any("project_settings" in s or "auth_mode = 'keyless'" in s for s in pinned_sql)
+        assert any("project_settings" in s for s in fast_sql) and any(
+            "auth_mode = 'keyless'" in s for s in fast_sql
+        )
+
+        order_calls, orig_order = 0, ex_mod.effective_order
+
+        async def _count_order(*a: Any, **kw: Any) -> Any:
+            nonlocal order_calls
+            order_calls += 1
+            return await orig_order(*a, **kw)
+
+        monkeypatch.setattr(ex_mod, "effective_order", _count_order)
+        pol = await routing_policy(world.repository)
+        _, _, cands = await world.service._ranked_candidates(
+            world.context, pinned, UsageOperation.SEARCH, pol
+        )
+        assert [c.provider for c in cands] == ["keenable"] and order_calls == 0
+
+        exp, tp = InMemorySpanExporter(), TracerProvider()
+        tp.add_span_processor(SimpleSpanProcessor(exp))
+        rt, parents, orig_plan = (
+            OtelObservability(tp.get_tracer("t"), tp),
+            [],
+            ex_mod.ExecutionService.plan_execution,
+        )
+
+        async def _track(self: Any, *a: Any, **kw: Any) -> Any:
+            parents.append(getattr(ot.get_current_span(), "name", None))
+            return await orig_plan(self, *a, **kw)
+
+        monkeypatch.setattr(ex_mod.ExecutionService, "plan_execution", _track)
+        store = SQLiteCacheStore(tmp_path / "c.db")
+        cache = CacheService(store, observability=rt)
+        world.service._cache = cache
+        try:
+            with use_observability(rt), rt.span(TraceSpanName.BACKEND):
+                await world.service.search(pinned, attribution=world.project, context=world.context)
+            with use_observability(rt):
+                await world.service.search(
+                    pinned.model_copy(update={"cache_mode": CacheMode.AUTO}),
+                    attribution=world.project,
+                    context=world.context,
+                    cache_policy=EffectiveCachePolicy(cache_enabled=True),
+                )
+        finally:
+            await cache.aclose()
+            await store.aclose()
+        assert parents == [TraceSpanName.ROUTE, TraceSpanName.CACHE_LOOKUP]
+
+        bad_ctx = world.context.model_copy(
+            update={
+                "principal": ProjectApiKeyPrincipal(
+                    api_key_id=uuid4(), project_id=world.project.project_id, scopes=frozenset()
+                )
+            }
+        )
+        with pytest.raises(ExecutionNotPermitted):
+            await world.service.search(pinned, attribution=world.project, context=bad_ctx)
+        await world.repository.record_health(
+            ProviderHealth(
+                provider="keenable", status=HealthStatus.UNAVAILABLE, checked_at=datetime.now(UTC)
+            )
+        )
+        with pytest.raises(ExecutionBindingMissing):
+            await world.service.search(pinned, attribution=world.project, context=world.context)
     finally:
         await world.aclose()

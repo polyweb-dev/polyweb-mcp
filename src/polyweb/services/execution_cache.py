@@ -165,6 +165,10 @@ def _cache_only_miss_error(
     return CacheOnlyMissError(op_name, reason, cache_mode=CacheMode.CACHED)
 
 
+type _KeyPrep = Callable[[], Awaitable[str]] | None
+type _PlanBox = list[legs.ExecutionPlan | None]
+
+
 async def _prepare_cache_dispatch(
     host: ExecutionCacheHost,
     cache: CacheService | None,
@@ -172,26 +176,33 @@ async def _prepare_cache_dispatch(
     operation: ct.UsageOperation,
     context: ProjectContext,
     cache_policy: EffectiveCachePolicy | None,
-) -> tuple[CacheService, str, legs.ExecutionPlan | None, EffectiveCachePolicy] | None:
+) -> tuple[CacheService, _KeyPrep, _PlanBox, EffectiveCachePolicy] | None:
     """Verify live usability before cache lookup; ``CacheMode.CACHED`` never falls through."""
     mode = request.cache_mode
     if cache_policy is None:
         if mode is not CacheMode.CACHED:
             return None
         cache_policy = EffectiveCachePolicy(cache_enabled=False)
+    state: list[legs.ExecutionPlan | None] = [None]
     if mode is not CacheMode.CACHED:
         if cache is None:
             return None
         if mode is CacheMode.LIVE or not cache_policy.cache_enabled:
-            return cache, "", None, cache_policy
-    plan_request, is_fanout = legs.normalize_plan_request(request)
-    plan = await host.plan_execution(plan_request, operation, context, prefetch_all=is_fanout)
-    provider_key = await legs.verify_pre_admission_usability(
-        host, plan, plan_request, operation, is_fanout=is_fanout
-    )
+            return cache, None, state, cache_policy
+
+    async def prepare() -> str:
+        plan_request, is_fanout = legs.normalize_plan_request(request)
+        plan = await host.plan_execution(plan_request, operation, context, prefetch_all=is_fanout)
+        key = await legs.verify_pre_admission_usability(
+            host, plan, plan_request, operation, is_fanout=is_fanout
+        )
+        state[0] = plan
+        return key
+
     if cache is None:
+        await prepare()
         raise _cache_only_miss_error(operation, cache_policy)
-    return cache, provider_key, plan, cache_policy
+    return cache, prepare, state, cache_policy
 
 
 async def run_cached_search(
@@ -211,14 +222,15 @@ async def run_cached_search(
     )
     if prepared is None:
         return await upstream(None)
-    active_cache, provider_key, plan, effective_policy = prepared
+    active_cache, prepare_key, state, effective_policy = prepared
     return await active_cache.execute_search(
         request,
         policy=effective_policy,
         account_id=host.account_id,
         attribution=attribution,
-        provider_key=provider_key,
-        upstream=lambda: upstream(plan),
+        provider_key="",
+        prepare_provider_key=prepare_key,
+        upstream=lambda: upstream(state[0]),
         now=now,
     )
 
@@ -242,14 +254,15 @@ async def run_cached_fetch(
     )
     if prepared is None:
         return await upstream(None)
-    active_cache, provider_key, plan, effective_policy = prepared
+    active_cache, prepare_key, state, effective_policy = prepared
     return await active_cache.execute_fetch(
         request,
         policy=effective_policy,
         account_id=host.account_id,
         attribution=attribution,
-        provider_key=provider_key,
-        upstream=lambda: upstream(plan),
+        provider_key="",
+        prepare_provider_key=prepare_key,
+        upstream=lambda: upstream(state[0]),
         now=now,
     )
 

@@ -643,12 +643,12 @@ class ExaAdapter(ProviderAdapter):
         if options is None and request.country_code is not None:
             kwargs["user_location"] = {"country": request.country_code.upper()}
         kwargs["contents"] = contents
-        try:
-            return await self._sdk.search(**kwargs)
-        except httpx.TransportError:
-            raise  # the shared ResilientRunner normalizes transport failures
-        except Exception as exc:
-            raise self._normalize_error(exc) from None
+        return await self._traced_http(
+            "POST",
+            "https://api.exa.ai/search",
+            lambda: self._sdk.search(**kwargs),
+            on_error=self._normalize_error,
+        )
 
     def _normalize_result(self, item: Result) -> SearchResult:
         highlights = item.highlights or []
@@ -751,17 +751,13 @@ class ExaAdapter(ProviderAdapter):
         contents: dict[str, Any] = {"text": True}
         if options is not None:
             contents.update(options.model_dump(exclude_none=True, mode="json"))
-        try:
-            # get_contents has no return annotation in the SDK, so the result
-            # is cast to the documented SearchResponse[Result] shape.
-            return cast(
-                ExaSearchResponse[Result],
-                await self._sdk.get_contents([str(request.url)], **contents),
-            )
-        except httpx.TransportError:
-            raise  # the shared ResilientRunner normalizes transport failures
-        except Exception as exc:
-            raise self._normalize_error(exc) from None
+        res = await self._traced_http(
+            "POST",
+            "https://api.exa.ai/contents",
+            lambda: self._sdk.get_contents([str(request.url)], **contents),
+            on_error=self._normalize_error,
+        )
+        return cast(ExaSearchResponse[Result], res)
 
     async def estimate_cost(self, request: SearchRequest | FetchRequest) -> CostEstimate:
         if isinstance(request, SearchRequest):
