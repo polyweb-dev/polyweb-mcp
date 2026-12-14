@@ -43,6 +43,7 @@ from decimal import Decimal
 from typing import Any, ClassVar, TypeGuard, cast
 from uuid import UUID, uuid4
 
+import httpx
 from sqlalchemy.exc import OperationalError
 
 from polyweb.adapters.base import ProviderAdapter
@@ -254,6 +255,7 @@ from polyweb.services.monitoring import (
     normalize_degenerate_quota,
     tracked_call,
 )
+from polyweb.services.oauth_refresh import VaultOAuthRefresher
 from polyweb.services.parallel_oauth_adapter import ParallelOAuthAdapter
 from polyweb.services.pool_budget import (
     pool_budget_exhausted_denial,
@@ -323,6 +325,7 @@ class ExecutionService:
         retry_sleep: Callable[[float], Awaitable[None]] | None = None,
         cache_service: CacheService | None = None,
         enable_cache: bool = True,
+        oauth_http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self._repository = repository
         self._secret_store = secret_store
@@ -360,6 +363,14 @@ class ExecutionService:
                 rollout_state
                 if rollout_state is not None
                 else get_settings().projects_rollout_state
+            ),
+            oauth_refresher=VaultOAuthRefresher(
+                repository,
+                secret_store,
+                account_id=account_id,
+                # Test seams pass stand-in clients; only a real client may refresh OAuth.
+                http_client=oauth_http_client
+                or (client if isinstance(client, httpx.AsyncClient) else None),
             ),
         )
         self._authorization = ScopedAuthorizationService(repository, account_id=account_id)

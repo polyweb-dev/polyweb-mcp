@@ -11,7 +11,8 @@
 - `src/polyweb/services/oauth_flow_guard.py`: `initiator_allowed` (lines 96–119), `end_unauthorized_oauth_flows` (lines 122–178), `_end` (lines 265–289)
 - `src/polyweb/services/credential_oauth.py`: `start` (lines 255–316), `poll` (lines 318–350), `disconnect` (lines 352–376), `refresh` (lines 378–426), `_refresh_state` (lines 428–445), `_claim_poll` (lines 451–474), `_complete` (lines 528–562), `_store_tokens` (lines 564–601), `_end_flow` (lines 603–636), `_mark_refresh_failed` (lines 649–664)
 - `src/polyweb/persistence/oauth_grants.py`: `begin_connect` (lines 267–325), `record_tokens` (lines 327–373), `mark_refresh_failed` (lines 375–412), `disconnect` (lines 414–457)
-- `src/polyweb/services/credentials.py`: `CredentialService._load_material` (lines 543–567)
+- `src/polyweb/services/credentials.py`: `CredentialService.system_materials` (lines 516–561), `_load_material` (lines 588–612), `_oauth_refresh_due` (lines 614–635), `_refresh_oauth` (lines 637–650)
+- `src/polyweb/services/oauth_refresh.py`: `VaultOAuthRefresher.__call__` (lines 66–96; one coalesced refresh per credential that re-checks the token is still due, so concurrent balance polls never present a rotated refresh token twice)
 
 ## Statechart
 

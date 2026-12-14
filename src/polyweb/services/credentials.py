@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Final, TypeVar
 from uuid import UUID
 
@@ -83,9 +83,15 @@ from polyweb.services.authorization import (
     project_query,
     system_query,
 )
+from polyweb.services.parallel_oauth import REFRESH_SKEW_SECONDS
 from polyweb.services.projects import ProjectsRolloutGate
 
 _T = TypeVar("_T")
+
+#: Refreshes one due OAuth grant; the third argument re-checks that it is still due.
+OAuthRefresher = Callable[
+    [CredentialInstanceRead, UUID, Callable[[], Awaitable[bool]]], Awaitable[None]
+]
 
 #: Audit actions of credential and grant lifecycle events.
 CREDENTIAL_CREATED: Final[str] = "credential.created"
@@ -214,6 +220,8 @@ class CredentialService:
         account_id: UUID = DEFAULT_INSTALLATION_ACCOUNT_ID,
         rollout_state: ProjectRolloutState = ProjectRolloutState.PROJECTS_PREVIEW,
         max_write_attempts: int = 5,
+        oauth_refresher: OAuthRefresher | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._repository = repository
         self._secret_store = secret_store
@@ -221,6 +229,8 @@ class CredentialService:
         self._rollout = ProjectsRolloutGate(rollout_state)
         self._authorization = ScopedAuthorizationService(repository, account_id=account_id)
         self._max_write_attempts = max(1, max_write_attempts)
+        self._oauth_refresher = oauth_refresher
+        self._clock = clock or (lambda: datetime.now(UTC))
 
     def require_rollout_management(self) -> None:
         """Enforce the configured projects rollout gate for execution resolution."""
@@ -515,6 +525,7 @@ class CredentialService:
 
         self._rollout.require_management()
         resolved: list[ResolvedCredential] = []
+        refresh_due: list[tuple[CredentialInstanceRead, UUID]] = []
         try:
             async with self._repository.session() as session:
                 await begin_read_snapshot(session)
@@ -526,9 +537,25 @@ class CredentialService:
                     credential = entry.credential
                     if credential_id is not None and credential.id != credential_id:
                         continue
+                    if self._oauth_refresher is not None and await self._oauth_refresh_due(
+                        session, credential
+                    ):
+                        refresh_due.append((credential, entry.owner_user_id))
+                        continue
                     resolved_item = await self.load_credential_material(session, credential)
                     if resolved_item is not None:
                         resolved.append(resolved_item)
+            # A refresh writes in its own transactions, so it runs only after the
+            # read snapshot above is closed and never nests a second connection.
+            # A failed refresh still serves the current access token while it is
+            # valid; an expired or refresh_failed grant then loads as None.
+            for credential, owner_id in refresh_due:
+                await self._refresh_oauth(credential, owner_id)
+                async with self._repository.session() as session:
+                    await begin_read_snapshot(session)
+                    resolved_item = await self.load_credential_material(session, credential)
+                if resolved_item is not None:
+                    resolved.append(resolved_item)
         except OperationalError as error:
             raise CredentialStorageUnavailable("the credential store is unavailable") from error
         return resolved
@@ -577,12 +604,46 @@ class CredentialService:
         )
         if grant is None or grant.status is not OAuthGrantStatus.CONNECTED:
             return None
-        if grant.access_expires_at is not None and grant.access_expires_at <= datetime.now(UTC):
+        if grant.access_expires_at is not None and grant.access_expires_at <= self._clock():
             return None
         token = await self._secret_store.get_in_session(
             session, oauth_secret_slot(credential.id, "access", grant.token_generation)
         )
         return None if token is None else (token, grant.token_generation)
+
+    async def _oauth_refresh_due(
+        self, session: AsyncSession, credential: CredentialInstanceRead
+    ) -> bool:
+        """Return whether a connected OAuth grant's access token is within the refresh skew."""
+
+        if credential.auth_mode != CredentialAuthMode.OAUTH.value:
+            return False
+        grant = await CredentialOAuthGrantRepository(session).get(
+            credential_id=credential.id,
+            owner_scope=credential.owner_scope,
+            owner_project_id=credential.owner_project_id,
+        )
+        if (
+            grant is None
+            or grant.status is not OAuthGrantStatus.CONNECTED
+            or grant.client_id is None
+        ):
+            return False
+        skew = timedelta(seconds=REFRESH_SKEW_SECONDS)
+        return grant.access_expires_at is not None and grant.access_expires_at <= (
+            self._clock() + skew
+        )
+
+    async def _refresh_oauth(self, credential: CredentialInstanceRead, owner_id: UUID) -> None:
+        """Hand a due grant to the injected refresher, which re-checks it is still due."""
+
+        async def still_due() -> bool:
+            async with self._repository.session() as session:
+                await begin_read_snapshot(session)
+                return await self._oauth_refresh_due(session, credential)
+
+        assert self._oauth_refresher is not None
+        await self._oauth_refresher(credential, owner_id, still_due)
 
     # ------------------------------------------------------------------
     # Shared helpers

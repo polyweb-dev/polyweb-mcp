@@ -870,3 +870,13 @@ async def test_disconnect_unbound_returns_cleanly_without_vault_writes(repositor
         assert (await case.status()).status is OAuthGrantStatus.DISCONNECTED
     finally:
         await case.close()
+
+
+async def test_injected_adapter_app_refreshes_execution_oauth_with_its_own_client(repository):
+    """An injected-adapter app must never fall back to a live client for OAuth refresh."""
+    case = await open_vault_oauth(repository)
+    try:
+        execution = case.client.app.state.execution
+        assert execution._credentials._oauth_refresher._http_client is case.http
+    finally:
+        await case.close()
