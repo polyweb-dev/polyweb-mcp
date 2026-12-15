@@ -8,7 +8,12 @@ import uuid
 
 import pytest
 
-from polyweb.infrastructure.trace_request import mask_text, mask_value, masked_request_json
+from polyweb.infrastructure.trace_request import (
+    mask_text,
+    mask_value,
+    masked_options_json,
+    masked_request_json,
+)
 from polyweb.models.contracts import FetchRequest, SearchRequest
 
 
@@ -143,7 +148,7 @@ def test_masked_request_json_caps_oversized_payloads() -> None:
         ("SSN 123-45-6789", "SSN [SSN]"),
         ("max_tokens=500", "max_tokens=500"),
         ("Cookie: a=1; b=secret2", "Cookie: [REDACTED]"),
-        ('password="multi word secret" ok', "password=[REDACTED] ok"),
+        ('password="multi word secret" ok', 'password="[REDACTED]" ok'),
         ("refresh_token=abc&user_password=x", "refresh_token=[REDACTED]&user_password=[REDACTED]"),
         ("keys AKIAABCDEFGHIJKLMNOP ghp_" + "a" * 24, "keys [REDACTED] [REDACTED]"),
     ],
@@ -173,3 +178,40 @@ def test_masked_request_json_cuts_long_lists_and_stays_valid_json() -> None:
     request = SearchRequest(query="polyweb", domains=[f"s{i}.example.com" for i in range(3000)])
     body = json.loads(masked_request_json(request))
     assert body["domains"][-1] == "[2900 more items]" and len(body["domains"]) == 101
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('{"api_key": "SUPER_SECRET_123"}', '{"api_key": "[REDACTED]"}'),
+        ('{"Authorization": "Basic dXNlcjpwYXNz"}', '{"Authorization": "[REDACTED]"}'),
+        ("{'x-api-key': 'XKEY_SECRET'}", "{'x-api-key': '[REDACTED]'}"),
+        ("https://user:p@ss@localhost:8080/path", "https://[REDACTED]@localhost:8080/path"),
+        ("https://" + "u" * 400 + ":pw@h/x", "https://[REDACTED]@h/x"),
+        ("?cookie=abc&q=hello", "?cookie=[REDACTED]&q=hello"),
+        ("Authorization: ApiKey SECRETKEY99", "Authorization: [REDACTED]"),
+        ("key FC-ABCDEF0123456789ABCDEF01", "key [REDACTED]"),
+        ("auth_tokens=a1 refresh_tokens=b2", "auth_tokens=[REDACTED] refresh_tokens=[REDACTED]"),
+        ("max_output_tokens=500", "max_output_tokens=500"),
+    ],
+)
+def test_mask_text_review_round_two_cases(text: str, expected: str) -> None:
+    assert mask_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    "secret",
+    ["sk-1234567890abcdef", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk"],
+)
+def test_mask_value_masks_before_cutting_a_long_string(secret: str) -> None:
+    cut = mask_value("a" * 2_037 + " " + secret, (2_048, 100))
+    assert isinstance(cut, str) and secret[:6] not in cut
+
+
+def test_masked_options_json_stays_valid_json_and_redacts_escaped_values() -> None:
+    body = json.loads(
+        masked_options_json(
+            {"location": "Cookie: sid=1", "note": 'password="multi word secret" ok', "n": 1}
+        )
+    )
+    assert body == {"location": "Cookie: [REDACTED]", "note": 'password="[REDACTED]" ok', "n": 1}
