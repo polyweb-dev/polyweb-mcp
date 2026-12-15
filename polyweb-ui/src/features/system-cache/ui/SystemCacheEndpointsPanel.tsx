@@ -113,7 +113,7 @@ function renderEmbeddingPanel(ctrl: SystemCacheController) {
         </div>
       )}
       {renderEnumSelect(ctrl, { id: "cache-embedding-backend", label: "Embedding provider", field: "embedding_backend", allowed: EMBEDDING_BACKENDS, items: EMBEDDING_BACKEND_OPTIONS })}
-      {renderPreset(ctrl, { id: "cache-embedding-preset", presets: EMBEDDING_PRESETS, active: matchEmbeddingPreset(current), off: backend === "none", fills: "provider, endpoint, model, and dimensions" })}
+      {renderPreset(ctrl, { id: "cache-embedding-preset", presets: EMBEDDING_PRESETS, active: ctrl.fieldErrors.embedding_dimensions ? null : matchEmbeddingPreset(current), off: backend === "none", fills: "provider, endpoint, model, and dimensions" })}
       {backend !== "none" && (
         <div className="space-y-4 border-t border-[var(--hairline)] pt-4">
           {showHttp && renderMono(ctrl, { id: "cache-embedding-url", label: "Endpoint URL", field: "embedding_base_url", type: "url", placeholder: urlHint, errorField: "embedding_base_url" })}

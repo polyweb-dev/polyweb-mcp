@@ -387,6 +387,16 @@ def _replay_embedding(
     return None
 
 
+def _safe_usage(raw: object, default: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        return default
+    try:
+        copied = json.loads(json.dumps(dict(raw), allow_nan=False))
+    except (TypeError, ValueError):
+        return default
+    return copied if isinstance(copied, dict) else default
+
+
 def _build_embeddings_body(
     model: str, texts: list[str], dims: int, loader: ReplayCorpusLoader
 ) -> dict[str, Any]:
@@ -397,15 +407,9 @@ def _build_embeddings_body(
         meta = meta or (hit[1] if hit else None)
     tok = sum(max(1, len(t) // 4) for t in texts)
     raw_u = meta.get("usage") if meta and len(texts) == 1 else None
-    usage = (
-        dict(raw_u)
-        if isinstance(raw_u, Mapping)
-        else {
-            "prompt_tokens": tok,
-            "total_tokens": tok,
-            "cost": round(tok * 1e-8, 9),
-            "is_byok": False,
-        }
+    usage = _safe_usage(
+        raw_u,
+        {"prompt_tokens": tok, "total_tokens": tok, "cost": round(tok * 1e-8, 9), "is_byok": False},
     )
     data = [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vectors)]
     return _v1_envelope("gen-emb", meta, model, usage, object="list", data=data)
@@ -493,11 +497,7 @@ def _build_rerank_body(
     ]
     tok = max(1, (len(query) + sum(len(d) for d in docs)) // 4)
     raw_u = meta.get("usage") if meta else None
-    usage = (
-        dict(raw_u)
-        if isinstance(raw_u, Mapping)
-        else {"total_tokens": tok, "cost": round(tok * 2e-8, 9)}
-    )
+    usage = _safe_usage(raw_u, {"total_tokens": tok, "cost": round(tok * 2e-8, 9)})
     return _v1_envelope("gen-rrk", meta, model, usage, results=results)
 
 

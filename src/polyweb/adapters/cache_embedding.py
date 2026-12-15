@@ -284,9 +284,9 @@ class OpenAICompatibleEmbeddingAdapter:
         self._openai_url, self._tei_url, prefer_tei = _embedding_urls(self._base_url)
         if self._backend is EmbeddingBackendKind.OPENAI_COMPAT:
             prefer_tei = False
-        elif self._backend is EmbeddingBackendKind.TEI and not self._base_url.endswith(
-            ("/v1/embeddings", "/embeddings")
-        ):
+        elif self._backend is EmbeddingBackendKind.TEI and not urlsplit(self._base_url).path.rstrip(
+            "/"
+        ).endswith(("/v1/embeddings", "/embeddings")):
             prefer_tei = True
         self._prefer_tei = prefer_tei
         self._model = None if model is None else _require_nonempty_str(model, "model")
