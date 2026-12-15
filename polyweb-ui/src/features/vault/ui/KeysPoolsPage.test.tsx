@@ -94,7 +94,7 @@ describe("KeysPoolsPage", () => {
   it("shows a calm state when the vault endpoint is not available", async () => {
     api.listVaultKeys.mockRejectedValue(new ApiError(404, "Not found", null))
     render(<KeysPoolsPage />)
-    expect(await screen.findByText("Keys and pools are not available yet")).toBeInTheDocument()
+    expect(await screen.findByText("Provider keys are not available yet")).toBeInTheDocument()
   })
 
   it("saves a key with overcommit on and clears a secret after failure", async () => {

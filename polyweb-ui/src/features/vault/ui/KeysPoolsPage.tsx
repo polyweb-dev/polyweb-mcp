@@ -45,7 +45,7 @@ async function loadVault(signal: AbortSignal): Promise<{ rows: VaultRow[]; proje
 /** The failed-load view: not deployed yet (404), or a retryable failure. */
 function loadErrorView(error: unknown, onRetry: () => void) {
   return error instanceof ApiError && error.status === 404
-    ? <EmptyState title="Keys and pools are not available yet" description="Try again later" />
+    ? <EmptyState title="Provider keys are not available yet" description="Try again later" />
     : <div><p role="alert">The keys did not load. Try again.</p><Button size="form" variant="outline" onClick={onRetry}>Retry</Button></div>
 }
 
@@ -161,8 +161,8 @@ export function KeysPoolsPage() {
   return (
     <section className="flex flex-1 flex-col">
       <PageHeader
-        title="Keys and pools"
-        description="Provider keys you own and the pools that give projects access"
+        title="Provider keys"
+        description="Your keys for each provider, and the projects that use them"
         actions={<><Button size="form" variant="outline" onClick={() => setDialog({ type: "keyless-defaults" })}>Create keyless defaults</Button><Button size="form" variant="outline" onClick={() => setDialog({ type: "bulk" })}>Bulk create pools</Button><Button size="form" onClick={() => setDialog({ type: "add" })}>Add key</Button></>}
       />
       <div>

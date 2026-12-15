@@ -17,7 +17,7 @@ Feature: Project settings
     Given I am a member of project Alpha with role project_admin
     And I am a member of project Beta with role project_admin
     When I open the Settings page of project Alpha
-    Then I see the heading "Settings"
+    Then I see the heading "General"
     And I see the heading "Trace policy"
     And the settings page shows no field "routing.max_attempts"
     And the settings page shows no field "execution.cache_enabled"

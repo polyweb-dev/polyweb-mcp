@@ -360,3 +360,14 @@ Then(
 Then("the heading {string} is within the viewport", async ({ page }, name: string) => {
   await expectWithinViewport(page, page.getByRole("heading", { name, exact: true }).first())
 })
+
+Then(
+  "the Settings sidebar leads back to {string}",
+  async ({ page }, name: string) => {
+    // Settings pages swap the project selector for a way back to the project.
+    const back = page.getByRole("link", { name: `Back to ${name}`, exact: true })
+    await expect(back).toBeVisible({ timeout: 15_000 })
+    await expect(back).toHaveAttribute("href", /^\/p\/[0-9a-f-]{36}$/)
+    await expect(page.getByRole("button", { name: /^Select project/ })).toHaveCount(0)
+  }
+)

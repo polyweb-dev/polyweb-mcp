@@ -4,16 +4,16 @@ import { Given, Then, When } from "./fixtures"
 import { chooseOption, consoleCarrying, requestsCarrying, secretLeaks } from "./providerConfigUi"
 import { approveVaultOAuth, seedVaultBalance } from "./vaultStub"
 
-When("I open Keys and pools", async ({ page }) => {
+When("I open Provider keys", async ({ page }) => {
   await page.goto("/account/keys")
-  await expect(page.getByRole("heading", { name: "Keys and pools" })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Provider keys" })).toBeVisible()
 })
 
 When("I add a Brave Search vault key labelled {string} with a fake secret", async ({ page }, label: string) => {
   if (new URL(page.url()).pathname !== "/account/keys") {
     await page.goto("/account/keys")
   }
-  await expect(page.getByRole("heading", { name: "Keys and pools" })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Provider keys" })).toBeVisible()
   await page.getByRole("button", { name: "Add key", exact: true }).first().click()
   const dialog = page.getByRole("dialog", { name: "Add key" })
   await chooseOption(dialog, "Provider", "Brave Search")
@@ -44,7 +44,7 @@ export async function openVaultPoolDialog(page: Page, keyLabel: string): Promise
   if (new URL(page.url()).pathname !== "/account/keys") {
     await page.goto("/account/keys")
   }
-  await expect(page.getByRole("heading", { name: "Keys and pools" })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Provider keys" })).toBeVisible()
   await page.getByRole("button", { name: `Actions for ${keyLabel}`, exact: true }).click()
   await page.locator('[data-slot="popover-content"]').getByRole("button", { name: "Create pool", exact: true }).click()
   const dialog = page.getByRole("dialog", { name: "Create pool" })
@@ -114,7 +114,7 @@ Then("the fake vault secret is sent once and is not exposed in the browser", asy
 
 Given("Search has a keyed provider and keyless Keenable", async ({ page }) => {
   await page.goto("/account/keys")
-  await expect(page.getByRole("heading", { name: "Keys and pools" })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Provider keys" })).toBeVisible()
   await page.getByRole("button", { name: "Add key", exact: true }).first().click()
   const dialog = page.getByRole("dialog", { name: "Add key" })
   await chooseOption(dialog, "Provider", "Brave Search")
