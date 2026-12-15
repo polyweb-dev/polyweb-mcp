@@ -8,7 +8,7 @@ import { isConflict, isForbidden } from "@/shared/api/conflict"
 import { errorMessage } from "@/shared/api/http"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import {
-  EMPTY_MODEL_SECRETS, buildModelProbe, buildModelsUpdate, countModelChanges, draftSecrets, usesEndpoint, validateOverrides, type ModelFieldErrors, type ModelSecretDrafts,
+  EMPTY_MODEL_SECRETS, buildModelProbe, buildModelsUpdate, countModelChanges, draftSecrets, reconcileDraftSecrets, usesEndpoint, validateOverrides, type ModelFieldErrors, type ModelSecretDrafts,
 } from "./projectCacheModelsForm"
 
 export const MODELS_SAVED = "Cache model overrides saved"
@@ -125,7 +125,11 @@ export function useProjectCacheModelsController(options: ProjectCacheModelsOptio
     const base = view.current
     if (!base) return
     invalidate(slotsOf(patch))
-    mutate((prev) => ({ ...prev, draft: { ...(prev.draft ?? base), ...patch } }))
+    mutate((prev) => {
+      const prevDraft = prev.draft ?? base
+      const nextDraft = { ...prevDraft, ...patch }
+      return { draft: nextDraft, secrets: reconcileDraftSecrets(prevDraft, nextDraft, prev.secrets) }
+    })
   }
   const updateSecret = (slot: ProjectCacheModelSlot, change: { value?: string; clear?: boolean }) => {
     if (!canManageKeys) return

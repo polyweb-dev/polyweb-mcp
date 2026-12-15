@@ -166,16 +166,26 @@ async def _cmd_cache(ctx: cli.AdminCliContext) -> int:
 def register(sub: Any) -> None:
     cs = cli.add_group(sub, "cache", fn=_cmd_cache, help="Manage system cache configuration")
     cli.add_cmd(cs, "config-get", help="Get system cache configuration and vault slot flags")
-    p_set = cli.add_cmd(cs, "config-set", help="Update system cache configuration")
-    p_set.add_argument("--body", required=True)
+    p_set = cli.add_cmd(cs, "config-set", help="Replace system cache configuration (full PUT)")
+    p_set.add_argument(
+        "--body",
+        required=True,
+        help="Full JSON body {expected_revision, config} (omitted fields reset to defaults)",
+    )
     p_set.add_argument("--secret-slot", choices=_SLOTS, default=None)
     p_set.add_argument("--clear-secret", action="append", choices=_SLOTS, default=None)
     p_tc = cli.add_cmd(cs, "test-connection", help="Probe one cache subsystem")
     p_tc.add_argument("--target", required=True, choices=_TARGETS)
     p_tc.add_argument("--body", default=None)
     cli.add_cmd(cs, "project-models-get", "project_id", help="Get project cache model overrides")
-    pm_set = cli.add_cmd(cs, "project-models-set", "project_id", help="Update project cache models")
-    pm_set.add_argument("--body", required=True)
+    pm_set = cli.add_cmd(
+        cs, "project-models-set", "project_id", help="Replace project cache model overrides (PUT)"
+    )
+    pm_set.add_argument(
+        "--body",
+        required=True,
+        help="Full JSON body {expected_revision, config}; omitted slots reset to inherit/clear",
+    )
     pm_set.add_argument("--secret-slot", choices=_PROJ_SLOTS, default=None)
     pm_set.add_argument("--clear-secret", action="append", choices=_PROJ_SLOTS, default=None)
     pm_tc = cli.add_cmd(cs, "project-models-test", "project_id", help="Probe project cache model")

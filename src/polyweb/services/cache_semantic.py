@@ -80,9 +80,11 @@ class _LeasedRuntime:
         self.classifier = aux.classifier if aux else None
 
     async def release(self) -> None:
-        await self.core.release()
-        if self.aux is not None:
-            await self.aux.release()
+        try:
+            await self.core.release()
+        finally:
+            if self.aux is not None:
+                await self.aux.release()
 
 
 def _utc(dt: datetime) -> datetime:
@@ -342,6 +344,15 @@ class SemanticCacheEngine:
         finally:
             if bundle is not None:
                 await bundle.release()
+
+    async def invalidate_aux_runtimes(self) -> None:
+        """Retire cached aux bundles (reranker/classifier) while keeping core intact."""
+        async with self._runtime_lock:
+            aux = list(self._aux_runtimes.values())
+            self._aux_runtimes.clear()
+            to_close = [b for b in aux if b.retire() is not None]
+        if to_close:
+            await asyncio.gather(*(b.close() for b in to_close))
 
     async def invalidate_runtime(self) -> None:
         """Retire cached core and aux runtime bundles so the next call rebuilds adapters/secrets."""

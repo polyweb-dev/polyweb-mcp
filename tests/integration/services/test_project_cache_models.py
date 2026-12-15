@@ -312,6 +312,20 @@ async def test_project_cache_models_cas_rbac_tombstoning_probes_and_copy(
             }
             assert await vault.get(f"cache.project.{pid}.rerank.r1") == "sk-proj-rr-v1"
 
+            # SETTINGS_WRITE-only dev CANNOT implicitly tombstone stored keys via origin change,
+            # reset-to-inherit, or disable (enforced inside BEGIN IMMEDIATE!).
+            principal_box[0] = dev
+            for bad_cfg in (
+                {"rerank_backend": "openai_compat", "rerank_base_url": "https://other.example/v1"},
+                {},
+                {"rerank_backend": "none"},
+            ):
+                r_dev_tomb = await cli.put(base, json={"expected_revision": 2, "config": bad_cfg})
+                assert r_dev_tomb.status_code == 403
+            assert await vault.get(f"cache.project.{pid}.rerank.r1") == "sk-proj-rr-v1"
+            assert await vault.get(f"cache.project.{pid}.rerank.r2") is None
+            principal_box[0] = admin
+
             # Stale expected_revision -> 409 conflict with ZERO vault mutation!
             r_409 = await cli.put(
                 base,
@@ -427,12 +441,36 @@ async def test_project_cache_models_cas_rbac_tombstoning_probes_and_copy(
             assert pol_b.rerank_base_url == "https://sys-rr.example/v1"
             assert pol_b.rerank_vault_slot is None
 
+            # SETTINGS_WRITE-only dev CAN make same-origin non-secret edits (e.g. model ID)
+            # without touching stored vault keys (rev 4 -> 5, vault_rev unchanged at r2).
+            principal_box[0] = dev
+            r_dev_same = await cli.put(
+                base,
+                json={
+                    "expected_revision": 4,
+                    "config": {
+                        "rerank_backend": "openai_compat",
+                        "rerank_base_url": "https://proj-a.example/v1",
+                        "rerank_model": "bge-rerank-proj-v2",
+                        "classifier_backend": "systemone_http",
+                        "classifier_base_url": "https://clf-a.example",
+                    },
+                },
+            )
+            assert r_dev_same.status_code == 200 and r_dev_same.json()["revision"] == 5
+            assert r_dev_same.json()["secrets"] == {
+                "rerank_configured": True,
+                "classifier_configured": True,
+            }
+            assert await vault.get(f"cache.project.{pid}.rerank.r2") == "sk-proj-rr-v1"
+            principal_box[0] = admin
+
             # 10. Origin-change tombstoning (changing rerank URL without new key tombstones r2 & r3,
             #     while carrying classifier r2 -> r3!).
             r_tomb = await cli.put(
                 base,
                 json={
-                    "expected_revision": 4,
+                    "expected_revision": 5,
                     "config": {
                         "rerank_backend": "openai_compat",
                         "rerank_base_url": "https://proj-b.example/v1",
@@ -441,7 +479,7 @@ async def test_project_cache_models_cas_rbac_tombstoning_probes_and_copy(
                     },
                 },
             )
-            assert r_tomb.status_code == 200 and r_tomb.json()["revision"] == 5
+            assert r_tomb.status_code == 200 and r_tomb.json()["revision"] == 6
             assert r_tomb.json()["secrets"] == {
                 "rerank_configured": False,
                 "classifier_configured": True,
@@ -453,7 +491,7 @@ async def test_project_cache_models_cas_rbac_tombstoning_probes_and_copy(
             # Clearing classifier back to inherit (backend=None) tombstones classifier too!
             r_inh = await cli.put(
                 base,
-                json={"expected_revision": 5, "config": {}},
+                json={"expected_revision": 6, "config": {}},
             )
             assert r_inh.status_code == 200 and r_inh.json()["secrets"] == {
                 "rerank_configured": False,
@@ -480,6 +518,10 @@ async def test_project_cache_models_cas_rbac_tombstoning_probes_and_copy(
             core_a = la.core
             async with sem._runtime_lease(pol_b) as lb:
                 assert lb is not None and lb.core is core_a and lb.aux is not la.aux
+        await sem.invalidate_aux_runtimes()
+        assert sem._aux_runtimes == {}
+        async with sem._runtime_lease(pol_a) as la2:
+            assert la2 is not None and la2.core is core_a
     finally:
         await sem.aclose()
         await boot.repository.close()

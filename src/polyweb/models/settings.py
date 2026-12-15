@@ -732,7 +732,12 @@ def _overlay_cm(f: dict[str, Any], p: ProjectSettingsDocument, pid: UUID | None)
             continue
         url, mdl = getattr(ov, f"{s}_base_url"), getattr(ov, f"{s}_model")
         f |= {f"{s}_backend": be, f"{s}_base_url": url, f"{s}_model": mdl}
-        eff = url or d_u if s == "rerank" or be is ClassifierBackendKind.SYSTEMONE_HTTP else None
+        active = (
+            be is not RerankBackendKind.NONE
+            if s == "rerank"
+            else be is ClassifierBackendKind.SYSTEMONE_HTTP
+        )
+        eff = (url or d_u) if active else None
         orig, st = _cm.cache_endpoint_origin(eff), getattr(p, f"cache_models_{s}_vault_origin")
         ok = pid is not None and orig is not None and orig == st
         f[f"{s}_vault_slot"] = f"cache.project.{pid}.{s}.r{vr}" if ok else ""

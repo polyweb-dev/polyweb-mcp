@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { getProjectSettings, updateProjectSettings } from "@/domains/settings"
 import type { ProjectSettings, SettingsField, SettingsValue } from "@/domains/settings"
 import { isConflict, isForbidden } from "@/shared/api/conflict"
@@ -82,6 +82,8 @@ export function useProjectSettingsController(options: {
   const settings: ScopedResourceState<ProjectSettings> =
     saved !== null && saved.scopeKey === scopeKey ? { status: "ready", data: saved.data } : resource
   const current = settings.status === "ready" ? settings.data : null
+  const latestRef = useRef({ scopeKey, current })
+  useEffect(() => { latestRef.current = { scopeKey, current } }, [scopeKey, current])
   const changes = current === null ? {} : draftChanges(draft, current.fields)
   const changeCount = Object.keys(changes).length
 
@@ -142,10 +144,11 @@ export function useProjectSettingsController(options: {
     [scopeKey, restart]
   )
 
-  const adoptRevision = (from: number, to: number) => {
-    if (current === null || current.projectRevision !== from) return
-    setSaved({ scopeKey, data: { ...current, projectRevision: to } })
-  }
+  const adoptRevision = useCallback((from: number, to: number) => {
+    const latest = latestRef.current
+    if (latest.current === null || latest.current.projectRevision !== from) return
+    setSaved({ scopeKey: latest.scopeKey, data: { ...latest.current, projectRevision: to } })
+  }, [])
 
   return {
     settings,

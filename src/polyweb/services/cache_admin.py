@@ -525,13 +525,19 @@ async def update_project_cache_models(
     )
     extra = (PermissionAction.CREDENTIALS_MANAGE_PRIVATE,) if sec_op else ()
 
-    async def _tx(s: AsyncSession, cur: _PDoc) -> tuple[_PDoc, list[str]]:
+    async def _tx(
+        s: AsyncSession,
+        cur: _PDoc,
+        require_perms: Callable[[Sequence[PermissionAction]], Awaitable[None]],
+    ) -> tuple[_PDoc, list[str]]:
         for u in (update.config.rerank_base_url, update.config.classifier_base_url):
             if u is not None:
                 cm.validate_cache_endpoint_url(u, allow_private=allow_priv)
         plan, origs = await _plan_proj(s, project_id, cur, update, secret_store)
         pv = cur.cache_models_vault_revision
         bump = any(v is not None or t for v, t in plan.values())
+        if bump and not sec_op:
+            await require_perms((PermissionAction.CREDENTIALS_MANAGE_PRIVATE,))
         nv = pv + 1 if bump else pv
         if bump:
             tx_s = _require_session_secret_store(secret_store)

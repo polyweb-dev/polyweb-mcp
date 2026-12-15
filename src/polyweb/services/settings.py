@@ -107,8 +107,10 @@ from polyweb.services.projects import ProjectsRolloutGate
 
 _T = TypeVar("_T")
 type _ProjDoc = tuple[ProjectSettingsDocument, int, SystemSettingsDocument]
+type _PermCheck = Callable[[Sequence[PermissionAction]], Awaitable[None]]
 type _ProjTx = Callable[
-    [AsyncSession, ProjectSettingsDocument], Awaitable[tuple[ProjectSettingsDocument, list[str]]]
+    [AsyncSession, ProjectSettingsDocument, _PermCheck],
+    Awaitable[tuple[ProjectSettingsDocument, list[str]]],
 ]
 
 #: Stable conflict code for an out-of-date settings write.
@@ -812,7 +814,12 @@ class SettingsService:
             rev = 0 if cur is None else cur.revision
             if expected_revision != rev:
                 raise SettingsRevisionConflict()
-            nxt, flds = await transform(s, _project_document(cur))
+
+            async def _req(extra_perms: Sequence[PermissionAction]) -> None:
+                if extra_perms:
+                    await self._auth_proj(s, actor, pid, extra_perms)
+
+            nxt, flds = await transform(s, _project_document(cur), _req)
             ov, ns_v = _override_document(nxt), SETTINGS_SCHEMA_VERSION
             if not await store.compare_and_set(
                 schema_version=ns_v, overrides=ov, expected_revision=rev

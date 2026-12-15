@@ -159,7 +159,10 @@ def register_cache_tools(server: FastMCP, runtime: AdminMcpRuntime, policy: Admi
     async def update_project_cache_models(
         ctx: McpContext, project_id: str, body: ProjectCacheModelsUpdateInput
     ) -> _Out:
-        """Update non-secret project reranker/classifier overrides or clear vault slots."""
+        """Replace project reranker/classifier overrides or clear vault slots (full PUT).
+
+        Supply the complete ``config`` snapshot (omitted fields reset that slot to inherit).
+        """
         upd = ca.ProjectCacheModelsUpdate(**body.model_dump())
         return await g.call(ctx, lambda a: a.system.put_project_cache_models(project_id, upd))
 
@@ -172,7 +175,11 @@ def register_cache_tools(server: FastMCP, runtime: AdminMcpRuntime, policy: Admi
         api_key: SecretStr,
         config: ProjectCacheModelOverrides | None = None,
     ) -> _Out:
-        """Write one project reranker/classifier vault API key atomically."""
+        """Write one project reranker/classifier vault API key atomically.
+
+        Omit ``config`` to preserve current project overrides; supplying ``config``
+        replaces the full ``ProjectCacheModelOverrides`` document atomically.
+        """
         r, s, k, c = expected_revision, slot, api_key, config
         return await g.call(
             ctx, lambda a: _write_cache_secret(a, r, s, k, c, project_id=project_id)

@@ -86,6 +86,11 @@ class _RuntimeInvalidatable(Protocol):
     def invalidate_runtime(self) -> Awaitable[None] | None: ...
 
 
+@runtime_checkable
+class _AuxInvalidatable(Protocol):
+    def invalidate_aux_runtimes(self) -> Awaitable[None] | None: ...
+
+
 def _extract_secret_values(body: object) -> tuple[str, ...]:
     secrets: list[str] = []
     stack: list[object] = [body]
@@ -278,6 +283,14 @@ def _reload_callback(cache: CacheService | None) -> cache_admin.ConfigUpdatedCal
     return None
 
 
+async def _invalidate_aux(cache: CacheService | None) -> None:
+    semantic = None if cache is None else cache.semantic_engine
+    if isinstance(semantic, _AuxInvalidatable):
+        res = semantic.invalidate_aux_runtimes()
+        if res is not None:
+            await res
+
+
 def _resolve_cache_db_path(cache: CacheService | None, repository: SQLiteRepository) -> Path | None:
     store_path = getattr(getattr(cache, "_store", None), "database_path", None)
     if isinstance(store_path, Path):
@@ -407,11 +420,14 @@ async def put_project_cache_models_route(
     request: Request, principal: CachePrincipal, project_id: UUID, body: ca.ProjectCacheModelsUpdate
 ) -> ca.ProjectCacheModelsResponse:
     r, s = resolve_cache_repository(request), resolve_secret_store(request)
+    cache = resolve_cache_service(request)
     priv = resolve_allow_private_endpoints(request)
     try:
-        return await cache_admin.update_project_cache_models(
+        res = await cache_admin.update_project_cache_models(
             r, s, principal, project_id, body, allow_private_endpoints=priv
         )
+        await _invalidate_aux(cache)
+        return res
     except ValueError as exc:
         if type(exc) is not ValueError:
             raise

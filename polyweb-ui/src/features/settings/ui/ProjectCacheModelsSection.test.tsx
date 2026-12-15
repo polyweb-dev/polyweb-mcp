@@ -298,4 +298,45 @@ describe("ProjectCacheModelsSection secret hygiene", () => {
     expect(document.body.textContent).not.toContain(SECRET)
     expect(document.body.textContent).not.toContain(ENCODED)
   })
+
+  it("clears a typed draft key on preset/origin switch and clears dirty state when reverting to inherit", async () => {
+    const stub = installModelsStub({
+      onProbe: () => ok({ target: "rerank", ok: true, latency_ms: 8, detail: "ok", detected_dimensions: null, configured_dimensions: null, dimension_mismatch: false, tested_at: "2026-12-15T00:00:00Z" }),
+    })
+    const user = userEvent.setup()
+    await renderCaching()
+
+    await choose(user, card("Reranker").getByRole("combobox", { name: "Preset" }), /^OpenRouter — MongoDB Rerank 3 Lite/)
+    await user.type(card("Reranker").getByLabelText("Reranker API key"), "sk-openrouter-draft-only")
+    expect(card("Reranker").getByLabelText("Reranker API key")).toHaveValue("sk-openrouter-draft-only")
+
+    // Switching to another provider/origin clears the typed key so it cannot leak to the new endpoint.
+    await choose(user, card("Reranker").getByRole("combobox", { name: "Preset" }), /^Local TEI — MS MARCO MiniLM/)
+    expect(card("Reranker").getByLabelText("Reranker API key")).toHaveValue("")
+    await user.click(card("Reranker").getByRole("button", { name: "Test connection" }))
+    await waitFor(() => expect(stub.requests.some((r) => r.url === PROBE_URL)).toBe(true))
+    expect(stub.requests.find((r) => r.url === PROBE_URL)?.body).not.toHaveProperty("rerank_api_key")
+
+    // Typing a key then returning to Inherit clears dirty state completely (zero phantom unsaved changes).
+    await user.type(card("Reranker").getByLabelText("Reranker API key"), "sk-tei-draft")
+    await choose(user, card("Reranker").getByRole("combobox", { name: "Reranker provider" }), /^Inherit system/)
+    expect(screen.queryByRole("region", { name: "Unsaved model overrides" })).toBeNull()
+  })
+
+  it("scrubs lowercase percent-encoded and slash-preserving secret variants", async () => {
+    const lowerEncoded = ENCODED.toLowerCase()
+    const slashPreserved = ENCODED.replace(/%2F/gi, "/")
+    installModelsStub({
+      models: overridden,
+      onModels: (req) => (req.method === "PUT" ? err(422, { detail: `err ${lowerEncoded} and ${slashPreserved}` }) : undefined),
+    })
+    const user = userEvent.setup()
+    await renderCaching()
+    await user.type(card("Reranker").getByLabelText("Reranker API key"), SECRET)
+    await user.click(pendingRegion().getByRole("button", { name: "Save overrides" }))
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Err [redacted] and [redacted]")
+    expect(document.body.textContent).not.toContain(lowerEncoded)
+    expect(document.body.textContent).not.toContain(slashPreserved)
+  })
 })

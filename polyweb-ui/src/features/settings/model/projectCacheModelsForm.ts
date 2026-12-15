@@ -61,13 +61,48 @@ export function validateOverrides(config: ProjectCacheModelOverrides): ModelFiel
   return errors
 }
 
-const secretChanged = (secrets: ModelSecretDrafts, slot: ProjectCacheModelSlot, canManageKeys: boolean): boolean =>
-  canManageKeys && (secrets.clear[slot] || secrets.values[slot].trim().length > 0)
+const DEFAULT_CLASSIFIER_URL = "https://openrouter.ai"
+
+function endpointOrigin(config: ProjectCacheModelOverrides, slot: ProjectCacheModelSlot): string | null {
+  if (!usesEndpoint(config, slot)) return null
+  const raw = config[`${slot}_base_url`]?.trim() || (slot === "classifier" ? DEFAULT_CLASSIFIER_URL : "")
+  if (!raw) return null
+  try {
+    const url = new URL(raw)
+    return url.protocol === "http:" || url.protocol === "https:" ? url.origin.toLowerCase() : null
+  } catch {
+    return null
+  }
+}
+
+/** Clear typed keys when switching provider/origin or leaving endpoint mode, avoiding cross-provider sends and phantom dirty state. */
+export function reconcileDraftSecrets(
+  prev: ProjectCacheModelOverrides,
+  next: ProjectCacheModelOverrides,
+  secrets: ModelSecretDrafts
+): ModelSecretDrafts {
+  const values = { ...secrets.values }
+  const clear = { ...secrets.clear }
+  for (const slot of PROJECT_CACHE_MODEL_SLOTS) {
+    if (!usesEndpoint(next, slot)) {
+      values[slot] = ""
+      clear[slot] = false
+      continue
+    }
+    const prevOrigin = endpointOrigin(prev, slot)
+    const nextOrigin = endpointOrigin(next, slot)
+    if (prev[`${slot}_backend`] !== next[`${slot}_backend`] || (prevOrigin !== null && nextOrigin !== prevOrigin)) values[slot] = ""
+  }
+  return { values, clear }
+}
+
+const secretChanged = (draft: ProjectCacheModelOverrides, secrets: ModelSecretDrafts, slot: ProjectCacheModelSlot, canManageKeys: boolean): boolean =>
+  canManageKeys && usesEndpoint(draft, slot) && (secrets.clear[slot] || secrets.values[slot].trim().length > 0)
 
 export function countModelChanges(saved: ProjectCacheModelOverrides, draft: ProjectCacheModelOverrides, secrets: ModelSecretDrafts, canManageKeys: boolean): number {
   const next = normalizeOverrides(draft), base = normalizeOverrides(saved)
   const fields = (Object.keys(base) as Array<keyof ProjectCacheModelOverrides>).filter((k) => next[k] !== base[k]).length
-  return fields + PROJECT_CACHE_MODEL_SLOTS.filter((slot) => secretChanged(secrets, slot, canManageKeys)).length
+  return fields + PROJECT_CACHE_MODEL_SLOTS.filter((slot) => secretChanged(draft, secrets, slot, canManageKeys)).length
 }
 
 /** A new key goes out only for an active endpoint, never while clearing, and never without key permission. */
