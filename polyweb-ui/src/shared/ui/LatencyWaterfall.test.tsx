@@ -360,4 +360,20 @@ describe("LatencyWaterfall selectable rows", () => {
     expect(bar.style.left).toBe("10%")
     expect(bar.style.width).toBe("40%")
   })
+
+  it("does not apply replay animation via inline style that defeats prefers-reduced-motion", () => {
+    render(
+      <LatencyWaterfall
+        rows={[{ id: "a", label: "Alpha", segments: [{ offsetMs: 0, durationMs: 50, color: "red" }], value: "50ms" }]}
+        totalMs={100}
+        ariaLabel="Latency"
+        replay
+      />
+    )
+    const row = screen.getByRole("listitem")
+    const bar = row.querySelector<HTMLElement>('span[style*="left"]')
+    expect(bar).not.toBeNull()
+    // Inline style="animation: ..." overrides Tailwind v4's non-!important motion-reduce:[animation:none].
+    expect(bar?.style.animation ?? "").toBe("")
+  })
 })

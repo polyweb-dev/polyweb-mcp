@@ -23,7 +23,7 @@ Feature: App-shell URL routing (C4)
   Scenario: P1-FINAL legacy providers path redirects to System Providers
     When I navigate directly to "/providers"
     Then the page URL path should be "/system/providers"
-    And I should see the "Providers" heading
+    And I should see the "Provider catalog" heading
 
   Scenario: C4-2 root path without a stored project redirects to the projects list
     When I navigate directly to "/"
@@ -42,9 +42,9 @@ Feature: App-shell URL routing (C4)
     And the "<link>" sidebar link should be marked current
 
     Examples:
-      | path              | heading   | link      |
-      | /system/quotas    | Quotas    | Quotas    |
-      | /system/providers | Providers | Providers |
+      | path              | heading          | link             |
+      | /system/quotas    | Quotas           | Quotas           |
+      | /system/providers | Provider catalog | Provider catalog |
 
   Scenario Outline: C4-3 former global <path> without a stored project lands on the projects list
     When I navigate directly to "<path>"
@@ -61,14 +61,14 @@ Feature: App-shell URL routing (C4)
   @smoke
   Scenario: C4-4 back and forward restore the view and the current marker
     When I navigate directly to "/system/providers"
-    Then I should see the "Providers" heading
+    Then I should see the "Provider catalog" heading
     When I follow the "Quotas" sidebar link
     Then the page URL path should be "/system/quotas"
     And I should see the "Quotas" heading
     When I go back in history
     Then the page URL path should be "/system/providers"
-    And I should see the "Providers" heading
-    And the "Providers" sidebar link should be marked current
+    And I should see the "Provider catalog" heading
+    And the "Provider catalog" sidebar link should be marked current
     When I go forward in history
     Then the page URL path should be "/system/quotas"
     And I should see the "Quotas" heading
@@ -93,7 +93,7 @@ Feature: App-shell URL routing (C4)
   Scenario Outline: Retired system key and capacity paths redirect to the vault
     When I navigate directly to "<path>"
     Then the page URL path should be "/account/keys"
-    And I should see the "Keys and pools" heading
+    And I should see the "Provider keys" heading
 
     Examples:
       | path                |

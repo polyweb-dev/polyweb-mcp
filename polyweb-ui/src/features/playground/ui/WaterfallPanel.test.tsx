@@ -1,6 +1,6 @@
 import React from "react"
 import { describe, it, expect } from "vitest"
-import { render, screen } from "@testing-library/react"
+import { render, screen, within } from "@testing-library/react"
 import { WaterfallPanel } from "./WaterfallPanel"
 import type { ProviderWaterfallItem } from "@/domains/execution"
 
@@ -119,7 +119,10 @@ describe("WaterfallPanel non-selectable contract", () => {
 
     render(<WaterfallPanel waterfall={waterfall} />)
 
-    expect(screen.queryByRole("button")).not.toBeInTheDocument()
+    const rows = screen.getByRole("list", { name: "Provider latency waterfall" })
+    expect(within(rows).queryByRole("button")).not.toBeInTheDocument()
+    // The only button replays the timeline; it does not select a row.
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Replay"])
     expect(screen.getByText("Brave Search")).toBeInTheDocument()
     expect(screen.getByText("Exa")).toBeInTheDocument()
   })

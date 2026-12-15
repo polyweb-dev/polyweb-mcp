@@ -163,21 +163,21 @@ describe("ProjectProvidersContent owner contact wiring", () => {
   it("wires the owner display name into the empty order Ask line, without an email", async () => {
     renderContent({ owner: ready({ user_id: "u1", username: "ada", first_name: "Ada", last_name: "Lovelace" }) })
 
-    expect(await screen.findByText(/Ask Ada Lovelace to allow Search/)).toBeInTheDocument()
+    expect(await screen.findByText(/Ask Ada Lovelace to turn on Search/)).toBeInTheDocument()
     expect(screen.queryByText(/@/)).not.toBeInTheDocument()
   })
 
   it("asks the generic provider owner, never an email, for a nameless owner payload", async () => {
     renderContent({ owner: ready({ user_id: "u1", email: "lead@example.com" } as ProviderOwner) })
 
-    expect(await screen.findByText(/Ask the provider owner to allow Search/)).toBeInTheDocument()
+    expect(await screen.findByText(/Ask the provider owner to turn on Search/)).toBeInTheDocument()
     expect(screen.queryByText(/lead@example\.com/)).not.toBeInTheDocument()
   })
 
   it("falls back to generic provider owner when owner resource is not ready", async () => {
     renderContent({ owner: loading() })
 
-    expect(await screen.findByText(/Ask the provider owner to allow Search/)).toBeInTheDocument()
+    expect(await screen.findByText(/Ask the provider owner to turn on Search/)).toBeInTheDocument()
   })
 })
 
@@ -264,7 +264,7 @@ describe("ProjectProvidersContent ready owner and non-owner interactions", () =>
     expect(screen.queryByRole("button", { name: "Actions for Brave Search" })).toBeNull()
   })
 
-  it("offers Add capacity in the order banner only when missing providers exist", async () => {
+  it("shows one empty state, not a banner, and adds capacity for a missing provider from its row", async () => {
     const user = userEvent.setup()
     const exa = makeProvider("exa", "Exa")
     const { add } = renderContent({
@@ -274,17 +274,15 @@ describe("ProjectProvidersContent ready owner and non-owner interactions", () =>
       isOwner: true,
     })
 
-    await screen.findByText("No provider can serve Search in this project")
-    const statusBanner = screen.getByRole("status")
-    const bannerAdd = within(statusBanner).getByRole("button", { name: "Add capacity" })
-    await user.click(bannerAdd)
-    expect(add).toHaveBeenCalledWith()
+    await screen.findByText("No provider serves Search yet")
+    expect(screen.queryByText("No provider can serve Search in this project")).toBeNull()
+    expect(screen.queryByRole("button", { name: "Add capacity" })).toBeNull()
 
     await user.click(screen.getByRole("button", { name: "Add capacity for Exa" }))
     expect(add).toHaveBeenCalledWith("exa")
   })
 
-  it("hides Add capacity in the order banner when no missing providers remain", async () => {
+  it("hides Add capacity when no missing providers remain", async () => {
     renderContent({
       view: ready({ providers: [makeProvider("tavily", "Tavily")] }),
       pools: ready([]),
@@ -292,9 +290,9 @@ describe("ProjectProvidersContent ready owner and non-owner interactions", () =>
       isOwner: true,
     })
 
-    await screen.findByText("No provider can serve Search in this project")
-    const statusBanner = screen.getByRole("status")
-    expect(within(statusBanner).queryByRole("button", { name: "Add capacity" })).toBeNull()
+    await screen.findByText("No provider serves Search yet")
+    expect(screen.queryByRole("button", { name: "Add capacity" })).toBeNull()
+    expect(screen.queryByRole("table", { name: "Without capacity" })).toBeNull()
   })
 })
 
@@ -341,7 +339,7 @@ describe("ProjectProvidersContent empty state", () => {
       isOwner: true,
     })
 
-    await screen.findByText("No provider can serve Search in this project")
+    await screen.findByText("No provider serves Search yet")
     expect(screen.queryByText("No providers yet")).toBeNull()
   })
 })

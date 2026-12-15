@@ -57,7 +57,11 @@ Then("the usage view offers no OAuth pairing control", async ({ page }) => {
   await expect(main.getByTestId("oauth-user-code")).toHaveCount(0)
 })
 
-Then("Quotas links to Keys and pools for Parallel", async ({ page }) => {
-  await expect(page.getByRole("link", { name: "Keys and pools", exact: true }))
+Then("Quotas links to Provider keys for Parallel", async ({ page }) => {
+  // Quotas sits in the Settings area, whose navigation leads to Provider keys,
+  // where Parallel is paired.
+  const link = page.getByRole("navigation", { name: "Settings", exact: true })
+    .getByRole("link", { name: /^Provider keys(,|$)/ })
+  await expect(link)
     .toHaveAttribute("href", "/account/keys")
 })

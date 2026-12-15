@@ -2,12 +2,12 @@ import { expect } from "@playwright/test"
 import { Given, When, Then } from "./fixtures"
 
 Given("I am on the Settings view", async ({ page }) => {
-  await page.getByRole("link", { name: "Providers", exact: true }).click()
-  await expect(page.getByRole("heading", { name: "Providers", exact: true })).toBeVisible()
+  await page.getByRole("link", { name: "Provider catalog", exact: true }).click()
+  await expect(page.getByRole("heading", { name: "Provider catalog", exact: true })).toBeVisible()
 })
 
 When("I view the provider catalog", async ({ page }) => {
-  await expect(page.getByRole("heading", { name: "Providers", exact: true })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Provider catalog", exact: true })).toBeVisible()
 })
 
 Then("the settings page should expose exactly {int} sub-tabs", async ({ page }, count: number) => {

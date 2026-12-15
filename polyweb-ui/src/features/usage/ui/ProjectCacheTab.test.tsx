@@ -103,6 +103,13 @@ describe("ProjectCacheTab", () => {
     expect(consoleError).not.toHaveBeenCalled()
   })
 
+  it("starts on the 30-day window when the overview links with window=30d", async () => {
+    const stub = installFetchStub((req) => (req.url.includes("/cache/entries") ? ok({ items: [], total: 0 }) : ok(metricsFixture())))
+    render(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache initialWindow="30d" />)
+    await waitFor(() => expect(stub.requests.map((req) => req.url)).toContain(`/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window_hours=720`))
+    expect(stub.requests.some((req) => req.url.endsWith("window_hours=24"))).toBe(false)
+  })
+
   it("handles account-shared scope, empty-window dash hit rate, sub-1x speedup, single-bucket timeline, and retryable errors", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
     const user = userEvent.setup()
