@@ -215,3 +215,30 @@ def test_masked_options_json_stays_valid_json_and_redacts_escaped_values() -> No
         )
     )
     assert body == {"location": "Cookie: [REDACTED]", "note": 'password="[REDACTED]" ok', "n": 1}
+
+
+# Review round 3: a ``Cookie:`` header name with nothing after it must not crash.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "what does a browser put after Set-Cookie:",
+        "Cookie:",
+        "Set-Cookie:   ",
+        '{"Cookie":',
+    ],
+)
+def test_mask_text_does_not_crash_on_a_trailing_cookie_header_name(text: str) -> None:
+    assert isinstance(mask_text(text), str)
+
+
+def test_masked_request_json_records_a_query_ending_in_a_cookie_header_name() -> None:
+    request = SearchRequest(
+        project_id=uuid.uuid4(), query="what does a browser put after Set-Cookie:"
+    )
+    body = json.loads(masked_request_json(request))
+    assert body["query"].startswith("what does a browser put after Set-Cookie:")
+
+
+def test_masked_options_json_handles_an_option_ending_in_a_cookie_header_name() -> None:
+    options = json.loads(masked_options_json({"location": "Cookie:"}))
+    assert options["location"].startswith("Cookie:")
