@@ -39,15 +39,15 @@ export function lastCreatedPoolKeyLabel(): string {
   return createdPoolKeyLabel
 }
 
-/** Create pool is an action in the key's portaled popup, not an inline row button. */
+/** "Share with a project" is an action in the key's portaled popup, not an inline row button. */
 export async function openVaultPoolDialog(page: Page, keyLabel: string): Promise<Locator> {
   if (new URL(page.url()).pathname !== "/account/keys") {
     await page.goto("/account/keys")
   }
   await expect(page.getByRole("heading", { name: "Provider keys" })).toBeVisible()
   await page.getByRole("button", { name: `Actions for ${keyLabel}`, exact: true }).click()
-  await page.locator('[data-slot="popover-content"]').getByRole("button", { name: "Create pool", exact: true }).click()
-  const dialog = page.getByRole("dialog", { name: "Create pool" })
+  await page.locator('[data-slot="popover-content"]').getByRole("button", { name: "Share with a project", exact: true }).click()
+  const dialog = page.getByRole("dialog", { name: /^Share .+ key with a project$/ })
   await expect(dialog).toBeVisible()
   return dialog
 }
@@ -67,7 +67,7 @@ When("I create a Search pool {string} for project Alpha on key {string}", async 
   await expect(dialog.getByRole("checkbox", { name: "Search", exact: true })).toBeChecked()
   const created = page.waitForResponse((response) => response.request().method() === "POST" &&
     /^\/api\/v1\/account\/vault\/keys\/[^/]+\/pools$/.test(new URL(response.url()).pathname))
-  await dialog.getByRole("button", { name: "Create pool", exact: true }).click()
+  await dialog.getByRole("button", { name: "Share key", exact: true }).click()
   const response = await created
   expect(response.ok()).toBe(true)
   createdPoolLabel = (await response.json()).label
@@ -88,7 +88,7 @@ When("I create a Search pool for project Alpha on key {string}", async ({ page }
   await expect(dialog.getByRole("checkbox", { name: "Search", exact: true })).toBeChecked()
   const created = page.waitForResponse((response) => response.request().method() === "POST" &&
     /^\/api\/v1\/account\/vault\/keys\/[^/]+\/pools$/.test(new URL(response.url()).pathname))
-  await dialog.getByRole("button", { name: "Create pool", exact: true }).click()
+  await dialog.getByRole("button", { name: "Share key", exact: true }).click()
   const response = await created
   expect(response.ok()).toBe(true)
   createdPoolLabel = (await response.json()).label
@@ -126,7 +126,7 @@ Given("Search has a keyed provider and keyless Keenable", async ({ page }) => {
   await chooseOption(pool, "Project", "Alpha")
   const nameField = pool.getByLabel("Pool name")
   if ((await nameField.count()) > 0) await nameField.fill("Alpha Search")
-  await pool.getByRole("button", { name: "Create pool", exact: true }).click()
+  await pool.getByRole("button", { name: "Share key", exact: true }).click()
   await expect(pool).toBeHidden()
 })
 

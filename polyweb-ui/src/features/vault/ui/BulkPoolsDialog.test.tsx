@@ -76,7 +76,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     // Partial outcome stays open with both lines distinct; nothing auto-saves.
     expect(onSaved).not.toHaveBeenCalled()
     expect(screen.getByRole("button", { name: "Done" })).toBeInTheDocument()
-    expect(screen.getByRole("dialog", { name: "Bulk create pools" })).toBeInTheDocument()
+    expect(screen.getByRole("dialog", { name: "Share keys with a project" })).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Done" }))
     expect(onSaved).toHaveBeenCalledWith("Created 1 pool, 1 blocked", expect.objectContaining({ complete: false }))
   })
@@ -141,7 +141,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     await user.click(screen.getByRole("button", { name: "Close" }))
     expect(onClose).not.toHaveBeenCalled()
     expect(onSaved).not.toHaveBeenCalled()
-    expect(screen.getByRole("dialog", { name: "Bulk create pools" })).toBeInTheDocument()
+    expect(screen.getByRole("dialog", { name: "Share keys with a project" })).toBeInTheDocument()
     // The first write settles and the second provider fails: partial progress stays visible.
     releaseBrave(keyPool({ credential_id: "k-brave", label: "Brave Search · Alpha", project_id: "p1" }))
     expect(await screen.findByText("Keenable: did not save — try again")).toBeInTheDocument()
@@ -293,12 +293,12 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     await user.click(screen.getByRole("button", { name: "Create pool" }))
     expect(await screen.findByText("Brave Search: did not save — try again")).toBeInTheDocument()
     expect(screen.getByRole("alert")).toHaveTextContent("No pools were created. Resolve each provider above and try again")
-    expect(screen.getByRole("dialog", { name: "Bulk create pools" })).toBeInTheDocument()
+    expect(screen.getByRole("dialog", { name: "Share keys with a project" })).toBeInTheDocument()
   })
 
   it("requires a project and at least one provider before saving", () => {
     render(<BulkPoolsDialog rows={rowsOf({ key: vaultKey(), pools: [] })} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />)
     expect(screen.getByRole("button", { name: "Create pool" })).toBeDisabled()
-    expect(within(screen.getByRole("dialog", { name: "Bulk create pools" })).getByText("No available projects")).toBeInTheDocument()
+    expect(within(screen.getByRole("dialog", { name: "Share keys with a project" })).getByText("No available projects")).toBeInTheDocument()
   })
 })

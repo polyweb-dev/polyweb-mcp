@@ -4,7 +4,7 @@ import type { VaultKey, VaultProject } from "@/domains/vault"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import { BalanceNotSaved } from "./BalanceNotSaved"
 import { BalanceOption } from "./BalanceOption"
-import { createBalanceKey } from "../model/capacityKeys"
+import { capacitySubmitLabel, createBalanceKey } from "../model/capacityKeys"
 import { PoolCapacityDialog } from "./PoolCapacityDialog"
 import { VaultOAuthDialog } from "./VaultOAuthDialog"
 
@@ -56,6 +56,6 @@ export function ExistingKeyCapacityDialog({ item, projects, project, onClose, on
     <BalanceOption provider={item.provider_type} checked={connect} onChange={setConnect} />
   </>
   return <PoolCapacityDialog item={item} projects={projects} project={project}
-    newKey={{ fields, isNew: false, save: () => Promise.resolve(item), submitLabel: connect ? "Create pool and connect" : "Create pool" }}
+    newKey={{ fields, isNew: false, save: () => Promise.resolve(item), submitLabel: capacitySubmitLabel(item.provider_type, project, connect) }}
     onClose={onClose} onSaved={poolSaved} />
 }

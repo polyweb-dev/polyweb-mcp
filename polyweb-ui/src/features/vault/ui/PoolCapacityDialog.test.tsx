@@ -51,13 +51,14 @@ describe("PoolCapacityDialog", () => {
     const user = userEvent.setup()
     render(<PoolCapacityDialog item={item} pool={{ ...pool, project_id: null }} projects={[]} onClose={vi.fn()} onSaved={vi.fn()} />)
     await user.clear(screen.getByLabelText("Pool name"))
-    await user.click(screen.getByRole("button", { name: "Save pool" }))
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
     expect(screen.getByRole("alert")).toHaveTextContent("Enter a pool name and valid limits")
     expect(api.updateKeyPool).not.toHaveBeenCalled()
 
     await user.type(screen.getByLabelText("Pool name"), "Research")
+    await user.click(screen.getByRole("button", { name: "Customize limits" }))
     await user.click(screen.getByRole("switch", { name: "Budget" }))
-    await user.click(screen.getByRole("button", { name: "Save pool" }))
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
     expect(screen.getByRole("alert")).toHaveTextContent("Enter a pool name and valid limits")
     expect(api.updateKeyPool).not.toHaveBeenCalled()
   })
@@ -65,10 +66,12 @@ describe("PoolCapacityDialog", () => {
   it("blocks saving when a separate operation rate is not a non-negative integer", async () => {
     const user = userEvent.setup()
     render(<PoolCapacityDialog item={item} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />)
+    expect(screen.queryByRole("switch", { name: "Limit Search and Fetch separately" })).toBeNull()
+    await user.click(screen.getByRole("button", { name: "Customize limits" }))
     await user.click(screen.getByRole("switch", { name: "Limit Search and Fetch separately" }))
     await user.clear(screen.getByLabelText("Search requests"))
     await user.type(screen.getByLabelText("Search requests"), "1.5")
-    fireEvent.submit(screen.getByRole("button", { name: "Create pool" }).closest("form")!)
+    fireEvent.submit(screen.getByRole("button", { name: "Share key" }).closest("form")!)
     expect(screen.getByRole("alert")).toHaveTextContent("Enter a pool name and valid limits")
     expect(api.createKeyPool).not.toHaveBeenCalled()
   })
@@ -81,7 +84,7 @@ describe("PoolCapacityDialog", () => {
     api.createKeyPool.mockRejectedValue(error)
     const user = userEvent.setup()
     render(<PoolCapacityDialog item={item} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />)
-    await user.click(screen.getByRole("button", { name: "Create pool" }))
+    await user.click(screen.getByRole("button", { name: "Share key" }))
     expect(await screen.findByRole("alert")).toHaveTextContent(expectedMessage)
   })
 
@@ -92,7 +95,8 @@ describe("PoolCapacityDialog", () => {
     render(<PoolCapacityDialog item={item} projects={projects} project={projects[1]} onClose={vi.fn()} onSaved={onSaved} />)
     expect(screen.queryByRole("combobox", { name: "Project" })).not.toBeInTheDocument()
     expect(screen.getByText("Beta")).toBeInTheDocument()
-    await user.click(screen.getByRole("button", { name: "Create pool" }))
+    expect(screen.getByRole("dialog", { name: "Set up Tavily" })).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Turn on Tavily" }))
     await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledWith("key-1", expect.objectContaining({
       project_id: "p2",
       label: "Beta",
@@ -103,7 +107,7 @@ describe("PoolCapacityDialog", () => {
   it("disables creation and explains when no eligible projects exist", () => {
     render(<PoolCapacityDialog item={item} projects={[{ id: "p1", name: "Alpha", available_providers: ["exa"] }]} onClose={vi.fn()} onSaved={vi.fn()} />)
     expect(screen.getByText("You are not the provider owner of a project without this provider")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Create pool" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Share key" })).toBeDisabled()
   })
 
   it("saves directly when removing an operation from an unassigned pool", async () => {
@@ -114,7 +118,7 @@ describe("PoolCapacityDialog", () => {
       <PoolCapacityDialog item={item} pool={{ ...pool, project_id: null }} projects={projects} onClose={vi.fn()} onSaved={onSaved} />,
     )
     await user.click(screen.getByRole("checkbox", { name: "Fetch" }))
-    await user.click(screen.getByRole("button", { name: "Save pool" }))
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
     await waitFor(() => expect(api.updateKeyPool).toHaveBeenCalledWith("pool-1", expect.objectContaining({ operations: ["search"] })))
     expect(onSaved).toHaveBeenCalledTimes(1)
   })
@@ -123,7 +127,7 @@ describe("PoolCapacityDialog", () => {
     const user = userEvent.setup()
     render(<PoolCapacityDialog item={item} pool={pool} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />)
     await user.click(screen.getByRole("checkbox", { name: "Search" }))
-    await user.click(screen.getByRole("button", { name: "Save pool" }))
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
     const confirmDialog = screen.getByRole("dialog", { name: "Stop Tavily Search" })
     await user.click(within(confirmDialog).getByRole("button", { name: "Cancel" }))
     expect(screen.queryByRole("dialog", { name: "Stop Tavily Search" })).not.toBeInTheDocument()
