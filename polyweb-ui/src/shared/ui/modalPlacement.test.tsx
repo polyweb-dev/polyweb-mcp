@@ -28,4 +28,21 @@ describe("Modal placement", () => {
     </ModalPlacementContext.Provider>)
     expect(popupOf("Delete key?")).toHaveAttribute("data-placement", "center")
   })
+
+  it("does not override side-panel border-y-0 border-r-0 with an inline border style", () => {
+    render(<ModalPlacementContext.Provider value="side">
+      <Modal isOpen onClose={() => {}} title="Set up Exa"><p>Body</p></Modal>
+    </ModalPlacementContext.Provider>)
+    const popup = popupOf("Set up Exa") as HTMLElement | null
+    expect(popup).not.toBeNull()
+    expect(popup?.style.border ?? "").toBe("")
+  })
+
+  it("disables side-panel slide animation under prefers-reduced-motion", () => {
+    render(<ModalPlacementContext.Provider value="side">
+      <Modal isOpen onClose={() => {}} title="Set up Exa"><p>Body</p></Modal>
+    </ModalPlacementContext.Provider>)
+    const popup = popupOf("Set up Exa")
+    expect(popup?.className ?? "").toMatch(/\bmotion-reduce:(animate-none|duration-0)\b/)
+  })
 })
