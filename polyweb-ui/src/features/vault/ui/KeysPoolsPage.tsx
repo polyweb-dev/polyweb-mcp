@@ -21,6 +21,7 @@ import { PoolProjectDialog } from "./PoolProjectDialog"
 import { VaultOAuthDialog } from "./VaultOAuthDialog"
 import { resolveVaultProjectName } from "./vaultTableTypes"
 import type { KeyAction, PoolAction, VaultRow } from "./vaultTableTypes"
+import { LoadingRows } from "@/shared/ui/LoadingRows"
 
 type Dialog =
   | { type: "add" }
@@ -100,7 +101,7 @@ function renderVaultContent({ resource, projects, onAdd, onKey, onPool }: {
   onKey: (type: KeyAction, row: VaultRow) => void
   onPool: (type: PoolAction, row: VaultRow, pool: KeyPool) => void
 }) {
-  if (resource.status === "loading") return <p role="status">Wait while the keys load</p>
+  if (resource.status === "loading") return <LoadingRows label="Loading keys…" rows={4} />
   if (resource.status === "error") return loadErrorView(resource.error, () => void resource.reload())
   if (resource.data.rows.length === 0) {
     return <EmptyState title="No keys yet" description="Add a provider key, then create a pool to let a project use it" action={<Button size="form" onClick={onAdd}>Add key</Button>} />
