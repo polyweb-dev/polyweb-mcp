@@ -367,7 +367,7 @@ When("I bulk create pools for {string} for project Alpha without provider calls"
   // Visual evidence (non-live, cloud only): bulk dialog after the project and
   // provider choices, before submission. Single PNG per scenario.
   await attachPng(page, $testInfo, "task-000065-bulk-dialog.png");
-  await dialog.getByRole("button", { name: /^Create(?: \d+)? pools?$/i }).click();
+  await dialog.getByRole("button", { name: /^Share(?: \d+)? keys?$/i }).click();
   await expect(dialog).toBeHidden({ timeout: 15_000 });
   expectNoExecution(page);
 });

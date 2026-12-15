@@ -17,6 +17,7 @@ import { TextField } from "@/shared/ui/TextField"
 import { Switch } from "@/shared/ui/Switch"
 import { capacitySubmitLabel } from "../model/capacityKeys"
 import { PoolBudgetFields } from "./PoolBudgetFields"
+import { projectPlaceholder } from "./projectPicker"
 
 const operations: readonly PoolOperation[] = ["search", "fetch"]
 const operationName = (operation: PoolOperation) => operation === "search" ? "Search" : "Fetch"
@@ -125,7 +126,7 @@ function renderProjectFields({ pool, fixedProject, eligible, projectId, keyLabel
   return <>
     {!pool && !fixedProject && <Field id="pool-project" label="Project" hint="Only projects where you are the provider owner">
       <Select id="pool-project" value={projectId} onValueChange={onProjectChange}
-        options={eligible.map((entry) => ({ value: entry.id, label: entry.name }))} placeholder="No available projects" />
+        options={eligible.map((entry) => ({ value: entry.id, label: entry.name }))} placeholder={projectPlaceholder(eligible.length)} />
     </Field>}
     {keyFields ?? <div><p className="fs-label">Key</p><p>{keyLabel}</p></div>}
     {!pool && eligible.length === 0 && <p>You are not the provider owner of a project without this provider</p>}

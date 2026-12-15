@@ -9,6 +9,7 @@ import { Modal } from "@/shared/ui/Modal"
 import { ProviderDialogTitle } from "@/shared/ui/ProviderDialogTitle"
 import { Select } from "@/shared/ui/select"
 import { TextField } from "@/shared/ui/TextField"
+import { projectPlaceholder } from "./projectPicker"
 
 /** Dialog title, project field label, and submit label of each mode. */
 const MODE_TEXT = {
@@ -52,7 +53,7 @@ export function PoolProjectDialog({ mode, item, pool, projects, onClose, onSaved
     <div className="space-y-4">
       <Field id="pool-target" label={text.projectLabel} hint="Only projects where you are the provider owner">
         <Select id="pool-target" value={projectId} onValueChange={(value) => { setProjectId(value); setLabel("") }}
-          options={eligible.map((project) => ({ value: project.id, label: project.name }))} placeholder="No available projects" />
+          options={eligible.map((project) => ({ value: project.id, label: project.name }))} placeholder={projectPlaceholder(eligible.length)} />
       </Field>
       {eligible.length === 0 && <p>You are not the provider owner of a project without {providerTypeName(item.provider_type)}</p>}
       {mode === "copy" && <><TextField id="copy-label" label="Name" type="text" value={name} onChange={setLabel} /><p>The copy has the same limits and uses the same key</p></>}

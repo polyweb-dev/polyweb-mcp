@@ -88,5 +88,7 @@ export function useProvisionRun({ mode, rows, projects, providerTypes, projectId
     else onSaved(notice(outcomes), { complete: false })
   }
 
-  return { outcomes, planning, pending, error, save, dismiss }
+  /** Whether Retry remaining can change anything: some blocked write may succeed now. */
+  const retryable = outcomes.some((outcome) => outcome.status === "blocked" && outcome.retryable === true)
+  return { outcomes, planning, pending, error, retryable, save, dismiss }
 }
