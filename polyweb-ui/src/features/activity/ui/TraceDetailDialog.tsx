@@ -6,7 +6,6 @@ import {
 } from "@/domains/activity"
 import { formatDateTime } from "@/shared/lib/formatTime"
 import { Button } from "@/shared/ui/button"
-import { JsonViewer } from "@/shared/ui/JsonViewer"
 import { Modal } from "@/shared/ui/Modal"
 import { Tag } from "@/shared/ui/Tag"
 import { TraceCopyJsonButton } from "./TraceCopyJsonButton"
@@ -63,7 +62,7 @@ function subtitleOf(trace: TraceDetail | null): string | undefined {
 function inputValue(trace: TraceDetail) {
   if (trace.input === null) {
     const noun = trace.operation === "fetch" ? "URL" : "Query"
-    const optionsOmitted = trace.request === null && trace.requestOptions === null && trace.providerOptions === null
+    const optionsOmitted = trace.requestOptions === null && trace.providerOptions === null
     return (
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="inline-flex flex-wrap items-center gap-2">
@@ -85,38 +84,6 @@ function inputValue(trace: TraceDetail) {
     >
       {trace.input}
     </p>
-  )
-}
-
-/**
- * The Request view: the whole request as sent when the server recorded it
- * (credentials and personal data masked), else the older sanitized options.
- */
-function requestOptionsSection(trace: TraceDetail) {
-  const full = trace.request
-  const options = full ?? trace.requestOptions ?? trace.providerOptions
-  if (options === null) return null
-  const title = full === null ? "Request options" : "Request"
-  return (
-    <section
-      aria-label={title}
-      className="min-w-0 rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] px-3 py-2"
-    >
-      <div className="mb-1.5 flex items-center justify-between gap-2">
-        <h4 className="m-0 text-[11px] leading-4 text-[var(--muted)]">{title}</h4>
-        {full === null
-          ? <Tag title="Secrets and credentials are stripped before persistence">Sanitized</Tag>
-          : <Tag title="Credentials, emails, phone and card numbers, and IP addresses are masked">Masked</Tag>}
-      </div>
-      <JsonViewer
-        value={options}
-        ariaLabel={`${title} JSON`}
-        // The full request nests one level deeper (provider_options.<provider>.…).
-        defaultExpandedDepth={full === null ? 3 : 4}
-        tabIndex={0}
-        className="max-h-[min(45svh,380px)] overflow-y-auto overscroll-contain rounded-sm pr-1 [scrollbar-color:var(--scrollbar-thumb-hover)_var(--elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--signal)]/50"
-      />
-    </section>
   )
 }
 
@@ -158,7 +125,6 @@ function readyView({ trace, accountId, attempt, providerSpanId }: ReadyViewOptio
         attempt={attempt}
         mode={mode}
         actions={<span className="flex gap-1.5"><TraceCopyLinkButton traceId={trace.traceId} /><TraceCopyJsonButton trace={trace} /></span>}
-        request={attempt === null ? requestOptionsSection(trace) ?? undefined : undefined}
       />
     </div>
   )

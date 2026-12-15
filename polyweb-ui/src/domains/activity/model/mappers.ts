@@ -458,7 +458,6 @@ export function mapTraceDetail(payload: unknown): TraceDetail {
     input: asString(record.input),
     output: mapOutput(record.output),
     requestOptions: asNonEmptyRecord(record.request_options),
-    request: asNonEmptyRecord(record.request),
     stages,
     totalMs: Math.max(durationMs, envelope?.totalMs ?? 0, 1),
   }

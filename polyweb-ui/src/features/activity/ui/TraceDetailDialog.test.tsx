@@ -8,16 +8,6 @@ import { mapTraceDetail } from "@/domains/activity"
 import type { TraceDetail } from "@/domains/activity"
 import { TraceDetailDialog } from "./TraceDetailDialog"
 import { ActivityPage } from "./ActivityPage"
-
-function viewSwitch() {
-  return within(screen.getByRole("group", { name: "Trace detail views" }))
-}
-
-/** Choose the Request view of the trace workspace, if it is not already shown. */
-async function openRequestView() {
-  const request = viewSwitch().getByRole("button", { name: "Request" })
-  if (request.getAttribute("aria-pressed") !== "true") await userEvent.click(request)
-}
 import { installFetchStub, err, ok } from "@/test/fetchMock"
 import {
   AGGREGATED_TRACE_ID,
@@ -349,35 +339,7 @@ describe("TraceDetailDialog", () => {
     ).toHaveAttribute("aria-pressed", "true")
   })
 
-  it("shows the whole masked request in the Request view when the server recorded it", async () => {
-    const detail = mapTraceDetail(
-      errorTraceDetailFixture({
-        operation: "search",
-        provider: "firecrawl",
-        input: "invoices for ada@example.com",
-        error: { type: "budget_exhausted", message: "Firecrawl budget exhausted; vendor call skipped" },
-        request_options: { limit: 8 },
-        request: {
-          query: "invoices for [EMAIL]",
-          limit: 8,
-          routing: { mode: "require", providers: ["firecrawl"], allow_fallback: false },
-          provider_options: { firecrawl: { scrape_options: { headers: "[REDACTED]" } } },
-        },
-      })
-    )
-    render(<TraceDetailDialog trace={detail} isOpen status="ready" error={null} onClose={() => {}} onRetry={() => {}} />)
-    await openRequestView()
-    const region = screen.getByRole("region", { name: "Request" })
-    expect(within(region).getByText("Masked")).toBeInTheDocument()
-    expect(within(region).getByRole("group", { name: "Request JSON" })).toBeInTheDocument()
-    expect(region).toHaveTextContent("invoices for [EMAIL]")
-    expect(region).toHaveTextContent("[REDACTED]")
-    expect(region).toHaveTextContent("allow_fallback")
-    expect(screen.getByText("The request as sent, with credentials and personal data masked")).toBeInTheDocument()
-    expect(screen.queryByRole("region", { name: "Request options" })).not.toBeInTheDocument()
-  })
-
-  it("shows sanitized request options in a Request view, not above the results, and hides bare RuntimeError", async () => {
+  it("leaves request options to the timeline instead of repeating them above the results, and hides bare RuntimeError", () => {
     const detail = mapTraceDetail(
       errorTraceDetailFixture({
         operation: "search",
@@ -395,16 +357,11 @@ describe("TraceDetailDialog", () => {
     )
     expect(screen.getByRole("alert")).toHaveTextContent("Firecrawl budget exhausted; vendor call skipped")
     expect(screen.getByRole("alert")).toHaveTextContent("budget_exhausted")
-    // Request options stay out of the way until the Request view is chosen.
+    // The timeline's provider request stage already shows what was sent.
     expect(screen.queryByRole("region", { name: "Request options" })).not.toBeInTheDocument()
-    await openRequestView()
-    const optionsRegion = screen.getByRole("region", { name: "Request options" })
-    expect(within(optionsRegion).getByText("Sanitized")).toBeInTheDocument()
-    expect(within(optionsRegion).getByText(/"country"/)).toBeInTheDocument()
-    const optionsViewer = within(optionsRegion).getByRole("group", { name: "Request options JSON" })
-    expect(optionsViewer).toHaveAttribute("tabindex", "0")
-    expect(optionsViewer.className).toContain("overflow-y-auto")
-    expect(optionsViewer.className).not.toContain("max-h-36")
+    expect(screen.queryByText("Sanitized")).not.toBeInTheDocument()
+    const views = within(screen.getByRole("group", { name: "Trace detail views" })).getAllByRole("button")
+    expect(views.map((view) => view.textContent)).toEqual(["Summary", "Timeline"])
 
     const partialMeta = mapTraceDetail(
       errorTraceDetailFixture({
@@ -417,8 +374,7 @@ describe("TraceDetailDialog", () => {
       <TraceDetailDialog trace={partialMeta} isOpen status="ready" error={null} onClose={() => {}} onRetry={() => {}} />
     )
     expect(screen.queryByText(/Request options not stored/)).not.toBeInTheDocument()
-    await openRequestView()
-    expect(screen.getByRole("region", { name: "Request options" })).toBeInTheDocument()
+    expect(screen.queryByRole("region", { name: "Request options" })).not.toBeInTheDocument()
 
     const legacyRuntimeErr = mapTraceDetail(
       errorTraceDetailFixture({
@@ -434,7 +390,6 @@ describe("TraceDetailDialog", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("The request failed")
     expect(screen.getByRole("alert")).not.toHaveTextContent("RuntimeError")
     expect(screen.queryByRole("region", { name: "Request options" })).not.toBeInTheDocument()
-    expect(viewSwitch().queryByRole("button", { name: "Request" })).not.toBeInTheDocument()
     expect(screen.getByText(/Request options not stored under metadata-only or zero-data-retention policy/)).toBeInTheDocument()
     expect(document.body.textContent).not.toContain("ZDR")
   })

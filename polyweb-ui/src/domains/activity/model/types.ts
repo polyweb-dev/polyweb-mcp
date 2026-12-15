@@ -128,8 +128,6 @@ export interface TraceDetail extends TraceSummary {
   input: string | null
   output: TraceOutput | null
   requestOptions: Record<string, unknown> | null
-  /** The whole request as sent, credentials and personal data masked; null when not stored. */
-  request: Record<string, unknown> | null
   stages: TraceStage[]
   totalMs: number
 }
