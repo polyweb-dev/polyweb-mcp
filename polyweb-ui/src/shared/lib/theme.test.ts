@@ -42,8 +42,22 @@ function stubMatchMedia(initialMatches: boolean) {
 describe("theme", () => {
   afterEach(() => {
     vi.restoreAllMocks()
+    setThemePreference("dark")
     window.localStorage.clear()
     delete document.documentElement.dataset.theme
+  })
+
+  it("keeps a choice that could not be saved even though storage still reads", () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError")
+    })
+    setThemePreference("light")
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBeNull()
+    expect(readThemePreference()).toBe("light")
+    vi.restoreAllMocks()
+    setThemePreference("system")
+    window.localStorage.setItem(THEME_STORAGE_KEY, "light")
+    expect(readThemePreference()).toBe("light")
   })
 
   it("defaults to Dark and saves a chosen appearance", () => {

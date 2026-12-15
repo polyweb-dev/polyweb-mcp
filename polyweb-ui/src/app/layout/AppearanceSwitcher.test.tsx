@@ -1,11 +1,13 @@
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { setThemePreference } from "@/shared/lib/theme"
 import { AppearanceSwitcher } from "./AppearanceSwitcher"
 
 describe("AppearanceSwitcher", () => {
   afterEach(() => {
     vi.restoreAllMocks()
+    setThemePreference("dark")
     window.localStorage.clear()
     delete document.documentElement.dataset.theme
   })

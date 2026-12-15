@@ -9,6 +9,8 @@ const LIGHT_QUERY = "(prefers-color-scheme: light)"
  * System keeps following the OS and the menu keeps showing the choice.
  */
 let current: ThemePreference = "dark"
+// Set when the last choice could not be saved, so stale storage cannot undo it.
+let inMemoryOnly = false
 let stopFollowing: (() => void) | null = null
 
 function parse(saved: string | null): ThemePreference {
@@ -20,6 +22,7 @@ function parse(saved: string | null): ThemePreference {
  * is saved. When storage is blocked, the choice made on this page view.
  */
 export function readThemePreference(): ThemePreference {
+  if (inMemoryOnly) return current
   try {
     current = parse(window.localStorage.getItem(THEME_STORAGE_KEY))
   } catch {
@@ -45,8 +48,10 @@ export function setThemePreference(preference: ThemePreference): void {
   try {
     if (preference === "dark") window.localStorage.removeItem(THEME_STORAGE_KEY)
     else window.localStorage.setItem(THEME_STORAGE_KEY, preference)
+    inMemoryOnly = false
   } catch {
-    // Blocked storage keeps the choice for this page view only.
+    // Full or blocked storage keeps the choice for this page view only.
+    inMemoryOnly = true
   }
   applyTheme(preference)
 }
