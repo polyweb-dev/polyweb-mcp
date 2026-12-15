@@ -141,8 +141,10 @@ def _resolve_endpoint(base_url: str, *, allow_private: bool) -> str:
     if validated is None:
         raise ValueError("base_url must be a non-empty HTTP(S) URL")
     path = urlsplit(validated).path
-    if path.endswith((DECISIONS_PATH, "/decisions")):
+    if path.endswith("/decisions"):
         return validated
+    if path.endswith("/api/alpha"):
+        return f"{validated}/decisions"
     suffix = "/alpha/decisions" if path.endswith("/api") else DECISIONS_PATH
     return f"{validated}{suffix}"
 

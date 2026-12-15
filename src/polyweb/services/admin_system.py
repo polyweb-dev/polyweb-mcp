@@ -93,9 +93,10 @@ def _cache_secret_pattern(
         if sec is None or not (raw := sec.get_secret_value().strip()):
             continue
         patterns[re.escape(raw)] = len(raw)
-        if (quoted := quote(raw, safe="")) != raw:
-            encoded = _PCT_HEX_RE.sub(lambda m: f"(?i:{m.group(0)})", re.escape(quoted))
-            patterns[encoded] = len(quoted)
+        for safe in ("", "/"):
+            if (quoted := quote(raw, safe=safe)) != raw:
+                encoded = _PCT_HEX_RE.sub(lambda m: f"(?i:{m.group(0)})", re.escape(quoted))
+                patterns[encoded] = len(quoted)
     if not patterns:
         return None
     return re.compile("|".join(sorted(patterns, key=lambda p: (patterns[p], p), reverse=True)))
@@ -440,10 +441,12 @@ class AdminSystemClient(AdminResource):
         body: ca.CacheSystemConfigUpdate | ca.CacheConnectionTestRequest,
         **kw: Any,
     ) -> T:
+        scrubbed: PolywebClientError | None = None
         try:
             return await self._model(method, path, model, body=body, reveal_secrets=True, **kw)
         except PolywebClientError as exc:
-            raise _scrub_cache_error(exc, body) from None
+            scrubbed = _scrub_cache_error(exc, body)
+        raise scrubbed
 
     async def get_system_cache_config(self) -> ca.CacheSystemConfigResponse:
         return await self._model("GET", "/api/v1/system/cache/config", ca.CacheSystemConfigResponse)

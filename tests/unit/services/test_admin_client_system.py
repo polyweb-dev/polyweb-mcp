@@ -242,6 +242,7 @@ async def test_admin_system_client_all_routes() -> None:
             )
         dumped = str(ei.value.payload.model_dump())
         assert special not in dumped and "sk-clf-A9%2b" not in dumped.lower()
+        assert ei.value.__context__ is None and ei.value.__cause__ is None
         assert ei.value.payload.provider == "[REDACTED]"
         assert ei.value.payload.server_code == "[REDACTED]"
         assert ei.value.payload.trace_id == "[REDACTED]"

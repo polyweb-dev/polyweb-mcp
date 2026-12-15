@@ -89,6 +89,7 @@ async def _cmd_config_set(ctx: cli.AdminCliContext) -> int:
     payload = _parse_body(str(ns.body), secret_stdin=bool(ns.secret_stdin))
     for c_slot in clears:
         payload[f"clear_{c_slot}_api_key"] = True
+    ca.CacheSystemConfigUpdate.model_validate(payload)
     if slot is not None:
         _secret_env(ns)
         ctx.require_target()

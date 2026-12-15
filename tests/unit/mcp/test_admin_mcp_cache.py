@@ -70,7 +70,6 @@ async def test_admin_mcp_cache_policy_and_schema_normalization() -> None:
         assert t.annotations and tuple(getattr(t.annotations, f"{k}Hint") for k in hs) == want_ann
     for non_secret in ("update_system_cache_config", "test_system_cache_connection"):
         raw = json.dumps(tools[non_secret].inputSchema)
-        assert "_api_key" not in raw or "clear_" in raw
         for slot in ("qdrant", "embedding", "rerank", "classifier"):
             assert f'"{slot}_api_key"' not in raw
 

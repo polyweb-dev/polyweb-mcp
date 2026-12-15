@@ -103,7 +103,11 @@ def register_cache_tools(server: FastMCP, runtime: AdminMcpRuntime, policy: Admi
         api_key: SecretStr,
         config: SystemCacheDefaults | None = None,
     ) -> _Out:
-        """Write one encrypted cache vault API key slot atomically (never returns secrets)."""
+        """Write one encrypted cache vault API key slot atomically (never returns secrets).
+
+        Omit ``config`` to preserve current server cache settings; supplying ``config``
+        replaces the full ``SystemCacheDefaults`` document atomically alongside the secret.
+        """
         return await g.call(
             ctx, lambda a: _write_cache_secret(a, expected_revision, slot, api_key, config)
         )
