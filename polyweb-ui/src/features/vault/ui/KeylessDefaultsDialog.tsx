@@ -9,6 +9,11 @@ import { useProvisionRun } from "./useProvisionRun"
 import { summarizeOutcomes } from "../model/bulkPools"
 import type { BulkVaultRow, ProviderOutcome } from "../model/bulkPools"
 
+/** The preselected project, once the project list has it (it loads after the dialog opens). */
+function listedProject(projects: readonly VaultProject[], projectId: string | undefined): string {
+  return projectId !== undefined && projects.some((project) => project.id === projectId) ? projectId : ""
+}
+
 /**
  * One-shot provisioning of the supported keyless free-tier pools for one
  * project. For each supported keyless provider the dialog skips it when the
@@ -18,14 +23,18 @@ import type { BulkVaultRow, ProviderOutcome } from "../model/bulkPools"
  * preserved. Every call is a plain local record write — no vendor request is
  * made.
  */
-export function KeylessDefaultsDialog({ rows, projects, onClose, onSaved }: {
+export function KeylessDefaultsDialog({ rows, projects, initialProjectId, onClose, onSaved }: {
   rows: BulkVaultRow[]
   projects: readonly VaultProject[]
+  /** Project to preselect, when it is one the caller may set up. */
+  initialProjectId?: string
   onClose: () => void
-  onSaved: (notice: string) => void
+  /** `projectId` is the project actually set up; `complete` is false after a partial run. */
+  onSaved: (notice: string, result: { projectId: string; complete: boolean }) => void
 }) {
   const supported = keylessProviderTypes()
-  const [projectId, setProjectId] = useState("")
+  const [chosenId, setProjectId] = useState("")
+  const projectId = chosenId || listedProject(projects, initialProjectId)
   const projectName = projects.find((project) => project.id === projectId)?.name ?? "project"
   const notice = (outcomes: readonly ProviderOutcome[]) =>
     outcomes.length > 0 && outcomes.every((outcome) => outcome.status === "created")
@@ -33,7 +42,7 @@ export function KeylessDefaultsDialog({ rows, projects, onClose, onSaved }: {
       : `Keyless defaults for ${projectName}: ${summarizeOutcomes(outcomes)}`
   const run = useProvisionRun({
     mode: "defaults", rows, projects, providerTypes: supported, projectId, projectName,
-    notice, onClose, onSaved,
+    notice, onClose, onSaved: (text, { complete }) => onSaved(text, { projectId, complete }),
   })
   const attempted = run.outcomes.length > 0
   return (

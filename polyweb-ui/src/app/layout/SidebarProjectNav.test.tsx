@@ -56,7 +56,7 @@ describe("ProjectNav", () => {
       "Activity",
       "Usage",
       "Providers",
-      "Settings",
+      "General",
       "Members",
       "API keys",
     ])
@@ -86,7 +86,7 @@ describe("ProjectNav", () => {
       "Activity",
       "Usage",
       "Providers",
-      "Settings",
+      "General",
       "Members",
     ])
   })

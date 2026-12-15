@@ -36,7 +36,7 @@ function withOutcome(outcomes: readonly ProviderOutcome[], outcome: ProviderOutc
  * skips providers already created or assigned and reuses created keys, and
  * every write happens once. Only a clean success calls `onSaved` by itself;
  * otherwise the outcomes stay visible until `dismiss`, which reloads the page
- * once anything was written. `dismiss` does nothing while writes are pending,
+ * once anything was written (`complete: false`). `dismiss` does nothing while writes are pending,
  * so a closing dialog never leaves a loop writing unseen.
  */
 export function useProvisionRun({ mode, rows, projects, providerTypes, projectId, projectName, notice, onClose, onSaved }: {
@@ -48,7 +48,8 @@ export function useProvisionRun({ mode, rows, projects, providerTypes, projectId
   projectName: string
   notice: (outcomes: readonly ProviderOutcome[]) => string
   onClose: () => void
-  onSaved: (notice: string) => void
+  /** `complete` is true only for a clean success, never for a dismissed partial run. */
+  onSaved: (notice: string, result: { complete: boolean }) => void
 }) {
   const [outcomes, setOutcomes] = useState<ProviderOutcome[]>([])
   const [created, setCreated] = useState<BulkVaultRow[] | null>(null)
@@ -73,7 +74,7 @@ export function useProvisionRun({ mode, rows, projects, providerTypes, projectId
         },
         CLIENTS
       )
-      if (judgeOutcomes(latest) === "success") onSaved(notice(latest))
+      if (judgeOutcomes(latest) === "success") onSaved(notice(latest), { complete: true })
       else setError(outcomeError(latest))
     } finally {
       setPending(false)
@@ -84,7 +85,7 @@ export function useProvisionRun({ mode, rows, projects, providerTypes, projectId
   const dismiss = () => {
     if (pending) return
     if (created === null) onClose()
-    else onSaved(notice(outcomes))
+    else onSaved(notice(outcomes), { complete: false })
   }
 
   return { outcomes, planning, pending, error, save, dismiss }

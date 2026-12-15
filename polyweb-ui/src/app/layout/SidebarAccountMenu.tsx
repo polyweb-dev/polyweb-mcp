@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
-import { BookOpen, LogOut, UserRound } from "lucide-react"
+import { BookOpen, LogOut, Settings } from "lucide-react"
 import { Link } from "react-router"
 import { cn } from "cn"
 import { accountDisplayName, authErrorText, useAuth } from "@/domains/auth"
@@ -104,7 +104,7 @@ interface SidebarAccountMenuProps {
  *
  * One inset divider sits above the whole expanded account row. The row shows
  * the full name with the username below it (never the email, unless the
- * account has neither); no role text appears. The popup holds Account and Sign
+ * account has neither); no role text appears. The popup holds Settings and Sign
  * out; it repeats the identity only for the collapsed avatar row. The
  * component reads the
  * safe account projection and the logout action from the auth barrel; it holds
@@ -193,8 +193,8 @@ export function SidebarAccountMenu({ collapsed }: SidebarAccountMenuProps) {
             )}
 
             <Link to={TAB_PATHS.account} className={MENU_ITEM_CLASS} onClick={() => setOpen(false)}>
-              <UserRound aria-hidden="true" className="text-[var(--muted)]" strokeWidth={1.75} />
-              <span>Account</span>
+              <Settings aria-hidden="true" className="text-[var(--muted)]" strokeWidth={1.75} />
+              <span>Settings</span>
             </Link>
             <a
               href={resolveHelpUrl(getEmbeddedBuildInfo())}

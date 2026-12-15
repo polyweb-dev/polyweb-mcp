@@ -7,7 +7,7 @@ Feature: Provider access flags against the stubbed backend
 
   Background:
     Given I navigate to the web application
-    When I select the "Providers" header tab
+    When I select the "Provider catalog" header tab
     And I view the provider catalog
 
   @stub @access

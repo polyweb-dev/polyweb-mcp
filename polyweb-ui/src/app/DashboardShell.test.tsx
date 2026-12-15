@@ -107,15 +107,18 @@ describe("DashboardShell project scope", () => {
         "Activity",
         "Usage",
         "Providers",
-        "Settings",
+        "General",
         "Members",
         "API keys",
       ])
     )
     expect(screen.getByRole("button", { name: "Select project (current: Alpha)" })).toBeInTheDocument()
     expect(within(projectNav).getByRole("link", { name: "Members" })).toHaveAttribute("aria-current", "page")
-    const primary = screen.getByRole("navigation", { name: "Primary" })
-    expect(projectNav.compareDocumentPosition(primary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const settingsLinks = screen.getAllByRole("link", { name: "Settings" })
+    const globalSettings = settingsLinks.find((link) => link.getAttribute("href") === "/account")
+    expect(globalSettings).toBeDefined()
+    expect(projectNav.compareDocumentPosition(globalSettings as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByRole("navigation", { name: "Settings" })).toBeNull()
     expect(await within(screen.getByRole("main")).findByRole("heading", { name: "Members" })).toBeInTheDocument()
   })
 
@@ -143,7 +146,7 @@ describe("DashboardShell project scope", () => {
         "Activity",
         "Usage",
         "Providers",
-        "Settings",
+        "General",
         "Members",
       ])
     )
@@ -180,7 +183,7 @@ describe("DashboardShell former global sections", () => {
 
     await waitFor(() => expect(location()).toBe(`/p/${PROJECT_ALPHA_ID}/providers`))
     expect(await within(screen.getByRole("main")).findByRole("heading", { name: "Providers" })).toBeInTheDocument()
-    expect(within(screen.getByRole("navigation", { name: "Primary" })).queryByRole("link", { name: "Routing" })).toBeNull()
+    expect(screen.queryByRole("link", { name: "Routing" })).toBeNull()
   })
 
   it.each(["/routing", "/system/routing"])("redirects %s to Projects without a remembered project", async (path) => {
@@ -275,7 +278,7 @@ describe("DashboardShell access states", () => {
     expect(status).toHaveAttribute("role", "status")
     expect(location()).toBe("/system/providers")
     gate.resolve(ok(systemAccessFixture()))
-    expect(await within(screen.getByRole("main")).findByRole("heading", { name: "Providers" })).toBeInTheDocument()
+    expect(await within(screen.getByRole("main")).findByRole("heading", { name: "Provider catalog" })).toBeInTheDocument()
     expect(location()).toBe("/system/providers")
   })
 
@@ -289,20 +292,20 @@ describe("DashboardShell access states", () => {
 
     const alert = await screen.findByText("The workspace could not be loaded.")
     expect(alert.closest('[role="alert"]')).not.toBeNull()
-    expect(screen.getByRole("navigation", { name: "Primary" })).toBeInTheDocument()
+    expect(screen.getByRole("navigation", { name: "Settings" })).toBeInTheDocument()
     fail = false
     await user.click(screen.getByRole("button", { name: "Retry" }))
     expect(await within(screen.getByRole("main")).findByRole("heading", { name: "Quotas" })).toBeInTheDocument()
   })
 
   it.each([
-    ["/system/credentials", "Keys and pools", "/account/keys"],
-    ["/system/capacity", "Keys and pools", "/account/keys"],
-    ["/system/keys", "Keys and pools", "/account/keys"],
-    ["/settings?tab=keys", "Keys and pools", "/account/keys"],
-    ["/providers?tab=keys", "Keys and pools", "/account/keys"],
-    ["/system/providers?other=1&tab=keys", "Keys and pools", "/account/keys"],
-    ["/system/providers?tab=credentials", "Keys and pools", "/account/keys"],
+    ["/system/credentials", "Provider keys", "/account/keys"],
+    ["/system/capacity", "Provider keys", "/account/keys"],
+    ["/system/keys", "Provider keys", "/account/keys"],
+    ["/settings?tab=keys", "Provider keys", "/account/keys"],
+    ["/providers?tab=keys", "Provider keys", "/account/keys"],
+    ["/system/providers?other=1&tab=keys", "Provider keys", "/account/keys"],
+    ["/system/providers?tab=credentials", "Provider keys", "/account/keys"],
   ])("opens %s for the system administrator", async (path, heading, landed) => {
     writeLastProject(adminAccountFixture().id, PROJECT_ALPHA_ID)
     renderWithAccess(path, { ...ACCESS, systemPermissions: [...SYSTEM_ADMIN_PERMISSIONS, "vault.manage"] })
@@ -315,21 +318,21 @@ describe("DashboardShell access states", () => {
     async (path) => {
       renderWithAccess(path, { ...ACCESS, systemPermissions: [...SYSTEM_ADMIN_PERMISSIONS, "vault.manage"] })
       await waitFor(() => expect(location()).toBe("/account/keys"))
-      expect(await within(screen.getByRole("main")).findByRole("heading", { name: "Keys and pools" })).toBeInTheDocument()
+      expect(await within(screen.getByRole("main")).findByRole("heading", { name: "Provider keys" })).toBeInTheDocument()
     },
   )
 
   it("denies the vault with allocation management alone", async () => {
     renderWithAccess("/system/credentials", { ...ACCESS, systemPermissions: ["system.allocations.manage"] }, agentAccountFixture())
     await waitFor(() => expect(location()).toBe("/projects"))
-    const primary = screen.getByRole("navigation", { name: "Primary" })
-    expect(within(primary).queryByRole("link", { name: "Capacity" })).toBeNull()
-    expect(within(primary).queryByRole("link", { name: "Providers" })).toBeNull()
+    expect(screen.queryByRole("link", { name: "Capacity" })).toBeNull()
+    expect(screen.queryByRole("link", { name: "Provider keys" })).toBeNull()
+    expect(screen.queryByRole("link", { name: "Provider catalog" })).toBeNull()
   })
 
   it("redirects an unauthorized direct URL through the landing to the project list", async () => {
     renderWithAccess("/settings", { ...ACCESS, systemPermissions: [] }, agentAccountFixture())
     await waitFor(() => expect(location()).toBe("/projects"))
-    expect(within(screen.getByRole("navigation", { name: "Primary" })).queryByRole("link", { name: "Providers" })).toBeNull()
+    expect(screen.queryByRole("link", { name: "Provider catalog" })).toBeNull()
   })
 })

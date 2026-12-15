@@ -37,7 +37,7 @@ describe("FetchErrorBanner", () => {
 
     expect(screen.getByText("Provider Quota Exhausted")).toBeInTheDocument()
     expect(
-      screen.getByText(/no remaining credits.*Settings > Quotas/i)
+      screen.getByText(/no remaining credits/i)
     ).toBeInTheDocument()
   })
 

@@ -1,4 +1,5 @@
-import { useCallback, useContext, useState } from "react"
+import { useCallback, useContext, useEffect, useState } from "react"
+import { useNavigate, useSearchParams } from "react-router"
 import { useAuth } from "@/domains/auth"
 import { providerTypeName } from "@/domains/providers"
 import { createBalanceKeyFor } from "../model/capacityKeys"
@@ -22,11 +23,12 @@ import { ProvidersWithoutKeys } from "./ProvidersWithoutKeys"
 import { VaultOAuthDialog } from "./VaultOAuthDialog"
 import { resolveVaultProjectName } from "./vaultTableTypes"
 import type { KeyAction, PoolAction, VaultRow } from "./vaultTableTypes"
+import { LoadingRows } from "@/shared/ui/LoadingRows"
 
 type Dialog =
   | { type: "add"; provider?: string }
   | { type: "bulk" }
-  | { type: "keyless-defaults" }
+  | { type: "keyless-defaults"; projectId?: string }
   | { type: Exclude<KeyAction, "balance">; row: VaultRow }
   | { type: PoolAction; row: VaultRow; pool: KeyPool }
 
@@ -45,7 +47,7 @@ async function loadVault(signal: AbortSignal): Promise<{ rows: VaultRow[]; proje
 /** The failed-load view: not deployed yet (404), or a retryable failure. */
 function loadErrorView(error: unknown, onRetry: () => void) {
   return error instanceof ApiError && error.status === 404
-    ? <EmptyState title="Keys and pools are not available yet" description="Try again later" />
+    ? <EmptyState title="Provider keys are not available yet" description="Try again later" />
     : <div><p role="alert">The keys did not load. Try again.</p><Button size="form" variant="outline" onClick={onRetry}>Retry</Button></div>
 }
 
@@ -101,7 +103,7 @@ function renderVaultContent({ resource, projects, onAdd, onKey, onPool }: {
   onKey: (type: KeyAction, row: VaultRow) => void
   onPool: (type: PoolAction, row: VaultRow, pool: KeyPool) => void
 }) {
-  if (resource.status === "loading") return <p role="status">Wait while the keys load</p>
+  if (resource.status === "loading") return <LoadingRows label="Loading keys…" rows={4} />
   if (resource.status === "error") return loadErrorView(resource.error, () => void resource.reload())
   const { rows } = resource.data
   return <div className="space-y-8">
@@ -110,8 +112,45 @@ function renderVaultContent({ resource, projects, onAdd, onKey, onPool }: {
   </div>
 }
 
+/**
+ * `?add=1` (from Find or another page) opens the add dialog once;
+ * `?free=<project>` (from a new project) opens the free-providers dialog for it.
+ */
+function useAddRequest(open: (dialog: Dialog) => void, ready: boolean) {
+  const [params, setParams] = useSearchParams()
+  const requested = params.get("add") === "1"
+  const freeFor = params.get("free")
+  useEffect(() => {
+    // Wait for the keys to load, so a load error shows its Retry view instead of a dialog.
+    if (!ready || (!requested && !freeFor)) return
+    open(freeFor ? { type: "keyless-defaults", projectId: freeFor } : { type: "add" })
+    setParams((previous) => {
+      const next = new URLSearchParams(previous)
+      next.delete("add")
+      next.delete("free")
+      return next
+    }, { replace: true })
+  }, [ready, requested, freeFor, open, setParams])
+}
+
+/**
+ * Where a `?free=` setup for a new project returns: that project, but only
+ * after a clean run (a partial one is fixed from the key rows here) and only
+ * for a project the caller has, by its real id from the dialog.
+ */
+function freeSetupReturnPath(
+  dialog: Dialog | null,
+  result: { projectId?: string; complete: boolean } | undefined,
+  projects: readonly { id: string }[],
+): string | null {
+  if (dialog?.type !== "keyless-defaults" || dialog.projectId === undefined || result?.complete !== true) return null
+  const target = result.projectId
+  return projects.some((project) => project.id === target) && target !== undefined ? `/p/${encodeURIComponent(target)}` : null
+}
+
 export function KeysPoolsPage() {
   const { account } = useAuth()
+  const navigate = useNavigate()
   const resource = useScopedResource({ scopeKey: vaultScopeKey(account), load: loadVault })
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const [pending, setPending] = useState(false)
@@ -121,14 +160,16 @@ export function KeysPoolsPage() {
   const close = () => { setDialog(null); setError(null) }
   const closeConnect = () => { close(); void reload() }
   const [creatingBalance, setCreatingBalance] = useState(false)
-  const saved = (notice?: unknown) => {
+  const { rows, projects } = readyVaultData(resource)
+  const saved = (notice?: unknown, result?: { projectId?: string; complete: boolean }) => {
     const message = resolveToastMessage(dialog, notice)
-    if (message !== null) notifications?.showToast(message, "success")
+    if (message !== null) notifications?.showToast(message, result?.complete === false ? "warning" : "success")
+    const back = freeSetupReturnPath(dialog, result, projects)
+    if (back !== null) navigate(back)
     close()
     void reload()
   }
   const connected = useCallback(() => { void reload() }, [reload])
-  const { rows, projects } = readyVaultData(resource)
   // A key row without a balance connection gets its balance key first, then the connect flow.
   async function connectNewBalance(row: VaultRow) {
     if (creatingBalance) return
@@ -143,6 +184,7 @@ export function KeysPoolsPage() {
       setCreatingBalance(false)
     }
   }
+  useAddRequest(setDialog, resource.status === "ready")
   async function confirm() {
     if (!dialog || !hasRow(dialog)) return
     setPending(true)
@@ -162,8 +204,8 @@ export function KeysPoolsPage() {
   return (
     <section className="flex flex-1 flex-col">
       <PageHeader
-        title="Keys and pools"
-        description="Provider keys you own and the pools that give projects access"
+        title="Provider keys"
+        description="Your keys for each provider, and the projects that use them"
         actions={<><Button size="form" variant="outline" onClick={() => setDialog({ type: "keyless-defaults" })}>Create keyless defaults</Button><Button size="form" variant="outline" onClick={() => setDialog({ type: "bulk" })}>Bulk create pools</Button><Button size="form" onClick={() => setDialog({ type: "add" })}>Add key</Button></>}
       />
       <div>
@@ -230,7 +272,7 @@ function renderEditDialogs({ dialog, rows, projects, close, saved }: DialogProps
   return <>
     {dialog.type === "add" && <KeyDialog mode="add" provider={dialog.provider} onClose={close} onSaved={() => saved()} />}
     {dialog.type === "bulk" && <BulkPoolsDialog rows={rows.filter((row) => keyServesCalls(row.key))} projects={projects} onClose={close} onSaved={saved} />}
-    {dialog.type === "keyless-defaults" && <KeylessDefaultsDialog rows={rows} projects={projects} onClose={close} onSaved={saved} />}
+    {dialog.type === "keyless-defaults" && <KeylessDefaultsDialog rows={rows} projects={projects} initialProjectId={dialog.projectId} onClose={close} onSaved={saved} />}
     {isKeyEditDialog(dialog) && <KeyDialog mode={dialog.type} item={dialog.row.key} onClose={close} onSaved={() => saved()} />}
     {dialog.type === "create" && <AddCapacityDialog item={dialog.row.key} projects={projects} onClose={close} onSaved={() => saved()} />}
     {"pool" in dialog && dialog.type === "edit" && <AddCapacityDialog item={dialog.row.key} pool={dialog.pool} projects={projects} onClose={close} onSaved={() => saved()} />}

@@ -196,7 +196,7 @@ describe("C2-REWORK AC-C2R-1/2/3: SettingsView pill switcher", () => {
   async function ready() {
     renderWithKeyManagement()
     await waitFor(() => {
-      expect(screen.getByRole("heading", { level: 2, name: "Providers" })).toBeInTheDocument()
+      expect(screen.getByRole("heading", { level: 2, name: "Provider catalog" })).toBeInTheDocument()
     })
   }
 
@@ -276,7 +276,7 @@ describe("C2-REWORK AC-C2R-4: no filter/Header regression", () => {
 
     renderSettingsView()
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "Providers" })).toBeInTheDocument()
+      expect(screen.getByRole("heading", { name: "Provider catalog" })).toBeInTheDocument()
     })
 
     // Every page re-rendered above leaves its tablist mounted; none may be line.
@@ -291,7 +291,7 @@ describe("C2-REWORK AC-C2R-4: no filter/Header regression", () => {
   // filter-preservation case is RETIRED. Filter narrowing is covered by the
   // merged Settings registry suite (SettingsProviders.p1-final.test.tsx).
 
-  it("Header compatibility shim exposes seven router links and zero tab roles (now six links)", async () => {
+  it("Header compatibility shim shows the Settings navigation on /account with zero tab roles", async () => {
     const user = userEvent.setup()
 
     function LocationProbe() {
@@ -312,14 +312,14 @@ describe("C2-REWORK AC-C2R-4: no filter/Header regression", () => {
       </MemoryRouter>
     )
 
-    // Global navigation exposes the catalog, quotas and account-scoped vault.
-    const headerNav = screen.getByRole("navigation", { name: "Primary" })
+    // On a Settings page the sidebar shows the Settings area navigation.
+    const headerNav = screen.getByRole("navigation", { name: "Settings" })
     const links = within(headerNav).getAllByRole("link")
     expect(links.map((link) => link.getAttribute("aria-label"))).toEqual([
-      "Providers", "Quotas", "Cache", "Updates", "Projects", "Keys and pools", "Account",
+      "Account", "Provider keys", "Provider catalog", "Quotas", "Cache", "Updates",
     ])
     expect(links.map((link) => link.getAttribute("href"))).toEqual([
-      "/system/providers", "/system/quotas", "/system/cache", "/system/updates", "/projects", "/account/keys", "/account",
+      "/account", "/account/keys", "/system/providers", "/system/quotas", "/system/cache", "/system/updates",
     ])
     expect(headerNav.querySelector('a[href="/providers"]')).toBeNull()
     expect(
@@ -329,7 +329,7 @@ describe("C2-REWORK AC-C2R-4: no filter/Header regression", () => {
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument()
     expect(screen.queryByRole("tabpanel")).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole("link", { name: "Providers" }))
+    await user.click(screen.getByRole("link", { name: "Provider catalog" }))
     expect(screen.getByTestId("header-route")).toHaveTextContent("/system/providers")
   })
 })

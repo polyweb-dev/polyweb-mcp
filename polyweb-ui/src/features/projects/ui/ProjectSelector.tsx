@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { useNavigate } from "react-router"
-import { resolveLastProject, useProjectsOptional, writeLastProject } from "@/domains/projects"
+import { canCreateProjects, resolveLastProject, useProjectsOptional, writeLastProject } from "@/domains/projects"
 import { ProjectSelectorMenu } from "./ProjectSelectorMenu"
 import { ProjectSelectorTrigger } from "./ProjectSelectorTrigger"
 
@@ -29,7 +29,7 @@ export function ProjectSelector({
   currentProjectId,
   pathForProject,
 }: ProjectSelectorProps) {
-  const { accountId, availability, projects, reloadProjects } = useProjectsOptional()
+  const { accountId, availability, projects, reloadProjects, systemAccess } = useProjectsOptional()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const navRef = useRef<HTMLElement>(null)
@@ -95,6 +95,14 @@ export function ProjectSelector({
     navigate("/projects")
   }
 
+  const createProject = () => {
+    // Like goToList and choose: a slower in-flight choice must not navigate after this.
+    selectionTokenRef.current += 1
+    setOpen(false)
+    onNavigate?.()
+    navigate("/projects?new=1")
+  }
+
   return (
     <nav
       ref={navRef}
@@ -117,6 +125,7 @@ export function ProjectSelector({
           currentId={currentProjectId}
           onChoose={(projectId) => void choose(projectId)}
           onList={goToList}
+          {...(canCreateProjects(systemAccess) ? { onCreate: createProject } : {})}
           onDismiss={dismiss}
         />
       )}

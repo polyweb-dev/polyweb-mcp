@@ -10,8 +10,8 @@ export const SettingsView: React.FC = () => {
   return (
     <div>
       <PageHeader
-        title="Providers"
-        description="The provider catalog and failure policy for every project"
+        title="Provider catalog"
+        description="Which providers this installation offers, and what happens when one fails. Applies to every project"
       />
       {canReadControls && <div className="text-[13px] leading-5"><SettingsProviders /></div>}
     </div>
