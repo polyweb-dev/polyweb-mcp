@@ -16,8 +16,9 @@ You need permission to manage API keys in the project, which project admins have
 3. Under **Scopes**, tick **Search**, **Fetch**, or both. These map to `search.execute` and `fetch.execute`. A scope you don't hold yourself is disabled.
 4. Choose an **Expiration**: **90 days** (the default), **No expiration**, or **Custom date**. A custom date is `YYYY-MM-DD`, and the key stops working at the end of that day.
 5. Press **Issue key**.
-6. In the **Copy your new API key** dialog, press **Copy key** and store it in a secret manager.
-7. Press **Done**.
+6. In the **Your API key is ready** dialog, press **Copy key** and store it in a secret manager.
+7. Optional: under **Connect your agent**, pick Claude Code, Cursor, VS Code, Codex or curl and press **Copy**. The setup already holds the key. Keep it in user-level configuration, never in a file you commit.
+8. Press **Done**.
 
 Polyweb shows the key only once. If you lose it, rotate the key to get a new one.
 

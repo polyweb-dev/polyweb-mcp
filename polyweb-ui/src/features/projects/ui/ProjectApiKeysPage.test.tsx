@@ -166,7 +166,7 @@ describe("ProjectApiKeysPage issue and reveal", () => {
 
     await user.click(within(dialog).getByRole("button", { name: "Copy key" }))
     expect(writeText).toHaveBeenCalledWith(ONE_TIME_VALUE)
-    expect(await within(dialog).findByRole("status")).toHaveTextContent(/Copied to the clipboard/)
+    expect(await within(dialog).findByText("Copied to the clipboard")).toHaveAttribute("role", "status")
   })
 
   it("disables a scope the caller lacks and issues only the held scope", async () => {
@@ -369,6 +369,7 @@ describe("ProjectApiKeysPage archived project", () => {
       await screen.findByText("This project is archived. Its keys can be revoked but not issued or rotated.")
     ).toBeInTheDocument()
     expect(screen.queryByRole("region", { name: "New API key" })).toBeNull()
+    expect(screen.queryByRole("region", { name: "Connect an agent" })).toBeNull()
 
     const trigger = await screen.findByRole("button", { name: "Actions for CI runner" })
     await user.click(trigger)

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { API_KEY_PLACEHOLDER, agentEndpoints, agentSnippets } from "./agentSnippets"
 
-const LOCATION = { protocol: "https:", hostname: "polyweb.example", origin: "https://polyweb.example" } as Location
+const LOCATION = { protocol: "https:", hostname: "polyweb.example", origin: "https://polyweb.example" }
 
 describe("agentSnippets", () => {
   it("derives the MCP URL from the page host unless one is configured", () => {

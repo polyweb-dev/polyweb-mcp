@@ -62,12 +62,15 @@ export function ProjectApiKeysPage({ accountId }: { accountId: string }) {
         {!archived && <IssueApiKeyForm controller={controller} permittedScopes={permittedScopes} />}
       </div>
 
-      <Section
-        title="Connect an agent"
-        description={`Use any key of this project in place of ${API_KEY_PLACEHOLDER}`}
-      >
-        <ConnectAgentSnippets apiKey={API_KEY_PLACEHOLDER} />
-      </Section>
+      {/* An archived project serves no calls, so there is nothing to connect. */}
+      {!archived && (
+        <Section
+          title="Connect an agent"
+          description={`Use any key of this project in place of ${API_KEY_PLACEHOLDER}`}
+        >
+          <ConnectAgentSnippets apiKey={API_KEY_PLACEHOLDER} />
+        </Section>
+      )}
 
       <RotateApiKeyDialog controller={controller} />
       <ApiKeyRevealDialog rawKey={controller.revealedKey} onDone={controller.dismissReveal} />

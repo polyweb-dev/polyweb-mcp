@@ -68,13 +68,13 @@ export function agentSnippets(apiKey: string, { mcpUrl, restOrigin }: AgentEndpo
     {
       id: "vscode",
       label: "VS Code",
-      hint: "Add to .vscode/mcp.json in your workspace",
+      hint: "Run MCP: Open User Configuration in VS Code and add this. Keep the key out of workspace files, which are often committed",
       code: json({ servers: { polyweb: { type: "http", url: mcpUrl, headers: { Authorization: bearer } } } }),
     },
     {
       id: "codex",
       label: "Codex",
-      hint: "Save the key as POLYWEB_API_KEY in your shell, then run",
+      hint: "Run both lines, and add the export line to ~/.zshrc or ~/.bashrc (on Windows, set POLYWEB_API_KEY as a user environment variable): Codex stores only the variable name, so the key must outlive this shell",
       code: `export POLYWEB_API_KEY="${apiKey}"\ncodex mcp add polyweb --url ${mcpUrl} --bearer-token-env-var POLYWEB_API_KEY`,
     },
     {

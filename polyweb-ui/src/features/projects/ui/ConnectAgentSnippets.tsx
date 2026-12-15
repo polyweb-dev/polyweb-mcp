@@ -1,3 +1,4 @@
+import { useState } from "react"
 import { Check, Copy } from "lucide-react"
 import { useClipboard } from "@/shared/clipboard/useClipboard"
 import { Button } from "@/shared/ui/button"
@@ -14,13 +15,27 @@ import { agentEndpoints, agentSnippets } from "../model/agentSnippets"
  */
 export function ConnectAgentSnippets({ apiKey, idPrefix = "connect-agent" }: { apiKey: string; idPrefix?: string }) {
   const snippets = agentSnippets(apiKey, agentEndpoints())
-  const { copied, copy } = useClipboard({ resetAfterMs: 2000 })
+  const { copied, copy, reset } = useClipboard({ resetAfterMs: 2000 })
+  // Which snippet the last copy was for, so the feedback never names another tab.
+  const [result, setResult] = useState<{ label: string; ok: boolean } | null>(null)
+  const switchTab = () => {
+    reset()
+    setResult(null)
+  }
+  const copySnippet = async (label: string, code: string) => {
+    setResult({ label, ok: await copy(code) })
+  }
+  // The announcement names the client only, never the snippet (it holds the key).
+  const announcement = result === null ? "" : result.ok
+    ? (copied ? `Copied the ${result.label} setup` : "")
+    : `Copy failed. Select the ${result.label} setup and copy it by hand`
   return (
     <PillTabs
       options={snippets.map(({ id, label }) => ({ value: id, label }))}
       ariaLabel="Agent or tool"
       idPrefix={idPrefix}
       defaultValue={snippets[0]?.id}
+      onValueChange={switchTab}
     >
       <PillTabsList />
       {snippets.map((snippet) => (
@@ -39,14 +54,16 @@ export function ConnectAgentSnippets({ apiKey, idPrefix = "connect-agent" }: { a
               variant="outline"
               className="absolute top-2 right-2"
               aria-label={`Copy ${snippet.label} setup`}
-              onClick={() => void copy(snippet.code)}
+              onClick={() => void copySnippet(snippet.label, snippet.code)}
             >
               {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
               {copied ? "Copied" : "Copy"}
             </Button>
           </div>
+          {result?.ok === false && <p className="mt-2 text-[12px] text-[var(--status-warning)]">{announcement}</p>}
         </PillTabsPanel>
       ))}
+      <span role="status" className="sr-only">{announcement}</span>
     </PillTabs>
   )
 }

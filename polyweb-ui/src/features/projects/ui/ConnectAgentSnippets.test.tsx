@@ -40,4 +40,13 @@ describe("ConnectAgentSnippets", () => {
     await user.click(screen.getByRole("button", { name: "Copy Claude Code setup" }))
     expect(screen.getByRole("status")).toHaveTextContent(/copied/i)
   })
+
+  it("says how to copy by hand when the clipboard write fails, without the key", async () => {
+    const user = userEvent.setup()
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("insecure origin"))
+    render(<ConnectAgentSnippets apiKey="pw_live_123" />)
+    await user.click(screen.getByRole("button", { name: "Copy Claude Code setup" }))
+    expect(screen.getByRole("status")).toHaveTextContent("Copy failed. Select the Claude Code setup and copy it by hand")
+    expect(screen.getByRole("status")).not.toHaveTextContent("pw_live_123")
+  })
 })

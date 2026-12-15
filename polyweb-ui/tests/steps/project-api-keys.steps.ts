@@ -110,7 +110,9 @@ Then("the new API key is revealed once with the shown-only-once warning", async 
     return { inside, outside }
   }, secretOf(raw))
   expect(holders.outside).toBe(0)
-  expect(holders.inside).toBeGreaterThanOrEqual(1)
+  // The read-only field and the shown agent setup both hold it.
+  expect(holders.inside).toBeGreaterThanOrEqual(2)
+  await expect(dialog.getByLabel("Claude Code setup", { exact: true })).toContainText(`Bearer ${raw}`)
 })
 
 Then("the revealed API key is in neither browser storage nor the URL", async ({ page }) => {
