@@ -420,3 +420,38 @@ async def test_cache_seed_and_idempotent_warmup_populate_hits_misses_bypasses(
         await seed_database(
             sym_dir / MOCK_DEV_DATABASE, settings, keys, SecretStr(DEV_PASSWORD), mock=True
         )
+
+
+async def test_mock_seed_beta_project_pools_load_for_beta_owner_admin2(tmp_path: Path) -> None:
+    """Repro: Beta's seeded keyless pools must load for Beta's provider owner (admin2), not 503."""
+
+    from polyweb.services.key_pools import KeyPoolService
+
+    settings = Settings(
+        _env_file=None,
+        environment="development",
+        encryption_key_file=tmp_path / ".secret_key",
+        auth_jwt_secret=SecretStr("fake-test-jwt-secret-at-least-32-characters"),
+    )
+    database = tmp_path / MOCK_DEV_DATABASE
+    projects = await seed_database(
+        database,
+        settings,
+        {ProviderName.TAVILY: SecretStr("tvly-dev-mock")},
+        SecretStr(DEV_PASSWORD),
+        mock=True,
+    )
+    beta = next(project for project in projects if project.slug == "beta")
+
+    async with await SQLiteRepository.open(database) as repository:
+        auth = AuthService(settings, repository=repository)
+        tokens = await auth.login(
+            OAuth2PasswordRequestForm(username=USER_EMAILS[1], password=DEV_PASSWORD),
+            peer_address="127.0.0.1",
+        )
+        assert tokens is not None
+        admin2 = await auth.verify_token(tokens.access_token.get_secret_value())
+        assert admin2 is not None
+
+        pools = await KeyPoolService(repository).list_for_project(admin2, beta.id)
+        assert len(pools) > 0

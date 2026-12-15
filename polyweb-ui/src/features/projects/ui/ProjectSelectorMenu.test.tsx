@@ -196,4 +196,24 @@ describe("ProjectSelectorMenu", () => {
     expect(onDismiss).not.toHaveBeenCalled()
     expect(alphaItem).toHaveFocus()
   })
+
+  it("repro: portals the collapsed menu outside an overflow-hidden sidebar container so it is not clipped", () => {
+    const { container } = render(
+      <aside className="w-[56px] overflow-hidden">
+        <ProjectSelectorMenu
+          collapsed
+          projects={sampleProjects}
+          currentId="p-alpha"
+          onChoose={vi.fn()}
+          onList={vi.fn()}
+          onDismiss={vi.fn()}
+        />
+      </aside>
+    )
+
+    const aside = container.querySelector("aside")
+    const menu = screen.getByRole("menu", { name: "Projects" })
+    expect(aside).not.toBeNull()
+    expect(aside?.contains(menu)).toBe(false)
+  })
 })

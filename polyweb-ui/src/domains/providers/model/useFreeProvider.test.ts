@@ -28,4 +28,14 @@ describe("useFreeProvider", () => {
     await waitFor(() => expect(mocks.prices).toHaveBeenCalled())
     expect(result.current).toBe(false)
   })
+
+  it("repro: deduplicates /api/v1/provider-prices fetches across multiple concurrent provider rows", async () => {
+    const providers = ["exa", "firecrawl", "keenable", "parallel", "serper", "tavily", "tinyfish", "you"]
+    const hooks = providers.map((provider) => renderHook(() => useFreeProvider(provider)))
+    await waitFor(() => {
+      for (const hook of hooks) expect(typeof hook.result.current).toBe("boolean")
+      expect(hooks[2]?.result.current).toBe(true)
+    })
+    expect(mocks.prices).toHaveBeenCalledTimes(1)
+  })
 })
