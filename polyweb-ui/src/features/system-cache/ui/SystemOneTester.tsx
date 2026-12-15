@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
-import { classifySystemCacheQuery, type CacheClassifyResponse, type ClassifierBackendKind } from "@/domains/cache"
+import { classifySystemCacheQuery, formatMs, humanizeCacheText, type CacheClassifyResponse, type ClassifierBackendKind } from "@/domains/cache"
 import { errorMessage } from "@/shared/api/http"
 import { formatCacheDuration, type CacheVolatilityTier } from "@/shared/lib/cacheProvenance"
 import { AdvancedSection } from "@/shared/ui/AdvancedSection"
 import { Button } from "@/shared/ui/button"
 import { Tag, type TagTone } from "@/shared/ui/Tag"
 import { TextField } from "@/shared/ui/TextField"
-import { formatMs, humanizeCacheText } from "../model/systemCacheForm"
 
 type ClassifyState = { kind: "idle" } | { kind: "running" } | { kind: "done"; result: CacheClassifyResponse } | { kind: "error"; message: string }
 const CATEGORY_DISPLAY: Record<CacheVolatilityTier, readonly [string, TagTone]> = {

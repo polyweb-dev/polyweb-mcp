@@ -103,6 +103,9 @@ type Sections = { routing: Record<string, unknown>; execution: Record<string, un
 interface StubProjectSettings {
   revision: number
   overrides: Sections
+  /** Reranker and classifier overrides of `/cache/models`; they share `revision`. */
+  cacheModels?: Record<string, unknown>
+  cacheModelKeys?: { rerank: boolean; classifier: boolean }
 }
 
 interface FieldSpec {
@@ -729,6 +732,67 @@ async function handleProjectCredentials(
   )
 }
 
+const CACHE_MODEL_FIELDS = ["rerank_backend", "rerank_base_url", "rerank_model", "classifier_backend", "classifier_base_url", "classifier_model"] as const
+const CACHE_MODEL_SYSTEM_DEFAULTS = {
+  rerank_backend: "none", rerank_base_url: null, rerank_model: null,
+  classifier_backend: "heuristic", classifier_base_url: null, classifier_model: null,
+}
+
+function cacheModelsView(projectId: string) {
+  const doc = state.projectSettings[projectId]
+  const config = Object.fromEntries(CACHE_MODEL_FIELDS.map((k) => [k, doc?.cacheModels?.[k] ?? null]))
+  const keys = doc?.cacheModelKeys ?? { rerank: false, classifier: false }
+  return {
+    project_id: projectId, revision: doc?.revision ?? 0, config, system_defaults: CACHE_MODEL_SYSTEM_DEFAULTS,
+    secrets: { rerank_configured: keys.rerank, classifier_configured: keys.classifier },
+  }
+}
+
+const touchesCacheModelKey = (body: Record<string, unknown>): boolean =>
+  ["rerank", "classifier"].some((s) => typeof body[`${s}_api_key`] === "string" || body[`clear_${s}_api_key`] === true)
+
+async function putCacheModels(route: Route, body: Record<string, unknown> | null, projectId: string): Promise<void> {
+  if (body === null || typeof body.expected_revision !== "number") return invalid(route, "expected_revision required")
+  const config = body.config
+  if (config === null || typeof config !== "object" || Array.isArray(config)) return invalid(route, "config required")
+  const unknown = Object.keys(config).find((k) => !CACHE_MODEL_FIELDS.some((f) => f === k))
+  if (unknown !== undefined) return invalid(route, `unknown field ${unknown}`)
+  const doc = (state.projectSettings[projectId] ??= { revision: 0, overrides: { routing: {}, execution: {}, trace: {} } })
+  if (body.expected_revision !== doc.revision) {
+    return conflict(route, "SETTINGS_REVISION_CONFLICT", "Project settings changed since they were read.")
+  }
+  const keys = { ...(doc.cacheModelKeys ?? { rerank: false, classifier: false }) }
+  for (const slot of ["rerank", "classifier"] as const) {
+    if (body[`clear_${slot}_api_key`] === true) keys[slot] = false
+    else if (typeof body[`${slot}_api_key`] === "string") keys[slot] = true
+  }
+  doc.cacheModels = { ...(config as Record<string, unknown>) }
+  doc.cacheModelKeys = keys
+  doc.revision += 1
+  return json(route, cacheModelsView(projectId))
+}
+
+async function handleCacheModels(
+  route: Route,
+  req: ConfigRequest,
+  projectId: string,
+  permissions: string[]
+): Promise<void> {
+  const base = `/api/v1/projects/${projectId}/cache/models`
+  if (!permissions.includes("settings.read")) return empty(route, 403)
+  if (req.path === base && req.method === "GET") return json(route, cacheModelsView(projectId))
+  const write = (req.path === base && req.method === "PUT") || (req.path === `${base}/test-connection` && req.method === "POST")
+  if (!write) return empty(route, req.path === base || req.path === `${base}/test-connection` ? 405 : 404)
+  if (!permissions.includes("settings.write")) return empty(route, 403)
+  if (req.body !== null && touchesCacheModelKey(req.body) && !permissions.includes("credentials.manage_private")) return empty(route, 403)
+  if (req.method === "PUT") return putCacheModels(route, req.body, projectId)
+  const target = req.body?.target === "classifier" ? "classifier" : "rerank"
+  return json(route, {
+    target, ok: true, latency_ms: 12, detail: `${target === "rerank" ? "Reranker" : "Classifier"} endpoint reachable`,
+    detected_dimensions: null, configured_dimensions: null, dimension_mismatch: false, tested_at: new Date(0).toISOString(),
+  })
+}
+
 async function handleBindings(route: Route, projectId: string, permissions: string[]): Promise<void> {
   if (!permissions.includes("providers.read")) return empty(route, 403)
   return json(route, projectBindings(projectId).map(bindingRead))
@@ -898,7 +962,7 @@ async function handleCopy(
  */
 export async function installProviderConfigRoutes(page: Page, bridge: ProjectAccessBridge): Promise<void> {
   const projectPattern = new RegExp(
-    `^/api/v1/projects/(${UUID})/(providers|bindings|credentials|settings)(/.*)?$`
+    `^/api/v1/projects/(${UUID})/(providers|bindings|credentials|settings|cache/models)(/.*)?$`
   )
   await page.route(
     (url) => projectPattern.test(url.pathname),
@@ -925,6 +989,7 @@ export async function installProviderConfigRoutes(page: Page, bridge: ProjectAcc
         if (req.method !== "GET" || req.path !== `/api/v1/projects/${projectId}/credentials`) return empty(route, 404)
         return handleProjectCredentials(route, projectId, access.permissions)
       }
+      if (resource === "cache/models") return handleCacheModels(route, req, projectId, access.permissions)
       if (req.path.endsWith("/settings")) return handleSettings(route, req, projectId, access.permissions)
       if (/\/settings\/copy(\/preview)?$/.test(req.path)) {
         return handleCopy(route, req, projectId, access.permissions, bridge)

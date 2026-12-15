@@ -21,6 +21,7 @@ function configFixture(overrides?: Partial<CacheSystemConfigResponse>): CacheSys
       vault_revision: 1, lookup_timeout_ms: 500, max_cache_bytes: 536_870_912, max_entries: 50_000, cleanup_interval_seconds: 300,
     },
     embedding_fingerprint: "jina:512",
+    effective_qdrant_collection: null,
     secrets: { qdrant_configured: true, embedding_configured: true, rerank_configured: true, classifier_configured: true },
     namespace_reset_notice: false,
     ...overrides,
@@ -125,6 +126,33 @@ describe("SystemCachePage", () => {
     expect(screen.queryByText("Fix the highlighted fields before saving")).toBeNull()
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull()
     expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it("shows the fingerprint-scoped Qdrant collection in use and falls back to a hint while the name is edited", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    const user = userEvent.setup()
+    installFetchStub((req) =>
+      req.url === "/api/v1/system/cache/config" && req.method === "GET"
+        ? ok(configFixture({ effective_qdrant_collection: "polyweb_semantic_cache_a1b2c3d4e5f60718" }))
+        : err(404, { detail: "unexpected" })
+    )
+    render(<SystemCachePage />)
+    const collection = (await screen.findByLabelText("Collection name")) as HTMLInputElement
+    expect(collection).toHaveAccessibleDescription("Active collection: polyweb_semantic_cache_a1b2c3d4e5f60718")
+    expect(screen.getByText("polyweb_semantic_cache_a1b2c3d4e5f60718")).toHaveClass("font-mono")
+
+    await user.type(collection, "_v2")
+    expect(collection).toHaveAccessibleDescription("Suffixed automatically with the active embedding fingerprint")
+    expect(screen.queryByText("polyweb_semantic_cache_a1b2c3d4e5f60718")).toBeNull()
+    await user.click(screen.getByRole("button", { name: "Discard" }))
+    expect(screen.getByLabelText("Collection name")).toHaveAccessibleDescription("Active collection: polyweb_semantic_cache_a1b2c3d4e5f60718")
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it("explains the fingerprint suffix when the server does not report an active collection", async () => {
+    installFetchStub((req) => (req.url === "/api/v1/system/cache/config" ? ok(configFixture()) : err(404, { detail: "unexpected" })))
+    render(<SystemCachePage />)
+    expect(await screen.findByLabelText("Collection name")).toHaveAccessibleDescription("Suffixed automatically with the active embedding fingerprint")
   })
 
   it("handles 422 sentence-casing, 409 conflict recovery with Reload settings, namespace warning, and secret rotation without leaking secrets", async () => {

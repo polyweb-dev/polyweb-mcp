@@ -1,21 +1,16 @@
 import { AlertTriangle } from "lucide-react"
 import {
-  CACHE_BACKENDS, CACHE_RETRIEVAL_MODES, CLASSIFIER_BACKENDS, EMBEDDING_BACKENDS, RERANK_BACKENDS,
-  type CacheTestTarget, type CacheVaultSlot, type EmbeddingBackendKind, type RerankBackendKind, type SystemCacheConfig,
+  CACHE_BACKENDS, CACHE_RETRIEVAL_MODES, CLASSIFIER_BACKENDS, CLASSIFIER_PRESETS, CachePresetSelect, CacheSecretSlot, CacheTestBadge, EMBEDDING_BACKENDS, EMBEDDING_PRESETS,
+  RERANK_BACKEND_OPTIONS, RERANK_BACKENDS, RERANK_PRESETS, classifierOptions, matchClassifierPreset, matchEmbeddingPreset, matchRerankPreset,
+  type CachePreset, type CacheTestTarget, type CacheVaultSlot, type EmbeddingBackendKind, type RerankBackendKind, type SystemCacheConfig,
 } from "@/domains/cache"
 import { Button } from "@/shared/ui/button"
 import { Field } from "@/shared/ui/Field"
 import { NumericField } from "@/shared/ui/NumericField"
 import { Select, type SelectOption } from "@/shared/ui/select"
 import { TextField } from "@/shared/ui/TextField"
-import {
-  BACKEND_OPTIONS, EMBEDDING_BACKEND_OPTIONS, EMBEDDING_PRESETS, NUMERIC_SPECS, RERANK_BACKEND_OPTIONS, RERANK_PRESETS, RETRIEVAL_MODE_OPTIONS,
-  CLASSIFIER_PRESETS, classifierOptions, matchClassifierPreset, matchEmbeddingPreset, matchRerankPreset, pickEnum, type CachePreset, type InfraErrorField,
-} from "../model/systemCacheForm"
+import { BACKEND_OPTIONS, EMBEDDING_BACKEND_OPTIONS, NUMERIC_SPECS, RETRIEVAL_MODE_OPTIONS, pickEnum, type InfraErrorField } from "../model/systemCacheForm"
 import type { SystemCacheController } from "../model/useSystemCacheController"
-import { CachePresetSelect } from "./CachePresetSelect"
-import { SystemCacheSecretSlot } from "./SystemCacheSecretSlot"
-import { SystemCacheTestBadge } from "./SystemCacheTestBadge"
 
 type EnumKey = "backend" | "retrieval_mode" | "embedding_backend" | "rerank_backend" | "classifier_backend"
 type NullableStrKey = "qdrant_url" | "embedding_base_url" | "embedding_model" | "rerank_base_url" | "rerank_model" | "classifier_base_url" | "classifier_model"
@@ -64,20 +59,40 @@ function renderPreset<T extends Partial<SystemCacheConfig>>(ctrl: SystemCacheCon
 }
 function renderSlot(ctrl: SystemCacheController, slot: CacheVaultSlot, id: string, label: string) {
   if (!ctrl.loaded) return null
-  return <SystemCacheSecretSlot id={id} label={label} configured={ctrl.loaded.secrets[`${slot}_configured`]} hint={SLOT_HINTS[slot]} value={ctrl.secrets.values[slot]} clear={ctrl.secrets.clear[slot]} disabled={ctrl.busy} onChange={(value) => ctrl.updateSecret(slot, { value })} onClearChange={(clear) => ctrl.updateSecret(slot, { clear })} />
+  return <CacheSecretSlot id={id} label={label} configured={ctrl.loaded.secrets[`${slot}_configured`]} hint={SLOT_HINTS[slot]} value={ctrl.secrets.values[slot]} clear={ctrl.secrets.clear[slot]} disabled={ctrl.busy} onChange={(value) => ctrl.updateSecret(slot, { value })} onClearChange={(clear) => ctrl.updateSecret(slot, { clear })} />
 }
 function renderProbeFooter(ctrl: SystemCacheController, target: CacheTestTarget, pushBottom = false) {
   const state = ctrl.probes[target], testing = state?.status === "testing"
   return (
     <div className={`${pushBottom ? "mt-auto " : ""}flex min-w-0 flex-wrap items-center gap-3 border-t border-[var(--hairline)] pt-3`}>
       <Button type="button" size="form" variant="outline" disabled={ctrl.busy || testing} aria-busy={testing || undefined} onClick={() => ctrl.testConnection(target)}>Test connection</Button>
-      <SystemCacheTestBadge state={state} />
+      <CacheTestBadge state={state} />
     </div>
   )
 }
 
+const COLLECTION_ID = "cache-qdrant-collection"
+/** The fingerprint-scoped collection in use, shown only while the draft still names the saved base collection. */
+function collectionHint(ctrl: SystemCacheController, draftName: string) {
+  const active = ctrl.loaded?.effective_qdrant_collection
+  if (!active || draftName.trim() !== ctrl.loaded?.config.qdrant_collection.trim()) return "Suffixed automatically with the active embedding fingerprint"
+  return <>Active collection: <span className="font-mono break-all text-[var(--text)]">{active}</span></>
+}
+function renderCollectionField(ctrl: SystemCacheController, current: SystemCacheConfig) {
+  const error = ctrl.fieldErrors.qdrant_collection ?? null
+  return (
+    <Field id={COLLECTION_ID} label="Collection name" error={error} hint={collectionHint(ctrl, current.qdrant_collection)}>
+      <input
+        id={COLLECTION_ID} type="text" disabled={ctrl.busy} placeholder="polyweb_semantic_cache" value={current.qdrant_collection}
+        aria-describedby={error ? `${COLLECTION_ID}-error` : `${COLLECTION_ID}-hint`} aria-invalid={error ? true : undefined}
+        onChange={(event) => ctrl.patchConfig({ qdrant_collection: event.target.value })} className="fs-input font-mono text-[12px]"
+      />
+    </Field>
+  )
+}
+
 function renderVectorPanel(ctrl: SystemCacheController) {
-  const { current, fieldErrors, busy } = ctrl
+  const { current } = ctrl
   if (!current) return null
   return (
     <section aria-label="Vector storage" className="fs-panel space-y-4 p-5">
@@ -89,7 +104,7 @@ function renderVectorPanel(ctrl: SystemCacheController) {
       {current.backend === "qdrant" && (
         <div className="grid grid-cols-1 gap-4 border-t border-[var(--hairline)] pt-4 xl:grid-cols-2">
           {renderMono(ctrl, { id: "cache-qdrant-url", label: "Qdrant URL", field: "qdrant_url", type: "url", placeholder: "http://qdrant:6333", errorField: "qdrant_url" })}
-          <TextField id="cache-qdrant-collection" label="Collection name" type="text" mono disabled={busy} placeholder="polyweb_semantic_cache" value={current.qdrant_collection} error={fieldErrors.qdrant_collection ?? null} onChange={(v) => ctrl.patchConfig({ qdrant_collection: v })} />
+          {renderCollectionField(ctrl, current)}
           <div className="xl:col-span-2">{renderSlot(ctrl, "qdrant", "cache-qdrant-key", "Qdrant API key")}</div>
         </div>
       )}

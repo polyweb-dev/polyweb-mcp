@@ -1,19 +1,18 @@
 /** Controller hook for `/system/cache`: revisioned CAS saves, vault slots, live probes, and clean reload. */
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import {
-  CACHE_TEST_TARGETS, getSystemCacheConfig, testSystemCacheConnection, updateSystemCacheConfig,
-  type CacheConnectionTestResponse, type CacheSystemConfigResponse, type CacheTestTarget, type CacheVaultSlot, type SystemCacheConfig,
+  CACHE_TEST_TARGETS, getSystemCacheConfig, humanizeCacheText, testSystemCacheConnection, updateSystemCacheConfig,
+  type CacheProbeState, type CacheSystemConfigResponse, type CacheTestTarget, type CacheVaultSlot, type SystemCacheConfig,
 } from "@/domains/cache"
 import { isConflict, isForbidden } from "@/shared/api/conflict"
 import { errorMessage } from "@/shared/api/http"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import {
-  ADVANCED_NUMERIC_KEYS, EMPTY_SECRET_DRAFTS, buildProbeRequest, buildSystemConfigUpdate, countConfigChanges, humanizeCacheText,
+  ADVANCED_NUMERIC_KEYS, EMPTY_SECRET_DRAFTS, buildProbeRequest, buildSystemConfigUpdate, countConfigChanges,
   parseNumericField, probeTargetsForPatch, resolveNumericTexts, targetProbeError, validateDraftErrors, willResetVectorNamespace, type InfraErrorField, type NumericFieldKey, type SecretDrafts,
 } from "./systemCacheForm"
 
 export const CACHE_CONFLICT_MESSAGE = "Cache settings changed since you opened this page"
-export type ProbeState = { status: "testing" } | { status: "done"; result: CacheConnectionTestResponse } | { status: "error"; message: string }
 interface EditState { draft: SystemCacheConfig | null; numericTexts: Partial<Record<NumericFieldKey, string>>; secrets: SecretDrafts }
 const CLEAN_EDIT: EditState = { draft: null, numericTexts: {}, secrets: EMPTY_SECRET_DRAFTS }
 const INIT_STATUS = { saving: false, refreshing: false, conflict: false, error: null as string | null, notice: null as string | null }
@@ -44,7 +43,7 @@ const saveError = (err: unknown): Partial<typeof INIT_STATUS> =>
     : { error: isForbidden(err) ? "You do not have permission to change cache infrastructure" : humanizeCacheText(errorMessage(err, "Could not save cache infrastructure")) }
 
 const savedNotice = (reset: boolean): string => (reset ? "Cache infrastructure saved. A new vector namespace is active for the updated embedding model" : "Cache infrastructure saved")
-type ProbeMap = Partial<Record<CacheTestTarget, ProbeState>>
+type ProbeMap = Partial<Record<CacheTestTarget, CacheProbeState>>
 const resolveLoaded = (saved: CacheSystemConfigResponse | null, res: { status: string; data?: CacheSystemConfigResponse }) => saved ?? (res.status === "ready" ? (res.data ?? null) : null)
 function applyNumericText(prev: EditState, base: SystemCacheConfig, key: NumericFieldKey, text: string): EditState {
   const parsed = parseNumericField(key, text)
@@ -66,7 +65,7 @@ function useProbeRunner(mountedRef: RefObject<boolean>) {
     const seq = ++seqRef.current[ctx.target], validationErr = targetProbeError(ctx.target, ctx.fieldErrors)
     if (validationErr !== null) return setProbes((prev) => ({ ...prev, [ctx.target]: { status: "error", message: validationErr } }))
     setProbes((prev) => ({ ...prev, [ctx.target]: { status: "testing" } }))
-    const apply = (next: ProbeState) => { if (mountedRef.current && seqRef.current[ctx.target] === seq) setProbes((prev) => ({ ...prev, [ctx.target]: next })) }
+    const apply = (next: CacheProbeState) => { if (mountedRef.current && seqRef.current[ctx.target] === seq) setProbes((prev) => ({ ...prev, [ctx.target]: next })) }
     void testSystemCacheConnection(buildProbeRequest(ctx.target, ctx.config, ctx.secrets)).then((result) => apply({ status: "done", result }), (err: unknown) => apply({ status: "error", message: errorMessage(err, "Connection probe failed") }))
   }
   return { probes, invalidateProbes, runProbe }

@@ -39,6 +39,13 @@ export interface ProjectSettingsController {
   reload: () => void
   /** Show settings another flow (copy) just wrote. */
   replace: (settings: ProjectSettings, notice: string) => void
+  /**
+   * Another write on the same project document (cache model overrides) moved
+   * the shared revision from `from` to `to` without touching these fields.
+   * The loaded settings move with it only when they were read at `from`, so a
+   * pending draft keeps saving without a false conflict.
+   */
+  adoptRevision: (from: number, to: number) => void
 }
 
 interface Saved {
@@ -135,6 +142,11 @@ export function useProjectSettingsController(options: {
     [scopeKey, restart]
   )
 
+  const adoptRevision = (from: number, to: number) => {
+    if (current === null || current.projectRevision !== from) return
+    setSaved({ scopeKey, data: { ...current, projectRevision: to } })
+  }
+
   return {
     settings,
     draft,
@@ -152,5 +164,6 @@ export function useProjectSettingsController(options: {
     conflict,
     reload,
     replace,
+    adoptRevision,
   }
 }

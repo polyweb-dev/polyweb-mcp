@@ -18,6 +18,7 @@ import {
 import type { ProjectSettingsController } from "../model/useProjectSettingsController"
 import { VISIBLE_SECTIONS } from "../model/visibleSections"
 import { CopySettingsDialog } from "./CopySettingsDialog"
+import { ProjectCacheModelsSection } from "./ProjectCacheModelsSection"
 import { ProjectCachePolicySection } from "./ProjectCachePolicySection"
 import { SettingsSaveBar } from "@/shared/ui/SettingsSaveBar"
 import { SettingsSection } from "./SettingsSection"
@@ -36,15 +37,33 @@ function resolveTab(raw: string | null): SettingsTab {
   return raw === "caching" ? "caching" : "trace"
 }
 
+/** Write, copy, and private-key permissions; copy and keys also need `settings.write`. */
+function resolvePermissions(access: Parameters<typeof hasPermission>[0]) {
+  const canWrite = hasPermission(access, PROJECT_PERMISSIONS.settingsWrite)
+  return {
+    canWrite,
+    canCopy: canWrite && hasPermission(access, PROJECT_PERMISSIONS.settingsCopy),
+    canManageKeys: canWrite && hasPermission(access, PROJECT_PERMISSIONS.credentialsManagePrivate),
+  }
+}
+
+interface PageAccess { accountId: string; projectId: string; canWrite: boolean; canManageKeys: boolean }
+
 /** The loaded sections, or the loading or failure note in their place. */
-function settingsBody(controller: ProjectSettingsController, canWrite: boolean, tab: SettingsTab) {
+function settingsBody(controller: ProjectSettingsController, access: PageAccess, tab: SettingsTab) {
   const { settings } = controller
+  const { canWrite } = access
   return (
     <>
       {settings.status === "loading" && <p role="status" className={NOTE_CLASS}>Loading settings…</p>}
       {settings.status === "error" && <p role="alert" className={NOTE_CLASS}>The settings could not be loaded.</p>}
       {settings.status === "ready" && tab === "caching" && (
-        <ProjectCachePolicySection fields={settings.data.fields} editable={canWrite} controller={controller} />
+        <div className="space-y-8 pb-24">
+          <ProjectCachePolicySection fields={settings.data.fields} editable={canWrite} controller={controller} />
+          <ProjectCacheModelsSection
+            {...access} settingsRevision={settings.data.projectRevision} onSaved={controller.adoptRevision}
+          />
+        </div>
       )}
       {settings.status === "ready" && tab === "trace" && (
         <div className="space-y-8 pb-20">
@@ -76,9 +95,8 @@ export function ProjectSettingsPage({ accountId }: { accountId: string }) {
   const { projects } = useProjects()
   const [searchParams, setSearchParams] = useSearchParams()
   const activeTab = resolveTab(searchParams.get("tab"))
-  const access = accessState.status === "ready" ? accessState.data : null
-  const canWrite = hasPermission(access, PROJECT_PERMISSIONS.settingsWrite)
-  const canCopy = canWrite && hasPermission(access, PROJECT_PERMISSIONS.settingsCopy)
+  const { canWrite, canCopy, canManageKeys } = resolvePermissions(accessState.status === "ready" ? accessState.data : null)
+  const pageAccess: PageAccess = { accountId, projectId, canWrite, canManageKeys }
   const controller = useProjectSettingsController({ accountId, projectId })
   const [copying, setCopying] = useState(false)
   const sources = useMemo(() => projects.filter((project) => project.id !== projectId), [projects, projectId])
@@ -121,8 +139,8 @@ export function ProjectSettingsPage({ accountId }: { accountId: string }) {
 
       <PillTabs options={SETTINGS_TABS} ariaLabel="Project settings sections" idPrefix="project-settings" value={activeTab} onValueChange={handleTabChange} className="gap-6">
         <PillTabsList />
-        <PillTabsPanel value="trace">{settingsBody(controller, canWrite, "trace")}</PillTabsPanel>
-        <PillTabsPanel value="caching">{settingsBody(controller, canWrite, "caching")}</PillTabsPanel>
+        <PillTabsPanel value="trace">{settingsBody(controller, pageAccess, "trace")}</PillTabsPanel>
+        <PillTabsPanel value="caching">{settingsBody(controller, pageAccess, "caching")}</PillTabsPanel>
       </PillTabs>
 
       {canWrite && (
