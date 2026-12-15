@@ -55,6 +55,24 @@ export const classifierOptions = (current: ClassifierBackendKind): SelectOption[
     ? [...BASE_CLASSIFIER_OPTIONS, { value: "systemone_mock", label: "SystemOne Mock", description: "Legacy mock; falls back to heuristic" }]
     : BASE_CLASSIFIER_OPTIONS
 
+/** An optional template: applying it pre-fills fields that stay freely editable afterwards. */
+export interface CachePreset<TPatch> { id: string; label: string; description: string; patch: TPatch }
+type ClassifierPatch = Pick<SystemCacheConfig, "classifier_backend" | "classifier_base_url" | "classifier_model">
+const OPENROUTER_URL = "https://openrouter.ai", JEV_MODEL = "typesafe/jev-1.14"
+const systemOnePreset = (id: string, label: string, url: string, model: string): CachePreset<ClassifierPatch> =>
+  ({ id, label, description: `${url} · ${model}`, patch: { classifier_backend: "systemone_http", classifier_base_url: url, classifier_model: model } })
+export const CLASSIFIER_PRESETS: readonly CachePreset<ClassifierPatch>[] = [
+  systemOnePreset("openrouter-jev-1.14", "OpenRouter — TypeSafe Jev 1.14", OPENROUTER_URL, JEV_MODEL),
+  systemOnePreset("openrouter-jev-latest", "OpenRouter — TypeSafe Jev Latest", OPENROUTER_URL, "~typesafe/jev-latest"),
+  { ...systemOnePreset("local-systemone", "Local SystemOne HTTP", "http://localhost:8090", JEV_MODEL), description: "http://localhost:8090 · keyless" },
+]
+// Blank values fall back to the server defaults, so they match the OpenRouter Jev 1.14 preset.
+const classifierKey = (url: string | null, model: string | null) => `${(url?.trim() || OPENROUTER_URL).replace(/\/+$/, "")} ${model?.trim() || JEV_MODEL}`
+/** The preset the draft classifier endpoint matches, or null for a custom endpoint. */
+export const matchClassifierPreset = (c: SystemCacheConfig): string | null =>
+  c.classifier_backend !== "systemone_http" ? null
+    : CLASSIFIER_PRESETS.find((p) => classifierKey(p.patch.classifier_base_url, p.patch.classifier_model) === classifierKey(c.classifier_base_url, c.classifier_model))?.id ?? null
+
 export interface SecretDrafts { values: Record<CacheVaultSlot, string>; clear: Record<CacheVaultSlot, boolean> }
 export const EMPTY_SECRET_DRAFTS: SecretDrafts = {
   values: { qdrant: "", embedding: "", rerank: "", classifier: "" },

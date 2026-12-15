@@ -394,6 +394,56 @@ describe("SystemCachePage", () => {
     expect(consoleError).not.toHaveBeenCalled()
   })
 
+  it("applies optional SystemOne presets, reads manual edits as Custom, and saves a keyless local endpoint", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    const user = userEvent.setup()
+    const base = configFixture({ secrets: { qdrant_configured: true, embedding_configured: true, rerank_configured: true, classifier_configured: false } })
+    const stub = installFetchStub((req) => {
+      if (req.url === "/api/v1/system/cache/config" && req.method === "GET") return ok(base)
+      if (req.url === "/api/v1/system/cache/config" && req.method === "PUT") {
+        const body = req.body as { config: CacheSystemConfigResponse["config"] }
+        return ok({ ...base, revision: 2, config: body.config })
+      }
+      return err(404, { detail: "unexpected" })
+    })
+
+    render(<SystemCachePage />)
+    const section = await screen.findByRole("region", { name: "Volatility classifier" })
+    const preset = within(section).getByRole("combobox", { name: "Preset" })
+    const url = within(section).getByLabelText("Endpoint URL") as HTMLInputElement
+    const model = within(section).getByLabelText("Model ID") as HTMLInputElement
+    expect(preset).toHaveTextContent("OpenRouter — TypeSafe Jev 1.14")
+    expect(within(section).getByLabelText("Classifier API key")).toHaveAccessibleDescription(/Required for OpenRouter/)
+
+    await user.click(preset)
+    await user.click(screen.getByRole("option", { name: /TypeSafe Jev Latest/ }))
+    expect(model.value).toBe("~typesafe/jev-latest")
+    expect(url.value).toBe("https://openrouter.ai")
+    expect(screen.getByRole("region", { name: "Unsaved changes" })).toHaveTextContent("1 unsaved change")
+
+    await user.type(model, "-beta")
+    expect(preset).toHaveTextContent("Custom")
+    expect(model.value).toBe("~typesafe/jev-latest-beta")
+    await user.click(preset)
+    await user.click(screen.getByRole("option", { name: /Local SystemOne HTTP/ }))
+    expect(preset).toHaveTextContent("Local SystemOne HTTP")
+    await user.type(url, "/")
+    expect(preset).toHaveTextContent("Local SystemOne HTTP")
+    await user.type(url, "v1")
+    expect(preset).toHaveTextContent("Custom")
+    await user.clear(url)
+    await user.type(url, "http://localhost:8090")
+    expect(preset).toHaveTextContent("Local SystemOne HTTP")
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    await screen.findByText("Cache infrastructure saved")
+    const putBody = stub.requestsTo("/api/v1/system/cache/config").find((r) => r.method === "PUT")?.body as { config: Record<string, unknown> } & Record<string, unknown>
+    expect(putBody.config).toMatchObject({ classifier_backend: "systemone_http", classifier_base_url: "http://localhost:8090", classifier_model: "typesafe/jev-1.14" })
+    expect(putBody.classifier_api_key).toBeUndefined()
+    expect(putBody.clear_classifier_api_key).toBe(false)
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
   it("disables initial-load Retry button while refreshing and recovers once reload resolves", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
     const user = userEvent.setup()
