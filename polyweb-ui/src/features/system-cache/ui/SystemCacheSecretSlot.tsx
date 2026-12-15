@@ -3,10 +3,10 @@ import { Tag } from "@/shared/ui/Tag"
 
 /** Write-only encrypted vault API key slot with flex status header (zero overlap). */
 export function SystemCacheSecretSlot(props: {
-  id: string; label: string; configured: boolean; value: string; clear: boolean; disabled: boolean
+  id: string; label: string; configured: boolean; value: string; clear: boolean; disabled: boolean; hint?: string
   onChange: (value: string) => void; onClearChange: (clear: boolean) => void
 }) {
-  const { id, label, configured, value, clear, disabled, onChange, onClearChange } = props
+  const { id, label, configured, value, clear, disabled, hint, onChange, onClearChange } = props
   return (
     <div className="min-w-0">
       <div className="mb-[6px] flex min-h-5 flex-wrap items-center justify-between gap-2">
@@ -15,11 +15,12 @@ export function SystemCacheSecretSlot(props: {
       </div>
       <input
         id={id} name={id} type="password" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false}
-        data-1p-ignore data-lpignore="true" value={value} disabled={disabled || clear}
+        data-1p-ignore data-lpignore="true" aria-describedby={hint ? `${id}-hint` : undefined} value={value} disabled={disabled || clear}
         placeholder={configured ? "Enter a new key to rotate" : "Optional API key"}
         onChange={(event) => onChange(event.target.value)}
         className="fs-input font-mono text-[12px]"
       />
+      {hint && <p id={`${id}-hint`} className="fs-hint">{hint}</p>}
       {configured && <div className="mt-2"><Checkbox id={`${id}-clear`} checked={clear} disabled={disabled} onChange={onClearChange} label="Clear stored key on save" /></div>}
     </div>
   )

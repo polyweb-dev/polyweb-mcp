@@ -155,13 +155,12 @@ async def _probe_http_target[T: _Probeable](
     make_target: Callable[[_PreparedTarget], T | None],
     *,
     missing_url: str,
-    missing_target: str | None = None,
 ) -> tuple[bool, str, str | None, T | None]:
     prep = await _prepare_http_probe(ctx, slot, override_url, inline_key, missing_url)
     if isinstance(prep, str):
         return False, prep, None, None
     ok, detail, target = await _probe_ephemeral(
-        partial(make_target, prep), missing_detail=missing_target or missing_url
+        partial(make_target, prep), missing_detail=missing_url
     )
     return ok, detail, prep.api_key, target
 
@@ -307,7 +306,6 @@ async def _probe_classifier(req: ca.CacheConnectionTestRequest, ctx: _ProbeCtx) 
             client=ctx.client,
         ),
         missing_url="Classifier base URL is required for systemone_http",
-        missing_target="Classifier API key is required for systemone_http",
     )
     return ok, detail, api_key
 

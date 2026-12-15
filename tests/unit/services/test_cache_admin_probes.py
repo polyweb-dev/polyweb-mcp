@@ -224,11 +224,16 @@ async def test_connection_authz_ssrf_and_probes(monkeypatch: MonkeyPatch, tmp_pa
             (_TGT.VECTOR_STORE, {"qdrant_collection": "c2"}, "api-key", "sk-qdrant"),
             (_TGT.VECTOR_STORE, q_x, "api-key", None),
             (_TGT.CLASSIFIER, {}, _AUTH, "Bearer sk-classifier"),
+            (_TGT.CLASSIFIER, {"classifier_base_url": "https://evil.io"}, _AUTH, None),
         ):
             r = await h.c(tgt, **kw)
             assert r.ok and h.calls[-1].headers.get(hdr) == val
             if tgt is _TGT.EMBEDDING and not kw:
                 assert (r.detected_dimensions, r.dimension_mismatch) == (512, False)
+        h.has_vault = False
+        rk = await h.c(_TGT.CLASSIFIER, classifier_base_url="http://127.0.0.1:8080/decisions")
+        assert rk.ok and h.calls[-1].headers.get(_AUTH) is None
+        h.has_vault = True
         h.slots["cache.embedding.r0"] = "bad key"
         for tgt, kw, ok_e, sub in (
             (_TGT.EMBEDDING, {}, False, "whitespace"),
@@ -236,7 +241,6 @@ async def test_connection_authz_ssrf_and_probes(monkeypatch: MonkeyPatch, tmp_pa
             (_TGT.RERANK, {"rerank_backend": _RB.NONE}, False, "none"),
             (_TGT.CLASSIFIER, {"classifier_backend": _CB.HEURISTIC}, True, "heuristic"),
             (_TGT.CLASSIFIER, {"classifier_backend": _CB.SYSTEMONE_MOCK}, False, "systemone_mock"),
-            (_TGT.CLASSIFIER, {"classifier_base_url": "https://evil.io"}, False, "API key"),
         ):
             assert (r := await h.c(tgt, **kw)).ok is ok_e and sub in r.detail
     h.doc = _DOC(cache=_CFG(backend=_VB.QDRANT, embedding_backend=_EB.TEI, rerank_backend=_RB.TEI))
@@ -268,14 +272,18 @@ async def test_classify_query_authz_jev_and_fallbacks(monkeypatch: MonkeyPatch) 
         (_RO, True, True, None, "https://wikipedia.org/wiki/TCP", "fetch", _CB.HEURISTIC, ""),
         (_RO, True, True, None, "what is tcp", "search", _CB.SYSTEMONE_MOCK, "systemone_mock"),
         (_ADMIN, False, True, _PRIV, "what is tcp", "search", None, "private"),
-        (_ADMIN, True, False, None, "what is tcp", "search", None, "not configured"),
     ):
         h.actor, h.priv, h.has_vault = act, priv, has_v
         h.doc = _DOC(cache=_FULL_CFG.model_copy(update={"classifier_base_url": url}))
         assert (r := await h.q(q, op, bkd)).source is _CB.HEURISTIC and sub in r.reason
     assert h.vreads == 0
-    h.has_vault = True
+    h.doc = _DOC(cache=_FULL_CFG)
+    h.actor, h.priv = _ADMIN, True
     async with h.http():
+        h.has_vault = False
+        r_keyless = await h.q("latest release", "fetch")
+        assert r_keyless.source is _CB.SYSTEMONE_HTTP and h.calls[-1].headers.get(_AUTH) is None
+        h.has_vault = True
         for m, q, op, src, t, note in (
             ("ok", "latest release", "fetch", _CB.SYSTEMONE_HTTP, 180, ""),
             ("leak", "latest release", "fetch", _CB.SYSTEMONE_HTTP, 180, ""),

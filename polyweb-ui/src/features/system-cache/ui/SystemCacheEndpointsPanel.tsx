@@ -10,9 +10,10 @@ import { Select, type SelectOption } from "@/shared/ui/select"
 import { TextField } from "@/shared/ui/TextField"
 import {
   BACKEND_OPTIONS, EMBEDDING_BACKEND_OPTIONS, NUMERIC_SPECS, RERANK_BACKEND_OPTIONS,
-  RETRIEVAL_MODE_OPTIONS, classifierOptions, pickEnum, type InfraErrorField,
+  RETRIEVAL_MODE_OPTIONS, CLASSIFIER_PRESETS, classifierOptions, matchClassifierPreset, pickEnum, type InfraErrorField,
 } from "../model/systemCacheForm"
 import type { SystemCacheController } from "../model/useSystemCacheController"
+import { CachePresetSelect } from "./CachePresetSelect"
 import { SystemCacheSecretSlot } from "./SystemCacheSecretSlot"
 import { SystemCacheTestBadge } from "./SystemCacheTestBadge"
 
@@ -42,9 +43,10 @@ function renderMono(ctrl: SystemCacheController, opts: { id: string; label: stri
     />
   )
 }
+const SLOT_HINTS: Partial<Record<CacheVaultSlot, string>> = { classifier: "Required for OpenRouter. Leave empty for a self-hosted endpoint without auth" }
 function renderSlot(ctrl: SystemCacheController, slot: CacheVaultSlot, id: string, label: string) {
   if (!ctrl.loaded) return null
-  return <SystemCacheSecretSlot id={id} label={label} configured={ctrl.loaded.secrets[`${slot}_configured`]} value={ctrl.secrets.values[slot]} clear={ctrl.secrets.clear[slot]} disabled={ctrl.busy} onChange={(value) => ctrl.updateSecret(slot, { value })} onClearChange={(clear) => ctrl.updateSecret(slot, { clear })} />
+  return <SystemCacheSecretSlot id={id} label={label} configured={ctrl.loaded.secrets[`${slot}_configured`]} hint={SLOT_HINTS[slot]} value={ctrl.secrets.values[slot]} clear={ctrl.secrets.clear[slot]} disabled={ctrl.busy} onChange={(value) => ctrl.updateSecret(slot, { value })} onClearChange={(clear) => ctrl.updateSecret(slot, { clear })} />
 }
 function renderProbeFooter(ctrl: SystemCacheController, target: CacheTestTarget, pushBottom = false) {
   const state = ctrl.probes[target], testing = state?.status === "testing"
@@ -133,11 +135,17 @@ function renderClassifierPanel(ctrl: SystemCacheController) {
       {renderHeader("Query volatility classifier", "Assigns evergreen, semi-static, dynamic, or real-time lifetimes")}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         {renderEnumSelect(ctrl, { id: "cache-classifier-backend", label: "Classifier engine", field: "classifier_backend", allowed: CLASSIFIER_BACKENDS, items: classifierOptions(ctrl.current.classifier_backend) })}
-        {showHttp && renderMono(ctrl, { id: "cache-classifier-model", label: "Model ID", field: "classifier_model", placeholder: "typesafe/jev-1.14" })}
+        {showHttp && (
+          <CachePresetSelect
+            id="cache-classifier-preset" label="Preset" presets={CLASSIFIER_PRESETS} activePresetId={matchClassifierPreset(ctrl.current)} disabled={ctrl.busy}
+            hint="Optional. Fills the endpoint and model; any edit switches to Custom" onApply={(preset) => ctrl.patchConfig(preset.patch)}
+          />
+        )}
       </div>
       {showHttp && (
-        <div className="grid grid-cols-1 gap-4 border-t border-[var(--hairline)] pt-4 xl:grid-cols-2 [&>div:first-child>label]:flex [&>div:first-child>label]:min-h-5 [&>div:first-child>label]:items-center [&>div:first-child>label]:leading-5">
+        <div className="grid grid-cols-1 gap-4 border-t border-[var(--hairline)] pt-4 xl:grid-cols-2">
           {renderMono(ctrl, { id: "cache-classifier-url", label: "Endpoint URL", field: "classifier_base_url", type: "url", placeholder: "https://openrouter.ai", errorField: "classifier_base_url" })}
+          {renderMono(ctrl, { id: "cache-classifier-model", label: "Model ID", field: "classifier_model", placeholder: "typesafe/jev-1.14" })}
           {renderSlot(ctrl, "classifier", "cache-classifier-key", "Classifier API key")}
         </div>
       )}

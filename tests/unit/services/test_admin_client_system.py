@@ -10,6 +10,7 @@ import pytest
 from pydantic import SecretStr as S
 
 from polyweb.configuration.provider_config import ProviderConfigUpdate as PCU
+from polyweb.models import cache_admin as mca
 from polyweb.models import contracts as mc
 from polyweb.models import observability as mo
 from polyweb.models import projects as mp
@@ -51,6 +52,29 @@ _BLD = dict(version="1.0.0", git_sha="1234567", channel="stable", built_at=_T, a
 _BLD |= dict(docs_url="https://d.test", release_notes_url="https://d.test")
 _UP = dict(installed=_BLD, channel="stable", updater_configured=False)
 _US = dict(job_id="j1", status="pending", progress_url="/p", target_version="1.2.3", steps=[])
+_CCFG = dict(
+    revision=2,
+    config={},
+    secrets=dict(
+        qdrant_configured=False,
+        embedding_configured=False,
+        rerank_configured=False,
+        classifier_configured=True,
+    ),
+)
+_CPRB = dict(target="classifier", ok=True, latency_ms=4.5, detail="ready", tested_at=_T)
+_CCLF = dict(
+    category="evergreen",
+    sub_category="encyclopedic",
+    recommended_ttl_seconds=86400,
+    confidence=0.95,
+    source="systemone_http",
+    reason="classified",
+    cacheable=True,
+    inference_ms=12.0,
+    cacheable_score=0.9,
+    model="typesafe/jev-1.14",
+)
 
 
 def _harness(tok: str = "jwt-human"):
@@ -63,13 +87,13 @@ def _harness(tok: str = "jwt-human"):
 
     api = PolywebApiClient("https://a.test", bearer_token=S(tok), transport=httpx.MockTransport(h))
 
-    async def g(coro, rt, r=_NO, b=_NO, st=200):
+    async def g(coro, rt, r=_NO, b=_NO, st=200, headers=None):
         if r is _NO:
             nxt[0] = _R(204)
         elif r is None:
             nxt[0] = _R(st, content=b"null", headers={"content-type": "application/json"})
         else:
-            nxt[0] = _R(st, json=r)
+            nxt[0] = _R(st, json=r, headers=headers)
         out, (m, path) = await coro, rt.split(" ", 1)
         pref = "" if path.startswith(("/stats", "/dashboard")) else "/api/v1"
         assert seen[-1][0] == f"{m} {pref}{path}" and (out is None) == (r in (_NO, None))
@@ -160,7 +184,68 @@ async def test_admin_system_client_all_routes() -> None:
         db = await g(X.get_system_dashboard(limit=5), "GET /dashboard?limit=5", dsh)
         assert st.latest_quota[0].remaining_percent == D("10.0")
         assert st.latest_quota[0].window == "month" and db.provider_limits[0].provider == "exa"
-        assert len(seen) == 42
+        ccu = mca.CacheSystemConfigUpdate(
+            expected_revision=1,
+            config=ms.SystemCacheDefaults(),
+            classifier_api_key=S("sk-clf-wire"),
+        )
+        cc_out = await g(X.get_system_cache_config(), "GET /system/cache/config", _CCFG)
+        assert cc_out.secrets.classifier_configured is True
+        await g(X.put_system_cache_config(ccu), "PUT /system/cache/config", _CCFG, _ANY)
+        assert seen[-1][1]["classifier_api_key"] == "sk-clf-wire"
+        ct_req = mca.CacheConnectionTestRequest(
+            target=mca.CacheTestTarget.CLASSIFIER,
+            classifier_base_url="http://127.0.0.1:8080",
+            classifier_api_key=S("sk-probe-wire"),
+        )
+        await g(
+            X.test_system_cache_connection(ct_req),
+            "POST /system/cache/test-connection",
+            _CPRB,
+            {
+                "target": "classifier",
+                "classifier_base_url": "http://127.0.0.1:8080",
+                "classifier_api_key": "sk-probe-wire",
+            },
+        )
+        cl_req = mca.CacheClassifyRequest(query="what is tcp")
+        cl_out = await g(
+            X.classify_system_cache_query(cl_req),
+            "POST /system/cache/systemone/classify",
+            _CCLF,
+            {"query": "what is tcp", "backend": None, "operation": "search"},
+        )
+        assert cl_out.category.value == "evergreen" and len(seen) == 46
+        for coro, sec in (
+            (X.put_system_cache_config(ccu), "sk-clf-wire"),
+            (X.test_system_cache_connection(ct_req), "sk-probe-wire"),
+        ):
+            with pytest.raises(PolywebClientError) as ei:
+                await g(coro, "PUT /x", {"detail": f"bad key {sec}"}, _ANY, 422)
+            assert sec not in ei.value.payload.detail and "[REDACTED]" in ei.value.payload.detail
+        special = "sk-clf-A9+/=?"
+        special_ccu = mca.CacheSystemConfigUpdate(
+            expected_revision=1, config=ms.SystemCacheDefaults(), classifier_api_key=special
+        )
+        with pytest.raises(PolywebClientError) as ei:
+            await g(
+                X.put_system_cache_config(special_ccu),
+                "PUT /x",
+                {
+                    "detail": "bad sk-clf-A9%2b%2f%3d%3f",
+                    "provider": special,
+                    "code": special,
+                },
+                _ANY,
+                422,
+                headers={"X-Trace-Id": special},
+            )
+        dumped = str(ei.value.payload.model_dump())
+        assert special not in dumped and "sk-clf-A9%2b" not in dumped.lower()
+        assert ei.value.__context__ is None and ei.value.__cause__ is None
+        assert ei.value.payload.provider == "[REDACTED]"
+        assert ei.value.payload.server_code == "[REDACTED]"
+        assert ei.value.payload.trace_id == "[REDACTED]"
 
 
 async def test_admin_system_validation_errors_and_auth_fence() -> None:

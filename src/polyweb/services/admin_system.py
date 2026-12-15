@@ -6,9 +6,11 @@ import re
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any, Final
+from urllib.parse import quote
 from uuid import UUID
 
 from polyweb.configuration.provider_config import ProviderConfigUpdate
+from polyweb.models import cache_admin as ca
 from polyweb.models.contracts import (
     CircuitBreakerStatusResponse,
     ManualQuotaResponse,
@@ -65,6 +67,7 @@ from polyweb.services.admin_client import (
     trace_id_segment,
     uuid_segment,
 )
+from polyweb.services.api_client import PolywebClientError
 from polyweb.services.monitoring import (
     DEFAULT_RECENT_LIMIT,
     MAX_RECENT_LIMIT,
@@ -76,6 +79,41 @@ from polyweb.services.observability import DEFAULT_TRACE_LIMIT
 
 _PUBLISHED_CHANNELS: Final[frozenset[str]] = frozenset({"stable", "beta", "nightly"})
 _CTRL_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
+_CACHE_SLOTS: Final[tuple[str, ...]] = ("qdrant", "embedding", "rerank", "classifier")
+_PCT_HEX_RE: Final[re.Pattern[str]] = re.compile(r"%[0-9A-F]{2}")
+_ERROR_TEXT_FIELDS: Final[tuple[str, ...]] = ("detail", "provider", "server_code", "trace_id")
+
+
+def _cache_secret_pattern(
+    body: ca.CacheSystemConfigUpdate | ca.CacheConnectionTestRequest,
+) -> re.Pattern[str] | None:
+    patterns: dict[str, int] = {}
+    for slot in _CACHE_SLOTS:
+        sec = getattr(body, f"{slot}_api_key")
+        if sec is None or not (raw := sec.get_secret_value().strip()):
+            continue
+        patterns[re.escape(raw)] = len(raw)
+        for safe in ("", "/"):
+            if (quoted := quote(raw, safe=safe)) != raw:
+                encoded = _PCT_HEX_RE.sub(lambda m: f"(?i:{m.group(0)})", re.escape(quoted))
+                patterns[encoded] = len(quoted)
+    if not patterns:
+        return None
+    return re.compile("|".join(sorted(patterns, key=lambda p: (patterns[p], p), reverse=True)))
+
+
+def _scrub_cache_error(
+    exc: PolywebClientError, body: ca.CacheSystemConfigUpdate | ca.CacheConnectionTestRequest
+) -> PolywebClientError:
+    if (pattern := _cache_secret_pattern(body)) is None:
+        return exc
+    updates = {
+        field: red
+        for field in _ERROR_TEXT_FIELDS
+        if isinstance(val := getattr(exc.payload, field), str)
+        and (red := pattern.sub("[REDACTED]", val)) != val
+    }
+    return PolywebClientError(exc.payload.model_copy(update=updates)) if updates else exc
 
 
 def _prov(provider_id: str, suffix: str = "") -> str:
@@ -394,3 +432,41 @@ class AdminSystemClient(AdminResource):
     async def start_system_update(self, body: StartUpdateRequest) -> StartUpdateResponse:
         _semver_param(body.target_version)
         return await self._model("POST", "/api/v1/system/updates", StartUpdateResponse, body=body)
+
+    async def _cache_secret_call[T: (ca.CacheSystemConfigResponse, ca.CacheConnectionTestResponse)](
+        self,
+        method: str,
+        path: str,
+        model: type[T],
+        body: ca.CacheSystemConfigUpdate | ca.CacheConnectionTestRequest,
+        **kw: Any,
+    ) -> T:
+        scrubbed: PolywebClientError | None = None
+        try:
+            return await self._model(method, path, model, body=body, reveal_secrets=True, **kw)
+        except PolywebClientError as exc:
+            scrubbed = _scrub_cache_error(exc, body)
+        raise scrubbed
+
+    async def get_system_cache_config(self) -> ca.CacheSystemConfigResponse:
+        return await self._model("GET", "/api/v1/system/cache/config", ca.CacheSystemConfigResponse)
+
+    async def put_system_cache_config(
+        self, body: ca.CacheSystemConfigUpdate
+    ) -> ca.CacheSystemConfigResponse:
+        p = "/api/v1/system/cache/config"
+        return await self._cache_secret_call("PUT", p, ca.CacheSystemConfigResponse, body)
+
+    async def test_system_cache_connection(
+        self, body: ca.CacheConnectionTestRequest
+    ) -> ca.CacheConnectionTestResponse:
+        p = "/api/v1/system/cache/test-connection"
+        return await self._cache_secret_call(
+            "POST", p, ca.CacheConnectionTestResponse, body, exclude_unset=True
+        )
+
+    async def classify_system_cache_query(
+        self, body: ca.CacheClassifyRequest
+    ) -> ca.CacheClassifyResponse:
+        p = "/api/v1/system/cache/systemone/classify"
+        return await self._model("POST", p, ca.CacheClassifyResponse, body=body)
