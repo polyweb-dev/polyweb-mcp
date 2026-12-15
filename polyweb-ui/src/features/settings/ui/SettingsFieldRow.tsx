@@ -81,8 +81,8 @@ function isLimitedTraceDetail(field: SettingsField): boolean {
   return field.id === "trace.detail" && disabledOptionReason(field, "full") !== null
 }
 
-function controlKey(generation: number, field: SettingsField, inheriting: boolean): string {
-  return `${generation}:${String(field.effectiveValue)}:${inheriting ? "inherit" : "value"}`
+function controlKey(generation: number, field: SettingsField, resetCount: number): string {
+  return `${generation}:${String(field.effectiveValue)}:${resetCount}`
 }
 
 /**
@@ -125,7 +125,7 @@ export function SettingsFieldRow(props: SettingsFieldRowProps) {
       <div className={SETTING_CONTROL_COLUMN}>
         {canEdit && !limitedDetail ? (
           <SettingsFieldControl
-            key={`${controlKey(generation, field, inheriting)}:${resetCount}`}
+            key={controlKey(generation, field, resetCount)}
             field={field}
             value={controlValue(draft, field)}
             disabled={pending}

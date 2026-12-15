@@ -568,10 +568,10 @@ describe("ProjectSettingsPage search intent routing", () => {
     expect(within(row).getByRole("textbox", { name: "Custom SystemOne model" })).toHaveValue(
       "anthropic/claude-haiku-4.5"
     )
-    expect(within(row).getByText("Overridden · default typesafe/jev-1.14")).toBeInTheDocument()
+    expect(within(row).getByText("Overrides system default (typesafe/jev-1.14)")).toBeInTheDocument()
 
     await user.click(within(row).getByRole("button", { name: "Reset SystemOne model" }))
-    expect(within(row).getByText("System default after saving")).toBeInTheDocument()
+    expect(within(row).getByText("Will reset to system default on save")).toBeInTheDocument()
     expect(within(row).getByRole("combobox", { name: "SystemOne model" })).toHaveTextContent(
       "TypeSafe Jev 1.14 (default)"
     )
