@@ -700,3 +700,22 @@ describe("KeysPoolsPage Parallel balance exits", () => {
     expect(showToast).toHaveBeenCalledWith("Key saved", "success")
   })
 })
+
+describe("Follow-up repro: Provider keys plain language and delete toast (UX redesign #252/#262/#263)", () => {
+  it("does not repeat the project name or say 'Deleted pools' when deleting a key", async () => {
+    const showToast = vi.fn()
+    api.listVaultKeys.mockResolvedValue([key])
+    api.listKeyPools.mockResolvedValue([pool])
+    api.listVaultProjects.mockResolvedValue([{ id: "p1", name: "Research", available_providers: ["tavily"] }])
+    api.deleteVaultKey.mockResolvedValue({ deleted_pools: [{ id: "pool1", project_id: "p1" }] })
+    renderPage(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}><KeysPoolsPage /></NotificationsContext.Provider>)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: "Actions for Main" }))
+    await user.click(await screen.findByRole("button", { name: "Delete key" }))
+    await user.click(within(screen.getByRole("dialog", { name: "Delete key Main" })).getByRole("button", { name: "Delete key" }))
+    await waitFor(() => expect(showToast).toHaveBeenCalled())
+    const message = String(showToast.mock.calls[0]?.[0] ?? "")
+    expect(message).not.toContain("Research (Research)")
+    expect(message).not.toMatch(/\bpools?\b/i)
+  })
+})

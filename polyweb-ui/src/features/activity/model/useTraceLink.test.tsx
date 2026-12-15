@@ -80,4 +80,29 @@ describe("useTraceLink", () => {
   it("builds the Activity address of one trace", () => {
     expect(traceLink("https://pw.example", "p 1", "t/2")).toBe("https://pw.example/p/p%201/activity?trace=t%2F2")
   })
+
+  it("repro #246: browser Back closes an opened trace and stays on Activity instead of leaving the page", () => {
+    const openTrace = vi.fn()
+    const closeTrace = vi.fn()
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <MemoryRouter initialEntries={["/p/p1/providers", "/p/p1/activity"]} initialIndex={1}>
+        {children}
+      </MemoryRouter>
+    )
+    const { result, rerender } = renderHook(({ selection }: { selection: { traceId: string } | null }) => ({
+      link: useTraceLink({ selection, openTrace, closeTrace }),
+      location: useLocation(),
+      navigate: useNavigate(),
+    }), { wrapper, initialProps: { selection: null as { traceId: string } | null } })
+
+    act(() => result.current.link.open("t-1"))
+    rerender({ selection: { traceId: "t-1" } })
+    expect(result.current.location.pathname).toBe("/p/p1/activity")
+    expect(result.current.location.search).toBe("?trace=t-1")
+
+    act(() => { void result.current.navigate(-1) })
+    expect(result.current.location.pathname).toBe("/p/p1/activity")
+    expect(result.current.location.search).toBe("")
+    expect(closeTrace).toHaveBeenCalledTimes(1)
+  })
 })

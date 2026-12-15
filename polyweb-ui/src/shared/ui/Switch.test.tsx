@@ -204,4 +204,11 @@ describe("Switch contract", () => {
     expect(sw).not.toBeChecked()
     expect(sw).toHaveClass("bg-transparent", "disabled:opacity-45")
   })
+
+  it("repro #248: uses a light/high-contrast thumb instead of --text-strong (which is near-black in Light theme)", () => {
+    render(<Switch checked onChange={() => {}} ariaLabel="Demo" />)
+    const thumb = screen.getByRole("switch", { name: "Demo" }).querySelector("span")
+    expect(thumb).not.toBeNull()
+    expect(thumb?.className).not.toContain("bg-[var(--text-strong)]")
+  })
 })

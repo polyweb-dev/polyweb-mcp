@@ -76,4 +76,12 @@ describe("CommandPalette", () => {
     expect(screen.queryByRole("combobox", { name: "Search projects, pages and actions" })).toBeNull()
     other.remove()
   })
+
+  it("repro #256: uses sentence-case section headings (no uppercase class per index.css)", async () => {
+    renderPalette()
+    await userEvent.keyboard("{Control>}k{/Control}")
+    const dialog = await screen.findByRole("dialog", { name: "Find" })
+    const uppercaseHeaders = Array.from(dialog.querySelectorAll("*")).filter((el) => el.classList.contains("uppercase"))
+    expect(uppercaseHeaders).toHaveLength(0)
+  })
 })

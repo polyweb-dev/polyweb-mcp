@@ -302,3 +302,31 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     expect(within(screen.getByRole("dialog", { name: "Share keys with a project" })).getByText("No available projects")).toBeInTheDocument()
   })
 })
+
+describe("Follow-up repro: Share keys with a project (UX redesign #252/#262)", () => {
+  it("does not display 'No available projects' in the project picker when eligible projects exist", () => {
+    render(<BulkPoolsDialog rows={rowsOf({ key: vaultKey(), pools: [] })} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />)
+    expect(screen.getByRole("combobox", { name: "Project" })).not.toHaveTextContent("No available projects")
+  })
+
+  it("uses plain language instead of 'pool' jargon in the bulk share dialog", () => {
+    render(<BulkPoolsDialog rows={rowsOf({ key: vaultKey(), pools: [] })} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />)
+    const dialog = screen.getByRole("dialog", { name: "Share keys with a project" })
+    expect(dialog.textContent).not.toMatch(/\bpools?\b/i)
+  })
+
+  it("disables provider checkboxes after a run and does not offer Retry remaining when only non-retryable items remain", async () => {
+    const user = userEvent.setup()
+    render(<BulkPoolsDialog rows={rowsOf(
+      { key: vaultKey({ id: "k1", label: "First" }), pools: [] },
+      { key: vaultKey({ id: "k2", label: "Second" }), pools: [] },
+      { key: vaultKey({ id: "k-keenable", provider_type: "keenable", label: "Keenable key", auth_mode: "keyless", capacity: null }), pools: [] },
+    )} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />)
+    await user.click(screen.getByRole("combobox", { name: "Project" }))
+    await user.click(await screen.findByRole("option", { name: "Alpha" }))
+    await user.click(screen.getByRole("button", { name: "Create 2 pools" }))
+    expect(await screen.findByText(/Brave Search: 2 keys \(First, Second\)/)).toBeInTheDocument()
+    expect(screen.getByRole("checkbox", { name: "Brave Search" })).toBeDisabled()
+    expect(screen.queryByRole("button", { name: "Retry remaining" })).not.toBeInTheDocument()
+  })
+})
