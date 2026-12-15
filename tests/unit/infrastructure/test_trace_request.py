@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 
 import pytest
 
@@ -133,3 +134,42 @@ def test_masked_request_json_caps_oversized_payloads() -> None:
     )
     encoded = masked_request_json(request)
     assert len(encoded) <= 32_768
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("https://alice:s3cr3t!pass@example.com/path", "https://[REDACTED]@example.com/path"),
+        ("SSN 123-45-6789", "SSN [SSN]"),
+        ("max_tokens=500", "max_tokens=500"),
+        ("Cookie: a=1; b=secret2", "Cookie: [REDACTED]"),
+        ('password="multi word secret" ok', "password=[REDACTED] ok"),
+        ("refresh_token=abc&user_password=x", "refresh_token=[REDACTED]&user_password=[REDACTED]"),
+        ("keys AKIAABCDEFGHIJKLMNOP ghp_" + "a" * 24, "keys [REDACTED] [REDACTED]"),
+    ],
+)
+def test_mask_text_review_round_cases(text: str, expected: str) -> None:
+    assert mask_text(text) == expected
+
+
+def test_mask_text_is_linear_on_adversarial_input() -> None:
+    started = time.perf_counter()
+    for payload in ("a@" * 25_000, "1 " * 25_000, "a:" * 25_000, "+1 " * 16_000):
+        mask_text(payload)
+    assert time.perf_counter() - started < 1.0
+
+
+def test_mask_text_leaves_every_uuid_alone() -> None:
+    values = [str(uuid.uuid4()) for _ in range(2_000)]
+    assert [mask_text(value) for value in values] == values
+
+
+def test_mask_value_masks_keys_tuples_and_non_finite_numbers() -> None:
+    masked = mask_value({"ada@example.com": (1.5, float("nan")), "total_max_tokens": 9})
+    assert masked == {"[EMAIL]": [1.5, "nan"], "total_max_tokens": 9}
+
+
+def test_masked_request_json_cuts_long_lists_and_stays_valid_json() -> None:
+    request = SearchRequest(query="polyweb", domains=[f"s{i}.example.com" for i in range(3000)])
+    body = json.loads(masked_request_json(request))
+    assert body["domains"][-1] == "[2900 more items]" and len(body["domains"]) == 101

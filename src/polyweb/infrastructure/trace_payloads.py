@@ -27,7 +27,7 @@ from polyweb.infrastructure.observability import (
     error_type_of,
     scrubbed_json_dumps,
 )
-from polyweb.infrastructure.trace_request import INLINE_SECRET_RE, masked_request_json
+from polyweb.infrastructure.trace_request import masked_request_json, redact_inline_secrets
 from polyweb.models.cache import CacheMode, ResponseCacheInfo
 from polyweb.models.contracts import (
     FetchRequest,
@@ -75,7 +75,7 @@ def _opt_attrs(req: SearchRequest | FetchRequest) -> dict[str, object]:
     raw = req.model_dump(mode="json", exclude_none=True, exclude_defaults=True, exclude=ex)
     out: dict[str, object] = {TraceAttribute.REQUEST_BODY: masked_request_json(req)}
     if c := _obs.trace_content_attributes(raw):
-        s = INLINE_SECRET_RE.sub(lambda m: f"{m.group(1) or ''}[REDACTED]", scrubbed_json_dumps(c))
+        s = redact_inline_secrets(scrubbed_json_dumps(c))
         out[TraceAttribute.REQUEST_OPTIONS] = s
     return out
 
