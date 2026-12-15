@@ -11,6 +11,7 @@ import { ProjectNav } from "./SidebarProjectNav"
 import { SettingsBack } from "./SidebarSettingsBack"
 import { SidebarSettingsLink } from "./SidebarSettingsLink"
 import { SidebarAccountMenu } from "./SidebarAccountMenu"
+import { useKeysNeedingAttention } from "./useKeysNeedingAttention"
 import { useSidebarState } from "./useSidebarState"
 
 export interface SidebarProps {
@@ -58,22 +59,24 @@ function projectSelection(pathname: string) {
  * Settings navigation with a way back, so personal and system pages never
  * crowd the project sidebar.
  */
-function renderNavBody(pathname: string, collapsed: boolean, onNavigate?: () => void) {
+function renderNavBody(pathname: string, collapsed: boolean, attention: number, onNavigate?: () => void) {
   const navigate = onNavigate === undefined ? {} : { onNavigate }
   if (isSettingsPath(pathname)) {
     return (
       <>
         <SettingsBack collapsed={collapsed} {...navigate} />
-        <NavList collapsed={collapsed} {...navigate} />
+        <NavList collapsed={collapsed} attention={attention} {...navigate} />
       </>
     )
   }
   return (
     <>
       <ProjectSelector collapsed={collapsed} {...navigate} {...projectSelection(pathname)} />
-      <ProjectNav collapsed={collapsed} {...navigate} />
-      <div aria-hidden="true" className="min-h-4 flex-1" />
-      <SidebarSettingsLink collapsed={collapsed} {...navigate} />
+      {/* Scrolls on short viewports so the Settings link below stays reachable. */}
+      <div className="mb-2 flex min-h-0 flex-1 flex-col overflow-y-auto pb-2">
+        <ProjectNav collapsed={collapsed} {...navigate} />
+      </div>
+      <SidebarSettingsLink collapsed={collapsed} attention={attention} {...navigate} />
     </>
   )
 }
@@ -111,7 +114,7 @@ function renderDrawer(
   menuKey: string,
   drawerOpen: boolean,
   onClose: (returnFocus?: boolean) => void,
-  pathname: string
+  { pathname, attention }: { pathname: string; attention: number }
 ) {
   return (
     <div className="fixed inset-0 z-50 md:hidden">
@@ -140,7 +143,7 @@ function renderDrawer(
             <X aria-hidden="true" />
           </Button>
         </div>
-        {renderNavBody(pathname, false, () => onClose())}
+        {renderNavBody(pathname, false, attention, () => onClose())}
         <div className="shrink-0 p-2">
           <SidebarAccountMenu key={`drawer|${drawerOpen}|${menuKey}`} collapsed={false} />
         </div>
@@ -156,6 +159,8 @@ export function Sidebar({
 }: SidebarProps) {
   const { pathname } = useLocation()
   const { account } = useAuth()
+  // Read once here so switching between project and Settings modes keeps the count.
+  const attention = useKeysNeedingAttention()
   const {
     isCollapsed,
     drawerOpen,
@@ -195,7 +200,7 @@ export function Sidebar({
         <div className="sticky top-0 flex h-screen flex-col overflow-hidden">
           {renderBrandRow(isCollapsed, toggleCollapsed)}
 
-          {renderNavBody(pathname, isCollapsed)}
+          {renderNavBody(pathname, isCollapsed, attention)}
 
           <div className="shrink-0 p-2">
             <SidebarAccountMenu key={menuKey} collapsed={isCollapsed} />
@@ -203,7 +208,7 @@ export function Sidebar({
         </div>
       </aside>
 
-      {drawerOpen && renderDrawer(menuKey, drawerOpen, closeDrawer, pathname)}
+      {drawerOpen && renderDrawer(menuKey, drawerOpen, closeDrawer, { pathname, attention })}
     </>
   )
 }

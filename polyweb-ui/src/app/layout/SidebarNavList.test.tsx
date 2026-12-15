@@ -37,7 +37,7 @@ function ariaLabels(links: HTMLElement[]): Array<string | null> {
 }
 
 function renderNav(systemPermissions: readonly string[] | undefined, collapsed = false) {
-  return renderAuthenticated(<NavList collapsed={collapsed} />, {
+  return renderAuthenticated(<NavList collapsed={collapsed} attention={0} />, {
     account: adminAccountFixture(),
     ...(systemPermissions === undefined ? {} : { systemPermissions }),
   })

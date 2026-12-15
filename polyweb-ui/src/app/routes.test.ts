@@ -6,6 +6,7 @@ import {
   canAccessRoute,
   isGatedRoute,
   isInternalPath,
+  isSettingsPath,
   legacyKeysDestination,
   loginPathFor,
   parseProjectPath,
@@ -295,4 +296,20 @@ describe("returnDestination", () => {
     expect(returnDestination(null)).toBe("/")
     expect(returnDestination(undefined)).toBe("/")
   })
+})
+
+describe("isSettingsPath", () => {
+  it.each(["/account", "/account/keys", "/system/providers", "/system/quotas", "/system/cache", "/system/updates", "/account/"])(
+    "puts %s in the Settings area",
+    (path) => {
+      expect(isSettingsPath(path)).toBe(true)
+    }
+  )
+
+  it.each(["/", "/projects", "/p/alpha", "/p/alpha/usage", "/account/keys/extra", "/system"])(
+    "keeps %s in the project sidebar",
+    (path) => {
+      expect(isSettingsPath(path)).toBe(false)
+    }
+  )
 })

@@ -66,7 +66,11 @@ function LocationProbe() {
   return <div data-testid="test-location">{`${location.pathname}${location.search}`}</div>
 }
 
-async function renderAt(route: string, account: UserAccount = adminAccountFixture()) {
+async function renderAt(
+  route: string,
+  account: UserAccount = adminAccountFixture(),
+  wrapHandler: (handler: FetchHandler) => FetchHandler = (handler) => handler,
+) {
   installImmediateLocks()
   installFakeChannel()
   const backendHandler: FetchHandler = (req) => {
@@ -89,7 +93,7 @@ async function renderAt(route: string, account: UserAccount = adminAccountFixtur
     if (req.url.startsWith("/dashboard")) return ok(dashboardFixture())
     return err(404, { detail: "unhandled test route" })
   }
-  installAuthStub({ account }, backendHandler)
+  installAuthStub({ account }, wrapHandler(backendHandler))
   const result = render(
     <MemoryRouter initialEntries={[route]}>
       <App />
@@ -103,6 +107,12 @@ async function renderAt(route: string, account: UserAccount = adminAccountFixtur
     screen.queryByRole("navigation", { name: "Settings" }) ?? screen.queryByRole("navigation", { name: "Projects" })
   ).not.toBeNull())
   await waitFor(() => expect(screen.queryByText("Loading workspace…")).toBeNull())
+  // The Settings links that need system permissions appear once those load.
+  if (personaSystemPermissions(account).includes("system.settings.read")) {
+    await waitFor(() => expect(
+      screen.queryByRole("navigation", { name: "Settings" }) === null || screen.queryByRole("link", { name: "Provider catalog" }) !== null
+    ).toBe(true))
+  }
   return result
 }
 
@@ -265,39 +275,15 @@ describe("C4-5: sidebar active sync, collapse/drawer/persistence preserved", () 
     }
   })
 
-  it("waits for system access before renderAt('/account') returns (repro for CI #1518 race)", async () => {
-    installImmediateLocks()
-    installFakeChannel()
-    const account = adminAccountFixture()
+  it("renderAt waits for system access before returning (CI #1518 race)", async () => {
     let delayed = false
-    const baseHandler: FetchHandler = (req) => {
-      const access = answerWorkspaceAccess(req, {
-        systemPermissions: [...personaSystemPermissions(account), "vault.manage"],
-        projects: [projectFixture()],
-        projectPermissions: { [PROJECT_ALPHA_ID]: PROJECT_ADMIN_PERMISSIONS },
-      })
-      if (access !== null) return access
-      if (req.url === "/api/v1/providers" && req.method === "GET") return ok(allProvidersFixture())
-      if (req.url === "/api/v1/routing/config" && req.method === "GET") return ok(routingConfigFixture())
-      if (req.url.startsWith("/dashboard")) return ok(dashboardFixture())
-      return err(404, { detail: "unhandled test route" })
-    }
-    installAuthStub({ account }, (req) => {
+    await renderAt("/account", adminAccountFixture(), (handler) => (req) => {
       if (req.url === "/api/v1/system/access" && !delayed) {
         delayed = true
-        return new Promise((resolve) => setTimeout(() => resolve(baseHandler(req)), 30))
+        return new Promise((resolve) => setTimeout(() => resolve(handler(req)), 30))
       }
-      return baseHandler(req)
+      return handler(req)
     })
-    render(
-      <MemoryRouter initialEntries={["/account"]}>
-        <App />
-        <LocationProbe />
-      </MemoryRouter>
-    )
-    // Same wait conditions as renderAt() — resolves before systemAccess arrives, so Provider catalog is missing:
-    await waitFor(() => expect(screen.queryByRole("navigation", { name: "Settings" })).not.toBeNull())
-    await waitFor(() => expect(screen.queryByText("Loading workspace…")).toBeNull())
     expect(
       within(screen.getByRole("navigation", { name: "Settings" })).getByRole("link", { name: "Provider catalog", exact: true })
     ).toBeInTheDocument()

@@ -2,17 +2,18 @@ import { Settings } from "lucide-react"
 import { Link } from "react-router"
 import { TAB_PATHS } from "../routes"
 import { NAV_ICON_CLASS, navLinkClass } from "./navLinkClass"
-import { attentionLabel, useKeysNeedingAttention } from "./useKeysNeedingAttention"
+import { attentionLabel } from "./useKeysNeedingAttention"
 
 interface SidebarSettingsLinkProps {
   collapsed: boolean
+  /** Provider keys needing attention, read once by the sidebar. */
+  attention: number
   onNavigate?: () => void
 }
 
 /** Entry to the Settings area at the foot of the project sidebar. */
-export function SidebarSettingsLink({ collapsed, onNavigate }: SidebarSettingsLinkProps) {
+export function SidebarSettingsLink({ collapsed, attention, onNavigate }: SidebarSettingsLinkProps) {
   // The Settings entry repeats the Provider keys mark, so it shows from every project page.
-  const attention = useKeysNeedingAttention()
   return (
     <div className="shrink-0 px-2">
       <Link

@@ -4,7 +4,7 @@ import { ArrowUpCircle, ChartPie, Database, KeyRound, Library, UserRound } from 
 import { useProjectsOptional } from "@/domains/projects"
 import { TAB_PATHS, canAccessRoute, type TabId } from "../routes"
 import { NAV_ICON_CLASS, navLinkClass } from "./navLinkClass"
-import { attentionLabel, useKeysNeedingAttention } from "./useKeysNeedingAttention"
+import { attentionLabel } from "./useKeysNeedingAttention"
 
 interface NavItem {
   id: TabId
@@ -42,6 +42,8 @@ const GROUPS: NavGroup[] = [
 
 interface NavListProps {
   collapsed: boolean
+  /** Provider keys needing attention, read once by the sidebar. */
+  attention: number
   onNavigate?: () => void
 }
 
@@ -53,9 +55,8 @@ interface NavListProps {
  * it cannot open. A gated link stays hidden until the descriptor has loaded,
  * and a group with no visible link drops its heading.
  */
-export function NavList({ collapsed, onNavigate }: NavListProps) {
+export function NavList({ collapsed, attention: keysAttention, onNavigate }: NavListProps) {
   const { systemAccess } = useProjectsOptional()
-  const keysAttention = useKeysNeedingAttention()
 
   const row = ({ id, label, icon: Icon }: NavItem) => {
     // Only Provider keys carries the mark: some key there needs attention.
