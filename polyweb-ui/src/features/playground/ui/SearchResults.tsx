@@ -167,7 +167,12 @@ export function SearchResults({ controller, result: activeSearch, renderTraceDet
 
             {/* Waterfall Latency Diagnostics */}
             {activeSearch?.waterfall && activeSearch.waterfall.length > 0 && (
-              <WaterfallPanel waterfall={activeSearch.waterfall} cache={activeSearch.cache} />
+              <WaterfallPanel
+                // A new answer remounts the panel, so its bars replay on every search.
+                key={activeSearch.traceId ?? activeSearch.timestamp}
+                waterfall={activeSearch.waterfall}
+                cache={activeSearch.cache}
+              />
             )}
           </div>
         }

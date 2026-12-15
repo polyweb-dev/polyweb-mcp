@@ -43,11 +43,15 @@ export interface LatencyWaterfallProps {
 /** Length of one replay of the whole axis, in milliseconds. */
 const REPLAY_MS = 1200
 
-/** Replay timing of one bar: it starts and grows in proportion to the real timings. */
+/**
+ * Replay timing of one bar: it starts and grows in proportion to the real
+ * timings. Only the timing is inline; the `pw-bar-replay` class applies the
+ * animation, and only when the person has not asked for reduced motion.
+ */
 function replayStyle(segment: PlacedSegment): CSSProperties {
   const delay = Math.round((segment.leftPct / 100) * REPLAY_MS)
   const duration = Math.max(150, Math.round((segment.widthPct / 100) * REPLAY_MS))
-  return { animation: `pw-bar-grow ${duration}ms ease-out ${delay}ms both`, transformOrigin: "left" }
+  return { "--pw-delay": `${delay}ms`, "--pw-duration": `${duration}ms`, transformOrigin: "left" } as CSSProperties
 }
 
 /** A segment whose geometry is already clamped inside the track. */
@@ -120,7 +124,7 @@ function renderSegments(segments: readonly PlacedSegment[], replay: boolean) {
   return segments.map((segment, index) => (
     <span
       key={`${index}:${segment.leftPct}`}
-      className="absolute inset-y-0 transition-[width] duration-300 motion-reduce:transition-none motion-reduce:[animation:none]"
+      className={cn("absolute inset-y-0 transition-[width] duration-300 motion-reduce:transition-none", replay && "pw-bar-replay")}
       style={{
         left: `${segment.leftPct}%`,
         width: `${segment.widthPct}%`,

@@ -436,7 +436,13 @@ input[type="radio"] {
   }
 }
 
-/* Playground waterfall replay: a bar grows from its start (see LatencyWaterfall replay). */
+/* Playground waterfall replay: a bar grows from its start (see LatencyWaterfall replay).
+   The class carries the animation so reduced motion turns it off; the bar sets the timing. */
+@media (prefers-reduced-motion: no-preference) {
+  .pw-bar-replay {
+    animation: pw-bar-grow var(--pw-duration, 600ms) ease-out var(--pw-delay, 0ms) both;
+  }
+}
 @keyframes pw-bar-grow {
   from {
     transform: scaleX(0);

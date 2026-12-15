@@ -28,4 +28,12 @@ describe("fallbackNote", () => {
       waterfall: [item("exa", "rate_limited"), item("exa", "rate_limited"), item("brave", "success")],
     })).toBe("EXA (rate limited)")
   })
+
+  it("does not call a single fanout survivor a fallback", () => {
+    expect(fallbackNote({
+      selectedProviderId: "brave",
+      participatingProviders: ["brave"],
+      waterfall: [item("exa", "failed"), item("brave", "success")],
+    })).toBeNull()
+  })
 })

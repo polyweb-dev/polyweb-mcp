@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { errorFixLinks } from "./errorFixLinks"
+import { canOpenFixLink, errorFixLinks } from "./errorFixLinks"
 
 describe("errorFixLinks", () => {
   it("points an empty balance at balances and keys", () => {
@@ -25,5 +25,15 @@ describe("errorFixLinks", () => {
     // Tavily 429 (src/polyweb/adapters/tavily.py:979)
     expect(errorFixLinks("usage limit exceeded", "p1"))
       .toEqual([{ label: "Review providers", to: "/p/p1/providers" }])
+  })
+
+  it("offers only the fix pages the caller can open", () => {
+    const links = [...errorFixLinks("402 insufficient balance", "p1"), ...errorFixLinks("429", "p1")]
+    const member = { system: { permissions: [] }, project: { permissions: ["search.execute"] } }
+    expect(links.filter((link) => canOpenFixLink(link, member))).toEqual([])
+    const reader = { system: { permissions: ["system.settings.read"] }, project: { permissions: ["providers.read"] } }
+    expect(links.filter((link) => canOpenFixLink(link, reader)).map((link) => link.label)).toEqual(["Check balances", "Review providers"])
+    const admin = { system: { permissions: ["system.settings.read", "vault.manage"] }, project: null }
+    expect(links.filter((link) => canOpenFixLink(link, admin)).map((link) => link.label)).toEqual(["Check balances", "Provider keys"])
   })
 })

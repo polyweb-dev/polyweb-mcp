@@ -1,3 +1,6 @@
+import { hasPermission, PROJECT_PERMISSIONS, SYSTEM_PERMISSIONS } from "@/domains/projects"
+import type { PermissionAccess } from "@/domains/projects"
+
 /** One next step offered under a failed call. */
 export interface FixLink {
   label: string
@@ -14,12 +17,32 @@ const PROVIDER_KEYS_PATH = "/account/keys"
  */
 export function errorFixLinks(error: string, projectId: string): FixLink[] {
   const providers = { label: "Review providers", to: `/p/${projectId}/providers` }
-  if (/quota|out of credits|insufficient|balance|\b402\b/i.test(error)) {
+  if (/quota|credits?\b|insufficient|balance|exhausted|spend cap|\b402\b/i.test(error)) {
     return [{ label: "Check balances", to: QUOTAS_PATH }, { label: "Provider keys", to: PROVIDER_KEYS_PATH }]
   }
   if (/unauthori[sz]ed|invalid (api )?key|\b401\b/i.test(error)) {
     return [{ label: "Update the key", to: PROVIDER_KEYS_PATH }]
   }
-  if (/rate.?limit|too many requests|\b429\b/i.test(error)) return [providers]
+  if (/rate.?limit|usage limit|too many requests|\b429\b/i.test(error)) return [providers]
   return []
+}
+
+/** Who may open each fix link's page: the same permissions its route gate checks. */
+const SYSTEM_LINK_PERMISSIONS: Readonly<Record<string, readonly string[]>> = {
+  [QUOTAS_PATH]: [SYSTEM_PERMISSIONS.settingsRead],
+  [PROVIDER_KEYS_PATH]: [SYSTEM_PERMISSIONS.vaultManage],
+}
+
+/**
+ * Whether the caller can open a fix link's page. A link they cannot open
+ * would bounce them out of the Playground, so it is left out instead.
+ */
+export function canOpenFixLink(
+  link: FixLink,
+  access: { system: PermissionAccess | null | undefined; project: PermissionAccess | null | undefined }
+): boolean {
+  const system = SYSTEM_LINK_PERMISSIONS[link.to]
+  if (system !== undefined) return system.some((permission) => hasPermission(access.system, permission))
+  if (link.to.endsWith("/providers")) return hasPermission(access.project, PROJECT_PERMISSIONS.providersRead)
+  return true
 }
