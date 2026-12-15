@@ -79,7 +79,7 @@ describe("ProviderOwnerLine", () => {
       </MemoryRouter>
     )
 
-    expect(screen.getByRole("note")).toHaveTextContent("Provider owner: ops-lead (you)")
+    expect(screen.getByRole("note")).toHaveTextContent("Provider owner: You")
   })
 
   it("shows Unknown user, never an email, for an owner without a name or username", () => {

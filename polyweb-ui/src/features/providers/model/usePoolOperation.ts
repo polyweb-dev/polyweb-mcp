@@ -41,7 +41,7 @@ export function usePoolOperation(reload: () => void) {
       reload()
       return true
     } catch {
-      setError("The pool did not update. Try again")
+      setError("The change did not save. Try again")
       return false
     } finally {
       inFlight.current = false
@@ -73,7 +73,7 @@ export function usePoolOperation(reload: () => void) {
   const toggle = (pool: ProjectPool, operation: PoolOperation, enabled: boolean) => {
     setError(null)
     if (!enabled && pool.operations.length <= 1) {
-      setError("A pool must allow at least one operation")
+      setError("A key must allow search or fetch. Remove it from the project instead")
       return
     }
     // A dropped toggle (another write in flight) leaves the live Undo alone.

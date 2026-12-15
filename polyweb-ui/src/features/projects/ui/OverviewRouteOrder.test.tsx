@@ -7,7 +7,7 @@ it("shows a load error instead of an empty order", () => {
   render(<MemoryRouter><OverviewRouteOrder projectId="p" canConfigure={false}
     order={{ status: "error", error: new Error("unavailable") }} /></MemoryRouter>)
   expect(screen.getByRole("alert")).toHaveTextContent("The provider order did not load")
-  expect(screen.queryByText("No providers")).not.toBeInTheDocument()
+  expect(screen.queryByText(/^No providers yet/)).not.toBeInTheDocument()
 })
 
 it("shows empty search and fetch orders separately", () => {
@@ -16,7 +16,7 @@ it("shows empty search and fetch orders separately", () => {
     order={{ status: "ready", data: { revision: 1, search: empty, fetch: empty } }} /></MemoryRouter>)
   expect(screen.getByRole("heading", { name: "Search order" })).toBeInTheDocument()
   expect(screen.getByRole("heading", { name: "Fetch order" })).toBeInTheDocument()
-  expect(screen.getAllByText("No providers")).toHaveLength(2)
+  expect(screen.getAllByText(/^No providers yet/)).toHaveLength(2)
 })
 
 it("links each remaining provider count to its operation", () => {
@@ -26,4 +26,13 @@ it("links each remaining provider count to its operation", () => {
     order={{ status: "ready", data: { revision: 1, search: operation, fetch: operation } }} /></MemoryRouter>)
   expect(screen.getByRole("link", { name: "View search order" })).toHaveAttribute("href", "/p/p/providers?operation=search")
   expect(screen.getByRole("link", { name: "View fetch order" })).toHaveAttribute("href", "/p/p/providers?operation=fetch")
+})
+
+it("does not ask read-only viewers to set up a provider when none exist", () => {
+  const empty = { strategy: "lowest_cost" as const, providers: [], hasSavedCustom: false, notAllowed: [] }
+  render(<MemoryRouter><OverviewRouteOrder projectId="alpha" canConfigure={false}
+    order={{ status: "ready", data: { revision: 1, search: empty, fetch: empty } }} /></MemoryRouter>)
+  expect(screen.getByRole("link", { name: "View providers" })).toBeInTheDocument()
+  expect(screen.queryAllByRole("link", { name: "Set one up" })).toHaveLength(0)
+  expect(screen.getAllByText(/^No providers yet/)).toHaveLength(2)
 })

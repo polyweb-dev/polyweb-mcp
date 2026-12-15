@@ -44,7 +44,7 @@ describe("UsageTotals", () => {
 
   it("shows one quiet line without recorded usage", () => {
     render(<UsageTotals usdUsageTotals={[]} providers={PROVIDERS as never} />)
-    expect(screen.getByText("No usage recorded yet")).not.toBeNull()
+    expect(screen.getByText(/^No usage recorded yet/)).not.toBeNull()
     expect(screen.queryByRole("table")).toBeNull()
   })
 

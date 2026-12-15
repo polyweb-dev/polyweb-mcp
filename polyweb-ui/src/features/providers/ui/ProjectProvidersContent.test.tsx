@@ -216,7 +216,7 @@ describe("ProjectProvidersContent ready owner and non-owner interactions", () =>
 
     await screen.findByRole("table", { name: "Search provider order" })
     await user.click(screen.getByRole("button", { name: "Actions for Brave Search" }))
-    await user.click(screen.getByRole("button", { name: "Edit pool" }))
+    await user.click(screen.getByRole("button", { name: "Edit limits" }))
     expect(edit).toHaveBeenCalledWith(bravePool)
   })
 
@@ -233,7 +233,7 @@ describe("ProjectProvidersContent ready owner and non-owner interactions", () =>
 
     await screen.findByRole("table", { name: "Search provider order" })
     await user.click(screen.getByRole("button", { name: "Actions for Brave Search" }))
-    const unassignButton = screen.getByRole("button", { name: "Unassign" })
+    const unassignButton = screen.getByRole("button", { name: "Remove from project" })
     expect(unassignButton.className).toContain("danger")
     await user.click(unassignButton)
     expect(unassign).toHaveBeenCalledWith(bravePool)

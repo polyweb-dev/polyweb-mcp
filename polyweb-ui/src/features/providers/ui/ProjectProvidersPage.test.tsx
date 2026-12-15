@@ -321,8 +321,8 @@ describe("ProjectProvidersPage pool capacity", () => {
     // An assigned pool removes the provider from missing capacity.
     expect(within(screen.getByRole("table", { name: "Add a provider" })).queryByText("Keenable")).toBeNull()
     await userEvent.click(within(row).getByRole("button", { name: "Actions for Keenable" }))
-    expect(screen.getByRole("button", { name: "Edit pool" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Unassign" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Edit limits" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Remove from project" })).toBeInTheDocument()
     // A second pool for the same project and provider would conflict and could
     // orphan a key: the upgrade path is Unassign, then Add capacity.
     expect(screen.queryByRole("button", { name: "Add a key for higher limits" })).toBeNull()
@@ -370,7 +370,7 @@ describe("ProjectProvidersPage pool capacity", () => {
   it("shows pool details and providers without capacity to the owner", async () => {
     capacityStub()
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
-    expect(await screen.findByText(/Provider owner: owner/)).toHaveTextContent("(you)")
+    expect(await screen.findByText("Provider owner: You")).toBeInTheDocument()
     expect(await screen.findByTitle(/Pool: Tavily pool\./)).toBeInTheDocument()
     expect(screen.getByText("60/min · $2.00 of $10.00 this month")).toBeInTheDocument()
     const missing = screen.getByRole("table", { name: "Add a provider" })
@@ -411,7 +411,7 @@ describe("ProjectProvidersPage pool capacity", () => {
     const showToast = renderWithToasts()
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Actions for Tavily" }))
-    await user.click(await screen.findByRole("button", { name: "Unassign" }))
+    await user.click(await screen.findByRole("button", { name: "Remove from project" }))
     await waitFor(() => expect(showToast).toHaveBeenCalledWith("Tavily removed from this project", "success", expect.anything()))
     showToast.mock.calls[0]?.[2]?.action?.onAction()
     await waitFor(() => expect(stub.requests.some((req) => req.method === "POST" && req.url === "/api/v1/account/vault/pools/pool-1/assign")).toBe(true))
@@ -488,7 +488,7 @@ describe("ProjectProvidersPage pool operations", () => {
     const requests = stub(["search"])
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
-    expect(await screen.findByRole("alert")).toHaveTextContent("A pool must allow at least one operation")
+    expect(await screen.findByRole("alert")).toHaveTextContent("A key must allow search or fetch. Remove it from the project instead")
     expect(requests.requests.some((req) => req.method === "PATCH")).toBe(false)
   })
 
@@ -530,7 +530,7 @@ describe("ProjectProvidersPage pool operations", () => {
       </NotificationsContext.Provider>
     )
     await userEvent.click(await screen.findByRole("button", { name: "Actions for Tavily" }))
-    await userEvent.click(await screen.findByRole("button", { name: "Unassign" }))
+    await userEvent.click(await screen.findByRole("button", { name: "Remove from project" }))
     await waitFor(() => expect(showToast).toHaveBeenCalledWith("Tavily removed from this project", "success", expect.anything()))
 
     // Simulate navigating away while the 8s global toast is still visible.
@@ -585,7 +585,7 @@ describe("ProjectProvidersPage pool operations", () => {
     expect(await screen.findByText("Search turned off for Tavily")).toBeInTheDocument()
     await user.click(await screen.findByRole("tab", { name: "Fetch 1" }))
     await user.click(await screen.findByRole("button", { name: "Actions for Tavily" }))
-    await user.click(await screen.findByRole("button", { name: "Unassign" }))
+    await user.click(await screen.findByRole("button", { name: "Remove from project" }))
     expect(await screen.findByText("Tavily removed from this project")).toBeInTheDocument()
     expect(screen.queryByText("Search turned off for Tavily")).not.toBeInTheDocument()
     expect(requests.requests.filter((req) => req.method === "PATCH")).toHaveLength(1)

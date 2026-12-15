@@ -25,24 +25,36 @@ function balanceText(key: KeyBalance): string {
   return nativeLeftText(balance.remaining, balance.unit) ?? "—"
 }
 
-function keyRow(key: KeyBalance, now: number, compact: boolean) {
+/**
+ * Why a key has no reading yet. Only a key that Refresh can read is told to
+ * refresh; a keyless key reports through calls; an OAuth key once connected.
+ */
+function notCheckedHint(key: KeyBalance, refreshable: boolean): string {
+  if (key.authMode === "keyless") return "No balance yet. It updates from the provider's replies to calls"
+  if (key.authMode === "oauth" && key.oauthConnected !== true) return "Connect this key to read its balance"
+  if (refreshable && canPoll(key)) return "Not checked yet. Refresh to read it from the provider"
+  return "The provider has not reported a balance for this key yet"
+}
+
+function keyRow(key: KeyBalance, now: number, compact: boolean, refreshable: boolean) {
+  const hint = notCheckedHint(key, refreshable)
   const observedAt = key.balance?.observedAt
   const timestamp = observedAt ? Date.parse(observedAt) : NaN
   return (
     <li key={key.keyId} className={compact ? "grid grid-cols-2 gap-4" : "border-t border-[var(--border-subtle)] pt-2"}>
       <span className="min-w-0 break-words"><strong className="font-medium">{key.label}</strong>
-        {!compact && <span className="block text-[var(--muted)]">{balanceText(key)}</span>}
+        {!compact && <span className="block text-[var(--muted)]" title={balanceText(key) === "—" ? hint : undefined}>{balanceText(key)}</span>}
       </span>
-      <span className="text-[var(--muted)]" title={observedAt ? formatDateTime(observedAt) : undefined}>
+      <span className="text-[var(--muted)]" title={observedAt ? formatDateTime(observedAt) : hint}>
         {observedAt && Number.isFinite(timestamp) ? formatRelativeTime(timestamp, now) : "—"}
       </span>
     </li>
   )
 }
 
-function keyList(keys: KeyBalance[], expanded: boolean, now: number, compact: boolean) {
-  if (keys.length > 3 && !expanded) return null
-  return <ul className="space-y-2">{keys.map((key) => keyRow(key, now, compact))}</ul>
+function keyList(keys: KeyBalance[], view: { expanded: boolean; now: number; compact: boolean; refreshable: boolean }) {
+  if (keys.length > 3 && !view.expanded) return null
+  return <ul className="space-y-2">{keys.map((key) => keyRow(key, view.now, view.compact, view.refreshable))}</ul>
 }
 
 function refreshResult(results: PromiseSettledResult<unknown>[]): string {
@@ -105,7 +117,7 @@ function standardBalances(input: {
           {expanded ? "Hide" : "Show"} {keys.length} keys
         </button>
       )}
-      {keyList(keys, expanded, now, compact)}
+      {keyList(keys, { expanded, now, compact, refreshable })}
     </div>
   )
 }

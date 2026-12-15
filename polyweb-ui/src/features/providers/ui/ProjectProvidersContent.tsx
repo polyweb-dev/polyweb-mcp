@@ -58,8 +58,8 @@ function renderProviderRowActions(
     <RowActionsMenu
       label={`Actions for ${item.name}`}
       actions={[
-        { key: "edit", label: "Edit pool", icon: Pencil, onSelect: () => props.edit(pool) },
-        { key: "unassign", label: "Unassign", icon: MinusCircle, danger: true, onSelect: () => props.unassign(pool) },
+        { key: "edit", label: "Edit limits", icon: Pencil, onSelect: () => props.edit(pool) },
+        { key: "unassign", label: "Remove from project", icon: MinusCircle, danger: true, onSelect: () => props.unassign(pool) },
       ]}
     />
   )
