@@ -94,7 +94,7 @@ describe("Provider order section", () => {
     render(<ProviderOrderSection context={context()} />)
     expect(await screen.findByRole("tab", { name: "Search 2" })).toBeInTheDocument()
     expect(screen.getByText("$0.0076")).toBeInTheDocument()
-    expect(screen.getByText(/Not in this list: Brave/)).toHaveTextContent("Its key does not allow Search")
+    expect(screen.getByText(/Not in this list: Brave/)).toHaveTextContent("This project does not allow Search for it")
     await userEvent.click(screen.getByRole("tab", { name: "Fetch 1" }))
     expect(screen.getByText("Free")).toBeInTheDocument()
     expect(screen.queryByText(/Not in this list/)).not.toBeInTheDocument()
@@ -209,6 +209,16 @@ describe("Provider order section", () => {
     await waitFor(() => expect(mocks.get).toHaveBeenCalled())
     expect(await screen.findByText("No provider serves Search yet")).toBeInTheDocument()
     expect(screen.queryByText("No provider can serve Search in this project")).toBeNull()
+  })
+
+  it("does not point the owner below when nothing is listed below", async () => {
+    const empty = document()
+    empty.search.providers = []
+    empty.search.notAllowed = []
+    mocks.get.mockResolvedValue(empty)
+    render(<ProviderOrderSection context={context({ isOwner: true })} />)
+    expect(await screen.findByText(/Set up a provider and turn on Search/)).toBeInTheDocument()
+    expect(screen.queryByText(/below/)).toBeNull()
   })
 
   it("explains a system-disabled keyless provider and offers an admin link", async () => {
