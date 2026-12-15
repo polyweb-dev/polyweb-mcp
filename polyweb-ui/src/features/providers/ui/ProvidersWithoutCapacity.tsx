@@ -5,9 +5,13 @@ import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { Section } from "@/shared/ui/Section"
 import { Tag } from "@/shared/ui/Tag"
 
-/** One line on what setting up a provider gives the project. */
-function offerText(providerType: string): string {
-  const operations = supportedOperationsOf(providerType)
+/**
+ * One line on what setting up a provider gives the project: what the system
+ * admin has enabled for it, or its catalog operations when the view has none.
+ */
+function offerText(provider: ProviderTypeView): string {
+  const enabled = provider.systemEnabledOperations
+  const operations: readonly string[] = enabled.length > 0 ? enabled : supportedOperationsOf(provider.providerType)
   if (operations.includes("search") && operations.includes("fetch")) return "Search and fetch"
   return operations.includes("fetch") ? "Fetch only" : "Search only"
 }
@@ -41,7 +45,7 @@ export function ProvidersWithoutCapacity({ providers, isOwner, onAdd }: {
                 {supportsKeyless(provider.providerType) && <Tag>Free tier, no key needed</Tag>}
               </div>
             </td>
-            <td className="text-[var(--muted)]">{offerText(provider.providerType)}</td>
+            <td className="text-[var(--muted)]">{offerText(provider)}</td>
             <td className="text-right">{isOwner
               ? <Button variant="outline" size="sm" aria-label={`Set up ${provider.name}`} onClick={() => onAdd(provider.providerType)}>Set up</Button>
               : <span className="text-[var(--muted)]">The provider owner can set this up</span>}</td>

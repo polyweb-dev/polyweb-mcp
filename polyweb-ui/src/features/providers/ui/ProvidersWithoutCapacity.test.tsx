@@ -10,6 +10,14 @@ const providers = ["you", "exa", "brave"].map((provider_type) => {
   return provider
 })
 
+/** Each row's name cell and offer, from the catalog (the fixtures enable no operations). */
+const OFFERS: [string, string][] = [
+  ["KeenableFree tier, no key needed", "Search and fetch"],
+  ["Brave Search", "Search only"],
+  ["Exa", "Search and fetch"],
+  ["You.com", "Search and fetch"],
+]
+
 describe("ProvidersWithoutCapacity", () => {
   it("sorts the list by display name and sets a provider up from its row", async () => {
     const add = vi.fn()
@@ -18,7 +26,9 @@ describe("ProvidersWithoutCapacity", () => {
     const table = screen.getByRole("table", { name: "Add a provider" })
     const rows = within(table).getAllByRole("row")
     expect(rows.map((row) => row.querySelector("td")?.textContent)).toEqual(["Brave Search", "Exa", "You.com"])
-    expect(within(rows[0] as HTMLElement).getByRole("button", { name: "Set up Brave Search" })).toHaveTextContent("Set up")
+    const [brave] = rows
+    if (brave === undefined) throw new Error("no rows")
+    expect(within(brave).getByRole("button", { name: "Set up Brave Search" })).toHaveTextContent("Set up")
     await userEvent.click(screen.getByRole("button", { name: "Set up Brave Search" }))
     expect(add).toHaveBeenCalledExactlyOnceWith("brave")
     expect(providers.map((provider) => provider.providerType)).toEqual(["you", "exa", "brave"])
@@ -28,10 +38,12 @@ describe("ProvidersWithoutCapacity", () => {
     const keyless = decodeProviderTypeView({ provider_type: "keenable" })
     if (!keyless) throw new Error("Missing provider fixture")
     render(<ProvidersWithoutCapacity providers={[...providers, keyless]} isOwner onAdd={vi.fn()} />)
-    const [first] = within(screen.getByRole("table", { name: "Add a provider" })).getAllByRole("row")
+    const rows = within(screen.getByRole("table", { name: "Add a provider" })).getAllByRole("row")
+    const [first] = rows
+    if (first === undefined) throw new Error("no rows")
     expect(first).toHaveTextContent("Keenable")
-    expect(within(first as HTMLElement).getByText("Free tier, no key needed")).toBeInTheDocument()
-    expect(screen.getAllByText(/^(Search and fetch|Search only|Fetch only)$/)).toHaveLength(4)
+    expect(within(first).getByText("Free tier, no key needed")).toBeInTheDocument()
+    expect(rows.map((row) => [row.querySelector("td")?.textContent, row.querySelectorAll("td")[1]?.textContent])).toEqual(OFFERS)
   })
 
   it("shows no actions for a viewer and omits an empty section", () => {

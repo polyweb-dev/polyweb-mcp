@@ -41,7 +41,8 @@ function invalidKeyValues({ mode, auth, label, capacity, secret }: {
 }
 
 function initialProvider(item?: VaultKey, preset?: string): string {
-  return item?.provider_type ?? preset ?? credentialProviderTypes()[0] ?? ""
+  // An empty preset (no provider chosen) falls back like a missing one.
+  return item?.provider_type ?? (preset || undefined) ?? credentialProviderTypes()[0] ?? ""
 }
 
 function initialKeyValues(item?: VaultKey, preset?: string) {

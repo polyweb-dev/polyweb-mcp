@@ -1,5 +1,6 @@
 import { Plus } from "lucide-react"
 import { credentialProviderTypes, providerIdentity, providerTypeName, supportsKeyless } from "@/domains/providers"
+import { keyServesCalls } from "@/domains/vault"
 import { Button } from "@/shared/ui/button"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { Section } from "@/shared/ui/Section"
@@ -12,7 +13,8 @@ import type { VaultRow } from "./vaultTableTypes"
  * dropdown, so the full catalog is visible at a glance.
  */
 export function ProvidersWithoutKeys({ rows, onAdd }: { rows: readonly VaultRow[]; onAdd: (provider: string) => void }) {
-  const owned = new Set(rows.map((row) => row.key.provider_type))
+  // A balance-only key (an unpaired Parallel OAuth key) serves no calls, so it does not count as having that provider.
+  const owned = new Set(rows.filter((row) => keyServesCalls(row.key)).map((row) => row.key.provider_type))
   const missing = credentialProviderTypes()
     .filter((type) => !owned.has(type))
     .sort((a, b) => providerTypeName(a).localeCompare(providerTypeName(b)))
@@ -20,7 +22,7 @@ export function ProvidersWithoutKeys({ rows, onAdd }: { rows: readonly VaultRow[
   return (
     <Section title={rows.length === 0 ? "Add your first provider key" : "Add a provider key"}>
       <div className="fs-panel overflow-hidden">
-        <table aria-label="Providers without a key" className="fs-table w-full">
+        <table aria-label="Providers without a key" className="fs-table">
           <tbody>
             {missing.map((type) => (
               <tr key={type} className="h-[48px]">
@@ -30,7 +32,7 @@ export function ProvidersWithoutKeys({ rows, onAdd }: { rows: readonly VaultRow[
                     {supportsKeyless(type) && <Tag>Free tier available</Tag>}
                   </div>
                 </td>
-                <td className="w-32 !text-right">
+                <td className="w-32 text-right">
                   <Button variant="ghost" size="sm" aria-label={`Add ${providerTypeName(type)} key`} onClick={() => onAdd(type)}>
                     <Plus aria-hidden="true" className="size-3.5" />Add
                   </Button>
