@@ -17,7 +17,8 @@ interface TraceOpener {
  */
 export function useTraceLink(controller: TraceOpener) {
   const [params, setParams] = useSearchParams()
-  const linked = params.get(TRACE_PARAM)
+  // `?trace=` and `?trace=%20` name no trace.
+  const linked = params.get(TRACE_PARAM)?.trim() || null
   const { openTrace, closeTrace } = controller
   const selectedId = controller.selection?.traceId ?? null
 
@@ -41,6 +42,15 @@ export function useTraceLink(controller: TraceOpener) {
     if (linked !== null && linked !== selectedId) openTrace(linked)
   }, [linked, selectedId, openTrace])
 
+  // The id left the URL while the trace was open (Back, or the Activity link):
+  // close the dialog too.
+  const seen = useRef(linked)
+  useEffect(() => {
+    const before = seen.current
+    seen.current = linked
+    if (before !== null && linked === null && selectedId !== null) closeTrace()
+  }, [linked, selectedId, closeTrace])
+
   const open = useCallback((traceId: string, providerSpanId?: string) => {
     handled.current = traceId
     openTrace(traceId, providerSpanId)
@@ -50,6 +60,7 @@ export function useTraceLink(controller: TraceOpener) {
   const close = useCallback(() => {
     // The id still in the URL counts as handled until the URL drops it.
     handled.current = linkedRef.current
+    seen.current = null
     closeTrace()
     writeParam(null)
   }, [closeTrace, writeParam])

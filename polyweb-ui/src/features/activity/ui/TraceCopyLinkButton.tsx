@@ -17,6 +17,8 @@ export function TraceCopyLinkButton({ traceId }: { traceId: string }) {
   const label = copied ? "Link copied" : "Copy link"
   const Icon = copied ? Check : Link2
   return (
+    <>
+    <span role="status" className="sr-only">{copied ? "Trace link copied" : ""}</span>
     <Tooltip>
       <TooltipTrigger
         closeOnClick={false}
@@ -34,5 +36,6 @@ export function TraceCopyLinkButton({ traceId }: { traceId: string }) {
       </TooltipTrigger>
       <TooltipContent>{label} for teammates in this project</TooltipContent>
     </Tooltip>
+    </>
   )
 }

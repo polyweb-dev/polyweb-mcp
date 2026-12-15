@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { renderHook, waitFor } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 import { StrictMode } from "react"
 import type { ReactNode } from "react"
-import { MemoryRouter } from "react-router"
+import { MemoryRouter, useLocation, useNavigate } from "react-router"
 import { installFetchStub, ok } from "@/test/fetchMock"
 import { SUCCESS_TRACE_ID, traceDetailFixture, traceListFixture } from "@/test/fixtures/activity"
 import { PROJECT_ALPHA_ID } from "@/test/accessFixtures"
@@ -39,6 +39,42 @@ describe("useTraceLink", () => {
       return selectedTraceState(controller)
     }, { wrapper })
     await waitFor(() => expect(result.current.status).toBe("ready"))
+  })
+
+  it.each(["?trace=", "?trace=%20"])("ignores an empty link (%s)", (search) => {
+    const openTrace = vi.fn()
+    const wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter initialEntries={[`/p/p1/activity${search}`]}>{children}</MemoryRouter>
+    renderHook(() => useTraceLink({ selection: null, openTrace, closeTrace: vi.fn() }), { wrapper })
+    expect(openTrace).not.toHaveBeenCalled()
+  })
+
+  it("writes the trace on open and clears it on close without reopening", () => {
+    const openTrace = vi.fn()
+    const closeTrace = vi.fn()
+    const wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter initialEntries={["/p/p1/activity?outcome=error"]}>{children}</MemoryRouter>
+    const { result, rerender } = renderHook(({ selection }: { selection: { traceId: string } | null }) => ({
+      link: useTraceLink({ selection, openTrace, closeTrace }), search: useLocation().search,
+    }), { wrapper, initialProps: { selection: null as { traceId: string } | null } })
+    act(() => result.current.link.open("t-1", "span-2"))
+    rerender({ selection: { traceId: "t-1" } })
+    expect(openTrace).toHaveBeenCalledWith("t-1", "span-2")
+    expect(result.current.search).toBe("?outcome=error&trace=t-1")
+    act(() => result.current.link.close())
+    rerender({ selection: null })
+    expect(closeTrace).toHaveBeenCalledTimes(1)
+    expect(result.current.search).toBe("?outcome=error")
+    expect(openTrace).toHaveBeenCalledTimes(1)
+  })
+
+  it("closes the trace when the link leaves the URL", () => {
+    const closeTrace = vi.fn()
+    const wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter initialEntries={["/p/p1/activity?trace=t-9"]}>{children}</MemoryRouter>
+    const { result } = renderHook(() => {
+      useTraceLink({ selection: { traceId: "t-9" }, openTrace: vi.fn(), closeTrace })
+      return useNavigate()
+    }, { wrapper })
+    act(() => { void result.current("/p/p1/activity") })
+    expect(closeTrace).toHaveBeenCalledTimes(1)
   })
 
   it("builds the Activity address of one trace", () => {
