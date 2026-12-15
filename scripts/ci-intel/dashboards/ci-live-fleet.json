@@ -29,7 +29,7 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 4,
+        "w": 3,
         "h": 4
       },
       "targets": [
@@ -76,13 +76,68 @@
     {
       "id": 2,
       "type": "stat",
-      "title": "Live vCPUs Used (of 64)",
+      "title": "Live vCPUs / Configured Budget",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse-ci-intel"
       },
       "gridPos": {
-        "x": 4,
+        "x": 3,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "WITH argMax(tuple(used_vcpus, max_vcpus), snapshot_ts) AS latest\nSELECT if(count() = 0, NULL,\n          concat(toString(latest.1), ' / ', toString(latest.2))) AS capacity\nFROM ci_intel.fleet_snapshots",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "vCPU Budget Used",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 8,
         "y": 0,
         "w": 4,
         "h": 4
@@ -95,14 +150,14 @@
             "uid": "clickhouse-ci-intel"
           },
           "queryType": "sql",
-          "rawSql": "SELECT argMax(used_vcpus, snapshot_ts) AS v FROM ci_intel.fleet_snapshots",
+          "rawSql": "WITH argMax(tuple(used_vcpus, max_vcpus), snapshot_ts) AS latest\nSELECT round(100.0 * latest.1 / nullIf(latest.2, 0), 1) AS utilization_pct\nFROM ci_intel.fleet_snapshots",
           "format": 1,
           "editorType": "sql"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "percent",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -112,14 +167,15 @@
               },
               {
                 "color": "yellow",
-                "value": 48
+                "value": 75
               },
               {
                 "color": "red",
-                "value": 64
+                "value": 100
               }
             ]
-          }
+          },
+          "decimals": 1
         },
         "overrides": []
       },
@@ -145,9 +201,9 @@
         "uid": "clickhouse-ci-intel"
       },
       "gridPos": {
-        "x": 8,
+        "x": 12,
         "y": 0,
-        "w": 4,
+        "w": 3,
         "h": 4
       },
       "targets": [
@@ -208,9 +264,9 @@
         "uid": "clickhouse-ci-intel"
       },
       "gridPos": {
-        "x": 12,
+        "x": 15,
         "y": 0,
-        "w": 4,
+        "w": 3,
         "h": 4
       },
       "targets": [
@@ -271,9 +327,9 @@
         "uid": "clickhouse-ci-intel"
       },
       "gridPos": {
-        "x": 16,
+        "x": 18,
         "y": 0,
-        "w": 4,
+        "w": 3,
         "h": 4
       },
       "targets": [
@@ -327,9 +383,9 @@
         "uid": "clickhouse-ci-intel"
       },
       "gridPos": {
-        "x": 20,
+        "x": 21,
         "y": 0,
-        "w": 4,
+        "w": 3,
         "h": 4
       },
       "targets": [
@@ -377,7 +433,7 @@
     {
       "id": 7,
       "type": "timeseries",
-      "title": "Live vCPU Budget Utilization vs Quota Cap",
+      "title": "Live vCPUs vs Configured Budget",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse-ci-intel"

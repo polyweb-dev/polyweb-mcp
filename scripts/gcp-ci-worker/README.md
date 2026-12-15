@@ -91,17 +91,18 @@ The autoscaler no longer groups mixed pipelines onto one combined worker.
 
 | `[autoscaler]` setting | Value | Purpose |
 | --- | --- | --- |
-| `max_workers` | `16` | Maximum tracked worker count |
-| `max_total_cpus` | `64` | Maximum total worker vCPUs (the project-wide GCP vCPU quota) |
+| `max_workers` | `50` | Maximum tracked worker count |
+| `max_total_cpus` | `200` | Maximum total worker vCPUs (the project-wide GCP vCPU quota) |
 | `poll_interval_seconds` | `10` | Queue poll interval |
 | `idle_timeout_seconds` | `120` | Idle period before worker deletion |
 | `worker_startup_timeout_seconds` | `300` | Deadline for a new worker to accept work |
 
 The CPU budget includes idle VMs and VMs whose agents have not connected.
-The budget permits four standard workers or one mutation worker.
-`max_workers` caps small and medium workers too, which use less of the CPU budget. A cap of 4
-left most of the 64 vCPU budget unused while other workflows waited, so it is 16
-(64 vCPUs / 4) and the CPU budget is the only limit that binds. Each VM has an external IP and a region allows eight by default; like a
+The budget permits twelve standard workers (192 vCPUs), or three mutation workers
+plus one medium worker (200 vCPUs), subject to regional quotas and Spot capacity.
+`max_workers` is 50 (200 vCPUs / the smallest profile's 4 vCPUs), so this internal
+worker-count ceiling does not bind before the CPU budget. Each VM has an external
+IP and a region allows eight by default; like a
 regional CPU quota, an exhausted address or instance quota moves the VM to the next region.
 A mutation workflow waits while active standard workers consume the required budget.
 The autoscaler can delete unused workers to release capacity for another profile.
@@ -203,6 +204,11 @@ Start the service after installation and confirm that it remains active.
 Preserve `.env` and `.autoscaler_state.json` on every update.
 The state file records worker ownership.
 The autoscaler converts old profile keys to VM names and writes state through atomic file replacement.
+
+For the approved 200-vCPU rollout, follow `RUNBOOK.md`'s capacity procedure after
+PR approval. Installing `workers.toml` takes effect on the next poll without a
+restart. Grafana reads the configured budget from fleet snapshots, so it shows
+the deployed limit even during rollout or rollback.
 
 ## Verification
 

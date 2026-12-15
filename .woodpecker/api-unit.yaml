@@ -82,6 +82,10 @@ steps:
           fi
           check ci-script-tests test_reports/lint/ci-script-tests.txt \
             uv run --no-sync python -m unittest discover -s scripts/ci -p "test_*.py"
+          check ci-worker-tests test_reports/lint/ci-worker-tests.txt \
+            uv run --no-sync python -m unittest discover -s scripts/gcp-ci-worker -p "test_*.py"
+          check ci-intel-tests test_reports/lint/ci-intel-tests.txt \
+            uv run --no-sync python -m unittest discover -s scripts/ci-intel -p "test_*.py"
           # Coverage reports go to coverage/backend/unit, also after test failures.
           check pytest /dev/null \
             uv run python scripts/ci/backend_coverage.py run unit -- uv run pytest tests/unit -n auto -q --junitxml=test_reports/junit/api-unit.xml

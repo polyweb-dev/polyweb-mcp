@@ -9,6 +9,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
+import build_machine_pricing
 import clickhouse_client
 import parsers
 import pricing
@@ -275,6 +276,36 @@ class ShipTelemetryTests(unittest.TestCase):
             self.assertEqual((ev, sn), (1, 1))
             self.assertEqual(len(list(Path(tmp).glob(".telemetry_spool.draining.*.jsonl"))), 0)
             self.assertEqual([t for t, _ in ch.inserted], ["ci_intel.provisioner_events", "ci_intel.fleet_snapshots"])
+
+
+class MachinePricingDashboardTests(unittest.TestCase):
+    def test_machine_catalog_follows_policy_order_and_workflow_labels(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "workers.toml"
+            config.write_text(
+                '[gcp]\nboot_disk_size = "30GB"\n'
+                '[profiles.mutation]\nsize_label = "heavy"\n'
+                'candidates = ["n2-highcpu-64@asia-south2", '
+                '"n2-highcpu-64@northamerica-northeast2"]\n'
+                '[profiles.combined]\nsize_label = "*"\n'
+                'candidates = ["n2-highcpu-64@asia-south2"]\n',
+                encoding="utf-8",
+            )
+            (root / "api-latency.yaml").write_text(
+                "labels:\n  size: heavy\n  provider: gcp\n\nsteps: {}\n",
+                encoding="utf-8",
+            )
+            rows = build_machine_pricing.machine_candidates(config, root)
+        self.assertEqual([r["region"] for r in rows[:2]], [
+            "asia-south2", "northamerica-northeast2",
+        ])
+        self.assertEqual([r["priority"] for r in rows], [1, 2, 1])
+        self.assertEqual(rows[0]["jobs"], "api-latency")
+        self.assertEqual(rows[0]["disk_gib"], 30)
+        self.assertEqual(rows[0]["memory_gib"], 64)
+        self.assertEqual(rows[2]["jobs"], "Manual only (any job)")
+
 
 
 if __name__ == "__main__":

@@ -41,14 +41,57 @@ Secrets in `.env`:
 - **Woodpecker repository timeout:** 120 minutes (repo settings, or `PATCH /api/repos/1`
   with `{"timeout": 120}`), the longest profile lifetime. Raising a profile's lifetime past it
   needs this raised too, or Woodpecker stops the workflow first.
-- **Quotas:** `CPUS_ALL_REGIONS` is 64 project-wide (quota preference
-  `woodpecker-global-cpus-64`, approved 2026-11-03). In Toronto: `N2_CPUS` 100,
+- **Quotas:** `CPUS_ALL_REGIONS` was raised from 64 to 200 project-wide on
+  2026-12-15 (the existing preference is still named `woodpecker-global-cpus-64`).
+  In Toronto: `N2_CPUS` 100,
   `IN_USE_ADDRESSES` 8, `INSTANCES` 24. `PREEMPTIBLE_CPUS` is 0, so Spot VMs count against
   the normal CPU quota.
+- **Other regional limits, checked 2026-12-15:** N2 is 200 in Delhi and 100 in Milan.
+  Las Vegas E2 is 24. Each configured region has 8 in-use external IP addresses
+  and 24 VM instances. A 200-vCPU global budget does not remove these limits.
 - **Regions:** Toronto, then Las Vegas (`us-west4`), then Delhi (Milan for mutation). The
   owner chose them on 2026-11-03 for Spot price, availability and preemption rate. GCP audit
   logs for the 34 days to 2026-12-06: 220 VMs created in `northamerica-northeast2-a`, every
   one on the first attempt, 6 preempted (2.7%). The fallback regions were never needed.
+
+## Roll out the approved 200-vCPU capacity
+
+After the capacity PR has been approved and merged, from the main checkout:
+
+```bash
+install -m 644 scripts/gcp-ci-worker/workers.toml ~/Programs/gcp-ci-worker/workers.toml
+python3 - <<'PY'
+import json
+import runpy
+from pathlib import Path
+builder = runpy.run_path('scripts/ci-intel/build_dashboards.py')
+payload = builder['build_live_fleet_dashboard']()
+target = Path.home() / 'Programs/grafana/dashboards/ci-live-fleet.json'
+temporary = target.with_suffix('.tmp')
+temporary.write_text(json.dumps(payload, indent=2) + '\n', encoding='utf-8')
+temporary.replace(target)
+PY
+```
+
+The autoscaler reloads `workers.toml` every 10 seconds; no restart or state reset
+is needed. Grafana's file provisioner then loads the fleet dashboard. Its capacity
+stat uses the latest snapshot's `used_vcpus / max_vcpus`, and utilization is a
+percentage of that same snapshot's budget (yellow at 75%, red at 100%). The
+historical chart retains the old 64-vCPU budget before the rollout.
+
+Confirm the service is active, the newest fleet snapshot reports `max_vcpus = 200`,
+and tracked workers remain at or below 200 vCPUs and 50 VMs. Monitor regional
+fallback events; reaching 100 N2 vCPUs in Toronto is still a regional quota limit.
+If a new request would exceed that limit (for example, another 16-vCPU worker
+when Toronto already uses 96), GCP rejects that candidate and the allocator
+skips Toronto's remaining zones. Standard jobs then try Las Vegas and Delhi;
+mutation jobs try Delhi and Milan. Regional IP and instance exhaustion use the
+same fallback. Running jobs stay on their current VMs. A project-wide quota
+error stops allocation instead of retrying other regions.
+
+To roll back, restore the previous `workers.toml` (64 vCPUs / 16 workers). Active
+jobs finish normally; the lower budget blocks additional allocations while they
+drain. The updated Grafana dashboard follows the restored budget automatically.
 
 ## Update the scripts or settings
 
