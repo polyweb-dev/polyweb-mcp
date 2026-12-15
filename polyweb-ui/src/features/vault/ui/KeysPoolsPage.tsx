@@ -1,4 +1,5 @@
-import { useCallback, useContext, useState } from "react"
+import { useCallback, useContext, useEffect, useState } from "react"
+import { useSearchParams } from "react-router"
 import { useAuth } from "@/domains/auth"
 import { providerTypeName } from "@/domains/providers"
 import { createBalanceKeyFor } from "../model/capacityKeys"
@@ -109,6 +110,21 @@ function renderVaultContent({ resource, projects, onAdd, onKey, onPool }: {
   return <KeysTable rows={resource.data.rows} projects={projects} onKey={onKey} onPool={onPool} />
 }
 
+/** `?add=1` (from Find or another page) opens the add-key dialog once. */
+function useAddRequest(open: (dialog: Dialog) => void) {
+  const [params, setParams] = useSearchParams()
+  const requested = params.get("add") === "1"
+  useEffect(() => {
+    if (!requested) return
+    open({ type: "add" })
+    setParams((previous) => {
+      const next = new URLSearchParams(previous)
+      next.delete("add")
+      return next
+    }, { replace: true })
+  }, [requested, open, setParams])
+}
+
 export function KeysPoolsPage() {
   const { account } = useAuth()
   const resource = useScopedResource({ scopeKey: vaultScopeKey(account), load: loadVault })
@@ -142,6 +158,7 @@ export function KeysPoolsPage() {
       setCreatingBalance(false)
     }
   }
+  useAddRequest(setDialog)
   async function confirm() {
     if (!dialog || !hasRow(dialog)) return
     setPending(true)
