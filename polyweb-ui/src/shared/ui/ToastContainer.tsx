@@ -40,10 +40,10 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({
             role={isError ? "alert" : "status"}
             aria-live={isError ? "assertive" : "polite"}
             aria-atomic="true"
-            className="pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-md animate-in slide-in-from-bottom-3 duration-200"
+            className="pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-md shadow-lg animate-in slide-in-from-bottom-3 duration-200"
             style={{
-              background: "var(--elevated)",
-              border: "1px solid var(--border-subtle)",
+              background: "var(--raised)",
+              border: "1px solid var(--border)",
               borderLeft: `3px solid ${accentMap[toast.type]}`,
             }}
           >
@@ -57,7 +57,7 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({
                   toast.action?.onAction()
                   onDismiss(toast.id)
                 }}
-                className="rounded px-1.5 py-0.5 text-[13px] font-medium text-[var(--signal)] hover:bg-[var(--raised)]"
+                className="rounded px-1.5 py-0.5 text-[13px] font-medium text-[var(--signal-ink)] hover:bg-[var(--raised-hover)]"
               >
                 {toast.action.label}
               </button>
