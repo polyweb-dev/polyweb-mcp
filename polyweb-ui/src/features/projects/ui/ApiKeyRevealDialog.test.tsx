@@ -14,7 +14,7 @@ describe("ApiKeyRevealDialog", () => {
 
   it("shows the key once in a read-only field with the warning and actions", () => {
     render(<ApiKeyRevealDialog rawKey={ONE_TIME_VALUE} onDone={() => {}} />)
-    const dialog = screen.getByRole("dialog", { name: "Copy your new API key" })
+    const dialog = screen.getByRole("dialog", { name: "Your API key is ready" })
     expect(within(dialog).getByText("This key is shown only once.")).toBeInTheDocument()
     const field = within(dialog).getByLabelText("API key")
     expect(field).toHaveValue(ONE_TIME_VALUE)

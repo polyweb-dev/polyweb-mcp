@@ -133,7 +133,7 @@ describe("ProjectApiKeysPage issue and reveal", () => {
     await user.click(screen.getByRole("button", { name: "No expiration" }))
     await user.click(screen.getByRole("button", { name: "Issue key" }))
 
-    const dialog = await screen.findByRole("dialog", { name: "Copy your new API key" })
+    const dialog = await screen.findByRole("dialog", { name: "Your API key is ready" })
     expect(within(dialog).getByText("This key is shown only once.")).toBeInTheDocument()
     expect(within(dialog).getByLabelText("API key")).toHaveValue(ONE_TIME_VALUE)
     expect(within(dialog).getByRole("button", { name: "Copy key" })).toBeInTheDocument()
@@ -141,7 +141,7 @@ describe("ProjectApiKeysPage issue and reveal", () => {
     expect(post?.bodyText).toBe('{"label":"Nightly","scopes":["search.execute","fetch.execute"],"expires_at":null}')
 
     await user.click(within(dialog).getByRole("button", { name: "Done" }))
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Copy your new API key" })).toBeNull())
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Your API key is ready" })).toBeNull())
     const table = await screen.findByRole("table", { name: "API keys" })
     await waitFor(() => expect(within(table).getByText("Nightly")).toBeInTheDocument())
     expect(within(table).getByText("No expiration")).toBeInTheDocument()
@@ -160,13 +160,13 @@ describe("ProjectApiKeysPage issue and reveal", () => {
     renderPage()
 
     await issueKey(user, "Default")
-    const dialog = await screen.findByRole("dialog", { name: "Copy your new API key" })
+    const dialog = await screen.findByRole("dialog", { name: "Your API key is ready" })
     const post = stub.requests.find((req) => req.method === "POST")
     expect(post?.body).toEqual({ label: "Default", scopes: ["search.execute", "fetch.execute"] })
 
     await user.click(within(dialog).getByRole("button", { name: "Copy key" }))
     expect(writeText).toHaveBeenCalledWith(ONE_TIME_VALUE)
-    expect(await within(dialog).findByRole("status")).toHaveTextContent(/Copied to the clipboard/)
+    expect(await within(dialog).findByText("Copied to the clipboard")).toHaveAttribute("role", "status")
   })
 
   it("disables a scope the caller lacks and issues only the held scope", async () => {
@@ -178,7 +178,7 @@ describe("ProjectApiKeysPage issue and reveal", () => {
     expect(fetchBox).toBeDisabled()
     expect(fetchBox).not.toBeChecked()
     await issueKey(user, "Search only")
-    await screen.findByRole("dialog", { name: "Copy your new API key" })
+    await screen.findByRole("dialog", { name: "Your API key is ready" })
     expect(stub.requests.find((req) => req.method === "POST")?.body).toMatchObject({ scopes: ["search.execute"] })
   })
 
@@ -212,7 +212,7 @@ describe("ProjectApiKeysPage issue and reveal", () => {
     await user.clear(date)
     await user.type(date, "2099-06-30")
     await user.click(screen.getByRole("button", { name: "Issue key" }))
-    await screen.findByRole("dialog", { name: "Copy your new API key" })
+    await screen.findByRole("dialog", { name: "Your API key is ready" })
     const body = stub.requests.find((req) => req.method === "POST")?.body as { expires_at: string }
     expect(Date.parse(body.expires_at)).toBeGreaterThan(Date.now())
   })
@@ -268,7 +268,7 @@ describe("ProjectApiKeysPage rotate and revoke", () => {
     expect(within(dialog).getByRole("button", { name: "Keep current" })).toHaveAttribute("aria-pressed", "true")
     await user.click(within(dialog).getByRole("button", { name: "Rotate key" }))
 
-    const reveal = await screen.findByRole("dialog", { name: "Copy your new API key" })
+    const reveal = await screen.findByRole("dialog", { name: "Your API key is ready" })
     expect(within(reveal).getByLabelText("API key")).toHaveValue(ONE_TIME_VALUE)
     const post = stub.requests.find((req) => req.url.endsWith("/api-keys/k1/rotate"))
     expect(post?.body).toEqual({ overlap_seconds: 86_400 })
@@ -286,7 +286,7 @@ describe("ProjectApiKeysPage rotate and revoke", () => {
     await user.click(within(dialog).getByRole("option", { name: "Revoke old key now" }))
     await user.click(within(dialog).getByRole("button", { name: "No expiration" }))
     await user.click(within(dialog).getByRole("button", { name: "Rotate key" }))
-    await screen.findByRole("dialog", { name: "Copy your new API key" })
+    await screen.findByRole("dialog", { name: "Your API key is ready" })
     expect(stub.requests.find((req) => req.url.endsWith("/rotate"))?.body).toEqual({
       overlap_seconds: 0,
       expires_at: null,
@@ -306,7 +306,7 @@ describe("ProjectApiKeysPage rotate and revoke", () => {
     const dialog = await screen.findByRole("dialog", { name: "Rotate CI runner" })
     await user.click(within(dialog).getByRole("button", { name: "Rotate key" }))
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("This key is no longer active.")
-    expect(screen.queryByRole("dialog", { name: "Copy your new API key" })).toBeNull()
+    expect(screen.queryByRole("dialog", { name: "Your API key is ready" })).toBeNull()
   })
 
   it("revokes only after the confirmation dialog", async () => {
@@ -369,6 +369,7 @@ describe("ProjectApiKeysPage archived project", () => {
       await screen.findByText("This project is archived. Its keys can be revoked but not issued or rotated.")
     ).toBeInTheDocument()
     expect(screen.queryByRole("region", { name: "New API key" })).toBeNull()
+    expect(screen.queryByRole("region", { name: "Connect an agent" })).toBeNull()
 
     const trigger = await screen.findByRole("button", { name: "Actions for CI runner" })
     await user.click(trigger)
