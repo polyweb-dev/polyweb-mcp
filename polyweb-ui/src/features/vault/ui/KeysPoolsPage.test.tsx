@@ -398,7 +398,7 @@ describe("KeysPoolsPage", () => {
       { id: "p1", name: "Research", available_providers: ["tavily"] },
       { id: "p2", name: "Docs", available_providers: ["tavily"] },
     ])
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Pools of Main" }))
     await user.click(screen.getByRole("button", { name: "Actions for Research" }))
