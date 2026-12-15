@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -72,3 +73,63 @@ def test_masked_request_json_masks_a_fetch_url() -> None:
         masked_request_json(FetchRequest(url="https://10.0.0.7/u?mail=ada@example.com"))
     )
     assert body["url"] == "https://[IP]/u?mail=[EMAIL]"
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("https://admin:SuperSecret123@localhost:8080/x", "SuperSecret123"),
+        ("https://example.com/cb?access_token=gho_SECRET123&state=ok", "gho_SECRET123"),
+        (
+            "https://example.com/cb?client_secret=CLIENT_SEC_999&x_api_key=XKEY_888",
+            "CLIENT_SEC_999",
+        ),
+        ("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+        ("api_key: supersecret123", "supersecret123"),
+        ("Cookie: session=abc123secret", "abc123secret"),
+        ("key fs_live_abcdef123456_SecretValueHere1234567890", "SecretValueHere"),
+        ("key tvly-dev-SecretKey1234567890", "SecretKey1234567890"),
+    ],
+)
+def test_mask_text_redacts_url_userinfo_compound_keys_headers_and_vendor_tokens(
+    text: str, secret: str
+) -> None:
+    masked = mask_text(text)
+    assert secret not in masked
+
+
+def test_mask_text_preserves_trailing_query_params_after_redacted_secret() -> None:
+    masked = mask_text("https://example.com/search?api_key=SECRET123&q=hello&page=2")
+    assert "SECRET123" not in masked
+    assert "q=hello" in masked
+    assert "page=2" in masked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "b1bf827b-4686-4908-8025-f05f75a00769",
+        "years 2020 2021 2022",
+        "https://example.com/posts/2024-01-15-01",
+        "the bearer of bad news",
+    ],
+)
+def test_mask_text_preserves_uuidv4_and_ordinary_prose_and_urls(text: str) -> None:
+    assert mask_text(text) == text
+
+
+def test_mask_text_email_regex_avoids_quadratic_redos() -> None:
+    payload = "a" * 10_000
+    started = time.perf_counter()
+    assert mask_text(payload) == payload
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.1, f"mask_text took {elapsed:.2f}s on 10 KB input (quadratic ReDoS)"
+
+
+def test_masked_request_json_caps_oversized_payloads() -> None:
+    request = SearchRequest(
+        query="polyweb",
+        domains=[f"site-{index}.example.com" for index in range(3000)],
+    )
+    encoded = masked_request_json(request)
+    assert len(encoded) <= 32_768
