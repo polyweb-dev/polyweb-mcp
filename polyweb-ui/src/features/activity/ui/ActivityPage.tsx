@@ -15,6 +15,7 @@ import { selectedTraceState, useActivityController } from "../model/useActivityC
 import { ActivityList } from "./ActivityList"
 import { ActivityLoadMore } from "./ActivityLoadMore"
 import { TraceDetailDialog } from "./TraceDetailDialog"
+import { LoadingRows } from "@/shared/ui/LoadingRows"
 
 const OPERATION_LABELS: ReadonlyArray<readonly [TraceOperation | null, string]> = [
   [null, "All"],
@@ -144,9 +145,7 @@ export function ActivityPage(props: { accountId?: string }) {
       </div>
 
       {controller.listStatus === "loading" && (
-        <p className="p-8 text-center text-[13px] text-[var(--muted)]" role="status">
-          Loading activity…
-        </p>
+        <LoadingRows label="Loading activity…" />
       )}
 
       {controller.listStatus === "error" && (

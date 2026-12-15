@@ -48,7 +48,7 @@ export function BulkPoolsDialog({ rows, projects, onClose, onSaved }: {
   const eligible = eligibleBulkProjects(projects, selected, run.planning)
   const project = eligible.find((entry) => entry.id === projectId)
   return (
-    <Modal isOpen onClose={run.dismiss} title="Bulk create pools" maxWidth="lg">
+    <Modal isOpen onClose={run.dismiss} title="Share keys with a project" maxWidth="lg">
       <div className="space-y-4">
         <p>One pool per selected provider, each on its owned key, assigned to one project. Keyless providers need no API key.</p>
         <Field id="bulk-project" label="Project" hint="Only projects where you are the provider owner">

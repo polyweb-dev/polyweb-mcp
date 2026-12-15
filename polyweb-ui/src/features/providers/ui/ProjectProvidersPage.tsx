@@ -8,6 +8,7 @@ import { ApiError } from "@/shared/api/http"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import type { ScopedResource } from "@/shared/lib/useScopedResource"
 import { NotificationsContext } from "@/shared/notifications/context"
+import { ModalPlacementContext } from "@/shared/ui/modalPlacement"
 import { PageHeader } from "@/shared/ui/PageHeader"
 import type { RenderAddCapacity } from "../model/addCapacitySlot"
 import { useProjectProvidersController } from "../model/useProjectProvidersController"
@@ -29,14 +30,17 @@ function renderDialogs({ isOwner, dialog, projectId, projectName, missing, close
   renderAddCapacity: RenderAddCapacity
 }) {
   return <>
+    {/* Setting up a provider opens as a side panel beside the provider list. */}
+    <ModalPlacementContext.Provider value="side">
     {isOwner && dialog !== null && <ProjectCapacityDialog
       projectId={projectId} projectName={projectName} providers={missing}
       provider={dialog.type === "add" ? dialog.provider : undefined} pool={dialog.type === "edit" ? dialog.pool : undefined}
       onClose={close} onSaved={saved} renderAddCapacity={renderAddCapacity} />}
+    </ModalPlacementContext.Provider>
   </>
 }
 
-const UNDO_FAILED = "The pool could not be assigned back. Assign it again from Keys and pools"
+const UNDO_FAILED = "The pool could not be assigned back. Assign it again from Provider keys"
 
 function withoutCapacity(providers: readonly ProviderTypeView[], pools: readonly ProjectPool[]) {
   return providers.filter((provider) => !provider.killSwitch && provider.systemEnabledOperations.length > 0 &&

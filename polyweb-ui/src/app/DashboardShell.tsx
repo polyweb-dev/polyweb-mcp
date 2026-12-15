@@ -1,6 +1,8 @@
 import { useMemo } from "react"
 import type { ReactNode } from "react"
 import { Navigate, Route, Routes, useLocation } from "react-router"
+import { CommandPalette } from "@/app/layout/CommandPalette"
+import { KeyboardShortcuts } from "@/app/layout/KeyboardShortcuts"
 import { Sidebar } from "@/app/layout/Sidebar"
 import { ProjectWorkspace } from "./ProjectWorkspace"
 import { ProjectsPage } from "@/features/projects"
@@ -66,6 +68,8 @@ export function DashboardShell() {
     >
       <ProjectScopeProvider accountId={accountId} projectId={projectIdFromPath(pathname)}>
         <Sidebar />
+        <CommandPalette />
+        <KeyboardShortcuts />
 
         <div className="flex min-w-0 flex-1 flex-col">
           <main className="mx-auto flex w-full min-w-0 max-w-[1400px] flex-1 flex-col px-6 py-6 pt-16 sm:px-8 md:pt-6 lg:px-10">

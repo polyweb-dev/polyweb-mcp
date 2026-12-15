@@ -1,70 +1,68 @@
-import { Check } from "lucide-react"
-import { Link } from "react-router"
+import { X } from "lucide-react"
+import { useState } from "react"
+import { Button } from "@/shared/ui/button"
+import { readDismissed, writeDismissed, type SetupStep } from "../model/setupSteps"
+import { SampleProjectPreview } from "./SampleProjectPreview"
+import { SetupCompleteNotice } from "./SetupCompleteNotice"
+import { SetupStepRow } from "./SetupStepRow"
 
 /**
- * First-use guide of one unconfigured project.
- *
- * It appears while the provider view is ready and no provider has effective
- * operations. Step one is done once any credential (project-owned or granted)
- * exists; step two once any provider can execute. Without `providers.configure`
- * the actions become an ask-an-admin hint instead of links.
+ * Getting-started guide of one project. Each step ticks itself from data the
+ * API already serves: a provider that can run, a first trace, a key that an
+ * agent has used. When all three are done it says so once; it hides for good
+ * when the user closes it.
+ * Without `providers.configure` and nothing to run, it asks for an admin.
  */
 export function ProjectSetupChecklist({
+  accountId,
   projectId,
   canConfigure,
-  hasCredential,
-  hasEffective,
+  steps,
 }: {
+  accountId: string
   projectId: string
   canConfigure: boolean
-  hasCredential: boolean
-  hasEffective: boolean
+  steps: SetupStep[]
 }) {
-  const providersPath = `/p/${projectId}/providers`
-  const steps = [
-    { text: "Add provider capacity", to: providersPath, done: hasCredential },
-    { text: "Turn on search or fetch for a provider", to: providersPath, done: hasEffective },
-    { text: "Run a first search", to: `/p/${projectId}/playground`, done: false },
-  ]
+  const [dismissed, setDismissed] = useState(() => readDismissed(accountId, projectId))
+  const [showExample, setShowExample] = useState(false)
+  const doneCount = steps.filter((step) => step.done).length
+  const hide = () => {
+    writeDismissed(accountId, projectId)
+    setDismissed(true)
+  }
+  if (dismissed) return null
+  // The full three-step journey ends with a short celebration; a shorter
+  // guide (steps the caller cannot read) just disappears when done.
+  if (doneCount === steps.length) return steps.length >= 3 ? <SetupCompleteNotice onDone={hide} /> : null
+  const blocked = !canConfigure && steps.find((step) => step.id === "provider")?.done === false
   return (
     <section aria-labelledby="project-setup-heading" className="fs-panel p-4">
-      <h3 id="project-setup-heading" className="fs-section-title">
-        Set up this project
-      </h3>
-      {canConfigure ? (
-        <>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 id="project-setup-heading" className="fs-section-title">
+            Get started
+          </h3>
           <p className="fs-section-description">
-            Searches and fetches fail until a provider route can run them.
+            {blocked
+              ? "Ask a project admin to set up a provider"
+              : `${doneCount} of ${steps.length} done. Each step ticks itself once it happens.`}
           </p>
-          <ol className="mt-3 space-y-1">
-            {steps.map((step, index) => (
-              <li key={step.text} className="flex h-7 items-center gap-3 text-[13px]">
-                <span
-                  aria-hidden="true"
-                  className={
-                    step.done
-                      ? "grid size-5 place-items-center rounded-full bg-[var(--signal)] text-white"
-                      : "fs-keycap size-5 min-w-5 rounded-full"
-                  }
-                >
-                  {step.done ? <Check className="size-3" strokeWidth={2.5} /> : index + 1}
-                </span>
-                {step.done ? (
-                  <span className="text-[var(--muted)] line-through decoration-[var(--muted)]/50">
-                    <span className="sr-only">Done: </span>
-                    {step.text}
-                  </span>
-                ) : (
-                  <Link to={step.to} className="fs-link">
-                    {step.text}
-                  </Link>
-                )}
-              </li>
-            ))}
-          </ol>
-        </>
-      ) : (
-        <p className="fs-section-description">Ask a project admin to set up a provider</p>
+        </div>
+        <div className="flex items-center gap-1">
+          <Button type="button" variant="ghost" size="sm" onClick={() => setShowExample(true)}>See an example</Button>
+          <Button type="button" variant="ghost" size="icon-sm" className="text-[var(--muted)]" aria-label="Hide the setup guide" onClick={hide}>
+            <X className="size-4" aria-hidden="true" />
+          </Button>
+        </div>
+      </div>
+      {showExample && <SampleProjectPreview onClose={() => setShowExample(false)} />}
+      {!blocked && (
+        <ol className="mt-3 space-y-1">
+          {steps.map((step, index) => (
+            <SetupStepRow key={step.text} step={step} index={index} />
+          ))}
+        </ol>
       )}
     </section>
   )

@@ -59,7 +59,7 @@ export const QuotaAnalytics: FC<{
       refreshableProviders={oauth.status === "ready" && oauth.data ? new Set(["parallel"]) : new Set()}
       renderOAuthActions={({ providerId }) => (
         providerId === "parallel" && oauth.status === "ready"
-          ? <LinkButton to="/account/keys">Connect in Keys and pools</LinkButton>
+          ? <LinkButton to="/account/keys">Connect in Provider keys</LinkButton>
           : null
       )}
       renderKeyBalances={canEditControls ? (providerId, providerName) => (

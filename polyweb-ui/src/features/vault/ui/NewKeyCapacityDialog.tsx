@@ -5,7 +5,7 @@ import { Field } from "@/shared/ui/Field"
 import { Select } from "@/shared/ui/select"
 import { BalanceNotSaved } from "./BalanceNotSaved"
 import { BalanceOption } from "./BalanceOption"
-import { createBalanceKey, createCapacityKey, draftKey, initialAuthMode, keyStepRules } from "../model/capacityKeys"
+import { capacitySubmitLabel, createBalanceKey, createCapacityKey, draftKey, initialAuthMode, keyStepRules } from "../model/capacityKeys"
 import { KeyFormFields } from "./KeyFormFields"
 import { keySaveError } from "./keySaveError"
 import { PoolCapacityDialog } from "./PoolCapacityDialog"
@@ -63,7 +63,7 @@ export function NewKeyCapacityDialog({ provider, projects, project, onClose, onS
   }
 
   const fields = <>
-    <p>You have no {providerTypeName(provider)} key yet. Add it here with the pool</p>
+    <p>You have no {providerTypeName(provider)} key yet. Add it here and it is saved with this setup</p>
     <KeyFormFields idPrefix="capacity-key" label={label} setLabel={setLabel} secret={secret} setSecret={setSecret}
       submitted={submitted} showSecret={secretRequired && !created}>
       {offerKeyChoice && (
@@ -76,6 +76,6 @@ export function NewKeyCapacityDialog({ provider, projects, project, onClose, onS
     {error && <p role="alert" className="fs-field-error">{error}</p>}
   </>
   return <PoolCapacityDialog item={draftKey(provider, label, authMode)} projects={projects} project={project}
-    newKey={{ fields, isNew: true, save: saveKey, submitLabel: withBalance ? "Create pool and connect" : "Create pool" }}
+    newKey={{ fields, isNew: true, save: saveKey, submitLabel: capacitySubmitLabel(provider, project, withBalance) }}
     onClose={onClose} onSaved={poolSaved} />
 }

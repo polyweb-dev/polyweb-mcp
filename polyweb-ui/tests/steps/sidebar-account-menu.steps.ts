@@ -150,11 +150,13 @@ function accountDialog(page: Page): ReturnType<Page["getByRole"]> {
   return page.getByRole("dialog", { name: "User account" })
 }
 
+function settingsNavigation(page: Page): ReturnType<Page["getByRole"]> {
+  return page.getByRole("navigation", { name: "Settings", exact: true })
+}
+
 async function openWorkspace(page: Page, path: string): Promise<void> {
   await page.goto(path)
-  await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible({
-    timeout: 15_000,
-  })
+  await expect(settingsNavigation(page)).toBeVisible({ timeout: 15_000 })
 }
 
 Given("the sidebar session belongs to a system administrator", async ({ page }) => {
@@ -184,18 +186,18 @@ Given("the sidebar logout fails safely for the outcome check", async () => {
   logoutMode = "failure"
 })
 
-// The projects list is the workspace every account can open (the former
-// global playground moved under projects in U2).
+// The Account page is the Settings-area page every account can open, so the
+// sidebar shows the Settings navigation with every link the caller may use.
 When("I open the workspace for the sidebar check", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await openWorkspace(page, "/projects")
+  await openWorkspace(page, "/account")
 })
 
 When(
   "I open the workspace for the sidebar check at short height",
   async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 400 })
-    await openWorkspace(page, "/projects")
+    await openWorkspace(page, "/account")
   }
 )
 
@@ -279,57 +281,57 @@ When("I choose Sign out for the outcome check", async ({ page }) => {
 })
 
 /**
- * Every Primary link of a system administrator, in contract order: the
- * System group (Providers, Quotas, Cache, Updates), then Projects, Keys and pools,
- * and Account.
+ * Every Settings-area link of a system administrator, in contract order: the
+ * Personal group (Account, Provider keys), then the Administration group
+ * (Provider catalog, Quotas, Cache, Updates).
  */
-const ALL_PRIMARY_LINKS: Array<[string, string]> = [
-  ["Providers", "/system/providers"],
+const ALL_SETTINGS_LINKS: Array<[string, string]> = [
+  ["Account", "/account"],
+  ["Provider keys", "/account/keys"],
+  ["Provider catalog", "/system/providers"],
   ["Quotas", "/system/quotas"],
   ["Cache", "/system/cache"],
   ["Updates", "/system/updates"],
-  ["Projects", "/projects"],
-  ["Keys and pools", "/account/keys"],
-  ["Account", "/account"],
 ]
 
-async function expectPrimaryLinks(page: Page, labels: string[]): Promise<void> {
-  const links = page.getByRole("navigation", { name: "Primary" }).getByRole("link")
+async function expectSettingsLinks(page: Page, labels: string[]): Promise<void> {
+  const links = settingsNavigation(page).getByRole("link")
   await expect(links).toHaveCount(labels.length)
   for (const [index, label] of labels.entries()) {
-    await expect(links.nth(index)).toHaveAccessibleName(label)
+    // "Provider keys" may carry a needs-attention suffix after a comma.
+    await expect(links.nth(index)).toHaveAccessibleName(new RegExp(`^${label}(,|$)`))
   }
 }
 
-Then("the sidebar shows seven links in order with exact hrefs", async ({ page }) => {
-  const nav = page.getByRole("navigation", { name: "Primary" })
-  await expectPrimaryLinks(
+Then("the Settings navigation shows every link in order with exact hrefs", async ({ page }) => {
+  const nav = settingsNavigation(page)
+  await expectSettingsLinks(
     page,
-    ALL_PRIMARY_LINKS.map(([label]) => label)
+    ALL_SETTINGS_LINKS.map(([label]) => label)
   )
-  for (const [label, href] of ALL_PRIMARY_LINKS) {
-    await expect(nav.getByRole("link", { name: label, exact: true })).toHaveAttribute(
+  for (const [label, href] of ALL_SETTINGS_LINKS) {
+    await expect(nav.getByRole("link", { name: new RegExp(`^${label}(,|$)`) })).toHaveAttribute(
       "href",
       href
     )
   }
+  // The way out of Settings sits where the project switcher normally is.
+  await expect(page.getByRole("link", { name: /^Back to / })).toBeVisible()
 })
 
-Then("the Primary navigation lists exactly {string}", async ({ page }, list: string) => {
-  await expectPrimaryLinks(
+Then("the Settings navigation lists exactly {string}", async ({ page }, list: string) => {
+  await expectSettingsLinks(
     page,
     list.split(",").map((label) => label.trim())
   )
 })
 
 Then("the sidebar shows the Account link", async ({ page }) => {
-  const nav = page.getByRole("navigation", { name: "Primary" })
-  await expect(nav.getByRole("link", { name: "Account", exact: true })).toBeVisible()
+  await expect(settingsNavigation(page).getByRole("link", { name: "Account", exact: true })).toBeVisible()
 })
 
 Then("the sidebar shows {int} links without an Accounts link", async ({ page }, count: number) => {
-  const nav = page.getByRole("navigation", { name: "Primary" })
-  await expect(nav.getByRole("link")).toHaveCount(count)
+  await expect(settingsNavigation(page).getByRole("link")).toHaveCount(count)
 })
 
 Then("the sidebar shows no Accounts link", async ({ page }) => {
@@ -349,7 +351,7 @@ Then(
     await expect(identity.getByText(name, { exact: true }).first()).toBeVisible()
     // Email stays hidden whenever a display name or username is present.
     await expect(identity.getByText(body.email, { exact: true })).toHaveCount(0)
-    await expect(dialog.getByRole("link", { name: "Account", exact: true })).toHaveAttribute("href", "/account")
+    await expect(dialog.getByRole("link", { name: "Settings", exact: true })).toHaveAttribute("href", "/account")
     // No role or account-type label: authority is never a property of the account.
     expect((await dialog.textContent()) ?? "").not.toMatch(ROLE_LABEL_PATTERN)
     await expect(
@@ -420,17 +422,24 @@ Then("the drawer closes and Open navigation keeps focus", async ({ page }) => {
 })
 
 Then("each permitted sidebar link keeps its route and view", async ({ page }) => {
+  // The way out of Settings returns to the projects, and the Settings entry
+  // at the foot of the project sidebar comes back to the Account page.
+  await page.getByRole("link", { name: "Back to projects", exact: true }).click()
+  await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible()
+  expect(new URL(page.url()).pathname).toBe("/projects")
+  await page.getByRole("link", { name: /^Settings(,|$)/ }).click()
+  await expect(page.getByRole("heading", { name: "Account", exact: true })).toBeVisible()
+  expect(new URL(page.url()).pathname).toBe("/account")
   const expected: Array<{ link: string; heading: string; path: string }> = [
-    { link: "Providers", heading: "Providers", path: "/system/providers" },
+    { link: "Provider catalog", heading: "Provider catalog", path: "/system/providers" },
     { link: "Quotas", heading: "Quotas", path: "/system/quotas" },
     { link: "Cache", heading: "Cache", path: "/system/cache" },
     { link: "Updates", heading: "System updates", path: "/system/updates" },
-    { link: "Projects", heading: "Projects", path: "/projects" },
-    { link: "Keys and pools", heading: "Keys and pools", path: "/account/keys" },
+    { link: "Provider keys", heading: "Provider keys", path: "/account/keys" },
     { link: "Account", heading: "Account", path: "/account" },
   ]
   for (const { link, heading, path } of expected) {
-    await page.getByRole("link", { name: link, exact: true }).click()
+    await settingsNavigation(page).getByRole("link", { name: new RegExp(`^${link}(,|$)`) }).click()
     await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible()
     expect(new URL(page.url()).pathname).toBe(path)
   }
@@ -447,7 +456,7 @@ const PROJECT_MEMBER_LINKS: Array<{ link: string; heading: string; segment: stri
   { link: "Activity", heading: "Activity", segment: "/activity" },
   { link: "Usage", heading: "Usage", segment: "/usage" },
   { link: "Providers", heading: "Providers", segment: "/providers" },
-  { link: "Settings", heading: "Settings", segment: "/settings" },
+  { link: "General", heading: "General", segment: "/settings" },
   { link: "Members", heading: "Members", segment: "/members" },
 ]
 
@@ -468,16 +477,10 @@ Then("each Project link of a project member keeps its route and view", async ({ 
     await nav.getByRole("link", { name: link, exact: true }).click()
     await expect(page.getByRole("heading", { name: heading, exact: true }).first()).toBeVisible()
     expect(new URL(page.url()).pathname).toBe(`${projectRoot}${segment}`)
-    // A project link never shares its target with a Primary link. Only the
-    // System "Providers" link shares a name, and it points at System Providers.
-    const primaryTwin = page
-      .getByRole("navigation", { name: "Primary" })
-      .getByRole("link", { name: link, exact: true })
-    if (link === "Providers") {
-      await expect(primaryTwin).toHaveAttribute("href", "/system/providers")
-    } else {
-      await expect(primaryTwin).toHaveCount(0)
-    }
+    // Project pages never mix in the Settings-area navigation; the
+    // Settings entry at the sidebar foot is the one way there.
+    await expect(settingsNavigation(page)).toHaveCount(0)
+    await expect(page.getByRole("link", { name: /^Settings(,|$)/ })).toHaveAttribute("href", "/account")
   }
 })
 
@@ -525,7 +528,7 @@ Then("the failed logout keeps a safe session exit", async ({ page }) => {
 })
 
 Then("navigation scrolls and the account row stays accessible", async ({ page }) => {
-  const nav = page.getByRole("navigation", { name: "Primary" })
+  const nav = settingsNavigation(page)
   const overflowY = await nav.evaluate(
     (element) => getComputedStyle(element).overflowY
   )

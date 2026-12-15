@@ -1,6 +1,8 @@
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
+import { useSearchParams } from "react-router"
 import { Button } from "@/shared/ui/button"
 import { EmptyState } from "@/shared/ui/EmptyState"
+import { Modal } from "@/shared/ui/Modal"
 import { PageHeader } from "@/shared/ui/PageHeader"
 import { canCreateProjects, resolveLastProject, useProjects } from "@/domains/projects"
 import { ProjectCreateForm } from "./ProjectCreateForm"
@@ -17,9 +19,30 @@ import { ProjectsTable } from "./ProjectsTable"
  * The shell mounts it behind the workspace access gate; rendered on its own,
  * a failed load still shows an error with Retry instead of hiding the page.
  */
+/** The create dialog opens from the header, the empty state, or `?new=1`. */
+function useCreateDialog() {
+  const [params, setParams] = useSearchParams()
+  const [creating, setCreating] = useState(false)
+  const requested = params.get("new") === "1"
+  const setOpen = (open: boolean) => {
+    setCreating(open)
+    if (!open && requested) {
+      setParams((previous) => {
+        const next = new URLSearchParams(previous)
+        next.delete("new")
+        return next
+      }, { replace: true })
+    }
+  }
+  return [creating || requested, setOpen] as const
+}
+
 export function ProjectsPage() {
   const { accountId, availability, systemAccess, projects, reloadProjects } = useProjects()
   const lastProjectId = resolveLastProject(accountId, projects)
+  const [creating, setCreating] = useCreateDialog()
+  // A create in flight keeps the dialog open: closing it would still navigate when it lands.
+  const [createPending, setCreatePending] = useState(false)
 
   // Refresh the list on entry so membership changes made elsewhere appear.
   useEffect(() => {
@@ -45,28 +68,37 @@ export function ProjectsPage() {
   }
 
   const canCreate = canCreateProjects(systemAccess)
+  const newProject = (
+    <Button type="button" size="form" onClick={() => setCreating(true)}>
+      New project
+    </Button>
+  )
   return (
     <section className="flex flex-1 flex-col">
       <PageHeader
         title="Projects"
         description="Each project has its own providers, members and API keys"
+        actions={canCreate ? newProject : undefined}
       />
 
-      <div className={canCreate ? "grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_360px]" : undefined}>
-        {projects.length === 0 ? (
-          <EmptyState
-            title={canCreate ? "No projects yet" : "You are not a member of any project"}
-            description={
-              canCreate
-                ? "Create your first project to get started."
-                : "Ask a system administrator to add you"
-            }
-          />
-        ) : (
-          <ProjectsTable projects={projects} lastProjectId={lastProjectId} />
-        )}
-        {canCreate && <ProjectCreateForm />}
-      </div>
+      {projects.length === 0 ? (
+        <EmptyState
+          title={canCreate ? "No projects yet" : "You are not a member of any project"}
+          description={
+            canCreate
+              ? "Create your first project to get started."
+              : "Ask a system administrator to add you"
+          }
+          action={canCreate ? newProject : undefined}
+        />
+      ) : (
+        <ProjectsTable projects={projects} lastProjectId={lastProjectId} />
+      )}
+      {canCreate && (
+        <Modal isOpen={creating} onClose={() => { if (!createPending) setCreating(false) }} title="New project" maxWidth="md">
+          <ProjectCreateForm onCreated={() => setCreating(false)} onPendingChange={setCreatePending} />
+        </Modal>
+      )}
     </section>
   )
 }

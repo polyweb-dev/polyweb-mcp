@@ -229,8 +229,8 @@ Feature: Provider and playground workflows
     Then I should see the "Quotas" heading
     And the Tavily row rate tier should show "dev"
     When I choose the Tavily row rate tier "prod"
-    And I select the "Providers" header tab
-    Then I should see the "Providers" heading
+    And I select the "Provider catalog" header tab
+    Then I should see the "Provider catalog" heading
     And exactly one Tavily rate tier PATCH should carry "prod"
     And no Tavily usage requests should exist
     And no Tavily provider test requests should exist

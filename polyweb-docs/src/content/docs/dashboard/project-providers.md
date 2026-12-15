@@ -9,7 +9,7 @@ The **Providers** section shows which providers one project can call and in what
 
 ## Read the provider order
 
-The **Provider order** panel has a **Search** tab and a **Fetch** tab, each with the number of providers in it. Under each tab a table lists the providers in the order Polyweb tries them, from top to bottom. A provider that is unhealthy moves to the end.
+The **Provider order** panel has a **Search** tab and a **Fetch** tab, each with the number of providers in it. Under each tab a table lists the providers in the order Polyweb tries them, from top to bottom. Polyweb skips a provider that is down and tries a degraded one later.
 
 | Column | Meaning |
 | --- | --- |
@@ -64,7 +64,7 @@ A project admin can press **Claim provider ownership** when the project has none
 | Symptom | Fix |
 | --- | --- |
 | "No providers yet" | No pool serves this project. Ask the provider owner to add capacity. |
-| "No provider serves Search" (or Fetch) | No pool of this project allows that operation. Edit a pool to allow it. |
+| "No provider serves Search yet" (or Fetch) | No provider of this project allows that operation. Set one up, or ask the provider owner to turn the operation on. |
 | A provider shows "Off for Search" | Its pool doesn't allow search, or the system switch is off. |
 | You can't reorder providers | You need permission to configure providers. Ask a project admin. |
 | The **Providers** link is missing | You lack permission to read providers. Ask a project admin. |
