@@ -47,6 +47,13 @@ export function formatTraceErrorDisplay(error: TraceError): TraceErrorDisplay {
   return { message: code !== null ? humanizeCode(code) : "The request failed", code }
 }
 
+/** A request charge with at least four decimals, like the per-call prices ($0.0070, not $0.007). */
+function formatRequestCost(costUsd: string): string {
+  const total = formatCostTotal(costUsd)
+  const match = /^(\$[\d,]+)\.(\d+)$/.exec(total)
+  return match ? `${match[1]}.${match[2]!.padEnd(4, "0")}` : total
+}
+
 /** Format billing status and USD charge for the Activity list and Trace Detail. */
 export function formatTraceBilling(
   billed: boolean | null,
@@ -57,7 +64,7 @@ export function formatTraceBilling(
     return { primary: "$0", secondary: "Unbilled", detailText: "$0 Unbilled", srLabel: null, tooltip: "Confirmed unbilled ($0)", muted: false }
   }
   if (billed === true) {
-    const cost = costUsd !== null ? formatCostTotal(costUsd) : "—"
+    const cost = costUsd !== null ? formatRequestCost(costUsd) : "—"
     if (cost !== "—") {
       return { primary: cost, secondary: null, detailText: `${cost} Billed`, srLabel: null, tooltip: `Billed ${cost}`, muted: false }
     }

@@ -1,4 +1,5 @@
 import { providerIdentity } from "@/domains/providers"
+import { LoadingRows } from "@/shared/ui/LoadingRows"
 import type { OrderProvider, ProjectOrder } from "@/domains/routing"
 import type { ScopedResourceState } from "@/shared/lib/useScopedResource"
 import { ProviderLogo } from "@/shared/ui/ProviderLogo"
@@ -57,7 +58,7 @@ export function OverviewRouteOrder({
         </SectionLink>
       }
     >
-      {order.status === "loading" && <p role="status" className="text-[13px] text-[var(--muted)]">Loading provider order…</p>}
+      {order.status === "loading" && <LoadingRows label="Loading provider order…" rows={2} />}
       {order.status === "error" && <p role="alert" className="text-[13px] text-[var(--muted)]">The provider order did not load</p>}
       {order.status === "ready" && <div className="space-y-4">
         {orderList({ label: "Search order", providers: order.data.search.providers, destination: `/p/${projectId}/providers?operation=search`, canConfigure })}

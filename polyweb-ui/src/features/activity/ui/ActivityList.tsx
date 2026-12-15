@@ -155,9 +155,9 @@ function chargeCell(summary: TraceSummary): ReactNode {
     return <span title={b.tooltip} className={cn("whitespace-nowrap", b.muted ? "text-[var(--muted)]" : "text-[var(--text-strong)]")}>{b.primary}</span>
   }
   return (
-    <span title={b.tooltip} className="inline-flex flex-col items-end leading-4">
-      <span className="whitespace-nowrap text-[var(--text-strong)]">{b.primary}</span>{" "}
-      <span className="whitespace-nowrap text-[11px] text-[var(--text)]">{b.secondary}</span>
+    <span title={b.tooltip} className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
+      <span className="text-[var(--text-strong)]">{b.primary}</span>{" "}
+      <span className="text-[11px] text-[var(--text)]">{b.secondary}</span>
     </span>
   )
 }

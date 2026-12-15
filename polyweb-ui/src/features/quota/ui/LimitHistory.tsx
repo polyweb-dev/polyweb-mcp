@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react"
+import { LoadingRows } from "@/shared/ui/LoadingRows"
 import { Button } from "@/shared/ui/button"
 import { formatDateTime, formatRelativeTime } from "@/shared/lib/formatTime"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/shared/ui/table"
@@ -90,7 +91,7 @@ function changeText(event: LimitAuditEvent, nativeUnit: string | null): string {
 function historyNotices(loading: boolean, error: string | null, empty: boolean): ReactNode {
   return (
     <>
-      {loading && empty && <p className="text-[12px] text-[var(--muted)]" role="status">Loading history…</p>}
+      {loading && empty && <LoadingRows label="Loading history…" rows={2} />}
       {error !== null && <p role="alert" className="rounded border border-[var(--status-danger)]/40 bg-[var(--surface)] p-2.5 text-[12px] text-[var(--status-danger)]">{error}</p>}
       {!loading && error === null && empty && <p className="text-[12px] text-[var(--muted)]">No balance change recorded yet</p>}
     </>

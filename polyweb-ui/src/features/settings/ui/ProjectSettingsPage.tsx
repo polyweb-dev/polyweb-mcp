@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react"
+import { LoadingRows } from "@/shared/ui/LoadingRows"
 import { useSearchParams } from "react-router"
 import {
   PROJECT_PERMISSIONS,
@@ -55,7 +56,7 @@ function settingsBody(controller: ProjectSettingsController, access: PageAccess,
   const { canWrite } = access
   return (
     <>
-      {settings.status === "loading" && <p role="status" className={NOTE_CLASS}>Loading settings…</p>}
+      {settings.status === "loading" && <LoadingRows label="Loading settings…" rows={3} />}
       {settings.status === "error" && <p role="alert" className={NOTE_CLASS}>The settings could not be loaded.</p>}
       {settings.status === "ready" && tab === "caching" && (
         <div className="space-y-8 pb-24">
