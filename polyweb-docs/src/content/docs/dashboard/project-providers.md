@@ -48,7 +48,7 @@ Each configured provider is backed by a pool from the provider owner's vault. Th
 
 - Press **Set up** beside any provider under **Add a provider** (or **Add capacity** in the banner) to open the **side panel**. Choose a key, press **Continue**, and set limits as described in [Provider keys and pools](/dashboard/provider-keys/). If you have no key for that provider yet, the panel lets you add one first.
 - Open the row menu and press **Edit limits** to change a pool's operations, rate, or budget.
-- Open the row menu and press **Remove from project** to stop the project from using a pool. Removal saves immediately with an **Undo** toast; the pool stays in your vault.
+- Open the row menu and press **Remove from project** to stop the project from using a pool. It takes effect at once. Press **Undo** in the message to bring it back. Once the message closes without Undo, the project's limits for that key are deleted; the key itself stays in your vault.
 - Press **Add a key for higher limits** on a keyless provider such as Keenable.
 
 If you are not the provider owner, you see "The provider owner must add capacity". The owner's email is shown on the page.
