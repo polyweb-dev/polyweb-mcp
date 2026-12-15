@@ -7,6 +7,7 @@ import { ApiError } from "@/shared/api/http"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import type { ScopedResource } from "@/shared/lib/useScopedResource"
 import { ConfirmDialog } from "@/shared/ui/ConfirmDialog"
+import { ModalPlacementContext } from "@/shared/ui/modalPlacement"
 import { PageHeader } from "@/shared/ui/PageHeader"
 import type { RenderAddCapacity } from "../model/addCapacitySlot"
 import { useProjectProvidersController } from "../model/useProjectProvidersController"
@@ -31,10 +32,13 @@ function renderDialogs({ isOwner, dialog, projectId, projectName, missing, pendi
   renderAddCapacity: RenderAddCapacity
 }) {
   return <>
+    {/* Setting up a provider opens as a side panel beside the provider list. */}
+    <ModalPlacementContext.Provider value="side">
     {isOwner && dialog?.type !== "unassign" && dialog !== null && <ProjectCapacityDialog
       projectId={projectId} projectName={projectName} providers={missing}
       provider={dialog.type === "add" ? dialog.provider : undefined} pool={dialog.type === "edit" ? dialog.pool : undefined}
       onClose={close} onSaved={saved} renderAddCapacity={renderAddCapacity} />}
+    </ModalPlacementContext.Provider>
     <ConfirmDialog open={isOwner && dialog?.type === "unassign"} title="Unassign pool"
       message="This pool will no longer serve this project" confirmLabel="Unassign" pending={pending} error={error}
       onClose={close} onConfirm={() => { if (dialog?.type === "unassign") unassign(dialog.pool) }} />

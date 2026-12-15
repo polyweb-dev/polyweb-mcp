@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react"
 import { Button } from "./button"
 import { FormActions } from "./FormActions"
 import { Modal } from "./Modal"
+import { ModalPlacementContext } from "./modalPlacement"
 
 export interface ConfirmDialogProps {
   open: boolean
@@ -71,6 +72,8 @@ export function ConfirmDialog({
   const shown = open || retained === null ? live : retained
 
   return (
+    // A confirmation always opens centred, even over a side panel.
+    <ModalPlacementContext.Provider value="center">
     <Modal isOpen={open} onClose={onClose} title={shown.title} maxWidth="md">
       <div className="text-[13px] leading-5 text-[var(--text)]">{shown.message}</div>
       {error !== null && (
@@ -93,5 +96,6 @@ export function ConfirmDialog({
         </Button>
       </FormActions>
     </Modal>
+    </ModalPlacementContext.Provider>
   )
 }
