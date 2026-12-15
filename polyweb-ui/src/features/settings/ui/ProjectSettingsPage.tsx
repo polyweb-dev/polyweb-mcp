@@ -97,7 +97,7 @@ export function ProjectSettingsPage({ accountId }: { accountId: string }) {
   return (
     <section className="flex flex-1 flex-col space-y-6">
       <PageHeader
-        title="Settings"
+        title="General"
         description={<>Trace capture and caching policy for this project{!canWrite && <span className="block">{READ_ONLY_NOTE}</span>}</>}
         {...(canCopy
           ? {

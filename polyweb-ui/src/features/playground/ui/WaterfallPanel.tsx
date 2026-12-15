@@ -1,6 +1,9 @@
+import { useState } from "react"
+import { RotateCcw } from "lucide-react"
 import type { ProviderWaterfallItem } from "@/domains/execution"
 import { providerIdentity } from "@/domains/providers"
 import type { ResponseCacheInfo } from "@/shared/lib/cacheProvenance"
+import { Button } from "@/shared/ui/button"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import {
   LatencyWaterfall,
@@ -66,17 +69,27 @@ export function WaterfallPanel({ waterfall, cache }: { waterfall: ProviderWaterf
   const isCacheHit = cache?.cached === true && cache.liveItemCount === 0
   const hasDetailedTrace = !isCacheHit && waterfall.length > 1
   const rows = isCacheHit ? [cacheLookupRow(waterfall)] : waterfall.map(toRow)
+  // Each new answer replays once; Replay re-mounts the bars to play it again.
+  const [replays, setReplays] = useState(0)
 
   return (
     <div className="min-w-0 space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--elevated)] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
         <span className="font-medium text-[var(--text-strong)]">Execution waterfall</span>
-        {hasDetailedTrace && (
-          <span className="text-[12px] text-[var(--muted)]">Live execution trace</span>
-        )}
+        <span className="flex items-center gap-2">
+          {hasDetailedTrace && (
+            <span className="text-[12px] text-[var(--muted)]">Live execution trace</span>
+          )}
+          <Button type="button" variant="ghost" size="sm" className="text-[var(--muted)]" onClick={() => setReplays((count) => count + 1)}>
+            <RotateCcw aria-hidden="true" />
+            Replay
+          </Button>
+        </span>
       </div>
 
       <LatencyWaterfall
+        key={replays}
+        replay
         rows={rows}
         totalMs={axisTotal(waterfall)}
         ariaLabel="Provider latency waterfall"

@@ -92,34 +92,29 @@ const packageJson = JSON.parse(packageJsonRaw) as {
 
 const norm = (value: string): string => value.toLowerCase().replace(/\s+/g, "")
 
+/**
+ * The Settings area navigation (shown on every Settings page): personal pages
+ * first, then installation administration. Project pages live in the project
+ * sidebar instead, and the project list opens from the project switcher.
+ */
 const EXPECTED_NAV: Array<{ label: string; id: TabId; href: string }> = [
-  { label: "Providers", id: "settings", href: "/system/providers" },
+  { label: "Account", id: "account", href: "/account" },
+  { label: "Provider keys", id: "accountKeys", href: "/account/keys" },
+  { label: "Provider catalog", id: "settings", href: "/system/providers" },
   { label: "Quotas", id: "quotas", href: "/system/quotas" },
   { label: "Cache", id: "cache", href: "/system/cache" },
   { label: "Updates", id: "updates", href: "/system/updates" },
-  { label: "Projects", id: "projects", href: "/projects" },
-  { label: "Keys and pools", id: "accountKeys", href: "/account/keys" },
-  { label: "Account", id: "account", href: "/account" },
 ]
 
-const ADMIN_LINK_LABELS = [
-  "Providers",
-  "Quotas",
-  "Cache",
-  "Updates",
-  "Projects",
-  "Keys and pools",
-  "Account",
-]
+const ADMIN_LINK_LABELS = EXPECTED_NAV.map(({ label }) => label)
 
 const DEVELOPER_LINK_LABELS = [
-  "Providers",
-  "Quotas",
-  "Projects",
   "Account",
+  "Provider catalog",
+  "Quotas",
 ]
 
-const AGENT_LINK_LABELS = ["Projects", "Account"]
+const AGENT_LINK_LABELS = ["Account"]
 
 const STORAGE_KEY = "polyweb.sidebar.collapsed"
 
@@ -165,7 +160,7 @@ function stubMatchMedia(matches: boolean): void {
 
 function renderSidebar(
   props: Partial<React.ComponentProps<typeof Sidebar>> = {},
-  route = "/projects",
+  route = "/account",
   account: UserAccount = adminAccountFixture()
 ) {
   return render(
@@ -181,7 +176,7 @@ function renderSidebar(
 function renderSidebarAs(
   account: UserAccount,
   props: Partial<React.ComponentProps<typeof Sidebar>> = {},
-  route = "/projects"
+  route = "/account"
 ) {
   return renderSidebar(props, route, account)
 }
@@ -193,7 +188,7 @@ function asideEl(): HTMLElement {
 }
 
 function primaryNav(): HTMLElement {
-  return screen.getByRole("navigation", { name: "Primary" })
+  return screen.getByRole("navigation", { name: "Settings" })
 }
 
 beforeEach(() => {
@@ -222,7 +217,7 @@ describe("AC-SB-1: Sidebar module contract", () => {
   })
 
   it("declares navItems with all seven nav tab ids (P1-FINAL: no providers; R-UI: Account + Admin in scope; U1: Projects; System credentials is a tab)", () => {
-    expect(sidebarNavSource).toMatch(/systemItems|workspaceItems/)
+    expect(sidebarNavSource).toMatch(/GROUPS/)
     for (const { id } of EXPECTED_NAV) {
       expect(sidebarNavSource).toContain(`"${id}"`)
     }
@@ -304,7 +299,7 @@ describe("AC-SB-2 (C4, P1-FINAL, R-UI, U1, U2): landmark + six router links, URL
     const nav = primaryNav()
     expect(nav.closest("aside")).not.toBeNull()
     expect(
-      screen.getAllByRole("navigation", { name: "Primary" })
+      screen.getAllByRole("navigation", { name: "Settings" })
     ).toHaveLength(1)
   })
 
@@ -356,10 +351,10 @@ describe("AC-SB-2 (C4, P1-FINAL, R-UI, U1, U2): landmark + six router links, URL
     }
   )
 
-  it("clicking Providers with system.credentials.manage alone navigates to /system/providers (System credentials is a tab, not a link)", async () => {
+  it("clicking Provider catalog with system.credentials.manage alone navigates to /system/providers (System credentials is a tab, not a link)", async () => {
     const user = userEvent.setup()
     render(
-      <MemoryRouter initialEntries={["/projects"]}>
+      <MemoryRouter initialEntries={["/account"]}>
         <AuthContext.Provider value={authenticatedContextValue(agentAccountFixture())}>
           <ProjectsContext.Provider
             value={projectsContextFixture({
@@ -375,12 +370,12 @@ describe("AC-SB-2 (C4, P1-FINAL, R-UI, U1, U2): landmark + six router links, URL
     const links = within(primaryNav()).getAllByRole("link")
     expect(
       links.map((l) => l.getAttribute("aria-label") ?? l.textContent?.trim())
-    ).toEqual(["Providers", "Projects", "Account"])
+    ).toEqual(["Account", "Provider catalog"])
     expect(
       within(primaryNav()).queryByRole("link", { name: "System credentials", exact: true })
     ).not.toBeInTheDocument()
     await user.click(
-      within(primaryNav()).getByRole("link", { name: "Providers", exact: true })
+      within(primaryNav()).getByRole("link", { name: "Provider catalog", exact: true })
     )
     expect(testPath()).toBe("/system/providers")
   })
@@ -415,15 +410,7 @@ describe("AC-SB-2 (C4, P1-FINAL, R-UI, U1, U2): landmark + six router links, URL
       expect(testPath()).toBe(href)
       seen.push(href)
     }
-    expect(seen).toEqual([
-      "/system/providers",
-      "/system/quotas",
-      "/system/cache",
-      "/system/updates",
-      "/projects",
-      "/account/keys",
-      "/account",
-    ])
+    expect(seen).toEqual(EXPECTED_NAV.map(({ href }) => href))
   })
 
   it("declares the react-router dependency and renders NavLinks in Sidebar source", () => {
@@ -442,11 +429,11 @@ describe("AC-SB-3: single active indicator tracks the router", () => {
     renderSidebar()
     expect(
       within(primaryNav()).getByRole("link", {
-        name: "Projects",
+        name: "Account",
         exact: true,
       })
     ).toHaveAttribute("aria-current", "page")
-    for (const label of ["Providers", "Quotas", "Cache", "Updates", "Keys and pools", "Account"]) {
+    for (const label of ["Provider keys", "Provider catalog", "Quotas", "Cache", "Updates"]) {
       expect(
         within(primaryNav()).getByRole("link", { name: label, exact: true })
       ).not.toHaveAttribute("aria-current")
@@ -461,7 +448,7 @@ describe("AC-SB-3: single active indicator tracks the router", () => {
     renderSidebar()
     expect(
       within(primaryNav()).getByRole("link", {
-        name: "Projects",
+        name: "Account",
         exact: true,
       })
     ).toHaveAttribute("aria-current", "page")
@@ -475,7 +462,7 @@ describe("AC-SB-3: single active indicator tracks the router", () => {
     ).toHaveAttribute("aria-current", "page")
     expect(
       within(primaryNav()).getByRole("link", {
-        name: "Projects",
+        name: "Account",
         exact: true,
       })
     ).not.toHaveAttribute("aria-current")
@@ -563,15 +550,7 @@ describe("AC-SB-5: collapsed w-16 icon rail", () => {
       expect(link.getAttribute("title")).toBe(label)
       seen.push(label)
     }
-    expect(seen).toEqual([
-      "Providers",
-      "Quotas",
-      "Cache",
-      "Updates",
-      "Projects",
-      "Keys and pools",
-      "Account",
-    ])
+    expect(seen).toEqual(ADMIN_LINK_LABELS)
   })
 
   it("collapsed nav selection still navigates to the quotas route", async () => {
@@ -943,10 +922,10 @@ describe("AC5 (R-UI, U1): nav filters by effective system permissions via canAcc
     ).not.toBeInTheDocument()
   })
 
-  it("no system permission sees exactly Projects, Account and no Accounts link", () => {
+  it("no system permission sees only Account and no Accounts link", () => {
     renderSidebarAs(agentAccountFixture())
     const links = within(primaryNav()).getAllByRole("link")
-    expect(links).toHaveLength(2)
+    expect(links).toHaveLength(1)
     expect(
       links.map((l) => l.getAttribute("aria-label") ?? l.textContent?.trim())
     ).toEqual(AGENT_LINK_LABELS)
@@ -993,6 +972,14 @@ describe("SB-STRUCTURE: account row placement and header collapse", () => {
       exact: true,
     })
     expect(nav.contains(trigger)).toBe(false)
+  })
+
+  it("keeps a scrollable navigation container in project mode so Settings and Account stay reachable on short viewports", () => {
+    renderSidebar({}, "/p/alpha")
+    const aside = asideEl()
+    const scrollable = Array.from(aside.querySelectorAll<HTMLElement>("*"))
+      .filter((el) => /\boverflow-y-auto\b/.test(el.className))
+    expect(scrollable.length).toBeGreaterThan(0)
   })
 
   it("header collapse sits beside the brand with no separate bottom row", () => {

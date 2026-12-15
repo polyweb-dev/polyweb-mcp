@@ -94,7 +94,7 @@ describe("Provider order section", () => {
     render(<ProviderOrderSection context={context()} />)
     expect(await screen.findByRole("tab", { name: "Search 2" })).toBeInTheDocument()
     expect(screen.getByText("$0.0076")).toBeInTheDocument()
-    expect(screen.getByText(/Not in this list: Brave/)).toHaveTextContent("Its pool does not allow Search")
+    expect(screen.getByText(/Not in this list: Brave/)).toHaveTextContent("This project does not allow Search for it")
     await userEvent.click(screen.getByRole("tab", { name: "Fetch 1" }))
     expect(screen.getByText("Free")).toBeInTheDocument()
     expect(screen.queryByText(/Not in this list/)).not.toBeInTheDocument()
@@ -124,6 +124,43 @@ describe("Provider order section", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Move Exa priority up" }))
     await waitFor(() => expect(mocks.put).toHaveBeenCalledWith("project", "search", { strategy: "custom", order: ["exa", "tavily"] }))
     expect(await screen.findByRole("combobox", { name: "Order by" })).toHaveTextContent("Custom")
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(mocks.put).toHaveBeenLastCalledWith("project", "search", { strategy: "lowest_cost" }))
+  })
+
+  it("undoes a preset back to the saved custom order", async () => {
+    const custom = document()
+    custom.search.strategy = "custom"
+    custom.search.hasSavedCustom = true
+    custom.search.providers.reverse()
+    mocks.get.mockResolvedValue(custom)
+    const preset = document()
+    preset.search.strategy = "free_first"
+    mocks.put.mockResolvedValueOnce(preset).mockResolvedValueOnce(custom)
+    render(<ProviderOrderSection context={context()} />)
+    await screen.findByRole("tab", { name: "Search 2" })
+    await selectOption("Free first")
+    await userEvent.click(await screen.findByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(mocks.put).toHaveBeenLastCalledWith("project", "search", { strategy: "custom", order: ["exa", "tavily"] }))
+  })
+
+  it("clears inline Undo when a membership reload increments revision", async () => {
+    const changed = document()
+    changed.search.strategy = "custom"
+    changed.search.hasSavedCustom = true
+    changed.search.providers.reverse()
+    mocks.put.mockResolvedValueOnce(changed)
+    const view = render(<ProviderOrderSection context={context({ revision: 0 })} />)
+    await userEvent.click(await screen.findByRole("button", { name: "Move Exa priority up" }))
+    expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument()
+
+    // Membership changed (e.g., pool unassigned or operation toggled); old order is now stale (409).
+    const reloaded = document()
+    reloaded.revision = 2
+    reloaded.search.providers = reloaded.search.providers.slice(0, 1)
+    mocks.get.mockResolvedValueOnce(reloaded)
+    view.rerender(<ProviderOrderSection context={context({ revision: 1 })} />)
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2))
     expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument()
   })
 
@@ -194,10 +231,12 @@ describe("Provider order section", () => {
     const { rerender } = render(<ProviderOrderSection context={context({ ownerContact: "owner@example.com" })} />)
     expect(await screen.findByText(/Ask owner@example.com/)).toBeInTheDocument()
     rerender(<ProviderOrderSection context={context({ isOwner: true })} />)
-    expect(screen.getByRole("link", { name: "Change pools" })).toHaveAttribute("href", "/account/keys")
+    expect(screen.getByText("No provider serves Search yet")).toBeInTheDocument()
+    expect(screen.getByText(/Set up a provider below and turn on Search/)).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "Change pools" })).toBeNull()
   })
 
-  it("shows the warning when the project has no providers", async () => {
+  it("shows the empty state, not a second warning, when the project has no providers", async () => {
     const empty = document()
     empty.search.providers = []
     empty.search.notAllowed = []
@@ -205,7 +244,18 @@ describe("Provider order section", () => {
     mocks.get.mockResolvedValue(empty)
     render(<ProviderOrderSection context={context()} />)
     await waitFor(() => expect(mocks.get).toHaveBeenCalled())
-    expect(await screen.findByText("No provider can serve Search in this project")).toBeInTheDocument()
+    expect(await screen.findByText("No provider serves Search yet")).toBeInTheDocument()
+    expect(screen.queryByText("No provider can serve Search in this project")).toBeNull()
+  })
+
+  it("does not point the owner below when nothing is listed below", async () => {
+    const empty = document()
+    empty.search.providers = []
+    empty.search.notAllowed = []
+    mocks.get.mockResolvedValue(empty)
+    render(<ProviderOrderSection context={context({ isOwner: true })} />)
+    expect(await screen.findByText(/Set up a provider and turn on Search/)).toBeInTheDocument()
+    expect(screen.queryByText(/below/)).toBeNull()
   })
 
   it("explains a system-disabled keyless provider and offers an admin link", async () => {

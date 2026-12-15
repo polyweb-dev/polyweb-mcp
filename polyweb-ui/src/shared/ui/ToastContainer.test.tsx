@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { ToastContainer } from "./ToastContainer"
 
@@ -35,6 +35,15 @@ describe("ToastContainer", () => {
     const dismissButtons = screen.getAllByRole("button", { name: "Dismiss" })
     expect(dismissButtons[0]).toHaveAttribute("type", "button")
     await user.click(dismissButtons[0]!)
+    expect(onDismiss).toHaveBeenCalledWith("t1")
+  })
+
+  it("runs a toast's action and then dismisses it", () => {
+    const onAction = vi.fn()
+    const onDismiss = vi.fn()
+    render(<ToastContainer toasts={[{ id: "t1", message: "Removed", type: "success", action: { label: "Undo", onAction } }]} onDismiss={onDismiss} />)
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }))
+    expect(onAction).toHaveBeenCalledOnce()
     expect(onDismiss).toHaveBeenCalledWith("t1")
   })
 })

@@ -96,7 +96,7 @@ describe("SidebarAccountMenu identity", () => {
     expect(trigger.innerHTML).not.toContain("grace@example.com")
   })
 
-  it("shows only Account and Sign out in the expanded popup", async () => {
+  it("shows only Settings and Sign out in the expanded popup", async () => {
     const user = userEvent.setup()
     renderMenu(adminAccountFixture())
 
@@ -104,7 +104,7 @@ describe("SidebarAccountMenu identity", () => {
 
     const dialog = screen.getByRole("dialog", { name: "User account" })
     expect(dialog).not.toHaveTextContent("admin@example.com")
-    expect(within(dialog).getByRole("link", { name: "Account" })).toBeInTheDocument()
+    expect(within(dialog).getByRole("link", { name: "Settings" })).toBeInTheDocument()
     expect(
       screen.getByRole("button", { name: "Sign out" })
     ).toBeInTheDocument()

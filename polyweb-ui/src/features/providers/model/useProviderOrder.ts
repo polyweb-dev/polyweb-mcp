@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { getProjectOrder, putProjectOrder } from "@/domains/routing"
-import type { OrderOperation, OrderStrategy, OrderUpdate, ProjectOrder } from "@/domains/routing"
+import type { OrderOperation, OrderUpdate, ProjectOrder } from "@/domains/routing"
 import { ApiError, errorMessage } from "@/shared/api/http"
 import { useNotifications } from "@/shared/notifications/useNotifications"
 
 type LoadState = { status: "loading" } | { status: "error" } | { status: "ready"; data: ProjectOrder }
-type UndoState = { operation: OrderOperation; strategy: OrderStrategy }
+/**
+ * The update that puts back what the last change replaced, with the
+ * membership revision it was made at: a later membership change (a key
+ * removed, an operation switched) makes it stale, so it is no longer offered.
+ */
+type UndoState = { operation: OrderOperation; update: OrderUpdate; revision: number }
 
 export function useProviderOrder(projectId: string, revision = 0) {
   const [state, setState] = useState<LoadState>({ status: "loading" })
@@ -47,7 +52,7 @@ export function useProviderOrder(projectId: string, revision = 0) {
     await load()
   }, [load])
 
-  const save = useCallback(async (operation: OrderOperation, update: OrderUpdate, previous: OrderStrategy | null) => {
+  const save = useCallback(async (operation: OrderOperation, update: OrderUpdate, previous: OrderUpdate | null) => {
     if (busy.current) return
     busy.current = true
     setPending(true)
@@ -56,7 +61,7 @@ export function useProviderOrder(projectId: string, revision = 0) {
       const data = await putProjectOrder(projectId, operation, update)
       if (current !== generation.current) return
       setState({ status: "ready", data })
-      setUndo(previous === null ? null : { operation, strategy: previous })
+      setUndo(previous === null ? null : { operation, update: previous, revision })
     } catch (error) {
       if (current !== generation.current) return
       if (error instanceof ApiError && error.status === 409) {
@@ -70,7 +75,8 @@ export function useProviderOrder(projectId: string, revision = 0) {
       busy.current = false
       if (mounted.current) setPending(false)
     }
-  }, [projectId, reload, showToast])
+  }, [projectId, reload, revision, showToast])
 
-  return { state, pending, undo, reload, save }
+  const liveUndo = undo !== null && undo.revision === revision ? { operation: undo.operation, update: undo.update } : null
+  return { state, pending, undo: liveUndo, reload, save }
 }

@@ -1,3 +1,4 @@
+import { useContext } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -6,7 +7,20 @@ import type { RecordedRequest } from "@/test/fetchMock"
 import { PROJECT_ALPHA_ID, PROJECT_MEMBER_PERMISSIONS } from "@/test/accessFixtures"
 import { renderAddCapacity } from "@/test/renderAddCapacity"
 import { installWorkspaceStub, renderInProject } from "@/test/workspaceHarness"
+import { NotificationsContext } from "@/shared/notifications/context"
+import type { ToastOptions } from "@/shared/notifications/context"
+import { NotificationsProvider } from "@/shared/notifications/NotificationsContext"
+import { ToastContainer } from "@/shared/ui/ToastContainer"
 import { ProjectProvidersPage } from "./ProjectProvidersPage"
+
+/** Render the page with a toast spy; returns the spy so a test can press the toast's action. */
+function renderWithToasts() {
+  const showToast = vi.fn<(message: string, type?: string, options?: ToastOptions) => void>()
+  renderInProject(<NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}>
+    <ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />
+  </NotificationsContext.Provider>)
+  return showToast
+}
 
 vi.mock("@/shared/notifications/useNotifications", () => ({ useNotifications: () => ({ showToast: vi.fn() }) }))
 
@@ -284,11 +298,11 @@ describe("ProjectProvidersPage pool capacity", () => {
     // pool means no row menu, and the provider is listed as missing capacity.
     expect(within(row).getByText("No key needed")).toBeInTheDocument()
     expect(within(row).queryByRole("button", { name: "Actions for Keenable" })).toBeNull()
-    const missing = screen.getByRole("table", { name: "Without capacity" })
+    const missing = screen.getByRole("table", { name: "Add a provider" })
     expect(within(missing).getByText("Keenable")).toBeInTheDocument()
     // The guidance button leads to the usable create/assign flow for Keenable:
     // one dialog with a secret-free keyless key and the pool settings.
-    await userEvent.click(within(missing).getByRole("button", { name: "Add capacity for Keenable" }))
+    await userEvent.click(within(missing).getByRole("button", { name: "Set up Keenable" }))
     await screen.findByLabelText("Label")
     const dialog = screen.getByRole("dialog", { name: "Set up Keenable" })
     expect(within(dialog).queryByLabelText("API key")).toBeNull()
@@ -305,7 +319,7 @@ describe("ProjectProvidersPage pool capacity", () => {
     const row = within(table).getByText("Keenable").closest("tr")
     if (!row) throw new Error("Missing Keenable row")
     // An assigned pool removes the provider from missing capacity.
-    expect(within(screen.getByRole("table", { name: "Without capacity" })).queryByText("Keenable")).toBeNull()
+    expect(within(screen.getByRole("table", { name: "Add a provider" })).queryByText("Keenable")).toBeNull()
     await userEvent.click(within(row).getByRole("button", { name: "Actions for Keenable" }))
     expect(screen.getByRole("button", { name: "Edit limits" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Remove from project" })).toBeInTheDocument()
@@ -317,7 +331,7 @@ describe("ProjectProvidersPage pool capacity", () => {
   it("does not expose an echoed secret after a vault key failure", async () => {
     keylessStub("acc", [], true, [CAPACITY_POOL])
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
-    await userEvent.click(await screen.findByRole("button", { name: "Add capacity for Keenable" }))
+    await userEvent.click(await screen.findByRole("button", { name: "Set up Keenable" }))
     await screen.findByLabelText("Label")
     const dialog = screen.getByRole("dialog", { name: "Set up Keenable" })
     // Keenable now defaults to keyless: explicitly choose the API key mode so
@@ -336,7 +350,7 @@ describe("ProjectProvidersPage pool capacity", () => {
       { ...VAULT_KEY, id: "k2", provider_type: "keenable", label: "Second" },
     ], false, [CAPACITY_POOL])
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
-    await userEvent.click(await screen.findByRole("button", { name: "Add capacity for Keenable" }))
+    await userEvent.click(await screen.findByRole("button", { name: "Set up Keenable" }))
     const dialog = await screen.findByRole("dialog", { name: "Set up Keenable" })
     expect(within(dialog).getByRole("combobox", { name: "Provider" })).toHaveTextContent("Keenable")
     await userEvent.click(within(dialog).getByRole("combobox", { name: "Provider" }))
@@ -359,8 +373,8 @@ describe("ProjectProvidersPage pool capacity", () => {
     expect(await screen.findByText("Provider owner: You")).toBeInTheDocument()
     expect(await screen.findByTitle(/Pool: Tavily pool\./)).toBeInTheDocument()
     expect(screen.getByText("60/min · $2.00 of $10.00 this month")).toBeInTheDocument()
-    const missing = screen.getByRole("table", { name: "Without capacity" })
-    expect(within(missing).getByRole("button", { name: "Add capacity for Parallel" })).toBeInTheDocument()
+    const missing = screen.getByRole("table", { name: "Add a provider" })
+    expect(within(missing).getByRole("button", { name: "Set up Parallel" })).toBeInTheDocument()
     expect(within(missing).queryByText("Tavily")).toBeNull()
     expect(screen.queryByRole("button", { name: "Add provider capacity" })).toBeNull()
   })
@@ -368,7 +382,7 @@ describe("ProjectProvidersPage pool capacity", () => {
   it("opens capacity with the provider and project preset", async () => {
     const stub = capacityStub()
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
-    await userEvent.click(await screen.findByRole("button", { name: "Add capacity for Parallel" }))
+    await userEvent.click(await screen.findByRole("button", { name: "Set up Parallel" }))
     const dialog = await screen.findByRole("dialog", { name: "Set up Parallel" })
     expect(within(dialog).queryByRole("combobox", { name: "Project" })).toBeNull()
     expect(within(dialog).getByText("Alpha")).toBeInTheDocument()
@@ -386,21 +400,21 @@ describe("ProjectProvidersPage pool capacity", () => {
     const stub = capacityStub("another", [...PROJECT_MEMBER_PERMISSIONS, "providers.supply"])
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     expect(await screen.findByText(/Provider owner: owner/)).toBeInTheDocument()
-    expect(await screen.findByText("The provider owner must add capacity")).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: /Add (provider )?capacity/ })).toBeNull()
+    expect(await screen.findByText("The provider owner can set this up")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /^(Add (provider )?capacity|Set up)/ })).toBeNull()
     expect(screen.queryByRole("button", { name: "Actions for Tavily" })).toBeNull()
     expect(stub.requests.some((req) => req.url.startsWith("/api/v1/account/vault"))).toBe(false)
   })
 
-  it("confirms before unassigning and never calls retired project writes", async () => {
+  it("unassigns at once with Undo and never calls retired project writes", async () => {
     const stub = capacityStub()
-    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
+    const showToast = renderWithToasts()
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Actions for Tavily" }))
     await user.click(await screen.findByRole("button", { name: "Remove from project" }))
-    expect(stub.requests.some((req) => req.url.endsWith("/unassign"))).toBe(false)
-    const dialog = await screen.findByRole("dialog", { name: "Remove from project" })
-    await user.click(within(dialog).getByRole("button", { name: "Remove" }))
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith("Tavily removed from this project", "success", expect.anything()))
+    showToast.mock.calls[0]?.[2]?.action?.onAction()
+    await waitFor(() => expect(stub.requests.some((req) => req.method === "POST" && req.url === "/api/v1/account/vault/pools/pool-1/assign")).toBe(true))
     await waitFor(() => expect(stub.requests.some((req) => req.method === "POST" && req.url === "/api/v1/account/vault/pools/pool-1/unassign")).toBe(true))
     expect(stub.requests.some((req) => req.url.includes("/credentials") || (req.method !== "GET" && req.url.includes("/bindings")) || req.url.includes("/allocations"))).toBe(false)
   })
@@ -413,7 +427,7 @@ describe("ProjectProvidersPage pool capacity", () => {
     } })
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     expect(await screen.findByText("Provider capacity is not available yet")).toBeInTheDocument()
-    expect(screen.queryByRole("table", { name: "Without capacity" })).toBeNull()
+    expect(screen.queryByRole("table", { name: "Add a provider" })).toBeNull()
   })
 })
 
@@ -429,6 +443,9 @@ describe("ProjectProvidersPage pool operations", () => {
           has_saved_custom: false, not_allowed: current.includes(operation) ? [] : ["tavily"] })
         return ok({ revision: 1, search: order("search"), fetch: order("fetch") })
       }
+      if (req.method === "POST" && req.url === "/api/v1/account/vault/pools/pool-1/unassign") {
+        return ok({ ...CAPACITY_POOL, id: "pool-1", credential_id: "k1", project_id: null, budget_used_usd: 0, operation_limits: null })
+      }
       if (req.method === "PATCH" && req.url === "/api/v1/account/vault/pools/pool-1") {
         current = (req.body as { operations: string[] }).operations
         return ok({ id: "pool-1", credential_id: "k1", provider_type: "tavily", project_id: PROJECT_ALPHA_ID,
@@ -438,25 +455,24 @@ describe("ProjectProvidersPage pool operations", () => {
     } })
   }
 
-  it("confirms removal and patches the serving pool", async () => {
+  it("turns an operation off at once and patches the serving pool", async () => {
     const requests = stub(["search", "fetch"])
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
-    const dialog = await screen.findByRole("dialog", { name: "Stop Tavily Search" })
-    expect(requests.requests.some((req) => req.method === "PATCH")).toBe(false)
-    await userEvent.click(within(dialog).getByRole("button", { name: "Stop Search" }))
     await waitFor(() => expect(requests.requests.find((req) => req.method === "PATCH")?.body).toEqual({ operations: ["fetch"] }))
     expect(await screen.findByRole("switch", { name: "Use Tavily for Search" })).not.toBeChecked()
   })
 
-  it("does not change the pool when removal is canceled", async () => {
+  it("puts the operation back when Undo is pressed", async () => {
     const requests = stub(["search", "fetch"])
-    renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
+    const showToast = renderWithToasts()
     await userEvent.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
-    const dialog = await screen.findByRole("dialog", { name: "Stop Tavily Search" })
-    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))
-    expect(requests.requests.some((req) => req.method === "PATCH")).toBe(false)
-    expect(screen.getByRole("switch", { name: "Use Tavily for Search" })).toBeChecked()
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith("Search turned off for Tavily", "success", expect.anything()))
+    showToast.mock.calls[0]?.[2]?.action?.onAction()
+    await waitFor(() => expect(requests.requests.filter((req) => req.method === "PATCH").map((req) => req.body)).toEqual([
+      { operations: ["fetch"] }, { operations: ["search", "fetch"] },
+    ]))
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Use Tavily for Search" })).toBeChecked())
   })
 
   it("keeps the Fetch tab selected after its pool changes", async () => {
@@ -464,8 +480,6 @@ describe("ProjectProvidersPage pool operations", () => {
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("tab", { name: "Fetch 1" }))
     await userEvent.click(screen.getByRole("switch", { name: "Use Tavily for Fetch" }))
-    const dialog = await screen.findByRole("dialog", { name: "Stop Tavily Fetch" })
-    await userEvent.click(within(dialog).getByRole("button", { name: "Stop Fetch" }))
     await waitFor(() => expect(requests.requests.find((req) => req.method === "PATCH")?.body).toEqual({ operations: ["search"] }))
     expect(await screen.findByRole("tab", { name: "Fetch 0" })).toHaveAttribute("aria-selected", "true")
   })
@@ -492,5 +506,88 @@ describe("ProjectProvidersPage pool operations", () => {
     const table = await screen.findByRole("table", { name: "Search provider order" })
     expect(within(table).queryByRole("columnheader", { name: "On" })).toBeNull()
     expect(within(table).queryByRole("switch")).toBeNull()
+  })
+
+  it("surfaces an error toast when unassign Undo fails after leaving the page", async () => {
+    installProvidersStub({
+      permissions: [...PROJECT_MEMBER_PERMISSIONS, "providers.configure", "providers.supply"],
+      onMutation: (req) => {
+        if (req.method === "GET" && req.url === `${BASE}/provider-owner`) return ok({ user_id: "acc", username: "owner" })
+        if (req.method === "GET" && req.url === `${BASE}/pools`) return ok([CAPACITY_POOL])
+        if (req.method === "POST" && req.url === "/api/v1/account/vault/pools/pool-1/unassign") {
+          return ok({ ...CAPACITY_POOL, id: "pool-1", credential_id: "k1", project_id: null, budget_used_usd: 0, operation_limits: null })
+        }
+        if (req.method === "POST" && req.url === "/api/v1/account/vault/pools/pool-1/assign") {
+          return err(409, { detail: "Pool was assigned elsewhere" })
+        }
+        return null
+      },
+    })
+    const showToast = vi.fn<(message: string, type?: string, options?: ToastOptions) => void>()
+    const view = renderInProject(
+      <NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}>
+        <ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />
+      </NotificationsContext.Provider>
+    )
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for Tavily" }))
+    await userEvent.click(await screen.findByRole("button", { name: "Remove from project" }))
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith("Tavily removed from this project", "success", expect.anything()))
+
+    // Simulate navigating away while the 8s global toast is still visible.
+    view.unmount()
+    showToast.mock.calls[0]?.[2]?.action?.onAction()
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith(expect.any(String), "error"))
+  })
+
+  it("dismisses a stale pool-operation Undo toast after a newer change on the same pool", async () => {
+    stub(["search", "fetch"])
+    const user = userEvent.setup()
+    function LiveToasts() {
+      const ctx = useContext(NotificationsContext)
+      return ctx ? <ToastContainer toasts={ctx.toasts} onDismiss={ctx.dismissToast} /> : null
+    }
+    renderInProject(
+      <NotificationsProvider>
+        <ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />
+        <LiveToasts />
+      </NotificationsProvider>
+    )
+
+    // Turn Search off (Toast 1), turn Search back on, then turn Fetch off (Toast 2).
+    await user.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
+    expect(await screen.findByText("Search turned off for Tavily")).toBeInTheDocument()
+
+    await user.click(screen.getByRole("switch", { name: "Use Tavily for Search" }))
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Use Tavily for Search" })).toBeChecked())
+
+    await user.click(screen.getByRole("tab", { name: "Fetch 1" }))
+    await user.click(await screen.findByRole("switch", { name: "Use Tavily for Fetch" }))
+    expect(await screen.findByText("Fetch turned off for Tavily")).toBeInTheDocument()
+
+    // Stale Toast 1 must not stay live where clicking Undo would overwrite the newer Fetch-off change.
+    expect(screen.queryByText("Search turned off for Tavily")).not.toBeInTheDocument()
+  })
+
+  it("closes the pool's Undo toast when the pool is unassigned", async () => {
+    const requests = stub(["search", "fetch"])
+    const user = userEvent.setup()
+    function LiveToasts() {
+      const ctx = useContext(NotificationsContext)
+      return ctx ? <ToastContainer toasts={ctx.toasts} onDismiss={ctx.dismissToast} /> : null
+    }
+    renderInProject(
+      <NotificationsProvider>
+        <ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />
+        <LiveToasts />
+      </NotificationsProvider>
+    )
+    await user.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
+    expect(await screen.findByText("Search turned off for Tavily")).toBeInTheDocument()
+    await user.click(await screen.findByRole("tab", { name: "Fetch 1" }))
+    await user.click(await screen.findByRole("button", { name: "Actions for Tavily" }))
+    await user.click(await screen.findByRole("button", { name: "Remove from project" }))
+    expect(await screen.findByText("Tavily removed from this project")).toBeInTheDocument()
+    expect(screen.queryByText("Search turned off for Tavily")).not.toBeInTheDocument()
+    expect(requests.requests.filter((req) => req.method === "PATCH")).toHaveLength(1)
   })
 })

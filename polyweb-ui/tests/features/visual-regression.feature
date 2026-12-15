@@ -6,7 +6,7 @@ Feature: Visual and keyboard regression
   Scenario: V3 mobile settings shell
     Given the sidebar session belongs to a system administrator
     And I open the visual app at 390 by 844
-    When I select the "Providers" header tab
+    When I select the "Provider catalog" header tab
     Then the visual page screenshot "settings-mobile.png" should match
 
   @keyboard @visual

@@ -81,14 +81,14 @@ When("a non-admin member visits {string}", async ({ page }, path: string) => {
 })
 
 Then("the member is redirected away from {string} without system cache controls", async ({ page }, forbiddenPath: string) => {
-  const primaryNav = page.getByRole("navigation", { name: "Primary", exact: true })
-  await expect(primaryNav).toBeVisible({ timeout: 15_000 })
+  const settingsEntry = page.getByRole("link", { name: /^Settings(,|$)/ })
+  await expect(settingsEntry).toBeVisible({ timeout: 15_000 })
   await expect(async () => {
     const pathname = new URL(page.url()).pathname
     expect(pathname).not.toBe(forbiddenPath)
     expect(pathname).toMatch(/^\/(projects|p\/[0-9a-f-]+)$/)
   }).toPass({ timeout: 10_000 })
-  await expect(primaryNav.getByRole("link", { name: "Cache", exact: true })).toHaveCount(0)
+  await expect(page.getByRole("link", { name: "Cache", exact: true })).toHaveCount(0)
   await expect(page.getByRole("region", { name: "Vector storage", exact: true })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Save changes", exact: true })).toHaveCount(0)
   expect(systemCacheConfigGetCount()).toBe(0)

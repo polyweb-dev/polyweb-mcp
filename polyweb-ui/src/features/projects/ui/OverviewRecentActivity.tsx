@@ -10,6 +10,7 @@ import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { Section } from "@/shared/ui/Section"
 import { StatusDot, type StatusTone } from "@/shared/ui/StatusDot"
 import { SectionLink } from "./SectionLink"
+import { LoadingRows } from "@/shared/ui/LoadingRows"
 
 const RECENT_LIMIT = 6
 
@@ -34,7 +35,12 @@ function operationLabel(summary: TraceSummary): string {
 }
 
 /** The latest traces of the project, payload-free, with a way into Activity. */
-export function OverviewRecentActivity({ accountId, projectId }: { accountId: string; projectId: string }) {
+export function OverviewRecentActivity({ accountId, projectId, canUsePlayground }: {
+  accountId: string
+  projectId: string
+  /** The Playground needs search.execute or fetch.execute on an active project. */
+  canUsePlayground: boolean
+}) {
   const [now] = useState(Date.now)
   const load = useCallback(
     (signal: AbortSignal) => listProjectTraces(projectId, { limit: RECENT_LIMIT }, signal),
@@ -49,9 +55,7 @@ export function OverviewRecentActivity({ accountId, projectId }: { accountId: st
       actions={<SectionLink to={activityPath}>View all activity</SectionLink>}
     >
       {traces.status === "loading" && (
-        <p role="status" className="text-[13px] text-[var(--muted)]">
-          Loading activity…
-        </p>
+        <LoadingRows label="Loading activity…" />
       )}
       {traces.status === "error" && (
         <p className="text-[13px] text-[var(--muted)]">Recent activity is unavailable right now</p>
@@ -60,6 +64,7 @@ export function OverviewRecentActivity({ accountId, projectId }: { accountId: st
         <EmptyState
           title="No searches or fetches yet"
           description="Calls from the Playground and from API keys show up here"
+          action={canUsePlayground ? <SectionLink to={`/p/${projectId}/playground`}>Try a search in the Playground</SectionLink> : undefined}
         />
       )}
       {traces.status === "ready" && traces.data.items.length > 0 && (

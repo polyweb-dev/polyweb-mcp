@@ -12,7 +12,7 @@ Feature: Providers settings merge (P1-FINAL)
   Scenario: Legacy providers URL redirects into System Providers
     When I navigate directly to "/providers"
     Then the page URL path should be "/system/providers"
-    And I should see the "Providers" heading
+    And I should see the "Provider catalog" heading
 
   Scenario: Sidebar exposes the system administrator links
     Then the sidebar navigation should expose the system administrator links
