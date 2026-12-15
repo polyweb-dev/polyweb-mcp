@@ -46,6 +46,8 @@ _LIMIT_TIERS: Final = ((2_048, 100), (256, 20), (64, 5))
 _FIELD_PREFIX_RE: Final = re.compile(r"(?<![\w.-])([\"']?)([A-Za-z][\w.-]{0,63})\1\s*([:=])\s*")
 _FIELD_VALUE_RE: Final = re.compile(
     r"\"(?:[^\"\\\n]|\\.){0,4096}\"|'(?:[^'\\\n]|\\.){0,4096}'"
+    # A quote that never closes: the value runs to the line end.
+    r"|[\"'][^\n]{0,4096}"
     r"|(?i:(?:apikey|basic|bearer|digest|negotiate|token)\s+)?[^\s,;&#\"'\\]{1,4096}"
 )
 # Up to the last ``@`` of the authority, so a password holding ``@`` is covered.
@@ -90,6 +92,24 @@ def _sensitive_name(name: str) -> bool:
     return "accesskey" in canonical or is_sensitive_key(name)
 
 
+def _quoted(marker: str, value: str) -> str:
+    """``marker`` in the quotes ``value`` had: none, an open quote, or a pair."""
+
+    opening = value[:1] if value[:1] in {'"', "'"} else ""
+    closing = opening if opening and len(value) > 1 and value.endswith(opening) else ""
+    return f"{opening}{marker}{closing}"
+
+
+def _cut(value: str, longest: int) -> str:
+    """Cut ``value`` to ``longest`` characters without splitting a ``[MARKER]``."""
+
+    cut = value[:longest]
+    start = cut.rfind("[")
+    if start >= 0 and "]" not in cut[start:] and 0 < value.find("]", start) - start <= 12:
+        cut = cut[:start]
+    return f"{cut}…[{len(value) - len(cut)} more characters]"
+
+
 def redact_inline_secrets(text: str) -> str:
     """Redact credentials inside text: URL userinfo, credential fields and known tokens."""
 
@@ -99,16 +119,17 @@ def redact_inline_secrets(text: str) -> str:
     for prefix in _FIELD_PREFIX_RE.finditer(text):
         if prefix.start() < end or not _sensitive_name(prefix.group(2)):
             continue
-        if prefix.group(3) == ":" and "cookie" in prefix.group(2).lower():
-            # A ``Cookie:`` header holds ``;``-separated pairs up to the line end.
+        if not prefix.group(1) and prefix.group(3) == ":" and "cookie" in prefix.group(2).lower():
+            # A bare ``Cookie:`` header holds ``;``-separated pairs up to the line end.
             value_end = text.find("\n", prefix.end())
             value_end = len(text) if value_end < 0 else value_end
+            if value_end == prefix.end():
+                continue  # nothing after the header name
         elif value := _FIELD_VALUE_RE.match(text, prefix.end()):
             value_end = value.end()
         else:
             continue
-        quote = text[prefix.end()] if text[prefix.end()] in "\"'" else ""
-        parts.extend((text[end : prefix.end()], f"{quote}{REDACTED}{quote}"))
+        parts.extend((text[end : prefix.end()], _quoted(REDACTED, text[prefix.end() : value_end])))
         end = value_end
     parts.append(text[end:])
     return INLINE_TOKEN_RE.sub(REDACTED, "".join(parts))
@@ -173,7 +194,7 @@ def mask_value(
     if isinstance(value, str):
         value = mask(value)  # before any cut, so no secret straddles it
         if longest and len(value) > longest:
-            value = f"{value[:longest]}…[{len(value) - longest} more characters]"
+            value = _cut(value, longest)
         return value
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)

@@ -242,3 +242,21 @@ def test_masked_request_json_records_a_query_ending_in_a_cookie_header_name() ->
 def test_masked_options_json_handles_an_option_ending_in_a_cookie_header_name() -> None:
     options = json.loads(masked_options_json({"location": "Cookie:"}))
     assert options["location"].startswith("Cookie:")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("what does a browser put after Set-Cookie:", "what does a browser put after Set-Cookie:"),
+        ('password: "my secret phrase', 'password: "[REDACTED]'),
+        ('api_key = "unterminated secret value', 'api_key = "[REDACTED]'),
+        ('{"Cookie": "a=1", "q": "hello"}', '{"Cookie": "[REDACTED]", "q": "hello"}'),
+    ],
+)
+def test_mask_text_review_round_three_cases(text: str, expected: str) -> None:
+    assert mask_text(text) == expected
+
+
+def test_mask_value_does_not_split_a_marker_at_the_cut() -> None:
+    cut = mask_value("a" * 2_043 + " sk-1234567890abcdef", (2_048, 100))
+    assert isinstance(cut, str) and "[REDAC" not in cut and cut.endswith("…[10 more characters]")
