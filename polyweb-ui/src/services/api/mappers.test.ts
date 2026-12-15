@@ -269,6 +269,61 @@ describe("mapSearchResponse", () => {
     expect(solo.providerName).toBe("tavily")
     expect(solo.sources).toEqual(["tavily"])
   })
+
+  it("maps provider_metadata.intent_routing when present and omits it when absent or invalid", () => {
+    const routedWire = {
+      ...searchResponseFixture({ provider: "serper" }),
+      provider_metadata: {
+        search_type: "news",
+        intent_routing: {
+          enabled: true,
+          selected_search_type: "news",
+          confidence: 0.95,
+          model: "typesafe/jev-1.14",
+          latency_ms: 12.4,
+          fallback_reason: null,
+        },
+      },
+    }
+    const routed = mapSearchResponse(routedWire as never, { wallClockMs, catalogNameOf })
+    expect(routed.intentRouting).toEqual({
+      selectedSearchType: "news",
+      confidence: 0.95,
+      model: "typesafe/jev-1.14",
+      latencyMs: 12.4,
+    })
+
+    const fallbackWire = {
+      ...searchResponseFixture({ provider: "serper" }),
+      provider_metadata: {
+        intent_routing: {
+          enabled: true,
+          selected_search_type: "search",
+          confidence: 0.42,
+          model: "typesafe/jev-1.14",
+          latency_ms: 18.2,
+          fallback_reason: "low_confidence",
+        },
+      },
+    }
+    const fallback = mapSearchResponse(fallbackWire as never, { wallClockMs, catalogNameOf })
+    expect(fallback.intentRouting).toEqual({
+      selectedSearchType: "search",
+      confidence: 0.42,
+      model: "typesafe/jev-1.14",
+      latencyMs: 18.2,
+      fallbackReason: "low_confidence",
+    })
+
+    const plain = mapSearchResponse(searchResponseFixture() as never, { wallClockMs, catalogNameOf })
+    expect("intentRouting" in plain).toBe(false)
+
+    const malformedWire = {
+      ...searchResponseFixture({ provider: "serper" }),
+      provider_metadata: { intent_routing: { enabled: true } },
+    }
+    expect("intentRouting" in mapSearchResponse(malformedWire as never, { wallClockMs, catalogNameOf })).toBe(false)
+  })
 })
 
 describe("mapFetchResponse", () => {

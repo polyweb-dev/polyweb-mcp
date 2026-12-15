@@ -240,3 +240,169 @@ async def test_admin_cli_startup_is_lazy() -> None:
 
     assert admin_ops._DEFAULT_RECENT_LIMIT == monitoring.DEFAULT_RECENT_LIMIT
     assert admin_ops._DEFAULT_TRACE_LIMIT == observability.DEFAULT_TRACE_LIMIT
+
+
+async def test_admin_cli_serper_intent_commands_and_secret_safety(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    for k in [k for k in os.environ if k.startswith("POLYWEB_")]:
+        monkeypatch.delenv(k, raising=False)
+    pid = str(uuid4())
+    seen: list[tuple[str, str, dict | None]] = []
+    secret_stdin_val = "sk-or-stdin-super-secret-999"
+    secret_env_val = "sk-or-env-super-secret-888"
+    monkeypatch.setenv("TEST_INTENT_KEY", secret_env_val)
+
+    cfg_resp = {
+        "project_id": pid,
+        "revision": 3,
+        "system_revision": 1,
+        "enabled": True,
+        "base_url": "http://localhost:8080",
+        "effective_base_url": "http://localhost:8080",
+        "model": "typesafe/jev-1.14",
+        "min_confidence": 0.75,
+        "timeout_ms": 900,
+        "api_key_configured": True,
+        "system_api_key_configured": False,
+    }
+    test_resp = {
+        "ok": True,
+        "latency_ms": 11.5,
+        "detail": "Classifier ready (selected scholar, confidence 0.96)",
+        "selected_search_type": "scholar",
+        "confidence": 0.96,
+        "model": "typesafe/jev-1.14",
+        "tested_at": _T,
+    }
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content) if req.content else None
+        seen.append((req.method, req.url.path, body))
+        if req.url.path.endswith("/test-connection"):
+            return _R(200, json=test_resp)
+        return _R(200, json=cfg_resp)
+
+    store, tx = creds.FileCredentialStore(tmp_path / "cfg"), httpx.MockTransport(handler)
+    store.upsert_profile(ProfileConfig(name="default", api_url="https://api.test"), activate=True)
+    store.save_session("default", StoredSession(access_token=SStr(_JWT), refresh_token=SStr("r1")))
+
+    async def go(args: list[str], stdin_text: str = "") -> tuple[int, str, str]:
+        monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_text))
+        rc = await _run(args, store=store, transport=tx)
+        out = capsys.readouterr()
+        return rc, out.out, out.err
+
+    # 1. Reject raw --api-key CLI flag before any network call.
+    rc, out, err = await go(
+        ["serper-intent", "set", pid, "--expected-revision", "1", "--api-key", "sk-leak"]
+    )
+    assert rc != 0 and "sk-leak" not in out + err and seen == []
+
+    # 2. GET config (text and json).
+    rc, out, err = await go(["serper-intent", "get", pid, "--output", "text"])
+    assert rc == 0 and "api_key_configured=True" in out and "http://localhost:8080" in out
+
+    # 3. SET config with --secret-stdin (zero echo!).
+    rc, out, err = await go(
+        [
+            "serper-intent",
+            "set",
+            pid,
+            "--expected-revision",
+            "2",
+            "--enable",
+            "--base-url",
+            "http://localhost:8080",
+            "--min-confidence",
+            "0.75",
+            "--timeout-ms",
+            "900",
+            "--secret-stdin",
+            "--output",
+            "json",
+        ],
+        stdin_text=f"{secret_stdin_val}\n",
+    )
+    assert rc == 0
+    assert secret_stdin_val not in out + err
+    assert seen[-1] == (
+        "PUT",
+        f"/api/v1/projects/{pid}/serper-intent/config",
+        {
+            "expected_revision": 2,
+            "enabled": True,
+            "base_url": "http://localhost:8080",
+            "min_confidence": 0.75,
+            "timeout_ms": 900,
+            "api_key": secret_stdin_val,
+        },
+    )
+
+    # 4. SET config with --clear-api-key.
+    rc, out, err = await go(
+        ["serper-intent", "set", pid, "--expected-revision", "3", "--clear-api-key"]
+    )
+    assert rc == 0
+    assert seen[-1][2] == {"expected_revision": 3, "clear_api_key": True}
+
+    # 5. TEST connection with --secret-env (zero echo!).
+    rc, out, err = await go(
+        [
+            "serper-intent",
+            "test",
+            pid,
+            "--base-url",
+            "http://localhost:8080",
+            "--secret-env",
+            "TEST_INTENT_KEY",
+            "--output",
+            "text",
+        ]
+    )
+    assert rc == 0 and "search_type=scholar" in out
+    assert secret_env_val not in out + err
+    assert seen[-1] == (
+        "POST",
+        f"/api/v1/projects/{pid}/serper-intent/test-connection",
+        {"base_url": "http://localhost:8080", "api_key": secret_env_val},
+    )
+
+    # 6. Pre-validation rejects conflicting flags & invalid values BEFORE reading stdin.
+    stdin_reads = 0
+
+    class _SpyStdin:
+        def isatty(self) -> bool:
+            return False
+
+        def read(self, _n: int = -1) -> str:
+            nonlocal stdin_reads
+            stdin_reads += 1
+            return "sk-should-not-read\n"
+
+    monkeypatch.setattr(sys, "stdin", _SpyStdin())
+    for bad_args in (
+        [
+            "serper-intent",
+            "set",
+            pid,
+            "--expected-revision",
+            "1",
+            "--clear-api-key",
+            "--secret-stdin",
+        ],
+        [
+            "serper-intent",
+            "set",
+            pid,
+            "--expected-revision",
+            "1",
+            "--enable",
+            "--disable",
+            "--secret-stdin",
+        ],
+        ["serper-intent", "test", pid, "--base-url", "ftp://bad", "--secret-stdin"],
+    ):
+        rc_b = await _run(bad_args, store=store, transport=tx)
+        assert rc_b != 0
+    assert stdin_reads == 0

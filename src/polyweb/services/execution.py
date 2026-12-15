@@ -40,7 +40,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, ClassVar, TypeGuard, cast
+from typing import Any, ClassVar, cast
 from uuid import UUID, uuid4
 
 import httpx
@@ -122,13 +122,13 @@ from polyweb.models.provider_limits import (
     DEFAULT_ATTEMPT_LEASE_SECONDS,
     LimitCallContext,
     LimitDeniedError,
-    LimitOperation,
     LimitStoreUnavailable,
     ProviderObservationScope,
     SyncResult,
     VaultKeyUsage,
 )
 from polyweb.models.schema_enums import PoolStatus
+from polyweb.models.settings import SerperIntentRoutingPolicy
 from polyweb.persistence.api_keys import ProjectApiKeyRepository
 from polyweb.persistence.bindings import ProjectBindingRepository, StoredBinding
 from polyweb.persistence.credentials import CredentialRepository, UsagePollingCredential
@@ -144,7 +144,6 @@ from polyweb.persistence.limit_repository import (
 )
 from polyweb.persistence.pools import (
     PoolAllocationRepository,
-    StoredPool,
     UpstreamPoolRepository,
 )
 from polyweb.persistence.projects import ProjectRepository
@@ -200,6 +199,7 @@ from polyweb.services.execution_legs import (
     _build_fanout_response,
     _Candidate,
     _clear_keenable_rail,
+    _combined_sync_result,
     _config_fingerprint,
     _escapes_fanout,
     _execute_action,
@@ -214,8 +214,10 @@ from polyweb.services.execution_legs import (
     _filter_pinned_binding,
     _filter_required_providers,
     _finalize_adapter_lease,
+    _is_active_pool,
     _Leg,
     _LegChain,
+    _limit_operation,
     _local_402_denial,
     _material_from_fast_leg,
     _no_eligible_provider,
@@ -230,10 +232,11 @@ from polyweb.services.execution_legs import (
     _release_admission_reservation,
     _release_legs,
     _require_live_binding,
+    _retry_after_seconds,
+    _retry_allowed,
     _route_single_leg,
     _succeeded_fanout_outcome,
     _sync_skipped,
-    _terminal_out_of_credits,
     _validate_fast_leg_context,
     validate_requested_providers,
 )
@@ -242,6 +245,9 @@ from polyweb.services.execution_legs import (
 )
 from polyweb.services.execution_legs import (
     _provider_response_event as _provider_response_event,
+)
+from polyweb.services.execution_legs import (
+    _terminal_out_of_credits as _terminal_out_of_credits,
 )
 from polyweb.services.execution_scope import execution_attribution
 from polyweb.services.limits_sync import LimitSyncService
@@ -282,27 +288,17 @@ from polyweb.services.provider_runtime import (
     routing_policy_from_raw,
     schedule_quota_refresh,
 )
+from polyweb.services.search_intent_routing import (
+    SearchIntentClassifierProtocol,
+    apply_serper_intent_routing,
+    attach_serper_intent_metadata,
+    build_default_intent_classifier,
+    reset_serper_intent_policy,
+    set_serper_intent_policy,
+)
 
 logger = logging.getLogger(__name__)
 _DEFAULT_EFFECTIVE_CONFIG_FOR_NAME = effective_config_for_name
-
-
-def _combined_sync_result(results: Sequence[SyncResult]) -> SyncResult:
-    """Fold per-credential syncs into the provider result: synced wins, then failed."""
-
-    for status in ("synced", "failed"):
-        matching = [result for result in results if result.status == status]
-        if matching:
-            return matching[0].model_copy(
-                update={"changed": any(result.changed for result in matching)}
-            )
-    return results[0]
-
-
-def _limit_operation(operation: UsageOperation) -> LimitOperation:
-    """Return the limit-catalog operation of a usage operation."""
-
-    return LimitOperation(operation.value)
 
 
 class ExecutionService:
@@ -326,6 +322,7 @@ class ExecutionService:
         cache_service: CacheService | None = None,
         enable_cache: bool = True,
         oauth_http_client: httpx.AsyncClient | None = None,
+        intent_classifier: SearchIntentClassifierProtocol | None = None,
     ) -> None:
         self._repository = repository
         self._secret_store = secret_store
@@ -390,6 +387,8 @@ class ExecutionService:
             self._cache_service = execution_cache.build_execution_cache(
                 repository, secret_store=secret_store
             )
+        self._intent_classifier = intent_classifier
+        self._owns_intent_classifier = intent_classifier is None
         self._closed = False
         # The observability argument exists for compositions that pre-build a
         # runtime; every span call resolves the active runtime per request, so
@@ -426,6 +425,16 @@ class ExecutionService:
         if self._owns_client and client is not None:
             with suppress(Exception):
                 await client.aclose()
+        classifier = self._intent_classifier
+        self._intent_classifier = None
+        if self._owns_intent_classifier and classifier is not None:
+            with suppress(Exception):
+                await classifier.aclose()
+
+    def _get_intent_classifier(self) -> SearchIntentClassifierProtocol:
+        if self._intent_classifier is None:
+            self._intent_classifier = build_default_intent_classifier()
+        return self._intent_classifier
 
     @property
     def cache_service(self) -> CacheService | None:
@@ -611,12 +620,14 @@ class ExecutionService:
         context: ProjectContext,
         deadline: float | None = None,
         cache_policy: EffectiveCachePolicy | None = None,
+        serper_intent_policy: SerperIntentRoutingPolicy | None = None,
     ) -> SearchResponse:
         """Execute one search request inside the verified ``context``."""
 
         validate_requested_providers(request, UsageOperation.SEARCH, adapter_factory)
         deadline = self._logical_deadline(deadline)
         budget_token = set_retry_budget(RetryBudget(1))
+        intent_token = set_serper_intent_policy(serper_intent_policy)
         size = len(request.model_dump_json().encode("utf-8"))
 
         async def run(plan: ExecutionPlan | None = None) -> SearchResponse:
@@ -655,9 +666,11 @@ class ExecutionService:
                 attribution=attribution,
                 context=context,
                 cache_policy=cache_policy,
+                serper_intent_policy=serper_intent_policy,
                 upstream=up,
             )
         finally:
+            reset_serper_intent_policy(intent_token)
             reset_retry_budget(budget_token)
 
     async def fetch(
@@ -806,22 +819,6 @@ class ExecutionService:
 
     # ---------------------------------------------------------- resolution
 
-    @staticmethod
-    def _retry_allowed(error: ProviderOperationError) -> bool:
-        """Return whether this logical request may retry one provider attempt."""
-
-        return bool(error.error.retryable) and not _terminal_out_of_credits(error)
-
-    @staticmethod
-    def _retry_after_seconds(error: ProviderOperationError) -> float | None:
-        """Return the provider's declared Retry-After delay, or ``None``."""
-
-        details = error.error.details if isinstance(error.error.details, dict) else {}
-        retry_after = details.get("retry_after_seconds")
-        if isinstance(retry_after, bool) or not isinstance(retry_after, (int, float)):
-            return None
-        return max(0.0, float(retry_after))
-
     def _retry_delay(self, error: ProviderOperationError) -> tuple[float, bool]:
         """Return ``(delay, announced)`` for one retry.
 
@@ -831,7 +828,7 @@ class ExecutionService:
         time, leaving the virtual queue clock untouched.
         """
 
-        retry_after = self._retry_after_seconds(error)
+        retry_after = _retry_after_seconds(error)
         if retry_after is not None:
             return retry_after, True
         return max(0.0, self._retry_backoff()), False
@@ -1854,25 +1851,35 @@ class ExecutionService:
         # One logical retry budget is shared by service retries, adapter
         # runners, fallback legs, and fanout siblings. A request that has
         # already retried once never gets another free retry downstream.
+        effective_request, intent_decision = await apply_serper_intent_routing(
+            provider=leg.provider,
+            request=request,
+            repository=self._repository,
+            context=leg.context,
+            account_id=self._account_id,
+            get_classifier=self._get_intent_classifier,
+            secret_store=getattr(self, "_secret_store", None),
+        )
         retried = False
         while True:
             started_ns, timing = time.perf_counter_ns(), ProviderTiming()
             try:
                 response = await self._invoke_attempt(
                     leg,
-                    request,
+                    effective_request,
                     operation,
                     attribution=attribution,
                     candidates=candidates,
                     deadline=deadline,
                     timing=timing,
                 )
-                return _attach_fallback_waterfall(
+                response = _attach_fallback_waterfall(
                     response, leg, request, chain.attempts, started_ns, timing
                 )
+                return attach_serper_intent_metadata(response, intent_decision)
             except ProviderOperationError as error:
                 _record_failed_attempt(chain, leg.provider, error, started_ns, timing)
-                if retried or not self._retry_allowed(error) or self._deadline_passed(deadline):
+                if retried or not _retry_allowed(error) or self._deadline_passed(deadline):
                     raise
                 delay, announced = self._retry_delay(error)
                 remaining = self._remaining_before_deadline(deadline)
@@ -1897,24 +1904,6 @@ class ExecutionService:
                 # into a successful fallback answer.
                 _annotate_leg_failure(request, leg.provider, [*chain.failed, error], error)
                 raise
-
-    @staticmethod
-    def _hop_limit(
-        request: SearchRequest | FetchRequest, policy: RoutingConfigResponse, candidates: int
-    ) -> int:
-        """Return how many legs one logical request may attempt.
-
-        ``allow_fallback=False`` and the first-only policy attempt one leg; a
-        chained policy attempts at most ``max_attempts`` distinct legs.
-        """
-
-        if request.routing.mode is RoutingMode.FANOUT:
-            return max(1, candidates)
-        if not request.routing.allow_fallback or (
-            policy.fallback_policy is FallbackPolicy.FIRST_ONLY
-        ):
-            return 1
-        return max(1, min(policy.max_attempts, candidates))
 
     async def _ranked_candidates_fast(
         self,
@@ -2309,6 +2298,15 @@ class ExecutionService:
     ) -> _FanoutLegOutcome:
         """Run one fanout leg, converting handled failures to the outcome record."""
 
+        effective_request, intent_decision = await apply_serper_intent_routing(
+            provider=leg.provider,
+            request=request,
+            repository=self._repository,
+            context=leg.context,
+            account_id=self._account_id,
+            get_classifier=self._get_intent_classifier,
+            secret_store=getattr(self, "_secret_store", None),
+        )
         timing = ProviderTiming()
         started_ns = time.perf_counter_ns()
         leg_ms: int | None = None
@@ -2331,14 +2329,14 @@ class ExecutionService:
                     span_ref = span
                     span.add_event(
                         TRACE_EVENT_PROVIDER_REQUEST,
-                        attributes=_provider_request_event_for_span(request),
+                        attributes=_provider_request_event_for_span(effective_request),
                     )
-                    response = await target.search(request)
+                    response = await target.search(effective_request)
                     span.add_event(
                         TRACE_EVENT_PROVIDER_RESPONSE,
-                        attributes=_provider_response_event_for_span(response, request),
+                        attributes=_provider_response_event_for_span(response, effective_request),
                     )
-                    return response
+                    return attach_serper_intent_metadata(response, intent_decision)
             finally:
                 leg_ms = _fanout_elapsed_ms(
                     None if span_ref is None else span_ref.duration_ms, span_ns
@@ -2347,7 +2345,7 @@ class ExecutionService:
         try:
             response = await self._tracked_attempt(
                 leg,
-                request,
+                effective_request,
                 UsageOperation.SEARCH,
                 call,
                 attribution=attribution,
@@ -2976,14 +2974,6 @@ def _usable_selected(
     if providers is not None and usable.provider_type not in providers:
         return False
     return adapter_factory(usable.provider_type) is not None
-
-
-def _is_active_pool(pool: StoredPool | None) -> TypeGuard[StoredPool]:
-    if pool is None or pool.status is not PoolStatus.ACTIVE:
-        return False
-    if not pool.constraints_valid:
-        raise ExecutionError("the upstream pool declares unreadable constraints")
-    return True
 
 
 __all__ = [

@@ -250,6 +250,26 @@ class SystemExecutionDefaults(ContractModel):
     cache_rerank_threshold: float = Field(default=0.90, ge=0.5, le=0.99)
     cache_ttl_dynamic_seconds: int = Field(default=180, ge=0, le=86400)
     cache_ttl_evergreen_seconds: int = Field(default=604800, ge=0, le=2592000)
+    serper_intent_routing_enabled: bool = False
+    serper_intent_base_url: str | None = None
+    serper_intent_model: str = Field(default="typesafe/jev-1.14", min_length=1, max_length=128)
+    serper_intent_min_confidence: float = Field(default=0.70, ge=0.0, le=1.0)
+    serper_intent_timeout_ms: int = Field(default=800, ge=100, le=5000)
+    serper_intent_vault_revision: int = Field(default=0, ge=0)
+
+    @field_validator("serper_intent_base_url", mode="before")
+    @classmethod
+    def _validate_serper_intent_base_url(cls, value: object) -> object:
+        return validate_cache_endpoint_url(value) if isinstance(value, str) else value
+
+    @field_validator("serper_intent_model", mode="before")
+    @classmethod
+    def _validate_serper_intent_model(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch in "\u2028\u2029" for ch in value):
+            raise ValueError("serper_intent_model must not contain control characters")
+        return value.strip()
 
     @model_validator(mode="after")
     def _validate_threshold_order(self) -> SystemExecutionDefaults:
@@ -339,6 +359,21 @@ _EXEC_CACHE_DESCRIPTIONS: Final[dict[str, str]] = {
     "cache_ttl_dynamic_seconds": "Upper TTL cap for dynamic queries (news, releases, pricing).",
     "cache_ttl_evergreen_seconds": (
         "TTL for evergreen queries (reference facts, algorithms, RFCs)."
+    ),
+    "serper_intent_routing_enabled": (
+        "Enable experimental OpenRouter SystemOne search-intent routing for Serper searches."
+    ),
+    "serper_intent_base_url": (
+        "Base URL for the SystemOne or OpenRouter search-intent classifier endpoint."
+    ),
+    "serper_intent_model": (
+        "OpenRouter SystemOne model ID used to classify Serper search verticals."
+    ),
+    "serper_intent_min_confidence": (
+        "Minimum classifier confidence required to route away from default web search."
+    ),
+    "serper_intent_timeout_ms": (
+        "Fail-open timeout budget in milliseconds for Serper search-intent classification."
     ),
 }
 
@@ -764,6 +799,46 @@ def resolve_cache_policy(
     )
 
 
+class SerperIntentRoutingPolicy(ContractModel):
+    """Effective per-project Serper search-intent routing policy."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    enabled: bool = False
+    base_url: str | None = None
+    system_base_url: str | None = None
+    model: str = Field(default="typesafe/jev-1.14", min_length=1, max_length=128)
+    min_confidence: float = Field(default=0.70, ge=0.0, le=1.0)
+    timeout_ms: int = Field(default=800, ge=100, le=5000)
+    project_vault_revision: int = Field(default=0, ge=0)
+    project_vault_origin: str | None = None
+    system_vault_revision: int = Field(default=0, ge=0)
+
+
+def resolve_serper_intent_policy(
+    *,
+    system: SystemSettingsDocument,
+    project: ProjectSettingsDocument,
+) -> SerperIntentRoutingPolicy:
+    """Resolve one project's effective Serper intent-routing policy."""
+
+    syse = system.execution
+    prje = project.execution
+    return SerperIntentRoutingPolicy(
+        enabled=_override(syse.serper_intent_routing_enabled, prje.serper_intent_routing_enabled),
+        base_url=_override(syse.serper_intent_base_url, prje.serper_intent_base_url),
+        system_base_url=syse.serper_intent_base_url,
+        model=_override(syse.serper_intent_model, prje.serper_intent_model),
+        min_confidence=_override(
+            syse.serper_intent_min_confidence, prje.serper_intent_min_confidence
+        ),
+        timeout_ms=_override(syse.serper_intent_timeout_ms, prje.serper_intent_timeout_ms),
+        project_vault_revision=project.serper_intent_vault_revision,
+        project_vault_origin=project.serper_intent_vault_origin,
+        system_vault_revision=syse.serper_intent_vault_revision,
+    )
+
+
 __all__ = [
     "COPY_BINDING_ROUTE_CONFLICT",
     "COPY_BINDING_UNAVAILABLE",
@@ -776,6 +851,7 @@ __all__ = [
     "SETTINGS_NAMESPACE",
     "SETTINGS_SCHEMA_VERSION",
     "ProjectSettingsUpdate",
+    "SerperIntentRoutingPolicy",
     "SettingsCopyBinding",
     "SettingsCopyField",
     "SettingsCopyMode",
@@ -797,6 +873,7 @@ __all__ = [
     "SystemTraceDefaults",
     "reconcile_cache_fast_accept",
     "resolve_cache_policy",
+    "resolve_serper_intent_policy",
     "resolve_trace_policy",
     "settings_field",
 ]

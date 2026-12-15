@@ -5,7 +5,7 @@ import { useLocation } from "react-router"
 import { err, ok } from "@/test/fetchMock"
 import type { RecordedRequest } from "@/test/fetchMock"
 import { PROJECT_ALPHA_ID, PROJECT_MEMBER_PERMISSIONS } from "@/test/accessFixtures"
-import { settingsResolutionFixture } from "@/test/settingsFixtures"
+import { serperIntentConfigFixture, settingsResolutionFixture } from "@/test/settingsFixtures"
 import { installWorkspaceStub, renderInProject } from "@/test/workspaceHarness"
 import { ProjectSettingsPage } from "./ProjectSettingsPage"
 
@@ -47,7 +47,7 @@ describe("ProjectSettingsPage view", () => {
     expect(screen.queryByTestId("settings-field-system.max_trace_retention_days")).toBeNull()
   })
 
-  it("hides the routing and execution settings that calls do not use", async () => {
+  it("hides the unimplemented routing and execution settings that calls do not use", async () => {
     installSettingsStub()
     renderInProject(<ProjectSettingsPage accountId="acc" />)
     await screen.findByTestId("settings-field-trace.retention_days")
@@ -56,7 +56,21 @@ describe("ProjectSettingsPage view", () => {
     }
     expect(screen.queryByTestId("settings-field-routing.max_attempts")).toBeNull()
     expect(screen.queryByTestId("settings-field-execution.cache_enabled")).toBeNull()
+    expect(screen.queryByTestId("settings-field-execution.default_timeout_seconds")).toBeNull()
+    expect(screen.queryByTestId("settings-field-execution.max_fanout_concurrency")).toBeNull()
+    expect(screen.queryByTestId("settings-field-execution.cache_ttl_seconds")).toBeNull()
     expect(screen.queryByText("Not applied yet")).toBeNull()
+  })
+
+  it("keeps the raw Serper intent fields off the Trace policy tab", async () => {
+    installSettingsStub()
+    renderInProject(<ProjectSettingsPage accountId="acc" />)
+    await screen.findByTestId("settings-field-trace.retention_days")
+    expect(screen.queryByRole("heading", { level: 3, name: "Search intent routing" })).toBeNull()
+    for (const id of ["routing_enabled", "base_url", "model", "min_confidence", "timeout_ms"]) {
+      expect(screen.queryByTestId(`settings-field-execution.serper_intent_${id}`)).toBeNull()
+    }
+    expect(screen.getByRole("tab", { name: "Search routing" })).toHaveAttribute("aria-selected", "false")
   })
 
   it("shows the payload choice and the retention ceiling", async () => {
@@ -117,6 +131,8 @@ describe("ProjectSettingsPage view", () => {
     expect(screen.queryByRole("button", { name: /^Reset / })).toBeNull()
     expect(screen.queryByRole("spinbutton")).toBeNull()
     expect(screen.queryByRole("combobox")).toBeNull()
+    expect(screen.queryByRole("switch")).toBeNull()
+    expect(screen.queryByRole("textbox")).toBeNull()
     expect(screen.queryByRole("button", { name: "Copy from another project" })).toBeNull()
     expect(within(screen.getByTestId("settings-field-trace.retention_days")).getByText("90")).toBeInTheDocument()
   })
@@ -418,5 +434,68 @@ describe("ProjectSettingsPage caching tab", () => {
     expect(screen.queryByRole("button", { name: /^Reset / })).toBeNull()
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull()
     expect(errorSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe("ProjectSettingsPage search routing tab", () => {
+  const INTENT_URL = `/api/v1/projects/${PROJECT_ALPHA_ID}/serper-intent/config`
+
+  function installRoutingStub(onIntentPut: (req: RecordedRequest) => Response) {
+    return installWorkspaceStub((req) => {
+      if (req.method === "GET" && req.url === SETTINGS_URL) {
+        return ok(settingsResolutionFixture({ projectId: PROJECT_ALPHA_ID, projectRevision: 6 }))
+      }
+      if (req.method === "GET" && req.url === INTENT_URL) {
+        return ok(serperIntentConfigFixture(PROJECT_ALPHA_ID, { revision: 5, enabled: false }))
+      }
+      if (req.method === "PUT" && req.url === INTENT_URL) return onIntentPut(req)
+      return err(404, null)
+    })
+  }
+
+  it("opens via ?tab=routing with its own save point and writes at the newest known revision", async () => {
+    const stub = installRoutingStub(() => ok(serperIntentConfigFixture(PROJECT_ALPHA_ID, { revision: 7 })))
+    const user = userEvent.setup()
+    renderInProject(<><ProjectSettingsPage accountId="acc" /><LocationSearch /></>, PROJECT_ALPHA_ID, `/p/${PROJECT_ALPHA_ID}/settings?tab=routing`)
+
+    expect(await screen.findByRole("heading", { level: 3, name: "Search intent routing" })).toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: "Search routing" })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByText("Experimental")).toBeInTheDocument()
+    const toggle = await screen.findByRole("switch", { name: "Enable search intent routing" })
+    expect(toggle).not.toBeChecked()
+    expect(screen.queryByRole("textbox", { name: "Endpoint URL" })).toBeNull()
+
+    await user.click(toggle)
+    expect(screen.getByRole("textbox", { name: "Endpoint URL" })).toBeInTheDocument()
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull()
+    await user.click(screen.getByRole("button", { name: "Save" }))
+    await screen.findByText("Search intent routing saved")
+
+    expect(stub.requests.find((req) => req.method === "PUT")).toMatchObject({
+      url: INTENT_URL,
+      body: { expected_revision: 6, enabled: true },
+    })
+    await waitFor(() => expect(stub.requestsTo(SETTINGS_URL).filter((req) => req.method === "GET")).toHaveLength(2))
+
+    await user.click(screen.getByRole("tab", { name: "Trace policy" }))
+    expect(screen.getByTestId("location-search")).toBeEmptyDOMElement()
+  })
+
+  it("shows the routing switch read-only to a member, without save or probe actions", async () => {
+    installWorkspaceStub(
+      (req) => {
+        if (req.url === SETTINGS_URL) return ok(settingsResolutionFixture({ projectId: PROJECT_ALPHA_ID }))
+        if (req.url === INTENT_URL) return ok(serperIntentConfigFixture(PROJECT_ALPHA_ID))
+        return err(404, null)
+      },
+      { projectPermissions: PROJECT_MEMBER_PERMISSIONS }
+    )
+    renderInProject(<ProjectSettingsPage accountId="acc" />, PROJECT_ALPHA_ID, `/p/${PROJECT_ALPHA_ID}/settings?tab=routing`)
+
+    expect(await screen.findByRole("switch", { name: "Enable search intent routing" })).toBeDisabled()
+    expect(screen.getByRole("textbox", { name: "Endpoint URL" })).toBeDisabled()
+    expect(screen.getByLabelText(/API key/)).toBeDisabled()
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Test connection" })).toBeNull()
   })
 })

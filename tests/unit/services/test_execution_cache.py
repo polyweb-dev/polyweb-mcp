@@ -167,7 +167,7 @@ async def test_execution_scope_cache_policy_and_fail_closed(tmp_path: Path, monk
             ):
                 with monkeypatch.context() as mp:
                     mp.setattr(obj, attr, _boom(exc))
-                    tp, cp = await es._policies_in_session(s, ctx)
+                    tp, cp, _ip = await es._policies_in_session(s, ctx)
                 assert ((tp == ut) is et) and ((cp == uc) is ec_)
     finally:
         await rs.close(), await rf.close()

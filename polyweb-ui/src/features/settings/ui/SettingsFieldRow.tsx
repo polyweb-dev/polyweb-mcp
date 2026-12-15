@@ -1,3 +1,5 @@
+import { useState } from "react"
+import { cn } from "cn"
 import { FIELD_SPECS, disabledOptionReason, fieldLabel, formatSettingsValue } from "@/domains/settings"
 import type { SettingsField, SettingsValue } from "@/domains/settings"
 import { controlValue, isInheritPending } from "../model/settingsDraft"
@@ -69,12 +71,18 @@ function readOnlyText(field: SettingsField): string {
   return formatSettingsValue(field.id, field.effectiveValue)
 }
 
+function readOnlyValueClass(fieldId: string): string {
+  const control = FIELD_SPECS[fieldId]?.control
+  const mono = control?.kind === "string" && control.mono === true
+  return cn("flex h-8 items-center text-[var(--text)] tnum", mono && "font-mono text-[12px]")
+}
+
 function isLimitedTraceDetail(field: SettingsField): boolean {
   return field.id === "trace.detail" && disabledOptionReason(field, "full") !== null
 }
 
-function controlKey(generation: number, field: SettingsField, inheriting: boolean): string {
-  return `${generation}:${String(field.effectiveValue)}:${inheriting ? "inherit" : "value"}`
+function controlKey(generation: number, field: SettingsField, resetCount: number): string {
+  return `${generation}:${String(field.effectiveValue)}:${resetCount}`
 }
 
 /**
@@ -84,11 +92,17 @@ function controlKey(generation: number, field: SettingsField, inheriting: boolea
  */
 export function SettingsFieldRow(props: SettingsFieldRowProps) {
   const { field, draft, editable, pending, generation, minFloor, onChange, onInherit, onValidity } = props
+  const [resetCount, setResetCount] = useState(0)
   const canEdit = editable && field.overrideAllowed
   const inheriting = isInheritPending(draft, field)
   const limitedDetail = isLimitedTraceDetail(field)
   const help = fieldHelp(field, draft)
   const floorProps = minFloor === undefined ? {} : { minFloor }
+
+  function handleReset(): void {
+    setResetCount((count) => count + 1)
+    onInherit(field)
+  }
 
   return (
     <div
@@ -104,14 +118,14 @@ export function SettingsFieldRow(props: SettingsFieldRowProps) {
           inheriting={inheriting}
           canReset={canEdit}
           pending={pending}
-          onReset={() => onInherit(field)}
+          onReset={handleReset}
         />}
         {field.constraintApplied && <p className="text-[12px] leading-4 text-[var(--status-warning)]">{CONSTRAINT_NOTE}</p>}
       </div>
       <div className={SETTING_CONTROL_COLUMN}>
         {canEdit && !limitedDetail ? (
           <SettingsFieldControl
-            key={controlKey(generation, field, inheriting)}
+            key={controlKey(generation, field, resetCount)}
             field={field}
             value={controlValue(draft, field)}
             disabled={pending}
@@ -120,7 +134,7 @@ export function SettingsFieldRow(props: SettingsFieldRowProps) {
             onValidity={(valid) => onValidity(field.id, valid)}
           />
         ) : (
-          <p className="flex h-8 items-center text-[var(--text)] tnum">{readOnlyText(field)}</p>
+          <p className={readOnlyValueClass(field.id)}>{readOnlyText(field)}</p>
         )}
       </div>
     </div>

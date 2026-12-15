@@ -20,6 +20,7 @@ from polyweb.infrastructure.trace_payloads import _annotate_root
 from polyweb.models import cache as cm
 from polyweb.models import contracts as ct
 from polyweb.models import observability as om
+from polyweb.models.settings import SerperIntentRoutingPolicy
 from polyweb.persistence.cache import protocols as pr
 from polyweb.services import cache_policy as cp
 from polyweb.services import cache_provenance as prov
@@ -121,7 +122,14 @@ def _entry_base(ctx: _Ctx, p: str, body: str, cls: _Cls, cost: Decimal) -> dict[
 
 
 def _search_plan(
-    req: _SReq, pol: _Pol, acc: UUID, at: _Attr, pkey: str, now: datetime, obs: _Obs
+    req: _SReq,
+    pol: _Pol,
+    acc: UUID,
+    at: _Attr,
+    pkey: str,
+    now: datetime,
+    obs: _Obs,
+    serper_intent_policy: SerperIntentRoutingPolicy | None = None,
 ) -> tuple[_Call[_SReq], _Cls | None]:
     tight, ev = vol.has_tight_recency_filter(req), cp.evaluate_search_policy
     raw = vol.classify_query_heuristic(req.query, policy=pol, tight_recency=tight, now=now)
@@ -134,7 +142,8 @@ def _search_plan(
     ctx = rt.CallContext("search", pol, dec, acc, at, time.perf_counter(), now, prev)
     if not (dec.allow_read or dec.allow_write):
         return _Call(ctx, req, obs, "", "", ""), None
-    nq, ch = cp.normalize_query(req.query), cp.search_context_hash(req, provider_key=pkey)
+    nq = cp.normalize_query(req.query)
+    ch = cp.search_context_hash(req, provider_key=pkey, serper_intent_policy=serper_intent_policy)
     ek, ws = cp.exact_search_key, dec.write_scope
     wk = ek(scope=ws, normalized_query=nq, context_hash=ch) if dec.allow_write else ""
     return _Call(ctx, req, obs, nq, ch, wk), icls
@@ -162,7 +171,12 @@ def _fetch_plan(
 
 
 async def _prepare_key(
-    mode: cm.CacheMode, c: _Call[Any], prep: Callable[[], Awaitable[str]] | None, *, is_search: bool
+    mode: cm.CacheMode,
+    c: _Call[Any],
+    prep: Callable[[], Awaitable[str]] | None,
+    *,
+    is_search: bool,
+    serper_intent_policy: SerperIntentRoutingPolicy | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     if prep is None:
         return None
@@ -172,8 +186,13 @@ async def _prepare_key(
         pk = await prep()
         if not (dec.allow_read or dec.allow_write):
             return
-        hfn = cp.search_context_hash if is_search else cp.fetch_extraction_profile_hash
-        c.k2 = hfn(c.req, provider_key=pk)
+        c.k2 = (
+            cp.search_context_hash(
+                c.req, provider_key=pk, serper_intent_policy=serper_intent_policy
+            )
+            if is_search
+            else cp.fetch_extraction_profile_hash(c.req, provider_key=pk)
+        )
         if dec.allow_write:
             ws = dec.write_scope
             c.wkey = (
@@ -411,11 +430,27 @@ class CacheService:
         upstream: rt.SearchUpstreamFn,
         now: datetime | None = None,
         prepare_provider_key: Callable[[], Awaitable[str]] | None = None,
+        serper_intent_policy: SerperIntentRoutingPolicy | None = None,
     ) -> _SResp:
         now_utc, obs = _utc(now or self._clock()), self._observability or oi.current_observability()
-        c, icls = _search_plan(request, policy, account_id, attribution, provider_key, now_utc, obs)
+        c, icls = _search_plan(
+            request,
+            policy,
+            account_id,
+            attribution,
+            provider_key,
+            now_utc,
+            obs,
+            serper_intent_policy,
+        )
         ctx, ws = c.ctx, c.ctx.decision.write_scope
-        prep = await _prepare_key(request.cache_mode, c, prepare_provider_key, is_search=True)
+        prep = await _prepare_key(
+            request.cache_mode,
+            c,
+            prepare_provider_key,
+            is_search=True,
+            serper_intent_policy=serper_intent_policy,
+        )
         hooks = rt.OpHooks(
             lambda: self._lookup_search(c),
             lambda: _timed_up(

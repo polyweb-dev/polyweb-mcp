@@ -424,6 +424,7 @@ async def test_project_access_reflects_live_membership_roles_and_revocation(
                 "project.archive",
                 "members.manage",
                 "roles.assign",
+                "credentials.manage_private",
                 "settings.write",
                 "settings.copy",
                 "providers.configure",

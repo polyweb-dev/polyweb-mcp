@@ -22,6 +22,7 @@ import type {
 import type {
   FetchResponse,
   ProviderWaterfallItem,
+  SearchIntentRoutingInfo,
   SearchResponse,
 } from "@/domains/execution"
 import type { ProviderConfig, ProviderHealthStatus } from "@/domains/providers"
@@ -103,6 +104,33 @@ function mapResponseCache(wire?: BackendResponseCacheInfo | null): ResponseCache
 
 const cacheField = <T extends ItemCacheInfo>(cache?: T): { cache?: T } => (cache ? { cache } : {})
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function mapIntentRouting(
+  providerMetadata?: Record<string, unknown> | null
+): SearchIntentRoutingInfo | undefined {
+  if (!isRecord(providerMetadata)) return undefined
+  const raw = providerMetadata.intent_routing
+  if (!isRecord(raw)) return undefined
+  const selectedSearchType =
+    typeof raw.selected_search_type === "string" ? str(raw.selected_search_type) : undefined
+  if (selectedSearchType === undefined) return undefined
+  const confidence = typeof raw.confidence === "number" ? nonNeg(raw.confidence, 1) : undefined
+  const model = typeof raw.model === "string" ? str(raw.model) : undefined
+  const latencyMs = typeof raw.latency_ms === "number" ? nonNeg(raw.latency_ms) : undefined
+  const fallbackReason =
+    typeof raw.fallback_reason === "string" ? str(raw.fallback_reason) : undefined
+  return compact<SearchIntentRoutingInfo>({
+    selectedSearchType,
+    confidence,
+    model,
+    latencyMs,
+    fallbackReason,
+  })
+}
+
 export function mapSearchResponse(
   wire: BackendSearchResponse,
   options: {
@@ -149,6 +177,8 @@ export function mapSearchResponse(
     options.catalogNameOf
   )
 
+  const intentRouting = mapIntentRouting(wire.provider_metadata)
+
   return {
     query: wire.query,
     results,
@@ -163,6 +193,7 @@ export function mapSearchResponse(
     timestamp: wire.usage?.observed_at ?? new Date().toISOString(),
     traceId: options.traceId ?? null,
     ...cacheField(mapResponseCache(wire.cache)),
+    ...(intentRouting !== undefined ? { intentRouting } : {}),
   }
 }
 

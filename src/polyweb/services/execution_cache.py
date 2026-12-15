@@ -23,7 +23,7 @@ from polyweb.models.cache import CacheMode, EffectiveCachePolicy
 from polyweb.models.execution_failures import ExecutionRequestInvalid
 from polyweb.models.observability import ExecutionAttribution
 from polyweb.models.projects import ProjectContext
-from polyweb.models.settings import SETTINGS_NAMESPACE
+from polyweb.models.settings import SETTINGS_NAMESPACE, SerperIntentRoutingPolicy
 from polyweb.persistence.cache.sqlite_store import SQLiteCacheStore
 from polyweb.persistence.settings import SystemSettingsRepository
 from polyweb.persistence.transactions import begin_read_snapshot
@@ -213,6 +213,7 @@ async def run_cached_search(
     attribution: ExecutionAttribution,
     context: ProjectContext,
     cache_policy: EffectiveCachePolicy | None,
+    serper_intent_policy: SerperIntentRoutingPolicy | None = None,
     upstream: SearchUpstream,
     now: datetime | None = None,
 ) -> ct.SearchResponse:
@@ -232,6 +233,7 @@ async def run_cached_search(
         prepare_provider_key=prepare_key,
         upstream=lambda: upstream(state[0]),
         now=now,
+        serper_intent_policy=serper_intent_policy,
     )
 
 

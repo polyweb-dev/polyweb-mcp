@@ -92,7 +92,11 @@ def _extract_secret_values(body: object) -> tuple[str, ...]:
         node = stack.pop()
         if isinstance(node, Mapping):
             for k, v in node.items():
-                if isinstance(k, str) and k.endswith("_api_key") and isinstance(v, str):
+                if (
+                    isinstance(k, str)
+                    and (k == "api_key" or k.endswith("_api_key"))
+                    and isinstance(v, str)
+                ):
                     secrets.append(v)
                 else:
                     stack.append(v)

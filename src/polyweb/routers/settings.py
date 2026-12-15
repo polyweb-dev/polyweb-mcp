@@ -26,6 +26,7 @@ from polyweb.models.settings import (
 )
 from polyweb.models.users import UserPrincipal
 from polyweb.routers.auth import current_principal
+from polyweb.routers.cache import resolve_allow_private_endpoints
 from polyweb.services.authorization import AuthorizationDenied
 from polyweb.services.settings import (
     SettingsConflict,
@@ -59,6 +60,8 @@ def _settings_service(request: Request) -> SettingsService:
     return SettingsService(
         repository,
         rollout_state=account_service.settings.projects_rollout_state,
+        secret_store=getattr(request.app.state, "secret_store", None),
+        allow_private_endpoints=resolve_allow_private_endpoints(request),
     )
 
 
