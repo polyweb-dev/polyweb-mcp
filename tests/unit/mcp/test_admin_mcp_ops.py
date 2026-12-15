@@ -285,4 +285,10 @@ async def test_all_34_ops_tools_guards_and_token_stripping(tmp_path):
     ):
         ep = await _err(s, name, **args)
         assert ep["code"] == "validation_error" and tok in ep["detail"]
+    smuggle = "sk-mcp-probe-smuggle-999"
+    ep_sm = await _err(
+        s, "test_project_serper_intent_connection", secret=smuggle, **(ja | {"api_key": smuggle})
+    )
+    assert ep_sm["code"] == "validation_error" and ep_sm["detail"] == "invalid input parameters"
+    assert len(seen) == n_pre
     await _check_prehandler_and_strict_confirm(s, pa, cases, seen, n_pre)

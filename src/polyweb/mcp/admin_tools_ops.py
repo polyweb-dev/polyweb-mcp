@@ -296,11 +296,16 @@ def _register_settings(g: ToolGroup) -> None:
             }.items()
             if v is not None
         }
+        req: msia.SerperIntentTestRequest | None = None
+
+        def _validate_probe() -> None:
+            nonlocal req
+            req = msia.SerperIntentTestRequest.model_validate(payload)
+
         return await g.call(
             ctx,
-            lambda a: a.system.test_project_serper_intent_connection(
-                project_id, msia.SerperIntentTestRequest.model_validate(payload)
-            ),
+            lambda a: a.system.test_project_serper_intent_connection(project_id, req),
+            check=_validate_probe,
         )
 
 

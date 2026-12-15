@@ -20,6 +20,7 @@ describe("field catalog", () => {
       "execution.cache_ttl_dynamic_seconds": "Dynamic query lifetime (seconds)",
       "execution.cache_ttl_evergreen_seconds": "Evergreen query lifetime (seconds)",
       "execution.serper_intent_routing_enabled": "Enable search intent routing",
+      "execution.serper_intent_base_url": "Search intent endpoint URL",
       "execution.serper_intent_model": "SystemOne model",
       "execution.serper_intent_min_confidence": "Minimum confidence",
       "execution.serper_intent_timeout_ms": "Classifier timeout",

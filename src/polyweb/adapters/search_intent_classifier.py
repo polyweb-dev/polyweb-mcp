@@ -261,6 +261,11 @@ class SearchIntentClassifier:
             follow_redirects=False,
         )
 
+    @property
+    def allow_private_endpoints(self) -> bool:
+        """Whether private/loopback classifier endpoints are allowed for SSRF checks."""
+        return self._allow_private_endpoints
+
     def __repr__(self) -> str:
         return (
             f"SearchIntentClassifier(base_url={self._base_url or DEFAULT_OPENROUTER_BASE_URL!r}, "

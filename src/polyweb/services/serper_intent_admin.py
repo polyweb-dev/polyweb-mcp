@@ -22,7 +22,7 @@ from __future__ import annotations
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Literal, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 from uuid import UUID
 
 import httpx
@@ -54,7 +54,6 @@ from polyweb.services.authorization import (
 from polyweb.services.settings import (
     SettingsConflict,
     SettingsNotFound,
-    SettingsRevisionConflict,
     SettingsService,
     SettingsStorageUnavailable,
 )
@@ -283,19 +282,11 @@ def _build_execution_patch(update: sia.SerperIntentConfigUpdate) -> ExecutionSet
     return ExecutionSettings.model_validate(patch)
 
 
-def _resolve_origin_action(
-    *, tombstone: bool, has_new_key: bool
-) -> Literal["preserve", "pin_effective", "clear"]:
-    if tombstone:
-        return "clear"
-    return "pin_effective" if has_new_key else "preserve"
-
-
 def _make_before_commit(
     *,
     project_id: UUID,
     principal: UserPrincipal,
-    session_store: _SessionSecretStore | None,
+    secret_store: AsyncSecretStore | None,
     new_key: str | None,
     clear_api_key: bool,
 ) -> _BeforeCommitHook:
@@ -322,14 +313,15 @@ def _make_before_commit(
             project_id, saved_doc.serper_intent_vault_revision
         )
         if live_tombstone:
-            if session_store is not None:
+            if secret_store is not None:
+                session_store = _require_session_secret_store(secret_store)
                 await session_store.tombstone_in_session(session, old_slot)
                 await session_store.tombstone_in_session(session, new_slot)
             audit_action = (
                 "serper_intent.secret.clear" if clear_api_key else "serper_intent.secret.tombstone"
             )
         elif new_key is not None:
-            assert session_store is not None
+            session_store = _require_session_secret_store(secret_store)
             await session_store.create_slot_in_session(session, new_slot, new_key)
             audit_action = "serper_intent.secret.set"
         else:
@@ -375,44 +367,22 @@ async def update_project_serper_intent_config(
     )
     if "base_url" in update.model_fields_set and update.base_url is not None:
         cm.validate_cache_endpoint_url(update.base_url, allow_private=allow_priv)
+    if secret_mutation:
+        _require_session_secret_store(secret_store)
 
     svc = SettingsService(
-        repository, account_id=account_id, rollout_state=rollout_state, secret_store=secret_store
+        repository,
+        account_id=account_id,
+        rollout_state=rollout_state,
+        secret_store=secret_store,
+        allow_private_endpoints=allow_priv,
     )
-    current_doc, current_rev, system_doc, _sys_rev = await svc.get_project_settings_documents(
-        principal, project_id
-    )
-    if current_rev != update.expected_revision:
-        raise SettingsRevisionConflict()
-
-    next_base_override = (
-        update.base_url
-        if "base_url" in update.model_fields_set
-        else current_doc.execution.serper_intent_base_url
-    )
-    prev_url = sia.effective_serper_intent_base_url(
-        current_doc.execution.serper_intent_base_url, system_doc.execution.serper_intent_base_url
-    )
-    next_url = sia.effective_serper_intent_base_url(
-        next_base_override, system_doc.execution.serper_intent_base_url
-    )
-    origin_changed = sia.normalized_intent_origin(prev_url) != sia.normalized_intent_origin(
-        next_url
-    )
-    tombstone = update.clear_api_key or (origin_changed and new_key is None)
-    needs_bump = new_key is not None or tombstone
-    needs_store = secret_mutation or (tombstone and secret_store is not None)
-    session_store = _require_session_secret_store(secret_store) if needs_store else None
-    hook = (
-        _make_before_commit(
-            project_id=project_id,
-            principal=principal,
-            session_store=session_store,
-            new_key=new_key,
-            clear_api_key=update.clear_api_key,
-        )
-        if needs_bump
-        else None
+    hook = _make_before_commit(
+        project_id=project_id,
+        principal=principal,
+        secret_store=secret_store,
+        new_key=new_key,
+        clear_api_key=update.clear_api_key,
     )
     extra_perms: tuple[PermissionAction, ...] = (
         (PermissionAction.CREDENTIALS_MANAGE_PRIVATE,) if secret_mutation else ()
@@ -425,10 +395,8 @@ async def update_project_serper_intent_config(
                 expected_revision=update.expected_revision,
                 execution=_build_execution_patch(update),
             ),
-            bump_serper_intent_vault_revision=needs_bump,
-            serper_intent_vault_origin_action=_resolve_origin_action(
-                tombstone=tombstone, has_new_key=new_key is not None
-            ),
+            has_new_intent_api_key=new_key is not None,
+            clear_intent_api_key=update.clear_api_key,
             extra_permissions=extra_perms,
             before_commit=hook,
         )

@@ -367,3 +367,42 @@ async def test_admin_cli_serper_intent_commands_and_secret_safety(
         f"/api/v1/projects/{pid}/serper-intent/test-connection",
         {"base_url": "http://localhost:8080", "api_key": secret_env_val},
     )
+
+    # 6. Pre-validation rejects conflicting flags & invalid values BEFORE reading stdin.
+    stdin_reads = 0
+
+    class _SpyStdin:
+        def isatty(self) -> bool:
+            return False
+
+        def read(self, _n: int = -1) -> str:
+            nonlocal stdin_reads
+            stdin_reads += 1
+            return "sk-should-not-read\n"
+
+    monkeypatch.setattr(sys, "stdin", _SpyStdin())
+    for bad_args in (
+        [
+            "serper-intent",
+            "set",
+            pid,
+            "--expected-revision",
+            "1",
+            "--clear-api-key",
+            "--secret-stdin",
+        ],
+        [
+            "serper-intent",
+            "set",
+            pid,
+            "--expected-revision",
+            "1",
+            "--enable",
+            "--disable",
+            "--secret-stdin",
+        ],
+        ["serper-intent", "test", pid, "--base-url", "ftp://bad", "--secret-stdin"],
+    ):
+        rc_b = await _run(bad_args, store=store, transport=tx)
+        assert rc_b != 0
+    assert stdin_reads == 0

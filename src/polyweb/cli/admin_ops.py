@@ -209,18 +209,24 @@ def _serper_intent_test_text(res: msia.SerperIntentTestResponse) -> str:
     return f"{hdr}\n{res.detail}"
 
 
-def _read_optional_intent_secret(ns: argparse.Namespace) -> SecretStr | None:
+def _validate_optional_intent_secret_source(ns: argparse.Namespace) -> tuple[bool, str | None]:
     from_stdin = bool(ns.secret_stdin)
     env_raw = ns.secret_env
     if from_stdin and env_raw is not None:
         raise _io.CliUsageError("cannot combine --secret-stdin and --secret-env")
     if not from_stdin and env_raw is None:
-        return None
+        return False, None
     env_var: str | None = None
     if env_raw is not None:
         env_var = str(env_raw).strip()
         if not env_var or env_var not in os.environ:
             raise _io.CliUsageError("secret environment variable is missing or unset")
+    return from_stdin, env_var
+
+
+def _read_optional_intent_secret(from_stdin: bool, env_var: str | None) -> SecretStr | None:
+    if not from_stdin and env_var is None:
+        return None
     secret = _io.read_secret_input(
         label="Serper intent API key",
         from_stdin=from_stdin,
@@ -251,9 +257,12 @@ def _serper_intent_enabled_override(ns: argparse.Namespace) -> tuple[bool, bool 
     return False, None
 
 
-def _serper_intent_set_payload(ns: argparse.Namespace) -> msia.SerperIntentConfigUpdate:
-    api_key = _read_optional_intent_secret(ns)
-    if api_key is not None and ns.clear_api_key:
+def _serper_intent_set_payload(
+    ns: argparse.Namespace, ctx: cli.AdminCliContext
+) -> msia.SerperIntentConfigUpdate:
+    from_stdin, env_var = _validate_optional_intent_secret_source(ns)
+    has_secret_input = from_stdin or env_var is not None
+    if has_secret_input and ns.clear_api_key:
         raise _io.CliUsageError("cannot combine --clear-api-key with --secret-stdin/--secret-env")
     payload: dict[str, Any] = {"expected_revision": ns.expected_revision}
     has_enabled, enabled_val = _serper_intent_enabled_override(ns)
@@ -267,10 +276,14 @@ def _serper_intent_set_payload(ns: argparse.Namespace) -> msia.SerperIntentConfi
             payload[attr] = val
         elif reset:
             payload[attr] = None
-    if api_key is not None:
-        payload["api_key"] = api_key
     if ns.clear_api_key:
         payload["clear_api_key"] = True
+    validated = msia.SerperIntentConfigUpdate.model_validate(payload)
+    ctx.require_target()
+    api_key = _read_optional_intent_secret(from_stdin, env_var)
+    if api_key is None:
+        return validated
+    payload["api_key"] = api_key
     return msia.SerperIntentConfigUpdate.model_validate(payload)
 
 
@@ -281,17 +294,20 @@ async def _cmd_serper_intent(ctx: cli.AdminCliContext) -> int:
         cfg = await ctx.call(lambda a: a.system.get_project_serper_intent_config(pid))
         return ctx.emit(cfg, _serper_intent_text(cfg))
     if cmd == "set":
-        body = _serper_intent_set_payload(ns)
+        body = _serper_intent_set_payload(ns, ctx)
         cfg = await ctx.call(lambda a: a.system.put_project_serper_intent_config(pid, body))
         return ctx.emit(cfg, _serper_intent_text(cfg))
-    api_key = _read_optional_intent_secret(ns)
+    from_stdin, env_var = _validate_optional_intent_secret_source(ns)
     test_payload: dict[str, Any] = {}
     for attr in ("base_url", "model", "min_confidence", "timeout_ms", "query"):
         if (val := getattr(ns, attr)) is not None:
             test_payload[attr] = val
+    req = msia.SerperIntentTestRequest.model_validate(test_payload)
+    ctx.require_target()
+    api_key = _read_optional_intent_secret(from_stdin, env_var)
     if api_key is not None:
         test_payload["api_key"] = api_key
-    req = msia.SerperIntentTestRequest.model_validate(test_payload)
+        req = msia.SerperIntentTestRequest.model_validate(test_payload)
     res = await ctx.call(lambda a: a.system.test_project_serper_intent_connection(pid, req))
     return ctx.emit(res, _serper_intent_test_text(res))
 

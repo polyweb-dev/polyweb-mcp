@@ -282,3 +282,41 @@ async def test_admin_system_client_serper_intent_routes_and_secret_unwrap() -> N
         )
         assert probed.ok is True and probed.selected_search_type == "scholar"
         assert len(seen) == 3
+
+    # Verify literal + URL-encoded secret redaction across error fields & detached __context__.
+    sec = "sk-or-v1-a/b+c=9"
+    enc = "sk-or-v1-a%2Fb%2Bc%3D9"
+
+    def _err_handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            500,
+            json={
+                "detail": f"bad {sec} and {enc.lower()}",
+                "provider": f"prov-{sec}",
+                "code": f"code-{enc}",
+            },
+            headers={"X-Trace-Id": f"tr-{sec}"},
+        )
+
+    err_client = AdminApiClient(
+        PolywebApiClient(
+            "https://api.test",
+            bearer_token=S("jwt-human"),
+            transport=httpx.MockTransport(_err_handler),
+        )
+    )
+    async with err_client:
+        for coro in (
+            err_client.system.put_project_serper_intent_config(
+                _P, msia.SerperIntentConfigUpdate(expected_revision=1, api_key=S(sec))
+            ),
+            err_client.system.test_project_serper_intent_connection(
+                _P, msia.SerperIntentTestRequest(api_key=S(sec))
+            ),
+        ):
+            with pytest.raises(PolywebClientError) as ei:
+                await coro
+            assert ei.value.__cause__ is None and ei.value.__context__ is None
+            dumped = json.dumps(ei.value.payload.model_dump(mode="json"))
+            assert sec not in dumped and enc not in dumped and enc.lower() not in dumped
+            assert "[REDACTED]" in ei.value.payload.detail

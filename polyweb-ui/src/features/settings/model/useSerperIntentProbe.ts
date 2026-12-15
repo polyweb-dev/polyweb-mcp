@@ -19,9 +19,12 @@ export interface IntentProbe {
 
 const IDLE: IntentProbeState = { status: "idle" }
 
-/** Remove a typed key from any message before it can reach the DOM. */
+/** Remove a typed key (literal or URL-encoded) from any message before it can reach the DOM. */
 function redact(message: string, key: string | undefined): string {
-  return key ? message.split(key).join("••••") : message
+  if (!key) return message
+  const encoded = encodeURIComponent(key)
+  const first = message.split(key).join("••••")
+  return encoded !== key ? first.split(encoded).join("••••") : first
 }
 
 /**
@@ -50,7 +53,7 @@ export function useSerperIntentProbe(projectId: string): IntentProbe {
       }
       settle({ status: "testing" })
       void testSerperIntentConnection(projectId, request).then(
-        (result) => settle({ status: "done", result }),
+        (result) => settle({ status: "done", result: { ...result, detail: redact(result.detail, request.api_key) } }),
         (error: unknown) => {
           const message = redact(errorMessage(error, "Connection test failed"), request.api_key)
           settle({ status: "error", message })

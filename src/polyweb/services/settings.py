@@ -32,7 +32,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Final, Literal, Protocol, TypeVar, runtime_checkable
+from typing import Any, Final, Protocol, TypeVar, runtime_checkable
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -41,7 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.configuration.config import Settings, get_settings
 from polyweb.infrastructure.secrets import AsyncSecretStore
-from polyweb.models.cache import EffectiveCachePolicy
+from polyweb.models.cache import EffectiveCachePolicy, validate_cache_endpoint_url
 from polyweb.models.projects import (
     DEFAULT_INSTALLATION_ACCOUNT_ID,
     CredentialOwnerScope,
@@ -633,8 +633,8 @@ def _prepare_project_intent_vault(
     system: SystemSettingsDocument,
     next_revision: int,
     has_before_commit: bool,
-    bump_vault_revision: bool,
-    origin_action: Literal["preserve", "pin_effective", "clear"],
+    has_new_intent_api_key: bool = False,
+    clear_intent_api_key: bool = False,
 ) -> tuple[ProjectSettingsDocument, bool]:
     """Attach server-owned intent vault revision/origin and report auto-tombstone need."""
 
@@ -647,16 +647,16 @@ def _prepare_project_intent_vault(
         system.execution.serper_intent_base_url,
     )
     origin_changed = normalized_intent_origin(prev_url) != normalized_intent_origin(next_url)
-    auto_tombstone = not has_before_commit and origin_changed
-    next_vault_rev = current_document.serper_intent_vault_revision + (
-        1 if (bump_vault_revision or auto_tombstone) else 0
-    )
-    if auto_tombstone or origin_action == "clear":
+    live_tombstone = clear_intent_api_key or (origin_changed and not has_new_intent_api_key)
+    needs_bump = has_new_intent_api_key or live_tombstone
+    auto_tombstone = not has_before_commit and live_tombstone
+    next_vault_rev = current_document.serper_intent_vault_revision + (1 if needs_bump else 0)
+    if live_tombstone:
         vault_origin: str | None = None
-    elif origin_action == "pin_effective":
+    elif has_new_intent_api_key:
         vault_origin = canonical_intent_origin_key(next_url)
     else:
-        vault_origin = None if origin_changed else current_document.serper_intent_vault_origin
+        vault_origin = current_document.serper_intent_vault_origin
     prepared = next_document.model_copy(
         update={
             "serper_intent_vault_revision": next_vault_rev,
@@ -678,6 +678,7 @@ class SettingsService:
         rollout_state: ProjectRolloutState = ProjectRolloutState.PROJECTS_PREVIEW,
         max_write_attempts: int = 5,
         secret_store: AsyncSecretStore | None = None,
+        allow_private_endpoints: bool = True,
     ) -> None:
         self._repository = repository
         self._account_id = account_id
@@ -685,6 +686,15 @@ class SettingsService:
         self._authorization = ScopedAuthorizationService(repository, account_id=account_id)
         self._max_write_attempts = max(1, max_write_attempts)
         self._secret_store = secret_store
+        self._allow_private_endpoints = allow_private_endpoints
+
+    def _validate_serper_intent_url(self, base_url: str | None) -> None:
+        if base_url is None:
+            return
+        try:
+            validate_cache_endpoint_url(base_url, allow_private=self._allow_private_endpoints)
+        except ValueError as error:
+            raise SettingsValidationError(str(error)) from error
 
     async def get_system_settings(self, actor: UserPrincipal) -> SystemSettingsDocument:
         """Read system defaults only with live ``system.settings.read``."""
@@ -721,6 +731,7 @@ class SettingsService:
         """Replace system defaults and safety limits at one expected revision."""
 
         self._rollout.require_management()
+        self._validate_serper_intent_url(update.execution.serper_intent_base_url)
 
         async def operation(session: AsyncSession) -> SystemSettingsDocument:
             await self._authorization.require_in_session(
@@ -895,16 +906,16 @@ class SettingsService:
         project_id: UUID,
         update: ProjectSettingsUpdate,
         *,
-        bump_serper_intent_vault_revision: bool = False,
-        serper_intent_vault_origin_action: Literal["preserve", "pin_effective", "clear"] = (
-            "preserve"
-        ),
+        has_new_intent_api_key: bool = False,
+        clear_intent_api_key: bool = False,
         extra_permissions: tuple[PermissionAction, ...] = (),
         before_commit: _ProjectBeforeCommit | None = None,
     ) -> SettingsResolution:
         """Apply one bounded project settings write at the expected revision."""
 
         self._rollout.require_management()
+        if update.execution is not None:
+            self._validate_serper_intent_url(update.execution.serper_intent_base_url)
 
         async def operation(session: AsyncSession) -> SettingsResolution:
             context = await self._require_context(session, actor, project_id)
@@ -939,8 +950,8 @@ class SettingsService:
                 system=system,
                 next_revision=next_revision,
                 has_before_commit=before_commit is not None,
-                bump_vault_revision=bump_serper_intent_vault_revision,
-                origin_action=serper_intent_vault_origin_action,
+                has_new_intent_api_key=has_new_intent_api_key,
+                clear_intent_api_key=clear_intent_api_key,
             )
             applied = await store.compare_and_set(
                 schema_version=SETTINGS_SCHEMA_VERSION,

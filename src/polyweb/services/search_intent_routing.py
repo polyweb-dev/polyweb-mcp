@@ -22,6 +22,7 @@ from uuid import UUID
 from polyweb.adapters.search_intent_classifier import (
     SearchIntentClassifier,
     SearchIntentDecision,
+    resolve_intent_endpoint_url,
 )
 from polyweb.configuration.config import get_settings
 from polyweb.infrastructure.secrets import AsyncSecretStore
@@ -160,12 +161,25 @@ async def apply_serper_intent_routing[RequestT: SearchRequest | FetchRequest](
 
     started = time.perf_counter()
     try:
+        classifier = get_classifier()
+        allow_priv = getattr(classifier, "allow_private_endpoints", True)
+        if not isinstance(allow_priv, bool):
+            allow_priv = True
+        if resolve_intent_endpoint_url(effective_policy.base_url, allow_private=allow_priv) is None:
+            decision = SearchIntentDecision(
+                search_type="search",
+                confidence=0.0,
+                model=effective_policy.model,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                fallback_reason="invalid_endpoint",
+            )
+            routed = with_serper_search_type(request, decision.search_type)
+            return cast(RequestT, routed), decision
         resolved_api_key = await resolve_runtime_serper_intent_secret(
             secret_store,
             project_id=context.project_id,
             policy=effective_policy,
         )
-        classifier = get_classifier()
         decision = await classifier.classify(
             query=request.query,
             model=effective_policy.model,

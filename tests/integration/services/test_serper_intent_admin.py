@@ -11,6 +11,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from polyweb.configuration.config import get_settings
 from polyweb.infrastructure.cryptography import MasterKey, SecretCodec
 from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
 from polyweb.models.project_permissions import ProjectPermission
@@ -31,8 +32,10 @@ from polyweb.persistence.audit import AuditRepository
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.routers.auth import current_principal
 from polyweb.routers.serper_intent import register_serper_intent_routes
+from polyweb.routers.settings import register_settings_routes
 from polyweb.services.projects import ProjectService
 from polyweb.services.settings import SettingsService
+from polyweb.services.users import AuthService
 from tests.fixtures.alpha_fixtures import bootstrap_fresh_alpha
 from tests.fixtures.auth import create_temp_user, temp_email, temp_principal
 
@@ -66,12 +69,14 @@ def _build_app(
 ) -> FastAPI:
     app = FastAPI()
     app.state.repository = repository
+    app.state.auth_service = AuthService(get_settings(), repository=repository)
     app.state.secret_store = secret_store
     app.state.cache_allow_private_endpoints = allow_private
     if probe_client is not None:
         app.state.serper_intent_http_client = probe_client
     app.dependency_overrides[current_principal] = lambda: principal_box[0]
     register_serper_intent_routes(app)
+    register_settings_routes(app)
     return app
 
 
@@ -364,6 +369,23 @@ async def test_serper_intent_ssrf_guard_and_settings_copy_safety(tmp_path: Path)
                 json={"base_url": "http://127.0.0.1:8080"},
             )
             assert r_test.status_code == 200 and r_test.json()["ok"] is False
+            # Generic settings routes must also enforce allow_private_endpoints=False.
+            r_proj_settings = await client.put(
+                f"/api/v1/projects/{proj_a}/settings",
+                json={
+                    "expected_revision": 0,
+                    "execution": {"serper_intent_base_url": "http://127.0.0.1:8080"},
+                },
+            )
+            assert r_proj_settings.status_code == 400
+            r_sys_settings = await client.put(
+                "/api/v1/system/settings",
+                json={
+                    "expected_revision": 0,
+                    "execution": {"serper_intent_base_url": "http://127.0.0.1:8080"},
+                },
+            )
+            assert r_sys_settings.status_code == 400
 
         # 2. Configure Project A with custom URL + key, and Project B with OpenRouter + key.
         dev_app = _build_app(repo, store, [admin], allow_private=True)

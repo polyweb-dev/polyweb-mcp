@@ -26,6 +26,8 @@ export interface SerperIntentController {
   /** Stored values merged with the draft; `null` until the config loads. */
   form: IntentForm | null
   errors: IntentErrors
+  /** True whenever any draft field differs from the stored config (even if currently invalid). */
+  dirty: boolean
   /** Pending write body; `null` while nothing changed. */
   update: SerperIntentConfigUpdate | null
   patch: (next: Partial<IntentForm>) => void
@@ -82,16 +84,19 @@ function deriveView(
   }
 }
 
-/** A probe needs a usable endpoint and model; invalid numbers fall back to the stored ones. */
+/** A probe needs a usable endpoint, model, and optional key; invalid numbers fall back to the stored ones. */
 export function canProbe(errors: IntentErrors): boolean {
-  return errors.baseUrl === undefined && errors.model === undefined
+  return errors.baseUrl === undefined && errors.model === undefined && errors.apiKey === undefined
 }
 
-/** Redact a typed key from any failure message before it reaches the DOM. */
+/** Redact a typed key (literal or URL-encoded) from any failure message before it reaches the DOM. */
 function saveFailure(error: unknown, key: string | undefined): string {
   if (isForbidden(error)) return INTENT_FORBIDDEN
   const message = errorMessage(error, INTENT_SAVE_FAILED)
-  return key ? message.split(key).join("••••") : message
+  if (!key) return message
+  const encoded = encodeURIComponent(key)
+  const first = message.split(key).join("••••")
+  return encoded !== key ? first.split(encoded).join("••••") : first
 }
 
 /**
@@ -117,6 +122,11 @@ export function useSerperIntentController(options: Options): SerperIntentControl
   const draftKey = loaded === null ? "" : `${scopeKey}:${loaded.revision}:${generation}`
   const values = draft?.key === draftKey ? draft.values : {}
   const { form, errors, update } = deriveView(loaded, values, { canManageKey, knownRevision })
+  const stored = loaded === null ? null : storedForm(loaded)
+  const dirty =
+    form !== null &&
+    stored !== null &&
+    (Object.keys(stored) as Array<keyof IntentForm>).some((k) => form[k] !== stored[k])
 
   const patch = (next: Partial<IntentForm>) => {
     resetProbe()
@@ -163,5 +173,5 @@ export function useSerperIntentController(options: Options): SerperIntentControl
     probe.run(buildIntentProbe(form, loaded, canManageKey))
   }
 
-  return { config, form, errors, update, patch, applyPreset, save, discard, reload, test, probe: probe.state, ...status }
+  return { config, form, errors, dirty, update, patch, applyPreset, save, discard, reload, test, probe: probe.state, ...status }
 }

@@ -6,7 +6,10 @@ import re
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any, Final
+from urllib.parse import quote
 from uuid import UUID
+
+from pydantic import BaseModel
 
 from polyweb.configuration.provider_config import ProviderConfigUpdate
 from polyweb.models.contracts import (
@@ -71,6 +74,7 @@ from polyweb.services.admin_client import (
     trace_id_segment,
     uuid_segment,
 )
+from polyweb.services.api_client import PolywebClientError
 from polyweb.services.monitoring import (
     DEFAULT_RECENT_LIMIT,
     MAX_RECENT_LIMIT,
@@ -82,6 +86,36 @@ from polyweb.services.observability import DEFAULT_TRACE_LIMIT
 
 _PUBLISHED_CHANNELS: Final[frozenset[str]] = frozenset({"stable", "beta", "nightly"})
 _CTRL_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
+_PCT_HEX_RE: Final[re.Pattern[str]] = re.compile(r"%[0-9A-Fa-f]{2}")
+
+
+def _pct_pattern(encoded: str) -> str:
+    parts: list[str] = []
+    pos = 0
+    for match in _PCT_HEX_RE.finditer(encoded):
+        parts.append(re.escape(encoded[pos : match.start()]))
+        parts.append(f"(?i:{re.escape(match.group(0))})")
+        pos = match.end()
+    parts.append(re.escape(encoded[pos:]))
+    return "".join(parts)
+
+
+def _secret_pattern(raw: str) -> re.Pattern[str] | None:
+    if not raw:
+        return None
+    variants = sorted({raw, quote(raw, safe=""), quote(raw, safe="/")}, key=len, reverse=True)
+    return re.compile("|".join(_pct_pattern(v) for v in variants))
+
+
+def _scrub_secret_error(exc: PolywebClientError, secret: str | None) -> PolywebClientError:
+    if not secret or (pat := _secret_pattern(secret)) is None:
+        return exc
+    p = exc.payload
+    updates: dict[str, object] = {"detail": pat.sub("[REDACTED]", p.detail)}
+    for field in ("provider", "server_code", "trace_id"):
+        if isinstance(val := getattr(p, field), str):
+            updates[field] = pat.sub("[REDACTED]", val)
+    return PolywebClientError(p.model_copy(update=updates))
 
 
 def _prov(provider_id: str, suffix: str = "") -> str:
@@ -334,29 +368,42 @@ class AdminSystemClient(AdminResource):
             SerperIntentConfigResponse,
         )
 
+    async def _serper_intent_secret_call[T: BaseModel](
+        self,
+        method: str,
+        path: str,
+        model: type[T],
+        body: SerperIntentConfigUpdate | SerperIntentTestRequest,
+    ) -> T:
+        raw_secret = body.api_key.get_secret_value() if body.api_key is not None else None
+        scrubbed: PolywebClientError | None = None
+        try:
+            return await self._model(
+                method, path, model, body=body, exclude_unset=True, reveal_secrets=True
+            )
+        except PolywebClientError as exc:
+            scrubbed = _scrub_secret_error(exc, raw_secret)
+        raise scrubbed
+
     async def put_project_serper_intent_config(
         self, project_id: UUID | str, body: SerperIntentConfigUpdate
     ) -> SerperIntentConfigResponse:
-        return await self._model(
+        return await self._serper_intent_secret_call(
             "PUT",
             _proj(project_id, "/serper-intent/config"),
             SerperIntentConfigResponse,
-            body=body,
-            exclude_unset=True,
-            reveal_secrets=True,
+            body,
         )
 
     async def test_project_serper_intent_connection(
         self, project_id: UUID | str, body: SerperIntentTestRequest | None = None
     ) -> SerperIntentTestResponse:
         req = SerperIntentTestRequest() if body is None else body
-        return await self._model(
+        return await self._serper_intent_secret_call(
             "POST",
             _proj(project_id, "/serper-intent/test-connection"),
             SerperIntentTestResponse,
-            body=req,
-            exclude_unset=True,
-            reveal_secrets=True,
+            req,
         )
 
     async def list_project_traces(

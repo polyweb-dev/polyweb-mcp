@@ -36,11 +36,12 @@ function renderProbe(intent: SerperIntentController) {
 }
 
 function renderActions(intent: SerperIntentController) {
-  const blocked = intent.update === null || intent.saving
+  const saveBlocked = intent.update === null || intent.saving
+  const discardBlocked = !intent.dirty || intent.saving
   return (
     <div className="flex items-center gap-2">
-      <Button size="form" variant="outline" disabled={blocked} onClick={intent.discard}>Discard</Button>
-      <Button size="form" disabled={blocked} pending={intent.saving} onClick={() => void intent.save()}>Save</Button>
+      <Button size="form" variant="outline" disabled={discardBlocked} onClick={intent.discard}>Discard</Button>
+      <Button size="form" disabled={saveBlocked} pending={intent.saving} onClick={() => void intent.save()}>Save</Button>
     </div>
   )
 }

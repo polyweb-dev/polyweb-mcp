@@ -104,6 +104,11 @@ export const FIELD_SPECS: Readonly<Record<string, FieldSpec>> = {
     description: "Classify Serper queries without an explicit search type into Google verticals",
     control: { kind: "boolean" },
   },
+  "execution.serper_intent_base_url": {
+    label: "Search intent endpoint URL",
+    description: "SystemOne classifier endpoint URL for Serper search intent routing",
+    control: { kind: "string", minLength: 1, maxLength: 2048, placeholder: "https://openrouter.ai", mono: true },
+  },
   "execution.serper_intent_model": {
     label: "SystemOne model",
     description: "Dedicated SystemOne model for search intent, separate from caching",

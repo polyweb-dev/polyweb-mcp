@@ -46,8 +46,11 @@ from polyweb.services.search_intent_routing import (
 class _SpyIntentClassifier:
     """In-memory spy implementing SearchIntentClassifierProtocol."""
 
-    def __init__(self, decision: SearchIntentDecision) -> None:
+    def __init__(
+        self, decision: SearchIntentDecision, *, allow_private_endpoints: bool = True
+    ) -> None:
         self.decision = decision
+        self.allow_private_endpoints = allow_private_endpoints
         self.calls: list[dict[str, Any]] = []
 
     async def classify(
@@ -673,6 +676,39 @@ async def test_apply_serper_intent_routing_resolves_vault_secret_and_enforces_or
         secret_store=cast(Any, store),
     )
     assert spy.calls[-1]["api_key"] == "sys-secret-r1"
+
+    # 4. Private URL with allow_private_endpoints=False fails open BEFORE reading vault.
+    reads = 0
+
+    class _CountingStore:
+        async def get(self, name: str) -> str | None:
+            nonlocal reads
+            reads += 1
+            return "should-never-be-read"
+
+    strict_spy = _SpyIntentClassifier(
+        SearchIntentDecision(
+            search_type="news", confidence=0.9, model="typesafe/jev-1.14", latency_ms=1.0
+        ),
+        allow_private_endpoints=False,
+    )
+    _, strict_dec = await apply_serper_intent_routing(
+        provider="serper",
+        request=request,
+        repository=_dummy_repo(),
+        context=ctx,
+        account_id=ctx.account_id,
+        get_classifier=lambda: strict_spy,
+        policy=SerperIntentRoutingPolicy(
+            enabled=True,
+            base_url="http://127.0.0.1:8080",
+            project_vault_revision=1,
+            project_vault_origin="http://127.0.0.1:8080",
+        ),
+        secret_store=cast(Any, _CountingStore()),
+    )
+    assert strict_dec is not None and strict_dec.fallback_reason == "invalid_endpoint"
+    assert reads == 0 and strict_spy.calls == []
 
 
 def test_cache_context_hash_isolates_different_serper_intent_base_urls() -> None:
