@@ -565,7 +565,7 @@
     },
     {
       "id": 4,
-      "type": "barchart",
+      "type": "bargauge",
       "title": "Where jobs actually ran \u2014 executions by region and machine",
       "description": "Counts workflow executions, including separate mutation shards; queued jobs that never started are excluded. Unknown means the collector could not attribute a placement.",
       "datasource": {
@@ -594,14 +594,6 @@
       "fieldConfig": {
         "defaults": {
           "unit": "locale",
-          "custom": {
-            "fillOpacity": 90,
-            "gradientMode": "none",
-            "lineWidth": 0,
-            "axisBorderShow": false,
-            "axisLabel": "Executions",
-            "axisColorMode": "text"
-          },
           "decimals": 0,
           "min": 0,
           "color": {
@@ -613,19 +605,17 @@
       },
       "options": {
         "orientation": "horizontal",
-        "xTickLabelRotation": 0,
-        "xTickLabelSpacing": 0,
-        "showValue": "always",
-        "stacking": "none",
-        "groupWidth": 0.65,
-        "barWidth": 0.75,
-        "barRadius": 0.15,
-        "legend": {
-          "showLegend": false
-        },
-        "tooltip": {
-          "mode": "single",
-          "sort": "none"
+        "displayMode": "basic",
+        "showUnfilled": false,
+        "namePlacement": "left",
+        "valueMode": "text",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "maxVizHeight": 45,
+        "reduceOptions": {
+          "values": true,
+          "fields": "/^executions$/",
+          "calcs": []
         }
       }
     },

@@ -245,29 +245,45 @@ FROM ({prices}) WHERE profile_order = {order} ORDER BY priority
         },
         catalog,
         *cost_charts,
-        style_comparison_chart(
-            dashboards.barchart_panel(
-                4,
-                "Where jobs actually ran — executions by region and machine",
-                f"""
+        {
+            "id": 4,
+            "type": "bargauge",
+            "title": "Where jobs actually ran — executions by region and machine",
+            "description": (
+                "Counts workflow executions, including separate mutation shards; queued jobs "
+                "that never started are excluded. Unknown means the collector could not "
+                "attribute a placement."
+            ),
+            "datasource": dashboards.DS,
+            "gridPos": {"x": (placement_slot % 2) * 12, "y": placement_y, "w": 12, "h": 8},
+            "targets": [
+                dashboards.ch_target(f"""
 SELECT concat({region_name_sql("placement_region")}, ' · ', placement_machine) AS placement,
     count() AS executions
 FROM ({placements}) GROUP BY placement ORDER BY executions DESC, placement
-""",
-                (placement_slot % 2) * 12,
-                placement_y,
-                w=12,
-                h=8,
-                unit="locale",
-                decimals=0,
-                orientation="horizontal",
-                description=(
-                    "Counts workflow executions, including separate mutation shards; queued jobs "
-                    "that never started are excluded. Unknown means the collector could not "
-                    "attribute a placement."
-                ),
-            )
-        ),
+""")
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "locale",
+                    "decimals": 0,
+                    "min": 0,
+                    "color": {"mode": "fixed", "fixedColor": "purple"},
+                },
+                "overrides": [],
+            },
+            "options": {
+                "orientation": "horizontal",
+                "displayMode": "basic",
+                "showUnfilled": False,
+                "namePlacement": "left",
+                "valueMode": "text",
+                "sizing": "auto",
+                "minVizHeight": 16,
+                "maxVizHeight": 45,
+                "reduceOptions": {"values": True, "fields": "/^executions$/", "calcs": []},
+            },
+        },
         dashboards.table_panel(
             5,
             "Actual job placement split",
