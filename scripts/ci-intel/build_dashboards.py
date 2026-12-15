@@ -917,6 +917,9 @@ LIMIT 100
         ),
     ]
 
+    # Grafana defaults to numeric fields; the capacity stat displays a text ratio.
+    panels[1]["options"]["reduceOptions"]["fields"] = "/.*/"
+
     return {
         "uid": "ci-live-fleet",
         "title": "CI Live Fleet & Provisioner Ops",
