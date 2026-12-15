@@ -17,6 +17,6 @@ Feature: Project providers
     When I open the Providers page of project Alpha
     And I move Keenable to the top of the Search order
     Then the Fetch order remains unchanged
-    When I confirm stopping Tavily Search
+    When I turn off Tavily Search
     And I reload the Providers page
     Then Tavily serves Fetch but not Search

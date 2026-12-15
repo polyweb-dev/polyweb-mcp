@@ -5,6 +5,7 @@ export interface ToastItem {
   id: string
   message: string
   type: "success" | "info" | "warning" | "error"
+  action?: { label: string; onAction: () => void }
 }
 
 export interface ToastContainerProps {
@@ -49,6 +50,18 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({
             <p className="text-[13px] flex-1" style={{ color: "var(--text-strong)" }}>
               {toast.message}
             </p>
+            {toast.action && (
+              <button
+                type="button"
+                onClick={() => {
+                  toast.action?.onAction()
+                  onDismiss(toast.id)
+                }}
+                className="rounded px-1.5 py-0.5 text-[13px] font-medium text-[var(--signal)] hover:bg-[var(--raised)]"
+              >
+                {toast.action.label}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onDismiss(toast.id)}

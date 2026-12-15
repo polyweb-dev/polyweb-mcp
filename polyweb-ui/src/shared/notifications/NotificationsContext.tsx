@@ -1,18 +1,31 @@
-import React, { useCallback, useState } from "react";
-import { NotificationsContext, type ToastNotification } from "./context";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { NotificationsContext, type ToastNotification, type ToastOptions } from "./context";
 
 let toastSequence = 0;
 
-function scheduleDismiss(id: string, dismiss: (id: string) => void) {
-  setTimeout(() => {
-    if (typeof window !== "undefined") dismiss(id);
-  }, 4500);
-}
+/** A toast with an action (Undo) stays a little longer, so there is time to press it. */
+const DISMISS_MS = 4500;
+const ACTION_DISMISS_MS = 8000;
 
 export const NotificationsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [toasts, setToasts] = useState<ToastNotification[]>([]);
+  // One auto-dismiss timer per live toast; cleared when the toast closes early or the provider unmounts.
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+
+  useEffect(() => {
+    const live = timers.current;
+    return () => {
+      for (const timer of live.values()) clearTimeout(timer);
+      live.clear();
+    };
+  }, []);
 
   const dismissToast = useCallback((id: string) => {
+    const timer = timers.current.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timers.current.delete(id);
+    }
     setToasts((previous) =>
       previous.some((toast) => toast.id === id)
         ? previous.filter((toast) => toast.id !== id)
@@ -21,11 +34,12 @@ export const NotificationsProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   const showToast = useCallback(
-    (message: string, type: ToastNotification["type"] = "info") => {
+    (message: string, type: ToastNotification["type"] = "info", options?: ToastOptions) => {
       toastSequence += 1;
       const id = `toast-${toastSequence}`;
-      setToasts((previous) => [...previous, { id, message, type }]);
-      scheduleDismiss(id, dismissToast);
+      const action = options?.action;
+      setToasts((previous) => [...previous, action ? { id, message, type, action } : { id, message, type }]);
+      timers.current.set(id, setTimeout(() => dismissToast(id), action ? ACTION_DISMISS_MS : DISMISS_MS));
       return id;
     },
     [dismissToast],
