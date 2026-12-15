@@ -14,26 +14,28 @@ import { SetupStepRow } from "./SetupStepRow"
  * Without `providers.configure` and nothing to run, it asks for an admin.
  */
 export function ProjectSetupChecklist({
+  accountId,
   projectId,
   canConfigure,
   steps,
 }: {
+  accountId: string
   projectId: string
   canConfigure: boolean
   steps: SetupStep[]
 }) {
-  const [dismissed, setDismissed] = useState(() => readDismissed(projectId))
+  const [dismissed, setDismissed] = useState(() => readDismissed(accountId, projectId))
   const [showExample, setShowExample] = useState(false)
   const doneCount = steps.filter((step) => step.done).length
   const hide = () => {
-    writeDismissed(projectId)
+    writeDismissed(accountId, projectId)
     setDismissed(true)
   }
   if (dismissed) return null
   // The full three-step journey ends with a short celebration; a shorter
   // guide (steps the caller cannot read) just disappears when done.
   if (doneCount === steps.length) return steps.length >= 3 ? <SetupCompleteNotice onDone={hide} /> : null
-  const blocked = !canConfigure && steps[0]?.done === false
+  const blocked = !canConfigure && steps.find((step) => step.id === "provider")?.done === false
   return (
     <section aria-labelledby="project-setup-heading" className="fs-panel p-4">
       <div className="flex items-start justify-between gap-3">

@@ -269,7 +269,7 @@ describe("ProjectOverviewPage", () => {
 
   it("ticks steps from traces and API key use and keeps the guide until all are done", async () => {
     renderOverview(
-      ["project.read", "providers.read", "providers.configure", "traces.read", "tokens.manage"],
+      ["project.read", "providers.read", "providers.configure", "traces.read", "tokens.manage", "search.execute"],
       ok(providersView(["search"])),
       {
         "/api/v1/projects/p1/traces": () => ok(traceListFixture()),
@@ -283,9 +283,9 @@ describe("ProjectOverviewPage", () => {
   })
 
   it("celebrates once all three steps are done, then hides for good", async () => {
-    window.localStorage.removeItem("polyweb:setup-guide-hidden:p1")
+    window.localStorage.removeItem("polyweb:setup-guide-hidden:acc:p1")
     renderOverview(
-      ["project.read", "providers.read", "providers.configure", "traces.read", "tokens.manage"],
+      ["project.read", "providers.read", "providers.configure", "traces.read", "tokens.manage", "search.execute"],
       ok(providersView(["search"])),
       {
         "/api/v1/projects/p1/traces": () => ok(traceListFixture()),
@@ -295,7 +295,7 @@ describe("ProjectOverviewPage", () => {
     expect(await screen.findByRole("heading", { name: "You're all set" })).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Done" }))
     expect(screen.queryByRole("heading", { name: "You're all set" })).toBeNull()
-    window.localStorage.removeItem("polyweb:setup-guide-hidden:p1")
+    window.localStorage.removeItem("polyweb:setup-guide-hidden:acc:p1")
   })
 
   it("opens a clearly labelled sample of a busy project", async () => {
@@ -307,12 +307,26 @@ describe("ProjectOverviewPage", () => {
   })
 
   it("hides the guide for good once the user hides it", async () => {
-    window.localStorage.removeItem("polyweb:setup-guide-hidden:p1")
+    window.localStorage.removeItem("polyweb:setup-guide-hidden:acc:p1")
     renderOverview(["project.read", "providers.read", "providers.configure"], ok(providersView([], false)))
     fireEvent.click(await screen.findByRole("button", { name: "Hide the setup guide" }))
     expect(screen.queryByRole("heading", { name: "Get started" })).toBeNull()
-    expect(window.localStorage.getItem("polyweb:setup-guide-hidden:p1")).toBe("1")
-    window.localStorage.removeItem("polyweb:setup-guide-hidden:p1")
+    expect(window.localStorage.getItem("polyweb:setup-guide-hidden:acc:p1")).toBe("1")
+    window.localStorage.removeItem("polyweb:setup-guide-hidden:acc:p1")
+  })
+
+  it("reads no setup progress once this account closed the guide", async () => {
+    window.localStorage.setItem("polyweb:setup-guide-hidden:acc:p1", "1")
+    const stub = renderOverview(
+      ["project.read", "providers.read", "tokens.manage"],
+      ok(providersView([], false)),
+      { "/api/v1/projects/p1/api-keys": () => ok([]) }
+    )
+    await screen.findByRole("heading", { name: "Alpha" })
+    await vi.waitFor(() => expect(stub.requests.some((req) => req.url === "/api/v1/projects/p1/providers")).toBe(true))
+    expect(stub.requests.some((req) => req.url.startsWith("/api/v1/projects/p1/api-keys"))).toBe(false)
+    expect(screen.queryByRole("heading", { name: "Get started" })).toBeNull()
+    window.localStorage.removeItem("polyweb:setup-guide-hidden:acc:p1")
   })
 
   it("hides the setup checklist once a provider can execute", async () => {
@@ -334,7 +348,7 @@ describe("ProjectOverviewPage", () => {
   })
 
   it("omits the Playground setup step for a read-only member without search.execute or fetch.execute", async () => {
-    window.localStorage.removeItem("polyweb:setup-guide-hidden:p1")
+    window.localStorage.removeItem("polyweb:setup-guide-hidden:acc:p1")
     renderOverview(
       ["project.read", "providers.read", "traces.read", "usage.read"],
       ok(providersView(["search"])),
@@ -347,7 +361,7 @@ describe("ProjectOverviewPage", () => {
   })
 
   it("hides the setup guide on archived projects", async () => {
-    window.localStorage.removeItem("polyweb:setup-guide-hidden:p1")
+    window.localStorage.removeItem("polyweb:setup-guide-hidden:acc:p1")
     renderOverview(
       ["project.read", "providers.read", "providers.configure", "traces.read", "tokens.manage"],
       ok(providersView([], false)),

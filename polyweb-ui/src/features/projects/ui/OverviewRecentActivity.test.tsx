@@ -11,10 +11,18 @@ describe("OverviewRecentActivity", () => {
 
   it("points an empty project to the Playground for its first search", async () => {
     installFetchStub(() => ok({ ...traceListFixture(), items: [] }))
-    render(<MemoryRouter><OverviewRecentActivity accountId="a" projectId="p" /></MemoryRouter>)
+    render(<MemoryRouter><OverviewRecentActivity accountId="a" projectId="p" canUsePlayground /></MemoryRouter>)
 
     expect(await screen.findByText("No searches or fetches yet")).toBeInTheDocument()
     expect(screen.getByRole("link", { name: "Try a search in the Playground" })).toHaveAttribute("href", "/p/p/playground")
+  })
+
+  it("leaves out the Playground link when the caller cannot run searches or fetches", async () => {
+    installFetchStub(() => ok({ ...traceListFixture(), items: [] }))
+    render(<MemoryRouter><OverviewRecentActivity accountId="a" projectId="p" canUsePlayground={false} /></MemoryRouter>)
+
+    expect(await screen.findByText("No searches or fetches yet")).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "Try a search in the Playground" })).toBeNull()
   })
 
   it("shows relative times with exact timestamps and formatted latency", async () => {
@@ -24,7 +32,7 @@ describe("OverviewRecentActivity", () => {
       ...fixture,
       items: [{ ...traceSummaryFixture(), started_at: startedAt, duration_ms: 1531 }],
     }))
-    render(<MemoryRouter><OverviewRecentActivity accountId="a" projectId="p" /></MemoryRouter>)
+    render(<MemoryRouter><OverviewRecentActivity accountId="a" projectId="p" canUsePlayground /></MemoryRouter>)
 
     const table = await screen.findByRole("table", { name: "Recent activity" })
     expect(within(table).getByText("1 d ago")).toHaveAttribute("title", formatDateTime(startedAt))
@@ -33,7 +41,7 @@ describe("OverviewRecentActivity", () => {
 
   it("orders Initiated by between Provider and Status in the recent table", async () => {
     installFetchStub(() => ok(traceListFixture()))
-    render(<MemoryRouter><OverviewRecentActivity accountId="a" projectId="p" /></MemoryRouter>)
+    render(<MemoryRouter><OverviewRecentActivity accountId="a" projectId="p" canUsePlayground /></MemoryRouter>)
 
     const table = await screen.findByRole("table", { name: "Recent activity" })
     const headers = within(table).getAllByRole("columnheader").map((header) => header.textContent)
@@ -62,7 +70,7 @@ describe("OverviewRecentActivity actor identity", () => {
 
   function stubRows(items: Record<string, unknown>[]) {
     installFetchStub(() => ok({ items, generated_at: "2026-09-29T09:25:00.000000Z" }))
-    return render(<MemoryRouter><OverviewRecentActivity accountId="a" projectId="p" /></MemoryRouter>)
+    return render(<MemoryRouter><OverviewRecentActivity accountId="a" projectId="p" canUsePlayground /></MemoryRouter>)
   }
 
   function stubActorRows() {

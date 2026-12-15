@@ -34,7 +34,12 @@ function operationLabel(summary: TraceSummary): string {
 }
 
 /** The latest traces of the project, payload-free, with a way into Activity. */
-export function OverviewRecentActivity({ accountId, projectId }: { accountId: string; projectId: string }) {
+export function OverviewRecentActivity({ accountId, projectId, canUsePlayground }: {
+  accountId: string
+  projectId: string
+  /** The Playground needs search.execute or fetch.execute on an active project. */
+  canUsePlayground: boolean
+}) {
   const [now] = useState(Date.now)
   const load = useCallback(
     (signal: AbortSignal) => listProjectTraces(projectId, { limit: RECENT_LIMIT }, signal),
@@ -60,7 +65,7 @@ export function OverviewRecentActivity({ accountId, projectId }: { accountId: st
         <EmptyState
           title="No searches or fetches yet"
           description="Calls from the Playground and from API keys show up here"
-          action={<SectionLink to={`/p/${projectId}/playground`}>Try a search in the Playground</SectionLink>}
+          action={canUsePlayground ? <SectionLink to={`/p/${projectId}/playground`}>Try a search in the Playground</SectionLink> : undefined}
         />
       )}
       {traces.status === "ready" && traces.data.items.length > 0 && (
