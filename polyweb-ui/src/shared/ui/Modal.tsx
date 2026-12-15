@@ -55,10 +55,10 @@ function modalHeader(title: React.ReactNode, subtitle: React.ReactNode) {
 
 /** Size and shape of the popup: a docked full-height panel, or a centred card. */
 function popupClass(side: boolean, maxWidth: NonNullable<ModalProps["maxWidth"]>, scrollBody: boolean): string {
-  if (side) return "flex h-svh min-w-0 flex-col gap-0 rounded-none border-y-0 border-r-0 p-0 sm:max-w-[480px]"
+  if (side) return "flex h-svh min-w-0 flex-col gap-0 rounded-none border-l border-[var(--border-subtle)] p-0 sm:max-w-[480px]"
   return cn(
     WIDTH_CLASSES[maxWidth],
-    "flex min-w-0 flex-col gap-0 rounded-xl p-0",
+    "flex min-w-0 flex-col gap-0 rounded-xl border border-[var(--border-subtle)] p-0",
     scrollBody ? "h-[min(90svh,920px)] max-h-[calc(100svh-2rem)]" : "max-h-[90svh]"
   )
 }
@@ -93,7 +93,6 @@ export const Modal: React.FC<ModalProps> = ({
         className={popupClass(side, maxWidth, scrollBody)}
         style={{
           background: "var(--elevated)",
-          border: "1px solid var(--border-subtle)",
           color: "var(--text)",
         }}
       >

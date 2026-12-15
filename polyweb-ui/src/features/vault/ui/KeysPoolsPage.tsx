@@ -221,7 +221,7 @@ function isConfirmDialog(dialog: Dialog | null): dialog is Extract<Dialog, { row
 }
 
 function renderDialogs(props: DialogProps) {
-  // Editing a key or a project link opens beside the list; confirmations stay centred.
+  // Editing a key, a pool or a pool's project link (copy, assign) opens beside the list; confirmations stay centred.
   return <>
     <ModalPlacementContext.Provider value="side">{renderEditDialogs(props)}</ModalPlacementContext.Provider>
     {renderActionDialogs(props)}
@@ -237,12 +237,12 @@ function renderEditDialogs({ dialog, rows, projects, close, saved }: DialogProps
     {isKeyEditDialog(dialog) && <KeyDialog mode={dialog.type} item={dialog.row.key} onClose={close} onSaved={() => saved()} />}
     {dialog.type === "create" && <AddCapacityDialog item={dialog.row.key} projects={projects} onClose={close} onSaved={() => saved()} />}
     {"pool" in dialog && dialog.type === "edit" && <AddCapacityDialog item={dialog.row.key} pool={dialog.pool} projects={projects} onClose={close} onSaved={() => saved()} />}
+    {isPoolProjectDialog(dialog) && <PoolProjectDialog mode={dialog.type} item={dialog.row.key} pool={dialog.pool} projects={projects} onClose={close} onSaved={() => saved()} />}
   </>
 }
 
-function renderActionDialogs({ dialog, projects, close, closeConnect, saved, connected, pending, error, confirm }: DialogProps) {
+function renderActionDialogs({ dialog, projects, close, closeConnect, connected, pending, error, confirm }: DialogProps) {
   return <>
-    {isPoolProjectDialog(dialog) && <PoolProjectDialog mode={dialog.type} item={dialog.row.key} pool={dialog.pool} projects={projects} onClose={close} onSaved={() => saved()} />}
     {dialog?.type === "connect" && <VaultOAuthDialog keyId={dialog.row.key.id} onClose={closeConnect} onConnected={connected} />}
     {isConfirmDialog(dialog) && <ConfirmDialog
       open title={confirmTitle(dialog, projects)} message={confirmMessage(dialog, projects)} confirmLabel={confirmLabel(dialog)} pending={pending} error={error} onClose={close} onConfirm={() => void confirm()} />}

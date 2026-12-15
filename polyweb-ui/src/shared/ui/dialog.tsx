@@ -4,6 +4,7 @@ import { cn } from "cn"
 
 import { Button } from "@/shared/ui/button"
 import { X } from "lucide-react"
+import type { ModalPlacement } from "./modalPlacement"
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />
@@ -42,7 +43,7 @@ const CENTER_POPUP_CLASS =
 
 /** A full-height panel docked to the right edge, sliding in from the side. */
 const SIDE_POPUP_CLASS =
-  "fixed top-0 right-0 bottom-0 z-50 grid w-full gap-4 bg-popover p-4 text-xs/relaxed text-popover-foreground ring-1 ring-foreground/10 duration-200 outline-none data-open:animate-in data-open:slide-in-from-right data-closed:animate-out data-closed:slide-out-to-right"
+  "fixed top-0 right-0 bottom-0 z-50 grid w-full gap-4 bg-popover p-4 text-xs/relaxed text-popover-foreground duration-200 outline-none data-open:animate-in data-open:slide-in-from-right data-closed:animate-out data-closed:slide-out-to-right motion-reduce:animate-none motion-reduce:data-open:animate-none motion-reduce:data-closed:animate-none"
 
 function DialogContent({
   className,
@@ -52,7 +53,7 @@ function DialogContent({
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean
-  placement?: "center" | "side"
+  placement?: ModalPlacement
 }) {
   return (
     <DialogPortal>
