@@ -27,8 +27,8 @@ right-sizing, and quality analytics.
   compare total hourly Spot cost; the catalog splits compute, boot disk and IPv4.
   Historical panels show actual job/shard placement counts, shares, workers and
   zones. Short region names are used on charts; tables retain exact region IDs.
-  The horizontal placement chart leaves numeric axis sizing automatic so its
-  plot remains visible at the normal dashboard height.
+  Placement counts use Grafana's Bar gauge panel with labeled rows and exact
+  totals, avoiding chart-axis sizing at normal dashboard height and in expanded view.
 - `test_ci_intel.py`: unit tests (`python3 -m unittest discover -s scripts/ci-intel -p 'test_*.py' -v`).
 
 ## VPS Deployment (`~/Programs/ci-intel/`)

@@ -5,6 +5,7 @@ import dataclasses
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -36,7 +37,7 @@ class BootstrapTests(unittest.TestCase):
             for command in ("systemd-run", "systemctl", "tailscale", "docker"):
                 executable = root / command
                 executable.write_text(
-                    "#!/usr/bin/python3\nimport json, os, sys\n"
+                    f"#!{sys.executable}\nimport json, os, sys\n"
                     "with open(os.environ['CALL_LOG'], 'a') as f:\n"
                     "    f.write(json.dumps(sys.argv) + '\\n')\n"
                 )
@@ -83,7 +84,7 @@ class ImageBuildTests(unittest.TestCase):
             log = root / "calls.jsonl"
             executable = root / "gcloud"
             executable.write_text(
-                "#!/usr/bin/python3\nimport json, os, sys\n"
+                f"#!{sys.executable}\nimport json, os, sys\n"
                 "args = sys.argv[1:]\n"
                 "with open(os.environ['CALL_LOG'], 'a') as f: f.write(json.dumps(args) + '\\n')\n"
                 "if 'instances' in args and 'describe' in args: sys.exit(1)\n"
