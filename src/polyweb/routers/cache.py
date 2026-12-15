@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Final, Protocol, runtime_checkable
+from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response, status
@@ -386,9 +387,62 @@ async def cleanup_system_cache_route(
     return await run_cache_cleanup(cache, policy=policy, scope=None)
 
 
+project_cache_models_router = APIRouter(
+    prefix="/api/v1/projects/{project_id}/cache/models",
+    tags=["cache"],
+    route_class=_SecretSafeRoute,
+)
+
+
+@project_cache_models_router.get("", response_model=ca.ProjectCacheModelsResponse)
+async def get_project_cache_models_route(
+    request: Request, principal: CachePrincipal, project_id: UUID
+) -> ca.ProjectCacheModelsResponse:
+    r, s = resolve_cache_repository(request), resolve_secret_store(request)
+    return await cache_admin.get_project_cache_models(r, s, principal, project_id)
+
+
+@project_cache_models_router.put("", response_model=ca.ProjectCacheModelsResponse)
+async def put_project_cache_models_route(
+    request: Request, principal: CachePrincipal, project_id: UUID, body: ca.ProjectCacheModelsUpdate
+) -> ca.ProjectCacheModelsResponse:
+    r, s = resolve_cache_repository(request), resolve_secret_store(request)
+    priv = resolve_allow_private_endpoints(request)
+    try:
+        return await cache_admin.update_project_cache_models(
+            r, s, principal, project_id, body, allow_private_endpoints=priv
+        )
+    except ValueError as exc:
+        if type(exc) is not ValueError:
+            raise
+        secs = (
+            cache_admin.clean_secret(body.rerank_api_key),
+            cache_admin.clean_secret(body.classifier_api_key),
+        )
+        detail = cache_admin.sanitize_detail(
+            str(exc), secrets=secs, fallback="invalid cache config"
+        )
+        raise HTTPException(status_code=422, detail=detail) from None
+
+
+@project_cache_models_router.post("/test-connection", response_model=ca.CacheConnectionTestResponse)
+async def test_project_cache_model_connection_route(
+    request: Request,
+    principal: CachePrincipal,
+    project_id: UUID,
+    body: ca.ProjectCacheModelProbeRequest,
+) -> ca.CacheConnectionTestResponse:
+    r, s = resolve_cache_repository(request), resolve_secret_store(request)
+    priv, hc = resolve_allow_private_endpoints(request), _resolve_cache_http_client(request)
+    return await cache_admin_probes.test_project_cache_model_connection(
+        r, s, principal, project_id, body, allow_private_endpoints=priv, http_client=hc
+    )
+
+
 def register_cache_routes(app: FastAPI) -> None:
     """Register system cache administration HTTP routes on ``app``."""
     app.include_router(system_cache_router)
+    app.include_router(project_cache_models_router)
 
 
 __all__ = [
@@ -397,6 +451,7 @@ __all__ = [
     "_SecretSafeRoute",
     "flush_cache_telemetry",
     "load_system_cache_policy",
+    "project_cache_models_router",
     "query_cache_metrics",
     "register_cache_routes",
     "require_cache_service",

@@ -219,10 +219,10 @@ async def test_config_probes_and_reload_hooks(monkeypatch: MonkeyPatch, tmp_path
         real_sem = cache_semantic.SemanticCacheEngine(ed, secret_store=vault)
         async with real_sem._runtime_lease(cm.EffectiveCachePolicy()) as leased:
             assert leased is not None
-        assert real_sem._runtime is leased
+        assert real_sem._core_runtime is leased.core
         plain.set_semantic_engine(real_sem)
         assert (await cli.put(_CFG, json=_PUT)).status_code == 200
-        assert real_sem._runtime is None and leased.retired is True
+        assert real_sem._core_runtime is None and leased.core.retired is True
         await real_sem.aclose()
         plain.set_semantic_engine(None)
         app.state._client = a_cli

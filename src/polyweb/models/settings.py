@@ -22,6 +22,7 @@ from uuid import UUID
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
+from polyweb.models import cache as _cm
 from polyweb.models.cache import (
     CACHE_SCOPE_CONSTRAINT_ORDER,
     CacheBackendKind,
@@ -724,11 +725,26 @@ def reconcile_cache_fast_accept(similarity: float, fast_accept: float) -> tuple[
     return (similarity, True) if fast_accept < similarity else (fast_accept, False)
 
 
+def _overlay_cm(f: dict[str, Any], p: ProjectSettingsDocument, pid: UUID | None) -> dict[str, Any]:
+    ov, vr = p.cache_models, p.cache_models_vault_revision
+    for s, d_u in (("rerank", None), ("classifier", _cm.DEFAULT_CLASSIFIER_BASE_URL)):
+        if (be := getattr(ov, f"{s}_backend")) is None:
+            continue
+        url, mdl = getattr(ov, f"{s}_base_url"), getattr(ov, f"{s}_model")
+        f |= {f"{s}_backend": be, f"{s}_base_url": url, f"{s}_model": mdl}
+        eff = url or d_u if s == "rerank" or be is ClassifierBackendKind.SYSTEMONE_HTTP else None
+        orig, st = _cm.cache_endpoint_origin(eff), getattr(p, f"cache_models_{s}_vault_origin")
+        ok = pid is not None and orig is not None and orig == st
+        f[f"{s}_vault_slot"] = f"cache.project.{pid}.{s}.r{vr}" if ok else ""
+    return f
+
+
 def resolve_cache_policy(
     *,
     system: SystemSettingsDocument,
     project: ProjectSettingsDocument,
     runtime_cache_enabled: bool = True,
+    project_id: UUID | None = None,
 ) -> EffectiveCachePolicy:
     """Resolve one project's effective cache policy from validated settings documents."""
 
@@ -760,7 +776,7 @@ def resolve_cache_policy(
         cache_ttl_evergreen_seconds=_override(
             syse.cache_ttl_evergreen_seconds, prje.cache_ttl_evergreen_seconds
         ),
-        **system.cache.model_dump(),
+        **_overlay_cm(system.cache.model_dump(), project, project_id),
     )
 
 

@@ -29,6 +29,7 @@ from pydantic import (
     model_validator,
 )
 
+from polyweb.models import cache as _cm
 from polyweb.models.cache import CacheScope, validate_threshold_order
 from polyweb.models.contracts import ContractModel, FallbackPolicy
 from polyweb.models.observability import ActorType
@@ -1064,6 +1065,30 @@ class TraceSettings(ContractModel):
     retention_days: int | None = Field(default=None, ge=1, le=365)
 
 
+class ProjectCacheModelOverrides(ContractModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    rerank_backend: _cm.RerankBackendKind | None = None
+    rerank_base_url: str | None = None
+    rerank_model: str | None = Field(default=None, max_length=256)
+    classifier_backend: _cm.ClassifierBackendKind | None = None
+    classifier_base_url: str | None = None
+    classifier_model: str | None = Field(default=None, max_length=256)
+
+    @field_validator("rerank_base_url", "classifier_base_url", mode="before")
+    @classmethod
+    def _v_urls(cls, v: object) -> object:
+        return _cm.validate_cache_endpoint_url(v) if isinstance(v, str) else v
+
+    @field_validator("rerank_model", "classifier_model", mode="before")
+    @classmethod
+    def _v_models(cls, v: object) -> object:
+        if not isinstance(v, str):
+            return v
+        if any(ord(c) < 32 or 127 <= ord(c) <= 159 or c in "\u2028\u2029" for c in v):
+            raise ValueError("cache model identifier must not contain control characters")
+        return v.strip() or None
+
+
 class ProjectSettingsDocument(ContractModel):
     """Typed project settings document with inheritance and revision constraints."""
 
@@ -1072,6 +1097,10 @@ class ProjectSettingsDocument(ContractModel):
     routing: RoutingSettings = Field(default_factory=RoutingSettings)
     execution: ExecutionSettings = Field(default_factory=ExecutionSettings)
     trace: TraceSettings = Field(default_factory=TraceSettings)
+    cache_models: ProjectCacheModelOverrides = Field(default_factory=ProjectCacheModelOverrides)
+    cache_models_vault_revision: int = Field(default=0, ge=0)
+    cache_models_rerank_vault_origin: str | None = None
+    cache_models_classifier_vault_origin: str | None = None
     revision: int = Field(default=1, ge=1)
 
 

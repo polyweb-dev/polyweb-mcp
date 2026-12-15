@@ -174,7 +174,7 @@ async def test_runtime_hotswap_and_invalidate(monkeypatch: pytest.MonkeyPatch) -
     t1, _ = asyncio.create_task(eng._ensure_runtime(p1)), await st.wait()
     t2, _ = asyncio.create_task(eng._ensure_runtime(p1)), await asyncio.sleep(0)
     b1a, b1b = rel.set() or await asyncio.gather(t1, t2)
-    assert b1a and b1a is b1b and len(created) == 1 and b1a.in_flight == 2
+    assert b1a and b1b and b1a.core is b1b.core and len(created) == 1 and b1a.core.in_flight == 2
     b2 = setattr(sec, "hook", None) or await eng._ensure_runtime(p2)
     assert b2 and len(created) == 2 and created[0].closed == 0 and await b1a.release() is None
     assert created[0].closed == 0 and await b1b.release() is None and await b2.release() is None
@@ -185,7 +185,7 @@ async def test_runtime_hotswap_and_invalidate(monkeypatch: pytest.MonkeyPatch) -
         t, _ = asyncio.create_task(eng._ensure_runtime(pol)), await st.wait()
         with pytest.raises(asyncio.CancelledError):
             t.cancel(), await t
-    assert eng._runtime and eng._runtime.in_flight == 0 and created[0].closed == 1
+    assert eng._core_runtime and eng._core_runtime.in_flight == 0 and created[0].closed == 1
     b3 = await eng._ensure_runtime(p1)
     assert b3 and created[3].closed == 1 and await eng.invalidate_runtime() is None
     assert created[2].closed == 0 and await b3.release() is None
@@ -296,3 +296,82 @@ async def test_bounded_queue_invalidation_and_aclose() -> None:
         setattr(vec, "fail", {"del"} if fd else set()), e.schedule_invalidate(k, p), await e.drain()
     assert vec.del_keys == [["k_sat"], ["k1"], ["k4"], ["k5"]]
     await asyncio.gather(*(e.aclose() for e in (ei, ec, ew, er)))
+
+
+async def test_qdrant_fp_collection_and_split_aux_runtimes(monkeypatch: pytest.MonkeyPatch) -> None:
+    u = "http://127.0.0.1:9"
+    sec = _Fake(
+        vals={
+            "cache.qdrant.r1": "kq",
+            "cache.embedding.r1": "ke",
+            "cache.rerank.r1": "k-sys-rr",
+            "cache.project.p1.rerank.r2": "k-p1-rr",
+            "cache.project.p2.classifier.r1": "k-p2-clf",
+        }
+    )
+    http = httpx.AsyncClient()
+    eng = _eng(_Fake(), secret_store=sec, http_client=http)
+    base = {
+        "backend": _B.QDRANT,
+        "qdrant_url": u,
+        "qdrant_collection": "poly_sem",
+        "embedding_backend": _EB.OPENAI_COMPAT,
+        "embedding_base_url": u,
+        "embedding_model": "embed-v1",
+        "embedding_dimensions": 512,
+        "vault_revision": 1,
+    }
+    p_a = _pol(
+        **(
+            base
+            | {
+                "rerank_backend": _RB.OPENAI_COMPAT,
+                "rerank_base_url": "http://127.0.0.1:10",
+                "rerank_model": "rr-a",
+                "rerank_vault_slot": "cache.project.p1.rerank.r2",
+            }
+        )
+    )
+    p_b = _pol(
+        **(
+            base
+            | {
+                "rerank_backend": _RB.TEI,
+                "rerank_base_url": "http://127.0.0.1:11",
+                "rerank_vault_slot": "",
+                "classifier_backend": _CB.SYSTEMONE_HTTP,
+                "classifier_base_url": "http://127.0.0.1:12",
+                "classifier_vault_slot": "cache.project.p2.classifier.r1",
+            }
+        )
+    )
+    async with eng._runtime_lease(p_a) as la:
+        assert la is not None and isinstance(la.vector_store, pc.QdrantVectorCacheStore)
+        fp = core.effective_cache_fingerprint(p_a)
+        assert fp and la.vector_store._collection == f"poly_sem_{fp}"
+        core_a = la.core
+        async with eng._runtime_lease(p_b) as lb:
+            assert lb is not None
+            # Different project rerankers/classifiers reuse the exact same core runtime!
+            assert lb.core is core_a and lb.core.in_flight == 2
+            assert lb.aux is not la.aux and lb.reranker is not la.reranker
+    assert "cache.rerank.r1" not in sec.seen
+    assert "cache.project.p1.rerank.r2" in sec.seen and "cache.project.p2.classifier.r1" in sec.seen
+
+    # Switching embedding dimensions isolates Qdrant collection with zero collision.
+    p_dims = _pol(**(base | {"embedding_dimensions": 1024}))
+    async with eng._runtime_lease(p_dims) as ld:
+        assert ld is not None and isinstance(ld.vector_store, pc.QdrantVectorCacheStore)
+        assert ld.core is not core_a and ld.vector_store._collection != f"poly_sem_{fp}"
+
+    # Bounded aux LRU eviction is refcount-safe (does not close an in-flight evicted aux bundle).
+    await eng.invalidate_runtime()
+    monkeypatch.setattr("polyweb.services.cache_semantic.DEFAULT_MAX_AUX_RUNTIMES", 1)
+    pinned = await eng._ensure_runtime(p_a)
+    assert pinned is not None and pinned.aux is not None
+    evictor = await eng._ensure_runtime(p_b)
+    assert evictor is not None and pinned.aux.retired is True and pinned.aux.in_flight == 1
+    await pinned.release()
+    await evictor.release()
+    await eng.aclose()
+    await http.aclose()

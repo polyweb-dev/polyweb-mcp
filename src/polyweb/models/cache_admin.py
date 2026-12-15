@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Annotated, Final, Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from pydantic import (
     AfterValidator,
@@ -35,6 +36,7 @@ from polyweb.models.cache import (
     RerankBackendKind,
     validate_cache_endpoint_url,
 )
+from polyweb.models.projects import ProjectCacheModelOverrides
 from polyweb.models.settings import SystemCacheDefaults
 
 MAX_API_KEY_CHARS: Final[int] = 4_096
@@ -258,6 +260,7 @@ class CacheSystemConfigResponse(_AdminBaseModel):
     revision: StrictInt = Field(ge=0)
     config: SystemCacheDefaults
     embedding_fingerprint: _ShortText | None = None
+    effective_qdrant_collection: _QdrantCollection | None = None
     secrets: CacheSecretSlotsStatus = Field(default_factory=CacheSecretSlotsStatus)
     namespace_reset_notice: StrictBool = False
 
@@ -399,6 +402,54 @@ class CacheInvalidateResponse(_AdminBaseModel):
     ran_at: AwareDatetime
 
 
+class _ProjectSecretKeys(_AdminBaseModel):
+    rerank_api_key: _ApiKeySecret = None
+    classifier_api_key: _ApiKeySecret = None
+    _mask = model_validator(mode="before")(_SecretApiKeysMixin._mask_secret_inputs.__func__)
+
+
+class ProjectCacheModelsSecretsStatus(_AdminBaseModel):
+    rerank_configured: StrictBool = False
+    classifier_configured: StrictBool = False
+
+
+class ProjectCacheModelsSystemSummary(_AdminBaseModel):
+    rerank_backend: RerankBackendKind = RerankBackendKind.NONE
+    rerank_base_url: _EndpointUrl = None
+    rerank_model: _OptionalModelId = None
+    classifier_backend: ClassifierBackendKind = ClassifierBackendKind.HEURISTIC
+    classifier_base_url: _EndpointUrl = None
+    classifier_model: _OptionalModelId = None
+
+
+class ProjectCacheModelsResponse(_AdminBaseModel):
+    project_id: UUID
+    revision: StrictInt = Field(ge=0)
+    config: ProjectCacheModelOverrides = ProjectCacheModelOverrides()
+    system_defaults: ProjectCacheModelsSystemSummary = ProjectCacheModelsSystemSummary()
+    secrets: ProjectCacheModelsSecretsStatus = ProjectCacheModelsSecretsStatus()
+
+
+class ProjectCacheModelsUpdate(_ProjectSecretKeys):
+    expected_revision: StrictInt = Field(ge=0)
+    config: ProjectCacheModelOverrides
+    clear_rerank_api_key: StrictBool = False
+    clear_classifier_api_key: StrictBool = False
+
+    @model_validator(mode="after")
+    def _validate_update(self) -> ProjectCacheModelsUpdate:
+        for s in ("rerank", "classifier"):
+            if getattr(self, f"clear_{s}_api_key") and getattr(self, f"{s}_api_key") is not None:
+                msg = f"cannot both set and clear {s}_api_key"
+                raise _redacted_error(msg, loc=(f"clear_{s}_api_key",), input_value=True)
+        return self
+
+
+class ProjectCacheModelProbeRequest(_ProjectSecretKeys, ProjectCacheModelOverrides):
+    model_config = _AdminBaseModel.model_config
+    target: Literal["rerank", "classifier"]
+
+
 __all__ = [
     "MAX_API_KEY_CHARS",
     "MAX_CLASSIFY_QUERY_CHARS",
@@ -418,4 +469,9 @@ __all__ = [
     "CacheSystemConfigResponse",
     "CacheSystemConfigUpdate",
     "CacheTestTarget",
+    "ProjectCacheModelProbeRequest",
+    "ProjectCacheModelsResponse",
+    "ProjectCacheModelsSecretsStatus",
+    "ProjectCacheModelsSystemSummary",
+    "ProjectCacheModelsUpdate",
 ]

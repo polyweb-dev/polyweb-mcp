@@ -11,8 +11,10 @@ from pydantic import SecretStr
 from polyweb.cli import _io
 from polyweb.cli import admin as cli
 from polyweb.models import cache_admin as ca
+from polyweb.services.admin_client import uuid_segment
 
 _SLOTS: Final = ("qdrant", "embedding", "rerank", "classifier")
+_PROJ_SLOTS: Final = ("rerank", "classifier")
 _SECRET_FIELDS: Final = frozenset(f"{s}_api_key" for s in _SLOTS)
 _TARGETS: Final = tuple(t.value for t in ca.CacheTestTarget)
 
@@ -58,9 +60,21 @@ def _config_text(r: ca.CacheSystemConfigResponse) -> str:
     ]
     if r.embedding_fingerprint:
         rows.append(f"embedding_fingerprint: {r.embedding_fingerprint}")
+    if r.effective_qdrant_collection:
+        rows.append(f"effective_qdrant_collection: {r.effective_qdrant_collection}")
     if r.namespace_reset_notice:
         rows.append("namespace_reset_notice: True")
     return "\n".join(rows)
+
+
+def _proj_models_text(r: ca.ProjectCacheModelsResponse) -> str:
+    c, d, s = r.config, r.system_defaults, r.secrets
+    rb = c.rerank_backend.value if c.rerank_backend else f"inherit({d.rerank_backend.value})"
+    cb_v = c.classifier_backend
+    cb = cb_v.value if cb_v else f"inherit({d.classifier_backend.value})"
+    r_l = f"rerank: {rb}  model={c.rerank_model or '-'}  secret={s.rerank_configured}"
+    c_l = f"classifier: {cb}  model={c.classifier_model or '-'}  secret={s.classifier_configured}"
+    return f"project: {r.project_id}  revision={r.revision}\n{r_l}\n{c_l}"
 
 
 def _probe_text(r: ca.CacheConnectionTestResponse) -> str:
@@ -80,8 +94,9 @@ def _classify_text(r: ca.CacheClassifyResponse) -> str:
     return f"{a}  confidence={r.confidence}  source={r.source.value}{mdl}{ms}\n{r.reason}"
 
 
-async def _cmd_config_set(ctx: cli.AdminCliContext) -> int:
+async def _cmd_config_set(ctx: cli.AdminCliContext, *, project: bool = False) -> int:
     ns, slot, clears = ctx.ns, ctx.ns.secret_slot, list(ctx.ns.clear_secret or ())
+    pid = uuid_segment(ns.project_id, label="project_id") if project else ""
     if (ns.secret_stdin or ns.secret_env is not None) and slot is None:
         raise _io.CliUsageError("--secret-stdin and --secret-env require --secret-slot")
     if slot is not None and slot in clears:
@@ -89,31 +104,41 @@ async def _cmd_config_set(ctx: cli.AdminCliContext) -> int:
     payload = _parse_body(str(ns.body), secret_stdin=bool(ns.secret_stdin))
     for c_slot in clears:
         payload[f"clear_{c_slot}_api_key"] = True
-    ca.CacheSystemConfigUpdate.model_validate(payload)
+    (ca.ProjectCacheModelsUpdate if project else ca.CacheSystemConfigUpdate).model_validate(payload)
     if slot is not None:
         _secret_env(ns)
         ctx.require_target()
         payload[f"{slot}_api_key"] = _read_secret(ns, slot, allow_prompt=True)
+    if project:
+        pb = ca.ProjectCacheModelsUpdate.model_validate(payload)
+        pr = await ctx.call(lambda a: a.system.put_project_cache_models(pid, pb))
+        return ctx.emit(pr, _proj_models_text(pr))
     body = ca.CacheSystemConfigUpdate.model_validate(payload)
     res = await ctx.call(lambda a: a.system.put_system_cache_config(body))
     return ctx.emit(res, _config_text(res))
 
 
-async def _cmd_test_connection(ctx: cli.AdminCliContext) -> int:
-    ns = ctx.ns
+async def _cmd_test_connection(ctx: cli.AdminCliContext, *, project: bool = False) -> int:
+    ns, pid = ctx.ns, uuid_segment(ctx.ns.project_id, label="project_id") if project else ""
     payload: dict[str, Any] = (
         {} if ns.body is None else _parse_body(str(ns.body), secret_stdin=bool(ns.secret_stdin))
     )
     if "target" in payload and payload["target"] != ns.target:
         raise _io.CliUsageError("target in --body must match --target")
     payload["target"] = ns.target
+    cls_t = ca.ProjectCacheModelProbeRequest if project else ca.CacheConnectionTestRequest
+    cls_t.model_validate(payload)
     if ns.secret_stdin or ns.secret_env is not None:
         _secret_env(ns)
         ctx.require_target()
         slot = "qdrant" if ns.target == "vector_store" else str(ns.target)
         payload[f"{slot}_api_key"] = _read_secret(ns, slot, allow_prompt=False)
-    body = ca.CacheConnectionTestRequest.model_validate(payload)
-    res = await ctx.call(lambda a: a.system.test_system_cache_connection(body))
+    if project:
+        pb = ca.ProjectCacheModelProbeRequest.model_validate(payload)
+        res = await ctx.call(lambda a: a.system.test_project_cache_model_connection(pid, pb))
+    else:
+        body = ca.CacheConnectionTestRequest.model_validate(payload)
+        res = await ctx.call(lambda a: a.system.test_system_cache_connection(body))
     return ctx.emit(res, _probe_text(res))
 
 
@@ -123,10 +148,14 @@ async def _cmd_cache(ctx: cli.AdminCliContext) -> int:
         return ctx.emit(
             r := await ctx.call(lambda a: a.system.get_system_cache_config()), _config_text(r)
         )
-    if cmd == "config-set":
-        return await _cmd_config_set(ctx)
-    if cmd == "test-connection":
-        return await _cmd_test_connection(ctx)
+    if cmd == "project-models-get":
+        pid = uuid_segment(ns.project_id, label="project_id")
+        pr = await ctx.call(lambda a: a.system.get_project_cache_models(pid))
+        return ctx.emit(pr, _proj_models_text(pr))
+    if cmd in ("config-set", "project-models-set"):
+        return await _cmd_config_set(ctx, project=cmd == "project-models-set")
+    if cmd in ("test-connection", "project-models-test"):
+        return await _cmd_test_connection(ctx, project=cmd == "project-models-test")
     req = ca.CacheClassifyRequest.model_validate(
         {"query": ns.query, "backend": ns.backend, "operation": ns.operation}
     )
@@ -144,7 +173,15 @@ def register(sub: Any) -> None:
     p_tc = cli.add_cmd(cs, "test-connection", help="Probe one cache subsystem")
     p_tc.add_argument("--target", required=True, choices=_TARGETS)
     p_tc.add_argument("--body", default=None)
-    for p in (p_set, p_tc):
+    cli.add_cmd(cs, "project-models-get", "project_id", help="Get project cache model overrides")
+    pm_set = cli.add_cmd(cs, "project-models-set", "project_id", help="Update project cache models")
+    pm_set.add_argument("--body", required=True)
+    pm_set.add_argument("--secret-slot", choices=_PROJ_SLOTS, default=None)
+    pm_set.add_argument("--clear-secret", action="append", choices=_PROJ_SLOTS, default=None)
+    pm_tc = cli.add_cmd(cs, "project-models-test", "project_id", help="Probe project cache model")
+    pm_tc.add_argument("--target", required=True, choices=_PROJ_SLOTS)
+    pm_tc.add_argument("--body", default=None)
+    for p in (p_set, p_tc, pm_set, pm_tc):
         p.add_argument("--secret-stdin", action="store_true")
         p.add_argument("--secret-env", default=None)
     p_cl = cli.add_cmd(cs, "classify", "query", help="Classify query volatility and cacheability")
