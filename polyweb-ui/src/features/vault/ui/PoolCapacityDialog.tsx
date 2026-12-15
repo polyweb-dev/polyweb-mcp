@@ -4,6 +4,7 @@ import { providerIdentity, providerTypeName, StopOperationConfirm, supportedOper
 import { assignKeyPool, createKeyPool, listKeyPools, poolDialogTitle, unassignKeyPool, updateKeyPool } from "@/domains/vault"
 import type { KeyPool, KeyPoolInput, PoolOperation, VaultKey, VaultProject } from "@/domains/vault"
 import { conflictDetail } from "@/shared/api/conflict"
+import { AdvancedSection } from "@/shared/ui/AdvancedSection"
 import { Button } from "@/shared/ui/button"
 import { Checkbox } from "@/shared/ui/Checkbox"
 import { Field } from "@/shared/ui/Field"
@@ -14,6 +15,7 @@ import { ProviderDialogTitle } from "@/shared/ui/ProviderDialogTitle"
 import { Select } from "@/shared/ui/select"
 import { TextField } from "@/shared/ui/TextField"
 import { Switch } from "@/shared/ui/Switch"
+import { capacitySubmitLabel } from "../model/capacityKeys"
 import { PoolBudgetFields } from "./PoolBudgetFields"
 
 const operations: readonly PoolOperation[] = ["search", "fetch"]
@@ -151,15 +153,20 @@ function renderConfirmation({ confirm, item, projects, pool, selected, pending, 
     pending={pending} onClose={close} onConfirm={save} />
 }
 
-function renderActions({ pool, pending, selected, projectId, submitLabel, onClose }: {
+/** Submit label naming the outcome: save, turn the provider on, or share the key. */
+function submitLabel(pool: KeyPool | undefined, fixedProject: VaultProject | undefined, provider: string): string {
+  return pool ? "Save changes" : capacitySubmitLabel(provider, fixedProject, false)
+}
+
+function renderActions({ pool, pending, selected, projectId, label, onClose }: {
   pool?: KeyPool
   pending: boolean
   selected: PoolOperation[]
   projectId: string
-  submitLabel?: string
+  label: string
   onClose: () => void
 }) {
-  return <FormActions><Button type="button" variant="outline" size="form" onClick={onClose}>Cancel</Button><Button type="submit" size="form" pending={pending} disabled={selected.length === 0 || (!pool && !projectId)}>{submitLabel ?? (pool ? "Save pool" : "Create pool")}</Button></FormActions>
+  return <FormActions><Button type="button" variant="outline" size="form" onClick={onClose}>Cancel</Button><Button type="submit" size="form" pending={pending} disabled={selected.length === 0 || (!pool && !projectId)}>{label}</Button></FormActions>
 }
 
 function renderOperations(item: VaultKey, selected: PoolOperation[], setSelected: (value: PoolOperation[]) => void) {
@@ -312,8 +319,11 @@ function renderRateAndBudgetControls({
     </div>
     {separate && hasSeparateWindows(pool) &&
       <p className="fs-hint">Existing operation limits can have different rate units. Changing the rate unit sets both</p>}
-    {supportedOperationsOf(item.provider_type).length > 1 && renderOperationRates({ separate, setSeparate, selected, searchRate, setSearchRate, fetchRate, setFetchRate })}
-    {!free && <PoolBudgetFields enabled={hasBudget} setEnabled={setBudgetEnabled} budget={budget} setBudget={setBudget} period={period} setPeriod={setPeriod} pool={pool} />}
+    {/* One disclosure holds every optional limit; it opens by itself when one is in use. */}
+    <AdvancedSection label="Customize limits" initialOpen={separate || hasBudget}>
+      {supportedOperationsOf(item.provider_type).length > 1 && renderOperationRates({ separate, setSeparate, selected, searchRate, setSearchRate, fetchRate, setFetchRate })}
+      {!free && <PoolBudgetFields enabled={hasBudget} setEnabled={setBudgetEnabled} budget={budget} setBudget={setBudget} period={period} setPeriod={setPeriod} pool={pool} />}
+    </AdvancedSection>
   </>
 }
 
@@ -404,7 +414,7 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
             selected, searchRate, setSearchRate, fetchRate, setFetchRate,
           })}
           {error && <p role="alert" className="fs-field-error">{error}</p>}
-          {renderActions({ pool, pending, selected, projectId, submitLabel: newKey?.submitLabel, onClose })}
+          {renderActions({ pool, pending, selected, projectId, label: newKey?.submitLabel ?? submitLabel(pool, fixedProject, item.provider_type), onClose })}
         </form>
       </Modal>
       {renderConfirmation({ confirm, item, projects, pool, selected, pending, close: () => setConfirm(null), save: () => void save() })}

@@ -34,6 +34,8 @@ export function useListPlacement(
       position: "absolute",
       left: t.left - h.left,
       minWidth: t.width,
+      // A dialog docked to the right edge leaves little room: the list never runs past the viewport.
+      maxWidth: Math.max(t.width, window.innerWidth - t.left - 16),
       maxHeight: Math.min(320, flip ? above : below),
       ...(flip ? { bottom: h.bottom - t.top + 4 } : { top: t.bottom - h.top + 4 }),
     }

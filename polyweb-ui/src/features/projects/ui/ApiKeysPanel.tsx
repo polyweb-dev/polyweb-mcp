@@ -1,14 +1,13 @@
 import type { ProjectApiKeysController } from "../model/useProjectApiKeysController"
 import { ApiKeysTable } from "./ApiKeysTable"
+import { LoadingRows } from "@/shared/ui/LoadingRows"
 
 /** The key list of the API keys page in its load state: loading, failed or the table. */
 export function ApiKeysPanel({ controller, archived }: { controller: ProjectApiKeysController; archived: boolean }) {
   const { keys } = controller
   if (keys.status === "loading") {
     return (
-      <p role="status" className="text-[13px] text-[var(--muted)]">
-        Loading API keys…
-      </p>
+      <LoadingRows label="Loading API keys…" />
     )
   }
   if (keys.status === "error") {

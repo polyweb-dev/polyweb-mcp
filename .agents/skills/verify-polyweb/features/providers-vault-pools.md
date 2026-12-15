@@ -23,7 +23,7 @@ A project's Providers page shows which providers serve Search and Fetch for that
 - Choose `Providers` in the `Project` navigation, or open `/p/:id/providers`.
 - Choose `Providers` in the `System` group of the `Primary` navigation, or open `/system/providers`.
 - Choose `Keys and pools` in the `Primary` navigation, or open `/account/keys`.
-- Choose `Change pools` from an empty provider-order state.
+- With no provider in the order, the empty state reads `No provider serves Search yet` and has no `Change pools` link.
 - Open a legacy path: `/settings` and `/providers` go to `/system/providers`; `/system/keys`, `/system/credentials`, `/system/capacity`, and `?tab=keys` go to `/account/keys`; `/routing` and `/p/:id/settings?tab=keys` go to the project Providers page.
 
 ## Driving it with control-polyweb
@@ -34,7 +34,7 @@ Preconditions:
 - The vault of `admin1@example.com` holds the seeded keys `dev-<provider>` with their Alpha pools, and the Beta keyless pools `dev-keenable-keyless` and `dev-tavily-keyless`.
 - No fault scenario is applied (a connection test against a downed provider fails by design).
 
-- **Project order.** Open the project page. Run `control-polyweb run '[{"goto":"/p/{alpha}/providers"},{"expect":{"role":"heading","name":"Providers"}},{"expect":{"role":"table","name":"Search provider order"}},{"capture":"order-search"}]'`. Rows list Alpha's search providers top to bottom with their pool, and the text reads `Calls use providers from top to bottom. Unhealthy providers move to the end`.
+- **Project order.** Open the project page. Run `control-polyweb run '[{"goto":"/p/{alpha}/providers"},{"expect":{"role":"heading","name":"Providers"}},{"expect":{"role":"table","name":"Search provider order"}},{"capture":"order-search"}]'`. Rows list Alpha's search providers top to bottom with their pool, and the text reads `Calls use providers from top to bottom. Providers that are down are skipped, and degraded ones move later`.
 - **Fetch tab.** Switch operation. Run `control-polyweb run '[{"goto":"/p/{alpha}/providers"},{"click":{"role":"tab","name":"/^Fetch/","within":{"role":"tablist","name":"Provider order operations"}}},{"expectUrl":"/p/{alpha}/providers?operation=fetch"},{"expect":{"role":"table","name":"Fetch provider order"}},{"capture":"order-fetch"}]'`. The fetch table replaces the search table, and the URL carries `operation=fetch`.
 - **Order by.** Inspect the strategy control. Run `control-polyweb run '[{"goto":"/p/{alpha}/providers"},{"click":{"role":"combobox","name":"Order by"}},{"expect":{"role":"listbox"}},{"capture":"order-by"},{"press":"Escape"}]'`. The listbox shows the ordering strategies. Changing one persists, so restore it with `Undo` in the same run and confirm with a fresh `goto`.
 - **Member view.** Open the page as the member. Run `control-polyweb visit '/p/{alpha}/providers' --auth member`. The tables render read-only, without `Use … for …` switches.

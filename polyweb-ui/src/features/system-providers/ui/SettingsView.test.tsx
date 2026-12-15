@@ -271,7 +271,7 @@ describe("SettingsView Developer read-only (canReadControls, no edit)", () => {
 
     // Read-only markers present: the Providers view only, so no tab list.
     expect(screen.queryAllByRole("tab")).toHaveLength(0)
-    expect(screen.getByRole("heading", { level: 2, name: "Providers" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { level: 2, name: "Provider catalog" })).toBeInTheDocument()
     // Mutation affordances absent: no Keys tab, so the vault never mounts.
     expect(screen.queryByRole("tab", { name: /^Keys$/ })).not.toBeInTheDocument()
     expect(screen.queryByRole("heading", { name: "Key vault" })).not.toBeInTheDocument()

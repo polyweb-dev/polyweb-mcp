@@ -1,14 +1,25 @@
 import { createContext } from "react";
 
+/** One button on a toast, such as Undo; pressing it runs the action and closes the toast. */
+export interface ToastAction {
+  label: string;
+  onAction: () => void;
+}
+
+export interface ToastOptions {
+  action?: ToastAction;
+}
+
 export interface ToastNotification {
   id: string;
   message: string;
   type: "success" | "info" | "warning" | "error";
+  action?: ToastAction;
 }
 
 interface NotificationsValue {
   toasts: ToastNotification[];
-  showToast: (message: string, type?: ToastNotification["type"]) => string | void;
+  showToast: (message: string, type?: ToastNotification["type"], options?: ToastOptions) => string | void;
   dismissToast: (id: string) => void;
 }
 

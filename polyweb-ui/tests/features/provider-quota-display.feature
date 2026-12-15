@@ -4,7 +4,7 @@ Feature: Provider quota display stays honest
   allowance cards and no bars.
   Unknown fields stay hidden and invented balances never appear.
   Manual entry keeps its action-only controls. Parallel OAuth is managed in
-  Keys and pools, which the Quotas page links to.
+  Provider keys, which the Quotas page links to.
 
   Background:
     Given I navigate to the web application
@@ -49,14 +49,14 @@ Feature: Provider quota display stays honest
     Then the usage view should show "Brave"
 
   @stub @quota @oauth
-  Scenario: Quotas directs Parallel pairing to Keys and pools
+  Scenario: Quotas directs Parallel pairing to Provider keys
     Given the stubbed provider limits show "Brave finite credits plus Parallel card"
     And the stubbed credit totals show "Brave no use"
     When I navigate directly to "/system/quotas"
     Then I should see the "Quotas" heading
     And the usage view should show "Parallel"
     And the usage view offers no OAuth pairing control
-    And Quotas links to Keys and pools for Parallel
+    And Quotas links to Provider keys for Parallel
     And the usage view should not show "∞"
 
   @stub @quota @keenable

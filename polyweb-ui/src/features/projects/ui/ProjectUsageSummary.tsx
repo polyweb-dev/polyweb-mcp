@@ -6,6 +6,7 @@ import { EstimatedMark } from "@/shared/ui/EstimatedMark"
 import { Stat } from "@/shared/ui/Stat"
 import { formatCallCost, formatCostTotal } from "@/domains/providers"
 import { usageFigures } from "../model/usageFigures"
+import { LoadingRows } from "@/shared/ui/LoadingRows"
 
 /** The dashboard totals carry no time window: they count every recorded call. */
 const PERIOD = "All time"
@@ -32,9 +33,7 @@ export function ProjectUsageSummary({
   if (dashboard.status === "loading") {
     return (
       <section aria-label="Usage summary">
-        <p role="status" className="text-[13px] text-[var(--muted)]">
-          Loading usage…
-        </p>
+        <LoadingRows label="Loading usage…" />
       </section>
     )
   }

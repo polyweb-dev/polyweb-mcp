@@ -223,7 +223,7 @@ async function renderAppAt(route: string): Promise<FetchStub> {
   )
   // PersistGate opens asynchronously by design; the redirect target asserts
   // only after the shell is mounted.
-  await screen.findByRole("navigation", { name: "Primary" })
+  await screen.findByRole("navigation", { name: "Settings" })
   return stub
 }
 
@@ -638,14 +638,14 @@ describe("P1F-6: Providers page retired — redirect + no providers nav", () => 
     expect(sidebarSource).toMatch(/from\s+["']@\/app\/layout\/Sidebar["']/)
   })
 
-  it("Sidebar renders the System links plus Projects and Account", async () => {
+  it("Sidebar renders the Settings area links on the provider catalog", async () => {
     await renderAppAt("/system/providers")
     await waitFor(() => {
-      expect(screen.getByRole("heading", { level: 2, name: "Providers" })).toBeInTheDocument()
+      expect(screen.getByRole("heading", { level: 2, name: "Provider catalog" })).toBeInTheDocument()
     })
-    const nav = screen.getByRole("navigation", { name: "Primary" })
+    const nav = screen.getByRole("navigation", { name: "Settings" })
     expect(within(nav).getAllByRole("link").map((link) => link.getAttribute("aria-label"))).toEqual([
-      "Providers", "Quotas", "Cache", "Updates", "Projects", "Account",
+      "Account", "Provider catalog", "Quotas", "Cache", "Updates",
     ])
     expect(within(nav).queryByRole("link", { name: "Provider settings", exact: true })).not.toBeInTheDocument()
   })
@@ -738,7 +738,7 @@ describe("P1F-8: legacy /providers URL renders the merged Settings registry", ()
     await renderAppAt("/providers")
     await waitFor(
       () => {
-        expect(screen.getByRole("heading", { level: 2, name: "Providers" })).toBeInTheDocument()
+        expect(screen.getByRole("heading", { level: 2, name: "Provider catalog" })).toBeInTheDocument()
       },
       { timeout: 5000 }
     )
@@ -749,7 +749,7 @@ describe("P1F-8: legacy /providers URL renders the merged Settings registry", ()
     await renderAppAt("/providers")
     await waitFor(
       () => {
-        expect(screen.getByRole("heading", { level: 2, name: "Providers" })).toBeInTheDocument()
+        expect(screen.getByRole("heading", { level: 2, name: "Provider catalog" })).toBeInTheDocument()
       },
       { timeout: 5000 }
     )

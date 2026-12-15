@@ -94,6 +94,19 @@ const ROUTE_PERMISSIONS: Record<TabId, readonly string[] | null> = {
   updates: [SYSTEM_PERMISSIONS.settingsWrite],
 }
 
+/**
+ * Global routes that open the Settings area. The sidebar swaps to the
+ * settings navigation (with a way back to the project) on these paths, so the
+ * project sidebar never mixes personal and installation pages.
+ */
+export const SETTINGS_ROUTE_IDS: readonly TabId[] = ["account", "accountKeys", "settings", "quotas", "cache", "updates"]
+
+/** Return whether a path belongs to the Settings area. */
+export function isSettingsPath(pathname: string): boolean {
+  const path = pathname.replace(/\/+$/, "") || "/"
+  return SETTINGS_ROUTE_IDS.some((id) => TAB_PATHS[id] === path)
+}
+
 /** Return whether one global route waits for the system access descriptor. */
 export function isGatedRoute(id: TabId): boolean {
   return ROUTE_PERMISSIONS[id] !== null
@@ -122,6 +135,9 @@ export type ProjectSectionId =
   | "members"
   | "apiKeys"
 
+/** Sidebar group of one project section. */
+export type ProjectSectionGroup = "use" | "configure"
+
 /** One entry of the project section registry. */
 export interface ProjectSection {
   id: ProjectSectionId
@@ -129,6 +145,8 @@ export interface ProjectSection {
   segment: string
   /** Sidebar label and accessible name of the section link. */
   label: string
+  /** Sidebar group: daily work first, configuration second. */
+  group: ProjectSectionGroup
   /**
    * Project permissions that open the section, any of them (any-of), from the
    * project access descriptor.
@@ -138,42 +156,48 @@ export interface ProjectSection {
 
 /** Project section registry, in sidebar order. */
 export const PROJECT_SECTIONS: readonly ProjectSection[] = [
-  { id: "overview", segment: "", label: "Overview", permissions: [PROJECT_PERMISSIONS.read] },
+  { id: "overview", segment: "", label: "Overview", group: "use", permissions: [PROJECT_PERMISSIONS.read] },
   {
     id: "playground",
     segment: "playground",
     label: "Playground",
+    group: "use",
     permissions: [PROJECT_PERMISSIONS.searchExecute, PROJECT_PERMISSIONS.fetchExecute],
   },
   {
     id: "activity",
     segment: "activity",
     label: "Activity",
+    group: "use",
     permissions: [PROJECT_PERMISSIONS.tracesRead],
   },
-  { id: "usage", segment: "usage", label: "Usage", permissions: [PROJECT_PERMISSIONS.usageRead] },
+  { id: "usage", segment: "usage", label: "Usage", group: "use", permissions: [PROJECT_PERMISSIONS.usageRead] },
   {
     id: "providers",
     segment: "providers",
     label: "Providers",
+    group: "configure",
     permissions: [PROJECT_PERMISSIONS.providersRead],
   },
   {
     id: "settings",
     segment: "settings",
-    label: "Settings",
+    label: "General",
+    group: "configure",
     permissions: [PROJECT_PERMISSIONS.settingsRead],
   },
   {
     id: "members",
     segment: "members",
     label: "Members",
+    group: "configure",
     permissions: [PROJECT_PERMISSIONS.membersRead],
   },
   {
     id: "apiKeys",
     segment: "api-keys",
     label: "API keys",
+    group: "configure",
     permissions: [PROJECT_PERMISSIONS.tokensManage],
   },
 ]

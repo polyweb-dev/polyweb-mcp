@@ -66,7 +66,11 @@ function LocationProbe() {
   return <div data-testid="test-location">{`${location.pathname}${location.search}`}</div>
 }
 
-async function renderAt(route: string, account: UserAccount = adminAccountFixture()) {
+async function renderAt(
+  route: string,
+  account: UserAccount = adminAccountFixture(),
+  wrapHandler: (handler: FetchHandler) => FetchHandler = (handler) => handler,
+) {
   installImmediateLocks()
   installFakeChannel()
   const backendHandler: FetchHandler = (req) => {
@@ -89,17 +93,26 @@ async function renderAt(route: string, account: UserAccount = adminAccountFixtur
     if (req.url.startsWith("/dashboard")) return ok(dashboardFixture())
     return err(404, { detail: "unhandled test route" })
   }
-  installAuthStub({ account }, backendHandler)
+  installAuthStub({ account }, wrapHandler(backendHandler))
   const result = render(
     <MemoryRouter initialEntries={[route]}>
       <App />
       <LocationProbe />
     </MemoryRouter>
   )
-  await screen.findByRole("navigation", { name: "Primary" })
-  // The project selector renders once the system access and the project list
-  // have loaded, so every permitted link is present from here on.
-  await screen.findByRole("navigation", { name: "Projects" })
+  // Settings pages show the Settings navigation; every other page shows the
+  // project selector. Either one renders once the workspace access has loaded,
+  // so every permitted link is present from here on.
+  await waitFor(() => expect(
+    screen.queryByRole("navigation", { name: "Settings" }) ?? screen.queryByRole("navigation", { name: "Projects" })
+  ).not.toBeNull())
+  await waitFor(() => expect(screen.queryByText("Loading workspace…")).toBeNull())
+  // The Settings links that need system permissions appear once those load.
+  if (personaSystemPermissions(account).includes("system.settings.read")) {
+    await waitFor(() => expect(
+      screen.queryByRole("navigation", { name: "Settings" }) === null || screen.queryByRole("link", { name: "Provider catalog" }) !== null
+    ).toBe(true))
+  }
   return result
 }
 
@@ -109,12 +122,10 @@ function testPath(): string {
 
 async function followLink(label: string) {
   const user = userEvent.setup()
-  await user.click(
-    within(screen.getByRole("navigation", { name: "Primary" })).getByRole(
-      "link",
-      { name: label, exact: true }
-    )
-  )
+  // Permission-gated links (Provider catalog, Quotas) appear once system
+  // access has loaded, so wait for the link instead of expecting it at once.
+  const navigation = await screen.findByRole("navigation", { name: "Settings" })
+  await user.click(await within(navigation).findByRole("link", { name: label, exact: true }))
 }
 
 async function expectView(label: string, heading: string, path: string) {
@@ -125,7 +136,7 @@ async function expectView(label: string, heading: string, path: string) {
   })
   expect(testPath()).toBe(path)
   expect(
-    within(screen.getByRole("navigation", { name: "Primary" })).getByRole(
+    within(screen.getByRole("navigation", { name: "Settings" })).getByRole(
       "link",
       { name: label, exact: true }
     )
@@ -135,13 +146,22 @@ async function expectView(label: string, heading: string, path: string) {
   ).toHaveLength(1)
 }
 
+/** Settings area pages: each is a link in the Settings navigation. */
 const ROUTE_TABLE: Array<{ link: string; heading: string; path: string }> = [
-  { link: "Providers", heading: "Providers", path: "/system/providers" },
+  { link: "Provider catalog", heading: "Provider catalog", path: "/system/providers" },
   { link: "Quotas", heading: "Quotas", path: "/system/quotas" },
-  { link: "Projects", heading: "Projects", path: "/projects" },
-  { link: "Keys and pools", heading: "Keys and pools", path: "/account/keys" },
+  { link: "Provider keys", heading: "Provider keys", path: "/account/keys" },
   { link: "Account", heading: "Account", path: "/account" },
 ]
+
+/** The project list is a landing outside the Settings area: no Settings navigation. */
+async function expectProjectsLanding() {
+  await waitFor(() => {
+    expect(within(screen.getByRole("main")).getByRole("heading", { name: "Projects" })).toBeInTheDocument()
+  })
+  expect(testPath()).toBe("/projects")
+  expect(screen.queryByRole("navigation", { name: "Settings" })).toBeNull()
+}
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -163,7 +183,7 @@ describe("C4-1: router install + URL changes on nav", () => {
 
   it("every sidebar link advertises its exact route href", async () => {
     await renderAt("/account")
-    const nav = screen.getByRole("navigation", { name: "Primary" })
+    const nav = screen.getByRole("navigation", { name: "Settings" })
     for (const { link, path } of ROUTE_TABLE) {
       expect(
         within(nav).getByRole("link", { name: link, exact: true })
@@ -175,12 +195,12 @@ describe("C4-1: router install + URL changes on nav", () => {
 describe("C4-2: route table + / redirect + catch-all", () => {
   it("root path lands on /projects when no last project is remembered", async () => {
     await renderAt("/")
-    await expectView("Projects", "Projects", "/projects")
+    await expectProjectsLanding()
   })
 
   it("unknown paths fall back to the project-first landing", async () => {
     await renderAt("/no-such-view")
-    await expectView("Projects", "Projects", "/projects")
+    await expectProjectsLanding()
   })
 
   it("legacy /providers redirects to the System Providers page", async () => {
@@ -189,7 +209,7 @@ describe("C4-2: route table + / redirect + catch-all", () => {
     // budget above the default 1000ms (assertion unchanged).
     await waitFor(
       () => {
-        expect(within(screen.getByRole("main")).getByRole("heading", { name: "Providers" })).toBeInTheDocument()
+        expect(within(screen.getByRole("main")).getByRole("heading", { name: "Provider catalog" })).toBeInTheDocument()
       },
       { timeout: 5000 }
     )
@@ -198,7 +218,7 @@ describe("C4-2: route table + / redirect + catch-all", () => {
 
   it("there is no /quotas route — quotas renders at /system/quotas", async () => {
     await renderAt("/quotas")
-    await expectView("Projects", "Projects", "/projects")
+    await expectProjectsLanding()
     expect(within(screen.getByRole("main")).queryByRole("heading", { name: "Quotas" })).toBeNull()
   })
 })
@@ -212,13 +232,13 @@ describe("C4-3: deep links render their view", () => {
     }
   )
 
-  it("deep-link /system/credentials redirects to Keys and pools", async () => {
+  it("deep-link /system/credentials redirects to Provider keys", async () => {
     await renderAt("/system/credentials")
-    await expectView("Keys and pools", "Keys and pools", "/account/keys")
+    await expectView("Provider keys", "Provider keys", "/account/keys")
     expect(within(screen.getByRole("main")).queryByRole("tablist")).not.toBeInTheDocument()
     expect(await screen.findByRole("button", { name: "Add key" })).toBeInTheDocument()
     expect(
-      within(screen.getByRole("navigation", { name: "Primary" })).queryByRole("link", { name: "System credentials" })
+      within(screen.getByRole("navigation", { name: "Settings" })).queryByRole("link", { name: "System credentials" })
     ).not.toBeInTheDocument()
   })
 })
@@ -226,11 +246,11 @@ describe("C4-3: deep links render their view", () => {
 describe("C4-4: navigation restores view + exactly one current marker", () => {
   it("sequential navigation keeps view, URL, and marker in sync", async () => {
     await renderAt("/system/providers")
-    await expectView("Providers", "Providers", "/system/providers")
+    await expectView("Provider catalog", "Provider catalog", "/system/providers")
     await followLink("Quotas")
     await expectView("Quotas", "Quotas", "/system/quotas")
-    await followLink("Providers")
-    await expectView("Providers", "Providers", "/system/providers")
+    await followLink("Provider catalog")
+    await expectView("Provider catalog", "Provider catalog", "/system/providers")
   })
 })
 
@@ -247,12 +267,26 @@ describe("C4-5: sidebar active sync, collapse/drawer/persistence preserved", () 
         document.querySelectorAll('aside [aria-current="page"]')
       ).toHaveLength(1)
       expect(
-        within(screen.getByRole("navigation", { name: "Primary" })).getByRole(
+        within(screen.getByRole("navigation", { name: "Settings" })).getByRole(
           "link",
           { name: link, exact: true }
         )
       ).toHaveAttribute("aria-current", "page")
     }
+  })
+
+  it("renderAt waits for system access before returning (CI #1518 race)", async () => {
+    let delayed = false
+    await renderAt("/account", adminAccountFixture(), (handler) => (req) => {
+      if (req.url === "/api/v1/system/access" && !delayed) {
+        delayed = true
+        return new Promise((resolve) => setTimeout(() => resolve(handler(req)), 30))
+      }
+      return handler(req)
+    })
+    expect(
+      within(screen.getByRole("navigation", { name: "Settings" })).getByRole("link", { name: "Provider catalog", exact: true })
+    ).toBeInTheDocument()
   })
 
   it("collapse toggle still works without touching the URL", async () => {
@@ -267,7 +301,7 @@ describe("C4-5: sidebar active sync, collapse/drawer/persistence preserved", () 
     )
     expect(testPath()).toBe("/system/quotas")
     expect(
-      within(screen.getByRole("navigation", { name: "Primary" })).getByRole(
+      within(screen.getByRole("navigation", { name: "Settings" })).getByRole(
         "link",
         { name: "Quotas", exact: true }
       )
@@ -306,7 +340,7 @@ describe("C4-5: sidebar active sync, collapse/drawer/persistence preserved", () 
 describe("C4-6: PillTabs switching leaves the URL path unchanged", () => {
   it("redirects the former Providers keys query to the vault", async () => {
     await renderAt("/system/providers?tab=keys")
-    await expectView("Keys and pools", "Keys and pools", "/account/keys")
+    await expectView("Provider keys", "Provider keys", "/account/keys")
     expect(within(screen.getByRole("main")).queryByRole("tablist")).not.toBeInTheDocument()
   })
 
@@ -348,11 +382,11 @@ describe("C4-7: no regression — shell, providers, views", () => {
     // budget above the default 1000ms (assertion unchanged).
     await waitFor(
       () => {
-        expect(within(screen.getByRole("main")).getByRole("heading", { name: "Providers" })).toBeInTheDocument()
+        expect(within(screen.getByRole("main")).getByRole("heading", { name: "Provider catalog" })).toBeInTheDocument()
       },
       { timeout: 5000 },
     )
-    await expectView("Providers", "Providers", "/system/providers")
+    await expectView("Provider catalog", "Provider catalog", "/system/providers")
     await waitFor(() => {
       expect(screen.getByText("Brave Search")).toBeInTheDocument()
     })
@@ -360,7 +394,7 @@ describe("C4-7: no regression — shell, providers, views", () => {
 
   it("Providers retains its catalog without a legacy tab list", async () => {
     await renderAt("/system/providers")
-    await expectView("Providers", "Providers", "/system/providers")
+    await expectView("Provider catalog", "Provider catalog", "/system/providers")
     expect(within(screen.getByRole("main")).queryByRole("tablist")).not.toBeInTheDocument()
     expect(await screen.findByText("Brave Search")).toBeInTheDocument()
   })
@@ -369,7 +403,7 @@ describe("C4-7: no regression — shell, providers, views", () => {
 describe("Retired Accounts route", () => {
   it("redirects the old URL for a system administrator", async () => {
     await renderAt("/admin/users", adminAccountFixture())
-    await expectView("Projects", "Projects", "/projects")
+    await expectProjectsLanding()
     expect(screen.queryByRole("button", { name: "New account" })).not.toBeInTheDocument()
     expect(screen.queryByLabelText("Account role")).not.toBeInTheDocument()
     expect(screen.queryByLabelText("Account UUID")).not.toBeInTheDocument()
@@ -378,7 +412,7 @@ describe("Retired Accounts route", () => {
   it("a caller without system permissions sees no Accounts link", async () => {
     await renderAt("/account", agentAccountFixture())
     expect(
-      within(screen.getByRole("navigation", { name: "Primary" })).queryByRole(
+      within(screen.getByRole("navigation", { name: "Settings" })).queryByRole(
         "link",
         { name: "Accounts", exact: true }
       )
@@ -387,7 +421,7 @@ describe("Retired Accounts route", () => {
 
   it("a direct /admin/users URL without system.settings.write redirects to the landing", async () => {
     await renderAt("/admin/users", agentAccountFixture())
-    await expectView("Projects", "Projects", "/projects")
+    await expectProjectsLanding()
     expect(screen.queryByLabelText("Account role")).not.toBeInTheDocument()
     expect(screen.queryByLabelText("Account UUID")).not.toBeInTheDocument()
   })

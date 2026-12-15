@@ -6,6 +6,7 @@ import {
   canAccessRoute,
   isGatedRoute,
   isInternalPath,
+  isSettingsPath,
   legacyKeysDestination,
   loginPathFor,
   parseProjectPath,
@@ -131,7 +132,7 @@ describe("project section registry", () => {
       { id: "activity", segment: "activity", label: "Activity", permissions: ["traces.read"] },
       { id: "usage", segment: "usage", label: "Usage", permissions: ["usage.read"] },
       { id: "providers", segment: "providers", label: "Providers", permissions: ["providers.read"] },
-      { id: "settings", segment: "settings", label: "Settings", permissions: ["settings.read"] },
+      { id: "settings", segment: "settings", label: "General", permissions: ["settings.read"] },
       { id: "members", segment: "members", label: "Members", permissions: ["members.read"] },
       { id: "apiKeys", segment: "api-keys", label: "API keys", permissions: ["tokens.manage"] },
     ])
@@ -295,4 +296,20 @@ describe("returnDestination", () => {
     expect(returnDestination(null)).toBe("/")
     expect(returnDestination(undefined)).toBe("/")
   })
+})
+
+describe("isSettingsPath", () => {
+  it.each(["/account", "/account/keys", "/system/providers", "/system/quotas", "/system/cache", "/system/updates", "/account/"])(
+    "puts %s in the Settings area",
+    (path) => {
+      expect(isSettingsPath(path)).toBe(true)
+    }
+  )
+
+  it.each(["/", "/projects", "/p/alpha", "/p/alpha/usage", "/account/keys/extra", "/system"])(
+    "keeps %s in the project sidebar",
+    (path) => {
+      expect(isSettingsPath(path)).toBe(false)
+    }
+  )
 })

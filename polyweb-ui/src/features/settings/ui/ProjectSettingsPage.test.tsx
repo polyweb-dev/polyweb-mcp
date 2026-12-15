@@ -37,7 +37,7 @@ describe("ProjectSettingsPage view", () => {
   it("shows only the applied Trace policy section, with a hint only on overridden rows", async () => {
     installSettingsStub()
     renderInProject(<ProjectSettingsPage accountId="acc" />)
-    expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { name: "General" })).toBeInTheDocument()
     expect(await screen.findByRole("heading", { level: 3, name: "Trace policy" })).toBeInTheDocument()
     const retention = screen.getByTestId("settings-field-trace.retention_days")
     expect(within(retention).getByText("The system can delete traces after this limit")).toBeInTheDocument()
