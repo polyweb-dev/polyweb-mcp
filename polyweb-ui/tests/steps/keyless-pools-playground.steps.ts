@@ -445,10 +445,10 @@ When("I open the pool actions menu for the created pool", async ({ page }) => {
   await expect(page.locator("[data-slot=popover-content]").first()).toBeVisible({ timeout: 10_000 });
 });
 
-Then("the pool actions menu should show Edit limits, Copy to another project, Remove from project and Delete pool each with an icon", async ({ page, $testInfo }) => {
+Then("the pool actions menu should show Edit limits, Copy to another project, Remove from project and Delete limits each with an icon", async ({ page, $testInfo }) => {
   const popup = page.locator("[data-slot=popover-content]").first();
   await expect(popup).toBeVisible({ timeout: 10_000 });
-  for (const label of ["Edit limits", "Copy to another project", "Remove from project", "Delete pool"]) {
+  for (const label of ["Edit limits", "Copy to another project", "Remove from project", "Delete limits"]) {
     const item = popup.getByRole("button", { name: label });
     await expect(item).toBeVisible({ timeout: 10_000 });
     await expect(item.locator("svg").first()).toBeVisible({ timeout: 5_000 });

@@ -17,7 +17,7 @@ const CLIENTS = { createKey: createVaultKey, createPool: createKeyPool }
  */
 function failureReason(error: unknown): string {
   return error instanceof ApiError && error.status === 409
-    ? "conflicts with an existing pool or key — resolve it from the key row"
+    ? "conflicts with an existing key or project setting — resolve it from the key row"
     : "did not save — try again"
 }
 

@@ -160,12 +160,12 @@ describe("bulkPools planner (TASK-000065 AC#10)", () => {
     expect(judgeOutcomes([created, blocked])).toBe("attention")
     expect(judgeOutcomes([blocked])).toBe("attention")
     expect(outcomeError([assigned])).toBe("Everything is already assigned. Nothing changed")
-    expect(outcomeError([blocked, assigned])).toBe("No pools were created. Resolve each provider above and try again")
+    expect(outcomeError([blocked, assigned])).toBe("Nothing was set up. Resolve each provider above and try again")
     expect(outcomeError([created, blocked])).toBeNull()
-    expect(summarizeOutcomes([created])).toBe("Created 1 pool")
-    expect(summarizeOutcomes([created, { ...created, providerType: "exa" }])).toBe("Created 2 pools")
-    expect(summarizeOutcomes([created, assigned, blocked])).toBe("Created 1 pool, 1 already assigned, 1 blocked")
-    expect(summarizeOutcomes([assigned])).toBe("Created 0 pools, 1 already assigned")
+    expect(summarizeOutcomes([created])).toBe("Set up 1 provider")
+    expect(summarizeOutcomes([created, { ...created, providerType: "exa" }])).toBe("Set up 2 providers")
+    expect(summarizeOutcomes([created, assigned, blocked])).toBe("Set up 1 provider, 1 already assigned, 1 blocked")
+    expect(summarizeOutcomes([assigned])).toBe("Set up 0 providers, 1 already assigned")
   })
 
   it("reconciles created keys and pools onto the right key idempotently", () => {

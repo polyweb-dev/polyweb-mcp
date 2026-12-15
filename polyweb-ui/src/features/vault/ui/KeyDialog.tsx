@@ -157,10 +157,10 @@ function renderAdvancedFields({
         <Select id="key-window" value={String(windowSeconds)} onValueChange={(value) => setWindowSeconds(Number(value))}
           options={[{ value: "1", label: "Per second" }, { value: "60", label: "Per minute" }, { value: "3600", label: "Per hour" }]} />
       </Field>
-      <Switch checked={overcommit} onChange={setOvercommit} label="Overcommit" description="Pool limits can exceed the key limit. A busy pool can use idle capacity from other pools" />
-      <Field id="key-contention" label="When pools compete">
+      <Switch checked={overcommit} onChange={setOvercommit} label="Share spare capacity" description="Project limits can add up to more than the key limit. A busy project can use capacity other projects leave idle" />
+      <Field id="key-contention" label="When projects compete">
         <Select id="key-contention" value={contention} onValueChange={(value) => setContention(value === "ratio" ? "ratio" : "equal")}
-          options={[{ value: "equal", label: "Equal split" }, { value: "ratio", label: "By pool size" }]} />
+          options={[{ value: "equal", label: "Equal split" }, { value: "ratio", label: "By project limit" }]} />
       </Field>
     </AdvancedSection>
   )
@@ -222,11 +222,11 @@ export function KeyDialog({ mode, item, provider: preset, onClose, onSaved }: {
   }
 
   if (balanceKey) return <VaultOAuthDialog keyId={balanceKey.id} onClose={onSaved} onConnected={onSaved} />
-  if (balanceFailed) return <BalanceNotSaved provider={provider} saved="The key" onClose={onSaved} />
+  if (balanceFailed) return <BalanceNotSaved provider={provider} saved="The key is saved" onClose={onSaved} />
   return (
     <Modal isOpen onClose={onClose} title={dialogTitle(mode, provider)} maxWidth="lg">
       <form noValidate onSubmit={(event) => void save(event)} className="space-y-4">
-        {mode === "rotate" && <p>Enter the new API key. Each pool that uses this key switches to it at once</p>}
+        {mode === "rotate" && <p>Enter the new API key. Each project that uses this key switches to it at once</p>}
         {renderProviderField(mode, provider, selectProvider)}
         <KeyFormFields idPrefix="vault" label={label} setLabel={setLabel} secret={secret} setSecret={setSecret}
           submitted={submitted} showLabel={mode !== "rotate"} showSecret={needsSecret(mode, authMode)}>

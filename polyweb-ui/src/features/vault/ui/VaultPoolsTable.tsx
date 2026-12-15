@@ -47,7 +47,7 @@ export function VaultPoolsTable({ pools, projects, onAction }: {
           pool.project_id
             ? { key: "unassign", label: "Remove from project", icon: MinusCircle, onSelect: () => onAction("unassign", pool) }
             : { key: "assign", label: "Assign to project", icon: PlusCircle, onSelect: () => onAction("assign", pool) },
-          { key: "delete", label: "Delete pool", icon: Trash2, danger: true, onSelect: () => onAction("delete", pool) },
+          { key: "delete", label: "Delete limits", icon: Trash2, danger: true, onSelect: () => onAction("delete", pool) },
         ]} /></td>
       </tr>
     })}

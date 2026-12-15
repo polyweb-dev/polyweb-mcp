@@ -12,8 +12,8 @@ import { TextField } from "@/shared/ui/TextField"
 
 /** Dialog title, project field label, and submit label of each mode. */
 const MODE_TEXT = {
-  copy: { title: "Copy pool", projectLabel: "Copy to project", action: "Copy pool" },
-  assign: { title: "Assign pool", projectLabel: "Project", action: "Assign to project" },
+  copy: { title: "Copy to another project", projectLabel: "Copy to project", action: "Copy" },
+  assign: { title: "Share with a project", projectLabel: "Project", action: "Share with project" },
 } as const
 
 function cannotSave(mode: "copy" | "assign", pending: boolean, projectId: string, name: string) {
@@ -43,7 +43,7 @@ export function PoolProjectDialog({ mode, item, pool, projects, onClose, onSaved
       else await assignKeyPool(pool.id, projectId)
       onSaved()
     } catch {
-      setError("The pool did not save. Try again")
+      setError("The change did not save. Try again")
     } finally {
       setPending(false)
     }
@@ -55,7 +55,7 @@ export function PoolProjectDialog({ mode, item, pool, projects, onClose, onSaved
           options={eligible.map((project) => ({ value: project.id, label: project.name }))} placeholder="No available projects" />
       </Field>
       {eligible.length === 0 && <p>You are not the provider owner of a project without {providerTypeName(item.provider_type)}</p>}
-      {mode === "copy" && <><TextField id="copy-label" label="Pool name" type="text" value={name} onChange={setLabel} /><p>The copy has the same limits and uses the same key</p></>}
+      {mode === "copy" && <><TextField id="copy-label" label="Name" type="text" value={name} onChange={setLabel} /><p>The copy has the same limits and uses the same key</p></>}
       {error && <p role="alert" className="fs-field-error">{error}</p>}
       <FormActions><Button size="form" variant="outline" onClick={onClose}>Cancel</Button><Button size="form" pending={pending} disabled={cannotSave(mode, pending, projectId, name)} onClick={() => void save()}>{text.action}</Button></FormActions>
     </div>

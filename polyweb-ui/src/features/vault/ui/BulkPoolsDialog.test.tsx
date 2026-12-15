@@ -55,7 +55,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     expect(api.createKeyPool).toHaveBeenCalledWith("k-keenable", expect.objectContaining({
       project_id: "p1", rate: { limit: null, window_seconds: 60 }, operations: ["search", "fetch"],
     }))
-    expect(onSaved).toHaveBeenCalledWith("Created 2 pools", expect.objectContaining({ complete: true }))
+    expect(onSaved).toHaveBeenCalledWith("Set up 2 providers", expect.objectContaining({ complete: true }))
   })
 
   it("reports an ambiguous provider by name while creating the rest", async () => {
@@ -72,13 +72,13 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledTimes(1))
     expect(api.createKeyPool).toHaveBeenCalledWith("k-keenable", expect.anything())
     expect(await screen.findByText(/Brave Search: 2 keys \(First, Second\)/)).toBeInTheDocument()
-    expect(await screen.findByText(/Keenable: created pool/)).toBeInTheDocument()
+    expect(await screen.findByText(/Keenable: set up as/)).toBeInTheDocument()
     // Partial outcome stays open with both lines distinct; nothing auto-saves.
     expect(onSaved).not.toHaveBeenCalled()
     expect(screen.getByRole("button", { name: "Done" })).toBeInTheDocument()
     expect(screen.getByRole("dialog", { name: "Share keys with a project" })).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Done" }))
-    expect(onSaved).toHaveBeenCalledWith("Created 1 pool, 1 blocked", expect.objectContaining({ complete: false }))
+    expect(onSaved).toHaveBeenCalledWith("Set up 1 provider, 1 blocked", expect.objectContaining({ complete: false }))
   })
 
   it("reloads the vault when a partially created run is dismissed without Done", async () => {
@@ -93,9 +93,9 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
     await user.click(screen.getByRole("button", { name: "Create 2 pools" }))
-    expect(await screen.findByText(/Keenable: created pool/)).toBeInTheDocument()
+    expect(await screen.findByText(/Keenable: set up as/)).toBeInTheDocument()
     await user.keyboard("{Escape}")
-    expect(onSaved).toHaveBeenCalledWith("Created 1 pool, 1 blocked", expect.objectContaining({ complete: false }))
+    expect(onSaved).toHaveBeenCalledWith("Set up 1 provider, 1 blocked", expect.objectContaining({ complete: false }))
     expect(onClose).not.toHaveBeenCalled()
   })
 
@@ -109,7 +109,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
     await user.click(screen.getByRole("button", { name: "Create 2 pools" }))
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("Created 1 pool, 1 already assigned", expect.objectContaining({ complete: true })))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("Set up 1 provider, 1 already assigned", expect.objectContaining({ complete: true })))
     expect(api.createKeyPool).toHaveBeenCalledTimes(1)
     expect(api.createKeyPool).toHaveBeenCalledWith("k-keenable", expect.objectContaining({ project_id: "p1" }))
   })
@@ -145,7 +145,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     // The first write settles and the second provider fails: partial progress stays visible.
     releaseBrave(keyPool({ credential_id: "k-brave", label: "Brave Search · Alpha", project_id: "p1" }))
     expect(await screen.findByText("Keenable: did not save — try again")).toBeInTheDocument()
-    expect(screen.getByText(/Brave Search: created pool/)).toBeInTheDocument()
+    expect(screen.getByText(/Brave Search: set up as/)).toBeInTheDocument()
     expect(onSaved).not.toHaveBeenCalled()
     // Retry in flight: Done is inert as well.
     await user.click(screen.getByRole("button", { name: "Retry remaining" }))
@@ -158,7 +158,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     // Settle the retry so nothing is left running; a clean success then saves once.
     releaseRetry(keyPool())
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
-    expect(onSaved).toHaveBeenCalledWith("Created 2 pools", expect.objectContaining({ complete: true }))
+    expect(onSaved).toHaveBeenCalledWith("Set up 2 providers", expect.objectContaining({ complete: true }))
     expect(onClose).not.toHaveBeenCalled()
   })
 
@@ -218,7 +218,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
     await user.click(screen.getByRole("button", { name: "Create 2 pools" }))
-    await waitFor(() => expect(screen.getByText(/Brave Search: created pool/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Brave Search: set up as/)).toBeInTheDocument())
     expect(await screen.findByText("Keenable: did not save — try again")).toBeInTheDocument()
     // The first attempt created the Brave pool; the retry skips it and
     // creates only Keenable, each pool exactly once.
@@ -229,9 +229,9 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     expect(braveCalls).toHaveLength(1)
     expect(keenableCalls).toHaveLength(2)
     // Completed writes stay reported as created and are not repeated.
-    expect(await screen.findByText(/Brave Search: created pool/)).toBeInTheDocument()
-    expect(await screen.findByText(/Keenable: created pool/)).toBeInTheDocument()
-    expect(onSaved).toHaveBeenCalledWith("Created 2 pools", expect.objectContaining({ complete: true }))
+    expect(await screen.findByText(/Brave Search: set up as/)).toBeInTheDocument()
+    expect(await screen.findByText(/Keenable: set up as/)).toBeInTheDocument()
+    expect(onSaved).toHaveBeenCalledWith("Set up 2 providers", expect.objectContaining({ complete: true }))
   })
 
   it("labels the pool for the chosen project rather than another project on the same credential", async () => {
@@ -251,7 +251,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
       project_id: "p2",
       label: "Brave Search · Beta",
     }))
-    expect(onSaved).toHaveBeenCalledWith("Created 1 pool", expect.objectContaining({ complete: true }))
+    expect(onSaved).toHaveBeenCalledWith("Set up 1 provider", expect.objectContaining({ complete: true }))
   })
 
   it("does not reuse a label already held by an unassigned or other-project pool on the credential", async () => {
@@ -292,7 +292,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
     await user.click(screen.getByRole("button", { name: "Create pool" }))
     expect(await screen.findByText("Brave Search: did not save — try again")).toBeInTheDocument()
-    expect(screen.getByRole("alert")).toHaveTextContent("No pools were created. Resolve each provider above and try again")
+    expect(screen.getByRole("alert")).toHaveTextContent("Nothing was set up. Resolve each provider above and try again")
     expect(screen.getByRole("dialog", { name: "Share keys with a project" })).toBeInTheDocument()
   })
 

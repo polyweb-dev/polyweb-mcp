@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import type { KeyPool, VaultKey, VaultProject } from "@/domains/vault"
 import { KeyRows } from "./KeyRows"
 import { VaultPoolsTable } from "./VaultPoolsTable"
@@ -90,5 +91,50 @@ describe("VaultPoolsTable", () => {
 
     expect(screen.getByText("Unavailable project")).toBeInTheDocument()
     expect(container.textContent).not.toContain(UNAVAILABLE_UUID)
+  })
+
+  it("repro #252: sorts project names alphabetically in the KeyRows Used by summary", () => {
+    const gammaId = "22222222-2222-4222-8222-222222222222"
+    render(
+      <table>
+        <tbody>
+          <KeyRows
+            row={{
+              key: VAULT_KEY,
+              pools: [
+                makePool({ id: "pool-gamma", project_id: gammaId, label: "Gamma - Admins only" }),
+                makePool({ id: "pool-alpha", project_id: ALPHA_UUID, label: "Alpha - Shared team" }),
+              ],
+              oauth: null,
+            }}
+            open={false}
+            projects={[
+              { id: ALPHA_UUID, name: "Alpha - Shared team", available_providers: ["tavily"] },
+              { id: gammaId, name: "Gamma - Admins only", available_providers: ["tavily"] },
+            ]}
+            actions={[{ key: "edit", label: "Edit key", onSelect: vi.fn() }]}
+            onToggle={vi.fn()}
+            onPool={vi.fn()}
+          />
+        </tbody>
+      </table>
+    )
+
+    expect(screen.getByRole("button", { name: "Alpha - Shared team, Gamma - Admins only" })).toBeInTheDocument()
+  })
+
+  it("repro #252: uses plain language instead of 'Delete pool' in expanded project-usage row actions", async () => {
+    const user = userEvent.setup()
+    render(
+      <table>
+        <tbody>
+          <VaultPoolsTable pools={[makePool({ project_id: ALPHA_UUID, label: "Alpha - Shared team" })]} projects={PROJECTS} onAction={vi.fn()} />
+        </tbody>
+      </table>
+    )
+
+    await user.click(screen.getByRole("button", { name: "Actions for Alpha - Shared team" }))
+    const items = screen.getAllByRole("button").map((btn) => btn.textContent ?? "")
+    expect(items.join(" ")).not.toMatch(/\bpool\b/i)
   })
 })

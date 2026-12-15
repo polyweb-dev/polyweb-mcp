@@ -93,7 +93,7 @@ async function runConfirmAction(
       onBalanceDeleted()
     }
     const result = await deleteVaultKey(dialog.row.key.id)
-    return deletedKeyMessage(result, dialog.row.pools, projects)
+    return deletedKeyMessage(result, projects)
   }
   if (dialog.type === "disconnect") await disconnectVaultOAuth(dialog.row.key.id)
   return undefined
@@ -239,14 +239,12 @@ export function KeysPoolsPage() {
   )
 }
 
-function deletedKeyMessage(result: VaultKeyDeleteResult, pools: KeyPool[], projects: VaultProject[]): string {
-  if (result.deleted_pools.length === 0) return "Key deleted"
-  const names = result.deleted_pools.map(({ id, project_id }) => {
-    const pool = pools.find((entry) => entry.id === id)?.label ?? id
-    const project = project_id ? resolveVaultProjectName(project_id, projects) : "Unassigned"
-    return `${pool} (${project})`
-  })
-  return `Key deleted. Deleted pools: ${names.join(", ")}`
+/** Name the projects that lost the key, once each; never a raw id. */
+function deletedKeyMessage(result: VaultKeyDeleteResult, projects: VaultProject[]): string {
+  const ids = [...new Set(result.deleted_pools.flatMap(({ project_id }) => project_id ? [project_id] : []))]
+  const names = [...new Set(ids.map((id) => resolveVaultProjectName(id, projects)))].sort((a, b) => a.localeCompare(b))
+  if (names.length === 0) return "Key deleted"
+  return `Key deleted. ${names.join(", ")} no longer ${names.length === 1 ? "uses" : "use"} it`
 }
 
 interface DialogProps {
@@ -309,17 +307,17 @@ function renderActionDialogs({ dialog, projects, close, closeConnect, connected,
 function successMessage(dialog: Dialog): string | null {
   const messages: Record<string, string> = {
     add: "Key saved",
-    bulk: "Pools created",
+    bulk: "Keys shared",
     "keyless-defaults": "Free providers ready",
     rotate: "Key rotated",
     create: "Key shared with the project",
-    copy: "Pool copied",
-    edit: "Pool updated",
+    copy: "Copied to the project",
+    edit: "Limits saved",
     settings: "Key settings saved",
-    assign: "Pool assigned",
-    unassign: "Pool removed from project",
+    assign: "Key shared with the project",
+    unassign: "Removed from the project",
   }
-  if ("pool" in dialog && dialog.type === "delete") return "Pool deleted"
+  if ("pool" in dialog && dialog.type === "delete") return "Limits deleted"
   if (dialog.type === "delete") return "Key deleted"
   if (dialog.type === "disconnect") return hasRow(dialog) && isBalanceKey(dialog.row) ? "Balance disconnected" : "Key disconnected"
   return messages[dialog.type] ?? null
@@ -334,35 +332,33 @@ function confirmLabel(dialog: Exclude<Dialog, { type: "add" }>): string {
   if (!hasRow(dialog)) return "Confirm"
   if (dialog.type === "unassign") return "Remove from project"
   if (dialog.type === "disconnect") return "Disconnect"
-  return "pool" in dialog ? "Delete pool" : "Delete key"
+  return "pool" in dialog ? "Delete limits" : "Delete key"
 }
 
 function confirmTitle(dialog: Exclude<Dialog, { type: "add" }>, projects: VaultProject[]): string {
   if (!hasRow(dialog)) return "Confirm"
-  if (dialog.type === "unassign" && "pool" in dialog) return `Remove pool from ${projects.find((project) => project.id === dialog.pool.project_id)?.name ?? "project"}`
+  if (dialog.type === "unassign" && "pool" in dialog) return `Remove from ${projects.find((project) => project.id === dialog.pool.project_id)?.name ?? "the project"}`
   if (dialog.type === "disconnect") return "Disconnect"
-  return "pool" in dialog ? "Delete pool" : `Delete key ${dialog.row.key.label}`
+  return "pool" in dialog ? "Delete limits" : `Delete key ${dialog.row.key.label}`
 }
 
-/** What deleting one key also removes: its balance connection and its pools. */
+/** What deleting one key also removes: its balance connection and every project's access. */
 function deleteKeyMessage(row: VaultRow, projects: VaultProject[]): string {
-  const count = row.pools.length
   const ids = [...new Set(row.pools.flatMap((pool) => pool.project_id ? [pool.project_id] : []))]
-  const names = [...new Set(ids.map((id) => resolveVaultProjectName(id, projects)))]
+  const names = [...new Set(ids.map((id) => resolveVaultProjectName(id, projects)))].sort((a, b) => a.localeCompare(b))
   const impact = names.length ? ` ${names.join(", ")} ${names.length === 1 ? "loses" : "lose"} access to ${providerTypeName(row.key.provider_type)}` : ""
   const balance = row.balance ? " and its balance connection" : ""
-  if (count === 0) return `Delete this key${balance}`
-  return `Delete this key${balance} and ${count === 1 ? "its pool" : `its ${count} pools`}${impact ? `.${impact}` : ""}`
+  return `Delete this key${balance}${impact ? `.${impact}` : ""}`
 }
 
 function confirmMessage(dialog: Exclude<Dialog, { type: "add" }>, projects: VaultProject[]): string {
   if (!hasRow(dialog)) return "Confirm this change"
-  if (dialog.type === "unassign") return `${providerTypeName(dialog.row.key.provider_type)} calls stop in this project. The pool stays in your vault`
+  if (dialog.type === "unassign") return `${providerTypeName(dialog.row.key.provider_type)} calls stop in this project. The key stays on Provider keys`
   if (dialog.type === "disconnect") {
     return isBalanceKey(dialog.row)
       ? `Polyweb stops reading your ${providerTypeName(dialog.row.key.provider_type)} account balance. Calls keep using the API key`
       : "Disconnect this key"
   }
-  if ("pool" in dialog) return "Delete this pool. This cannot be undone"
+  if ("pool" in dialog) return "The project stops using this key, and these limits are deleted. The key stays on Provider keys. This cannot be undone"
   return deleteKeyMessage(dialog.row, projects)
 }

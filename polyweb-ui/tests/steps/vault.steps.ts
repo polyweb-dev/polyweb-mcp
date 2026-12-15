@@ -24,7 +24,7 @@ When("I add a Brave Search vault key labelled {string} with a fake secret", asyn
   await expect(page.getByRole("row").filter({ hasText: label })).toBeVisible()
 })
 
-/** Label of the most recently created pool (create-mode has no Pool name field; the label defaults to the project name). */
+/** Label of the most recently created pool (create-mode has no Name field; the label defaults to the project name). */
 let createdPoolLabel = ""
 /** Key label owning the most recently created pool (for expanding its pools table). */
 let createdPoolKeyLabel = ""
@@ -55,11 +55,11 @@ export async function openVaultPoolDialog(page: Page, keyLabel: string): Promise
 When("I create a Search pool {string} for project Alpha on key {string}", async ({ page }, pool: string, key: string) => {
   const dialog = await openVaultPoolDialog(page, key)
   await chooseOption(dialog, "Project", "Alpha")
-  // Create-mode renders no Pool name field (label defaults to the project
+  // Create-mode renders no Name field (label defaults to the project
   // name); fill it only when present and record the actual created label.
   createdPoolLabel = "Alpha"
   createdPoolKeyLabel = key
-  const nameField = dialog.getByLabel("Pool name")
+  const nameField = dialog.getByLabel("Name", { exact: true })
   if ((await nameField.count()) > 0) {
     await nameField.fill(pool)
     createdPoolLabel = pool
@@ -80,7 +80,7 @@ When("I create a Search pool for project Alpha on key {string}", async ({ page }
   await chooseOption(dialog, "Project", "Alpha")
   createdPoolLabel = "Alpha"
   createdPoolKeyLabel = key
-  const nameField = dialog.getByLabel("Pool name")
+  const nameField = dialog.getByLabel("Name", { exact: true })
   if ((await nameField.count()) > 0) {
     await nameField.fill("Alpha Search")
     createdPoolLabel = "Alpha Search"
@@ -124,7 +124,7 @@ Given("Search has a keyed provider and keyless Keenable", async ({ page }) => {
   await expect(dialog).toBeHidden()
   const pool = await openVaultPoolDialog(page, "Alpha Brave")
   await chooseOption(pool, "Project", "Alpha")
-  const nameField = pool.getByLabel("Pool name")
+  const nameField = pool.getByLabel("Name", { exact: true })
   if ((await nameField.count()) > 0) await nameField.fill("Alpha Search")
   await pool.getByRole("button", { name: "Share key", exact: true }).click()
   await expect(pool).toBeHidden()

@@ -100,7 +100,7 @@ function poolName(label: string, project: VaultProject | undefined): string {
 }
 
 function renderPoolName(pool: KeyPool | undefined, name: string, setLabel: (value: string) => void) {
-  return pool && <TextField id="pool-label" label="Pool name" type="text" value={name} onChange={setLabel} />
+  return pool && <TextField id="pool-label" label="Name" type="text" value={name} onChange={setLabel} />
 }
 
 function eligibleProjects(projects: readonly VaultProject[], provider: string, fixedProject?: VaultProject) {
@@ -197,15 +197,15 @@ function renderOperationRates({ separate, setSeparate, selected, searchRate, set
 }
 
 const CONFLICT_TEXT: Readonly<Record<string, string>> = {
-  POOL_NAME_TAKEN: "The pool did not save. This key already has a pool with this name",
-  PROJECT_HAS_PROVIDER_POOL: "This project already has a pool for this provider. Unassign it first",
-  ALLOCATION_INFEASIBLE: "The pool did not save. The pool limits are more than the key limit",
+  POOL_NAME_TAKEN: "The limits did not save. Another project of this key already uses this name",
+  PROJECT_HAS_PROVIDER_POOL: "This project already uses a key for this provider. Remove it from the project first",
+  ALLOCATION_INFEASIBLE: "The limits did not save. The project limits add up to more than the key limit",
 }
 
 function poolSaveError(err: unknown): string {
   const conflict = conflictDetail(err)
-  if (!conflict) return "The pool did not save. Try again"
-  return CONFLICT_TEXT[conflict.code ?? ""] ?? "The pool did not save. It conflicts with an existing pool"
+  if (!conflict) return "The limits did not save. Try again"
+  return CONFLICT_TEXT[conflict.code ?? ""] ?? "The limits did not save. They conflict with another project of this key"
 }
 
 function invalidRateValue(value: string): boolean {
@@ -391,7 +391,7 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
   function submit(event: FormEvent) {
     event.preventDefault()
     if (hasInvalidPoolForm({ name, hasBudget, budget, rate, separate, selected, rates: operationRates })) {
-      setError("Enter a pool name and valid limits")
+      setError("Enter a name and valid limits")
       return
     }
     const removed = removedAssignedOperation(pool, selected)

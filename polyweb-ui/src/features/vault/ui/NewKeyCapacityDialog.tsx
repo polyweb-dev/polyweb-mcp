@@ -30,7 +30,7 @@ export function NewKeyCapacityDialog({ provider, projects, project, onClose, onS
   // Kept across retries, so a pool that fails to save never creates the key twice.
   const [created, setCreated] = useState<VaultKey>()
   if (balanceKey) return <VaultOAuthDialog keyId={balanceKey.id} onClose={onSaved} onConnected={onSaved} />
-  if (balanceFailed) return <BalanceNotSaved provider={provider} saved="The pool" onClose={onSaved} />
+  if (balanceFailed) return <BalanceNotSaved provider={provider} saved="The project's limits are saved" onClose={onSaved} />
   const { balanceOAuth, offerKeyChoice, secretRequired, authMode } = keyStepRules(provider, auth)
   const withBalance = balanceOAuth && connectBalance
 

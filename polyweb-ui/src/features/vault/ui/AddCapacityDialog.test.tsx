@@ -79,8 +79,8 @@ describe("AddCapacityDialog", () => {
   it.each([null, { limit: 100, window_seconds: 60 }])("preserves an unlimited pool when the key capacity is %s", async (capacity) => {
     render(<AddCapacityDialog item={{ ...item, capacity }} pool={{ ...pool, rate: { limit: null, window_seconds: 60 } }}
       projects={[]} onClose={vi.fn()} onSaved={vi.fn()} />)
-    await userEvent.clear(screen.getByLabelText("Pool name"))
-    await userEvent.type(screen.getByLabelText("Pool name"), "Renamed")
+    await userEvent.clear(screen.getByLabelText("Name"))
+    await userEvent.type(screen.getByLabelText("Name"), "Renamed")
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }))
     await waitFor(() => expect(api.updateKeyPool).toHaveBeenCalledWith("pool", expect.objectContaining({
       label: "Renamed", rate: { limit: null, window_seconds: 60 },
@@ -100,8 +100,8 @@ describe("AddCapacityDialog", () => {
     const limits = { search: { rate_limit: 20, rate_window_seconds: 60 }, fetch: { rate_limit: null, rate_window_seconds: 3600 } }
     render(<AddCapacityDialog item={{ ...item, provider_type: "tavily" }} pool={{ ...pool, provider_type: "tavily",
       operations: ["search", "fetch"], operation_limits: limits }} projects={[]} onClose={vi.fn()} onSaved={vi.fn()} />)
-    await userEvent.clear(screen.getByLabelText("Pool name"))
-    await userEvent.type(screen.getByLabelText("Pool name"), "Renamed")
+    await userEvent.clear(screen.getByLabelText("Name"))
+    await userEvent.type(screen.getByLabelText("Name"), "Renamed")
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }))
     await waitFor(() => expect(api.updateKeyPool).toHaveBeenCalledWith("pool", expect.objectContaining({ operation_limits: limits })))
   })
@@ -145,7 +145,7 @@ describe("AddCapacityDialog", () => {
     const poolDialog = screen.getByRole("dialog", { name: "Share You.com key with a project" })
     expect(within(poolDialog).getByTestId("provider-logo-youcom")).toBeInTheDocument()
     await user.type(within(poolDialog).getByLabelText("API key"), "secret")
-    expect(within(poolDialog).queryByLabelText("Pool name")).not.toBeInTheDocument()
+    expect(within(poolDialog).queryByLabelText("Name")).not.toBeInTheDocument()
     await user.click(within(poolDialog).getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Beta" }))
     await user.click(within(poolDialog).getByRole("button", { name: "Customize limits" }))
@@ -167,7 +167,7 @@ describe("AddCapacityDialog", () => {
     render(<AddCapacityDialog provider="exa" projects={[{ id: "p1", name: "Alpha", available_providers: ["exa"] }]} onClose={vi.fn()} onSaved={onSaved} />)
     await userEvent.type(screen.getByLabelText("API key"), "secret")
     await userEvent.click(screen.getByRole("button", { name: "Share key" }))
-    expect(await screen.findByRole("alert")).toHaveTextContent("The pool did not save. Try again")
+    expect(await screen.findByRole("alert")).toHaveTextContent("The limits did not save. Try again")
     expect(screen.queryByLabelText("API key")).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole("button", { name: "Share key" }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
@@ -213,10 +213,10 @@ describe("AddCapacityDialog", () => {
   })
 
   it.each([
-    ["POOL_NAME_TAKEN", "The pool did not save. This key already has a pool with this name"],
-    ["PROJECT_HAS_PROVIDER_POOL", "This project already has a pool for this provider. Unassign it first"],
-    ["ALLOCATION_INFEASIBLE", "The pool did not save. The pool limits are more than the key limit"],
-    ["POOL_CONFLICT", "The pool did not save. It conflicts with an existing pool"],
+    ["POOL_NAME_TAKEN", "The limits did not save. Another project of this key already uses this name"],
+    ["PROJECT_HAS_PROVIDER_POOL", "This project already uses a key for this provider. Remove it from the project first"],
+    ["ALLOCATION_INFEASIBLE", "The limits did not save. The project limits add up to more than the key limit"],
+    ["POOL_CONFLICT", "The limits did not save. They conflict with another project of this key"],
   ])("names the conflict %s instead of guessing", async (code, text) => {
     api.createKeyPool.mockRejectedValue(conflict(code))
     render(<AddCapacityDialog item={item} projects={[alpha]} project={alpha} onClose={vi.fn()} onSaved={vi.fn()} />)
@@ -303,7 +303,7 @@ describe("AddCapacityDialog", () => {
       await userEvent.type(screen.getByLabelText("Label"), "Prod Parallel")
       await userEvent.type(screen.getByLabelText("API key"), "secret")
       await userEvent.click(screen.getByRole("button", { name: "Turn on Parallel and connect" }))
-      expect(await screen.findByRole("alert")).toHaveTextContent("The pool did not save. Try again")
+      expect(await screen.findByRole("alert")).toHaveTextContent("The limits did not save. Try again")
       await userEvent.clear(screen.getByLabelText("Label"))
       await userEvent.type(screen.getByLabelText("Label"), "Edited After Save")
       await userEvent.click(screen.getByRole("button", { name: "Turn on Parallel and connect" }))
