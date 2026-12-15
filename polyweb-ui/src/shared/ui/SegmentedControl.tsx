@@ -1,5 +1,6 @@
 import React from "react"
 import { cn } from "cn"
+import { SEGMENT_IDLE, SEGMENT_ITEM, SEGMENT_SELECTED, SEGMENT_TRACK } from "./segmentStyles"
 
 export interface SegmentedControlProps {
   /** Exclusive choices, rendered left to right in the given order. */
@@ -32,7 +33,7 @@ export const SegmentedControl: React.FC<SegmentedControlProps> = ({
     <div
       role="group"
       aria-label={ariaLabel}
-      className="inline-flex h-8 max-w-full items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] p-0.5"
+      className={SEGMENT_TRACK}
     >
       {options.map((option) => {
         const isSelected = option === value
@@ -43,14 +44,7 @@ export const SegmentedControl: React.FC<SegmentedControlProps> = ({
             aria-pressed={isSelected}
             onClick={() => onChange(option)}
             disabled={disabled}
-            className={cn(
-              "h-full rounded-[4px] px-3 text-[13px] transition-colors motion-reduce:transition-none",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--signal)]/40",
-              "disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50",
-              isSelected
-                ? "bg-[var(--raised)] font-medium text-[var(--text-strong)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
-                : "text-[var(--muted)] hover:text-[var(--text-strong)]"
-            )}
+            className={cn(SEGMENT_ITEM, isSelected ? SEGMENT_SELECTED : SEGMENT_IDLE)}
             style={minColumnWidth ? { minWidth: minColumnWidth } : undefined}
           >
             {option}

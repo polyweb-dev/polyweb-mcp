@@ -33,8 +33,8 @@ export function Checkbox({ id, checked, onChange, label, description, disabled =
           "mt-0.5 grid size-4 shrink-0 place-items-center rounded-[4px] border transition-colors outline-none",
           "focus-visible:ring-2 focus-visible:ring-[var(--signal)]/40",
           checked
-            ? "border-transparent bg-[var(--signal)] text-white"
-            : "border-[var(--border-subtle)] bg-[var(--surface)] hover:border-[var(--muted)]"
+            ? "border-[var(--signal)] bg-[var(--signal-muted)] text-[var(--signal-ink)]"
+            : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--muted)]"
         )}
       >
         <CheckboxPrimitive.Indicator>

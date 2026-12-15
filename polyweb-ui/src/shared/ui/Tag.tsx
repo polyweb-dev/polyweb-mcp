@@ -20,7 +20,8 @@ export interface TagProps {
 }
 
 /**
- * The one small label: quiet hairline outline, 11px text, no fill. Use it for
+ * The one small label: quiet hairline pill, 11px text, no fill. The round
+ * ends keep it from reading as a (square-cornered) button. Use it for
  * a short state or attribute next to a name (Keyless, Default, Archived), not
  * for counts or long text.
  */
@@ -29,7 +30,7 @@ export function Tag({ children, tone = "neutral", title, className }: TagProps) 
     <span
       title={title}
       className={cn(
-        "inline-flex h-5 shrink-0 items-center rounded-[4px] border px-1.5 text-[11px] leading-none font-medium whitespace-nowrap",
+        "inline-flex h-5 shrink-0 items-center rounded-full border px-2 text-[11px] leading-none font-medium whitespace-nowrap",
         TONES[tone],
         className
       )}
