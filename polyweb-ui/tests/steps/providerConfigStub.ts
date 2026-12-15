@@ -218,6 +218,9 @@ const state: ConfigState = {
   allocations: [],
 }
 
+/** Projects holding a Serper intent vault key; the stub never keeps the key itself. */
+const intentKeyStored = new Set<string>()
+
 /** One recorded request to a provider configuration route. */
 export interface ConfigRequest {
   method: string
@@ -264,6 +267,7 @@ function cred(
 /** Reset every U3 fixture to the seeded scenario state. */
 export function resetProviderConfigStub(): void {
   state.active = false
+  intentKeyStored.clear()
   state.seq = 100
   configTraffic.length = 0
   state.providerTypes = [
@@ -733,6 +737,78 @@ function record(route: Route): ConfigRequest {
 
 const UUID = "[0-9a-f-]{36}"
 
+const INTENT_ATTRIBUTES: Record<string, string> = {
+  enabled: "serper_intent_routing_enabled",
+  base_url: "serper_intent_base_url",
+  model: "serper_intent_model",
+  min_confidence: "serper_intent_min_confidence",
+  timeout_ms: "serper_intent_timeout_ms",
+}
+
+function projectDoc(projectId: string): StubProjectSettings {
+  return (state.projectSettings[projectId] ??= { revision: 0, overrides: { routing: {}, execution: {}, trace: {} } })
+}
+
+/** Secret-safe `SerperIntentConfigResponse` of one project (backend models/serper_intent_admin.py). */
+function intentView(projectId: string): Record<string, unknown> {
+  const doc = projectDoc(projectId)
+  const sys = state.systemSettings.execution
+  const own = doc.overrides.execution
+  const pick = (attr: string) => own[attr] ?? sys[attr] ?? null
+  const baseUrl = (pick("serper_intent_base_url") as string | null) ?? null
+  return {
+    project_id: projectId,
+    revision: doc.revision,
+    system_revision: state.systemSettings.revision,
+    enabled: pick("serper_intent_routing_enabled") === true,
+    base_url: baseUrl,
+    effective_base_url: baseUrl ?? "https://openrouter.ai",
+    model: pick("serper_intent_model") ?? "typesafe/jev-1.14",
+    min_confidence: pick("serper_intent_min_confidence") ?? 0.7,
+    timeout_ms: pick("serper_intent_timeout_ms") ?? 800,
+    base_url_override: own.serper_intent_base_url ?? null,
+    system_base_url: sys.serper_intent_base_url ?? null,
+    api_key_configured: intentKeyStored.has(projectId),
+    system_api_key_configured: false,
+  }
+}
+
+async function handleSerperIntent(
+  route: Route,
+  req: ConfigRequest,
+  projectId: string,
+  permissions: string[]
+): Promise<void> {
+  const leaf = req.path.split("/").pop()
+  if (req.method === "GET" && leaf === "config") {
+    return permissions.includes("settings.read") ? json(route, intentView(projectId)) : empty(route, 403)
+  }
+  if (!permissions.includes("settings.write")) return empty(route, 403)
+  const body = req.body ?? {}
+  const touchesKey = typeof body.api_key === "string" || body.clear_api_key === true
+  if (touchesKey && !permissions.includes("credentials.manage_private")) return empty(route, 403)
+  if (req.method === "POST" && leaf === "test-connection") {
+    return json(route, {
+      ok: true, latency_ms: 42, detail: "Classifier ready (selected news, confidence 0.91)",
+      selected_search_type: "news", confidence: 0.91, model: intentView(projectId).model, tested_at: "2026-12-15T10:00:00Z",
+    })
+  }
+  if (req.method !== "PUT" || leaf !== "config") return empty(route, 405)
+  const doc = projectDoc(projectId)
+  if (body.expected_revision !== doc.revision) {
+    return conflict(route, "SETTINGS_REVISION_CONFLICT", "Project settings changed since they were read.")
+  }
+  for (const [field, attr] of Object.entries(INTENT_ATTRIBUTES)) {
+    if (!(field in body)) continue
+    if (body[field] === null) delete doc.overrides.execution[attr]
+    else doc.overrides.execution[attr] = body[field]
+  }
+  if (typeof body.api_key === "string") intentKeyStored.add(projectId)
+  if (body.clear_api_key === true) intentKeyStored.delete(projectId)
+  doc.revision += 1
+  return json(route, intentView(projectId))
+}
+
 // ---------------------------------------------------------------------------
 // Route handlers
 // ---------------------------------------------------------------------------
@@ -918,7 +994,7 @@ async function handleCopy(
  */
 export async function installProviderConfigRoutes(page: Page, bridge: ProjectAccessBridge): Promise<void> {
   const projectPattern = new RegExp(
-    `^/api/v1/projects/(${UUID})/(providers|bindings|credentials|settings)(/.*)?$`
+    `^/api/v1/projects/(${UUID})/(providers|bindings|credentials|settings|serper-intent)(/.*)?$`
   )
   await page.route(
     (url) => projectPattern.test(url.pathname),
@@ -945,6 +1021,7 @@ export async function installProviderConfigRoutes(page: Page, bridge: ProjectAcc
         if (req.method !== "GET" || req.path !== `/api/v1/projects/${projectId}/credentials`) return empty(route, 404)
         return handleProjectCredentials(route, projectId, access.permissions)
       }
+      if (resource === "serper-intent") return handleSerperIntent(route, req, projectId, access.permissions)
       if (req.path.endsWith("/settings")) return handleSettings(route, req, projectId, access.permissions)
       if (/\/settings\/copy(\/preview)?$/.test(req.path)) {
         return handleCopy(route, req, projectId, access.permissions, bridge)

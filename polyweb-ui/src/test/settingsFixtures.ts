@@ -78,3 +78,34 @@ export function settingsResolutionFixture(options: {
     overrides: {},
   }
 }
+
+/** Backend `SerperIntentConfigResponse` wire fixture; overrides use wire names. */
+export function serperIntentConfigFixture(
+  projectId: string,
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> {
+  return {
+    project_id: projectId,
+    revision: 4,
+    system_revision: 1,
+    enabled: true,
+    base_url: null,
+    effective_base_url: "https://openrouter.ai",
+    model: "typesafe/jev-1.14",
+    min_confidence: 0.7,
+    timeout_ms: 800,
+    enabled_override: true,
+    base_url_override: null,
+    model_override: null,
+    min_confidence_override: null,
+    timeout_ms_override: null,
+    system_enabled: false,
+    system_base_url: null,
+    system_model: "typesafe/jev-1.14",
+    system_min_confidence: 0.7,
+    system_timeout_ms: 800,
+    api_key_configured: false,
+    system_api_key_configured: false,
+    ...overrides,
+  }
+}

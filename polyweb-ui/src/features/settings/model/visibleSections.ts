@@ -16,28 +16,17 @@ export interface VisibleSettingsSection {
 }
 
 /**
- * The settings sections the page shows: only those dispatch applies today.
- * Unimplemented routing and execution fields stay hidden; add them back here
- * once the backend applies them. The field catalog keeps every section.
+ * The settings sections the Trace policy tab shows: only those dispatch
+ * applies today. Unimplemented routing and execution fields stay hidden; add
+ * them back here once the backend applies them. The field catalog keeps every
+ * section. Search intent routing (`execution.serper_intent_*`) has its own tab
+ * and endpoint, so it is not listed here.
  */
 export const VISIBLE_SECTIONS: readonly VisibleSettingsSection[] = [
   {
     id: "trace",
     title: SECTION_TITLES.trace,
     section: "trace",
-  },
-  {
-    id: "search-intent-routing",
-    title: "Search intent routing",
-    tag: "Experimental",
-    description:
-      "Routes Serper.dev searches without an explicit search type to the matching Google vertical (news, images, scholar, patents, places, maps, shopping, videos) using a dedicated SystemOne model, separate from caching.",
-    fieldIds: [
-      "execution.serper_intent_routing_enabled",
-      "execution.serper_intent_model",
-      "execution.serper_intent_min_confidence",
-      "execution.serper_intent_timeout_ms",
-    ],
   },
 ]
 

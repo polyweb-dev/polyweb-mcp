@@ -6,19 +6,19 @@ import {
   useProjectScope,
   useProjects,
 } from "@/domains/projects"
+import type { PermissionAccess } from "@/domains/projects"
 import { Button } from "@/shared/ui/button"
 import { PageHeader } from "@/shared/ui/PageHeader"
 import { PillTabs } from "@/shared/ui/PillTabs"
 import { PillTabsList } from "@/shared/ui/PillTabsList"
 import { PillTabsPanel } from "@/shared/ui/PillTabsPanel"
-import {
-  SETTINGS_CONFLICT,
-  useProjectSettingsController,
-} from "../model/useProjectSettingsController"
+import { SETTINGS_CONFLICT } from "../model/useProjectSettingsController"
 import type { ProjectSettingsController } from "../model/useProjectSettingsController"
+import { useSettingsPageControllers } from "../model/useSettingsPageControllers"
 import { VISIBLE_SECTIONS } from "../model/visibleSections"
 import { CopySettingsDialog } from "./CopySettingsDialog"
 import { ProjectCachePolicySection } from "./ProjectCachePolicySection"
+import { SerperIntentSection } from "./SerperIntentSection"
 import { SettingsSaveBar } from "@/shared/ui/SettingsSaveBar"
 import { SettingsSection } from "./SettingsSection"
 
@@ -27,13 +27,14 @@ const NOTE_CLASS = "text-[13px] text-[var(--muted)]"
 
 const SETTINGS_TABS = [
   { value: "trace", label: "Trace policy" },
+  { value: "routing", label: "Search routing" },
   { value: "caching", label: "Caching" },
 ] as const
 
 type SettingsTab = (typeof SETTINGS_TABS)[number]["value"]
 
 function resolveTab(raw: string | null): SettingsTab {
-  return raw === "caching" ? "caching" : "trace"
+  return SETTINGS_TABS.find((tab) => tab.value === raw)?.value ?? "trace"
 }
 
 /** The loaded sections, or the loading or failure note in their place. */
@@ -63,26 +64,53 @@ function settingsBody(controller: ProjectSettingsController, canWrite: boolean, 
   )
 }
 
+/** Write, copy and vault-key rights; copying and key changes also need `settings.write`. */
+function settingsPermissions(access: PermissionAccess | null) {
+  const canWrite = hasPermission(access, PROJECT_PERMISSIONS.settingsWrite)
+  return {
+    canWrite,
+    canCopy: canWrite && hasPermission(access, PROJECT_PERMISSIONS.settingsCopy),
+    canManageKey: canWrite && hasPermission(access, PROJECT_PERMISSIONS.credentialsManagePrivate),
+  }
+}
+
+/** The page-level conflict, failure and saved notes of the Trace and Caching save bar. */
+function renderPageStatus(controller: ProjectSettingsController) {
+  return (
+    <>
+      {controller.conflict && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--status-danger)]/30 bg-[var(--elevated)] px-4 py-3 text-[13px] text-[var(--status-danger)]">
+          <span>{SETTINGS_CONFLICT}</span>
+          <Button size="form" variant="outline" onClick={controller.reload}>Reload settings</Button>
+        </div>
+      )}
+      {controller.message !== null && <p role="alert" className="text-[13px] text-[var(--status-danger)]">{controller.message}</p>}
+      {controller.notice !== null && <p role="status" className="text-[13px] text-[var(--text)]">{controller.notice}</p>}
+    </>
+  )
+}
+
 /**
  * Settings of one project (`settings.read`, gated by the shell).
  *
- * Keeps Trace policy as the default tab and exposes project-scoped cache policy
- * on the Caching tab (`?tab=caching`). Fields are editable only with
- * `settings.write` and where the system allows an override; one save bar writes
- * every change at once. Copy needs `settings.copy` and `settings.write`.
+ * Keeps Trace policy as the default tab, Serper search intent routing on the
+ * Search routing tab (`?tab=routing`) and project-scoped cache policy on the
+ * Caching tab (`?tab=caching`). Fields are editable only with `settings.write`
+ * and where the system allows an override; one save bar writes every Trace and
+ * Caching change at once. Search routing writes through its own revision-bound
+ * endpoint, so it keeps its own save point. Copy needs `settings.copy` and
+ * `settings.write`.
  */
 export function ProjectSettingsPage({ accountId }: { accountId: string }) {
   const { projectId, accessState } = useProjectScope()
   const { projects } = useProjects()
   const [searchParams, setSearchParams] = useSearchParams()
   const activeTab = resolveTab(searchParams.get("tab"))
-  const access = accessState.status === "ready" ? accessState.data : null
-  const canWrite = hasPermission(access, PROJECT_PERMISSIONS.settingsWrite)
-  const canCopy = canWrite && hasPermission(access, PROJECT_PERMISSIONS.settingsCopy)
-  const controller = useProjectSettingsController({ accountId, projectId })
+  const { canWrite, canCopy, canManageKey } = settingsPermissions(accessState.status === "ready" ? accessState.data : null)
+  const { controller, intent, onCopied } = useSettingsPageControllers({ accountId, projectId, canManageKey })
   const [copying, setCopying] = useState(false)
   const sources = useMemo(() => projects.filter((project) => project.id !== projectId), [projects, projectId])
-  const copyTarget = useMemo(() => ({ projectId, onApplied: controller.replace }), [projectId, controller.replace])
+  const copyTarget = useMemo(() => ({ projectId, onApplied: onCopied }), [projectId, onCopied])
 
   const handleTabChange = (next: string) => {
     const resolved = resolveTab(next)
@@ -110,22 +138,18 @@ export function ProjectSettingsPage({ accountId }: { accountId: string }) {
           : {})}
       />
 
-      {controller.conflict && (
-        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--status-danger)]/30 bg-[var(--elevated)] px-4 py-3 text-[13px] text-[var(--status-danger)]">
-          <span>{SETTINGS_CONFLICT}</span>
-          <Button size="form" variant="outline" onClick={controller.reload}>Reload settings</Button>
-        </div>
-      )}
-      {controller.message !== null && <p role="alert" className="text-[13px] text-[var(--status-danger)]">{controller.message}</p>}
-      {controller.notice !== null && <p role="status" className="text-[13px] text-[var(--text)]">{controller.notice}</p>}
+      {renderPageStatus(controller)}
 
       <PillTabs options={SETTINGS_TABS} ariaLabel="Project settings sections" idPrefix="project-settings" value={activeTab} onValueChange={handleTabChange} className="gap-6">
         <PillTabsList />
         <PillTabsPanel value="trace">{settingsBody(controller, canWrite, "trace")}</PillTabsPanel>
+        <PillTabsPanel value="routing">
+          <SerperIntentSection intent={intent} canWrite={canWrite} canManageKey={canManageKey} />
+        </PillTabsPanel>
         <PillTabsPanel value="caching">{settingsBody(controller, canWrite, "caching")}</PillTabsPanel>
       </PillTabs>
 
-      {canWrite && (
+      {canWrite && activeTab !== "routing" && (
         <SettingsSaveBar
           changeCount={controller.changeCount}
           invalidCount={controller.invalidCount}
