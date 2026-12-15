@@ -15,7 +15,8 @@ const UNDO_FAILED = "The change could not be undone. Check the pool's Search and
  *
  * A newer change to the same key closes its older Undo toast, so Undo can
  * never write back a state from before that change. Undo can be pressed after
- * leaving the page, so its failure is a toast, not an inline error.
+ * leaving the page, so its failure is a toast, not an inline error. Removing
+ * or editing the pool closes its Undo too (`closeUndo`).
  */
 export function usePoolOperation(reload: () => void) {
   const [pending, setPending] = useState(false)
@@ -75,9 +76,11 @@ export function usePoolOperation(reload: () => void) {
       setError("A pool must allow at least one operation")
       return
     }
+    // A dropped toggle (another write in flight) leaves the live Undo alone.
+    if (inFlight.current) return
     closeUndo(pool.pool_id)
     if (!enabled) void turnOff(pool, operation)
     else void write(pool, [...pool.operations, operation])
   }
-  return { pending, error, toggle }
+  return { pending, error, toggle, closeUndo }
 }

@@ -86,6 +86,7 @@ export function ProjectProvidersPage({ accountId, renderAddCapacity }: {
     refreshAccess()
     setRevision((value) => value + 1)
   }
+  const operation = usePoolOperation(reload)
   // Removing saves at once; Undo in the toast assigns the same key back. The
   // toast outlives the page, so an Undo failure is a toast too.
   const unassigning = useRef(new Set<string>())
@@ -95,6 +96,7 @@ export function ProjectProvidersPage({ accountId, renderAddCapacity }: {
     setError(null)
     try {
       await detachProjectPool(projectId, pool.pool_id)
+      operation.closeUndo(pool.pool_id)
       reload()
       notifications?.showToast(`${providerTypeName(pool.provider_type)} removed from this project`, "success", {
         action: {
@@ -108,7 +110,6 @@ export function ProjectProvidersPage({ accountId, renderAddCapacity }: {
       unassigning.current.delete(pool.pool_id)
     }
   }
-  const operation = usePoolOperation(reload)
   return <section className="flex flex-1 flex-col space-y-6">
     <PageHeader title="Providers" description="The providers this project uses and the pool that serves each one" />
     <ProviderOwnerLine owner={owner} projectId={projectId} accountId={accountId} isAdmin={isAdmin}
@@ -122,6 +123,10 @@ export function ProjectProvidersPage({ accountId, renderAddCapacity }: {
       unassign={(pool) => void unassign(pool)}
       changeOperation={operation.toggle} operationPending={operation.pending} />
     {renderDialogs({ isOwner, dialog, projectId, projectName: project?.name ?? "this project", missing: dialogProviders,
-      close: () => setDialog(null), saved: () => { setDialog(null); reload() }, renderAddCapacity })}
+      close: () => setDialog(null), saved: () => {
+        if (dialog?.type === "edit") operation.closeUndo(dialog.pool.pool_id)
+        setDialog(null)
+        reload()
+      }, renderAddCapacity })}
   </section>
 }

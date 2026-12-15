@@ -443,6 +443,9 @@ describe("ProjectProvidersPage pool operations", () => {
           has_saved_custom: false, not_allowed: current.includes(operation) ? [] : ["tavily"] })
         return ok({ revision: 1, search: order("search"), fetch: order("fetch") })
       }
+      if (req.method === "POST" && req.url === "/api/v1/account/vault/pools/pool-1/unassign") {
+        return ok({ ...CAPACITY_POOL, id: "pool-1", credential_id: "k1", project_id: null, budget_used_usd: 0, operation_limits: null })
+      }
       if (req.method === "PATCH" && req.url === "/api/v1/account/vault/pools/pool-1") {
         current = (req.body as { operations: string[] }).operations
         return ok({ id: "pool-1", credential_id: "k1", provider_type: "tavily", project_id: PROJECT_ALPHA_ID,
@@ -563,5 +566,28 @@ describe("ProjectProvidersPage pool operations", () => {
 
     // Stale Toast 1 must not stay live where clicking Undo would overwrite the newer Fetch-off change.
     expect(screen.queryByText("Search turned off for Tavily")).not.toBeInTheDocument()
+  })
+
+  it("closes the pool's Undo toast when the pool is unassigned", async () => {
+    const requests = stub(["search", "fetch"])
+    const user = userEvent.setup()
+    function LiveToasts() {
+      const ctx = useContext(NotificationsContext)
+      return ctx ? <ToastContainer toasts={ctx.toasts} onDismiss={ctx.dismissToast} /> : null
+    }
+    renderInProject(
+      <NotificationsProvider>
+        <ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />
+        <LiveToasts />
+      </NotificationsProvider>
+    )
+    await user.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
+    expect(await screen.findByText("Search turned off for Tavily")).toBeInTheDocument()
+    await user.click(await screen.findByRole("tab", { name: "Fetch 1" }))
+    await user.click(await screen.findByRole("button", { name: "Actions for Tavily" }))
+    await user.click(await screen.findByRole("button", { name: "Unassign" }))
+    expect(await screen.findByText("Tavily removed from this project")).toBeInTheDocument()
+    expect(screen.queryByText("Search turned off for Tavily")).not.toBeInTheDocument()
+    expect(requests.requests.filter((req) => req.method === "PATCH")).toHaveLength(1)
   })
 })
