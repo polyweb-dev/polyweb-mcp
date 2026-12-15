@@ -234,24 +234,38 @@ class AllocationTests(unittest.TestCase):
 
     def test_regional_cpu_quota_skips_region_but_not_other_regions(self):
         error = subprocess.CalledProcessError(
-            1, "gcloud", stderr="Quota N2_CPUS exceeded in region northamerica-northeast2"
+            1,
+            "gcloud",
+            stderr="Quota 'N2_CPUS' exceeded. Limit: 100.0 in region northamerica-northeast2.",
         )
-        with patch.object(
-            worker,
-            "run_gcloud",
-            side_effect=[error, subprocess.CompletedProcess([], 0, stdout="ok")],
-        ) as run:
-            worker.create_in_candidates(
-                ["--zone=first", "--machine-type=first"],
-                {},
-                [
-                    ("n2-highcpu-16", "northamerica-northeast2-a"),
-                    ("n2-highcpu-16", "northamerica-northeast2-b"),
-                    ("e2-highcpu-16", "us-west4-a"),
-                ],
-            )
-            self.assertEqual(run.call_count, 2)
-            self.assertIn("--machine-type=e2-highcpu-16", run.call_args.args[0])
+        for source, target, region in (
+            ("n2-highcpu-16", "e2-highcpu-16", "us-west4"),
+            ("n2-highcpu-64", "n2-highcpu-64", "asia-south2"),
+        ):
+            with (
+                self.subTest(machine=source),
+                patch.object(
+                    worker,
+                    "run_gcloud",
+                    side_effect=[error, subprocess.CompletedProcess([], 0, stdout="ok")],
+                ) as run,
+            ):
+                attempts = []
+                worker.create_in_candidates(
+                    ["--zone=first", "--machine-type=first"],
+                    {},
+                    [
+                        (source, "northamerica-northeast2-a"),
+                        (source, "northamerica-northeast2-b"),
+                        (target, f"{region}-a"),
+                    ],
+                    attempts,
+                )
+                self.assertEqual(run.call_count, 2)
+                self.assertIn(f"--machine-type={target}", run.call_args.args[0])
+                self.assertIn(f"--zone={region}-a", run.call_args.args[0])
+                self.assertEqual(attempts[0]["reason"], "regional_quota")
+                self.assertTrue(attempts[1]["ok"])
 
     def test_regional_address_and_instance_quotas_skip_region(self):
         # Every worker has an external IP and a region allows 8 by default, so a

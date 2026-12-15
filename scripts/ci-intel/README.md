@@ -21,6 +21,14 @@ right-sizing, and quality analytics.
 - `clickhouse_client.py`: minimal HTTP `JSONEachRow` ClickHouse client.
 - `sync.py`: CLI supporting `--init-schema`, `--backfill --days N`, `--incremental`, and `--dry-run`.
 - `build_dashboards.py`: generates Grafana dashboards under `dashboards/` and `~/Programs/grafana/dashboards/`.
+- `build_machine_pricing.py`: generates only **CI Machine Pricing & Job Placements**.
+  Reads allowed machines and preference order from `workers.toml`, and job labels
+  from `.woodpecker/*.yaml`. Rebuild after changing either. Its profile charts
+  compare total hourly Spot cost; the catalog splits compute, boot disk and IPv4.
+  Historical panels show actual job/shard placement counts, shares, workers and
+  zones. Short region names are used on charts; tables retain exact region IDs.
+  The horizontal placement chart leaves numeric axis sizing automatic so its
+  plot remains visible at the normal dashboard height.
 - `test_ci_intel.py`: unit tests (`python3 -m unittest discover -s scripts/ci-intel -p 'test_*.py' -v`).
 
 ## VPS Deployment (`~/Programs/ci-intel/`)

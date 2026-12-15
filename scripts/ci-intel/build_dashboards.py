@@ -130,6 +130,57 @@ def table_panel(
     }
 
 
+def barchart_panel(
+    pid: int,
+    title: str,
+    sql: str,
+    x: int,
+    y: int,
+    w: int = 12,
+    h: int = 10,
+    *,
+    unit: str = "s",
+    decimals: int | None = 1,
+    orientation: str = "vertical",
+    x_tick_rotation: int = -35,
+    description: str = "",
+    overrides: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    defaults: dict[str, Any] = {
+        "unit": unit,
+        "custom": {
+            "fillOpacity": 85,
+            "gradientMode": "none",
+            "lineWidth": 1,
+            "axisBorderShow": False,
+        },
+    }
+    if decimals is not None:
+        defaults["decimals"] = decimals
+    return {
+        "id": pid,
+        "type": "barchart",
+        "title": title,
+        "description": description,
+        "datasource": DS,
+        "gridPos": {"x": x, "y": y, "w": w, "h": h},
+        "targets": [ch_target(sql, fmt=1)],
+        "fieldConfig": {"defaults": defaults, "overrides": overrides or []},
+        "options": {
+            "orientation": orientation,
+            "xTickLabelRotation": x_tick_rotation,
+            "xTickLabelSpacing": 0,
+            "showValue": "never",
+            "stacking": "none",
+            "groupWidth": 0.78,
+            "barWidth": 0.9,
+            "barRadius": 0.1,
+            "legend": {"displayMode": "list", "placement": "bottom", "showLegend": True},
+            "tooltip": {"mode": "multi", "sort": "none"},
+        },
+    }
+
+
 def col_override(col: str, *, unit: str | None = None, decimals: int | None = None) -> dict[str, Any]:
     props = []
     if unit is not None:
@@ -666,23 +717,48 @@ def build_live_fleet_dashboard() -> dict[str, Any]:
             "SELECT argMax(active_workers, snapshot_ts) AS v FROM ci_intel.fleet_snapshots",
             0,
             0,
+            w=3,
             unit="short",
         ),
         stat_panel(
             2,
-            "Live vCPUs Used (of 64)",
-            "SELECT argMax(used_vcpus, snapshot_ts) AS v FROM ci_intel.fleet_snapshots",
-            4,
+            "Live vCPUs / Configured Budget",
+            """
+WITH argMax(tuple(used_vcpus, max_vcpus), snapshot_ts) AS latest
+SELECT if(count() = 0, NULL,
+          concat(toString(latest.1), ' / ', toString(latest.2))) AS capacity
+FROM ci_intel.fleet_snapshots
+""",
+            3,
             0,
+            w=5,
             unit="short",
-            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 48}, {"color": "red", "value": 64}],
+        ),
+        stat_panel(
+            12,
+            "vCPU Budget Used",
+            """
+WITH argMax(tuple(used_vcpus, max_vcpus), snapshot_ts) AS latest
+SELECT round(100.0 * latest.1 / nullIf(latest.2, 0), 1) AS utilization_pct
+FROM ci_intel.fleet_snapshots
+""",
+            8,
+            0,
+            unit="percent",
+            decimals=1,
+            thresholds=[
+                {"color": "green", "value": None},
+                {"color": "yellow", "value": 75},
+                {"color": "red", "value": 100},
+            ],
         ),
         stat_panel(
             3,
             "Pending Queue Now",
             "SELECT argMax(pending_total, snapshot_ts) AS v FROM ci_intel.fleet_snapshots",
-            8,
+            12,
             0,
+            w=3,
             unit="short",
             thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 2}, {"color": "orange", "value": 6}],
         ),
@@ -690,8 +766,9 @@ def build_live_fleet_dashboard() -> dict[str, Any]:
             4,
             "Quota-Blocked Snapshots",
             "SELECT countIf(quota_blocked = 1) AS v FROM ci_intel.fleet_snapshots WHERE $__timeFilter(snapshot_ts)",
-            12,
+            15,
             0,
+            w=3,
             unit="short",
             thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 1}, {"color": "red", "value": 10}],
         ),
@@ -699,8 +776,9 @@ def build_live_fleet_dashboard() -> dict[str, Any]:
             5,
             "Avg Provision Time (s)",
             "SELECT round(avg(duration_s), 1) AS v FROM ci_intel.provisioner_events WHERE event_type = 'spawn_ok' AND $__timeFilter(event_ts)",
-            16,
+            18,
             0,
+            w=3,
             unit="s",
             decimals=1,
         ),
@@ -708,14 +786,15 @@ def build_live_fleet_dashboard() -> dict[str, Any]:
             6,
             "Avg Boot-to-First-Job (s)",
             "SELECT round(avg(duration_s), 1) AS v FROM ci_intel.provisioner_events WHERE event_type = 'worker_busy' AND $__timeFilter(event_ts)",
-            20,
+            21,
             0,
+            w=3,
             unit="s",
             decimals=1,
         ),
         ts_panel(
             7,
-            "Live vCPU Budget Utilization vs Quota Cap",
+            "Live vCPUs vs Configured Budget",
             """
 SELECT
     snapshot_ts AS time,
@@ -838,6 +917,9 @@ LIMIT 100
         ),
     ]
 
+    # Grafana defaults to numeric fields; the capacity stat displays a text ratio.
+    panels[1]["options"]["reduceOptions"]["fields"] = "/.*/"
+
     return {
         "uid": "ci-live-fleet",
         "title": "CI Live Fleet & Provisioner Ops",
@@ -853,12 +935,15 @@ LIMIT 100
 
 
 def main() -> None:
+    from build_machine_pricing import build_machine_pricing_dashboard
+
     repo_out = Path(__file__).resolve().parent / "dashboards"
     grafana_out = Path("/home/administrator/Programs/grafana/dashboards")
     dashboards = {
         "ci-cost-and-usage.json": build_cost_and_usage_dashboard(),
         "ci-perf-and-quality.json": build_perf_and_quality_dashboard(),
         "ci-live-fleet.json": build_live_fleet_dashboard(),
+        "ci-machine-pricing.json": build_machine_pricing_dashboard(),
     }
     for out_dir in (repo_out, grafana_out):
         if out_dir == grafana_out and not out_dir.parent.is_dir():

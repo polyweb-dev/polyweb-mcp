@@ -23,7 +23,7 @@ def parse_with(edit):
 class CommittedConfigTests(unittest.TestCase):
     def test_committed_file_is_valid(self):
         settings = workers_config.load_settings()
-        self.assertEqual(settings.max_total_cpus, 64)
+        self.assertEqual(settings.max_total_cpus, 200)
         self.assertEqual(
             settings.size_profiles(),
             {"small": "small", "medium": "medium", "standard": "standard", "heavy": "mutation"},

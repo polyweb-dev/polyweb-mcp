@@ -8,7 +8,8 @@ when:
 # 23,945 mutants take about 75 minutes on 64 vCPUs (pipeline 434), so the source
 # is split into three shards of roughly equal size, each well inside the 115-minute
 # step limit of a mutation VM. Each shard is its own heavy workflow; they take the
-# 64-vCPU budget in turn. "rest" is every file the other shards leave out, so new
+# 64 vCPUs each; they can overlap within the configured fleet budget. "rest" is
+# every file the other shards leave out, so new
 # directories land there.
 #
 # Incremental: each shard starts from its newest earlier report in Gitea and

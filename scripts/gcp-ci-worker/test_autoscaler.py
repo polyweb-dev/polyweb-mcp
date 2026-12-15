@@ -98,6 +98,41 @@ class QueueTests(unittest.TestCase):
         state = self.manage({"pending": [task()] * 5}, max_cpus=32)
         self.assertEqual(len(state["workers"]), 2)
 
+    def test_committed_capacity_handles_200_vcpus_across_polls(self):
+        settings = workers_config.load_settings()
+        for sizes, expected in (
+            (["heavy"] * 3 + ["medium", "small"], {"mutation": 3, "medium": 1}),
+            (["small"] * 51, {"small": 50}),
+        ):
+            with self.subTest(sizes=expected):
+                self.spawn.reset_mock()
+                queue = {"pending": [task(size) for size in sizes]}
+                state = self.manage(
+                    queue, max_workers=settings.max_workers, max_cpus=settings.max_total_cpus
+                )
+                workers = list(state["workers"].values())
+                self.assertEqual(sum(autoscaler.worker_cpus(w["profile"]) for w in workers), 200)
+                self.assertEqual(
+                    {
+                        profile: sum(w["profile"] == profile for w in workers)
+                        for profile in expected
+                    },
+                    expected,
+                )
+                self.manage(
+                    queue,
+                    state,
+                    now=1005,
+                    max_workers=settings.max_workers,
+                    max_cpus=settings.max_total_cpus,
+                )
+                self.assertEqual(self.spawn.call_count, len(workers))
+                snapshot = autoscaler.build_fleet_snapshot(queue, state, settings.max_total_cpus)
+                self.assertEqual(snapshot["used_vcpus"], 200)
+                self.assertEqual(snapshot["max_vcpus"], 200)
+                self.assertEqual(snapshot["quota_blocked"], 1)
+
+
     def test_small_and_medium_workflows_get_their_own_profiles(self):
         state = self.manage({"pending": [task("small"), task("medium"), task()]})
         self.assertEqual(

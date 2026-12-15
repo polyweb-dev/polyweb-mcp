@@ -21,11 +21,11 @@ poll_interval_seconds = 10
 idle_timeout_seconds = 120
 # A worker whose agent never takes work is replaced after this.
 worker_startup_timeout_seconds = 300
-# max_total_cpus is the binding limit: 64 is the project-wide GCP vCPU quota.
-# 16 workers (64 / 4 vCPUs) never binds before it. Past the 8 in-use external IPs a
-# region allows, worker.py falls back to the next candidate region.
-max_workers = 16
-max_total_cpus = 64
+# Project-wide CPU quota approved at 200 on 2026-12-15. Fifty workers leave room
+# for the smallest profile (200 / 4 vCPUs). Regional CPU, address and instance
+# quotas still apply; worker.py falls back to the next configured region.
+max_workers = 50
+max_total_cpus = 200
 
 # Profiles. A workflow's `size` label selects the profile with that size_label.
 # Every candidate machine must have the profile's vcpus (checked on load). Candidates

@@ -1,0 +1,795 @@
+{
+  "uid": "ci-machine-pricing",
+  "title": "CI Machine Pricing & Job Placements",
+  "tags": [
+    "ci-intel",
+    "pricing",
+    "gcp",
+    "placement"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 40,
+  "version": 1,
+  "refresh": "5m",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "profile",
+        "label": "Profile",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse-ci-intel"
+        },
+        "query": "SELECT DISTINCT profile FROM (SELECT * FROM values('profile_order UInt8, profile String, size_label String, jobs String, priority UInt16, machine_type String, machine_family String, region String, vcpus UInt16, memory_gib Float64, disk_gib UInt16',\n(1, 'small', 'small', 'api-bdd, api-live', 1, 'n2-highcpu-4', 'n2', 'northamerica-northeast2', 4, 4.0, 20),\n(1, 'small', 'small', 'api-bdd, api-live', 2, 'e2-highcpu-4', 'e2', 'us-west4', 4, 4.0, 20),\n(1, 'small', 'small', 'api-bdd, api-live', 3, 'n2-highcpu-4', 'n2', 'asia-south2', 4, 4.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 1, 'n2-highcpu-8', 'n2', 'northamerica-northeast2', 8, 8.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 2, 'e2-highcpu-8', 'e2', 'us-west4', 8, 8.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 3, 'n2-highcpu-8', 'n2', 'asia-south2', 8, 8.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 1, 'n2-highcpu-16', 'n2', 'northamerica-northeast2', 16, 16.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 2, 'e2-highcpu-16', 'e2', 'us-west4', 16, 16.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 3, 'n2-highcpu-16', 'n2', 'asia-south2', 16, 16.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 1, 'n2-highcpu-64', 'n2', 'northamerica-northeast2', 64, 64.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 2, 'n2-highcpu-64', 'n2', 'asia-south2', 64, 64.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 3, 'n2-highcpu-64', 'n2', 'europe-west8', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 1, 'n2-highcpu-64', 'n2', 'northamerica-northeast2', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 2, 'n2-highcpu-64', 'n2', 'asia-south2', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 3, 'n2-highcpu-64', 'n2', 'europe-west8', 64, 64.0, 20))) ORDER BY profile",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 1,
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "region",
+        "label": "Region",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse-ci-intel"
+        },
+        "query": "SELECT DISTINCT region FROM (SELECT * FROM values('profile_order UInt8, profile String, size_label String, jobs String, priority UInt16, machine_type String, machine_family String, region String, vcpus UInt16, memory_gib Float64, disk_gib UInt16',\n(1, 'small', 'small', 'api-bdd, api-live', 1, 'n2-highcpu-4', 'n2', 'northamerica-northeast2', 4, 4.0, 20),\n(1, 'small', 'small', 'api-bdd, api-live', 2, 'e2-highcpu-4', 'e2', 'us-west4', 4, 4.0, 20),\n(1, 'small', 'small', 'api-bdd, api-live', 3, 'n2-highcpu-4', 'n2', 'asia-south2', 4, 4.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 1, 'n2-highcpu-8', 'n2', 'northamerica-northeast2', 8, 8.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 2, 'e2-highcpu-8', 'e2', 'us-west4', 8, 8.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 3, 'n2-highcpu-8', 'n2', 'asia-south2', 8, 8.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 1, 'n2-highcpu-16', 'n2', 'northamerica-northeast2', 16, 16.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 2, 'e2-highcpu-16', 'e2', 'us-west4', 16, 16.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 3, 'n2-highcpu-16', 'n2', 'asia-south2', 16, 16.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 1, 'n2-highcpu-64', 'n2', 'northamerica-northeast2', 64, 64.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 2, 'n2-highcpu-64', 'n2', 'asia-south2', 64, 64.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 3, 'n2-highcpu-64', 'n2', 'europe-west8', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 1, 'n2-highcpu-64', 'n2', 'northamerica-northeast2', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 2, 'n2-highcpu-64', 'n2', 'asia-south2', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 3, 'n2-highcpu-64', 'n2', 'europe-west8', 64, 64.0, 20))) UNION DISTINCT SELECT if(empty(region), 'Unknown', region) AS region FROM ci_intel.v_workflow_runs ORDER BY region",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 1,
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "job",
+        "label": "Job (actual runs)",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse-ci-intel"
+        },
+        "query": "SELECT DISTINCT workflow_name FROM ci_intel.v_workflow_runs ORDER BY workflow_name",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 1,
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "How to read this dashboard",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 4
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**Configured policy:** priority 1 \u2192 2 \u2192 3 within each profile; all zones in a region are tried first. `combined` is manual only. The table lists every allowed machine/region, even if it has never run.\n\n**Costs:** USD list estimates for Spot compute + boot disk + external IPv4; network egress, taxes and credits are excluded. Prices refresh daily; check `price_checked`. Ten minutes assumes the same uptime for all three components.\n\n**Actual placements below:** one execution per job/shard, including failed and running jobs, in the selected time range. Profile and Region filter both sections; Job filters actual runs. Unknown placements remain visible. Historical machines may differ from today's policy."
+      }
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Allowed machines \u2014 CI preference order",
+      "description": "Priority 1 is tried first within each profile, then every zone in that region before the next candidate. Blank prices mean a regional rate is missing. Jobs come from workflow scheduling labels.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 13
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT profile, size_label AS label, jobs, priority,\n    machine_type AS machine, region, vcpus, memory_gib, disk_gib,\n    compute_hourly AS compute_usd_h, disk_hourly AS disk_usd_h, ip_hourly AS ipv4_usd_h,\n    total_hourly AS total_usd_h, total_hourly / 6 AS estimated_10_min_usd,\n    price_checked, price_source\nFROM (\nWITH candidates AS (SELECT * FROM values('profile_order UInt8, profile String, size_label String, jobs String, priority UInt16, machine_type String, machine_family String, region String, vcpus UInt16, memory_gib Float64, disk_gib UInt16',\n(1, 'small', 'small', 'api-bdd, api-live', 1, 'n2-highcpu-4', 'n2', 'northamerica-northeast2', 4, 4.0, 20),\n(1, 'small', 'small', 'api-bdd, api-live', 2, 'e2-highcpu-4', 'e2', 'us-west4', 4, 4.0, 20),\n(1, 'small', 'small', 'api-bdd, api-live', 3, 'n2-highcpu-4', 'n2', 'asia-south2', 4, 4.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 1, 'n2-highcpu-8', 'n2', 'northamerica-northeast2', 8, 8.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 2, 'e2-highcpu-8', 'e2', 'us-west4', 8, 8.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 3, 'n2-highcpu-8', 'n2', 'asia-south2', 8, 8.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 1, 'n2-highcpu-16', 'n2', 'northamerica-northeast2', 16, 16.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 2, 'e2-highcpu-16', 'e2', 'us-west4', 16, 16.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 3, 'n2-highcpu-16', 'n2', 'asia-south2', 16, 16.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 1, 'n2-highcpu-64', 'n2', 'northamerica-northeast2', 64, 64.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 2, 'n2-highcpu-64', 'n2', 'asia-south2', 64, 64.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 3, 'n2-highcpu-64', 'n2', 'europe-west8', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 1, 'n2-highcpu-64', 'n2', 'northamerica-northeast2', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 2, 'n2-highcpu-64', 'n2', 'asia-south2', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 3, 'n2-highcpu-64', 'n2', 'europe-west8', 64, 64.0, 20))),\nrates AS (\n    SELECT region, machine_family,\n        argMax(tuple(vcpu_usd_per_hour, ram_gib_usd_per_hour,\n                     pd_balanced_gib_usd_per_month, external_ip_usd_per_hour,\n                     updated_at, notes), tuple(effective_from, updated_at)) AS rate,\n        1 AS has_price\n    FROM ci_intel.v_gcp_pricing\n    WHERE provisioning_model = 'SPOT' AND effective_from <= today()\n    GROUP BY region, machine_family\n)\nSELECT c.*,\n    if(r.has_price = 1, c.vcpus * r.rate.1 + c.memory_gib * r.rate.2, NULL) AS compute_hourly,\n    if(r.has_price = 1, c.disk_gib * r.rate.3 / 730.0, NULL) AS disk_hourly,\n    if(r.has_price = 1, r.rate.4, NULL) AS ip_hourly,\n    compute_hourly + disk_hourly + ip_hourly AS total_hourly,\n    if(r.has_price = 1, r.rate.5, NULL) AS price_checked,\n    if(r.has_price = 1, r.rate.6, 'Missing regional price') AS price_source\nFROM candidates AS c\nLEFT JOIN rates AS r ON c.region = r.region AND c.machine_family = r.machine_family\nWHERE match(c.profile, '^(${profile:regex})$')\n  AND match(c.region, '^(${region:regex})$')\n) ORDER BY profile_order, priority",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "compute_usd_h"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "disk_usd_h"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ipv4_usd_h"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "total_usd_h"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "estimated_10_min_usd"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "barchart",
+      "title": "Small \u00b7 4 vCPUs \u00b7 USD / hour",
+      "description": "Jobs: api-bdd, api-live. Priority #1 is tried first. Total hourly Spot compute + boot disk + IPv4; the table above breaks down each component. Each profile has its own price axis.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT concat('#', toString(priority), ' ', transform(region, ['northamerica-northeast2', 'us-west4', 'asia-south2', 'europe-west8', 'us-central1', 'us-south1'], ['Toronto', 'Las Vegas', 'Delhi', 'Milan', 'Iowa', 'Dallas'], region),\n              ' \u00b7 ', upper(machine_family)) AS candidate,\n    total_hourly AS hourly_cost\nFROM (\nWITH candidates AS (SELECT * FROM values('profile_order UInt8, profile String, size_label String, jobs String, priority UInt16, machine_type String, machine_family String, region String, vcpus UInt16, memory_gib Float64, disk_gib UInt16',\n(1, 'small', 'small', 'api-bdd, api-live', 1, 'n2-highcpu-4', 'n2', 'northamerica-northeast2', 4, 4.0, 20),\n(1, 'small', 'small', 'api-bdd, api-live', 2, 'e2-highcpu-4', 'e2', 'us-west4', 4, 4.0, 20),\n(1, 'small', 'small', 'api-bdd, api-live', 3, 'n2-highcpu-4', 'n2', 'asia-south2', 4, 4.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 1, 'n2-highcpu-8', 'n2', 'northamerica-northeast2', 8, 8.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 2, 'e2-highcpu-8', 'e2', 'us-west4', 8, 8.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 3, 'n2-highcpu-8', 'n2', 'asia-south2', 8, 8.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 1, 'n2-highcpu-16', 'n2', 'northamerica-northeast2', 16, 16.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 2, 'e2-highcpu-16', 'e2', 'us-west4', 16, 16.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 3, 'n2-highcpu-16', 'n2', 'asia-south2', 16, 16.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 1, 'n2-highcpu-64', 'n2', 'northamerica-northeast2', 64, 64.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 2, 'n2-highcpu-64', 'n2', 'asia-south2', 64, 64.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 3, 'n2-highcpu-64', 'n2', 'europe-west8', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 1, 'n2-highcpu-64', 'n2', 'northamerica-northeast2', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 2, 'n2-highcpu-64', 'n2', 'asia-south2', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 3, 'n2-highcpu-64', 'n2', 'europe-west8', 64, 64.0, 20))),\nrates AS (\n    SELECT region, machine_family,\n        argMax(tuple(vcpu_usd_per_hour, ram_gib_usd_per_hour,\n                     pd_balanced_gib_usd_per_month, external_ip_usd_per_hour,\n                     updated_at, notes), tuple(effective_from, updated_at)) AS rate,\n        1 AS has_price\n    FROM ci_intel.v_gcp_pricing\n    WHERE provisioning_model = 'SPOT' AND effective_from <= today()\n    GROUP BY region, machine_family\n)\nSELECT c.*,\n    if(r.has_price = 1, c.vcpus * r.rate.1 + c.memory_gib * r.rate.2, NULL) AS compute_hourly,\n    if(r.has_price = 1, c.disk_gib * r.rate.3 / 730.0, NULL) AS disk_hourly,\n    if(r.has_price = 1, r.rate.4, NULL) AS ip_hourly,\n    compute_hourly + disk_hourly + ip_hourly AS total_hourly,\n    if(r.has_price = 1, r.rate.5, NULL) AS price_checked,\n    if(r.has_price = 1, r.rate.6, 'Missing regional price') AS price_source\nFROM candidates AS c\nLEFT JOIN rates AS r ON c.region = r.region AND c.machine_family = r.machine_family\nWHERE match(c.profile, '^(${profile:regex})$')\n  AND match(c.region, '^(${region:regex})$')\n) WHERE profile_order = 1 ORDER BY priority",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "custom": {
+            "fillOpacity": 90,
+            "gradientMode": "none",
+            "lineWidth": 0,
+            "axisBorderShow": false,
+            "axisLabel": "USD / hour",
+            "axisColorMode": "text"
+          },
+          "decimals": 4,
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "vertical",
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0,
+        "showValue": "always",
+        "stacking": "none",
+        "groupWidth": 0.65,
+        "barWidth": 0.75,
+        "barRadius": 0.15,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        },
+        "xField": "candidate"
+      }
+    },
+    {
+      "id": 11,
+      "type": "barchart",
+      "title": "Medium \u00b7 8 vCPUs \u00b7 USD / hour",
+      "description": "Jobs: formal-tla, provider-mock, ui-bombadil. Priority #1 is tried first. Total hourly Spot compute + boot disk + IPv4; the table above breaks down each component. Each profile has its own price axis.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 17,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT concat('#', toString(priority), ' ', transform(region, ['northamerica-northeast2', 'us-west4', 'asia-south2', 'europe-west8', 'us-central1', 'us-south1'], ['Toronto', 'Las Vegas', 'Delhi', 'Milan', 'Iowa', 'Dallas'], region),\n              ' \u00b7 ', upper(machine_family)) AS candidate,\n    total_hourly AS hourly_cost\nFROM (\nWITH candidates AS (SELECT * FROM values('profile_order UInt8, profile String, size_label String, jobs String, priority UInt16, machine_type String, machine_family String, region String, vcpus UInt16, memory_gib Float64, disk_gib UInt16',\n(1, 'small', 'small', 'api-bdd, api-live', 1, 'n2-highcpu-4', 'n2', 'northamerica-northeast2', 4, 4.0, 20),\n(1, 'small', 'small', 'api-bdd, api-live', 2, 'e2-highcpu-4', 'e2', 'us-west4', 4, 4.0, 20),\n(1, 'small', 'small', 'api-bdd, api-live', 3, 'n2-highcpu-4', 'n2', 'asia-south2', 4, 4.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 1, 'n2-highcpu-8', 'n2', 'northamerica-northeast2', 8, 8.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 2, 'e2-highcpu-8', 'e2', 'us-west4', 8, 8.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 3, 'n2-highcpu-8', 'n2', 'asia-south2', 8, 8.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 1, 'n2-highcpu-16', 'n2', 'northamerica-northeast2', 16, 16.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 2, 'e2-highcpu-16', 'e2', 'us-west4', 16, 16.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 3, 'n2-highcpu-16', 'n2', 'asia-south2', 16, 16.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 1, 'n2-highcpu-64', 'n2', 'northamerica-northeast2', 64, 64.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 2, 'n2-highcpu-64', 'n2', 'asia-south2', 64, 64.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 3, 'n2-highcpu-64', 'n2', 'europe-west8', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 1, 'n2-highcpu-64', 'n2', 'northamerica-northeast2', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 2, 'n2-highcpu-64', 'n2', 'asia-south2', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 3, 'n2-highcpu-64', 'n2', 'europe-west8', 64, 64.0, 20))),\nrates AS (\n    SELECT region, machine_family,\n        argMax(tuple(vcpu_usd_per_hour, ram_gib_usd_per_hour,\n                     pd_balanced_gib_usd_per_month, external_ip_usd_per_hour,\n                     updated_at, notes), tuple(effective_from, updated_at)) AS rate,\n        1 AS has_price\n    FROM ci_intel.v_gcp_pricing\n    WHERE provisioning_model = 'SPOT' AND effective_from <= today()\n    GROUP BY region, machine_family\n)\nSELECT c.*,\n    if(r.has_price = 1, c.vcpus * r.rate.1 + c.memory_gib * r.rate.2, NULL) AS compute_hourly,\n    if(r.has_price = 1, c.disk_gib * r.rate.3 / 730.0, NULL) AS disk_hourly,\n    if(r.has_price = 1, r.rate.4, NULL) AS ip_hourly,\n    compute_hourly + disk_hourly + ip_hourly AS total_hourly,\n    if(r.has_price = 1, r.rate.5, NULL) AS price_checked,\n    if(r.has_price = 1, r.rate.6, 'Missing regional price') AS price_source\nFROM candidates AS c\nLEFT JOIN rates AS r ON c.region = r.region AND c.machine_family = r.machine_family\nWHERE match(c.profile, '^(${profile:regex})$')\n  AND match(c.region, '^(${region:regex})$')\n) WHERE profile_order = 2 ORDER BY priority",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "custom": {
+            "fillOpacity": 90,
+            "gradientMode": "none",
+            "lineWidth": 0,
+            "axisBorderShow": false,
+            "axisLabel": "USD / hour",
+            "axisColorMode": "text"
+          },
+          "decimals": 4,
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "vertical",
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0,
+        "showValue": "always",
+        "stacking": "none",
+        "groupWidth": 0.65,
+        "barWidth": 0.75,
+        "barRadius": 0.15,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        },
+        "xField": "candidate"
+      }
+    },
+    {
+      "id": 12,
+      "type": "barchart",
+      "title": "Standard \u00b7 16 vCPUs \u00b7 USD / hour",
+      "description": "Jobs: api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality. Priority #1 is tried first. Total hourly Spot compute + boot disk + IPv4; the table above breaks down each component. Each profile has its own price axis.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT concat('#', toString(priority), ' ', transform(region, ['northamerica-northeast2', 'us-west4', 'asia-south2', 'europe-west8', 'us-central1', 'us-south1'], ['Toronto', 'Las Vegas', 'Delhi', 'Milan', 'Iowa', 'Dallas'], region),\n              ' \u00b7 ', upper(machine_family)) AS candidate,\n    total_hourly AS hourly_cost\nFROM (\nWITH candidates AS (SELECT * FROM values('profile_order UInt8, profile String, size_label String, jobs String, priority UInt16, machine_type String, machine_family String, region String, vcpus UInt16, memory_gib Float64, disk_gib UInt16',\n(1, 'small', 'small', 'api-bdd, api-live', 1, 'n2-highcpu-4', 'n2', 'northamerica-northeast2', 4, 4.0, 20),\n(1, 'small', 'small', 'api-bdd, api-live', 2, 'e2-highcpu-4', 'e2', 'us-west4', 4, 4.0, 20),\n(1, 'small', 'small', 'api-bdd, api-live', 3, 'n2-highcpu-4', 'n2', 'asia-south2', 4, 4.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 1, 'n2-highcpu-8', 'n2', 'northamerica-northeast2', 8, 8.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 2, 'e2-highcpu-8', 'e2', 'us-west4', 8, 8.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 3, 'n2-highcpu-8', 'n2', 'asia-south2', 8, 8.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 1, 'n2-highcpu-16', 'n2', 'northamerica-northeast2', 16, 16.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 2, 'e2-highcpu-16', 'e2', 'us-west4', 16, 16.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 3, 'n2-highcpu-16', 'n2', 'asia-south2', 16, 16.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 1, 'n2-highcpu-64', 'n2', 'northamerica-northeast2', 64, 64.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 2, 'n2-highcpu-64', 'n2', 'asia-south2', 64, 64.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 3, 'n2-highcpu-64', 'n2', 'europe-west8', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 1, 'n2-highcpu-64', 'n2', 'northamerica-northeast2', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 2, 'n2-highcpu-64', 'n2', 'asia-south2', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 3, 'n2-highcpu-64', 'n2', 'europe-west8', 64, 64.0, 20))),\nrates AS (\n    SELECT region, machine_family,\n        argMax(tuple(vcpu_usd_per_hour, ram_gib_usd_per_hour,\n                     pd_balanced_gib_usd_per_month, external_ip_usd_per_hour,\n                     updated_at, notes), tuple(effective_from, updated_at)) AS rate,\n        1 AS has_price\n    FROM ci_intel.v_gcp_pricing\n    WHERE provisioning_model = 'SPOT' AND effective_from <= today()\n    GROUP BY region, machine_family\n)\nSELECT c.*,\n    if(r.has_price = 1, c.vcpus * r.rate.1 + c.memory_gib * r.rate.2, NULL) AS compute_hourly,\n    if(r.has_price = 1, c.disk_gib * r.rate.3 / 730.0, NULL) AS disk_hourly,\n    if(r.has_price = 1, r.rate.4, NULL) AS ip_hourly,\n    compute_hourly + disk_hourly + ip_hourly AS total_hourly,\n    if(r.has_price = 1, r.rate.5, NULL) AS price_checked,\n    if(r.has_price = 1, r.rate.6, 'Missing regional price') AS price_source\nFROM candidates AS c\nLEFT JOIN rates AS r ON c.region = r.region AND c.machine_family = r.machine_family\nWHERE match(c.profile, '^(${profile:regex})$')\n  AND match(c.region, '^(${region:regex})$')\n) WHERE profile_order = 3 ORDER BY priority",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "custom": {
+            "fillOpacity": 90,
+            "gradientMode": "none",
+            "lineWidth": 0,
+            "axisBorderShow": false,
+            "axisLabel": "USD / hour",
+            "axisColorMode": "text"
+          },
+          "decimals": 4,
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "vertical",
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0,
+        "showValue": "always",
+        "stacking": "none",
+        "groupWidth": 0.65,
+        "barWidth": 0.75,
+        "barRadius": 0.15,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        },
+        "xField": "candidate"
+      }
+    },
+    {
+      "id": 13,
+      "type": "barchart",
+      "title": "Mutation \u00b7 64 vCPUs \u00b7 USD / hour",
+      "description": "Jobs: api-mutation, ui-mutation. Priority #1 is tried first. Total hourly Spot compute + boot disk + IPv4; the table above breaks down each component. Each profile has its own price axis.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 25,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT concat('#', toString(priority), ' ', transform(region, ['northamerica-northeast2', 'us-west4', 'asia-south2', 'europe-west8', 'us-central1', 'us-south1'], ['Toronto', 'Las Vegas', 'Delhi', 'Milan', 'Iowa', 'Dallas'], region),\n              ' \u00b7 ', upper(machine_family)) AS candidate,\n    total_hourly AS hourly_cost\nFROM (\nWITH candidates AS (SELECT * FROM values('profile_order UInt8, profile String, size_label String, jobs String, priority UInt16, machine_type String, machine_family String, region String, vcpus UInt16, memory_gib Float64, disk_gib UInt16',\n(1, 'small', 'small', 'api-bdd, api-live', 1, 'n2-highcpu-4', 'n2', 'northamerica-northeast2', 4, 4.0, 20),\n(1, 'small', 'small', 'api-bdd, api-live', 2, 'e2-highcpu-4', 'e2', 'us-west4', 4, 4.0, 20),\n(1, 'small', 'small', 'api-bdd, api-live', 3, 'n2-highcpu-4', 'n2', 'asia-south2', 4, 4.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 1, 'n2-highcpu-8', 'n2', 'northamerica-northeast2', 8, 8.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 2, 'e2-highcpu-8', 'e2', 'us-west4', 8, 8.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 3, 'n2-highcpu-8', 'n2', 'asia-south2', 8, 8.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 1, 'n2-highcpu-16', 'n2', 'northamerica-northeast2', 16, 16.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 2, 'e2-highcpu-16', 'e2', 'us-west4', 16, 16.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 3, 'n2-highcpu-16', 'n2', 'asia-south2', 16, 16.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 1, 'n2-highcpu-64', 'n2', 'northamerica-northeast2', 64, 64.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 2, 'n2-highcpu-64', 'n2', 'asia-south2', 64, 64.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 3, 'n2-highcpu-64', 'n2', 'europe-west8', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 1, 'n2-highcpu-64', 'n2', 'northamerica-northeast2', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 2, 'n2-highcpu-64', 'n2', 'asia-south2', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 3, 'n2-highcpu-64', 'n2', 'europe-west8', 64, 64.0, 20))),\nrates AS (\n    SELECT region, machine_family,\n        argMax(tuple(vcpu_usd_per_hour, ram_gib_usd_per_hour,\n                     pd_balanced_gib_usd_per_month, external_ip_usd_per_hour,\n                     updated_at, notes), tuple(effective_from, updated_at)) AS rate,\n        1 AS has_price\n    FROM ci_intel.v_gcp_pricing\n    WHERE provisioning_model = 'SPOT' AND effective_from <= today()\n    GROUP BY region, machine_family\n)\nSELECT c.*,\n    if(r.has_price = 1, c.vcpus * r.rate.1 + c.memory_gib * r.rate.2, NULL) AS compute_hourly,\n    if(r.has_price = 1, c.disk_gib * r.rate.3 / 730.0, NULL) AS disk_hourly,\n    if(r.has_price = 1, r.rate.4, NULL) AS ip_hourly,\n    compute_hourly + disk_hourly + ip_hourly AS total_hourly,\n    if(r.has_price = 1, r.rate.5, NULL) AS price_checked,\n    if(r.has_price = 1, r.rate.6, 'Missing regional price') AS price_source\nFROM candidates AS c\nLEFT JOIN rates AS r ON c.region = r.region AND c.machine_family = r.machine_family\nWHERE match(c.profile, '^(${profile:regex})$')\n  AND match(c.region, '^(${region:regex})$')\n) WHERE profile_order = 4 ORDER BY priority",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "custom": {
+            "fillOpacity": 90,
+            "gradientMode": "none",
+            "lineWidth": 0,
+            "axisBorderShow": false,
+            "axisLabel": "USD / hour",
+            "axisColorMode": "text"
+          },
+          "decimals": 4,
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "vertical",
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0,
+        "showValue": "always",
+        "stacking": "none",
+        "groupWidth": 0.65,
+        "barWidth": 0.75,
+        "barRadius": 0.15,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        },
+        "xField": "candidate"
+      }
+    },
+    {
+      "id": 14,
+      "type": "barchart",
+      "title": "Manual (combined) \u00b7 64 vCPUs \u00b7 USD / hour",
+      "description": "Jobs: Manual only (any job). Priority #1 is tried first. Total hourly Spot compute + boot disk + IPv4; the table above breaks down each component. Each profile has its own price axis.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT concat('#', toString(priority), ' ', transform(region, ['northamerica-northeast2', 'us-west4', 'asia-south2', 'europe-west8', 'us-central1', 'us-south1'], ['Toronto', 'Las Vegas', 'Delhi', 'Milan', 'Iowa', 'Dallas'], region),\n              ' \u00b7 ', upper(machine_family)) AS candidate,\n    total_hourly AS hourly_cost\nFROM (\nWITH candidates AS (SELECT * FROM values('profile_order UInt8, profile String, size_label String, jobs String, priority UInt16, machine_type String, machine_family String, region String, vcpus UInt16, memory_gib Float64, disk_gib UInt16',\n(1, 'small', 'small', 'api-bdd, api-live', 1, 'n2-highcpu-4', 'n2', 'northamerica-northeast2', 4, 4.0, 20),\n(1, 'small', 'small', 'api-bdd, api-live', 2, 'e2-highcpu-4', 'e2', 'us-west4', 4, 4.0, 20),\n(1, 'small', 'small', 'api-bdd, api-live', 3, 'n2-highcpu-4', 'n2', 'asia-south2', 4, 4.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 1, 'n2-highcpu-8', 'n2', 'northamerica-northeast2', 8, 8.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 2, 'e2-highcpu-8', 'e2', 'us-west4', 8, 8.0, 20),\n(2, 'medium', 'medium', 'formal-tla, provider-mock, ui-bombadil', 3, 'n2-highcpu-8', 'n2', 'asia-south2', 8, 8.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 1, 'n2-highcpu-16', 'n2', 'northamerica-northeast2', 16, 16.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 2, 'e2-highcpu-16', 'e2', 'us-west4', 16, 16.0, 20),\n(3, 'standard', 'standard', 'api-integration, api-latency, api-unit, code-quality-crap, image-builder, ui-bdd, ui-quality', 3, 'n2-highcpu-16', 'n2', 'asia-south2', 16, 16.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 1, 'n2-highcpu-64', 'n2', 'northamerica-northeast2', 64, 64.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 2, 'n2-highcpu-64', 'n2', 'asia-south2', 64, 64.0, 20),\n(4, 'mutation', 'heavy', 'api-mutation, ui-mutation', 3, 'n2-highcpu-64', 'n2', 'europe-west8', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 1, 'n2-highcpu-64', 'n2', 'northamerica-northeast2', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 2, 'n2-highcpu-64', 'n2', 'asia-south2', 64, 64.0, 20),\n(5, 'combined', '*', 'Manual only (any job)', 3, 'n2-highcpu-64', 'n2', 'europe-west8', 64, 64.0, 20))),\nrates AS (\n    SELECT region, machine_family,\n        argMax(tuple(vcpu_usd_per_hour, ram_gib_usd_per_hour,\n                     pd_balanced_gib_usd_per_month, external_ip_usd_per_hour,\n                     updated_at, notes), tuple(effective_from, updated_at)) AS rate,\n        1 AS has_price\n    FROM ci_intel.v_gcp_pricing\n    WHERE provisioning_model = 'SPOT' AND effective_from <= today()\n    GROUP BY region, machine_family\n)\nSELECT c.*,\n    if(r.has_price = 1, c.vcpus * r.rate.1 + c.memory_gib * r.rate.2, NULL) AS compute_hourly,\n    if(r.has_price = 1, c.disk_gib * r.rate.3 / 730.0, NULL) AS disk_hourly,\n    if(r.has_price = 1, r.rate.4, NULL) AS ip_hourly,\n    compute_hourly + disk_hourly + ip_hourly AS total_hourly,\n    if(r.has_price = 1, r.rate.5, NULL) AS price_checked,\n    if(r.has_price = 1, r.rate.6, 'Missing regional price') AS price_source\nFROM candidates AS c\nLEFT JOIN rates AS r ON c.region = r.region AND c.machine_family = r.machine_family\nWHERE match(c.profile, '^(${profile:regex})$')\n  AND match(c.region, '^(${region:regex})$')\n) WHERE profile_order = 5 ORDER BY priority",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "custom": {
+            "fillOpacity": 90,
+            "gradientMode": "none",
+            "lineWidth": 0,
+            "axisBorderShow": false,
+            "axisLabel": "USD / hour",
+            "axisColorMode": "text"
+          },
+          "decimals": 4,
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "vertical",
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0,
+        "showValue": "always",
+        "stacking": "none",
+        "groupWidth": 0.65,
+        "barWidth": 0.75,
+        "barRadius": 0.15,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        },
+        "xField": "candidate"
+      }
+    },
+    {
+      "id": 4,
+      "type": "barchart",
+      "title": "Where jobs actually ran \u2014 executions by region and machine",
+      "description": "Counts workflow executions, including separate mutation shards; queued jobs that never started are excluded. Unknown means the collector could not attribute a placement.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 33,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT concat(transform(placement_region, ['northamerica-northeast2', 'us-west4', 'asia-south2', 'europe-west8', 'us-central1', 'us-south1'], ['Toronto', 'Las Vegas', 'Delhi', 'Milan', 'Iowa', 'Dallas'], placement_region), ' \u00b7 ', placement_machine) AS placement,\n    count() AS executions\nFROM (\nSELECT *, if(empty(region), 'Unknown', region) AS placement_region,\n    if(empty(machine_type), 'Unknown', machine_type) AS placement_machine,\n    if(empty(zone), 'Unknown', zone) AS placement_zone\nFROM ci_intel.v_workflow_runs\nWHERE $__timeFilter(started_at)\n  AND match(profile, '^(${profile:regex})$')\n  AND match(if(empty(region), 'Unknown', region), '^(${region:regex})$')\n  AND match(workflow_name, '^(${job:regex})$')\n) GROUP BY placement ORDER BY executions DESC, placement",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "custom": {
+            "fillOpacity": 90,
+            "gradientMode": "none",
+            "lineWidth": 0,
+            "axisBorderShow": false,
+            "axisLabel": "Executions",
+            "axisColorMode": "text"
+          },
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0,
+        "showValue": "always",
+        "stacking": "none",
+        "groupWidth": 0.65,
+        "barWidth": 0.75,
+        "barRadius": 0.15,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Actual job placement split",
+      "description": "Share is within each job/shard after filters. Spend is attributed VM cost, including its share of idle time; it is an estimate, not an invoice.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 41,
+        "w": 24,
+        "h": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT workflow_name AS job, shard, profile,\n    placement_region AS region, placement_zone AS zone, placement_machine AS machine,\n    count() AS executions,\n    round(100.0 * count() / sum(count()) OVER\n        (PARTITION BY workflow_name, shard), 1) AS job_share_pct,\n    countIf(status = 'success') AS succeeded, countIf(status = 'failure') AS failed,\n    countIf(status NOT IN ('success', 'failure')) AS other,\n    round(avg(duration_s), 1) AS avg_runtime_s,\n    round(sum(amortized_cost_usd), 4) AS estimated_spend_usd, max(started_at) AS last_run\nFROM (\nSELECT *, if(empty(region), 'Unknown', region) AS placement_region,\n    if(empty(machine_type), 'Unknown', machine_type) AS placement_machine,\n    if(empty(zone), 'Unknown', zone) AS placement_zone\nFROM ci_intel.v_workflow_runs\nWHERE $__timeFilter(started_at)\n  AND match(profile, '^(${profile:regex})$')\n  AND match(if(empty(region), 'Unknown', region), '^(${region:regex})$')\n  AND match(workflow_name, '^(${job:regex})$')\n)\nGROUP BY job, shard, profile, region, zone, machine\nORDER BY job, shard, executions DESC, region, zone, machine",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "estimated_spend_usd"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "job_share_pct"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "avg_runtime_s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Recent executions \u2014 exact worker and placement",
+      "description": "Latest 200 started job executions, including mutation shards and attribution method. Catalog rows above always describe the current configuration.",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-ci-intel"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 53,
+        "w": 24,
+        "h": 11
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-ci-intel"
+          },
+          "queryType": "sql",
+          "rawSql": "SELECT started_at, repo_full_name AS repository, pipeline_number AS pipeline,\n    workflow_name AS job, shard, status, profile, vm_name AS worker,\n    placement_region AS region, placement_zone AS zone, placement_machine AS machine,\n    vm_match_method AS attribution, round(duration_s, 1) AS runtime_s,\n    round(amortized_cost_usd, 4) AS estimated_spend_usd\nFROM (\nSELECT *, if(empty(region), 'Unknown', region) AS placement_region,\n    if(empty(machine_type), 'Unknown', machine_type) AS placement_machine,\n    if(empty(zone), 'Unknown', zone) AS placement_zone\nFROM ci_intel.v_workflow_runs\nWHERE $__timeFilter(started_at)\n  AND match(profile, '^(${profile:regex})$')\n  AND match(if(empty(region), 'Unknown', region), '^(${region:regex})$')\n  AND match(workflow_name, '^(${job:regex})$')\n) ORDER BY started_at DESC, workflow_id DESC LIMIT 200",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "estimated_spend_usd"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "runtime_s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    }
+  ]
+}
