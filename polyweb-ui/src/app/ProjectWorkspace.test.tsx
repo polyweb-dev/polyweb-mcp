@@ -110,7 +110,7 @@ describe("ProjectWorkspace", () => {
     ["activity", ["project.read", "traces.read"], "Activity"],
     ["usage", ["project.read", "usage.read"], "Usage"],
     ["providers", ["project.read", "providers.read"], "Providers"],
-    ["settings", ["project.read", "settings.read"], "Settings"],
+    ["settings", ["project.read", "settings.read"], "General"],
   ])("renders the %s section with its permission", async (segment, permissions, heading) => {
     renderWorkspace(`/p/${PROJECT.id}/${segment}`, 200, permissions)
     expect(await screen.findByRole("heading", { name: heading })).toBeInTheDocument()

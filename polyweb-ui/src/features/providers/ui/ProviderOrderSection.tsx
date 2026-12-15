@@ -44,7 +44,7 @@ function notAllowed(ids: string[], context: ProviderOrderContext, operation: Ord
     </div>
   }
   const names = ids.map((id) => nameOf(id, context.providers)).join(", ")
-  return <p className="text-[13px] text-[var(--muted)]">Not in this list: {names}. {ids.length === 1 ? "Its pool does" : "Their pools do"} not allow {operation === "search" ? "Search" : "Fetch"}</p>
+  return <p className="text-[13px] text-[var(--muted)]">Not in this list: {names}. This project does not allow {operation === "search" ? "Search" : "Fetch"} for {ids.length === 1 ? "it" : "them"}</p>
 }
 
 /** Self-contained R3 section; the vault lane supplies owner and pool slots through context. */
@@ -96,15 +96,16 @@ export function ProviderOrderSection({ context }: { context: ProviderOrderContex
         </div>
         {(["search", "fetch"] as const).map((tab) => <PillTabsPanel key={tab} value={tab}>
           <div className="space-y-3 pt-3">
-            {!canServe && <div role="status" className="flex items-center justify-between gap-3 rounded border border-[var(--border-subtle)] bg-[var(--raised)] px-3 py-2 text-[13px]">
+            {!canServe && order.providers.length > 0 && <div role="status" className="flex items-center justify-between gap-3 rounded border border-[var(--border-subtle)] bg-[var(--raised)] px-3 py-2 text-[13px]">
               <span>No provider can serve {opLabel} in this project</span>
               {context.isOwner && context.addCapacity && <Button variant="outline" size="sm" onClick={context.addCapacity}>Add capacity</Button>}
             </div>}
-            {order.providers.length === 0 ? <EmptyState title={`No provider serves ${opLabel}`}
-              description={<>No pool of this project allows {opLabel}{!context.isOwner && `. Ask ${context.ownerContact ?? "the provider owner"} to allow ${opLabel} in a pool`}</>}
-              action={context.isOwner ? <a href="/account/keys" className="text-[var(--signal)]">Change pools</a> : undefined} /> : <>
+            {order.providers.length === 0 ? <EmptyState title={`No provider serves ${opLabel} yet`}
+              description={context.isOwner
+                ? <>Set up a provider{context.addCapacity || order.notAllowed.length > 0 ? " below" : ""} and turn on {opLabel}. Providers you set up appear here in calling order</>
+                : <>No provider of this project allows {opLabel}. Ask {context.ownerContact ?? "the provider owner"} to turn on {opLabel}</>} /> : <>
               <div className="flex justify-between gap-4 text-[13px] text-[var(--muted)]">
-                <p>Calls use providers from top to bottom. Unhealthy providers move to the end</p>
+                <p>Calls use providers from top to bottom. Providers that are down are skipped, and degraded ones move later</p>
               </div>
               <ProviderOrderRows key={operation} context={context} order={order} operation={operation} pending={pending} move={move} showOperation={showOperationColumn(context, data)} />
             </>}

@@ -4,6 +4,7 @@ import { Field } from "@/shared/ui/Field"
 import { FormActions } from "@/shared/ui/FormActions"
 import { Modal } from "@/shared/ui/Modal"
 import { useClipboard } from "@/shared/clipboard/useClipboard"
+import { ConnectAgentSnippets } from "./ConnectAgentSnippets"
 
 export interface ApiKeyRevealDialogProps {
   /** The raw key; the dialog is open while it is present. */
@@ -13,7 +14,8 @@ export interface ApiKeyRevealDialogProps {
 }
 
 /**
- * One-time reveal of a newly issued or rotated key.
+ * One-time reveal of a newly issued or rotated key, followed by ready-to-paste
+ * setup for the common agents with this key filled in.
  *
  * The key shows in a read-only mono field with Copy beside it, under a
  * "shown only once" warning. Done, Escape and the close control all clear it
@@ -28,7 +30,7 @@ export function ApiKeyRevealDialog({ rawKey, onDone }: ApiKeyRevealDialogProps) 
   }
 
   return (
-    <Modal isOpen={rawKey !== null} onClose={done} title="Copy your new API key" maxWidth="lg">
+    <Modal isOpen={rawKey !== null} onClose={done} title="Your API key is ready" maxWidth="xl">
       {rawKey !== null && (
         <>
           <p className="mb-4 text-[13px] text-[var(--muted)]">
@@ -53,6 +55,11 @@ export function ApiKeyRevealDialog({ rawKey, onDone }: ApiKeyRevealDialogProps) 
               </Button>
             </div>
           </Field>
+          <div className="mt-6">
+            <h3 className="fs-section-title">Connect your agent</h3>
+            <p className="mt-1 mb-3 text-[13px] text-[var(--muted)]">Paste this into your agent. The key is already filled in</p>
+            <ConnectAgentSnippets apiKey={rawKey} idPrefix="reveal-connect" />
+          </div>
           <FormActions
             start={
               copied ? (

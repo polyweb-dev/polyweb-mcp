@@ -1,6 +1,7 @@
 import { parseCacheOnlyMissMessage } from "@/shared/lib/cacheProvenance"
 import type { RenderTraceDetails } from "../model/traceDetailsSlot"
 import type { PlaygroundController } from "../model/usePlaygroundController"
+import { ErrorFixLinks } from "./ErrorFixLinks"
 import { FetchErrorBanner } from "./FetchErrorBanner"
 import { isNoProviderConfigured } from "./noProviderConfigured"
 import { ProviderSetupNotice } from "./ProviderSetupNotice"
@@ -33,9 +34,12 @@ export function SearchSection({ controller, renderTraceDetails }: SearchSectionP
         ) : parseCacheOnlyMissMessage(controller.searchError) !== null ? (
           <FetchErrorBanner error={controller.searchError} />
         ) : (
-          <p role="alert" className="text-[13px]" style={{ color: "var(--status-danger)" }}>
-            {controller.searchError}
-          </p>
+          <div className="space-y-1.5">
+            <p role="alert" className="text-[13px]" style={{ color: "var(--status-danger)" }}>
+              {controller.searchError}
+            </p>
+            <ErrorFixLinks error={controller.searchError} projectId={controller.projectId} />
+          </div>
         ))}
 
       {/* Widescreen Results Layout: Results List + Inspector Pane */}

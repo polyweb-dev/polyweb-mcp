@@ -57,14 +57,17 @@ const DESKTOP_VIEWPORTS: ReadonlyArray<{ width: number; height: number }> = [
   { width: 1600, height: 900 },
 ];
 
+// Settings-area pages: the sidebar swaps to the Settings navigation there.
+// Every other page shows the project selector, project links and a Settings link.
 const GLOBAL_NAV_PATHS = new Set([
-  "/projects",
   "/account",
   "/account/keys",
   "/system/providers",
   "/system/quotas",
   "/system/cache",
+  "/system/updates",
 ]);
+const SETTINGS_NAV = 'nav[aria-label="Settings"]';
 
 type AuthRouteState = "login-ready" | "login-pending" | "register" | "authenticated";
 
@@ -119,9 +122,13 @@ function inspectNavConsistency(doc: Document, win: Window): NavConsistency {
   const sidebar = doc.getElementById("primary-sidebar");
   if (!sidebar || !isElementVisible(win, sidebar)) return { ok: true, reason: null };
 
-  const primaryNav = sidebar.querySelector('nav[aria-label="Primary"]');
-  if (!primaryNav || primaryNav.querySelectorAll("a[href]").length === 0) {
-    return { ok: false, reason: "primary-nav-missing-links" };
+  if (GLOBAL_NAV_PATHS.has(pathname)) {
+    const settingsNav = sidebar.querySelector(SETTINGS_NAV);
+    if (!settingsNav || settingsNav.querySelectorAll("a[href]").length === 0) {
+      return { ok: false, reason: "settings-nav-missing-links" };
+    }
+  } else if (sidebar.querySelector(`a[href="/account"]`) === null) {
+    return { ok: false, reason: "settings-link-missing" };
   }
 
   const mismatch = findActiveLinkMismatch(sidebar, pathname, win.location.origin);
@@ -139,7 +146,7 @@ function checkRouteActiveLink(
   if (doc.querySelector('[role="alert"]') !== null) return { ok: true, reason: null };
 
   if (GLOBAL_NAV_PATHS.has(pathname)) {
-    const matched = hasMatchingActiveLink(sidebar, 'nav[aria-label="Primary"]', pathname, origin);
+    const matched = hasMatchingActiveLink(sidebar, SETTINGS_NAV, pathname, origin);
     return matched ? { ok: true, reason: null } : { ok: false, reason: `no-active-global-nav(${pathname})` };
   }
 
@@ -200,7 +207,7 @@ function inspectCacheNav(doc: Document, win: Window): CacheNavState {
   const pathname = normalizePath(win.location.pathname);
   const tab = new URLSearchParams(win.location.search).get("tab");
   const hasSystemCacheLink =
-    findVisibleNavLink(doc, win, '#primary-sidebar nav[aria-label="Primary"] a[href]', "/system/cache") !==
+    findVisibleNavLink(doc, win, `#primary-sidebar ${SETTINGS_NAV} a[href]`, "/system/cache") !==
     null;
   const projectRoot = findProjectRoot(doc, win, pathname);
   return {
@@ -379,12 +386,16 @@ const dismissOpenModal: ActionGenerator<ActionTemplate> = actions(() =>
 const openSystemCachePage = registerCustomAction(
   "openSystemCachePage",
   async (document, window) => {
-    const link = findVisibleNavLink(
-      document,
-      window,
-      '#primary-sidebar nav[aria-label="Primary"] a[href]',
-      "/system/cache",
-    );
+    const cacheSelector = `#primary-sidebar ${SETTINGS_NAV} a[href]`;
+    let link = findVisibleNavLink(document, window, cacheSelector, "/system/cache");
+    if (!link) {
+      // Outside Settings the cache page sits behind the sidebar's Settings link.
+      const settings = findVisibleNavLink(document, window, "#primary-sidebar a[href]", "/account");
+      if (settings) {
+        settings.click();
+        link = await waitFor(() => findVisibleNavLink(document, window, cacheSelector, "/system/cache"));
+      }
+    }
     if (link) link.click();
   },
 );

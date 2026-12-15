@@ -353,7 +353,7 @@ When("I bulk create pools for {string} for project Alpha without provider calls"
   const providers = list.split(",").map((entry) => entry.trim()).filter((entry) => entry !== "");
   expect(providers.length).toBeGreaterThan(1);
   await page.goto("/account/keys");
-  await expect(page.getByRole("heading", { name: "Keys and pools" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("heading", { name: "Provider keys" })).toBeVisible({ timeout: 15_000 });
   // Bulk contract: one dialog shares keys with a project for several
   // providers at once, behind the page's "More actions" menu.
   await page.getByRole("button", { name: "More actions", exact: true }).click();
@@ -402,7 +402,7 @@ Then("project Alpha has new pools for {string} assigned to Alpha", async ({ page
 
 When("I create the keyless free-tier default pools for project Alpha without an API key", async ({ page, $testInfo }) => {
   await page.goto("/account/keys");
-  await expect(page.getByRole("heading", { name: "Keys and pools" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("heading", { name: "Provider keys" })).toBeVisible({ timeout: 15_000 });
   // Defaults contract: one control turns on the supported keyless free
   // tiers with no secret, behind the page's "More actions" menu.
   await page.getByRole("button", { name: "More actions", exact: true }).click();
@@ -435,7 +435,7 @@ Then("project Alpha has new keyless pools for {string} assigned to Alpha", async
 
 When("I open the pool actions menu for the created pool", async ({ page }) => {
   await page.goto("/account/keys");
-  await expect(page.getByRole("heading", { name: "Keys and pools" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("heading", { name: "Provider keys" })).toBeVisible({ timeout: 15_000 });
   // The pool popover lives inside the expanded key row's pools table: open
   // the key row first, then the created pool's own Actions trigger.
   await page.getByRole("button", { name: `Projects using ${lastCreatedPoolKeyLabel()}` }).click();

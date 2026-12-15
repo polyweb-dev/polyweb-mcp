@@ -40,8 +40,13 @@ function invalidKeyValues({ mode, auth, label, capacity, secret }: {
   return (mode !== "rotate" && (!label.trim() || invalidCapacity(capacity))) || (needsSecret(mode, auth) && !secret.trim())
 }
 
-function initialKeyValues(item?: VaultKey) {
-  const provider = item?.provider_type ?? credentialProviderTypes()[0] ?? ""
+function initialProvider(item?: VaultKey, preset?: string): string {
+  // An empty preset (no provider chosen) falls back like a missing one.
+  return item?.provider_type ?? (preset || undefined) ?? credentialProviderTypes()[0] ?? ""
+}
+
+function initialKeyValues(item?: VaultKey, preset?: string) {
+  const provider = initialProvider(item, preset)
   return {
     provider,
     label: item?.label ?? `${providerTypeName(provider)} key`,
@@ -161,13 +166,15 @@ function renderAdvancedFields({
   )
 }
 
-export function KeyDialog({ mode, item, onClose, onSaved }: {
+export function KeyDialog({ mode, item, provider: preset, onClose, onSaved }: {
   mode: Mode
   item?: VaultKey
+  /** Provider chosen before the dialog opened, such as from a provider row. */
+  provider?: string
   onClose: () => void
   onSaved: () => void
 }) {
-  const initial = initialKeyValues(item)
+  const initial = initialKeyValues(item, preset)
   const initialCapacity = initialKeyCapacity(item)
   const [provider, setProvider] = useState(initial.provider)
   const [label, setLabel] = useState(initial.label)

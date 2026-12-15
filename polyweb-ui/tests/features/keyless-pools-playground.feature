@@ -7,7 +7,7 @@ Feature: New-project keyless pools, playground errors, trace storage and results
   # - Playground search: "Search the web" placeholder, "Search" submit;
   #   live results render in the "Returned results" region; a keyless provider
   #   such as Keenable returns no score, so "% match" text is optional.
-  # - Keys and pools: route /account/keys, "Keys and pools" heading, dialog
+  # - Provider keys: route /account/keys, "Provider keys" heading, dialog
   #   "Add key" with "Add key" submit, Create pool via the key-row button.
   # - Settings: field "Payload detail", option "Full requests".
   # - Trace detail: dialog "Trace detail", results list "Ranked results".

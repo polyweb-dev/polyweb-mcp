@@ -284,11 +284,11 @@ describe("ProjectProvidersPage pool capacity", () => {
     // pool means no row menu, and the provider is listed as missing capacity.
     expect(within(row).getByText("No key needed")).toBeInTheDocument()
     expect(within(row).queryByRole("button", { name: "Actions for Keenable" })).toBeNull()
-    const missing = screen.getByRole("table", { name: "Without capacity" })
+    const missing = screen.getByRole("table", { name: "Add a provider" })
     expect(within(missing).getByText("Keenable")).toBeInTheDocument()
     // The guidance button leads to the usable create/assign flow for Keenable:
     // one dialog with a secret-free keyless key and the pool settings.
-    await userEvent.click(within(missing).getByRole("button", { name: "Add capacity for Keenable" }))
+    await userEvent.click(within(missing).getByRole("button", { name: "Set up Keenable" }))
     await screen.findByLabelText("Label")
     const dialog = screen.getByRole("dialog", { name: "Set up Keenable" })
     expect(within(dialog).queryByLabelText("API key")).toBeNull()
@@ -305,7 +305,7 @@ describe("ProjectProvidersPage pool capacity", () => {
     const row = within(table).getByText("Keenable").closest("tr")
     if (!row) throw new Error("Missing Keenable row")
     // An assigned pool removes the provider from missing capacity.
-    expect(within(screen.getByRole("table", { name: "Without capacity" })).queryByText("Keenable")).toBeNull()
+    expect(within(screen.getByRole("table", { name: "Add a provider" })).queryByText("Keenable")).toBeNull()
     await userEvent.click(within(row).getByRole("button", { name: "Actions for Keenable" }))
     expect(screen.getByRole("button", { name: "Edit pool" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Unassign" })).toBeInTheDocument()
@@ -317,7 +317,7 @@ describe("ProjectProvidersPage pool capacity", () => {
   it("does not expose an echoed secret after a vault key failure", async () => {
     keylessStub("acc", [], true, [CAPACITY_POOL])
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
-    await userEvent.click(await screen.findByRole("button", { name: "Add capacity for Keenable" }))
+    await userEvent.click(await screen.findByRole("button", { name: "Set up Keenable" }))
     await screen.findByLabelText("Label")
     const dialog = screen.getByRole("dialog", { name: "Set up Keenable" })
     // Keenable now defaults to keyless: explicitly choose the API key mode so
@@ -336,7 +336,7 @@ describe("ProjectProvidersPage pool capacity", () => {
       { ...VAULT_KEY, id: "k2", provider_type: "keenable", label: "Second" },
     ], false, [CAPACITY_POOL])
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
-    await userEvent.click(await screen.findByRole("button", { name: "Add capacity for Keenable" }))
+    await userEvent.click(await screen.findByRole("button", { name: "Set up Keenable" }))
     const dialog = await screen.findByRole("dialog", { name: "Set up Keenable" })
     expect(within(dialog).getByRole("combobox", { name: "Provider" })).toHaveTextContent("Keenable")
     await userEvent.click(within(dialog).getByRole("combobox", { name: "Provider" }))
@@ -359,8 +359,8 @@ describe("ProjectProvidersPage pool capacity", () => {
     expect(await screen.findByText(/Provider owner: owner/)).toHaveTextContent("(you)")
     expect(await screen.findByTitle(/Pool: Tavily pool\./)).toBeInTheDocument()
     expect(screen.getByText("60/min · $2.00 of $10.00 this month")).toBeInTheDocument()
-    const missing = screen.getByRole("table", { name: "Without capacity" })
-    expect(within(missing).getByRole("button", { name: "Add capacity for Parallel" })).toBeInTheDocument()
+    const missing = screen.getByRole("table", { name: "Add a provider" })
+    expect(within(missing).getByRole("button", { name: "Set up Parallel" })).toBeInTheDocument()
     expect(within(missing).queryByText("Tavily")).toBeNull()
     expect(screen.queryByRole("button", { name: "Add provider capacity" })).toBeNull()
   })
@@ -368,7 +368,7 @@ describe("ProjectProvidersPage pool capacity", () => {
   it("opens capacity with the provider and project preset", async () => {
     const stub = capacityStub()
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
-    await userEvent.click(await screen.findByRole("button", { name: "Add capacity for Parallel" }))
+    await userEvent.click(await screen.findByRole("button", { name: "Set up Parallel" }))
     const dialog = await screen.findByRole("dialog", { name: "Set up Parallel" })
     expect(within(dialog).queryByRole("combobox", { name: "Project" })).toBeNull()
     expect(within(dialog).getByText("Alpha")).toBeInTheDocument()
@@ -386,8 +386,8 @@ describe("ProjectProvidersPage pool capacity", () => {
     const stub = capacityStub("another", [...PROJECT_MEMBER_PERMISSIONS, "providers.supply"])
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     expect(await screen.findByText(/Provider owner: owner/)).toBeInTheDocument()
-    expect(await screen.findByText("The provider owner must add capacity")).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: /Add (provider )?capacity/ })).toBeNull()
+    expect(await screen.findByText("The provider owner can set this up")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /^(Add (provider )?capacity|Set up)/ })).toBeNull()
     expect(screen.queryByRole("button", { name: "Actions for Tavily" })).toBeNull()
     expect(stub.requests.some((req) => req.url.startsWith("/api/v1/account/vault"))).toBe(false)
   })
@@ -413,7 +413,7 @@ describe("ProjectProvidersPage pool capacity", () => {
     } })
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     expect(await screen.findByText("Provider capacity is not available yet")).toBeInTheDocument()
-    expect(screen.queryByRole("table", { name: "Without capacity" })).toBeNull()
+    expect(screen.queryByRole("table", { name: "Add a provider" })).toBeNull()
   })
 })
 

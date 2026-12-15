@@ -191,7 +191,7 @@ describe("SystemCachePage", () => {
     )
 
     await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/projects"))
-    expect(within(screen.getByRole("navigation", { name: "Primary" })).queryByRole("link", { name: "Cache" })).toBeNull()
+    expect(screen.queryByRole("link", { name: "Cache" })).toBeNull()
     expect(stub.requestsTo("/api/v1/system/cache/config")).toHaveLength(0)
     expect(consoleError).not.toHaveBeenCalled()
   })

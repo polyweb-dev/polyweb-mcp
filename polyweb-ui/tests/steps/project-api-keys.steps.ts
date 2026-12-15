@@ -18,7 +18,7 @@ function issueSection(page: Page): Locator {
 }
 
 function revealDialog(page: Page): Locator {
-  return page.getByRole("dialog", { name: "Copy your new API key" })
+  return page.getByRole("dialog", { name: "Your API key is ready" })
 }
 
 function keysTable(page: Page): Locator {
@@ -89,19 +89,30 @@ Then("the new API key is revealed once with the shown-only-once warning", async 
   await expect(dialog.getByText("This key is shown only once.")).toBeVisible()
   await expect(dialog.getByLabel("API key", { exact: true })).toHaveValue(raw)
   await expect(dialog.getByRole("button", { name: "Copy key", exact: true })).toBeVisible()
-  // Exactly one place on the page holds the raw key: the dialog's read-only field.
+  // The raw key lives only inside the reveal dialog: its read-only field and
+  // the ready-to-paste agent setup. Nothing outside the dialog holds it.
   const holders = await page.evaluate((secret) => {
-    let count = 0
+    const dialog = Array.from(document.querySelectorAll('[role="dialog"]'))
+      .find((element) => (element.textContent ?? "").includes("Your API key is ready")) ?? null
+    let inside = 0
+    let outside = 0
+    const tally = (node: Node) => {
+      if (dialog !== null && dialog.contains(node)) inside += 1
+      else outside += 1
+    }
     for (const field of Array.from(document.querySelectorAll("input, textarea"))) {
-      if ((field as HTMLInputElement).value.includes(secret)) count += 1
+      if ((field as HTMLInputElement).value.includes(secret)) tally(field)
     }
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      if ((node.textContent ?? "").includes(secret)) count += 1
+      if ((node.textContent ?? "").includes(secret)) tally(node)
     }
-    return count
+    return { inside, outside }
   }, secretOf(raw))
-  expect(holders).toBe(1)
+  expect(holders.outside).toBe(0)
+  // The read-only field and the shown agent setup both hold it.
+  expect(holders.inside).toBeGreaterThanOrEqual(2)
+  await expect(dialog.getByLabel("Claude Code setup", { exact: true })).toContainText(`Bearer ${raw}`)
 })
 
 Then("the revealed API key is in neither browser storage nor the URL", async ({ page }) => {
@@ -349,3 +360,14 @@ Then(
 Then("the heading {string} is within the viewport", async ({ page }, name: string) => {
   await expectWithinViewport(page, page.getByRole("heading", { name, exact: true }).first())
 })
+
+Then(
+  "the Settings sidebar leads back to {string}",
+  async ({ page }, name: string) => {
+    // Settings pages swap the project selector for a way back to the project.
+    const back = page.getByRole("link", { name: `Back to ${name}`, exact: true })
+    await expect(back).toBeVisible({ timeout: 15_000 })
+    await expect(back).toHaveAttribute("href", /^\/p\/[0-9a-f-]{36}$/)
+    await expect(page.getByRole("button", { name: /^Select project/ })).toHaveCount(0)
+  }
+)
