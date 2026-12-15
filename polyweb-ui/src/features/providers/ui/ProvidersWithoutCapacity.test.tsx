@@ -41,4 +41,16 @@ describe("ProvidersWithoutCapacity", () => {
     rerender(<ProvidersWithoutCapacity providers={[]} isOwner onAdd={vi.fn()} />)
     expect(screen.queryByRole("table")).toBeNull()
   })
+
+  it("respects system_enabled_operations when describing what a provider offers", () => {
+    const searchOnlyExa = decodeProviderTypeView({
+      provider_type: "exa",
+      capability: ["search", "fetch"],
+      system_enabled_operations: ["search"],
+    })
+    if (!searchOnlyExa) throw new Error("Missing provider fixture")
+    render(<ProvidersWithoutCapacity providers={[searchOnlyExa]} isOwner onAdd={vi.fn()} />)
+    expect(screen.getByText("Search only")).toBeInTheDocument()
+    expect(screen.queryByText("Search and fetch")).toBeNull()
+  })
 })
