@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { NotificationsContext, type ToastNotification, type ToastOptions } from "./context";
 
 let toastSequence = 0;
@@ -7,16 +7,25 @@ let toastSequence = 0;
 const DISMISS_MS = 4500;
 const ACTION_DISMISS_MS = 8000;
 
-function scheduleDismiss(id: string, dismiss: (id: string) => void, ms: number) {
-  setTimeout(() => {
-    if (typeof window !== "undefined") dismiss(id);
-  }, ms);
-}
-
 export const NotificationsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [toasts, setToasts] = useState<ToastNotification[]>([]);
+  // One auto-dismiss timer per live toast; cleared when the toast closes early or the provider unmounts.
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+
+  useEffect(() => {
+    const live = timers.current;
+    return () => {
+      for (const timer of live.values()) clearTimeout(timer);
+      live.clear();
+    };
+  }, []);
 
   const dismissToast = useCallback((id: string) => {
+    const timer = timers.current.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timers.current.delete(id);
+    }
     setToasts((previous) =>
       previous.some((toast) => toast.id === id)
         ? previous.filter((toast) => toast.id !== id)
@@ -30,7 +39,7 @@ export const NotificationsProvider: React.FC<{ children: React.ReactNode }> = ({
       const id = `toast-${toastSequence}`;
       const action = options?.action;
       setToasts((previous) => [...previous, action ? { id, message, type, action } : { id, message, type }]);
-      scheduleDismiss(id, dismissToast, action ? ACTION_DISMISS_MS : DISMISS_MS);
+      timers.current.set(id, setTimeout(() => dismissToast(id), action ? ACTION_DISMISS_MS : DISMISS_MS));
       return id;
     },
     [dismissToast],

@@ -1,4 +1,4 @@
-import { useContext, useState } from "react"
+import { useContext, useRef, useState } from "react"
 import { getProviderOwner, hasPermission, listProjectPools, detachProjectPool, PROJECT_PERMISSIONS, SYSTEM_PERMISSIONS, useProjectScope, useProjectsOptional } from "@/domains/projects"
 import type { ProjectAccess, ProjectPool, ProviderOwner } from "@/domains/projects"
 import { providerTypeName } from "@/domains/providers"
@@ -86,17 +86,26 @@ export function ProjectProvidersPage({ accountId, renderAddCapacity }: {
     refreshAccess()
     setRevision((value) => value + 1)
   }
-  // Removing saves at once; Undo in the toast assigns the same key back.
+  // Removing saves at once; Undo in the toast assigns the same key back. The
+  // toast outlives the page, so an Undo failure is a toast too.
+  const unassigning = useRef(new Set<string>())
   const unassign = async (pool: ProjectPool) => {
+    if (unassigning.current.has(pool.pool_id)) return
+    unassigning.current.add(pool.pool_id)
     setError(null)
     try {
       await detachProjectPool(projectId, pool.pool_id)
       reload()
       notifications?.showToast(`${providerTypeName(pool.provider_type)} removed from this project`, "success", {
-        action: { label: "Undo", onAction: () => void assignKeyPool(pool.pool_id, projectId).then(reload, () => setError(UNDO_FAILED)) },
+        action: {
+          label: "Undo",
+          onAction: () => void assignKeyPool(pool.pool_id, projectId).then(reload, () => notifications.showToast(UNDO_FAILED, "error")),
+        },
       })
     } catch (failure) {
       setError(failure instanceof ApiError && failure.status === 404 ? "This action is not available yet" : "The pool could not be unassigned. Try again")
+    } finally {
+      unassigning.current.delete(pool.pool_id)
     }
   }
   const operation = usePoolOperation(reload)

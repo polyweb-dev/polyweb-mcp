@@ -128,6 +128,22 @@ describe("Provider order section", () => {
     await waitFor(() => expect(mocks.put).toHaveBeenLastCalledWith("project", "search", { strategy: "lowest_cost" }))
   })
 
+  it("undoes a preset back to the saved custom order", async () => {
+    const custom = document()
+    custom.search.strategy = "custom"
+    custom.search.hasSavedCustom = true
+    custom.search.providers.reverse()
+    mocks.get.mockResolvedValue(custom)
+    const preset = document()
+    preset.search.strategy = "free_first"
+    mocks.put.mockResolvedValueOnce(preset).mockResolvedValueOnce(custom)
+    render(<ProviderOrderSection context={context()} />)
+    await screen.findByRole("tab", { name: "Search 2" })
+    await selectOption("Free first")
+    await userEvent.click(await screen.findByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(mocks.put).toHaveBeenLastCalledWith("project", "search", { strategy: "custom", order: ["exa", "tavily"] }))
+  })
+
   it("clears inline Undo when a membership reload increments revision", async () => {
     const changed = document()
     changed.search.strategy = "custom"
