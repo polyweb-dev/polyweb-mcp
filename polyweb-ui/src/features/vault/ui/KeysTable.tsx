@@ -47,7 +47,7 @@ export function KeysTable({ rows, projects, onKey, onPool }: {
   const sorted = [...rows].sort((a, b) => providerTypeName(a.key.provider_type).localeCompare(providerTypeName(b.key.provider_type)) || a.key.label.localeCompare(b.key.label))
   return <div className="fs-panel overflow-hidden"><table className="fs-table w-full table-fixed">
     <colgroup><col className="w-[22%]" /><col className="w-[30%]" /><col /><col className="w-[14%]" /><col className="w-12" /></colgroup>
-    <thead><tr><th>Provider</th><th>Key</th><th>Used by<HelpTip term="Used by">The projects that can call this provider with this key</HelpTip></th><th>Rate limit<HelpTip term="a rate limit">The most calls this key may make in a time window, shared by every project that uses it</HelpTip></th><th><span className="sr-only">Actions</span></th></tr></thead>
+    <thead><tr><th>Provider</th><th>Key</th><th aria-label="Used by">Used by<HelpTip term="Used by">The projects that can call this provider with this key</HelpTip></th><th aria-label="Rate limit">Rate limit<HelpTip term="a rate limit">The most calls this key may make in a time window, shared by every project that uses it</HelpTip></th><th><span className="sr-only">Actions</span></th></tr></thead>
     <tbody>{sorted.map((row) => {
       const open = expanded.includes(row.key.id)
       return <KeyRows key={row.key.id} row={row} open={open} projects={projects} actions={keyActions(row, onKey)}

@@ -5,12 +5,15 @@ import { cn } from "cn"
 
 interface AdvancedSectionProps {
   label: string
+  /** Keeps the section open whatever the person does, such as while it holds an error. */
   forceOpen?: boolean
+  /** Starts open, then the person decides; changing a field inside never closes it. */
+  initialOpen?: boolean
   children: ReactNode
 }
 
-export function AdvancedSection({ label, forceOpen = false, children }: AdvancedSectionProps) {
-  const [toggled, setToggled] = useState(false)
+export function AdvancedSection({ label, forceOpen = false, initialOpen = false, children }: AdvancedSectionProps) {
+  const [toggled, setToggled] = useState(initialOpen)
   const open = toggled || forceOpen
   const bodyId = useId()
   return (
