@@ -6,10 +6,10 @@ import {
 } from "@/domains/activity"
 import { formatDateTime } from "@/shared/lib/formatTime"
 import { Button } from "@/shared/ui/button"
-import { JsonViewer } from "@/shared/ui/JsonViewer"
 import { Modal } from "@/shared/ui/Modal"
 import { Tag } from "@/shared/ui/Tag"
 import { TraceCopyJsonButton } from "./TraceCopyJsonButton"
+import { TraceCopyLinkButton } from "./TraceCopyLinkButton"
 import { TraceDetailError } from "./TraceDetailError"
 import { TraceDetailSection } from "./TraceDetailSection"
 import { TraceDetailSummary } from "./TraceDetailSummary"
@@ -87,29 +87,6 @@ function inputValue(trace: TraceDetail) {
   )
 }
 
-function requestOptionsSection(trace: TraceDetail) {
-  const options = trace.requestOptions ?? trace.providerOptions
-  if (options === null) return null
-  return (
-    <section
-      aria-label="Request options"
-      className="min-w-0 rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] px-3 py-2"
-    >
-      <div className="mb-1.5 flex items-center justify-between gap-2">
-        <h4 className="m-0 text-[11px] leading-4 text-[var(--muted)]">Request options</h4>
-        <Tag title="Secrets and credentials are stripped before persistence">Sanitized</Tag>
-      </div>
-      <JsonViewer
-        value={options}
-        ariaLabel="Request options JSON"
-        defaultExpandedDepth={3}
-        tabIndex={0}
-        className="max-h-[min(45svh,380px)] overflow-y-auto overscroll-contain rounded-sm pr-1 [scrollbar-color:var(--scrollbar-thumb-hover)_var(--elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--signal)]/50"
-      />
-    </section>
-  )
-}
-
 /** The load error without its trailing period, as it reads inside a sentence. */
 function errorText(error: string | null): string | undefined {
   return error?.replace(/\.$/, "")
@@ -141,14 +118,13 @@ function readyView({ trace, accountId, attempt, providerSpanId }: ReadyViewOptio
         <TraceDetailSummary trace={trace} attempt={attempt} accountId={accountId} />
       </div>
       <TraceDetailError trace={trace} />
-      {attempt === null && requestOptionsSection(trace)}
       <TraceInspectionWorkspace
         key={`${trace.traceId}:${providerSpanId ?? "all"}`}
         trace={trace}
         output={scopedOutput(trace, providerSpanId)}
         attempt={attempt}
         mode={mode}
-        actions={<TraceCopyJsonButton trace={trace} />}
+        actions={<span className="flex gap-1.5"><TraceCopyLinkButton traceId={trace.traceId} /><TraceCopyJsonButton trace={trace} /></span>}
       />
     </div>
   )

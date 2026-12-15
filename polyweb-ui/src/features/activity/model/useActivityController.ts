@@ -192,6 +192,18 @@ export function useActivityController(
 
   const closeTrace = useCallback(() => setSelection(null), [])
 
+  // The selected trace always has its detail loaded or loading. An unmount
+  // cleanup (React StrictMode runs one on mount in development) aborts the
+  // request openTrace started; this effect runs again and resumes it.
+  // loadDetail dedupes in-flight and ready entries, so this costs nothing otherwise.
+  // Only the selection drives it: a project switch alone must not load a detail.
+  const loadDetailRef = useRef(loadDetail)
+  useEffect(() => { loadDetailRef.current = loadDetail })
+  const selectedTraceId = selection?.traceId ?? null
+  useEffect(() => {
+    if (selectedTraceId !== null) loadDetailRef.current(selectedTraceId)
+  }, [selectedTraceId])
+
   return {
     ...list,
     refresh,

@@ -339,7 +339,7 @@ describe("TraceDetailDialog", () => {
     ).toHaveAttribute("aria-pressed", "true")
   })
 
-  it("shows sanitized request options and replayable input under full detail and hides bare RuntimeError", () => {
+  it("leaves request options to the timeline instead of repeating them above the results, and hides bare RuntimeError", () => {
     const detail = mapTraceDetail(
       errorTraceDetailFixture({
         operation: "search",
@@ -357,13 +357,11 @@ describe("TraceDetailDialog", () => {
     )
     expect(screen.getByRole("alert")).toHaveTextContent("Firecrawl budget exhausted; vendor call skipped")
     expect(screen.getByRole("alert")).toHaveTextContent("budget_exhausted")
-    const optionsRegion = screen.getByRole("region", { name: "Request options" })
-    expect(within(optionsRegion).getByText("Sanitized")).toBeInTheDocument()
-    expect(within(optionsRegion).getByText(/"country"/)).toBeInTheDocument()
-    const optionsViewer = within(optionsRegion).getByRole("group", { name: "Request options JSON" })
-    expect(optionsViewer).toHaveAttribute("tabindex", "0")
-    expect(optionsViewer.className).toContain("overflow-y-auto")
-    expect(optionsViewer.className).not.toContain("max-h-36")
+    // The timeline's provider request stage already shows what was sent.
+    expect(screen.queryByRole("region", { name: "Request options" })).not.toBeInTheDocument()
+    expect(screen.queryByText("Sanitized")).not.toBeInTheDocument()
+    const views = within(screen.getByRole("group", { name: "Trace detail views" })).getAllByRole("button")
+    expect(views.map((view) => view.textContent)).toEqual(["Summary", "Timeline"])
 
     const partialMeta = mapTraceDetail(
       errorTraceDetailFixture({
@@ -376,7 +374,7 @@ describe("TraceDetailDialog", () => {
       <TraceDetailDialog trace={partialMeta} isOpen status="ready" error={null} onClose={() => {}} onRetry={() => {}} />
     )
     expect(screen.queryByText(/Request options not stored/)).not.toBeInTheDocument()
-    expect(screen.getByRole("region", { name: "Request options" })).toBeInTheDocument()
+    expect(screen.queryByRole("region", { name: "Request options" })).not.toBeInTheDocument()
 
     const legacyRuntimeErr = mapTraceDetail(
       errorTraceDetailFixture({
