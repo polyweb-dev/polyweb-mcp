@@ -14,11 +14,13 @@ const WINDOW_HOURS = 720
  * it avoided. Only cache savings count, so the figure is never a guess about
  * free providers or fallbacks. Hidden until there is something saved.
  */
-export function CacheSavingsHeadline({ accountId, projectId, enabled }: {
+export function CacheSavingsHeadline({ accountId, projectId, enabled, canViewUsage }: {
   accountId: string
   projectId: string
   /** Cache metrics need settings.read on the project. */
   enabled: boolean
+  /** The Usage page needs usage.read; without it the details link is left out. */
+  canViewUsage: boolean
 }) {
   const load = useCallback((signal: AbortSignal) => getProjectCacheMetrics(projectId, WINDOW_HOURS, signal), [projectId])
   const metrics = useScopedResource({ scopeKey: `savings:${accountId}:${projectId}`, load, enabled })
@@ -39,7 +41,7 @@ export function CacheSavingsHeadline({ accountId, projectId, enabled }: {
           {facts.length > 0 && <span className="text-[var(--muted)]"> · {facts.join(" · ")}</span>}
         </span>
       </p>
-      <Link to={`/p/${projectId}/usage?tab=cache`} className="fs-link text-[13px]">See cache details</Link>
+      {canViewUsage && <Link to={`/p/${projectId}/usage?tab=cache&window=30d`} className="fs-link text-[13px]">See cache details</Link>}
     </section>
   )
 }

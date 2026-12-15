@@ -65,7 +65,9 @@ export function ProjectOverviewPage() {
       )}
 
       <BudgetWarnings accountId={accountId} projectId={projectId} enabled={canReadProviders} />
-      <CacheSavingsHeadline accountId={accountId} projectId={projectId} enabled={hasPermission(access, PROJECT_PERMISSIONS.settingsRead)} />
+      <CacheSavingsHeadline accountId={accountId} projectId={projectId} enabled={hasPermission(access, PROJECT_PERMISSIONS.settingsRead)}
+        canViewUsage={hasPermission(access, PROJECT_PERMISSIONS.usageRead)}
+      />
 
       {hasPermission(access, PROJECT_PERMISSIONS.usageRead) && (
         <ProjectUsageSummary accountId={accountId} projectId={projectId} order={order.status === "ready" ? order.data : undefined} />

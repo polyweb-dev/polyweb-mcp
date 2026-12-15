@@ -52,9 +52,10 @@ function renderPurgeDialog(purge: ReturnType<typeof useCachePurgeDialog>, canWri
 
 /** Project Cache analytics and entry explorer tab on `/p/:id/usage?tab=cache`. */
 export function ProjectCacheTab({
-  accountId, projectId, canReadCache, canWriteCache,
-}: { accountId: string; projectId: string; canReadCache: boolean; canWriteCache?: boolean }) {
-  const [windowHours, setWindowHours] = useState<CacheWindowHours>(24)
+  accountId, projectId, canReadCache, canWriteCache, initialWindow,
+}: { accountId: string; projectId: string; canReadCache: boolean; canWriteCache?: boolean; initialWindow?: string | null }) {
+  // `?window=30d` (from the overview's 30-day savings) picks the starting window.
+  const [windowHours, setWindowHours] = useState<CacheWindowHours>(() => WINDOWS.find(([label]) => label === initialWindow)?.[1] ?? 24)
   const canWrite = Boolean(canWriteCache)
   const load = useCallback((signal: AbortSignal) => getProjectCacheMetrics(projectId, windowHours, signal), [projectId, windowHours])
   const metrics = useScopedResource({ scopeKey: `cache-metrics:${accountId}:${projectId}:${windowHours}`, load, enabled: canReadCache })

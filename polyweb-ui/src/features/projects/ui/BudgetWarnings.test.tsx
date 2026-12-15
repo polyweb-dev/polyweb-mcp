@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import { MemoryRouter } from "react-router"
 import type { ProjectPool } from "@/domains/projects"
+import { deferred } from "@/test/fetchMock"
 import { BudgetWarnings } from "./BudgetWarnings"
 
 const api = vi.hoisted(() => ({ listProjectPools: vi.fn() }))
@@ -25,13 +26,23 @@ describe("BudgetWarnings", () => {
   })
 
   it("shows nothing below 80% and loads nothing without permission", async () => {
-    api.listProjectPools.mockResolvedValue([pool("a", 1, 10)])
+    const pools = deferred<ProjectPool[]>()
+    api.listProjectPools.mockReturnValue(pools.promise)
     const { unmount } = render(<MemoryRouter><BudgetWarnings accountId="acc" projectId="p1" enabled /></MemoryRouter>)
-    await vi.waitFor(() => expect(api.listProjectPools).toHaveBeenCalled())
+    // Settle the load inside act, so the ready state has rendered before the absence check.
+    await act(async () => pools.resolve([pool("a", 1, 10)]))
     expect(screen.queryByRole("region", { name: "Budget warnings" })).toBeNull()
     unmount()
     api.listProjectPools.mockClear()
     render(<MemoryRouter><BudgetWarnings accountId="acc" projectId="p1" enabled={false} /></MemoryRouter>)
     expect(api.listProjectPools).not.toHaveBeenCalled()
+  })
+
+  it("marks a reached budget, including a $0.00 cap, as danger", async () => {
+    api.listProjectPools.mockResolvedValue([pool("zero", 0, 0)])
+    render(<MemoryRouter><BudgetWarnings accountId="acc" projectId="p1" enabled /></MemoryRouter>)
+    const section = await screen.findByRole("region", { name: "Budget warnings" })
+    expect(section).toHaveTextContent("Tavily has reached its $0.00 monthly budget")
+    expect(section.className).toContain("--status-danger")
   })
 })
