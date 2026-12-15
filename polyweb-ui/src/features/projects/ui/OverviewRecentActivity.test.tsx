@@ -9,6 +9,14 @@ import { OverviewRecentActivity } from "./OverviewRecentActivity"
 describe("OverviewRecentActivity", () => {
   afterEach(() => vi.unstubAllGlobals())
 
+  it("points an empty project to the Playground for its first search", async () => {
+    installFetchStub(() => ok({ ...traceListFixture(), items: [] }))
+    render(<MemoryRouter><OverviewRecentActivity accountId="a" projectId="p" /></MemoryRouter>)
+
+    expect(await screen.findByText("No searches or fetches yet")).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Try a search in the Playground" })).toHaveAttribute("href", "/p/p/playground")
+  })
+
   it("shows relative times with exact timestamps and formatted latency", async () => {
     const startedAt = new Date(Date.now() - 86_400_000).toISOString()
     const fixture = traceListFixture()

@@ -60,6 +60,7 @@ export function OverviewRecentActivity({ accountId, projectId }: { accountId: st
         <EmptyState
           title="No searches or fetches yet"
           description="Calls from the Playground and from API keys show up here"
+          action={<SectionLink to={`/p/${projectId}/playground`}>Try a search in the Playground</SectionLink>}
         />
       )}
       {traces.status === "ready" && traces.data.items.length > 0 && (
