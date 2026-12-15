@@ -278,7 +278,7 @@ describe("ProjectProvidersContent ready owner and non-owner interactions", () =>
     expect(screen.queryByText("No provider can serve Search in this project")).toBeNull()
     expect(screen.queryByRole("button", { name: "Add capacity" })).toBeNull()
 
-    await user.click(screen.getByRole("button", { name: "Add capacity for Exa" }))
+    await user.click(screen.getByRole("button", { name: "Set up Exa" }))
     expect(add).toHaveBeenCalledWith("exa")
   })
 
