@@ -87,13 +87,13 @@ def _harness(tok: str = "jwt-human"):
 
     api = PolywebApiClient("https://a.test", bearer_token=S(tok), transport=httpx.MockTransport(h))
 
-    async def g(coro, rt, r=_NO, b=_NO, st=200):
+    async def g(coro, rt, r=_NO, b=_NO, st=200, headers=None):
         if r is _NO:
             nxt[0] = _R(204)
         elif r is None:
             nxt[0] = _R(st, content=b"null", headers={"content-type": "application/json"})
         else:
-            nxt[0] = _R(st, json=r)
+            nxt[0] = _R(st, json=r, headers=headers)
         out, (m, path) = await coro, rt.split(" ", 1)
         pref = "" if path.startswith(("/stats", "/dashboard")) else "/api/v1"
         assert seen[-1][0] == f"{m} {pref}{path}" and (out is None) == (r in (_NO, None))
@@ -223,6 +223,28 @@ async def test_admin_system_client_all_routes() -> None:
             with pytest.raises(PolywebClientError) as ei:
                 await g(coro, "PUT /x", {"detail": f"bad key {sec}"}, _ANY, 422)
             assert sec not in ei.value.payload.detail and "[REDACTED]" in ei.value.payload.detail
+        special = "sk-clf-A9+/=?"
+        special_ccu = mca.CacheSystemConfigUpdate(
+            expected_revision=1, config=ms.SystemCacheDefaults(), classifier_api_key=special
+        )
+        with pytest.raises(PolywebClientError) as ei:
+            await g(
+                X.put_system_cache_config(special_ccu),
+                "PUT /x",
+                {
+                    "detail": "bad sk-clf-A9%2b%2f%3d%3f",
+                    "provider": special,
+                    "code": special,
+                },
+                _ANY,
+                422,
+                headers={"X-Trace-Id": special},
+            )
+        dumped = str(ei.value.payload.model_dump())
+        assert special not in dumped and "sk-clf-A9%2b" not in dumped.lower()
+        assert ei.value.payload.provider == "[REDACTED]"
+        assert ei.value.payload.server_code == "[REDACTED]"
+        assert ei.value.payload.trace_id == "[REDACTED]"
 
 
 async def test_admin_system_validation_errors_and_auth_fence() -> None:

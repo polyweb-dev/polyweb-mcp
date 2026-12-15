@@ -6,6 +6,7 @@ import re
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any, Final
+from urllib.parse import quote
 from uuid import UUID
 
 from polyweb.configuration.provider_config import ProviderConfigUpdate
@@ -79,19 +80,39 @@ from polyweb.services.observability import DEFAULT_TRACE_LIMIT
 _PUBLISHED_CHANNELS: Final[frozenset[str]] = frozenset({"stable", "beta", "nightly"})
 _CTRL_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
 _CACHE_SLOTS: Final[tuple[str, ...]] = ("qdrant", "embedding", "rerank", "classifier")
+_PCT_HEX_RE: Final[re.Pattern[str]] = re.compile(r"%[0-9A-F]{2}")
+_ERROR_TEXT_FIELDS: Final[tuple[str, ...]] = ("detail", "provider", "server_code", "trace_id")
+
+
+def _cache_secret_pattern(
+    body: ca.CacheSystemConfigUpdate | ca.CacheConnectionTestRequest,
+) -> re.Pattern[str] | None:
+    patterns: dict[str, int] = {}
+    for slot in _CACHE_SLOTS:
+        sec = getattr(body, f"{slot}_api_key")
+        if sec is None or not (raw := sec.get_secret_value().strip()):
+            continue
+        patterns[re.escape(raw)] = len(raw)
+        if (quoted := quote(raw, safe="")) != raw:
+            encoded = _PCT_HEX_RE.sub(lambda m: f"(?i:{m.group(0)})", re.escape(quoted))
+            patterns[encoded] = len(quoted)
+    if not patterns:
+        return None
+    return re.compile("|".join(sorted(patterns, key=lambda p: (patterns[p], p), reverse=True)))
 
 
 def _scrub_cache_error(
     exc: PolywebClientError, body: ca.CacheSystemConfigUpdate | ca.CacheConnectionTestRequest
 ) -> PolywebClientError:
-    detail = exc.payload.detail
-    for slot in _CACHE_SLOTS:
-        sec = getattr(body, f"{slot}_api_key")
-        if sec is not None and (raw := sec.get_secret_value()):
-            detail = detail.replace(raw, "[REDACTED]")
-    if detail == exc.payload.detail:
+    if (pattern := _cache_secret_pattern(body)) is None:
         return exc
-    return PolywebClientError(exc.payload.model_copy(update={"detail": detail}))
+    updates = {
+        field: red
+        for field in _ERROR_TEXT_FIELDS
+        if isinstance(val := getattr(exc.payload, field), str)
+        and (red := pattern.sub("[REDACTED]", val)) != val
+    }
+    return PolywebClientError(exc.payload.model_copy(update=updates)) if updates else exc
 
 
 def _prov(provider_id: str, suffix: str = "") -> str:
