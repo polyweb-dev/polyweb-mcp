@@ -6,11 +6,15 @@ kinds of value never leave the process unmasked:
 
 * Credentials. A credential-, header-, cookie- or token-shaped key keeps its
   place in the JSON with the value ``"[REDACTED]"``, so the shape of the
-  request stays readable. Inline secrets inside text (``Bearer …``,
-  ``api_key=…``, ``pw_…``, ``sk-…``) are replaced the same way.
+  request stays readable. Inline secrets inside text (URL user info,
+  ``Authorization: Basic …``, ``access_token=…``, ``Bearer …`` and known key
+  formats such as ``pw_…``, ``fs_live_…``, ``sk-…`` or JWTs) are replaced the
+  same way.
 * Personal data inside text. Email addresses, payment card numbers (Luhn
-  checked), phone numbers and IP addresses become ``[EMAIL]``, ``[CARD]``,
-  ``[PHONE]`` and ``[IP]``.
+  checked), US social security numbers, phone numbers and IP addresses become
+  ``[EMAIL]``, ``[CARD]``, ``[SSN]``, ``[PHONE]`` and ``[IP]``.
+
+Every pattern is bounded, so masking stays linear on long input.
 
 Callers decide whether payload content may be kept at all (the project's
 metadata-only policy and zero data retention); this module only masks.
@@ -18,26 +22,83 @@ metadata-only policy and zero data retention); this module only masks.
 
 import ipaddress
 import json
+import math
 import re
+from collections.abc import Mapping
 from typing import Final
 
-from polyweb.infrastructure import observability as _obs
-from polyweb.infrastructure.observability import is_sensitive_key
+from polyweb.infrastructure.observability import is_sensitive_key, mark_scrubbed_json
 from polyweb.models.contracts import FetchRequest, SearchRequest
 
 REDACTED: Final = "[REDACTED]"
+# The stored request stays small: Activity lists decode it on every row.
+MAX_REQUEST_JSON_CHARS: Final = 32_768
+# (longest string, longest list) tried in turn until the JSON fits the cap.
+_LIMIT_TIERS: Final = ((2_048, 100), (256, 20), (64, 5))
 
-INLINE_SECRET_RE: Final = re.compile(
-    r"(?i)(\b(?:api[_-]?key|authorization|password|secret|token)[=:])[^\s,;\"'\\]+"
-    r"|Bearer\s+[^\s\"\\]+|pw_[\w-]{8,}|sk-[\w-]{12,}"
+# ``name:`` / ``name=`` prefixes; the value is matched separately so a prefix
+# inside an already-redacted value is skipped, and ``&``/``#`` end a value.
+_FIELD_PREFIX_RE: Final = re.compile(r"(?<![\w.-])([A-Za-z][\w.-]{0,63})\s*[:=]\s*")
+_FIELD_VALUE_RE: Final = re.compile(
+    r"\"[^\"\n]{0,4096}\"|'[^'\n]{0,4096}'"
+    r"|(?i:(?:basic|bearer|digest|negotiate|token)\s+)?[^\s,;&#\"'\\]{1,4096}"
 )
-_EMAIL_RE: Final = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_CARD_RE: Final = re.compile(r"(?<![\w.])\d(?:[ -]?\d){12,18}(?![\w.])")
+_URL_USERINFO_RE: Final = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,15}://)[^\s/@?#]{1,256}@")
+_TOKEN_RES: Final = (
+    # A Bearer token must look like one, so prose ("the bearer of") survives.
+    r"(?i:\bbearer\s+(?:[\w.~+/=-]{16,}|[A-Za-z]{0,15}[\d._~+/=-][\w.~+/=-]{0,4096}))",
+    r"\bpw_[\w-]{8,}",
+    r"\bsk-[\w-]{12,}",
+    r"\bfs_live_[\w-]{12,}",
+    r"\btvly-[\w-]{12,}",
+    r"\bfc-[0-9a-f]{20,}",
+    r"\bgh[pousr]_\w{20,}",
+    r"\bxox[baprs]-[\w-]{16,}",
+    r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
+    r"\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}",
+)
+INLINE_TOKEN_RE: Final = re.compile("|".join(_TOKEN_RES))
+_EMAIL_RE: Final = re.compile(
+    r"(?<![\w.%+-])[\w.%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,16}[A-Za-z]{2,63}\b"
+)
+# ``-`` is a boundary character, so digits inside UUIDs and slugs stay as they are.
+_CARD_RE: Final = re.compile(r"(?<![\w.-])\d(?:[ -]?\d){12,18}(?![\w.-])")
+_SSN_RE: Final = re.compile(r"(?<![\w.-])\d{3}-\d{2}-\d{4}(?![\w.-])")
 _PHONE_RE: Final = re.compile(
-    r"(?<![\w.])(?:\+\d[\d ().-]{6,}\d|\(?\d{2,4}\)?[ .-]\d[\d ().-]{4,}\d)(?![\w.])"
+    r"(?<![\w.+-])(?:\+\d{1,3}(?:[ .-]?\(?\d{1,4}\)?){2,5}"
+    r"|\(?\d{3}\)?[ .-]?\d{3}[ .-]\d{4})(?![\w.-])"
 )
 _IPV4_RE: Final = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
 _IPV6_RE: Final = re.compile(r"(?<![\w:])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
+
+
+def _sensitive_name(name: str) -> bool:
+    canonical = "".join(character for character in name.lower() if character.isalnum())
+    if canonical.endswith("tokens"):
+        return False  # token counts (``max_tokens``), not credentials
+    return "accesskey" in canonical or is_sensitive_key(name)
+
+
+def redact_inline_secrets(text: str) -> str:
+    """Redact credentials inside text: URL userinfo, credential fields and known tokens."""
+
+    text = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", text)
+    parts: list[str] = []
+    end = 0
+    for prefix in _FIELD_PREFIX_RE.finditer(text):
+        if prefix.start() < end or not _sensitive_name(prefix.group(1)):
+            continue
+        if "cookie" in prefix.group(1).lower():
+            value_end = text.find("\n", prefix.end())
+            value_end = len(text) if value_end < 0 else value_end
+        elif value := _FIELD_VALUE_RE.match(text, prefix.end()):
+            value_end = value.end()
+        else:
+            continue
+        parts.extend((text[end : prefix.end()], REDACTED))
+        end = value_end
+    parts.append(text[end:])
+    return INLINE_TOKEN_RE.sub(REDACTED, "".join(parts))
 
 
 def _digits(text: str) -> str:
@@ -73,37 +134,55 @@ def _ip(match: re.Match[str]) -> str:
 def mask_text(text: str) -> str:
     """Replace inline secrets and personal data inside one string."""
 
-    text = INLINE_SECRET_RE.sub(lambda m: f"{m.group(1) or ''}{REDACTED}", text)
-    text = _EMAIL_RE.sub("[EMAIL]", text)
+    text = redact_inline_secrets(text)
+    if "@" in text:
+        text = _EMAIL_RE.sub("[EMAIL]", text)
     text = _IPV4_RE.sub(_ip, text)
-    text = _IPV6_RE.sub(_ip, text)
+    if ":" in text:
+        text = _IPV6_RE.sub(_ip, text)
     text = _CARD_RE.sub(_card, text)
+    text = _SSN_RE.sub("[SSN]", text)
     return _PHONE_RE.sub(_phone, text)
 
 
-def mask_value(value: object) -> object:
-    """Mask a JSON value: credential keys keep their place, text is masked."""
+def mask_value(value: object, limits: tuple[int, int] | None = None) -> object:
+    """Mask a JSON value: credential keys keep their place, text is masked.
 
+    With ``limits`` (longest string, longest list), longer values are cut and
+    marked, so the result stays valid JSON of a bounded size.
+    """
+
+    longest, most = limits or (0, 0)
     if isinstance(value, str):
+        if longest and len(value) > longest:
+            value = f"{value[:longest]}…[{len(value) - longest} more characters]"
         return mask_text(value)
-    if isinstance(value, dict):
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, Mapping):
         return {
-            str(key): REDACTED if is_sensitive_key(str(key)) else mask_value(item)
+            mask_text(str(key)): REDACTED if _sensitive_name(str(key)) else mask_value(item, limits)
             for key, item in value.items()
         }
-    if isinstance(value, list):
-        return [mask_value(item) for item in value]
+    if isinstance(value, list | tuple):
+        items = [mask_value(item, limits) for item in value[: most or None]]
+        if most and len(value) > most:
+            items.append(f"[{len(value) - most} more items]")
+        return items
     return value
 
 
 def masked_request_json(request: SearchRequest | FetchRequest) -> str:
     """Return the whole request as compact JSON, with credentials and PII masked.
 
+    Long strings and lists are cut until the JSON fits ``MAX_REQUEST_JSON_CHARS``.
     The result is marked as already scrubbed, so span capture keeps the masked
     credential keys instead of dropping them a second time.
     """
 
     raw = request.model_dump(mode="json", exclude_none=True)
-    return _obs._ScrubbedJson(
-        json.dumps(mask_value(raw), separators=(",", ":"), ensure_ascii=False)
-    )
+    for limits in _LIMIT_TIERS:
+        encoded = json.dumps(mask_value(raw, limits), separators=(",", ":"), ensure_ascii=False)
+        if len(encoded) <= MAX_REQUEST_JSON_CHARS:
+            return mark_scrubbed_json(encoded)
+    return mark_scrubbed_json(json.dumps({"truncated": "request too large to record"}))
