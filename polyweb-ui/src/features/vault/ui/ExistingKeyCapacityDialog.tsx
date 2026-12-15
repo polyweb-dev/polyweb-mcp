@@ -35,7 +35,7 @@ export function ExistingKeyCapacityDialog({ item, projects, project, onClose, on
   const [balanceFailed, setBalanceFailed] = useState(false)
   const balance = useScopedResource<BalanceState>({ scopeKey: item.id, load: (signal) => balanceState(item, signal) })
   if (balanceKey) return <VaultOAuthDialog keyId={balanceKey.id} onClose={onSaved} onConnected={onSaved} />
-  if (balanceFailed) return <BalanceNotSaved provider={item.provider_type} saved="The pool" onClose={onSaved} />
+  if (balanceFailed) return <BalanceNotSaved provider={item.provider_type} saved="The project's limits are saved" onClose={onSaved} />
   // The form opens once the connection state is known, so the balance option never pops in late.
   if (balance.status === "loading") return null
   const state = balance.status === "ready" ? balance.data : { kind: "unknown" as const }

@@ -106,7 +106,7 @@ describe("KeylessDefaultsDialog (TASK-000065 AC#2/AC#10)", () => {
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
     await user.click(screen.getByRole("button", { name: "Turn on free providers" }))
     expect(await screen.findByText("Keenable: did not save — try again")).toBeInTheDocument()
-    expect(await screen.findByText(/Tavily: created pool/)).toBeInTheDocument()
+    expect(await screen.findByText(/Tavily: set up as/)).toBeInTheDocument()
     // First attempt: keenable key ok, keenable pool fails, tavily key+pool created.
     // Retry: the created keenable key is reused and only its pool is written.
     await user.click(screen.getByRole("button", { name: "Retry remaining" }))
@@ -115,7 +115,7 @@ describe("KeylessDefaultsDialog (TASK-000065 AC#2/AC#10)", () => {
     const tavilyKeys = api.createVaultKey.mock.calls.filter(([input]) => input.provider_type === "tavily")
     expect(keenableKeys).toHaveLength(1)
     expect(tavilyKeys).toHaveLength(1)
-    expect(await screen.findByText(/Keenable: created pool/)).toBeInTheDocument()
+    expect(await screen.findByText(/Keenable: set up as/)).toBeInTheDocument()
     expect(onSaved).toHaveBeenCalledWith("Free providers ready for Alpha", expect.objectContaining({ complete: true }))
   })
 
@@ -135,14 +135,14 @@ describe("KeylessDefaultsDialog (TASK-000065 AC#2/AC#10)", () => {
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
     await user.click(screen.getByRole("button", { name: "Turn on free providers" }))
     // The rejected provider is named as blocked; the next provider still gets its pool.
-    expect(await screen.findByText("Keenable: conflicts with an existing pool or key — resolve it from the key row")).toBeInTheDocument()
-    expect(await screen.findByText(/Tavily: created pool/)).toBeInTheDocument()
+    expect(await screen.findByText("Keenable: conflicts with an existing key or project setting — resolve it from the key row")).toBeInTheDocument()
+    expect(await screen.findByText(/Tavily: set up as/)).toBeInTheDocument()
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
     expect(onSaved).not.toHaveBeenCalled()
     expect(api.createKeyPool).toHaveBeenCalledTimes(2)
     // Dismissing reloads with an accurate summary.
     await user.click(screen.getByRole("button", { name: "Done" }))
-    expect(onSaved).toHaveBeenCalledWith("Free providers for Alpha: Created 1 pool, 1 blocked", expect.objectContaining({ complete: false }))
+    expect(onSaved).toHaveBeenCalledWith("Free providers for Alpha: Set up 1 provider, 1 blocked", expect.objectContaining({ complete: false }))
   })
 
   it("retries only the blocked provider, reusing its created key and the completed provider", async () => {
@@ -160,7 +160,7 @@ describe("KeylessDefaultsDialog (TASK-000065 AC#2/AC#10)", () => {
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
     await user.click(screen.getByRole("button", { name: "Turn on free providers" }))
-    expect(await screen.findByText(/Tavily: created pool/)).toBeInTheDocument()
+    expect(await screen.findByText(/Tavily: set up as/)).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Retry remaining" }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith("Free providers ready for Alpha", expect.objectContaining({ complete: true })))
     const keys = api.createVaultKey.mock.calls.map(([input]) => input.provider_type)
@@ -182,7 +182,7 @@ describe("KeylessDefaultsDialog (TASK-000065 AC#2/AC#10)", () => {
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
     await user.click(screen.getByRole("button", { name: "Turn on free providers" }))
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("Free providers for Alpha: Created 1 pool, 1 already assigned", expect.objectContaining({ complete: true })))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("Free providers for Alpha: Set up 1 provider, 1 already assigned", expect.objectContaining({ complete: true })))
     expect(api.createVaultKey).toHaveBeenCalledTimes(1)
     expect(api.createVaultKey).toHaveBeenCalledWith(expect.objectContaining({ provider_type: "keenable" }))
     expect(api.createKeyPool).toHaveBeenCalledTimes(1)
@@ -214,9 +214,9 @@ describe("KeylessDefaultsDialog (TASK-000065 AC#2/AC#10)", () => {
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
     await user.click(screen.getByRole("button", { name: "Turn on free providers" }))
     expect(await screen.findByText(/Keenable: 2 keyless keys \(A, B\)/)).toBeInTheDocument()
-    expect(await screen.findByText(/Tavily: created pool/)).toBeInTheDocument()
+    expect(await screen.findByText(/Tavily: set up as/)).toBeInTheDocument()
     expect(onSaved).not.toHaveBeenCalled()
     await user.click(screen.getByRole("button", { name: "Done" }))
-    expect(onSaved).toHaveBeenCalledWith("Free providers for Alpha: Created 1 pool, 1 blocked", expect.objectContaining({ complete: false }))
+    expect(onSaved).toHaveBeenCalledWith("Free providers for Alpha: Set up 1 provider, 1 blocked", expect.objectContaining({ complete: false }))
   })
 })

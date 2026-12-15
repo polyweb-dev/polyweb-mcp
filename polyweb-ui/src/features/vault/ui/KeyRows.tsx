@@ -21,7 +21,7 @@ function usedByText(names: readonly string[]): string {
 
 function projectNames(row: VaultRow, projects: readonly VaultProject[]): string[] {
   const ids = [...new Set(row.pools.flatMap((pool) => pool.project_id ? [pool.project_id] : []))]
-  return [...new Set(ids.map((id) => resolveVaultProjectName(id, projects)))]
+  return [...new Set(ids.map((id) => resolveVaultProjectName(id, projects)))].sort((a, b) => a.localeCompare(b))
 }
 
 /** Kind and health tags of one key, beside its label. */

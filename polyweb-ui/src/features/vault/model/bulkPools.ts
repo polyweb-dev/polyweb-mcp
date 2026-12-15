@@ -207,7 +207,7 @@ export function outcomeError(outcomes: readonly ProviderOutcome[]): string | nul
   const verdict = judgeOutcomes(outcomes)
   if (verdict === "unchanged") return "Everything is already assigned. Nothing changed"
   if (verdict === "attention" && countStatus(outcomes, "created") === 0) {
-    return "No pools were created. Resolve each provider above and try again"
+    return "Nothing was set up. Resolve each provider above and try again"
   }
   return null
 }
@@ -215,7 +215,7 @@ export function outcomeError(outcomes: readonly ProviderOutcome[]): string | nul
 /** Created, already-assigned and blocked counts as one line. */
 export function summarizeOutcomes(outcomes: readonly ProviderOutcome[]): string {
   const created = countStatus(outcomes, "created")
-  const parts = [`Created ${created} ${created === 1 ? "pool" : "pools"}`]
+  const parts = [`Set up ${created} ${created === 1 ? "provider" : "providers"}`]
   const assigned = countStatus(outcomes, "assigned")
   const blocked = countStatus(outcomes, "blocked")
   if (assigned > 0) parts.push(`${assigned} already assigned`)
@@ -293,7 +293,7 @@ async function provisionProvider(
   const label = defaultPoolLabel(providerType, run.projectName, pools.map((pool) => pool.label))
   const pool = await clients.createPool(key.id, defaultPoolInputForKey(key, run.projectId, label))
   hooks.reconcile({ keyId: key.id, pool })
-  return { providerType, status: "created", message: `${providerTypeName(providerType)}: created pool ${pool.label}` }
+  return { providerType, status: "created", message: `${providerTypeName(providerType)}: set up as ${pool.label}` }
 }
 
 /** Execute one run provider by provider, publishing each outcome as it

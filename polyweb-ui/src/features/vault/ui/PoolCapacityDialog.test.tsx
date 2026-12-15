@@ -50,16 +50,16 @@ describe("PoolCapacityDialog", () => {
   it("blocks saving when the pool name is blank or the enabled budget is empty", async () => {
     const user = userEvent.setup()
     render(<PoolCapacityDialog item={item} pool={{ ...pool, project_id: null }} projects={[]} onClose={vi.fn()} onSaved={vi.fn()} />)
-    await user.clear(screen.getByLabelText("Pool name"))
+    await user.clear(screen.getByLabelText("Name"))
     await user.click(screen.getByRole("button", { name: "Save changes" }))
-    expect(screen.getByRole("alert")).toHaveTextContent("Enter a pool name and valid limits")
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter a name and valid limits")
     expect(api.updateKeyPool).not.toHaveBeenCalled()
 
-    await user.type(screen.getByLabelText("Pool name"), "Research")
+    await user.type(screen.getByLabelText("Name"), "Research")
     await user.click(screen.getByRole("button", { name: "Customize limits" }))
     await user.click(screen.getByRole("switch", { name: "Budget" }))
     await user.click(screen.getByRole("button", { name: "Save changes" }))
-    expect(screen.getByRole("alert")).toHaveTextContent("Enter a pool name and valid limits")
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter a name and valid limits")
     expect(api.updateKeyPool).not.toHaveBeenCalled()
   })
 
@@ -72,14 +72,14 @@ describe("PoolCapacityDialog", () => {
     await user.clear(screen.getByLabelText("Search requests"))
     await user.type(screen.getByLabelText("Search requests"), "1.5")
     fireEvent.submit(screen.getByRole("button", { name: "Share key" }).closest("form")!)
-    expect(screen.getByRole("alert")).toHaveTextContent("Enter a pool name and valid limits")
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter a name and valid limits")
     expect(api.createKeyPool).not.toHaveBeenCalled()
   })
 
   it.each([
-    [new ApiError(409, "conflict", { detail: { code: "PROJECT_HAS_PROVIDER_POOL", message: "" } }), "This project already has a pool for this provider. Unassign it first"],
-    [new ApiError(409, "conflict", { detail: { code: "ALLOCATION_INFEASIBLE", message: "" } }), "The pool did not save. The pool limits are more than the key limit"],
-    [new ApiError(500, "server error", null), "The pool did not save. Try again"],
+    [new ApiError(409, "conflict", { detail: { code: "PROJECT_HAS_PROVIDER_POOL", message: "" } }), "This project already uses a key for this provider. Remove it from the project first"],
+    [new ApiError(409, "conflict", { detail: { code: "ALLOCATION_INFEASIBLE", message: "" } }), "The limits did not save. The project limits add up to more than the key limit"],
+    [new ApiError(500, "server error", null), "The limits did not save. Try again"],
   ])("maps save failure %s to an accessible alert", async (error, expectedMessage) => {
     api.createKeyPool.mockRejectedValue(error)
     const user = userEvent.setup()

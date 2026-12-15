@@ -88,7 +88,7 @@ describe("ProjectProvidersPage private keys", () => {
     const secret = within(dialog).getByLabelText("API key")
     expect(secret).toHaveAttribute("type", "password")
     expect(within(dialog).getByText("Alpha")).toBeInTheDocument()
-    expect(within(dialog).queryByLabelText("Pool name")).toBeNull()
+    expect(within(dialog).queryByLabelText("Name")).toBeNull()
     expect(within(dialog).getByRole("checkbox", { name: "Search" })).toBeChecked()
     expect(within(dialog).getByRole("checkbox", { name: "Fetch" })).toBeChecked()
     await userEvent.type(secret, FAKE_PROVIDER_KEY)

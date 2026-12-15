@@ -123,12 +123,12 @@ describe("KeyDialog", () => {
     await user.type(screen.getByLabelText("Key limit"), "240")
     await user.click(screen.getByRole("combobox", { name: "Rate unit" }))
     await user.click(await screen.findByRole("option", { name: "Per hour" }))
-    await user.click(screen.getByRole("switch", { name: "Overcommit" }))
-    await user.click(screen.getByRole("combobox", { name: "When pools compete" }))
-    await user.click(await screen.findByRole("option", { name: "By pool size" }))
+    await user.click(screen.getByRole("switch", { name: "Share spare capacity" }))
+    await user.click(screen.getByRole("combobox", { name: "When projects compete" }))
+    await user.click(await screen.findByRole("option", { name: "By project limit" }))
 
     await user.click(screen.getByRole("button", { name: "Save settings" }))
-    expect(await screen.findByRole("alert")).toHaveTextContent("The pool limits are more than the key limit. Turn on overcommit or lower the limit")
+    expect(await screen.findByRole("alert")).toHaveTextContent("The project limits add up to more than the key limit. Turn on Share spare capacity or lower the limit")
     expect(onSaved).not.toHaveBeenCalled()
 
     await user.click(screen.getByRole("button", { name: "Save settings" }))

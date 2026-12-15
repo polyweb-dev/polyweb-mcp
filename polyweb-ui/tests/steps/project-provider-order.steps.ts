@@ -22,7 +22,7 @@ Given("Alpha has a Tavily pool for Search and Fetch", async ({ page }) => {
   await expect(key).toBeHidden()
   const pool = await openVaultPoolDialog(page, "Alpha Tavily")
   await chooseOption(pool, "Project", "Alpha")
-  const nameField = pool.getByLabel("Pool name")
+  const nameField = pool.getByLabel("Name", { exact: true })
   if ((await nameField.count()) > 0) await nameField.fill("Alpha Tavily pool")
   await expect(pool.getByRole("checkbox", { name: "Search", exact: true })).toBeChecked()
   await expect(pool.getByRole("checkbox", { name: "Fetch", exact: true })).toBeChecked()

@@ -35,8 +35,8 @@ Under **Advanced** you can record what the provider allows for this key:
 | --- | --- |
 | **Key limit** | Requests the provider allows for this key. Leave it empty if you don't know. |
 | **Rate unit** | **Per second**, **Per minute**, or **Per hour**. |
-| **Overcommit** | Lets the pool limits add up to more than the key limit, so a busy pool can use idle capacity from other pools. |
-| **When pools compete** | **Equal split** or **By pool size**. |
+| **Share spare capacity** | Lets the project limits add up to more than the key limit, so a busy project can use capacity other projects leave idle. |
+| **When projects compete** | **Equal split** or **By project limit**. |
 
 Keenable works without a key, so it shows up as "No key needed" in provider lists. You only add a Keenable key for higher limits.
 
@@ -50,7 +50,7 @@ Keenable works without a key, so it shows up as "No key needed" in provider list
 6. To cap spend, turn on **Budget**, enter **Budget (USD)**, and pick a period of day, week, or month. Calls with no known cost don't count toward it.
 7. Save the pool.
 
-A project can have one pool per provider. If you try to add a second, you see "This project already has a pool for this provider". If the pool's limits add up to more than the key limit, the save fails unless **Overcommit** is on. See [Rate limits and budgets](/concepts/limits-and-budgets/) for how limits and budgets behave.
+A project can have one pool per provider. If you try to add a second, you see "This project already uses a key for this provider. Remove it from the project first". If the project limits add up to more than the key limit, the save fails unless **Share spare capacity** is on. See [Rate limits and budgets](/concepts/limits-and-budgets/) for how limits and budgets behave.
 
 ## Manage keys and pools
 
@@ -61,8 +61,8 @@ Expand a key row to see its project pools. Each pool has a menu:
 | **Edit limits** | Change the pool name, operations, rate, or budget. |
 | **Copy to another project** | Creates a second pool from the same key for another project. |
 | **Assign to project** | Gives a pool that has no project to one. |
-| **Remove from project** | Calls stop in that project. The pool stays in your vault. |
-| **Delete pool** | Removes the pool for good. |
+| **Remove from project** | Calls stop in that project. The key stays on Provider keys. |
+| **Delete limits** | Removes the pool for good: the project stops using the key, and its limits are deleted. |
 
 Each key has its own menu:
 
