@@ -198,7 +198,7 @@ async def test_boundary_validation_endpoint_normalization_and_secret_hygiene():
         with pytest.raises(TypeError):
             _Adapter(**{"api_key": _SECRET, "base_url": "http://127.0.0.1:8232", field: bad})
     bad_values = {
-        "api_key": ("", "sk-a\r\nX: 1", "sk-a\x00", "sk space", "sk-café"),
+        "api_key": ("sk-a\r\nX: 1", "sk-a\x00", "sk space", "sk-café"),
         "base_url": ("   ", "http://169.254.169.254"),
         "model": ("jev\n",),
         "timeout_seconds": (0, -1, True, float("nan"), float("inf"), float("-inf")),
@@ -212,14 +212,19 @@ async def test_boundary_validation_endpoint_normalization_and_secret_hygiene():
         _Adapter(api_key=_SECRET, base_url="http://127.0.0.1:8232", allow_private_endpoints=False)
 
     mock_base = "http://127.0.0.1:8232/openrouter"
-    for url, prefix in (
-        ("https://openrouter.ai/", "https://openrouter.ai"),
-        ("https://openrouter.ai/api/alpha/decisions/", "https://openrouter.ai"),
-        (mock_base, mock_base),
-        (f"{mock_base}/api/alpha/decisions", mock_base),
+    for url, expected_ep in (
+        ("https://openrouter.ai/", "https://openrouter.ai/api/alpha/decisions"),
+        ("https://openrouter.ai/api", "https://openrouter.ai/api/alpha/decisions"),
+        ("https://openrouter.ai/api/", "https://openrouter.ai/api/alpha/decisions"),
+        ("https://openrouter.ai/api/alpha/decisions/", "https://openrouter.ai/api/alpha/decisions"),
+        ("http://127.0.0.1:8232/decisions", "http://127.0.0.1:8232/decisions"),
+        ("http://127.0.0.1:8232/v1/decisions/", "http://127.0.0.1:8232/v1/decisions"),
+        (mock_base, f"{mock_base}/api/alpha/decisions"),
+        (f"{mock_base}/api", f"{mock_base}/api/alpha/decisions"),
+        (f"{mock_base}/api/alpha/decisions", f"{mock_base}/api/alpha/decisions"),
     ):
         adapter = _Adapter(api_key=_SECRET, base_url=url)
-        assert adapter.endpoint == f"{prefix}/api/alpha/decisions"
+        assert adapter.endpoint == expected_ep
         assert adapter.model == DEFAULT_JEV_MODEL and _SECRET not in repr(adapter)
         await adapter.aclose()
 
@@ -275,10 +280,22 @@ async def test_build_query_classifier_factory():
     build = build_query_classifier
     for backend, key in ((_B.HEURISTIC, _SECRET), (_B.SYSTEMONE_MOCK, _SECRET)):
         assert build(backend=backend, api_key=key) is None
-    for key in (None, "   "):
-        assert build(backend=_B.SYSTEMONE_HTTP, api_key=key) is None
     with pytest.raises(ValueError):
         build(backend=_B.SYSTEMONE_HTTP, api_key="\r\n")
+
+    seen: list[httpx.Request] = []
+    async with _client(lambda r: (seen.append(r), httpx.Response(200, json=_jev()))[1]) as http:
+        for key in (None, "", "   "):
+            keyless = build(
+                backend=_B.SYSTEMONE_HTTP,
+                base_url="http://127.0.0.1:8232/decisions",
+                api_key=key,
+                client=http,
+            )
+            assert isinstance(keyless, _Adapter)
+            assert keyless.endpoint == "http://127.0.0.1:8232/decisions"
+            res = await keyless.classify("what is python")
+            assert res.category is _T.EVERGREEN and "authorization" not in seen[-1].headers
 
     clf = build(backend=_B.SYSTEMONE_HTTP, api_key=_SECRET)
     assert isinstance(clf, _Adapter) and clf.endpoint == "https://openrouter.ai/api/alpha/decisions"

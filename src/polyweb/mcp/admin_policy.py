@@ -21,7 +21,7 @@ from polyweb.services.api_client import PolywebClientError, redact_secrets
 class AdminToolset(StrEnum):
     AUTH, PROJECTS, MEMBERS, API_KEYS = "auth", "projects", "members", "api_keys"
     VAULT, POOLS, BINDINGS, PROVIDERS = "vault", "pools", "bindings", "providers"
-    ROUTING, LIMITS, SETTINGS = "routing", "limits", "settings"
+    ROUTING, LIMITS, SETTINGS, CACHE = "routing", "limits", "settings", "cache"
     OBSERVABILITY, RETENTION, SYSTEM = "observability", "retention", "system"
 
 

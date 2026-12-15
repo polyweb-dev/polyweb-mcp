@@ -13,6 +13,7 @@ import math
 import time
 from collections.abc import Mapping
 from typing import Final, Literal, Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import Field
@@ -117,8 +118,15 @@ def _require_nonempty_str(value: str, *, field: str, forbid_controls: bool = Tru
     return cleaned
 
 
-def _validate_api_key(api_key: str) -> str:
-    cleaned = _require_nonempty_str(api_key, field="api_key")
+def _validate_api_key(api_key: str | None) -> str | None:
+    if api_key is None:
+        return None
+    if not isinstance(api_key, str):
+        raise TypeError("api_key must be a string or None")
+    if _has_control_chars(api_key):
+        raise ValueError("api_key must not contain control characters")
+    if not (cleaned := api_key.strip()):
+        return None
     if not cleaned.isascii() or any(ch.isspace() for ch in cleaned):
         raise ValueError("api_key must be a printable ASCII token without whitespace")
     return cleaned
@@ -132,7 +140,11 @@ def _resolve_endpoint(base_url: str, *, allow_private: bool) -> str:
     validated = validate_cache_endpoint_url(base_url, allow_private=allow_private)
     if validated is None:
         raise ValueError("base_url must be a non-empty HTTP(S) URL")
-    return validated if validated.endswith(DECISIONS_PATH) else f"{validated}{DECISIONS_PATH}"
+    path = urlsplit(validated).path
+    if path.endswith((DECISIONS_PATH, "/decisions")):
+        return validated
+    suffix = "/alpha/decisions" if path.endswith("/api") else DECISIONS_PATH
+    return f"{validated}{suffix}"
 
 
 def _parse_finite_float(value: object, *, field: str) -> float:
@@ -313,7 +325,7 @@ class OpenRouterJevClassifierAdapter:
     def __init__(
         self,
         *,
-        api_key: str,
+        api_key: str | None = None,
         base_url: str = DEFAULT_OPENROUTER_BASE_URL,
         model: str = DEFAULT_JEV_MODEL,
         timeout_seconds: float = 3.0,
@@ -372,15 +384,14 @@ class OpenRouterJevClassifierAdapter:
             "state": {state_key: cleaned_query, "operation": operation},
             "questions": _JEV_QUESTIONS,
         }
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if self._api_key is not None:
+            headers["Authorization"] = f"Bearer {self._api_key}"
         request = httpx.Request(
             "POST",
             self._endpoint,
             json=payload,
-            headers={
-                "Authorization": f"Bearer {self._api_key}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
+            headers=headers,
             extensions={"timeout": self._timeout.as_dict()},
         )
         started = time.perf_counter()
@@ -429,9 +440,7 @@ def build_query_classifier(
     client: httpx.AsyncClient | None = None,
 ) -> QueryClassifierAdapter | None:
     """Build an OpenRouter Jev classifier adapter, or ``None`` when disabled/unconfigured."""
-    if backend is not ClassifierBackendKind.SYSTEMONE_HTTP or api_key is None:
-        return None
-    if isinstance(api_key, str) and not _has_control_chars(api_key) and not api_key.strip():
+    if backend is not ClassifierBackendKind.SYSTEMONE_HTTP:
         return None
     return OpenRouterJevClassifierAdapter(
         api_key=api_key,

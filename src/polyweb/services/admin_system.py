@@ -9,6 +9,7 @@ from typing import Any, Final
 from uuid import UUID
 
 from polyweb.configuration.provider_config import ProviderConfigUpdate
+from polyweb.models import cache_admin as ca
 from polyweb.models.contracts import (
     CircuitBreakerStatusResponse,
     ManualQuotaResponse,
@@ -65,6 +66,7 @@ from polyweb.services.admin_client import (
     trace_id_segment,
     uuid_segment,
 )
+from polyweb.services.api_client import PolywebClientError
 from polyweb.services.monitoring import (
     DEFAULT_RECENT_LIMIT,
     MAX_RECENT_LIMIT,
@@ -76,6 +78,20 @@ from polyweb.services.observability import DEFAULT_TRACE_LIMIT
 
 _PUBLISHED_CHANNELS: Final[frozenset[str]] = frozenset({"stable", "beta", "nightly"})
 _CTRL_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
+_CACHE_SLOTS: Final[tuple[str, ...]] = ("qdrant", "embedding", "rerank", "classifier")
+
+
+def _scrub_cache_error(
+    exc: PolywebClientError, body: ca.CacheSystemConfigUpdate | ca.CacheConnectionTestRequest
+) -> PolywebClientError:
+    detail = exc.payload.detail
+    for slot in _CACHE_SLOTS:
+        sec = getattr(body, f"{slot}_api_key")
+        if sec is not None and (raw := sec.get_secret_value()):
+            detail = detail.replace(raw, "[REDACTED]")
+    if detail == exc.payload.detail:
+        return exc
+    return PolywebClientError(exc.payload.model_copy(update={"detail": detail}))
 
 
 def _prov(provider_id: str, suffix: str = "") -> str:
@@ -394,3 +410,39 @@ class AdminSystemClient(AdminResource):
     async def start_system_update(self, body: StartUpdateRequest) -> StartUpdateResponse:
         _semver_param(body.target_version)
         return await self._model("POST", "/api/v1/system/updates", StartUpdateResponse, body=body)
+
+    async def _cache_secret_call[T: (ca.CacheSystemConfigResponse, ca.CacheConnectionTestResponse)](
+        self,
+        method: str,
+        path: str,
+        model: type[T],
+        body: ca.CacheSystemConfigUpdate | ca.CacheConnectionTestRequest,
+        **kw: Any,
+    ) -> T:
+        try:
+            return await self._model(method, path, model, body=body, reveal_secrets=True, **kw)
+        except PolywebClientError as exc:
+            raise _scrub_cache_error(exc, body) from None
+
+    async def get_system_cache_config(self) -> ca.CacheSystemConfigResponse:
+        return await self._model("GET", "/api/v1/system/cache/config", ca.CacheSystemConfigResponse)
+
+    async def put_system_cache_config(
+        self, body: ca.CacheSystemConfigUpdate
+    ) -> ca.CacheSystemConfigResponse:
+        p = "/api/v1/system/cache/config"
+        return await self._cache_secret_call("PUT", p, ca.CacheSystemConfigResponse, body)
+
+    async def test_system_cache_connection(
+        self, body: ca.CacheConnectionTestRequest
+    ) -> ca.CacheConnectionTestResponse:
+        p = "/api/v1/system/cache/test-connection"
+        return await self._cache_secret_call(
+            "POST", p, ca.CacheConnectionTestResponse, body, exclude_unset=True
+        )
+
+    async def classify_system_cache_query(
+        self, body: ca.CacheClassifyRequest
+    ) -> ca.CacheClassifyResponse:
+        p = "/api/v1/system/cache/systemone/classify"
+        return await self._model("POST", p, ca.CacheClassifyResponse, body=body)
