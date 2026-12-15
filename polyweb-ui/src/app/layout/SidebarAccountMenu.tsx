@@ -8,6 +8,7 @@ import { getEmbeddedBuildInfo, resolveHelpUrl } from "@/domains/release"
 import { identityInitial } from "@/shared/lib/identity"
 import { MENU_ITEM_CLASS, MENU_SEPARATOR_CLASS } from "@/shared/ui/menuStyles"
 import { TAB_PATHS } from "../routes"
+import { AppearanceSwitcher } from "./AppearanceSwitcher"
 
 const SIGN_OUT_FAILURE = "Sign out failed. Try again."
 
@@ -104,8 +105,8 @@ interface SidebarAccountMenuProps {
  *
  * One inset divider sits above the whole expanded account row. The row shows
  * the full name with the username below it (never the email, unless the
- * account has neither); no role text appears. The popup holds Settings and Sign
- * out; it repeats the identity only for the collapsed avatar row. The
+  * account has neither); no role text appears. The popup holds Appearance,
+  * Settings and Sign out; it repeats the identity only for the collapsed avatar row. The
  * component reads the
  * safe account projection and the logout action from the auth barrel; it holds
  * no credential, and it renders nothing without a confirmed account.
@@ -192,6 +193,8 @@ export function SidebarAccountMenu({ collapsed }: SidebarAccountMenuProps) {
               </>
             )}
 
+            <AppearanceSwitcher />
+            <div className={MENU_SEPARATOR_CLASS} />
             <Link to={TAB_PATHS.account} className={MENU_ITEM_CLASS} onClick={() => setOpen(false)}>
               <Settings aria-hidden="true" className="text-[var(--muted)]" strokeWidth={1.75} />
               <span>Settings</span>

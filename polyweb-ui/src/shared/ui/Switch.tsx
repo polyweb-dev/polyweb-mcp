@@ -26,7 +26,7 @@ function switchLabel({ switchId, label, description, disabled }: {
       className={cn("flex flex-col", disabled ? "opacity-45" : "cursor-pointer")}
     >
       {label && (
-        <span className="text-[13px] font-medium text-[var(--text-strong)] group-hover:text-white transition-colors">
+        <span className="text-[13px] font-medium text-[var(--text-strong)] group-hover:text-[var(--text-strong)] transition-colors">
           {label}
         </span>
       )}
