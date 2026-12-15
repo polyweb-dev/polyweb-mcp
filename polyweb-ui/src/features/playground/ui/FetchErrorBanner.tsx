@@ -41,7 +41,7 @@ export function FetchErrorBanner({ error }: FetchErrorBannerProps) {
     : isTimeout
     ? "The provider did not respond within 15 seconds. Try again or select another provider."
     : isQuota
-    ? "The selected provider has no remaining credits. Check Settings > Quotas."
+    ? "The selected provider has no remaining credits."
     : "The provider was unable to extract readable content from this URL."
 
   return (
