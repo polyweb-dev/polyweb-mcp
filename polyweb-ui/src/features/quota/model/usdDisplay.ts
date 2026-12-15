@@ -170,7 +170,7 @@ export function providerUsdModel(input: ProviderUsdInput): ProviderUsdModel {
     notes.push("Priced use is not configured; the credit value stays unknown")
   }
   const poolId = sharedPoolId(views)
-  const sharedNote = poolId === null ? null : `Shared pool ${poolId}: the two views read the same funds and do not add up.`
+  const sharedNote = poolId === null ? null : "Search and fetch share one pool: the two views read the same funds and do not add up."
   return {
     provider: input.provider, providerName: input.providerName, authMode: input.authMode,
     state: overallState(search.state, fetch.state), searchState: search.state, fetchState: fetch.state,

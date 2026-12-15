@@ -1,6 +1,13 @@
 import type { ReactNode } from "react"
 import { formatLatency } from "@/shared/lib/formatTime"
 
+const OUTCOME_LABELS: Readonly<Record<string, string>> = {
+  failed: "Failed",
+  error: "Failed",
+  rate_limited: "Rate limited",
+  skipped: "Skipped",
+}
+
 export interface LatencyWaterfallValueProps {
   durationMs: number
   resultCount: number | null
@@ -27,13 +34,13 @@ export function LatencyWaterfallValue({
       {resultCount !== null && (
         <>
           {" "}
-          <span className="text-[12px] text-[var(--muted)]">{resultCount} res</span>
+          <span className="text-[12px] text-[var(--muted)]">{resultCount} {resultCount === 1 ? "result" : "results"}</span>
         </>
       )}
       {outcome !== undefined && (
         <>
           {" "}
-          <span className="text-[12px] text-[var(--muted)]">{outcome}</span>
+          <span className="text-[12px] text-[var(--muted)]">{OUTCOME_LABELS[outcome] ?? "Failed"}</span>
         </>
       )}
     </span>

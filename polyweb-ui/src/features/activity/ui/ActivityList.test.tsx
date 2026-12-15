@@ -429,7 +429,8 @@ describe("ActivityList", () => {
     // Routing mode lives in Trace detail only; the list cell keeps the provider alone.
     expect(tableRows[0]).not.toHaveTextContent("Require")
     expect(tableRows[0]).not.toHaveTextContent("no fallback")
-    expect(tableRows[0]).toHaveTextContent("Firecrawl quota or credits exhausted (HTTP 402)")
+    expect(tableRows[0]).toHaveTextContent("Out of provider credits")
+    expect(tableRows[0]).not.toHaveTextContent("quota_exhausted")
     expect(within(tableRows[0]!).getByText("$0")).toHaveClass("text-[var(--text-strong)]")
     expect(within(tableRows[0]!).getByText("Unbilled")).toHaveClass("text-[var(--text)]")
 
@@ -832,7 +833,7 @@ describe("ActivityPage list states", () => {
     })
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument()
     // The footer states how many traces are loaded, with no "more" once the cursor ends.
-    expect(screen.getByText("Showing 4 traces")).toBeInTheDocument()
+    expect(screen.getByText("Showing 4 requests")).toBeInTheDocument()
     expect(stub.requestsTo(`${TRACES}?limit=50&cursor=page-2`)).toHaveLength(1)
 
     await user.click(screen.getAllByRole("button", { name: "View details" })[1]!)
@@ -941,7 +942,7 @@ describe("ActivityList seven-provider direct identity", () => {
       expect(container.firstElementChild).toHaveClass("overflow-x-auto")
 
       const rows = screen.getAllByRole("row").slice(1)
-      const hitBadge = within(rows[0]!).getByText("Exact")
+      const hitBadge = within(rows[0]!).getByText("Exact match")
       expect(hitBadge.tagName).toBe("SPAN")
       expect(hitBadge).toHaveClass("text-[var(--accent-seafoam)]")
       expect(hitBadge.className).not.toContain("border")

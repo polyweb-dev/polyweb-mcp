@@ -229,7 +229,7 @@ function timelineView({ trace, selection, onSelectSpan }: SelectionPaneOptions) 
   return (
     <InspectorSplitPane
       primaryLabel="Trace timeline"
-      detailLabel={stage === null ? "Span details" : `${traceTrajectoryLabel(stage)} details`}
+      detailLabel={stage === null ? "Step details" : `${traceTrajectoryLabel(stage)} details`}
       className={`${TIMELINE_SPLIT} lg:gap-3`}
       primary={
         <section className={`flex ${PANE_HEIGHT} min-h-0 min-w-0 flex-col overflow-hidden border-b border-[var(--border-subtle)] pb-2 lg:border-b-0 lg:border-r lg:pb-0 lg:pr-3`}>

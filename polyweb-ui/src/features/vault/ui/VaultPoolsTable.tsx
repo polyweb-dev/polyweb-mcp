@@ -1,4 +1,5 @@
 import { Copy, CornerDownRight, MinusCircle, Pencil, PlusCircle, Trash2 } from "lucide-react"
+import { providerTypeName } from "@/domains/providers"
 import { formatPoolRate } from "@/domains/vault"
 import type { KeyPool, VaultProject } from "@/domains/vault"
 import { RowActionsMenu } from "@/shared/ui/RowActionsMenu"
@@ -11,6 +12,19 @@ import type { PoolAction } from "./vaultTableTypes"
 function projectName(pool: KeyPool, projects: readonly VaultProject[]): string | null {
   if (!pool.project_id) return null
   return projects.find((entry) => entry.id === pool.project_id)?.name ?? UNAVAILABLE_PROJECT_LABEL
+}
+
+/** True for names Polyweb made up (provider, "<provider> keyless", "<provider> · <project>"). */
+function isGeneratedLabel(pool: KeyPool, name: string | null): boolean {
+  const provider = providerTypeName(pool.provider_type)
+  const label = pool.label.trim()
+  return label === "" || label === name || label === provider || label === `${provider} keyless` || label.startsWith(`${provider} · `)
+}
+
+function projectCell(name: string | null) {
+  if (name === null) return <Tag tone="warning">Unassigned</Tag>
+  if (name === UNAVAILABLE_PROJECT_LABEL) return <span className="text-[var(--muted)]">{name}</span>
+  return <span className="font-medium text-[var(--text-strong)]">{name}</span>
 }
 
 /**
@@ -32,8 +46,8 @@ export function VaultPoolsTable({ pools, projects, onAction }: {
         <td><CornerDownRight aria-hidden="true" className="ml-6 size-3.5 text-[var(--muted)]" /></td>
         <td><div className="space-y-1.5">
           <div className="flex items-center gap-2">
-            {name === null ? <Tag tone="warning">Unassigned</Tag> : <span className="font-medium text-[var(--text-strong)]">{name}</span>}
-            {pool.label !== name && <span className="text-[12px] text-[var(--muted)]">{pool.label}</span>}
+            {projectCell(name)}
+            {!isGeneratedLabel(pool, name) && <span className="text-[12px] text-[var(--muted)]">{pool.label}</span>}
           </div>
           <PoolBudgetUsage pool={pool} />
         </div></td>

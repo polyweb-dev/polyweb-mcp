@@ -323,12 +323,13 @@ describe("TraceDetailDialog", () => {
     expect(screen.queryByText(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/)).not.toBeInTheDocument()
   })
 
-  it("shows an error callout with role=alert, stable error code, and no results for failed traces", () => {
+  it("shows a plain-language error callout with role=alert and no results for failed traces", () => {
     renderDialog(mapTraceDetail(errorTraceDetailFixture()))
 
     const alert = screen.getByRole("alert")
-    expect(alert).toHaveTextContent("HTTP 502")
-    expect(alert).toHaveTextContent("http_error")
+    expect(alert).toHaveTextContent("The provider returned an error")
+    expect(alert).toHaveTextContent("Try again in a moment.")
+    expect(alert).not.toHaveTextContent("http_error")
     expect(alert).not.toHaveTextContent("RuntimeError")
     expect(screen.getByText("URL")).toBeInTheDocument()
     // Said once: the trace opens on its timeline with the one absence line.
@@ -356,8 +357,9 @@ describe("TraceDetailDialog", () => {
     const { rerender } = render(
       <TraceDetailDialog trace={detail} isOpen status="ready" error={null} onClose={() => {}} onRetry={() => {}} />
     )
-    expect(screen.getByRole("alert")).toHaveTextContent("Firecrawl budget exhausted; vendor call skipped")
-    expect(screen.getByRole("alert")).toHaveTextContent("budget_exhausted")
+    expect(screen.getByRole("alert")).toHaveTextContent("Spending limit reached")
+    expect(screen.getByRole("alert")).not.toHaveTextContent("budget_exhausted")
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/vendor call skipped/i)
     // The timeline's provider request stage already shows what was sent.
     expect(screen.queryByRole("region", { name: "Request options" })).not.toBeInTheDocument()
     expect(screen.queryByText("Sanitized")).not.toBeInTheDocument()
@@ -868,7 +870,7 @@ describe("TraceDetailDialog inspector workspace", () => {
         ] },
       }))
       rerender(dlg(mixed))
-      expect(within(screen.getByRole("list", { name: "Ranked results" })).getByText("Exact")).toBeInTheDocument()
+      expect(within(screen.getByRole("list", { name: "Ranked results" })).getByText("Exact match")).toBeInTheDocument()
       expect(within(screen.getByRole("list", { name: "Ranked results" })).getByText("Live")).toBeInTheDocument()
       const mixedInspector = screen.getByRole("region", { name: "Result inspector" })
       expect(within(mixedInspector).getByText("Originally from")).toBeInTheDocument()
@@ -912,11 +914,11 @@ describe("TraceDetailDialog inspector workspace", () => {
         trace_id: "e".repeat(32), outcome: "error", result_count: null, output: null,
         spans: [rootSpan("e1", "POST /search", "Search request", rawErr)], error: rawErr,
       }))))
-      expect(screen.getByRole("alert")).toHaveTextContent("Http error")
-      expect(screen.getByRole("alert")).toHaveTextContent("http_error")
+      expect(screen.getByRole("alert")).toHaveTextContent("The provider returned an error")
+      expect(screen.getByRole("alert")).not.toHaveTextContent("http_error")
       await user.click(screen.getByRole("button", { name: "Timeline" }))
-      const spanAlert = within(screen.getByRole("region", { name: "Search request details" })).getByText("Http error")
-      expect(spanAlert.parentElement).toHaveAttribute("style", expect.stringContaining("var(--status-danger)"))
+      const spanAlert = within(screen.getByRole("region", { name: "Search request details" })).getByText("The provider returned an error")
+      expect(spanAlert).toHaveAttribute("style", expect.stringContaining("var(--status-danger)"))
       expect(document.body.textContent).not.toContain("RuntimeError")
       expect(errorSpy).not.toHaveBeenCalled()
     } finally {

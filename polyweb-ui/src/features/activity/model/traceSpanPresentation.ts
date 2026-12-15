@@ -5,6 +5,7 @@ export function traceSpanLabel(stage: TraceStage): string {
   if (stage.name === "polyweb.cache.lookup") return "Cache lookup"
   const recordedLabel = stage.label.trim()
   if (recordedLabel === "Route selection") return "Provider selection"
+  if (recordedLabel === "Backend handling") return "Polyweb handling"
   if (recordedLabel !== "" && recordedLabel !== "Stage") return recordedLabel
 
   const leafName = stage.name.split(".").at(-1) ?? ""

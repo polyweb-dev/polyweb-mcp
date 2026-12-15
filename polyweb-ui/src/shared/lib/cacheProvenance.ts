@@ -25,7 +25,7 @@ export interface ResponseCacheInfo extends ItemCacheInfo {
 }
 
 const TIERS: Record<CacheHitTier, readonly [string, string]> = {
-  exact: ["Exact", "Exact query cache hit"], semantic: ["Semantic", "Semantic similarity cache hit"],
+  exact: ["Exact match", "Exact query cache hit"], semantic: ["Semantic", "Semantic similarity cache hit"],
   bm25: ["Keyword", "Keyword cache hit"], hybrid: ["Hybrid", "Hybrid cache hit"],
   url: ["URL", "URL document cache hit"], miss: ["Live", "Cache miss, fetched live from upstream"],
   bypass: ["Bypass", "Cache bypassed for this request"],
