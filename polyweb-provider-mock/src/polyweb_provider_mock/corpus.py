@@ -171,6 +171,10 @@ def _extract_provider_payload(row: Mapping[str, Any]) -> tuple[object, object] |
     raw_status, fallback = row.get("status_code"), row.get("status")
     if "payload" in row:
         return row["payload"], _first_present(raw_status, fallback)
+    if isinstance(resp := row.get("response"), Mapping) and "body" in resp:
+        return resp["body"], _first_present(
+            raw_status, resp.get("status"), resp.get("status_code"), fallback
+        )
     if (capture := _first_capture(row.get("http_captures"))) is not None:
         return capture[0], _first_present(raw_status, capture[1], fallback)
     if row.get("normalized_response") is not None:
@@ -180,14 +184,29 @@ def _extract_provider_payload(row: Mapping[str, Any]) -> tuple[object, object] |
     return None
 
 
+def _request_key(request: object) -> str | None:
+    if not isinstance(request, Mapping) or not isinstance(body := request.get("body"), Mapping):
+        return None
+    if (key := _first_str(body.get("query"), body.get("input"))) is not None:
+        return key
+    raw_input: object = body.get("input")
+    if isinstance(raw_input, list):
+        items: list[str] = [s.strip() for s in raw_input if isinstance(s, str) and s.strip()]
+        return "||".join(items) if items else None
+    return None
+
+
 def _parse_provider_row(row: Mapping[str, Any]) -> ReplayCorpusRecord | None:
     extracted = _extract_provider_payload(row)
     if extracted is None:
         return None
+    key = _first_str(
+        row.get("key"), row.get("url"), row.get("query"), _request_key(row.get("request"))
+    )
     return _build_record(
         _first_str(row.get("provider")),
         _first_str(row.get("operation")),
-        _first_str(row.get("key"), row.get("url"), row.get("query")),
+        key,
         extracted[1],
         extracted[0],
         row.get("recorded_at"),

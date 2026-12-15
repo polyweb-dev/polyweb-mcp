@@ -1,7 +1,7 @@
 import { AlertTriangle } from "lucide-react"
 import {
   CACHE_BACKENDS, CACHE_RETRIEVAL_MODES, CLASSIFIER_BACKENDS, EMBEDDING_BACKENDS, RERANK_BACKENDS,
-  type CacheTestTarget, type CacheVaultSlot, type SystemCacheConfig,
+  type CacheTestTarget, type CacheVaultSlot, type EmbeddingBackendKind, type RerankBackendKind, type SystemCacheConfig,
 } from "@/domains/cache"
 import { Button } from "@/shared/ui/button"
 import { Field } from "@/shared/ui/Field"
@@ -9,8 +9,8 @@ import { NumericField } from "@/shared/ui/NumericField"
 import { Select, type SelectOption } from "@/shared/ui/select"
 import { TextField } from "@/shared/ui/TextField"
 import {
-  BACKEND_OPTIONS, EMBEDDING_BACKEND_OPTIONS, NUMERIC_SPECS, RERANK_BACKEND_OPTIONS,
-  RETRIEVAL_MODE_OPTIONS, CLASSIFIER_PRESETS, classifierOptions, matchClassifierPreset, pickEnum, type InfraErrorField,
+  BACKEND_OPTIONS, EMBEDDING_BACKEND_OPTIONS, EMBEDDING_PRESETS, NUMERIC_SPECS, RERANK_BACKEND_OPTIONS, RERANK_PRESETS, RETRIEVAL_MODE_OPTIONS,
+  CLASSIFIER_PRESETS, classifierOptions, matchClassifierPreset, matchEmbeddingPreset, matchRerankPreset, pickEnum, type CachePreset, type InfraErrorField,
 } from "../model/systemCacheForm"
 import type { SystemCacheController } from "../model/useSystemCacheController"
 import { CachePresetSelect } from "./CachePresetSelect"
@@ -43,7 +43,25 @@ function renderMono(ctrl: SystemCacheController, opts: { id: string; label: stri
     />
   )
 }
-const SLOT_HINTS: Partial<Record<CacheVaultSlot, string>> = { classifier: "Required for OpenRouter. Leave empty for a self-hosted endpoint without auth" }
+const KEYLESS = "Leave empty for a self-hosted endpoint without auth"
+const SLOT_HINTS: Partial<Record<CacheVaultSlot, string>> = {
+  embedding: `Required for OpenRouter and OpenAI. ${KEYLESS}`, rerank: `Required for OpenRouter and Cohere. ${KEYLESS}`, classifier: `Required for OpenRouter. ${KEYLESS}`,
+}
+// [endpoint URL, model ID] placeholders per provider.
+const EMBED_HINTS: Record<EmbeddingBackendKind, readonly [string, string]> = {
+  none: ["", ""], tei: ["http://tei-embedder:8080", "jinaai/jina-embeddings-v2-small-en"], openai_compat: ["https://openrouter.ai/api/v1", "baai/bge-m3"], fastembed: ["", "BAAI/bge-small-en-v1.5"],
+}
+const RERANK_HINTS: Record<RerankBackendKind, readonly [string, string]> = {
+  none: ["", ""], tei: ["http://tei-reranker:8081", "BAAI/bge-reranker-v2-m3"], openai_compat: ["https://openrouter.ai/api/v1", "mongodb/rerank-3-lite"], cohere_v2: ["https://api.cohere.com", "rerank-v3.5"],
+}
+function renderPreset<T extends Partial<SystemCacheConfig>>(ctrl: SystemCacheController, opts: { id: string; presets: readonly CachePreset<T>[]; active: string | null; off: boolean; fills: string }) {
+  return (
+    <CachePresetSelect
+      id={opts.id} label="Preset" presets={opts.presets} activePresetId={opts.active} disabled={ctrl.busy} emptyLabel={opts.off ? "Choose a preset" : undefined}
+      hint={`Optional. Fills the ${opts.fills}; any edit switches to Custom`} onApply={(preset) => ctrl.patchConfig(preset.patch)}
+    />
+  )
+}
 function renderSlot(ctrl: SystemCacheController, slot: CacheVaultSlot, id: string, label: string) {
   if (!ctrl.loaded) return null
   return <SystemCacheSecretSlot id={id} label={label} configured={ctrl.loaded.secrets[`${slot}_configured`]} hint={SLOT_HINTS[slot]} value={ctrl.secrets.values[slot]} clear={ctrl.secrets.clear[slot]} disabled={ctrl.busy} onChange={(value) => ctrl.updateSecret(slot, { value })} onClearChange={(clear) => ctrl.updateSecret(slot, { clear })} />
@@ -83,7 +101,8 @@ function renderVectorPanel(ctrl: SystemCacheController) {
 function renderEmbeddingPanel(ctrl: SystemCacheController) {
   const { current } = ctrl
   if (!current) return null
-  const showHttp = current.embedding_backend === "tei" || current.embedding_backend === "openai_compat"
+  const backend = current.embedding_backend, showHttp = backend === "tei" || backend === "openai_compat"
+  const [urlHint, modelHint] = EMBED_HINTS[backend]
   return (
     <section aria-label="Embedding model" className="fs-panel flex h-full flex-col gap-4 p-5">
       {renderHeader("Embedding model", "Dense query encoder for semantic and hybrid recall")}
@@ -94,35 +113,39 @@ function renderEmbeddingPanel(ctrl: SystemCacheController) {
         </div>
       )}
       {renderEnumSelect(ctrl, { id: "cache-embedding-backend", label: "Embedding provider", field: "embedding_backend", allowed: EMBEDDING_BACKENDS, items: EMBEDDING_BACKEND_OPTIONS })}
-      {current.embedding_backend !== "none" && (
-        <div className="space-y-4">
-          {showHttp && renderMono(ctrl, { id: "cache-embedding-url", label: "Endpoint URL", field: "embedding_base_url", type: "url", placeholder: "http://tei-embedder:8080", errorField: "embedding_base_url" })}
+      {renderPreset(ctrl, { id: "cache-embedding-preset", presets: EMBEDDING_PRESETS, active: ctrl.fieldErrors.embedding_dimensions ? null : matchEmbeddingPreset(current), off: backend === "none", fills: "provider, endpoint, model, and dimensions" })}
+      {backend !== "none" && (
+        <div className="space-y-4 border-t border-[var(--hairline)] pt-4">
+          {showHttp && renderMono(ctrl, { id: "cache-embedding-url", label: "Endpoint URL", field: "embedding_base_url", type: "url", placeholder: urlHint, errorField: "embedding_base_url" })}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-            {renderMono(ctrl, { id: "cache-embedding-model", label: "Model ID", field: "embedding_model", placeholder: "jinaai/jina-embeddings-v2-small-en" })}
+            {renderMono(ctrl, { id: "cache-embedding-model", label: "Model ID", field: "embedding_model", placeholder: modelHint })}
             <NumericField id={NUMERIC_SPECS.embedding_dimensions.id} label="Dimensions" min={NUMERIC_SPECS.embedding_dimensions.min} step={1} value={ctrl.numericTexts.embedding_dimensions} disabled={ctrl.busy} error={ctrl.fieldErrors.embedding_dimensions} onChange={(text) => ctrl.setNumericText("embedding_dimensions", text)} />
           </div>
           {showHttp && renderSlot(ctrl, "embedding", "cache-embedding-key", "Embedding API key")}
         </div>
       )}
-      {current.embedding_backend !== "none" && renderProbeFooter(ctrl, "embedding", true)}
+      {backend !== "none" && renderProbeFooter(ctrl, "embedding", true)}
     </section>
   )
 }
 
 function renderRerankerPanel(ctrl: SystemCacheController) {
-  if (!ctrl.current) return null
+  const { current } = ctrl
+  if (!current) return null
+  const backend = current.rerank_backend, [urlHint, modelHint] = RERANK_HINTS[backend]
   return (
     <section aria-label="Reranker model" className="fs-panel flex h-full flex-col gap-4 p-5">
       {renderHeader("Reranker model", "Cross-encoder verifying gray-zone semantic cache matches")}
       {renderEnumSelect(ctrl, { id: "cache-rerank-backend", label: "Reranker provider", field: "rerank_backend", allowed: RERANK_BACKENDS, items: RERANK_BACKEND_OPTIONS })}
-      {ctrl.current.rerank_backend !== "none" && (
-        <div className="space-y-4">
-          {renderMono(ctrl, { id: "cache-rerank-url", label: "Endpoint URL", field: "rerank_base_url", type: "url", placeholder: "http://tei-reranker:8081", errorField: "rerank_base_url" })}
-          {renderMono(ctrl, { id: "cache-rerank-model", label: "Model ID", field: "rerank_model", placeholder: "BAAI/bge-reranker-v2-m3" })}
+      {renderPreset(ctrl, { id: "cache-rerank-preset", presets: RERANK_PRESETS, active: matchRerankPreset(current), off: backend === "none", fills: "provider, endpoint, and model" })}
+      {backend !== "none" && (
+        <div className="space-y-4 border-t border-[var(--hairline)] pt-4">
+          {renderMono(ctrl, { id: "cache-rerank-url", label: "Endpoint URL", field: "rerank_base_url", type: "url", placeholder: urlHint, errorField: "rerank_base_url" })}
+          {renderMono(ctrl, { id: "cache-rerank-model", label: "Model ID", field: "rerank_model", placeholder: modelHint })}
           {renderSlot(ctrl, "rerank", "cache-rerank-key", "Reranker API key")}
         </div>
       )}
-      {ctrl.current.rerank_backend !== "none" && renderProbeFooter(ctrl, "rerank", true)}
+      {backend !== "none" && renderProbeFooter(ctrl, "rerank", true)}
     </section>
   )
 }

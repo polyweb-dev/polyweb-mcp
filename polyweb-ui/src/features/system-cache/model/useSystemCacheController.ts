@@ -114,7 +114,10 @@ export function useSystemCacheController() {
   const mutate = (updater: (prev: EditState) => EditState) => { patchStatus({ notice: null, error: null }); setEdit(updater) }
   const patchConfig = (patch: Partial<SystemCacheConfig>) => {
     const base = view.current
-    if (base) { invalidateProbes(probeTargetsForPatch(patch)); mutate((prev) => ({ ...prev, draft: { ...(prev.draft ?? base), ...patch } })) }
+    if (!base) return
+    invalidateProbes(probeTargetsForPatch(patch))
+    // A patched numeric field (a preset's dimensions) replaces any stale typed text for it.
+    mutate((prev) => ({ ...prev, numericTexts: Object.fromEntries(Object.entries(prev.numericTexts).filter(([k]) => !(k in patch))), draft: { ...(prev.draft ?? base), ...patch } }))
   }
   const setNumericText = (key: NumericFieldKey, text: string) => {
     const base = view.current

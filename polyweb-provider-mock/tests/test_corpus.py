@@ -632,3 +632,71 @@ def test_find_match_streams_and_exits_early_before_opening_later_files(
     all_records = loader.load_records("tavily", "search")
     assert len(all_records) == 3
     assert second.resolve() in opened
+
+
+def test_jsonl_loader_supports_openrouter_embeddings_and_rerank_schemas(tmp_path: Path) -> None:
+    _write_jsonl(
+        tmp_path / "openrouter_v1.jsonl",
+        [
+            {
+                "provider": "openrouter",
+                "operation": "embeddings",
+                "key": "baai/bge-m3|512|polyweb cache health probe",
+                "request": {
+                    "method": "POST",
+                    "url": "https://openrouter.ai/api/v1/embeddings",
+                    "body": {
+                        "model": "baai/bge-m3",
+                        "input": ["polyweb cache health probe"],
+                        "dimensions": 512,
+                    },
+                },
+                "response": {
+                    "status": 200,
+                    "body": {"object": "list", "data": [{"index": 0, "embedding": [1.0, 0.0]}]},
+                },
+            },
+            {
+                "provider": "openrouter",
+                "operation": "embeddings",
+                "request": {
+                    "method": "POST",
+                    "url": "https://openrouter.ai/api/v1/embeddings",
+                    "body": {"model": "baai/bge-m3", "input": "  fallback key from input  "},
+                },
+                "response": {
+                    "status": 200,
+                    "body": {"object": "list", "data": [{"index": 0, "embedding": [0.0, 1.0]}]},
+                },
+            },
+            {
+                "provider": "openrouter",
+                "operation": "rerank",
+                "request": {
+                    "method": "POST",
+                    "url": "https://openrouter.ai/api/v1/rerank",
+                    "body": {
+                        "model": "mongodb/rerank-3-lite",
+                        "query": "  what is RRF  ",
+                        "documents": ["a"],
+                    },
+                },
+                "response": {
+                    "status": 200,
+                    "body": {"results": [{"index": 0, "relevance_score": 0.88}]},
+                },
+            },
+        ],
+    )
+    loader = JsonlReplayCorpusLoader(tmp_path)
+    emb_explicit = loader.find_match(
+        "openrouter", "embeddings", "baai/bge-m3|512|polyweb cache health probe"
+    )
+    assert emb_explicit is not None and emb_explicit.status_code == 200
+    assert emb_explicit.payload["data"][0]["embedding"] == [1.0, 0.0]
+
+    emb_derived = loader.find_match("openrouter", "embeddings", "fallback key from input")
+    assert emb_derived is not None and emb_derived.payload["data"][0]["embedding"] == [0.0, 1.0]
+
+    rr_derived = loader.find_match("openrouter", "rerank", "what is rrf")
+    assert rr_derived is not None and rr_derived.payload["results"][0]["relevance_score"] == 0.88

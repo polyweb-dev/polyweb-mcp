@@ -15,7 +15,11 @@ from polyweb.models.cache import RerankBackendKind
 
 R = httpx.Response
 Adapter = cr.HttpRerankerAdapter
-TEI, COHERE = RerankBackendKind.TEI, RerankBackendKind.COHERE_V2
+TEI, COHERE, OAI = (
+    RerankBackendKind.TEI,
+    RerankBackendKind.COHERE_V2,
+    RerankBackendKind.OPENAI_COMPAT,
+)
 
 
 def _client(fn: Callable[[httpx.Request], R | Awaitable[R]], **kw: object) -> httpx.AsyncClient:
@@ -48,6 +52,14 @@ async def test_constructor_validation_url_resolution_and_factory() -> None:
         ("https://r.io/proxy", COHERE, COHERE, "https://r.io/proxy/v2/rerank"),
         ("https://r.io/proxy/rerank", COHERE, COHERE, "https://r.io/proxy/rerank"),
         ("https://r.io/proxy/v2", TEI, TEI, "https://r.io/proxy/v2/rerank"),
+        ("http://v1", None, TEI, "http://v1/rerank"),
+        ("https://openrouter.ai/api/v1", None, OAI, "https://openrouter.ai/api/v1/rerank"),
+        ("https://openrouter.ai/api/v1/rerank/", None, OAI, "https://openrouter.ai/api/v1/rerank"),
+        ("https://openrouter.ai/api/v1", OAI, OAI, "https://openrouter.ai/api/v1/rerank"),
+        ("https://openrouter.ai/api", OAI, OAI, "https://openrouter.ai/api/v1/rerank"),
+        ("http://localhost:8000", OAI, OAI, "http://localhost:8000/v1/rerank"),
+        ("https://r.io/proxy/rerank", OAI, OAI, "https://r.io/proxy/rerank"),
+        ("https://r.io/proxy/v1", TEI, TEI, "https://r.io/proxy/v1/rerank"),
     )
     async with _client(lambda _req: R(200, json=[])) as shared:
         for raw_url, backend, exp_kind, exp_url in url_cases:
@@ -146,6 +158,88 @@ async def test_tei_and_cohere_rerank_ordering_clamping_and_isolation() -> None:
         co_bare = Adapter("https://r.io/v2/rerank", timeout_seconds=0.5, client=client)
         assert await co_bare.rerank("q", ["only"]) == pytest.approx([0.88])
         assert "model" not in seen[-1][3] and "authorization" not in seen[-1][1]
+
+
+async def test_openai_compat_rerank_results_data_score_keys_and_errors() -> None:
+    seen: list[tuple[str, str | None, dict[str, object]]] = []
+    state: dict[str, R] = {"resp": R(200, json={"results": []})}
+
+    def handler(req: httpx.Request) -> R:
+        seen.append((str(req.url), req.headers.get("authorization"), json.loads(req.content)))
+        return state["resp"]
+
+    async with _client(handler) as client:
+        ad = Adapter(
+            "https://openrouter.ai/api/v1",
+            backend=OAI,
+            model="mongodb/rerank-3-lite",
+            api_key="sk-or",
+            client=client,
+        )
+        for body, expected in (
+            (
+                {
+                    "results": [
+                        {"index": 1, "relevance_score": 0.12},
+                        {"index": 0, "relevance_score": 0.91},
+                    ]
+                },
+                [0.91, 0.12],
+            ),
+            (
+                {
+                    "results": [
+                        {"index": 0, "relevanceScore": 0.84},
+                        {"index": 1, "relevanceScore": 0.21},
+                    ]
+                },
+                [0.84, 0.21],
+            ),
+            (
+                {"results": [{"index": 0, "score": 0.77}, {"index": 1, "score": 0.19}]},
+                [0.77, 0.19],
+            ),
+            (
+                {
+                    "data": [
+                        {"index": 1, "relevance_score": 0.08},
+                        {"index": 0, "relevance_score": 0.95},
+                    ]
+                },
+                [0.95, 0.08],
+            ),
+        ):
+            state["resp"] = R(200, json=body)
+            assert await ad.rerank("q", ["a", "b"]) == pytest.approx(expected)
+        url, auth, payload = seen[-1]
+        assert url == "https://openrouter.ai/api/v1/rerank" and auth == "Bearer sk-or"
+        assert payload == {
+            "query": "q",
+            "documents": ["a", "b"],
+            "top_n": 2,
+            "model": "mongodb/rerank-3-lite",
+        }
+        ok, msg = await ad.health_check()
+        assert ok is True and "backend=openai_compat" in msg and "mongodb/rerank-3-lite" in msg
+
+        keyless = Adapter("http://localhost:8000", backend=OAI, client=client)
+        state["resp"] = R(200, json={"data": [{"index": 0, "score": 0.6}]})
+        assert await keyless.rerank("q", ["only"]) == pytest.approx([0.6])
+        assert seen[-1] == (
+            "http://localhost:8000/v1/rerank",
+            None,
+            {"query": "q", "documents": ["only"], "top_n": 1},
+        )
+
+        for bad in (
+            R(200, json=[{"index": 0, "score": 0.5}]),
+            R(200, json={}),
+            R(200, json={"results": "bad", "data": [{"index": 0, "score": 0.5}]}),
+            R(200, json={"data": [{"index": 0, "unknown": 0.5}]}),
+            R(200, json={"results": [{"index": 0, "score": 1.5}]}),
+        ):
+            state["resp"] = bad
+            await _araises(ValueError, keyless.rerank("q", ["only"]))
 
 
 async def test_score_equivalence_is_symmetric_minimum_and_validates_inputs() -> None:

@@ -444,6 +444,121 @@ describe("SystemCachePage", () => {
     expect(consoleError).not.toHaveBeenCalled()
   })
 
+  it("applies the OpenRouter BGE-M3 512d embedding preset over a stale dimensions draft and reads edits as Custom", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    const user = userEvent.setup()
+    const base = configFixture()
+    const stub = installFetchStub((req) => {
+      if (req.url === "/api/v1/system/cache/config" && req.method === "GET") return ok(base)
+      if (req.url === "/api/v1/system/cache/config" && req.method === "PUT") return ok({ ...base, revision: 2, config: (req.body as { config: CacheSystemConfigResponse["config"] }).config })
+      return err(404, { detail: "unexpected" })
+    })
+
+    render(<SystemCachePage />)
+    const section = await screen.findByRole("region", { name: "Embedding model" })
+    const preset = within(section).getByRole("combobox", { name: "Preset" })
+    const dims = within(section).getByRole("spinbutton", { name: "Dimensions" }) as HTMLInputElement
+    expect(preset).toHaveTextContent("Custom")
+    await user.clear(dims)
+    await user.type(dims, "9")
+    expect(within(section).getByRole("alert")).toHaveTextContent(/whole number from 64/)
+
+    await user.click(preset)
+    await user.click(screen.getByRole("option", { name: /BGE-M3 \(512d MRL\)/ }))
+    const url = within(section).getByLabelText("Endpoint URL") as HTMLInputElement
+    const model = within(section).getByLabelText("Model ID") as HTMLInputElement
+    expect(preset).toHaveTextContent("OpenRouter — BGE-M3 (512d MRL)")
+    expect(within(section).getByRole("combobox", { name: "Embedding provider" })).toHaveTextContent("OpenAI-compatible")
+    expect([url.value, model.value, dims.value]).toEqual(["https://openrouter.ai/api/v1", "baai/bge-m3", "512"])
+    expect(within(section).queryByRole("alert")).toBeNull()
+    expect(within(section).getByLabelText("Embedding API key")).toHaveAccessibleDescription(/Required for OpenRouter and OpenAI/)
+
+    await user.clear(dims)
+    await user.type(dims, "768")
+    expect(preset).toHaveTextContent("Custom")
+    await user.clear(dims)
+    await user.type(dims, "1024")
+    expect(preset).toHaveTextContent("OpenRouter — BGE-M3 (1024d)")
+    await user.click(preset)
+    await user.click(screen.getByRole("option", { name: /BGE-M3 \(512d MRL\)/ }))
+    expect(dims.value).toBe("512")
+    await user.type(url, "/")
+    expect(preset).toHaveTextContent("OpenRouter — BGE-M3 (512d MRL)")
+    await user.type(url, "beta")
+    expect(preset).toHaveTextContent("Custom")
+    await user.clear(url)
+    await user.type(url, "https://openrouter.ai/api/v1")
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    await screen.findByText(/Cache infrastructure saved/)
+    const putBody = stub.requestsTo("/api/v1/system/cache/config").find((r) => r.method === "PUT")?.body as { config: Record<string, unknown> }
+    expect(putBody.config).toMatchObject({ embedding_backend: "openai_compat", embedding_base_url: "https://openrouter.ai/api/v1", embedding_model: "baai/bge-m3", embedding_dimensions: 512 })
+    expect(preset).toHaveTextContent("OpenRouter — BGE-M3 (512d MRL)")
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it("applies the OpenRouter MongoDB rerank preset, saves it with a key, and reads later edits as Custom", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    const user = userEvent.setup()
+    const base = configFixture({ secrets: { qdrant_configured: true, embedding_configured: true, rerank_configured: false, classifier_configured: true } })
+    const stub = installFetchStub((req) => {
+      if (req.url === "/api/v1/system/cache/config" && req.method === "GET") return ok(base)
+      if (req.url === "/api/v1/system/cache/config" && req.method === "PUT") return ok({ ...base, revision: 2, config: (req.body as { config: CacheSystemConfigResponse["config"] }).config })
+      return err(404, { detail: "unexpected" })
+    })
+
+    render(<SystemCachePage />)
+    const section = await screen.findByRole("region", { name: "Reranker model" })
+    const preset = within(section).getByRole("combobox", { name: "Preset" })
+    expect(preset).toHaveTextContent("Custom")
+    await user.click(preset)
+    await user.click(screen.getByRole("option", { name: /MongoDB Rerank 3 Lite/ }))
+    expect(within(section).getByRole("combobox", { name: "Reranker provider" })).toHaveTextContent("OpenAI-compatible")
+    expect((within(section).getByLabelText("Endpoint URL") as HTMLInputElement).value).toBe("https://openrouter.ai/api/v1")
+    expect((within(section).getByLabelText("Model ID") as HTMLInputElement).value).toBe("mongodb/rerank-3-lite")
+    const key = within(section).getByLabelText("Reranker API key")
+    expect(key).toHaveAccessibleDescription(/Required for OpenRouter and Cohere/)
+    await user.type(key, "sk-or-rerank")
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    await screen.findByText("Cache infrastructure saved")
+    const putBody = stub.requestsTo("/api/v1/system/cache/config").find((r) => r.method === "PUT")?.body as { config: Record<string, unknown> } & Record<string, unknown>
+    expect(putBody.config).toMatchObject({ rerank_backend: "openai_compat", rerank_base_url: "https://openrouter.ai/api/v1", rerank_model: "mongodb/rerank-3-lite" })
+    expect(putBody.rerank_api_key).toBe("sk-or-rerank")
+
+    const savedPreset = within(screen.getByRole("region", { name: "Reranker model" })).getByRole("combobox", { name: "Preset" })
+    expect(savedPreset).toHaveTextContent("OpenRouter — MongoDB Rerank 3 Lite")
+    await user.type(within(screen.getByRole("region", { name: "Reranker model" })).getByLabelText("Model ID"), "-v2")
+    expect(savedPreset).toHaveTextContent("Custom")
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it("enables a disabled embedder in one step with the Local FastEmbed preset, hiding URL and key fields", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    const user = userEvent.setup()
+    const base = configFixture()
+    installFetchStub((req) => {
+      if (req.url === "/api/v1/system/cache/config" && req.method === "GET") return ok({ ...base, config: { ...base.config, embedding_backend: "none" } })
+      return err(404, { detail: "unexpected" })
+    })
+
+    render(<SystemCachePage />)
+    const section = await screen.findByRole("region", { name: "Embedding model" })
+    const preset = within(section).getByRole("combobox", { name: "Preset" })
+    expect(preset).toHaveTextContent("Choose a preset")
+    expect(within(section).queryByRole("spinbutton", { name: "Dimensions" })).toBeNull()
+
+    await user.click(preset)
+    await user.click(screen.getByRole("option", { name: /Local FastEmbed/ }))
+    expect(preset).toHaveTextContent("Local FastEmbed (CPU)")
+    expect(within(section).getByRole("combobox", { name: "Embedding provider" })).toHaveTextContent("FastEmbed")
+    expect((within(section).getByLabelText("Model ID") as HTMLInputElement).value).toBe("BAAI/bge-small-en-v1.5")
+    expect((within(section).getByRole("spinbutton", { name: "Dimensions" }) as HTMLInputElement).value).toBe("384")
+    expect(within(section).queryByLabelText("Endpoint URL")).toBeNull()
+    expect(within(section).queryByLabelText("Embedding API key")).toBeNull()
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
   it("disables initial-load Retry button while refreshing and recovers once reload resolves", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
     const user = userEvent.setup()

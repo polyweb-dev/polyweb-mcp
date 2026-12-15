@@ -351,7 +351,7 @@ _SYSTEM_CACHE_DESCRIPTIONS: Final[dict[str, str]] = {
     "embedding_base_url": "Base URL for the configured HTTP embedding server.",
     "embedding_model": "Model identifier sent to the embedding server.",
     "embedding_dimensions": "Target embedding vector dimensionality (MRL slice if smaller).",
-    "rerank_backend": "Reranker HTTP protocol backend (none, tei, cohere_v2).",
+    "rerank_backend": "Reranker HTTP protocol backend (none, tei, cohere_v2, openai_compat).",
     "rerank_base_url": "Base URL for the configured HTTP reranking server.",
     "rerank_model": "Model identifier sent to the reranking server.",
     "classifier_backend": (

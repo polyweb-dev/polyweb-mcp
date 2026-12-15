@@ -74,6 +74,7 @@ class RerankBackendKind(StrEnum):
     NONE = "none"
     TEI = "tei"
     COHERE_V2 = "cohere_v2"
+    OPENAI_COMPAT = "openai_compat"
 
 
 class ClassifierBackendKind(StrEnum):

@@ -12,6 +12,8 @@ export interface CachePresetSelectProps<TPatch> {
   activePresetId: string | null
   disabled?: boolean
   hint?: string
+  /** Shown instead of Custom when nothing matches because the section is off, e.g. "Choose a preset". */
+  emptyLabel?: string
   onApply: (preset: CachePreset<TPatch>) => void
 }
 
@@ -25,7 +27,7 @@ function presetRow(option: SelectOption) {
 }
 
 /** Optional template picker: applying a preset fills fields once, and any later edit reads as Custom. */
-export function CachePresetSelect<TPatch>({ id, label, presets, activePresetId, disabled, hint, onApply }: CachePresetSelectProps<TPatch>) {
+export function CachePresetSelect<TPatch>({ id, label, presets, activePresetId, disabled, hint, emptyLabel, onApply }: CachePresetSelectProps<TPatch>) {
   const options = presets.map((p): SelectOption => ({ value: p.id, label: p.label, description: p.description }))
   const active = presets.find((p) => p.id === activePresetId)
   return (
@@ -33,7 +35,7 @@ export function CachePresetSelect<TPatch>({ id, label, presets, activePresetId, 
       <Select
         id={id} ariaLabel={label} ariaDescribedBy={hint ? `${id}-hint` : undefined} align="end" value={active?.id ?? CUSTOM}
         options={options} disabled={disabled} renderOption={presetRow}
-        renderValue={() => <span className="truncate">{active?.label ?? "Custom"}</span>}
+        renderValue={() => <span className={active || !emptyLabel ? "truncate" : "truncate text-[var(--muted)]"}>{active?.label ?? emptyLabel ?? "Custom"}</span>}
         onValueChange={(next) => { const preset = presets.find((p) => p.id === next); if (preset) onApply(preset) }}
       />
     </Field>

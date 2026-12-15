@@ -191,6 +191,7 @@ class SemanticCacheEngine:
             model=pol.embedding_model,
             api_key=await self._secret("embedding", pol.vault_revision),
             dimensions=dims,
+            backend=pol.embedding_backend,
             allow_private=self._allow_private,
             client=self._http,
         )
