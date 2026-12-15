@@ -8,6 +8,11 @@ export interface ToastAction {
 
 export interface ToastOptions {
   action?: ToastAction;
+  /**
+   * Runs once when the toast closes without its action being pressed: the
+   * Dismiss button, the auto-dismiss timer, or `dismissToast`.
+   */
+  onDismiss?: () => void;
 }
 
 export interface ToastNotification {

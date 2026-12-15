@@ -2,7 +2,7 @@ import { useContext, useRef, useState } from "react"
 import { getProviderOwner, hasPermission, listProjectPools, detachProjectPool, PROJECT_PERMISSIONS, SYSTEM_PERMISSIONS, useProjectScope, useProjectsOptional } from "@/domains/projects"
 import type { ProjectAccess, ProjectPool, ProviderOwner } from "@/domains/projects"
 import { providerTypeName } from "@/domains/providers"
-import { assignKeyPool } from "@/domains/vault"
+import { assignKeyPool, deleteKeyPool } from "@/domains/vault"
 import type { ProviderTypeView } from "@/domains/providers"
 import { ApiError } from "@/shared/api/http"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
@@ -40,7 +40,15 @@ function renderDialogs({ isOwner, dialog, projectId, projectName, missing, close
   </>
 }
 
-const UNDO_FAILED = "The pool could not be assigned back. Assign it again from Provider keys"
+function undoFailed(name: string) {
+  return `${name} could not be added back. Add it again from Provider keys`
+}
+
+/** The confirmation toast after the side panel saves. */
+function savedMessage(dialog: Dialog | null) {
+  if (dialog?.type === "edit") return `${providerTypeName(dialog.pool.provider_type)} limits saved`
+  return dialog?.provider ? `${providerTypeName(dialog.provider)} turned on for this project` : "Provider turned on for this project"
+}
 
 function withoutCapacity(providers: readonly ProviderTypeView[], pools: readonly ProjectPool[]) {
   return providers.filter((provider) => !provider.killSwitch && provider.systemEnabledOperations.length > 0 &&
@@ -92,21 +100,27 @@ export function ProjectProvidersPage({ accountId, renderAddCapacity }: {
   }
   const operation = usePoolOperation(reload)
   // Removing saves at once; Undo in the toast assigns the same key back. The
-  // toast outlives the page, so an Undo failure is a toast too.
+  // toast outlives the page, so an Undo failure is a toast too. Once the toast
+  // closes without Undo, the detached entry is deleted, so no orphan
+  // "Unassigned" row is left on Provider keys; the key itself stays.
   const unassigning = useRef(new Set<string>())
   const unassign = async (pool: ProjectPool) => {
     if (unassigning.current.has(pool.pool_id)) return
     unassigning.current.add(pool.pool_id)
     setError(null)
+    // Close a live Search/Fetch Undo now: pressing it during removal would edit the entry being removed.
+    operation.retire(pool.pool_id)
+    const name = providerTypeName(pool.provider_type)
     try {
       await detachProjectPool(projectId, pool.pool_id)
-      operation.closeUndo(pool.pool_id)
       reload()
-      notifications?.showToast(`${providerTypeName(pool.provider_type)} removed from this project`, "success", {
+      notifications?.showToast(`${name} removed from this project`, "success", {
         action: {
           label: "Undo",
-          onAction: () => void assignKeyPool(pool.pool_id, projectId).then(reload, () => notifications.showToast(UNDO_FAILED, "error")),
+          onAction: () => void assignKeyPool(pool.pool_id, projectId).then(reload, () => notifications.showToast(undoFailed(name), "error")),
         },
+        // A failed delete only leaves the Unassigned row, which Provider keys can still delete.
+        onDismiss: () => void deleteKeyPool(pool.pool_id).catch(() => undefined),
       })
     } catch (failure) {
       setError(failure instanceof ApiError && failure.status === 404 ? "This action is not available yet" : "The key could not be removed from the project. Try again")
@@ -129,6 +143,7 @@ export function ProjectProvidersPage({ accountId, renderAddCapacity }: {
     {renderDialogs({ isOwner, dialog, projectId, projectName: project?.name ?? "this project", missing: dialogProviders,
       close: () => setDialog(null), saved: () => {
         if (dialog?.type === "edit") operation.closeUndo(dialog.pool.pool_id)
+        notifications?.showToast(savedMessage(dialog), "success")
         setDialog(null)
         reload()
       }, renderAddCapacity })}
