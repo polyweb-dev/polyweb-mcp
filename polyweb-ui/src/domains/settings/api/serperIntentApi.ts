@@ -14,8 +14,12 @@ import type {
   SerperIntentTestResult,
 } from "../model/serperIntent"
 
-function intentPath(projectId: string, leaf: "config" | "test-connection"): string {
-  return `/api/v1/projects/${encodeURIComponent(projectId)}/serper-intent/${leaf}`
+function configPath(projectId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/serper-intent/config`
+}
+
+function testConnectionPath(projectId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/serper-intent/test-connection`
 }
 
 function readFinite(record: JsonRecord, key: string): number | null {
@@ -91,7 +95,7 @@ export async function getSerperIntentConfig(
   signal?: AbortSignal
 ): Promise<SerperIntentConfig> {
   const payload = await requestJson<unknown>(
-    intentPath(projectId, "config"),
+    configPath(projectId),
     signal === undefined ? {} : { signal }
   )
   return decodeOne(payload, decodeSerperIntentConfig, "search intent routing config")
@@ -102,7 +106,7 @@ export async function updateSerperIntentConfig(
   projectId: string,
   update: SerperIntentConfigUpdate
 ): Promise<SerperIntentConfig> {
-  const payload = await requestJson<unknown>(intentPath(projectId, "config"), {
+  const payload = await requestJson<unknown>(configPath(projectId), {
     method: "PUT",
     body: JSON.stringify(update),
   })
@@ -114,7 +118,7 @@ export async function testSerperIntentConnection(
   projectId: string,
   request: SerperIntentTestRequest
 ): Promise<SerperIntentTestResult> {
-  const payload = await requestJson<unknown>(intentPath(projectId, "test-connection"), {
+  const payload = await requestJson<unknown>(testConnectionPath(projectId), {
     method: "POST",
     body: JSON.stringify(request),
   })
