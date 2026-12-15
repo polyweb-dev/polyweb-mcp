@@ -231,4 +231,22 @@ describe("KeyBalances", () => {
     expect(screen.queryByRole("button", { name: /Refresh/i })).toBeNull()
     expect(screen.queryByTitle(/Refresh to read it from the provider/i)).toBeNull()
   })
+
+  it.each([
+    { name: "refreshable api_key", refreshable: true, key: { auth_mode: "api_key", oauth_connected: null }, hint: "Not checked yet. Refresh to read it from the provider" },
+    { name: "non-refreshable api_key", refreshable: false, key: { auth_mode: "api_key", oauth_connected: null }, hint: "The provider has not reported a balance for this key yet" },
+    { name: "connected OAuth", refreshable: true, key: { auth_mode: "oauth", oauth_connected: true }, hint: "Not checked yet. Refresh to read it from the provider" },
+    { name: "disconnected OAuth", refreshable: true, key: { auth_mode: "oauth", oauth_connected: false }, hint: "Connect this key to read its balance" },
+    { name: "keyless", refreshable: true, key: { auth_mode: "keyless", oauth_connected: null }, hint: "No balance yet. It updates from the provider's replies to calls" },
+  ])("gives one matching hint on both cells for a $name key with no reading", async ({ refreshable, key: mode, hint }) => {
+    vi.mocked(requestJson).mockResolvedValue([{ key_id: "k", label: "Key k", balance: null, ...mode }])
+    render(
+      <KeyBalancesRefreshScope.Provider value={refreshable}>
+        <KeyBalances providerId="brave" providerName="Brave" accountId="account" isAdmin refreshDashboard={refreshDashboard} />
+      </KeyBalancesRefreshScope.Provider>
+    )
+    expect(await screen.findByText("Key k")).toBeInTheDocument()
+    const titled = [...document.querySelectorAll("[title]")].map((element) => element.getAttribute("title"))
+    expect(titled).toEqual([hint, hint])
+  })
 })
