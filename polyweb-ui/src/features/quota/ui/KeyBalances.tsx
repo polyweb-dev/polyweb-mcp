@@ -25,6 +25,11 @@ function balanceText(key: KeyBalance): string {
   return nativeLeftText(balance.remaining, balance.unit) ?? "—"
 }
 
+/** Why a key has no reading yet; only a key Polyweb can read is told to refresh. */
+function notCheckedHint(key: KeyBalance): string {
+  return canPoll(key) ? "Not checked yet. Refresh to read it from the provider" : "This key does not report a balance"
+}
+
 function keyRow(key: KeyBalance, now: number, compact: boolean) {
   const observedAt = key.balance?.observedAt
   const timestamp = observedAt ? Date.parse(observedAt) : NaN
@@ -33,7 +38,7 @@ function keyRow(key: KeyBalance, now: number, compact: boolean) {
       <span className="min-w-0 break-words"><strong className="font-medium">{key.label}</strong>
         {!compact && <span className="block text-[var(--muted)]" title={balanceText(key) === "—" ? "The provider has not reported a balance for this key yet" : undefined}>{balanceText(key)}</span>}
       </span>
-      <span className="text-[var(--muted)]" title={observedAt ? formatDateTime(observedAt) : "Not checked yet. Refresh to read it from the provider"}>
+      <span className="text-[var(--muted)]" title={observedAt ? formatDateTime(observedAt) : notCheckedHint(key)}>
         {observedAt && Number.isFinite(timestamp) ? formatRelativeTime(timestamp, now) : "—"}
       </span>
     </li>

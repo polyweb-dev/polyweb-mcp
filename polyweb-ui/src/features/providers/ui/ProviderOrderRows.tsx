@@ -32,9 +32,9 @@ export function ProviderOrderRows(props: {
           {showOperation && <col className="w-[96px]" />}<col className="w-[44px]" />
         </colgroup>
         <thead><tr>
-          <th scope="col">Order</th><th scope="col">Provider</th><th scope="col">Limits<HelpTip term="Limits">How many calls per minute and how many dollars per period this project may spend through this key</HelpTip></th>
+          <th scope="col">Order</th><th scope="col">Provider</th><th scope="col" aria-label="Limits">Limits<HelpTip term="Limits">The request rate and, when one is set, the spending budget this project may use through this key</HelpTip></th>
           <th scope="col" title={`Catalog price for one ${operation} with this access mode`}>Cost per call</th>
-          <th scope="col">Health<HelpTip term="Health">Whether the provider has been answering lately. Unhealthy providers move to the end of the order until they recover</HelpTip></th>{showOperation && <th scope="col">On</th>}<th scope="col"><span className="sr-only">Actions</span></th>
+          <th scope="col" aria-label="Health">Health<HelpTip term="Health">Whether the provider has been answering lately. A slow or erroring provider is tried later; one that is down is skipped until it recovers</HelpTip></th>{showOperation && <th scope="col">On</th>}<th scope="col"><span className="sr-only">Actions</span></th>
         </tr></thead>
         <tbody ref={tbody}>
           {displayed.map((item, index) => {

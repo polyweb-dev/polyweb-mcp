@@ -35,8 +35,8 @@ function renderDialogs({ isOwner, dialog, projectId, projectName, missing, pendi
       projectId={projectId} projectName={projectName} providers={missing}
       provider={dialog.type === "add" ? dialog.provider : undefined} pool={dialog.type === "edit" ? dialog.pool : undefined}
       onClose={close} onSaved={saved} renderAddCapacity={renderAddCapacity} />}
-    <ConfirmDialog open={isOwner && dialog?.type === "unassign"} title="Unassign pool"
-      message="This pool will no longer serve this project" confirmLabel="Unassign" pending={pending} error={error}
+    <ConfirmDialog open={isOwner && dialog?.type === "unassign"} title="Remove from project"
+      message="This key will no longer serve this project" confirmLabel="Remove" pending={pending} error={error}
       onClose={close} onConfirm={() => { if (dialog?.type === "unassign") unassign(dialog.pool) }} />
   </>
 }

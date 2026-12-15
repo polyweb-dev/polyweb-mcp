@@ -46,7 +46,7 @@ function renderCapacitySelection({ providers, pool, provider, setProvider, keys,
   if (keys.length === 0) {
     keyField = <p>You have no key for {providerTypeName(pool?.provider_type ?? provider)}</p>
   } else if (pool && keys.length > 1) {
-    keyField = <p>More than one key has this label. Edit it in Provider keys</p>
+    keyField = <p>More than one key has this label. Edit it in Keys and pools</p>
   } else {
     keyField = <Field id="capacity-key" label="Key"><Select id="capacity-key" value={item?.id ?? ""} placeholder="Select a key"
       options={keys.map((key) => ({ value: key.id, label: key.label }))} onValueChange={setSelectedKey} /></Field>
@@ -73,7 +73,7 @@ function findKeys(data: VaultData | null, provider: string, pool?: ProjectPool):
 
 function vaultErrorText(error: unknown): string {
   return error instanceof ApiError && error.status === 404
-    ? "Provider keys are not available yet" : "Cannot load provider keys"
+    ? "Keys and pools are not available yet" : "Cannot load Keys and pools"
 }
 
 function renderChooser({ props, vault, provider, setProvider, keys, item, setSelectedKey, setSelected }: {

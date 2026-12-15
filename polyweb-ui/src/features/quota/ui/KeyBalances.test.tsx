@@ -217,4 +217,18 @@ describe("KeyBalances", () => {
     await waitFor(() => expect(refreshDashboard).toHaveBeenCalledOnce())
     expect(screen.getByText("Updated")).toBeInTheDocument()
   })
+
+  it("does not instruct users to Refresh on a keyless or non-refreshable key with no observedAt", async () => {
+    vi.mocked(requestJson).mockResolvedValue([
+      { key_id: "keyless-1", label: "dev-tavily-keyless", auth_mode: "keyless", oauth_connected: null, balance: null },
+    ])
+    render(
+      <KeyBalancesRefreshScope.Provider value={false}>
+        <KeyBalances providerId="tavily" providerName="Tavily" accountId="account" isAdmin refreshDashboard={refreshDashboard} />
+      </KeyBalancesRefreshScope.Provider>
+    )
+    expect(await screen.findByText("dev-tavily-keyless")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Refresh/i })).toBeNull()
+    expect(screen.queryByTitle(/Refresh to read it from the provider/i)).toBeNull()
+  })
 })

@@ -5,14 +5,22 @@ import { ProviderLogo } from "@/shared/ui/ProviderLogo"
 import { Section } from "@/shared/ui/Section"
 import { SectionLink } from "./SectionLink"
 
+interface OrderListOptions {
+  label: string
+  providers: readonly OrderProvider[]
+  destination: string
+  /** Only someone who can change providers is asked to set one up. */
+  canConfigure: boolean
+}
+
 /**
  * The first providers in each operation order, as returned by the project API.
  */
-function orderList(label: string, providers: readonly OrderProvider[], destination: string) {
+function orderList({ label, providers, destination, canConfigure }: OrderListOptions) {
   return (
     <div>
       <h4 className="mb-2 text-[13px] font-medium text-[var(--text-strong)]">{label}</h4>
-      {providers.length === 0 ? <p className="text-[13px] text-[var(--muted)]">No providers yet. <SectionLink to={destination}>Set one up</SectionLink></p> : (
+      {providers.length === 0 ? <p className="text-[13px] text-[var(--muted)]">No providers yet.{canConfigure && <> <SectionLink to={destination}>Set one up</SectionLink></>}</p> : (
         <ol aria-label={label} className="fs-panel divide-y divide-[var(--hairline)]">
           {providers.slice(0, 3).map((provider, index) => {
             const identity = providerIdentity(provider.provider)
@@ -52,8 +60,8 @@ export function OverviewRouteOrder({
       {order.status === "loading" && <p role="status" className="text-[13px] text-[var(--muted)]">Loading provider order…</p>}
       {order.status === "error" && <p role="alert" className="text-[13px] text-[var(--muted)]">The provider order did not load</p>}
       {order.status === "ready" && <div className="space-y-4">
-        {orderList("Search order", order.data.search.providers, `/p/${projectId}/providers?operation=search`)}
-        {orderList("Fetch order", order.data.fetch.providers, `/p/${projectId}/providers?operation=fetch`)}
+        {orderList({ label: "Search order", providers: order.data.search.providers, destination: `/p/${projectId}/providers?operation=search`, canConfigure })}
+        {orderList({ label: "Fetch order", providers: order.data.fetch.providers, destination: `/p/${projectId}/providers?operation=fetch`, canConfigure })}
       </div>}
     </Section>
   )
