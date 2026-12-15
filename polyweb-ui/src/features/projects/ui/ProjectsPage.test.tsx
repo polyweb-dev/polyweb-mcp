@@ -10,8 +10,8 @@ const PROJECT = { id: "p-1", account_id: "a", name: "Alpha", slug: "alpha", stat
 const NEW_PROJECT = { ...PROJECT, id: "p-new", name: "New" }
 
 function LocationProbe() {
-  const { pathname } = useLocation()
-  return <div data-testid="location">{pathname}</div>
+  const { pathname, search } = useLocation()
+  return <div data-testid="location">{pathname + search}</div>
 }
 
 function renderPage(permissions: string[], projects: unknown[] = []) {
@@ -44,8 +44,9 @@ function renderPage(permissions: string[], projects: unknown[] = []) {
 
 /** Opens the New project dialog from the first "New project" button on the page. */
 async function openCreate(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
-  const [button] = await screen.findAllByRole("button", { name: "New project" })
-  await user.click(button as HTMLElement)
+  const button = (await screen.findAllByRole("button", { name: "New project" }))[0]
+  if (button === undefined) throw new Error("no New project button")
+  await user.click(button)
   return screen.findByLabelText("Project name")
 }
 
@@ -95,6 +96,7 @@ describe("ProjectsPage", () => {
     await screen.findByText("You are not a member of any project")
     expect(screen.getByText("Ask a system administrator to add you")).toBeInTheDocument()
     expect(screen.queryByRole("form", { name: "Create project" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "New project" })).toBeNull()
   })
 
   it("shows the create form only with the project.create permission", async () => {
@@ -160,12 +162,14 @@ describe("ProjectsPage", () => {
     renderPage(["system.projects.create"])
     await screen.findByText("You are not a member of any project")
     expect(screen.queryByRole("form", { name: "Create project" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "New project" })).toBeNull()
   })
 
   it("hides the create form without a creation permission", async () => {
     renderPage(["system.settings.write"])
     await screen.findByText("You are not a member of any project")
     expect(screen.queryByRole("form", { name: "Create project" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "New project" })).toBeNull()
   })
 
   it("sends no admin identifier on a name-only submit and navigates to the created project", async () => {
@@ -176,7 +180,7 @@ describe("ProjectsPage", () => {
     expect(screen.getByLabelText("First administrator email (optional)")).toHaveValue("")
     await user.click(screen.getByRole("checkbox", { name: /^Start with free providers/ }))
     await user.click(screen.getByRole("button", { name: "Create project" }))
-    expect(await screen.findByTestId("location")).toHaveTextContent("/p/p-new")
+    expect(await screen.findByTestId("location")).toHaveTextContent(/^\/p\/p-new$/)
     const table = await screen.findByRole("table", { name: "Projects" })
     expect(within(table).getByRole("link", { name: "New" })).toHaveAttribute("href", "/p/p-new")
     const posts = stub.requests.filter((r) => r.method === "POST")
@@ -191,7 +195,7 @@ describe("ProjectsPage", () => {
     await user.type(await openCreate(user), "New")
     expect(screen.getByRole("checkbox", { name: /^Start with free providers/ })).toBeChecked()
     await user.click(screen.getByRole("button", { name: "Create project" }))
-    expect(await screen.findByTestId("location")).toHaveTextContent("/account/keys")
+    expect(await screen.findByTestId("location")).toHaveTextContent(/^\/account\/keys\?free=p-new$/)
   })
 
   it("asks for a refresh when the created project is missing from the reloaded list", async () => {

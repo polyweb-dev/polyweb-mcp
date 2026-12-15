@@ -67,7 +67,7 @@ describe("KeysPoolsPage", () => {
     // Done closes with a created/blocked summary and reloads the table.
     await user.click(within(dialog).getByRole("button", { name: "Done" }))
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Bulk create pools" })).toBeNull())
-    expect(showToast).toHaveBeenCalledWith("Created 1 pool, 1 blocked", "success")
+    expect(showToast).toHaveBeenCalledWith("Created 1 pool, 1 blocked", "warning")
     await waitFor(() => expect(api.listVaultKeys).toHaveBeenCalledTimes(2))
   })
 
@@ -94,7 +94,7 @@ describe("KeysPoolsPage", () => {
     expect(showToast).not.toHaveBeenCalled()
     await user.click(within(dialog).getByRole("button", { name: "Done" }))
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Keyless defaults" })).toBeNull())
-    expect(showToast).toHaveBeenCalledWith("Keyless defaults for Alpha: Created 1 pool, 1 blocked", "success")
+    expect(showToast).toHaveBeenCalledWith("Keyless defaults for Alpha: Created 1 pool, 1 blocked", "warning")
     await waitFor(() => expect(api.listVaultKeys).toHaveBeenCalledTimes(2))
   })
 

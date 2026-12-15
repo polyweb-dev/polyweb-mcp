@@ -96,6 +96,8 @@ export function ProjectSelector({
   }
 
   const createProject = () => {
+    // Like goToList and choose: a slower in-flight choice must not navigate after this.
+    selectionTokenRef.current += 1
     setOpen(false)
     onNavigate?.()
     navigate("/projects?new=1")

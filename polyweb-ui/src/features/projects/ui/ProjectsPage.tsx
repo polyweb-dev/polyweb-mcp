@@ -41,6 +41,8 @@ export function ProjectsPage() {
   const { accountId, availability, systemAccess, projects, reloadProjects } = useProjects()
   const lastProjectId = resolveLastProject(accountId, projects)
   const [creating, setCreating] = useCreateDialog()
+  // A create in flight keeps the dialog open: closing it would still navigate when it lands.
+  const [createPending, setCreatePending] = useState(false)
 
   // Refresh the list on entry so membership changes made elsewhere appear.
   useEffect(() => {
@@ -93,8 +95,8 @@ export function ProjectsPage() {
         <ProjectsTable projects={projects} lastProjectId={lastProjectId} />
       )}
       {canCreate && (
-        <Modal isOpen={creating} onClose={() => setCreating(false)} title="New project" maxWidth="md">
-          <ProjectCreateForm bare onCreated={() => setCreating(false)} />
+        <Modal isOpen={creating} onClose={() => { if (!createPending) setCreating(false) }} title="New project" maxWidth="md">
+          <ProjectCreateForm onCreated={() => setCreating(false)} onPendingChange={setCreatePending} />
         </Modal>
       )}
     </section>

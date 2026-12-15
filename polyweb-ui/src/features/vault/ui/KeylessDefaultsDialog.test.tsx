@@ -56,7 +56,7 @@ describe("KeylessDefaultsDialog (TASK-000065 AC#2/AC#10)", () => {
     await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledTimes(2))
     expect(api.createKeyPool).toHaveBeenCalledWith("key-keenable", expect.objectContaining({ project_id: "p1" }))
     expect(api.createKeyPool).toHaveBeenCalledWith("key-tavily", expect.objectContaining({ project_id: "p1" }))
-    expect(onSaved).toHaveBeenCalledWith("Keyless defaults ready for Alpha")
+    expect(onSaved).toHaveBeenCalledWith("Keyless defaults ready for Alpha", expect.objectContaining({ complete: true }))
   })
 
   it("reuses existing keyless keys and skips already assigned pools", async () => {
@@ -116,7 +116,7 @@ describe("KeylessDefaultsDialog (TASK-000065 AC#2/AC#10)", () => {
     expect(keenableKeys).toHaveLength(1)
     expect(tavilyKeys).toHaveLength(1)
     expect(await screen.findByText(/Keenable: created pool/)).toBeInTheDocument()
-    expect(onSaved).toHaveBeenCalledWith("Keyless defaults ready for Alpha")
+    expect(onSaved).toHaveBeenCalledWith("Keyless defaults ready for Alpha", expect.objectContaining({ complete: true }))
   })
 
   it("blocks a provider whose pool create is rejected and still provisions the rest", async () => {
@@ -142,7 +142,7 @@ describe("KeylessDefaultsDialog (TASK-000065 AC#2/AC#10)", () => {
     expect(api.createKeyPool).toHaveBeenCalledTimes(2)
     // Dismissing reloads with an accurate summary.
     await user.click(screen.getByRole("button", { name: "Done" }))
-    expect(onSaved).toHaveBeenCalledWith("Keyless defaults for Alpha: Created 1 pool, 1 blocked")
+    expect(onSaved).toHaveBeenCalledWith("Keyless defaults for Alpha: Created 1 pool, 1 blocked", expect.objectContaining({ complete: false }))
   })
 
   it("retries only the blocked provider, reusing its created key and the completed provider", async () => {
@@ -162,7 +162,7 @@ describe("KeylessDefaultsDialog (TASK-000065 AC#2/AC#10)", () => {
     await user.click(screen.getByRole("button", { name: "Create defaults" }))
     expect(await screen.findByText(/Tavily: created pool/)).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Retry remaining" }))
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("Keyless defaults ready for Alpha"))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("Keyless defaults ready for Alpha", expect.objectContaining({ complete: true })))
     const keys = api.createVaultKey.mock.calls.map(([input]) => input.provider_type)
     expect(keys.filter((type) => type === "keenable")).toHaveLength(1)
     expect(keys.filter((type) => type === "tavily")).toHaveLength(1)
@@ -182,7 +182,7 @@ describe("KeylessDefaultsDialog (TASK-000065 AC#2/AC#10)", () => {
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
     await user.click(screen.getByRole("button", { name: "Create defaults" }))
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("Keyless defaults for Alpha: Created 1 pool, 1 already assigned"))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("Keyless defaults for Alpha: Created 1 pool, 1 already assigned", expect.objectContaining({ complete: true })))
     expect(api.createVaultKey).toHaveBeenCalledTimes(1)
     expect(api.createVaultKey).toHaveBeenCalledWith(expect.objectContaining({ provider_type: "keenable" }))
     expect(api.createKeyPool).toHaveBeenCalledTimes(1)
@@ -217,6 +217,6 @@ describe("KeylessDefaultsDialog (TASK-000065 AC#2/AC#10)", () => {
     expect(await screen.findByText(/Tavily: created pool/)).toBeInTheDocument()
     expect(onSaved).not.toHaveBeenCalled()
     await user.click(screen.getByRole("button", { name: "Done" }))
-    expect(onSaved).toHaveBeenCalledWith("Keyless defaults for Alpha: Created 1 pool, 1 blocked")
+    expect(onSaved).toHaveBeenCalledWith("Keyless defaults for Alpha: Created 1 pool, 1 blocked", expect.objectContaining({ complete: false }))
   })
 })

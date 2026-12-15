@@ -29,7 +29,8 @@ export function KeylessDefaultsDialog({ rows, projects, initialProjectId, onClos
   /** Project to preselect, when it is one the caller may set up. */
   initialProjectId?: string
   onClose: () => void
-  onSaved: (notice: string) => void
+  /** `projectId` is the project actually set up; `complete` is false after a partial run. */
+  onSaved: (notice: string, result: { projectId: string; complete: boolean }) => void
 }) {
   const supported = keylessProviderTypes()
   const [chosenId, setProjectId] = useState("")
@@ -41,7 +42,7 @@ export function KeylessDefaultsDialog({ rows, projects, initialProjectId, onClos
       : `Keyless defaults for ${projectName}: ${summarizeOutcomes(outcomes)}`
   const run = useProvisionRun({
     mode: "defaults", rows, projects, providerTypes: supported, projectId, projectName,
-    notice, onClose, onSaved,
+    notice, onClose, onSaved: (text, { complete }) => onSaved(text, { projectId, complete }),
   })
   const attempted = run.outcomes.length > 0
   return (

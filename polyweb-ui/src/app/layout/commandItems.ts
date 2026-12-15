@@ -43,7 +43,7 @@ export interface CommandSources {
 function actionItems({ systemAccess }: CommandSources): CommandItem[] {
   const items: CommandItem[] = []
   if (canCreateProjects(systemAccess)) {
-    items.push({ id: "action:new-project", label: "New project", group: "Actions", path: PROJECTS_PATH, keywords: "create" })
+    items.push({ id: "action:new-project", label: "New project", group: "Actions", path: `${PROJECTS_PATH}?new=1`, keywords: "create" })
   }
   if (canAccessRoute("accountKeys", systemAccess)) {
     items.push({ id: "action:add-key", label: "Add provider key", group: "Actions", path: `${TAB_PATHS.accountKeys}?add=1`, keywords: "credential secret vault" })

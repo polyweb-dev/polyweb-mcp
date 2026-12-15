@@ -41,11 +41,11 @@ function serverErrors(message: string): CreateErrors {
  * for it, which returns to the project), otherwise it notes the project was created and asks to refresh
  * the list to open it, since the refreshed list may not be ready yet.
  */
-export function ProjectCreateForm({ bare = false, onCreated }: {
-  /** `true` inside a dialog that already titles the form: no panel, no heading. */
-  bare?: boolean
+export function ProjectCreateForm({ onCreated, onPendingChange }: {
   /** Called before opening a newly created project, so a dialog can close. */
   onCreated?: () => void
+  /** Reports a running create, so the dialog can stay open until it settles. */
+  onPendingChange?: (pending: boolean) => void
 } = {}) {
   const { reloadProjects } = useProjects()
   const navigate = useNavigate()
@@ -55,6 +55,11 @@ export function ProjectCreateForm({ bare = false, onCreated }: {
   const [pending, setPending] = useState(false)
   const [errors, setErrors] = useState<CreateErrors>(NO_ERRORS)
   const [note, setNote] = useState<string | null>(null)
+
+  const setBusy = (busy: boolean) => {
+    setPending(busy)
+    onPendingChange?.(busy)
+  }
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -68,7 +73,7 @@ export function ProjectCreateForm({ bare = false, onCreated }: {
     setNote(null)
     setErrors(invalid)
     if (invalid.name !== null) return
-    setPending(true)
+    setBusy(true)
     try {
       const created =
         trimmedEmail === ""
@@ -86,20 +91,15 @@ export function ProjectCreateForm({ bare = false, onCreated }: {
     } catch (error) {
       setErrors(serverErrors(projectMutationMessage(error, "The project could not be created.", { emailLookup: true })))
     } finally {
-      setPending(false)
+      setBusy(false)
     }
   }
 
   return (
-    <section aria-labelledby={bare ? undefined : "project-create-heading"} className={bare ? undefined : "fs-panel p-4"}>
-      {!bare && (
-        <h3 id="project-create-heading" className="fs-section-title">
-          New project
-        </h3>
-      )}
+    <section>
       <form
         aria-label="Create project"
-        className={bare ? "space-y-4" : "mt-4 space-y-4"}
+        className="space-y-4"
         onSubmit={(event) => void submit(event)}
         noValidate
       >

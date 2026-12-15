@@ -297,6 +297,8 @@ Then("the create project form is absent", async ({ page }) => {
   // Without system project creation permission there is no form at all.
   await expect(page.getByRole("button", { name: "Create project" })).toHaveCount(0)
   await expect(page.getByLabel("Project name")).toHaveCount(0)
+  // The form sits in a dialog, so also check nothing can open it.
+  await expect(page.getByRole("button", { name: "New project", exact: true })).toHaveCount(0)
 })
 
 When("I submit the create project form", async ({ page }) => {

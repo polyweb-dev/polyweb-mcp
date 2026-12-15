@@ -113,12 +113,13 @@ function renderVaultContent({ resource, projects, onAdd, onKey, onPool }: {
  * `?add=1` (from Find or another page) opens the add dialog once;
  * `?free=<project>` (from a new project) opens the free-providers dialog for it.
  */
-function useAddRequest(open: (dialog: Dialog) => void) {
+function useAddRequest(open: (dialog: Dialog) => void, ready: boolean) {
   const [params, setParams] = useSearchParams()
   const requested = params.get("add") === "1"
   const freeFor = params.get("free")
   useEffect(() => {
-    if (!requested && !freeFor) return
+    // Wait for the keys to load, so a load error shows its Retry view instead of a dialog.
+    if (!ready || (!requested && !freeFor)) return
     open(freeFor ? { type: "keyless-defaults", projectId: freeFor } : { type: "add" })
     setParams((previous) => {
       const next = new URLSearchParams(previous)
@@ -126,7 +127,22 @@ function useAddRequest(open: (dialog: Dialog) => void) {
       next.delete("free")
       return next
     }, { replace: true })
-  }, [requested, freeFor, open, setParams])
+  }, [ready, requested, freeFor, open, setParams])
+}
+
+/**
+ * Where a `?free=` setup for a new project returns: that project, but only
+ * after a clean run (a partial one is fixed from the key rows here) and only
+ * for a project the caller has, by its real id from the dialog.
+ */
+function freeSetupReturnPath(
+  dialog: Dialog | null,
+  result: { projectId?: string; complete: boolean } | undefined,
+  projects: readonly { id: string }[],
+): string | null {
+  if (dialog?.type !== "keyless-defaults" || dialog.projectId === undefined || result?.complete !== true) return null
+  const target = result.projectId
+  return projects.some((project) => project.id === target) && target !== undefined ? `/p/${encodeURIComponent(target)}` : null
 }
 
 export function KeysPoolsPage() {
@@ -141,16 +157,16 @@ export function KeysPoolsPage() {
   const close = () => { setDialog(null); setError(null) }
   const closeConnect = () => { close(); void reload() }
   const [creatingBalance, setCreatingBalance] = useState(false)
-  const saved = (notice?: unknown) => {
+  const { rows, projects } = readyVaultData(resource)
+  const saved = (notice?: unknown, result?: { projectId?: string; complete: boolean }) => {
     const message = resolveToastMessage(dialog, notice)
-    if (message !== null) notifications?.showToast(message, "success")
-    // Free providers set up for a new project lead back to that project.
-    if (dialog?.type === "keyless-defaults" && dialog.projectId) navigate(`/p/${dialog.projectId}`)
+    if (message !== null) notifications?.showToast(message, result?.complete === false ? "warning" : "success")
+    const back = freeSetupReturnPath(dialog, result, projects)
+    if (back !== null) navigate(back)
     close()
     void reload()
   }
   const connected = useCallback(() => { void reload() }, [reload])
-  const { rows, projects } = readyVaultData(resource)
   // A key row without a balance connection gets its balance key first, then the connect flow.
   async function connectNewBalance(row: VaultRow) {
     if (creatingBalance) return
@@ -165,7 +181,7 @@ export function KeysPoolsPage() {
       setCreatingBalance(false)
     }
   }
-  useAddRequest(setDialog)
+  useAddRequest(setDialog, resource.status === "ready")
   async function confirm() {
     if (!dialog || !hasRow(dialog)) return
     setPending(true)
