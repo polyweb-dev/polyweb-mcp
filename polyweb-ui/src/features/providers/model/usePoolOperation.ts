@@ -6,7 +6,7 @@ import type { PoolOperation } from "@/domains/vault"
 import { NotificationsContext } from "@/shared/notifications/context"
 
 const OPERATION_LABEL: Record<PoolOperation, string> = { search: "Search", fetch: "Fetch" }
-const UNDO_FAILED = "The change could not be undone. Check the pool's Search and Fetch switches"
+const UNDO_FAILED = "The change could not be undone. Check the provider's Search and Fetch switches"
 
 /**
  * Turns search or fetch on or off for one key of the project. A change saves
@@ -15,8 +15,9 @@ const UNDO_FAILED = "The change could not be undone. Check the pool's Search and
  *
  * A newer change to the same key closes its older Undo toast, so Undo can
  * never write back a state from before that change. Undo can be pressed after
- * leaving the page, so its failure is a toast, not an inline error. Removing
- * or editing the pool closes its Undo too (`closeUndo`).
+ * leaving the page, so its failure is a toast, not an inline error. Editing
+ * the pool closes its Undo too (`closeUndo`). Removing it calls `retire`,
+ * which also keeps a turn-off still in flight from opening a new Undo.
  */
 export function usePoolOperation(reload: () => void) {
   const [pending, setPending] = useState(false)
@@ -24,12 +25,17 @@ export function usePoolOperation(reload: () => void) {
   const notifications = useContext(NotificationsContext)
   const undoToasts = useRef(new Map<string, string>())
   const inFlight = useRef(false)
+  const retired = useRef(new Set<string>())
 
   const closeUndo = (poolId: string) => {
     const toastId = undoToasts.current.get(poolId)
     if (toastId === undefined) return
     undoToasts.current.delete(poolId)
     notifications?.dismissToast(toastId)
+  }
+  const retire = (poolId: string) => {
+    retired.current.add(poolId)
+    closeUndo(poolId)
   }
   const write = async (pool: ProjectPool, operations: PoolOperation[]): Promise<boolean> => {
     if (inFlight.current) return false
@@ -59,6 +65,7 @@ export function usePoolOperation(reload: () => void) {
   const turnOff = async (pool: ProjectPool, operation: PoolOperation) => {
     const before = [...pool.operations]
     if (!(await write(pool, before.filter((entry) => entry !== operation)))) return
+    if (retired.current.has(pool.pool_id)) return
     const toastId = notifications?.showToast(`${OPERATION_LABEL[operation]} turned off for ${providerTypeName(pool.provider_type)}`, "success", {
       action: {
         label: "Undo",
@@ -78,9 +85,10 @@ export function usePoolOperation(reload: () => void) {
     }
     // A dropped toggle (another write in flight) leaves the live Undo alone.
     if (inFlight.current) return
+    retired.current.delete(pool.pool_id)
     closeUndo(pool.pool_id)
     if (!enabled) void turnOff(pool, operation)
     else void write(pool, [...pool.operations, operation])
   }
-  return { pending, error, toggle, closeUndo }
+  return { pending, error, toggle, closeUndo, retire }
 }
