@@ -78,7 +78,7 @@ export function WaterfallPanel({ waterfall, cache }: { waterfall: ProviderWaterf
         <span className="font-medium text-[var(--text-strong)]">Execution waterfall</span>
         <span className="flex items-center gap-2">
           {hasDetailedTrace && (
-            <span className="text-[12px] text-[var(--muted)]">Live execution trace</span>
+            <span className="text-[12px] text-[var(--muted)]">Timed per provider</span>
           )}
           <Button type="button" variant="ghost" size="sm" className="text-[var(--muted)]" onClick={() => setReplays((count) => count + 1)}>
             <RotateCcw aria-hidden="true" />

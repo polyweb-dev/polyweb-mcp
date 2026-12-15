@@ -245,7 +245,7 @@ describe("SearchResults View details", () => {
       cache: { cached: true, tier: "hybrid", similarity: 1.5, matchedQuery: "leaked query", ttlRemainingSeconds: 180, cachedItemCount: 1, liveItemCount: 1 },
     }
     render(<SearchResults controller={{ ...controller(), selectedResultForPreview: cachedHit } as never} renderTraceDetails={renderTraceDetails} result={mixed} />)
-    const cardExactBadge = within(cardFor(/^Cached hit/)).getByText("Exact")
+    const cardExactBadge = within(cardFor(/^Cached hit/)).getByText("Exact match")
     expect(cardExactBadge).toHaveClass("border", "text-[11px]")
     const cardLiveBadge = within(cardFor(/^Live hit/)).getByText("Live")
     expect(cardLiveBadge).toHaveClass("border", "text-[11px]")

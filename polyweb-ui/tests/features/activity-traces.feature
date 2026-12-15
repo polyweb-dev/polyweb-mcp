@@ -167,7 +167,7 @@ Feature: Activity trace redesign acceptance
     When I switch to the "Timeline" trace view
     Then the trajectory should show seven provider rows each with a duration and a latency bar
     And the trajectory should show a "Search request" row
-    And the trajectory should show a "Backend handling" row
+    And the trajectory should show a "Polyweb handling" row
     And the trajectory should show a "Results assembly" row
     And the trajectory should show a "Response to caller" row
     And the trace detail should not show a separate "Latency" section
@@ -182,7 +182,7 @@ Feature: Activity trace redesign acceptance
     When I switch to the "Timeline" trace view
     Then the trajectory should show a "Search request" row
     And the trajectory should show a "Provider selection" row
-    And the trajectory should show a "Backend handling" row
+    And the trajectory should show a "Polyweb handling" row
     And the trajectory should show a "Brave Search request" row
     And the trajectory should show a "Results assembly" row
     And the trajectory should show a "Response to caller" row
@@ -277,7 +277,7 @@ Feature: Activity trace redesign acceptance
   Scenario: Error fetch detail shows the failure and the failed stage
     When I open the error trace detail
     Then the trace detail dialog should be visible
-    And the trace detail should show an error "HTTP 502"
+    And the trace detail should show an error "The provider returned an error"
     And the trace detail should show the fetched url "https://docs.polyweb.dev/getting-started"
     And the trace detail should show no recorded results
 

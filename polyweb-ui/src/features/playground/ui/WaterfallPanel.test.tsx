@@ -22,12 +22,12 @@ describe("WaterfallPanel", () => {
     expect(screen.getByText("Execution waterfall")).toBeInTheDocument()
     expect(screen.queryByText("Trace unavailable from backend")).not.toBeInTheDocument()
     expect(screen.queryByText(/trace (is )?unavailable|waterfall unavailable/i)).not.toBeInTheDocument()
-    expect(screen.queryByText("Live execution trace")).not.toBeInTheDocument()
+    expect(screen.queryByText("Timed per provider")).not.toBeInTheDocument()
     expect(screen.getByText("Tavily")).toBeInTheDocument()
     expect(screen.getByText(/^250 ?ms$/)).toBeInTheDocument()
   })
 
-  it("renders 'Live execution trace' and individual provider bars for multi-provider responses", () => {
+  it("renders the per-provider timing note and individual provider bars for multi-provider responses", () => {
     const multiWaterfall: ProviderWaterfallItem[] = [
       {
         providerId: "brave",
@@ -58,7 +58,7 @@ describe("WaterfallPanel", () => {
     render(<WaterfallPanel waterfall={multiWaterfall} />)
 
     expect(screen.getByText("Execution waterfall")).toBeInTheDocument()
-    expect(screen.getByText("Live execution trace")).toBeInTheDocument()
+    expect(screen.getByText("Timed per provider")).toBeInTheDocument()
     expect(screen.queryByText("Trace unavailable from backend")).not.toBeInTheDocument()
 
     expect(screen.getByText("Brave Search")).toBeInTheDocument()
@@ -99,8 +99,8 @@ describe("WaterfallPanel", () => {
       screen.getByRole("list", { name: "Provider latency waterfall" })
     ).toBeInTheDocument()
     expect(screen.getByText("Timeline scale 0 to 450 milliseconds")).toBeInTheDocument()
-    expect(screen.getByText("4 res")).toBeInTheDocument()
-    expect(screen.getByText("6 res")).toBeInTheDocument()
+    expect(screen.getByText("4 results")).toBeInTheDocument()
+    expect(screen.getByText("6 results")).toBeInTheDocument()
   })
 })
 
@@ -149,7 +149,7 @@ describe("WaterfallPanel non-selectable contract", () => {
     )
     const cacheRow = screen.getByText("Cache lookup").closest("li")!
     expect(cacheRow).toHaveTextContent("1 ms")
-    expect(cacheRow).toHaveTextContent("6 res")
+    expect(cacheRow).toHaveTextContent("6 results")
     expect(cacheRow.querySelector('span[style*="var(--accent-seafoam)"]')).not.toBeNull()
     expect(cacheRow).not.toHaveTextContent("Brave Search")
   })
