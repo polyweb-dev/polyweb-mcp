@@ -50,7 +50,7 @@ function manualQuotaPath(backendId: string, scope?: ManualQuotaScope): string {
   const params = new URLSearchParams()
   if (scope?.poolId) params.set("pool_id", scope.poolId)
   else if (scope?.credentialId) params.set("credential_id", scope.credentialId)
-  const path = `/api/v1/providers/${backendId}/manual-quota`
+  const path = `/api/v1/providers/${encodeURIComponent(backendId)}/manual-quota`
   const q = params.toString()
   return q ? `${path}?${q}` : path
 }
