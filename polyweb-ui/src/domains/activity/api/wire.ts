@@ -117,6 +117,8 @@ export interface BackendTraceDetail extends BackendTraceSummary {
   input: string | null
   output: BackendTraceOutput | null
   request_options?: Record<string, unknown> | null
+  /** The whole request as sent, credentials and personal data masked. */
+  request?: Record<string, unknown> | null
   spans: BackendTraceSpan[]
 }
 

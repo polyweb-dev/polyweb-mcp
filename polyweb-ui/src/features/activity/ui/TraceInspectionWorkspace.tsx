@@ -132,11 +132,15 @@ interface ScopeTextOptions {
 }
 
 /** The line beside the view switch: what the pane below shows. */
-function scopeText({ view, output, attempt, mode }: ScopeTextOptions): ReactNode {
+function scopeText({ view, trace, output, attempt, mode }: ScopeTextOptions): ReactNode {
   if (view === "timeline") {
     return "Select a stage to see its timing and recorded data"
   }
-  if (view === "request") return "Options sent with this call, with secrets removed"
+  if (view === "request") {
+    return trace.request === null
+      ? "Options sent with this call, with secrets removed"
+      : "The request as sent, with credentials and personal data masked"
+  }
   if (attempt !== null) {
     return (
       <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5">
