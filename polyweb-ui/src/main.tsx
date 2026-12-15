@@ -5,7 +5,8 @@ import "./index.css"
 import App from "./App.tsx"
 import { startTheme } from "@/shared/lib/theme"
 
-// Paint the saved appearance before the first render, so there is no flash.
+// index.html paints the saved appearance before the first paint; this keeps
+// it in sync and follows the system while System is chosen.
 startTheme()
 
 createRoot(document.getElementById("root")!).render(

@@ -1,20 +1,31 @@
 /** The appearance the person chose; System follows the operating system. */
 export type ThemePreference = "system" | "dark" | "light"
 
-const STORAGE_KEY = "polyweb:theme"
+export const THEME_STORAGE_KEY = "polyweb:theme"
 const LIGHT_QUERY = "(prefers-color-scheme: light)"
 
 /**
+ * The choice made on this page view. It answers when storage is blocked, so
+ * System keeps following the OS and the menu keeps showing the choice.
+ */
+let current: ThemePreference = "dark"
+let stopFollowing: (() => void) | null = null
+
+function parse(saved: string | null): ThemePreference {
+  return saved === "system" || saved === "light" ? saved : "dark"
+}
+
+/**
  * The saved preference, or Dark (the dashboard's long-standing look) when none
- * is saved or storage is blocked. System and Light are opt-in.
+ * is saved. When storage is blocked, the choice made on this page view.
  */
 export function readThemePreference(): ThemePreference {
   try {
-    const saved = window.localStorage.getItem(STORAGE_KEY)
-    return saved === "system" || saved === "light" ? saved : "dark"
+    current = parse(window.localStorage.getItem(THEME_STORAGE_KEY))
   } catch {
-    return "dark"
+    // Blocked storage: keep the in-memory choice.
   }
+  return current
 }
 
 /** The theme to paint now: the choice, or the system's for System. */
@@ -30,20 +41,36 @@ export function applyTheme(preference: ThemePreference): void {
 
 /** Save and paint a new preference. */
 export function setThemePreference(preference: ThemePreference): void {
+  current = preference
   try {
-    if (preference === "dark") window.localStorage.removeItem(STORAGE_KEY)
-    else window.localStorage.setItem(STORAGE_KEY, preference)
+    if (preference === "dark") window.localStorage.removeItem(THEME_STORAGE_KEY)
+    else window.localStorage.setItem(THEME_STORAGE_KEY, preference)
   } catch {
     // Blocked storage keeps the choice for this page view only.
   }
   applyTheme(preference)
 }
 
-/** Paint the saved theme at start-up and follow the system while it is chosen. */
-export function startTheme(): void {
+/**
+ * Paint the saved theme at start-up and follow the system while it is chosen.
+ * Returns a cleanup; calling it again replaces the earlier listener.
+ */
+export function startTheme(): () => void {
+  stopFollowing?.()
   applyTheme(readThemePreference())
-  if (typeof window.matchMedia !== "function") return
-  window.matchMedia(LIGHT_QUERY).addEventListener("change", () => {
+  if (typeof window.matchMedia !== "function") {
+    stopFollowing = null
+    return () => {}
+  }
+  const query = window.matchMedia(LIGHT_QUERY)
+  const follow = () => {
     if (readThemePreference() === "system") applyTheme("system")
-  })
+  }
+  query.addEventListener("change", follow)
+  const stop = () => {
+    query.removeEventListener("change", follow)
+    if (stopFollowing === stop) stopFollowing = null
+  }
+  stopFollowing = stop
+  return stop
 }

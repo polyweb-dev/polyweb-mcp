@@ -5,6 +5,16 @@
     <link rel="icon" type="image/webp" href="/polyweb.webp" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Polyweb</title>
+    <script>
+      // Paint the saved appearance before the stylesheet's dark background,
+      // so Light and System reloads do not flash dark. src/shared/lib/theme.ts
+      // owns the same key and takes over once the app starts.
+      try {
+        var saved = localStorage.getItem("polyweb:theme")
+        var light = saved === "light" || (saved === "system" && matchMedia("(prefers-color-scheme: light)").matches)
+        document.documentElement.dataset.theme = light ? "light" : "dark"
+      } catch (error) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

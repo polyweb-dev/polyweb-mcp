@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { readThemePreference, resolveTheme, setThemePreference, startTheme } from "./theme"
+import { readThemePreference, resolveTheme, setThemePreference, startTheme, THEME_STORAGE_KEY } from "./theme"
+
+const indexHtml = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../index.html"), "utf8")
 
 function stubMatchMedia(initialMatches: boolean) {
   let matches = initialMatches
@@ -90,5 +95,26 @@ describe("theme", () => {
     } finally {
       media.restore()
     }
+  })
+
+  it("replaces its earlier OS listener when started again, and stops on cleanup", () => {
+    const media = stubMatchMedia(false)
+    try {
+      setThemePreference("system")
+      startTheme()
+      const stop = startTheme()
+      media.setMatches(true)
+      expect(document.documentElement.dataset.theme).toBe("light")
+      stop()
+      media.setMatches(false)
+      expect(document.documentElement.dataset.theme).toBe("light")
+    } finally {
+      media.restore()
+    }
+  })
+
+  it("paints the saved appearance from index.html before the app starts, with the same key", () => {
+    expect(indexHtml).toContain(`localStorage.getItem("${THEME_STORAGE_KEY}")`)
+    expect(indexHtml.indexOf("<script>")).toBeLessThan(indexHtml.indexOf("</head>"))
   })
 })

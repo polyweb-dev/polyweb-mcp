@@ -92,6 +92,8 @@
   --scrollbar-thumb: rgba(255, 255, 255, 0.16);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.48);
   --scrollbar-thumb-active: rgba(255, 255, 255, 0.85);
+  --scrollbar-thumb-pressed: #ffffff;
+  --table-row-hover: rgba(255, 255, 255, 0.015);
 }
 
 #root {
@@ -211,7 +213,7 @@ body {
     background-color: var(--scrollbar-thumb-active);
   }
   *::-webkit-scrollbar-thumb:active {
-    background-color: #ffffff;
+    background-color: var(--scrollbar-thumb-pressed);
   }
   *::-webkit-scrollbar-corner {
     background: transparent;
@@ -281,7 +283,7 @@ body {
     border-bottom: 0;
   }
   .fs-table tbody tr:hover td {
-    background: rgba(255, 255, 255, 0.015);
+    background: var(--table-row-hover);
   }
   .fs-table .fs-cell-strong {
     color: var(--text-strong);
@@ -471,9 +473,9 @@ input[type="radio"] {
   --signal-ink: #0060ad;
   --control-on: #6b7385;
   --accent-cyan: #0a7bb5;
-  --accent-seafoam: #0f8a72;
+  --accent-seafoam: #0c7c66;
   --accent-gold: #9a6b12;
-  --status-healthy: #16a34a;
+  --status-healthy: #15803d;
   --status-warning: #b45309;
   --status-danger: #dc2626;
   color-scheme: light;
@@ -504,4 +506,6 @@ input[type="radio"] {
   --scrollbar-thumb: rgba(0, 0, 0, 0.16);
   --scrollbar-thumb-hover: rgba(0, 0, 0, 0.4);
   --scrollbar-thumb-active: rgba(0, 0, 0, 0.7);
+  --scrollbar-thumb-pressed: rgba(0, 0, 0, 0.85);
+  --table-row-hover: rgba(0, 0, 0, 0.025);
 }

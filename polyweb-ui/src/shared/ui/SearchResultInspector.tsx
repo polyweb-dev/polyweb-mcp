@@ -116,7 +116,7 @@ export function SearchResultInspector({
           target="_blank"
           rel="noreferrer"
           title="Open target URL"
-          className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--surface)] p-1.5 text-[var(--muted)] transition-colors hover:text-white"
+          className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--surface)] p-1.5 text-[var(--muted)] transition-colors hover:text-[var(--text-strong)]"
         >
           <ExternalLink className="size-3.5" />
         </a>
