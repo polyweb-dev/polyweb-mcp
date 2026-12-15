@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { CommandItem } from "./commandItems"
-import { availableGoShortcuts, goTarget, isShortcutEvent } from "./goShortcuts"
+import { availableGoShortcuts, goTarget, isModifierKey, isShortcutEvent } from "./goShortcuts"
 
 const ITEMS: CommandItem[] = [
   { id: "section:overview", label: "Overview", group: "This project", path: "/p/p1" },
@@ -36,5 +36,13 @@ describe("goShortcuts", () => {
 
     expect(isShortcutEvent({ ...base, target: child })).toBe(false)
     expect(isShortcutEvent({ ...base, target: textbox })).toBe(false)
+  })
+
+  it("ignores IME composition and keys another handler already took, and treats bare modifiers apart", () => {
+    const base = { metaKey: false, ctrlKey: false, altKey: false, target: document.body }
+    expect(isShortcutEvent({ ...base, isComposing: true })).toBe(false)
+    expect(isShortcutEvent({ ...base, defaultPrevented: true })).toBe(false)
+    expect(isModifierKey("Shift")).toBe(true)
+    expect(isModifierKey("p")).toBe(false)
   })
 })

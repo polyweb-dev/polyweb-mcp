@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { KeyboardEvent } from "react"
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
 import { CornerDownLeft, Search } from "lucide-react"
@@ -9,17 +9,24 @@ import { filterCommands, type CommandItem } from "./commandItems"
 import { useCommandItems } from "./useCommandItems"
 import { OPEN_COMMAND_PALETTE_EVENT } from "./commandPaletteEvents"
 
-/** Open the palette on ⌘K / Ctrl+K and on the shared open event. */
-function usePaletteOpenState() {
-  const [open, setOpen] = useState(false)
+/** ⌘K / Ctrl+K alone (no Shift or Alt, so Ctrl+Shift+K stays the browser's). */
+function isPaletteChord(event: globalThis.KeyboardEvent): boolean {
+  return (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k"
+}
+
+/** ⌘K toggles and the shared event opens, both through `setOpen` (which clears the search on close); never over another dialog. */
+function usePaletteShortcut(open: boolean, setOpen: (next: boolean) => void) {
+  const latest = useRef({ open, setOpen })
+  useEffect(() => { latest.current = { open, setOpen } })
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault()
-        setOpen((previous) => !previous)
-      }
+      if (!isPaletteChord(event)) return
+      const { open: isOpen, setOpen: update } = latest.current
+      if (!isOpen && document.querySelector("[role='dialog'], [role='alertdialog']") !== null) return
+      event.preventDefault()
+      update(!isOpen)
     }
-    const onOpen = () => setOpen(true)
+    const onOpen = () => latest.current.setOpen(true)
     window.addEventListener("keydown", onKeyDown)
     window.addEventListener(OPEN_COMMAND_PALETTE_EVENT, onOpen)
     return () => {
@@ -27,14 +34,13 @@ function usePaletteOpenState() {
       window.removeEventListener(OPEN_COMMAND_PALETTE_EVENT, onOpen)
     }
   }, [])
-  return [open, setOpen] as const
 }
 
 function moveActive(event: KeyboardEvent<HTMLInputElement>, count: number, setActive: (update: (value: number) => number) => void) {
   if (count === 0) return
   const step = event.key === "ArrowDown" ? 1 : -1
   event.preventDefault()
-  setActive((value) => (value + step + count) % count)
+  setActive((value) => (Math.min(value, count - 1) + step + count) % count)
 }
 
 /**
@@ -44,12 +50,14 @@ function moveActive(event: KeyboardEvent<HTMLInputElement>, count: number, setAc
  * helpers as the navigation, so it never offers a page the caller cannot open.
  */
 export function CommandPalette() {
-  const [open, setOpen] = usePaletteOpenState()
+  const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
-  const [active, setActive] = useState(0)
+  const [selected, setActive] = useState(0)
   const navigate = useNavigate()
   const items = useCommandItems()
   const results = filterCommands(items, query)
+  const active = Math.min(selected, Math.max(results.length - 1, 0))
+  const activeId = results[active]?.id
 
   const close = (next: boolean) => {
     setOpen(next)
@@ -58,6 +66,11 @@ export function CommandPalette() {
       setActive(0)
     }
   }
+  usePaletteShortcut(open, close)
+  useEffect(() => {
+    if (!open || activeId === undefined) return
+    document.getElementById(`command-${activeId}`)?.scrollIntoView?.({ block: "nearest" })
+  }, [open, activeId])
   const run = (item: CommandItem | undefined) => {
     if (item === undefined) return
     close(false)
@@ -109,7 +122,7 @@ export function CommandPalette() {
                   id={`command-${item.id}`}
                   role="option"
                   aria-selected={index === active}
-                  onMouseMove={() => setActive(index)}
+                  onMouseEnter={() => setActive(index)}
                   onClick={() => run(item)}
                   className={cn(
                     "flex h-9 cursor-pointer items-center gap-2 rounded-md px-2.5 text-[13px]",

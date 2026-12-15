@@ -39,4 +39,17 @@ describe("KeyboardShortcuts", () => {
     fireEvent.keyDown(window, { key: "o" })
     expect(await screen.findByText("Overview page")).toBeInTheDocument()
   })
+
+  it("leaves keys alone while an alert dialog or menu is open", () => {
+    renderShortcuts()
+    for (const role of ["alertdialog", "menu"]) {
+      const overlay = document.createElement("div")
+      overlay.setAttribute("role", role)
+      document.body.appendChild(overlay)
+      fireEvent.keyDown(window, { key: "g" })
+      fireEvent.keyDown(window, { key: "o" })
+      expect(screen.getByText("Home")).toBeInTheDocument()
+      overlay.remove()
+    }
+  })
 })

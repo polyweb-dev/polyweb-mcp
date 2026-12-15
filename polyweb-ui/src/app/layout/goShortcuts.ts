@@ -31,11 +31,21 @@ export function availableGoShortcuts(items: readonly CommandItem[]): GoShortcut[
   return GO_SHORTCUTS.filter((shortcut) => items.some((item) => item.id === shortcut.commandId))
 }
 
-/** Keys typed into a field, or with a modifier, are never shortcuts. */
-export function isShortcutEvent(event: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "target">): boolean {
+const TEXT_ENTRY = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], [role="combobox"]'
+
+/** Keys typed into a field, composed by an IME, already handled, or with a modifier, are never shortcuts. */
+export function isShortcutEvent(
+  event: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "target"> & Partial<Pick<KeyboardEvent, "isComposing" | "defaultPrevented">>
+): boolean {
   if (event.metaKey || event.ctrlKey || event.altKey) return false
+  if (event.isComposing === true || event.defaultPrevented === true) return false
   const target = event.target
   if (!(target instanceof HTMLElement)) return true
   if (target.isContentEditable) return false
-  return !["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) && target.getAttribute("role") !== "combobox"
+  return target.closest(TEXT_ENTRY) === null
+}
+
+/** Modifier keys on their own: they neither complete nor cancel a G chord. */
+export function isModifierKey(key: string): boolean {
+  return ["Shift", "Control", "Alt", "Meta", "CapsLock", "AltGraph"].includes(key)
 }

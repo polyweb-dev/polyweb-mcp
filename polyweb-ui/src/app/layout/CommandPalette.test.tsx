@@ -66,4 +66,14 @@ describe("CommandPalette", () => {
     await userEvent.keyboard("{Control>}{Shift>}k{/Shift}{/Control}")
     expect(screen.queryByRole("dialog", { name: "Find" })).toBeNull()
   })
+
+  it("does not open over another dialog on Ctrl+K", async () => {
+    renderPalette()
+    const other = document.createElement("div")
+    other.setAttribute("role", "dialog")
+    document.body.appendChild(other)
+    await userEvent.keyboard("{Control>}k{/Control}")
+    expect(screen.queryByRole("combobox", { name: "Search projects, pages and actions" })).toBeNull()
+    other.remove()
+  })
 })

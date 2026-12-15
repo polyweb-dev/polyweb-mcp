@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from "react"
 import { useNavigate } from "react-router"
 import { Modal } from "@/shared/ui/Modal"
-import { availableGoShortcuts, goTarget, isShortcutEvent } from "./goShortcuts"
+import { commandShortcutLabel } from "./commandPaletteEvents"
+import { availableGoShortcuts, goTarget, isModifierKey, isShortcutEvent } from "./goShortcuts"
 import { useCommandItems } from "./useCommandItems"
+
+/** Open overlays that own the keyboard while shown. */
+const OVERLAY_SELECTOR = "[role='dialog'], [role='alertdialog'], [role='menu']"
 
 /** How long after G the second key still counts. */
 const SEQUENCE_MS = 1500
@@ -27,14 +31,16 @@ export function KeyboardShortcuts() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!isShortcutEvent(event) || document.querySelector("[role='dialog']")) return
+      if (!isShortcutEvent(event) || event.repeat || isModifierKey(event.key)) return
+      if (document.querySelector(OVERLAY_SELECTOR) !== null) return
       if (event.key === "?") {
         event.preventDefault()
         setHelpOpen(true)
         return
       }
       const now = Date.now()
-      if (now - pendingG.current < SEQUENCE_MS) {
+      const isG = event.key.toLowerCase() === "g"
+      if (now - pendingG.current < SEQUENCE_MS && !isG) {
         pendingG.current = 0
         const path = goTarget(itemsRef.current, event.key)
         if (path !== null) {
@@ -43,7 +49,8 @@ export function KeyboardShortcuts() {
         }
         return
       }
-      if (event.key.toLowerCase() === "g") pendingG.current = now
+      // G starts a chord; a second G re-arms it (g, g, o still goes to Overview).
+      if (isG) pendingG.current = now
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
@@ -55,7 +62,7 @@ export function KeyboardShortcuts() {
       <dl className="space-y-2 text-[13px]">
         <div className="flex items-center justify-between gap-4">
           <dt>Find anything</dt>
-          <dd className="flex gap-1">{keycaps(["⌘", "K"])}</dd>
+          <dd className="flex gap-1">{keycaps(commandShortcutLabel().replace("⌘", "⌘ ").split(" "))}</dd>
         </div>
         {shortcuts.map((shortcut) => (
           <div key={shortcut.key} className="flex items-center justify-between gap-4">

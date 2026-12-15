@@ -24,7 +24,7 @@ describe("buildCommandItems", () => {
     })
     const groups = [...new Set(items.map((item) => item.group))]
     expect(groups).toEqual(["Actions", "This project", "Projects", "Settings"])
-    expect(items.find((item) => item.label === "New project")?.path).toBe("/projects?new=1")
+    expect(items.find((item) => item.label === "New project")?.path).toBe("/projects")
     expect(items.find((item) => item.label === "Add provider key")?.path).toBe("/account/keys?add=1")
     expect(labels(items.filter((item) => item.group === "Projects"))).toEqual(["Alpha", "Beta", "All projects"])
     expect(labels(items.filter((item) => item.group === "Settings"))).toEqual([
