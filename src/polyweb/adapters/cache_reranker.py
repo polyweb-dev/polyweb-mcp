@@ -109,17 +109,20 @@ def _validate_score(raw: object) -> float:
     return 0.0 + min(1.0, max(0.0, value))
 
 
+_OPENAI_SCORE_KEYS: Final[tuple[str, ...]] = ("relevance_score", "relevanceScore", "score")
+
+
 def _resolve_backend(path: str, backend: RerankBackendKind | None) -> RerankBackendKind:
     if backend is None:
-        return (
-            RerankBackendKind.COHERE_V2
-            if path.endswith(("/v2/rerank", "/v2"))
-            else RerankBackendKind.TEI
-        )
+        if path.endswith(("/v2/rerank", "/v2")):
+            return RerankBackendKind.COHERE_V2
+        if path.endswith(("/v1/rerank", "/v1")):
+            return RerankBackendKind.OPENAI_COMPAT
+        return RerankBackendKind.TEI
     if not isinstance(backend, RerankBackendKind):
         raise TypeError("backend must be a RerankBackendKind or None")
     if backend is RerankBackendKind.NONE:
-        raise ValueError("backend must be 'tei' or 'cohere_v2'")
+        raise ValueError("backend must be 'tei', 'cohere_v2', or 'openai_compat'")
     return backend
 
 
@@ -134,6 +137,8 @@ def _resolve_rerank_url(
         return resolved, f"{origin}{path}"
     if resolved is RerankBackendKind.COHERE_V2 and not path.endswith("/v2"):
         return resolved, f"{origin}{path}/v2/rerank"
+    if resolved is RerankBackendKind.OPENAI_COMPAT and not path.endswith("/v1"):
+        return resolved, f"{origin}{path}/v1/rerank"
     return resolved, f"{origin}{path}/rerank"
 
 
@@ -156,23 +161,28 @@ def _require_json_body(resp: httpx.Response) -> object:
         raise ValueError("reranker server returned invalid JSON") from exc
 
 
-def _extract_indexed_score(item: object, *, count: int, score_key: str) -> tuple[int, float]:
+def _extract_indexed_score(
+    item: object, *, count: int, score_keys: tuple[str, ...]
+) -> tuple[int, float]:
     if not isinstance(item, Mapping):
         raise ValueError("reranker response item must be a JSON object")
     idx = item.get("index")
     if isinstance(idx, bool) or not isinstance(idx, int) or not (0 <= idx < count):
         raise ValueError(f"reranker item index must be an integer in 0..{count - 1}")
-    if score_key not in item:
-        raise ValueError(f"reranker item missing required field {score_key!r}")
-    return idx, _validate_score(item[score_key])
+    for key in score_keys:
+        if key in item and item[key] is not None:
+            return idx, _validate_score(item[key])
+    raise ValueError(f"reranker item missing required field {score_keys[0]!r}")
 
 
-def _parse_indexed_scores(items: list[object], *, count: int, score_key: str) -> list[float]:
+def _parse_indexed_scores(
+    items: list[object], *, count: int, score_keys: tuple[str, ...]
+) -> list[float]:
     if len(items) != count:
         raise ValueError(f"reranker response must contain exactly {count} items")
     slots: dict[int, float] = {}
     for item in items:
-        idx, score = _extract_indexed_score(item, count=count, score_key=score_key)
+        idx, score = _extract_indexed_score(item, count=count, score_keys=score_keys)
         if idx in slots:
             raise ValueError(f"reranker response contains duplicate index {idx}")
         slots[idx] = score
@@ -186,14 +196,21 @@ def _parse_response(body: object, *, backend: RerankBackendKind, count: int) -> 
         items = body.get("results")
         if not isinstance(items, list):
             raise ValueError("Cohere rerank response must contain a results list")
-        return _parse_indexed_scores(items, count=count, score_key="relevance_score")
+        return _parse_indexed_scores(items, count=count, score_keys=("relevance_score",))
+    if backend is RerankBackendKind.OPENAI_COMPAT:
+        if not isinstance(body, Mapping):
+            raise ValueError("OpenAI-compatible rerank response must be a JSON object")
+        items = body["results"] if body.get("results") is not None else body.get("data")
+        if not isinstance(items, list):
+            raise ValueError("OpenAI-compatible rerank response must contain a results/data list")
+        return _parse_indexed_scores(items, count=count, score_keys=_OPENAI_SCORE_KEYS)
     if not isinstance(body, list):
         raise ValueError("TEI rerank response must be a JSON array")
-    return _parse_indexed_scores(body, count=count, score_key="score")
+    return _parse_indexed_scores(body, count=count, score_keys=("score",))
 
 
 class HttpRerankerAdapter:
-    """Pure-``httpx`` cross-encoder reranker supporting TEI and Cohere v2 APIs."""
+    """Pure-``httpx`` cross-encoder reranker supporting TEI, Cohere v2, and OpenAI-compat APIs."""
 
     def __init__(
         self,
@@ -243,7 +260,7 @@ class HttpRerankerAdapter:
             raise _AdapterClosedError("HttpRerankerAdapter is closed")
 
     def _build_payload(self, query: str, documents: list[str]) -> dict[str, object]:
-        if self._backend is RerankBackendKind.COHERE_V2:
+        if self._backend in (RerankBackendKind.COHERE_V2, RerankBackendKind.OPENAI_COMPAT):
             payload: dict[str, object] = {
                 "query": query,
                 "documents": documents,

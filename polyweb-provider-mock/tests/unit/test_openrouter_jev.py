@@ -1156,3 +1156,183 @@ async def test_replay_mutation_does_not_corrupt_cached_corpus() -> None:
         assert replayed["answers"]["volatility"]["probabilities"]["evergreen"] == 1.0
         assert replayed["answers"]["cacheable"]["noul"] == 0.91
         assert replayed["usage"]["cost_details"]["upstream_inference_cost"] == 2.982e-05
+
+
+async def test_openrouter_v1_embeddings_deterministic_validation_and_replay(
+    client: httpx.AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "/openrouter/api/v1/embeddings"
+    assert (
+        await client.post(path, json={"model": "baai/bge-m3", "input": "hi"})
+    ).status_code == 401
+    for bad in (
+        ["not-obj"],
+        {"model": "", "input": "hi"},
+        {"model": "baai/bge-m3", "input": ""},
+        {"model": "baai/bge-m3", "input": []},
+        {"model": "baai/bge-m3", "input": ["ok", "  "]},
+        {"model": "baai/bge-m3", "input": "hi", "dimensions": 0},
+        {"model": "baai/bge-m3", "input": "hi", "dimensions": True},
+    ):
+        assert (await client.post(path, json=bad, headers=AUTH_HEADERS)).status_code == 400
+
+    for model, expected_dim in (
+        ("baai/bge-m3", 1024),
+        ("openai/text-embedding-3-small", 1536),
+        ("custom/embed-v1", 512),
+    ):
+        resp = await client.post(
+            path, json={"model": model, "input": "hello"}, headers=AUTH_HEADERS
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["object"] == "list" and body["model"] == model
+        vec = body["data"][0]["embedding"]
+        assert len(vec) == expected_dim
+        assert sum(x * x for x in vec) == pytest.approx(1.0, abs=1e-6)
+
+    batch = await client.post(
+        path,
+        json={"model": "baai/bge-m3", "input": ["alpha", "beta"], "dimensions": 8},
+        headers=AUTH_HEADERS,
+    )
+    batch2 = await client.post(
+        "/api/v1/embeddings",
+        json={"model": "baai/bge-m3", "input": ["alpha", "beta"], "dimensions": 8},
+        headers={**AUTH_HEADERS, "Host": "openrouter.ai"},
+    )
+    assert batch.status_code == 200 and batch2.status_code == 200
+    assert batch.json()["data"] == batch2.json()["data"]
+    assert len(batch.json()["data"]) == 2 and len(batch.json()["data"][0]["embedding"]) == 8
+
+    # JSONL replay via POLYWEB_MOCK_DATA_DIR
+    data_dir = tmp_path / "or-emb"
+    rec_file = data_dir / "openrouter-embeddings" / "rec.jsonl"
+    rec_file.parent.mkdir(parents=True)
+    rec_vec = [0.6, 0.8, 0.0, 0.0]
+    rec_file.write_text(
+        json.dumps(
+            {
+                "provider": "openrouter",
+                "operation": "embeddings",
+                "key": "baai/bge-m3|4|polyweb cache health probe",
+                "status_code": 200,
+                "payload": {
+                    "object": "list",
+                    "model": "parasail-bge-m3",
+                    "provider": "Parasail",
+                    "data": [{"object": "embedding", "index": 0, "embedding": rec_vec}],
+                    "usage": {
+                        "prompt_tokens": 8,
+                        "total_tokens": 8,
+                        "cost": 8e-8,
+                        "is_byok": False,
+                    },
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("POLYWEB_MOCK_DATA_DIR", str(data_dir))
+    replayed = await client.post(
+        path,
+        json={"model": "baai/bge-m3", "input": ["polyweb cache health probe"], "dimensions": 4},
+        headers=AUTH_HEADERS,
+    )
+    rb = replayed.json()
+    assert replayed.status_code == 200 and rb["provider"] == "Parasail"
+    assert rb["model"] == "parasail-bge-m3" and rb["data"][0]["embedding"] == rec_vec
+
+
+async def test_openrouter_v1_rerank_deterministic_validation_and_replay(
+    client: httpx.AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "/openrouter/api/v1/rerank"
+    req = {"model": "mongodb/rerank-3-lite", "query": "reciprocal rank fusion", "documents": ["a"]}
+    assert (await client.post(path, json=req)).status_code == 401
+    for bad in (
+        ["not-obj"],
+        {"model": " ", "query": "q", "documents": ["a"]},
+        {"query": "", "documents": ["a"]},
+        {"query": "q", "documents": []},
+        {"query": "q", "documents": [{"text": ""}]},
+        {"query": "q", "documents": ["a"], "top_n": 0},
+        {"query": "q", "documents": ["a"], "topN": True},
+    ):
+        assert (await client.post(path, json=bad, headers=AUTH_HEADERS)).status_code == 400
+
+    docs: list[Any] = [
+        {"text": "weather forecast paris"},
+        "what is reciprocal rank fusion explanation",
+        "reciprocal rank fusion",
+    ]
+    r = await client.post(
+        "/api/v1/rerank",
+        json={
+            "model": "mongodb/rerank-3-lite",
+            "query": "reciprocal rank fusion",
+            "documents": docs,
+            "topN": 2,
+        },
+        headers={**AUTH_HEADERS, "Host": "openrouter.ai"},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["results"]) == 2
+    assert body["results"][0]["index"] == 2
+    assert body["results"][0]["document"] == {"text": "reciprocal rank fusion"}
+    assert (
+        0.0 <= body["results"][1]["relevance_score"] <= body["results"][0]["relevance_score"] <= 1.0
+    )
+
+    # JSONL replay via POLYWEB_MOCK_DATA_DIR
+    data_dir = tmp_path / "or-rr"
+    rec_file = data_dir / "openrouter-rerank" / "rec.jsonl"
+    rec_file.parent.mkdir(parents=True)
+    rec_file.write_text(
+        json.dumps(
+            {
+                "provider": "openrouter",
+                "operation": "rerank",
+                "key": "mongodb/rerank-3-lite|what is rrf|rrf guide||paris weather",
+                "request": {
+                    "method": "POST",
+                    "url": "https://openrouter.ai/api/v1/rerank",
+                    "body": {
+                        "model": "mongodb/rerank-3-lite",
+                        "query": "what is rrf",
+                        "documents": ["rrf guide", "paris weather"],
+                    },
+                },
+                "response": {
+                    "status": 200,
+                    "body": {
+                        "model": "rerank-3-lite",
+                        "provider": "VoyageAI by MongoDB",
+                        "results": [
+                            {"index": 0, "relevance_score": 0.772},
+                            {"index": 1, "relevance_score": 0.298},
+                        ],
+                        "usage": {"total_tokens": 13, "cost": 2.6e-7},
+                    },
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("POLYWEB_MOCK_DATA_DIR", str(data_dir))
+    rep = await client.post(
+        path,
+        json={
+            "model": "mongodb/rerank-3-lite",
+            "query": "what is rrf",
+            "documents": ["rrf guide", "paris weather"],
+            "top_n": 2,
+        },
+        headers=AUTH_HEADERS,
+    )
+    rb = rep.json()
+    assert rep.status_code == 200 and rb["provider"] == "VoyageAI by MongoDB"
+    assert [(x["index"], x["relevance_score"]) for x in rb["results"]] == [(0, 0.772), (1, 0.298)]

@@ -93,7 +93,7 @@ def test_cache_enums_and_scope_constraint_order() -> None:
         "tei",
         "fastembed",
     }
-    assert {m.value for m in RerankBackendKind} == {"none", "tei", "cohere_v2"}
+    assert {m.value for m in RerankBackendKind} == {"none", "tei", "cohere_v2", "openai_compat"}
     assert {m.value for m in ClassifierBackendKind} == {
         "heuristic",
         "systemone_mock",

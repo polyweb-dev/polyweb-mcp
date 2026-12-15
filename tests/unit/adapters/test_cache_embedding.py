@@ -16,6 +16,7 @@ import httpx
 import pytest
 
 from polyweb.adapters import cache_embedding as ce
+from polyweb.models.cache import EmbeddingBackendKind
 from polyweb.services.cache_policy import embedding_fingerprint
 
 R, NS = httpx.Response, types.SimpleNamespace
@@ -222,6 +223,85 @@ async def test_openai_adapter_owned_and_borrowed_lifecycle() -> None:
     await shared.aclose()
     await _araises(RuntimeError, ext.embed(["x"]))
     assert await ext.health_check() == (False, "adapter closed")
+
+
+async def test_openai_adapter_explicit_backend_and_mrl_strict_dimensions() -> None:
+    seen: list[tuple[str, dict[str, object]]] = []
+    mode: dict[str, str] = {"kind": "mrl"}
+
+    def handler(req: httpx.Request) -> R:
+        body = json.loads(req.content)
+        seen.append((req.url.path, body))
+        if mode["kind"] == "404":
+            return R(404)
+        if req.url.path.endswith("/embed"):
+            return R(200, json=[[1.0, 0.0, 0.0, 0.0] for _ in body["inputs"]])
+        dim = int(body["dimensions"]) if mode["kind"] == "mrl" and "dimensions" in body else 4
+        vec = [1.0] + [0.0] * (dim - 1)
+        return R(
+            200, json={"data": [{"index": i, "embedding": vec} for i in range(len(body["input"]))]}
+        )
+
+    _raises(TypeError, OAI, "https://e.io", backend="openai_compat")
+    _raises(TypeError, OAI, "https://e.io", strict_dimensions=1)
+    for bad_b in (EmbeddingBackendKind.NONE, EmbeddingBackendKind.FASTEMBED):
+        _raises(ValueError, OAI, "https://e.io", backend=bad_b)
+
+    async with _client(handler) as client:
+        # Explicit OPENAI_COMPAT: strict /v1/embeddings, no silent fallback to TEI /embed on 404.
+        strict_oai = OAI(
+            "https://e.io/embed",
+            model="baai/bge-m3",
+            dimensions=2,
+            backend=EmbeddingBackendKind.OPENAI_COMPAT,
+            client=client,
+        )
+        assert strict_oai.backend is EmbeddingBackendKind.OPENAI_COMPAT
+        mode["kind"] = "404"
+        await _araises(httpx.HTTPStatusError, strict_oai.embed(["probe"]))
+        assert seen[-1][0] == "/v1/embeddings" and len(seen) == 1
+
+        # Explicit TEI: prefers /embed unless URL ends with /v1/embeddings or /embeddings.
+        mode["kind"] = "mrl"
+        tei_root = OAI("http://127.0.0.1:8081", backend=EmbeddingBackendKind.TEI, client=client)
+        assert len(await tei_root.embed_one("hi")) == 4 and seen[-1][0] == "/embed"
+        tei_oai_url = OAI(
+            "http://127.0.0.1:8081/v1/embeddings",
+            dimensions=2,
+            backend=EmbeddingBackendKind.TEI,
+            client=client,
+        )
+        assert len(await tei_oai_url.embed_one("hi")) == 2 and seen[-1][0] == "/v1/embeddings"
+
+        # strict_dimensions=False sends "dimensions" for MRL and detects non-MRL mismatch.
+        mrl_probe = OAI(
+            "https://openrouter.ai/api/v1",
+            model="baai/bge-m3",
+            dimensions=2,
+            backend=EmbeddingBackendKind.OPENAI_COMPAT,
+            strict_dimensions=False,
+            client=client,
+        )
+        assert mrl_probe.dimensions is None
+        ok_mrl, _ = await mrl_probe.health_check()
+        assert ok_mrl is True and mrl_probe.dimensions == 2
+        assert seen[-1] == (
+            "/api/v1/embeddings",
+            {"input": ["polyweb cache health probe"], "model": "baai/bge-m3", "dimensions": 2},
+        )
+
+        mode["kind"] = "non-mrl"
+        non_mrl_probe = OAI(
+            "https://e.io/v1",
+            model="fixed-4d",
+            dimensions=2,
+            backend=EmbeddingBackendKind.OPENAI_COMPAT,
+            strict_dimensions=False,
+            client=client,
+        )
+        ok_nm, _ = await non_mrl_probe.health_check()
+        assert ok_nm is True and non_mrl_probe.dimensions == 4
+        assert seen[-1][1]["dimensions"] == 2
 
 
 async def test_fastembed_adapter_lazy_load_import_errors_and_validation(

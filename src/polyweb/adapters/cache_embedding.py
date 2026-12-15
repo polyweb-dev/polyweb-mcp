@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from polyweb.models.cache import validate_cache_endpoint_url
+from polyweb.models.cache import EmbeddingBackendKind, validate_cache_endpoint_url
 
 DEFAULT_FASTEMBED_MODEL: Final[str] = "BAAI/bge-small-en-v1.5"
 MAX_EMBEDDING_DIMENSIONS: Final[int] = 16_384
@@ -202,6 +202,16 @@ def _validate_vector_batch(
     return vectors
 
 
+def _validate_http_backend(backend: object) -> EmbeddingBackendKind | None:
+    if backend is None:
+        return None
+    if not isinstance(backend, EmbeddingBackendKind):
+        raise TypeError("backend must be an EmbeddingBackendKind or None")
+    if backend not in (EmbeddingBackendKind.OPENAI_COMPAT, EmbeddingBackendKind.TEI):
+        raise ValueError("backend must be 'openai_compat' or 'tei'")
+    return backend
+
+
 def _embedding_urls(base_url: str) -> tuple[str, str, bool]:
     """Derive ``(openai_url, tei_url, prefer_tei)`` while preserving base path prefixes."""
     parsed = urlsplit(base_url)
@@ -261,16 +271,29 @@ class OpenAICompatibleEmbeddingAdapter:
         model: str | None = None,
         api_key: str | None = None,
         dimensions: int | None = None,
+        backend: EmbeddingBackendKind | None = None,
+        strict_dimensions: bool = True,
         timeout_seconds: float = 5.0,
         allow_private: bool = True,
         client: httpx.AsyncClient | None = None,
     ) -> None:
+        if not isinstance(strict_dimensions, bool):
+            raise TypeError("strict_dimensions must be a bool")
+        self._backend = _validate_http_backend(backend)
         self._base_url = validate_cache_base_url(base_url, allow_private=allow_private)
-        self._openai_url, self._tei_url, self._prefer_tei = _embedding_urls(self._base_url)
+        self._openai_url, self._tei_url, prefer_tei = _embedding_urls(self._base_url)
+        if self._backend is EmbeddingBackendKind.OPENAI_COMPAT:
+            prefer_tei = False
+        elif self._backend is EmbeddingBackendKind.TEI and not self._base_url.endswith(
+            ("/v1/embeddings", "/embeddings")
+        ):
+            prefer_tei = True
+        self._prefer_tei = prefer_tei
         self._model = None if model is None else _require_nonempty_str(model, "model")
         self._api_key = validate_cache_api_key(api_key)
         self._configured_dimensions = _validate_optional_dimensions(dimensions)
-        self._dimensions: int | None = self._configured_dimensions
+        self._strict_dimensions = strict_dimensions
+        self._dimensions: int | None = self._configured_dimensions if strict_dimensions else None
         self._client, self._owns_client, self._timeout = resolve_cache_http_client(
             timeout_seconds, client
         )
@@ -291,12 +314,19 @@ class OpenAICompatibleEmbeddingAdapter:
         return self._model
 
     @property
+    def backend(self) -> EmbeddingBackendKind | None:
+        return self._backend
+
+    @property
     def dimensions(self) -> int | None:
         return self._dimensions
 
     @property
     def fingerprint(self) -> str:
         return compute_embedding_fingerprint(self._model or "default", dimensions=self._dimensions)
+
+    def _expected_dimensions(self) -> int | None:
+        return self._dimensions if self._strict_dimensions else None
 
     async def _post_json(self, url: str, payload: dict[str, object]) -> httpx.Response:
         headers = build_cache_json_headers(self._api_key)
@@ -314,7 +344,9 @@ class OpenAICompatibleEmbeddingAdapter:
         body = _require_json_body(await self._post_json(self._tei_url, payload))
         if not isinstance(body, list):
             raise ValueError("TEI embedding response must be a JSON array")
-        return _validate_vector_batch(body, count=len(texts), expected_dim=self._dimensions)
+        return _validate_vector_batch(
+            body, count=len(texts), expected_dim=self._expected_dimensions()
+        )
 
     async def _fetch_vectors(self, texts: list[str]) -> list[list[float]]:
         if self._prefer_tei:
@@ -325,12 +357,14 @@ class OpenAICompatibleEmbeddingAdapter:
         if self._configured_dimensions is not None:
             payload["dimensions"] = self._configured_dimensions
         resp = await self._post_json(self._openai_url, payload)
-        if resp.status_code == 404:
+        if resp.status_code == 404 and self._backend is not EmbeddingBackendKind.OPENAI_COMPAT:
             vectors = await self._embed_tei(texts)
             self._prefer_tei = True
             return vectors
         body = _require_json_body(resp)
-        return _parse_openai_response(body, count=len(texts), expected_dim=self._dimensions)
+        return _parse_openai_response(
+            body, count=len(texts), expected_dim=self._expected_dimensions()
+        )
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         """Embed a batch of texts into validated unit-L2 float vectors."""

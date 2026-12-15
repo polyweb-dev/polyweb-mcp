@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
@@ -42,6 +43,7 @@ _COH = {"results": [{"index": 0, "relevance_score": 0.9}, {"index": 1, "relevanc
 _HTTP_MAP: dict[str, object] = {
     "/v1/embeddings": {"data": [{"index": 0, "embedding": [1.0] + [0.0] * 511}]},
     "/rerank": [{"index": 0, "score": 0.9}, {"index": 1, "score": 0.1}],
+    "/v1/rerank": _COH,
     "/v2/rerank": _COH,
     "/readyz": "ok",
     "/collections/c2": _COL,
@@ -220,6 +222,7 @@ async def test_connection_authz_ssrf_and_probes(monkeypatch: MonkeyPatch, tmp_pa
             (_TGT.EMBEDDING, {}, _AUTH, "Bearer sk-embedding"),
             (_TGT.EMBEDDING, {"embedding_base_url": "https://other.io/v1"}, _AUTH, None),
             (_TGT.RERANK, {"rerank_backend": _RB.COHERE_V2}, _AUTH, "Bearer sk-rerank"),
+            (_TGT.RERANK, {"rerank_backend": _RB.OPENAI_COMPAT}, _AUTH, "Bearer sk-rerank"),
             (_TGT.RERANK, rr_in, _AUTH, "Bearer sk-in"),
             (_TGT.VECTOR_STORE, {"qdrant_collection": "c2"}, "api-key", "sk-qdrant"),
             (_TGT.VECTOR_STORE, q_x, "api-key", None),
@@ -230,6 +233,19 @@ async def test_connection_authz_ssrf_and_probes(monkeypatch: MonkeyPatch, tmp_pa
             assert r.ok and h.calls[-1].headers.get(hdr) == val
             if tgt is _TGT.EMBEDDING and not kw:
                 assert (r.detected_dimensions, r.dimension_mismatch) == (512, False)
+                assert json.loads(h.calls[-1].content)["dimensions"] == 512
+        # Non-MRL server returning 512d when configured for 256d reports accurate mismatch.
+        rm = await h.c(_TGT.EMBEDDING, embedding_dimensions=256)
+        assert rm.ok and (
+            rm.detected_dimensions,
+            rm.configured_dimensions,
+            rm.dimension_mismatch,
+        ) == (
+            512,
+            256,
+            True,
+        )
+        assert json.loads(h.calls[-1].content)["dimensions"] == 256
         h.has_vault = False
         rk = await h.c(_TGT.CLASSIFIER, classifier_base_url="http://127.0.0.1:8080/decisions")
         assert rk.ok and h.calls[-1].headers.get(_AUTH) is None

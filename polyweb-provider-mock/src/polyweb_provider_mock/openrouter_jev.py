@@ -43,6 +43,14 @@ _OPENROUTER_KEY_ENV: Final = "POLYWEB_MOCK_OPENROUTER_API_KEY"
 _ALNUM: Final = string.ascii_letters + string.digits
 _COST_PER_INPUT_TOKEN: Final = 4.2e-8
 _REPLAY_TARGETS: Final = (("systemone-jev", "classify"), ("openrouter", "decisions"))
+_DEFAULT_EMBED_DIMS: Final[dict[str, int]] = {
+    "baai/bge-m3": 1024,
+    "openai/text-embedding-3-small": 1536,
+}
+_FALLBACK_EMBED_DIMS: Final = 512
+_MAX_EMBED_DIMS: Final = 16_384
+_DEFAULT_RERANK_MODEL: Final = "mongodb/rerank-3-lite"
+_TOKEN_RE: Final = re.compile(r"[a-z0-9]+")
 _USAGE_KEYS: Final = ("input_tokens", "output_tokens", "cost", "is_byok")
 _COST_KEYS: Final = (
     "upstream_inference_cost",
@@ -296,6 +304,221 @@ def _evaluate(
     return answers, _build_usage(raw_len, len(answers))
 
 
+def _gen_id(prefix: str) -> str:
+    return f"{prefix}-{int(time.time())}-{''.join(secrets.choice(_ALNUM) for _ in range(20))}"
+
+
+def _is_finite_real(value: object) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _parse_pos_int(raw: object, *, high: int, label: str) -> int | JSONResponse:
+    if isinstance(raw, bool) or not isinstance(raw, int) or not (1 <= raw <= high):
+        return _error_response(400, f"{label} must be an integer between 1 and {high}")
+    return raw
+
+
+def _iter_replays(
+    loader: ReplayCorpusLoader, op: str, keys: Iterable[str]
+) -> Iterable[Mapping[str, Any]]:
+    for key in keys:
+        rec = loader.find_match("openrouter", op, key)
+        if rec is not None and rec.status_code == 200 and isinstance(rec.payload, Mapping):
+            yield rec.payload
+
+
+def _v1_envelope(
+    prefix: str, meta: Mapping[str, Any] | None, model: str, usage: dict[str, Any], **extra: Any
+) -> dict[str, Any]:
+    raw_m, raw_p = (meta.get("model"), meta.get("provider")) if meta else (None, None)
+    return {
+        "id": _gen_id(prefix),
+        **extra,
+        "model": raw_m if isinstance(raw_m, str) and raw_m else model,
+        "provider": raw_p if isinstance(raw_p, str) and raw_p else "OpenRouterMock",
+        "usage": usage,
+    }
+
+
+def _parse_embed_request(payload: object) -> tuple[str, list[str], int] | JSONResponse:
+    if not isinstance(payload, Mapping):
+        return _error_response(400, "Request body must be a JSON object")
+    raw_m: object = payload.get("model")
+    if not isinstance(raw_m, str) or not (model := raw_m.strip()):
+        return _error_response(400, "model is required")
+    raw_in: object = payload.get("input")
+    texts: list[str]
+    if isinstance(raw_in, str) and raw_in.strip():
+        texts = [raw_in]
+    elif (
+        isinstance(raw_in, list)
+        and raw_in
+        and all(isinstance(v, str) and v.strip() for v in raw_in)
+    ):
+        texts = [str(v) for v in raw_in]
+    else:
+        return _error_response(400, "input must be a non-empty string or list of strings")
+    raw_d: object = payload.get("dimensions")
+    dims = (
+        _DEFAULT_EMBED_DIMS.get(model.lower(), _FALLBACK_EMBED_DIMS)
+        if raw_d is None
+        else _parse_pos_int(raw_d, high=_MAX_EMBED_DIMS, label="dimensions")
+    )
+    return dims if isinstance(dims, JSONResponse) else (model, texts, dims)
+
+
+def _deterministic_embedding(model: str, text: str, dims: int) -> list[float]:
+    gen = content.rng("openrouter_embed", model.lower(), dims, content.normalize_query(text))
+    raw = [gen.gauss(0.0, 1.0) for _ in range(dims)]
+    norm = math.sqrt(sum(v * v for v in raw))
+    return [1.0] + [0.0] * (dims - 1) if norm == 0.0 else [v / norm for v in raw]
+
+
+def _replay_embedding(
+    loader: ReplayCorpusLoader, model: str, text: str, dims: int
+) -> tuple[list[float], Mapping[str, Any]] | None:
+    keys = (f"{model}|{dims}|{text}", f"{dims}|{text}", text)
+    for body in _iter_replays(loader, "embeddings", keys):
+        data = body.get("data")
+        if isinstance(data, list) and len(data) == 1 and isinstance(data[0], Mapping):
+            vec = data[0].get("embedding")
+            if isinstance(vec, list) and len(vec) == dims and all(_is_finite_real(x) for x in vec):
+                return [float(x) for x in vec], body
+    return None
+
+
+def _build_embeddings_body(
+    model: str, texts: list[str], dims: int, loader: ReplayCorpusLoader
+) -> dict[str, Any]:
+    vectors, meta = [], None
+    for text in texts:
+        hit = _replay_embedding(loader, model, text, dims)
+        vectors.append(hit[0] if hit else _deterministic_embedding(model, text, dims))
+        meta = meta or (hit[1] if hit else None)
+    tok = sum(max(1, len(t) // 4) for t in texts)
+    raw_u = meta.get("usage") if meta and len(texts) == 1 else None
+    usage = (
+        dict(raw_u)
+        if isinstance(raw_u, Mapping)
+        else {
+            "prompt_tokens": tok,
+            "total_tokens": tok,
+            "cost": round(tok * 1e-8, 9),
+            "is_byok": False,
+        }
+    )
+    data = [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vectors)]
+    return _v1_envelope("gen-emb", meta, model, usage, object="list", data=data)
+
+
+def _extract_doc_text(item: object) -> str | None:
+    if isinstance(item, str) and item.strip():
+        return item
+    if isinstance(item, Mapping) and isinstance(t := item.get("text"), str) and t.strip():
+        return t
+    return None
+
+
+def _parse_rerank_request(payload: object) -> tuple[str, str, list[str], int] | JSONResponse:
+    if not isinstance(payload, Mapping):
+        return _error_response(400, "Request body must be a JSON object")
+    raw_m: object = payload.get("model")
+    model = (
+        _DEFAULT_RERANK_MODEL
+        if raw_m is None
+        else (raw_m.strip() if isinstance(raw_m, str) else "")
+    )
+    if not model:
+        return _error_response(400, "model must be a non-empty string")
+    raw_q: object = payload.get("query")
+    raw_docs: object = payload.get("documents")
+    if not isinstance(raw_q, str) or not raw_q.strip():
+        return _error_response(400, "query must be a non-empty string")
+    if not isinstance(raw_docs, list) or not raw_docs:
+        return _error_response(400, "documents must be a non-empty list")
+    docs = [t for item in raw_docs if (t := _extract_doc_text(item)) is not None]
+    if len(docs) != len(raw_docs):
+        return _error_response(400, "each document must be a non-empty string or {text} object")
+    raw_n: object = (
+        payload.get("top_n") if payload.get("top_n") is not None else payload.get("topN")
+    )
+    top_n = len(docs) if raw_n is None else _parse_pos_int(raw_n, high=10_000, label="top_n")
+    return top_n if isinstance(top_n, JSONResponse) else (model, raw_q, docs, min(top_n, len(docs)))
+
+
+def _lexical_rerank_score(query: str, document: str) -> float:
+    qn, dn = content.normalize_query(query), content.normalize_query(document)
+    if qn == dn:
+        return 0.98
+    qt, dt = set(_TOKEN_RE.findall(qn)), set(_TOKEN_RE.findall(dn))
+    dice = (2.0 * len(qt & dt)) / (len(qt) + len(dt)) if qt and dt else 0.0
+    return round(min(0.98, max(0.02, 0.05 + 0.90 * dice)), 4)
+
+
+def _parse_replay_rerank_items(raw: object, count: int) -> list[tuple[int, float]] | None:
+    if not isinstance(raw, list) or len(raw) != count:
+        return None
+    parsed: dict[int, float] = {}
+    for item in raw:
+        if not isinstance(item, Mapping):
+            return None
+        idx, sc = item.get("index"), item.get("relevance_score")
+        if isinstance(idx, bool) or not isinstance(idx, int) or not (0 <= idx < count):
+            return None
+        if idx in parsed or not _is_number(sc, high=1.0):
+            return None
+        parsed[idx] = float(sc)
+    return list(parsed.items())
+
+
+def _replay_rerank(
+    loader: ReplayCorpusLoader, model: str, query: str, docs: list[str]
+) -> tuple[list[tuple[int, float]], Mapping[str, Any]] | None:
+    joined = "||".join(docs)
+    keys = (f"{model}|{query}|{joined}", f"{query}|{joined}", query)
+    for body in _iter_replays(loader, "rerank", keys):
+        if (items := _parse_replay_rerank_items(body.get("results"), len(docs))) is not None:
+            return items, body
+    return None
+
+
+def _build_rerank_body(
+    model: str, query: str, docs: list[str], top_n: int, loader: ReplayCorpusLoader
+) -> dict[str, Any]:
+    hit = _replay_rerank(loader, model, query, docs)
+    scored, meta = hit or ([(i, _lexical_rerank_score(query, d)) for i, d in enumerate(docs)], None)
+    results = [
+        {"index": i, "relevance_score": sc, "document": {"text": docs[i]}}
+        for i, sc in sorted(scored, key=lambda p: (-p[1], p[0]))[:top_n]
+    ]
+    tok = max(1, (len(query) + sum(len(d) for d in docs)) // 4)
+    raw_u = meta.get("usage") if meta else None
+    usage = (
+        dict(raw_u)
+        if isinstance(raw_u, Mapping)
+        else {"total_tokens": tok, "cost": round(tok * 2e-8, 9)}
+    )
+    return _v1_envelope("gen-rrk", meta, model, usage, results=results)
+
+
+def _make_v1_route(
+    parser: Any, builder: Any, corpus: ReplayCorpusLoader | None, api_key: str | None
+) -> Any:
+    async def _handler(request: Request) -> JSONResponse:
+        if (auth_err := _check_auth(request, api_key)) is not None:
+            return auth_err
+        try:
+            payload = json.loads(await request.body() or b"null")
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return _error_response(400, "Invalid JSON request body")
+        if isinstance(parsed := parser(payload), JSONResponse):
+            return parsed
+        body = builder(*parsed, corpus if corpus is not None else JsonlReplayCorpusLoader())
+        return JSONResponse(body, 200, headers={"X-Generation-Id": body["id"]})
+
+    return _handler
+
+
 def build_openrouter_jev_app(
     *, corpus: ReplayCorpusLoader | None = None, api_key: str | None = None
 ) -> FastAPI:
@@ -316,7 +539,7 @@ def build_openrouter_jev_app(
             return parsed
         loader = corpus if corpus is not None else JsonlReplayCorpusLoader()
         answers, usage = _evaluate(parsed, len(raw_body), loader)
-        gen_id = f"gen-dec-{int(time.time())}-{''.join(secrets.choice(_ALNUM) for _ in range(20))}"
+        gen_id = _gen_id("gen-dec")
         body = {
             "answers": answers,
             "id": gen_id,
@@ -330,4 +553,13 @@ def build_openrouter_jev_app(
 
     for path in ("/openrouter/api/alpha/decisions", "/api/alpha/decisions"):
         app.add_api_route(path, decisions, methods=["POST"], include_in_schema=False)
+    for suffix, parser, builder in (
+        ("/api/v1/embeddings", _parse_embed_request, _build_embeddings_body),
+        ("/api/v1/rerank", _parse_rerank_request, _build_rerank_body),
+    ):
+        handler = _make_v1_route(parser, builder, corpus, api_key)
+        for prefix in ("/openrouter", ""):
+            app.add_api_route(
+                f"{prefix}{suffix}", handler, methods=["POST"], include_in_schema=False
+            )
     return app
