@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import argparse
+import os
 from typing import TYPE_CHECKING, Any, Final
+
+from pydantic import SecretStr
 
 from polyweb.cli import _io
 from polyweb.cli import admin as cli
@@ -11,6 +15,7 @@ from polyweb.models import projects as mp
 from polyweb.models import release as mr
 from polyweb.models import retention as mret
 from polyweb.models import schema_enums as mse
+from polyweb.models import serper_intent_admin as msia
 from polyweb.models import settings as ms
 from polyweb.services.admin_client import trace_id_segment as _trace_id
 from polyweb.services.admin_client import uuid_segment as _uuid
@@ -184,6 +189,113 @@ async def _cmd_system(ctx: cli.AdminCliContext) -> int:
     return ctx.emit(safe, f"{a}  steps={len(r.steps)}  progress_url={r.progress_url}")
 
 
+def _serper_intent_text(cfg: msia.SerperIntentConfigResponse) -> str:
+    hdr = f"project: {cfg.project_id}  revision={cfg.revision}  enabled={cfg.enabled}"
+    url = f"base_url: {cfg.effective_base_url}  model={cfg.model}"
+    thr = f"min_confidence={cfg.min_confidence}  timeout_ms={cfg.timeout_ms}"
+    keys = (
+        f"api_key_configured={cfg.api_key_configured}  "
+        f"system_api_key_configured={cfg.system_api_key_configured}"
+    )
+    return "\n".join([hdr, url, thr, keys])
+
+
+def _serper_intent_test_text(res: msia.SerperIntentTestResponse) -> str:
+    status = "ok" if res.ok else "failed"
+    sel = f"  search_type={res.selected_search_type}" if res.selected_search_type else ""
+    conf = f"  confidence={res.confidence}" if res.confidence is not None else ""
+    mod = f"  model={res.model}" if res.model else ""
+    hdr = f"serper-intent test: {status}  latency_ms={res.latency_ms}{sel}{conf}{mod}"
+    return f"{hdr}\n{res.detail}"
+
+
+def _read_optional_intent_secret(ns: argparse.Namespace) -> SecretStr | None:
+    from_stdin = bool(ns.secret_stdin)
+    env_raw = ns.secret_env
+    if from_stdin and env_raw is not None:
+        raise _io.CliUsageError("cannot combine --secret-stdin and --secret-env")
+    if not from_stdin and env_raw is None:
+        return None
+    env_var: str | None = None
+    if env_raw is not None:
+        env_var = str(env_raw).strip()
+        if not env_var or env_var not in os.environ:
+            raise _io.CliUsageError("secret environment variable is missing or unset")
+    secret = _io.read_secret_input(
+        label="Serper intent API key",
+        from_stdin=from_stdin,
+        env_var=env_var,
+        allow_prompt=False,
+    )
+    return SecretStr(secret)
+
+
+_SERPER_INTENT_RESET_PAIRS: Final[tuple[tuple[str, str, str], ...]] = (
+    ("base_url", "reset_base_url", "--base-url"),
+    ("model", "reset_model", "--model"),
+    ("min_confidence", "reset_min_confidence", "--min-confidence"),
+    ("timeout_ms", "reset_timeout_ms", "--timeout-ms"),
+)
+
+
+def _serper_intent_enabled_override(ns: argparse.Namespace) -> tuple[bool, bool | None]:
+    flags = sum((bool(ns.enable), bool(ns.disable), bool(ns.reset_enabled)))
+    if flags > 1:
+        raise _io.CliUsageError("cannot combine --enable, --disable, and --reset-enabled")
+    if ns.enable:
+        return True, True
+    if ns.disable:
+        return True, False
+    if ns.reset_enabled:
+        return True, None
+    return False, None
+
+
+def _serper_intent_set_payload(ns: argparse.Namespace) -> msia.SerperIntentConfigUpdate:
+    api_key = _read_optional_intent_secret(ns)
+    if api_key is not None and ns.clear_api_key:
+        raise _io.CliUsageError("cannot combine --clear-api-key with --secret-stdin/--secret-env")
+    payload: dict[str, Any] = {"expected_revision": ns.expected_revision}
+    has_enabled, enabled_val = _serper_intent_enabled_override(ns)
+    if has_enabled:
+        payload["enabled"] = enabled_val
+    for attr, reset_attr, flag in _SERPER_INTENT_RESET_PAIRS:
+        val, reset = getattr(ns, attr), bool(getattr(ns, reset_attr))
+        if val is not None and reset:
+            raise _io.CliUsageError(f"cannot combine {flag} and --{reset_attr.replace('_', '-')}")
+        if val is not None:
+            payload[attr] = val
+        elif reset:
+            payload[attr] = None
+    if api_key is not None:
+        payload["api_key"] = api_key
+    if ns.clear_api_key:
+        payload["clear_api_key"] = True
+    return msia.SerperIntentConfigUpdate.model_validate(payload)
+
+
+async def _cmd_serper_intent(ctx: cli.AdminCliContext) -> int:
+    cmd, ns = ctx.ns.subcmd, ctx.ns
+    pid = _uuid(str(ns.project_id), label="project_id")
+    if cmd == "get":
+        cfg = await ctx.call(lambda a: a.system.get_project_serper_intent_config(pid))
+        return ctx.emit(cfg, _serper_intent_text(cfg))
+    if cmd == "set":
+        body = _serper_intent_set_payload(ns)
+        cfg = await ctx.call(lambda a: a.system.put_project_serper_intent_config(pid, body))
+        return ctx.emit(cfg, _serper_intent_text(cfg))
+    api_key = _read_optional_intent_secret(ns)
+    test_payload: dict[str, Any] = {}
+    for attr in ("base_url", "model", "min_confidence", "timeout_ms", "query"):
+        if (val := getattr(ns, attr)) is not None:
+            test_payload[attr] = val
+    if api_key is not None:
+        test_payload["api_key"] = api_key
+    req = msia.SerperIntentTestRequest.model_validate(test_payload)
+    res = await ctx.call(lambda a: a.system.test_project_serper_intent_connection(pid, req))
+    return ctx.emit(res, _serper_intent_test_text(res))
+
+
 def register(sub: Any) -> None:
     add, grp = cli.add_cmd, cli.add_group
     ss = grp(sub, "settings", fn=_cmd_settings, help="Manage system and project settings")
@@ -218,3 +330,34 @@ def register(sub: Any) -> None:
     p_us.add_argument("--idempotency-key")
     for p in (p_up, p_us):
         p.add_argument("--channel", choices=("stable", "beta", "nightly"))
+    si = grp(
+        sub,
+        "serper-intent",
+        fn=_cmd_serper_intent,
+        help="Manage per-project Serper search-intent routing and classifier credentials",
+    )
+    add(si, "get", "project_id", help="Get project Serper search-intent configuration")
+    p_sis = add(si, "set", "project_id", help="Update project Serper search-intent configuration")
+    p_sis.add_argument("--expected-revision", type=int, required=True)
+    p_sis.add_argument("--enable", action="store_true")
+    p_sis.add_argument("--disable", action="store_true")
+    p_sis.add_argument("--reset-enabled", action="store_true")
+    p_sis.add_argument("--base-url")
+    p_sis.add_argument("--reset-base-url", action="store_true")
+    p_sis.add_argument("--model")
+    p_sis.add_argument("--reset-model", action="store_true")
+    p_sis.add_argument("--min-confidence", type=float)
+    p_sis.add_argument("--reset-min-confidence", action="store_true")
+    p_sis.add_argument("--timeout-ms", type=int)
+    p_sis.add_argument("--reset-timeout-ms", action="store_true")
+    p_sis.add_argument("--secret-stdin", action="store_true")
+    p_sis.add_argument("--secret-env")
+    p_sis.add_argument("--clear-api-key", action="store_true")
+    p_sit = add(si, "test", "project_id", help="Test project Serper intent classifier endpoint")
+    p_sit.add_argument("--base-url")
+    p_sit.add_argument("--model")
+    p_sit.add_argument("--min-confidence", type=float)
+    p_sit.add_argument("--timeout-ms", type=int)
+    p_sit.add_argument("--query")
+    p_sit.add_argument("--secret-stdin", action="store_true")
+    p_sit.add_argument("--secret-env")

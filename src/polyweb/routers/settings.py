@@ -59,6 +59,7 @@ def _settings_service(request: Request) -> SettingsService:
     return SettingsService(
         repository,
         rollout_state=account_service.settings.projects_rollout_state,
+        secret_store=getattr(request.app.state, "secret_store", None),
     )
 
 

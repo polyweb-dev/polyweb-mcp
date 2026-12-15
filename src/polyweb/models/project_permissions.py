@@ -91,7 +91,7 @@ BASE_ACTIONS: Final[frozenset[str]] = frozenset(
     {"project.read", "members.read", "settings.read", "providers.read"}
 )
 ADMIN_ACTIONS: Final[frozenset[str]] = frozenset(
-    {"members.manage", "roles.assign", "project.archive"}
+    {"members.manage", "roles.assign", "project.archive", "credentials.manage_private"}
 )
 
 

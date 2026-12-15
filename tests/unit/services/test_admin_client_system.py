@@ -17,6 +17,7 @@ from polyweb.models import provider_limits as ml
 from polyweb.models import quota_api as mq
 from polyweb.models import release as mr
 from polyweb.models import retention as mt
+from polyweb.models import serper_intent_admin as msia
 from polyweb.models import settings as ms
 from polyweb.models.client import ClientErrorCode as E
 from polyweb.models.schema_enums import RetentionDataClass as RDC
@@ -214,3 +215,70 @@ async def test_admin_system_validation_errors_and_auth_fence() -> None:
                 await fn()
             assert ei.value.payload.code is E.UNAUTHENTICATED
     assert kseen == []
+
+
+async def test_admin_system_client_serper_intent_routes_and_secret_unwrap() -> None:
+    c, seen, g = _harness()
+    X, pj = c.system, f"/projects/{_PS}"
+    cfg_wire = {
+        "project_id": _PS,
+        "revision": 2,
+        "system_revision": 1,
+        "enabled": True,
+        "base_url": "http://localhost:8080",
+        "effective_base_url": "http://localhost:8080",
+        "model": "typesafe/jev-1.14",
+        "min_confidence": 0.75,
+        "timeout_ms": 900,
+        "api_key_configured": True,
+        "system_api_key_configured": False,
+    }
+    test_wire = {
+        "ok": True,
+        "latency_ms": 14.2,
+        "detail": "Classifier ready (selected scholar, confidence 0.94)",
+        "selected_search_type": "scholar",
+        "confidence": 0.94,
+        "model": "typesafe/jev-1.14",
+        "tested_at": _T,
+    }
+    upd = msia.SerperIntentConfigUpdate(
+        expected_revision=1,
+        enabled=True,
+        base_url="http://localhost:8080",
+        api_key=S("sk-intent-wire-secret"),
+    )
+    req = msia.SerperIntentTestRequest(
+        base_url="http://localhost:8080",
+        query="arxiv paper",
+        api_key=S("sk-probe-wire-secret"),
+    )
+    async with c:
+        got = await g(
+            X.get_project_serper_intent_config(_P), f"GET {pj}/serper-intent/config", cfg_wire
+        )
+        assert got.api_key_configured is True and got.effective_base_url == "http://localhost:8080"
+        saved = await g(
+            X.put_project_serper_intent_config(_P, upd),
+            f"PUT {pj}/serper-intent/config",
+            cfg_wire,
+            {
+                "expected_revision": 1,
+                "enabled": True,
+                "base_url": "http://localhost:8080",
+                "api_key": "sk-intent-wire-secret",
+            },
+        )
+        assert saved.revision == 2
+        probed = await g(
+            X.test_project_serper_intent_connection(_P, req),
+            f"POST {pj}/serper-intent/test-connection",
+            test_wire,
+            {
+                "base_url": "http://localhost:8080",
+                "query": "arxiv paper",
+                "api_key": "sk-probe-wire-secret",
+            },
+        )
+        assert probed.ok is True and probed.selected_search_type == "scholar"
+        assert len(seen) == 3

@@ -24,13 +24,23 @@ _SPEC_RAW = (
     "list_provider_vault_key_usage:l:R sync_provider_vault_key_limits:l:Wo "
     "get_system_settings:e:R update_system_settings:e:Wi get_project_settings:e:R "
     "update_project_settings:e:Wi preview_project_settings_copy:e:R "
-    "apply_project_settings_copy:e:D list_project_traces:o:R get_project_trace:o:R "
+    "apply_project_settings_copy:e:D get_project_serper_intent_config:e:R "
+    "update_project_serper_intent_config:e:Wi set_project_serper_intent_api_key:e:W "
+    "test_project_serper_intent_connection:e:Wo list_project_traces:o:R get_project_trace:o:R "
     "get_project_usage:o:R get_project_dashboard:o:R get_system_stats:o:R "
     "get_system_dashboard:o:R run_project_retention:r:D get_system_version:s:R "
     "get_system_update_plan:s:Ro start_system_update:s:Do"
 )
 _SPEC = tuple(r.split(":") for r in _SPEC_RAW.split())
-_ANN = {"R": "1010", "Ro": "1011", "Wi": "0010", "Wo": "0001", "D": "0100", "Do": "0101"}
+_ANN = {
+    "R": "1010",
+    "Ro": "1011",
+    "W": "0000",
+    "Wi": "0010",
+    "Wo": "0001",
+    "D": "0100",
+    "Do": "0101",
+}
 
 
 def _mock_ops_transport(seen):
@@ -49,6 +59,29 @@ def _mock_ops_transport(seen):
     rt |= {f"{pj}/usage": use, f"{pj}/dashboard": use, "/stats": fx._ST, "/dashboard": dsh}
     rt |= {f"{pj}/retention/runs": fx._RET, "/system/version": fx._BLD}
     rt["/system/updates/plan"] = fx._UP
+    si_cfg = {
+        "project_id": fx._PS,
+        "revision": 2,
+        "system_revision": 1,
+        "enabled": True,
+        "base_url": "http://localhost:8080",
+        "effective_base_url": "http://localhost:8080",
+        "model": "typesafe/jev-1.14",
+        "min_confidence": 0.75,
+        "timeout_ms": 900,
+        "api_key_configured": True,
+        "system_api_key_configured": False,
+    }
+    si_tst = {
+        "ok": True,
+        "latency_ms": 12.0,
+        "detail": "Classifier ready",
+        "selected_search_type": "scholar",
+        "confidence": 0.94,
+        "model": "typesafe/jev-1.14",
+        "tested_at": fx._T,
+    }
+    rt |= {f"{pj}/serper-intent/config": si_cfg, f"{pj}/serper-intent/test-connection": si_tst}
     mq_n, up_n, ct = [], [], {"content-type": "application/json"}
 
     def _h(req):
@@ -73,7 +106,9 @@ async def test_all_77_registration_policy_schemas_and_annotations():
     s_all = _mk(allow_secret_writes=True)
     tools = {t.name: t for t in await s_all.list_tools()}
     mgr = {t.name: t for t in s_all._tool_manager.list_tools()}
-    assert len(_SPEC) == 34 and len(tools) == 77 and len(await _mk().list_tools()) == 73
+    assert len(_SPEC) == 38 and len(tools) == 81 and len(await _mk().list_tools()) == 76
+    assert "set_project_serper_intent_api_key" in tools
+    assert "set_project_serper_intent_api_key" not in {t.name for t in await _mk().list_tools()}
     assert {n for n, _, _ in _SPEC} <= set(tools)
     for n, t in tools.items():
         s_in, s_out, d = t.inputSchema, t.outputSchema or {}, t.description
@@ -93,10 +128,11 @@ async def test_all_77_registration_policy_schemas_and_annotations():
     p_list = (*p_list, {"toolsets": ps_t}, {"toolsets": er_t | {ts.RETENTION}})
     ro, nd, ps, er = [{t.name for t in await _mk(**kw).list_tools()} for kw in p_list]
     ro_o, d_o = {n for n, _, c in _SPEC if c[0] == "R"}, {n for n, _, c in _SPEC if c[0] == "D"}
-    assert len(ro) == 38 and "preview_project_settings_copy" in ro and ro_o <= ro
-    assert not (({n for n, _, _ in _SPEC} - ro_o) & ro) and len(nd) == 62 and not (d_o & nd)
+    assert len(ro) == 39 and "preview_project_settings_copy" in ro and ro_o <= ro
+    assert not (({n for n, _, _ in _SPEC} - ro_o) & ro) and len(nd) == 66 and not (d_o & nd)
     assert ps == {"get_system_health"} | {n for n, g, _ in _SPEC if g in "ps"}
-    assert er == {n for n, g, _ in _SPEC if g in "eor"}
+    er_no_sw = {n for n, g, _ in _SPEC if g in "eor" and n != "set_project_serper_intent_api_key"}
+    assert er == er_no_sw
 
 
 async def _check_prehandler_and_strict_confirm(s, pa, cases, seen, n_pre):
@@ -164,6 +200,34 @@ async def test_all_34_ops_tools_guards_and_token_stripping(tmp_path):
         ("update_project_settings", a_pu, f"PUT {pj}/settings", ("system_revision",), 1),
         ("preview_project_settings_copy", a_cp, q_pv, ("source_project_id",), p2),
         ("apply_project_settings_copy", a_ap, f"POST {pj}/settings/copy", ("audit_event_id",), a),
+        (
+            "get_project_serper_intent_config",
+            ja,
+            f"GET {pj}/serper-intent/config",
+            ("api_key_configured",),
+            True,
+        ),
+        (
+            "update_project_serper_intent_config",
+            ja
+            | {
+                "body": {
+                    "expected_revision": 1,
+                    "enabled": True,
+                    "base_url": "http://localhost:8080",
+                }
+            },
+            f"PUT {pj}/serper-intent/config",
+            ("revision",),
+            2,
+        ),
+        (
+            "test_project_serper_intent_connection",
+            ja | {"base_url": "http://localhost:8080", "query": "arxiv"},
+            f"POST {pj}/serper-intent/test-connection",
+            ("selected_search_type",),
+            "scholar",
+        ),
         ("list_project_traces", a_tr, f"GET {tq}", ("items", 0, "trace_id"), tid),
         ("get_project_trace", ja | {"trace_id": tid}, f"GET {pj}/traces/{tid}", ("trace_id",), tid),
         ("get_project_usage", ja | {"limit": 7}, f"GET {pj}/usage?limit=7", ("project_id",), p),
@@ -187,7 +251,29 @@ async def test_all_34_ops_tools_guards_and_token_stripping(tmp_path):
             assert _PTOK not in json.dumps(got) and "progress_token" not in got
     u2 = await _call(s, "start_system_update", **a_st)
     assert "progress_token" not in u2 and u2["has_progress_token"] is False and dest_n == 5
-    assert len({c[0] for c in cases}) == 34 and (f"PATCH {ex}", {"enabled": False}) in seen
+    assert len({c[0] for c in cases}) == 37 and (f"PATCH {ex}", {"enabled": False}) in seen
+    # Verify SECRET_WRITE-gated set_project_serper_intent_api_key works and never echoes secrets.
+    s_sw = create_admin_server(
+        AdminMcpConfig(
+            _URL,
+            policy=AdminMcpPolicy(allow_secret_writes=True),
+            credential_store=st,
+            environ=env,
+            transport=tx,
+        )
+    )
+    sec_tok = "sk-mcp-intent-secret-999"
+    sw_res = await _call(
+        s_sw,
+        "set_project_serper_intent_api_key",
+        project_id=p,
+        body={"expected_revision": 2, "api_key": sec_tok},
+    )
+    assert sw_res["api_key_configured"] is True and sec_tok not in json.dumps(sw_res)
+    assert seen[-1] == (
+        f"PUT {pj}/serper-intent/config",
+        {"expected_revision": 2, "api_key": sec_tok},
+    )
     n_pre, bad_lr = len(seen), a_lim | {"body": lr | {"provider": "brave"}}
     for name, args, tok in (
         ("update_provider", pa | {"body": {"priority": 10}}, "priority"),

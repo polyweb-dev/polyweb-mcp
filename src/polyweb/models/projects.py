@@ -29,7 +29,11 @@ from pydantic import (
     model_validator,
 )
 
-from polyweb.models.cache import CacheScope, validate_threshold_order
+from polyweb.models.cache import (
+    CacheScope,
+    validate_cache_endpoint_url,
+    validate_threshold_order,
+)
 from polyweb.models.contracts import ContractModel, FallbackPolicy
 from polyweb.models.observability import ActorType
 from polyweb.models.project_permissions import DEVELOPER_BITS, STANDARD, validate_permission_bits
@@ -1049,9 +1053,15 @@ class ExecutionSettings(ContractModel):
     cache_ttl_dynamic_seconds: int | None = Field(default=None, ge=0, le=86400)
     cache_ttl_evergreen_seconds: int | None = Field(default=None, ge=0, le=2592000)
     serper_intent_routing_enabled: bool | None = None
+    serper_intent_base_url: str | None = None
     serper_intent_model: str | None = Field(default=None, min_length=1, max_length=128)
     serper_intent_min_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     serper_intent_timeout_ms: int | None = Field(default=None, ge=100, le=5000)
+
+    @field_validator("serper_intent_base_url", mode="before")
+    @classmethod
+    def _validate_serper_intent_base_url(cls, value: object) -> object:
+        return validate_cache_endpoint_url(value) if isinstance(value, str) else value
 
     @field_validator("serper_intent_model", mode="before")
     @classmethod
@@ -1085,6 +1095,8 @@ class ProjectSettingsDocument(ContractModel):
     routing: RoutingSettings = Field(default_factory=RoutingSettings)
     execution: ExecutionSettings = Field(default_factory=ExecutionSettings)
     trace: TraceSettings = Field(default_factory=TraceSettings)
+    serper_intent_vault_revision: int = Field(default=0, ge=0)
+    serper_intent_vault_origin: str | None = None
     revision: int = Field(default=1, ge=1)
 
 

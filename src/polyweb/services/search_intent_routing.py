@@ -23,6 +23,8 @@ from polyweb.adapters.search_intent_classifier import (
     SearchIntentClassifier,
     SearchIntentDecision,
 )
+from polyweb.configuration.config import get_settings
+from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models.contracts import FetchRequest, FetchResponse, SearchRequest, SearchResponse
 from polyweb.models.projects import ProjectContext
 from polyweb.models.provider_names import ProviderName
@@ -33,6 +35,7 @@ from polyweb.models.provider_options import (
 )
 from polyweb.models.settings import SerperIntentRoutingPolicy
 from polyweb.persistence.storage import SQLiteRepository
+from polyweb.services.serper_intent_admin import resolve_runtime_serper_intent_secret
 from polyweb.services.settings import project_serper_intent_policy
 
 logger = logging.getLogger(__name__)
@@ -53,6 +56,8 @@ class SearchIntentClassifierProtocol(Protocol):
         model: str = ...,
         min_confidence: float = ...,
         timeout_ms: int = ...,
+        base_url: str | None = ...,
+        api_key: str | None = ...,
     ) -> SearchIntentDecision: ...
 
     async def aclose(self) -> None: ...
@@ -132,6 +137,7 @@ async def apply_serper_intent_routing[RequestT: SearchRequest | FetchRequest](
     account_id: UUID,
     get_classifier: Callable[[], SearchIntentClassifierProtocol],
     policy: SerperIntentRoutingPolicy | None = None,
+    secret_store: AsyncSecretStore | None = None,
 ) -> tuple[RequestT, SearchIntentDecision | None]:
     """Optionally route a Serper search request to a vertical via OpenRouter SystemOne."""
 
@@ -154,12 +160,19 @@ async def apply_serper_intent_routing[RequestT: SearchRequest | FetchRequest](
 
     started = time.perf_counter()
     try:
+        resolved_api_key = await resolve_runtime_serper_intent_secret(
+            secret_store,
+            project_id=context.project_id,
+            policy=effective_policy,
+        )
         classifier = get_classifier()
         decision = await classifier.classify(
             query=request.query,
             model=effective_policy.model,
             min_confidence=effective_policy.min_confidence,
             timeout_ms=effective_policy.timeout_ms,
+            base_url=effective_policy.base_url,
+            api_key=resolved_api_key,
         )
     except asyncio.CancelledError:
         raise
@@ -176,10 +189,17 @@ async def apply_serper_intent_routing[RequestT: SearchRequest | FetchRequest](
     return cast(RequestT, routed), decision
 
 
-def build_default_intent_classifier() -> SearchIntentClassifier:
-    """Create the default OpenRouter SystemOne search-intent classifier."""
+def build_default_intent_classifier(
+    *, allow_private_endpoints: bool | None = None
+) -> SearchIntentClassifier:
+    """Create the default SystemOne/OpenRouter search-intent classifier."""
 
-    return SearchIntentClassifier()
+    allow_priv = (
+        get_settings().cache_allow_private_endpoints
+        if allow_private_endpoints is None
+        else allow_private_endpoints
+    )
+    return SearchIntentClassifier(allow_private_endpoints=allow_priv)
 
 
 __all__ = [

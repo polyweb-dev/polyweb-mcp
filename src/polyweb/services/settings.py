@@ -32,7 +32,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Final, TypeVar
+from typing import Any, Final, Literal, Protocol, TypeVar, runtime_checkable
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -40,6 +40,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.configuration.config import Settings, get_settings
+from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models.cache import EffectiveCachePolicy
 from polyweb.models.projects import (
     DEFAULT_INSTALLATION_ACCOUNT_ID,
@@ -57,6 +58,13 @@ from polyweb.models.projects import (
     SettingsResolution,
     SettingsScope,
     TraceSettings,
+)
+from polyweb.models.serper_intent_admin import (
+    canonical_intent_origin_key,
+    effective_serper_intent_base_url,
+    normalized_intent_origin,
+    project_serper_intent_vault_slot,
+    system_serper_intent_vault_slot,
 )
 from polyweb.models.settings import (
     COPY_BINDING_ROUTE_CONFLICT,
@@ -82,6 +90,7 @@ from polyweb.models.settings import (
     SettingsFieldPolicy,
     SettingsFieldSpec,
     SystemCacheDefaults,
+    SystemExecutionDefaults,
     SystemSettingsDocument,
     SystemSettingsUpdate,
     reconcile_cache_fast_accept,
@@ -107,6 +116,12 @@ from polyweb.services.authorization import (
 from polyweb.services.projects import ProjectsRolloutGate
 
 _T = TypeVar("_T")
+
+
+@runtime_checkable
+class _SessionTombstoneStore(Protocol):
+    async def tombstone_in_session(self, session: AsyncSession, name: str) -> None: ...
+
 
 #: Stable conflict code for an out-of-date settings write.
 SETTINGS_REVISION_CONFLICT: Final[str] = "SETTINGS_REVISION_CONFLICT"
@@ -307,6 +322,32 @@ def _stored_vault_revision(stored: StoredSettings | None) -> int:
     cache = stored.document.get("cache") if stored is not None else None
     raw = cache.get("vault_revision") if isinstance(cache, dict) else None
     return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0 else 0
+
+
+def _stored_serper_intent_vault_revision(stored: StoredSettings | None) -> int:
+    """Recover a valid non-negative ``execution.serper_intent_vault_revision``."""
+
+    execution = stored.document.get("execution") if stored is not None else None
+    raw = execution.get("serper_intent_vault_revision") if isinstance(execution, dict) else None
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0 else 0
+
+
+def _next_system_execution(
+    current: SystemSettingsDocument | None,
+    stored: StoredSettings | None,
+    incoming: SystemExecutionDefaults,
+    *,
+    bump_vault_revision: bool,
+) -> tuple[SystemExecutionDefaults, int]:
+    """Compute durable execution defaults and previous server-owned intent vault revision."""
+
+    prev_rev = (
+        current.execution.serper_intent_vault_revision
+        if current is not None
+        else _stored_serper_intent_vault_revision(stored)
+    )
+    next_rev = prev_rev + 1 if bump_vault_revision else prev_rev
+    return incoming.model_copy(update={"serper_intent_vault_revision": next_rev}), prev_rev
 
 
 def _next_system_cache(
@@ -579,6 +620,53 @@ def resolve_settings(
     )
 
 
+type _ProjectBeforeCommit = Callable[
+    [AsyncSession, ProjectSettingsDocument, ProjectSettingsDocument, SystemSettingsDocument],
+    Awaitable[None],
+]
+
+
+def _prepare_project_intent_vault(
+    *,
+    current_document: ProjectSettingsDocument,
+    next_document: ProjectSettingsDocument,
+    system: SystemSettingsDocument,
+    next_revision: int,
+    has_before_commit: bool,
+    bump_vault_revision: bool,
+    origin_action: Literal["preserve", "pin_effective", "clear"],
+) -> tuple[ProjectSettingsDocument, bool]:
+    """Attach server-owned intent vault revision/origin and report auto-tombstone need."""
+
+    prev_url = effective_serper_intent_base_url(
+        current_document.execution.serper_intent_base_url,
+        system.execution.serper_intent_base_url,
+    )
+    next_url = effective_serper_intent_base_url(
+        next_document.execution.serper_intent_base_url,
+        system.execution.serper_intent_base_url,
+    )
+    origin_changed = normalized_intent_origin(prev_url) != normalized_intent_origin(next_url)
+    auto_tombstone = not has_before_commit and origin_changed
+    next_vault_rev = current_document.serper_intent_vault_revision + (
+        1 if (bump_vault_revision or auto_tombstone) else 0
+    )
+    if auto_tombstone or origin_action == "clear":
+        vault_origin: str | None = None
+    elif origin_action == "pin_effective":
+        vault_origin = canonical_intent_origin_key(next_url)
+    else:
+        vault_origin = None if origin_changed else current_document.serper_intent_vault_origin
+    prepared = next_document.model_copy(
+        update={
+            "serper_intent_vault_revision": next_vault_rev,
+            "serper_intent_vault_origin": vault_origin,
+            "revision": next_revision,
+        }
+    )
+    return prepared, auto_tombstone
+
+
 class SettingsService:
     """Authorize, resolve, and write typed system and project settings."""
 
@@ -589,12 +677,14 @@ class SettingsService:
         account_id: UUID = DEFAULT_INSTALLATION_ACCOUNT_ID,
         rollout_state: ProjectRolloutState = ProjectRolloutState.PROJECTS_PREVIEW,
         max_write_attempts: int = 5,
+        secret_store: AsyncSecretStore | None = None,
     ) -> None:
         self._repository = repository
         self._account_id = account_id
         self._rollout = ProjectsRolloutGate(rollout_state)
         self._authorization = ScopedAuthorizationService(repository, account_id=account_id)
         self._max_write_attempts = max(1, max_write_attempts)
+        self._secret_store = secret_store
 
     async def get_system_settings(self, actor: UserPrincipal) -> SystemSettingsDocument:
         """Read system defaults only with live ``system.settings.read``."""
@@ -621,6 +711,7 @@ class SettingsService:
         update: SystemSettingsUpdate,
         *,
         bump_cache_vault_revision: bool = False,
+        bump_serper_intent_vault_revision: bool = False,
         before_commit: Callable[
             [AsyncSession, SystemSettingsDocument, SystemSettingsDocument | None],
             Awaitable[None],
@@ -651,12 +742,27 @@ class SettingsService:
                 # A replacement must stay possible when the old document cannot
                 # be read; the audit still records the write.
                 current = None
+            prev_sys_url = effective_serper_intent_base_url(
+                None, current.execution.serper_intent_base_url if current is not None else None
+            )
+            next_sys_url = effective_serper_intent_base_url(
+                None, update.execution.serper_intent_base_url
+            )
+            auto_tombstone_intent = before_commit is None and normalized_intent_origin(
+                prev_sys_url
+            ) != normalized_intent_origin(next_sys_url)
+            exec_doc, prev_intent_rev = _next_system_execution(
+                current,
+                stored,
+                update.execution,
+                bump_vault_revision=(bump_serper_intent_vault_revision or auto_tombstone_intent),
+            )
             cache_doc, prev_vault_revision = _next_system_cache(
                 current, stored, update.cache, bump_vault_revision=bump_cache_vault_revision
             )
             document = SystemSettingsDocument(
                 routing=update.routing,
-                execution=update.execution,
+                execution=exec_doc,
                 trace=update.trace,
                 safety_limits=update.safety_limits,
                 cache=cache_doc,
@@ -675,9 +781,21 @@ class SettingsService:
                 raise SettingsRevisionConflict()
             if before_commit is not None:
                 await before_commit(session, document, current)
+            elif auto_tombstone_intent and isinstance(self._secret_store, _SessionTombstoneStore):
+                await self._secret_store.tombstone_in_session(
+                    session, system_serper_intent_vault_slot(prev_intent_rev)
+                )
+                await self._secret_store.tombstone_in_session(
+                    session,
+                    system_serper_intent_vault_slot(
+                        document.execution.serper_intent_vault_revision
+                    ),
+                )
             changed_fields = _changed_field_ids(current, document)
             if document.cache.vault_revision != prev_vault_revision:
                 changed_fields.append("cache.vault_revision")
+            if document.execution.serper_intent_vault_revision != prev_intent_rev:
+                changed_fields.append("execution.serper_intent_vault_revision")
             await record_system_event(
                 session,
                 account_id=self._account_id,
@@ -695,6 +813,34 @@ class SettingsService:
         document = await self._write(operation)
         _RESOLUTION_CACHE.clear()
         return document
+
+    async def get_project_settings_documents(
+        self,
+        actor: UserPrincipal,
+        project_id: UUID,
+    ) -> tuple[ProjectSettingsDocument, int, SystemSettingsDocument, int]:
+        """Read validated project and system settings documents under live ``settings.read``."""
+
+        self._rollout.require_management()
+        try:
+            async with self._repository.session() as session:
+                await begin_read_snapshot(session)
+                context = await self._require_context(session, actor, project_id)
+                await self._authorization.require_in_session(
+                    session,
+                    project_query(actor, PermissionAction.SETTINGS_READ, project_id=project_id),
+                )
+                scoped = ProjectScopedRepository(
+                    session, context=context, account_id=self._account_id
+                )
+                await scoped.require_project()
+                stored = await scoped.settings(SETTINGS_NAMESPACE).read()
+                project = _project_document(stored)
+                project_revision = 0 if stored is None else stored.revision
+                system, system_revision = await self._load_system(session)
+                return project, project_revision, system, system_revision
+        except OperationalError as error:
+            raise SettingsStorageUnavailable("the settings store is unavailable") from error
 
     async def get_project_settings(
         self,
@@ -716,11 +862,45 @@ class SettingsService:
         except OperationalError as error:
             raise SettingsStorageUnavailable("the settings store is unavailable") from error
 
+    async def _tombstone_project_intent_slots(
+        self,
+        session: AsyncSession,
+        *,
+        project_id: UUID,
+        actor: UserPrincipal,
+        prev_vault_rev: int,
+        next_vault_rev: int,
+        reason: str,
+    ) -> None:
+        if isinstance(self._secret_store, _SessionTombstoneStore):
+            await self._secret_store.tombstone_in_session(
+                session, project_serper_intent_vault_slot(project_id, prev_vault_rev)
+            )
+            await self._secret_store.tombstone_in_session(
+                session, project_serper_intent_vault_slot(project_id, next_vault_rev)
+            )
+        await record_project_event(
+            session,
+            project_id=project_id,
+            actor=actor,
+            action="serper_intent.secret.tombstone",
+            target_type="project_settings",
+            target_id=str(project_id),
+            detail={"vault_revision": next_vault_rev, "reason": reason},
+        )
+
     async def update_project_settings(
         self,
         actor: UserPrincipal,
         project_id: UUID,
         update: ProjectSettingsUpdate,
+        *,
+        bump_serper_intent_vault_revision: bool = False,
+        serper_intent_vault_origin_action: Literal["preserve", "pin_effective", "clear"] = (
+            "preserve"
+        ),
+        extra_permissions: tuple[PermissionAction, ...] = (),
+        before_commit: _ProjectBeforeCommit | None = None,
     ) -> SettingsResolution:
         """Apply one bounded project settings write at the expected revision."""
 
@@ -728,10 +908,11 @@ class SettingsService:
 
         async def operation(session: AsyncSession) -> SettingsResolution:
             context = await self._require_context(session, actor, project_id)
-            await self._authorization.require_in_session(
-                session,
-                project_query(actor, PermissionAction.SETTINGS_WRITE, project_id=project_id),
-            )
+            for action in (PermissionAction.SETTINGS_WRITE, *extra_permissions):
+                await self._authorization.require_in_session(
+                    session,
+                    project_query(actor, action, project_id=project_id),
+                )
             scoped = ProjectScopedRepository(
                 session,
                 context=context,
@@ -749,8 +930,18 @@ class SettingsService:
             if update.expected_revision != current_revision:
                 raise SettingsRevisionConflict()
 
+            system, system_revision = await self._load_system(session)
             current_document = _project_document(current_stored)
-            next_document = self._apply_project_update(current_document, update)
+            next_revision = current_revision + 1
+            next_document, auto_tombstone = _prepare_project_intent_vault(
+                current_document=current_document,
+                next_document=self._apply_project_update(current_document, update),
+                system=system,
+                next_revision=next_revision,
+                has_before_commit=before_commit is not None,
+                bump_vault_revision=bump_serper_intent_vault_revision,
+                origin_action=serper_intent_vault_origin_action,
+            )
             applied = await store.compare_and_set(
                 schema_version=SETTINGS_SCHEMA_VERSION,
                 overrides=_override_document(next_document),
@@ -758,9 +949,22 @@ class SettingsService:
             )
             if not applied:
                 raise SettingsRevisionConflict()
-
-            system, system_revision = await self._load_system(session)
-            next_revision = current_revision + 1
+            if before_commit is not None:
+                await before_commit(session, next_document, current_document, system)
+            elif auto_tombstone:
+                await self._tombstone_project_intent_slots(
+                    session,
+                    project_id=context.project_id,
+                    actor=actor,
+                    prev_vault_rev=current_document.serper_intent_vault_revision,
+                    next_vault_rev=next_document.serper_intent_vault_revision,
+                    reason="origin_changed",
+                )
+            changed_fields = _changed_field_ids(current_document, next_document)
+            if next_document.serper_intent_vault_revision != (
+                current_document.serper_intent_vault_revision
+            ):
+                changed_fields.append("serper_intent_vault_revision")
             await record_project_event(
                 session,
                 project_id=context.project_id,
@@ -770,17 +974,16 @@ class SettingsService:
                 target_id=str(context.project_id),
                 detail={
                     "revision": next_revision,
-                    "fields": _changed_field_ids(current_document, next_document),
+                    "fields": changed_fields,
                 },
             )
-            resolution = resolve_settings(
+            return resolve_settings(
                 system=system,
                 system_revision=system_revision,
-                project=next_document.model_copy(update={"revision": next_revision}),
+                project=next_document,
                 project_revision=next_revision,
                 project_id=context.project_id,
             )
-            return resolution
 
         resolution = await self._write(operation)
         _RESOLUTION_CACHE.invalidate_project(project_id)
@@ -828,8 +1031,29 @@ class SettingsService:
             )
             target = computation.target_context
             target_document = computation.target_document
+            next_document = computation.next_document
             current_revision = computation.plan.target_revision
-            next_overrides = _override_document(computation.next_document)
+            prev_url = effective_serper_intent_base_url(
+                target_document.execution.serper_intent_base_url,
+                computation.system.execution.serper_intent_base_url,
+            )
+            next_url = effective_serper_intent_base_url(
+                next_document.execution.serper_intent_base_url,
+                computation.system.execution.serper_intent_base_url,
+            )
+            origin_changed = normalized_intent_origin(prev_url) != normalized_intent_origin(
+                next_url
+            )
+            if origin_changed:
+                next_document = next_document.model_copy(
+                    update={
+                        "serper_intent_vault_revision": (
+                            target_document.serper_intent_vault_revision + 1
+                        ),
+                        "serper_intent_vault_origin": None,
+                    }
+                )
+            next_overrides = _override_document(next_document)
             current_overrides = _override_document(target_document)
             new_revision = current_revision
             if next_overrides != current_overrides:
@@ -846,6 +1070,28 @@ class SettingsService:
                 if not applied:
                     raise SettingsRevisionConflict()
                 new_revision = current_revision + 1
+                if origin_changed:
+                    if isinstance(self._secret_store, _SessionTombstoneStore):
+                        old_slot = project_serper_intent_vault_slot(
+                            target_project_id, target_document.serper_intent_vault_revision
+                        )
+                        new_slot = project_serper_intent_vault_slot(
+                            target_project_id, next_document.serper_intent_vault_revision
+                        )
+                        await self._secret_store.tombstone_in_session(session, old_slot)
+                        await self._secret_store.tombstone_in_session(session, new_slot)
+                    await record_project_event(
+                        session,
+                        project_id=target_project_id,
+                        actor=actor,
+                        action="serper_intent.secret.tombstone",
+                        target_type="project_settings",
+                        target_id=str(target_project_id),
+                        detail={
+                            "vault_revision": next_document.serper_intent_vault_revision,
+                            "reason": "settings_copy_origin_changed",
+                        },
+                    )
 
             copied_bindings: list[UUID] = []
             bindings = ProjectBindingRepository(session)
@@ -878,7 +1124,7 @@ class SettingsService:
             resolution = resolve_settings(
                 system=computation.system,
                 system_revision=computation.system_revision,
-                project=computation.next_document.model_copy(update={"revision": new_revision}),
+                project=next_document.model_copy(update={"revision": new_revision}),
                 project_revision=new_revision,
                 project_id=target_project_id,
             )
@@ -1271,6 +1517,8 @@ class SettingsService:
             routing=routing,
             execution=execution,
             trace=trace,
+            serper_intent_vault_revision=current.serper_intent_vault_revision,
+            serper_intent_vault_origin=current.serper_intent_vault_origin,
             revision=current.revision,
         )
 

@@ -156,11 +156,14 @@ def _serper_intent_discriminator(
     serper_opts = request.provider_options.serper if request.provider_options is not None else None
     if serper_opts is not None and "search_type" in serper_opts.model_fields_set:
         return None
-    return {
+    disc: dict[str, Any] = {
         "enabled": True,
         "model": policy.model,
         "min_confidence": policy.min_confidence,
     }
+    if policy.base_url is not None:
+        disc["base_url"] = policy.base_url
+    return disc
 
 
 def search_context_hash(

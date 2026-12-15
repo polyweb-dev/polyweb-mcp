@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import asyncio
 import math
-import os
 import time
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
+from ipaddress import ip_address
 from typing import Final, cast
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -35,9 +37,6 @@ DEFAULT_SERPER_INTENT_MODEL: Final[str] = DEFAULT_JEV_MODEL
 DEFAULT_SERPER_INTENT_MIN_CONFIDENCE: Final[float] = 0.70
 DEFAULT_SERPER_INTENT_TIMEOUT_MS: Final[int] = 800
 DEFAULT_SEARCH_TYPE: Final[SerperSearchType] = "search"
-
-OPENROUTER_API_KEY_ENV: Final[str] = "OPENROUTER_API_KEY"
-OPENROUTER_BASE_URL_ENV: Final[str] = "OPENROUTER_BASE_URL"
 
 SERPER_SEARCH_TYPE_CRITERIA: Final[dict[SerperSearchType, str]] = {
     "search": (
@@ -67,7 +66,6 @@ _SEARCH_TYPE_INSTRUCTIONS: Final[str] = (
     "Default to 'search' unless the query clearly targets a specialized vertical."
 )
 _MAX_UPSTREAM_MODEL_CHARS: Final[int] = 256
-_UNSET: Final[object] = object()
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,23 +92,59 @@ def _clean_model(model: str) -> str | None:
     return cleaned
 
 
-def _clean_api_key(raw_key: str | None) -> str | None:
+def _validate_optional_api_key(raw_key: str | None) -> tuple[str | None, bool]:
+    """Validate an optional API key; returns ``(cleaned_key, is_valid)``."""
+    if raw_key is None:
+        return None, True
     if not isinstance(raw_key, str) or _has_control_chars(raw_key):
-        return None
+        return None, False
     cleaned = raw_key.strip()
-    if not cleaned or not cleaned.isascii() or any(ch.isspace() for ch in cleaned):
-        return None
-    return cleaned
+    if not cleaned:
+        return None, True
+    if not cleaned.isascii() or any(ch.isspace() for ch in cleaned):
+        return None, False
+    return cleaned, True
 
 
-def _resolve_endpoint(base_url: str, *, allow_private: bool) -> str | None:
+def _endpoint_origin(url: str) -> tuple[str, str, int] | None:
     try:
-        validated = validate_cache_endpoint_url(base_url, allow_private=allow_private)
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        return None
+    host = (parsed.hostname or "").strip().strip("[]").rstrip(".").lower()
+    if not host:
+        return None
+    with suppress(ValueError):
+        host = str(ip_address(host))
+    resolved_port = port if port is not None else (443 if scheme == "https" else 80)
+    return (scheme, host, resolved_port)
+
+
+def resolve_intent_endpoint_url(base_url: str | None, *, allow_private: bool = True) -> str | None:
+    """Resolve and validate a SystemOne/OpenRouter Decisions URL (SEC-13 SSRF-checked).
+
+    Accepts a bare origin/base URL, a ``/api`` suffix, a ``/decisions`` suffix,
+    or a full ``/api/alpha/decisions`` endpoint URL.
+    """
+    raw = DEFAULT_OPENROUTER_BASE_URL if base_url is None else base_url
+    if not isinstance(raw, str):
+        return None
+    try:
+        validated = validate_cache_endpoint_url(raw, allow_private=allow_private)
     except ValueError:
         return None
     if validated is None:
         return None
-    return validated if validated.endswith(DECISIONS_PATH) else f"{validated}{DECISIONS_PATH}"
+    path = urlsplit(validated).path.rstrip("/")
+    if path.endswith(DECISIONS_PATH) or path.endswith("/decisions"):
+        return validated
+    if path.endswith("/api"):
+        return f"{validated}/alpha/decisions"
+    return f"{validated}{DECISIONS_PATH}"
 
 
 def _parse_unit_float(value: object) -> float | None:
@@ -207,17 +241,17 @@ def _parse_intent_response(
 
 
 class SearchIntentClassifier:
-    """Fail-open OpenRouter SystemOne classifier for Serper search verticals."""
+    """Fail-open SystemOne/OpenRouter classifier for Serper search verticals."""
 
     def __init__(
         self,
         *,
-        api_key: str | object | None = _UNSET,
+        api_key: str | None = None,
         base_url: str | None = None,
         client: httpx.AsyncClient | None = None,
         allow_private_endpoints: bool = True,
     ) -> None:
-        self._explicit_api_key = api_key
+        self._api_key = api_key
         self._base_url = base_url
         self._allow_private_endpoints = allow_private_endpoints
         self._owns_client = client is None
@@ -227,21 +261,32 @@ class SearchIntentClassifier:
             follow_redirects=False,
         )
 
-    def _resolve_api_key(self) -> str | None:
-        raw = (
-            os.environ.get(OPENROUTER_API_KEY_ENV)
-            if self._explicit_api_key is _UNSET
-            else self._explicit_api_key
+    def __repr__(self) -> str:
+        return (
+            f"SearchIntentClassifier(base_url={self._base_url or DEFAULT_OPENROUTER_BASE_URL!r}, "
+            f"has_api_key={self._api_key is not None})"
         )
-        return _clean_api_key(raw if isinstance(raw, str) else None)
 
-    def _resolve_endpoint_url(self) -> str | None:
-        raw = (
-            self._base_url
-            if self._base_url is not None
-            else os.environ.get(OPENROUTER_BASE_URL_ENV, "").strip() or DEFAULT_OPENROUTER_BASE_URL
-        )
-        return _resolve_endpoint(raw, allow_private=self._allow_private_endpoints)
+    def _resolve_call_api_key(
+        self,
+        *,
+        call_api_key: str | None,
+        call_base_url: str | None,
+        resolved_endpoint: str,
+    ) -> tuple[str | None, bool]:
+        if call_api_key is not None:
+            return _validate_optional_api_key(call_api_key)
+        if self._api_key is None:
+            return None, True
+        if call_base_url is not None:
+            default_ep = resolve_intent_endpoint_url(
+                self._base_url, allow_private=self._allow_private_endpoints
+            )
+            if default_ep is None or _endpoint_origin(default_ep) != _endpoint_origin(
+                resolved_endpoint
+            ):
+                return None, True
+        return _validate_optional_api_key(self._api_key)
 
     def _prepare_request(
         self,
@@ -249,6 +294,8 @@ class SearchIntentClassifier:
         query: str,
         model: str,
         timeout_ms: int,
+        base_url: str | None = None,
+        api_key: str | None = None,
     ) -> tuple[str, httpx.Request | None, str | None]:
         cleaned_model = _clean_model(model)
         fallback_model = cleaned_model or DEFAULT_SERPER_INTENT_MODEL
@@ -259,12 +306,19 @@ class SearchIntentClassifier:
         cleaned_query = query.strip() if isinstance(query, str) else ""
         if not cleaned_query or len(cleaned_query) > MAX_QUERY_CHARS:
             return cleaned_model, None, "invalid_query"
-        api_key = self._resolve_api_key()
-        if api_key is None:
-            return cleaned_model, None, "missing_api_key"
-        endpoint = self._resolve_endpoint_url()
+        target_base = base_url if base_url is not None else self._base_url
+        endpoint = resolve_intent_endpoint_url(
+            target_base, allow_private=self._allow_private_endpoints
+        )
         if endpoint is None:
             return cleaned_model, None, "invalid_endpoint"
+        resolved_key, key_valid = self._resolve_call_api_key(
+            call_api_key=api_key,
+            call_base_url=base_url,
+            resolved_endpoint=endpoint,
+        )
+        if not key_valid:
+            return cleaned_model, None, "invalid_api_key"
         timeout_seconds = max(0.05, float(timeout_ms) / 1000.0)
         payload: dict[str, object] = {
             "model": cleaned_model,
@@ -277,15 +331,17 @@ class SearchIntentClassifier:
                 }
             },
         }
+        headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        if resolved_key is not None:
+            headers["Authorization"] = f"Bearer {resolved_key}"
         request = httpx.Request(
             "POST",
             endpoint,
             json=payload,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
+            headers=headers,
             extensions={"timeout": httpx.Timeout(timeout_seconds).as_dict()},
         )
         return cleaned_model, request, None
@@ -323,10 +379,16 @@ class SearchIntentClassifier:
         model: str = DEFAULT_SERPER_INTENT_MODEL,
         min_confidence: float = DEFAULT_SERPER_INTENT_MIN_CONFIDENCE,
         timeout_ms: int = DEFAULT_SERPER_INTENT_TIMEOUT_MS,
+        base_url: str | None = None,
+        api_key: str | None = None,
     ) -> SearchIntentDecision:
         """Classify a search query into a Serper vertical; always fails open to ``search``."""
         resolved_model, request, error_reason = self._prepare_request(
-            query=query, model=model, timeout_ms=timeout_ms
+            query=query,
+            model=model,
+            timeout_ms=timeout_ms,
+            base_url=base_url,
+            api_key=api_key,
         )
         if request is None:
             return _fallback(
@@ -369,14 +431,14 @@ class SearchIntentClassifier:
 
 
 __all__ = [
+    "DEFAULT_OPENROUTER_BASE_URL",
     "DEFAULT_SEARCH_TYPE",
     "DEFAULT_SERPER_INTENT_MIN_CONFIDENCE",
     "DEFAULT_SERPER_INTENT_MODEL",
     "DEFAULT_SERPER_INTENT_TIMEOUT_MS",
-    "OPENROUTER_API_KEY_ENV",
-    "OPENROUTER_BASE_URL_ENV",
     "SERPER_SEARCH_TYPES",
     "SERPER_SEARCH_TYPE_CRITERIA",
     "SearchIntentClassifier",
     "SearchIntentDecision",
+    "resolve_intent_endpoint_url",
 ]

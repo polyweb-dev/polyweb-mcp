@@ -1858,6 +1858,7 @@ class ExecutionService:
             context=leg.context,
             account_id=self._account_id,
             get_classifier=self._get_intent_classifier,
+            secret_store=getattr(self, "_secret_store", None),
         )
         retried = False
         while True:
@@ -2304,6 +2305,7 @@ class ExecutionService:
             context=leg.context,
             account_id=self._account_id,
             get_classifier=self._get_intent_classifier,
+            secret_store=getattr(self, "_secret_store", None),
         )
         timing = ProviderTiming()
         started_ns = time.perf_counter_ns()

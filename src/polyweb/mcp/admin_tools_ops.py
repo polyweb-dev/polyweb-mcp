@@ -15,10 +15,11 @@ from polyweb.models import provider_limits as ml
 from polyweb.models import quota_api as mq
 from polyweb.models import release as mr
 from polyweb.models import retention as mt
+from polyweb.models import serper_intent_admin as msia
 from polyweb.models import settings as ms
 from polyweb.services.admin_client import AdminApiClient
 
-_R, _W, _D = ToolSafety.READ, ToolSafety.WRITE, ToolSafety.DESTRUCTIVE
+_R, _W, _D, _SW = ToolSafety.READ, ToolSafety.WRITE, ToolSafety.DESTRUCTIVE, ToolSafety.SECRET_WRITE
 _Out = dict[str, Any]
 type _Call = Callable[[AdminApiClient], Awaitable[Any]]
 type _IdCall = Callable[[AdminApiClient, str], Awaitable[Any]]
@@ -245,6 +246,61 @@ def _register_settings(g: ToolGroup) -> None:
         act = "apply project settings copy"
         return await g.confirm(
             ctx, confirm, act, lambda a: a.system.apply_settings_copy(project_id, body)
+        )
+
+    g.read_project(
+        "get_project_serper_intent_config",
+        lambda a, p: a.system.get_project_serper_intent_config(p),
+    )
+
+    @g.tool(_W, idempotent=True)
+    async def update_project_serper_intent_config(
+        ctx: McpContext, project_id: str, body: msia.SerperIntentConfigNonSecretUpdate
+    ) -> _Out:
+        """Update non-secret Serper search-intent settings for a project via optimistic CAS."""
+        upd = msia.SerperIntentConfigUpdate.model_validate(body.model_dump(exclude_unset=True))
+        return await g.call(
+            ctx, lambda a: a.system.put_project_serper_intent_config(project_id, upd)
+        )
+
+    @g.tool(_SW)
+    async def set_project_serper_intent_api_key(
+        ctx: McpContext, project_id: str, body: msia.SerperIntentSecretUpdate
+    ) -> _Out:
+        """Set or clear a project's encrypted Serper search-intent classifier API key."""
+        raw = body.model_dump(mode="python", exclude_unset=True)
+        upd = msia.SerperIntentConfigUpdate.model_validate(raw)
+        return await g.call(
+            ctx, lambda a: a.system.put_project_serper_intent_config(project_id, upd)
+        )
+
+    @g.tool(_W, open_world=True)
+    async def test_project_serper_intent_connection(
+        ctx: McpContext,
+        project_id: str,
+        base_url: str | None = None,
+        model: str | None = None,
+        min_confidence: float | None = None,
+        timeout_ms: int | None = None,
+        query: str | None = None,
+    ) -> _Out:
+        """Run an ephemeral SSRF-safe live probe of a project's Serper intent classifier."""
+        payload = {
+            k: v
+            for k, v in {
+                "base_url": base_url,
+                "model": model,
+                "min_confidence": min_confidence,
+                "timeout_ms": timeout_ms,
+                "query": query,
+            }.items()
+            if v is not None
+        }
+        return await g.call(
+            ctx,
+            lambda a: a.system.test_project_serper_intent_connection(
+                project_id, msia.SerperIntentTestRequest.model_validate(payload)
+            ),
         )
 
 

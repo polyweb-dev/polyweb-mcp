@@ -49,6 +49,12 @@ from polyweb.models.release import (
     SystemUpdatePlanResponse,
 )
 from polyweb.models.retention import RetentionRunRead, RetentionRunRequest
+from polyweb.models.serper_intent_admin import (
+    SerperIntentConfigResponse,
+    SerperIntentConfigUpdate,
+    SerperIntentTestRequest,
+    SerperIntentTestResponse,
+)
 from polyweb.models.settings import (
     ProjectSettingsUpdate,
     SettingsCopyPreview,
@@ -317,6 +323,40 @@ class AdminSystemClient(AdminResource):
     ) -> SettingsCopyResult:
         return await self._model(
             "POST", _proj(project_id, "/settings/copy"), SettingsCopyResult, body=body
+        )
+
+    async def get_project_serper_intent_config(
+        self, project_id: UUID | str
+    ) -> SerperIntentConfigResponse:
+        return await self._model(
+            "GET",
+            _proj(project_id, "/serper-intent/config"),
+            SerperIntentConfigResponse,
+        )
+
+    async def put_project_serper_intent_config(
+        self, project_id: UUID | str, body: SerperIntentConfigUpdate
+    ) -> SerperIntentConfigResponse:
+        return await self._model(
+            "PUT",
+            _proj(project_id, "/serper-intent/config"),
+            SerperIntentConfigResponse,
+            body=body,
+            exclude_unset=True,
+            reveal_secrets=True,
+        )
+
+    async def test_project_serper_intent_connection(
+        self, project_id: UUID | str, body: SerperIntentTestRequest | None = None
+    ) -> SerperIntentTestResponse:
+        req = SerperIntentTestRequest() if body is None else body
+        return await self._model(
+            "POST",
+            _proj(project_id, "/serper-intent/test-connection"),
+            SerperIntentTestResponse,
+            body=req,
+            exclude_unset=True,
+            reveal_secrets=True,
         )
 
     async def list_project_traces(

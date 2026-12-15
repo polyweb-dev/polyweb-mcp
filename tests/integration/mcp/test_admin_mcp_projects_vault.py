@@ -45,7 +45,7 @@ async def test_admin_mcp_projects_vault_e2e(tmp_path, auth_secret, monkeypatch):
 
         async with _mcp_session(app, mcp, adm_h) as s:
             await s.initialize()
-            assert len((await s.list_tools()).tools) == 77
+            assert len((await s.list_tools()).tools) == 81
             pid = (await _go(s, "create_project", {"body": {"name": "McpAlpha"}}))["id"]
             assert pid in [p["id"] for p in (await _go(s, "list_projects", {}))["items"]]
             vkb = {"provider_type": "exa", "label": "e1", "secret": sec}

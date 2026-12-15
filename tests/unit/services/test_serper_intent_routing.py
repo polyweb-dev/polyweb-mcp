@@ -57,6 +57,8 @@ class _SpyIntentClassifier:
         model: str = "typesafe/jev-1.14",
         min_confidence: float = 0.70,
         timeout_ms: int = 800,
+        base_url: str | None = None,
+        api_key: str | None = None,
     ) -> SearchIntentDecision:
         self.calls.append(
             {
@@ -64,6 +66,8 @@ class _SpyIntentClassifier:
                 "model": model,
                 "min_confidence": min_confidence,
                 "timeout_ms": timeout_ms,
+                "base_url": base_url,
+                "api_key": api_key,
             }
         )
         return self.decision
@@ -211,6 +215,8 @@ async def test_enabled_implicit_search_routes_vertical_preserves_options_and_set
             "model": "typesafe/jev-2.0",
             "min_confidence": 0.75,
             "timeout_ms": 650,
+            "base_url": None,
+            "api_key": None,
         }
     ]
     assert decision is not None
@@ -339,7 +345,6 @@ async def test_non_serper_provider_and_fetch_never_invoke_classifier() -> None:
 async def test_execution_service_attempt_leg_routes_serper_and_attaches_metadata() -> None:
     from types import SimpleNamespace
 
-    from polyweb.infrastructure.observability import NO_OP_OBSERVABILITY
     from polyweb.models.contracts import UsageOperation
     from polyweb.services.execution import ExecutionService
 
@@ -368,8 +373,9 @@ async def test_execution_service_attempt_leg_routes_serper_and_attaches_metadata
         attribution: ExecutionAttribution,
         candidates: int,
         deadline: float | None = None,
+        timing: Any = None,
     ) -> SearchResponse:
-        del attribution, candidates, deadline
+        del attribution, candidates, deadline, timing
         seen_requests.append(req)
         assert req.provider_options is not None
         assert req.provider_options.serper is not None
@@ -379,6 +385,7 @@ async def test_execution_service_attempt_leg_routes_serper_and_attaches_metadata
 
     ctx = _project_context()
     leg = SimpleNamespace(provider="serper", context=ctx)
+    chain = SimpleNamespace(attempts=[], failed=[])
     attribution = ExecutionAttribution(
         project_id=ctx.project_id,
         actor_type=ctx.principal.actor_type,
@@ -395,7 +402,7 @@ async def test_execution_service_attempt_leg_routes_serper_and_attaches_metadata
             attribution=attribution,
             candidates=1,
             deadline=None,
-            observable=NO_OP_OBSERVABILITY,
+            chain=cast(Any, chain),
         )
     finally:
         reset_serper_intent_policy(token)
@@ -569,3 +576,109 @@ async def test_apply_serper_intent_routing_fails_open_on_errors_and_reraises_can
             get_classifier=lambda: _RaisingClassifier(asyncio.CancelledError()),
             policy=policy,
         )
+
+
+async def test_apply_serper_intent_routing_resolves_vault_secret_and_enforces_origin_pin() -> None:
+    from polyweb.models.serper_intent_admin import (
+        project_serper_intent_vault_slot,
+        system_serper_intent_vault_slot,
+    )
+
+    class _MemSecrets:
+        def __init__(self, data: dict[str, str]) -> None:
+            self._data = data
+
+        async def get(self, name: str) -> str | None:
+            return self._data.get(name)
+
+        async def set(self, name: str, value: str) -> None:
+            self._data[name] = value
+
+        async def delete(self, name: str) -> None:
+            self._data.pop(name, None)
+
+    ctx = _project_context()
+    request = SearchRequest(query="latest AI news")
+    spy = _SpyIntentClassifier(
+        SearchIntentDecision(
+            search_type="news", confidence=0.95, model="typesafe/jev-1.14", latency_ms=10.0
+        )
+    )
+    store = _MemSecrets(
+        {
+            project_serper_intent_vault_slot(ctx.project_id, 2): "proj-secret-r2",
+            system_serper_intent_vault_slot(1): "sys-secret-r1",
+        }
+    )
+
+    # 1. Matching project origin -> resolves project vault secret.
+    policy_proj = SerperIntentRoutingPolicy(
+        enabled=True,
+        base_url="https://openrouter.ai",
+        project_vault_revision=2,
+        project_vault_origin="https://openrouter.ai:443",
+        system_vault_revision=1,
+    )
+    await apply_serper_intent_routing(
+        provider="serper",
+        request=request,
+        repository=_dummy_repo(),
+        context=ctx,
+        account_id=ctx.account_id,
+        get_classifier=lambda: spy,
+        policy=policy_proj,
+        secret_store=cast(Any, store),
+    )
+    assert spy.calls[-1]["base_url"] == "https://openrouter.ai"
+    assert spy.calls[-1]["api_key"] == "proj-secret-r2"
+
+    # 2. Different origin (e.g., local keyless SystemOne) -> NEVER sends project OR system secret!
+    policy_local = SerperIntentRoutingPolicy(
+        enabled=True,
+        base_url="http://localhost:8080",
+        system_base_url=None,
+        project_vault_revision=2,
+        project_vault_origin="https://openrouter.ai:443",
+        system_vault_revision=1,
+    )
+    await apply_serper_intent_routing(
+        provider="serper",
+        request=request,
+        repository=_dummy_repo(),
+        context=ctx,
+        account_id=ctx.account_id,
+        get_classifier=lambda: spy,
+        policy=policy_local,
+        secret_store=cast(Any, store),
+    )
+    assert spy.calls[-1]["base_url"] == "http://localhost:8080"
+    assert spy.calls[-1]["api_key"] is None
+
+    # 3. No project secret at rev 3, same origin as system -> falls back to system slot.
+    policy_sys_fallback = SerperIntentRoutingPolicy(
+        enabled=True,
+        base_url=None,
+        system_base_url=None,
+        project_vault_revision=3,
+        system_vault_revision=1,
+    )
+    await apply_serper_intent_routing(
+        provider="serper",
+        request=request,
+        repository=_dummy_repo(),
+        context=ctx,
+        account_id=ctx.account_id,
+        get_classifier=lambda: spy,
+        policy=policy_sys_fallback,
+        secret_store=cast(Any, store),
+    )
+    assert spy.calls[-1]["api_key"] == "sys-secret-r1"
+
+
+def test_cache_context_hash_isolates_different_serper_intent_base_urls() -> None:
+    req = SearchRequest(query="latest AI news")
+    p_default = SerperIntentRoutingPolicy(enabled=True, base_url=None)
+    p_local = SerperIntentRoutingPolicy(enabled=True, base_url="http://localhost:8080")
+    assert search_context_hash(
+        req, provider_key="serper", serper_intent_policy=p_default
+    ) != search_context_hash(req, provider_key="serper", serper_intent_policy=p_local)

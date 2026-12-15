@@ -193,6 +193,7 @@ def test_resolution_without_stored_documents_uses_catalog_defaults() -> None:
         "execution.cache_ttl_dynamic_seconds": 180,
         "execution.cache_ttl_evergreen_seconds": 604800,
         "execution.serper_intent_routing_enabled": False,
+        "execution.serper_intent_base_url": None,
         "execution.serper_intent_model": "typesafe/jev-1.14",
         "execution.serper_intent_min_confidence": 0.70,
         "execution.serper_intent_timeout_ms": 800,

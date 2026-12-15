@@ -10,10 +10,11 @@ import httpx
 import pytest
 
 from polyweb.adapters.search_intent_classifier import (
+    DEFAULT_OPENROUTER_BASE_URL,
     DEFAULT_SERPER_INTENT_MODEL,
-    OPENROUTER_API_KEY_ENV,
     SERPER_SEARCH_TYPE_CRITERIA,
     SearchIntentClassifier,
+    resolve_intent_endpoint_url,
 )
 from polyweb.models.provider_options import SerperSearchType
 
@@ -118,43 +119,104 @@ async def test_classify_supports_custom_model_switch() -> None:
     assert decision.fallback_reason is None
 
 
-async def test_classify_fails_open_on_missing_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(OPENROUTER_API_KEY_ENV, raising=False)
-    calls = 0
-
-    def handler(_request: httpx.Request) -> httpx.Response:
-        nonlocal calls
-        calls += 1
-        return httpx.Response(200, json=_choice_response("news"))
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        env_classifier = SearchIntentClassifier(client=client)
-        env_decision = await env_classifier.classify(query="breaking news today")
-        explicit_none = SearchIntentClassifier(api_key=None, client=client)
-        none_decision = await explicit_none.classify(query="breaking news today")
-
-    assert calls == 0
-    for decision in (env_decision, none_decision):
-        assert decision.search_type == "search"
-        assert decision.confidence == 0.0
-        assert decision.fallback_reason == "missing_api_key"
-
-
-async def test_classify_reads_api_key_from_openrouter_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(OPENROUTER_API_KEY_ENV, "or-env-secret")
-    seen_auth: list[str] = []
+async def test_classify_keyless_local_systemone_omits_auth_and_ignores_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keyless endpoints omit Authorization and never leak OPENROUTER_API_KEY from os.environ."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-env-must-never-leak")
+    captured: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        seen_auth.append(request.headers["authorization"])
+        captured.append(request)
         return httpx.Response(200, json=_choice_response("news", confidence=0.95))
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        classifier = SearchIntentClassifier(client=client)
-        decision = await classifier.classify(query="latest AI news")
+        classifier = SearchIntentClassifier(base_url="http://localhost:8080", client=client)
+        decision = await classifier.classify(query="breaking news today")
 
-    assert seen_auth == ["Bearer or-env-secret"]
     assert decision.search_type == "news"
+    assert decision.confidence == 0.95
     assert decision.fallback_reason is None
+    assert len(captured) == 1
+    assert str(captured[0].url) == "http://localhost:8080/api/alpha/decisions"
+    assert "authorization" not in captured[0].headers
+
+
+@pytest.mark.parametrize(
+    ("raw_base_url", "expected_endpoint"),
+    [
+        (None, f"{DEFAULT_OPENROUTER_BASE_URL}/api/alpha/decisions"),
+        ("https://openrouter.ai", "https://openrouter.ai/api/alpha/decisions"),
+        ("https://openrouter.ai/", "https://openrouter.ai/api/alpha/decisions"),
+        ("https://openrouter.ai/api", "https://openrouter.ai/api/alpha/decisions"),
+        ("https://openrouter.ai/api/alpha/decisions", "https://openrouter.ai/api/alpha/decisions"),
+        ("http://localhost:8080", "http://localhost:8080/api/alpha/decisions"),
+        ("http://localhost:8080/api", "http://localhost:8080/api/alpha/decisions"),
+        ("http://localhost:8080/decisions", "http://localhost:8080/decisions"),
+        ("http://localhost:8080/v1/decisions", "http://localhost:8080/v1/decisions"),
+    ],
+)
+def test_resolve_intent_endpoint_url_handles_flexible_suffixes(
+    raw_base_url: str | None, expected_endpoint: str
+) -> None:
+    assert resolve_intent_endpoint_url(raw_base_url, allow_private=True) == expected_endpoint
+
+
+def test_resolve_intent_endpoint_url_enforces_ssrf_guard() -> None:
+    assert resolve_intent_endpoint_url("http://127.0.0.1:8080", allow_private=False) is None
+    assert resolve_intent_endpoint_url("http://169.254.169.254", allow_private=True) is None
+    assert resolve_intent_endpoint_url("http://user:pass@openrouter.ai", allow_private=True) is None
+
+
+async def test_classify_per_call_base_url_and_api_key_and_cross_origin_guard() -> None:
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json=_choice_response("scholar", confidence=0.91))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        classifier = SearchIntentClassifier(
+            base_url="https://openrouter.ai", api_key="or-default-key", client=client
+        )
+        # Per-call override with explicit key -> sends per-call key to per-call URL.
+        await classifier.classify(
+            query="arxiv paper",
+            base_url="http://localhost:9000/decisions",
+            api_key="local-key",
+        )
+        # Per-call override to a different origin without key -> NEVER forwards default key!
+        await classifier.classify(
+            query="arxiv paper",
+            base_url="http://localhost:9000/decisions",
+            api_key=None,
+        )
+        # Same-origin path override -> preserves instance key.
+        await classifier.classify(
+            query="arxiv paper",
+            base_url="https://openrouter.ai/api",
+        )
+
+    assert [str(r.url) for r in captured] == [
+        "http://localhost:9000/decisions",
+        "http://localhost:9000/decisions",
+        "https://openrouter.ai/api/alpha/decisions",
+    ]
+    assert captured[0].headers["authorization"] == "Bearer local-key"
+    assert "authorization" not in captured[1].headers
+    assert captured[2].headers["authorization"] == "Bearer or-default-key"
+
+
+async def test_classify_fails_open_on_invalid_api_key() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise AssertionError("network must not be called with invalid api_key")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        classifier = SearchIntentClassifier(client=client)
+        decision = await classifier.classify(query="latest news", api_key="bad key\r\ninjected")
+
+    assert decision.search_type == "search"
+    assert decision.fallback_reason == "invalid_api_key"
 
 
 async def test_classify_fails_open_on_timeout() -> None:

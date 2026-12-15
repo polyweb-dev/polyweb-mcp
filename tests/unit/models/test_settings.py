@@ -638,6 +638,7 @@ def test_serper_intent_routing_settings_catalog_bounds_and_resolution() -> None:
     by_id = {spec.field_id: spec for spec in SETTINGS_FIELD_CATALOG}
     expected = {
         "execution.serper_intent_routing_enabled": (False, None, None),
+        "execution.serper_intent_base_url": (None, None, None),
         "execution.serper_intent_model": ("typesafe/jev-1.14", None, None),
         "execution.serper_intent_min_confidence": (0.70, 0.0, 1.0),
         "execution.serper_intent_timeout_ms": (800, 100, 5000),
@@ -655,25 +656,37 @@ def test_serper_intent_routing_settings_catalog_bounds_and_resolution() -> None:
     )
     default_policy = resolve_serper_intent_policy(system=system, project=ProjectSettingsDocument())
     assert default_policy.enabled is False
+    assert default_policy.base_url is None
     assert default_policy.model == "typesafe/jev-1.14"
     assert default_policy.min_confidence == 0.70
     assert default_policy.timeout_ms == 800
+    assert default_policy.project_vault_revision == 0
+    assert default_policy.system_vault_revision == 0
 
     override_project = ProjectSettingsDocument(
         execution=ExecutionSettings(
             serper_intent_routing_enabled=True,
+            serper_intent_base_url="http://localhost:8080/",
             serper_intent_model="  typesafe/jev-2.0-custom  ",
             serper_intent_min_confidence=0.85,
             serper_intent_timeout_ms=1200,
-        )
+        ),
+        serper_intent_vault_revision=2,
+        serper_intent_vault_origin="http://localhost:8080",
     )
     overridden = resolve_serper_intent_policy(system=system, project=override_project)
     assert overridden.enabled is True
+    assert overridden.base_url == "http://localhost:8080"
     assert overridden.model == "typesafe/jev-2.0-custom"
     assert overridden.min_confidence == 0.85
     assert overridden.timeout_ms == 1200
+    assert overridden.project_vault_revision == 2
+    assert overridden.project_vault_origin == "http://localhost:8080"
 
     for bad_exec in (
+        {"serper_intent_base_url": "ftp://openrouter.ai"},
+        {"serper_intent_base_url": "http://169.254.169.254/latest/meta-data"},
+        {"serper_intent_base_url": "https://user:pass@openrouter.ai"},
         {"serper_intent_model": ""},
         {"serper_intent_model": "   "},
         {"serper_intent_model": "typesafe/jev\r\ninjected"},
