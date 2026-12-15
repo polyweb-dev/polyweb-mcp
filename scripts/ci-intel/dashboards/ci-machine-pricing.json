@@ -609,7 +609,7 @@
         "showUnfilled": false,
         "namePlacement": "left",
         "valueMode": "text",
-        "sizing": "auto",
+        "sizing": "manual",
         "minVizHeight": 16,
         "maxVizHeight": 45,
         "reduceOptions": {

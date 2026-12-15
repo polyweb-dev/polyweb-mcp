@@ -278,7 +278,7 @@ FROM ({placements}) GROUP BY placement ORDER BY executions DESC, placement
                 "showUnfilled": False,
                 "namePlacement": "left",
                 "valueMode": "text",
-                "sizing": "auto",
+                "sizing": "manual",
                 "minVizHeight": 16,
                 "maxVizHeight": 45,
                 "reduceOptions": {"values": True, "fields": "/^executions$/", "calcs": []},
