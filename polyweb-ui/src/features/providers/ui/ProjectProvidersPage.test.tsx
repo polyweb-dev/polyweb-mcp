@@ -474,7 +474,7 @@ describe("ProjectProvidersPage pool operations", () => {
     const requests = stub(["search"])
     renderInProject(<ProjectProvidersPage accountId="acc" renderAddCapacity={renderAddCapacity} />)
     await userEvent.click(await screen.findByRole("switch", { name: "Use Tavily for Search" }))
-    expect(await screen.findByRole("alert")).toHaveTextContent("A pool must allow at least one operation")
+    expect(await screen.findByRole("alert")).toHaveTextContent("A key must allow search or fetch. Remove it from the project instead")
     expect(requests.requests.some((req) => req.method === "PATCH")).toBe(false)
   })
 

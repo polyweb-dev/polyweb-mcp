@@ -106,14 +106,14 @@ export function ProjectProvidersPage({ accountId, renderAddCapacity }: {
       setDialog(null)
       reload()
     } catch (failure) {
-      setError(failure instanceof ApiError && failure.status === 404 ? "This action is not available yet" : "The pool could not be unassigned. Try again")
+      setError(failure instanceof ApiError && failure.status === 404 ? "This action is not available yet" : "The key could not be removed from the project. Try again")
     } finally {
       setPending(false)
     }
   }
   const operation = usePoolOperation(reload)
   return <section className="flex flex-1 flex-col space-y-6">
-    <PageHeader title="Providers" description="The providers this project uses and the pool that serves each one" />
+    <PageHeader title="Providers" description="Which providers this project calls, in what order, and the key behind each one" />
     <ProviderOwnerLine owner={owner} projectId={projectId} accountId={accountId} isAdmin={isAdmin}
       canConfigure={canConfigure} onClaimed={reload} />
     {operationNotice(operation)}
