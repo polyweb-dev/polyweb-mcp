@@ -194,7 +194,7 @@ describe("KeysPoolsPage", () => {
   it("lists every provider without a key, each opening the add dialog with that provider chosen", async () => {
     const user = userEvent.setup()
     api.listVaultKeys.mockResolvedValue([key])
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     const missing = await screen.findByRole("table", { name: "Providers without a key" })
     expect(screen.getByRole("heading", { name: "Add a provider key" })).toBeInTheDocument()
     expect(within(missing).queryByText("Tavily")).toBeNull()
@@ -206,7 +206,7 @@ describe("KeysPoolsPage", () => {
   })
 
   it("invites the first key with the provider list when no key exists", async () => {
-    render(<KeysPoolsPage />)
+    renderPage(<KeysPoolsPage />)
     expect(await screen.findByRole("heading", { name: "Add your first provider key" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Add Tavily key" })).toBeInTheDocument()
   })
