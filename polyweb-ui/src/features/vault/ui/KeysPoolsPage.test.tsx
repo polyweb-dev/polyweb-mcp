@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { ApiError } from "@/shared/api/http"
 import { NotificationsContext } from "@/shared/notifications/context"
 import { KeysPoolsPage } from "./KeysPoolsPage"
-import { MemoryRouter } from "react-router"
+import { MemoryRouter, Route, Routes } from "react-router"
 import type { ReactElement } from "react"
 
 /** The page reads `?add=1`, so it renders inside a router. */
@@ -67,7 +67,7 @@ describe("KeysPoolsPage", () => {
     // Done closes with a created/blocked summary and reloads the table.
     await user.click(within(dialog).getByRole("button", { name: "Done" }))
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Bulk create pools" })).toBeNull())
-    expect(showToast).toHaveBeenCalledWith("Created 1 pool, 1 blocked", "success")
+    expect(showToast).toHaveBeenCalledWith("Created 1 pool, 1 blocked", "warning")
     await waitFor(() => expect(api.listVaultKeys).toHaveBeenCalledTimes(2))
   })
 
@@ -94,8 +94,87 @@ describe("KeysPoolsPage", () => {
     expect(showToast).not.toHaveBeenCalled()
     await user.click(within(dialog).getByRole("button", { name: "Done" }))
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Keyless defaults" })).toBeNull())
-    expect(showToast).toHaveBeenCalledWith("Keyless defaults for Alpha: Created 1 pool, 1 blocked", "success")
+    expect(showToast).toHaveBeenCalledWith("Keyless defaults for Alpha: Created 1 pool, 1 blocked", "warning")
     await waitFor(() => expect(api.listVaultKeys).toHaveBeenCalledTimes(2))
+  })
+
+  it("opens free providers for a new project from ?free= and returns to the project", async () => {
+    api.listVaultKeys.mockResolvedValue([])
+    api.listVaultProjects.mockResolvedValue([{ id: "p1", name: "Alpha", available_providers: ["keenable", "tavily"] }])
+    api.listKeyPools.mockResolvedValue([])
+    api.createVaultKey.mockImplementation(async (input: { provider_type: string }) => ({ ...key, id: `new-${input.provider_type}`, provider_type: input.provider_type, auth_mode: "keyless" }))
+    api.createKeyPool.mockImplementation(async (keyId: string, input: { label: string; project_id: string }) =>
+      ({ ...pool, id: `pool-${keyId}`, credential_id: keyId, label: input.label, project_id: input.project_id }))
+    const showToast = vi.fn()
+    render(<MemoryRouter initialEntries={["/account/keys?free=p1"]}>
+      <NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}>
+        <Routes>
+          <Route path="/account/keys" element={<KeysPoolsPage />} />
+          <Route path="/p/:projectId" element={<p>Project page</p>} />
+        </Routes>
+      </NotificationsContext.Provider>
+    </MemoryRouter>)
+    const dialog = await screen.findByRole("dialog", { name: "Keyless defaults" })
+    await waitFor(() => expect(within(dialog).getByRole("combobox", { name: "Project" })).toHaveTextContent("Alpha"))
+    await userEvent.setup().click(within(dialog).getByRole("button", { name: "Create defaults" }))
+    expect(await screen.findByText("Project page")).toBeInTheDocument()
+    expect(showToast).toHaveBeenCalledWith("Keyless defaults ready for Alpha", "success")
+  })
+
+  it("stays on /account/keys when dismissing a partially blocked ?free= run so the user can fix the blocked key row", async () => {
+    api.listVaultKeys.mockResolvedValue([
+      { ...key, id: "ka", provider_type: "keenable", label: "A", auth_mode: "keyless" },
+      { ...key, id: "kb", provider_type: "keenable", label: "B", auth_mode: "keyless" },
+    ])
+    api.listVaultProjects.mockResolvedValue([{ id: "p1", name: "Alpha", available_providers: ["keenable", "tavily"] }])
+    api.listKeyPools.mockResolvedValue([])
+    api.createVaultKey.mockImplementation(async (input: { provider_type: string }) => ({ ...key, id: `new-${input.provider_type}`, provider_type: input.provider_type, auth_mode: "keyless" }))
+    api.createKeyPool.mockImplementation(async (keyId: string, input: { label: string; project_id: string }) =>
+      ({ ...pool, id: `pool-${keyId}`, credential_id: keyId, label: input.label, project_id: input.project_id }))
+    const showToast = vi.fn()
+    render(<MemoryRouter initialEntries={["/account/keys?free=p1"]}>
+      <NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}>
+        <Routes>
+          <Route path="/account/keys" element={<KeysPoolsPage />} />
+          <Route path="/p/:projectId" element={<p>Project page</p>} />
+        </Routes>
+      </NotificationsContext.Provider>
+    </MemoryRouter>)
+    const user = userEvent.setup()
+    const dialog = await screen.findByRole("dialog", { name: "Keyless defaults" })
+    await waitFor(() => expect(within(dialog).getByRole("combobox", { name: "Project" })).toHaveTextContent("Alpha"))
+    await user.click(within(dialog).getByRole("button", { name: "Create defaults" }))
+    expect(await within(dialog).findByText(/Keenable: 2 keyless keys \(A, B\)/)).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: "Done" }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Keyless defaults" })).toBeNull())
+    // User was instructed to resolve Keenable from the key row; dismissing Done must not eject them to /p/p1.
+    expect(screen.queryByText("Project page")).toBeNull()
+  })
+
+  it("does not follow an unvalidated path-traversal ?free= value outside /p/ after creating defaults", async () => {
+    api.listVaultKeys.mockResolvedValue([])
+    api.listVaultProjects.mockResolvedValue([{ id: "p1", name: "Alpha", available_providers: ["keenable", "tavily"] }])
+    api.listKeyPools.mockResolvedValue([])
+    api.createVaultKey.mockImplementation(async (input: { provider_type: string }) => ({ ...key, id: `new-${input.provider_type}`, provider_type: input.provider_type, auth_mode: "keyless" }))
+    api.createKeyPool.mockImplementation(async (keyId: string, input: { label: string; project_id: string }) =>
+      ({ ...pool, id: `pool-${keyId}`, credential_id: keyId, label: input.label, project_id: input.project_id }))
+    const showToast = vi.fn()
+    render(<MemoryRouter initialEntries={["/account/keys?free=../system/updates"]}>
+      <NotificationsContext.Provider value={{ toasts: [], showToast, dismissToast: vi.fn() }}>
+        <Routes>
+          <Route path="/account/keys" element={<KeysPoolsPage />} />
+          <Route path="/p/:projectId" element={<p>Project page</p>} />
+          <Route path="/system/updates" element={<p>Updates page (traversed!)</p>} />
+        </Routes>
+      </NotificationsContext.Provider>
+    </MemoryRouter>)
+    const user = userEvent.setup()
+    const dialog = await screen.findByRole("dialog", { name: "Keyless defaults" })
+    await user.click(within(dialog).getByRole("combobox", { name: "Project" }))
+    await user.click(await screen.findByRole("option", { name: "Alpha" }))
+    await user.click(within(dialog).getByRole("button", { name: "Create defaults" }))
+    await waitFor(() => expect(showToast).toHaveBeenCalled())
+    expect(screen.queryByText("Updates page (traversed!)")).toBeNull()
   })
 
   it("opens the add-key dialog once from ?add=1", async () => {

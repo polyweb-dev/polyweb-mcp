@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react"
 import type { KeyboardEvent } from "react"
-import { Check, LayoutList } from "lucide-react"
+import { Check, LayoutList, Plus } from "lucide-react"
 import { cn } from "cn"
 import type { Project } from "@/domains/projects"
 import { MENU_ITEM_CLASS, MENU_SEPARATOR_CLASS } from "@/shared/ui/menuStyles"
@@ -13,6 +13,8 @@ export interface ProjectSelectorMenuProps {
   currentId: string | null
   onChoose: (projectId: string) => void
   onList: () => void
+  /** Present only when the caller may create projects. */
+  onCreate?: () => void
   /** Close the menu and return focus to the trigger. */
   onDismiss: () => void
 }
@@ -77,6 +79,7 @@ export function ProjectSelectorMenu({
   currentId,
   onChoose,
   onList,
+  onCreate,
   onDismiss,
 }: ProjectSelectorMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
@@ -106,6 +109,12 @@ export function ProjectSelectorMenu({
         <LayoutList aria-hidden="true" className="text-[var(--muted)]" />
         All projects
       </button>
+      {onCreate !== undefined && (
+        <button type="button" role="menuitem" onClick={onCreate} className={MENU_ITEM_CLASS}>
+          <Plus aria-hidden="true" className="text-[var(--muted)]" />
+          New project
+        </button>
+      )}
     </div>
   )
 }

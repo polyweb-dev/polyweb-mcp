@@ -69,6 +69,7 @@ Feature: Project shell and membership UX
   Scenario: A system administrator creates a project and lands on its overview
     Given the projects backend is stubbed for a system administrator
     When I open the workspace page "/projects"
+    And I start a new project
     And I fill "Project name" with "Gamma"
     When I submit the create project form
     Then the project selector names "Gamma" within the viewport
@@ -92,6 +93,7 @@ Feature: Project shell and membership UX
     Given the projects backend is stubbed with system permissions "project.create"
     And I hold no project memberships
     When I open the workspace page "/projects"
+    And I start a new project
     And I fill "Project name" with "Gamma"
     When I submit the create project form
     Then the project selector names "Gamma" within the viewport
