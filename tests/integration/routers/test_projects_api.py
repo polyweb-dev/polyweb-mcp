@@ -421,6 +421,7 @@ async def test_project_access_reflects_live_membership_roles_and_revocation(
         admin_permissions = sorted(
             set(member_permissions)
             | {
+                "credentials.manage_private",
                 "project.archive",
                 "members.manage",
                 "roles.assign",
