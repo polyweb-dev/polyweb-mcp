@@ -84,7 +84,7 @@ export function ProjectUsagePage() {
           )}
         </PillTabsPanel>
         <PillTabsPanel value="cache">
-          {activeTab === "cache" && <ProjectCacheTab key={`${accountId}:${projectId}`} accountId={accountId} projectId={projectId} canReadCache={canReadCache} canWriteCache={canWriteCache} />}
+          {activeTab === "cache" && <ProjectCacheTab key={`${accountId}:${projectId}`} accountId={accountId} projectId={projectId} canReadCache={canReadCache} canWriteCache={canWriteCache} initialWindow={searchParams.get("window")} />}
         </PillTabsPanel>
       </PillTabs>
     </section>

@@ -94,6 +94,15 @@ function renderPage(
     if (req.url === "/api/v1/projects?include_archived=true") return ok([PROJECT])
     if (req.url === "/api/v1/projects/p1/providers") return providerResponse
     if (req.url === "/api/v1/projects/p1/routing/order") return ok(ORDER)
+    if (req.url.startsWith("/api/v1/projects/p1/cache/metrics")) {
+      return ok({
+        window_hours: 720, total_lookups: 10, total_hits: 4, total_misses: 6, total_bypasses: 0, hit_rate: 0.4,
+        hits_by_tier: { exact: 4 }, estimated_savings_usd: "1.25", quota_calls_avoided: 4, avg_hit_latency_ms: 10,
+        avg_miss_latency_ms: 50, speedup_factor: 5, storage_entries: 4, storage_bytes: 100, max_cache_bytes: 1024,
+        head_hit_share: 0.5, one_hit_tail_ratio: 0.1, categories: [], timeline: [], active_backend: "sqlite",
+        active_retrieval_mode: "exact_only", generated_at: "2026-12-13T10:05:00Z",
+      })
+    }
     if (req.url === "/api/v1/projects/p1/access") {
       return ok({ project_id: "p1", permissions, roles: ["project_member", "routing_editor"], policy_revision: 2 })
     }
@@ -239,6 +248,15 @@ describe("ProjectOverviewPage", () => {
         ...DASHBOARD, totals: [{ provider: "keenable", operation: "search", total_units: "2", event_count: 2, unit_kind: "REQUEST" }],
       })
       if (req.url === "/api/v1/projects/p1/routing/order") return ok(ORDER)
+    if (req.url.startsWith("/api/v1/projects/p1/cache/metrics")) {
+      return ok({
+        window_hours: 720, total_lookups: 10, total_hits: 4, total_misses: 6, total_bypasses: 0, hit_rate: 0.4,
+        hits_by_tier: { exact: 4 }, estimated_savings_usd: "1.25", quota_calls_avoided: 4, avg_hit_latency_ms: 10,
+        avg_miss_latency_ms: 50, speedup_factor: 5, storage_entries: 4, storage_bytes: 100, max_cache_bytes: 1024,
+        head_hit_share: 0.5, one_hit_tail_ratio: 0.1, categories: [], timeline: [], active_backend: "sqlite",
+        active_retrieval_mode: "exact_only", generated_at: "2026-12-13T10:05:00Z",
+      })
+    }
       if (req.url === "/api/v1/projects/p1/providers") return ok(providersView())
       if (req.url === "/api/v1/system/access") return ok({ rollout_state: "preview", permissions: [] })
       if (req.url === "/api/v1/projects?include_archived=true") return ok([PROJECT])
@@ -288,5 +306,13 @@ describe("ProjectOverviewPage", () => {
       await screen.findByText("Ask a project admin to set up a provider")
     ).toBeInTheDocument()
     expect(screen.queryByRole("link", { name: "Add provider capacity" })).toBeNull()
+  })
+
+  it("omits the See cache details link when the caller has settings.read but lacks usage.read", async () => {
+    renderOverview(["project.read", "settings.read"])
+    const savings = await screen.findByRole("region", { name: "Savings" })
+    expect(savings).toHaveTextContent("The cache saved this project $1.25")
+    // /p/p1/usage is gated on usage.read; rendering the link loops back to Overview.
+    expect(within(savings).queryByRole("link", { name: /See cache details/i })).toBeNull()
   })
 })
