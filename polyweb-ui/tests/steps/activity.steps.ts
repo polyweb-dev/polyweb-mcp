@@ -71,13 +71,12 @@ function summaryRail(page: Page) {
 
 /** Open the "Why this order" disclosure of the result inspector, if closed. */
 async function openRankingDisclosure(page: Page): Promise<void> {
-  const disclosure = page.getByRole("dialog").locator("details", { hasText: "Why this order" })
+  const disclosure = page.getByRole("dialog").getByRole("button", { name: "Why this order" })
   // The inspector renders after the detail loads; wait briefly before
   // concluding this trace has no disclosure, or a slow render leaves it shut.
   await disclosure.first().waitFor({ state: "attached", timeout: 5_000 }).catch(() => {})
   if ((await disclosure.count()) === 0) return
-  const open = await disclosure.first().evaluate((node) => (node as HTMLDetailsElement).open)
-  if (!open) await disclosure.first().locator("summary").click()
+  if ((await disclosure.first().getAttribute("aria-expanded")) !== "true") await disclosure.first().click()
 }
 
 Given("I am on the Activity view", async ({ page }) => {

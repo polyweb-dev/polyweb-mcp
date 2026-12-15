@@ -1,6 +1,7 @@
 import { ExternalLink } from "lucide-react"
 import type { ReactNode } from "react"
 import type { TraceSearchResult } from "@/domains/activity"
+import { AdvancedSection } from "@/shared/ui/AdvancedSection"
 import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { ResultScore } from "@/shared/ui/ResultScore"
@@ -148,17 +149,16 @@ export function TraceResultInspector({
         </p>
       </section>
 
-      <details className="min-w-0 border-t border-[var(--border-subtle)] pt-3">
-        <summary className="cursor-pointer text-[11px] text-[var(--muted)]">Why this order</summary>
-        <div className="mt-2">
+      <div className="min-w-0 border-t border-[var(--border-subtle)] pt-2">
+        <AdvancedSection label="Why this order">
           <TraceRankingExplanation
             results={results}
             mode={mode}
             providerId={providerId}
             providerLabel={providerLabel}
           />
-        </div>
-      </details>
+        </AdvancedSection>
+      </div>
     </div>
   )
 }

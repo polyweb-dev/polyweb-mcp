@@ -223,6 +223,8 @@ describe("TraceDetailDialog", () => {
     const user = userEvent.setup()
     renderDialog(searchDetail())
 
+    // The chevron disclosure renders its body only once opened.
+    await user.click(screen.getByText("Why this order"))
     expect(
       screen.getByText(/Results keep the order returned by/)
     ).toBeInTheDocument()
@@ -232,7 +234,6 @@ describe("TraceDetailDialog", () => {
     expect(within(ranked).getByText("94% match")).toBeInTheDocument()
     const inspector = screen.getByRole("region", { name: "Result inspector" })
     expect(within(inspector).getByText("94% match")).toBeInTheDocument()
-    await user.click(screen.getByText("Why this order"))
     await user.click(screen.getByRole("button", { name: /Consensus algorithms explained/ }))
     expect(within(inspector).getByText("Provider score")).toBeInTheDocument()
     expect(within(inspector).getByText("94% match")).toBeInTheDocument()
