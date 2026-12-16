@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Final, Literal, Protocol
+from uuid import UUID
 
 import httpx
 from pydantic import SecretStr
@@ -30,7 +31,7 @@ from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models import cache as cm
 from polyweb.models import cache_admin as ca
 from polyweb.models import settings as sm
-from polyweb.models.projects import ProjectSettingsDocument
+from polyweb.models.projects import PermissionAction, ProjectSettingsDocument
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.cache.protocols import SemanticCacheStore
 from polyweb.persistence.cache.qdrant_store import QdrantVectorCacheStore
@@ -62,6 +63,9 @@ class _ProbeCtx:
     client: httpx.AsyncClient | None = None
     vector_store: SemanticCacheStore | None = None
     cache_db_path: Path | str | None = None
+    project_id: UUID | None = None
+    project_doc: ProjectSettingsDocument | None = None
+    is_project_ov: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,22 +120,43 @@ async def _prepare_http_probe(
 ) -> _PreparedTarget | str:
     """Validate target URL against SSRF before reading any same-origin vault secret."""
 
-    saved_url = admin.slot_url(ctx.saved, slot)
+    saved_url = (
+        admin.project_slot_url(ctx.project_doc.cache_models, slot)
+        if ctx.is_project_ov and ctx.project_doc is not None
+        else admin.slot_url(ctx.saved, slot)
+    )
     raw_url = override_url if override_url is not None else saved_url
+    if raw_url is None and ctx.is_project_ov and slot == "classifier":
+        raw_url = cm.DEFAULT_CLASSIFIER_BASE_URL
     try:
         valid_url = cm.validate_cache_endpoint_url(raw_url, allow_private=ctx.allow_private)
     except ValueError as exc:
         return str(exc)
     if valid_url is None:
         return missing_detail
-    api_key = await admin.resolve_probe_secret(
-        inline_key,
-        ctx.secret_store,
-        slot=slot,
-        vault_revision=ctx.saved.vault_revision,
-        target_url=valid_url,
-        saved_url=saved_url,
-    )
+    if ctx.is_project_ov and ctx.project_doc is not None and ctx.project_id is not None:
+        api_key = admin.clean_secret(inline_key)
+        orig = getattr(ctx.project_doc, f"cache_models_{slot}_vault_origin")
+        if (
+            api_key is None
+            and ctx.secret_store is not None
+            and orig is not None
+            and cm.cache_endpoint_origin(valid_url) == orig
+        ):
+            sn = admin.project_vault_slot_name(
+                ctx.project_id, slot, ctx.project_doc.cache_models_vault_revision
+            )
+            raw_k = await ctx.secret_store.get(sn)
+            api_key = raw_k.strip() or None if raw_k is not None else None
+    else:
+        api_key = await admin.resolve_probe_secret(
+            inline_key,
+            ctx.secret_store,
+            slot=slot,
+            vault_revision=ctx.saved.vault_revision,
+            target_url=valid_url,
+            saved_url=saved_url,
+        )
     return _PreparedTarget(url=valid_url, api_key=api_key)
 
 
@@ -346,7 +371,12 @@ async def test_connection(
     await admin.require_system_write(repository, principal)
     saved = (await admin.get_system_cache_config(repository, None, principal)).config
     ctx = _ProbeCtx(saved, secret_store, allow_priv, http_client, vector_store, cache_db_path)
+    return await _run_probe_response(request, ctx)
 
+
+async def _run_probe_response(
+    request: ca.CacheConnectionTestRequest, ctx: _ProbeCtx
+) -> ca.CacheConnectionTestResponse:
     t0 = time.perf_counter()
     detected: int | None = None
     configured: int | None = None
@@ -370,6 +400,49 @@ async def test_connection(
         dimension_mismatch=mismatch,
         tested_at=datetime.now(UTC),
     )
+
+
+async def test_project_cache_model_connection(
+    repository: SQLiteRepository,
+    secret_store: AsyncSecretStore | None,
+    principal: UserPrincipal,
+    project_id: UUID,
+    request: ca.ProjectCacheModelProbeRequest,
+    *,
+    allow_private_endpoints: bool = True,
+    http_client: httpx.AsyncClient | None = None,
+) -> ca.CacheConnectionTestResponse:
+    """Validate reachability and auth for one project's reranker or SystemOne classifier."""
+    allow_priv = admin.require_bool(allow_private_endpoints, "allow_private_endpoints")
+    has_k = request.rerank_api_key is not None or request.classifier_api_key is not None
+    perms = (
+        (PermissionAction.SETTINGS_WRITE, PermissionAction.CREDENTIALS_MANAGE_PRIVATE)
+        if has_k
+        else (PermissionAction.SETTINGS_WRITE,)
+    )
+    proj, _, sys_d = await SettingsService(repository).get_project_settings_document(
+        principal, project_id, permissions=perms
+    )
+    sl = request.target
+    is_ov = (
+        getattr(request, f"{sl}_backend") is not None
+        or getattr(proj.cache_models, f"{sl}_backend") is not None
+    )
+    saved = sys_d.cache
+    if is_ov:
+        ov_data = proj.cache_models.model_dump()
+        if ov_data[f"{sl}_backend"] is None:
+            ov_data[f"{sl}_backend"] = getattr(request, f"{sl}_backend")
+        saved = sys_d.cache.model_copy(
+            update={k: v for k, v in ov_data.items() if k.startswith(f"{sl}_")}
+        )
+    req_sys = ca.CacheConnectionTestRequest(
+        target=ca.CacheTestTarget(sl), **request.model_dump(exclude={"target"})
+    )
+    ctx = _ProbeCtx(
+        saved, secret_store, allow_priv, http_client, None, None, project_id, proj, is_ov
+    )
+    return await _run_probe_response(req_sys, ctx)
 
 
 def _classify_heuristic(
@@ -496,4 +569,9 @@ async def classify_query(
     return await _classify_systemone_http(request, policy, ctx)
 
 
-__all__ = ["build_embedding_adapter", "classify_query", "test_connection"]
+__all__ = [
+    "build_embedding_adapter",
+    "classify_query",
+    "test_connection",
+    "test_project_cache_model_connection",
+]
