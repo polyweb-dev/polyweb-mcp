@@ -1,0 +1,89 @@
+- complementary:
+  - text: Polyweb
+  - button "Collapse sidebar" [expanded]
+  - navigation "Projects":
+    - 'button "Select project (current: Alpha - Shared team)"': Alpha - Shared team
+  - navigation "Project":
+    - link "Overview":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa
+    - link "Playground":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/playground
+    - link "Activity":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/activity
+    - link "Usage":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/usage
+    - link "Providers":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/providers
+    - link "Settings":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/settings
+    - link "Members":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/members
+    - link "API keys":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/api-keys
+  - navigation "Primary":
+    - paragraph: System
+    - link "Providers":
+      - /url: /system/providers
+    - link "Quotas":
+      - /url: /system/quotas
+    - link "Cache":
+      - /url: /system/cache
+    - link "Updates":
+      - /url: /system/updates
+    - link "Projects":
+      - /url: /projects
+    - link "Keys and pools":
+      - /url: /account/keys
+    - link "Account":
+      - /url: /account
+  - button "Open user menu": admin1@example.com
+- main:
+  - heading "Members" [level=2]
+  - paragraph: People in this project and what each person can do
+  - table "Members":
+    - rowgroup:
+      - row "Member Role Access Actions":
+        - columnheader "Member"
+        - columnheader "Role"
+        - columnheader "Access"
+        - columnheader "Actions"
+    - rowgroup:
+      - row "admin1@example.com Project admin Provider owner All permissions Actions for admin1@example.com":
+        - cell "admin1@example.com"
+        - cell "Project admin Provider owner"
+        - cell "All permissions"
+        - cell "Actions for admin1@example.com":
+          - button "Actions for admin1@example.com" [expanded]
+          - dialog:
+            - group "Roles":
+              - button "View permissions"
+              - button "Transfer provider ownership"
+            - button "Remove from project" [disabled]
+      - row "admin2@example.com Project admin All permissions Actions for admin2@example.com":
+        - cell "admin2@example.com"
+        - cell "Project admin"
+        - cell "All permissions"
+        - cell "Actions for admin2@example.com":
+          - button "Actions for admin2@example.com"
+      - row "user1@example.com Developer 5 of 9 permissions Actions for user1@example.com":
+        - cell "user1@example.com"
+        - cell "Developer"
+        - cell "5 of 9 permissions"
+        - cell "Actions for user1@example.com":
+          - button "Actions for user1@example.com"
+      - row "user2@example.com Developer 5 of 9 permissions Actions for user2@example.com":
+        - cell "user2@example.com"
+        - cell "Developer"
+        - cell "5 of 9 permissions"
+        - cell "Actions for user2@example.com":
+          - button "Actions for user2@example.com"
+  - region "New member":
+    - heading "New member" [level=3]
+    - form "Add member":
+      - text: Account email
+      - textbox "Account email":
+        - /placeholder: name@example.com
+      - text: Role
+      - combobox "Role": Developer
+      - paragraph: Starts with 5 of 9 permissions. Change them in the menu
+      - button "Add member"

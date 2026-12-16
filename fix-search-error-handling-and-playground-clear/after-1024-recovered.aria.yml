@@ -1,0 +1,135 @@
+# http://localhost:5180/p/48663976-f1eb-497b-ba38-5d17a98665a4/playground
+- complementary:
+  - text: Polyweb
+  - button "Collapse sidebar" [expanded]
+  - navigation "Projects":
+    - 'button "Select project (current: Alpha - Shared team)"': Alpha - Shared team
+  - navigation "Project":
+    - link "Overview":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4
+    - link "Playground":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/playground
+    - link "Activity":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/activity
+    - link "Usage":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/usage
+    - link "Providers":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/providers
+    - link "Settings":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/settings
+    - link "Members":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/members
+    - link "API keys":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/api-keys
+  - navigation "Primary":
+    - paragraph: System
+    - link "Providers":
+      - /url: /system/providers
+    - link "Quotas":
+      - /url: /system/quotas
+    - link "Cache":
+      - /url: /system/cache
+    - link "Updates":
+      - /url: /system/updates
+    - link "Projects":
+      - /url: /projects
+    - link "Keys and pools":
+      - /url: /account/keys
+    - link "Account":
+      - /url: /account
+  - button "Open user menu": admin1@example.com
+- main:
+  - heading "Playground" [level=2]
+  - paragraph: Run search and fetch through this project's providers
+  - tabpanel "Search":
+    - tablist "Playground view":
+      - tab "Search" [selected]
+      - tab "Fetch"
+    - textbox "Search query":
+      - /placeholder: Search the web
+      - text: circuit breaker resilience patterns 1024
+    - button "Search"
+    - separator
+    - text: Suggestions
+    - button "python async search aggregator"
+    - button "circuit breaker resilience patterns"
+    - button "keenable keyless free tier"
+    - text: Provider
+    - combobox "Provider": Tavily
+    - text: Results Number of results
+    - spinbutton "Number of results": "6"
+    - text: Cache
+    - radiogroup "Cache mode":
+      - radio "Auto"
+      - radio "Live" [checked]
+      - radio "Cached"
+    - text: Latency 47 ms Cost $0.0080 Resolved by Tavily Source Live
+    - button "View details"
+    - region "Returned results":
+      - paragraph: Returned results (6)
+      - button "10 Things to Know About Circuit Breaker Resilience Patterns 1024 https://stackoverflow.com/circuit-breaker-resilience-patterns-1024-573 The history of circuit breaker resilience patterns 1024 goes back more than a decade of incremental changes. Experts note that circuit breaker resilience patterns 1024 trades simplicity for flexibility in several ways. 80% match" [pressed]:
+        - heading "10 Things to Know About Circuit Breaker Resilience Patterns 1024" [level=4]
+        - paragraph: https://stackoverflow.com/circuit-breaker-resilience-patterns-1024-573
+        - paragraph: The history of circuit breaker resilience patterns 1024 goes back more than a decade of incremental changes. Experts note that circuit breaker resilience patterns 1024 trades simplicity for flexibility in several ways.
+        - text: 80% match
+      - button "Fetch 10 Things to Know About Circuit Breaker Resilience Patterns 1024"
+      - link "Open 10 Things to Know About Circuit Breaker Resilience Patterns 1024":
+        - /url: https://stackoverflow.com/circuit-breaker-resilience-patterns-1024-573
+      - button "What Is Circuit Breaker Resilience Patterns 1024? Everything You Need to Know https://www.bbc.com/circuit-breaker-resilience-patterns-1024-714483 In practice, circuit breaker resilience patterns 1024 works best together with good observability and tests. Common mistakes with circuit breaker resilience patterns 1024 include missing timeouts and unbounded retries. 72% match":
+        - heading "What Is Circuit Breaker Resilience Patterns 1024? Everything You Need to Know" [level=4]
+        - paragraph: https://www.bbc.com/circuit-breaker-resilience-patterns-1024-714483
+        - paragraph: In practice, circuit breaker resilience patterns 1024 works best together with good observability and tests. Common mistakes with circuit breaker resilience patterns 1024 include missing timeouts and unbounded retries.
+        - text: 72% match
+      - button "Fetch What Is Circuit Breaker Resilience Patterns 1024? Everything You Need to Know"
+      - link "Open What Is Circuit Breaker Resilience Patterns 1024? Everything You Need to Know":
+        - /url: https://www.bbc.com/circuit-breaker-resilience-patterns-1024-714483
+      - button "A Beginner's Introduction to Circuit Breaker Resilience Patterns 1024 https://medium.com/circuit-breaker-resilience-patterns-1024-46640 Case studies from several companies describe how circuit breaker resilience patterns 1024 reduced their costs. Common mistakes with circuit breaker resilience patterns 1024 include missing timeouts and unbounded retries. 65% match":
+        - heading "A Beginner's Introduction to Circuit Breaker Resilience Patterns 1024" [level=4]
+        - paragraph: https://medium.com/circuit-breaker-resilience-patterns-1024-46640
+        - paragraph: Case studies from several companies describe how circuit breaker resilience patterns 1024 reduced their costs. Common mistakes with circuit breaker resilience patterns 1024 include missing timeouts and unbounded retries.
+        - text: 65% match
+      - button "Fetch A Beginner's Introduction to Circuit Breaker Resilience Patterns 1024"
+      - link "Open A Beginner's Introduction to Circuit Breaker Resilience Patterns 1024":
+        - /url: https://medium.com/circuit-breaker-resilience-patterns-1024-46640
+      - button "Understanding Circuit Breaker Resilience Patterns 1024 in 2025 https://www.bbc.com/circuit-breaker-resilience-patterns-1024-493367 A short checklist helps readers evaluate circuit breaker resilience patterns 1024 for their own projects. The history of circuit breaker resilience patterns 1024 goes back more than a decade of incremental changes. 61% match":
+        - heading "Understanding Circuit Breaker Resilience Patterns 1024 in 2025" [level=4]
+        - paragraph: https://www.bbc.com/circuit-breaker-resilience-patterns-1024-493367
+        - paragraph: A short checklist helps readers evaluate circuit breaker resilience patterns 1024 for their own projects. The history of circuit breaker resilience patterns 1024 goes back more than a decade of incremental changes.
+        - text: 61% match
+      - button "Fetch Understanding Circuit Breaker Resilience Patterns 1024 in 2025"
+      - link "Open Understanding Circuit Breaker Resilience Patterns 1024 in 2025":
+        - /url: https://www.bbc.com/circuit-breaker-resilience-patterns-1024-493367
+      - 'button "Circuit Breaker Resilience Patterns 1024 in Production: Lessons Learned https://www.theverge.com/circuit-breaker-resilience-patterns-1024-846997 Critics argue that circuit breaker resilience patterns 1024 is often adopted before the requirements are clear. The history of circuit breaker resilience patterns 1024 goes back more than a decade of incremental changes. 53% match"':
+        - 'heading "Circuit Breaker Resilience Patterns 1024 in Production: Lessons Learned" [level=4]'
+        - paragraph: https://www.theverge.com/circuit-breaker-resilience-patterns-1024-846997
+        - paragraph: Critics argue that circuit breaker resilience patterns 1024 is often adopted before the requirements are clear. The history of circuit breaker resilience patterns 1024 goes back more than a decade of incremental changes.
+        - text: 53% match
+      - 'button "Fetch Circuit Breaker Resilience Patterns 1024 in Production: Lessons Learned"'
+      - 'link "Open Circuit Breaker Resilience Patterns 1024 in Production: Lessons Learned"':
+        - /url: https://www.theverge.com/circuit-breaker-resilience-patterns-1024-846997
+      - 'button "Circuit Breaker Resilience Patterns 1024: Best Practices and Common Pitfalls https://docs.python.org/circuit-breaker-resilience-patterns-1024-19938 Critics argue that circuit breaker resilience patterns 1024 is often adopted before the requirements are clear. The reference documentation for circuit breaker resilience patterns 1024 lists every option and its default. 50% match"':
+        - 'heading "Circuit Breaker Resilience Patterns 1024: Best Practices and Common Pitfalls" [level=4]'
+        - paragraph: https://docs.python.org/circuit-breaker-resilience-patterns-1024-19938
+        - paragraph: Critics argue that circuit breaker resilience patterns 1024 is often adopted before the requirements are clear. The reference documentation for circuit breaker resilience patterns 1024 lists every option and its default.
+        - text: 50% match
+      - 'button "Fetch Circuit Breaker Resilience Patterns 1024: Best Practices and Common Pitfalls"'
+      - 'link "Open Circuit Breaker Resilience Patterns 1024: Best Practices and Common Pitfalls"':
+        - /url: https://docs.python.org/circuit-breaker-resilience-patterns-1024-19938
+    - region "Result inspector and execution waterfall":
+      - heading "Result details" [level=3]
+      - link "Open target URL":
+        - /url: https://stackoverflow.com/circuit-breaker-resilience-patterns-1024-573
+      - term: Provider
+      - definition: Tavily
+      - term: Score
+      - definition: 80% match
+      - text: Target URL
+      - link "https://stackoverflow.com/circuit-breaker-resilience-patterns-1024-573":
+        - /url: https://stackoverflow.com/circuit-breaker-resilience-patterns-1024-573
+        - text: stackoverflow.com
+      - text: Snippet summary
+      - paragraph: The history of circuit breaker resilience patterns 1024 goes back more than a decade of incremental changes. Experts note that circuit breaker resilience patterns 1024 trades simplicity for flexibility in several ways.
+      - text: Execution waterfall
+      - paragraph: Timeline scale 0 to 47 milliseconds
+      - list "Provider latency waterfall":
+        - listitem: Tavily 47 ms 6 res

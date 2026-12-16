@@ -1,0 +1,120 @@
+- complementary:
+  - text: Polyweb
+  - button "Collapse sidebar" [expanded]
+  - navigation "Projects":
+    - 'button "Select project (current: Alpha - Shared team)" [expanded]': Alpha - Shared team
+    - menu "Projects":
+      - menuitem "Alpha - Shared team"
+      - menuitem "All projects"
+  - navigation "Project":
+    - link "Overview":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa
+    - link "Playground":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/playground
+    - link "Activity":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/activity
+    - link "Usage":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/usage
+    - link "Providers":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/providers
+    - link "Settings":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/settings
+    - link "Members":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/members
+  - navigation "Primary":
+    - link "Projects":
+      - /url: /projects
+    - link "Account":
+      - /url: /account
+  - button "Open user menu": user1@example.com
+- main:
+  - heading "Alpha - Shared team" [level=2]
+  - paragraph: Calls, order and recent activity for this project
+  - link "Open playground":
+    - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/playground
+  - region "Usage summary":
+    - term: Searches
+    - definition: "7"
+    - definition: All time
+    - term: Fetches
+    - definition: "2"
+    - definition: All time
+    - term: Provider cost
+    - definition: Estimated $0.04
+    - definition: All time
+  - region "Recent activity":
+    - heading "Recent activity" [level=3]
+    - link "View all activity":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/activity
+    - table "Recent activity":
+      - rowgroup:
+        - row "Time Operation Provider Initiated by Status Latency":
+          - columnheader "Time"
+          - columnheader "Operation"
+          - columnheader "Provider"
+          - columnheader "Initiated by"
+          - columnheader "Status"
+          - columnheader "Latency"
+      - rowgroup:
+        - row "just now Search Tavily Unknown user Success 129 ms":
+          - cell "just now"
+          - cell "Search"
+          - cell "Tavily"
+          - cell "Unknown user"
+          - cell "Success"
+          - cell "129 ms"
+        - row "11 min ago Search Tavily Unknown user Success 23 ms":
+          - cell "11 min ago"
+          - cell "Search"
+          - cell "Tavily"
+          - cell "Unknown user"
+          - cell "Success"
+          - cell "23 ms"
+        - row "14 min ago Search Tavily Unknown user Success 181 ms":
+          - cell "14 min ago"
+          - cell "Search"
+          - cell "Tavily"
+          - cell "Unknown user"
+          - cell "Success"
+          - cell "181 ms"
+        - row "19 min ago Fetch Tavily Unknown user Success 7 ms":
+          - cell "19 min ago"
+          - cell "Fetch"
+          - cell "Tavily"
+          - cell "Unknown user"
+          - cell "Success"
+          - cell "7 ms"
+        - row "19 min ago Fetch Tavily Unknown user Success 21 ms":
+          - cell "19 min ago"
+          - cell "Fetch"
+          - cell "Tavily"
+          - cell "Unknown user"
+          - cell "Success"
+          - cell "21 ms"
+        - row "19 min ago Search Tavily Unknown user Success 38 ms":
+          - cell "19 min ago"
+          - cell "Search"
+          - cell "Tavily"
+          - cell "Unknown user"
+          - cell "Success"
+          - cell "38 ms"
+  - region "Provider order":
+    - heading "Provider order" [level=3]
+    - link "View providers":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/providers
+    - heading "Search order" [level=4]
+    - list "Search order":
+      - listitem: Rank 1 Brave Search
+      - listitem: Rank 2 Exa
+      - listitem: Rank 3 Firecrawl
+    - link "View search order":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/providers?operation=search
+      - text: +6 more
+    - heading "Fetch order" [level=4]
+    - list "Fetch order":
+      - listitem: Rank 1 Exa
+      - listitem: Rank 2 Firecrawl
+      - listitem: Rank 3 Keenable
+    - link "View fetch order":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/providers?operation=fetch
+      - text: +5 more

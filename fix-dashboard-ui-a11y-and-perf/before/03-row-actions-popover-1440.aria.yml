@@ -1,0 +1,274 @@
+- complementary:
+  - text: Polyweb
+  - button "Collapse sidebar" [expanded]
+  - navigation "Projects":
+    - 'button "Select project (current: Alpha - Shared team)"': Alpha - Shared team
+  - navigation "Project":
+    - link "Overview":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa
+    - link "Playground":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/playground
+    - link "Activity":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/activity
+    - link "Usage":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/usage
+    - link "Providers":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/providers
+    - link "Settings":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/settings
+    - link "Members":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/members
+    - link "API keys":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/api-keys
+  - navigation "Primary":
+    - paragraph: System
+    - link "Providers":
+      - /url: /system/providers
+    - link "Quotas":
+      - /url: /system/quotas
+    - link "Cache":
+      - /url: /system/cache
+    - link "Updates":
+      - /url: /system/updates
+    - link "Projects":
+      - /url: /projects
+    - link "Keys and pools":
+      - /url: /account/keys
+    - link "Account":
+      - /url: /account
+  - button "Open user menu": admin1@example.com
+- main:
+  - heading "Keys and pools" [level=2]
+  - paragraph: Provider keys you own and the pools that give projects access
+  - button "Create keyless defaults"
+  - button "Bulk create pools"
+  - button "Add key"
+  - table:
+    - rowgroup:
+      - row "Provider Key Pools Rate limit Projects Actions":
+        - columnheader "Provider"
+        - columnheader "Key"
+        - columnheader "Pools"
+        - columnheader "Rate limit"
+        - columnheader "Projects"
+        - columnheader "Actions"
+    - rowgroup:
+      - row "Pools of dev-brave Brave Search dev-brave 1 pool No key rate limit Alpha - Shared team Actions for dev-brave":
+        - cell "Pools of dev-brave Brave Search":
+          - button "Pools of dev-brave" [expanded]
+          - text: Brave Search
+        - cell "dev-brave"
+        - cell "1 pool"
+        - cell "No key rate limit": —
+        - cell "Alpha - Shared team"
+        - cell "Actions for dev-brave":
+          - button "Actions for dev-brave" [expanded]
+          - dialog:
+            - button "Create pool"
+            - button "Rotate key"
+            - button "Edit key"
+            - button "Delete key"
+      - row "Alpha - Shared team Search 60/min $0.00 of $20.00 this month $0.00 of $20.00 this month Actions for Alpha - Shared team":
+        - cell
+        - cell "Alpha - Shared team"
+        - cell "Search"
+        - cell "60/min"
+        - cell "$0.00 of $20.00 this month $0.00 of $20.00 this month":
+          - text: $0.00 of $20.00 this month
+          - progressbar "Budget used for Alpha - Shared team"
+        - cell "Actions for Alpha - Shared team":
+          - button "Actions for Alpha - Shared team"
+      - row "Pools of dev-exa Exa dev-exa 1 pool No key rate limit Alpha - Shared team Actions for dev-exa":
+        - cell "Pools of dev-exa Exa":
+          - button "Pools of dev-exa" [expanded]
+          - text: Exa
+        - cell "dev-exa"
+        - cell "1 pool"
+        - cell "No key rate limit": —
+        - cell "Alpha - Shared team"
+        - cell "Actions for dev-exa":
+          - button "Actions for dev-exa"
+      - row "Alpha - Shared team Search Fetch 60/min $0.00 of $20.00 this month $0.00 of $20.00 this month Actions for Alpha - Shared team":
+        - cell
+        - cell "Alpha - Shared team"
+        - cell "Search Fetch"
+        - cell "60/min"
+        - cell "$0.00 of $20.00 this month $0.00 of $20.00 this month":
+          - text: $0.00 of $20.00 this month
+          - progressbar "Budget used for Alpha - Shared team"
+        - cell "Actions for Alpha - Shared team":
+          - button "Actions for Alpha - Shared team"
+      - row "Pools of dev-firecrawl Firecrawl dev-firecrawl 1 pool No key rate limit Alpha - Shared team Actions for dev-firecrawl":
+        - cell "Pools of dev-firecrawl Firecrawl":
+          - button "Pools of dev-firecrawl" [expanded]
+          - text: Firecrawl
+        - cell "dev-firecrawl"
+        - cell "1 pool"
+        - cell "No key rate limit": —
+        - cell "Alpha - Shared team"
+        - cell "Actions for dev-firecrawl":
+          - button "Actions for dev-firecrawl"
+      - row "Alpha - Shared team Search Fetch 60/min $0.00 of $20.00 this month $0.00 of $20.00 this month Actions for Alpha - Shared team":
+        - cell
+        - cell "Alpha - Shared team"
+        - cell "Search Fetch"
+        - cell "60/min"
+        - cell "$0.00 of $20.00 this month $0.00 of $20.00 this month":
+          - text: $0.00 of $20.00 this month
+          - progressbar "Budget used for Alpha - Shared team"
+        - cell "Actions for Alpha - Shared team":
+          - button "Actions for Alpha - Shared team"
+      - row "Pools of dev-keenable Keenable dev-keenable 1 pool No key rate limit Alpha - Shared team Actions for dev-keenable":
+        - cell "Pools of dev-keenable Keenable":
+          - button "Pools of dev-keenable" [expanded]
+          - text: Keenable
+        - cell "dev-keenable"
+        - cell "1 pool"
+        - cell "No key rate limit": —
+        - cell "Alpha - Shared team"
+        - cell "Actions for dev-keenable":
+          - button "Actions for dev-keenable"
+      - row "Alpha - Shared team Search Fetch 60/min Free Actions for Alpha - Shared team":
+        - cell
+        - cell "Alpha - Shared team"
+        - cell "Search Fetch"
+        - cell "60/min"
+        - cell "Free"
+        - cell "Actions for Alpha - Shared team":
+          - button "Actions for Alpha - Shared team"
+      - row "Pools of dev-keenable-keyless Keenable dev-keenable-keyless 1 pool No key rate limit 5787647c-2972-4bd2-b8e7-9efdb007be5c Actions for dev-keenable-keyless":
+        - cell "Pools of dev-keenable-keyless Keenable":
+          - button "Pools of dev-keenable-keyless" [expanded]
+          - text: Keenable
+        - cell "dev-keenable-keyless"
+        - cell "1 pool"
+        - cell "No key rate limit": —
+        - cell "5787647c-2972-4bd2-b8e7-9efdb007be5c"
+        - cell "Actions for dev-keenable-keyless":
+          - button "Actions for dev-keenable-keyless"
+      - row "Beta - Single admin Search Fetch 60/min 5787647c-2972-4bd2-b8e7-9efdb007be5c Free Actions for Beta - Single admin":
+        - cell
+        - cell "Beta - Single admin"
+        - cell "Search Fetch"
+        - cell "60/min"
+        - cell "5787647c-2972-4bd2-b8e7-9efdb007be5c Free"
+        - cell "Actions for Beta - Single admin":
+          - button "Actions for Beta - Single admin"
+      - row "Pools of dev-parallel Parallel dev-parallel 1 pool No key rate limit Alpha - Shared team Actions for dev-parallel":
+        - cell "Pools of dev-parallel Parallel":
+          - button "Pools of dev-parallel" [expanded]
+          - text: Parallel
+        - cell "dev-parallel"
+        - cell "1 pool"
+        - cell "No key rate limit": —
+        - cell "Alpha - Shared team"
+        - cell "Actions for dev-parallel":
+          - button "Actions for dev-parallel"
+      - row "Alpha - Shared team Search Fetch 60/min $0.00 of $20.00 this month $0.00 of $20.00 this month Actions for Alpha - Shared team":
+        - cell
+        - cell "Alpha - Shared team"
+        - cell "Search Fetch"
+        - cell "60/min"
+        - cell "$0.00 of $20.00 this month $0.00 of $20.00 this month":
+          - text: $0.00 of $20.00 this month
+          - progressbar "Budget used for Alpha - Shared team"
+        - cell "Actions for Alpha - Shared team":
+          - button "Actions for Alpha - Shared team"
+      - row "Pools of dev-serper Serper dev-serper 1 pool No key rate limit Alpha - Shared team Actions for dev-serper":
+        - cell "Pools of dev-serper Serper":
+          - button "Pools of dev-serper" [expanded]
+          - text: Serper
+        - cell "dev-serper"
+        - cell "1 pool"
+        - cell "No key rate limit": —
+        - cell "Alpha - Shared team"
+        - cell "Actions for dev-serper":
+          - button "Actions for dev-serper"
+      - row "Alpha - Shared team Search Fetch 60/min $0.00 of $20.00 this month $0.00 of $20.00 this month Actions for Alpha - Shared team":
+        - cell
+        - cell "Alpha - Shared team"
+        - cell "Search Fetch"
+        - cell "60/min"
+        - cell "$0.00 of $20.00 this month $0.00 of $20.00 this month":
+          - text: $0.00 of $20.00 this month
+          - progressbar "Budget used for Alpha - Shared team"
+        - cell "Actions for Alpha - Shared team":
+          - button "Actions for Alpha - Shared team"
+      - row "Pools of dev-tavily Tavily dev-tavily 1 pool No key rate limit Alpha - Shared team Actions for dev-tavily":
+        - cell "Pools of dev-tavily Tavily":
+          - button "Pools of dev-tavily" [expanded]
+          - text: Tavily
+        - cell "dev-tavily"
+        - cell "1 pool"
+        - cell "No key rate limit": —
+        - cell "Alpha - Shared team"
+        - cell "Actions for dev-tavily":
+          - button "Actions for dev-tavily"
+      - row "Alpha - Shared team Search Fetch 60/min $0.032 of $20.00 this month $0.032 of $20.00 this month Actions for Alpha - Shared team":
+        - cell
+        - cell "Alpha - Shared team"
+        - cell "Search Fetch"
+        - cell "60/min"
+        - cell "$0.032 of $20.00 this month $0.032 of $20.00 this month":
+          - text: $0.032 of $20.00 this month
+          - progressbar "Budget used for Alpha - Shared team"
+        - cell "Actions for Alpha - Shared team":
+          - button "Actions for Alpha - Shared team"
+      - row "Pools of dev-tavily-keyless Tavily dev-tavily-keyless 1 pool No key rate limit 5787647c-2972-4bd2-b8e7-9efdb007be5c Actions for dev-tavily-keyless":
+        - cell "Pools of dev-tavily-keyless Tavily":
+          - button "Pools of dev-tavily-keyless" [expanded]
+          - text: Tavily
+        - cell "dev-tavily-keyless"
+        - cell "1 pool"
+        - cell "No key rate limit": —
+        - cell "5787647c-2972-4bd2-b8e7-9efdb007be5c"
+        - cell "Actions for dev-tavily-keyless":
+          - button "Actions for dev-tavily-keyless"
+      - row "Beta - Single admin Search Fetch 60/min 5787647c-2972-4bd2-b8e7-9efdb007be5c $0.00 of $20.00 this month $0.00 of $20.00 this month Actions for Beta - Single admin":
+        - cell
+        - cell "Beta - Single admin"
+        - cell "Search Fetch"
+        - cell "60/min"
+        - cell "5787647c-2972-4bd2-b8e7-9efdb007be5c $0.00 of $20.00 this month $0.00 of $20.00 this month":
+          - text: 5787647c-2972-4bd2-b8e7-9efdb007be5c $0.00 of $20.00 this month
+          - progressbar "Budget used for Beta - Single admin"
+        - cell "Actions for Beta - Single admin":
+          - button "Actions for Beta - Single admin"
+      - row "Pools of dev-tinyfish Tinyfish dev-tinyfish 1 pool No key rate limit Alpha - Shared team Actions for dev-tinyfish":
+        - cell "Pools of dev-tinyfish Tinyfish":
+          - button "Pools of dev-tinyfish" [expanded]
+          - text: Tinyfish
+        - cell "dev-tinyfish"
+        - cell "1 pool"
+        - cell "No key rate limit": —
+        - cell "Alpha - Shared team"
+        - cell "Actions for dev-tinyfish":
+          - button "Actions for dev-tinyfish"
+      - row "Alpha - Shared team Search Fetch 60/min Free Actions for Alpha - Shared team":
+        - cell
+        - cell "Alpha - Shared team"
+        - cell "Search Fetch"
+        - cell "60/min"
+        - cell "Free"
+        - cell "Actions for Alpha - Shared team":
+          - button "Actions for Alpha - Shared team"
+      - row "Pools of dev-you You.com dev-you 1 pool No key rate limit Alpha - Shared team Actions for dev-you":
+        - cell "Pools of dev-you You.com":
+          - button "Pools of dev-you" [expanded]
+          - text: You.com
+        - cell "dev-you"
+        - cell "1 pool"
+        - cell "No key rate limit": —
+        - cell "Alpha - Shared team"
+        - cell "Actions for dev-you":
+          - button "Actions for dev-you"
+      - row "Alpha - Shared team Search Fetch 60/min $0.00 of $20.00 this month $0.00 of $20.00 this month Actions for Alpha - Shared team":
+        - cell
+        - cell "Alpha - Shared team"
+        - cell "Search Fetch"
+        - cell "60/min"
+        - cell "$0.00 of $20.00 this month $0.00 of $20.00 this month":
+          - text: $0.00 of $20.00 this month
+          - progressbar "Budget used for Alpha - Shared team"
+        - cell "Actions for Alpha - Shared team":
+          - button "Actions for Alpha - Shared team"

@@ -1,0 +1,26 @@
+# http://localhost:5176/system/quotas modal dev-brave (dark, 1440x900)
+- dialog "Brave Search balance":
+  - heading "Brave Search balance" [level=2]
+  - paragraph: Enter the current balance for dev-brave from the provider dashboard.
+  - text: Balance type
+  - combobox "Balance type": Paid balance
+  - group "Billing dates":
+    - text: Billing start
+    - textbox "Billing start":
+      - /placeholder: YYYY-MM-DD
+      - text: 2026-12-01
+    - button "Choose billing start"
+    - text: Billing end
+    - textbox "Billing end":
+      - /placeholder: YYYY-MM-DD
+      - text: 2026-12-31
+    - button "Choose billing end"
+  - text: Allowance (USD)
+  - spinbutton "Allowance (USD)": "50.00"
+  - text: Balance remaining (USD)
+  - spinbutton "Balance remaining (USD)": "37.50"
+  - paragraph: 75.0% remaining
+  - button "Clear entry"
+  - button "Cancel"
+  - button "Save balance"
+  - button "Close"

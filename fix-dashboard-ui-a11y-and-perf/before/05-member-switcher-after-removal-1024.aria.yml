@@ -1,0 +1,18 @@
+- complementary:
+  - text: Polyweb
+  - button "Collapse sidebar" [expanded]
+  - navigation "Projects":
+    - button "Select project"
+  - navigation "Project"
+  - navigation "Primary":
+    - link "Projects":
+      - /url: /projects
+    - link "Account":
+      - /url: /account
+  - button "Open user menu": user1@example.com
+- main:
+  - heading "Project unavailable" [level=2]
+  - alert: You do not have access to this project, or it does not exist.
+  - paragraph:
+    - link "All projects":
+      - /url: /projects

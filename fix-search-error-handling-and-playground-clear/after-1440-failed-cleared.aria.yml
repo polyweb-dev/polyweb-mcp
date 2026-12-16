@@ -1,0 +1,68 @@
+# http://localhost:5180/p/48663976-f1eb-497b-ba38-5d17a98665a4/playground
+- complementary:
+  - text: Polyweb
+  - button "Collapse sidebar" [expanded]
+  - navigation "Projects":
+    - 'button "Select project (current: Alpha - Shared team)"': Alpha - Shared team
+  - navigation "Project":
+    - link "Overview":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4
+    - link "Playground":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/playground
+    - link "Activity":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/activity
+    - link "Usage":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/usage
+    - link "Providers":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/providers
+    - link "Settings":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/settings
+    - link "Members":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/members
+    - link "API keys":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/api-keys
+  - navigation "Primary":
+    - paragraph: System
+    - link "Providers":
+      - /url: /system/providers
+    - link "Quotas":
+      - /url: /system/quotas
+    - link "Cache":
+      - /url: /system/cache
+    - link "Updates":
+      - /url: /system/updates
+    - link "Projects":
+      - /url: /projects
+    - link "Keys and pools":
+      - /url: /account/keys
+    - link "Account":
+      - /url: /account
+  - button "Open user menu": admin1@example.com
+- main:
+  - heading "Playground" [level=2]
+  - paragraph: Run search and fetch through this project's providers
+  - tabpanel "Search":
+    - tablist "Playground view":
+      - tab "Search" [selected]
+      - tab "Fetch"
+    - textbox "Search query":
+      - /placeholder: Search the web
+      - text: firecrawl outage verification
+    - button "Search"
+    - separator
+    - text: Suggestions
+    - button "python async search aggregator"
+    - button "circuit breaker resilience patterns"
+    - button "keenable keyless free tier"
+    - text: Provider
+    - combobox "Provider": Firecrawl
+    - text: Results Number of results
+    - spinbutton "Number of results": "6"
+    - text: Cache
+    - radiogroup "Cache mode":
+      - radio "Auto"
+      - radio "Live" [checked]
+      - radio "Cached"
+    - alert: Firecrawl is temporarily unavailable (HTTP 503). Try again or choose another provider.
+- paragraph: Firecrawl is temporarily unavailable (HTTP 503). Try again or choose another provider.
+- button "Dismiss"

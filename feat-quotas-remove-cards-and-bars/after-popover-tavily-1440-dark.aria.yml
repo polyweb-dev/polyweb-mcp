@@ -1,0 +1,8 @@
+- dialog "Quota details":
+  - text: Quota details Monthly Tavily credits Search cost (USD) $0.0080 Fetch cost (USD) $0.0016 Searches left 997 Fetches left 4,985 Search and fetch rate limit 100 requests per minute Last sync
+  - time: 10 min ago
+  - term: Free
+  - definition: 999 Tavily credits of 1,000 Tavily credits
+  - definition: Resets on the first of the month
+  - link "Tavily usage page":
+    - /url: https://app.tavily.com/home

@@ -1,0 +1,135 @@
+# http://localhost:5180/p/48663976-f1eb-497b-ba38-5d17a98665a4/playground
+- complementary:
+  - text: Polyweb
+  - button "Collapse sidebar" [expanded]
+  - navigation "Projects":
+    - 'button "Select project (current: Alpha - Shared team)"': Alpha - Shared team
+  - navigation "Project":
+    - link "Overview":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4
+    - link "Playground":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/playground
+    - link "Activity":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/activity
+    - link "Usage":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/usage
+    - link "Providers":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/providers
+    - link "Settings":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/settings
+    - link "Members":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/members
+    - link "API keys":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/api-keys
+  - navigation "Primary":
+    - paragraph: System
+    - link "Providers":
+      - /url: /system/providers
+    - link "Quotas":
+      - /url: /system/quotas
+    - link "Cache":
+      - /url: /system/cache
+    - link "Updates":
+      - /url: /system/updates
+    - link "Projects":
+      - /url: /projects
+    - link "Keys and pools":
+      - /url: /account/keys
+    - link "Account":
+      - /url: /account
+  - button "Open user menu": admin1@example.com
+- main:
+  - heading "Playground" [level=2]
+  - paragraph: Run search and fetch through this project's providers
+  - tabpanel "Search":
+    - tablist "Playground view":
+      - tab "Search" [selected]
+      - tab "Fetch"
+    - textbox "Search query":
+      - /placeholder: Search the web
+      - text: circuit breaker resilience patterns
+    - button "Search"
+    - separator
+    - text: Suggestions
+    - button "python async search aggregator"
+    - button "circuit breaker resilience patterns"
+    - button "keenable keyless free tier"
+    - text: Provider
+    - combobox "Provider": Tavily
+    - text: Results Number of results
+    - spinbutton "Number of results": "6"
+    - text: Cache
+    - radiogroup "Cache mode":
+      - radio "Auto"
+      - radio "Live" [checked]
+      - radio "Cached"
+    - text: Latency 106 ms Cost $0.0080 Resolved by Tavily Source Live
+    - button "View details"
+    - region "Returned results":
+      - paragraph: Returned results (6)
+      - 'button "How Circuit Breaker Resilience Patterns Works: An In-Depth Look https://stackoverflow.com/circuit-breaker-resilience-patterns-367043 Experts note that circuit breaker resilience patterns trades simplicity for flexibility in several ways. Circuit Breaker Resilience Patterns has become a central concern for teams that ship software at scale. 88% match" [pressed]':
+        - 'heading "How Circuit Breaker Resilience Patterns Works: An In-Depth Look" [level=4]'
+        - paragraph: https://stackoverflow.com/circuit-breaker-resilience-patterns-367043
+        - paragraph: Experts note that circuit breaker resilience patterns trades simplicity for flexibility in several ways. Circuit Breaker Resilience Patterns has become a central concern for teams that ship software at scale.
+        - text: 88% match
+      - 'button "Fetch How Circuit Breaker Resilience Patterns Works: An In-Depth Look"'
+      - 'link "Open How Circuit Breaker Resilience Patterns Works: An In-Depth Look"':
+        - /url: https://stackoverflow.com/circuit-breaker-resilience-patterns-367043
+      - button "Circuit Breaker Resilience Patterns - Wikipedia https://en.wikipedia.org/circuit-breaker-resilience-patterns-118946 In practice, circuit breaker resilience patterns works best together with good observability and tests. Critics argue that circuit breaker resilience patterns is often adopted before the requirements are clear. 83% match":
+        - heading "Circuit Breaker Resilience Patterns - Wikipedia" [level=4]
+        - paragraph: https://en.wikipedia.org/circuit-breaker-resilience-patterns-118946
+        - paragraph: In practice, circuit breaker resilience patterns works best together with good observability and tests. Critics argue that circuit breaker resilience patterns is often adopted before the requirements are clear.
+        - text: 83% match
+      - button "Fetch Circuit Breaker Resilience Patterns - Wikipedia"
+      - link "Open Circuit Breaker Resilience Patterns - Wikipedia":
+        - /url: https://en.wikipedia.org/circuit-breaker-resilience-patterns-118946
+      - button "10 Things to Know About Circuit Breaker Resilience Patterns https://www.investopedia.com/circuit-breaker-resilience-patterns-855062 The reference documentation for circuit breaker resilience patterns lists every option and its default. Researchers published a survey that compares circuit breaker resilience patterns with older alternatives. 79% match":
+        - heading "10 Things to Know About Circuit Breaker Resilience Patterns" [level=4]
+        - paragraph: https://www.investopedia.com/circuit-breaker-resilience-patterns-855062
+        - paragraph: The reference documentation for circuit breaker resilience patterns lists every option and its default. Researchers published a survey that compares circuit breaker resilience patterns with older alternatives.
+        - text: 79% match
+      - button "Fetch 10 Things to Know About Circuit Breaker Resilience Patterns"
+      - link "Open 10 Things to Know About Circuit Breaker Resilience Patterns":
+        - /url: https://www.investopedia.com/circuit-breaker-resilience-patterns-855062
+      - button "Comparing Approaches to Circuit Breaker Resilience Patterns https://developer.mozilla.org/circuit-breaker-resilience-patterns-900643 Researchers published a survey that compares circuit breaker resilience patterns with older alternatives. Case studies from several companies describe how circuit breaker resilience patterns reduced their costs. 75% match":
+        - heading "Comparing Approaches to Circuit Breaker Resilience Patterns" [level=4]
+        - paragraph: https://developer.mozilla.org/circuit-breaker-resilience-patterns-900643
+        - paragraph: Researchers published a survey that compares circuit breaker resilience patterns with older alternatives. Case studies from several companies describe how circuit breaker resilience patterns reduced their costs.
+        - text: 75% match
+      - button "Fetch Comparing Approaches to Circuit Breaker Resilience Patterns"
+      - link "Open Comparing Approaches to Circuit Breaker Resilience Patterns":
+        - /url: https://developer.mozilla.org/circuit-breaker-resilience-patterns-900643
+      - button "Circuit Breaker Resilience Patterns - Wikipedia https://www.nature.com/circuit-breaker-resilience-patterns-191629 Critics argue that circuit breaker resilience patterns is often adopted before the requirements are clear. Circuit Breaker Resilience Patterns has become a central concern for teams that ship software at scale. 69% match":
+        - heading "Circuit Breaker Resilience Patterns - Wikipedia" [level=4]
+        - paragraph: https://www.nature.com/circuit-breaker-resilience-patterns-191629
+        - paragraph: Critics argue that circuit breaker resilience patterns is often adopted before the requirements are clear. Circuit Breaker Resilience Patterns has become a central concern for teams that ship software at scale.
+        - text: 69% match
+      - button "Fetch Circuit Breaker Resilience Patterns - Wikipedia"
+      - link "Open Circuit Breaker Resilience Patterns - Wikipedia":
+        - /url: https://www.nature.com/circuit-breaker-resilience-patterns-191629
+      - button "What Is Circuit Breaker Resilience Patterns? Everything You Need to Know https://learn.microsoft.com/circuit-breaker-resilience-patterns-923702 Circuit Breaker Resilience Patterns has become a central concern for teams that ship software at scale. Case studies from several companies describe how circuit breaker resilience patterns reduced their costs. 59% match":
+        - heading "What Is Circuit Breaker Resilience Patterns? Everything You Need to Know" [level=4]
+        - paragraph: https://learn.microsoft.com/circuit-breaker-resilience-patterns-923702
+        - paragraph: Circuit Breaker Resilience Patterns has become a central concern for teams that ship software at scale. Case studies from several companies describe how circuit breaker resilience patterns reduced their costs.
+        - text: 59% match
+      - button "Fetch What Is Circuit Breaker Resilience Patterns? Everything You Need to Know"
+      - link "Open What Is Circuit Breaker Resilience Patterns? Everything You Need to Know":
+        - /url: https://learn.microsoft.com/circuit-breaker-resilience-patterns-923702
+    - region "Result inspector and execution waterfall":
+      - heading "Result details" [level=3]
+      - link "Open target URL":
+        - /url: https://stackoverflow.com/circuit-breaker-resilience-patterns-367043
+      - term: Provider
+      - definition: Tavily
+      - term: Score
+      - definition: 88% match
+      - text: Target URL
+      - link "https://stackoverflow.com/circuit-breaker-resilience-patterns-367043":
+        - /url: https://stackoverflow.com/circuit-breaker-resilience-patterns-367043
+        - text: stackoverflow.com
+      - text: Snippet summary
+      - paragraph: Experts note that circuit breaker resilience patterns trades simplicity for flexibility in several ways. Circuit Breaker Resilience Patterns has become a central concern for teams that ship software at scale.
+      - text: Execution waterfall
+      - paragraph: Timeline scale 0 to 106 milliseconds
+      - list "Provider latency waterfall":
+        - listitem: Tavily 106 ms 6 res

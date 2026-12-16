@@ -1,0 +1,614 @@
+{
+  "generatedAt": "2026-12-14T21:05:23.566Z",
+  "stack": "polyweb-wt2-dev",
+  "baseUrl": "http://localhost:5176",
+  "captures": [
+    {
+      "name": "after-quotas-1440-dark",
+      "viewport": "1440x900",
+      "theme": "dark",
+      "tavilyTier": {
+        "found": true,
+        "ceiling": "100 req/min",
+        "selected": "Development",
+        "yDeltaPx": 0,
+        "sameLine": true,
+        "rowHeightPx": 54,
+        "selectWidthPx": 112,
+        "limitsCellWidthPx": 307,
+        "cellOverflowPx": 0
+      },
+      "freeRows": [
+        {
+          "provider": "keenable",
+          "key": "dev-keenable",
+          "balance": "Not set"
+        },
+        {
+          "provider": "keenable",
+          "key": "dev-keenable-keyless",
+          "balance": "Free tier"
+        },
+        {
+          "provider": "tinyfish",
+          "key": "dev-tinyfish",
+          "balance": "Free tier"
+        }
+      ],
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "allowanceLeftCount": 0,
+      "allowanceCardCount": 0,
+      "progressBarCount": 0,
+      "keyBalanceColumns": [
+        "Provider",
+        "Key",
+        "Balance",
+        "Limits",
+        "Provider controls"
+      ],
+      "keyRowCount": 11,
+      "maxKeyLabelHeightPx": 20,
+      "balanceCells": [
+        "$37.50 / $50.00 Manual · 6 min ago",
+        "Not set",
+        "Not checked",
+        "Not set",
+        "Free tier",
+        "Not checked",
+        "Not set",
+        "997 / 1,000 credits 10 min ago",
+        "Rate-limited",
+        "Free tier",
+        "Not checked"
+      ],
+      "blankBalanceCells": 0,
+      "lastRefreshCells": [],
+      "blankLastRefreshCells": 0
+    },
+    {
+      "name": "after-quotas-1024-dark",
+      "viewport": "1024x768",
+      "theme": "dark",
+      "tavilyTier": {
+        "found": true,
+        "ceiling": "100 req/min",
+        "selected": "Development",
+        "yDeltaPx": 0,
+        "sameLine": true,
+        "rowHeightPx": 53,
+        "selectWidthPx": 102,
+        "limitsCellWidthPx": 197,
+        "cellOverflowPx": 0
+      },
+      "freeRows": [
+        {
+          "provider": "keenable",
+          "key": "dev-keenable",
+          "balance": "Not set"
+        },
+        {
+          "provider": "keenable",
+          "key": "dev-keenable-keyless",
+          "balance": "Free tier"
+        },
+        {
+          "provider": "tinyfish",
+          "key": "dev-tinyfish",
+          "balance": "Free tier"
+        }
+      ],
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "allowanceLeftCount": 0,
+      "allowanceCardCount": 0,
+      "progressBarCount": 0,
+      "keyBalanceColumns": [
+        "Provider",
+        "Key",
+        "Balance",
+        "Limits",
+        "Provider controls"
+      ],
+      "keyRowCount": 11,
+      "maxKeyLabelHeightPx": 20,
+      "balanceCells": [
+        "$37.50 / $50.00 Manual · 6 min ago",
+        "Not set",
+        "Not checked",
+        "Not set",
+        "Free tier",
+        "Not checked",
+        "Not set",
+        "997 / 1,000 credits 10 min ago",
+        "Rate-limited",
+        "Free tier",
+        "Not checked"
+      ],
+      "blankBalanceCells": 0,
+      "lastRefreshCells": [],
+      "blankLastRefreshCells": 0
+    },
+    {
+      "name": "after-quotas-390-dark",
+      "viewport": "390x844",
+      "theme": "dark",
+      "tavilyTier": {
+        "found": true,
+        "ceiling": "100 req/min",
+        "selected": "Development",
+        "yDeltaPx": 0,
+        "sameLine": true,
+        "rowHeightPx": 199,
+        "selectWidthPx": 102,
+        "limitsCellWidthPx": 315,
+        "cellOverflowPx": 0
+      },
+      "freeRows": [
+        {
+          "provider": "keenable",
+          "key": "dev-keenable",
+          "balance": "Not set"
+        },
+        {
+          "provider": "keenable",
+          "key": "dev-keenable-keyless",
+          "balance": "Free tier"
+        },
+        {
+          "provider": "tinyfish",
+          "key": "dev-tinyfish",
+          "balance": "Free tier"
+        }
+      ],
+      "stackedLimits": [
+        {
+          "provider": "brave",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "exa",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "firecrawl",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "keenable",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "keenable",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "parallel",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "serper",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "tavily",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "tavily",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "tinyfish",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "youcom",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        }
+      ],
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "allowanceLeftCount": 0,
+      "allowanceCardCount": 0,
+      "progressBarCount": 0,
+      "keyBalanceColumns": [
+        "Provider",
+        "Key",
+        "Balance",
+        "Limits",
+        "Provider controls"
+      ],
+      "keyRowCount": 11,
+      "maxKeyLabelHeightPx": 20,
+      "balanceCells": [
+        "$37.50 / $50.00 Manual · 6 min ago",
+        "Not set",
+        "Not checked",
+        "Not set",
+        "Free tier",
+        "Not checked",
+        "Not set",
+        "997 / 1,000 credits 10 min ago",
+        "Rate-limited",
+        "Free tier",
+        "Not checked"
+      ],
+      "blankBalanceCells": 0,
+      "lastRefreshCells": [],
+      "blankLastRefreshCells": 0
+    },
+    {
+      "name": "after-quotas-1440-light",
+      "viewport": "1440x900",
+      "theme": "light",
+      "tavilyTier": {
+        "found": true,
+        "ceiling": "100 req/min",
+        "selected": "Development",
+        "yDeltaPx": 0,
+        "sameLine": true,
+        "rowHeightPx": 54,
+        "selectWidthPx": 112,
+        "limitsCellWidthPx": 307,
+        "cellOverflowPx": 0
+      },
+      "freeRows": [
+        {
+          "provider": "keenable",
+          "key": "dev-keenable",
+          "balance": "Not set"
+        },
+        {
+          "provider": "keenable",
+          "key": "dev-keenable-keyless",
+          "balance": "Free tier"
+        },
+        {
+          "provider": "tinyfish",
+          "key": "dev-tinyfish",
+          "balance": "Free tier"
+        }
+      ],
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "allowanceLeftCount": 0,
+      "allowanceCardCount": 0,
+      "progressBarCount": 0,
+      "keyBalanceColumns": [
+        "Provider",
+        "Key",
+        "Balance",
+        "Limits",
+        "Provider controls"
+      ],
+      "keyRowCount": 11,
+      "maxKeyLabelHeightPx": 20,
+      "balanceCells": [
+        "$37.50 / $50.00 Manual · 6 min ago",
+        "Not set",
+        "Not checked",
+        "Not set",
+        "Free tier",
+        "Not checked",
+        "Not set",
+        "997 / 1,000 credits 10 min ago",
+        "Rate-limited",
+        "Free tier",
+        "Not checked"
+      ],
+      "blankBalanceCells": 0,
+      "lastRefreshCells": [],
+      "blankLastRefreshCells": 0
+    },
+    {
+      "name": "after-quotas-1024-light",
+      "viewport": "1024x768",
+      "theme": "light",
+      "tavilyTier": {
+        "found": true,
+        "ceiling": "100 req/min",
+        "selected": "Development",
+        "yDeltaPx": 0,
+        "sameLine": true,
+        "rowHeightPx": 53,
+        "selectWidthPx": 102,
+        "limitsCellWidthPx": 197,
+        "cellOverflowPx": 0
+      },
+      "freeRows": [
+        {
+          "provider": "keenable",
+          "key": "dev-keenable",
+          "balance": "Not set"
+        },
+        {
+          "provider": "keenable",
+          "key": "dev-keenable-keyless",
+          "balance": "Free tier"
+        },
+        {
+          "provider": "tinyfish",
+          "key": "dev-tinyfish",
+          "balance": "Free tier"
+        }
+      ],
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "allowanceLeftCount": 0,
+      "allowanceCardCount": 0,
+      "progressBarCount": 0,
+      "keyBalanceColumns": [
+        "Provider",
+        "Key",
+        "Balance",
+        "Limits",
+        "Provider controls"
+      ],
+      "keyRowCount": 11,
+      "maxKeyLabelHeightPx": 20,
+      "balanceCells": [
+        "$37.50 / $50.00 Manual · 6 min ago",
+        "Not set",
+        "Not checked",
+        "Not set",
+        "Free tier",
+        "Not checked",
+        "Not set",
+        "997 / 1,000 credits 10 min ago",
+        "Rate-limited",
+        "Free tier",
+        "Not checked"
+      ],
+      "blankBalanceCells": 0,
+      "lastRefreshCells": [],
+      "blankLastRefreshCells": 0
+    },
+    {
+      "name": "after-quotas-390-light",
+      "viewport": "390x844",
+      "theme": "light",
+      "tavilyTier": {
+        "found": true,
+        "ceiling": "100 req/min",
+        "selected": "Development",
+        "yDeltaPx": 0,
+        "sameLine": true,
+        "rowHeightPx": 199,
+        "selectWidthPx": 102,
+        "limitsCellWidthPx": 315,
+        "cellOverflowPx": 0
+      },
+      "freeRows": [
+        {
+          "provider": "keenable",
+          "key": "dev-keenable",
+          "balance": "Not set"
+        },
+        {
+          "provider": "keenable",
+          "key": "dev-keenable-keyless",
+          "balance": "Free tier"
+        },
+        {
+          "provider": "tinyfish",
+          "key": "dev-tinyfish",
+          "balance": "Free tier"
+        }
+      ],
+      "stackedLimits": [
+        {
+          "provider": "brave",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "exa",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "firecrawl",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "keenable",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "keenable",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "parallel",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "serper",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "tavily",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "tavily",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "tinyfish",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        },
+        {
+          "provider": "youcom",
+          "valueTopOffsetPx": 4,
+          "direction": "row"
+        }
+      ],
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "allowanceLeftCount": 0,
+      "allowanceCardCount": 0,
+      "progressBarCount": 0,
+      "keyBalanceColumns": [
+        "Provider",
+        "Key",
+        "Balance",
+        "Limits",
+        "Provider controls"
+      ],
+      "keyRowCount": 11,
+      "maxKeyLabelHeightPx": 20,
+      "balanceCells": [
+        "$37.50 / $50.00 Manual · 6 min ago",
+        "Not set",
+        "Not checked",
+        "Not set",
+        "Free tier",
+        "Not checked",
+        "Not set",
+        "997 / 1,000 credits 10 min ago",
+        "Rate-limited",
+        "Free tier",
+        "Not checked"
+      ],
+      "blankBalanceCells": 0,
+      "lastRefreshCells": [],
+      "blankLastRefreshCells": 0
+    }
+  ],
+  "proofs": {
+    "tavilyPopover": [
+      "Quota details",
+      "Monthly Tavily credits",
+      "Search cost (USD)",
+      "$0.0080",
+      "Fetch cost (USD)",
+      "$0.0016",
+      "Searches left",
+      "997",
+      "Fetches left",
+      "4,985",
+      "Search and fetch rate limit",
+      "100 requests per minute",
+      "Last sync",
+      "10 min ago",
+      "Free",
+      "999 Tavily credits of 1,000 Tavily credits",
+      "Resets on the first of the month",
+      "Tavily usage page"
+    ],
+    "tinyfishPopover": [
+      "Quota details",
+      "Search cost",
+      "Free",
+      "Fetch cost",
+      "Free",
+      "Rate limit",
+      "30 requests per minute",
+      "(per organization)",
+      "Search · day",
+      "12,000 of 12,000 requests left today",
+      "Search · hour",
+      "500 of 500 requests left this hour",
+      "Fetch · day",
+      "1,000 of 1,000 URLs left today"
+    ],
+    "tavilyBalanceTitle": "Reported by provider\n≈ $7.98 value\nDec 14, 9:55 PM",
+    "traceDetail": {
+      "hasRouting": true,
+      "hasFallback": true,
+      "lines": [
+        "Trace detail",
+        "Fetch · Dec 14, 9:55 PM",
+        "URL",
+        "https://docs.python.org/3/library/asyncio.html",
+        "Status",
+        "Success",
+        "Originally from",
+        "Tavily",
+        "Initiated by",
+        "admin1",
+        "Total latency",
+        "7 ms",
+        "Results",
+        "1",
+        "Charge",
+        "$0 Unbilled",
+        "Routing",
+        "Require · Tavily",
+        "Fallback",
+        "Allowed",
+        "Source",
+        "URL",
+        "Age",
+        "< 1s",
+        "TTL left",
+        "1h",
+        "Category",
+        "Semi-static",
+        "Cache mode",
+        "Auto"
+      ]
+    }
+  },
+  "activityProviderCells": {
+    "column": 2,
+    "cells": [
+      "Tavily / URL",
+      "Tavily",
+      "Tavily",
+      "Tavily",
+      "Tavily / Exact",
+      "Tavily"
+    ]
+  },
+  "telemetry": {
+    "consoleErrors": [],
+    "pageErrors": [],
+    "apiErrors": []
+  }
+}

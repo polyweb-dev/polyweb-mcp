@@ -1,0 +1,161 @@
+{
+  "pr": 245,
+  "task": "POLYWEBMCP-20 (Part 1)",
+  "baseSha": "8d9333e4222f80a10c06a9d867fe1cde2f4325b9",
+  "pass": true,
+  "telemetry": {
+    "consoleErrorCount": 0,
+    "consoleErrors": [],
+    "pageErrorCount": 0,
+    "pageErrors": [],
+    "apiErrorCount": 0,
+    "apiErrors": []
+  },
+  "invariants": {
+    "allZeroOverflow": true,
+    "all1024KeysSingleLine": true,
+    "all390UsageNoMidWordBreak": true,
+    "noDuplicateMeterAria": true
+  },
+  "modalChecks": {
+    "bravePrefill": {
+      "allowance": "50.00",
+      "remaining": "37.50",
+      "description": "Enter the current balance for dev-brave from the provider dashboard."
+    },
+    "keenableRequestsUnit": {
+      "hasAllowanceRequests": true,
+      "hasRemainingRequests": true,
+      "hasUnitsFallback": false,
+      "description": "Enter the current balance for dev-keenable from the provider dashboard."
+    }
+  },
+  "stateChecks": {
+    "note": "Live Slot 2 with targeted /limits/keys response shaping for Keenable (empty -> No key needed) and Tavily (source=vendor_402 -> Out of credits + Set balance).",
+    "hasNoKeyNeeded": true,
+    "hasOutOfCredits": true,
+    "hasTavily402SetBalance": true,
+    "overflow1440": {
+      "document": 0,
+      "main": 0,
+      "keyBalancesPanel": 0,
+      "usageTotalsPanel": 0
+    },
+    "overflow1024": {
+      "document": 0,
+      "main": 0,
+      "keyBalancesPanel": 0,
+      "usageTotalsPanel": 0
+    }
+  },
+  "captures": [
+    {
+      "name": "after-quotas-1440-dark",
+      "viewport": "1440x900",
+      "theme": "dark",
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "maxKeyLabelHeightPx": 20,
+      "maxKeyLabelLineCount": 1,
+      "maxLastRefreshLineCount": 1,
+      "maxMeterValueLineCount": 1,
+      "maxCeilingItemLineCount": 1,
+      "maxUsageProviderLineCount": 1,
+      "duplicateMeterAria": false
+    },
+    {
+      "name": "after-quotas-1024-dark",
+      "viewport": "1024x768",
+      "theme": "dark",
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "maxKeyLabelHeightPx": 20,
+      "maxKeyLabelLineCount": 1,
+      "maxLastRefreshLineCount": 1,
+      "maxMeterValueLineCount": 1,
+      "maxCeilingItemLineCount": 1,
+      "maxUsageProviderLineCount": 1,
+      "duplicateMeterAria": false
+    },
+    {
+      "name": "after-quotas-390-dark",
+      "viewport": "390x844",
+      "theme": "dark",
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "maxKeyLabelHeightPx": 20,
+      "maxKeyLabelLineCount": 1,
+      "maxLastRefreshLineCount": 1,
+      "maxMeterValueLineCount": 1,
+      "maxCeilingItemLineCount": 1,
+      "maxUsageProviderLineCount": 1,
+      "duplicateMeterAria": false
+    },
+    {
+      "name": "after-quotas-1440-light",
+      "viewport": "1440x900",
+      "theme": "light",
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "maxKeyLabelHeightPx": 20,
+      "maxKeyLabelLineCount": 1,
+      "maxLastRefreshLineCount": 1,
+      "maxMeterValueLineCount": 1,
+      "maxCeilingItemLineCount": 1,
+      "maxUsageProviderLineCount": 1,
+      "duplicateMeterAria": false
+    },
+    {
+      "name": "after-quotas-1024-light",
+      "viewport": "1024x768",
+      "theme": "light",
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "maxKeyLabelHeightPx": 20,
+      "maxKeyLabelLineCount": 1,
+      "maxLastRefreshLineCount": 1,
+      "maxMeterValueLineCount": 1,
+      "maxCeilingItemLineCount": 1,
+      "maxUsageProviderLineCount": 1,
+      "duplicateMeterAria": false
+    },
+    {
+      "name": "after-quotas-390-light",
+      "viewport": "390x844",
+      "theme": "light",
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "maxKeyLabelHeightPx": 20,
+      "maxKeyLabelLineCount": 1,
+      "maxLastRefreshLineCount": 1,
+      "maxMeterValueLineCount": 1,
+      "maxCeilingItemLineCount": 1,
+      "maxUsageProviderLineCount": 1,
+      "duplicateMeterAria": false
+    }
+  ]
+}

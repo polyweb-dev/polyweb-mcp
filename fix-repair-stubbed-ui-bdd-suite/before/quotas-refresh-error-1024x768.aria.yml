@@ -1,0 +1,11 @@
+- main:
+  - heading "Quotas" [level=2]
+  - paragraph: Provider balances and allowances across all projects
+  - alert: "Usage data unavailable: Simulated refresh outage"
+  - region "Allowance left":
+    - heading "Allowance left" [level=3]
+    - paragraph: No provider usage yet
+    - paragraph: Add a system key to see usage
+  - region "Usage totals":
+    - heading "Usage totals" [level=3]
+    - paragraph: No usage recorded yet

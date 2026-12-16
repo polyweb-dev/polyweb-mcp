@@ -1,0 +1,181 @@
+- complementary:
+  - text: Polyweb
+  - button "Collapse sidebar" [expanded]
+  - navigation "Projects":
+    - 'button "Select project (current: Alpha - Shared team)"': Alpha - Shared team
+  - navigation "Project":
+    - link "Overview":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa
+    - link "Playground":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/playground
+    - link "Activity":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/activity
+    - link "Usage":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/usage
+    - link "Providers":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/providers
+    - link "Settings":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/settings
+    - link "Members":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/members
+    - link "API keys":
+      - /url: /p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa/api-keys
+  - navigation "Primary":
+    - paragraph: System
+    - link "Providers":
+      - /url: /system/providers
+    - link "Quotas":
+      - /url: /system/quotas
+    - link "Cache":
+      - /url: /system/cache
+    - link "Updates":
+      - /url: /system/updates
+    - link "Projects":
+      - /url: /projects
+    - link "Keys and pools":
+      - /url: /account/keys
+    - link "Account":
+      - /url: /account
+  - button "Open user menu": admin1@example.com
+- main:
+  - heading "Providers" [level=2]
+  - paragraph: The provider catalog and failure policy for every project
+  - table:
+    - rowgroup:
+      - row "Provider Endpoint Cost per call Health Search Fetch On":
+        - columnheader "Provider"
+        - columnheader "Endpoint"
+        - columnheader "Cost per call"
+        - columnheader "Health"
+        - columnheader "Search"
+        - columnheader "Fetch"
+        - columnheader "On"
+    - rowgroup:
+      - 'row "Brave Search api.search.brave.com Search: $0.0050 Health not known Brave Search test connection Brave Search search routing Brave Search does not support fetch Brave Search global routing"':
+        - cell "Brave Search"
+        - cell "api.search.brave.com"
+        - 'cell "Search: $0.0050"'
+        - cell "Health not known Brave Search test connection":
+          - text: Health not known
+          - button "Brave Search test connection"
+        - cell "Brave Search search routing":
+          - switch "Brave Search search routing" [checked] [disabled]
+        - cell "Brave Search does not support fetch"
+        - cell "Brave Search global routing":
+          - switch "Brave Search global routing"
+      - 'row "Exa api.exa.ai Search: $0.0070 Fetch: $0.0010 Health not known Exa test connection Exa search routing Exa fetch routing Exa global routing"':
+        - cell "Exa"
+        - cell "api.exa.ai"
+        - 'cell "Search: $0.0070 Fetch: $0.0010"'
+        - cell "Health not known Exa test connection":
+          - text: Health not known
+          - button "Exa test connection"
+        - cell "Exa search routing":
+          - switch "Exa search routing" [checked]
+        - cell "Exa fetch routing":
+          - switch "Exa fetch routing" [checked]
+        - cell "Exa global routing":
+          - switch "Exa global routing" [checked]
+      - 'row "Firecrawl api.firecrawl.dev Search: $0.0076 Fetch: $0.0038 Health not known Firecrawl test connection Firecrawl search routing Firecrawl fetch routing Firecrawl global routing"':
+        - cell "Firecrawl"
+        - cell "api.firecrawl.dev"
+        - 'cell "Search: $0.0076 Fetch: $0.0038"'
+        - cell "Health not known Firecrawl test connection":
+          - text: Health not known
+          - button "Firecrawl test connection"
+        - cell "Firecrawl search routing":
+          - switch "Firecrawl search routing" [checked]
+        - cell "Firecrawl fetch routing":
+          - switch "Firecrawl fetch routing" [checked]
+        - cell "Firecrawl global routing":
+          - switch "Firecrawl global routing" [checked]
+      - row "Keenable No key needed api.keenable.ai Free Health not known Keenable test connection Keenable search routing Keenable fetch routing Keenable global routing":
+        - cell "Keenable No key needed"
+        - cell "api.keenable.ai"
+        - cell "Free"
+        - cell "Health not known Keenable test connection":
+          - text: Health not known
+          - button "Keenable test connection"
+        - cell "Keenable search routing":
+          - switch "Keenable search routing" [checked]
+        - cell "Keenable fetch routing":
+          - switch "Keenable fetch routing" [checked]
+        - cell "Keenable global routing":
+          - switch "Keenable global routing" [checked]
+      - 'row "Parallel api.parallel.ai Search: $0.0050 Fetch: $0.0010 Health not known Parallel test connection Parallel search routing Parallel fetch routing Parallel global routing"':
+        - cell "Parallel"
+        - cell "api.parallel.ai"
+        - 'cell "Search: $0.0050 Fetch: $0.0010"'
+        - cell "Health not known Parallel test connection":
+          - text: Health not known
+          - button "Parallel test connection"
+        - cell "Parallel search routing":
+          - switch "Parallel search routing" [checked]
+        - cell "Parallel fetch routing":
+          - switch "Parallel fetch routing" [checked]
+        - cell "Parallel global routing":
+          - switch "Parallel global routing" [checked]
+      - 'row "Serper google.serper.dev Search: $0.0010 Fetch: $0.0020 Health not known Serper test connection Serper search routing Serper fetch routing Serper global routing"':
+        - cell "Serper"
+        - cell "google.serper.dev"
+        - 'cell "Search: $0.0010 Fetch: $0.0020"'
+        - cell "Health not known Serper test connection":
+          - text: Health not known
+          - button "Serper test connection"
+        - cell "Serper search routing":
+          - switch "Serper search routing" [checked]
+        - cell "Serper fetch routing":
+          - switch "Serper fetch routing" [checked]
+        - cell "Serper global routing":
+          - switch "Serper global routing" [checked]
+      - 'row "Tavily No key needed api.tavily.com Search: $0.0080 with a key Fetch: $0.0016 with a key Free without a key Healthy · 2 min ago Tavily test connection Tavily search routing Tavily fetch routing Tavily global routing"':
+        - cell "Tavily No key needed"
+        - cell "api.tavily.com"
+        - 'cell "Search: $0.0080 with a key Fetch: $0.0016 with a key Free without a key"'
+        - cell "Healthy · 2 min ago Tavily test connection":
+          - text: Healthy · 2 min ago
+          - button "Tavily test connection"
+        - cell "Tavily search routing":
+          - switch "Tavily search routing" [checked]
+        - cell "Tavily fetch routing":
+          - switch "Tavily fetch routing" [checked]
+        - cell "Tavily global routing":
+          - switch "Tavily global routing" [checked]
+      - row "Tinyfish api.search.tinyfish.ai Free Health not known Tinyfish test connection Tinyfish search routing Tinyfish fetch routing Tinyfish global routing":
+        - cell "Tinyfish"
+        - cell "api.search.tinyfish.ai"
+        - cell "Free"
+        - cell "Health not known Tinyfish test connection":
+          - text: Health not known
+          - button "Tinyfish test connection"
+        - cell "Tinyfish search routing":
+          - switch "Tinyfish search routing" [checked]
+        - cell "Tinyfish fetch routing":
+          - switch "Tinyfish fetch routing" [checked]
+        - cell "Tinyfish global routing":
+          - switch "Tinyfish global routing" [checked]
+      - 'row "You.com api.ydc-index.io Search: $0.0050 Fetch: $0.0010 Health not known You.com test connection You.com search routing You.com fetch routing You.com global routing"':
+        - cell "You.com"
+        - cell "api.ydc-index.io"
+        - 'cell "Search: $0.0050 Fetch: $0.0010"'
+        - cell "Health not known You.com test connection":
+          - text: Health not known
+          - button "You.com test connection"
+        - cell "You.com search routing":
+          - switch "You.com search routing" [checked]
+        - cell "You.com fetch routing":
+          - switch "You.com fetch routing" [checked]
+        - cell "You.com global routing":
+          - switch "You.com global routing" [checked]
+  - region "When a provider fails":
+    - heading "When a provider fails" [level=3]
+    - paragraph: Fallback
+    - paragraph: Try the next provider in the project order
+    - switch "Fallback" [checked]
+    - paragraph: Max attempts
+    - paragraph: Number of providers for each request, first provider included
+    - button "Decrease max attempts"
+    - status: "3"
+    - button "Increase max attempts"
+- paragraph: Disabled provider "brave"
+- button "Dismiss"

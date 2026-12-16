@@ -1,0 +1,13 @@
+# http://localhost:5175/p/8b725b11-5c53-43e9-89d6-210bf7aeab77/settings
+- dialog "Copy settings":
+  - heading "Copy settings" [level=2]
+  - text: Source project
+  - combobox "Source project": Choose a project
+  - paragraph: Copy
+  - group "Copy mode":
+    - button "Changed values" [pressed]
+    - button "All current values"
+  - paragraph: Copies only the values the other project changed from the system defaults
+  - button "Cancel"
+  - button "Preview changes"
+  - button "Close"

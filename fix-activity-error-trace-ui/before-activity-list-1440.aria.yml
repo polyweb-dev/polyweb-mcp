@@ -1,0 +1,185 @@
+- complementary:
+  - text: Polyweb
+  - button "Collapse sidebar" [expanded]
+  - navigation "Projects":
+    - 'button "Select project (current: Alpha - Shared team)"': Alpha - Shared team
+  - navigation "Project":
+    - link "Overview":
+      - /url: /p/1af094ed-067a-4b15-bdc9-2e18b3e9ccfb
+    - link "Playground":
+      - /url: /p/1af094ed-067a-4b15-bdc9-2e18b3e9ccfb/playground
+    - link "Activity":
+      - /url: /p/1af094ed-067a-4b15-bdc9-2e18b3e9ccfb/activity
+    - link "Usage":
+      - /url: /p/1af094ed-067a-4b15-bdc9-2e18b3e9ccfb/usage
+    - link "Providers":
+      - /url: /p/1af094ed-067a-4b15-bdc9-2e18b3e9ccfb/providers
+    - link "Settings":
+      - /url: /p/1af094ed-067a-4b15-bdc9-2e18b3e9ccfb/settings
+    - link "Members":
+      - /url: /p/1af094ed-067a-4b15-bdc9-2e18b3e9ccfb/members
+    - link "API keys":
+      - /url: /p/1af094ed-067a-4b15-bdc9-2e18b3e9ccfb/api-keys
+  - navigation "Primary":
+    - paragraph: System
+    - link "Providers":
+      - /url: /system/providers
+    - link "Quotas":
+      - /url: /system/quotas
+    - link "Cache":
+      - /url: /system/cache
+    - link "Updates":
+      - /url: /system/updates
+    - link "Projects":
+      - /url: /projects
+    - link "Keys and pools":
+      - /url: /account/keys
+    - link "Account":
+      - /url: /account
+  - button "Open user menu": admin1
+- main:
+  - heading "Activity" [level=2]
+  - paragraph: Every search and fetch this project ran
+  - button "Refresh"
+  - group "Operation":
+    - button "All" [pressed]
+    - button "Search"
+    - button "Fetch"
+  - group "Outcome":
+    - button "All" [pressed]
+    - button "Success"
+    - button "Partial"
+    - button "Error"
+  - table "Activity":
+    - rowgroup:
+      - row "Time Operation Provider Initiated by Status Latency Results Actions":
+        - columnheader "Time"
+        - columnheader "Operation"
+        - columnheader "Provider"
+        - columnheader "Initiated by"
+        - columnheader "Status"
+        - columnheader "Latency"
+        - columnheader "Results"
+        - columnheader "Actions"
+    - rowgroup:
+      - row "3 min ago Search Brave Search admin1 Success 44 ms 5 View details":
+        - cell "3 min ago"
+        - cell "Search"
+        - cell "Brave Search"
+        - cell "admin1"
+        - cell "Success"
+        - cell "44 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "3 min ago Search Exa admin1 Error 392 ms — View details":
+        - cell "3 min ago"
+        - cell "Search"
+        - cell "Exa"
+        - cell "admin1"
+        - cell "Error"
+        - cell "392 ms"
+        - cell "—"
+        - cell "View details":
+          - button "View details"
+      - row "3 min ago Search Firecrawl admin1 Error 8 ms — View details":
+        - cell "3 min ago"
+        - cell "Search"
+        - cell "Firecrawl"
+        - cell "admin1"
+        - cell "Error"
+        - cell "8 ms"
+        - cell "—"
+        - cell "View details":
+          - button "View details"
+      - row "3 min ago Search Tavily admin1 Error 416 ms — View details":
+        - cell "3 min ago"
+        - cell "Search"
+        - cell "Tavily"
+        - cell "admin1"
+        - cell "Error"
+        - cell "416 ms"
+        - cell "—"
+        - cell "View details":
+          - button "View details"
+      - row "3 min ago Search Firecrawl admin1 Error 144 ms — View details":
+        - cell "3 min ago"
+        - cell "Search"
+        - cell "Firecrawl"
+        - cell "admin1"
+        - cell "Error"
+        - cell "144 ms"
+        - cell "—"
+        - cell "View details":
+          - button "View details"
+      - row "3 min ago Search Brave Search admin1 Success 165 ms 5 View details":
+        - cell "3 min ago"
+        - cell "Search"
+        - cell "Brave Search"
+        - cell "admin1"
+        - cell "Success"
+        - cell "165 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "6 min ago Fetch Tavily URL admin1 Success 6 ms 1 View details":
+        - cell "6 min ago"
+        - cell "Fetch"
+        - cell "Tavily URL"
+        - cell "admin1"
+        - cell "Success"
+        - cell "6 ms"
+        - cell "1"
+        - cell "View details":
+          - button "View details"
+      - row "6 min ago Fetch Tavily admin1 Success 23 ms 1 View details":
+        - cell "6 min ago"
+        - cell "Fetch"
+        - cell "Tavily"
+        - cell "admin1"
+        - cell "Success"
+        - cell "23 ms"
+        - cell "1"
+        - cell "View details":
+          - button "View details"
+      - row "6 min ago Search Tavily admin1 Success 24 ms 5 View details":
+        - cell "6 min ago"
+        - cell "Search"
+        - cell "Tavily"
+        - cell "admin1"
+        - cell "Success"
+        - cell "24 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "6 min ago Search Tavily admin1 Success 44 ms 5 View details":
+        - cell "6 min ago"
+        - cell "Search"
+        - cell "Tavily"
+        - cell "admin1"
+        - cell "Success"
+        - cell "44 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "6 min ago Search Tavily Exact admin1 Success 6 ms 5 View details":
+        - cell "6 min ago"
+        - cell "Search"
+        - cell "Tavily Exact"
+        - cell "admin1"
+        - cell "Success"
+        - cell "6 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "6 min ago Search Tavily admin1 Success 76 ms 5 View details":
+        - cell "6 min ago"
+        - cell "Search"
+        - cell "Tavily"
+        - cell "admin1"
+        - cell "Success"
+        - cell "76 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+  - paragraph: Showing 12 traces

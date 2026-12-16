@@ -1,0 +1,94 @@
+- main:
+  - heading "Activity" [level=2]
+  - paragraph: Every search and fetch this project ran
+  - button "Refresh"
+  - group "Operation":
+    - button "All" [pressed]
+    - button "Search"
+    - button "Fetch"
+  - group "Outcome":
+    - button "All" [pressed]
+    - button "Success"
+    - button "Partial"
+    - button "Error"
+  - combobox "Provider": All
+  - table "Activity":
+    - rowgroup:
+      - row "Time Operation Provider Initiated by Status Charge Latency Results Actions":
+        - columnheader "Time"
+        - columnheader "Operation"
+        - columnheader "Provider"
+        - columnheader "Initiated by"
+        - columnheader "Status"
+        - columnheader "Charge"
+        - columnheader "Latency"
+        - columnheader "Results"
+        - columnheader "Actions"
+    - rowgroup:
+      - row "4 min ago Fetch Tavily URL Require admin1 Success $0 Unbilled 8 ms 1 View details":
+        - cell "4 min ago"
+        - cell "Fetch"
+        - cell "Tavily URL Require"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0 Unbilled"
+        - cell "8 ms"
+        - cell "1"
+        - cell "View details":
+          - button "View details"
+      - row "4 min ago Fetch Tavily Require admin1 Success $0 Unbilled 26 ms 1 View details":
+        - cell "4 min ago"
+        - cell "Fetch"
+        - cell "Tavily Require"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0 Unbilled"
+        - cell "26 ms"
+        - cell "1"
+        - cell "View details":
+          - button "View details"
+      - row "4 min ago Search Tavily Require admin1 Success $0.008 34 ms 5 View details":
+        - cell "4 min ago"
+        - cell "Search"
+        - cell "Tavily Require"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0.008"
+        - cell "34 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "4 min ago Search Tavily Require admin1 Success $0.008 51 ms 5 View details":
+        - cell "4 min ago"
+        - cell "Search"
+        - cell "Tavily Require"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0.008"
+        - cell "51 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "4 min ago Search Tavily Exact Require admin1 Success $0 Unbilled 10 ms 5 View details":
+        - cell "4 min ago"
+        - cell "Search"
+        - cell "Tavily Exact Require"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0 Unbilled"
+        - cell "10 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "4 min ago Search Tavily Require admin1 Success $0.008 108 ms 5 View details":
+        - cell "4 min ago"
+        - cell "Search"
+        - cell "Tavily Require"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0.008"
+        - cell "108 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+  - paragraph: Showing 6 traces

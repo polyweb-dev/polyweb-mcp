@@ -1,0 +1,26 @@
+{
+  "baseRef": "origin/main",
+  "baseSha": "8d9333e4222f80a10c06a9d867fe1cde2f4325b9",
+  "note": "Baseline captures on origin/main (before POLYWEBMCP-20 Part 1) preserved in before/.",
+  "artifacts": [
+    "before/before-quotas-1440-dark.png",
+    "before/before-quotas-1440-dark.aria.yml",
+    "before/before-quotas-1024-dark.png",
+    "before/before-quotas-1024-dark.aria.yml",
+    "before/before-quotas-390-dark.png",
+    "before/before-quotas-390-dark.aria.yml",
+    "before/before-quotas-1440-light.png",
+    "before/before-quotas-1440-light.aria.yml",
+    "before/before-quotas-1024-light.png",
+    "before/before-quotas-1024-light.aria.yml",
+    "before/before-quotas-390-light.png",
+    "before/before-quotas-390-light.aria.yml",
+    "before/before-quotas-admin.webm"
+  ],
+  "observedBaselineGaps": [
+    "No Limits column in Key balances table",
+    "Keenable omitted from Key balances table",
+    "No per-key scoped Set balance button on API key rows",
+    "Horizontal overflow and layout clipping at 390x844"
+  ]
+}

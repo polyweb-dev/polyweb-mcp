@@ -1,0 +1,41 @@
+- dialog "Trace detail":
+  - heading "Trace detail" [level=2]
+  - paragraph: Fetch · Dec 14, 9:55 PM
+  - heading "URL" [level=4]
+  - paragraph: https://docs.python.org/3/library/asyncio.html
+  - term: Status
+  - definition: Success
+  - term: Originally from
+  - definition: Tavily
+  - term: Initiated by
+  - definition: admin1
+  - term: Total latency
+  - definition: 7 ms
+  - term: Results
+  - definition: "1"
+  - term: Charge
+  - definition: $0 Unbilled
+  - term: Routing
+  - definition: Require · Tavily
+  - term: Fallback
+  - definition: Allowed
+  - term: Source
+  - definition: URL
+  - term: Age
+  - definition: < 1s
+  - term: TTL left
+  - definition: 1h
+  - term: Category
+  - definition: Semi-static
+  - term: Cache mode
+  - definition: Auto
+  - group "Trace detail views":
+    - button "Results" [pressed]
+    - button "Timeline"
+  - paragraph
+  - button "Copy JSON"
+  - region "Results":
+    - article:
+      - heading "https://docs.python.org/3/library/asyncio.html" [level=3]
+      - text: "URL 890 characters Age < 1s # Library Asyncio ## Examples In practice, library asyncio works best together with good observability and tests. Recent benchmarks show measurable gains when library asyncio is configured carefully. This article walks through the core ideas behind library asyncio with worked examples. ## Background This article walks through the core ideas behind library asyncio with worked examples. Case studies from several companies describe how library asyncio reduced their costs. In practice, library asyncio works best together with good observability and tests. ## Overview This article walks through the core ideas behind library asyncio with worked examples. Recent benchmarks show measurable gains when library asyncio is configured carefully. Critics argue that library asyncio is often adopted before the requirements are clear. - Source: [docs.python.org](https://docs.python.org/)"
+  - button "Close"

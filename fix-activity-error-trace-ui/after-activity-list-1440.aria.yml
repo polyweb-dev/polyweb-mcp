@@ -1,0 +1,199 @@
+- complementary:
+  - text: Polyweb
+  - button "Collapse sidebar" [expanded]
+  - navigation "Projects":
+    - 'button "Select project (current: Alpha - Shared team)"': Alpha - Shared team
+  - navigation "Project":
+    - link "Overview":
+      - /url: /p/daf0ceba-c961-4f38-996f-d51537f6ae43
+    - link "Playground":
+      - /url: /p/daf0ceba-c961-4f38-996f-d51537f6ae43/playground
+    - link "Activity":
+      - /url: /p/daf0ceba-c961-4f38-996f-d51537f6ae43/activity
+    - link "Usage":
+      - /url: /p/daf0ceba-c961-4f38-996f-d51537f6ae43/usage
+    - link "Providers":
+      - /url: /p/daf0ceba-c961-4f38-996f-d51537f6ae43/providers
+    - link "Settings":
+      - /url: /p/daf0ceba-c961-4f38-996f-d51537f6ae43/settings
+    - link "Members":
+      - /url: /p/daf0ceba-c961-4f38-996f-d51537f6ae43/members
+    - link "API keys":
+      - /url: /p/daf0ceba-c961-4f38-996f-d51537f6ae43/api-keys
+  - navigation "Primary":
+    - paragraph: System
+    - link "Providers":
+      - /url: /system/providers
+    - link "Quotas":
+      - /url: /system/quotas
+    - link "Cache":
+      - /url: /system/cache
+    - link "Updates":
+      - /url: /system/updates
+    - link "Projects":
+      - /url: /projects
+    - link "Keys and pools":
+      - /url: /account/keys
+    - link "Account":
+      - /url: /account
+  - button "Open user menu": admin1
+- main:
+  - heading "Activity" [level=2]
+  - paragraph: Every search and fetch this project ran
+  - button "Refresh"
+  - group "Operation":
+    - button "All" [pressed]
+    - button "Search"
+    - button "Fetch"
+  - group "Outcome":
+    - button "All" [pressed]
+    - button "Success"
+    - button "Partial"
+    - button "Error"
+  - combobox "Provider": All
+  - table "Activity":
+    - rowgroup:
+      - row "Time Operation Provider Initiated by Status Charge Latency Results Actions":
+        - columnheader "Time"
+        - columnheader "Operation"
+        - columnheader "Provider"
+        - columnheader "Initiated by"
+        - columnheader "Status"
+        - columnheader "Charge"
+        - columnheader "Latency"
+        - columnheader "Results"
+        - columnheader "Actions"
+    - rowgroup:
+      - 'row "7 min ago Search Exa Prefer: Brave Search admin1 Success $0.007 31 ms 5 View details"':
+        - cell "7 min ago"
+        - cell "Search"
+        - 'cell "Exa Prefer: Brave Search"'
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0.007"
+        - cell "31 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "8 min ago Search Exa Auto admin1 Success $0.007 36 ms 5 View details":
+        - cell "8 min ago"
+        - cell "Search"
+        - cell "Exa Auto"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0.007"
+        - cell "36 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "8 min ago Search Exa Require · no fallback admin1 Error Exa upstream request failed (HTTP 502) Billing uncertain 373 ms — View details":
+        - cell "8 min ago"
+        - cell "Search"
+        - cell "Exa Require · no fallback"
+        - cell "admin1"
+        - cell "Error Exa upstream request failed (HTTP 502)"
+        - cell "Billing uncertain"
+        - cell "373 ms"
+        - cell "—"
+        - cell "View details":
+          - button "View details"
+      - row "8 min ago Search Firecrawl Require admin1 Error Firecrawl budget exhausted; vendor call skipped $0 Unbilled 11 ms — View details":
+        - cell "8 min ago"
+        - cell "Search"
+        - cell "Firecrawl Require"
+        - cell "admin1"
+        - cell "Error Firecrawl budget exhausted; vendor call skipped"
+        - cell "$0 Unbilled"
+        - cell "11 ms"
+        - cell "—"
+        - cell "View details":
+          - button "View details"
+      - row "8 min ago Search Tavily Prefer · no fallback admin1 Error Tavily upstream request failed (HTTP 502) Billing uncertain 347 ms — View details":
+        - cell "8 min ago"
+        - cell "Search"
+        - cell "Tavily Prefer · no fallback"
+        - cell "admin1"
+        - cell "Error Tavily upstream request failed (HTTP 502)"
+        - cell "Billing uncertain"
+        - cell "347 ms"
+        - cell "—"
+        - cell "View details":
+          - button "View details"
+      - row "8 min ago Search Firecrawl Require · no fallback admin1 Error Firecrawl quota or credits exhausted (HTTP 402) $0 Unbilled 199 ms — View details":
+        - cell "8 min ago"
+        - cell "Search"
+        - cell "Firecrawl Require · no fallback"
+        - cell "admin1"
+        - cell "Error Firecrawl quota or credits exhausted (HTTP 402)"
+        - cell "$0 Unbilled"
+        - cell "199 ms"
+        - cell "—"
+        - cell "View details":
+          - button "View details"
+      - row "12 min ago Fetch Tavily URL Require admin1 Success $0 Unbilled 5 ms 1 View details":
+        - cell "12 min ago"
+        - cell "Fetch"
+        - cell "Tavily URL Require"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0 Unbilled"
+        - cell "5 ms"
+        - cell "1"
+        - cell "View details":
+          - button "View details"
+      - row "12 min ago Fetch Tavily Require admin1 Success $0 Unbilled 23 ms 1 View details":
+        - cell "12 min ago"
+        - cell "Fetch"
+        - cell "Tavily Require"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0 Unbilled"
+        - cell "23 ms"
+        - cell "1"
+        - cell "View details":
+          - button "View details"
+      - row "12 min ago Search Tavily Require admin1 Success $0.008 26 ms 5 View details":
+        - cell "12 min ago"
+        - cell "Search"
+        - cell "Tavily Require"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0.008"
+        - cell "26 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "12 min ago Search Tavily Require admin1 Success $0.008 50 ms 5 View details":
+        - cell "12 min ago"
+        - cell "Search"
+        - cell "Tavily Require"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0.008"
+        - cell "50 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "12 min ago Search Tavily Exact Require admin1 Success $0 Unbilled 6 ms 5 View details":
+        - cell "12 min ago"
+        - cell "Search"
+        - cell "Tavily Exact Require"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0 Unbilled"
+        - cell "6 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "12 min ago Search Tavily Require admin1 Success $0.008 93 ms 5 View details":
+        - cell "12 min ago"
+        - cell "Search"
+        - cell "Tavily Require"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0.008"
+        - cell "93 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+  - paragraph: Showing 12 traces

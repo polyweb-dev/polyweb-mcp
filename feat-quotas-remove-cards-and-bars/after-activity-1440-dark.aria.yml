@@ -1,0 +1,94 @@
+- main:
+  - heading "Activity" [level=2]
+  - paragraph: Every search and fetch this project ran
+  - button "Refresh"
+  - group "Operation":
+    - button "All" [pressed]
+    - button "Search"
+    - button "Fetch"
+  - group "Outcome":
+    - button "All" [pressed]
+    - button "Success"
+    - button "Partial"
+    - button "Error"
+  - combobox "Provider": All
+  - table "Activity":
+    - rowgroup:
+      - row "Time Operation Provider Initiated by Status Charge Latency Results Actions":
+        - columnheader "Time"
+        - columnheader "Operation"
+        - columnheader "Provider"
+        - columnheader "Initiated by"
+        - columnheader "Status"
+        - columnheader "Charge"
+        - columnheader "Latency"
+        - columnheader "Results"
+        - columnheader "Actions"
+    - rowgroup:
+      - row "11 min ago Fetch Tavily URL admin1 Success $0 Unbilled 7 ms 1 View details":
+        - cell "11 min ago"
+        - cell "Fetch"
+        - cell "Tavily URL"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0 Unbilled"
+        - cell "7 ms"
+        - cell "1"
+        - cell "View details":
+          - button "View details"
+      - row "11 min ago Fetch Tavily admin1 Success $0 Unbilled 31 ms 1 View details":
+        - cell "11 min ago"
+        - cell "Fetch"
+        - cell "Tavily"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0 Unbilled"
+        - cell "31 ms"
+        - cell "1"
+        - cell "View details":
+          - button "View details"
+      - row "11 min ago Search Tavily admin1 Success $0.008 24 ms 5 View details":
+        - cell "11 min ago"
+        - cell "Search"
+        - cell "Tavily"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0.008"
+        - cell "24 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "11 min ago Search Tavily admin1 Success $0.008 52 ms 5 View details":
+        - cell "11 min ago"
+        - cell "Search"
+        - cell "Tavily"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0.008"
+        - cell "52 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "11 min ago Search Tavily Exact admin1 Success $0 Unbilled 7 ms 5 View details":
+        - cell "11 min ago"
+        - cell "Search"
+        - cell "Tavily Exact"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0 Unbilled"
+        - cell "7 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "11 min ago Search Tavily admin1 Success $0.008 110 ms 5 View details":
+        - cell "11 min ago"
+        - cell "Search"
+        - cell "Tavily"
+        - cell "admin1"
+        - cell "Success"
+        - cell "$0.008"
+        - cell "110 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+  - paragraph: Showing 6 traces

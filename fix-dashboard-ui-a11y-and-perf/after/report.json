@@ -1,0 +1,179 @@
+{
+  "phase": "after",
+  "baseUrl": "http://localhost:5180",
+  "timestamp": "2026-12-14T02:44:33.860Z",
+  "systemProvidersTest": {
+    "url": "/api/v1/providers/brave/test",
+    "status": 200,
+    "body": {
+      "provider": "brave",
+      "ok": true,
+      "status": "unknown",
+      "latency_ms": 0,
+      "detail": "provider health is unknown: no live connectivity probe is implemented for this adapter",
+      "checked_at": "2026-12-14T02:44:59.502095Z"
+    }
+  },
+  "item1_vaultUuid": {
+    "rawUuidMatches": [],
+    "unavailableLabelCount": 4
+  },
+  "item2_resultCardAria": {
+    "pressedButtonCount": 6,
+    "buttonNameLengths": [
+      53,
+      50,
+      50,
+      55,
+      55,
+      41
+    ],
+    "maxButtonNameLength": 55,
+    "sampleButtonName": "Understanding Reciprocal Rank Fusion Overview in 2025",
+    "snippetPresentInAriaSnapshot": true,
+    "firstSnippetSample": "Experts note that reciprocal rank fusion overview trades simplicity for flexibil"
+  },
+  "item3_rowActionsPopover": {
+    "vaultRowActions": {
+      "triggerLabel": "Actions for dev-brave",
+      "popupRole": "dialog",
+      "popupAriaLabel": "Actions for dev-brave",
+      "focusedOnOpen": {
+        "tag": "BUTTON",
+        "text": "Create pool",
+        "slot": null
+      },
+      "focusedAfterArrowDown": {
+        "tag": "BUTTON",
+        "text": "Rotate key"
+      },
+      "popupClosedAfterEscape": true,
+      "focusReturnedToTrigger": true
+    },
+    "memberRowActions": {
+      "triggerLabel": "Actions for admin1@example.com",
+      "popupRole": "dialog",
+      "popupAriaLabel": "Actions for admin1@example.com",
+      "focusedOnOpen": {
+        "tag": "BUTTON",
+        "text": "View permissions",
+        "slot": null
+      }
+    }
+  },
+  "item4_toastLiveRegion": {
+    "found": true,
+    "message": "Disabled provider \"brave\"",
+    "role": "status",
+    "ariaLive": "polite",
+    "ariaAtomic": "true",
+    "stackRole": null,
+    "stackAriaLive": null
+  },
+  "item5_projectSwitcherStale": {
+    "initialMenuItems": [
+      "Alpha - Shared team",
+      "Beta - Single admin",
+      "All projects"
+    ],
+    "menuItemsAfterRemoval": [
+      "Alpha - Shared team",
+      "All projects"
+    ],
+    "betaStillVisible": false,
+    "navigatedToRemovedBeta": false,
+    "finalUrl": "/p/ebee787a-e1b1-4f8e-8f67-cb4d731bf9fa"
+  },
+  "item6_networkCounts": {
+    "adminFullGoto": {
+      "projects": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0,
+        "raw": []
+      },
+      "playground": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0,
+        "raw": []
+      },
+      "providers": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0,
+        "raw": []
+      },
+      "quotas": {
+        "dashboard": 1,
+        "providers": 1,
+        "routing": 0,
+        "raw": [
+          {
+            "bucket": "admin-goto:quotas",
+            "method": "GET",
+            "path": "/api/v1/providers",
+            "ts": 1797216308949
+          },
+          {
+            "bucket": "admin-goto:quotas",
+            "method": "GET",
+            "path": "/dashboard?limit=50",
+            "ts": 1797216308949
+          }
+        ]
+      }
+    },
+    "adminSpaNav": {
+      "projects-to-alpha": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      },
+      "alpha-to-playground": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      },
+      "playground-to-providers": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      },
+      "providers-to-quotas": {
+        "dashboard": 1,
+        "providers": 1,
+        "routing": 0
+      },
+      "quotas-to-projects": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      },
+      "projects-back-to-quotas": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      }
+    },
+    "memberFullGoto": {
+      "projects": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      },
+      "playground": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      },
+      "providers": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      }
+    }
+  },
+  "adminVideo": "/tmp/p92-media/after/page@23ea4d7dc5638cd5184946d3643fce46.webm",
+  "memberVideo": "/tmp/p92-media/after/page@55c5dc11f2700a0abedf95f5cefecdea.webm"
+}

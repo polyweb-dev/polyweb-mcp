@@ -1,0 +1,126 @@
+# http://localhost:5178/p/57a78bff-ef32-4872-80dc-b3c88a525227/activity
+- complementary:
+  - text: Polyweb
+  - button "Collapse sidebar" [expanded]
+  - navigation "Projects":
+    - 'button "Select project (current: Alpha - Shared team)"': Alpha - Shared team
+  - navigation "Project":
+    - link "Overview":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227
+    - link "Playground":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227/playground
+    - link "Activity":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227/activity
+    - link "Usage":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227/usage
+    - link "Providers":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227/providers
+    - link "Settings":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227/settings
+    - link "Members":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227/members
+    - link "API keys":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227/api-keys
+  - navigation "Primary":
+    - paragraph: System
+    - link "Providers":
+      - /url: /system/providers
+    - link "Quotas":
+      - /url: /system/quotas
+    - link "Cache":
+      - /url: /system/cache
+    - link "Updates":
+      - /url: /system/updates
+    - link "Projects":
+      - /url: /projects
+    - link "Keys and pools":
+      - /url: /account/keys
+    - link "Account":
+      - /url: /account
+  - button "Open user menu": admin1@example.com
+- main:
+  - heading "Activity" [level=2]
+  - paragraph: Every search and fetch this project ran
+  - button "Refresh"
+  - group "Operation":
+    - button "All" [pressed]
+    - button "Search"
+    - button "Fetch"
+  - group "Outcome":
+    - button "All" [pressed]
+    - button "Success"
+    - button "Partial"
+    - button "Error"
+  - table "Activity":
+    - rowgroup:
+      - row "Time Operation Provider Initiated by Status Latency Results Actions":
+        - columnheader "Time"
+        - columnheader "Operation"
+        - columnheader "Provider"
+        - columnheader "Initiated by"
+        - columnheader "Status"
+        - columnheader "Latency"
+        - columnheader "Results"
+        - columnheader "Actions"
+    - rowgroup:
+      - row "7 min ago Fetch Tavily URL Unknown user Success 6 ms 1 View details":
+        - cell "7 min ago"
+        - cell "Fetch"
+        - cell "Tavily URL"
+        - cell "Unknown user"
+        - cell "Success"
+        - cell "6 ms"
+        - cell "1"
+        - cell "View details":
+          - button "View details"
+      - row "7 min ago Fetch Tavily Unknown user Success 29 ms 1 View details":
+        - cell "7 min ago"
+        - cell "Fetch"
+        - cell "Tavily"
+        - cell "Unknown user"
+        - cell "Success"
+        - cell "29 ms"
+        - cell "1"
+        - cell "View details":
+          - button "View details"
+      - row "7 min ago Search Tavily Unknown user Success 43 ms 5 View details":
+        - cell "7 min ago"
+        - cell "Search"
+        - cell "Tavily"
+        - cell "Unknown user"
+        - cell "Success"
+        - cell "43 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "7 min ago Search Tavily Unknown user Success 55 ms 5 View details":
+        - cell "7 min ago"
+        - cell "Search"
+        - cell "Tavily"
+        - cell "Unknown user"
+        - cell "Success"
+        - cell "55 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "7 min ago Search Tavily Exact Unknown user Success 9 ms 5 View details":
+        - cell "7 min ago"
+        - cell "Search"
+        - cell "Tavily Exact"
+        - cell "Unknown user"
+        - cell "Success"
+        - cell "9 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+      - row "7 min ago Search Tavily Unknown user Success 99 ms 5 View details":
+        - cell "7 min ago"
+        - cell "Search"
+        - cell "Tavily"
+        - cell "Unknown user"
+        - cell "Success"
+        - cell "99 ms"
+        - cell "5"
+        - cell "View details":
+          - button "View details"
+  - paragraph: Showing 6 traces

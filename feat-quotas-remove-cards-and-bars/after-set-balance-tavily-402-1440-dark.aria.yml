@@ -1,0 +1,22 @@
+- dialog "Tavily balance":
+  - heading "Tavily balance" [level=2]
+  - paragraph: Enter the current balance for dev-tavily from the provider dashboard.
+  - text: Balance type
+  - combobox "Balance type": Free credits
+  - group "Billing dates":
+    - text: Billing start
+    - textbox "Billing start":
+      - /placeholder: YYYY-MM-DD
+    - button "Choose billing start"
+    - text: Billing end
+    - textbox "Billing end":
+      - /placeholder: YYYY-MM-DD
+    - button "Choose billing end"
+  - text: Allowance (credits)
+  - spinbutton "Allowance (credits)": "1000"
+  - text: Credits left
+  - spinbutton "Credits left": "0"
+  - paragraph: 0.0% remaining
+  - button "Cancel"
+  - button "Save balance"
+  - button "Close"

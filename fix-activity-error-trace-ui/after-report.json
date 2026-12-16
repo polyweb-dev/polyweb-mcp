@@ -1,0 +1,507 @@
+{
+  "mode": "after",
+  "captures": [
+    {
+      "name": "after-activity-list-1440",
+      "url": "http://127.0.0.1:5178/p/daf0ceba-c961-4f38-996f-d51537f6ae43/activity",
+      "dom": {
+        "innerWidth": 1440,
+        "innerHeight": 900,
+        "docScrollWidth": 1440,
+        "docClientWidth": 1440,
+        "docOverflow": false,
+        "mainScrollWidth": 1215,
+        "mainClientWidth": 1215,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 1138,
+        "tableWrapClientWidth": 1138,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": null,
+        "dialogClientWidth": null,
+        "artifacts": []
+      },
+      "consoleErrorCount": 0,
+      "httpErrorCount": 0
+    },
+    {
+      "name": "after-activity-errors-1440",
+      "url": "http://127.0.0.1:5178/p/daf0ceba-c961-4f38-996f-d51537f6ae43/activity?outcome=error",
+      "dom": {
+        "innerWidth": 1440,
+        "innerHeight": 900,
+        "docScrollWidth": 1440,
+        "docClientWidth": 1440,
+        "docOverflow": false,
+        "mainScrollWidth": 1215,
+        "mainClientWidth": 1215,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 1138,
+        "tableWrapClientWidth": 1138,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": null,
+        "dialogClientWidth": null,
+        "artifacts": []
+      },
+      "chargeSrCheck": [
+        {
+          "text": "—Billing uncertain",
+          "hasSrOnlyBillingUncertain": true,
+          "dashAriaHidden": "—"
+        },
+        {
+          "text": "$0 Unbilled",
+          "hasSrOnlyBillingUncertain": false,
+          "dashAriaHidden": null
+        },
+        {
+          "text": "—Billing uncertain",
+          "hasSrOnlyBillingUncertain": true,
+          "dashAriaHidden": "—"
+        },
+        {
+          "text": "$0 Unbilled",
+          "hasSrOnlyBillingUncertain": false,
+          "dashAriaHidden": null
+        }
+      ],
+      "consoleErrorCount": 0,
+      "httpErrorCount": 0
+    },
+    {
+      "name": "after-activity-errors-firecrawl-1440",
+      "url": "http://127.0.0.1:5178/p/daf0ceba-c961-4f38-996f-d51537f6ae43/activity?outcome=error&provider=firecrawl",
+      "dom": {
+        "innerWidth": 1440,
+        "innerHeight": 900,
+        "docScrollWidth": 1440,
+        "docClientWidth": 1440,
+        "docOverflow": false,
+        "mainScrollWidth": 1215,
+        "mainClientWidth": 1215,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 1138,
+        "tableWrapClientWidth": 1138,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": null,
+        "dialogClientWidth": null,
+        "artifacts": []
+      },
+      "consoleErrorCount": 0,
+      "httpErrorCount": 0
+    },
+    {
+      "name": "after-trace-detail-error-402-1440",
+      "url": "http://127.0.0.1:5178/p/daf0ceba-c961-4f38-996f-d51537f6ae43/activity?outcome=error&provider=firecrawl",
+      "dom": {
+        "innerWidth": 1440,
+        "innerHeight": 900,
+        "docScrollWidth": 1440,
+        "docClientWidth": 1440,
+        "docOverflow": false,
+        "mainScrollWidth": 1215,
+        "mainClientWidth": 1215,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 1138,
+        "tableWrapClientWidth": 1138,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": 1198,
+        "dialogClientWidth": 1198,
+        "artifacts": []
+      },
+      "requestOptionsVisibility": {
+        "ok": true,
+        "tabIndex": "0",
+        "overflowY": "auto",
+        "viewerScrollHeight": 215,
+        "viewerClientHeight": 215,
+        "viewerClipped": false,
+        "closingBrace": "}",
+        "cacheModeBox": {
+          "top": 589,
+          "bottom": 605,
+          "insideViewer": true,
+          "insideModalBody": true,
+          "insideViewport": true
+        },
+        "liveBox": {
+          "top": 589,
+          "bottom": 605,
+          "insideViewer": true,
+          "insideModalBody": true,
+          "insideViewport": true
+        },
+        "closingBox": {
+          "top": 607,
+          "bottom": 627,
+          "insideViewer": true,
+          "insideModalBody": true,
+          "insideViewport": true
+        }
+      },
+      "summaryAlignment": {
+        "aligned": true,
+        "topCells": [
+          {
+            "label": "Status",
+            "left": 667,
+            "right": 781
+          },
+          {
+            "label": "Provider",
+            "left": 781,
+            "right": 950
+          },
+          {
+            "label": "Initiated by",
+            "left": 950,
+            "right": 1095
+          },
+          {
+            "label": "Total latency",
+            "left": 1095,
+            "right": 1214
+          },
+          {
+            "label": "Results",
+            "left": 1214,
+            "right": 1295
+          }
+        ],
+        "bottomCells": [
+          {
+            "label": "Charge",
+            "left": 667,
+            "right": 781
+          },
+          {
+            "label": "Routing",
+            "left": 781,
+            "right": 1095
+          },
+          {
+            "label": "Fallback",
+            "left": 1095,
+            "right": 1295
+          }
+        ]
+      },
+      "consoleErrorCount": 0,
+      "httpErrorCount": 0
+    },
+    {
+      "name": "after-trace-detail-error-meta-1440",
+      "url": "http://127.0.0.1:5178/p/daf0ceba-c961-4f38-996f-d51537f6ae43/activity?outcome=error",
+      "dom": {
+        "innerWidth": 1440,
+        "innerHeight": 900,
+        "docScrollWidth": 1440,
+        "docClientWidth": 1440,
+        "docOverflow": false,
+        "mainScrollWidth": 1215,
+        "mainClientWidth": 1215,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 1138,
+        "tableWrapClientWidth": 1138,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": 1198,
+        "dialogClientWidth": 1198,
+        "artifacts": []
+      },
+      "summaryAlignment": {
+        "aligned": true,
+        "topCells": [
+          {
+            "label": "Status",
+            "left": 667,
+            "right": 781
+          },
+          {
+            "label": "Provider",
+            "left": 781,
+            "right": 950
+          },
+          {
+            "label": "Initiated by",
+            "left": 950,
+            "right": 1095
+          },
+          {
+            "label": "Total latency",
+            "left": 1095,
+            "right": 1214
+          },
+          {
+            "label": "Results",
+            "left": 1214,
+            "right": 1295
+          }
+        ],
+        "bottomCells": [
+          {
+            "label": "Charge",
+            "left": 667,
+            "right": 781
+          },
+          {
+            "label": "Routing",
+            "left": 781,
+            "right": 1095
+          },
+          {
+            "label": "Fallback",
+            "left": 1095,
+            "right": 1295
+          }
+        ]
+      },
+      "consoleErrorCount": 0,
+      "httpErrorCount": 0
+    },
+    {
+      "name": "after-activity-list-1024",
+      "url": "http://127.0.0.1:5178/p/daf0ceba-c961-4f38-996f-d51537f6ae43/activity",
+      "dom": {
+        "innerWidth": 1024,
+        "innerHeight": 768,
+        "docScrollWidth": 1024,
+        "docClientWidth": 1024,
+        "docOverflow": false,
+        "mainScrollWidth": 799,
+        "mainClientWidth": 799,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 723,
+        "tableWrapClientWidth": 722,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": null,
+        "dialogClientWidth": null,
+        "artifacts": []
+      },
+      "consoleErrorCount": 0,
+      "httpErrorCount": 0
+    },
+    {
+      "name": "after-activity-errors-1024",
+      "url": "http://127.0.0.1:5178/p/daf0ceba-c961-4f38-996f-d51537f6ae43/activity?outcome=error",
+      "dom": {
+        "innerWidth": 1024,
+        "innerHeight": 768,
+        "docScrollWidth": 1024,
+        "docClientWidth": 1024,
+        "docOverflow": false,
+        "mainScrollWidth": 799,
+        "mainClientWidth": 799,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 722,
+        "tableWrapClientWidth": 722,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": null,
+        "dialogClientWidth": null,
+        "artifacts": []
+      },
+      "consoleErrorCount": 0,
+      "httpErrorCount": 0
+    },
+    {
+      "name": "after-activity-errors-firecrawl-1024",
+      "url": "http://127.0.0.1:5178/p/daf0ceba-c961-4f38-996f-d51537f6ae43/activity?outcome=error&provider=firecrawl",
+      "dom": {
+        "innerWidth": 1024,
+        "innerHeight": 768,
+        "docScrollWidth": 1024,
+        "docClientWidth": 1024,
+        "docOverflow": false,
+        "mainScrollWidth": 799,
+        "mainClientWidth": 799,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 722,
+        "tableWrapClientWidth": 722,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": null,
+        "dialogClientWidth": null,
+        "artifacts": []
+      },
+      "consoleErrorCount": 0,
+      "httpErrorCount": 0
+    },
+    {
+      "name": "after-trace-detail-error-402-1024",
+      "url": "http://127.0.0.1:5178/p/daf0ceba-c961-4f38-996f-d51537f6ae43/activity?outcome=error&provider=firecrawl",
+      "dom": {
+        "innerWidth": 1024,
+        "innerHeight": 768,
+        "docScrollWidth": 1024,
+        "docClientWidth": 1024,
+        "docOverflow": false,
+        "mainScrollWidth": 799,
+        "mainClientWidth": 799,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 722,
+        "tableWrapClientWidth": 722,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": 1022,
+        "dialogClientWidth": 1022,
+        "artifacts": []
+      },
+      "requestOptionsVisibility": {
+        "ok": true,
+        "tabIndex": "0",
+        "overflowY": "auto",
+        "viewerScrollHeight": 215,
+        "viewerClientHeight": 215,
+        "viewerClipped": false,
+        "closingBrace": "}",
+        "cacheModeBox": {
+          "top": 523,
+          "bottom": 539,
+          "insideViewer": true,
+          "insideModalBody": true,
+          "insideViewport": true
+        },
+        "liveBox": {
+          "top": 523,
+          "bottom": 539,
+          "insideViewer": true,
+          "insideModalBody": true,
+          "insideViewport": true
+        },
+        "closingBox": {
+          "top": 541,
+          "bottom": 561,
+          "insideViewer": true,
+          "insideModalBody": true,
+          "insideViewport": true
+        }
+      },
+      "summaryAlignment": {
+        "aligned": true,
+        "topCells": [
+          {
+            "label": "Status",
+            "left": 468,
+            "right": 564
+          },
+          {
+            "label": "Provider",
+            "left": 564,
+            "right": 707
+          },
+          {
+            "label": "Initiated by",
+            "left": 707,
+            "right": 830
+          },
+          {
+            "label": "Total latency",
+            "left": 830,
+            "right": 930
+          },
+          {
+            "label": "Results",
+            "left": 930,
+            "right": 999
+          }
+        ],
+        "bottomCells": [
+          {
+            "label": "Charge",
+            "left": 468,
+            "right": 564
+          },
+          {
+            "label": "Routing",
+            "left": 564,
+            "right": 830
+          },
+          {
+            "label": "Fallback",
+            "left": 830,
+            "right": 999
+          }
+        ]
+      },
+      "consoleErrorCount": 0,
+      "httpErrorCount": 0
+    },
+    {
+      "name": "after-trace-detail-error-meta-1024",
+      "url": "http://127.0.0.1:5178/p/daf0ceba-c961-4f38-996f-d51537f6ae43/activity?outcome=error",
+      "dom": {
+        "innerWidth": 1024,
+        "innerHeight": 768,
+        "docScrollWidth": 1024,
+        "docClientWidth": 1024,
+        "docOverflow": false,
+        "mainScrollWidth": 799,
+        "mainClientWidth": 799,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 722,
+        "tableWrapClientWidth": 722,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": 1022,
+        "dialogClientWidth": 1022,
+        "artifacts": []
+      },
+      "summaryAlignment": {
+        "aligned": true,
+        "topCells": [
+          {
+            "label": "Status",
+            "left": 468,
+            "right": 564
+          },
+          {
+            "label": "Provider",
+            "left": 564,
+            "right": 707
+          },
+          {
+            "label": "Initiated by",
+            "left": 707,
+            "right": 830
+          },
+          {
+            "label": "Total latency",
+            "left": 830,
+            "right": 930
+          },
+          {
+            "label": "Results",
+            "left": 930,
+            "right": 999
+          }
+        ],
+        "bottomCells": [
+          {
+            "label": "Charge",
+            "left": 468,
+            "right": 564
+          },
+          {
+            "label": "Routing",
+            "left": 564,
+            "right": 830
+          },
+          {
+            "label": "Fallback",
+            "left": 830,
+            "right": 999
+          }
+        ]
+      },
+      "consoleErrorCount": 0,
+      "httpErrorCount": 0
+    }
+  ],
+  "consoleErrors": [],
+  "httpErrors": []
+}

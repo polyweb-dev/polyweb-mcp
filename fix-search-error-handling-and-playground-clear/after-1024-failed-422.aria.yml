@@ -1,0 +1,68 @@
+# http://localhost:5180/p/48663976-f1eb-497b-ba38-5d17a98665a4/playground
+- complementary:
+  - text: Polyweb
+  - button "Collapse sidebar" [expanded]
+  - navigation "Projects":
+    - 'button "Select project (current: Alpha - Shared team)"': Alpha - Shared team
+  - navigation "Project":
+    - link "Overview":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4
+    - link "Playground":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/playground
+    - link "Activity":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/activity
+    - link "Usage":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/usage
+    - link "Providers":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/providers
+    - link "Settings":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/settings
+    - link "Members":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/members
+    - link "API keys":
+      - /url: /p/48663976-f1eb-497b-ba38-5d17a98665a4/api-keys
+  - navigation "Primary":
+    - paragraph: System
+    - link "Providers":
+      - /url: /system/providers
+    - link "Quotas":
+      - /url: /system/quotas
+    - link "Cache":
+      - /url: /system/cache
+    - link "Updates":
+      - /url: /system/updates
+    - link "Projects":
+      - /url: /projects
+    - link "Keys and pools":
+      - /url: /account/keys
+    - link "Account":
+      - /url: /account
+  - button "Open user menu": admin1@example.com
+- main:
+  - heading "Playground" [level=2]
+  - paragraph: Run search and fetch through this project's providers
+  - tabpanel "Search":
+    - tablist "Playground view":
+      - tab "Search" [selected]
+      - tab "Fetch"
+    - textbox "Search query":
+      - /placeholder: Search the web
+      - text: polyweb brave search caller validation probe exceeding 600 characters token00 token01 token02 token03 token04 token05 token06 token07 token08 token09 token10 token11 token12 token13 token14 token15 token16 token17 token18 token19 token20 token21 token22 token23 token24 token25 token26 token27 token28 token29 token30 token31 token32 token33 token34 token35 token36 token37 token38 token39 token40 token41 token42 token43 token44 token45 token46 token47 token48 token49 token50 token51 token52 token53 token54 token55 token56 token57 token58 token59 token60 token61 token62 token63 token64 token65 token66 token67 token68 token69 token70 token71
+    - button "Search"
+    - separator
+    - text: Suggestions
+    - button "python async search aggregator"
+    - button "circuit breaker resilience patterns"
+    - button "keenable keyless free tier"
+    - text: Provider
+    - combobox "Provider": Brave Search
+    - text: Results Number of results
+    - spinbutton "Number of results": "6"
+    - text: Cache
+    - radiogroup "Cache mode":
+      - radio "Auto"
+      - radio "Live" [checked]
+      - radio "Cached"
+    - alert: Brave Search rejected the request (HTTP 422). Check your query or options.
+- paragraph: Brave Search rejected the request (HTTP 422). Check your query or options.
+- button "Dismiss"

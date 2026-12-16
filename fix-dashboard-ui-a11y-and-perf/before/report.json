@@ -1,0 +1,237 @@
+{
+  "phase": "before",
+  "baseUrl": "http://localhost:5180",
+  "timestamp": "2026-12-14T02:33:22.046Z",
+  "systemProvidersTest": {},
+  "item1_vaultUuid": {
+    "rawUuidMatches": [
+      "5787647c-2972-4bd2-b8e7-9efdb007be5c",
+      "5787647c-2972-4bd2-b8e7-9efdb007be5c",
+      "5787647c-2972-4bd2-b8e7-9efdb007be5c",
+      "5787647c-2972-4bd2-b8e7-9efdb007be5c"
+    ],
+    "unavailableLabelCount": 0
+  },
+  "item2_resultCardAria": {
+    "pressedButtonCount": 6,
+    "buttonNameLengths": [
+      327,
+      325,
+      326,
+      323,
+      334,
+      319
+    ],
+    "maxButtonNameLength": 334,
+    "sampleButtonName": "Understanding Reciprocal Rank Fusion Overview in 2025 https://www.reuters.com/reciprocal-rank-fusion-overview-766387 Experts note that recip",
+    "snippetPresentInAriaSnapshot": true,
+    "firstSnippetSample": "Experts note that reciprocal rank fusion overview trades simplicity for flexibil"
+  },
+  "item3_rowActionsPopover": {
+    "vaultRowActions": {
+      "triggerLabel": "Actions for dev-brave",
+      "popupRole": "dialog",
+      "popupAriaLabel": null,
+      "focusedOnOpen": {
+        "tag": "BUTTON",
+        "text": "Create pool",
+        "slot": null
+      },
+      "focusedAfterArrowDown": {
+        "tag": "BUTTON",
+        "text": "Create pool"
+      },
+      "popupClosedAfterEscape": true,
+      "focusReturnedToTrigger": true
+    },
+    "memberRowActions": {
+      "triggerLabel": "Actions for admin1@example.com",
+      "popupRole": "dialog",
+      "popupAriaLabel": null,
+      "focusedOnOpen": {
+        "tag": "BUTTON",
+        "text": "View permissions",
+        "slot": null
+      }
+    }
+  },
+  "item4_toastLiveRegion": {
+    "found": true,
+    "message": "Disabled provider \"brave\"",
+    "role": null,
+    "ariaLive": null,
+    "ariaAtomic": null,
+    "stackRole": null,
+    "stackAriaLive": null
+  },
+  "item5_projectSwitcherStale": {
+    "initialMenuItems": [
+      "Alpha - Shared team",
+      "Beta - Single admin",
+      "All projects"
+    ],
+    "menuItemsAfterRemoval": [
+      "Alpha - Shared team",
+      "Beta - Single admin",
+      "All projects"
+    ],
+    "betaStillVisible": true,
+    "navigatedToRemovedBeta": true,
+    "finalUrl": "/p/5787647c-2972-4bd2-b8e7-9efdb007be5c"
+  },
+  "item6_networkCounts": {
+    "adminFullGoto": {
+      "projects": {
+        "dashboard": 1,
+        "providers": 1,
+        "routing": 1,
+        "raw": [
+          {
+            "bucket": "admin-goto:projects",
+            "method": "GET",
+            "path": "/api/v1/providers",
+            "ts": 1797215633286
+          },
+          {
+            "bucket": "admin-goto:projects",
+            "method": "GET",
+            "path": "/api/v1/routing/config",
+            "ts": 1797215633286
+          },
+          {
+            "bucket": "admin-goto:projects",
+            "method": "GET",
+            "path": "/dashboard?limit=50",
+            "ts": 1797215633286
+          }
+        ]
+      },
+      "playground": {
+        "dashboard": 1,
+        "providers": 1,
+        "routing": 1,
+        "raw": [
+          {
+            "bucket": "admin-goto:playground",
+            "method": "GET",
+            "path": "/api/v1/providers",
+            "ts": 1797215636101
+          },
+          {
+            "bucket": "admin-goto:playground",
+            "method": "GET",
+            "path": "/api/v1/routing/config",
+            "ts": 1797215636101
+          },
+          {
+            "bucket": "admin-goto:playground",
+            "method": "GET",
+            "path": "/dashboard?limit=50",
+            "ts": 1797215636101
+          }
+        ]
+      },
+      "providers": {
+        "dashboard": 1,
+        "providers": 1,
+        "routing": 1,
+        "raw": [
+          {
+            "bucket": "admin-goto:providers",
+            "method": "GET",
+            "path": "/api/v1/providers",
+            "ts": 1797215638890
+          },
+          {
+            "bucket": "admin-goto:providers",
+            "method": "GET",
+            "path": "/api/v1/routing/config",
+            "ts": 1797215638892
+          },
+          {
+            "bucket": "admin-goto:providers",
+            "method": "GET",
+            "path": "/dashboard?limit=50",
+            "ts": 1797215638892
+          }
+        ]
+      },
+      "quotas": {
+        "dashboard": 1,
+        "providers": 1,
+        "routing": 1,
+        "raw": [
+          {
+            "bucket": "admin-goto:quotas",
+            "method": "GET",
+            "path": "/api/v1/providers",
+            "ts": 1797215642649
+          },
+          {
+            "bucket": "admin-goto:quotas",
+            "method": "GET",
+            "path": "/api/v1/routing/config",
+            "ts": 1797215642649
+          },
+          {
+            "bucket": "admin-goto:quotas",
+            "method": "GET",
+            "path": "/dashboard?limit=50",
+            "ts": 1797215642649
+          }
+        ]
+      }
+    },
+    "adminSpaNav": {
+      "projects-to-alpha": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      },
+      "alpha-to-playground": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      },
+      "playground-to-providers": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      },
+      "providers-to-quotas": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      },
+      "quotas-to-projects": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      },
+      "projects-back-to-quotas": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      }
+    },
+    "memberFullGoto": {
+      "projects": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      },
+      "playground": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      },
+      "providers": {
+        "dashboard": 0,
+        "providers": 0,
+        "routing": 0
+      }
+    }
+  },
+  "adminVideo": "/tmp/p92-media/before/page@ab672c2e594c8965bc5e951eac1cb71b.webm",
+  "memberVideo": "/tmp/p92-media/before/page@9e26c11a27bb0fccba65b8d1a436eb82.webm"
+}

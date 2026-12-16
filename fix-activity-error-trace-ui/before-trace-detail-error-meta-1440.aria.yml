@@ -1,0 +1,24 @@
+- dialog "Trace detail":
+  - heading "Trace detail" [level=2]
+  - paragraph: Search · Dec 14, 7:11 AM
+  - heading "Query" [level=4]
+  - text: Query not stored Metadata only
+  - term: Status
+  - definition: Error
+  - term: Provider
+  - definition: Exa
+  - term: Initiated by
+  - definition: admin1
+  - term: Total latency
+  - definition: 392 ms
+  - term: Results
+  - definition: —
+  - alert: Exa upstream request failed (HTTP 502)
+  - group "Trace detail views":
+    - button "Summary" [pressed]
+    - button "Timeline"
+  - paragraph
+  - button "Copy JSON"
+  - region "Summary":
+    - paragraph: Results were not stored (metadata-only trace policy)
+  - button "Close"

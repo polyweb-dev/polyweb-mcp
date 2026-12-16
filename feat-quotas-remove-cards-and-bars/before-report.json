@@ -1,0 +1,332 @@
+{
+  "generatedAt": "2026-12-14T19:18:39.442Z",
+  "stack": "polyweb-wt2-dev",
+  "baseUrl": "http://localhost:5176",
+  "captures": [
+    {
+      "name": "before-quotas-1440-dark",
+      "viewport": "1440x900",
+      "theme": "dark",
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "allowanceLeftCount": 1,
+      "allowanceCardCount": 3,
+      "progressBarCount": 10,
+      "keyBalanceColumns": [
+        "Provider",
+        "Key",
+        "Balance",
+        "Limits",
+        "Last refresh",
+        "Provider controls"
+      ],
+      "keyRowCount": 11,
+      "maxKeyLabelHeightPx": 20,
+      "balanceCells": [
+        "$37.50 left",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "997 credits left",
+        "—",
+        "—",
+        "—"
+      ],
+      "blankBalanceCells": 9,
+      "lastRefreshCells": [
+        "just now",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "3 min ago",
+        "—",
+        "—",
+        "—"
+      ],
+      "blankLastRefreshCells": 9
+    },
+    {
+      "name": "before-quotas-1024-dark",
+      "viewport": "1024x768",
+      "theme": "dark",
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "allowanceLeftCount": 1,
+      "allowanceCardCount": 3,
+      "progressBarCount": 10,
+      "keyBalanceColumns": [
+        "Provider",
+        "Key",
+        "Balance",
+        "Limits",
+        "Last refresh",
+        "Provider controls"
+      ],
+      "keyRowCount": 11,
+      "maxKeyLabelHeightPx": 20,
+      "balanceCells": [
+        "$37.50 left",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "997 credits left",
+        "—",
+        "—",
+        "—"
+      ],
+      "blankBalanceCells": 9,
+      "lastRefreshCells": [
+        "just now",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "3 min ago",
+        "—",
+        "—",
+        "—"
+      ],
+      "blankLastRefreshCells": 9
+    },
+    {
+      "name": "before-quotas-390-dark",
+      "viewport": "390x844",
+      "theme": "dark",
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "allowanceLeftCount": 1,
+      "allowanceCardCount": 3,
+      "progressBarCount": 10,
+      "keyBalanceColumns": [
+        "Provider",
+        "Key",
+        "Balance",
+        "Limits",
+        "Last refresh",
+        "Provider controls"
+      ],
+      "keyRowCount": 11,
+      "maxKeyLabelHeightPx": 20,
+      "balanceCells": [
+        "$37.50 left",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "997 credits left",
+        "—",
+        "—",
+        "—"
+      ],
+      "blankBalanceCells": 9,
+      "lastRefreshCells": [
+        "just now",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "3 min ago",
+        "—",
+        "—",
+        "—"
+      ],
+      "blankLastRefreshCells": 9
+    },
+    {
+      "name": "before-quotas-1440-light",
+      "viewport": "1440x900",
+      "theme": "light",
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "allowanceLeftCount": 1,
+      "allowanceCardCount": 3,
+      "progressBarCount": 10,
+      "keyBalanceColumns": [
+        "Provider",
+        "Key",
+        "Balance",
+        "Limits",
+        "Last refresh",
+        "Provider controls"
+      ],
+      "keyRowCount": 11,
+      "maxKeyLabelHeightPx": 20,
+      "balanceCells": [
+        "$37.50 left",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "997 credits left",
+        "—",
+        "—",
+        "—"
+      ],
+      "blankBalanceCells": 9,
+      "lastRefreshCells": [
+        "just now",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "3 min ago",
+        "—",
+        "—",
+        "—"
+      ],
+      "blankLastRefreshCells": 9
+    },
+    {
+      "name": "before-quotas-1024-light",
+      "viewport": "1024x768",
+      "theme": "light",
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "allowanceLeftCount": 1,
+      "allowanceCardCount": 3,
+      "progressBarCount": 10,
+      "keyBalanceColumns": [
+        "Provider",
+        "Key",
+        "Balance",
+        "Limits",
+        "Last refresh",
+        "Provider controls"
+      ],
+      "keyRowCount": 11,
+      "maxKeyLabelHeightPx": 20,
+      "balanceCells": [
+        "$37.50 left",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "997 credits left",
+        "—",
+        "—",
+        "—"
+      ],
+      "blankBalanceCells": 9,
+      "lastRefreshCells": [
+        "just now",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "3 min ago",
+        "—",
+        "—",
+        "—"
+      ],
+      "blankLastRefreshCells": 9
+    },
+    {
+      "name": "before-quotas-390-light",
+      "viewport": "390x844",
+      "theme": "light",
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "allowanceLeftCount": 1,
+      "allowanceCardCount": 3,
+      "progressBarCount": 10,
+      "keyBalanceColumns": [
+        "Provider",
+        "Key",
+        "Balance",
+        "Limits",
+        "Last refresh",
+        "Provider controls"
+      ],
+      "keyRowCount": 11,
+      "maxKeyLabelHeightPx": 20,
+      "balanceCells": [
+        "$37.50 left",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "997 credits left",
+        "—",
+        "—",
+        "—"
+      ],
+      "blankBalanceCells": 9,
+      "lastRefreshCells": [
+        "just now",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "—",
+        "3 min ago",
+        "—",
+        "—",
+        "—"
+      ],
+      "blankLastRefreshCells": 9
+    }
+  ],
+  "activityProviderCells": [
+    "Fetch",
+    "Fetch",
+    "Search",
+    "Search",
+    "Search",
+    "Search"
+  ],
+  "telemetry": {
+    "consoleErrors": [],
+    "pageErrors": [],
+    "apiErrors": []
+  }
+}

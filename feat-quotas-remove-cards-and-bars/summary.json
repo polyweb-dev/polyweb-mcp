@@ -1,0 +1,295 @@
+{
+ "branch": "feat/quotas-remove-cards-and-bars",
+ "codeChangeCommit": "65e41b97ceb7077ea7467549784f4682e19e9929",
+ "stack": "polyweb-wt2-dev",
+ "viewports": [
+  "1440x900",
+  "1024x768",
+  "390x844"
+ ],
+ "themes": [
+  "dark",
+  "light"
+ ],
+ "errors": {
+  "console": 0,
+  "page": 0,
+  "api": 0,
+  "statesConsole": 0,
+  "statesPage": 0,
+  "statesApi": 0
+ },
+ "maxHorizontalOverflowPx": 0,
+ "statesMaxOverflowPx": 0,
+ "progressBarCount": 0,
+ "blankBalanceCells": 0,
+ "maxKeyLabelHeightPx": 20,
+ "tavilyRateTierInline": {
+  "after-quotas-1440-dark": {
+   "yDeltaPx": 0,
+   "sameLine": true,
+   "rowHeightPx": 54,
+   "selectWidthPx": 112,
+   "cellOverflowPx": 0
+  },
+  "after-quotas-1024-dark": {
+   "yDeltaPx": 0,
+   "sameLine": true,
+   "rowHeightPx": 53,
+   "selectWidthPx": 102,
+   "cellOverflowPx": 0
+  },
+  "after-quotas-390-dark": {
+   "yDeltaPx": 0,
+   "sameLine": true,
+   "rowHeightPx": 199,
+   "selectWidthPx": 102,
+   "cellOverflowPx": 0
+  },
+  "after-quotas-1440-light": {
+   "yDeltaPx": 0,
+   "sameLine": true,
+   "rowHeightPx": 54,
+   "selectWidthPx": 112,
+   "cellOverflowPx": 0
+  },
+  "after-quotas-1024-light": {
+   "yDeltaPx": 0,
+   "sameLine": true,
+   "rowHeightPx": 53,
+   "selectWidthPx": 102,
+   "cellOverflowPx": 0
+  },
+  "after-quotas-390-light": {
+   "yDeltaPx": 0,
+   "sameLine": true,
+   "rowHeightPx": 199,
+   "selectWidthPx": 102,
+   "cellOverflowPx": 0
+  }
+ },
+ "tavilyRateTierInlineStates": {
+  "1024": {
+   "found": true,
+   "yDeltaPx": 0,
+   "sameLine": true,
+   "rowHeightPx": 53,
+   "cellOverflowPx": 0
+  },
+  "1440": {
+   "found": true,
+   "yDeltaPx": 0,
+   "sameLine": true,
+   "rowHeightPx": 54,
+   "cellOverflowPx": 0
+  }
+ },
+ "freeRows": [
+  {
+   "provider": "keenable",
+   "key": "dev-keenable",
+   "balance": "Not set"
+  },
+  {
+   "provider": "keenable",
+   "key": "dev-keenable-keyless",
+   "balance": "Free tier"
+  },
+  {
+   "provider": "tinyfish",
+   "key": "dev-tinyfish",
+   "balance": "Free tier"
+  }
+ ],
+ "stackedLimits390": [
+  {
+   "provider": "brave",
+   "valueTopOffsetPx": 4,
+   "direction": "row"
+  },
+  {
+   "provider": "exa",
+   "valueTopOffsetPx": 4,
+   "direction": "row"
+  },
+  {
+   "provider": "firecrawl",
+   "valueTopOffsetPx": 4,
+   "direction": "row"
+  },
+  {
+   "provider": "keenable",
+   "valueTopOffsetPx": 4,
+   "direction": "row"
+  },
+  {
+   "provider": "keenable",
+   "valueTopOffsetPx": 4,
+   "direction": "row"
+  },
+  {
+   "provider": "parallel",
+   "valueTopOffsetPx": 4,
+   "direction": "row"
+  },
+  {
+   "provider": "serper",
+   "valueTopOffsetPx": 4,
+   "direction": "row"
+  },
+  {
+   "provider": "tavily",
+   "valueTopOffsetPx": 4,
+   "direction": "row"
+  },
+  {
+   "provider": "tavily",
+   "valueTopOffsetPx": 4,
+   "direction": "row"
+  },
+  {
+   "provider": "tinyfish",
+   "valueTopOffsetPx": 4,
+   "direction": "row"
+  },
+  {
+   "provider": "youcom",
+   "valueTopOffsetPx": 4,
+   "direction": "row"
+  }
+ ],
+ "balanceCells1440": [
+  "$37.50 / $50.00 Manual · 6 min ago",
+  "Not set",
+  "Not checked",
+  "Not set",
+  "Free tier",
+  "Not checked",
+  "Not set",
+  "997 / 1,000 credits 10 min ago",
+  "Rate-limited",
+  "Free tier",
+  "Not checked"
+ ],
+ "columns": [
+  "Provider",
+  "Key",
+  "Balance",
+  "Limits",
+  "Provider controls"
+ ],
+ "popovers": {
+  "tavilyPopover": [
+   "Quota details",
+   "Monthly Tavily credits",
+   "Search cost (USD)",
+   "$0.0080",
+   "Fetch cost (USD)",
+   "$0.0016",
+   "Searches left",
+   "997",
+   "Fetches left",
+   "4,985",
+   "Search and fetch rate limit",
+   "100 requests per minute",
+   "Last sync",
+   "10 min ago",
+   "Free",
+   "999 Tavily credits of 1,000 Tavily credits",
+   "Resets on the first of the month",
+   "Tavily usage page"
+  ],
+  "tinyfishPopover": [
+   "Quota details",
+   "Search cost",
+   "Free",
+   "Fetch cost",
+   "Free",
+   "Rate limit",
+   "30 requests per minute",
+   "(per organization)",
+   "Search · day",
+   "12,000 of 12,000 requests left today",
+   "Search · hour",
+   "500 of 500 requests left this hour",
+   "Fetch · day",
+   "1,000 of 1,000 URLs left today"
+  ]
+ },
+ "tavilyBalanceTitle": "Reported by provider\n≈ $7.98 value\nDec 14, 9:55 PM",
+ "traceDetail": {
+  "hasRouting": true,
+  "hasFallback": true
+ },
+ "activityProviderCells": {
+  "column": 2,
+  "cells": [
+   "Tavily / URL",
+   "Tavily",
+   "Tavily",
+   "Tavily",
+   "Tavily / Exact",
+   "Tavily"
+  ]
+ },
+ "states": {
+  "1024": {
+   "tavilyRow": "Tavily dev-tavily Out of credits 0 credits left · 11 min ago 100 req/min Rate tier Development Refresh Set balance",
+   "keenableRow": "Keenable Free No key needed Free tier Search · hour 100% Fetch · hour 100% ",
+   "tavilyActionBoxes": [
+    {
+     "name": "Refresh Tavily balances",
+     "top": 491,
+     "bottom": 513,
+     "right": 875
+    },
+    {
+     "name": "Set balance for dev-tavily",
+     "top": 491,
+     "bottom": 513,
+     "right": 954
+    },
+    {
+     "name": "Actions for Tavily",
+     "top": 489,
+     "bottom": 515,
+     "right": 984
+    }
+   ]
+  },
+  "1440": {
+   "tavilyRow": "Tavily dev-tavily Out of credits 0 credits left · 11 min ago 100 req/min Rate tier Development Refresh Set balance",
+   "keenableRow": "Keenable Free No key needed Free tier Search · hour 100% Fetch · hour 100% ",
+   "tavilyActionBoxes": [
+    {
+     "name": "Refresh Tavily balances",
+     "top": 500,
+     "bottom": 522,
+     "right": 1268
+    },
+    {
+     "name": "Set balance for dev-tavily",
+     "top": 500,
+     "bottom": 522,
+     "right": 1356
+    },
+    {
+     "name": "Actions for Tavily",
+     "top": 498,
+     "bottom": 524,
+     "right": 1390
+    }
+   ]
+  }
+ },
+ "bravePrefill": {
+  "allowance": "50.00",
+  "remaining": "37.50",
+  "description": "Enter the current balance for dev-brave from the provider dashboard."
+ },
+ "rateTierOptions": [
+  "Development",
+  "Production"
+ ],
+ "head": "65e41b97ceb7077ea7467549784f4682e19e9929"
+}

@@ -1,0 +1,24 @@
+- dialog "Trace detail":
+  - heading "Trace detail" [level=2]
+  - paragraph: Search · Dec 14, 7:10 AM
+  - heading "Query" [level=4]
+  - paragraph: firecrawl 402 unbilled replayable probe
+  - term: Status
+  - definition: Error
+  - term: Provider
+  - definition: Firecrawl
+  - term: Initiated by
+  - definition: admin1
+  - term: Total latency
+  - definition: 145 ms
+  - term: Results
+  - definition: —
+  - alert: Firecrawl quota or credits exhausted (HTTP 402)
+  - group "Trace detail views":
+    - button "Summary" [pressed]
+    - button "Timeline"
+  - paragraph
+  - button "Copy JSON"
+  - region "Summary":
+    - paragraph: No results were recorded for this trace
+  - button "Close"

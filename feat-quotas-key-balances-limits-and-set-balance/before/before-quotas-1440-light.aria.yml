@@ -1,0 +1,163 @@
+# http://localhost:5176/system/quotas (light, 1440x900)
+- complementary:
+  - text: Polyweb
+  - button "Collapse sidebar" [expanded]
+  - navigation "Projects":
+    - button "Select project"
+  - navigation "Primary":
+    - paragraph: System
+    - link "Providers":
+      - /url: /system/providers
+    - link "Quotas":
+      - /url: /system/quotas
+    - link "Cache":
+      - /url: /system/cache
+    - link "Updates":
+      - /url: /system/updates
+    - link "Projects":
+      - /url: /projects
+    - link "Keys and pools":
+      - /url: /account/keys
+    - link "Account":
+      - /url: /account
+  - button "Open user menu": admin1
+- main:
+  - heading "Quotas" [level=2]
+  - paragraph: Provider balances and allowances across all projects
+  - region "Allowance left":
+    - heading "Allowance left" [level=3]
+    - article "Brave Search":
+      - heading "Brave Search" [level=4]
+      - button "Credit details for Brave Search"
+      - paragraph: Set balance · not reduced by usage
+      - button "Actions for Brave Search"
+      - text: Balance left
+      - progressbar "Brave Search balance remaining"
+      - text: 75% $37.50 / $50.00 USD
+    - article "Tavily":
+      - heading "Tavily" [level=4]
+      - button "Credit details for Tavily"
+      - paragraph: Reported by provider
+      - button "Refresh limits for Tavily": Refresh
+      - button "Actions for Tavily"
+      - text: Balance left
+      - progressbar "Tavily native Credits remaining"
+      - text: 99.7% 997 / 1,000 Tavily credits Rate tier
+      - combobox "Tavily rate tier (key environment)": Development
+    - article "Tinyfish":
+      - heading "Tinyfish" [level=4]
+      - text: Free
+      - button "Credit details for Tinyfish"
+      - paragraph: Locally counted usage
+      - text: Search · 12,000 of 12,000 requests left today
+      - progressbar "Tinyfish search daily requests remaining"
+      - text: Search · 500 of 500 requests left this hour
+      - progressbar "Tinyfish search hourly requests remaining"
+      - text: Fetch · 1,000 of 1,000 URLs left today
+      - progressbar "Tinyfish fetch daily URLs remaining"
+    - heading "Key balances" [level=3]
+    - table "Key balances":
+      - rowgroup:
+        - row "Provider Key Balance Last refresh Provider controls":
+          - columnheader "Provider"
+          - columnheader "Key"
+          - columnheader "Balance"
+          - columnheader "Last refresh"
+          - columnheader "Provider controls"
+      - rowgroup:
+        - row "Brave Search Credit details for Brave Search dev-brave $37.50 left 2 min ago Actions for Brave Search":
+          - cell "Brave Search Credit details for Brave Search":
+            - text: Brave Search
+            - button "Credit details for Brave Search"
+          - cell "dev-brave"
+          - cell "$37.50 left"
+          - cell "2 min ago"
+          - cell "Actions for Brave Search":
+            - button "Actions for Brave Search"
+        - row "Exa Credit details for Exa dev-exa — — Actions for Exa":
+          - cell "Exa Credit details for Exa":
+            - text: Exa
+            - button "Credit details for Exa"
+          - cell "dev-exa"
+          - cell "—"
+          - cell "—"
+          - cell "Actions for Exa":
+            - button "Actions for Exa"
+        - row "Firecrawl Credit details for Firecrawl dev-firecrawl — — Refresh Firecrawl balances Actions for Firecrawl":
+          - cell "Firecrawl Credit details for Firecrawl":
+            - text: Firecrawl
+            - button "Credit details for Firecrawl"
+          - cell "dev-firecrawl"
+          - cell "—"
+          - cell "—"
+          - cell "Refresh Firecrawl balances Actions for Firecrawl":
+            - button "Refresh Firecrawl balances": Refresh
+            - button "Actions for Firecrawl"
+        - row "Parallel Credit details for Parallel dev-parallel — — Actions for Parallel":
+          - cell "Parallel Credit details for Parallel":
+            - text: Parallel
+            - button "Credit details for Parallel"
+          - cell "dev-parallel"
+          - cell "—"
+          - cell "—"
+          - cell "Actions for Parallel":
+            - button "Actions for Parallel"
+        - row "Serper Credit details for Serper dev-serper — — Actions for Serper":
+          - cell "Serper Credit details for Serper":
+            - text: Serper
+            - button "Credit details for Serper"
+          - cell "dev-serper"
+          - cell "—"
+          - cell "—"
+          - cell "Actions for Serper":
+            - button "Actions for Serper"
+        - row "Tavily Credit details for Tavily dev-tavily 997 credits left 20 min ago Refresh Tavily balances Actions for Tavily":
+          - cell "Tavily Credit details for Tavily":
+            - text: Tavily
+            - button "Credit details for Tavily"
+          - cell "dev-tavily"
+          - cell "997 credits left"
+          - cell "20 min ago"
+          - cell "Refresh Tavily balances Actions for Tavily":
+            - button "Refresh Tavily balances": Refresh
+            - button "Actions for Tavily"
+        - row "dev-tavily-keyless — —":
+          - cell "dev-tavily-keyless"
+          - cell "—"
+          - cell "—"
+          - cell
+        - row "Tinyfish Free Credit details for Tinyfish dev-tinyfish — —":
+          - cell "Tinyfish Free Credit details for Tinyfish":
+            - text: Tinyfish Free
+            - button "Credit details for Tinyfish"
+          - cell "dev-tinyfish"
+          - cell "—"
+          - cell "—"
+          - cell
+        - row "You.com Credit details for You.com dev-you — — Refresh You.com balances Actions for You.com":
+          - cell "You.com Credit details for You.com":
+            - text: You.com
+            - button "Credit details for You.com"
+          - cell "dev-you"
+          - cell "—"
+          - cell "—"
+          - cell "Refresh You.com balances Actions for You.com":
+            - button "Refresh You.com balances": Refresh
+            - button "Actions for You.com"
+  - region "Usage totals":
+    - heading "Usage totals" [level=3]
+    - table "Usage totals":
+      - rowgroup:
+        - row "Provider Searches URLs fetched Cost p95":
+          - columnheader "Provider"
+          - columnheader "Searches"
+          - columnheader "URLs fetched"
+          - columnheader "Cost"
+          - columnheader "p95"
+      - rowgroup:
+        - row "Tavily 3 1 $0.024 13 ms":
+          - cell "Tavily"
+          - cell "3"
+          - cell "1"
+          - cell "$0.024"
+          - cell "13 ms"

@@ -1,0 +1,175 @@
+{
+  "mode": "before",
+  "captures": [
+    {
+      "name": "before-activity-list-1440",
+      "url": "http://127.0.0.1:5178/p/1af094ed-067a-4b15-bdc9-2e18b3e9ccfb/activity",
+      "dom": {
+        "innerWidth": 1440,
+        "innerHeight": 900,
+        "docScrollWidth": 1440,
+        "docClientWidth": 1440,
+        "docOverflow": false,
+        "mainScrollWidth": 1215,
+        "mainClientWidth": 1215,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 1138,
+        "tableWrapClientWidth": 1138,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": null,
+        "dialogClientWidth": null,
+        "artifacts": []
+      },
+      "consoleErrorCount": 1,
+      "httpErrorCount": 1
+    },
+    {
+      "name": "before-activity-errors-1440",
+      "url": "http://127.0.0.1:5178/p/1af094ed-067a-4b15-bdc9-2e18b3e9ccfb/activity?outcome=error",
+      "dom": {
+        "innerWidth": 1440,
+        "innerHeight": 900,
+        "docScrollWidth": 1440,
+        "docClientWidth": 1440,
+        "docOverflow": false,
+        "mainScrollWidth": 1215,
+        "mainClientWidth": 1215,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 1138,
+        "tableWrapClientWidth": 1138,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": null,
+        "dialogClientWidth": null,
+        "artifacts": []
+      },
+      "consoleErrorCount": 1,
+      "httpErrorCount": 1
+    },
+    {
+      "name": "before-trace-detail-error-402-1440",
+      "url": "http://127.0.0.1:5178/p/1af094ed-067a-4b15-bdc9-2e18b3e9ccfb/activity?outcome=error",
+      "dom": {
+        "innerWidth": 1440,
+        "innerHeight": 900,
+        "docScrollWidth": 1440,
+        "docClientWidth": 1440,
+        "docOverflow": false,
+        "mainScrollWidth": 1215,
+        "mainClientWidth": 1215,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 1138,
+        "tableWrapClientWidth": 1138,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": 1198,
+        "dialogClientWidth": 1198,
+        "artifacts": []
+      },
+      "consoleErrorCount": 1,
+      "httpErrorCount": 1
+    },
+    {
+      "name": "before-trace-detail-error-meta-1440",
+      "url": "http://127.0.0.1:5178/p/1af094ed-067a-4b15-bdc9-2e18b3e9ccfb/activity?outcome=error",
+      "dom": {
+        "innerWidth": 1440,
+        "innerHeight": 900,
+        "docScrollWidth": 1440,
+        "docClientWidth": 1440,
+        "docOverflow": false,
+        "mainScrollWidth": 1215,
+        "mainClientWidth": 1215,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 1138,
+        "tableWrapClientWidth": 1138,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": 1198,
+        "dialogClientWidth": 1198,
+        "artifacts": []
+      },
+      "consoleErrorCount": 1,
+      "httpErrorCount": 1
+    },
+    {
+      "name": "before-activity-list-1024",
+      "url": "http://127.0.0.1:5178/p/1af094ed-067a-4b15-bdc9-2e18b3e9ccfb/activity",
+      "dom": {
+        "innerWidth": 1024,
+        "innerHeight": 768,
+        "docScrollWidth": 1024,
+        "docClientWidth": 1024,
+        "docOverflow": false,
+        "mainScrollWidth": 799,
+        "mainClientWidth": 799,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 722,
+        "tableWrapClientWidth": 722,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": null,
+        "dialogClientWidth": null,
+        "artifacts": []
+      },
+      "consoleErrorCount": 1,
+      "httpErrorCount": 1
+    },
+    {
+      "name": "before-activity-errors-1024",
+      "url": "http://127.0.0.1:5178/p/1af094ed-067a-4b15-bdc9-2e18b3e9ccfb/activity?outcome=error",
+      "dom": {
+        "innerWidth": 1024,
+        "innerHeight": 768,
+        "docScrollWidth": 1024,
+        "docClientWidth": 1024,
+        "docOverflow": false,
+        "mainScrollWidth": 799,
+        "mainClientWidth": 799,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 722,
+        "tableWrapClientWidth": 722,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": null,
+        "dialogClientWidth": null,
+        "artifacts": []
+      },
+      "consoleErrorCount": 1,
+      "httpErrorCount": 1
+    },
+    {
+      "name": "before-trace-detail-error-402-1024",
+      "url": "http://127.0.0.1:5178/p/1af094ed-067a-4b15-bdc9-2e18b3e9ccfb/activity?outcome=error",
+      "dom": {
+        "innerWidth": 1024,
+        "innerHeight": 768,
+        "docScrollWidth": 1024,
+        "docClientWidth": 1024,
+        "docOverflow": false,
+        "mainScrollWidth": 799,
+        "mainClientWidth": 799,
+        "mainOverflow": false,
+        "tableWrapScrollWidth": 722,
+        "tableWrapClientWidth": 722,
+        "tableWrapOverflow": false,
+        "dialogOverflow": false,
+        "dialogScrollWidth": 1022,
+        "dialogClientWidth": 1022,
+        "artifacts": []
+      },
+      "consoleErrorCount": 1,
+      "httpErrorCount": 1
+    }
+  ],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+  ],
+  "httpErrors": [
+    {
+      "status": 401,
+      "url": "http://127.0.0.1:5178/auth/jwt/refresh"
+    }
+  ]
+}

@@ -1,0 +1,179 @@
+# http://localhost:5176/system/quotas (light, 390x844)
+- button "Open navigation"
+- main:
+  - heading "Quotas" [level=2]
+  - paragraph: Provider balances and allowances across all projects
+  - region "Allowance left":
+    - heading "Allowance left" [level=3]
+    - article "Brave Search":
+      - heading "Brave Search" [level=4]
+      - button "Credit details for Brave Search"
+      - paragraph: Set balance · not reduced by usage
+      - button "Actions for Brave Search"
+      - text: Balance left
+      - progressbar "Brave Search balance remaining"
+      - text: 75% $37.50 / $50.00 USD
+    - article "Tavily":
+      - heading "Tavily" [level=4]
+      - button "Credit details for Tavily"
+      - paragraph: Reported by provider
+      - button "Refresh limits for Tavily": Refresh
+      - button "Actions for Tavily"
+      - text: Balance left
+      - progressbar "Tavily native Credits remaining"
+      - text: 99.7% 997 / 1,000 Tavily credits Rate tier
+      - combobox "Tavily rate tier (key environment)": Development
+    - article "Tinyfish":
+      - heading "Tinyfish" [level=4]
+      - text: Free
+      - button "Credit details for Tinyfish"
+      - paragraph: Locally counted usage
+      - text: Search · 12,000 of 12,000 requests left today
+      - progressbar "Tinyfish search daily requests remaining"
+      - text: Search · 500 of 500 requests left this hour
+      - progressbar "Tinyfish search hourly requests remaining"
+      - text: Fetch · 1,000 of 1,000 URLs left today
+      - progressbar "Tinyfish fetch daily URLs remaining"
+    - heading "Key balances" [level=3]
+    - table "Key balances":
+      - rowgroup:
+        - row "Provider Key Balance Limits Last refresh Provider controls":
+          - columnheader "Provider"
+          - columnheader "Key"
+          - columnheader "Balance"
+          - columnheader "Limits"
+          - columnheader "Last refresh"
+          - columnheader "Provider controls"
+      - rowgroup:
+        - row "Brave Search Credit details for Brave Search Key dev-brave Balance $37.50 left Limits 50 req/s Last refresh just now Set balance for dev-brave Actions for Brave Search":
+          - cell "Brave Search Credit details for Brave Search":
+            - text: Brave Search
+            - button "Credit details for Brave Search"
+          - cell "Key dev-brave"
+          - cell "Balance $37.50 left"
+          - cell "Limits 50 req/s"
+          - cell "Last refresh just now"
+          - cell "Set balance for dev-brave Actions for Brave Search":
+            - button "Set balance for dev-brave": Set balance
+            - button "Actions for Brave Search"
+        - row "Exa Credit details for Exa Key dev-exa Balance — Limits Search 10 req/s Fetch 100 req/s Last refresh — Set balance for dev-exa Actions for Exa":
+          - cell "Exa Credit details for Exa":
+            - text: Exa
+            - button "Credit details for Exa"
+          - cell "Key dev-exa"
+          - cell "Balance —"
+          - cell "Limits Search 10 req/s Fetch 100 req/s"
+          - cell "Last refresh —"
+          - cell "Set balance for dev-exa Actions for Exa":
+            - button "Set balance for dev-exa": Set balance
+            - button "Actions for Exa"
+        - row "Firecrawl Credit details for Firecrawl Key dev-firecrawl Balance — Limits 10 req/min Last refresh — Refresh Firecrawl balances Actions for Firecrawl":
+          - cell "Firecrawl Credit details for Firecrawl":
+            - text: Firecrawl
+            - button "Credit details for Firecrawl"
+          - cell "Key dev-firecrawl"
+          - cell "Balance —"
+          - cell "Limits 10 req/min"
+          - cell "Last refresh —"
+          - cell "Refresh Firecrawl balances Actions for Firecrawl":
+            - button "Refresh Firecrawl balances": Refresh
+            - button "Actions for Firecrawl"
+        - row "Keenable Free Credit details for Keenable Key dev-keenable Balance — Limits 10 req/s Last refresh — Set balance for dev-keenable Actions for Keenable":
+          - cell "Keenable Free Credit details for Keenable":
+            - text: Keenable Free
+            - button "Credit details for Keenable"
+          - cell "Key dev-keenable"
+          - cell "Balance —"
+          - cell "Limits 10 req/s"
+          - cell "Last refresh —"
+          - cell "Set balance for dev-keenable Actions for Keenable":
+            - button "Set balance for dev-keenable": Set balance
+            - button "Actions for Keenable"
+        - row "Key dev-keenable-keyless Balance — Limits Search 1,000/1,000 req/hr left Fetch 1,000/1,000 req/hr left Last refresh —":
+          - cell "Key dev-keenable-keyless"
+          - cell "Balance —"
+          - cell "Limits Search 1,000/1,000 req/hr left Fetch 1,000/1,000 req/hr left":
+            - text: Limits Search
+            - progressbar "Keenable search hourly requests remaining"
+            - text: Fetch
+            - progressbar "Keenable fetch hourly requests remaining"
+          - cell "Last refresh —"
+        - row "Parallel Credit details for Parallel Key dev-parallel Balance — Limits 600 req/min Last refresh — Actions for Parallel":
+          - cell "Parallel Credit details for Parallel":
+            - text: Parallel
+            - button "Credit details for Parallel"
+          - cell "Key dev-parallel"
+          - cell "Balance —"
+          - cell "Limits 600 req/min"
+          - cell "Last refresh —"
+          - cell "Actions for Parallel":
+            - button "Actions for Parallel"
+        - row "Serper Credit details for Serper Key dev-serper Balance — Limits 50 req/s Last refresh — Set balance for dev-serper Actions for Serper":
+          - cell "Serper Credit details for Serper":
+            - text: Serper
+            - button "Credit details for Serper"
+          - cell "Key dev-serper"
+          - cell "Balance —"
+          - cell "Limits 50 req/s"
+          - cell "Last refresh —"
+          - cell "Set balance for dev-serper Actions for Serper":
+            - button "Set balance for dev-serper": Set balance
+            - button "Actions for Serper"
+        - row "Tavily Credit details for Tavily Key dev-tavily Balance 997 credits left Limits 100 req/min Last refresh 16 min ago Refresh Tavily balances Actions for Tavily":
+          - cell "Tavily Credit details for Tavily":
+            - text: Tavily
+            - button "Credit details for Tavily"
+          - cell "Key dev-tavily"
+          - cell "Balance 997 credits left"
+          - cell "Limits 100 req/min"
+          - cell "Last refresh 16 min ago"
+          - cell "Refresh Tavily balances Actions for Tavily":
+            - button "Refresh Tavily balances": Refresh
+            - button "Actions for Tavily"
+        - row "Key dev-tavily-keyless Balance — Limits — Last refresh —":
+          - cell "Key dev-tavily-keyless"
+          - cell "Balance —"
+          - cell "Limits —"
+          - cell "Last refresh —"
+        - row "Tinyfish Free Credit details for Tinyfish Key dev-tinyfish Balance — Limits Search · day 12,000/12,000 req/day left Search · hour 500/500 req/hr left Fetch 1,000/1,000 URLs/day left Last refresh —":
+          - cell "Tinyfish Free Credit details for Tinyfish":
+            - text: Tinyfish Free
+            - button "Credit details for Tinyfish"
+          - cell "Key dev-tinyfish"
+          - cell "Balance —"
+          - cell "Limits Search · day 12,000/12,000 req/day left Search · hour 500/500 req/hr left Fetch 1,000/1,000 URLs/day left":
+            - text: Limits Search · day
+            - progressbar "Tinyfish search daily requests remaining"
+            - text: Search · hour
+            - progressbar "Tinyfish search hourly requests remaining"
+            - text: Fetch
+            - progressbar "Tinyfish fetch daily URLs remaining"
+          - cell "Last refresh —"
+        - row "You.com Credit details for You.com Key dev-you Balance — Limits 10 req/s Last refresh — Refresh You.com balances Actions for You.com":
+          - cell "You.com Credit details for You.com":
+            - text: You.com
+            - button "Credit details for You.com"
+          - cell "Key dev-you"
+          - cell "Balance —"
+          - cell "Limits 10 req/s"
+          - cell "Last refresh —"
+          - cell "Refresh You.com balances Actions for You.com":
+            - button "Refresh You.com balances": Refresh
+            - button "Actions for You.com"
+  - region "Usage totals":
+    - heading "Usage totals" [level=3]
+    - table "Usage totals":
+      - rowgroup:
+        - row "Provider Searches URLs fetched Cost p95":
+          - columnheader "Provider"
+          - columnheader "Searches"
+          - columnheader "URLs fetched"
+          - columnheader "Cost"
+          - columnheader "p95"
+      - rowgroup:
+        - row "Tavily Searches 3 URLs fetched 1 Cost $0.024 p95 12 ms":
+          - cell "Tavily"
+          - cell "Searches 3"
+          - cell "URLs fetched 1"
+          - cell "Cost $0.024"
+          - cell "p95 12 ms"

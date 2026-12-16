@@ -1,0 +1,89 @@
+- complementary:
+  - text: Polyweb
+  - button "Collapse sidebar" [expanded]
+  - navigation "Projects":
+    - 'button "Select project (current: Alpha - Shared team)"': Alpha - Shared team
+  - navigation "Project":
+    - link "Overview":
+      - /url: /p/daf0ceba-c961-4f38-996f-d51537f6ae43
+    - link "Playground":
+      - /url: /p/daf0ceba-c961-4f38-996f-d51537f6ae43/playground
+    - link "Activity":
+      - /url: /p/daf0ceba-c961-4f38-996f-d51537f6ae43/activity
+    - link "Usage":
+      - /url: /p/daf0ceba-c961-4f38-996f-d51537f6ae43/usage
+    - link "Providers":
+      - /url: /p/daf0ceba-c961-4f38-996f-d51537f6ae43/providers
+    - link "Settings":
+      - /url: /p/daf0ceba-c961-4f38-996f-d51537f6ae43/settings
+    - link "Members":
+      - /url: /p/daf0ceba-c961-4f38-996f-d51537f6ae43/members
+    - link "API keys":
+      - /url: /p/daf0ceba-c961-4f38-996f-d51537f6ae43/api-keys
+  - navigation "Primary":
+    - paragraph: System
+    - link "Providers":
+      - /url: /system/providers
+    - link "Quotas":
+      - /url: /system/quotas
+    - link "Cache":
+      - /url: /system/cache
+    - link "Updates":
+      - /url: /system/updates
+    - link "Projects":
+      - /url: /projects
+    - link "Keys and pools":
+      - /url: /account/keys
+    - link "Account":
+      - /url: /account
+  - button "Open user menu": admin1
+- main:
+  - heading "Activity" [level=2]
+  - paragraph: Every search and fetch this project ran
+  - button "Refresh"
+  - group "Operation":
+    - button "All" [pressed]
+    - button "Search"
+    - button "Fetch"
+  - group "Outcome":
+    - button "All"
+    - button "Success"
+    - button "Partial"
+    - button "Error" [pressed]
+  - combobox "Provider": Firecrawl
+  - table "Activity":
+    - rowgroup:
+      - row "Time Operation Provider Initiated by Status Charge Latency Results Actions":
+        - columnheader "Time"
+        - columnheader "Operation"
+        - columnheader "Provider"
+        - columnheader "Initiated by"
+        - columnheader "Status"
+        - columnheader "Charge"
+        - columnheader "Latency"
+        - columnheader "Results"
+        - columnheader "Actions"
+    - rowgroup:
+      - row "8 min ago Search Firecrawl Require admin1 Error Firecrawl budget exhausted; vendor call skipped $0 Unbilled 11 ms — View details":
+        - cell "8 min ago"
+        - cell "Search"
+        - cell "Firecrawl Require"
+        - cell "admin1"
+        - cell "Error Firecrawl budget exhausted; vendor call skipped"
+        - cell "$0 Unbilled"
+        - cell "11 ms"
+        - cell "—"
+        - cell "View details":
+          - button "View details"
+      - row "8 min ago Search Firecrawl Require · no fallback admin1 Error Firecrawl quota or credits exhausted (HTTP 402) $0 Unbilled 199 ms — View details":
+        - cell "8 min ago"
+        - cell "Search"
+        - cell "Firecrawl Require · no fallback"
+        - cell "admin1"
+        - cell "Error Firecrawl quota or credits exhausted (HTTP 402)"
+        - cell "$0 Unbilled"
+        - cell "199 ms"
+        - cell "—"
+        - cell "View details":
+          - button "View details"
+  - paragraph: Showing 2 traces

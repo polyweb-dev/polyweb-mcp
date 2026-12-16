@@ -1,0 +1,1577 @@
+{
+  "generatedAt": "2026-12-14T18:14:58.193Z",
+  "stack": "polyweb-wt2-dev",
+  "baseUrl": "http://localhost:5176",
+  "pass": true,
+  "telemetry": {
+    "consoleErrorCount": 0,
+    "consoleErrors": [],
+    "pageErrorCount": 0,
+    "pageErrors": [],
+    "apiErrorCount": 0,
+    "apiErrors": []
+  },
+  "invariants": {
+    "allZeroOverflow": true,
+    "all1024KeysSingleLine": true,
+    "all390UsageNoMidWordBreak": true,
+    "noDuplicateMeterAria": true
+  },
+  "modalChecks": {
+    "bravePrefill": {
+      "allowance": "50.00",
+      "remaining": "37.50",
+      "description": "Enter the current balance for dev-brave from the provider dashboard."
+    },
+    "keenableRequestsUnit": {
+      "hasAllowanceRequests": true,
+      "hasRemainingRequests": true,
+      "hasUnitsFallback": false,
+      "description": "Enter the current balance for dev-keenable from the provider dashboard."
+    }
+  },
+  "stateChecks": {
+    "note": "Live Slot 2 with targeted /limits/keys response shaping for Keenable (empty -> No key needed) and Tavily (source=vendor_402 -> Out of credits + Set balance).",
+    "hasNoKeyNeeded": true,
+    "hasOutOfCredits": true,
+    "hasTavily402SetBalance": true,
+    "overflow1440": {
+      "document": 0,
+      "main": 0,
+      "keyBalancesPanel": 0,
+      "usageTotalsPanel": 0
+    },
+    "overflow1024": {
+      "document": 0,
+      "main": 0,
+      "keyBalancesPanel": 0,
+      "usageTotalsPanel": 0
+    }
+  },
+  "captures": [
+    {
+      "name": "after-quotas-1440-dark",
+      "viewportLabel": "1440x900",
+      "theme": "dark",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "keyLabels": [
+        {
+          "text": "dev-brave",
+          "heightPx": 20,
+          "widthPx": 64.7,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-exa",
+          "heightPx": 20,
+          "widthPx": 51.2,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-firecrawl",
+          "heightPx": 20,
+          "widthPx": 82.7,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-keenable",
+          "heightPx": 20,
+          "widthPx": 87.3,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-keenable-keyless",
+          "heightPx": 20,
+          "widthPx": 139.9,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-parallel",
+          "heightPx": 20,
+          "widthPx": 74.6,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-serper",
+          "heightPx": 20,
+          "widthPx": 69.8,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tavily",
+          "heightPx": 20,
+          "widthPx": 61.6,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tavily-keyless",
+          "heightPx": 20,
+          "widthPx": 114.2,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tinyfish",
+          "heightPx": 20,
+          "widthPx": 73.7,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-you",
+          "heightPx": 20,
+          "widthPx": 52.5,
+          "lineCount": 1
+        }
+      ],
+      "maxKeyLabelHeightPx": 20,
+      "maxKeyLabelLineCount": 1,
+      "lastRefreshLabels": [
+        {
+          "text": "just now",
+          "heightPx": 16,
+          "widthPx": 50.5,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        },
+        {
+          "text": "16 min ago",
+          "heightPx": 16,
+          "widthPx": 66.8,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        }
+      ],
+      "maxLastRefreshLineCount": 1,
+      "meterValueLabels": [
+        {
+          "text": "1,000/1,000 req/hr left",
+          "heightPx": 15,
+          "widthPx": 128.5,
+          "lineCount": 1
+        },
+        {
+          "text": "1,000/1,000 req/hr left",
+          "heightPx": 15,
+          "widthPx": 128.5,
+          "lineCount": 1
+        },
+        {
+          "text": "12,000/12,000 req/day left",
+          "heightPx": 15,
+          "widthPx": 153.2,
+          "lineCount": 1
+        },
+        {
+          "text": "500/500 req/hr left",
+          "heightPx": 15,
+          "widthPx": 107.6,
+          "lineCount": 1
+        },
+        {
+          "text": "1,000/1,000 URLs/day left",
+          "heightPx": 15,
+          "widthPx": 148,
+          "lineCount": 1
+        }
+      ],
+      "maxMeterValueLineCount": 1,
+      "ceilingItems": [
+        {
+          "text": "50 req/s",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        },
+        {
+          "text": "Search 10 req/s",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        },
+        {
+          "text": "Fetch 100 req/s",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/min",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/s",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        },
+        {
+          "text": "600 req/min",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        },
+        {
+          "text": "50 req/s",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        },
+        {
+          "text": "100 req/min",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/s",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        }
+      ],
+      "maxCeilingItemLineCount": 1,
+      "usageProviderLabels": [
+        {
+          "text": "Tavily",
+          "heightPx": 20,
+          "widthPx": 32.8,
+          "lineCount": 1
+        }
+      ],
+      "maxUsageProviderLineCount": 1,
+      "duplicateMeterAria": false
+    },
+    {
+      "name": "after-quotas-1024-dark",
+      "viewportLabel": "1024x768",
+      "theme": "dark",
+      "viewport": {
+        "width": 1024,
+        "height": 768
+      },
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "keyLabels": [
+        {
+          "text": "dev-brave",
+          "heightPx": 20,
+          "widthPx": 57.2,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-exa",
+          "heightPx": 20,
+          "widthPx": 45.3,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-firecrawl",
+          "heightPx": 20,
+          "widthPx": 73.1,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-keenable",
+          "heightPx": 20,
+          "widthPx": 77.2,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-keenable-keyless",
+          "heightPx": 20,
+          "widthPx": 123.8,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-parallel",
+          "heightPx": 20,
+          "widthPx": 66,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-serper",
+          "heightPx": 20,
+          "widthPx": 61.8,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tavily",
+          "heightPx": 20,
+          "widthPx": 54.5,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tavily-keyless",
+          "heightPx": 20,
+          "widthPx": 101.1,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tinyfish",
+          "heightPx": 20,
+          "widthPx": 65.2,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-you",
+          "heightPx": 20,
+          "widthPx": 46.5,
+          "lineCount": 1
+        }
+      ],
+      "maxKeyLabelHeightPx": 20,
+      "maxKeyLabelLineCount": 1,
+      "lastRefreshLabels": [
+        {
+          "text": "just now",
+          "heightPx": 15,
+          "widthPx": 44.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "16 min ago",
+          "heightPx": 15,
+          "widthPx": 59.1,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        }
+      ],
+      "maxLastRefreshLineCount": 1,
+      "meterValueLabels": [
+        {
+          "text": "1,000/1,000 req/hr left",
+          "heightPx": 13.8,
+          "widthPx": 117.8,
+          "lineCount": 1
+        },
+        {
+          "text": "1,000/1,000 req/hr left",
+          "heightPx": 13.8,
+          "widthPx": 117.8,
+          "lineCount": 1
+        },
+        {
+          "text": "12,000/12,000 req/day left",
+          "heightPx": 13.8,
+          "widthPx": 140.5,
+          "lineCount": 1
+        },
+        {
+          "text": "500/500 req/hr left",
+          "heightPx": 13.8,
+          "widthPx": 98.6,
+          "lineCount": 1
+        },
+        {
+          "text": "1,000/1,000 URLs/day left",
+          "heightPx": 13.8,
+          "widthPx": 135.6,
+          "lineCount": 1
+        }
+      ],
+      "maxMeterValueLineCount": 1,
+      "ceilingItems": [
+        {
+          "text": "50 req/s",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        },
+        {
+          "text": "Search 10 req/s",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        },
+        {
+          "text": "Fetch 100 req/s",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/min",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/s",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        },
+        {
+          "text": "600 req/min",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        },
+        {
+          "text": "50 req/s",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        },
+        {
+          "text": "100 req/min",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/s",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        }
+      ],
+      "maxCeilingItemLineCount": 1,
+      "usageProviderLabels": [
+        {
+          "text": "Tavily",
+          "heightPx": 20,
+          "widthPx": 32.8,
+          "lineCount": 1
+        }
+      ],
+      "maxUsageProviderLineCount": 1,
+      "duplicateMeterAria": false
+    },
+    {
+      "name": "after-quotas-390-dark",
+      "viewportLabel": "390x844",
+      "theme": "dark",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "keyLabels": [
+        {
+          "text": "dev-brave",
+          "heightPx": 20,
+          "widthPx": 57.2,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-exa",
+          "heightPx": 20,
+          "widthPx": 45.3,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-firecrawl",
+          "heightPx": 20,
+          "widthPx": 73.1,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-keenable",
+          "heightPx": 20,
+          "widthPx": 77.2,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-keenable-keyless",
+          "heightPx": 20,
+          "widthPx": 123.8,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-parallel",
+          "heightPx": 20,
+          "widthPx": 66,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-serper",
+          "heightPx": 20,
+          "widthPx": 61.8,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tavily",
+          "heightPx": 20,
+          "widthPx": 54.5,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tavily-keyless",
+          "heightPx": 20,
+          "widthPx": 101.1,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tinyfish",
+          "heightPx": 20,
+          "widthPx": 65.2,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-you",
+          "heightPx": 20,
+          "widthPx": 46.5,
+          "lineCount": 1
+        }
+      ],
+      "maxKeyLabelHeightPx": 20,
+      "maxKeyLabelLineCount": 1,
+      "lastRefreshLabels": [
+        {
+          "text": "just now",
+          "heightPx": 20,
+          "widthPx": 44.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "16 min ago",
+          "heightPx": 20,
+          "widthPx": 59.1,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        }
+      ],
+      "maxLastRefreshLineCount": 1,
+      "meterValueLabels": [
+        {
+          "text": "1,000/1,000 req/hr left",
+          "heightPx": 13.8,
+          "widthPx": 117.8,
+          "lineCount": 1
+        },
+        {
+          "text": "1,000/1,000 req/hr left",
+          "heightPx": 13.8,
+          "widthPx": 117.8,
+          "lineCount": 1
+        },
+        {
+          "text": "12,000/12,000 req/day left",
+          "heightPx": 13.8,
+          "widthPx": 140.5,
+          "lineCount": 1
+        },
+        {
+          "text": "500/500 req/hr left",
+          "heightPx": 13.8,
+          "widthPx": 98.6,
+          "lineCount": 1
+        },
+        {
+          "text": "1,000/1,000 URLs/day left",
+          "heightPx": 13.8,
+          "widthPx": 135.6,
+          "lineCount": 1
+        }
+      ],
+      "maxMeterValueLineCount": 1,
+      "ceilingItems": [
+        {
+          "text": "50 req/s",
+          "heightPx": 13.8,
+          "widthPx": 43.2,
+          "lineCount": 1
+        },
+        {
+          "text": "Search 10 req/s",
+          "heightPx": 13.8,
+          "widthPx": 81.8,
+          "lineCount": 1
+        },
+        {
+          "text": "Fetch 100 req/s",
+          "heightPx": 13.8,
+          "widthPx": 81.6,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/min",
+          "heightPx": 13.8,
+          "widthPx": 56.4,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/s",
+          "heightPx": 13.8,
+          "widthPx": 43.2,
+          "lineCount": 1
+        },
+        {
+          "text": "600 req/min",
+          "heightPx": 13.8,
+          "widthPx": 63,
+          "lineCount": 1
+        },
+        {
+          "text": "50 req/s",
+          "heightPx": 13.8,
+          "widthPx": 43.2,
+          "lineCount": 1
+        },
+        {
+          "text": "100 req/min",
+          "heightPx": 13.8,
+          "widthPx": 63,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/s",
+          "heightPx": 13.8,
+          "widthPx": 43.2,
+          "lineCount": 1
+        }
+      ],
+      "maxCeilingItemLineCount": 1,
+      "usageProviderLabels": [
+        {
+          "text": "Tavily",
+          "heightPx": 20,
+          "widthPx": 32.8,
+          "lineCount": 1
+        }
+      ],
+      "maxUsageProviderLineCount": 1,
+      "duplicateMeterAria": false
+    },
+    {
+      "name": "after-quotas-1440-light",
+      "viewportLabel": "1440x900",
+      "theme": "light",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "keyLabels": [
+        {
+          "text": "dev-brave",
+          "heightPx": 20,
+          "widthPx": 64.7,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-exa",
+          "heightPx": 20,
+          "widthPx": 51.2,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-firecrawl",
+          "heightPx": 20,
+          "widthPx": 82.7,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-keenable",
+          "heightPx": 20,
+          "widthPx": 87.3,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-keenable-keyless",
+          "heightPx": 20,
+          "widthPx": 139.9,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-parallel",
+          "heightPx": 20,
+          "widthPx": 74.6,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-serper",
+          "heightPx": 20,
+          "widthPx": 69.8,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tavily",
+          "heightPx": 20,
+          "widthPx": 61.6,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tavily-keyless",
+          "heightPx": 20,
+          "widthPx": 114.2,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tinyfish",
+          "heightPx": 20,
+          "widthPx": 73.7,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-you",
+          "heightPx": 20,
+          "widthPx": 52.5,
+          "lineCount": 1
+        }
+      ],
+      "maxKeyLabelHeightPx": 20,
+      "maxKeyLabelLineCount": 1,
+      "lastRefreshLabels": [
+        {
+          "text": "just now",
+          "heightPx": 16,
+          "widthPx": 50.5,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        },
+        {
+          "text": "16 min ago",
+          "heightPx": 16,
+          "widthPx": 66.8,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 16,
+          "widthPx": 11.7,
+          "lineCount": 1
+        }
+      ],
+      "maxLastRefreshLineCount": 1,
+      "meterValueLabels": [
+        {
+          "text": "1,000/1,000 req/hr left",
+          "heightPx": 15,
+          "widthPx": 128.5,
+          "lineCount": 1
+        },
+        {
+          "text": "1,000/1,000 req/hr left",
+          "heightPx": 15,
+          "widthPx": 128.5,
+          "lineCount": 1
+        },
+        {
+          "text": "12,000/12,000 req/day left",
+          "heightPx": 15,
+          "widthPx": 153.2,
+          "lineCount": 1
+        },
+        {
+          "text": "500/500 req/hr left",
+          "heightPx": 15,
+          "widthPx": 107.6,
+          "lineCount": 1
+        },
+        {
+          "text": "1,000/1,000 URLs/day left",
+          "heightPx": 15,
+          "widthPx": 148,
+          "lineCount": 1
+        }
+      ],
+      "maxMeterValueLineCount": 1,
+      "ceilingItems": [
+        {
+          "text": "50 req/s",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        },
+        {
+          "text": "Search 10 req/s",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        },
+        {
+          "text": "Fetch 100 req/s",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/min",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/s",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        },
+        {
+          "text": "600 req/min",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        },
+        {
+          "text": "50 req/s",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        },
+        {
+          "text": "100 req/min",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/s",
+          "heightPx": 15,
+          "widthPx": 266.4,
+          "lineCount": 1
+        }
+      ],
+      "maxCeilingItemLineCount": 1,
+      "usageProviderLabels": [
+        {
+          "text": "Tavily",
+          "heightPx": 20,
+          "widthPx": 32.8,
+          "lineCount": 1
+        }
+      ],
+      "maxUsageProviderLineCount": 1,
+      "duplicateMeterAria": false
+    },
+    {
+      "name": "after-quotas-1024-light",
+      "viewportLabel": "1024x768",
+      "theme": "light",
+      "viewport": {
+        "width": 1024,
+        "height": 768
+      },
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "keyLabels": [
+        {
+          "text": "dev-brave",
+          "heightPx": 20,
+          "widthPx": 57.2,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-exa",
+          "heightPx": 20,
+          "widthPx": 45.3,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-firecrawl",
+          "heightPx": 20,
+          "widthPx": 73.1,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-keenable",
+          "heightPx": 20,
+          "widthPx": 77.2,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-keenable-keyless",
+          "heightPx": 20,
+          "widthPx": 123.8,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-parallel",
+          "heightPx": 20,
+          "widthPx": 66,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-serper",
+          "heightPx": 20,
+          "widthPx": 61.8,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tavily",
+          "heightPx": 20,
+          "widthPx": 54.5,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tavily-keyless",
+          "heightPx": 20,
+          "widthPx": 101.1,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tinyfish",
+          "heightPx": 20,
+          "widthPx": 65.2,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-you",
+          "heightPx": 20,
+          "widthPx": 46.5,
+          "lineCount": 1
+        }
+      ],
+      "maxKeyLabelHeightPx": 20,
+      "maxKeyLabelLineCount": 1,
+      "lastRefreshLabels": [
+        {
+          "text": "just now",
+          "heightPx": 15,
+          "widthPx": 44.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "16 min ago",
+          "heightPx": 15,
+          "widthPx": 59.1,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 15,
+          "widthPx": 10.3,
+          "lineCount": 1
+        }
+      ],
+      "maxLastRefreshLineCount": 1,
+      "meterValueLabels": [
+        {
+          "text": "1,000/1,000 req/hr left",
+          "heightPx": 13.8,
+          "widthPx": 117.8,
+          "lineCount": 1
+        },
+        {
+          "text": "1,000/1,000 req/hr left",
+          "heightPx": 13.8,
+          "widthPx": 117.8,
+          "lineCount": 1
+        },
+        {
+          "text": "12,000/12,000 req/day left",
+          "heightPx": 13.8,
+          "widthPx": 140.5,
+          "lineCount": 1
+        },
+        {
+          "text": "500/500 req/hr left",
+          "heightPx": 13.8,
+          "widthPx": 98.6,
+          "lineCount": 1
+        },
+        {
+          "text": "1,000/1,000 URLs/day left",
+          "heightPx": 13.8,
+          "widthPx": 135.6,
+          "lineCount": 1
+        }
+      ],
+      "maxMeterValueLineCount": 1,
+      "ceilingItems": [
+        {
+          "text": "50 req/s",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        },
+        {
+          "text": "Search 10 req/s",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        },
+        {
+          "text": "Fetch 100 req/s",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/min",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/s",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        },
+        {
+          "text": "600 req/min",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        },
+        {
+          "text": "50 req/s",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        },
+        {
+          "text": "100 req/min",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/s",
+          "heightPx": 13.8,
+          "widthPx": 151.8,
+          "lineCount": 1
+        }
+      ],
+      "maxCeilingItemLineCount": 1,
+      "usageProviderLabels": [
+        {
+          "text": "Tavily",
+          "heightPx": 20,
+          "widthPx": 32.8,
+          "lineCount": 1
+        }
+      ],
+      "maxUsageProviderLineCount": 1,
+      "duplicateMeterAria": false
+    },
+    {
+      "name": "after-quotas-390-light",
+      "viewportLabel": "390x844",
+      "theme": "light",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "overflowPx": {
+        "document": 0,
+        "main": 0,
+        "keyBalancesPanel": 0,
+        "usageTotalsPanel": 0
+      },
+      "keyLabels": [
+        {
+          "text": "dev-brave",
+          "heightPx": 20,
+          "widthPx": 57.2,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-exa",
+          "heightPx": 20,
+          "widthPx": 45.3,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-firecrawl",
+          "heightPx": 20,
+          "widthPx": 73.1,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-keenable",
+          "heightPx": 20,
+          "widthPx": 77.2,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-keenable-keyless",
+          "heightPx": 20,
+          "widthPx": 123.8,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-parallel",
+          "heightPx": 20,
+          "widthPx": 66,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-serper",
+          "heightPx": 20,
+          "widthPx": 61.8,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tavily",
+          "heightPx": 20,
+          "widthPx": 54.5,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tavily-keyless",
+          "heightPx": 20,
+          "widthPx": 101.1,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-tinyfish",
+          "heightPx": 20,
+          "widthPx": 65.2,
+          "lineCount": 1
+        },
+        {
+          "text": "dev-you",
+          "heightPx": 20,
+          "widthPx": 46.5,
+          "lineCount": 1
+        }
+      ],
+      "maxKeyLabelHeightPx": 20,
+      "maxKeyLabelLineCount": 1,
+      "lastRefreshLabels": [
+        {
+          "text": "just now",
+          "heightPx": 20,
+          "widthPx": 44.7,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "16 min ago",
+          "heightPx": 20,
+          "widthPx": 59.1,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        },
+        {
+          "text": "—",
+          "heightPx": 20,
+          "widthPx": 10.3,
+          "lineCount": 1
+        }
+      ],
+      "maxLastRefreshLineCount": 1,
+      "meterValueLabels": [
+        {
+          "text": "1,000/1,000 req/hr left",
+          "heightPx": 13.8,
+          "widthPx": 117.8,
+          "lineCount": 1
+        },
+        {
+          "text": "1,000/1,000 req/hr left",
+          "heightPx": 13.8,
+          "widthPx": 117.8,
+          "lineCount": 1
+        },
+        {
+          "text": "12,000/12,000 req/day left",
+          "heightPx": 13.8,
+          "widthPx": 140.5,
+          "lineCount": 1
+        },
+        {
+          "text": "500/500 req/hr left",
+          "heightPx": 13.8,
+          "widthPx": 98.6,
+          "lineCount": 1
+        },
+        {
+          "text": "1,000/1,000 URLs/day left",
+          "heightPx": 13.8,
+          "widthPx": 135.6,
+          "lineCount": 1
+        }
+      ],
+      "maxMeterValueLineCount": 1,
+      "ceilingItems": [
+        {
+          "text": "50 req/s",
+          "heightPx": 13.8,
+          "widthPx": 43.2,
+          "lineCount": 1
+        },
+        {
+          "text": "Search 10 req/s",
+          "heightPx": 13.8,
+          "widthPx": 81.8,
+          "lineCount": 1
+        },
+        {
+          "text": "Fetch 100 req/s",
+          "heightPx": 13.8,
+          "widthPx": 81.6,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/min",
+          "heightPx": 13.8,
+          "widthPx": 56.4,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/s",
+          "heightPx": 13.8,
+          "widthPx": 43.2,
+          "lineCount": 1
+        },
+        {
+          "text": "600 req/min",
+          "heightPx": 13.8,
+          "widthPx": 63,
+          "lineCount": 1
+        },
+        {
+          "text": "50 req/s",
+          "heightPx": 13.8,
+          "widthPx": 43.2,
+          "lineCount": 1
+        },
+        {
+          "text": "100 req/min",
+          "heightPx": 13.8,
+          "widthPx": 63,
+          "lineCount": 1
+        },
+        {
+          "text": "10 req/s",
+          "heightPx": 13.8,
+          "widthPx": 43.2,
+          "lineCount": 1
+        }
+      ],
+      "maxCeilingItemLineCount": 1,
+      "usageProviderLabels": [
+        {
+          "text": "Tavily",
+          "heightPx": 20,
+          "widthPx": 32.8,
+          "lineCount": 1
+        }
+      ],
+      "maxUsageProviderLineCount": 1,
+      "duplicateMeterAria": false
+    }
+  ]
+}

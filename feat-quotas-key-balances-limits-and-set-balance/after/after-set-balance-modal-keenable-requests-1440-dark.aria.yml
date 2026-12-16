@@ -1,0 +1,22 @@
+# http://localhost:5176/system/quotas modal dev-keenable (dark, 1440x900)
+- dialog "Keenable balance":
+  - heading "Keenable balance" [level=2]
+  - paragraph: Enter the current balance for dev-keenable from the provider dashboard.
+  - text: Balance type
+  - combobox "Balance type": Free balance
+  - group "Billing dates":
+    - text: Billing start
+    - textbox "Billing start":
+      - /placeholder: YYYY-MM-DD
+    - button "Choose billing start"
+    - text: Billing end
+    - textbox "Billing end":
+      - /placeholder: YYYY-MM-DD
+    - button "Choose billing end"
+  - text: Allowance (requests)
+  - spinbutton "Allowance (requests)"
+  - text: Balance remaining (requests)
+  - spinbutton "Balance remaining (requests)"
+  - button "Cancel"
+  - button "Save balance"
+  - button "Close"

@@ -1,0 +1,193 @@
+# http://localhost:5178/p/57a78bff-ef32-4872-80dc-b3c88a525227/providers
+- complementary:
+  - text: Polyweb
+  - button "Collapse sidebar" [expanded]
+  - navigation "Projects":
+    - 'button "Select project (current: Alpha - Shared team)"': Alpha - Shared team
+  - navigation "Project":
+    - link "Overview":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227
+    - link "Playground":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227/playground
+    - link "Activity":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227/activity
+    - link "Usage":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227/usage
+    - link "Providers":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227/providers
+    - link "Settings":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227/settings
+    - link "Members":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227/members
+    - link "API keys":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227/api-keys
+  - navigation "Primary":
+    - paragraph: System
+    - link "Providers":
+      - /url: /system/providers
+    - link "Quotas":
+      - /url: /system/quotas
+    - link "Cache":
+      - /url: /system/cache
+    - link "Updates":
+      - /url: /system/updates
+    - link "Projects":
+      - /url: /projects
+    - link "Keys and pools":
+      - /url: /account/keys
+    - link "Account":
+      - /url: /account
+  - button "Open user menu": admin1@example.com
+- main:
+  - heading "Providers" [level=2]
+  - paragraph: The providers this project uses and the pool that serves each one
+  - note:
+    - text: "Provider owner: Unknown user (you)"
+    - link "Transfer ownership":
+      - /url: /p/57a78bff-ef32-4872-80dc-b3c88a525227/members
+  - region "Provider order":
+    - heading "Provider order" [level=3]
+    - tablist "Provider order operations":
+      - tab "Search 9" [selected]
+      - tab "Fetch 8"
+    - text: Order by
+    - combobox "Order by": Custom
+    - tabpanel "Search 9":
+      - paragraph: Calls use providers from top to bottom. Unhealthy providers move to the end
+      - table "Search provider order":
+        - rowgroup:
+          - row "Order Provider Pool Cost per call Health On Actions":
+            - columnheader "Order"
+            - columnheader "Provider"
+            - columnheader "Pool"
+            - columnheader "Cost per call"
+            - columnheader "Health"
+            - columnheader "On"
+            - columnheader "Actions"
+        - rowgroup:
+          - row "Drag Brave to change priority Move Brave priority up 1 Move Brave priority down Brave Search 60/min · $0.00 of $20.00 this month $0.0050 Health not known Use Brave for Search Actions for Brave":
+            - cell "Drag Brave to change priority Move Brave priority up 1 Move Brave priority down":
+              - img "Drag Brave to change priority"
+              - button "Move Brave priority up" [disabled]
+              - text: "1"
+              - button "Move Brave priority down"
+            - cell "Brave Search"
+            - cell "60/min · $0.00 of $20.00 this month"
+            - cell "$0.0050"
+            - cell "Health not known"
+            - cell "Use Brave for Search":
+              - switch "Use Brave for Search" [checked]
+            - cell "Actions for Brave":
+              - button "Actions for Brave"
+          - row "Drag Exa to change priority Move Exa priority up 2 Move Exa priority down Exa 60/min · $0.00 of $20.00 this month $0.0070 Health not known Use Exa for Search Actions for Exa":
+            - cell "Drag Exa to change priority Move Exa priority up 2 Move Exa priority down":
+              - img "Drag Exa to change priority"
+              - button "Move Exa priority up"
+              - text: "2"
+              - button "Move Exa priority down"
+            - cell "Exa"
+            - cell "60/min · $0.00 of $20.00 this month"
+            - cell "$0.0070"
+            - cell "Health not known"
+            - cell "Use Exa for Search":
+              - switch "Use Exa for Search" [checked]
+            - cell "Actions for Exa":
+              - button "Actions for Exa"
+          - row "Drag Firecrawl to change priority Move Firecrawl priority up 3 Move Firecrawl priority down Firecrawl 60/min · $0.00 of $20.00 this month $0.0076 Health not known Use Firecrawl for Search Actions for Firecrawl":
+            - cell "Drag Firecrawl to change priority Move Firecrawl priority up 3 Move Firecrawl priority down":
+              - img "Drag Firecrawl to change priority"
+              - button "Move Firecrawl priority up"
+              - text: "3"
+              - button "Move Firecrawl priority down"
+            - cell "Firecrawl"
+            - cell "60/min · $0.00 of $20.00 this month"
+            - cell "$0.0076"
+            - cell "Health not known"
+            - cell "Use Firecrawl for Search":
+              - switch "Use Firecrawl for Search" [checked]
+            - cell "Actions for Firecrawl":
+              - button "Actions for Firecrawl"
+          - row "Drag Keenable to change priority Move Keenable priority up 4 Move Keenable priority down Keenable 60/min Free Health not known Use Keenable for Search Actions for Keenable":
+            - cell "Drag Keenable to change priority Move Keenable priority up 4 Move Keenable priority down":
+              - img "Drag Keenable to change priority"
+              - button "Move Keenable priority up"
+              - text: "4"
+              - button "Move Keenable priority down"
+            - cell "Keenable"
+            - cell "60/min"
+            - cell "Free"
+            - cell "Health not known"
+            - cell "Use Keenable for Search":
+              - switch "Use Keenable for Search" [checked]
+            - cell "Actions for Keenable":
+              - button "Actions for Keenable"
+          - row "Drag Parallel to change priority Move Parallel priority up 5 Move Parallel priority down Parallel 60/min · $0.00 of $20.00 this month $0.0050 Health not known Use Parallel for Search Actions for Parallel":
+            - cell "Drag Parallel to change priority Move Parallel priority up 5 Move Parallel priority down":
+              - img "Drag Parallel to change priority"
+              - button "Move Parallel priority up"
+              - text: "5"
+              - button "Move Parallel priority down"
+            - cell "Parallel"
+            - cell "60/min · $0.00 of $20.00 this month"
+            - cell "$0.0050"
+            - cell "Health not known"
+            - cell "Use Parallel for Search":
+              - switch "Use Parallel for Search" [checked]
+            - cell "Actions for Parallel":
+              - button "Actions for Parallel"
+          - row "Drag Serper to change priority Move Serper priority up 6 Move Serper priority down Serper 60/min · $0.00 of $20.00 this month $0.0010 Health not known Use Serper for Search Actions for Serper":
+            - cell "Drag Serper to change priority Move Serper priority up 6 Move Serper priority down":
+              - img "Drag Serper to change priority"
+              - button "Move Serper priority up"
+              - text: "6"
+              - button "Move Serper priority down"
+            - cell "Serper"
+            - cell "60/min · $0.00 of $20.00 this month"
+            - cell "$0.0010"
+            - cell "Health not known"
+            - cell "Use Serper for Search":
+              - switch "Use Serper for Search" [checked]
+            - cell "Actions for Serper":
+              - button "Actions for Serper"
+          - row "Drag Tavily to change priority Move Tavily priority up 7 Move Tavily priority down Tavily 60/min · $0.024 of $20.00 this month $0.0080 Healthy · 8 min ago Use Tavily for Search Actions for Tavily":
+            - cell "Drag Tavily to change priority Move Tavily priority up 7 Move Tavily priority down":
+              - img "Drag Tavily to change priority"
+              - button "Move Tavily priority up"
+              - text: "7"
+              - button "Move Tavily priority down"
+            - cell "Tavily"
+            - cell "60/min · $0.024 of $20.00 this month"
+            - cell "$0.0080"
+            - cell "Healthy · 8 min ago"
+            - cell "Use Tavily for Search":
+              - switch "Use Tavily for Search" [checked]
+            - cell "Actions for Tavily":
+              - button "Actions for Tavily"
+          - row "Drag Tinyfish to change priority Move Tinyfish priority up 8 Move Tinyfish priority down Tinyfish 60/min Free Health not known Use Tinyfish for Search Actions for Tinyfish":
+            - cell "Drag Tinyfish to change priority Move Tinyfish priority up 8 Move Tinyfish priority down":
+              - img "Drag Tinyfish to change priority"
+              - button "Move Tinyfish priority up"
+              - text: "8"
+              - button "Move Tinyfish priority down"
+            - cell "Tinyfish"
+            - cell "60/min"
+            - cell "Free"
+            - cell "Health not known"
+            - cell "Use Tinyfish for Search":
+              - switch "Use Tinyfish for Search" [checked]
+            - cell "Actions for Tinyfish":
+              - button "Actions for Tinyfish"
+          - row "Drag You.com to change priority Move You.com priority up 9 Move You.com priority down You.com 60/min · $0.00 of $20.00 this month $0.0050 Health not known Use You.com for Search Actions for You.com":
+            - cell "Drag You.com to change priority Move You.com priority up 9 Move You.com priority down":
+              - img "Drag You.com to change priority"
+              - button "Move You.com priority up"
+              - text: "9"
+              - button "Move You.com priority down" [disabled]
+            - cell "You.com"
+            - cell "60/min · $0.00 of $20.00 this month"
+            - cell "$0.0050"
+            - cell "Health not known"
+            - cell "Use You.com for Search":
+              - switch "Use You.com for Search" [checked]
+            - cell "Actions for You.com":
+              - button "Actions for You.com"

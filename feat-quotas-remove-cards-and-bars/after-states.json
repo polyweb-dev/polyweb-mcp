@@ -1,0 +1,92 @@
+{
+  "1024": {
+    "tavilyTier": {
+      "found": true,
+      "yDeltaPx": 0,
+      "sameLine": true,
+      "rowHeightPx": 53,
+      "cellOverflowPx": 0
+    },
+    "tavilyRow": "Tavily dev-tavily Out of credits 0 credits left · 11 min ago 100 req/min Rate tier Development Refresh Set balance",
+    "keenableRow": "Keenable Free No key needed Free tier Search · hour 100% Fetch · hour 100% ",
+    "tavilyActionBoxes": [
+      {
+        "name": "Refresh Tavily balances",
+        "top": 491,
+        "bottom": 513,
+        "right": 875
+      },
+      {
+        "name": "Set balance for dev-tavily",
+        "top": 491,
+        "bottom": 513,
+        "right": 954
+      },
+      {
+        "name": "Actions for Tavily",
+        "top": 489,
+        "bottom": 515,
+        "right": 984
+      }
+    ],
+    "overflow": {
+      "document": 0,
+      "main": 0,
+      "keyBalancesPanel": 0,
+      "usageTotalsPanel": 0
+    }
+  },
+  "1440": {
+    "tavilyTier": {
+      "found": true,
+      "yDeltaPx": 0,
+      "sameLine": true,
+      "rowHeightPx": 54,
+      "cellOverflowPx": 0
+    },
+    "tavilyRow": "Tavily dev-tavily Out of credits 0 credits left · 11 min ago 100 req/min Rate tier Development Refresh Set balance",
+    "keenableRow": "Keenable Free No key needed Free tier Search · hour 100% Fetch · hour 100% ",
+    "tavilyActionBoxes": [
+      {
+        "name": "Refresh Tavily balances",
+        "top": 500,
+        "bottom": 522,
+        "right": 1268
+      },
+      {
+        "name": "Set balance for dev-tavily",
+        "top": 500,
+        "bottom": 522,
+        "right": 1356
+      },
+      {
+        "name": "Actions for Tavily",
+        "top": 498,
+        "bottom": 524,
+        "right": 1390
+      }
+    ],
+    "overflow": {
+      "document": 0,
+      "main": 0,
+      "keyBalancesPanel": 0,
+      "usageTotalsPanel": 0
+    }
+  },
+  "tavily402Modal": "Tavily balance\n\nEnter the current balance for dev-tavily from the provider dashboard.\n\nBalance type\nFree credits\nBilling start\nBilling end\nAllowance (credits)\nCredits left\n\n0.0% remaining\n\nCancel\nSave balance\nClose",
+  "bravePrefill": {
+    "allowance": "50.00",
+    "remaining": "37.50",
+    "description": "Enter the current balance for dev-brave from the provider dashboard."
+  },
+  "rateTierInTable": 1,
+  "rateTierOptions": [
+    "Development",
+    "Production"
+  ],
+  "telemetry": {
+    "console": [],
+    "pageErrors": [],
+    "api": []
+  }
+}

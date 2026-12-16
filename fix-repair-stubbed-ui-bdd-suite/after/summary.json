@@ -1,0 +1,13 @@
+{
+  "mode": "after",
+  "checks": {
+    "providers_tooltip_role_count_1440x900": 1,
+    "quotas_cards_before_1440x900": 2,
+    "quotas_cards_after_error_1440x900": 2,
+    "quotas_empty_state_after_error_1440x900": false,
+    "providers_tooltip_role_count_1024x768": 1,
+    "quotas_cards_before_1024x768": 2,
+    "quotas_cards_after_error_1024x768": 2,
+    "quotas_empty_state_after_error_1024x768": false
+  }
+}
