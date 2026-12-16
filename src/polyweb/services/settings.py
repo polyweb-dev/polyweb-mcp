@@ -223,6 +223,7 @@ def resolve_effective_cache_policy(
     system: SystemSettingsDocument,
     project: ProjectSettingsDocument,
     runtime_settings: Settings | None = None,
+    project_id: UUID | None = None,
 ) -> EffectiveCachePolicy:
     """Resolve one project's effective cache policy, honoring ``Settings.cache_enabled``."""
 
@@ -231,6 +232,7 @@ def resolve_effective_cache_policy(
         system=system,
         project=project,
         runtime_cache_enabled=cfg.cache_enabled,
+        project_id=project_id,
     )
 
 
@@ -239,6 +241,7 @@ def project_cache_policy_from_stored(
     system_stored: StoredSettings | None,
     *,
     runtime_settings: Settings | None = None,
+    project_id: UUID | None = None,
 ) -> EffectiveCachePolicy:
     """Resolve one project's effective cache policy from already-read settings documents."""
 
@@ -247,6 +250,7 @@ def project_cache_policy_from_stored(
         system=system,
         project=_project_document(project_stored),
         runtime_settings=runtime_settings,
+        project_id=project_id,
     )
 
 
@@ -266,7 +270,7 @@ async def project_cache_policy_in_session(
     )
     system_stored = await SystemSettingsRepository(session).get(SETTINGS_NAMESPACE)
     return project_cache_policy_from_stored(
-        stored, system_stored, runtime_settings=runtime_settings
+        stored, system_stored, runtime_settings=runtime_settings, project_id=context.project_id
     )
 
 
@@ -1240,6 +1244,10 @@ class SettingsService:
             routing=routing,
             execution=execution,
             trace=trace,
+            cache_models=current.cache_models,
+            cache_models_vault_revision=current.cache_models_vault_revision,
+            cache_models_rerank_vault_origin=current.cache_models_rerank_vault_origin,
+            cache_models_classifier_vault_origin=current.cache_models_classifier_vault_origin,
             revision=current.revision,
         )
 

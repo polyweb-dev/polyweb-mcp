@@ -212,6 +212,28 @@ def compute_runtime_config_key(
     return hashlib.sha256(json.dumps(astuple(key), separators=(",", ":")).encode()).hexdigest()
 
 
+def _hash_parts(parts: object) -> str:
+    return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()
+
+
+def compute_core_runtime_key(
+    cfg: RuntimeConfigSource, *, allow_private_endpoints: bool = True
+) -> str:
+    k = SemanticRuntimeKey.from_config(cfg, allow_private_endpoints=allow_private_endpoints)
+    return _hash_parts(
+        (k.backend, k.qdrant, k.embedding, k.allow_private_endpoints, k.vault_revision)
+    )
+
+
+def compute_aux_runtime_key(cfg: _Pol, *, allow_private_endpoints: bool = True) -> str:
+    k = SemanticRuntimeKey.from_config(cfg, allow_private_endpoints=allow_private_endpoints)
+    r = cfg.rerank_vault_slot
+    c = cfg.classifier_vault_slot
+    rs = r if r is not None else vault_slot_name("rerank", k.vault_revision)
+    cs = c if c is not None else vault_slot_name("classifier", k.vault_revision)
+    return _hash_parts((k.rerank, rs, k.classifier, cs, k.allow_private_endpoints))
+
+
 def _dedupe_channel[MatchT: (cm.SemanticMatch, cm.SparseMatch)](
     matches: Sequence[MatchT], item_type: type[MatchT], name: str
 ) -> list[_ChannelHit]:
@@ -487,6 +509,8 @@ __all__ = [
     "ZoneDecision",
     "build_semantic_pointer",
     "classify_candidate_band",
+    "compute_aux_runtime_key",
+    "compute_core_runtime_key",
     "compute_runtime_config_key",
     "effective_cache_fingerprint",
     "evaluate_rerank_candidate",
