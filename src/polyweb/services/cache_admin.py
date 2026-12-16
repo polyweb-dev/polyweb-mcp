@@ -16,9 +16,11 @@ import inspect
 import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
+from functools import partial
 from ipaddress import ip_address
 from typing import Final, Protocol, runtime_checkable
 from urllib.parse import SplitResult, quote, urlsplit
+from uuid import UUID
 
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +31,7 @@ from polyweb.infrastructure.encrypted_store import SecretSlotConflict
 from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models import cache as cm
 from polyweb.models import cache_admin as ca
+from polyweb.models import projects as pm
 from polyweb.models import settings as sm
 from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID, PermissionAction
 from polyweb.models.users import UserPrincipal
@@ -41,7 +44,13 @@ from polyweb.services.settings import (
     SettingsRevisionConflict,
     SettingsService,
     SettingsStorageUnavailable,
+    SettingsValidationError,
 )
+
+type _Repo = SQLiteRepository
+type _Sec = AsyncSecretStore | None
+type _Usr = UserPrincipal
+type _PDoc = pm.ProjectSettingsDocument
 
 type ConfigUpdatedCallback = Callable[[sm.SystemSettingsDocument], Awaitable[None] | None]
 type _Origin = tuple[str, str, int]
@@ -54,6 +63,7 @@ type _BeforeCommitHook = Callable[
 _LOGGER = logging.getLogger(__name__)
 
 VAULT_SLOTS: Final[tuple[str, ...]] = ("qdrant", "embedding", "rerank", "classifier")
+PROJECT_VAULT_SLOTS: Final[tuple[str, ...]] = ("rerank", "classifier")
 _EMBED_DEFAULT_MODELS: Final[dict[cm.EmbeddingBackendKind, str]] = {
     cm.EmbeddingBackendKind.TEI: "default",
     cm.EmbeddingBackendKind.FASTEMBED: DEFAULT_FASTEMBED_MODEL,
@@ -112,6 +122,29 @@ def vault_slot_name(slot: str, vault_revision: int = 0) -> str:
     if vault_revision < 0:
         raise ValueError("vault_revision must be >= 0")
     return f"cache.{slot}.r{vault_revision}"
+
+
+def project_vault_slot_name(pid: UUID, slot: str, rev: int = 0) -> str:
+    if (
+        slot not in PROJECT_VAULT_SLOTS
+        or not isinstance(rev, int)
+        or isinstance(rev, bool)
+        or rev < 0
+    ):
+        raise ValueError("invalid project cache vault slot or revision")
+    return f"cache.project.{pid}.{slot}.r{rev}"
+
+
+def project_slot_url(cfg: pm.ProjectCacheModelOverrides, slot: str) -> str | None:
+    if slot not in PROJECT_VAULT_SLOTS:
+        raise ValueError("invalid project cache vault slot")
+    be = getattr(cfg, f"{slot}_backend")
+    if be is None or be is cm.RerankBackendKind.NONE:
+        return None
+    if slot == "classifier" and be is not cm.ClassifierBackendKind.SYSTEMONE_HTTP:
+        return None
+    raw: str | None = getattr(cfg, f"{slot}_base_url")
+    return DEFAULT_OPENROUTER_BASE_URL if slot == "classifier" and raw is None else raw
 
 
 def _normalize_origin_host(raw: str) -> str | None:
@@ -292,9 +325,11 @@ async def _apply_vault_plan(
     *,
     prev_rev: int,
     next_rev: int,
+    slots: Sequence[str] = VAULT_SLOTS,
+    slot_fn: Callable[[str, int], str] = vault_slot_name,
 ) -> None:
-    for slot in VAULT_SLOTS:
-        old_slot, new_slot = vault_slot_name(slot, prev_rev), vault_slot_name(slot, next_rev)
+    for slot in slots:
+        old_slot, new_slot = slot_fn(slot, prev_rev), slot_fn(slot, next_rev)
         new_val, tombstone = plan[slot]
         if tombstone:
             await store.tombstone_in_session(session, old_slot)
@@ -432,6 +467,119 @@ async def update_system_cache_config(
     )
 
 
+async def _proj_resp(
+    pid: UUID, rev: int, doc: _PDoc, sys_c: sm.SystemCacheDefaults, store: _Sec
+) -> ca.ProjectCacheModelsResponse:
+    vr, flds = doc.cache_models_vault_revision, set(ca.ProjectCacheModelsSystemSummary.model_fields)
+    has = [
+        store is not None
+        and _strip_or_none(await store.get(project_vault_slot_name(pid, s, vr))) is not None
+        for s in PROJECT_VAULT_SLOTS
+    ]
+    sd = ca.ProjectCacheModelsSystemSummary.model_validate(sys_c.model_dump(include=flds))
+    sec = ca.ProjectCacheModelsSecretsStatus(rerank_configured=has[0], classifier_configured=has[1])
+    return ca.ProjectCacheModelsResponse(
+        project_id=pid, revision=rev, config=doc.cache_models, system_defaults=sd, secrets=sec
+    )
+
+
+async def get_project_cache_models(
+    repository: _Repo, secret_store: _Sec, principal: _Usr, project_id: UUID
+) -> ca.ProjectCacheModelsResponse:
+    svc = SettingsService(repository)
+    doc, rev, sys_d = await svc.get_project_settings_document(principal, project_id)
+    return await _proj_resp(project_id, rev, doc, sys_d.cache, secret_store)
+
+
+async def _plan_proj(
+    s: AsyncSession, pid: UUID, cur: _PDoc, upd: ca.ProjectCacheModelsUpdate, store: _Sec
+) -> tuple[_SlotPlan, dict[str, str | None]]:
+    plan: _SlotPlan = {}
+    origs: dict[str, str | None] = {}
+    vr = cur.cache_models_vault_revision
+    for sl in PROJECT_VAULT_SLOTS:
+        nv = clean_secret(getattr(upd, f"{sl}_api_key"))
+        clr = bool(getattr(upd, f"clear_{sl}_api_key"))
+        no = cm.cache_endpoint_origin(project_slot_url(upd.config, sl))
+        if nv is not None and no is None:
+            raise SettingsValidationError(f"{sl}_api_key requires an active project {sl} endpoint")
+        ps = getattr(cur, f"cache_models_{sl}_vault_origin")
+        pc = cm.cache_endpoint_origin(project_slot_url(cur.cache_models, sl))
+        chg = (ps != no) if ps is not None else (pc != no)
+        old_n = project_vault_slot_name(pid, sl, vr)
+        has = ps is not None
+        if not has and chg and isinstance(store, _SessionSecretStore):
+            has = _strip_or_none(await store.get_in_session(s, old_n)) is not None
+        tomb = clr or (chg and nv is None and has)
+        plan[sl] = (None if tomb else nv, tomb)
+        origs[sl] = None if tomb else (no if nv is not None else ps)
+    return plan, origs
+
+
+async def update_project_cache_models(
+    repository: _Repo,
+    secret_store: _Sec,
+    principal: _Usr,
+    project_id: UUID,
+    update: ca.ProjectCacheModelsUpdate,
+    *,
+    allow_private_endpoints: bool = True,
+) -> ca.ProjectCacheModelsResponse:
+    allow_priv = require_bool(allow_private_endpoints, "allow_private_endpoints")
+    sec_op = any(
+        getattr(update, f"{s}_api_key") is not None or getattr(update, f"clear_{s}_api_key")
+        for s in PROJECT_VAULT_SLOTS
+    )
+    extra = (PermissionAction.CREDENTIALS_MANAGE_PRIVATE,) if sec_op else ()
+
+    async def _tx(
+        s: AsyncSession,
+        cur: _PDoc,
+        require_perms: Callable[[Sequence[PermissionAction]], Awaitable[None]],
+    ) -> tuple[_PDoc, list[str]]:
+        for u in (update.config.rerank_base_url, update.config.classifier_base_url):
+            if u is not None:
+                cm.validate_cache_endpoint_url(u, allow_private=allow_priv)
+        plan, origs = await _plan_proj(s, project_id, cur, update, secret_store)
+        pv = cur.cache_models_vault_revision
+        bump = any(v is not None or t for v, t in plan.values())
+        if bump and not sec_op:
+            await require_perms((PermissionAction.CREDENTIALS_MANAGE_PRIVATE,))
+        nv = pv + 1 if bump else pv
+        if bump:
+            tx_s = _require_session_secret_store(secret_store)
+            fn = partial(project_vault_slot_name, project_id)
+            await _apply_vault_plan(
+                s, tx_s, plan, prev_rev=pv, next_rev=nv, slots=PROJECT_VAULT_SLOTS, slot_fn=fn
+            )
+        u_map = {
+            "cache_models": update.config,
+            "cache_models_vault_revision": nv,
+            "cache_models_rerank_vault_origin": origs["rerank"],
+            "cache_models_classifier_vault_origin": origs["classifier"],
+        }
+        flds = pm.ProjectCacheModelOverrides.model_fields
+        chg = [
+            f"cache_models.{k}"
+            for k in flds
+            if getattr(cur.cache_models, k) != getattr(update.config, k)
+        ]
+        return cur.model_copy(update=u_map), [
+            *chg,
+            *(["cache_models.vault_revision"] if bump else []),
+        ]
+
+    svc = SettingsService(repository)
+    saved, rev, sys_d = await svc.mutate_project_settings_document(
+        principal,
+        project_id,
+        expected_revision=update.expected_revision,
+        extra_permissions=extra,
+        transform=_tx,
+    )
+    return await _proj_resp(project_id, rev, saved, sys_d.cache, secret_store)
+
+
 async def resolve_probe_secret(
     inline: SecretStr | None,
     secret_store: AsyncSecretStore | None,
@@ -459,16 +607,21 @@ config_fingerprint = _config_fingerprint
 
 
 __all__ = [
+    "PROJECT_VAULT_SLOTS",
     "VAULT_SLOTS",
     "ConfigUpdatedCallback",
     "clean_secret",
     "config_fingerprint",
+    "get_project_cache_models",
     "get_system_cache_config",
+    "project_slot_url",
+    "project_vault_slot_name",
     "require_bool",
     "require_system_write",
     "resolve_probe_secret",
     "sanitize_detail",
     "slot_url",
+    "update_project_cache_models",
     "update_system_cache_config",
     "vault_slot_name",
 ]

@@ -29,7 +29,7 @@ partially copied state is ever committed.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Final, TypeVar
@@ -40,6 +40,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.configuration.config import Settings, get_settings
+from polyweb.infrastructure.encrypted_store import SecretSlotConflict
 from polyweb.models.cache import EffectiveCachePolicy
 from polyweb.models.projects import (
     DEFAULT_INSTALLATION_ACCOUNT_ID,
@@ -105,6 +106,12 @@ from polyweb.services.authorization import (
 from polyweb.services.projects import ProjectsRolloutGate
 
 _T = TypeVar("_T")
+type _ProjDoc = tuple[ProjectSettingsDocument, int, SystemSettingsDocument]
+type _PermCheck = Callable[[Sequence[PermissionAction]], Awaitable[None]]
+type _ProjTx = Callable[
+    [AsyncSession, ProjectSettingsDocument, _PermCheck],
+    Awaitable[tuple[ProjectSettingsDocument, list[str]]],
+]
 
 #: Stable conflict code for an out-of-date settings write.
 SETTINGS_REVISION_CONFLICT: Final[str] = "SETTINGS_REVISION_CONFLICT"
@@ -759,6 +766,84 @@ class SettingsService:
         _RESOLUTION_CACHE.invalidate_project(project_id)
         return resolution
 
+    async def _auth_proj(
+        self, s: AsyncSession, a: UserPrincipal, pid: UUID, perms: Sequence[PermissionAction]
+    ) -> tuple[ProjectContext, ProjectScopedRepository]:
+        ctx = await self._require_context(s, a, pid)
+        for p in perms:
+            await self._authorization.require_in_session(s, project_query(a, p, project_id=pid))
+        return ctx, ProjectScopedRepository(s, context=ctx, account_id=self._account_id)
+
+    async def get_project_settings_document(
+        self,
+        actor: UserPrincipal,
+        pid: UUID,
+        *,
+        permissions: Sequence[PermissionAction] = (PermissionAction.SETTINGS_READ,),
+    ) -> _ProjDoc:
+        self._rollout.require_management()
+        try:
+            async with self._repository.session() as s:
+                await begin_read_snapshot(s)
+                _, sc = await self._auth_proj(s, actor, pid, permissions)
+                await sc.require_project()
+                st = await sc.settings(SETTINGS_NAMESPACE).read()
+                sy, _ = await self._load_system(s)
+                return _project_document(st), (0 if st is None else st.revision), sy
+        except OperationalError as error:
+            raise SettingsStorageUnavailable("the settings store is unavailable") from error
+
+    async def mutate_project_settings_document(
+        self,
+        actor: UserPrincipal,
+        pid: UUID,
+        *,
+        expected_revision: int,
+        extra_permissions: Sequence[PermissionAction] = (),
+        transform: _ProjTx,
+    ) -> _ProjDoc:
+        self._rollout.require_management()
+        perms = (PermissionAction.SETTINGS_WRITE, *extra_permissions)
+
+        async def _op(s: AsyncSession) -> _ProjDoc:
+            ctx, sc = await self._auth_proj(s, actor, pid, perms)
+            if (await sc.require_project()).status is ProjectStatus.ARCHIVED:
+                raise SettingsConflict(PROJECT_ARCHIVED, "archived projects cannot change settings")
+            store = sc.settings(SETTINGS_NAMESPACE)
+            cur = await store.read()
+            rev = 0 if cur is None else cur.revision
+            if expected_revision != rev:
+                raise SettingsRevisionConflict()
+
+            async def _req(extra_perms: Sequence[PermissionAction]) -> None:
+                if extra_perms:
+                    await self._auth_proj(s, actor, pid, extra_perms)
+
+            nxt, flds = await transform(s, _project_document(cur), _req)
+            ov, ns_v = _override_document(nxt), SETTINGS_SCHEMA_VERSION
+            if not await store.compare_and_set(
+                schema_version=ns_v, overrides=ov, expected_revision=rev
+            ):
+                raise SettingsRevisionConflict()
+            sy, _ = await self._load_system(s)
+            nr = rev + 1
+            det: dict[str, object] = {"revision": nr, "fields": flds}
+            tid = str(ctx.project_id)
+            await record_project_event(
+                s,
+                project_id=ctx.project_id,
+                actor=actor,
+                action="settings.edit",
+                target_type="project_settings",
+                target_id=tid,
+                detail=det,
+            )
+            return nxt.model_copy(update={"revision": nr}), nr, sy
+
+        res = await self._write(_op)
+        _RESOLUTION_CACHE.invalidate_project(pid)
+        return res
+
     async def preview_copy(
         self,
         actor: UserPrincipal,
@@ -1305,7 +1390,7 @@ class SettingsService:
             raise SettingsStorageUnavailable(
                 "the settings store is temporarily unavailable"
             ) from error
-        except IntegrityError as error:
+        except (IntegrityError, SecretSlotConflict) as error:
             raise SettingsConflict(
                 "SETTINGS_CONFLICT",
                 "the settings operation conflicts with existing data",
