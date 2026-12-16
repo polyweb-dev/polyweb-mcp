@@ -410,10 +410,15 @@ def _policy_from_boundary(boundary: FastBoundaryRead) -> ProjectTracePolicy:
 
 
 def _decode_cache_policy(
-    project_stored: StoredSettings | None, system_stored: StoredSettings | None
+    project_stored: StoredSettings | None,
+    system_stored: StoredSettings | None,
+    *,
+    project_id: UUID | None = None,
 ) -> EffectiveCachePolicy:
     try:
-        return project_cache_policy_from_stored(project_stored, system_stored)
+        return project_cache_policy_from_stored(
+            project_stored, system_stored, project_id=project_id
+        )
     except Exception:
         logger.warning("cache policy could not be read; caching disabled for request")
         return UNRESOLVED_CACHE_POLICY
@@ -425,7 +430,8 @@ def _cache_policy_from_boundary(boundary: FastBoundaryRead) -> EffectiveCachePol
     if boundary.settings_failed:
         logger.warning("cache policy could not be read; caching disabled for request")
         return UNRESOLVED_CACHE_POLICY
-    return _decode_cache_policy(boundary.project_settings, boundary.system_settings)
+    pid = boundary.context.project_id if boundary.context is not None else None
+    return _decode_cache_policy(boundary.project_settings, boundary.system_settings, project_id=pid)
 
 
 async def _policy_in_session(session: AsyncSession, context: ProjectContext) -> ProjectTracePolicy:
@@ -455,7 +461,9 @@ async def _policies_in_session(
     except Exception:
         logger.warning("trace policy could not be read; payload capture is suppressed")
         trace_policy = UNRESOLVED_TRACE_POLICY
-    return trace_policy, _decode_cache_policy(project_stored, system_stored)
+    return trace_policy, _decode_cache_policy(
+        project_stored, system_stored, project_id=context.project_id
+    )
 
 
 def execution_attribution(context: ProjectContext) -> ExecutionAttribution:

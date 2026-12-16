@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socket
+from contextlib import suppress
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -137,6 +138,8 @@ class EffectiveCachePolicy(_CacheBaseModel):
     classifier_backend: ClassifierBackendKind = ClassifierBackendKind.HEURISTIC
     classifier_base_url: str | None = None
     classifier_model: str | None = None
+    rerank_vault_slot: str | None = None
+    classifier_vault_slot: str | None = None
     vault_revision: int = Field(default=0, ge=0)
     lookup_timeout_ms: int = Field(default=500, ge=20, le=5000)
     max_cache_bytes: int = Field(default=536_870_912, ge=1_048_576)
@@ -434,6 +437,24 @@ def validate_cache_endpoint_url(value: str | None, *, allow_private: bool = True
         raise ValueError("cache endpoint URL must not include whitespace, query, or fragment")
     _check_endpoint_host(_split_and_check_syntax(cleaned), allow_private=allow_private)
     return cleaned.rstrip("/")
+
+
+DEFAULT_CLASSIFIER_BASE_URL: Final[str] = "https://openrouter.ai"
+
+
+def cache_endpoint_origin(url: str | None) -> str | None:
+    try:
+        cleaned = validate_cache_endpoint_url(url, allow_private=True)
+    except ValueError:
+        return None
+    if not cleaned:
+        return None
+    p, host = urlsplit(cleaned), _split_and_check_syntax(cleaned)
+    with suppress(ValueError):
+        host = str(ip_address(host))
+    host_fmt = f"[{host}]" if ":" in host else host
+    sch = p.scheme.lower()
+    return f"{sch}://{host_fmt}:{p.port or (443 if sch == 'https' else 80)}"
 
 
 def compute_age_seconds(cached_at: datetime, now: datetime) -> int:
