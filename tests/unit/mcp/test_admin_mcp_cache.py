@@ -45,6 +45,10 @@ _CACHE_ANN = {
     "set_system_cache_secret": (False, False, False, False),
     "test_system_cache_connection": (False, False, False, True),
     "classify_system_cache_query": (True, False, True, True),
+    "get_project_cache_models": (True, False, True, False),
+    "update_project_cache_models": (False, False, True, False),
+    "set_project_cache_model_secret": (False, False, False, False),
+    "test_project_cache_model_connection": (False, False, False, True),
 }
 
 
@@ -57,8 +61,13 @@ async def test_admin_mcp_cache_policy_and_schema_normalization() -> None:
     t_ro = {t.name for t in await _mk(read_only=True, allow_secret_writes=True).list_tools()}
     s_all = _mk(allow_secret_writes=True)
     tools = {t.name: t for t in await s_all.list_tools()}
-    assert "set_system_cache_secret" not in t_def and len(t_def) == 4
-    assert t_ro == {"get_system_cache_config", "classify_system_cache_query"}
+    assert "set_system_cache_secret" not in t_def and "set_project_cache_model_secret" not in t_def
+    assert len(t_def) == 7
+    assert t_ro == {
+        "get_system_cache_config",
+        "classify_system_cache_query",
+        "get_project_cache_models",
+    }
     assert set(tools) == set(_CACHE_ANN)
     hs = ("readOnly", "destructive", "idempotent", "openWorld")
     for name, want_ann in _CACHE_ANN.items():
@@ -68,7 +77,12 @@ async def test_admin_mcp_cache_policy_and_schema_normalization() -> None:
         assert t.inputSchema.get("title") == f"{name}Arguments"
         assert t.description and t.description == inspect.cleandoc(t.description)
         assert t.annotations and tuple(getattr(t.annotations, f"{k}Hint") for k in hs) == want_ann
-    for non_secret in ("update_system_cache_config", "test_system_cache_connection"):
+    for non_secret in (
+        "update_system_cache_config",
+        "test_system_cache_connection",
+        "update_project_cache_models",
+        "test_project_cache_model_connection",
+    ):
         raw = json.dumps(tools[non_secret].inputSchema)
         for slot in ("qdrant", "embedding", "rerank", "classifier"):
             assert f'"{slot}_api_key"' not in raw
@@ -171,3 +185,93 @@ async def test_admin_mcp_cache_tools_execution_and_secret_redaction(tmp_path: Pa
         config={},
     )
     assert ep_ec["code"] == "validation_error" and "[REDACTED]" in ep_ec["detail"]
+
+
+async def test_admin_mcp_project_cache_models_and_top_level_smuggling(tmp_path: Path) -> None:
+    pid = "11111111-1111-4111-8111-111111111111"
+    pm_resp = {
+        "project_id": pid,
+        "revision": 3,
+        "config": {"rerank_backend": "openai_compat", "rerank_base_url": "https://rr.example/v1"},
+        "system_defaults": {"rerank_backend": "none", "classifier_backend": "heuristic"},
+        "secrets": {"rerank_configured": True, "classifier_configured": False},
+    }
+    seen: list[tuple[str, str, object]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append((req.method, req.url.path, json.loads(req.content) if req.content else None))
+        if req.url.path.endswith("/test-connection"):
+            return httpx.Response(200, json=_PROBE | {"target": "rerank"})
+        return httpx.Response(200, json=pm_resp)
+
+    st = FileCredentialStore(tmp_path / "cfg")
+    pol = AdminMcpPolicy(toolsets=frozenset({AdminToolset.CACHE}), allow_secret_writes=True)
+    srv = create_admin_server(
+        AdminMcpConfig(
+            _URL,
+            credential_store=st,
+            environ={"POLYWEB_ADMIN_TOKEN": _JWT},
+            transport=httpx.MockTransport(handler),
+            policy=pol,
+        )
+    )
+    got = await _call(srv, "get_project_cache_models", project_id=pid)
+    assert got["revision"] == 3 and got["secrets"]["rerank_configured"] is True
+
+    # Top-level secret smuggling & body secret/embedding smuggling rejected before HTTP call!
+    n0 = len(seen)
+    for name, kwargs in (
+        (
+            "update_project_cache_models",
+            {
+                "project_id": pid,
+                "body": {"expected_revision": 3, "config": {}},
+                "rerank_api_key": "sk-top-smuggle",
+            },
+        ),
+        (
+            "update_project_cache_models",
+            {
+                "project_id": pid,
+                "body": {"expected_revision": 3, "config": {"embedding_backend": "tei"}},
+            },
+        ),
+        (
+            "test_project_cache_model_connection",
+            {
+                "project_id": pid,
+                "body": {"target": "rerank", "rerank_api_key": "sk-body-smuggle"},
+            },
+        ),
+    ):
+        ep = await _err(srv, name, secret="sk-top-smuggle", **kwargs)
+        assert ep["code"] == "validation_error" and "sk-body-smuggle" not in json.dumps(ep)
+    assert len(seen) == n0
+
+    await _call(
+        srv,
+        "update_project_cache_models",
+        project_id=pid,
+        body={"expected_revision": 3, "config": {}, "clear_rerank_api_key": True},
+    )
+    assert seen[-1][:2] == ("PUT", f"/api/v1/projects/{pid}/cache/models")
+
+    await _call(
+        srv,
+        "test_project_cache_model_connection",
+        project_id=pid,
+        body={"target": "rerank", "rerank_base_url": "https://rr.example/v1"},
+    )
+    assert seen[-1][:2] == ("POST", f"/api/v1/projects/{pid}/cache/models/test-connection")
+
+    res_sec = await _call(
+        srv,
+        "set_project_cache_model_secret",
+        project_id=pid,
+        expected_revision=3,
+        slot="rerank",
+        api_key="sk-proj-mcp-secret",
+    )
+    assert "sk-proj-mcp-secret" not in json.dumps(res_sec)
+    assert seen[-1][:2] == ("PUT", f"/api/v1/projects/{pid}/cache/models")
+    assert isinstance(seen[-1][2], dict) and seen[-1][2]["rerank_api_key"] == "sk-proj-mcp-secret"

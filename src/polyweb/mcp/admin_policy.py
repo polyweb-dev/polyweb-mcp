@@ -146,6 +146,8 @@ class _SafeFuncMetadata(FuncMetadata):
         arguments_to_validate: dict[str, Any],
         arguments_to_pass_directly: dict[str, Any] | None,
     ) -> Any:
+        if set(arguments_to_validate) - set(self.arg_model.model_fields):
+            raise AdminMcpError.validation("invalid input parameters")
         parsed = None
         with suppress(ValueError, ArithmeticError, TypeError, RecursionError):
             parsed = self.arg_model.model_validate(self.pre_parse_json(arguments_to_validate))

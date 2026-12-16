@@ -10,6 +10,7 @@ from polyweb.mcp.admin_policy import AdminMcpPolicy, AdminToolset, ToolSafety
 from polyweb.models import cache as cm
 from polyweb.models import cache_admin as ca
 from polyweb.models.client import ClientErrorCode, ClientErrorPayload
+from polyweb.models.projects import ProjectCacheModelOverrides
 from polyweb.models.settings import SystemCacheDefaults
 from polyweb.services.admin_client import AdminApiClient
 from polyweb.services.api_client import PolywebClientError
@@ -17,6 +18,7 @@ from polyweb.services.api_client import PolywebClientError
 _R, _W, _SW = ToolSafety.READ, ToolSafety.WRITE, ToolSafety.SECRET_WRITE
 _Out = dict[str, Any]
 type CacheSecretSlot = Literal["qdrant", "embedding", "rerank", "classifier"]
+type ProjectCacheSecretSlot = Literal["rerank", "classifier"]
 type NonNegRevision = Annotated[StrictInt, Field(ge=0)]
 _STRICT_CFG = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
@@ -53,27 +55,48 @@ class CacheConnectionTestInput(BaseModel):
     classifier_model: str | None = None
 
 
+class ProjectCacheModelsUpdateInput(BaseModel):
+    model_config = _STRICT_CFG
+    expected_revision: NonNegRevision
+    config: ProjectCacheModelOverrides
+    clear_rerank_api_key: StrictBool = False
+    clear_classifier_api_key: StrictBool = False
+
+
+class ProjectCacheModelProbeInput(ProjectCacheModelOverrides):
+    model_config = _STRICT_CFG
+    target: ProjectCacheSecretSlot
+
+
 async def _write_cache_secret(
     a: AdminApiClient,
     rev: int,
     slot: CacheSecretSlot,
     key: SecretStr,
-    cfg: SystemCacheDefaults | None,
-) -> ca.CacheSystemConfigResponse:
+    cfg: SystemCacheDefaults | ProjectCacheModelOverrides | None,
+    *,
+    project_id: str | None = None,
+) -> ca.CacheSystemConfigResponse | ca.ProjectCacheModelsResponse:
     if not key.get_secret_value().strip():
         raise ValueError("api_key must not be blank")
     if cfg is None:
-        cur = await a.system.get_system_cache_config()
+        cur = (
+            await a.system.get_project_cache_models(project_id)
+            if project_id is not None
+            else await a.system.get_system_cache_config()
+        )
         if cur.revision != rev:
             msg = f"expected_revision {rev} does not match current revision {cur.revision}"
             raise PolywebClientError(
                 ClientErrorPayload(code=ClientErrorCode.CONFLICT, detail=msg, status_code=409)
             )
         cfg = cur.config
-    upd = ca.CacheSystemConfigUpdate.model_validate(
-        {"expected_revision": rev, "config": cfg, f"{slot}_api_key": key}
-    )
-    return await a.system.put_system_cache_config(upd)
+    data = {"expected_revision": rev, "config": cfg, f"{slot}_api_key": key}
+    if project_id is not None:
+        return await a.system.put_project_cache_models(
+            project_id, ca.ProjectCacheModelsUpdate.model_validate(data)
+        )
+    return await a.system.put_system_cache_config(ca.CacheSystemConfigUpdate.model_validate(data))
 
 
 def register_cache_tools(server: FastMCP, runtime: AdminMcpRuntime, policy: AdminMcpPolicy) -> None:
@@ -126,3 +149,49 @@ def register_cache_tools(server: FastMCP, runtime: AdminMcpRuntime, policy: Admi
     async def classify_system_cache_query(ctx: McpContext, body: ca.CacheClassifyRequest) -> _Out:
         """Classify one query with the configured heuristic or SystemOne HTTP classifier."""
         return await g.call(ctx, lambda a: a.system.classify_system_cache_query(body))
+
+    @g.tool(_R)
+    async def get_project_cache_models(ctx: McpContext, project_id: str) -> _Out:
+        """Return project reranker/classifier overrides, inherited defaults, and vault flags."""
+        return await g.call(ctx, lambda a: a.system.get_project_cache_models(project_id))
+
+    @g.tool(_W, idempotent=True)
+    async def update_project_cache_models(
+        ctx: McpContext, project_id: str, body: ProjectCacheModelsUpdateInput
+    ) -> _Out:
+        """Replace project reranker/classifier overrides or clear vault slots (full PUT).
+
+        Supply the complete ``config`` snapshot (omitted fields reset that slot to inherit).
+        """
+        upd = ca.ProjectCacheModelsUpdate(**body.model_dump())
+        return await g.call(ctx, lambda a: a.system.put_project_cache_models(project_id, upd))
+
+    @g.tool(_SW)
+    async def set_project_cache_model_secret(
+        ctx: McpContext,
+        project_id: str,
+        expected_revision: NonNegRevision,
+        slot: ProjectCacheSecretSlot,
+        api_key: SecretStr,
+        config: ProjectCacheModelOverrides | None = None,
+    ) -> _Out:
+        """Write one project reranker/classifier vault API key atomically.
+
+        Omit ``config`` to preserve current project overrides; supplying ``config``
+        replaces the full ``ProjectCacheModelOverrides`` document atomically.
+        """
+        r, s, k, c = expected_revision, slot, api_key, config
+        return await g.call(
+            ctx, lambda a: _write_cache_secret(a, r, s, k, c, project_id=project_id)
+        )
+
+    @g.tool(_W, open_world=True)
+    async def test_project_cache_model_connection(
+        ctx: McpContext, project_id: str, body: ProjectCacheModelProbeInput
+    ) -> _Out:
+        """Probe a project's reranker or SystemOne classifier without inline secrets."""
+        raw = body.model_dump(exclude_unset=True)
+        req = ca.ProjectCacheModelProbeRequest.model_validate(raw)
+        return await g.call(
+            ctx, lambda a: a.system.test_project_cache_model_connection(project_id, req)
+        )

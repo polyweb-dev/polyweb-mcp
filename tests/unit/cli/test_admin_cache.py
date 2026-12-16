@@ -161,3 +161,94 @@ async def test_admin_cache_cli_commands_and_secret_hygiene(
         f"cache config-set --body '{body_ok}' --secret-slot classifier --secret-env CACHE_CLF_KEY"
     )
     assert rc != 0 and "sk-env-secret-1" not in out + err and "[REDACTED]" in err
+
+
+async def test_admin_cache_cli_project_models_and_prevalidation(
+    tmp_path: Path, monkeypatch: MonkeyPatch, capsys: CaptureFixture[str]
+) -> None:
+    for k in [k for k in os.environ if k.startswith("POLYWEB_")]:
+        monkeypatch.delenv(k, raising=False)
+    pid = "11111111-1111-4111-8111-111111111111"
+    pm_resp = {
+        "project_id": pid,
+        "revision": 2,
+        "config": {"rerank_backend": "openai_compat", "rerank_model": "bge-reranker"},
+        "system_defaults": {"rerank_backend": "none", "classifier_backend": "heuristic"},
+        "secrets": {"rerank_configured": True, "classifier_configured": False},
+    }
+    seen: list[tuple[str, str, object]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append((req.method, req.url.path, json.loads(req.content) if req.content else None))
+        if req.url.path.endswith("/test-connection"):
+            return httpx.Response(200, json=_PROBE | {"target": "rerank"})
+        return httpx.Response(200, json=pm_resp)
+
+    store = creds.FileCredentialStore(tmp_path / "cfg")
+    store.upsert_profile(ProfileConfig(name="default", api_url="https://api.test"), activate=True)
+    store.save_session("default", StoredSession(access_token=SecretStr(_JWT)))
+    tx = httpx.MockTransport(handler)
+
+    async def go(args: str, stdin_text: str = "") -> tuple[int, str, str]:
+        monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_text))
+        rc = await _run(shlex.split(args), store=store, transport=tx)
+        cap = capsys.readouterr()
+        return rc, cap.out, cap.err
+
+    # Pre-validation rejects invalid UUID, raw *_api_key in --body, and embedding_* before stdin.
+    read_called = False
+
+    def _boom_secret(**_kw: object) -> str:
+        nonlocal read_called
+        read_called = True
+        raise AssertionError("should not read secret before pre-validation")
+
+    with monkeypatch.context() as mp:
+        mp.setattr("polyweb.cli._io.read_secret_input", _boom_secret)
+        b_empty = '{"expected_revision":0,"config":{}}'
+        b_raw = '{"expected_revision":0,"config":{},"rerank_api_key":"sk-raw"}'
+        b_emb = '{"expected_revision":0,"config":{"embedding_backend":"tei"}}'
+        for bad in (
+            f"cache project-models-set not-a-uuid --body '{b_empty}' --secret-slot rerank"
+            " --secret-stdin",
+            f"cache project-models-set {pid} --body '{b_raw}'",
+            f"cache project-models-set {pid} --body '{b_emb}' --secret-slot rerank --secret-stdin",
+            f"cache project-models-test {pid} --target rerank"
+            ' --body \'{"target":"classifier"}\' --secret-stdin',
+        ):
+            rc, out, err = await go(bad, "sk-should-not-read\n")
+            assert rc == 2 and "sk-raw" not in out + err
+        assert not read_called and seen == []
+
+    rc, out, err = await go(f"cache project-models-get {pid} --output text")
+    assert rc == 0 and "rerank: openai_compat" in out and "inherit(heuristic)" in out and not err
+    assert seen[-1][:2] == ("GET", f"/api/v1/projects/{pid}/cache/models")
+
+    monkeypatch.setenv("PROJ_RR_KEY", "sk-proj-env-1")
+    b_set = (
+        '{"expected_revision":1,"config":'
+        '{"rerank_backend":"openai_compat","rerank_base_url":"https://rr.example/v1"}}'
+    )
+    rc, out, err = await go(
+        f"cache project-models-set {pid} --body '{b_set}'"
+        " --secret-slot rerank --secret-env PROJ_RR_KEY --json"
+    )
+    assert rc == 0 and "sk-proj-env-1" not in out + err
+    assert seen[-1][:2] == ("PUT", f"/api/v1/projects/{pid}/cache/models")
+    assert isinstance(seen[-1][2], dict) and seen[-1][2]["rerank_api_key"] == "sk-proj-env-1"
+
+    rc, out, err = await go(
+        f"cache project-models-test {pid} --target rerank"
+        ' --body \'{"rerank_base_url":"https://rr.example/v1"}\' --secret-stdin --output text',
+        "sk-proj-probe-2\n",
+    )
+    assert rc == 0 and "rerank: ok" in out and "sk-proj-probe-2" not in out + err
+    assert seen[-1] == (
+        "POST",
+        f"/api/v1/projects/{pid}/cache/models/test-connection",
+        {
+            "target": "rerank",
+            "rerank_base_url": "https://rr.example/v1",
+            "rerank_api_key": "sk-proj-probe-2",
+        },
+    )

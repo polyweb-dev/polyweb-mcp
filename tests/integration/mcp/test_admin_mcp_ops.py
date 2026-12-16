@@ -48,7 +48,7 @@ async def test_admin_mcp_ops_e2e(tmp_path, auth_secret, monkeypatch):
 
         async with _mcp_session(app, mcp, adm_h) as s:
             await s.initialize()
-            assert len((await s.list_tools()).tools) == 77
+            assert len((await s.list_tools()).tools) == 80
             ex, br, cf = {"provider_id": "exa"}, {"provider_id": "brave"}, {"confirm": True}
             pid = (await _go(s, "create_project", {"body": {"name": "McpOps"}}))["id"]
             pj = {"project_id": pid}
