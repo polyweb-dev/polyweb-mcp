@@ -87,3 +87,13 @@ def test_a_request_can_lower_but_not_raise_the_ceiling() -> None:
 def test_caps_are_validated(field: str, value: int) -> None:
     with pytest.raises(ValidationError):
         SearchRequest(project_id=_PROJECT, query="q", **{field: value})
+
+
+def test_unset_caps_stay_off_the_wire() -> None:
+    # Queue byte budgets and cache keys measure the serialized request.
+    bare = SearchRequest(query="q").model_dump(mode="json")
+    assert "max_chars_per_result" not in bare
+    assert "max_chars_total" not in bare
+    capped = SearchRequest(query="q", max_chars_total=5).model_dump(mode="json")
+    assert capped["max_chars_total"] == 5
+    assert "max_chars_per_result" not in capped

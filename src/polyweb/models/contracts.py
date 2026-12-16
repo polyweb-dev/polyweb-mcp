@@ -114,6 +114,16 @@ class SearchRequest(ContractModel):
         ),
     )
 
+    @model_serializer(mode="wrap")
+    def _serialize_unset_caps(self, handler: Any) -> Any:
+        # Unset caps stay off the wire, so queue byte budgets, cache keys and
+        # forwarded bodies match requests from before the caps existed.
+        payload = handler(self)
+        for name in ("max_chars_per_result", "max_chars_total"):
+            if getattr(self, name) is None:
+                payload.pop(name, None)
+        return payload
+
 
 class SearchResult(ContractModel):
     title: str
