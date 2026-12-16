@@ -1,7 +1,6 @@
-import type { CacheConnectionTestResponse } from "@/domains/cache"
 import { Tag } from "@/shared/ui/Tag"
-import { formatMs, humanizeCacheText } from "../model/systemCacheForm"
-import type { ProbeState } from "../model/useSystemCacheController"
+import { formatMs, humanizeCacheText } from "../model/cacheText"
+import type { CacheConnectionTestResponse, CacheProbeState } from "../model/systemCacheTypes"
 
 const MAX_BADGE_CHARS = 140
 function cleanText(raw: string, fallback: string): string {
@@ -31,7 +30,7 @@ function renderSuccess(result: CacheConnectionTestResponse) {
   )
 }
 /** Concise inline connection probe readout (zero duplicate metadata, safe wrapping). */
-export function SystemCacheTestBadge({ state }: { state: ProbeState | undefined }) {
+export function CacheTestBadge({ state }: { state: CacheProbeState | undefined }) {
   if (!state) return null
   if (state.status === "testing") return <span role="status" className="text-[12px] text-[var(--muted)]">Testing…</span>
   if (state.status === "done" && state.result.ok) return renderSuccess(state.result)
