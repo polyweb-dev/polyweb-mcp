@@ -3,7 +3,7 @@
 - **Spec:** [`formal/tla/ParallelOAuthLifecycle.tla`](ParallelOAuthLifecycle.tla) ([`.cfg`](ParallelOAuthLifecycle.cfg))
 - **Mutant:** [`formal/tla/ParallelOAuthLifecycleMutant.tla`](ParallelOAuthLifecycleMutant.tla) ([`.cfg`](ParallelOAuthLifecycleMutant.cfg))
 - **Sync commit:** `47be2ef`
-- **TLC result:** `FINDING` — 1 open real concurrency bug (`ApprovedFlowNotKilledByConcurrentPoll`, POLYWEBMCP-76); `RefreshFailedNeverResurrected` **PASSES** since the POLYWEBMCP-77 fix. 6 invariants (`TypeOK` plus 5 safety invariants) verified across **7,259 distinct states** (24,876 generated) in ~6s; mutant **KILLED** on `DisconnectedNeverResurrected` (7 distinct states).
+- **TLC result:** `PASS` — all 7 invariants (`TypeOK` plus 6 safety invariants) verified across **3,631 distinct states** (11,387 generated) in ~3s. `ApprovedFlowNotKilledByConcurrentPoll` **PASSES** since the POLYWEBMCP-76 poll lease, and `RefreshFailedNeverResurrected` since the POLYWEBMCP-77 fix. Mutant **KILLED** on `DisconnectedNeverResurrected`.
 
 ## Covered Code
 
@@ -37,16 +37,17 @@ stateDiagram-v2
 | `DisconnectedNeverResurrected` | Once a grant is disconnected, no in-flight `poll()` or `refresh()` can move it back to `connected`. | A disconnected credential silently reconnects without user authorization. | **PASS** (verified across 7,259 states; mutant killed in 7 states) |
 | `ExpiredTokenNeverServed` | `CredentialService._load_material` never serves an access token when `status != connected` or `access_expires_at <= now`. | Execution attempts send expired or revoked OAuth bearer tokens to Parallel. | **PASS** |
 | `RevokedInitiatorCannotConnect` | A pending device flow whose initiator lost permission cannot transition to `connected`. | A removed/suspended user completes an OAuth connection after losing access. | **PASS** |
-| `ApprovedFlowNotKilledByConcurrentPoll` | A user-approved device flow whose vendor token exchange succeeded is not disconnected and revoked by a concurrent `poll()` racing on the same single-use RFC 8628 device code. | A user approves OAuth login, yet Polyweb disconnects the credential and revokes the freshly issued tokens, forcing the user to start over. | **VIOLATED (REAL BUG)** |
+| `ApprovedFlowNotKilledByConcurrentPoll` | A user-approved device flow whose vendor token exchange succeeded is not disconnected and revoked by a concurrent `poll()` racing on the same single-use RFC 8628 device code. | A user approves OAuth login, yet Polyweb disconnects the credential and revokes the freshly issued tokens, forcing the user to start over. | **PASS** (fixed in POLYWEBMCP-76: one poll holds a lease while at the vendor) |
 | `RefreshFailedNeverResurrected` | A grant marked `refresh_failed` (with its generation's slots tombstoned) is never overwritten directly back to `connected` by a stale concurrent refresh at the same generation. | A revoked/unpaired credential silently flips back to `connected` with stale/revoked tokens instead of staying `refresh_failed`. | **PASS** (fixed in POLYWEBMCP-77; verified across 7,259 distinct / 24,876 generated states) |
 
 ## Real Bugs Found (TLC Shortest Counterexamples)
 
-### Bug 2: Concurrent Poll Destroys an Approved Device Flow (`src/polyweb/services/credential_oauth.py:318-350, 451-474, 603-636`)
+### Bug 2 (FIXED, POLYWEBMCP-76): Concurrent Poll Destroyed an Approved Device Flow (`src/polyweb/services/credential_oauth.py:318-350, 451-474, 603-636`)
 
 - **Rule broken:** `ApprovedFlowNotKilledByConcurrentPoll`
 - **Root cause:** `_claim_poll` (`credential_oauth.py:451-474`) rate-limits polls by `interval` via `RuntimeSettingRow`, then commits and releases the transaction before calling `vendor.poll_token()`. If Poll 1's vendor HTTP call takes `>= interval` seconds, Poll 2 passes `_claim_poll` for the same `token_generation`. RFC 8628 device codes are single-use: the vendor issues tokens to Poll 1 and returns HTTP 400 `invalid_grant` (`DeviceCodeExpired`) to Poll 2. If Poll 2 runs `_end_flow` (`credential_oauth.py:603-636`) before Poll 1 runs `_complete`, Poll 2 disconnects the grant and increments `token_generation`; Poll 1 then fails CAS (`FLOW_SUPERSEDED`) and revokes the user's freshly issued tokens (`credential_oauth.py:558`).
-- **Shortest TLC counterexample (9 states):**
+- **Fix:** `_claim_poll` now also takes a lease on the flow (`lease_id`, `lease_until` in the same `RuntimeSettingRow`). While a lease is live, a second poll returns `pending` without calling the vendor, so it can never spend the single-use device code. The vendor call runs under a hard `_POLL_VENDOR_DEADLINE_SECONDS` (30 s) and the lease lasts `_POLL_LEASE_SECONDS` (40 s), so a lapsed lease always means the holder has given up. Pending, slow-down and transient outcomes release the lease; success and terminal outcomes retire the whole generation. The model adds `LeaseHeld(q)` to `ClaimPoll`. Regression: `tests/integration/services/oauth/test_device_poll_lease.py`.
+- **Shortest TLC counterexample before the fix (9 states):**
   1. `StartFlow` -> `grantStatus = "pending"`, `tokenGen = 1`.
   2. `ClaimPoll(p1)` at `now = 0` -> `p1` starts vendor `poll_token`.
   3. `TickClock` -> `now = 1` (`POLL_INTERVAL` elapsed while `p1` awaits vendor HTTP).
