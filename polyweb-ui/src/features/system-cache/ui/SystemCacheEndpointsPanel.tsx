@@ -76,8 +76,28 @@ function renderProbeFooter(ctrl: SystemCacheController, target: CacheTestTarget,
   )
 }
 
+const COLLECTION_ID = "cache-qdrant-collection"
+/** The fingerprint-scoped collection in use, shown only while the draft still names the saved base collection. */
+function collectionHint(ctrl: SystemCacheController, draftName: string) {
+  const active = ctrl.loaded?.effective_qdrant_collection
+  if (!active || draftName.trim() !== ctrl.loaded?.config.qdrant_collection.trim()) return "Suffixed automatically with the active embedding fingerprint"
+  return <>Active collection: <span className="font-mono break-all text-[var(--text)]">{active}</span></>
+}
+function renderCollectionField(ctrl: SystemCacheController, current: SystemCacheConfig) {
+  const error = ctrl.fieldErrors.qdrant_collection ?? null
+  return (
+    <Field id={COLLECTION_ID} label="Collection name" error={error} hint={collectionHint(ctrl, current.qdrant_collection)}>
+      <input
+        id={COLLECTION_ID} type="text" disabled={ctrl.busy} placeholder="polyweb_semantic_cache" value={current.qdrant_collection}
+        aria-describedby={error ? `${COLLECTION_ID}-error` : `${COLLECTION_ID}-hint`} aria-invalid={error ? true : undefined}
+        onChange={(event) => ctrl.patchConfig({ qdrant_collection: event.target.value })} className="fs-input font-mono text-[12px]"
+      />
+    </Field>
+  )
+}
+
 function renderVectorPanel(ctrl: SystemCacheController) {
-  const { current, fieldErrors, busy } = ctrl
+  const { current } = ctrl
   if (!current) return null
   return (
     <section aria-label="Vector storage" className="fs-panel space-y-4 p-5">
@@ -89,7 +109,7 @@ function renderVectorPanel(ctrl: SystemCacheController) {
       {current.backend === "qdrant" && (
         <div className="grid grid-cols-1 gap-4 border-t border-[var(--hairline)] pt-4 xl:grid-cols-2">
           {renderMono(ctrl, { id: "cache-qdrant-url", label: "Qdrant URL", field: "qdrant_url", type: "url", placeholder: "http://qdrant:6333", errorField: "qdrant_url" })}
-          <TextField id="cache-qdrant-collection" label="Collection name" type="text" mono disabled={busy} placeholder="polyweb_semantic_cache" value={current.qdrant_collection} error={fieldErrors.qdrant_collection ?? null} onChange={(v) => ctrl.patchConfig({ qdrant_collection: v })} />
+          {renderCollectionField(ctrl, current)}
           <div className="xl:col-span-2">{renderSlot(ctrl, "qdrant", "cache-qdrant-key", "Qdrant API key")}</div>
         </div>
       )}

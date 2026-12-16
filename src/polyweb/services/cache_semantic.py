@@ -22,7 +22,7 @@ from polyweb.models.contracts import SearchRequest, SearchResponse
 from polyweb.persistence import cache as pc
 from polyweb.services import cache_runtime as rt
 from polyweb.services import cache_semantic_core as core
-from polyweb.services.cache_policy import normalize_query
+from polyweb.services.cache_policy import normalize_query, resolve_qdrant_collection_name
 
 type _Pol = cm.EffectiveCachePolicy
 type _Ctx = rt.CallContext
@@ -162,11 +162,12 @@ class SemanticCacheEngine:
         if pol.backend is cm.CacheBackendKind.QDRANT:
             if not (url := pol.qdrant_url):
                 return None
+            fp = core.effective_cache_fingerprint(pol)
             return _safe_build(
                 "qdrant",
                 pc.QdrantVectorCacheStore,
                 url,
-                collection=pol.qdrant_collection,
+                collection=resolve_qdrant_collection_name(pol.qdrant_collection, fp),
                 api_key=await self._secret("qdrant", pol.vault_revision),
                 allow_private=self._allow_private,
                 client=self._http,

@@ -58,6 +58,8 @@ def _config_text(r: ca.CacheSystemConfigResponse) -> str:
     ]
     if r.embedding_fingerprint:
         rows.append(f"embedding_fingerprint: {r.embedding_fingerprint}")
+    if r.effective_qdrant_collection:
+        rows.append(f"effective_qdrant_collection: {r.effective_qdrant_collection}")
     if r.namespace_reset_notice:
         rows.append("namespace_reset_notice: True")
     return "\n".join(rows)

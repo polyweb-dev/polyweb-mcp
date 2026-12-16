@@ -30,6 +30,7 @@ const WIRE_RESPONSE: CacheSystemConfigResponse = {
     cleanup_interval_seconds: 300,
   },
   embedding_fingerprint: "jina:512",
+  effective_qdrant_collection: "polyweb_semantic_cache_a1b2c3d4e5f60718",
   secrets: {
     qdrant_configured: true,
     embedding_configured: true,
@@ -55,6 +56,7 @@ describe("systemCacheApi", () => {
     expect(loaded.revision).toBe(3)
     expect(loaded.secrets.rerank_configured).toBe(false)
     expect(loaded.secrets.qdrant_configured).toBe(true)
+    expect(loaded.effective_qdrant_collection).toBe("polyweb_semantic_cache_a1b2c3d4e5f60718")
 
     const payload: CacheSystemConfigUpdate = {
       expected_revision: 3,
@@ -85,6 +87,15 @@ describe("systemCacheApi", () => {
     expect(loaded.config.qdrant_url).toBeNull()
     expect(loaded.config.classifier_model).toBeNull()
     expect("unknown_extra" in loaded.config).toBe(false)
+  })
+
+  it("reads an absent, blank, or non-string effective Qdrant collection as null", async () => {
+    for (const value of [undefined, "  ", 42]) {
+      const raw: Record<string, unknown> = { ...WIRE_RESPONSE, effective_qdrant_collection: value }
+      if (value === undefined) delete raw.effective_qdrant_collection
+      installFetchStub(() => ok(raw))
+      expect((await getSystemCacheConfig()).effective_qdrant_collection).toBeNull()
+    }
   })
 
   it("calls and decodes test-connection, systemone/classify, and cleanup endpoints and rejects malformed responses", async () => {

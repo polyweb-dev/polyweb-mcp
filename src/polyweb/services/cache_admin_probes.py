@@ -39,6 +39,7 @@ from polyweb.persistence.sqlite_fast import active_fast_executor
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services import cache_admin as admin
 from polyweb.services import cache_volatility as cv
+from polyweb.services.cache_policy import resolve_qdrant_collection_name
 from polyweb.services.settings import SettingsService
 
 _LOGGER = logging.getLogger(__name__)
@@ -271,7 +272,9 @@ async def _probe_sqlite_vector_store(ctx: _ProbeCtx) -> _SimpleProbe:
 async def _probe_vector_store(req: ca.CacheConnectionTestRequest, ctx: _ProbeCtx) -> _SimpleProbe:
     if (req.backend or ctx.saved.backend) is cm.CacheBackendKind.SQLITE:
         return await _probe_sqlite_vector_store(ctx)
-    collection = req.qdrant_collection or ctx.saved.qdrant_collection
+    collection = resolve_qdrant_collection_name(
+        req.qdrant_collection or ctx.saved.qdrant_collection, admin.config_fingerprint(ctx.saved)
+    )
     ok, detail, api_key, _ = await _probe_http_target(
         ctx,
         "qdrant",

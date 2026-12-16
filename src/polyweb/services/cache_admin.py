@@ -34,7 +34,7 @@ from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID, PermissionA
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services.authorization import ScopedAuthorizationService
-from polyweb.services.cache_policy import embedding_fingerprint
+from polyweb.services.cache_policy import embedding_fingerprint, resolve_qdrant_collection_name
 from polyweb.services.control_access import require_system_permission, run_control_read
 from polyweb.services.settings import (
     SettingsConflict,
@@ -343,6 +343,12 @@ async def _notify_config_updated(
         _LOGGER.warning("cache_admin.on_config_updated_failed; continuing", exc_info=True)
 
 
+def _eff_col(cfg: sm.SystemCacheDefaults, fp: str | None) -> str | None:
+    if cfg.backend is not cm.CacheBackendKind.QDRANT:
+        return None
+    return resolve_qdrant_collection_name(cfg.qdrant_collection, fp)
+
+
 async def get_system_cache_config(
     repository: SQLiteRepository,
     secret_store: AsyncSecretStore | None,
@@ -351,10 +357,12 @@ async def get_system_cache_config(
     """Read current system cache infrastructure settings and vault slot presence flags."""
 
     doc = await SettingsService(repository).get_system_settings(principal)
+    fp = _config_fingerprint(doc.cache)
     return ca.CacheSystemConfigResponse(
         revision=doc.revision,
         config=doc.cache,
-        embedding_fingerprint=_config_fingerprint(doc.cache),
+        embedding_fingerprint=fp,
+        effective_qdrant_collection=_eff_col(doc.cache, fp),
         secrets=await _secret_slots_status(secret_store, vault_revision=doc.cache.vault_revision),
         namespace_reset_notice=False,
     )
@@ -418,6 +426,7 @@ async def update_system_cache_config(
         revision=saved.revision,
         config=saved.cache,
         embedding_fingerprint=new_fp,
+        effective_qdrant_collection=_eff_col(saved.cache, new_fp),
         secrets=await _secret_slots_status(secret_store, vault_revision=saved.cache.vault_revision),
         namespace_reset_notice=old_fp is not None and new_fp is not None and old_fp != new_fp,
     )
@@ -446,12 +455,14 @@ async def resolve_probe_secret(
 
 # Preserve the symbol name cited by formal/tla/CacheAdminVaultCAS.tla:13.
 _resolve_probe_secret = resolve_probe_secret
+config_fingerprint = _config_fingerprint
 
 
 __all__ = [
     "VAULT_SLOTS",
     "ConfigUpdatedCallback",
     "clean_secret",
+    "config_fingerprint",
     "get_system_cache_config",
     "require_bool",
     "require_system_write",

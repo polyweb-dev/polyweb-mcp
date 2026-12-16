@@ -34,6 +34,7 @@ type _ProviderOpts = po.SearchProviderOptions | po.FetchProviderOptions | None
 
 _NORMALIZATION_VERSION: Final[str] = "v1"
 _WS_RE: Final[re.Pattern[str]] = re.compile(r"\s+")
+_HEX16_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{16}\Z")
 _PARALLEL_PATHS = (
     "parallel.advanced_settings.fetch_policy.max_age_seconds "
     "parallel.advanced_settings.fetch_policy.disable_cache_fallback"
@@ -77,6 +78,14 @@ def embedding_fingerprint(
     if not model_id or not model_id.strip():
         return None
     return _sha256_hex(f"{model_id.strip()}|{dimensions}|{normalization_version}|cosine")[:16]
+
+
+def resolve_qdrant_collection_name(base_collection: str, embedding_fingerprint: str | None) -> str:
+    """Return the fingerprint-scoped Qdrant collection name (``<= 128`` chars)."""
+    if not (fp := (embedding_fingerprint or "").strip()):
+        return base_collection
+    sfx = fp if _HEX16_RE.fullmatch(fp) else _sha256_hex(fp)[:16]
+    return f"{base_collection[:111].rstrip('._-') or 'c'}_{sfx}"
 
 
 def canonicalize_cache_url(url: str | AnyHttpUrl) -> str:
@@ -430,6 +439,7 @@ __all__ = [
     "exact_search_key",
     "fetch_extraction_profile_hash",
     "normalize_query",
+    "resolve_qdrant_collection_name",
     "resolve_scope_keys",
     "search_context_hash",
 ]
