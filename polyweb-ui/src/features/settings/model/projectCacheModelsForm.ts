@@ -91,7 +91,10 @@ export function reconcileDraftSecrets(
     }
     const prevOrigin = endpointOrigin(prev, slot)
     const nextOrigin = endpointOrigin(next, slot)
-    if (prev[`${slot}_backend`] !== next[`${slot}_backend`] || (prevOrigin !== null && nextOrigin !== prevOrigin)) values[slot] = ""
+    if (prev[`${slot}_backend`] !== next[`${slot}_backend`] || (prevOrigin !== null && nextOrigin !== prevOrigin)) {
+      values[slot] = ""
+      clear[slot] = false
+    }
   }
   return { values, clear }
 }

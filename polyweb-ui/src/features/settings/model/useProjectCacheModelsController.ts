@@ -97,9 +97,10 @@ function deriveView(loaded: ProjectCacheModelsResponse | null, edit: EditState, 
 
 export function useProjectCacheModelsController(options: ProjectCacheModelsOptions) {
   const { accountId, projectId, settingsRevision, canManageKeys, onSaved } = options
-  const resource = useScopedResource({ scopeKey: `${accountId}:${projectId}:cache-models`, load: (signal) => getProjectCacheModels(projectId, signal) })
+  const scopeKey = `${accountId}:${projectId}:cache-models`
+  const resource = useScopedResource({ scopeKey, load: (signal) => getProjectCacheModels(projectId, signal) })
   const { reload: reloadResource } = resource
-  const [saved, setSaved] = useState<ProjectCacheModelsResponse | null>(null)
+  const [saved, setSaved] = useState<{ scopeKey: string; data: ProjectCacheModelsResponse } | null>(null)
   const [edit, setEdit] = useState<EditState>(CLEAN_EDIT)
   const [status, setStatus] = useState<Status>(INIT_STATUS)
   const mountedRef = useRef(true)
@@ -107,7 +108,7 @@ export function useProjectCacheModelsController(options: ProjectCacheModelsOptio
   const { probes, invalidate, run } = useModelProbes(mountedRef, projectId)
 
   const fetched = resource.status === "ready" ? resource.data : null
-  const loaded = newest(saved?.project_id === projectId ? saved : null, fetched)
+  const loaded = newest(saved?.scopeKey === scopeKey ? saved.data : null, fetched)
   const view = deriveView(loaded, edit, canManageKeys)
   const patchStatus = useCallback((patch: Partial<Status>) => setStatus((prev) => ({ ...prev, ...patch })), [])
 
@@ -150,7 +151,7 @@ export function useProjectCacheModelsController(options: ProjectCacheModelsOptio
     try {
       const updated = await updateProjectCacheModels(projectId, buildModelsUpdate(loaded, view.current, edit.secrets, canManageKeys))
       if (!mountedRef.current) return
-      setSaved(updated); reset(); patchStatus({ notice: MODELS_SAVED })
+      setSaved({ scopeKey, data: updated }); reset(); patchStatus({ notice: MODELS_SAVED })
       onSaved(loaded.revision, updated.revision)
     } catch (err) {
       if (mountedRef.current) patchStatus(saveFailure(err, typed))
@@ -158,7 +159,10 @@ export function useProjectCacheModelsController(options: ProjectCacheModelsOptio
       if (mountedRef.current) patchStatus({ saving: false })
     }
   }
-  const reload = () => { setSaved(null); reset(); patchStatus({ notice: null }); void reloadResource() }
+  const reload = () => {
+    reset(); patchStatus({ notice: null })
+    void reloadResource().then(() => { if (mountedRef.current) setSaved(null) })
+  }
 
   return {
     resource, loaded, ...view, secrets: edit.secrets, probes, ...status, canManageKeys,

@@ -28,7 +28,7 @@ function renderConflict(ctrl: ProjectCacheModelsController) {
   return (
     <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--status-danger)]/30 bg-[var(--elevated)] px-4 py-3 text-[13px] text-[var(--status-danger)]">
       <span>{MODELS_CONFLICT}</span>
-      <Button size="form" variant="outline" onClick={ctrl.reload}>Reload settings</Button>
+      <Button size="form" variant="outline" onClick={ctrl.reload}>Reload overrides</Button>
     </div>
   )
 }

@@ -244,7 +244,7 @@ describe("ProjectCacheModelsSection editing", () => {
     await choose(user, card("Reranker").getByRole("combobox", { name: "Reranker provider" }), /^TEI/)
     await user.click(pendingRegion().getByRole("button", { name: "Save overrides" }))
     expect(await screen.findByText("Project settings changed since you opened them")).toBeInTheDocument()
-    await user.click(screen.getByRole("button", { name: "Reload settings" }))
+    await user.click(screen.getByRole("button", { name: "Reload overrides" }))
     await waitFor(() => expect(card("Reranker").getByRole("combobox", { name: "Reranker provider" })).toHaveTextContent("Disabled"))
     expect(card("Reranker").getByText(/Reranking is off for this project/)).toBeInTheDocument()
     expect(screen.queryByText("Project settings changed since you opened them")).toBeNull()
