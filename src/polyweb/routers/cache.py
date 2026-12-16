@@ -14,6 +14,7 @@ zero-duplication reuse by project-scoped cache routes.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,6 +48,7 @@ from polyweb.services.cache_service import CacheService
 CachePrincipal = Annotated[UserPrincipal, Depends(current_principal)]
 MetricsWindowHours = Annotated[int, Query(ge=1, le=720)]
 
+_LOGGER = logging.getLogger(__name__)
 _HOUR_S: Final[int] = 3_600
 _DAY_S: Final[int] = 86_400
 _HOURLY_BUCKET_MAX_HOURS: Final[int] = 48
@@ -286,9 +288,12 @@ def _reload_callback(cache: CacheService | None) -> cache_admin.ConfigUpdatedCal
 async def _invalidate_aux(cache: CacheService | None) -> None:
     semantic = None if cache is None else cache.semantic_engine
     if isinstance(semantic, _AuxInvalidatable):
-        res = semantic.invalidate_aux_runtimes()
-        if res is not None:
-            await res
+        try:
+            res = semantic.invalidate_aux_runtimes()
+            if res is not None:
+                await res
+        except Exception:
+            _LOGGER.warning("cache_router.invalidate_aux_failed; continuing", exc_info=True)
 
 
 def _resolve_cache_db_path(cache: CacheService | None, repository: SQLiteRepository) -> Path | None:
@@ -426,8 +431,6 @@ async def put_project_cache_models_route(
         res = await cache_admin.update_project_cache_models(
             r, s, principal, project_id, body, allow_private_endpoints=priv
         )
-        await _invalidate_aux(cache)
-        return res
     except ValueError as exc:
         if type(exc) is not ValueError:
             raise
@@ -439,6 +442,8 @@ async def put_project_cache_models_route(
             str(exc), secrets=secs, fallback="invalid cache config"
         )
         raise HTTPException(status_code=422, detail=detail) from None
+    await _invalidate_aux(cache)
+    return res
 
 
 @project_cache_models_router.post("/test-connection", response_model=ca.CacheConnectionTestResponse)

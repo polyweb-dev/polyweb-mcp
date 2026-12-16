@@ -125,12 +125,19 @@ def vault_slot_name(slot: str, vault_revision: int = 0) -> str:
 
 
 def project_vault_slot_name(pid: UUID, slot: str, rev: int = 0) -> str:
-    if slot not in PROJECT_VAULT_SLOTS or isinstance(rev, bool) or rev < 0:
+    if (
+        slot not in PROJECT_VAULT_SLOTS
+        or not isinstance(rev, int)
+        or isinstance(rev, bool)
+        or rev < 0
+    ):
         raise ValueError("invalid project cache vault slot or revision")
     return f"cache.project.{pid}.{slot}.r{rev}"
 
 
 def project_slot_url(cfg: pm.ProjectCacheModelOverrides, slot: str) -> str | None:
+    if slot not in PROJECT_VAULT_SLOTS:
+        raise ValueError("invalid project cache vault slot")
     be = getattr(cfg, f"{slot}_backend")
     if be is None or be is cm.RerankBackendKind.NONE:
         return None

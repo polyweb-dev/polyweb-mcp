@@ -111,6 +111,34 @@ def build_embedding_adapter(
     )
 
 
+async def _resolve_probe_api_key(
+    ctx: _ProbeCtx, slot: str, inline_key: SecretStr | None, valid_url: str, saved_url: str | None
+) -> str | None:
+    if ctx.is_project_ov and ctx.project_doc is not None and ctx.project_id is not None:
+        api_key = admin.clean_secret(inline_key)
+        orig = getattr(ctx.project_doc, f"cache_models_{slot}_vault_origin")
+        if (
+            api_key is None
+            and ctx.secret_store is not None
+            and orig is not None
+            and cm.cache_endpoint_origin(valid_url) == orig
+        ):
+            sn = admin.project_vault_slot_name(
+                ctx.project_id, slot, ctx.project_doc.cache_models_vault_revision
+            )
+            raw_k = await ctx.secret_store.get(sn)
+            api_key = raw_k.strip() or None if raw_k is not None else None
+        return api_key
+    return await admin.resolve_probe_secret(
+        inline_key,
+        ctx.secret_store,
+        slot=slot,
+        vault_revision=ctx.saved.vault_revision,
+        target_url=valid_url,
+        saved_url=saved_url,
+    )
+
+
 async def _prepare_http_probe(
     ctx: _ProbeCtx,
     slot: str,
@@ -134,29 +162,7 @@ async def _prepare_http_probe(
         return str(exc)
     if valid_url is None:
         return missing_detail
-    if ctx.is_project_ov and ctx.project_doc is not None and ctx.project_id is not None:
-        api_key = admin.clean_secret(inline_key)
-        orig = getattr(ctx.project_doc, f"cache_models_{slot}_vault_origin")
-        if (
-            api_key is None
-            and ctx.secret_store is not None
-            and orig is not None
-            and cm.cache_endpoint_origin(valid_url) == orig
-        ):
-            sn = admin.project_vault_slot_name(
-                ctx.project_id, slot, ctx.project_doc.cache_models_vault_revision
-            )
-            raw_k = await ctx.secret_store.get(sn)
-            api_key = raw_k.strip() or None if raw_k is not None else None
-    else:
-        api_key = await admin.resolve_probe_secret(
-            inline_key,
-            ctx.secret_store,
-            slot=slot,
-            vault_revision=ctx.saved.vault_revision,
-            target_url=valid_url,
-            saved_url=saved_url,
-        )
+    api_key = await _resolve_probe_api_key(ctx, slot, inline_key, valid_url, saved_url)
     return _PreparedTarget(url=valid_url, api_key=api_key)
 
 
@@ -428,6 +434,17 @@ async def test_project_cache_model_connection(
         getattr(request, f"{sl}_backend") is not None
         or getattr(proj.cache_models, f"{sl}_backend") is not None
     )
+    if not is_ov and (
+        getattr(request, f"{sl}_base_url") is not None
+        or getattr(request, f"{sl}_model") is not None
+    ):
+        return ca.CacheConnectionTestResponse(
+            target=ca.CacheTestTarget(sl),
+            ok=False,
+            latency_ms=0.0,
+            detail=f"Select a project {sl} backend before overriding {sl} URL or model.",
+            tested_at=datetime.now(UTC),
+        )
     saved = sys_d.cache
     if is_ov:
         ov_data = proj.cache_models.model_dump()

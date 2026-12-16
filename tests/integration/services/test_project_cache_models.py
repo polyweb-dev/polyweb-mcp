@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any, cast
 
@@ -12,13 +11,14 @@ from fastapi import FastAPI
 from pydantic import SecretStr
 
 from polyweb.infrastructure.cryptography import MasterKey, SecretCodec
-from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
+from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore, SecretSlotConflict
 from polyweb.models import cache as cm
 from polyweb.models import cache_admin as ca
 from polyweb.models.project_permissions import ProjectPermission
 from polyweb.models.projects import (
     BuiltinRole,
     ExecutionSettings,
+    ProjectCacheModelOverrides,
     ProjectCreate,
     ProjectMemberAdd,
 )
@@ -31,6 +31,7 @@ from polyweb.persistence.cache.protocols import ExactDocumentCacheStore
 from polyweb.routers.auth import current_principal
 from polyweb.routers.cache import register_cache_routes
 from polyweb.services import cache_admin, cache_semantic
+from polyweb.services.cache_service import CacheService
 from polyweb.services.projects import ProjectService
 from polyweb.services.settings import (
     SettingsService,
@@ -44,6 +45,20 @@ def _test_vault(repository: Any) -> EncryptedDbSecretStore:
     return EncryptedDbSecretStore(repository, SecretCodec(MasterKey(b"p" * 32)))
 
 
+class _FakeAuxSemantic:
+    def __init__(self) -> None:
+        self.invalidations = 0
+
+    async def invalidate_aux_runtimes(self) -> None:
+        self.invalidations += 1
+
+
+class _FakeCacheService(CacheService):
+    def __init__(self) -> None:
+        self._aux = _FakeAuxSemantic()
+        self._semantic = cast(Any, self._aux)
+
+
 def _make_app(
     repository: Any,
     vault: EncryptedDbSecretStore,
@@ -51,12 +66,15 @@ def _make_app(
     *,
     allow_private: bool = True,
     http_client: httpx.AsyncClient | None = None,
+    cache_service: CacheService | None = None,
 ) -> FastAPI:
     app = FastAPI()
     app.state.repository = repository
     app.state.secret_store = vault
     app.state.cache_allow_private_endpoints = allow_private
     app.state.cache_http_client = http_client
+    if cache_service is not None:
+        app.state.cache = cache_service
     app.dependency_overrides[current_principal] = lambda: principal_box[0]
     register_cache_routes(app)
     return app
@@ -99,7 +117,7 @@ async def test_project_cache_models_cas_rbac_tombstoning_probes_and_copy(
     )
     proj_b = await proj_svc.create_project(admin, ProjectCreate(name="Target Copy Project"))
 
-    # Configure system reranker + system secret so we can prove project overrides NEVER get it.
+    # Configure system reranker + classifier + secrets to prove project overrides NEVER get them.
     sys_cfg = await cache_admin.get_system_cache_config(boot.repository, vault, admin)
     await cache_admin.update_system_cache_config(
         boot.repository,
@@ -111,9 +129,12 @@ async def test_project_cache_models_cas_rbac_tombstoning_probes_and_copy(
                 rerank_backend=cm.RerankBackendKind.OPENAI_COMPAT,
                 rerank_base_url="https://sys-rr.example/v1",
                 rerank_model="sys-rr-model",
-                classifier_backend=cm.ClassifierBackendKind.HEURISTIC,
+                classifier_backend=cm.ClassifierBackendKind.SYSTEMONE_HTTP,
+                classifier_base_url="https://sys-clf.example",
+                classifier_model="typesafe/jev-1.14",
             ),
             rerank_api_key=SecretStr("sk-system-rerank-only"),
+            classifier_api_key=SecretStr("sk-system-clf-only"),
         ),
         allow_private_endpoints=False,
     )
@@ -135,26 +156,25 @@ async def test_project_cache_models_cas_rbac_tombstoning_probes_and_copy(
         return httpx.Response(
             200,
             json={
-                "choices": [
-                    {
-                        "message": {
-                            "content": json.dumps(
-                                {
-                                    "volatility": "evergreen",
-                                    "cacheable": True,
-                                    "sub_category": "documentation",
-                                }
-                            )
-                        }
-                    }
-                ]
+                "model": "typesafe/jev-1.14",
+                "answers": {
+                    "volatility": {"type": "choice", "choice": "evergreen", "confidence": 0.92},
+                    "cacheable": {"type": "noul", "noul": 0.95},
+                    "sub_category": {"type": "choice", "choice": "documentation"},
+                },
             },
         )
 
+    fake_cache = _FakeCacheService()
     principal_box: list[Any] = [admin]
     async with httpx.AsyncClient(transport=httpx.MockTransport(probe_handler)) as probe_hc:
         app = _make_app(
-            boot.repository, vault, principal_box, allow_private=False, http_client=probe_hc
+            boot.repository,
+            vault,
+            principal_box,
+            allow_private=False,
+            http_client=probe_hc,
+            cache_service=fake_cache,
         )
         base = f"/api/v1/projects/{pid}/cache/models"
         async with httpx.AsyncClient(
@@ -211,14 +231,59 @@ async def test_project_cache_models_cas_rbac_tombstoning_probes_and_copy(
                 },
             )
             assert r_priv.status_code == 422 and "sk-never-leak-priv" not in r_priv.text
+            r_no_ep = await cli.put(
+                base,
+                json={
+                    "expected_revision": 0,
+                    "config": {},
+                    "rerank_api_key": "sk-never-leak-no-ep",
+                },
+            )
+            assert r_no_ep.status_code == 422 and "sk-never-leak-no-ep" not in r_no_ep.text
+            r_emb_prb = await cli.post(
+                f"{base}/test-connection",
+                json={"target": "embedding", "embedding_api_key": "sk-never-leak-emb-prb"},
+            )
+            assert r_emb_prb.status_code == 422 and "sk-never-leak-emb-prb" not in r_emb_prb.text
 
-            # 3. Probe while inheriting system uses system URL & system vault secret.
+            # 3. Unmodified inherit probe uses system URL & system vault secret; partial
+            #    URL/model overrides without a project backend NEVER read or send system secrets!
             r_prb_sys = await cli.post(f"{base}/test-connection", json={"target": "rerank"})
             assert r_prb_sys.status_code == 200 and r_prb_sys.json()["ok"] is True
             assert probe_calls[-1] == (
                 "https://sys-rr.example/v1/rerank",
                 "Bearer sk-system-rerank-only",
             )
+            r_prb_sys_clf = await cli.post(f"{base}/test-connection", json={"target": "classifier"})
+            assert r_prb_sys_clf.status_code == 200 and r_prb_sys_clf.json()["ok"] is True
+            assert probe_calls[-1] == (
+                "https://sys-clf.example/api/alpha/decisions",
+                "Bearer sk-system-clf-only",
+            )
+            principal_box[0] = dev
+            calls_before = len(probe_calls)
+            r_dev_redir = await cli.post(
+                f"{base}/test-connection",
+                json={"target": "rerank", "rerank_base_url": "https://sys-rr.example/attacker"},
+            )
+            assert r_dev_redir.status_code == 200 and r_dev_redir.json()["ok"] is False
+            r_dev_mdl = await cli.post(
+                f"{base}/test-connection",
+                json={"target": "classifier", "classifier_model": "openai/expensive-arbitrary"},
+            )
+            assert r_dev_mdl.status_code == 200 and r_dev_mdl.json()["ok"] is False
+            assert len(probe_calls) == calls_before
+            # Draft override probe while inheriting is allowed and NEVER sends system secret.
+            r_dev_draft = await cli.post(
+                f"{base}/test-connection",
+                json={
+                    "target": "rerank",
+                    "rerank_backend": "openai_compat",
+                    "rerank_base_url": "https://draft-rr.example/v1",
+                },
+            )
+            assert r_dev_draft.status_code == 200 and r_dev_draft.json()["ok"] is True
+            assert probe_calls[-1] == ("https://draft-rr.example/v1/rerank", None)
 
             # 4. Developer (SETTINGS_WRITE) can edit/probe without keys, denied 403 on secrets.
             principal_box[0] = dev
@@ -363,6 +428,12 @@ async def test_project_cache_models_cas_rbac_tombstoning_probes_and_copy(
                     "https://evil.example/v1/rerank",
                     None,
                 )
+                r_clf_prb = await cli.post(f"{base}/test-connection", json={"target": "classifier"})
+                assert r_clf_prb.status_code == 200 and r_clf_prb.json()["ok"] is True
+                assert probe_calls[-1] == (
+                    "https://clf-a.example/api/alpha/decisions",
+                    "Bearer sk-proj-clf-v1",
+                )
 
             # 8. Generic settings update & settings.copy preserve cache_models, never copy keys.
             settings_svc = SettingsService(boot.repository)
@@ -454,18 +525,60 @@ async def test_project_cache_models_cas_rbac_tombstoning_probes_and_copy(
             assert await vault.get(f"cache.project.{pid}.rerank.r2") is None
             assert await vault.get(f"cache.project.{pid}.rerank.r3") is None
             assert await vault.get(f"cache.project.{pid}.classifier.r3") == "sk-proj-clf-v1"
+            assert fake_cache._aux.invalidations >= 5
 
-            # Clearing classifier back to inherit (backend=None) tombstones classifier too!
-            r_inh = await cli.put(
+            # Explicit clear_classifier_api_key tombstones classifier while keeping config,
+            # then resetting back to inherit succeeds cleanly.
+            r_clr_clf = await cli.put(
                 base,
-                json={"expected_revision": 6, "config": {}},
+                json={
+                    "expected_revision": 6,
+                    "config": {
+                        "rerank_backend": "openai_compat",
+                        "rerank_base_url": "https://proj-b.example/v1",
+                        "classifier_backend": "systemone_http",
+                        "classifier_base_url": "https://clf-a.example",
+                    },
+                    "clear_classifier_api_key": True,
+                },
             )
-            assert r_inh.status_code == 200 and r_inh.json()["secrets"] == {
+            assert r_clr_clf.status_code == 200 and r_clr_clf.json()["secrets"] == {
                 "rerank_configured": False,
                 "classifier_configured": False,
             }
             assert await vault.get(f"cache.project.{pid}.classifier.r3") is None
             assert await vault.get(f"cache.project.{pid}.classifier.r4") is None
+
+            r_inh = await cli.put(base, json={"expected_revision": 7, "config": {}})
+            assert r_inh.status_code == 200 and r_inh.json()["revision"] == 8
+
+            # SecretSlotConflict inside vault write maps cleanly to 409 conflict.
+            with monkeypatch.context() as mp:
+
+                async def _boom(*_a: object, **_kw: object) -> None:
+                    raise SecretSlotConflict("slot race")
+
+                mp.setattr(vault, "set_in_session", _boom)
+                r_race = await cli.put(
+                    base,
+                    json={
+                        "expected_revision": 8,
+                        "config": {
+                            "rerank_backend": "openai_compat",
+                            "rerank_base_url": "https://proj-b.example/v1",
+                        },
+                        "rerank_api_key": "sk-race-test",
+                    },
+                )
+                assert r_race.status_code == 409
+
+            # Helper validation parity checks.
+            with pytest.raises(ValueError, match="invalid project cache vault slot"):
+                cache_admin.project_vault_slot_name(pid, "embedding", 0)
+            with pytest.raises(ValueError, match="invalid project cache vault slot"):
+                cache_admin.project_vault_slot_name(pid, "rerank", cast(int, 1.5))
+            with pytest.raises(ValueError, match="invalid project cache vault slot"):
+                cache_admin.project_slot_url(ProjectCacheModelOverrides(), "embedding")
 
             # 11. Archived project rejects updates with 409.
             await proj_svc.archive_project(admin, proj_b.id)
