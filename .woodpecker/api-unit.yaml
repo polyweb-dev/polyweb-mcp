@@ -68,9 +68,10 @@ steps:
           check layer-boundaries test_reports/lint/python-layer-boundaries.txt \
             uv run --no-sync python scripts/ci/check_layer_boundaries.py \
             --json-out test_reports/lint/python-layer-boundaries.json
+          # Ensure git is available for pr-size and ci-script-tests on every branch (including main).
+          command -v git >/dev/null || (apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates > /dev/null)
           # 500-line cap on development code diff (tests, docs, and lockfiles excluded).
           if [ "$${CI_COMMIT_BRANCH:-}" != "main" ]; then
-            command -v git >/dev/null || (apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates > /dev/null)
             pr_size_flags="--fetch-base"
             if [ "$${PR_SIZE_ALLOW_LARGE:-0}" = "1" ]; then
               pr_size_flags="$$pr_size_flags --allow-large"

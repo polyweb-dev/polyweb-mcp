@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -85,6 +85,7 @@ class _FailingAdapter(ProviderAdapter):
         delay_s: float = 0.0,
         wait_for: asyncio.Event | None = None,
         signal_on_done: asyncio.Event | None = None,
+        on_start: Callable[[], None] | None = None,
     ) -> None:
         self._name = name
         self._search_error = search_error
@@ -94,6 +95,7 @@ class _FailingAdapter(ProviderAdapter):
         self._delay_s = delay_s
         self._wait_for = wait_for
         self._signal_on_done = signal_on_done
+        self._on_start = on_start
 
     @property
     def name(self) -> str:
@@ -108,6 +110,8 @@ class _FailingAdapter(ProviderAdapter):
         )
 
     async def search(self, request: SearchRequest) -> SearchResponse:
+        if self._on_start is not None:
+            self._on_start()
         if self._wait_for is not None:
             await self._wait_for.wait()
         if self._delay_s > 0:
@@ -825,11 +829,24 @@ async def test_failover_fanout_deadline_partial_pricing_and_mcp_preservation(
         results=[SearchResult(title="B", url="https://b.test/1", snippet="b")],
         total_results=1,
     )
+    active_timeouts: list[asyncio.Timeout] = []
+    real_timeout = asyncio.timeout
+
+    def _track_timeout(delay: float | None) -> asyncio.Timeout:
+        cm = real_timeout(delay)
+        active_timeouts.append(cm)
+        return cm
+
     app3 = create_app(
         [
             _FailingAdapter("priced-a", search_response=priced_resp),
             _FailingAdapter("unpriced-b", search_response=unpriced_resp),
-            _FailingAdapter("slow-c", search_response=unpriced_resp, delay_s=0.4),
+            _FailingAdapter(
+                "slow-c",
+                search_response=unpriced_resp,
+                delay_s=30.0,
+                on_start=lambda: active_timeouts[0].reschedule(0) if active_timeouts else None,
+            ),
         ],
         repository=repository,
     )
@@ -858,15 +875,18 @@ async def test_failover_fanout_deadline_partial_pricing_and_mcp_preservation(
         ).json()
         assert (d_part["outcome"], d_part["billed"], d_part["cost_usd"]) == ("success", True, None)
 
-        r_dl = client.post(
-            "/search",
-            headers={**hdrs, "x-polyweb-deadline-ms": str(int(time.time() * 1000) + 80)},
-            json={
-                "project_id": pid3,
-                "query": "outer deadline race",
-                "routing": {"mode": "require", "providers": ["slow-c"]},
-            },
-        )
+        active_timeouts.clear()
+        with monkeypatch.context() as mp:
+            mp.setattr(asyncio, "timeout", _track_timeout)
+            r_dl = client.post(
+                "/search",
+                headers={**hdrs, "x-polyweb-deadline-ms": str(int(time.time() * 1000) + 10_000)},
+                json={
+                    "project_id": pid3,
+                    "query": "outer deadline race",
+                    "routing": {"mode": "require", "providers": ["slow-c"]},
+                },
+            )
         assert r_dl.status_code == 429
         d_dl = client.get(
             f"/api/v1/projects/{pid3}/traces/{r_dl.headers['x-trace-id']}", headers=hdrs

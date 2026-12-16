@@ -262,6 +262,28 @@ function rowMenuNode(providerName: string, view: ProviderCardView, flags: { menu
   return !flags.menuManual && flags.free && !historyAllowed ? null : <ProviderCardMenu providerName={providerName} manualEligible={flags.menuManual} alwaysMenu budgetAllowed={!flags.free} historyAllowed={historyAllowed} onOpenModal={onOpen} />
 }
 
+function renderKeyBalanceCell(ctx: {
+  providerId: string; view: ProviderCardView; provider: ProviderBalance; profile: UsdConversionProfile | null
+  statement: string | null; notes: string[]; now: number; free: boolean; keyedFree: boolean
+}, total: ProviderBalance, key: KeyBalance | null, lead: boolean): ReactNode {
+  return (key === null ? null : keyBalanceCell(key, ctx.profile, ctx.now, total === null ? ctx.notes : [])) ?? rowBalanceCell({
+    provider: key === null ? ctx.provider : null, statement: ctx.statement, notes: ctx.notes,
+    manual: ctx.view.auth.aggregate_pool?.manual_anchor === true,
+    observedAt: ctx.view.auth.aggregate_pool?.observed_at ?? null, now: ctx.now,
+    empty: emptyBalanceText(ctx.providerId, key, ctx.view.keyless, key !== null && key.authMode !== "keyless" ? ctx.keyedFree : ctx.free),
+  }, lead)
+}
+
+function renderKeyLimitsCell(ctx: {
+  providerId: string; providerName: string; limits: ProviderLimits; view: ProviderCardView; ceiling: string | null; rateTierSlot: ReactNode
+}, key: KeyBalance | null, showTier: boolean): ReactNode {
+  const mode = key === null ? null : (key.authMode === "keyless" ? "keyless" : "keyed")
+  const rowAuth = mode ? (ctx.limits.auths.find((a) => a.auth_mode === mode) ?? ctx.view.auth) : ctx.view.auth
+  const keylessRow = mode === "keyless" || rowAuth.auth_mode === "keyless"
+  return <ProviderLimitsCell providerId={ctx.providerId} providerName={ctx.providerName} view={ctx.view} auth={rowAuth}
+    confirmedCeiling={keylessRow ? null : ctx.ceiling} rateTierSlot={!keylessRow && showTier ? ctx.rateTierSlot : null} />
+}
+
 /**
  * One compact row of a provider that reports no usage: the logo, the name,
  * one quiet status, Refresh when the provider can be read, and the same `…`
@@ -319,20 +341,11 @@ export function ProviderUsageRow(props: ProviderUsageRowProps): ReactNode {
       {...(view.nativeDisplay === null ? {} : { nativeDisplay: view.nativeDisplay })} />
   </div>{total !== null && allKeysNode(total, [info.statement, ...notes])}{modals}</>
   // Only a row without keys shows the provider-wide balance; a key without its own balance shows its quiet state.
-  const balanceFor = (total: ProviderBalance) => (key: KeyBalance | null, lead: boolean): ReactNode =>
-    (key === null ? null : keyBalanceCell(key, profile, now, total === null ? notes : [])) ?? rowBalanceCell({
-      provider: key === null ? provider : null, statement: info.statement, notes, manual: view.auth.aggregate_pool?.manual_anchor === true,
-      observedAt: view.auth.aggregate_pool?.observed_at ?? null, now,
-      empty: emptyBalanceText(providerId, key, view.keyless, key !== null && key.authMode !== "keyless" ? keyedFree : free),
-    }, lead)
+  const balanceCtx = { providerId, view, provider, profile, statement: info.statement, notes, now, free, keyedFree }
+  const balanceFor = (total: ProviderBalance) => (key: KeyBalance | null, lead: boolean) => renderKeyBalanceCell(balanceCtx, total, key, lead)
   const rateTierSlot = rateTierControl(props, keyedAuth, setConfirmedTier)
-  const limitsFor = (key: KeyBalance | null, showTier: boolean): ReactNode => {
-    const mode = key === null ? null : (key.authMode === "keyless" ? "keyless" : "keyed")
-    const rowAuth = mode ? (limits.auths.find((a) => a.auth_mode === mode) ?? view.auth) : view.auth
-    const keylessRow = mode === "keyless" || rowAuth.auth_mode === "keyless"
-    return <ProviderLimitsCell providerId={providerId} providerName={providerName} view={view} auth={rowAuth}
-      confirmedCeiling={keylessRow ? null : ceiling} rateTierSlot={!keylessRow && showTier ? rateTierSlot : null} />
-  }
+  const limitsCtx = { providerId, providerName, limits, view, ceiling, rateTierSlot }
+  const limitsFor = (key: KeyBalance | null, showTier: boolean) => renderKeyLimitsCell(limitsCtx, key, showTier)
   const measured = measuredView(view)
   const renderTable = (keys: KeyBalance[], keyStatus: ReactNode, refresh: ReactNode, reload = () => Promise.resolve()) => {
     const menuManual = manualEligible && !free && !keys.some((key) => canSetKeyBalance(providerId, key))
