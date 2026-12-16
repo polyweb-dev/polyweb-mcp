@@ -66,7 +66,7 @@ def _mock_ops_transport(seen):
     return httpx.MockTransport(_h)
 
 
-async def test_all_82_registration_policy_schemas_and_annotations():
+async def test_all_86_registration_policy_schemas_and_annotations():
     def _mk(**kw):
         return create_admin_server(AdminMcpConfig(policy=AdminMcpPolicy(**kw)))
 

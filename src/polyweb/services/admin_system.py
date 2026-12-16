@@ -487,19 +487,23 @@ class AdminSystemClient(AdminResource):
         p = "/api/v1/system/cache/systemone/classify"
         return await self._model("POST", p, ca.CacheClassifyResponse, body=body)
 
-    async def get_project_cache_models(self, pid: UUID | str) -> ca.ProjectCacheModelsResponse:
-        return await self._model("GET", _proj(pid, "/cache/models"), ca.ProjectCacheModelsResponse)
+    async def get_project_cache_models(
+        self, project_id: UUID | str
+    ) -> ca.ProjectCacheModelsResponse:
+        return await self._model(
+            "GET", _proj(project_id, "/cache/models"), ca.ProjectCacheModelsResponse
+        )
 
     async def put_project_cache_models(
-        self, pid: UUID | str, body: ca.ProjectCacheModelsUpdate
+        self, project_id: UUID | str, body: ca.ProjectCacheModelsUpdate
     ) -> ca.ProjectCacheModelsResponse:
-        p = _proj(pid, "/cache/models")
+        p = _proj(project_id, "/cache/models")
         return await self._cache_secret_call("PUT", p, ca.ProjectCacheModelsResponse, body)
 
     async def test_project_cache_model_connection(
-        self, pid: UUID | str, body: ca.ProjectCacheModelProbeRequest
+        self, project_id: UUID | str, body: ca.ProjectCacheModelProbeRequest
     ) -> ca.CacheConnectionTestResponse:
-        p = _proj(pid, "/cache/models/test-connection")
+        p = _proj(project_id, "/cache/models/test-connection")
         return await self._cache_secret_call(
             "POST", p, ca.CacheConnectionTestResponse, body, exclude_unset=True
         )

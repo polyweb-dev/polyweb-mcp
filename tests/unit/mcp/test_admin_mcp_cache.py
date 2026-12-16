@@ -220,7 +220,7 @@ async def test_admin_mcp_project_cache_models_and_top_level_smuggling(tmp_path: 
 
     # Top-level secret smuggling & body secret/embedding smuggling rejected before HTTP call!
     n0 = len(seen)
-    for name, kwargs in (
+    for name, kwargs, sec in (
         (
             "update_project_cache_models",
             {
@@ -228,6 +228,7 @@ async def test_admin_mcp_project_cache_models_and_top_level_smuggling(tmp_path: 
                 "body": {"expected_revision": 3, "config": {}},
                 "rerank_api_key": "sk-top-smuggle",
             },
+            "sk-top-smuggle",
         ),
         (
             "update_project_cache_models",
@@ -235,6 +236,7 @@ async def test_admin_mcp_project_cache_models_and_top_level_smuggling(tmp_path: 
                 "project_id": pid,
                 "body": {"expected_revision": 3, "config": {"embedding_backend": "tei"}},
             },
+            "sk-top-smuggle",
         ),
         (
             "test_project_cache_model_connection",
@@ -242,10 +244,11 @@ async def test_admin_mcp_project_cache_models_and_top_level_smuggling(tmp_path: 
                 "project_id": pid,
                 "body": {"target": "rerank", "rerank_api_key": "sk-body-smuggle"},
             },
+            "sk-body-smuggle",
         ),
     ):
-        ep = await _err(srv, name, secret="sk-top-smuggle", **kwargs)
-        assert ep["code"] == "validation_error" and "sk-body-smuggle" not in json.dumps(ep)
+        ep = await _err(srv, name, secret=sec, **kwargs)
+        assert ep["code"] == "validation_error" and sec not in json.dumps(ep)
     assert len(seen) == n0
 
     await _call(

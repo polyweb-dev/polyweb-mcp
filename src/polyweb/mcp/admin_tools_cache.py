@@ -163,8 +163,12 @@ def register_cache_tools(server: FastMCP, runtime: AdminMcpRuntime, policy: Admi
 
         Supply the complete ``config`` snapshot (omitted fields reset that slot to inherit).
         """
-        upd = ca.ProjectCacheModelsUpdate(**body.model_dump())
-        return await g.call(ctx, lambda a: a.system.put_project_cache_models(project_id, upd))
+        return await g.call(
+            ctx,
+            lambda a: a.system.put_project_cache_models(
+                project_id, ca.ProjectCacheModelsUpdate(**body.model_dump())
+            ),
+        )
 
     @g.tool(_SW)
     async def set_project_cache_model_secret(
@@ -190,8 +194,12 @@ def register_cache_tools(server: FastMCP, runtime: AdminMcpRuntime, policy: Admi
         ctx: McpContext, project_id: str, body: ProjectCacheModelProbeInput
     ) -> _Out:
         """Probe a project's reranker or SystemOne classifier without inline secrets."""
-        raw = body.model_dump(exclude_unset=True)
-        req = ca.ProjectCacheModelProbeRequest.model_validate(raw)
         return await g.call(
-            ctx, lambda a: a.system.test_project_cache_model_connection(project_id, req)
+            ctx,
+            lambda a: a.system.test_project_cache_model_connection(
+                project_id,
+                ca.ProjectCacheModelProbeRequest.model_validate(
+                    body.model_dump(exclude_unset=True)
+                ),
+            ),
         )
