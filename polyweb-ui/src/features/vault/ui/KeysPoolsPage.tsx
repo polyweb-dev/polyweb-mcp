@@ -12,7 +12,6 @@ import { NotificationsContext } from "@/shared/notifications/context"
 import { Button } from "@/shared/ui/button"
 import { ConfirmDialog } from "@/shared/ui/ConfirmDialog"
 import { EmptyState } from "@/shared/ui/EmptyState"
-import { ModalPlacementContext } from "@/shared/ui/modalPlacement"
 import { RowActionsMenu } from "@/shared/ui/RowActionsMenu"
 import { PageHeader } from "@/shared/ui/PageHeader"
 import { AddCapacityDialog } from "./AddCapacityDialog"
@@ -276,9 +275,8 @@ function isConfirmDialog(dialog: Dialog | null): dialog is Extract<Dialog, { row
 }
 
 function renderDialogs(props: DialogProps) {
-  // Editing a key, a pool or a pool's project link (copy, assign) opens beside the list; confirmations stay centred.
   return <>
-    <ModalPlacementContext.Provider value="side">{renderEditDialogs(props)}</ModalPlacementContext.Provider>
+    {renderEditDialogs(props)}
     {renderActionDialogs(props)}
   </>
 }
