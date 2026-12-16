@@ -258,6 +258,7 @@ class CacheSystemConfigResponse(_AdminBaseModel):
     revision: StrictInt = Field(ge=0)
     config: SystemCacheDefaults
     embedding_fingerprint: _ShortText | None = None
+    effective_qdrant_collection: _QdrantCollection | None = None
     secrets: CacheSecretSlotsStatus = Field(default_factory=CacheSecretSlotsStatus)
     namespace_reset_notice: StrictBool = False
 

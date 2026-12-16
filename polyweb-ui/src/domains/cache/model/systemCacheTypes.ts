@@ -31,6 +31,8 @@ export interface SystemCacheConfig {
 
 export interface CacheSystemConfigResponse {
   revision: number; config: SystemCacheConfig; embedding_fingerprint: string | null
+  /** Qdrant collection actually in use: the configured name suffixed with the embedding fingerprint. */
+  effective_qdrant_collection: string | null
   secrets: CacheSecretSlotsStatus; namespace_reset_notice: boolean
 }
 

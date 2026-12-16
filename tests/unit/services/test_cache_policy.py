@@ -1664,3 +1664,34 @@ def test_serper_cache_key_retention_and_sec05_l2_semantic_guard() -> None:
     # Plain search_type without page or geo keeps L2 semantic eligible.
     dec_plain = evaluate_search_policy(variants[0], policy=policy, account_id=acct, project_id=proj)
     assert dec_plain.allow_semantic is True
+
+
+def test_resolve_qdrant_collection_name_isolation_and_bounds() -> None:
+    import re
+
+    from polyweb.services.cache_policy import resolve_qdrant_collection_name
+
+    pat = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+    assert resolve_qdrant_collection_name("polyweb_cache", None) == "polyweb_cache"
+    assert resolve_qdrant_collection_name("polyweb_cache", "   ") == "polyweb_cache"
+
+    fp1 = embedding_fingerprint(model_id="text-embedding-3-small", dimensions=512)
+    fp2 = embedding_fingerprint(model_id="text-embedding-3-small", dimensions=1536)
+    fp3 = embedding_fingerprint(model_id="bge-m3", dimensions=512)
+    assert fp1 and fp2 and fp3
+    c1 = resolve_qdrant_collection_name("polyweb_cache", fp1)
+    c2 = resolve_qdrant_collection_name("polyweb_cache", fp2)
+    c3 = resolve_qdrant_collection_name("polyweb_cache", fp3)
+    assert c1 == f"polyweb_cache_{fp1}"
+    assert len({c1, c2, c3}) == 3
+
+    # Non-hex16 fingerprint hashes deterministically to 16 lowercase hex chars.
+    hashed = resolve_qdrant_collection_name("col", "UPPER_OR_CUSTOM_FP")
+    assert pat.fullmatch(hashed) and hashed.startswith("col_") and len(hashed) == 20
+
+    # Long (>111 char) base name truncates safely, strips trailing separators, never creates '..'.
+    long_base = "a" * 110 + "...---___" + "b" * 20
+    c_long = resolve_qdrant_collection_name(long_base, fp1)
+    assert len(c_long) <= 128 and pat.fullmatch(c_long) and ".." not in c_long
+    assert c_long == f"{'a' * 110}_{fp1}"
+    assert resolve_qdrant_collection_name("._-", fp1) == f"c_{fp1}"

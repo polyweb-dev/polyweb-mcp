@@ -43,6 +43,7 @@ function decodeConfigResponse(payload: unknown): CacheSystemConfigResponse | nul
   if (revision === null || config === null) return null
   return {
     revision, config, embedding_fingerprint: readString(row, "embedding_fingerprint")?.trim() || null,
+    effective_qdrant_collection: readString(row, "effective_qdrant_collection")?.trim() || null,
     secrets: decodeSecrets(row.secrets), namespace_reset_notice: readFlag(row, "namespace_reset_notice"),
   }
 }
