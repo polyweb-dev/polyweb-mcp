@@ -92,7 +92,7 @@ export function ProjectCachePolicySection({
   const { cacheEnabled, coreRows, semanticRows, categoryRows, floor } = buildPolicyView(fields, controller)
 
   return (
-    <div className="space-y-6 pb-24">
+    <div className="space-y-6">
       <Section title="Cache policy" description="Search and fetch caching, scope isolation, and default lifetimes for this project">
         {renderPolicyRows(coreRows, editable, controller)}
       </Section>
