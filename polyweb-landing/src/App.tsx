@@ -2,17 +2,20 @@ import { useEffect, useState, type ReactNode } from "react"
 
 import {
   ApiMock,
+  CacheMock,
   FallbackMock,
+  OrderMock,
   RoutingMock,
   TraceMock,
 } from "./components/Mockups.tsx"
 import { Backed } from "./components/Backed.tsx"
+import { Compare } from "./components/Compare.tsx"
+import { Problem } from "./components/Problem.tsx"
 import { ClosingCta, Developers, Faq, Footer } from "./components/Closing.tsx"
 import { Scene } from "./components/Scene.tsx"
 import {
   Arrow,
   Check,
-  Cross,
   Heading,
   Kicker,
   Logo,
@@ -122,13 +125,14 @@ function Hero() {
           <h1 className="hero-title">
             Every search engine.
             <br />
-            <span className="muted">One route that's always right.</span>
+            <span className="muted">One API that routes them all.</span>
           </h1>
         </Reveal>
         <Reveal delay={160}>
           <p className="hero-sub">
-            One API for search and fetch across nine providers. Every call
-            goes to the one that answers best.
+            One API for search and fetch across nine providers. Each call
+            follows the order you choose, moves on when a key hits its limit,
+            and comes from cache when it can.
           </p>
         </Reveal>
         <Reveal delay={240} className="hero-ctas">
@@ -141,7 +145,9 @@ function Hero() {
         </Reveal>
       </div>
       <div className="hero-providers">
-        <p>Routes across</p>
+        <p>
+          Routes across nine providers <span className="soon">· more coming soon</span>
+        </p>
         <div
           className="marquee"
           role="img"
@@ -161,61 +167,6 @@ function Hero() {
               />
             ))}
           </div>
-        </div>
-      </div>
-    </section>
-  )
-}
-
-/* -------------------------------------------------------------- problem */
-
-const PROBLEM = [
-  {
-    stat: "9",
-    body: (
-      <>
-        search and fetch APIs, each with its own schema, auth, pricing and rate
-        limits. <b>Your agent shouldn't have to learn all of them.</b>
-      </>
-    ),
-  },
-  {
-    stat: "1",
-    body: (
-      <>
-        result shape from Polyweb. Title, URL, snippet, score.{" "}
-        <b>The same JSON whether Exa or Brave answered.</b>
-      </>
-    ),
-  },
-  {
-    stat: "0",
-    body: (
-      <>
-        retry logic you write yourself. When a provider fails, the router{" "}
-        <b>moves to the next one inside the same request.</b>
-      </>
-    ),
-  },
-]
-
-function Problem() {
-  return (
-    <section className="section problem">
-      <div className="container">
-        <Reveal>
-          <Heading
-            lead="Agents need the web."
-            rest="The web comes as nine different APIs."
-          />
-        </Reveal>
-        <div className="stat-grid">
-          {PROBLEM.map((p, i) => (
-            <Reveal key={p.stat} delay={i * 100} className={`card stat s${i}`}>
-              <p className="stat-num">{p.stat}</p>
-              <p className="stat-body">{p.body}</p>
-            </Reveal>
-          ))}
         </div>
       </div>
     </section>
@@ -256,14 +207,14 @@ function Products() {
                   <Check /> Fetch any URL as clean page text
                 </li>
                 <li>
-                  <Check /> Per-project API keys
+                  <Check /> Repeat calls answered from cache
                 </li>
               </ul>
             </div>
           </Reveal>
           <Reveal className="card product featured" delay={120}>
             <div className="product-visual">
-              <RoutingMock />
+              <OrderMock />
             </div>
             <div className="product-copy">
               <p className="product-eyebrow">
@@ -271,7 +222,7 @@ function Products() {
               </p>
               <h3>Every call goes to the right provider</h3>
               <p>
-                Choose lowest cost, free first, or your own order, per project
+                Choose free first, lowest cost, or your own order, per project
                 and per operation. The router handles rate limits, budgets and
                 failures so your agent doesn't.
               </p>
@@ -336,19 +287,25 @@ function Routing() {
         <div className="rows">
           <Row
             title="Pick a strategy, not a vendor"
-            body="Lowest cost sends each call to the cheapest provider you've enabled. Free first spends keyless and free-tier quota before paid credits. Custom follows the order you drag into place."
+            body="Free first spends keyless and free-tier quota before paid credits. Lowest cost follows each provider's published per-call price. Custom follows the order you drag into place. Search and fetch each keep their own order."
             visual={<RoutingMock />}
           />
           <Row
             flip
-            title="Failures fall through, quietly"
-            body="A 429, a timeout or a bad gateway moves the request to the next provider in line. Your agent gets results, and the trace keeps the full story."
+            title="Limits fall through, quietly"
+            body="A spent budget, a rate-limited key or a timeout moves the request to the next provider in line. Your agent gets results, and the trace timeline keeps the full story."
             visual={<FallbackMock />}
           />
           <Row
             title="Every call traced and priced"
-            body="Activity shows what was sent, which provider answered, how long it took and what it cost. See where the money goes before the invoice does."
+            body="Activity shows what was sent, which provider answered, whether it came live or from cache, how long it took and what it cost. See where the money goes before the invoice does."
             visual={<TraceMock />}
+          />
+          <Row
+            flip
+            title="Repeat questions come from cache"
+            body="Agents ask the same things again. Polyweb answers exact repeats, fetched URLs and, with an embedding model, similar queries from cache. Every entry belongs to one account and is never served to another customer; set a project to Project only to keep it tighter still. Freshness follows the topic, so live prices and scores always go to the provider."
+            visual={<CacheMock />}
           />
         </div>
       </div>
@@ -430,65 +387,3 @@ function Features() {
     </section>
   )
 }
-
-/* -------------------------------------------------------------- compare */
-
-const DIY = [
-  "Nine SDKs, nine result formats",
-  "Retry and fallback code in every agent",
-  "One provider down means your agent is down",
-  "Costs scattered across nine dashboards",
-  "Rate limits found in production",
-  "Switching providers means a rewrite",
-]
-
-const OURS = [
-  "One schema for every provider",
-  "Fallback handled by the router",
-  "Outages routed around automatically",
-  "Every call traced with its cost",
-  "Budgets and limits enforced up front",
-  "Switch providers with a setting",
-]
-
-function Compare() {
-  return (
-    <section className="section">
-      <div className="container">
-        <Reveal className="center-block">
-          <Kicker>Why Polyweb</Kicker>
-          <Heading
-            center
-            lead="Wiring providers yourself works."
-            rest="Until the second one."
-          />
-        </Reveal>
-        <Reveal className="compare">
-          <div className="compare-col">
-            <p className="compare-title">Doing it yourself</p>
-            <ul>
-              {DIY.map((d) => (
-                <li key={d}>
-                  <Cross /> {d}
-                </li>
-              ))}
-            </ul>
-          </div>
-          <div className="compare-col ours">
-            <p className="compare-title">
-              <img src="/favicon.png" alt="" width={18} height={18} /> Polyweb
-            </p>
-            <ul>
-              {OURS.map((d) => (
-                <li key={d}>
-                  <Check /> {d}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </Reveal>
-      </div>
-    </section>
-  )
-}
-

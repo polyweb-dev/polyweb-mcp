@@ -25,7 +25,8 @@ const SNIPPETS = {
     "mode": "prefer",
     "providers": ["keenable", "exa"],
     "allow_fallback": true
-  }
+  },
+  "cache_mode": "auto"
 }`,
 } as const
 
@@ -99,7 +100,7 @@ export function Developers() {
 const FAQS = [
   {
     q: "Which providers does Polyweb support?",
-    a: "Brave, Exa, Firecrawl, Keenable, Parallel, Serper, Tavily, Tinyfish and You.com. All of them do search, and all but Brave also do page fetch.",
+    a: "Brave, Exa, Firecrawl, Keenable, Parallel, Serper, Tavily, Tinyfish and You.com. All of them do search, and all but Brave also do page fetch. More providers are coming soon.",
   },
   {
     q: "Do I need a key for every provider?",
@@ -107,7 +108,11 @@ const FAQS = [
   },
   {
     q: "How does the router decide where a call goes?",
-    a: "Each project has a strategy for search and one for fetch: lowest cost, free first, or a custom order. The router skips providers that are over budget or rate limited, and falls through to the next one if a call fails.",
+    a: "Each project has a strategy for search and one for fetch: free first, lowest cost, or a custom order. The router skips providers that are over budget or rate limited, tries degraded ones later, and falls through to the next one if a call fails.",
+  },
+  {
+    q: "Does Polyweb cache results?",
+    a: "Yes, and it is scoped per tenant. Cached results belong to the account that made the call and are never served to another customer. Inside an account, each project can share the cache, keep its own, or read shared entries while writing privately. Each query gets a freshness category, so real-time topics always go live, and cache_mode set to live or cached overrides it per request.",
   },
   {
     q: "Can I force a specific provider?",
@@ -116,6 +121,10 @@ const FAQS = [
   {
     q: "Does it work with Claude, Cursor and other agents?",
     a: "Yes. Polyweb ships an MCP server with search and fetch tools over streamable HTTP, so any MCP client can use it with a project API key.",
+  },
+  {
+    q: "I run a search or fetch API. How does Polyweb work with providers?",
+    a: "Polyweb calls your official API with the customer's own key, so every call runs on their account with you, under your terms and pricing. It doesn't scrape or resell results, and cached answers stay inside the customer's own account. If you'd like to talk about an integration, open an issue and we'll reach out.",
   },
   {
     q: "Is it open source?",

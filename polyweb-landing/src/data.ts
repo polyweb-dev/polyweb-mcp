@@ -29,6 +29,11 @@ export const PROVIDERS = [
   { name: "You.com", logo: youcom },
 ]
 
+/** Logo for a provider name used in the product mockups. */
+export function logoOf(name: string): string | undefined {
+  return PROVIDERS.find((p) => p.name === name)?.logo
+}
+
 export const NAV = [
   { href: "#products", label: "Products" },
   { href: "#routing", label: "Routing" },
