@@ -33,6 +33,7 @@ from polyweb.models.projects import (
     ProjectApiKeyRead,
     ProjectApiKeyRotate,
     ProjectBindingRead,
+    ProjectCacheModelOverrides,
     ProjectContext,
     ProjectCreate,
     ProjectMemberAdd,
@@ -1019,3 +1020,36 @@ def test_target_user_read_validates_provider_invariants() -> None:
             is_active=True,
             is_verified=False,
         )
+
+
+def test_project_cache_model_overrides_validation() -> None:
+    """ProjectCacheModelOverrides forbids embedding/extra fields and validates URLs & models."""
+
+    clean = ProjectCacheModelOverrides(
+        rerank_base_url="  https://openrouter.ai/api/v1/  ",
+        rerank_model="  mongodb/rerank-3-lite  ",
+        classifier_base_url="   ",
+        classifier_model="   ",
+    )
+    assert clean.rerank_base_url == "https://openrouter.ai/api/v1"
+    assert clean.rerank_model == "mongodb/rerank-3-lite"
+    assert clean.classifier_base_url is None
+    assert clean.classifier_model is None
+
+    for forbidden in ({"embedding_backend": "openai_compat"}, {"embedding_dimensions": 512}):
+        with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+            ProjectCacheModelOverrides.model_validate(forbidden)
+
+    for bad_url in (
+        "ftp://example.com",
+        "https://example.com?q=1",
+        "https://user:pass@example.com",
+    ):
+        with pytest.raises(ValidationError):
+            ProjectCacheModelOverrides(rerank_base_url=bad_url)
+
+    with pytest.raises(ValidationError, match="control characters"):
+        ProjectCacheModelOverrides(rerank_model="bad\nmodel")
+
+    with pytest.raises(ValidationError, match="control characters"):
+        ProjectCacheModelOverrides(classifier_model="bad\x00model")

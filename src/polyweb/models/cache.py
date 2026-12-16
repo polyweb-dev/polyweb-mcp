@@ -452,8 +452,9 @@ def cache_endpoint_origin(url: str | None) -> str | None:
     p, host = urlsplit(cleaned), _split_and_check_syntax(cleaned)
     with suppress(ValueError):
         host = str(ip_address(host))
+    host_fmt = f"[{host}]" if ":" in host else host
     sch = p.scheme.lower()
-    return f"{sch}://{host}:{p.port or (443 if sch == 'https' else 80)}"
+    return f"{sch}://{host_fmt}:{p.port or (443 if sch == 'https' else 80)}"
 
 
 def compute_age_seconds(cached_at: datetime, now: datetime) -> int:

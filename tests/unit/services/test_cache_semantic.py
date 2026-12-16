@@ -370,7 +370,8 @@ async def test_split_core_and_aux_runtimes_eviction_and_keyless_sentinel(
         assert ld is not None and isinstance(ld.vector_store, pc.QdrantVectorCacheStore)
         assert ld.core is not core_a
 
-    # Bounded aux LRU eviction is refcount-safe (does not close an in-flight evicted aux bundle).
+    # Bounded aux LRU eviction is refcount-safe (does not close an in-flight evicted aux bundle,
+    # and immediately closes an idle evicted aux bundle).
     await eng.invalidate_runtime()
     monkeypatch.setattr("polyweb.services.cache_semantic.DEFAULT_MAX_AUX_RUNTIMES", 1)
     pinned = await eng._ensure_runtime(p_a)
@@ -379,5 +380,33 @@ async def test_split_core_and_aux_runtimes_eviction_and_keyless_sentinel(
     assert evictor is not None and pinned.aux.retired is True and pinned.aux.in_flight == 1
     await pinned.release()
     await evictor.release()
+
+    # Now evictor's aux bundle is idle (in_flight == 0): re-acquiring p_a evicts and closes it.
+    idle_aux = next(iter(eng._aux_runtimes.values()))
+    async with eng._runtime_lease(p_a) as la3:
+        assert la3 is not None and idle_aux.retired is True and idle_aux.in_flight == 0
+
+    # _ensure_runtime releases core_b if building aux raises or returns None.
+    orig_ensure_part = eng._ensure_part
+
+    async def _fail_aux(key: str, pol: cm.EffectiveCachePolicy, *, is_aux: bool) -> object:
+        if is_aux:
+            raise RuntimeError("aux boom")
+        return await orig_ensure_part(key, pol, is_aux=False)
+
+    monkeypatch.setattr(eng, "_ensure_part", _fail_aux)
+    with pytest.raises(RuntimeError, match="aux boom"):
+        await eng._ensure_runtime(p_a)
+    assert eng._core_runtime is not None and eng._core_runtime.in_flight == 0
+
+    async def _none_aux(key: str, pol: cm.EffectiveCachePolicy, *, is_aux: bool) -> object:
+        if is_aux:
+            return None
+        return await orig_ensure_part(key, pol, is_aux=False)
+
+    monkeypatch.setattr(eng, "_ensure_part", _none_aux)
+    assert await eng._ensure_runtime(p_a) is None
+    assert eng._core_runtime is not None and eng._core_runtime.in_flight == 0
+
     await eng.aclose()
     await http.aclose()

@@ -15,11 +15,13 @@ from polyweb.models.cache import (
     ClassifierBackendKind,
     EmbeddingBackendKind,
     RerankBackendKind,
+    cache_endpoint_origin,
 )
 from polyweb.models.contracts import FallbackPolicy
 from polyweb.models.projects import (
     TRACE_DETAIL_CONSTRAINT_ORDER,
     ExecutionSettings,
+    ProjectCacheModelOverrides,
     ProjectSettingsDocument,
     RoutingSettings,
     TraceDetailPolicy,
@@ -629,3 +631,86 @@ def test_resolve_cache_policy_honors_runtime_kill_switch_and_system_cache_fields
     assert enabled.cache_ttl_seconds == 0
     assert enabled.fetch_cache_ttl_seconds == 0
     assert enabled.cache_semantic_enabled is True
+
+
+def test_cache_endpoint_origin_and_project_cache_model_overlay() -> None:
+    """Origin canonicalization and project model overlay preserve same-origin vault isolation."""
+
+    assert cache_endpoint_origin(None) is None
+    assert cache_endpoint_origin("   ") is None
+    assert cache_endpoint_origin("ftp://bad.example") is None
+    assert cache_endpoint_origin("https://OpenRouter.AI./api/v1") == "https://openrouter.ai:443"
+    assert cache_endpoint_origin("http://127.0.0.1/rerank") == "http://127.0.0.1:80"
+    assert cache_endpoint_origin("http://[::1]:8080/v1") == "http://[::1]:8080"
+
+    pid = uuid4()
+    system = SystemSettingsDocument(
+        cache=SystemCacheDefaults(
+            rerank_backend=RerankBackendKind.OPENAI_COMPAT,
+            rerank_base_url="https://sys.example/v1",
+            rerank_model="sys-rr",
+            classifier_backend=ClassifierBackendKind.SYSTEMONE_HTTP,
+            classifier_base_url="https://sys-clf.example",
+            classifier_model="sys-clf",
+        )
+    )
+
+    # 1. Default all-None project inherits system defaults and leaves *_vault_slot as None.
+    inherited = resolve_cache_policy(
+        system=system, project=ProjectSettingsDocument(), project_id=pid
+    )
+    assert inherited.rerank_backend is RerankBackendKind.OPENAI_COMPAT
+    assert inherited.rerank_base_url == "https://sys.example/v1"
+    assert inherited.rerank_vault_slot is None
+    assert inherited.classifier_vault_slot is None
+
+    # 2. Exact same-origin match resolves project vault slots (including default OpenRouter URL).
+    matched_doc = ProjectSettingsDocument(
+        cache_models=ProjectCacheModelOverrides(
+            rerank_backend=RerankBackendKind.OPENAI_COMPAT,
+            rerank_base_url="https://proj.example/v1",
+            rerank_model="proj-rr",
+            classifier_backend=ClassifierBackendKind.SYSTEMONE_HTTP,
+            classifier_base_url=None,
+            classifier_model="typesafe/jev-1.14",
+        ),
+        cache_models_vault_revision=4,
+        cache_models_rerank_vault_origin="https://proj.example:443",
+        cache_models_classifier_vault_origin="https://openrouter.ai:443",
+    )
+    matched = resolve_cache_policy(system=system, project=matched_doc, project_id=pid)
+    assert matched.rerank_vault_slot == f"cache.project.{pid}.rerank.r4"
+    assert matched.classifier_vault_slot == f"cache.project.{pid}.classifier.r4"
+
+    # 3. Missing project_id -> keyless "" sentinel (never falls back to system secret).
+    no_pid = resolve_cache_policy(system=system, project=matched_doc, project_id=None)
+    assert no_pid.rerank_vault_slot == ""
+    assert no_pid.classifier_vault_slot == ""
+
+    # 4. Origin mismatch or disabled/heuristic overrides -> keyless "" sentinel.
+    mismatched_doc = ProjectSettingsDocument(
+        cache_models=ProjectCacheModelOverrides(
+            rerank_backend=RerankBackendKind.OPENAI_COMPAT,
+            rerank_base_url="https://other.example/v1",
+            classifier_backend=ClassifierBackendKind.HEURISTIC,
+        ),
+        cache_models_vault_revision=2,
+        cache_models_rerank_vault_origin="https://proj.example:443",
+        cache_models_classifier_vault_origin="https://openrouter.ai:443",
+    )
+    mismatched = resolve_cache_policy(system=system, project=mismatched_doc, project_id=pid)
+    assert mismatched.rerank_vault_slot == ""
+    assert mismatched.classifier_vault_slot == ""
+
+    disabled_rr = ProjectSettingsDocument(
+        cache_models=ProjectCacheModelOverrides(
+            rerank_backend=RerankBackendKind.NONE,
+            rerank_base_url="https://proj.example/v1",
+        ),
+        cache_models_vault_revision=2,
+        cache_models_rerank_vault_origin="https://proj.example:443",
+    )
+    assert (
+        resolve_cache_policy(system=system, project=disabled_rr, project_id=pid).rerank_vault_slot
+        == ""
+    )

@@ -18,12 +18,14 @@ from polyweb.models.cache import (
 from polyweb.models.contracts import FallbackPolicy
 from polyweb.models.projects import (
     ExecutionSettings,
+    ProjectCacheModelOverrides,
     ProjectSettingsDocument,
     RoutingSettings,
     SettingsProvenance,
     SettingsScope,
 )
 from polyweb.models.settings import (
+    ProjectSettingsUpdate,
     SystemCacheDefaults,
     SystemExecutionDefaults,
     SystemRoutingDefaults,
@@ -35,6 +37,7 @@ from polyweb.models.settings import (
 from polyweb.persistence.settings import StoredSettings
 from polyweb.services.settings import (
     SettingsCorrupt,
+    SettingsService,
     _next_system_cache,
     _project_document,
     _system_document,
@@ -777,3 +780,35 @@ def test_next_system_cache_recovers_monotonic_vault_revision_from_corrupt_stored
         None, None, SystemCacheDefaults(), bump_vault_revision=True
     )
     assert (res_none.vault_revision, prev_none) == (1, 0)
+
+
+def test_apply_project_update_preserves_cache_models_and_vault_metadata() -> None:
+    """Generic project settings updates must retain cache_models and server-owned vault fields."""
+
+    overrides = ProjectCacheModelOverrides(
+        rerank_backend=RerankBackendKind.OPENAI_COMPAT,
+        rerank_base_url="https://proj.example/v1",
+        rerank_model="mongodb/rerank-3-lite",
+        classifier_backend=ClassifierBackendKind.SYSTEMONE_HTTP,
+        classifier_base_url="https://clf.example",
+        classifier_model="typesafe/jev-1.14",
+    )
+    current = ProjectSettingsDocument(
+        revision=5,
+        cache_models=overrides,
+        cache_models_vault_revision=3,
+        cache_models_rerank_vault_origin="https://proj.example:443",
+        cache_models_classifier_vault_origin="https://clf.example:443",
+    )
+    updated = SettingsService._apply_project_update(
+        current,
+        ProjectSettingsUpdate(
+            expected_revision=5,
+            execution=ExecutionSettings(cache_ttl_seconds=900),
+        ),
+    )
+    assert updated.execution.cache_ttl_seconds == 900
+    assert updated.cache_models == overrides
+    assert updated.cache_models_vault_revision == 3
+    assert updated.cache_models_rerank_vault_origin == "https://proj.example:443"
+    assert updated.cache_models_classifier_vault_origin == "https://clf.example:443"
