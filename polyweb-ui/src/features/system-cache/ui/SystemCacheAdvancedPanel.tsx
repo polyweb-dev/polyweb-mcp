@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react"
-import { cleanupSystemCache, type SystemCacheCleanupResult } from "@/domains/cache"
+import { cleanupSystemCache, humanizeCacheText, type SystemCacheCleanupResult } from "@/domains/cache"
 import { errorMessage } from "@/shared/api/http"
 import { AdvancedSection } from "@/shared/ui/AdvancedSection"
 import { Button } from "@/shared/ui/button"
 import { ConfirmDialog } from "@/shared/ui/ConfirmDialog"
 import { NumericField } from "@/shared/ui/NumericField"
-import { ADVANCED_NUMERIC_KEYS, NUMERIC_SPECS, humanizeCacheText } from "../model/systemCacheForm"
+import { ADVANCED_NUMERIC_KEYS, NUMERIC_SPECS } from "../model/systemCacheForm"
 import type { SystemCacheController } from "../model/useSystemCacheController"
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`

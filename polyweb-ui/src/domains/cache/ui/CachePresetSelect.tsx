@@ -1,6 +1,6 @@
 import { Field } from "@/shared/ui/Field"
 import { Select, type SelectOption } from "@/shared/ui/select"
-import type { CachePreset } from "../model/systemCacheForm"
+import type { CachePreset } from "../model/cacheModelCatalog"
 
 const CUSTOM = "custom"
 

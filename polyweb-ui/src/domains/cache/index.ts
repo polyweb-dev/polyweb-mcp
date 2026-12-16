@@ -13,6 +13,14 @@ export {
   CACHE_BACKENDS, CACHE_RETRIEVAL_MODES, CACHE_TEST_TARGETS, CACHE_VAULT_SLOTS,
   CLASSIFIER_BACKENDS, EMBEDDING_BACKENDS, RERANK_BACKENDS,
 } from "./model/systemCacheTypes"
+export {
+  CLASSIFIER_PRESETS, EMBEDDING_PRESETS, RERANK_BACKEND_OPTIONS, RERANK_PRESETS,
+  classifierOptions, matchClassifierPreset, matchEmbeddingPreset, matchRerankPreset,
+} from "./model/cacheModelCatalog"
+export { ENDPOINT_URL_ERROR, formatMs, humanizeCacheText, isValidEndpointUrl } from "./model/cacheText"
+export { CachePresetSelect } from "./ui/CachePresetSelect"
+export { CacheSecretSlot } from "./ui/CacheSecretSlot"
+export { CacheTestBadge } from "./ui/CacheTestBadge"
 export type {
   CacheBackendKind, CacheCategoryStats, CacheMetricsSnapshot, CacheRetrievalMode, CacheScope,
   CacheTimeBucket, CacheVolatilityTier, CacheWindowHours,
@@ -20,7 +28,8 @@ export type {
 export type { CacheCleanupResult, CacheEntriesPage, CacheEntriesQuery, CacheEntryKind, CacheEntryRecord, CachePurgeFilter } from "./model/entries"
 export type {
   CacheApiKeyFields, CacheClassifyRequest, CacheClassifyResponse, CacheCleanupResult as SystemCacheCleanupResult,
-  CacheClearKeyFields, CacheConnectionTestRequest, CacheConnectionTestResponse, CacheSecretSlotsStatus,
+  CacheClearKeyFields, CacheConnectionTestRequest, CacheConnectionTestResponse, CacheProbeState, CacheSecretSlotsStatus,
   CacheSystemConfigResponse, CacheSystemConfigUpdate, CacheTestTarget, CacheVaultSlot,
   ClassifierBackendKind, EmbeddingBackendKind, RerankBackendKind, SystemCacheConfig,
 } from "./model/systemCacheTypes"
+export type { CachePreset } from "./model/cacheModelCatalog"

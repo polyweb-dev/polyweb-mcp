@@ -1,21 +1,16 @@
 import { AlertTriangle } from "lucide-react"
 import {
-  CACHE_BACKENDS, CACHE_RETRIEVAL_MODES, CLASSIFIER_BACKENDS, EMBEDDING_BACKENDS, RERANK_BACKENDS,
-  type CacheTestTarget, type CacheVaultSlot, type EmbeddingBackendKind, type RerankBackendKind, type SystemCacheConfig,
+  CACHE_BACKENDS, CACHE_RETRIEVAL_MODES, CLASSIFIER_BACKENDS, CLASSIFIER_PRESETS, CachePresetSelect, CacheSecretSlot, CacheTestBadge, EMBEDDING_BACKENDS, EMBEDDING_PRESETS,
+  RERANK_BACKEND_OPTIONS, RERANK_BACKENDS, RERANK_PRESETS, classifierOptions, matchClassifierPreset, matchEmbeddingPreset, matchRerankPreset,
+  type CachePreset, type CacheTestTarget, type CacheVaultSlot, type EmbeddingBackendKind, type RerankBackendKind, type SystemCacheConfig,
 } from "@/domains/cache"
 import { Button } from "@/shared/ui/button"
 import { Field } from "@/shared/ui/Field"
 import { NumericField } from "@/shared/ui/NumericField"
 import { Select, type SelectOption } from "@/shared/ui/select"
 import { TextField } from "@/shared/ui/TextField"
-import {
-  BACKEND_OPTIONS, EMBEDDING_BACKEND_OPTIONS, EMBEDDING_PRESETS, NUMERIC_SPECS, RERANK_BACKEND_OPTIONS, RERANK_PRESETS, RETRIEVAL_MODE_OPTIONS,
-  CLASSIFIER_PRESETS, classifierOptions, matchClassifierPreset, matchEmbeddingPreset, matchRerankPreset, pickEnum, type CachePreset, type InfraErrorField,
-} from "../model/systemCacheForm"
+import { BACKEND_OPTIONS, EMBEDDING_BACKEND_OPTIONS, NUMERIC_SPECS, RETRIEVAL_MODE_OPTIONS, pickEnum, type InfraErrorField } from "../model/systemCacheForm"
 import type { SystemCacheController } from "../model/useSystemCacheController"
-import { CachePresetSelect } from "./CachePresetSelect"
-import { SystemCacheSecretSlot } from "./SystemCacheSecretSlot"
-import { SystemCacheTestBadge } from "./SystemCacheTestBadge"
 
 type EnumKey = "backend" | "retrieval_mode" | "embedding_backend" | "rerank_backend" | "classifier_backend"
 type NullableStrKey = "qdrant_url" | "embedding_base_url" | "embedding_model" | "rerank_base_url" | "rerank_model" | "classifier_base_url" | "classifier_model"
@@ -64,14 +59,14 @@ function renderPreset<T extends Partial<SystemCacheConfig>>(ctrl: SystemCacheCon
 }
 function renderSlot(ctrl: SystemCacheController, slot: CacheVaultSlot, id: string, label: string) {
   if (!ctrl.loaded) return null
-  return <SystemCacheSecretSlot id={id} label={label} configured={ctrl.loaded.secrets[`${slot}_configured`]} hint={SLOT_HINTS[slot]} value={ctrl.secrets.values[slot]} clear={ctrl.secrets.clear[slot]} disabled={ctrl.busy} onChange={(value) => ctrl.updateSecret(slot, { value })} onClearChange={(clear) => ctrl.updateSecret(slot, { clear })} />
+  return <CacheSecretSlot id={id} label={label} configured={ctrl.loaded.secrets[`${slot}_configured`]} hint={SLOT_HINTS[slot]} value={ctrl.secrets.values[slot]} clear={ctrl.secrets.clear[slot]} disabled={ctrl.busy} onChange={(value) => ctrl.updateSecret(slot, { value })} onClearChange={(clear) => ctrl.updateSecret(slot, { clear })} />
 }
 function renderProbeFooter(ctrl: SystemCacheController, target: CacheTestTarget, pushBottom = false) {
   const state = ctrl.probes[target], testing = state?.status === "testing"
   return (
     <div className={`${pushBottom ? "mt-auto " : ""}flex min-w-0 flex-wrap items-center gap-3 border-t border-[var(--hairline)] pt-3`}>
       <Button type="button" size="form" variant="outline" disabled={ctrl.busy || testing} aria-busy={testing || undefined} onClick={() => ctrl.testConnection(target)}>Test connection</Button>
-      <SystemCacheTestBadge state={state} />
+      <CacheTestBadge state={state} />
     </div>
   )
 }

@@ -44,6 +44,8 @@ export interface CacheConnectionTestRequest extends CacheApiKeyFields {
   rerank_backend?: RerankBackendKind | null; rerank_base_url?: string | null; rerank_model?: string | null
   classifier_backend?: ClassifierBackendKind | null; classifier_base_url?: string | null; classifier_model?: string | null
 }
+/** One live connection probe: in flight, answered by the server, or failed before an answer. */
+export type CacheProbeState = { status: "testing" } | { status: "done"; result: CacheConnectionTestResponse } | { status: "error"; message: string }
 export interface CacheConnectionTestResponse { target: CacheTestTarget; ok: boolean; latency_ms: number; detail: string; detected_dimensions: number | null; configured_dimensions: number | null; dimension_mismatch: boolean; tested_at: string }
 export interface CacheClassifyRequest { query: string; backend?: ClassifierBackendKind | null; operation?: "search" | "fetch" }
 export interface CacheClassifyResponse {
