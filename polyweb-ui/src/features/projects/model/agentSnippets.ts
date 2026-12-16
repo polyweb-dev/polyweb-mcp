@@ -33,15 +33,19 @@ interface LocationLike {
 
 /**
  * The MCP address comes from `VITE_POLYWEB_MCP_URL` when a deployment sets it
- * (a reverse proxy, another host); otherwise it is this host on the default
- * MCP port.
+ * (a reverse proxy, another host). Otherwise it is this host on the MCP port:
+ * `VITE_POLYWEB_MCP_PORT`, which `vite.config.ts` fills from the worktree's
+ * `POLYWEB_MCP_PORT`, or the default 8000.
  */
 export function agentEndpoints(
   location: LocationLike = window.location,
   configuredMcpUrl: string | undefined = import.meta.env.VITE_POLYWEB_MCP_URL as string | undefined,
+  configuredMcpPort: string | undefined = import.meta.env.VITE_POLYWEB_MCP_PORT as string | undefined,
 ): AgentEndpoints {
   const configured = configuredMcpUrl?.trim()
-  const mcpUrl = configured ? configured : `${location.protocol}//${location.hostname}:${DEFAULT_MCP_PORT}/mcp`
+  const port = configuredMcpPort?.trim() ?? ""
+  const mcpPort = /^\d{1,5}$/.test(port) ? port : DEFAULT_MCP_PORT
+  const mcpUrl = configured ? configured : `${location.protocol}//${location.hostname}:${mcpPort}/mcp`
   return { mcpUrl, restOrigin: location.origin }
 }
 
