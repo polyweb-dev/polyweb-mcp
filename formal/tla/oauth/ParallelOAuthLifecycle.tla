@@ -139,12 +139,19 @@ StartFlow ==
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
                    expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
 
-\* CredentialOAuthService._claim_poll (credential_oauth.py:451-474)
-\* Enforces poll interval via RuntimeSettingRow, then releases transaction before vendor HTTP I/O.
+\* CredentialOAuthService._claim_poll
+\* Enforces poll interval via RuntimeSettingRow and takes the flow's poll lease,
+\* then releases the transaction before vendor HTTP I/O. A poll whose lease is
+\* live is still at the vendor (its lease outlasts _POLL_VENDOR_DEADLINE_SECONDS,
+\* so a lapsed lease means the holder can no longer receive tokens); while it
+\* holds the device code no other poll may claim the flow (POLYWEBMCP-76).
+LeaseHeld(q) == pollPhase[q] \in {"polling_vendor", "got_tokens", "got_expired"}
+
 ClaimPoll(p) ==
     /\ pollPhase[p] = "idle"
     /\ grantStatus = "pending"
     /\ (lastPollAt = -1 \/ now >= lastPollAt + POLL_INTERVAL)
+    /\ \A q \in Polls \ {p} : ~LeaseHeld(q)
     /\ lastPollAt' = now
     /\ pollGen' = [pollGen EXCEPT ![p] = tokenGen]
     /\ pollPhase' = [pollPhase EXCEPT ![p] = "polling_vendor"]

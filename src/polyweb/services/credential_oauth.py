@@ -14,6 +14,11 @@ Fences, all enforced in serialized write transactions:
   the device code in an encrypted slot. Only the user code, verification URI,
   interval and lifetime are returned.
 * ``poll`` exchanges the device code with the vendor outside any transaction.
+  One poll at a time holds a lease on the flow while it waits on the vendor;
+  a concurrent poll answers ``pending`` without calling the vendor, so it can
+  never spend the single-use device code and end a flow that was just
+  approved (POLYWEBMCP-76). The vendor call is bounded by a deadline shorter
+  than the lease, so an expired lease always means the holder gave up.
   Before storing tokens it re-checks, in the write transaction, the caller's
   and the initiator's live permission, the credential's status and the grant's
   token generation (compare-and-set). If any check fails the tokens are
@@ -35,6 +40,7 @@ parsers. This is deliberately not a generic OAuth framework.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -42,7 +48,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from math import ceil
 from typing import Final
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from pydantic import SecretStr
@@ -132,6 +138,11 @@ REFRESH_INVALID_GRANT: Final[str] = "invalid_grant"
 
 _SLOW_DOWN_INCREMENT_SECONDS: Final[int] = 5
 _MAX_INTERVAL_SECONDS: Final[int] = 60
+#: Hard deadline for one vendor token poll, whatever the HTTP client's timeouts.
+_POLL_VENDOR_DEADLINE_SECONDS: Final[float] = 30.0
+#: How long one poll's lease blocks other polls. Longer than the vendor
+#: deadline, so a lease only lapses once its holder can no longer get tokens.
+_POLL_LEASE_SECONDS: Final[int] = 40
 _TARGET_TYPE: Final[str] = "credential"
 
 
@@ -158,17 +169,50 @@ class _PollState:
     flow: DeviceFlow
     client_id: str
     client_secret: SecretStr | None
+    #: The lease this poll holds on the flow while it waits on the vendor.
+    lease_id: str | None = None
 
 
 def _poll_timing_key(credential_id: UUID, generation: int) -> str:
     return f"oauth.poll:{credential_id}:{generation}"
 
 
-def _poll_timing(row: RuntimeSettingRow | None, interval: int) -> tuple[datetime | None, int]:
+@dataclass(frozen=True)
+class _PollTiming:
+    """A flow's poll pacing plus the lease of the poll now at the vendor, if any."""
+
+    last_poll_at: datetime | None
+    interval: int
+    lease_id: str | None = None
+    lease_until: datetime | None = None
+
+    def leased_at(self, now: datetime) -> bool:
+        """Whether another poll still holds the flow at ``now``."""
+
+        return self.lease_until is not None and self.lease_until > now
+
+    def dump(self) -> str:
+        data: dict[str, object] = {"interval": self.interval}
+        if self.last_poll_at is not None:
+            data["last_poll_at"] = self.last_poll_at.isoformat()
+        if self.lease_id is not None and self.lease_until is not None:
+            data["lease_id"] = self.lease_id
+            data["lease_until"] = self.lease_until.isoformat()
+        return json.dumps(data)
+
+
+def _poll_timing(row: RuntimeSettingRow | None, interval: int) -> _PollTiming:
     if row is None:
-        return None, interval
+        return _PollTiming(None, interval)
     data = json.loads(row.value_json)
-    return datetime.fromisoformat(data["last_poll_at"]), int(data["interval"])
+    last = data.get("last_poll_at")
+    lease_until = data.get("lease_until")
+    return _PollTiming(
+        last_poll_at=None if last is None else datetime.fromisoformat(last),
+        interval=int(data["interval"]),
+        lease_id=data.get("lease_id"),
+        lease_until=None if lease_until is None else datetime.fromisoformat(lease_until),
+    )
 
 
 def _rotated_refresh_token(tokens: TokenGrant, carried: SecretStr) -> SecretStr | None:
@@ -332,21 +376,22 @@ class CredentialOAuthService:
             return await self._end_flow(credential_id, target, state.grant, FLOW_EXPIRED, actor)
         async with self._vendor() as vendor:
             try:
-                tokens = await vendor.poll_token(
-                    state.client_id, state.flow.device_code, state.client_secret
-                )
+                async with asyncio.timeout(_POLL_VENDOR_DEADLINE_SECONDS):
+                    tokens = await vendor.poll_token(
+                        state.client_id, state.flow.device_code, state.client_secret
+                    )
             except DeviceSlowDown:
                 return await self._slow_down(actor, target, credential_id, state)
             except DeviceAuthorizationPending:
-                return _status_read(credential_id, state.grant, interval=state.flow.interval)
+                return await self._release_poll(credential_id, state)
             except DeviceAccessDenied:
                 return await self._end_flow(
                     credential_id, target, state.grant, FLOW_ACCESS_DENIED, actor
                 )
             except DeviceCodeExpired:
                 return await self._end_flow(credential_id, target, state.grant, FLOW_EXPIRED, actor)
-            except ParallelOAuthError:
-                return _status_read(credential_id, state.grant, interval=state.flow.interval)
+            except (ParallelOAuthError, TimeoutError):
+                return await self._release_poll(credential_id, state)
         return await self._complete(actor, target, credential_id, state, tokens)
 
     async def disconnect(
@@ -460,18 +505,48 @@ class CredentialOAuthService:
             return state
         key = _poll_timing_key(credential_id, state.grant.token_generation)
         row = await session.get(RuntimeSettingRow, key)
-        last_poll, interval = _poll_timing(row, state.flow.interval)
+        timing = _poll_timing(row, state.flow.interval)
         now = self._clock()
-        if last_poll is not None:
-            remaining = (last_poll + timedelta(seconds=interval) - now).total_seconds()
+        if timing.leased_at(now):
+            # Another poll is at the vendor with this device code. Calling the
+            # vendor now could only spend the code it is about to redeem.
+            assert timing.lease_until is not None
+            remaining = (timing.lease_until - now).total_seconds()
+            wait = min(max(ceil(remaining), 1), timing.interval)
+            return _status_read(credential_id, state.grant, interval=wait)
+        if timing.last_poll_at is not None:
+            due = timing.last_poll_at + timedelta(seconds=timing.interval)
+            remaining = (due - now).total_seconds()
             if remaining > 0:
                 return _status_read(credential_id, state.grant, interval=ceil(remaining))
-        payload = json.dumps({"last_poll_at": now.isoformat(), "interval": interval})
+        lease_id = uuid4().hex
+        payload = _PollTiming(
+            last_poll_at=now,
+            interval=timing.interval,
+            lease_id=lease_id,
+            lease_until=now + timedelta(seconds=_POLL_LEASE_SECONDS),
+        ).dump()
         if row is None:
             session.add(RuntimeSettingRow(key=key, value_json=payload))
         else:
             row.value_json = payload
-        return replace(state, flow=replace(state.flow, interval=interval))
+        return replace(state, flow=replace(state.flow, interval=timing.interval), lease_id=lease_id)
+
+    async def _release_poll(
+        self, credential_id: UUID, state: _PollState
+    ) -> CredentialOAuthStatusRead:
+        """Give up this poll's lease (only if still ours) and report the flow pending."""
+
+        async def operation(session: AsyncSession) -> int:
+            key = _poll_timing_key(credential_id, state.grant.token_generation)
+            row = await session.get(RuntimeSettingRow, key)
+            timing = _poll_timing(row, state.flow.interval)
+            if row is not None and timing.lease_id == state.lease_id:
+                row.value_json = replace(timing, lease_id=None, lease_until=None).dump()
+            return timing.interval
+
+        pacing = await self._write(operation)
+        return _status_read(credential_id, state.grant, interval=pacing)
 
     async def _slow_down(
         self,
@@ -492,12 +567,18 @@ class CredentialOAuthService:
                 return _status_read(credential_id, grant)
             key = _poll_timing_key(credential_id, grant.token_generation)
             row = await session.get(RuntimeSettingRow, key)
-            last_poll, interval = _poll_timing(row, state.flow.interval)
-            interval = min(interval + _SLOW_DOWN_INCREMENT_SECONDS, _MAX_INTERVAL_SECONDS)
-            if row is not None and last_poll is not None:
-                row.value_json = json.dumps(
-                    {"last_poll_at": last_poll.isoformat(), "interval": interval}
-                )
+            timing = _poll_timing(row, state.flow.interval)
+            interval = min(timing.interval + _SLOW_DOWN_INCREMENT_SECONDS, _MAX_INTERVAL_SECONDS)
+            if row is not None and timing.last_poll_at is not None:
+                # This poll is done with the vendor: drop its lease, but never
+                # one that a later poll took after this lease lapsed.
+                ours = timing.lease_id == state.lease_id
+                row.value_json = replace(
+                    timing,
+                    interval=interval,
+                    lease_id=None if ours else timing.lease_id,
+                    lease_until=None if ours else timing.lease_until,
+                ).dump()
             return _status_read(credential_id, grant, interval=interval)
 
         return await self._write(operation)
