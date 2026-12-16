@@ -157,6 +157,7 @@ from polyweb.services.provider_runtime import (
     initialize_provider_configs,
 )
 from polyweb.services.rate_attempt_purge import RateAttemptPurgeService
+from polyweb.services.search_size_caps import cap_search_response
 from polyweb.services.users import AuthService
 
 logger = logging.getLogger(__name__)
@@ -721,6 +722,9 @@ async def _search_route(
                 context=context,
                 deadline=deadline,
                 cache_policy=cache_policy,
+            )
+            response = cap_search_response(
+                response, request, ceiling=get_settings().search_max_chars_total
             )
             _rec_replay(app, request, response, context.project_id)
             return response

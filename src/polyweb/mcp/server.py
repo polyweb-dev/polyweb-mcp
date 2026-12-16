@@ -122,6 +122,7 @@ from polyweb.services.provider_runtime import (
     initialize_provider_configs,
 )
 from polyweb.services.rate_attempt_purge import RateAttemptPurgeService
+from polyweb.services.search_size_caps import cap_search_response
 from polyweb.services.users import AuthService
 
 # Canonical definitions live in :mod:`polyweb.adapters.registry`; the names
@@ -603,13 +604,16 @@ async def _local_call(
 
     deadline = _monotonic_deadline(deadline_ms)
     if operation == "search":
-        return await execution.search(
-            cast(SearchRequest, request),
+        search = cast(SearchRequest, request)
+        response = await execution.search(
+            search,
             attribution=attribution,
             context=context,
             deadline=deadline,
             cache_policy=cache_policy,
         )
+        # The forwarded path is capped by the API's /search; this is the local one.
+        return cap_search_response(response, search, ceiling=get_settings().search_max_chars_total)
     return await execution.fetch(
         cast(FetchRequest, request),
         attribution=attribution,
