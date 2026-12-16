@@ -85,11 +85,14 @@ _ERROR_TEXT_FIELDS: Final[tuple[str, ...]] = ("detail", "provider", "server_code
 
 
 def _cache_secret_pattern(
-    body: ca.CacheSystemConfigUpdate | ca.CacheConnectionTestRequest,
+    body: ca.CacheSystemConfigUpdate
+    | ca.CacheConnectionTestRequest
+    | ca.ProjectCacheModelsUpdate
+    | ca.ProjectCacheModelProbeRequest,
 ) -> re.Pattern[str] | None:
     patterns: dict[str, int] = {}
     for slot in _CACHE_SLOTS:
-        sec = getattr(body, f"{slot}_api_key")
+        sec = getattr(body, f"{slot}_api_key", None)
         if sec is None or not (raw := sec.get_secret_value().strip()):
             continue
         patterns[re.escape(raw)] = len(raw)
@@ -103,7 +106,11 @@ def _cache_secret_pattern(
 
 
 def _scrub_cache_error(
-    exc: PolywebClientError, body: ca.CacheSystemConfigUpdate | ca.CacheConnectionTestRequest
+    exc: PolywebClientError,
+    body: ca.CacheSystemConfigUpdate
+    | ca.CacheConnectionTestRequest
+    | ca.ProjectCacheModelsUpdate
+    | ca.ProjectCacheModelProbeRequest,
 ) -> PolywebClientError:
     if (pattern := _cache_secret_pattern(body)) is None:
         return exc
@@ -433,12 +440,21 @@ class AdminSystemClient(AdminResource):
         _semver_param(body.target_version)
         return await self._model("POST", "/api/v1/system/updates", StartUpdateResponse, body=body)
 
-    async def _cache_secret_call[T: (ca.CacheSystemConfigResponse, ca.CacheConnectionTestResponse)](
+    async def _cache_secret_call[
+        T: (
+            ca.CacheSystemConfigResponse,
+            ca.CacheConnectionTestResponse,
+            ca.ProjectCacheModelsResponse,
+        )
+    ](
         self,
         method: str,
         path: str,
         model: type[T],
-        body: ca.CacheSystemConfigUpdate | ca.CacheConnectionTestRequest,
+        body: ca.CacheSystemConfigUpdate
+        | ca.CacheConnectionTestRequest
+        | ca.ProjectCacheModelsUpdate
+        | ca.ProjectCacheModelProbeRequest,
         **kw: Any,
     ) -> T:
         scrubbed: PolywebClientError | None = None
@@ -470,3 +486,24 @@ class AdminSystemClient(AdminResource):
     ) -> ca.CacheClassifyResponse:
         p = "/api/v1/system/cache/systemone/classify"
         return await self._model("POST", p, ca.CacheClassifyResponse, body=body)
+
+    async def get_project_cache_models(
+        self, project_id: UUID | str
+    ) -> ca.ProjectCacheModelsResponse:
+        return await self._model(
+            "GET", _proj(project_id, "/cache/models"), ca.ProjectCacheModelsResponse
+        )
+
+    async def put_project_cache_models(
+        self, project_id: UUID | str, body: ca.ProjectCacheModelsUpdate
+    ) -> ca.ProjectCacheModelsResponse:
+        p = _proj(project_id, "/cache/models")
+        return await self._cache_secret_call("PUT", p, ca.ProjectCacheModelsResponse, body)
+
+    async def test_project_cache_model_connection(
+        self, project_id: UUID | str, body: ca.ProjectCacheModelProbeRequest
+    ) -> ca.CacheConnectionTestResponse:
+        p = _proj(project_id, "/cache/models/test-connection")
+        return await self._cache_secret_call(
+            "POST", p, ca.CacheConnectionTestResponse, body, exclude_unset=True
+        )

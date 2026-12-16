@@ -66,14 +66,14 @@ def _mock_ops_transport(seen):
     return httpx.MockTransport(_h)
 
 
-async def test_all_82_registration_policy_schemas_and_annotations():
+async def test_all_86_registration_policy_schemas_and_annotations():
     def _mk(**kw):
         return create_admin_server(AdminMcpConfig(policy=AdminMcpPolicy(**kw)))
 
     s_all = _mk(allow_secret_writes=True)
     tools = {t.name: t for t in await s_all.list_tools()}
     mgr = {t.name: t for t in s_all._tool_manager.list_tools()}
-    assert len(_SPEC) == 34 and len(tools) == 82 and len(await _mk().list_tools()) == 77
+    assert len(_SPEC) == 34 and len(tools) == 86 and len(await _mk().list_tools()) == 80
     assert {n for n, _, _ in _SPEC} <= set(tools)
     for n, t in tools.items():
         s_in, s_out, d = t.inputSchema, t.outputSchema or {}, t.description
@@ -93,8 +93,8 @@ async def test_all_82_registration_policy_schemas_and_annotations():
     p_list = (*p_list, {"toolsets": ps_t}, {"toolsets": er_t | {ts.RETENTION}})
     ro, nd, ps, er = [{t.name for t in await _mk(**kw).list_tools()} for kw in p_list]
     ro_o, d_o = {n for n, _, c in _SPEC if c[0] == "R"}, {n for n, _, c in _SPEC if c[0] == "D"}
-    assert len(ro) == 40 and "preview_project_settings_copy" in ro and ro_o <= ro
-    assert not (({n for n, _, _ in _SPEC} - ro_o) & ro) and len(nd) == 67 and not (d_o & nd)
+    assert len(ro) == 41 and "preview_project_settings_copy" in ro and ro_o <= ro
+    assert not (({n for n, _, _ in _SPEC} - ro_o) & ro) and len(nd) == 71 and not (d_o & nd)
     assert ps == {"get_system_health"} | {n for n, g, _ in _SPEC if g in "ps"}
     assert er == {n for n, g, _ in _SPEC if g in "eor"}
 

@@ -247,6 +247,62 @@ async def test_admin_system_client_all_routes() -> None:
         assert ei.value.payload.server_code == "[REDACTED]"
         assert ei.value.payload.trace_id == "[REDACTED]"
 
+        pcm_resp = dict(
+            project_id=_PS,
+            revision=3,
+            config={},
+            system_defaults={},
+            secrets=dict(rerank_configured=False, classifier_configured=False),
+        )
+        pcm_got = await g(
+            X.get_project_cache_models(_P), f"GET /projects/{_PS}/cache/models", pcm_resp
+        )
+        assert pcm_got.revision == 3
+        p_sec = "sk-proj-rr-A9+/=?"
+        p_upd = mca.ProjectCacheModelsUpdate(
+            expected_revision=3,
+            config=mp.ProjectCacheModelOverrides(),
+            rerank_api_key=S(p_sec),
+        )
+        pcm_put = await g(
+            X.put_project_cache_models(_P, p_upd),
+            f"PUT /projects/{_PS}/cache/models",
+            pcm_resp | {"revision": 4},
+            _ANY,
+        )
+        assert pcm_put.revision == 4
+        p_prb = mca.ProjectCacheModelProbeRequest(target="classifier", classifier_api_key=S(p_sec))
+        pcm_prb = await g(
+            X.test_project_cache_model_connection(_P, p_prb),
+            f"POST /projects/{_PS}/cache/models/test-connection",
+            _CPRB,
+            {"target": "classifier", "classifier_api_key": p_sec},
+        )
+        assert pcm_prb.ok is True
+        for coro in (
+            X.put_project_cache_models(_P, p_upd),
+            X.test_project_cache_model_connection(_P, p_prb),
+        ):
+            with pytest.raises(PolywebClientError) as ei:
+                await g(
+                    coro,
+                    "PUT /x",
+                    {
+                        "detail": f"bad {p_sec} sk-proj-rr-A9%2b%2f%3d%3f",
+                        "provider": p_sec,
+                        "code": p_sec,
+                    },
+                    _ANY,
+                    422,
+                    headers={"X-Trace-Id": p_sec},
+                )
+            dumped = str(ei.value.payload.model_dump())
+            assert p_sec not in dumped and "sk-proj-rr-a9%2b" not in dumped.lower()
+            assert ei.value.__context__ is None and ei.value.__cause__ is None
+            assert ei.value.payload.provider == "[REDACTED]"
+            assert ei.value.payload.server_code == "[REDACTED]"
+            assert ei.value.payload.trace_id == "[REDACTED]"
+
 
 async def test_admin_system_validation_errors_and_auth_fence() -> None:
     c, seen, g = _harness()
@@ -265,6 +321,7 @@ async def test_admin_system_validation_errors_and_auth_fence() -> None:
         X.put_usd_budget("exa", "../x", bud),
         X.sync_vault_key_limits("exa", "bad"),
         X.get_project_settings("../x"),
+        X.get_project_cache_models("../x"),
         X.get_project_trace(_P, "bad"),
         *[fn(*a, limit=v) for fn, a, v in lim_b],
         *[X.get_manual_quota("exa", **kw) for kw in m_b],
