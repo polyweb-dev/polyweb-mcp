@@ -394,9 +394,10 @@ class ParallelAdapter(ProviderAdapter):
         return SearchResult(
             title=item.get("title") or "",
             url=cast(Any, url),
+            # The joined excerpts are the snippet; repeating them in metadata
+            # doubled the payload (POLYWEBMCP-84).
             snippet="\n\n".join(excerpts),
             published_at=parse_iso_datetime(item.get("publish_date")),
-            metadata={"excerpts": excerpts},
         )
 
     async def fetch(self, request: FetchRequest) -> FetchResponse:

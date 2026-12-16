@@ -145,9 +145,6 @@ class TinyfishAdapter(ProviderAdapter):
                 payload["results"], reference_time=response_time
             )
             results = results[: request.limit]
-            total_results = payload.get("total_results")
-            if not isinstance(total_results, int) or total_results < 0:
-                total_results = len(results)
             usage = self._usage_event(UsageOperation.SEARCH)
             if parse_errors:
                 usage.metadata["parse_errors"] = parse_errors
@@ -155,7 +152,9 @@ class TinyfishAdapter(ProviderAdapter):
                 query=request.query,
                 provider=self.name,
                 results=results,
-                total_results=total_results,
+                # What was returned, like every other adapter; the upstream
+                # page count (often 10 for limit=5) is not what the caller got.
+                total_results=len(results),
                 usage=usage,
             )
         except ProviderOperationError:

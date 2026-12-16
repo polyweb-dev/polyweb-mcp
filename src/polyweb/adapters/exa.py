@@ -642,7 +642,11 @@ class ExaAdapter(ProviderAdapter):
             kwargs["include_domains"] = list(request.domains)
         if options is None and request.country_code is not None:
             kwargs["user_location"] = {"country": request.country_code.upper()}
-        kwargs["contents"] = contents
+        if contents.get("highlights") is False:
+            # Highlights are only a default: a caller who turns them off and
+            # asks for nothing else gets a bare search with no page contents.
+            del contents["highlights"]
+        kwargs["contents"] = contents or False
         return await self._traced_http(
             "POST",
             "https://api.exa.ai/search",
@@ -652,6 +656,14 @@ class ExaAdapter(ProviderAdapter):
 
     def _normalize_result(self, item: Result) -> SearchResult:
         highlights = item.highlights or []
+        # The snippet carries the page text once: whichever field it came from
+        # is not repeated in metadata (it doubled each result's payload).
+        if highlights:
+            snippet, snippet_source = "\n\n".join(highlights), "highlights"
+        elif item.text:
+            snippet, snippet_source = item.text, "text"
+        else:
+            snippet, snippet_source = item.summary or "", "summary"
         score = item.score
         if not isinstance(score, (int, float)) or not 0 <= score <= 1:
             score = None
@@ -672,12 +684,12 @@ class ExaAdapter(ProviderAdapter):
             "highlight_scores",
         ):
             value = getattr(item, key, None)
-            if value is not None:
+            if value is not None and key != snippet_source:
                 metadata[key] = _metadata_value(value)
         return SearchResult(
             title=item.title or "",
             url=cast(AnyHttpUrl, item.url),
-            snippet=highlights[0] if highlights else (item.text or item.summary or ""),
+            snippet=snippet,
             published_at=parse_iso_datetime(item.published_date),
             score=score,
             metadata=metadata,
