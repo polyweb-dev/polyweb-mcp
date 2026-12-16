@@ -558,7 +558,7 @@ async def test_project_cache_models_cas_rbac_tombstoning_probes_and_copy(
                 async def _boom(*_a: object, **_kw: object) -> None:
                     raise SecretSlotConflict("slot race")
 
-                mp.setattr(vault, "set_in_session", _boom)
+                mp.setattr(vault, "create_slot_in_session", _boom)
                 r_race = await cli.put(
                     base,
                     json={
@@ -575,8 +575,9 @@ async def test_project_cache_models_cas_rbac_tombstoning_probes_and_copy(
             # Helper validation parity checks.
             with pytest.raises(ValueError, match="invalid project cache vault slot"):
                 cache_admin.project_vault_slot_name(pid, "embedding", 0)
-            with pytest.raises(ValueError, match="invalid project cache vault slot"):
-                cache_admin.project_vault_slot_name(pid, "rerank", cast(int, 1.5))
+            for bad_rev in (cast(int, 1.5), True, -1):
+                with pytest.raises(ValueError, match="invalid project cache vault slot"):
+                    cache_admin.project_vault_slot_name(pid, "rerank", bad_rev)
             with pytest.raises(ValueError, match="invalid project cache vault slot"):
                 cache_admin.project_slot_url(ProjectCacheModelOverrides(), "embedding")
 
