@@ -98,10 +98,14 @@ export default defineConfig(({ mode }) => {
     (env.POLYWEB_API_PORT ? `http://127.0.0.1:${backendPort}` : DEFAULT_BACKEND_URL)
   const port = Number(env.VITE_PORT || 5174)
   const buildIdentity = resolveBuildIdentity(env)
+  // A worktree remaps the MCP port in its .env (POLYWEB_MCP_PORT); the agent
+  // setup snippets read it so they point at this stack's MCP server.
+  const mcpPort = env.VITE_POLYWEB_MCP_PORT || env.POLYWEB_MCP_PORT || ""
 
   return {
     define: {
       __POLYWEB_BUILD__: JSON.stringify(buildIdentity),
+      "import.meta.env.VITE_POLYWEB_MCP_PORT": JSON.stringify(mcpPort),
     },
     build: {
       license: { fileName: "THIRD_PARTY_LICENSES.md" },
