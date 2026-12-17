@@ -95,6 +95,30 @@ function deriveView(loaded: ProjectCacheModelsResponse | null, edit: EditState, 
   return { current, fieldErrors, changeCount: countModelChanges(loaded.config, current, edit.secrets, canManageKeys), invalidCount: Object.keys(fieldErrors).length }
 }
 
+interface SaveModelArgs {
+  projectId: string; scopeKey: string; loaded: ProjectCacheModelsResponse; current: ProjectCacheModelOverrides
+  secrets: ModelSecretDrafts; canManageKeys: boolean; mountedRef: RefObject<boolean>
+  onSaved: (from: number, to: number) => void; setSaved: (next: { scopeKey: string; data: ProjectCacheModelsResponse } | null) => void
+  reset: () => void; patchStatus: (patch: Partial<Status>) => void
+}
+
+async function persistModelOverrides(args: SaveModelArgs): Promise<void> {
+  const typed = draftSecrets(args.secrets)
+  args.patchStatus({ saving: true, conflict: false, error: null, notice: null })
+  try {
+    const updated = await updateProjectCacheModels(
+      args.projectId, buildModelsUpdate(args.loaded, args.current, args.secrets, args.canManageKeys)
+    )
+    if (!args.mountedRef.current) return
+    args.setSaved({ scopeKey: args.scopeKey, data: updated }); args.reset(); args.patchStatus({ notice: MODELS_SAVED })
+    args.onSaved(args.loaded.revision, updated.revision)
+  } catch (err) {
+    if (args.mountedRef.current) args.patchStatus(saveFailure(err, typed))
+  } finally {
+    if (args.mountedRef.current) args.patchStatus({ saving: false })
+  }
+}
+
 export function useProjectCacheModelsController(options: ProjectCacheModelsOptions) {
   const { accountId, projectId, settingsRevision, canManageKeys, onSaved } = options
   const scopeKey = `${accountId}:${projectId}:cache-models`
@@ -146,18 +170,10 @@ export function useProjectCacheModelsController(options: ProjectCacheModelsOptio
   const save = async () => {
     if (view.invalidCount > 0) return patchStatus({ error: MODELS_INVALID })
     if (status.saving || loaded === null || view.current === null || view.changeCount === 0) return
-    const typed = draftSecrets(edit.secrets)
-    patchStatus({ saving: true, conflict: false, error: null, notice: null })
-    try {
-      const updated = await updateProjectCacheModels(projectId, buildModelsUpdate(loaded, view.current, edit.secrets, canManageKeys))
-      if (!mountedRef.current) return
-      setSaved({ scopeKey, data: updated }); reset(); patchStatus({ notice: MODELS_SAVED })
-      onSaved(loaded.revision, updated.revision)
-    } catch (err) {
-      if (mountedRef.current) patchStatus(saveFailure(err, typed))
-    } finally {
-      if (mountedRef.current) patchStatus({ saving: false })
-    }
+    await persistModelOverrides({
+      projectId, scopeKey, loaded, current: view.current, secrets: edit.secrets,
+      canManageKeys, mountedRef, onSaved, setSaved, reset, patchStatus,
+    })
   }
   const reload = () => {
     reset(); patchStatus({ notice: null })
