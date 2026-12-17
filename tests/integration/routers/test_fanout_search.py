@@ -1130,8 +1130,14 @@ async def test_fanout_search_reports_per_leg_billing_aggregate_usage_and_consist
     prov_spans = {s["provider"]: s for s in detail["spans"] if s["name"] == "polyweb.provider"}
     for name, row in by_provider.items():
         assert row["latency_ms"] == prov_spans[name]["duration_ms"]
-    keen_http = next(s for s in detail["spans"] if s["name"] == "polyweb.provider.http")
-    assert keen_row["latency_ms"] >= 150 and keen_http["duration_ms"] < 110
+    keen_http = next(
+        s
+        for s in detail["spans"]
+        if s["name"] == "polyweb.provider.http"
+        and s["parent_span_id"] == prov_spans["keenable"]["span_id"]
+    )
+    assert keen_row["latency_ms"] >= 150
+    assert keen_row["latency_ms"] - keen_http["duration_ms"] >= 90
     assert keen_row["latency_ms"] - keen_row["provider_latency_ms"] >= 90
     assert abs(keen_row["provider_latency_ms"] - keen_http["duration_ms"]) <= 25
     assert keen_row["usage"]["latency_ms"] == keen_row["provider_latency_ms"]

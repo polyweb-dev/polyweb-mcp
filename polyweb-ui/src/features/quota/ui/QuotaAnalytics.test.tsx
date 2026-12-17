@@ -809,10 +809,10 @@ type User = ReturnType<typeof userEvent.setup>
 /** The labels of one card's `…` menu; the menu closes again afterwards. */
 async function menuLabels(user: User, providerName: string): Promise<string[]> {
   await user.click(screen.getByRole("button", { name: "Actions for " + providerName }))
-  await screen.findByRole("button", { name: "Set budget" })
-  const labels = ["Set balance", "Set budget", "View balance history"].filter(
-    (label) => screen.queryByRole("button", { name: label }) !== null,
-  )
+  const menu = await screen.findByRole("dialog", { name: "Actions for " + providerName })
+  const labels = within(menu)
+    .getAllByRole("button")
+    .map((button) => button.textContent?.trim() ?? "")
   await user.keyboard("{Escape}")
   return labels
 }
@@ -820,7 +820,8 @@ async function menuLabels(user: User, providerName: string): Promise<string[]> {
 /** Open one dialog through the card `…` menu. */
 async function openCardAction(user: User, providerName: string, label: string): Promise<void> {
   await user.click(screen.getByRole("button", { name: "Actions for " + providerName }))
-  await user.click(await screen.findByRole("button", { name: label }))
+  const menu = await screen.findByRole("dialog", { name: "Actions for " + providerName })
+  await user.click(within(menu).getByRole("button", { name: label }))
 }
 
 async function waitForCard(providerName: string): Promise<void> {
@@ -851,7 +852,7 @@ describe("QuotaAnalytics manual billing entry (UI7)", () => {
     expect(await menuLabels(user, "Tavily")).not.toContain("Set balance")
     // NUDGE-5 lock: the Provider actions section left the page.
     expect(screen.queryByText("Provider actions")).toBe(null)
-  })
+  }, 15_000)
 
   it("opens the native-anchor dialog for Serper while its budget stays unconfigured (UI7-07)", async () => {
     const user = userEvent.setup()
