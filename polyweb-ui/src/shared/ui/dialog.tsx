@@ -38,12 +38,34 @@ function DialogOverlay({
   )
 }
 
+const POPUP_TRANSITION_CLASS =
+  "duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 motion-reduce:animate-none motion-reduce:data-open:animate-none motion-reduce:data-closed:animate-none"
+
 const CENTER_POPUP_CLASS =
   "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-xs/relaxed text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
 
 /** A full-height panel docked to the right edge, sliding in from the side. */
 const SIDE_POPUP_CLASS =
   "fixed top-0 right-0 bottom-0 z-50 grid w-full gap-4 bg-popover p-4 text-xs/relaxed text-popover-foreground duration-200 outline-none data-open:animate-in data-open:slide-in-from-right data-closed:animate-out data-closed:slide-out-to-right motion-reduce:animate-none motion-reduce:data-open:animate-none motion-reduce:data-closed:animate-none"
+
+/**
+ * Low-level dialog surface for custom-positioned dialogs (such as the command
+ * palette) that compose their own `DialogPortal` and `DialogOverlay`. Stamps
+ * `data-slot="dialog-content"` and matches `DialogOverlay`'s enter/exit
+ * transition so modal health and list-placement probes see a paired dialog.
+ */
+function DialogPopup({
+  className,
+  ...props
+}: DialogPrimitive.Popup.Props) {
+  return (
+    <DialogPrimitive.Popup
+      data-slot="dialog-content"
+      className={cn(POPUP_TRANSITION_CLASS, className)}
+      {...props}
+    />
+  )
+}
 
 function DialogContent({
   className,
@@ -128,6 +150,7 @@ export {
   DialogDescription,
   DialogHeader,
   DialogOverlay,
+  DialogPopup,
   DialogPortal,
   DialogTitle,
   DialogTrigger,
