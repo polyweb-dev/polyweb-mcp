@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react"
 import type { KeyboardEvent } from "react"
-import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
 import { CornerDownLeft, Search } from "lucide-react"
 import { useNavigate } from "react-router"
 import { cn } from "cn"
-import { Dialog, DialogOverlay, DialogPortal } from "@/shared/ui/dialog"
+import { Dialog, DialogOverlay, DialogPopup, DialogPortal } from "@/shared/ui/dialog"
 import { filterCommands, type CommandItem } from "./commandItems"
 import { useCommandItems } from "./useCommandItems"
 import { OPEN_COMMAND_PALETTE_EVENT } from "./commandPaletteEvents"
@@ -88,9 +87,9 @@ export function CommandPalette() {
     <Dialog open={open} onOpenChange={close}>
       <DialogPortal>
         <DialogOverlay className="bg-black/50" />
-        <DialogPrimitive.Popup
+        <DialogPopup
           aria-label="Find"
-          className="fixed top-[12vh] left-1/2 z-50 flex max-h-[70vh] w-[min(640px,calc(100%-2rem))] -translate-x-1/2 flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--elevated)] text-[var(--text)] shadow-2xl outline-none"
+          className="fixed top-[12vh] left-1/2 z-50 flex max-h-[70vh] w-[min(640px,calc(100%-2rem))] -translate-x-1/2 flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--elevated)] text-[var(--text)] shadow-2xl"
         >
           <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-4">
             <Search aria-hidden="true" className="size-4 shrink-0 text-[var(--muted)]" />
@@ -135,7 +134,7 @@ export function CommandPalette() {
               </div>
             ))}
           </div>
-        </DialogPrimitive.Popup>
+        </DialogPopup>
       </DialogPortal>
     </Dialog>
   )

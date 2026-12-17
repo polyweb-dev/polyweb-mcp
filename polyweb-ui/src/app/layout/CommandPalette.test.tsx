@@ -1,7 +1,7 @@
-import { act, render, screen } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter, Route, Routes } from "react-router"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { CommandPalette } from "./CommandPalette"
 import { openCommandPalette } from "./commandPaletteEvents"
 
@@ -26,6 +26,16 @@ function renderPalette() {
 }
 
 describe("CommandPalette", () => {
+  const originalGetAnimations = Element.prototype.getAnimations
+
+  afterEach(() => {
+    if (originalGetAnimations === undefined) {
+      Reflect.deleteProperty(Element.prototype, "getAnimations")
+    } else {
+      Element.prototype.getAnimations = originalGetAnimations
+    }
+  })
+
   it("opens on the shared event, filters as you type and goes to the chosen entry on Enter", async () => {
     renderPalette()
     expect(screen.queryByRole("dialog", { name: "Find" })).toBeNull()
@@ -75,5 +85,35 @@ describe("CommandPalette", () => {
     await userEvent.keyboard("{Control>}k{/Control}")
     expect(screen.queryByRole("combobox", { name: "Search projects, pages and actions" })).toBeNull()
     other.remove()
+  })
+
+  it("pairs dialog-content with dialog-overlay when open, marks both closed during exit, and cleans up after close", async () => {
+    let finishExit = () => {}
+    const exitFinished = new Promise<void>((resolve) => {
+      finishExit = resolve
+    })
+    Element.prototype.getAnimations = () => [{ finished: exitFinished } as unknown as Animation]
+
+    renderPalette()
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
+    expect(document.querySelector('[data-slot="dialog-overlay"]')).toBeNull()
+
+    act(() => openCommandPalette())
+    const dialog = await screen.findByRole("dialog", { name: "Find" })
+    expect(dialog).toHaveAttribute("data-slot", "dialog-content")
+    expect(document.querySelectorAll('[data-slot="dialog-content"]:not([data-closed])')).toHaveLength(1)
+    expect(document.querySelectorAll('[data-slot="dialog-overlay"]:not([data-closed])')).toHaveLength(1)
+
+    await userEvent.keyboard("{Escape}")
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-slot="dialog-content"][data-closed]')).toHaveLength(1)
+    })
+    expect(document.querySelectorAll('[data-slot="dialog-overlay"]:not([data-closed])')).toHaveLength(0)
+    expect(document.querySelectorAll('[data-slot="dialog-overlay"][data-closed]')).toHaveLength(1)
+
+    finishExit()
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Find" })).toBeNull())
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
+    expect(document.querySelector('[data-slot="dialog-overlay"]')).toBeNull()
   })
 })
