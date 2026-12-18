@@ -22,12 +22,12 @@ function renderAlert(text: string, action?: { label: string; onClick: () => void
 
 function renderStatus(ctrl: SystemModelsController) {
   if (ctrl.loaded === null) {
-    if (ctrl.resource.status === "error") return renderAlert("Could not load model settings", { label: "Retry", onClick: ctrl.reload, disabled: ctrl.refreshing })
+    if (ctrl.resource.status === "error") return renderAlert("Could not load model settings", { label: "Retry", onClick: ctrl.reload, disabled: ctrl.busy })
     return <p role="status" className="text-[13px] text-[var(--muted)]">Loading model settings…</p>
   }
   return (
     <>
-      {ctrl.conflict && renderAlert(MODELS_CONFLICT_MESSAGE, { label: "Reload settings", onClick: ctrl.reload })}
+      {ctrl.conflict && renderAlert(MODELS_CONFLICT_MESSAGE, { label: "Reload settings", onClick: ctrl.reload, disabled: ctrl.busy })}
       {ctrl.error !== null && renderAlert(ctrl.error)}
       {ctrl.notice !== null && <p role="status" className="mb-4 text-[13px] text-[var(--status-healthy)]">{ctrl.notice}</p>}
     </>

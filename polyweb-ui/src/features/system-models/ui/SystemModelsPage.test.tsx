@@ -7,20 +7,29 @@ import { SystemModelsPage } from "./SystemModelsPage"
 const BINDING = {
   enabled: true, deployment_mode: "cloud", provider_preset: "openrouter", backend: "openai_compat",
   base_url: "https://openrouter.ai/api/v1", model: "baai/bge-m3", dimensions: 1024, timeout_ms: 5000,
-  api_key_configured: false, api_key_hint: null, vault_slot: null, vault_origin: null,
+  api_key_configured: true, api_key_hint: "****1234", vault_slot: "cache.embedding.r1", vault_origin: "https://openrouter.ai:443",
 }
 
 const SYSTEM_PAYLOAD = {
-  revision: 1, vault_revision: 0, allow_private_endpoints: true, embedding_fingerprint: null,
-  embedding: BINDING, rerank: { ...BINDING, enabled: false, backend: "none", dimensions: null },
-  decisions: { ...BINDING, enabled: false, backend: "heuristic", base_url: null, model: null, dimensions: null },
+  revision: 1, vault_revision: 1, allow_private_endpoints: true, embedding_fingerprint: "fp-abc",
+  embedding: BINDING, rerank: { ...BINDING, enabled: false, backend: "none", base_url: null, dimensions: null, api_key_configured: false, api_key_hint: null, vault_origin: null },
+  decisions: { ...BINDING, enabled: true, deployment_mode: "local", provider_preset: "custom", backend: "heuristic", base_url: null, model: null, dimensions: null, api_key_configured: false, api_key_hint: null, vault_origin: null },
   llm: null,
-  presets: [{
-    id: "openrouter", label: "OpenRouter", deployment_mode: "cloud", protocol: "openai_compat",
-    capability_protocols: {}, default_base_url: "https://openrouter.ai/api/v1", capability_base_urls: {},
-    discovery_strategy: "openrouter_models", requires_api_key: true, supports_keyless: false,
-    docs_url: null, api_key_url: null, supported_capabilities: ["embedding", "rerank"],
-  }],
+  presets: [
+    {
+      id: "openrouter", label: "OpenRouter", deployment_mode: "cloud", protocol: "openai_compat",
+      capability_protocols: { decisions: "systemone_http" }, default_base_url: "https://openrouter.ai/api/v1",
+      capability_base_urls: { decisions: "https://openrouter.ai" }, discovery_strategy: "openrouter_models",
+      requires_api_key: true, supports_keyless: false, docs_url: null, api_key_url: "https://openrouter.ai/keys",
+      supported_capabilities: ["embedding", "rerank", "decisions"],
+    },
+    {
+      id: "openai", label: "OpenAI", deployment_mode: "cloud", protocol: "openai_compat",
+      capability_protocols: {}, default_base_url: "https://api.openai.com/v1", capability_base_urls: {},
+      discovery_strategy: "openai_models", requires_api_key: true, supports_keyless: false,
+      docs_url: null, api_key_url: "https://platform.openai.com/api-keys", supported_capabilities: ["embedding"],
+    },
+  ],
 }
 
 describe("SystemModelsPage binding editor", () => {
@@ -29,37 +38,46 @@ describe("SystemModelsPage binding editor", () => {
     vi.restoreAllMocks()
   })
 
-  it("loads binding editor, switches tabs, discards, and saves private-endpoints toggle", async () => {
-    const stub = installFetchStub((req) => (
-      req.method === "PUT" ? ok({ ...SYSTEM_PAYLOAD, revision: 2, allow_private_endpoints: false }) : ok(SYSTEM_PAYLOAD)
-    ))
+  it("renders stored key badge cleanly with :443 vault_origin, resets clear_api_key on preset switch, and shows fingerprint + origin warnings", async () => {
+    installFetchStub((req) => (req.method === "PUT" ? ok({ ...SYSTEM_PAYLOAD, revision: 2 }) : ok(SYSTEM_PAYLOAD)))
     render(<SystemModelsPage />)
-    expect(await screen.findByDisplayValue("baai/bge-m3")).toBeInTheDocument()
+    expect(await screen.findByText("Stored in vault")).toBeInTheDocument()
+    expect(screen.getByText("****1234")).toBeInTheDocument()
+    expect(screen.queryByText(/belongs to the previous endpoint/i)).not.toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole("tab", { name: /Reranking/ }))
-    await userEvent.click(screen.getByRole("switch", { name: /Enable reranking/i }))
-    await userEvent.click(screen.getByRole("button", { name: /Discard/i }))
-
-    await userEvent.click(screen.getByRole("switch", { name: /Allow private network endpoints/i }))
-    await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
-    await waitFor(() => expect(stub.requests.filter((r) => r.method === "PUT")).toHaveLength(1))
+    // Ticking clear locks key input; switching provider chip resets clear_api_key & warns about origin drop.
+    await userEvent.click(screen.getByLabelText("Clear stored key on save"))
+    expect(screen.getByLabelText("API key")).toBeDisabled()
+    await userEvent.click(screen.getByRole("button", { name: /OpenAI/ }))
+    expect(screen.getByLabelText("API key")).not.toBeDisabled()
+    expect(screen.getByText(/belongs to the previous endpoint/i)).toBeInTheDocument()
+    expect(screen.getByText(/starts a fresh vector namespace/i)).toBeInTheDocument()
   })
 
-  it("handles initial load failure with retry and 409 conflict on save", async () => {
+  it("handles initial load failure, 409 conflict recovery, and saves private-endpoints toggle", async () => {
     let gets = 0
-    installFetchStub((req) => {
+    let putConflict = true
+    const stub = installFetchStub((req) => {
       if (req.method === "GET") return ++gets === 1 ? err(500, { detail: "down" }) : ok(SYSTEM_PAYLOAD)
-      return err(409, { detail: { code: "SETTINGS_CONFLICT", message: "changed" } })
+      return putConflict
+        ? err(409, { detail: { code: "SETTINGS_CONFLICT", message: "changed" } })
+        : ok({ ...SYSTEM_PAYLOAD, revision: 2, allow_private_endpoints: false })
     })
     render(<SystemModelsPage />)
     expect(await screen.findByText("Could not load model settings")).toBeInTheDocument()
     await userEvent.click(screen.getByRole("button", { name: "Retry" }))
-    expect(await screen.findByDisplayValue("baai/bge-m3")).toBeInTheDocument()
+    expect(await screen.findByText("Stored in vault")).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole("switch", { name: /Allow private network endpoints/i }))
     await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
     expect(await screen.findByText(/Model settings changed since you opened this page/i)).toBeInTheDocument()
+    putConflict = false
     await userEvent.click(screen.getByRole("button", { name: "Reload settings" }))
+    await waitFor(() => expect(screen.queryByText(/Model settings changed/i)).not.toBeInTheDocument())
+
+    await userEvent.click(screen.getByRole("switch", { name: /Allow private network endpoints/i }))
+    await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
+    await waitFor(() => expect(stub.requests.filter((r) => r.method === "PUT")).toHaveLength(2))
   })
 
   it("keeps Endpoint URL and Dimensions mounted across invalid/valid edits and surfaces post-save refresh failure", async () => {

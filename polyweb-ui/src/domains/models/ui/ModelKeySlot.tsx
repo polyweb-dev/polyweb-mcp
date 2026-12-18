@@ -31,8 +31,8 @@ function placeholderFor(stored: boolean, locked: boolean): string {
   return stored ? "Paste a new key to rotate" : "Paste your API key"
 }
 
-function renderStoredBadge(saved: CapabilityBinding, clearing: boolean) {
-  if (clearing) return <Tag tone="warning">Will clear on save</Tag>
+function renderStoredBadge(saved: CapabilityBinding, clearing: boolean, willDrop: boolean) {
+  if (clearing || willDrop) return <Tag tone="warning">Will clear on save</Tag>
   return (
     <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--muted)]">
       <Tag tone="success">Stored in vault</Tag>
@@ -43,14 +43,15 @@ function renderStoredBadge(saved: CapabilityBinding, clearing: boolean) {
 }
 
 function renderHeader(props: ModelKeySlotProps, locked: boolean) {
-  const { id, saved, preset, clear } = props
+  const { id, saved, preset, clear, willDropStored } = props
+  const safeKeyUrl = preset?.api_key_url && /^https?:\/\//i.test(preset.api_key_url) ? preset.api_key_url : null
   return (
     <div className="mb-[6px] flex min-h-5 flex-wrap items-center justify-between gap-2">
       <label htmlFor={id} className="fs-label !mb-0 leading-5">{optionalKey(preset) ? "API key (optional)" : "API key"}</label>
       <span className="flex flex-wrap items-center gap-3">
-        {saved?.api_key_configured && renderStoredBadge(saved, clear && !locked)}
-        {preset?.api_key_url && (
-          <a href={preset.api_key_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[12px] text-[var(--signal-ink)] hover:underline">
+        {saved?.api_key_configured && renderStoredBadge(saved, clear && !locked, willDropStored && !locked)}
+        {safeKeyUrl && (
+          <a href={safeKeyUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[12px] text-[var(--signal-ink)] hover:underline">
             Get your API key<ExternalLink aria-hidden="true" className="size-3" />
           </a>
         )}
