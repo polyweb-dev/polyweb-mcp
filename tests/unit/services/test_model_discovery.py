@@ -584,7 +584,7 @@ async def test_probe_systemone_decisions_paths(monkeypatch: pytest.MonkeyPatch) 
         lambda *_a, **_kw: _FakeClassifier(fail=True),
     )
     err_res = await probes.test_model_connection(h.repo, h.vault, _ADMIN, req)
-    assert err_res.ok is False and err_res.error and "classifier upstream down" in err_res.error
+    assert err_res.ok is False and err_res.error and "RuntimeError" in err_res.error
     assert closed == 2
 
     monkeypatch.setattr(
