@@ -117,6 +117,7 @@ describe("ProjectUsagePage", () => {
     expect(within(totals).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
       "Provider",
       "Operation",
+      "Share",
       "Calls",
       "Cost",
       "Provider credits",
@@ -254,6 +255,35 @@ describe("ProjectUsagePage", () => {
     expect(tick.parentElement).toHaveClass("justify-center")
   })
 
+  it("breaks the window down by provider, operation, or day with cache columns per day", async () => {
+    const user = userEvent.setup()
+    installFetchStub((req) => {
+      if (req.url.startsWith(CACHE_PATH)) return ok(metricsPayload())
+      if (req.url.startsWith(USAGE_PATH)) return ok(dashboardPayload())
+      return err(404, null)
+    })
+    render(page(PROJECT_ALPHA_ID))
+    await screen.findByRole("table", { name: "Usage totals" })
+    await screen.findByText("75.0% hit rate")
+
+    await user.click(screen.getByRole("button", { name: "Operation" }))
+    const operations = screen.getByRole("table", { name: "Usage breakdown" })
+    expect(within(operations).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
+      "Operation", "Share", "Calls", "Cost", "Provider credits",
+    ])
+    expect(within(operations).getByText("Search").closest("tr")).toHaveTextContent("Search100.0%19$0.0812")
+
+    await user.click(screen.getByRole("button", { name: "Day" }))
+    const days = screen.getByRole("table", { name: "Usage breakdown" })
+    expect(within(days).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
+      "Day", "Share", "Calls", "Cache hits", "Cost", "Avoided", "Provider credits",
+    ])
+    expect(within(days).getAllByRole("row").slice(1).map((row) => row.textContent)).toEqual([
+      "Dec 1325.0%41280%$0.02$0.044", "Dec 1275.0%150$0.06—8",
+    ])
+    expect(screen.queryByRole("table", { name: "Usage totals" })).toBeNull()
+  })
+
   it("shows free for zero-priced calls and not reported for unknown prices", async () => {
     const operation = {
       strategy: "lowest_cost", has_saved_custom: false, not_allowed: [],
@@ -316,6 +346,7 @@ describe("ProjectUsagePage", () => {
     expect(within(totals).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
       "Provider",
       "Operation",
+      "Share",
       "Calls",
       "Cost",
     ])

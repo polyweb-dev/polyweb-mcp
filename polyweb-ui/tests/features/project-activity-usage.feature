@@ -55,7 +55,7 @@ Feature: Project activity and usage
     When I open the "usage" section of project Alpha
     Then I see the heading "Usage"
     And I see "What this project's calls used, per provider"
-    And the "Usage totals" table should have the columns "Provider, Operation, Calls, Cost, Other units"
+    And the "Usage totals" table should have the columns "Provider, Operation, Share, Calls, Cost, Other units"
     And the "Usage totals" table should show a "brave" "search" row
     And the "Usage totals" table should show "14" in the "brave" row
     And the "Usage totals" table should show "~$0.07" in the "brave" row

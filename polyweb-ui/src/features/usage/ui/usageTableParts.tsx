@@ -1,4 +1,6 @@
 import type { ReactNode } from "react"
+import { formatPercent } from "@/domains/cache"
+import { shareBarWidth } from "../model/usageDashboard"
 
 const EMPTY_MESSAGE = "No usage recorded for this project yet"
 
@@ -56,5 +58,19 @@ export function renderUsageTable({ label, columns, rows, footer, tableClassName 
         {rows.length > 0 && footer !== undefined && <tfoot>{footer}</tfoot>}
       </table>
     </div>
+  )
+}
+
+/** A share cell: a thin proportional bar and its percentage. */
+export function renderShareCell(share: number, tone: string): ReactNode {
+  return (
+    <td className="w-[150px] min-w-[120px]">
+      <div className="flex items-center gap-2">
+        <div aria-hidden="true" className="h-1 min-w-0 flex-1 rounded-full bg-[var(--raised)]">
+          <span className="block h-full rounded-full" style={{ width: shareBarWidth(share), background: tone }} />
+        </div>
+        <span className="w-12 shrink-0 text-right text-[12px] text-[var(--muted)] tnum">{formatPercent(share)}</span>
+      </div>
+    </td>
   )
 }
