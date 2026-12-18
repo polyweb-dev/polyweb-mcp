@@ -123,6 +123,9 @@ describe("ProjectUsagePage", () => {
     expect(within(totals).getByText("Tavily")).toBeInTheDocument()
     expect(within(totals).getByText("4")).toBeInTheDocument()
     expect(within(totals).getByText("12")).toBeInTheDocument()
+    expect(stat("Live upstream calls")).toHaveTextContent("12 provider credits")
+    expect(stat("Live upstream calls")).not.toHaveTextContent("$0.00 spent")
+    expect(screen.queryByRole("group", { name: "Usage metric" })).toBeNull()
     expect(within(screen.getByRole("group", { name: "Usage time window" })).getByRole("button", { name: "30d" })).toHaveAttribute("aria-pressed", "true")
   })
 
@@ -143,7 +146,7 @@ describe("ProjectUsagePage", () => {
     expect(stat("Cache hits")).toHaveTextContent("15")
     expect(stat("Cache hits")).toHaveTextContent("75.0% hit rate")
     expect(stat("Live upstream calls")).toHaveTextContent("19")
-    expect(stat("Live upstream calls")).toHaveTextContent("$0.08 spent")
+    expect(stat("Live upstream calls")).toHaveTextContent("Estimated ~$0.08 spent")
     expect(stat("Estimated cache savings")).toHaveTextContent("$0.05")
     expect(stat("Cache speed")).toHaveTextContent("17.5x faster")
 
@@ -151,9 +154,6 @@ describe("ProjectUsagePage", () => {
     await waitFor(() => expect(urls(stub, USAGE_PATH)).toContain(`${USAGE_PATH}?window=7d`))
     expect(urls(stub, CACHE_PATH)).toContain(`${CACHE_PATH}?window=7d`)
     await screen.findByRole("table", { name: "Usage totals" })
-
-    await user.click(within(screen.getByRole("group", { name: "Usage metric" })).getByRole("button", { name: "Calls" }))
-    expect(within(screen.getByRole("group", { name: "Usage metric" })).getByRole("button", { name: "Calls" })).toHaveAttribute("aria-pressed", "true")
 
     await user.click(screen.getByRole("combobox", { name: "Provider filter" }))
     await user.click(screen.getByRole("option", { name: "Exa" }))
@@ -172,17 +172,35 @@ describe("ProjectUsagePage", () => {
     expect(urls(stub, CACHE_PATH)).toHaveLength(cacheBefore + 1)
   })
 
-  it("omits cache figures cleanly when the caller lacks settings.read or the cache read fails", async () => {
+  it("omits cache figures cleanly when the caller lacks settings.read or the cache read fails, without flashing during load", async () => {
     const noCache = PROJECT_MEMBER_PERMISSIONS.filter((p) => p !== "settings.read")
     const stub = installFetchStub((req) => (req.url.startsWith(USAGE_PATH) ? ok(dashboardPayload()) : err(503, { detail: "down" })))
-    render(page(PROJECT_ALPHA_ID, { permissions: noCache }))
+    const { unmount } = render(page(PROJECT_ALPHA_ID, { entry: `/p/${PROJECT_ALPHA_ID}/usage?provider=all`, permissions: noCache }))
 
     await screen.findByRole("table", { name: "Usage totals" })
+    expect(urls(stub, USAGE_PATH)).toEqual([`${USAGE_PATH}?window=30d`])
     expect(urls(stub, CACHE_PATH)).toEqual([])
     expect(stat("Processed calls")).toHaveTextContent("19")
     expect(stat("Processed calls")).toHaveTextContent("Live calls only")
     expect(stat("Estimated cache savings")).toHaveTextContent("—")
     expect(stat("Estimated cache savings")).toHaveTextContent("No cache figures for this view")
+    unmount()
+
+    const pendingCache = deferred<Response>()
+    const adminStub = installFetchStub((req) => (req.url.startsWith(USAGE_PATH) ? ok(dashboardPayload()) : req.url.startsWith(CACHE_PATH) ? pendingCache.promise : err(404, null)))
+    render(page(PROJECT_ALPHA_ID))
+
+    await screen.findByRole("table", { name: "Usage totals" })
+    expect(stat("Processed calls")).toHaveTextContent("Loading cache figures…")
+    expect(stat("Processed calls")).not.toHaveTextContent("Live calls only")
+    expect(stat("Cache hits")).toHaveTextContent("Loading cache figures…")
+    expect(stat("Cache hits")).not.toHaveTextContent("No cache figures for this view")
+
+    pendingCache.resolve(err(503, { detail: "down" }))
+    await waitFor(() => expect(stat("Processed calls")).toHaveTextContent("Live calls only"))
+    expect(urls(adminStub, CACHE_PATH)).toEqual([`${CACHE_PATH}?window=30d`])
+    expect(stat("Processed calls")).toHaveTextContent("19")
+    expect(stat("Cache hits")).toHaveTextContent("No cache figures for this view")
   })
 
   it("shows free for zero-priced calls and not reported for unknown prices", async () => {

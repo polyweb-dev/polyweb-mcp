@@ -432,12 +432,15 @@ export function projectUsage(projectId: string, params: URLSearchParams): Json {
   const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? rawLimit : 50
   const rawWindow = params.get("window") ?? "all"
   const window = rawWindow in USAGE_WINDOW_HOURS ? rawWindow : "all"
+  const provider = params.get("provider")?.trim() || null
+  const totals = provider === null ? usage.totals : usage.totals.filter((row) => row.provider === provider)
+  const recent = provider === null ? usage.recent : usage.recent.filter((row) => row.provider === provider)
   return {
     project_id: projectId,
-    totals: usage.totals.map((row) => ({ ...row })),
-    recent_usage: usage.recent.slice(0, limit).map((row) => ({ ...row })),
+    totals: totals.map((row) => ({ ...row })),
+    recent_usage: recent.slice(0, limit).map((row) => ({ ...row })),
     generated_at: GENERATED_AT,
-    ...usageRollups(usage.totals, window),
+    ...usageRollups(totals, window),
   }
 }
 

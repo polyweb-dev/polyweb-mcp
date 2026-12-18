@@ -1,4 +1,3 @@
-import { useState } from "react"
 import { hasPermission, PROJECT_PERMISSIONS, useProjectScope, useProjects } from "@/domains/projects"
 import { errorMessage } from "@/shared/api/http"
 import { USAGE_WINDOW_LABELS } from "@/shared/lib/usageWindow"
@@ -10,7 +9,6 @@ import { PillTabs } from "@/shared/ui/PillTabs"
 import { PillTabsList } from "@/shared/ui/PillTabsList"
 import { PillTabsPanel } from "@/shared/ui/PillTabsPanel"
 import { Section } from "@/shared/ui/Section"
-import type { UsageMetric } from "../model/usageDashboard"
 import { useUsageDashboard } from "../model/useUsageDashboard"
 import { ProjectCacheTab } from "./ProjectCacheTab"
 import { UsageControls } from "./UsageControls"
@@ -32,7 +30,6 @@ export function ProjectUsagePage() {
   const canReadCache = hasPermission(access, PROJECT_PERMISSIONS.settingsRead)
   const canWriteCache = hasPermission(access, PROJECT_PERMISSIONS.settingsWrite)
   const dash = useUsageDashboard(accountId, projectId, { canReadProviders, canReadCache })
-  const [metric, setMetric] = useState<UsageMetric>("cost")
 
   return (
     <section className="flex flex-1 flex-col space-y-6">
@@ -50,8 +47,8 @@ export function ProjectUsagePage() {
         <PillTabsList />
         <PillTabsPanel value="totals" className="space-y-6">
           <UsageControls
-            window={dash.window} metric={metric} provider={dash.provider} providerOptions={dash.view.providerOptions}
-            onWindowChange={dash.setWindow} onMetricChange={setMetric} onProviderChange={dash.setProvider} onRefresh={dash.refresh}
+            window={dash.window} provider={dash.provider} providerOptions={dash.view.providerOptions}
+            onWindowChange={dash.setWindow} onProviderChange={dash.setProvider} onRefresh={dash.refresh}
           />
           {dash.provider !== null && canReadCache && (
             <p className="-mt-3 text-[12px] text-[var(--muted)]">Cache figures cover every provider, so they are left out while one provider is selected</p>
@@ -64,7 +61,7 @@ export function ProjectUsagePage() {
               <p role="alert" className="text-[13px] text-[var(--status-danger)]">
                 Usage is unavailable: {errorMessage(dash.usage.error, "Usage unavailable")}
               </p>
-              <Button variant="outline" size="form" onClick={() => void dash.usage.reload()}>
+              <Button variant="outline" size="form" onClick={dash.refresh}>
                 Retry
               </Button>
             </div>
@@ -72,7 +69,7 @@ export function ProjectUsagePage() {
 
           {dash.usage.status === "ready" && (
             <>
-              <UsageKpiStrip summary={dash.usage.data.summary} cache={dash.view.cache} />
+              <UsageKpiStrip summary={dash.usage.data.summary} cacheState={dash.view.cacheState} />
               <Section title="Totals by provider" description={USAGE_WINDOW_LABELS[dash.window]}>
                 <UsageTotalsTable totals={dash.usage.data.totals} order={dash.order} />
               </Section>
@@ -87,7 +84,7 @@ export function ProjectUsagePage() {
               projectId={projectId}
               canReadCache={canReadCache}
               canWriteCache={canWriteCache}
-              initialWindow={dash.rawWindow}
+              initialWindow={dash.window}
             />
           )}
         </PillTabsPanel>
