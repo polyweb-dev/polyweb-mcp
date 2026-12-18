@@ -122,3 +122,33 @@ export interface ModelDiscoveryResponse {
   error: string | null
   status_code: number | null
 }
+
+export interface ModelConnectionTestRequest {
+  capability: CapabilitySlot
+  provider_preset?: string | null
+  deployment_mode?: DeploymentMode | null
+  backend?: ModelProtocol | null
+  base_url?: string | null
+  model?: string | null
+  dimensions?: number | null
+  timeout_ms?: number | null
+  api_key?: string
+  project_id?: string | null
+  query?: string
+  documents?: string[]
+  choices?: string[]
+}
+
+export interface ModelConnectionTestResponse {
+  ok: boolean
+  capability: CapabilitySlot
+  latency_ms: number
+  dimensions: number | null
+  configured_dimensions: number | null
+  dimension_mismatch: boolean
+  score: number | null
+  decision: Record<string, unknown> | null
+  details: string | null
+  error: string | null
+  tested_at: string
+}

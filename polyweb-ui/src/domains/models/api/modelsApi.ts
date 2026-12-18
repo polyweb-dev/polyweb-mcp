@@ -3,15 +3,18 @@ import { requestJson } from "@/shared/api/client"
 import { asRecord, decodeList, decodeOne, readEnum, readInt, readMembers, readString, type JsonRecord } from "@/shared/api/decode"
 import {
   CAPABILITY_SLOTS, DEPLOYMENT_MODES, MODEL_PROTOCOLS,
-  type CapabilityBinding, type CapabilitySlot, type DiscoveredModel, type ModelDiscoveryRequest, type ModelDiscoveryResponse,
-  type ModelProtocol, type ModelProviderPreset, type SystemModelsConfig, type SystemModelsConfigResponse, type SystemModelsConfigUpdate,
+  type CapabilityBinding, type CapabilitySlot, type DiscoveredModel, type ModelConnectionTestRequest, type ModelConnectionTestResponse,
+  type ModelDiscoveryRequest, type ModelDiscoveryResponse, type ModelProtocol, type ModelProviderPreset,
+  type SystemModelsConfig, type SystemModelsConfigResponse, type SystemModelsConfigUpdate,
 } from "../model/modelsTypes"
 
 const SYSTEM_CONFIG_PATH = "/api/v1/system/models/config"
 const SYSTEM_DISCOVER_PATH = "/api/v1/system/models/discover"
+const SYSTEM_TEST_PATH = "/api/v1/system/models/test-connection"
 type Read<T> = T | undefined
 const req = <T>(v: T | null): Read<T> => (v === null ? undefined : v)
 const readBool = (r: JsonRecord, k: string): Read<boolean> => (typeof r[k] === "boolean" ? r[k] : undefined)
+const readNum = (r: JsonRecord, k: string): Read<number> => (typeof r[k] === "number" && Number.isFinite(r[k]) && r[k] >= 0 ? r[k] : undefined)
 const opt = <T>(r: JsonRecord, k: string, fn: (r: JsonRecord, k: string) => Read<T>): Read<T | null> => (r[k] == null ? null : fn(r, k))
 const optStr = (r: JsonRecord, k: string): Read<string | null> => opt(r, k, (x, y) => req(readString(x, y)))
 const readMinInt = (r: JsonRecord, k: string, min: number): Read<number> => {
@@ -97,6 +100,13 @@ function decodeDiscovery(raw: unknown): ModelDiscoveryResponse | null {
   }))
 }
 
+const decodeConnectionTest = (raw: unknown): ModelConnectionTestResponse | null => decodeShape<ModelConnectionTestResponse>(raw, (r) => ({
+  ok: readBool(r, "ok"), capability: req(readEnum(r, "capability", CAPABILITY_SLOTS)), latency_ms: readNum(r, "latency_ms"),
+  dimensions: optInt(r, "dimensions"), configured_dimensions: optInt(r, "configured_dimensions"), dimension_mismatch: readBool(r, "dimension_mismatch"),
+  score: opt(r, "score", readNum), decision: r.decision == null ? null : req(asRecord(r.decision)), details: optStr(r, "details"), error: optStr(r, "error"),
+  tested_at: req(readString(r, "tested_at")),
+}))
+
 const send = async <T>(path: string, decode: (raw: unknown) => T | null, label: string, init: RequestInit = {}): Promise<T> =>
   decodeOne(await requestJson<unknown>(path, init), decode, label)
 const json = (method: "PUT" | "POST", body: unknown, signal?: AbortSignal): RequestInit => ({ method, body: JSON.stringify(body), ...(signal ? { signal } : {}) })
@@ -107,3 +117,5 @@ export const updateSystemModelsConfig = (update: SystemModelsConfigUpdate): Prom
   send(SYSTEM_CONFIG_PATH, decodeSystemResponse, "system models config", json("PUT", update))
 export const discoverModels = (request: ModelDiscoveryRequest, signal?: AbortSignal): Promise<ModelDiscoveryResponse> =>
   send(SYSTEM_DISCOVER_PATH, decodeDiscovery, "model discovery", json("POST", request, signal))
+export const testModelConnection = (request: ModelConnectionTestRequest): Promise<ModelConnectionTestResponse> =>
+  send(SYSTEM_TEST_PATH, decodeConnectionTest, "model connection test", json("POST", request))
