@@ -33,7 +33,7 @@ SLOT_ALLOWED_PROTOCOLS: Final[dict[CapabilitySlot, frozenset[str]]] = {
 }
 
 
-class ModelProviderPreset(ca._AdminBaseModel):
+class ModelProviderPreset(ca.AdminBaseModel):
     """Metadata describing a cloud, local, or self-hosted model provider preset."""
 
     id: ProviderPresetId
@@ -42,6 +42,7 @@ class ModelProviderPreset(ca._AdminBaseModel):
     protocol: ModelProtocol
     capability_protocols: dict[CapabilitySlot, ModelProtocol] = py.Field(default_factory=dict)
     default_base_url: str | None = None
+    capability_base_urls: dict[CapabilitySlot, str] = py.Field(default_factory=dict)
     discovery_strategy: DiscoveryStrategy
     requires_api_key: py.StrictBool
     supports_keyless: py.StrictBool
@@ -52,9 +53,15 @@ class ModelProviderPreset(ca._AdminBaseModel):
     def protocol_for(self, slot: CapabilitySlot) -> ModelProtocol:
         return self.capability_protocols.get(slot, self.protocol)
 
+    def base_url_for(self, slot: CapabilitySlot) -> str | None:
+        return self.capability_base_urls.get(slot, self.default_base_url)
 
+
+_CAP_BASE_URLS: Final[dict[str, dict[str, str]]] = {
+    "openrouter": {"decisions": "https://openrouter.ai"},
+}
 _PRESET_ROWS: Final[tuple[str, ...]] = (
-    "openrouter|OpenRouter|cloud||openrouter.ai|openrouter_models|1|edl|"
+    "openrouter|OpenRouter|cloud||openrouter.ai/api/v1|openrouter_models|1|edl|"
     "openrouter.ai/docs|openrouter.ai/keys|d=systemone_http",
     "google_gemini|Google Gemini|cloud||generativelanguage.googleapis.com/v1beta/openai||"
     "1|el|ai.google.dev/gemini-api/docs/openai|aistudio.google.com/apikey|",
@@ -92,7 +99,11 @@ def _parse_preset(row: str) -> ModelProviderPreset:
     b = {"default_base_url": u0, "discovery_strategy": disc or "openai_models", "docs_url": d0}
     c = {"requires_api_key": req == "1", "supports_keyless": req != "1", "api_key_url": k0}
     cproto = {ck[k]: v for x in cp.split(",") if x for k, v in [x.split("=", 1)]}
-    d = {"capability_protocols": cproto, "supported_capabilities": tuple(ck[ch] for ch in caps)}
+    d = {
+        "capability_protocols": cproto,
+        "capability_base_urls": _CAP_BASE_URLS.get(pid, {}),
+        "supported_capabilities": tuple(ck[ch] for ch in caps),
+    }
     return ModelProviderPreset.model_validate(a | b | c | d)
 
 
@@ -110,13 +121,13 @@ def make_api_key_hint(secret: str | None) -> str | None:
     return (f"****{s[-4:]}" if len(s) >= 12 else "****") if s else None
 
 
-class _BindingBase(ca._AdminBaseModel):
+class _BindingBase(ca.AdminBaseModel):
     enabled: py.StrictBool = False
     deployment_mode: DeploymentMode = "custom"
     provider_preset: ProviderPresetId = "custom"
     backend: ModelProtocol = "none"
-    base_url: ca._EndpointUrl = None
-    model: ca._OptionalModelId = None
+    base_url: ca.EndpointUrl = None
+    model: ca.OptionalModelId = None
     dimensions: py.StrictInt | None = py.Field(default=None, ge=64, le=4096)
     timeout_ms: py.StrictInt = py.Field(default=5000, ge=100, le=60000)
 
@@ -133,15 +144,15 @@ class CapabilityBinding(_BindingBase):
 class CapabilityBindingUpdate(_BindingBase):
     """Write contract for a capability binding with write-only secret handling."""
 
-    api_key: ca._ApiKeySecret = None
+    api_key: ca.ApiKeySecret = None
     clear_api_key: py.StrictBool = False
 
     @py.model_validator(mode="before")
     @classmethod
     def _mask_secret_input(cls, data: object) -> object:
         if not isinstance(data, Mapping):
-            raise ca._redacted_error("input must be a valid dictionary")
-        out = {k: ca._mask_secret_value(v) if k == "api_key" else v for k, v in data.items()}
+            raise ca.redacted_error("input must be a valid dictionary")
+        out = {k: ca.mask_secret_value(v) if k == "api_key" else v for k, v in data.items()}
         pid = out.get("provider_preset")
         if "deployment_mode" not in out and isinstance(pid, str) and (pr := _PBY.get(pid)):
             out["deployment_mode"] = pr.deployment_mode
@@ -151,11 +162,11 @@ class CapabilityBindingUpdate(_BindingBase):
     def _validate_secret_flags(self) -> Self:
         if self.clear_api_key and self.api_key is not None:
             msg = "cannot both set and clear api_key"
-            raise ca._redacted_error(msg, loc=("clear_api_key",), input_value=True)
+            raise ca.redacted_error(msg, loc=("clear_api_key",), input_value=True)
         return self
 
 
-class _HasSlots(ca._AdminBaseModel):
+class _HasSlots(ca.AdminBaseModel):
     @py.model_validator(mode="after")
     def _check_slots(self) -> Self:
         for s in CAPABILITY_SLOTS:
@@ -183,7 +194,7 @@ class SystemModelsConfig(_SlotRead):
     embedding: CapabilityBinding = CapabilityBinding(enabled=False, backend="none", dimensions=512)
     rerank: CapabilityBinding = py.Field(default_factory=CapabilityBinding)
     decisions: CapabilityBinding = CapabilityBinding(
-        enabled=True, deployment_mode="local", backend="heuristic"
+        enabled=True, deployment_mode="local", backend="heuristic", timeout_ms=3000
     )
     allow_private_endpoints: py.StrictBool = True
     embedding_fingerprint: str | None = None

@@ -10,6 +10,7 @@ from uuid import UUID
 
 import httpx
 from pydantic import SecretStr
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.adapters import cache_classifier as cc
@@ -34,6 +35,7 @@ from polyweb.services.cache_policy import embedding_fingerprint
 MODELS_NAMESPACE: Final = "models"
 MODELS_SCHEMA_VERSION: Final = 1
 _CONFLICT: Final = "the settings operation conflicts with existing data"
+_DECISIONS_DEFAULT_TIMEOUT_MS: Final = 3000
 _LSYS: Final = {"embedding": "embedding", "rerank": "rerank", "decisions": "classifier"}
 _LPRJ: Final = {"rerank": "rerank", "decisions": "classifier"}
 _EDEF: Final = {"tei": "default", "fastembed": ce.DEFAULT_FASTEMBED_MODEL}
@@ -117,19 +119,44 @@ def _fp(b: _B) -> str | None:
     return embedding_fingerprint(model_id=mdl, dimensions=b.dimensions or 512)
 
 
-def _from_leg(
-    src: object, slot: mr.ActiveCapabilitySlot, vs: str | None, orig: str | None, prj: bool = False
-) -> _B:
+def _clean(value: str | None) -> str | None:
+    return value.strip() or None if value is not None else None
+
+
+async def _read_vault_slot(
+    store: AsyncSecretStore, slot_name: str, session: AsyncSession | None = None
+) -> str | None:
+    if session is not None and isinstance(store, ca.SessionSecretStore):
+        return _clean(await store.get_in_session(session, slot_name))
+    return _clean(await store.get(slot_name))
+
+
+async def _slot_has_secret(
+    s: AsyncSession, store: AsyncSecretStore | None, slot_name: str | None
+) -> bool:
+    if not slot_name or not isinstance(store, ca.SessionSecretStore):
+        return False
+    return _clean(await store.get_in_session(s, slot_name)) is not None
+
+
+def _from_leg(src: object, slot: mr.ActiveCapabilitySlot, vs: str | None, orig: str | None) -> _B:
     px = _LSYS[slot]
     if (be_e := getattr(src, f"{px}_backend")) is None:
         return None
     be, u, m = be_e.value, getattr(src, f"{px}_base_url"), getattr(src, f"{px}_model")
-    en = be != ("systemone_mock" if slot == "decisions" else "none")
+    en = be != "none"
     dims = getattr(src, "embedding_dimensions", None) if slot == "embedding" else None
     pid, mode = infer_preset_and_mode(slot, be, u)
-    o = orig if prj else _orig(slot, be, u, en)
+    t_ms = _DECISIONS_DEFAULT_TIMEOUT_MS if slot == "decisions" else 5000
     a = {"enabled": en, "deployment_mode": mode, "provider_preset": pid, "backend": be}
-    b = {"base_url": u, "model": m, "dimensions": dims, "vault_slot": vs or None, "vault_origin": o}
+    b = {
+        "base_url": u,
+        "model": m,
+        "dimensions": dims,
+        "timeout_ms": t_ms,
+        "vault_slot": vs or None,
+        "vault_origin": orig,
+    }
     return mr.CapabilityBinding.model_validate(a | b)
 
 
@@ -144,18 +171,28 @@ def binding_from_cache_policy(
     return res
 
 
-async def resolve_binding_secret(
-    slot: _S, b: _B, store: AsyncSecretStore | None, *, target_url: str | None = None
+async def _resolve_secret(
+    slot: _S,
+    b: _B,
+    store: AsyncSecretStore | None,
+    *,
+    target_url: str | None = None,
+    session: AsyncSession | None = None,
 ) -> str | None:
-    """Load the scoped vault secret iff target_url matches the binding's vault_origin."""
     if b is None or store is None or not b.vault_slot:
         return None
     eff = target_url if target_url is not None else _eff_url(slot, b.backend, b.base_url, b.enabled)
     exp = b.vault_origin or _orig(slot, b.backend, b.base_url, b.enabled)
     if (to := cm.cache_endpoint_origin(eff)) is None or exp is None or to != exp:
         return None
-    raw = await store.get(b.vault_slot)
-    return raw.strip() or None if raw is not None else None
+    return await _read_vault_slot(store, b.vault_slot, session)
+
+
+async def resolve_binding_secret(
+    slot: _S, b: _B, store: AsyncSecretStore | None, *, target_url: str | None = None
+) -> str | None:
+    """Load the scoped vault secret iff target_url matches the binding's vault_origin."""
+    return await _resolve_secret(slot, b, store, target_url=target_url)
 
 
 def _akw(b: mr.CapabilityBinding, key: str | None, priv: bool, http: _Http) -> dict[str, Any]:
@@ -218,7 +255,7 @@ def _leg_slot(doc: _SD | _PD, s: _S, lrev: int, pid: UUID | None) -> _B:
     vs = model_vault_slot_name(s, lrev, project_id=pid)
     src: object = doc.cache if is_sys else doc.cache_models
     orig = None if is_sys else getattr(doc, f"cache_models_{_LPRJ[s]}_vault_origin")
-    return _from_leg(src, cast(mr.ActiveCapabilitySlot, s), vs, orig, not is_sys)
+    return _from_leg(src, cast(mr.ActiveCapabilitySlot, s), vs, orig)
 
 
 def _merge(doc: _SD | _PD, st: _ST, pid: UUID | None = None) -> tuple[_SMap, bool, int]:
@@ -253,28 +290,41 @@ def _bump(p: _Plan) -> bool:
     return any(v is not None or t for v, t in p.values())
 
 
-def _plan_slot(
-    sl: _S, prev: _B, u: mr.CapabilityBindingUpdate | None, rst: bool
+async def _plan_slot(
+    s: AsyncSession,
+    store: AsyncSecretStore | None,
+    sl: _S,
+    prev: _B,
+    u: mr.CapabilityBindingUpdate | None,
+    rst: bool,
 ) -> tuple[tuple[str | None, bool], _B, str | None]:
     if rst:
-        return (None, prev is not None and prev.vault_origin is not None), None, None
+        has = prev is not None and (
+            prev.vault_origin is not None or await _slot_has_secret(s, store, prev.vault_slot)
+        )
+        return (None, has), None, None
     if u is None:
         return (None, False), prev, (prev.vault_origin if prev else None)
     nk, no = ca.clean_secret(u.api_key), _orig(sl, u.backend, u.base_url, u.enabled)
     if nk is not None and no is None:
         raise ss.SettingsValidationError(f"{sl} api_key requires an active HTTP endpoint")
-    po = None
-    if prev is not None:
-        po = prev.vault_origin or _orig(sl, prev.backend, prev.base_url, prev.enabled)
-    tomb = u.clear_api_key or (po is not None and po != no and nk is None)
-    orig = None if tomb else (no if nk is not None else po)
+    ps = prev.vault_origin if prev is not None else None
+    pc = _orig(sl, prev.backend, prev.base_url, prev.enabled) if prev is not None else None
+    chg = (ps != no) if ps is not None else (pc != no)
+    has = ps is not None
+    if not has and prev is not None and nk is None and not u.clear_api_key:
+        has = await _slot_has_secret(s, store, prev.vault_slot)
+    tomb = u.clear_api_key or (chg and nk is None and has)
+    orig = None if tomb else (no if (nk is not None or has) else None)
     dims = (u.dimensions if u.dimensions is not None else 512) if sl == "embedding" else None
     ex = {"api_key", "clear_api_key"}
     d = u.model_dump(exclude=ex) | {"dimensions": dims, "vault_origin": orig}
     return (None if tomb else nk, tomb), mr.CapabilityBinding.model_validate(d), orig
 
 
-def _plan_all(
+async def _plan_all(
+    s: AsyncSession,
+    store: AsyncSecretStore | None,
     cur_b: _SMap,
     upd: mr.ProjectModelsOverrideUpdate,
     lmap: Mapping[str, str],
@@ -288,13 +338,13 @@ def _plan_all(
     for sl in mr.CAPABILITY_SLOTS:
         u = getattr(upd, sl)
         rst = sl in upd.model_fields_set and u is None and (not is_sys or sl == "llm")
-        act, nb[sl], orig = _plan_slot(sl, cur_b[sl], u, rst)
+        act, nb[sl], orig = await _plan_slot(s, store, sl, cur_b[sl], u, rst)
         if sl in lmap:
             lp[lmap[sl]], lo[lmap[sl]] = act, orig
         else:
             ep[sl] = act
-    for s, b in nb.items():
-        if b is not None and (url := _eff_url(s, b.backend, b.base_url, b.enabled) or b.base_url):
+    for sl, b in nb.items():
+        if b is not None and (url := _eff_url(sl, b.backend, b.base_url, b.enabled) or b.base_url):
             cm.validate_cache_endpoint_url(url, allow_private=priv)
     return lp, ep, lo, nb
 
@@ -329,7 +379,7 @@ async def _get_ns(s: AsyncSession, ns: str, pid: UUID | None = None) -> _ST:
 
 async def _commit_ns(
     s: AsyncSession,
-    tx: ca._SessionSecretStore | None,
+    tx: ca.SessionSecretStore | None,
     plans: tuple[_Plan, _Plan, tuple[int, int]],
     nb: _SMap,
     doc: _SD | _PD,
@@ -345,11 +395,11 @@ async def _commit_ns(
     if tx is not None and _bump(lp):
         sl = ca.VAULT_SLOTS if pid is None else ca.PROJECT_VAULT_SLOTS
         fn = ca.vault_slot_name if pid is None else partial(ca.project_vault_slot_name, pid)
-        await ca._apply_vault_plan(s, tx, lp, prev_rev=lr[0], next_rev=lr[1], slots=sl, slot_fn=fn)
+        await ca.apply_vault_plan(s, tx, lp, prev_rev=lr[0], next_rev=lr[1], slots=sl, slot_fn=fn)
     if tx is not None and _bump(ep):
         esl = ("llm",) if pid is None else ("embedding", "llm")
         efn = partial(model_vault_slot_name, project_id=pid)
-        await ca._apply_vault_plan(s, tx, ep, prev_rev=per, next_rev=ner, slots=esl, slot_fn=efn)
+        await ca.apply_vault_plan(s, tx, ep, prev_rev=per, next_rev=ner, slots=esl, slot_fn=efn)
     ex = {"api_key_configured", "api_key_hint"}
     slots: dict[str, Any] = {}
     for k, b in nb.items():
@@ -394,17 +444,29 @@ class ModelRegistryService:
     def _epriv(self, ov: bool | None) -> bool:
         return self._priv if ov is None else ca.require_bool(ov, "allow_private_endpoints")
 
-    async def _hyd(self, bmap: _SMap) -> _SMap:
+    async def _hyd(self, bmap: _SMap, session: AsyncSession | None = None) -> _SMap:
         out: _SMap = {}
         for s, b in bmap.items():
-            sec = await resolve_binding_secret(s, b, self._store) if b else None
-            u = {"api_key_configured": sec is not None, "api_key_hint": mr.make_api_key_hint(sec)}
-            out[s] = b.model_copy(update=u) if b else None
+            if b is None:
+                out[s] = None
+                continue
+            sec = await _resolve_secret(s, b, self._store, session=session)
+            vo = b.vault_origin
+            if vo is None and sec is not None:
+                vo = _orig(s, b.backend, b.base_url, b.enabled)
+            u = {
+                "api_key_configured": sec is not None,
+                "api_key_hint": mr.make_api_key_hint(sec),
+                "vault_origin": vo,
+            }
+            out[s] = b.model_copy(update=u)
         return out
 
-    async def _sys_resp(self, doc: _SD, st: _ST) -> mr.SystemModelsConfig:
+    async def _sys_resp(
+        self, doc: _SD, st: _ST, *, session: AsyncSession | None = None
+    ) -> mr.SystemModelsConfig:
         b, priv, _ = _merge(doc, st)
-        h = await self._hyd(b)
+        h = await self._hyd(b, session=session)
         d: dict[str, object] = {
             "revision": doc.revision,
             "vault_revision": doc.cache.vault_revision,
@@ -414,24 +476,37 @@ class ModelRegistryService:
         return mr.SystemModelsConfig.model_validate(d | h)
 
     async def _prj_resp(
-        self, pid: UUID, rev: int, pd: _PD, pmr: _ST, sd: _SD, smr: _ST
+        self,
+        pid: UUID,
+        rev: int,
+        pd: _PD,
+        pmr: _ST,
+        sd: _SD,
+        smr: _ST,
+        *,
+        session: AsyncSession | None = None,
     ) -> mr.ProjectModelsOverrideConfig:
         b, _, _ = _merge(pd, pmr, pid)
         d: dict[str, object] = {
             "project_id": pid,
             "revision": rev,
             "vault_revision": pd.cache_models_vault_revision,
-            "system_defaults": await self._sys_resp(sd, smr),
+            "system_defaults": await self._sys_resp(sd, smr, session=session),
         }
-        return mr.ProjectModelsOverrideConfig.model_validate(d | await self._hyd(b))
+        h = await self._hyd(b, session=session)
+        return mr.ProjectModelsOverrideConfig.model_validate(d | h)
 
     async def get_system_models(self, principal: UserPrincipal) -> mr.SystemModelsConfig:
         """Read system-wide capability bindings with transparent legacy cache fallback."""
-        sdoc = await ss.SettingsService(self._repo).get_system_settings(principal)
-        async with self._repo.session() as s:
-            await begin_read_snapshot(s)
-            st = await _get_ns(s, MODELS_NAMESPACE)
-        return await self._sys_resp(sdoc, st)
+        svc = ss.SettingsService(self._repo)
+        try:
+            async with self._repo.session() as s:
+                await begin_read_snapshot(s)
+                sdoc = await svc.read_system_settings_in_session(s, principal)
+                st = await _get_ns(s, MODELS_NAMESPACE)
+                return await self._sys_resp(sdoc, st, session=s)
+        except OperationalError as error:
+            raise ss.SettingsStorageUnavailable("the settings store is unavailable") from error
 
     async def update_system_models(
         self,
@@ -443,53 +518,59 @@ class ModelRegistryService:
     ) -> mr.SystemModelsConfig:
         """Atomically update system capability bindings, vault CAS slots, and legacy cache."""
         epriv = self._epriv(allow_private_endpoints)
-        await ca.require_system_write(self._repo, principal)
         svc = ss.SettingsService(self._repo)
-        cur = await svc.get_system_settings(principal)
-        if cur.revision != update.expected_revision:
-            raise ss.SettingsRevisionConflict()
-        async with self._repo.session() as s:
-            await begin_read_snapshot(s)
+        saved_m: list[mr.SystemModelsConfig] = []
+
+        async def _tx(s: AsyncSession, cur: _SD) -> tuple[_SD, list[str]]:
+            saved_m.clear()
             cur_m = await _get_ns(s, MODELS_NAMESPACE)
-        cb, cpriv, _ = _merge(cur, cur_m)
-        npriv = cpriv if update.allow_private_endpoints is None else update.allow_private_endpoints
-        lp, ep, _, nb = _plan_all(cb, update, _LSYS, True, epriv and npriv)
-        lb, eb = _bump(lp), _bump(ep)
-        tx = ca._require_session_secret_store(self._store) if (lb or eb) else None
-        saved_m: list[ps.StoredSettings] = []
+            cb, cpriv, _ = _merge(cur, cur_m)
+            ap = update.allow_private_endpoints
+            npriv = cpriv if ap is None else ap
+            lp, ep, _, nb = await _plan_all(
+                s, self._store, cb, update, _LSYS, True, epriv and npriv
+            )
+            lb, eb = _bump(lp), _bump(ep)
+            pv = cur.cache.vault_revision
+            nv = pv + int(lb)
+            tx = ca.require_session_secret_store(self._store) if (lb or eb) else None
+            nc = _sync_legacy(nb, _LSYS, cur.cache).model_copy(update={"vault_revision": nv})
+            nxt = cur.model_copy(update={"cache": nc, "revision": cur.revision + 1})
+            row = await _commit_ns(s, tx, (lp, ep, (pv, nv)), nb, nxt, npriv=npriv)
+            saved_m.append(await self._sys_resp(nxt, row, session=s))
+            fset = update.model_fields_set
+            changed = [f"models.{sl}" for sl in mr.CAPABILITY_SLOTS if sl in fset]
+            if "allow_private_endpoints" in fset:
+                changed.append("models.allow_private_endpoints")
+            return nxt, changed
 
-        async def _hook(s: AsyncSession, sv: _SD, pv: _SD | None) -> None:
-            lr = ((pv or cur).cache.vault_revision, sv.cache.vault_revision)
-            saved_m.append(await _commit_ns(s, tx, (lp, ep, lr), nb, sv, npriv=npriv))
-
-        upd_d: dict[str, Any] = cur.model_dump(exclude={"revision"}) | {
-            "expected_revision": update.expected_revision,
-            "cache": _sync_legacy(nb, _LSYS, cur.cache),
-        }
         try:
-            saved = await svc.update_system_settings(
+            saved = await svc.mutate_system_settings_document(
                 principal,
-                sm.SystemSettingsUpdate.model_validate(upd_d),
-                bump_cache_vault_revision=lb,
-                before_commit=_hook,
+                expected_revision=update.expected_revision,
+                transform=_tx,
             )
         except SecretSlotConflict as exc:
             raise ss.SettingsConflict("SETTINGS_CONFLICT", _CONFLICT) from exc
-        await ca._notify_config_updated(on_config_updated, saved)
-        return await self._sys_resp(saved, saved_m[0] if saved_m else None)
+        await ca.notify_config_updated(on_config_updated, saved)
+        return saved_m[-1]
 
     async def get_project_models(
         self, principal: UserPrincipal, project_id: UUID
     ) -> mr.ProjectModelsOverrideConfig:
         """Read project-level capability overrides with legacy cache_models fallback."""
-        pd, rev, sd = await ss.SettingsService(self._repo).get_project_settings_document(
-            principal, project_id
-        )
-        async with self._repo.session() as s:
-            await begin_read_snapshot(s)
-            smr = await _get_ns(s, MODELS_NAMESPACE)
-            pmr = await _get_ns(s, MODELS_NAMESPACE, project_id)
-        return await self._prj_resp(project_id, rev, pd, pmr, sd, smr)
+        svc = ss.SettingsService(self._repo)
+        try:
+            async with self._repo.session() as s:
+                await begin_read_snapshot(s)
+                pd, rev, sd = await svc.read_project_settings_document_in_session(
+                    s, principal, project_id
+                )
+                smr = await _get_ns(s, MODELS_NAMESPACE)
+                pmr = await _get_ns(s, MODELS_NAMESPACE, project_id)
+                return await self._prj_resp(project_id, rev, pd, pmr, sd, smr, session=s)
+        except OperationalError as error:
+            raise ss.SettingsStorageUnavailable("the settings store is unavailable") from error
 
     async def update_project_models(
         self,
@@ -506,20 +587,23 @@ class ModelRegistryService:
             for s in mr.CAPABILITY_SLOTS
         )
         extra = (pm.PermissionAction.CREDENTIALS_MANAGE_PRIVATE,) if sec_op else ()
-        holder: list[tuple[ps.StoredSettings, _ST]] = []
+        holder: list[mr.ProjectModelsOverrideConfig] = []
 
         async def _tx(s: AsyncSession, cp: _PD, req: _ReqP) -> tuple[_PD, list[str]]:
+            holder.clear()
             smr = await _get_ns(s, MODELS_NAMESPACE)
             spriv = bool(smr.document.get("allow_private_endpoints", True)) if smr else True
             prow = await _get_ns(s, MODELS_NAMESPACE, project_id)
             cb, _, _ = _merge(cp, prow, project_id)
-            lp, ep, lo, nb = _plan_all(cb, update, _LPRJ, False, epriv and spriv)
+            lp, ep, lo, nb = await _plan_all(
+                s, self._store, cb, update, _LPRJ, False, epriv and spriv
+            )
             lb, eb = _bump(lp), _bump(ep)
             if (lb or eb) and not sec_op:
                 await req((pm.PermissionAction.CREDENTIALS_MANAGE_PRIVATE,))
             pv = cp.cache_models_vault_revision
             nv = pv + int(lb)
-            tx = ca._require_session_secret_store(self._store) if (lb or eb) else None
+            tx = ca.require_session_secret_store(self._store) if (lb or eb) else None
             up: dict[str, Any] = {
                 "cache_models": _sync_legacy(nb, _LPRJ),
                 "cache_models_vault_revision": nv,
@@ -528,13 +612,15 @@ class ModelRegistryService:
             }
             np = cp.model_copy(update=up)
             row = await _commit_ns(s, tx, (lp, ep, (pv, nv)), nb, np, pid=project_id)
-            holder.append((row, smr))
+            sd, _ = ss.system_document(await _get_ns(s, sm.SETTINGS_NAMESPACE))
+            nr = update.expected_revision + 1
+            holder.append(await self._prj_resp(project_id, nr, np, row, sd, smr, session=s))
             fset = update.model_fields_set
             changed = [f"models.{sl}" for sl in mr.CAPABILITY_SLOTS if sl in fset]
             return np, changed
 
         try:
-            sp, rev, sd = await ss.SettingsService(self._repo).mutate_project_settings_document(
+            await ss.SettingsService(self._repo).mutate_project_settings_document(
                 principal,
                 project_id,
                 expected_revision=update.expected_revision,
@@ -543,7 +629,21 @@ class ModelRegistryService:
             )
         except SecretSlotConflict as exc:
             raise ss.SettingsConflict("SETTINGS_CONFLICT", _CONFLICT) from exc
-        return await self._prj_resp(project_id, rev, sp, holder[0][0], sd, holder[0][1])
+        return holder[-1]
+
+    async def _effective_in_session(
+        self, s: AsyncSession, slot: _S, *, project_id: UUID | None = None
+    ) -> tuple[_B, bool]:
+        sdoc, _ = ss.system_document(await _get_ns(s, sm.SETTINGS_NAMESPACE))
+        sb, spriv, _ = _merge(sdoc, await _get_ns(s, MODELS_NAMESPACE))
+        win = sb[slot]
+        if project_id is not None:
+            p_row = await _get_ns(s, sm.SETTINGS_NAMESPACE, project_id)
+            pm_row = await _get_ns(s, MODELS_NAMESPACE, project_id)
+            pb, _, _ = _merge(ss.project_document(p_row), pm_row, project_id)
+            if pb[slot] is not None:
+                win = pb[slot]
+        return win, self._priv and spriv
 
     async def resolve_effective_binding(
         self, slot: _S, *, project_id: UUID | None = None
@@ -551,16 +651,9 @@ class ModelRegistryService:
         """Resolve effective (binding, api_key, allow_private) for a slot and optional project."""
         async with self._repo.session() as s:
             await begin_read_snapshot(s)
-            sdoc, _ = ss._system_document(await _get_ns(s, sm.SETTINGS_NAMESPACE))
-            sb, spriv, _ = _merge(sdoc, await _get_ns(s, MODELS_NAMESPACE))
-            win = sb[slot]
-            if project_id is not None:
-                p_row = await _get_ns(s, sm.SETTINGS_NAMESPACE, project_id)
-                pm_row = await _get_ns(s, MODELS_NAMESPACE, project_id)
-                pb, _, _ = _merge(ss._project_document(p_row), pm_row, project_id)
-                if pb[slot] is not None:
-                    win = pb[slot]
-        return win, await resolve_binding_secret(slot, win, self._store), self._priv and spriv
+            win, priv = await self._effective_in_session(s, slot, project_id=project_id)
+            sec = await _resolve_secret(slot, win, self._store, session=s)
+        return win, sec, priv
 
     async def resolve_probe_secret(
         self,
@@ -573,8 +666,10 @@ class ModelRegistryService:
         """Resolve an inline or origin-matched vault secret for model discovery/health probes."""
         if (inline := ca.clean_secret(inline_key)) is not None:
             return inline
-        b, _, _ = await self.resolve_effective_binding(slot, project_id=project_id)
-        return await resolve_binding_secret(slot, b, self._store, target_url=target_url)
+        async with self._repo.session() as s:
+            await begin_read_snapshot(s)
+            win, _ = await self._effective_in_session(s, slot, project_id=project_id)
+            return await _resolve_secret(slot, win, self._store, target_url=target_url, session=s)
 
     async def resolve_embedder(
         self,

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote
 from uuid import UUID, uuid4
@@ -15,7 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from polyweb.adapters import cache_classifier as cc
 from polyweb.adapters import cache_embedding as ce
 from polyweb.adapters import cache_reranker as cr
-from polyweb.infrastructure.encrypted_store import SecretSlotConflict
+from polyweb.infrastructure.cryptography import MasterKey, SecretCodec
+from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore, SecretSlotConflict
 from polyweb.models import cache as cm
 from polyweb.models import model_registry as mr
 from polyweb.models import projects as pm
@@ -27,10 +30,11 @@ from polyweb.services import cache_runtime as rt
 from polyweb.services import model_registry as svc
 from polyweb.services import settings as ss
 from polyweb.services.authorization import AuthorizationDenied
+from tests.fixtures.alpha_fixtures import bootstrap_fresh_alpha
 
 type _Doc = sm.SystemSettingsDocument
 type _Tx = tuple[dict[str, str], set[str]]
-type _Hook = Callable[[AsyncSession, _Doc, _Doc | None], Awaitable[None]]
+type _SysTx = Callable[[AsyncSession, _Doc], Awaitable[tuple[_Doc, list[str]]]]
 
 _UID = uuid4()
 _PID = uuid4()
@@ -86,43 +90,62 @@ class _Harness:
         sdoc: _Doc | None = None,
         pdoc: pm.ProjectSettingsDocument | None = None,
         vault: _SessionVault | None = None,
+        *,
+        no_store: bool = False,
     ) -> None:
         self.sdoc = sdoc or sm.SystemSettingsDocument(revision=0)
         self.pdoc = pdoc or pm.ProjectSettingsDocument()
         self.prev = 0
-        self.vault = vault if vault is not None else _SessionVault()
+        self.vault: _SessionVault | None = None if no_store else (vault or _SessionVault())
         self.sys_ns: dict[str, ps.StoredSettings] = {}
         self.prj_ns: dict[tuple[UUID, str], ps.StoredSettings] = {}
         self.repo = cast(SQLiteRepository, self)
         self.priv_allowed = True
+        self.session_opens = 0
+        self.retry_hook: Callable[[], None] | None = None
 
     @asynccontextmanager
     async def session(self) -> AsyncIterator[AsyncSession]:
+        self.session_opens += 1
         yield cast(AsyncSession, ({}, set()))
 
-    async def get_system_settings(self, _actor: UserPrincipal) -> _Doc:
+    async def read_system_settings_in_session(
+        self, _s: AsyncSession, _actor: UserPrincipal
+    ) -> _Doc:
         return self.sdoc
 
-    async def update_system_settings(
-        self, _actor: UserPrincipal, upd: sm.SystemSettingsUpdate, **kw: object
+    async def mutate_system_settings_document(
+        self,
+        _actor: UserPrincipal,
+        *,
+        expected_revision: int,
+        transform: _SysTx,
     ) -> _Doc:
-        if upd.expected_revision != self.sdoc.revision:
+        if expected_revision != self.sdoc.revision:
             raise ss.SettingsRevisionConflict()
-        bump = bool(kw.get("bump_cache_vault_revision"))
-        hook = cast(_Hook | None, kw.get("before_commit"))
-        prev = self.sdoc
-        nc = upd.cache.model_copy(update={"vault_revision": prev.cache.vault_revision + int(bump)})
-        nxt = prev.model_copy(update={"revision": prev.revision + 1, "cache": nc})
+        if self.retry_hook is not None:
+            hook, self.retry_hook = self.retry_hook, None
+            snap_ns = dict(self.sys_ns)
+            await transform(cast(AsyncSession, ({}, set())), self.sdoc)
+            self.sys_ns = snap_ns
+            hook()
         tx: _Tx = ({}, set())
-        if hook is not None:
-            await hook(cast(AsyncSession, tx), nxt, prev if prev.revision > 0 else None)
-        self.vault.commit(tx)
-        self.sdoc = nxt
-        return nxt
+        nxt, _ = await transform(cast(AsyncSession, tx), self.sdoc)
+        doc = nxt.model_copy(update={"revision": self.sdoc.revision + 1})
+        if self.vault is not None:
+            self.vault.commit(tx)
+        self.sdoc = doc
+        return doc
 
-    async def get_project_settings_document(
-        self, _actor: UserPrincipal, _pid: UUID
+    async def read_project_settings_document_in_session(
+        self,
+        _s: AsyncSession,
+        _actor: UserPrincipal,
+        _pid: UUID,
+        *,
+        permissions: Sequence[pm.PermissionAction] = (pm.PermissionAction.SETTINGS_READ,),
     ) -> tuple[pm.ProjectSettingsDocument, int, _Doc]:
+        _ = permissions
         return self.pdoc, self.prev, self.sdoc
 
     async def mutate_project_settings_document(
@@ -144,9 +167,16 @@ class _Harness:
                 raise _DENIED_PRIV
 
         await _req(extra_permissions)
+        if self.retry_hook is not None:
+            hook, self.retry_hook = self.retry_hook, None
+            snap_ns = dict(self.prj_ns)
+            await transform(cast(AsyncSession, ({}, set())), self.pdoc, _req)
+            self.prj_ns = snap_ns
+            hook()
         tx: _Tx = ({}, set())
         nxt, _ = await transform(cast(AsyncSession, tx), self.pdoc, _req)
-        self.vault.commit(tx)
+        if self.vault is not None:
+            self.vault.commit(tx)
         self.pdoc, self.prev = nxt, self.prev + 1
         return self.pdoc, self.prev, self.sdoc
 
@@ -213,14 +243,10 @@ class _Harness:
         async def _noop(_s: AsyncSession) -> None:
             return None
 
-        async def _allow(_r: SQLiteRepository, _p: UserPrincipal) -> None:
-            return None
-
         mp.setattr(svc, "begin_read_snapshot", _noop)
         mp.setattr(ss, "SettingsService", lambda _r: h)
         mp.setattr(ps, "SystemSettingsRepository", _SysRepo)
         mp.setattr(ps, "ProjectSettingsRepository", _PrjRepo)
-        mp.setattr("polyweb.services.cache_admin.require_system_write", _allow)
         return svc.ModelRegistryService(h.repo, h.vault)
 
 
@@ -245,7 +271,16 @@ def test_presets_and_domain_contracts() -> None:
         "custom",
     }
     assert {p.id for p in mr.MODEL_PROVIDER_PRESETS} == expected
-    assert mr.get_provider_preset("openrouter").protocol_for("decisions") == "systemone_http"
+    or_preset = mr.get_provider_preset("openrouter")
+    assert or_preset.protocol_for("decisions") == "systemone_http"
+    assert or_preset.default_base_url == "https://openrouter.ai/api/v1"
+    assert or_preset.base_url_for("embedding") == "https://openrouter.ai/api/v1"
+    assert or_preset.base_url_for("decisions") == "https://openrouter.ai"
+    emb_url = or_preset.base_url_for("embedding") or ""
+    dec_url = or_preset.base_url_for("decisions") or ""
+    assert ce._embedding_urls(emb_url)[0] == "https://openrouter.ai/api/v1/embeddings"
+    dec_ep = cc._resolve_endpoint(dec_url, allow_private=False)
+    assert dec_ep == "https://openrouter.ai/api/alpha/decisions"
     assert mr.get_provider_preset("cohere").protocol_for("rerank") == "cohere_v2"
     assert mr.get_provider_preset("ollama").supports_keyless is True
     assert mr.get_provider_preset("openai").requires_api_key is True
@@ -312,8 +347,11 @@ async def test_legacy_fallback_and_bidirectional_bridging(monkeypatch: pytest.Mo
     assert cfg.embedding.deployment_mode == "cloud"
     assert cfg.embedding.api_key_configured is True
     assert cfg.embedding.api_key_hint == "****7890"
+    assert cfg.embedding.vault_origin == "https://api.openai.com:443"
     assert cfg.rerank.provider_preset == "tei"
     assert cfg.rerank.deployment_mode == "self_hosted"
+    assert cfg.rerank.vault_origin is None
+    assert h.session_opens == 1
     saved = await reg.update_system_models(
         _ADMIN,
         mr.SystemModelsConfigUpdate(
@@ -682,5 +720,295 @@ async def test_capability_resolution_and_cache_runtime_wiring(
     assert isinstance(c_emb, ce.OpenAICompatibleEmbeddingAdapter)
     assert isinstance(c_rr, cr.HttpRerankerAdapter)
     assert isinstance(c_clf, cc.OpenRouterJevClassifierAdapter)
+    assert svc.binding_from_cache_policy(pol, "decisions").timeout_ms == 3000
+    assert c_clf._timeout.read == 3.0
+    mock_pol = cm.EffectiveCachePolicy(classifier_backend=cm.ClassifierBackendKind.SYSTEMONE_MOCK)
+    mock_b = svc.binding_from_cache_policy(mock_pol, "decisions")
+    assert mock_b.enabled is True
+    assert mock_b.backend == "systemone_mock"
+    assert mock_b.timeout_ms == 3000
+    assert mock_b.vault_origin is None
     for res in (emb_sys, rr_sys, clf_sys, rr_inh, emb_p, c_emb, c_rr, c_clf):
         await res.aclose()
+
+
+async def test_keyless_updates_and_legacy_project_reset_tombstone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1) Keyless URL/port change + same-URL metadata edit with secret_store=None and _NO_PRIV.
+    h_none = _Harness(no_store=True)
+    reg_none = h_none.install(monkeypatch)
+    p1 = await reg_none.update_project_models(
+        _NO_PRIV,
+        _PID,
+        mr.ProjectModelsOverrideUpdate(
+            expected_revision=0,
+            rerank=_bind(
+                enabled=True,
+                provider_preset="tei",
+                backend="tei",
+                base_url="http://localhost:8080",
+            ),
+        ),
+    )
+    assert p1.vault_revision == 0
+    assert p1.rerank is not None
+    assert p1.rerank.vault_origin is None
+    p2 = await reg_none.update_project_models(
+        _NO_PRIV,
+        _PID,
+        mr.ProjectModelsOverrideUpdate(
+            expected_revision=p1.revision,
+            rerank=_bind(
+                enabled=True,
+                provider_preset="tei",
+                backend="tei",
+                base_url="http://localhost:8081",
+            ),
+        ),
+    )
+    assert p2.vault_revision == 0
+    assert p2.rerank is not None
+    assert p2.rerank.base_url == "http://localhost:8081"
+    assert p2.rerank.vault_origin is None
+    p3 = await reg_none.update_project_models(
+        _NO_PRIV,
+        _PID,
+        mr.ProjectModelsOverrideUpdate(
+            expected_revision=p2.revision,
+            rerank=_bind(
+                enabled=True,
+                provider_preset="tei",
+                backend="tei",
+                base_url="http://localhost:8081",
+                timeout_ms=9000,
+            ),
+        ),
+    )
+    assert p3.vault_revision == 0
+    assert p3.rerank is not None
+    assert p3.rerank.timeout_ms == 9000
+    assert p3.rerank.vault_origin is None
+    # Keyless system update with secret_store=None also never fabricates vault_origin or bumps.
+    s1 = await reg_none.update_system_models(
+        _ADMIN,
+        mr.SystemModelsConfigUpdate(
+            expected_revision=0,
+            embedding=_bind(
+                enabled=True,
+                provider_preset="ollama",
+                backend="openai_compat",
+                base_url="http://localhost:11434/v1",
+                model="nomic-embed-text",
+            ),
+        ),
+    )
+    s2 = await reg_none.update_system_models(
+        _ADMIN,
+        mr.SystemModelsConfigUpdate(
+            expected_revision=s1.revision,
+            embedding=_bind(
+                enabled=True,
+                provider_preset="ollama",
+                backend="openai_compat",
+                base_url="http://localhost:11435/v1",
+                model="nomic-embed-text",
+            ),
+        ),
+    )
+    assert s2.vault_revision == 0
+    assert s2.embedding.vault_origin is None
+    # 2) Resetting a legacy project slot whose vault_origin was None while a secret exists
+    #    must tombstone the secret and enforce CREDENTIALS_MANAGE_PRIVATE.
+    legacy_slot = f"cache.project.{_PID}.rerank.r0"
+    h_leg = _Harness(
+        pdoc=pm.ProjectSettingsDocument(
+            cache_models=pm.ProjectCacheModelOverrides(
+                rerank_backend=cm.RerankBackendKind.COHERE_V2,
+                rerank_base_url="https://api.cohere.com",
+            ),
+            cache_models_vault_revision=0,
+            cache_models_rerank_vault_origin=None,
+        ),
+        vault=_SessionVault({legacy_slot: "co-legacy-secret-1234"}),
+    )
+    reg_leg = h_leg.install(monkeypatch)
+    with pytest.raises(AuthorizationDenied):
+        await reg_leg.update_project_models(
+            _NO_PRIV,
+            _PID,
+            mr.ProjectModelsOverrideUpdate(expected_revision=0, rerank=None),
+        )
+    assert h_leg.vault is not None
+    assert await h_leg.vault.get(legacy_slot) == "co-legacy-secret-1234"
+    cleared = await reg_leg.update_project_models(
+        _ADMIN,
+        _PID,
+        mr.ProjectModelsOverrideUpdate(expected_revision=0, rerank=None),
+    )
+    assert cleared.rerank is None
+    assert cleared.vault_revision == 1
+    assert await h_leg.vault.get(legacy_slot) is None
+    assert await h_leg.vault.get(f"cache.project.{_PID}.rerank.r1") is None
+
+
+async def test_single_snapshot_reads_and_retry_safety(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = _Harness()
+    reg = h.install(monkeypatch)
+    h.session_opens = 0
+    await reg.get_project_models(_ADMIN, _PID)
+    assert h.session_opens == 1
+    # Simulated SQLITE_BUSY retry must clear stale closure capture and return committed attempt.
+    h.sys_ns[svc.MODELS_NAMESPACE] = ps.StoredSettings(
+        svc.MODELS_NAMESPACE, 1, {"allow_private_endpoints": False, "slots": {}}, 1
+    )
+
+    def _flip_sys() -> None:
+        h.sys_ns[svc.MODELS_NAMESPACE] = ps.StoredSettings(
+            svc.MODELS_NAMESPACE, 1, {"allow_private_endpoints": True, "slots": {}}, 1
+        )
+
+    h.retry_hook = _flip_sys
+    s1 = await reg.update_system_models(
+        _ADMIN,
+        mr.SystemModelsConfigUpdate(
+            expected_revision=0,
+            embedding=_bind(
+                enabled=True,
+                provider_preset="openai",
+                backend="openai_compat",
+                base_url="https://api.openai.com/v1",
+                model="text-embedding-3-small",
+            ),
+        ),
+    )
+    assert s1.revision == 1
+    assert s1.allow_private_endpoints is True
+
+    def _flip_prj() -> None:
+        h.sdoc = h.sdoc.model_copy(
+            update={"cache": h.sdoc.cache.model_copy(update={"embedding_model": "fresh-model"})}
+        )
+
+    h.retry_hook = _flip_prj
+    p1 = await reg.update_project_models(
+        _ADMIN,
+        _PID,
+        mr.ProjectModelsOverrideUpdate(
+            expected_revision=0,
+            rerank=_bind(
+                enabled=True,
+                provider_preset="tei",
+                backend="tei",
+                base_url="http://localhost:8080",
+            ),
+        ),
+    )
+    assert p1.revision == 1
+    assert p1.system_defaults is not None
+    assert p1.system_defaults.embedding.model == "fresh-model"
+
+
+async def test_real_sqlite_begin_immediate_atomicity_and_rollback(tmp_path: Path) -> None:
+    boot = await bootstrap_fresh_alpha(tmp_path / "models-registry.db")
+    try:
+        admin = UserPrincipal(
+            id=boot.admin_user.id,
+            email=boot.admin_user.email,
+            session_id=boot.admin_principal.session_id,
+            is_active=True,
+            is_verified=True,
+        )
+        store = EncryptedDbSecretStore(boot.repository, SecretCodec(MasterKey(os.urandom(32))))
+        await store.set("cache.qdrant.r0", "qdrant-real-secret")
+        reg = svc.ModelRegistryService(boot.repository, store)
+        s1 = await reg.update_system_models(
+            admin,
+            mr.SystemModelsConfigUpdate(
+                expected_revision=0,
+                embedding=_bind(
+                    enabled=True,
+                    provider_preset="openai",
+                    backend="openai_compat",
+                    base_url="https://api.openai.com/v1",
+                    model="text-embedding-3-small",
+                    api_key="sk-real-emb-1234567890",
+                ),
+                llm=_bind(
+                    enabled=True,
+                    provider_preset="openrouter",
+                    backend="openai_compat",
+                    base_url="https://openrouter.ai/api/v1",
+                    model="openai/gpt-4o-mini",
+                    api_key="sk-real-llm-9876543210",
+                ),
+            ),
+        )
+        assert s1.revision == 1
+        assert s1.vault_revision == 1
+        assert s1.embedding.api_key_configured is True
+        assert s1.embedding.api_key_hint == "****7890"
+        assert s1.llm is not None
+        assert s1.llm.api_key_configured is True
+        assert await store.get("cache.qdrant.r1") == "qdrant-real-secret"
+        assert await store.get("cache.embedding.r1") == "sk-real-emb-1234567890"
+        assert await store.get("models.system.llm.r1") == "sk-real-llm-9876543210"
+        # Pre-occupy cache.rerank.r2 so the next BEGIN IMMEDIATE write hits SecretSlotConflict
+        # and rolls back SETTINGS_NAMESPACE, MODELS_NAMESPACE, and all vault slots atomically.
+        await store.set("cache.rerank.r2", "preoccupied-conflict-slot")
+        with pytest.raises(ss.SettingsConflict):
+            await reg.update_system_models(
+                admin,
+                mr.SystemModelsConfigUpdate(
+                    expected_revision=s1.revision,
+                    embedding=_bind(
+                        enabled=True,
+                        provider_preset="openai",
+                        backend="openai_compat",
+                        base_url="https://api.openai.com/v1",
+                        model="text-embedding-3-large",
+                    ),
+                    rerank=_bind(
+                        enabled=True,
+                        provider_preset="cohere",
+                        backend="cohere_v2",
+                        base_url="https://api.cohere.com",
+                        api_key="co-should-rollback-1234",
+                    ),
+                ),
+            )
+        after = await reg.get_system_models(admin)
+        assert after.revision == 1
+        assert after.vault_revision == 1
+        assert after.embedding.model == "text-embedding-3-small"
+        assert after.rerank.enabled is False
+        assert await store.get("cache.qdrant.r2") is None
+        assert await store.get("cache.embedding.r2") is None
+        assert await store.get("cache.embedding.r1") == "sk-real-emb-1234567890"
+        # Verify real project-scoped update + single-snapshot read on the default project.
+        pid = boot.default_project.id
+        p1 = await reg.update_project_models(
+            admin,
+            pid,
+            mr.ProjectModelsOverrideUpdate(
+                expected_revision=0,
+                rerank=_bind(
+                    enabled=True,
+                    provider_preset="cohere",
+                    backend="cohere_v2",
+                    base_url="https://api.cohere.com",
+                    api_key="co-proj-real-56789012",
+                ),
+            ),
+        )
+        assert p1.revision == 1
+        assert p1.vault_revision == 1
+        assert p1.rerank is not None
+        assert p1.rerank.api_key_configured is True
+        assert p1.rerank.api_key_hint == "****9012"
+        fetched = await reg.get_project_models(admin, pid)
+        assert fetched.revision == 1
+        assert fetched.rerank is not None
+        assert fetched.rerank.api_key_configured is True
+    finally:
+        await boot.repository.close()

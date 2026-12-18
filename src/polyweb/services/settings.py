@@ -112,6 +112,10 @@ type _ProjTx = Callable[
     [AsyncSession, ProjectSettingsDocument, _PermCheck],
     Awaitable[tuple[ProjectSettingsDocument, list[str]]],
 ]
+type _SysTx = Callable[
+    [AsyncSession, SystemSettingsDocument],
+    Awaitable[tuple[SystemSettingsDocument, list[str]]],
+]
 
 #: Stable conflict code for an out-of-date settings write.
 SETTINGS_REVISION_CONFLICT: Final[str] = "SETTINGS_REVISION_CONFLICT"
@@ -166,7 +170,7 @@ def _upgrade_stored_document(stored: StoredSettings, *, system: bool) -> dict[st
     return document
 
 
-def _system_document(stored: StoredSettings | None) -> tuple[SystemSettingsDocument, int]:
+def system_document(stored: StoredSettings | None) -> tuple[SystemSettingsDocument, int]:
     """Return the validated system document (or catalog defaults) and revision."""
 
     if stored is None:
@@ -182,7 +186,7 @@ def _system_document(stored: StoredSettings | None) -> tuple[SystemSettingsDocum
     return document, stored.revision
 
 
-def _project_document(stored: StoredSettings | None) -> ProjectSettingsDocument:
+def project_document(stored: StoredSettings | None) -> ProjectSettingsDocument:
     """Return the validated project override document (or inheritance)."""
 
     if stored is None:
@@ -196,6 +200,10 @@ def _project_document(stored: StoredSettings | None) -> ProjectSettingsDocument:
     except (ValueError, TypeError) as error:
         raise SettingsCorrupt("stored project settings are invalid") from error
     return document
+
+
+_system_document = system_document
+_project_document = project_document
 
 
 def _changed_field_ids(
@@ -576,22 +584,30 @@ class SettingsService:
         self._authorization = ScopedAuthorizationService(repository, account_id=account_id)
         self._max_write_attempts = max(1, max_write_attempts)
 
+    async def read_system_settings_in_session(
+        self, session: AsyncSession, actor: UserPrincipal
+    ) -> SystemSettingsDocument:
+        """Read system defaults inside a caller-owned snapshot session."""
+
+        self._rollout.require_management()
+        await self._authorization.require_in_session(
+            session,
+            system_query(
+                actor,
+                PermissionAction.SYSTEM_SETTINGS_READ,
+                account_id=self._account_id,
+            ),
+        )
+        system, _revision = await self._load_system(session)
+        return system
+
     async def get_system_settings(self, actor: UserPrincipal) -> SystemSettingsDocument:
         """Read system defaults only with live ``system.settings.read``."""
 
         self._rollout.require_management()
         try:
             async with self._repository.session() as session:
-                await self._authorization.require_in_session(
-                    session,
-                    system_query(
-                        actor,
-                        PermissionAction.SYSTEM_SETTINGS_READ,
-                        account_id=self._account_id,
-                    ),
-                )
-                system, _revision = await self._load_system(session)
-                return system
+                return await self.read_system_settings_in_session(session, actor)
         except OperationalError as error:
             raise SettingsStorageUnavailable("the settings store is unavailable") from error
 
@@ -669,6 +685,65 @@ class SettingsService:
                     "revision": document.revision,
                     "fields": changed_fields,
                 },
+            )
+            return document
+
+        document = await self._write(operation)
+        _RESOLUTION_CACHE.clear()
+        return document
+
+    async def mutate_system_settings_document(
+        self,
+        actor: UserPrincipal,
+        *,
+        expected_revision: int,
+        transform: _SysTx,
+    ) -> SystemSettingsDocument:
+        """Atomically read, transform, CAS-write, and audit system settings in one transaction."""
+
+        self._rollout.require_management()
+
+        async def operation(session: AsyncSession) -> SystemSettingsDocument:
+            await self._authorization.require_in_session(
+                session,
+                system_query(
+                    actor,
+                    PermissionAction.SYSTEM_SETTINGS_WRITE,
+                    account_id=self._account_id,
+                ),
+            )
+            repository = SystemSettingsRepository(session)
+            stored = await repository.get(SETTINGS_NAMESPACE)
+            current_revision = 0 if stored is None else stored.revision
+            if expected_revision != current_revision:
+                raise SettingsRevisionConflict()
+            current, _ = system_document(stored)
+            next_doc, extra_fields = await transform(session, current)
+            document = next_doc.model_copy(update={"revision": current_revision + 1})
+            applied = await repository.compare_and_set(
+                namespace=SETTINGS_NAMESPACE,
+                schema_version=SETTINGS_SCHEMA_VERSION,
+                document=document.model_dump(mode="json", exclude={"revision"}),
+                expected_revision=current_revision,
+            )
+            if not applied:
+                raise SettingsRevisionConflict()
+            vfield = (
+                ["cache.vault_revision"]
+                if document.cache.vault_revision != current.cache.vault_revision
+                else []
+            )
+            fields = list(
+                dict.fromkeys([*_changed_field_ids(current, document), *vfield, *extra_fields])
+            )
+            await record_system_event(
+                session,
+                account_id=self._account_id,
+                actor=actor,
+                action="settings.edit",
+                target_type="system_settings",
+                target_id=SETTINGS_NAMESPACE,
+                detail={"revision": document.revision, "fields": fields},
             )
             return document
 
@@ -774,6 +849,23 @@ class SettingsService:
             await self._authorization.require_in_session(s, project_query(a, p, project_id=pid))
         return ctx, ProjectScopedRepository(s, context=ctx, account_id=self._account_id)
 
+    async def read_project_settings_document_in_session(
+        self,
+        session: AsyncSession,
+        actor: UserPrincipal,
+        pid: UUID,
+        *,
+        permissions: Sequence[PermissionAction] = (PermissionAction.SETTINGS_READ,),
+    ) -> _ProjDoc:
+        """Read project and system settings documents inside a caller-owned snapshot session."""
+
+        self._rollout.require_management()
+        _, sc = await self._auth_proj(session, actor, pid, permissions)
+        await sc.require_project()
+        st = await sc.settings(SETTINGS_NAMESPACE).read()
+        sy, _ = await self._load_system(session)
+        return project_document(st), (0 if st is None else st.revision), sy
+
     async def get_project_settings_document(
         self,
         actor: UserPrincipal,
@@ -785,11 +877,9 @@ class SettingsService:
         try:
             async with self._repository.session() as s:
                 await begin_read_snapshot(s)
-                _, sc = await self._auth_proj(s, actor, pid, permissions)
-                await sc.require_project()
-                st = await sc.settings(SETTINGS_NAMESPACE).read()
-                sy, _ = await self._load_system(s)
-                return _project_document(st), (0 if st is None else st.revision), sy
+                return await self.read_project_settings_document_in_session(
+                    s, actor, pid, permissions=permissions
+                )
         except OperationalError as error:
             raise SettingsStorageUnavailable("the settings store is unavailable") from error
 
@@ -1410,9 +1500,11 @@ __all__ = [
     "SettingsValidationError",
     "project_cache_policy_from_stored",
     "project_cache_policy_in_session",
+    "project_document",
     "project_trace_policy",
     "project_trace_policy_from_stored",
     "resolve_cache_policy",
     "resolve_effective_cache_policy",
     "resolve_settings",
+    "system_document",
 ]

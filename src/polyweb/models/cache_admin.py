@@ -50,7 +50,7 @@ _SECRET_SLOTS: Final[tuple[str, ...]] = ("qdrant", "embedding", "rerank", "class
 _SECRET_FIELDS: Final[frozenset[str]] = frozenset(f"{slot}_api_key" for slot in _SECRET_SLOTS)
 
 
-def _redacted_error(
+def redacted_error(
     message: str,
     *,
     loc: tuple[str, ...] = (),
@@ -105,17 +105,17 @@ def _validate_secret_api_key(
     if value is None:
         return None
     if not isinstance(value, SecretStr):
-        raise _redacted_error("API key must be a string")
+        raise redacted_error("API key must be a string")
     raw = value.get_secret_value()
     if any(not (0x20 <= ord(ch) < 0x7F) for ch in raw):
-        raise _redacted_error("API key must contain only printable ASCII characters")
+        raise redacted_error("API key must contain only printable ASCII characters")
     cleaned = raw.strip()
     if not cleaned:
         return None
     if len(cleaned) > MAX_API_KEY_CHARS:
-        raise _redacted_error(f"API key must be at most {MAX_API_KEY_CHARS} characters")
+        raise redacted_error(f"API key must be at most {MAX_API_KEY_CHARS} characters")
     if any(ch.isspace() for ch in cleaned):
-        raise _redacted_error("API key must not contain internal whitespace")
+        raise redacted_error("API key must not contain internal whitespace")
     return SecretStr(cleaned)
 
 
@@ -162,8 +162,8 @@ def _coerce_finite_float(value: object) -> object:
     return 0.0 if num == 0.0 else num
 
 
-type _ApiKeySecret = Annotated[SecretStr | None, WrapValidator(_validate_secret_api_key)]
-type _EndpointUrl = Annotated[str | None, AfterValidator(validate_cache_endpoint_url)]
+type ApiKeySecret = Annotated[SecretStr | None, WrapValidator(_validate_secret_api_key)]
+type EndpointUrl = Annotated[str | None, AfterValidator(validate_cache_endpoint_url)]
 type _QdrantCollection = Annotated[str, AfterValidator(_validate_qdrant_collection)]
 type _UrlPrefix = Annotated[
     str, Field(min_length=1, max_length=MAX_URL_PREFIX_CHARS), AfterValidator(_validate_url_prefix)
@@ -174,7 +174,7 @@ type _ShortText = Annotated[
 type _ModelId = Annotated[
     str, Field(min_length=1, max_length=MAX_MODEL_ID_CHARS), AfterValidator(_validate_clean_text)
 ]
-type _OptionalModelId = Annotated[
+type OptionalModelId = Annotated[
     Annotated[str, Field(max_length=MAX_MODEL_ID_CHARS)] | None,
     AfterValidator(_validate_optional_model_id),
 ]
@@ -190,7 +190,7 @@ type _NonNegFloat = Annotated[float, BeforeValidator(_coerce_finite_float), Fiel
 type _UnitFloat = Annotated[float, BeforeValidator(_coerce_finite_float), Field(ge=0.0, le=1.0)]
 
 
-class _AdminBaseModel(BaseModel):
+class AdminBaseModel(BaseModel):
     """Shared frozen Pydantic base for cache admin wire contracts."""
 
     model_config = ConfigDict(
@@ -201,27 +201,27 @@ class _AdminBaseModel(BaseModel):
     )
 
 
-def _mask_secret_value(value: object) -> object:
+def mask_secret_value(value: object) -> object:
     if value is None or isinstance(value, SecretStr):
         return value
     return SecretStr(value) if isinstance(value, str) else "**********"
 
 
-class _SecretApiKeysMixin(_AdminBaseModel):
+class _SecretApiKeysMixin(AdminBaseModel):
     """Shared validated vault API key inputs (never echoed in errors or repr)."""
 
-    qdrant_api_key: _ApiKeySecret = None
-    embedding_api_key: _ApiKeySecret = None
-    rerank_api_key: _ApiKeySecret = None
-    classifier_api_key: _ApiKeySecret = None
+    qdrant_api_key: ApiKeySecret = None
+    embedding_api_key: ApiKeySecret = None
+    rerank_api_key: ApiKeySecret = None
+    classifier_api_key: ApiKeySecret = None
 
     @model_validator(mode="before")
     @classmethod
     def _mask_secret_inputs(cls, data: object) -> object:
         if not isinstance(data, Mapping):
-            raise _redacted_error("input must be a valid dictionary")
+            raise redacted_error("input must be a valid dictionary")
         return {
-            key: _mask_secret_value(val) if key in _SECRET_FIELDS else val
+            key: mask_secret_value(val) if key in _SECRET_FIELDS else val
             for key, val in data.items()
         }
 
@@ -245,7 +245,7 @@ class CachePurgeTier(StrEnum):
     URL = "url"
 
 
-class CacheSecretSlotsStatus(_AdminBaseModel):
+class CacheSecretSlotsStatus(AdminBaseModel):
     """Presence flags for encrypted vault API keys (never returns raw secrets)."""
 
     qdrant_configured: StrictBool = False
@@ -254,7 +254,7 @@ class CacheSecretSlotsStatus(_AdminBaseModel):
     classifier_configured: StrictBool = False
 
 
-class CacheSystemConfigResponse(_AdminBaseModel):
+class CacheSystemConfigResponse(AdminBaseModel):
     """Current system cache infrastructure configuration and vault slot state."""
 
     revision: StrictInt = Field(ge=0)
@@ -288,7 +288,7 @@ class CacheSystemConfigUpdate(_SecretApiKeysMixin):
                 getattr(self, f"clear_{slot}_api_key")
                 and getattr(self, f"{slot}_api_key") is not None
             ):
-                raise _redacted_error(
+                raise redacted_error(
                     f"cannot both set and clear {slot}_api_key",
                     loc=(f"clear_{slot}_api_key",),
                     input_value=True,
@@ -301,21 +301,21 @@ class CacheConnectionTestRequest(_SecretApiKeysMixin):
 
     target: CacheTestTarget
     backend: CacheBackendKind | None = None
-    qdrant_url: _EndpointUrl = None
+    qdrant_url: EndpointUrl = None
     qdrant_collection: _QdrantCollection | None = None
     embedding_backend: EmbeddingBackendKind | None = None
-    embedding_base_url: _EndpointUrl = None
-    embedding_model: _OptionalModelId = None
+    embedding_base_url: EndpointUrl = None
+    embedding_model: OptionalModelId = None
     embedding_dimensions: StrictInt | None = Field(default=None, ge=64, le=4096)
     rerank_backend: RerankBackendKind | None = None
-    rerank_base_url: _EndpointUrl = None
-    rerank_model: _OptionalModelId = None
+    rerank_base_url: EndpointUrl = None
+    rerank_model: OptionalModelId = None
     classifier_backend: ClassifierBackendKind | None = None
-    classifier_base_url: _EndpointUrl = None
-    classifier_model: _OptionalModelId = None
+    classifier_base_url: EndpointUrl = None
+    classifier_model: OptionalModelId = None
 
 
-class CacheConnectionTestResponse(_AdminBaseModel):
+class CacheConnectionTestResponse(AdminBaseModel):
     """Result of probing a cache backend, embedding server, reranker, or classifier."""
 
     target: CacheTestTarget
@@ -328,7 +328,7 @@ class CacheConnectionTestResponse(_AdminBaseModel):
     tested_at: AwareDatetime
 
 
-class CacheClassifyRequest(_AdminBaseModel):
+class CacheClassifyRequest(AdminBaseModel):
     """Input to the configured heuristic or external HTTP volatility classifier."""
 
     query: _QueryText
@@ -336,7 +336,7 @@ class CacheClassifyRequest(_AdminBaseModel):
     operation: Literal["search", "fetch"] = "search"
 
 
-class CacheClassifyResponse(_AdminBaseModel):
+class CacheClassifyResponse(AdminBaseModel):
     """Volatility and cacheability decision returned by the interactive classifier endpoint."""
 
     category: CacheVolatilityTier
@@ -363,7 +363,7 @@ class CacheClassifyResponse(_AdminBaseModel):
         return self
 
 
-class CacheEntryListResponse(_AdminBaseModel):
+class CacheEntryListResponse(AdminBaseModel):
     """Paginated list of cached entries for inspection and pinning."""
 
     items: list[CacheEntrySummary] = Field(default_factory=list)
@@ -376,13 +376,13 @@ class CacheEntryListResponse(_AdminBaseModel):
         return self
 
 
-class CachePinRequest(_AdminBaseModel):
+class CachePinRequest(AdminBaseModel):
     """Pin or unpin one cached entry to protect it from capacity eviction."""
 
     pinned: StrictBool
 
 
-class CacheInvalidateRequest(_AdminBaseModel):
+class CacheInvalidateRequest(AdminBaseModel):
     """Filter payload for scoped cache invalidation and purge operations."""
 
     category: CacheVolatilityTier | None = None
@@ -392,7 +392,7 @@ class CacheInvalidateRequest(_AdminBaseModel):
     expired_only: StrictBool = False
 
 
-class CacheInvalidateResponse(_AdminBaseModel):
+class CacheInvalidateResponse(AdminBaseModel):
     """Outcome of a scoped cache invalidation or filtered purge operation."""
 
     exact_removed: StrictInt = Field(default=0, ge=0)
@@ -402,27 +402,27 @@ class CacheInvalidateResponse(_AdminBaseModel):
     ran_at: AwareDatetime
 
 
-class _ProjectSecretKeys(_AdminBaseModel):
-    rerank_api_key: _ApiKeySecret = None
-    classifier_api_key: _ApiKeySecret = None
+class _ProjectSecretKeys(AdminBaseModel):
+    rerank_api_key: ApiKeySecret = None
+    classifier_api_key: ApiKeySecret = None
     _mask = model_validator(mode="before")(_SecretApiKeysMixin._mask_secret_inputs.__func__)
 
 
-class ProjectCacheModelsSecretsStatus(_AdminBaseModel):
+class ProjectCacheModelsSecretsStatus(AdminBaseModel):
     rerank_configured: StrictBool = False
     classifier_configured: StrictBool = False
 
 
-class ProjectCacheModelsSystemSummary(_AdminBaseModel):
+class ProjectCacheModelsSystemSummary(AdminBaseModel):
     rerank_backend: RerankBackendKind = RerankBackendKind.NONE
-    rerank_base_url: _EndpointUrl = None
-    rerank_model: _OptionalModelId = None
+    rerank_base_url: EndpointUrl = None
+    rerank_model: OptionalModelId = None
     classifier_backend: ClassifierBackendKind = ClassifierBackendKind.HEURISTIC
-    classifier_base_url: _EndpointUrl = None
-    classifier_model: _OptionalModelId = None
+    classifier_base_url: EndpointUrl = None
+    classifier_model: OptionalModelId = None
 
 
-class ProjectCacheModelsResponse(_AdminBaseModel):
+class ProjectCacheModelsResponse(AdminBaseModel):
     project_id: UUID
     revision: StrictInt = Field(ge=0)
     config: ProjectCacheModelOverrides = ProjectCacheModelOverrides()
@@ -441,12 +441,12 @@ class ProjectCacheModelsUpdate(_ProjectSecretKeys):
         for s in ("rerank", "classifier"):
             if getattr(self, f"clear_{s}_api_key") and getattr(self, f"{s}_api_key") is not None:
                 msg = f"cannot both set and clear {s}_api_key"
-                raise _redacted_error(msg, loc=(f"clear_{s}_api_key",), input_value=True)
+                raise redacted_error(msg, loc=(f"clear_{s}_api_key",), input_value=True)
         return self
 
 
 class ProjectCacheModelProbeRequest(_ProjectSecretKeys, ProjectCacheModelOverrides):
-    model_config = _AdminBaseModel.model_config
+    model_config = AdminBaseModel.model_config
     target: Literal["rerank", "classifier"]
 
 
@@ -456,6 +456,8 @@ __all__ = [
     "MAX_DETAIL_CHARS",
     "MAX_MODEL_ID_CHARS",
     "MAX_URL_PREFIX_CHARS",
+    "AdminBaseModel",
+    "ApiKeySecret",
     "CacheClassifyRequest",
     "CacheClassifyResponse",
     "CacheConnectionTestRequest",
@@ -469,9 +471,13 @@ __all__ = [
     "CacheSystemConfigResponse",
     "CacheSystemConfigUpdate",
     "CacheTestTarget",
+    "EndpointUrl",
+    "OptionalModelId",
     "ProjectCacheModelProbeRequest",
     "ProjectCacheModelsResponse",
     "ProjectCacheModelsSecretsStatus",
     "ProjectCacheModelsSystemSummary",
     "ProjectCacheModelsUpdate",
+    "mask_secret_value",
+    "redacted_error",
 ]
