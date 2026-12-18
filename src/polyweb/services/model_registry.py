@@ -172,8 +172,17 @@ def build_embedder_from_binding(
         return None
     if b.backend != "fastembed" and (not b.base_url or _fp(b) is None):
         return None
-    kw = _akw(b, key, ok, http) | {"dimensions": b.dimensions, "strict_dimensions": strict}
-    return probes.build_embedding_adapter(backend=cm.EmbeddingBackendKind(b.backend), **kw)
+    return probes.build_embedding_adapter(
+        backend=cm.EmbeddingBackendKind(b.backend),
+        base_url=b.base_url,
+        model=b.model,
+        api_key=key,
+        dimensions=b.dimensions,
+        strict_dimensions=strict,
+        timeout_seconds=b.timeout_ms / 1000.0,
+        allow_private_endpoints=ok,
+        client=http,
+    )
 
 
 def build_reranker_from_binding(
@@ -217,8 +226,10 @@ def _merge(doc: _SD | _PD, st: _ST, pid: UUID | None = None) -> tuple[_SMap, boo
     lmap, ek = (_LSYS, "llm_vault_revision") if is_sys else (_LPRJ, "models_vault_revision")
     lrev = doc.cache.vault_revision if is_sys else doc.cache_models_vault_revision
     raw = st.document if st else {}
-    slots = raw.get("slots") if isinstance(raw.get("slots"), Mapping) else {}
-    snap = raw.get("legacy_snapshot") if isinstance(raw.get("legacy_snapshot"), Mapping) else {}
+    raw_slots = raw.get("slots")
+    slots: Mapping[str, Any] = raw_slots if isinstance(raw_slots, Mapping) else {}
+    raw_snap = raw.get("legacy_snapshot")
+    snap: Mapping[str, Any] = raw_snap if isinstance(raw_snap, Mapping) else {}
     erev = int(raw.get(ek, 0))
     out: _SMap = {}
     for s in mr.CAPABILITY_SLOTS:
@@ -243,7 +254,7 @@ def _bump(p: _Plan) -> bool:
 
 
 def _plan_slot(
-    sl: _S, prev: _B, u: mr.CapabilityBindingUpdate | None, rst: bool, tomb_any: bool
+    sl: _S, prev: _B, u: mr.CapabilityBindingUpdate | None, rst: bool
 ) -> tuple[tuple[str | None, bool], _B, str | None]:
     if rst:
         return (None, prev is not None and prev.vault_origin is not None), None, None
@@ -255,7 +266,7 @@ def _plan_slot(
     po = None
     if prev is not None:
         po = prev.vault_origin or _orig(sl, prev.backend, prev.base_url, prev.enabled)
-    tomb = u.clear_api_key or (po != no and nk is None and (tomb_any or po is not None))
+    tomb = u.clear_api_key or (po is not None and po != no and nk is None)
     orig = None if tomb else (no if nk is not None else po)
     dims = (u.dimensions if u.dimensions is not None else 512) if sl == "embedding" else None
     ex = {"api_key", "clear_api_key"}
@@ -277,7 +288,7 @@ def _plan_all(
     for sl in mr.CAPABILITY_SLOTS:
         u = getattr(upd, sl)
         rst = sl in upd.model_fields_set and u is None and (not is_sys or sl == "llm")
-        act, nb[sl], orig = _plan_slot(sl, cur_b[sl], u, rst, is_sys and sl in lmap)
+        act, nb[sl], orig = _plan_slot(sl, cur_b[sl], u, rst)
         if sl in lmap:
             lp[lmap[sl]], lo[lmap[sl]] = act, orig
         else:
