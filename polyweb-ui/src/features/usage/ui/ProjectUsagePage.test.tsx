@@ -331,7 +331,7 @@ describe("ProjectUsagePage", () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
     const user = userEvent.setup()
     installFetchStub((req) => {
-      if (req.url.includes("/cache/metrics")) return ok(metricsPayload())
+      if (req.url.includes("/cache/metrics")) return ok(metricsPayload({ categories: [] }))
       if (req.url.includes("/cache/entries")) return ok({ items: [], total: 0 })
       return req.url === `${USAGE_PATH}?window=30d` ? ok(usagePayload(PROJECT_ALPHA_ID)) : err(404, null)
     })
