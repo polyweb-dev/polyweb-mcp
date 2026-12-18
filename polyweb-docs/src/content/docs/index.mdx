@@ -1,10 +1,10 @@
 ---
 title: Polyweb docs
-description: Install Polyweb with Docker and run web search and page fetch across 9 providers via REST API, CLI, or MCP.
+description: Decoupled search grounding for AI agents and apps—web search and page fetch across 9 providers via REST API, CLI, or MCP.
 template: splash
 hero:
-  title: The Unified Web Interface for your AI Agents
-  tagline: Polyweb is a meta search layer. It sits between your code, terminal, and AI agents and the search providers you choose—routing, caching, and tracing every call over REST API, CLI, and MCP. One key, one interface, one trace for every call.
+  title: Decoupled Search Grounding for AI Agents
+  tagline: One unified gateway between your code, terminal, or AI agents and 9 web search providers—with rule-based routing, failover, budgets, and traces over REST API, CLI, and MCP. Self-hosted today (Apache-2.0); smart routing and cloud hosting coming soon.
   actions:
     - text: Get started
       link: /quick-start/
@@ -29,11 +29,11 @@ hero:
 
 import { CardGrid, Card } from "@astrojs/starlight/components";
 
-Polyweb exposes web `search`, page `fetch`, and result replay across nine providers through three interfaces: a **REST API**, two **CLIs** (`polyweb` and `polyweb-admin`), and built-in **MCP servers** (data plane and opt-in admin). You run it yourself with Docker, add your provider keys once in the encrypted vault, and hand out scoped project API keys.
+Polyweb exposes web `search`, page `fetch`, and result replay across nine providers through three interfaces: a **REST API**, two **CLIs** (`polyweb` and `polyweb-admin`), and built-in **MCP servers** (data plane and opt-in Admin MCP). Today it runs self-hosted with Docker and your own provider keys (BYOK); **smart routing** and a **cloud-hosted offering** are coming soon.
 
 <CardGrid>
   <Card title="Run Polyweb" icon="rocket">
-    Start the dashboard, REST API, and MCP server with one `docker compose`
+    Self-host the dashboard, REST API, and MCP server with one `docker compose`
     command, plus optional profiles for Qdrant, local embeddings, and Admin MCP.
   </Card>
   <Card title="Connect an agent (MCP)" icon="puzzle">
@@ -53,15 +53,23 @@ Polyweb exposes web `search`, page `fetch`, and result replay across nine provid
   </Card>
 </CardGrid>
 
+## Why decoupled search grounding?
+
+Bundling web search inside an LLM vendor API couples retrieval policy, provider pricing, rate limits, and context formatting into one closed box. Decoupling search into an independent gateway keeps your reasoning models portable and gives you direct control over routing, spend, and reliability.
+
+Although Polyweb was built independently of the paper, DoorDash Engineering's [*Decoupling Search from Reasoning: A Vendor-Agnostic Grounding Architecture for LLM Agents*](https://arxiv.org/abs/2606.18947) grounded this architecture in large-scale production workloads—reporting **over 98% lower search-provider costs** on e-commerce query understanding and **91% lower search costs** on SimpleQA at matching accuracy. Likewise, the [**Artificial Analysis Search Index**](https://artificialanalysis.ai) evaluates **Total Cost per Task** (Search API cost plus downstream LLM token cost), showing how provider selection and cleaner extracted context can meaningfully reduce total agent spend.
+
 ## How it fits together
 
-A **project** holds its own providers, routing order, caching policy, members, and API keys. You store provider keys in an encrypted vault, share them with projects through budgeted pools, and let Polyweb handle routing, fallbacks, rate limits, and [tiered caching](/concepts/caching/). Every call is recorded as a trace.
+A **project** holds its own providers, **rule-based routing** order (free first, lowest cost, or custom—with **smart routing coming soon**), rate limits, budgets, members, and API keys. You store provider keys in an encrypted vault, share them through budgeted pools, and let Polyweb handle failover, fanout, and full call traces.
 
-Start with [Quick start](/quick-start/), then run [your first search](/guides/first-search/). Read [Projects and roles](/concepts/projects-and-roles/) and [Caching and result replay](/concepts/caching/) when you want the full picture.
+For repeat agent queries, Polyweb also includes optional [tenant-isolated tiered caching and result replay](/concepts/caching/) scoped strictly to your account or project, with freshness classification so live topics always reach providers directly.
+
+Start with [Quick start](/quick-start/), then run [your first search](/guides/first-search/). Read [Routing](/concepts/routing/) and [Projects and roles](/concepts/projects-and-roles/) when you want the full picture.
 
 ## Run it yourself
 
-- [Quick start (Docker)](/quick-start/)
+- [Quick start (Docker)](/quick-start/) — self-host today (**cloud hosted coming soon**)
 - [Manual setup](/setup/manual/), if you prefer to run it without Docker
 - [Configuration](/setup/configuration/)
 - [Back up and upgrade](/setup/backup-and-upgrade/)
