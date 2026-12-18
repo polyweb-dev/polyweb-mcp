@@ -71,8 +71,6 @@ def _catalog_copy() -> list[dict[str, Any]]:
     return [dict(item) for item in VECTOR_ENGINE_CATALOG]
 
 
-type _OptStr = Annotated[str | None, pd.BeforeValidator(_clean_opt)]
-type _CleanStr = Annotated[str, pd.BeforeValidator(_clean_opt)]
 type _OptUrl = Annotated[str | None, pd.AfterValidator(validate_cache_endpoint_url)]
 type _CollectionName = Annotated[str, pd.Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")]
 
@@ -191,13 +189,18 @@ def parse_auth_headers(raw: str) -> dict[str, str]:
 class SqlStorageConfig(_StorageModel):
     engine: SqlEngine = "sqlite"
     deployment_mode: DeploymentMode = "local"
-    host: _OptStr = pd.Field(default=None, max_length=255)
+    host: str | None = pd.Field(default=None, max_length=255)
     port: pd.StrictInt | None = pd.Field(default=None, ge=1, le=65535)
-    database: _CleanStr = pd.Field(default="polyweb.db", min_length=1, max_length=512)
-    username: _OptStr = pd.Field(default=None, max_length=256)
+    database: str = pd.Field(default="polyweb.db", min_length=1, max_length=512)
+    username: str | None = pd.Field(default=None, max_length=256)
     ssl_mode: SqlSslMode = "prefer"
     pool_size: pd.StrictInt = pd.Field(default=10, ge=1, le=200)
     connect_timeout_seconds: pd.StrictInt = pd.Field(default=10, ge=1, le=120)
+
+    @pd.field_validator("host", "username", "database", mode="before")
+    @classmethod
+    def _clean_sql_strings(cls, value: object) -> object:
+        return _clean_opt(value)
 
 
 class SqlStorageView(SqlStorageConfig):
