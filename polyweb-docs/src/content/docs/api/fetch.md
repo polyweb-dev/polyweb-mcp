@@ -22,6 +22,7 @@ Replace `fs_live_REPLACE_ME` with your key. The body is JSON, unknown fields are
 | `max_chars` | integer | no | none | Cut the content after this many characters, 1 to 2000000. |
 | `project_id` | UUID | with a sign-in token | the key's project | Optional with a project API key; if set, it must be the key's project. |
 | `routing` | object | no | `{"mode": "auto"}` | Same object as for search: `mode`, `providers`, `allow_fallback`, `binding_id`. See [POST /search](/api/search/). To pin one provider for a call, send `{"mode": "require", "providers": ["exa"]}`. |
+| `cache_mode` | `auto`, `live`, or `cached` | no | `auto` | Cache lookup policy (`live` skips read/write; `cached` returns `504 cache_only_miss` on miss). See [Caching and result replay](/concepts/caching/). |
 | `providerOptions` | object | no | none | Per-provider settings. They never change routing. See [Request options](/providers/request-options/). |
 | `url_count` | integer | no | `1` | URLs to try, 1 to 10000. |
 | `pdf_pages` | integer | no | `0` | PDF pages to read, 0 to 10000. |
@@ -35,7 +36,9 @@ Replace `fs_live_REPLACE_ME` with your key. The body is JSON, unknown fields are
 | --- | --- | --- |
 | `provider` | string | The provider that fetched the page. |
 | `document` | object | The page: `url`, `content` (the page text), `title` (or null), `content_type` (or null), `fetched_at` (ISO 8601 time), `metadata`. |
-| `usage` | object or null | Measured usage when the provider meters the call. |
+| `waterfall` | array | One row per attempted provider (`provider`, `latency_ms`, `provider_latency_ms`, `status`, `results_count`, `cost_credits`, `usage`, `cost_usd`, `cost_source`, `error`), including failed fallback attempts. |
+| `usage` | object or null | Measured usage (`cost_usd`, `cost_source`, `request_id`, etc.) when the provider meters the call. |
+| `cache` | object or null | Cache provenance (`cached`, `tier`, `cached_at`, `age_seconds`, `ttl_seconds`, `estimated_savings_usd`, `bypass_reason`, etc.). Omitted when null. |
 | `provider_metadata` | object | Provider extras. Present only when the provider returned some. |
 
 ```json
@@ -49,11 +52,22 @@ Replace `fs_live_REPLACE_ME` with your key. The body is JSON, unknown fields are
     "fetched_at": "2026-11-09T00:00:00Z",
     "metadata": {}
   },
+  "waterfall": [
+    {
+      "provider": "firecrawl",
+      "latency_ms": 610,
+      "provider_latency_ms": 580,
+      "status": "success",
+      "results_count": 1,
+      "cost_credits": 1.0,
+      "error": null
+    }
+  ],
   "usage": null
 }
 ```
 
-The response carries an `X-Trace-Id` header for the trace of this call.
+The response carries `X-Trace-Id` and `X-Request-Id` headers (matching 32-character hex IDs). Use `X-Request-Id` (or `usage.request_id`) with `GET /results/{request_id}` to replay the fetched document without re-fetching.
 
 ## Errors
 
@@ -67,7 +81,8 @@ The response carries an `X-Trace-Id` header for the trace of this call.
 | `422` | Invalid fields (for example a bad URL), or `project_id is required` with a sign-in token. | Fix the body. |
 | `429` | Queue full, queue wait expired, deadline expired, or a rate limit. | Wait for `Retry-After`, then retry. |
 | `502` | The provider could not fetch the page (target blocked, bot check, fetch failed, upstream error). | Try another provider or URL. |
-| `503` | Storage or the execution service is unavailable. | Retry later. |
+| `503` | Upstream provider unavailable, or storage/execution service unavailable. | Retry later. |
+| `504` | Upstream provider timed out, or a `cache_mode: "cached"` miss (`code: "cache_only_miss"`). | Retry, or switch cache mode. |
 
 A `502` body looks like this:
 

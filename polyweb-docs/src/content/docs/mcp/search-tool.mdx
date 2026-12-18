@@ -28,6 +28,7 @@ Unknown fields are rejected. Leading and trailing whitespace in strings is trimm
 | `limit` | integer | no | `10` | Number of results, 1 to 100. |
 | `project_id` | UUID | no | the key's project | Must be the key's own project if you set it. |
 | `routing` | object | no | `{"mode": "auto"}` | Provider selection, see below. |
+| `cache_mode` | `auto`, `live`, or `cached` | no | `auto` | Cache lookup policy (`live` skips read/write; `cached` returns `cache_only_miss` on miss). See [Caching and result replay](/concepts/caching/). |
 | `fanout` | boolean | no | `false` | Ask several providers at the same time. |
 | `providerOptions` | object | no | none | Per-provider settings. They never change routing. See [Request options](/providers/request-options/). |
 | `mode` | `turbo`, `fast`, `basic`, or `advanced` | no | none | Depth hint, passed to providers that support it. |
@@ -85,11 +86,12 @@ The tool returns the same JSON as the REST endpoint.
 | `provider` | string | The provider that produced the answer. |
 | `total_results` | integer or null | Total hit count when the provider reports one. |
 | `participating_providers` | array of strings | Every provider that took part. |
-| `waterfall` | array | One row per attempted provider: `provider`, `latency_ms`, `status`, `results_count`, `cost_credits`, `error`. |
-| `usage` | object or null | Measured usage (`provider`, `operation`, `units`, `unit_kind`, `display_unit`, `observed_at`, `request_id`, `metadata`, `latency_ms`, `status`) when the provider meters the call. |
+| `waterfall` | array | One row per attempted provider: `provider`, `latency_ms`, `provider_latency_ms`, `status`, `results_count`, `cost_credits`, `usage`, `cost_usd`, `cost_source`, `error`. |
+| `usage` | object or null | Measured usage (`provider`, `operation`, `units`, `unit_kind`, `display_unit`, `cost_usd`, `cost_source`, `observed_at`, `request_id`, `metadata`, `latency_ms`, `status`) when metered. Pass `request_id` to [`get_result`](/mcp/get-result-tool/) to replay the response. |
+| `cache` | object or null | Cache provenance (`cached`, `tier`, `cached_at`, `age_seconds`, `category`, `similarity`, `matched_query`, `ttl_seconds`, `cached_item_count`, `live_item_count`, `estimated_savings_usd`, `bypass_reason`, `etag`, `model_inference_ms`). Omitted when null. |
 | `provider_metadata` | object | Provider extras. Present only when the provider returned some. |
 
-Each item in `results` has `title`, `url`, `snippet`, `published_at`, `source`, `score` (0 to 1, or null), `metadata`, and `sources`.
+Each item in `results` has `title`, `url`, `snippet`, `published_at`, `source`, `score` (0 to 1, or null), `metadata`, `sources`, and optional `cache` (per-item cache provenance, omitted when null).
 
 ```json
 {
@@ -144,11 +146,13 @@ Execution failures carry one JSON object in the error text, with the same keys w
 
 | Field | Meaning |
 | --- | --- |
-| `code` | Stable category: `spend_exhausted`, `rate_limited`, `queue_saturated`, `queue_expired`, `authority_unavailable`, `execution_unavailable`, `not_permitted`, `authentication_required`, `request_rejected`, `invalid_response`, `provider_error` or `execution_failed`. |
+| `code` | Stable category: `spend_exhausted`, `rate_limited`, `cache_only_miss`, `not_found`, `provider_not_configured`, `all_providers_failed`, `queue_saturated`, `queue_expired`, `authority_unavailable`, `execution_unavailable`, `not_permitted`, `authentication_required`, `request_rejected`, `invalid_response`, `provider_error`, or `execution_failed`. |
 | `detail` | Human-readable reason. Never contains credentials or raw provider payloads. |
-| `provider` | Provider name when the server knows it, else `null`. A forwarded call does not know it yet. |
+| `provider` | Provider name when known, else `null`. |
 | `retryable` | `true` when the same call may succeed later without changes. |
 | `retry_after_s` | Seconds to wait before retrying, when known, else `null`. |
+| `billed` | Whether a provider call may have been billed before failing (when known). |
+| `request_id` | Request/trace ID for this failed call (when assigned). |
 
 For example, `execution is temporarily unavailable` comes back with `code` `execution_unavailable` or `authority_unavailable` and `retryable` `true`, and `the execution request deadline expired before dispatch` comes back with `code` `queue_expired`.
 
@@ -157,4 +161,5 @@ See [Troubleshooting](/reference/troubleshooting/) and [Rate limits and budgets]
 ## Next steps
 
 - [`fetch` tool](/mcp/fetch-tool/): read a result page.
+- [`get_result` tool](/mcp/get-result-tool/): replay a recent search response without re-billing.
 - [`POST /search`](/api/search/): the same call over REST.

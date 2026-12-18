@@ -96,7 +96,7 @@ export default defineConfig({
     starlight({
       title: "Polyweb",
       description:
-        "Install Polyweb with Docker, connect an AI agent, and call search and fetch from one place.",
+        "Install Polyweb with Docker and run web search and page fetch across 9 providers via REST API, CLI, or MCP.",
       logo: {
         src: "./src/assets/logo.webp",
         alt: "Polyweb",
@@ -134,6 +134,7 @@ export default defineConfig({
             { label: "Authentication and keys", slug: "concepts/authentication" },
             { label: "Routing", slug: "concepts/routing" },
             { label: "Rate limits and budgets", slug: "concepts/limits-and-budgets" },
+            { label: "Caching and result replay", slug: "concepts/caching" },
           ],
         },
         {
@@ -144,11 +145,12 @@ export default defineConfig({
             { label: "Provider keys and pools", slug: "dashboard/provider-keys" },
             { label: "Project providers", slug: "dashboard/project-providers" },
             { label: "Project API keys", slug: "dashboard/api-keys" },
-            { label: "Project settings and members", slug: "dashboard/project" },
+            { label: "Project settings and caching", slug: "dashboard/project" },
             { label: "Playground", slug: "dashboard/playground" },
             { label: "Activity and traces", slug: "dashboard/activity" },
             { label: "Usage", slug: "dashboard/usage" },
-            { label: "System providers and quotas", slug: "dashboard/system-admin" },
+            { label: "System administration", slug: "dashboard/system-admin" },
+            { label: "System cache", slug: "dashboard/system-cache" },
           ],
         },
         {
@@ -157,6 +159,7 @@ export default defineConfig({
             { label: "Connect an agent", slug: "mcp/connect" },
             { label: "search tool", slug: "mcp/search-tool" },
             { label: "fetch tool", slug: "mcp/fetch-tool" },
+            { label: "get_result tool", slug: "mcp/get-result-tool" },
             { label: "Admin MCP server", slug: "mcp/admin" },
           ],
         },

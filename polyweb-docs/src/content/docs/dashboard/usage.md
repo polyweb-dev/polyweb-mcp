@@ -1,15 +1,15 @@
 ---
 title: Usage
-description: See how many calls a project made and what they cost, per provider.
+description: See provider call totals and costs, plus project cache hit rates, savings, and cached entries.
 ---
 
-The **Usage** page totals a project's calls per provider and operation, over all time. You need the **View usage** permission. For individual calls, use [Activity and traces](/dashboard/activity/).
+The **Usage** page has two tabs: **Provider totals** (all-time calls and cost per provider and operation) and **Cache** (cache hit rate, savings, latency speedup, and entry explorer). You need the **View usage** permission. For individual calls, use [Activity and traces](/dashboard/activity/).
 
 ![Usage totals by provider with calls and cost](../../../assets/dashboard-usage.png)
 
-## Read the totals
+## Provider totals
 
-1. Open your project, then open **Usage**.
+1. Open your project, then open **Usage** (defaults to **Provider totals**).
 2. Read **Totals by provider**. Each row is one provider and one operation (`search` or `fetch`).
 
 | Column | Meaning |
@@ -25,9 +25,18 @@ Units never mix: dollars, requests and credits each keep their own column. When 
 
 Select **See every call in Activity** (top right) to open the call list.
 
+## Cache
+
+Switch to the **Cache** tab (`/p/:id/usage?tab=cache`) to inspect how [tiered caching](/concepts/caching/) is performing for this project:
+
+- **Time window**: switch between **24h**, **7d**, and **30d**.
+- **Summary metrics**: **Hit rate**, **Estimated savings**, **Cache speed** (cached vs live latency), and **Stored entries**.
+- **Breakdowns**: hit timeline chart, tier breakdown (**Exact**, **Semantic**, **BM25**, **Hybrid**, **URL**), and volatility category table with per-category clear buttons.
+- **Entries explorer**: filter stored entries by query, category, kind, pinned state, or expiry; **Pin** or **Unpin** entries to protect them from capacity eviction; delete individual entries; or clear the project's cache (with an optional **Include pinned entries** toggle).
+
 ## Questions this answers
 
-To see whether searches cost money, find the provider's `search` row and read **Cost**. To compare operations, put a provider's `search` and `fetch` rows side by side. The provider's remaining allowance isn't here. Admins see that in [System providers and quotas](/dashboard/system-admin/).
+To see whether searches cost money, find the provider's `search` row on **Provider totals** and read **Cost**. To see how much repeat calls saved, open the **Cache** tab. The provider's remaining allowance isn't here—admins see that in [System administration](/dashboard/system-admin/) (and callers can check it over REST via `GET /budget`).
 
 ## Troubleshooting
 

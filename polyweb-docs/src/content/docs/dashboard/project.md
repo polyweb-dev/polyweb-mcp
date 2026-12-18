@@ -1,13 +1,13 @@
 ---
-title: Project settings and members
-description: Set a project's trace policy and manage who can use it.
+title: Project settings and caching
+description: Configure a project's trace policy, caching policy, per-project cache model overrides, and members.
 ---
 
-Each project has a **Settings** page for what Polyweb records about its calls, and a **Members** page for who can use it. Both live in the project's sidebar. For what each role can do in general, see [Projects and roles](/concepts/projects-and-roles/).
+Each project has a **General** page (`/p/:id/settings`) with two tabs—**Trace policy** and **Caching**—and a **Members** page for who can use the project. Both live in the project's sidebar. For what each role can do in general, see [Projects and roles](/concepts/projects-and-roles/).
 
 ## Change the trace policy
 
-The Settings page has one section, **Trace policy**, with two fields.
+Open your project, select **General**, and stay on the **Trace policy** tab.
 
 | Field | Options | What it does |
 | --- | --- | --- |
@@ -16,7 +16,7 @@ The Settings page has one section, **Trace policy**, with two fields.
 
 API keys, auth headers, cookies, passwords and tokens are removed from traces in either mode.
 
-1. Open your project, then open **Settings**.
+1. Open your project, then open **General**.
 2. Change a field. A bar at the bottom right counts your unsaved changes.
 3. Select **Save changes**, or **Discard** to drop them.
 
@@ -25,6 +25,27 @@ A field can show **Set by system** when the system admin has fixed it, or "Overr
 If someone else saved first, you see "Settings changed since you opened them." Select **Reload settings** and make your change again.
 
 You need the **Edit project settings** permission to change values. Without it you see the values and a note, "Ask a project admin to change this".
+
+## Caching
+
+Switch to the **Caching** tab under **General** (`/p/:id/settings?tab=caching`) to control how Polyweb caches searches and fetches for this project. See [Caching and result replay](/concepts/caching/) for how tiers and scopes work.
+
+### Cache policy and semantic matching
+
+- **Cache policy**: toggle `cache_enabled`, set `cache_scope` (`account`, `project_private_write`, or `project` — projects can tighten isolation past the system default but never widen it), and tune `cache_ttl_seconds` and `fetch_cache_ttl_seconds`.
+- **Semantic matching**: toggle `cache_semantic_enabled`, tune `cache_similarity_threshold` and `cache_fast_accept_threshold`, and configure cross-encoder verification (`cache_rerank_verify`, `cache_rerank_threshold`).
+- **Advanced → Category lifetimes**: override TTL caps for `dynamic` (`cache_ttl_dynamic_seconds`) and `evergreen` (`cache_ttl_evergreen_seconds`) queries.
+
+### Cache model overrides
+
+Below the cache policy, **Cache model overrides** lets a project inherit or override the **Reranker** and **Volatility classifier** independently of system defaults (embeddings stay system-managed under [System cache](/dashboard/system-cache/) so vector collections stay consistent):
+
+- Each card shows whether it is using **System default** or a **Project override**.
+- Choose **Inherit from system** or pick a provider preset (or **Custom**) with its endpoint URL and model ID.
+- Supply an optional project-scoped vault API key (requires `credentials.manage_private` — users without that permission see a note and can still edit non-secret fields).
+- Press **Test connection** to run an SSRF-safe live probe before clicking **Save overrides** (or **Discard**).
+
+These overrides can also be managed with [`polyweb-admin cache project-models-*`](/cli/admin/#cache--system-and-project-cache-configuration) or the [Admin MCP `cache` toolset](/mcp/admin/).
 
 ## Copy settings from another project
 
@@ -74,17 +95,15 @@ A project always keeps at least one active admin, so you can't demote, suspend o
 
 ## Transfer provider ownership
 
-One project admin is the provider owner, shown with a **Provider owner** tag. Changing the owner can stop providers until the new owner adds capacity.
+One project admin is the provider owner, shown with a **Provider owner** tag. Because provider keys belong to an individual account's vault, only the provider owner's pools back the project; transferring ownership stops providers backed by the previous owner until the new owner shares keys with the project.
 
 The current provider owner opens the **Actions** menu and selects **Transfer provider ownership**, or **Make provider owner** on another admin's row. Choose the **New provider owner** from the active admins, read which providers will stop until that person adds capacity, and select **Transfer ownership**.
-
-<!-- TODO(owner): explain what provider ownership means (whose provider keys back the project) and whether it belongs in concepts/projects-and-roles. -->
 
 ## Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| **Settings** or **Members** is missing from the sidebar | You lack the permission to read it. Ask a project admin. |
+| **General** or **Members** is missing from the sidebar | You lack the permission to read it. Ask a project admin. |
 | The project page shows as not found | You aren't a member. Ask a system admin to add you. |
 | Changes are refused on an archived project | Ask a project admin to unarchive it. |
 

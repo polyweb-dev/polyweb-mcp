@@ -94,7 +94,7 @@ uv run polyweb fetch https://example.com/article --raw > article.md
 | Flag | Values / default | Purpose |
 | --- | --- | --- |
 | `--routing-mode` | `auto` (default), `prefer`, `require`, `fanout` | Provider selection policy. |
-| `--cache-mode` | `auto` (default), `live`, `cached` | Cache lookup policy. |
+| `--cache-mode` | `auto` (default), `live`, `cached` | Cache lookup policy ([Caching and result replay](/concepts/caching/)). |
 | `--provider` | slug (repeatable) | Target provider(s) for `prefer`, `require`, or `fanout`. |
 | `--no-fallback` | flag | Disable fallback to other providers on failure. |
 | `--deadline-ms` | positive integer | Relative request deadline in milliseconds from now (sent as `X-Polyweb-Deadline-Ms`). |
@@ -154,7 +154,7 @@ Accepted before or after any subcommand:
 
 When no format flag is given, `polyweb` checks whether `stdout` is an interactive terminal:
 
-- **Interactive terminal (TTY)**: prints concise human-readable text.
+- **Interactive terminal (TTY)**: prints concise human-readable text, including `cache=<tier>` when caching evaluated the call.
 - **Piped or redirected stdout**: automatically switches to pretty-printed JSON so scripts (`jq`, subshells) work without extra flags.
 
 Override automatic detection at any time with `--json`, `--compact` (single-line JSON), `--output text`, or `fetch --raw`:

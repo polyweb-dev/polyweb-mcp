@@ -14,7 +14,7 @@ The free allowances come from vendor research in October 2026. Vendors change pl
 | `brave` | yes | no | Required | $5 of credits each month (card required) |
 | `exa` | yes | yes | Required | $10 monthly grant plus a one-time $10 bonus |
 | `firecrawl` | yes | yes | Required | 1,000 credits per month |
-| `keenable` | yes | yes | Optional | Keyless is unmetered; a key adds 100,000 requests per month |
+| `keenable` | yes | yes | Optional | Keyless has separate per-IP search and fetch rate pools; a key adds 100,000 requests per month |
 | `parallel` | yes | yes | Required | $5 of credits each month (card required) |
 | `serper` | yes | yes | Required | 2,500 one-time free signup credits |
 | `tavily` | yes | yes | Optional | 1,000 credits per month with a key |
@@ -25,7 +25,7 @@ The free allowances come from vendor research in October 2026. Vendors change pl
 
 ## How to add a key
 
-Provider keys live in the encrypted vault, never in `.env`. After you get a key from the vendor, add it in the dashboard under **Keys and pools**, put it in a key pool, and bind the pool to your project. See [Provider keys and pools](/dashboard/provider-keys/).
+Provider keys live in the encrypted vault, never in `.env`. After you get a key from the vendor, add it in the dashboard under **Settings → Personal → Provider keys**, put it in a key pool, and share the pool with your project. See [Provider keys and pools](/dashboard/provider-keys/).
 
 ## Brave
 
@@ -105,7 +105,7 @@ Good for clean markdown from hard pages, with optional browser actions and struc
 
 ## Keenable
 
-Good for trying Polyweb with no signup. It works keyless, and a key adds a monthly allowance and removes the hourly cap.
+Good for trying Polyweb with no signup. It works keyless with separate per-IP search and fetch rate pools, and a key adds a monthly allowance on an independent keyed auth rail so keyless and keyed traffic do not interfere.
 
 **Get a key.** Optional. Create one in the [Keenable console](https://app.keenable.ai/console).
 
@@ -139,7 +139,8 @@ Good when you can describe the goal in words. You give an `objective` and keywor
 **Quirks.**
 
 - A non-zero top-level `extra_bundles` is rejected with `bad_request`. See [Request options](/providers/request-options/).
-- Parallel supports OAuth keys, but that grant only reads the account balance (`balance:read`). An OAuth key cannot serve `search` or `fetch`, and a binding of one cannot enable either.
+- Parallel search and fetch calls always use an API key. When adding a Parallel key in **Provider keys**, you can optionally pair a balance-only OAuth grant (`balance:read`) in the same dialog so Polyweb can refresh your live credit balance automatically; that OAuth grant cannot execute `search` or `fetch` on its own.
+- Parallel pool budgets debit at reported SKU price, refund vendor `4xx` refusals, and report insufficient balance as structured `402`.
 
 ```json
 {
@@ -166,7 +167,7 @@ Good for fast Google search across nine verticals (`search`, `news`, `images`, `
 
 - Search dispatches `POST https://google.serper.dev/{search_type}` and maps `limit` to `num`. Shared `country_code` and `language` supply defaults for `gl` and `hl` when omitted in `providerOptions.serper`.
 - Standard search costs 1 credit (`<=10` results; 2 credits for `>10` results or `shopping`; 3 credits for `maps`). Webpage scraping typically costs 2 credits (settled to the response-reported credit charge).
-- Serper does not expose a public balance REST API. Use per-key **Set balance** in **System → Quotas → Key balances** to track prepaid credit packs in `credits` and unblock keys after you add credits. See [System providers and quotas](/dashboard/system-admin/).
+- Serper does not expose a public balance REST API. Use per-key **Set balance** in **Settings → Administration → Quotas → Key balances** to track prepaid credit packs in `credits` and unblock keys after you add credits. See [System administration](/dashboard/system-admin/).
 - Extra SERP blocks (`knowledgeGraph`, `answerBox`, `peopleAlsoAsk`, `relatedSearches`, `searchParameters`) are returned in `provider_metadata`.
 
 ```json

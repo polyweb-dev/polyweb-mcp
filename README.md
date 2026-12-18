@@ -1,6 +1,6 @@
 # Polyweb MCP
 
-One dashboard, one API, and one MCP server for web search and page fetch across 9 providers.
+One dashboard, **REST API**, **CLI**, and **MCP server** for web search and page fetch across 9 providers — with smart routing, rate limits, budgets, and tiered semantic caching.
 
 ![Polyweb trace detail](polyweb-docs/src/assets/dashboard-trace-detail.png)
 
@@ -18,7 +18,8 @@ Guides: [Your first search](polyweb-docs/src/content/docs/guides/first-search.md
 
 ## Use it from an AI agent (MCP)
 
-The MCP server exposes `search` and `fetch` tools. It needs a project API
+The data-plane MCP server exposes three tools: `search`, `fetch`, and `get_result`
+(for replaying recent call payloads without re-billing). It needs a project API
 key: create one in the UI under **API keys**, then connect:
 
 ```json
@@ -28,9 +29,10 @@ key: create one in the UI under **API keys**, then connect:
 Details: [Connect an agent](polyweb-docs/src/content/docs/mcp/connect.mdx),
 [`search` tool](polyweb-docs/src/content/docs/mcp/search-tool.mdx),
 [`fetch` tool](polyweb-docs/src/content/docs/mcp/fetch-tool.mdx),
+[`get_result` tool](polyweb-docs/src/content/docs/mcp/get-result-tool.mdx),
 [Authentication and keys](polyweb-docs/src/content/docs/concepts/authentication.md).
 
-## Use it from code (REST)
+## Use it from code (REST API)
 
 ```bash
 curl -X POST http://127.0.0.1:8001/search \
@@ -38,6 +40,9 @@ curl -X POST http://127.0.0.1:8001/search \
   -H "Content-Type: application/json" \
   -d '{"query": "solar panel prices", "limit": 5}'
 ```
+
+The same project API key also authorizes `POST /fetch`, `GET /budget`,
+`GET /providers/health`, and `GET /results/{request_id}`.
 
 Details: [REST overview](polyweb-docs/src/content/docs/api/overview.md),
 [`POST /search`](polyweb-docs/src/content/docs/api/search.md),
@@ -48,8 +53,8 @@ Details: [REST overview](polyweb-docs/src/content/docs/api/overview.md),
 
 Polyweb ships two API-backed CLIs: `polyweb` for search and fetch, and
 `polyweb-admin` for projects, API keys, vault credentials, pools, providers,
-limits, settings, traces, and usage. Both output human-readable text in a
-terminal and switch to JSON automatically when piped.
+limits, settings, caching, traces, usage, retention, and updates. Both output
+human-readable text in a terminal and switch to JSON automatically when piped.
 
 ```bash
 # Search and fetch with a project API key
@@ -69,10 +74,11 @@ Details: [Search & fetch CLI (`polyweb`)](polyweb-docs/src/content/docs/cli/sear
 
 ## Administer it from an AI agent (Admin MCP)
 
-`polyweb-admin-mcp` is an opt-in control-plane MCP server exposing up to 77
-administrative tools across 14 toolsets with live human JWT verification
-(rejecting `fs_live_*` keys), `--read-only`, `--toolsets`, `--no-destructive`,
-default-off `--allow-secret-writes`, and `confirm: true` destructive guards.
+`polyweb-admin-mcp` is an opt-in control-plane MCP server exposing up to 86
+administrative tools across 15 toolsets (80 enabled by default) with live human
+JWT verification (rejecting `fs_live_*` keys), `--read-only`, `--toolsets`,
+`--no-destructive`, default-off `--allow-secret-writes`, and `confirm: true`
+destructive guards.
 
 Start it alongside the Docker stack with the opt-in `admin-mcp` profile
 (`http://127.0.0.1:8010/mcp`; default `docker compose up` is unchanged), or run
@@ -85,6 +91,21 @@ uv run polyweb-admin-mcp --read-only
 ```
 
 Details: [Admin MCP server](polyweb-docs/src/content/docs/mcp/admin.mdx).
+
+## Caching and result replay
+
+Polyweb caches exact searches, optional semantic/hybrid search matches (SQLite or
+fingerprint-scoped Qdrant collections with OpenAI-compatible, TEI, FastEmbed, or
+Cohere models), and canonical fetched URLs in a companion SQLite database.
+Volatility classification keeps live prices and scores fresh, scopes isolate
+entries per account or per project, and individual projects can override the
+reranker and volatility classifier models. Recent non-ZDR results can also be
+replayed without re-billing via `GET /results/{request_id}` or the MCP
+`get_result` tool.
+
+Details: [Caching and result replay](polyweb-docs/src/content/docs/concepts/caching.md),
+[System cache](polyweb-docs/src/content/docs/dashboard/system-cache.md),
+[Project settings and caching](polyweb-docs/src/content/docs/dashboard/project.md).
 
 ## Providers
 
@@ -129,8 +150,8 @@ Docker and contributing:
 ## Project layout
 
 ```
-freesearch/
-├── src/polyweb/      # backend: adapters, routers, MCP server, vault
+polyweb-mcp/
+├── src/polyweb/      # backend: adapters, routers, CLIs, MCP servers, vault, cache
 ├── polyweb-ui/       # React dashboard
 ├── polyweb-docs/     # docs site (Starlight; README links here)
 ├── polyweb-landing/  # marketing site

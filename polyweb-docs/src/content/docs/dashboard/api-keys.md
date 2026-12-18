@@ -3,7 +3,7 @@ title: Project API keys
 description: Create, rotate, and revoke the project API keys that agents and scripts use to call search and fetch.
 ---
 
-A project API key lets an agent over MCP, or your own code over REST, call `search` and `fetch` for one project. It carries only those two permissions and never your sign-in rights. Keys look like `fs_live_` followed by a 12-character prefix and a secret.
+A project API key lets an agent over MCP, your own code over REST, or the `polyweb` CLI call `search`, `fetch`, result replay, and caller status endpoints for one project. It carries only execution permissions and never your sign-in rights. Keys look like `fs_live_` followed by a 12-character prefix and a secret.
 
 You need permission to manage API keys in the project, which project admins have by default. The key page is **API keys** in the project sidebar.
 
@@ -33,7 +33,7 @@ curl -X POST http://localhost:8001/search \
   -d '{"query": "solar panel prices", "limit": 5}'
 ```
 
-For an agent, store the key in `POLYWEB_API_KEY` and follow [Connect an agent](/mcp/connect/). For REST details, see [REST API overview](/api/overview/).
+For an agent, store the key in `POLYWEB_API_KEY` and follow [Connect an agent](/mcp/connect/). Active projects also display a persistent **Connect an agent** section below the key table on this page with ready-to-copy snippets for Claude Code, Cursor, VS Code, Codex, and curl (using a key placeholder). For REST and CLI details, see [REST API overview](/api/overview/) and [Search and fetch CLI](/cli/search-and-fetch/).
 
 A key can only act for its own project. A key with only the **Search** scope gets a `403` from `fetch`, and the other way round.
 

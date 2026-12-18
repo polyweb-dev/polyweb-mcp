@@ -15,14 +15,14 @@ The **Provider order** panel has a **Search** tab and a **Fetch** tab, each with
 | --- | --- |
 | **Order** | The provider's position. |
 | **Provider** | The provider name. A "No key needed" tag marks providers that work without a key. |
-| **Pool** | The pool serving this project, with its rate and budget use. "No pool" means nothing serves this provider yet. |
+| **Limits** | The pool serving this project, with its rate and budget use (hover `?` for help). "No pool" means nothing serves this provider yet. |
 | **Cost per call** | The catalog price for one call of this operation. |
-| **Health** | Whether the provider is currently responding. |
+| **Health** | Whether the provider is currently responding (hover `?` for help). |
 | **On** | Whether the project uses this provider for this operation. |
 
-Providers that the project has no pool for appear under **Without capacity**. If a provider is switched off for the whole installation, its row says "Disabled by system". A system admin can turn it back on under **Providers** in the System group of the sidebar.
+Providers that the project has not added yet appear under **Add a provider** (sorted with free/keyless providers first, tagged **Free tier, no key needed**, alongside whether each supports **Search and fetch**, **Search only**, or **Fetch only**). If a provider is switched off for the whole installation, its row says "Disabled by system". A system admin can turn it back on under **Settings → Administration → Provider catalog**.
 
-If a pool exists but doesn't allow the operation, the provider is missing from the tab, and a line below the table says "Not in this list" with its name. Edit the pool to allow that operation.
+If a pool exists but doesn't allow the operation, the provider appears under **Not in this order:** below the table with an inline toggle switch for the provider owner (or an **Off** tag for other members).
 
 ## Change the provider order
 
@@ -40,15 +40,15 @@ Search and fetch have separate orders, so change both if you want them to match.
 
 ## Turn an operation on or off for a provider
 
-The switch in the **On** column controls whether this project uses a provider for that operation. Only the project's provider owner can change it. For everyone else the switch is read-only. If you turn off the last operation a pool allows, Polyweb asks you to confirm first.
+The switch in the **On** column controls whether this project uses a provider for that operation. Only the project's provider owner can change it. For everyone else the switch is read-only. Turning off one of two allowed operations saves immediately and shows an **Undo** toast. Turning off the last remaining operation is blocked—remove the provider from the project instead.
 
-## Add and manage capacity
+## Add and manage providers
 
-Capacity means a pool for this project. The project's provider owner can:
+Each configured provider is backed by a pool from the provider owner's vault. The project's provider owner can:
 
-- Press **Add capacity**, either in the banner or beside a provider under **Without capacity**. Choose the provider and one of your keys, press **Continue**, then set the pool as described in [Provider keys and pools](/dashboard/provider-keys/). If you have no key for that provider yet, the dialog asks you to add one first.
-- Open the row menu and press **Edit pool** to change a pool's operations, rate, or budget.
-- Press **Unassign** and confirm to stop the project from using a pool. The pool stays in your vault.
+- Press **Set up** beside any provider under **Add a provider** (or **Add capacity** in the banner) to open the **side panel**. Choose a key, press **Continue**, and set limits as described in [Provider keys and pools](/dashboard/provider-keys/). If you have no key for that provider yet, the panel lets you add one first.
+- Open the row menu and press **Edit limits** to change a pool's operations, rate, or budget.
+- Open the row menu and press **Remove from project** to stop the project from using a pool. Removal saves immediately with an **Undo** toast; the pool stays in your vault.
 - Press **Add a key for higher limits** on a keyless provider such as Keenable.
 
 If you are not the provider owner, you see "The provider owner must add capacity". The owner's email is shown on the page.

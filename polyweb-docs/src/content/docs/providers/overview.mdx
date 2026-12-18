@@ -35,7 +35,7 @@ Every request accepts a `routing` object. The default mode is `auto`, which lets
 }
 ```
 
-The same `routing` object works on REST `POST /search` and `POST /fetch` and on the MCP `search` and `fetch` tools. See [Routing](/concepts/routing/) for the modes (`auto`, `prefer`, `require`, `fanout`) and fallback behavior.
+The same `routing` object works on REST `POST /search` and `POST /fetch`, the `polyweb` CLI, and the MCP `search` and `fetch` tools. See [Routing](/concepts/routing/) for the modes (`auto`, `prefer`, `require`, `fanout`) and fallback behavior.
 
 ## Make a provider available
 
@@ -45,7 +45,7 @@ A provider runs for a project only after three things are in place:
 2. The key sits in a key pool.
 3. The pool is bound to the project for the operation you need.
 
-Provider keys never go in `.env`. Add them in the dashboard under **Keys and pools** and bind them to a project as described in [Provider keys and pools](/dashboard/provider-keys/) and [Project providers](/dashboard/project-providers/).
+Provider keys never go in `.env`. Add them in the dashboard under **Settings → Personal → Provider keys** and share them with a project as described in [Provider keys and pools](/dashboard/provider-keys/) and [Project providers](/dashboard/project-providers/).
 
 ## Limits and costs
 

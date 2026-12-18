@@ -11,8 +11,8 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 | Property | Data plane (`polyweb-mcp`) | Control plane (`polyweb-admin-mcp`) |
 | --- | --- | --- |
-| Purpose | Run web `search` and `fetch` | Manage projects, members, API keys, vault, pools, providers, limits, settings, traces, usage, retention, and updates |
-| Tools | 2 (`search`, `fetch`) | Up to 77 across 14 toolsets (73 enabled by default) |
+| Purpose | Run web `search`, `fetch`, and `get_result` replay | Manage projects, members, API keys, vault, pools, providers, limits, settings, caching, traces, usage, retention, and updates |
+| Tools | 3 (`search`, `fetch`, `get_result`) | Up to 86 across 15 toolsets (80 enabled by default) |
 | Accepted credential | Project API key (`fs_live_*`) only | Human account JWT access token only (`fs_live_*` is rejected) |
 | Default Docker compose | Included (`mcp`, port `8000`) | Opt-in via `--profile admin-mcp` (`admin-mcp`, port `8010`) |
 | Database access | Shares `polyweb-data` volume | None—pure thin client forwarding every call to the REST API |
@@ -32,10 +32,10 @@ Admin MCP exposes sensitive control-plane operations, so every server instance s
 
 | Guardrail | Flag / environment variable | Default | Effect |
 | --- | --- | --- | --- |
-| Read-only mode | `--read-only` / `POLYWEB_ADMIN_MCP_READ_ONLY=true` | `false` | Registers only the 38 `read` tools (`readOnlyHint: true`). |
-| Toolset allowlist | `--toolsets LIST` / `POLYWEB_ADMIN_MCP_TOOLSETS` | all 14 | Registers only the named comma-separated toolsets. |
+| Read-only mode | `--read-only` / `POLYWEB_ADMIN_MCP_READ_ONLY=true` | `false` | Registers only the 41 `read` tools (`readOnlyHint: true`). |
+| Toolset allowlist | `--toolsets LIST` / `POLYWEB_ADMIN_MCP_TOOLSETS` | all 15 | Registers only the named comma-separated toolsets. |
 | Block destructive tools | `--no-destructive` / `POLYWEB_ADMIN_MCP_ALLOW_DESTRUCTIVE=false` | allowed (`true`) | Hides all 15 `destructive` tools (including both key-rotation tools). |
-| Opt in to secret writes | `--allow-secret-writes` / `POLYWEB_ADMIN_MCP_ALLOW_SECRET_WRITES=true` | `false` | Hidden by default. Enables `create_vault_key`, `rotate_vault_key`, `issue_project_api_key`, and `rotate_project_api_key`. |
+| Opt in to secret writes | `--allow-secret-writes` / `POLYWEB_ADMIN_MCP_ALLOW_SECRET_WRITES=true` | `false` | Hidden by default. Enables `create_vault_key`, `rotate_vault_key`, `issue_project_api_key`, `rotate_project_api_key`, `set_system_cache_secret`, and `set_project_cache_model_secret`. |
 | Destructive confirmation | Tool argument `confirm: true` | `false` | Required on all 15 destructive tools. Validated as strict JSON boolean (`StrictBool`): `"true"` or `1` is rejected, and `false`/omitted returns `confirmation_required` before calling the API. |
 
 Additional built-in protections:
@@ -80,9 +80,9 @@ Run `uv run polyweb-admin-mcp` directly for local `stdio` or custom HTTP setups:
 | `--profile NAME` | `POLYWEB_PROFILE` | active profile | Credential profile (`stdio` only; refused in `streamable-http`). |
 | `--stateless` | `POLYWEB_ADMIN_MCP_STATELESS` | `false` | Stateless HTTP mode for proxies or multiple replicas. |
 | `--read-only` | `POLYWEB_ADMIN_MCP_READ_ONLY` | `false` | Expose only `read` tools. |
-| `--toolsets LIST` | `POLYWEB_ADMIN_MCP_TOOLSETS` | all 14 toolsets | Comma-separated toolset allowlist. |
+| `--toolsets LIST` | `POLYWEB_ADMIN_MCP_TOOLSETS` | all 15 toolsets | Comma-separated toolset allowlist. |
 | `--no-destructive` | `POLYWEB_ADMIN_MCP_ALLOW_DESTRUCTIVE` (`false`) | `true` | Hide all 15 destructive tools. |
-| `--allow-secret-writes` | `POLYWEB_ADMIN_MCP_ALLOW_SECRET_WRITES` | `false` | Enable the 4 secret-writing tools. |
+| `--allow-secret-writes` | `POLYWEB_ADMIN_MCP_ALLOW_SECRET_WRITES` | `false` | Enable the 6 secret-writing tools. |
 
 ## Connect an agent
 
@@ -152,7 +152,7 @@ For workstation use, `stdio` reuses your logged-in [`polyweb-admin auth login`](
   </TabItem>
 </Tabs>
 
-## Tool summary (77 tools across 14 toolsets)
+## Tool summary (86 tools across 15 toolsets)
 
 Tools marked **`(D)`** are destructive (require `confirm: true`; hidden by `--no-destructive`). Tools marked **`(S)`** are secret-write (hidden unless `--allow-secret-writes` is set).
 
@@ -169,13 +169,14 @@ Tools marked **`(D)`** are destructive (require `confirm: true`; hidden by `--no
 | `routing` | 4 | `get_project_routing_order`, `set_project_routing_order`, `get_routing_config`, `update_routing_config` |
 | `limits` | 10 | `get_manual_quota`, `set_manual_quota`, `delete_manual_quota` **(D)**, `get_provider_limits`, `update_provider_limit`, `set_provider_usd_budget`, `get_provider_limit_history`, `sync_provider_limits`, `list_provider_vault_key_usage`, `sync_provider_vault_key_limits` |
 | `settings` | 6 | `get_system_settings`, `update_system_settings`, `get_project_settings`, `update_project_settings`, `preview_project_settings_copy`, `apply_project_settings_copy` **(D)** |
+| `cache` | 9 | `get_system_cache_config`, `update_system_cache_config`, `set_system_cache_secret` **(S)**, `test_system_cache_connection`, `classify_system_cache_query`, `get_project_cache_models`, `update_project_cache_models`, `set_project_cache_model_secret` **(S)**, `test_project_cache_model_connection` |
 | `observability` | 6 | `list_project_traces`, `get_project_trace`, `get_project_usage`, `get_project_dashboard`, `get_system_stats`, `get_system_dashboard` |
 | `retention` | 1 | `run_project_retention` **(D)** |
 | `system` | 4 | `get_system_health`, `get_system_version`, `get_system_update_plan`, `start_system_update` **(D)** |
 
 ## Next steps
 
-- [Connect an agent](/mcp/connect/): connect the data-plane `polyweb-mcp` server (`search` and `fetch`).
+- [Connect an agent](/mcp/connect/): connect the data-plane `polyweb-mcp` server (`search`, `fetch`, and `get_result`).
 - [Admin CLI (`polyweb-admin`)](/cli/admin/): log in and manage the same control-plane endpoints from the terminal.
 - [Authentication and keys](/concepts/authentication/): human sessions vs project API keys.
 - [Security](/reference/security/): vault encryption and credential protection.
