@@ -635,6 +635,12 @@ class ModelRegistryService:
             raise ss.SettingsConflict("SETTINGS_CONFLICT", _CONFLICT) from exc
         return holder[-1]
 
+    async def _project_slot_in_session(self, s: AsyncSession, slot: _S, project_id: UUID) -> _B:
+        p_row = await _get_ns(s, sm.SETTINGS_NAMESPACE, project_id)
+        pm_row = await _get_ns(s, MODELS_NAMESPACE, project_id)
+        pb, _, _ = _merge(ss.project_document(p_row), pm_row, project_id)
+        return pb[slot]
+
     async def _effective_in_session(
         self, s: AsyncSession, slot: _S, *, project_id: UUID | None = None
     ) -> tuple[_B, bool]:
@@ -642,12 +648,18 @@ class ModelRegistryService:
         sb, spriv, _ = _merge(sdoc, await _get_ns(s, MODELS_NAMESPACE))
         win = sb[slot]
         if project_id is not None:
-            p_row = await _get_ns(s, sm.SETTINGS_NAMESPACE, project_id)
-            pm_row = await _get_ns(s, MODELS_NAMESPACE, project_id)
-            pb, _, _ = _merge(ss.project_document(p_row), pm_row, project_id)
-            if pb[slot] is not None:
-                win = pb[slot]
+            pb_slot = await self._project_slot_in_session(s, slot, project_id)
+            if pb_slot is not None:
+                win = pb_slot
         return win, self._priv and spriv
+
+    async def resolve_probe_context(
+        self, slot: _S, *, project_id: UUID | None = None
+    ) -> tuple[_B, bool]:
+        """Resolve effective binding and SSRF policy without decrypting any vault secret."""
+        async with self._repo.session() as s:
+            await begin_read_snapshot(s)
+            return await self._effective_in_session(s, slot, project_id=project_id)
 
     async def resolve_effective_binding(
         self, slot: _S, *, project_id: UUID | None = None
@@ -667,12 +679,15 @@ class ModelRegistryService:
         target_url: str | None = None,
         project_id: UUID | None = None,
     ) -> str | None:
-        """Resolve an inline or origin-matched vault secret for model discovery/health probes."""
+        """Resolve an inline or same-scope, origin-matched vault secret for model probes."""
         if (inline := ca.clean_secret(inline_key)) is not None:
             return inline
         async with self._repo.session() as s:
             await begin_read_snapshot(s)
-            win, _ = await self._effective_in_session(s, slot, project_id=project_id)
+            if project_id is not None:
+                win = await self._project_slot_in_session(s, slot, project_id)
+            else:
+                win, _ = await self._effective_in_session(s, slot, project_id=None)
             return await _resolve_secret(slot, win, self._store, target_url=target_url, session=s)
 
     async def resolve_embedder(

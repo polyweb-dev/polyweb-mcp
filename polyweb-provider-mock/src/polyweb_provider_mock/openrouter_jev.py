@@ -85,6 +85,71 @@ _MID_TIERS: Final = (
     (_SEMI_STATIC_RE, "semi_static", 94, "documentation", 0.93),
 )
 
+_MOCK_EMBEDDING_CATALOG: Final[tuple[dict[str, Any], ...]] = (
+    {
+        "id": "openai/text-embedding-3-small",
+        "name": "OpenAI: Text Embedding 3 Small",
+        "description": "Compact OpenAI embedding model",
+        "context_length": 8191,
+        "dimensions": 1536,
+        "pricing": {"prompt": "0.00000002", "completion": "0"},
+        "architecture": {"input_modalities": ["text"], "output_modalities": ["embeddings"]},
+    },
+    {
+        "id": "baai/bge-m3",
+        "name": "BAAI: BGE-M3",
+        "description": "Multilingual dense embedding model",
+        "context_length": 8192,
+        "dimensions": 1024,
+        "pricing": {"prompt": "0.00000001", "completion": "0"},
+        "architecture": {"input_modalities": ["text"], "output_modalities": ["embeddings"]},
+    },
+)
+_MOCK_RERANK_CATALOG: Final[tuple[dict[str, Any], ...]] = (
+    {
+        "id": "mongodb/rerank-3-lite",
+        "name": "MongoDB: Rerank 3 Lite",
+        "description": "Fast cross-encoder reranking model",
+        "context_length": 4096,
+        "pricing": {"prompt": "0.00000002", "completion": "0"},
+        "architecture": {"input_modalities": ["text"], "output_modalities": ["rerank"]},
+    },
+    {
+        "id": "cohere/rerank-v3.5",
+        "name": "Cohere: Rerank v3.5",
+        "description": "Multilingual neural reranker",
+        "context_length": 4096,
+        "pricing": {"prompt": "0.00000005", "completion": "0"},
+        "architecture": {"input_modalities": ["text"], "output_modalities": ["rerank"]},
+    },
+)
+_MOCK_MODELS_CATALOG: Final[tuple[dict[str, Any], ...]] = (
+    {
+        "id": "typesafe/jev-1.14",
+        "name": "TypeSafe: Jev 1.14 (Decisions)",
+        "description": "System One decisions and volatility classifier",
+        "context_length": 16384,
+        "pricing": {"prompt": "0.000000042", "completion": "0"},
+        "architecture": {"input_modalities": ["text"], "output_modalities": ["decisions"]},
+    },
+    {
+        "id": "openai/gpt-4o-mini",
+        "name": "OpenAI: GPT-4o Mini",
+        "description": "Fast general-purpose language model",
+        "context_length": 128000,
+        "pricing": {"prompt": "0.00000015", "completion": "0.0000006"},
+        "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+    },
+    {
+        "id": "anthropic/claude-3.5-haiku",
+        "name": "Anthropic: Claude 3.5 Haiku",
+        "description": "Low-latency reasoning and synthesis model",
+        "context_length": 200000,
+        "pricing": {"prompt": "0.0000008", "completion": "0.000004"},
+        "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+    },
+)
+
 
 class _QuestionSpec(NamedTuple):
     kind: Literal["choice", "noul"]
@@ -519,6 +584,61 @@ def _make_v1_route(
     return _handler
 
 
+def _check_optional_auth(request: Request, expected_token: str | None) -> JSONResponse | None:
+    if request.headers.get("authorization") is None:
+        return None
+    return _check_auth(request, expected_token)
+
+
+def _item_modalities(item: Mapping[str, Any]) -> set[str]:
+    arch = item.get("architecture")
+    mods = arch.get("output_modalities", ()) if isinstance(arch, Mapping) else ()
+    return {str(m).lower() for m in mods}
+
+
+def _filter_catalog_by_modalities(
+    items: tuple[dict[str, Any], ...], raw_modalities: str | None
+) -> list[dict[str, Any]]:
+    wanted = {p.strip().lower() for p in (raw_modalities or "").split(",") if p.strip()}
+    if not wanted:
+        return [dict(item) for item in items]
+    return [dict(item) for item in items if wanted <= _item_modalities(item)]
+
+
+def _make_catalog_route(
+    items: tuple[dict[str, Any], ...], api_key: str | None, *, filter_modalities: bool = False
+) -> Any:
+    async def _handler(request: Request) -> JSONResponse:
+        if (auth_err := _check_optional_auth(request, api_key)) is not None:
+            return auth_err
+        raw_mod = request.query_params.get("output_modalities") if filter_modalities else None
+        data = _filter_catalog_by_modalities(items, raw_mod)
+        return JSONResponse({"data": data}, 200)
+
+    return _handler
+
+
+def _parse_chat_request(payload: object) -> tuple[str, list[Any]] | JSONResponse:
+    if not isinstance(payload, Mapping):
+        return _error_response(400, "Request body must be a JSON object")
+    raw_m: object = payload.get("model")
+    if not isinstance(raw_m, str) or not (model := raw_m.strip()):
+        return _error_response(400, "model is required")
+    msgs: object = payload.get("messages")
+    if not isinstance(msgs, list) or not msgs:
+        return _error_response(400, "messages must be a non-empty list")
+    return model, msgs
+
+
+def _build_chat_body(model: str, msgs: list[Any], _loader: ReplayCorpusLoader) -> dict[str, Any]:
+    tok = max(1, len(json.dumps(msgs)) // 4)
+    usage = {"prompt_tokens": tok, "completion_tokens": 1, "total_tokens": tok + 1}
+    choices = [
+        {"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+    ]
+    return _v1_envelope("gen-chat", None, model, usage, object="chat.completion", choices=choices)
+
+
 def build_openrouter_jev_app(
     *, corpus: ReplayCorpusLoader | None = None, api_key: str | None = None
 ) -> FastAPI:
@@ -556,10 +676,21 @@ def build_openrouter_jev_app(
     for suffix, parser, builder in (
         ("/api/v1/embeddings", _parse_embed_request, _build_embeddings_body),
         ("/api/v1/rerank", _parse_rerank_request, _build_rerank_body),
+        ("/api/v1/chat/completions", _parse_chat_request, _build_chat_body),
     ):
         handler = _make_v1_route(parser, builder, corpus, api_key)
         for prefix in ("/openrouter", ""):
             app.add_api_route(
                 f"{prefix}{suffix}", handler, methods=["POST"], include_in_schema=False
+            )
+    for suffix, catalog, filt in (
+        ("/api/v1/embeddings/models", _MOCK_EMBEDDING_CATALOG, False),
+        ("/api/v1/rerank/models", _MOCK_RERANK_CATALOG, False),
+        ("/api/v1/models", _MOCK_MODELS_CATALOG, True),
+    ):
+        cat_handler = _make_catalog_route(catalog, api_key, filter_modalities=filt)
+        for prefix in ("/openrouter", ""):
+            app.add_api_route(
+                f"{prefix}{suffix}", cat_handler, methods=["GET"], include_in_schema=False
             )
     return app
