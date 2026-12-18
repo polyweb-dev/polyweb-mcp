@@ -20,12 +20,20 @@ import time
 import zipfile
 from collections.abc import Generator
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 HOST = "gitea.thiocyanate.dev"
 TAILNET_IP = "100.64.0.2"
 OWNER = "polyweb"
 MAX_BYTES = 256 * 1024 * 1024
 MAX_FILES = 2000
+# Per-workflow version cap: 13 workflows * 80 = 1,040 max versions, well under
+# Gitea's 2,000 per-owner quota while exceeding all baseline fetchers' windows.
+MAX_VERSIONS_PER_PACKAGE = 80
+LIST_PAGE_SIZE = 50
+MAX_LIST_PAGES = 100
+MAX_LIST_BYTES = 4 * 1024 * 1024
+PIPELINE_VERSION = re.compile(r"pipeline-\d+-r\d+-(?:[a-z][a-z0-9-]*-)?\d+")
 WORKFLOWS = {
     "api-unit": "unit-tests.log",
     "api-integration": "integration-tests.log",
@@ -300,6 +308,131 @@ def version_name(number: str, reruns: str, variant: str, now_ns: int) -> str:
     return f"pipeline-{number}-r{reruns}-{variant + '-' if variant else ''}{now_ns}"
 
 
+class GiteaHttpError(RuntimeError):
+    """Raised when a Gitea package API request returns an unexpected HTTP status."""
+
+    def __init__(self, operation: str, status: int) -> None:
+        self.status = status
+        super().__init__(f"Gitea {operation} failed with HTTP {status}")
+
+
+def _fetch_version_page(
+    owner: str, package: str, page: int, token: str
+) -> tuple[list[str], int, int | None]:
+    query = urlencode({"page": page, "limit": LIST_PAGE_SIZE})
+    path = f"/api/v1/packages/{quote(owner, safe='')}/generic/{quote(package, safe='')}?{query}"
+    with gitea_connection() as connection:
+        connection.request("GET", path, headers={"Authorization": f"token {token}"})
+        response = connection.getresponse()
+        status = response.status
+        total_header = response.getheader("X-Total-Count")
+        body = response.read(MAX_LIST_BYTES + 1)
+        response.close()
+    if status == 404:
+        return [], 0, 0
+    if status != 200:
+        raise GiteaHttpError("version listing", status)
+    if len(body) > MAX_LIST_BYTES:
+        raise RuntimeError(f"Gitea version listing exceeds {MAX_LIST_BYTES} bytes")
+    payload: object = json.loads(body)
+    if not isinstance(payload, list):
+        raise RuntimeError("Gitea version listing is not a list")
+    names: list[str] = [
+        str(name)
+        for entry in payload
+        if isinstance(entry, dict)
+        and isinstance((name := entry.get("version")), str)
+        and PIPELINE_VERSION.fullmatch(name)
+    ]
+    total = int(total_header) if total_header and total_header.isdigit() else None
+    return names, len(payload), total
+
+
+def list_package_versions(owner: str, package: str, token: str, *, keep: int) -> list[str]:
+    """Return newest-first CI pipeline versions for ``package``, or [] when within ``keep``."""
+    versions: list[str] = []
+    seen: set[str] = set()
+    for page in range(1, MAX_LIST_PAGES + 1):
+        names, raw_count, total = _fetch_version_page(owner, package, page, token)
+        if page == 1 and total is not None and total <= keep:
+            return []
+        for name in names:
+            if name not in seen:
+                seen.add(name)
+                versions.append(name)
+        if raw_count < LIST_PAGE_SIZE:
+            break
+    return versions
+
+
+def _delete_version_once(
+    connection: http.client.HTTPSConnection, owner: str, package: str, version: str, token: str
+) -> tuple[bool, bool]:
+    path = (
+        f"/api/v1/packages/{quote(owner, safe='')}/generic/"
+        f"{quote(package, safe='')}/{quote(version, safe='')}"
+    )
+    connection.request("DELETE", path, headers={"Authorization": f"token {token}"})
+    response = connection.getresponse()
+    status = response.status
+    will_close = bool(response.will_close)
+    response.read(65536)
+    response.close()
+    if status == 204:
+        return True, will_close
+    if status == 404:
+        return False, will_close
+    raise GiteaHttpError("delete", status)
+
+
+def _delete_versions(owner: str, package: str, versions: list[str], token: str) -> int:
+    deleted = 0
+    with contextlib.ExitStack() as stack:
+        connection: http.client.HTTPSConnection | None = None
+        for version in versions:
+            if connection is None:
+                connection = stack.enter_context(gitea_connection())
+            try:
+                removed, will_close = _delete_version_once(
+                    connection, owner, package, version, token
+                )
+            except (http.client.RemoteDisconnected, http.client.BadStatusLine, OSError):
+                stack.close()
+                connection = stack.enter_context(gitea_connection())
+                removed, will_close = _delete_version_once(
+                    connection, owner, package, version, token
+                )
+            if removed:
+                deleted += 1
+            if will_close:
+                stack.close()
+                connection = None
+    return deleted
+
+
+def prune_package(package: str, keep: int, token: str) -> int:
+    """Delete oldest CI versions of ``package`` past ``keep``; return count deleted."""
+    if keep < 0:
+        raise ValueError("keep must be non-negative")
+    owner = package_owner()
+    versions = list_package_versions(owner, package, token, keep=keep)
+    stale = list(reversed(versions[keep:]))
+    if not stale:
+        return 0
+    deleted = _delete_versions(owner, package, stale, token)
+    if deleted:
+        print(f"Pruned {deleted} old version(s) of {package} (keeping {keep})")
+    return deleted
+
+
+def _prune_safely(package: str, keep: int, token: str) -> int:
+    try:
+        return prune_package(package, keep, token)
+    except (OSError, ValueError, RuntimeError, http.client.HTTPException) as exc:
+        print(f"Retention warning for {package}: {exc}", file=sys.stderr)
+        return 0
+
+
 def publish(archive: Path, package: str, version: str, token: str) -> None:
     owner = package_owner()
     path = f"/api/packages/{owner}/generic/{package}/{version}/reports.zip"
@@ -320,12 +453,38 @@ def publish(archive: Path, package: str, version: str, token: str) -> None:
             response.close()
         if status != 201:
             # Never print response bodies: a server could reflect credentials.
-            raise RuntimeError(f"Gitea upload failed with HTTP {status}")
+            raise GiteaHttpError("upload", status)
     with archive.open("rb") as body:
         digest = hashlib.file_digest(body, "sha256").hexdigest()
     print(f"Artifact: https://{HOST}{path}")
     print(f"Package: https://{HOST}/{owner}/-/packages/generic/{package}/{version}")
     print(f"ZIP: {archive.stat().st_size} bytes, SHA256 {digest}")
+
+
+def publish_with_retention(
+    archive: Path,
+    workflow: str,
+    version: str,
+    token: str,
+    *,
+    keep: int = MAX_VERSIONS_PER_PACKAGE,
+) -> None:
+    """Prune old versions for ``workflow``, upload, and sweep all workflows once on HTTP 403."""
+    package = f"polyweb-{workflow}"
+    target_keep = max(keep - 1, 0)
+    _prune_safely(package, target_keep, token)
+    try:
+        publish(archive, package, version, token)
+    except GiteaHttpError as exc:
+        if exc.status != 403:
+            raise
+        freed = sum(
+            _prune_safely(f"polyweb-{name}", target_keep if name == workflow else keep, token)
+            for name in WORKFLOWS
+        )
+        if freed == 0:
+            raise
+        publish(archive, package, version, token)
 
 
 def main() -> None:
@@ -344,7 +503,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="gitea-ci-") as directory:
         archive = Path(directory) / "reports.zip"
         make_bundle(Path.cwd().resolve(), args.workflow, archive)
-        publish(archive, f"polyweb-{args.workflow}", version, token)
+        publish_with_retention(archive, args.workflow, version, token)
 
 
 if __name__ == "__main__":
