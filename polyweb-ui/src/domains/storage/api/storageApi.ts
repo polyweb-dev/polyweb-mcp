@@ -1,4 +1,4 @@
-/** Strict HTTP client and boundary decoders for `/api/v1/system/storage/*`. */
+/** Strict HTTP client and boundary decoders for the system storage API endpoints. */
 import { requestJson } from "@/shared/api/client"
 import { asRecord, decodeOne, readEnum, readInt, readString, type JsonRecord } from "@/shared/api/decode"
 import {

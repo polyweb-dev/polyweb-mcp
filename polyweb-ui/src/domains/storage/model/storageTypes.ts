@@ -1,4 +1,4 @@
-/** Wire contracts of `/api/v1/system/storage/*`: SQL database, vector store, and OTel export pillars. */
+/** Wire contracts of the system storage API: SQL database, vector store, and OTel export pillars. */
 
 export const SQL_ENGINES = ["sqlite", "postgresql", "mysql"] as const
 export const SQL_SSL_MODES = ["disable", "prefer", "require", "verify-ca", "verify-full"] as const
