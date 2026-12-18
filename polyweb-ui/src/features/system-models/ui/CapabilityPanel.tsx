@@ -17,6 +17,7 @@ function renderFingerprintWarning(fingerprint: string | null) {
 
 function renderStudio(ctrl: SystemModelsController, capability: ActiveCapability) {
   const draft = ctrl.view?.drafts[capability]
+  const hasErrors = ctrl.view ? Object.keys(ctrl.view.errors[capability]).length > 0 : false
   if (!draft) return null
   return (
     <section aria-label={`${CAPABILITY_COPY[capability].label} studio`} className="fs-panel space-y-3 p-5">
@@ -24,7 +25,7 @@ function renderStudio(ctrl: SystemModelsController, capability: ActiveCapability
         <h3 className="fs-section-title">Test {CAPABILITY_COPY[capability].label.toLowerCase()}</h3>
         <p className="mt-0.5 text-[12px] text-[var(--muted)]">Runs the unsaved draft against sample input; nothing is saved</p>
       </div>
-      <CapabilityTester key={`${capability}-${ctrl.generation}`} idPrefix={`models-${capability}`} capability={capability} draft={draft} disabled={ctrl.busy} />
+      <CapabilityTester key={`${capability}-${ctrl.generation}`} idPrefix={`models-${capability}`} capability={capability} draft={draft} disabled={ctrl.busy || hasErrors} />
     </section>
   )
 }
