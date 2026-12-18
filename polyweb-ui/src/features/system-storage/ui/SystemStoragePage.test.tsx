@@ -151,6 +151,7 @@ describe("SystemStoragePage", () => {
     expect(facts).toHaveTextContent("Reachable")
     expect(facts).toHaveTextContent("Granted")
     expect(facts).toHaveTextContent("unversioned (head 0042)")
+    expect(within(facts).getByText("unversioned (head 0042)")).toHaveClass("font-mono")
     expect(facts).toHaveTextContent("PostgreSQL 16.2")
     expect(facts).toHaveTextContent("Restart to cut over")
 
@@ -209,6 +210,7 @@ describe("SystemStoragePage", () => {
     expect(screen.getByText("Will clear on save")).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Test export" }))
     expect(await screen.findByText("Accepted export")).toBeInTheDocument()
+    expect(screen.queryByText("Local trace store")).toBeNull()
 
     const otel = { mode: "otlp", deployment_mode: "local", endpoint_url: "https://otlp.example.com", protocol: "otlp_http", sampling_ratio: 1, default_trace_capture: "full", retention_days: 30, batch_export_interval_ms: 5000, clear_api_key: true, auth_headers: "x-team: abc" }
     expect(probes()[0]?.body).toEqual({ pillar: "otel", otel })

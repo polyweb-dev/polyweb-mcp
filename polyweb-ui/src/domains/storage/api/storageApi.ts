@@ -37,7 +37,7 @@ const decodeVector = (raw: unknown) => decodeShape<VectorStorageView>(raw, (r) =
 
 const decodeOtel = (raw: unknown) => decodeShape<OtelStorageView>(raw, (r) => ({
   mode: req(readEnum(r, "mode", OTEL_MODES)), deployment_mode: req(readEnum(r, "deployment_mode", DEPLOYMENT_MODES)), endpoint_url: optStr(r, "endpoint_url"),
-  protocol: req(readEnum(r, "protocol", OTEL_PROTOCOLS)), sampling_ratio: readNonNegNum(r, "sampling_ratio"), default_trace_capture: req(readEnum(r, "default_trace_capture", TRACE_CAPTURE_MODES)),
+  protocol: req(readEnum(r, "protocol", OTEL_PROTOCOLS)), sampling_ratio: readNonNegNum(r, "sampling_ratio", 1), default_trace_capture: req(readEnum(r, "default_trace_capture", TRACE_CAPTURE_MODES)),
   retention_days: req(readInt(r, "retention_days")), batch_export_interval_ms: req(readInt(r, "batch_export_interval_ms")),
   api_key_configured: readBool(r, "api_key_configured"), auth_headers_configured: readBool(r, "auth_headers_configured"),
 }))
