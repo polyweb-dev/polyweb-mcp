@@ -4,6 +4,7 @@ import {
   ApiMock,
   CacheMock,
   FallbackMock,
+  FanoutMock,
   OrderMock,
   RoutingMock,
   TraceMock,
@@ -12,6 +13,10 @@ import { Backed } from "./components/Backed.tsx"
 import { Compare } from "./components/Compare.tsx"
 import { Problem } from "./components/Problem.tsx"
 import { ClosingCta, Developers, Faq, Footer } from "./components/Closing.tsx"
+import { Contact } from "./components/Contact.tsx"
+import { Grounding } from "./components/Grounding.tsx"
+import { Interfaces } from "./components/Interfaces.tsx"
+import { RoutingModes } from "./components/RoutingModes.tsx"
 import { Scene } from "./components/Scene.tsx"
 import {
   Arrow,
@@ -30,14 +35,17 @@ export default function App() {
       <main id="top">
         <Hero />
         <Backed />
+        <Interfaces />
         <Problem />
         <Products />
         <Routing />
+        <Grounding />
         <Features />
         <Compare />
         <Developers />
         <Faq />
         <ClosingCta />
+        <Contact />
       </main>
       <Footer />
     </>
@@ -115,9 +123,11 @@ function Hero() {
       <Scene />
       <div className="hero-copy">
         <Reveal>
-          <a className="badge" href="#routing">
+          <a className="badge" href="#contact">
             <span className="badge-dot" />
-            Routing engine + unified API
+            Self-hosted (Apache-2.0) today
+            <span className="badge-sep" aria-hidden />
+            <span className="badge-soon">Cloud hosted coming soon</span>
             <Arrow />
           </a>
         </Reveal>
@@ -125,23 +135,32 @@ function Hero() {
           <h1 className="hero-title">
             Every search engine.
             <br />
-            <span className="muted">One API that routes them all.</span>
+            <span className="muted">One interface routes them all.</span>
           </h1>
         </Reveal>
         <Reveal delay={160}>
           <p className="hero-sub">
-            One API for search and fetch across nine providers. Each call
-            follows the order you choose, moves on when a key hits its limit,
-            and comes from cache when it can.
+            Search and fetch across nine providers through one REST API, CLI
+            and MCP server. Your routing rules pick the provider, and fall
+            through when a key hits a rate limit, budget or timeout.
           </p>
         </Reveal>
         <Reveal delay={240} className="hero-ctas">
           <a className="btn btn-light" href={GITHUB} {...EXTERNAL}>
             Get started free
           </a>
-          <a className="btn btn-ghost" href="#products">
+          <a className="btn btn-ghost" href="#interfaces">
             See how it works
           </a>
+        </Reveal>
+        <Reveal delay={320}>
+          <ul className="hero-ifaces" aria-label="Interfaces">
+            {["REST API", "CLI", "MCP"].map((x) => (
+              <li key={x}>
+                <Check /> {x}
+              </li>
+            ))}
+          </ul>
         </Reveal>
       </div>
       <div className="hero-providers">
@@ -182,7 +201,7 @@ function Products() {
         <Reveal>
           <Kicker>Two products</Kicker>
           <Heading
-            lead="A unified API and a routing engine."
+            lead="A unified interface and a routing engine."
             rest="Use one, or let them work together."
           />
         </Reveal>
@@ -192,22 +211,22 @@ function Products() {
               <ApiMock />
             </div>
             <div className="product-copy">
-              <p className="product-eyebrow">Unified API</p>
+              <p className="product-eyebrow">Unified interface</p>
               <h3>One integration for search and fetch</h3>
               <p>
-                Two calls, <code>search</code> and <code>fetch</code>, over REST
-                or MCP. Bring your own provider keys. Results come back
+                Two calls, <code>search</code> and <code>fetch</code>, over REST,
+                the CLI or MCP. Bring your own provider keys. Results come back
                 normalized, with the provider and cost attached.
               </p>
               <ul className="ticks">
                 <li>
-                  <Check /> REST API and built-in MCP server
+                  <Check /> REST API, <code>polyweb</code> CLI and MCP server
                 </li>
                 <li>
                   <Check /> Fetch any URL as clean page text
                 </li>
                 <li>
-                  <Check /> Repeat calls answered from cache
+                  <Check /> One result shape, whichever provider answers
                 </li>
               </ul>
             </div>
@@ -218,13 +237,13 @@ function Products() {
             </div>
             <div className="product-copy">
               <p className="product-eyebrow">
-                Routing engine <span className="new">core</span>
+                Routing engine <span className="new">live</span>
               </p>
               <h3>Every call goes to the right provider</h3>
               <p>
-                Choose free first, lowest cost, or your own order, per project
-                and per operation. The router handles rate limits, budgets and
-                failures so your agent doesn't.
+                Rule-based routing today: free first, lowest cost, or your own
+                order, per project and per operation. The router handles rate
+                limits, budgets and failures so your agent doesn't.
               </p>
               <ul className="ticks">
                 <li>
@@ -287,7 +306,7 @@ function Routing() {
         <div className="rows">
           <Row
             title="Pick a strategy, not a vendor"
-            body="Free first spends keyless and free-tier quota before paid credits. Lowest cost follows each provider's published per-call price. Custom follows the order you drag into place. Search and fetch each keep their own order."
+            body="Free first spends keyless and free-tier quota before paid credits. Lowest cost follows each provider's published per-call price. Custom follows the order you drag into place. Each project sets its own, and search and fetch each keep their own order."
             visual={<RoutingMock />}
           />
           <Row
@@ -297,17 +316,23 @@ function Routing() {
             visual={<FallbackMock />}
           />
           <Row
+            title="Ask several, get one answer"
+            body="Fan a query out to two or more providers at once. Polyweb merges the answers with reciprocal rank fusion, drops duplicate URLs, and keeps every source that found each result. If one leg fails, the others still answer."
+            visual={<FanoutMock />}
+          />
+          <Row
+            flip
             title="Every call traced and priced"
             body="Activity shows what was sent, which provider answered, whether it came live or from cache, how long it took and what it cost. See where the money goes before the invoice does."
             visual={<TraceMock />}
           />
           <Row
-            flip
-            title="Repeat questions come from cache"
-            body="Agents ask the same things again. Polyweb answers exact repeats, fetched URLs and, with an embedding model, similar queries from cache. Every entry belongs to one account and is never served to another customer; set a project to Project only to keep it tighter still. Freshness follows the topic, so live prices and scores always go to the provider."
+            title="Repeats stay inside your tenant"
+            body="Agents ask the same things again. Polyweb can answer exact repeats, fetched URLs and, with an embedding model, similar queries from a cache scoped to your account. Entries are never served to another customer, and a project can keep its own. Each query gets a freshness class, so live prices and scores always go to the provider, through its official API on your own key."
             visual={<CacheMock />}
           />
         </div>
+        <RoutingModes />
       </div>
     </section>
   )
@@ -318,8 +343,8 @@ function Routing() {
 const FEATURES = [
   {
     icon: "M4 6h16M4 12h10M4 18h7",
-    title: "MCP server built in",
-    body: "Point Claude, Cursor or any MCP client at one URL and get search and fetch tools.",
+    title: "MCP for data and admin",
+    body: "search, fetch and get_result for any MCP client, plus an opt-in Admin MCP with read-only guards.",
   },
   {
     icon: "M8 4l-5 8 5 8M16 4l5 8-5 8",
@@ -327,9 +352,9 @@ const FEATURES = [
     body: "Two endpoints, bearer auth, JSON in and out. Works from any language.",
   },
   {
-    icon: "M12 3v18M3 12h18",
-    title: "Fanout and merge",
-    body: "Ask several providers at once and get one deduplicated list with every source kept.",
+    icon: "M4 6l5 5-5 5M11 18h9",
+    title: "Two CLIs",
+    body: "polyweb for search and fetch, polyweb-admin for projects, keys, routing and usage.",
   },
   {
     icon: "M4 19V9m6 10V5m6 14v-7m4 7H2",
@@ -343,8 +368,8 @@ const FEATURES = [
   },
   {
     icon: "M4 7l8-4 8 4-8 4zm0 5l8 4 8-4M4 17l8 4 8-4",
-    title: "Self-host, Apache-2.0",
-    body: "Run the whole stack with Docker Compose on your own infrastructure.",
+    title: "Self-host today, Apache-2.0",
+    body: "Run the whole stack with Docker Compose on your own infrastructure. Cloud hosted is coming soon.",
   },
 ]
 

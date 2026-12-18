@@ -35,8 +35,72 @@ export function logoOf(name: string): string | undefined {
 }
 
 export const NAV = [
-  { href: "#products", label: "Products" },
+  { href: "#interfaces", label: "Interfaces" },
   { href: "#routing", label: "Routing" },
+  { href: "#grounding", label: "Grounding" },
   { href: "#developers", label: "Developers" },
   { href: "#faq", label: "FAQ" },
 ]
+
+/* ------------------------------------------------------------- research */
+
+/** Independent production research the grounding section cites. */
+export const DSG_PAPER = {
+  title:
+    "Decoupling Search from Reasoning: A Vendor-Agnostic Grounding Architecture for LLM Agents",
+  org: "DoorDash Engineering",
+  url: "https://arxiv.org/abs/2606.18947",
+} as const
+
+export const ARTIFICIAL_ANALYSIS = {
+  name: "Artificial Analysis Search Index",
+  url: "https://artificialanalysis.ai/agents/search-api",
+} as const
+
+/* -------------------------------------------------------- contact form */
+
+/**
+ * Early-access and provider contact form, posted to a Google Form with a
+ * custom (Polyweb-styled) UI. Nothing here needs a backend.
+ *
+ * To connect your Google Form:
+ * 1. Create a Form with the fields below (short answer for name, email and
+ *    company; multiple choice for topic, with the exact option labels from
+ *    CONTACT_TOPICS; paragraph for message).
+ * 2. Open the Form, choose "Get pre-filled link", fill every field, and copy
+ *    the link. Each field shows up in it as `entry.<number>=...`.
+ * 3. Paste those keys below (for example "entry.1234567890"), and set
+ *    `actionUrl` to the form's response URL:
+ *    https://docs.google.com/forms/d/e/<FORM_ID>/formResponse
+ *
+ * The form submits to Google only once `actionUrl` and the `email` and
+ * `message` keys are filled in. Until then it still works: it shows an
+ * inline note pointing to GitHub Issues (and to `fallbackEmail`, when set)
+ * instead of submitting anywhere.
+ */
+export const CONTACT_FORM: {
+  actionUrl: string
+  fields: Record<ContactField, string>
+  fallbackEmail: string
+} = {
+  actionUrl: "",
+  fields: {
+    name: "",
+    email: "",
+    company: "",
+    topic: "",
+    message: "",
+  },
+  /** Optional address for the unconfigured fallback, e.g. "hello@example.com". */
+  fallbackEmail: "",
+}
+
+export type ContactField = "name" | "email" | "company" | "topic" | "message"
+
+export const CONTACT_TOPICS = [
+  "Cloud hosted early access",
+  "Provider / commercial inquiry",
+  "Something else",
+] as const
+
+export type ContactTopic = (typeof CONTACT_TOPICS)[number]
