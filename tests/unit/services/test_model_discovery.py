@@ -122,6 +122,7 @@ async def test_openrouter_gemini_openai_cohere_normalization() -> None:
                     "models": [
                         {"name": "rerank-v3.5", "endpoints": ["rerank"], "context_length": 4096},
                         {"name": "embed-v4.0", "endpoints": ["embed"], "context_length": 512},
+                        {"name": "command-a", "endpoints": ["chat"], "context_length": 128000},
                     ]
                 },
             )
@@ -183,10 +184,20 @@ async def test_openrouter_gemini_openai_cohere_normalization() -> None:
         co_rr = await disc.discover_provider_models(
             capability="rerank", provider_preset="cohere", api_key="co-key", http_client=http
         )
+        co_emb = await disc.discover_provider_models(
+            capability="embedding", provider_preset="cohere", api_key="co-key", http_client=http
+        )
+        co_llm = await disc.discover_provider_models(
+            capability="llm", provider_preset="cohere", api_key="co-key", http_client=http
+        )
         co_dec = await disc.discover_provider_models(
             capability="decisions", provider_preset="cohere", http_client=http
         )
         assert co_rr.ok and [m.id for m in co_rr.models] == ["rerank-v3.5"]
+        assert co_emb.ok and [m.id for m in co_emb.models] == ["embed-v4.0"]
+        assert co_emb.endpoint_url == "https://api.cohere.com/v1/models?endpoint=embed"
+        assert co_llm.ok and [m.id for m in co_llm.models] == ["command-a"]
+        assert co_llm.endpoint_url == "https://api.cohere.com/v1/models?endpoint=chat"
         assert co_dec.ok and co_dec.models == [] and co_dec.manual_entry_allowed is True
 
 
@@ -823,6 +834,8 @@ async def test_probe_edge_cases_empty_vector_llm_modelless_and_http200_error(
             return httpx.Response(200, json={"data": [{"index": 0, "embedding": []}]})
         if url == "https://openrouter.ai/api/v1/models":
             return httpx.Response(200, json={"data": [{"id": "openai/gpt-4o-mini"}]})
+        if url == "https://api.cohere.com/v1/models":
+            return httpx.Response(200, json={"models": [{"name": "command-a"}]})
         if url == "https://bad-cat.example.com/v1/models":
             return httpx.Response(200, json={"unexpected": True})
         if url == "https://err-llm.example.com/v1/chat/completions":
@@ -891,6 +904,22 @@ async def test_probe_edge_cases_empty_vector_llm_modelless_and_http200_error(
         )
         assert llm_cat.ok is True and llm_cat.details and "catalog" in llm_cat.details
         assert "GET https://openrouter.ai/api/v1/models" in seen_urls
+
+        co_cat = await probes.test_model_connection(
+            h.repo,
+            h.vault,
+            _ADMIN,
+            md.ModelConnectionTestRequest(
+                capability="llm",
+                provider_preset="cohere",
+                backend="openai_compat",
+                base_url=None,
+                model=None,
+            ),
+            http_client=http,
+        )
+        assert co_cat.ok is True and co_cat.details and "catalog" in co_cat.details
+        assert "GET https://api.cohere.com/v1/models" in seen_urls
 
         bad_cat = await probes.test_model_connection(
             h.repo,

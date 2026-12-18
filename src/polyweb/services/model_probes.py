@@ -59,6 +59,12 @@ class _ProbeOutcome:
 
 def _llm_endpoint_url(base_url: str, preset: mr.ProviderPresetId, suffix: str) -> str:
     clean = base_url.rstrip("/")
+    if preset == "cohere" and suffix == "/models":
+        for compat in ("/compatibility/v1", "/compatibility", "/v2", "/v1"):
+            if urlsplit(clean).path.endswith(compat):
+                clean = clean.removesuffix(compat)
+                break
+        return f"{clean}/v1/models"
     if clean.endswith(suffix):
         return clean
     if preset == "openrouter" and not clean.endswith(("/api/v1", "/v1")):

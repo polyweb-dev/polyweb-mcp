@@ -220,7 +220,7 @@ def _cohere_target(
     capability: mr.CapabilitySlot, base_url: str, api_key: str | None
 ) -> _CatalogTarget:
     ep = _COHERE_ENDPOINTS[capability]
-    root = _strip_suffixes(base_url, ("/v2", "/v1"))
+    root = _strip_suffixes(base_url, ("/compatibility/v1", "/compatibility", "/v2", "/v1"))
     if ep is None:
         return _CatalogTarget(
             endpoint_url=f"{root}/v1/models",
@@ -446,8 +446,6 @@ def _parse_ollama(body: object, capability: mr.CapabilitySlot) -> list[md.Discov
         )
         if model is not None:
             out.append(model)
-    if capability == "embedding":
-        out.sort(key=lambda m: (not any(t in m.id.lower() for t in _EMBED_HINT_TOKENS), m.id))
     return out
 
 
