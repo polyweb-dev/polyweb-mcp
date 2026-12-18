@@ -13,6 +13,7 @@ const ADMIN_LABELS = [
   "Provider keys",
   "Provider catalog",
   "Quotas",
+  "Storage",
   "Cache",
   "Updates",
 ]
@@ -22,6 +23,7 @@ const ADMIN_HREFS = [
   "/account/keys",
   "/system/providers",
   "/system/quotas",
+  "/system/storage",
   "/system/cache",
   "/system/updates",
 ]
@@ -104,10 +106,17 @@ describe("NavList permission filter", () => {
     expect(ariaLabels(navLinks())).toEqual(["Account"])
   })
 
-  it("shows Cache and Updates, but no Accounts link, with system.settings.write alone", () => {
+  it("shows Storage, Cache and Updates, but no Accounts link, with system.settings.write alone", () => {
     renderNav(["system.settings.write"])
 
-    expect(ariaLabels(navLinks())).toEqual(["Account", "Cache", "Updates"])
+    expect(ariaLabels(navLinks())).toEqual(["Account", "Storage", "Cache", "Updates"])
+    expect(screen.getByRole("link", { name: "Storage" })).toHaveAttribute("href", "/system/storage")
+  })
+
+  it("hides Storage from a settings reader without system.settings.write", () => {
+    renderNav(SETTINGS_READER_PERMISSIONS)
+
+    expect(screen.queryByRole("link", { name: "Storage" })).not.toBeInTheDocument()
   })
 
   it("shows Provider catalog (hosting the Credentials tab) with system.credentials.manage alone", () => {
