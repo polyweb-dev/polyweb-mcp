@@ -1,6 +1,6 @@
 /** Choice catalogs and probe readouts for System > Storage, kept out of the components. */
 import { formatMs } from "@/domains/cache"
-import type { DeploymentMode, SqlEngine, StorageProbeState, StorageTestResponse } from "@/domains/storage"
+import type { DeploymentMode, SqlEngine, StorageProbeState, StorageTestResponse, VectorEngine, VectorEngineOption } from "@/domains/storage"
 import { readableMessage } from "@/shared/lib/readableMessage"
 import type { SelectOption } from "@/shared/ui/select"
 
@@ -10,6 +10,7 @@ export interface ProbeFact { label: string; value: string; tone?: FactTone; mono
 
 export const PILLAR_TABS = [
   { value: "sql", label: "SQL database" },
+  { value: "vector", label: "Vector storage" },
 ] as const
 
 export const SQL_ENGINE_CHOICES: readonly ChoiceOption<SqlEngine>[] = [
@@ -17,6 +18,17 @@ export const SQL_ENGINE_CHOICES: readonly ChoiceOption<SqlEngine>[] = [
   { value: "postgresql", label: "PostgreSQL", description: "Your own server, Amazon RDS, Neon, or Supabase" },
   { value: "mysql", label: "MySQL / MariaDB", description: "Your own server or a managed cloud instance" },
 ]
+const VECTOR_COPY: Record<VectorEngine, string> = {
+  sqlite: "Vectors in the embedded cache database", qdrant: "Self-hosted over HTTP or Qdrant Cloud over HTTPS",
+  pgvector: "Vectors inside your PostgreSQL database", pinecone: "Managed serverless vector index",
+  weaviate: "Self-hosted or Weaviate Cloud", milvus: "Self-hosted Milvus or Zilliz Cloud",
+}
+/** Adapter-ready engines stay visible on the roadmap but cannot be picked, so a save never hits a 422. */
+export const vectorChoices = (engines: readonly VectorEngineOption[]): ChoiceOption<VectorEngine>[] =>
+  engines.map((e) => {
+    const ready = e.status === "adapter_ready"
+    return { value: e.engine, label: e.label, description: VECTOR_COPY[e.engine] || e.description, ...(ready ? { badge: "Coming soon", disabled: true } : {}) }
+  })
 
 export const DEPLOYMENT_LABELS: Record<DeploymentMode, string> = { local: "Local", cloud: "Cloud" }
 export const SQL_INPUT_LABELS = { fields: "Connection fields", dsn: "Connection URL" } as const
@@ -48,7 +60,10 @@ function sqlFacts(d: StorageTestResponse["details"]): Array<ProbeFact | null> {
 
 /** Readable facts of one probe result, skipping fields the pillar does not report. */
 export function probeFacts(result: StorageTestResponse): ProbeFact[] {
-  return sqlFacts(result.details).filter((row): row is ProbeFact => row !== null)
+  const d = result.details
+  const rows: Array<ProbeFact | null> = result.pillar === "sql" ? sqlFacts(d)
+    : [d.effective_collection_name === null ? null : { label: "Active collection", value: d.effective_collection_name, mono: true }]
+  return rows.filter((row): row is ProbeFact => row !== null)
 }
 
 export interface ProbeSummary { tag: string | null; tone: FactTone; text: string; failed: boolean }

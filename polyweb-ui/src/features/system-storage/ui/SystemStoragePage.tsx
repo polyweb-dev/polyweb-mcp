@@ -10,9 +10,11 @@ import { SettingsSaveBar } from "@/shared/ui/SettingsSaveBar"
 import { PILLAR_TABS } from "../model/storageCatalog"
 import { STORAGE_CONFLICT_MESSAGE, useSystemStorageController } from "../model/useSystemStorageController"
 import { SqlStoragePanel } from "./SqlStoragePanel"
+import { StorageMaintenanceCard } from "./StorageMaintenanceCard"
+import { VectorStoragePanel } from "./VectorStoragePanel"
 
-/** Dedicated system-wide storage page (`/system/storage`, admin-only): SQL database pillar. */
-export function SystemStoragePage() {
+/** Dedicated system-wide storage page (`/system/storage`, admin-only): SQL database and vector store. */
+export function SystemStoragePage({ cachePath }: { cachePath: string }) {
   const ctrl = useSystemStorageController()
   const [tab, setTab] = useState<string>("sql")
   const { current, loaded } = ctrl
@@ -36,7 +38,9 @@ export function SystemStoragePage() {
           <PillTabs options={PILLAR_TABS} ariaLabel="Storage pillars" idPrefix="system-storage" value={tab} onValueChange={setTab} className="gap-6">
             <PillTabsList />
             <PillTabsPanel value="sql"><SqlStoragePanel ctrl={ctrl} draft={current.sql} view={loaded.sql} /></PillTabsPanel>
+            <PillTabsPanel value="vector"><VectorStoragePanel ctrl={ctrl} draft={current.vector} view={loaded.vector} /></PillTabsPanel>
           </PillTabs>
+          <StorageMaintenanceCard cachePath={cachePath} />
         </div>
       )}
       <SettingsSaveBar changeCount={ctrl.changeCount} invalidCount={ctrl.invalidCount} pending={ctrl.busy} onDiscard={ctrl.discard} onSave={save} />
