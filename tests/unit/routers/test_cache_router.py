@@ -10,7 +10,8 @@ from typing import cast
 from uuid import uuid4
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
+from pydantic import BaseModel, field_validator
 from pytest import MonkeyPatch, mark, raises
 
 from polyweb.configuration import config
@@ -261,6 +262,10 @@ async def test_metrics_cleanup_redaction_and_domain_errors(monkeypatch: MonkeyPa
         assert (await cli.get(_MET)).status_code == 200
         p1 = b'{"expected_revision":0,"config":{},"qdrant_api_key":"sk-b 6"}'
         p2 = b'{"expected_revision":"x","config":{"x_api_key":"sk-n"},"qdrant_api_key":1}'
+        p3 = (
+            b'{"password":"pw-secret","dsn":"postgresql://u:p@h/d",'
+            b'"api_key":"ak-9","auth_headers":"X-A: h-9"}'
+        )
         for m, u, body, secrets in (
             ("PUT", _CFG, b'{"qdrant_api_key":"sk-mal-9",bad', ("sk-mal-9",)),
             ("PUT", _CFG, b'"sk-raw-8"', ("sk-raw-8",)),
@@ -268,6 +273,7 @@ async def test_metrics_cleanup_redaction_and_domain_errors(monkeypatch: MonkeyPa
             ("PUT", _CFG, p1, ("sk-b 6",)),
             ("PUT", _CFG, p2, ("sk-n",)),
             ("POST", _PRB, b'{"target":"vector_store","extra_api_key":"sk-4"}', ("sk-4",)),
+            ("PUT", _CFG, p3, ("pw-secret", "postgresql://u:p@h/d", "ak-9", "X-A: h-9")),
         ):
             r = await cli.request(m, u, content=body, headers={"content-type": "application/json"})
             assert r.status_code == 422 and all(s not in r.text for s in secrets)
@@ -291,6 +297,7 @@ async def test_metrics_cleanup_redaction_and_domain_errors(monkeypatch: MonkeyPa
         for exc, code, tok in (
             (ss.SettingsRevisionConflict(), 409, "SETTINGS_REVISION_CONFLICT"),
             (ce.ResourceConflict("CACHE_CONFLICT", "dup"), 409, "CACHE_CONFLICT"),
+            (ss.SettingsCorrupt("corrupt row"), 500, "corrupt"),
             (ss.SettingsStorageUnavailable("down http://10.0.0.1"), 503, "[URL]"),
             (ce.ControlStorageUnavailable("locked"), 503, "locked"),
             (ss.SettingsNotFound("missing"), 404, "not found"),
@@ -309,3 +316,42 @@ async def test_metrics_cleanup_redaction_and_domain_errors(monkeypatch: MonkeyPa
             monkeypatch.setattr(sa, fn, lambda *_a, _e=exc, **_k: _raise(_e))
             with raises(type(exc)):
                 await cli.request(m, _CFG, json=_PUT if m == "PUT" else None)
+
+
+class _EchoSecretPayload(BaseModel):
+    password: str | None = None
+    dsn: str | None = None
+    api_key: str | None = None
+    auth_headers: object = None
+
+    @field_validator("password", "dsn", "api_key", "auth_headers")
+    @classmethod
+    def _echo(cls, v: object) -> object:
+        if v is not None:
+            raise ValueError(f"rejected value {v}")
+        return v
+
+
+@mark.asyncio
+async def test_secret_safe_route_scrubs_echoed_storage_secret_keys() -> None:
+    """SecretSafeRoute scrubs echoed password/dsn/api_key/auth_headers (including nested leaves)."""
+    app = FastAPI()
+    router = APIRouter(route_class=cr.SecretSafeRoute)
+
+    @router.post("/echo")
+    async def _endpoint(body: _EchoSecretPayload) -> dict[str, object]:
+        return body.model_dump()
+
+    app.include_router(router)
+    payload = {
+        "password": "pw-echo-secret",
+        "dsn": "postgresql://u:dsn-echo-secret@db.io/app",
+        "api_key": "ak-echo-secret",
+        "auth_headers": {"X-Custom-Auth": "hdr-nested-secret"},
+    }
+    async with _cli(app) as cli:
+        resp = await cli.post("/echo", json=payload)
+    assert resp.status_code == 422
+    for leaked in ("pw-echo-secret", "dsn-echo-secret", "ak-echo-secret", "hdr-nested-secret"):
+        assert leaked not in resp.text
+    assert "[REDACTED]" in resp.text

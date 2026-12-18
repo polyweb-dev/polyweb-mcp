@@ -4,12 +4,13 @@ Thin transport layer over :mod:`polyweb.services.cache_admin`,
 :mod:`polyweb.services.cache_admin_probes`, :mod:`polyweb.services.cache_service`,
 and :mod:`polyweb.services.settings`.
 
-Every route uses :class:`_SecretSafeRoute` so FastAPI ``RequestValidationError``
-responses never echo ``input``, ``ctx``, or secret ``*_api_key`` values (including
-malformed JSON, raw non-dict payloads, and invalid secret fields), and domain
-exceptions map cleanly to stable HTTP statuses. Shared resolution, telemetry
-flush, metrics query, and cleanup helpers are exported in ``__all__`` for
-zero-duplication reuse by project-scoped cache routes.
+Every route uses :class:`SecretSafeRoute` so FastAPI ``RequestValidationError``
+responses never echo ``input``, ``ctx``, or secret field values (``*_api_key``,
+``password``, ``dsn``, ``api_key``, ``auth_headers`` — including malformed JSON,
+raw non-dict payloads, and invalid secret fields), and domain exceptions map
+cleanly to stable HTTP statuses. Shared resolution, telemetry flush, metrics
+query, and cleanup helpers are exported in ``__all__`` for zero-duplication
+reuse by project-scoped cache and storage routes.
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ _DOMAIN_ERRORS: Final[tuple[type[Exception], ...]] = (
     AuthorizationDenied,
     ss.SettingsConflict,
     ce.ResourceConflict,
+    ss.SettingsCorrupt,
     ss.SettingsStorageUnavailable,
     ce.ControlStorageUnavailable,
     ss.SettingsNotFound,
@@ -93,19 +95,25 @@ class _AuxInvalidatable(Protocol):
     def invalidate_aux_runtimes(self) -> Awaitable[None] | None: ...
 
 
+_SEC_KEYS: Final = frozenset({"password", "dsn", "api_key", "auth_headers"})
+
+
 def _extract_secret_values(body: object) -> tuple[str, ...]:
     secrets: list[str] = []
-    stack: list[object] = [body]
+    stack: list[tuple[object, bool]] = [(body, False)]
     while stack:
-        node = stack.pop()
-        if isinstance(node, Mapping):
+        node, in_secret = stack.pop()
+        if isinstance(node, str):
+            if in_secret:
+                secrets.append(node)
+        elif isinstance(node, Mapping):
             for k, v in node.items():
-                if isinstance(k, str) and k.endswith("_api_key") and isinstance(v, str):
-                    secrets.append(v)
-                else:
-                    stack.append(v)
+                is_s = in_secret or (
+                    isinstance(k, str) and (k in _SEC_KEYS or k.endswith("_api_key"))
+                )
+                stack.append((v, is_s))
         elif isinstance(node, (list, tuple)):
-            stack.extend(node)
+            stack.extend((item, in_secret) for item in node)
     return tuple(secrets)
 
 
@@ -140,6 +148,11 @@ def _domain_error_response(exc: Exception) -> JSONResponse:
     if isinstance(exc, (ss.SettingsConflict, ce.ResourceConflict)):
         body = {"detail": {"code": exc.code, "message": str(exc)}}
         return JSONResponse(status_code=status.HTTP_409_CONFLICT, content=body)
+    if isinstance(exc, ss.SettingsCorrupt):
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "stored settings are corrupt"},
+        )
     if isinstance(exc, (ss.SettingsStorageUnavailable, ce.ControlStorageUnavailable)):
         detail = cache_admin.sanitize_detail(str(exc), fallback="cache service unavailable")
         return JSONResponse(status_code=_503, content={"detail": detail})
@@ -149,7 +162,7 @@ def _domain_error_response(exc: Exception) -> JSONResponse:
     return JSONResponse(status_code=422, content={"detail": detail})
 
 
-class _SecretSafeRoute(APIRoute):
+class SecretSafeRoute(APIRoute):
     """APIRoute subclass that redacts 422 validation errors and translates domain errors."""
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[object, object, Response]]:
@@ -164,6 +177,9 @@ class _SecretSafeRoute(APIRoute):
                 return _domain_error_response(exc)
 
         return _safe_handler
+
+
+_SecretSafeRoute = SecretSafeRoute
 
 
 def resolve_cache_repository(request: Request) -> SQLiteRepository:
@@ -274,7 +290,7 @@ async def run_cache_cleanup(
     return result
 
 
-def _reload_callback(cache: CacheService | None) -> cache_admin.ConfigUpdatedCallback | None:
+def resolve_reload_callback(cache: CacheService | None) -> cache_admin.ConfigUpdatedCallback | None:
     if cache is None:
         return None
     if isinstance(cache, _ConfigReloadable):
@@ -283,6 +299,9 @@ def _reload_callback(cache: CacheService | None) -> cache_admin.ConfigUpdatedCal
     if isinstance(semantic, _RuntimeInvalidatable):
         return lambda _doc: semantic.invalidate_runtime()
     return None
+
+
+_reload_callback = resolve_reload_callback
 
 
 async def _invalidate_aux(cache: CacheService | None) -> None:
@@ -296,7 +315,7 @@ async def _invalidate_aux(cache: CacheService | None) -> None:
             _LOGGER.warning("cache_router.invalidate_aux_failed; continuing", exc_info=True)
 
 
-def _resolve_cache_db_path(cache: CacheService | None, repository: SQLiteRepository) -> Path | None:
+def resolve_cache_db_path(cache: CacheService | None, repository: SQLiteRepository) -> Path | None:
     store_path = getattr(getattr(cache, "_store", None), "database_path", None)
     if isinstance(store_path, Path):
         return store_path
@@ -306,9 +325,15 @@ def _resolve_cache_db_path(cache: CacheService | None, repository: SQLiteReposit
     return resolve_cache_database_path(repo_path, explicit_cache_database=get_settings().cache_db)
 
 
-def _resolve_cache_http_client(request: Request) -> httpx.AsyncClient | None:
+_resolve_cache_db_path = resolve_cache_db_path
+
+
+def resolve_cache_http_client(request: Request) -> httpx.AsyncClient | None:
     client = getattr(request.app.state, "cache_http_client", None)
     return client if isinstance(client, httpx.AsyncClient) else None
+
+
+_resolve_cache_http_client = resolve_cache_http_client
 
 
 system_cache_router = APIRouter(
@@ -469,6 +494,7 @@ def register_cache_routes(app: FastAPI) -> None:
 __all__ = [
     "CachePrincipal",
     "MetricsWindowHours",
+    "SecretSafeRoute",
     "_SecretSafeRoute",
     "flush_cache_telemetry",
     "load_system_cache_policy",
@@ -477,9 +503,12 @@ __all__ = [
     "register_cache_routes",
     "require_cache_service",
     "resolve_allow_private_endpoints",
+    "resolve_cache_db_path",
+    "resolve_cache_http_client",
     "resolve_cache_repository",
     "resolve_cache_service",
     "resolve_metrics_store",
+    "resolve_reload_callback",
     "resolve_secret_store",
     "run_cache_cleanup",
     "system_cache_router",
