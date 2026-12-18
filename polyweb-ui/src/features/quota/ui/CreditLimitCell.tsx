@@ -37,6 +37,12 @@ function barRow(bar: RateBarView, providerName: string, opt: { title: string | n
   )
 }
 
+function railBarRows(view: ProviderCardView, auth: ProviderAuthLimits, keyBalance: KeyBalance | null) {
+  if (view.rule.noRateBars || (keyBalance?.authMode === "keyless" && auth.auth_mode !== "keyless")) return []
+  const fetchAvailable = auth === view.auth ? view.fetchAvailable : operationAvailable(auth, "fetch")
+  return rateBarRows(auth.rate_progress, fetchAvailable, view.rule.sharedRateBars)
+}
+
 /**
  * The Credit / Balance limit cell: the hour and day quota rows of a rail
  * (Tinyfish's three rows, Keenable keyless), else its credit, dollar and
@@ -44,8 +50,7 @@ function barRow(bar: RateBarView, providerName: string, opt: { title: string | n
  * in the Rate limits cell.
  */
 export function CreditLimitCell({ providerName, view, auth, keyBalance }: CreditLimitCellProps): ReactNode {
-  const fetchAvailable = auth === view.auth ? view.fetchAvailable : operationAvailable(auth, "fetch")
-  const barRows = view.rule.noRateBars ? [] : rateBarRows(auth.rate_progress, fetchAvailable, view.rule.sharedRateBars)
+  const barRows = railBarRows(view, auth, keyBalance)
   const lines = barRows.length > 0 ? grantCaps(auth) : creditLimitLines(view, auth, keyBalance)
   const caps = lines.length === 0 ? null : <div data-credit-limits className="tnum flex flex-col max-md:items-end gap-0.5 text-[11px] xl:text-[12px] leading-tight text-[var(--text)]">{lines.map((line) => <span key={line} className="whitespace-nowrap">{line}</span>)}</div>
   if (barRows.length === 0) return caps ?? <span className="text-[var(--muted)]">Not published</span>

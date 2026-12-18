@@ -217,7 +217,7 @@ interface LimitSpans { credit: number; rate: number; showTier: boolean }
 /** The Credit / Balance limit and Rate limits cells a row starts; a span of 0 leaves the cell to an earlier row's span. */
 function limitCells(input: TableRowsInput, key: KeyBalance | null, at: LimitSpans): ReactNode {
   return <>
-    {at.credit > 0 && <td rowSpan={at.credit} data-label="Credit / Balance limit" className="align-middle">{input.creditFor(at.credit > 1 ? null : key)}</td>}
+    {at.credit > 0 && <td rowSpan={at.credit} data-label="Credit / Balance limit" className="align-middle">{input.creditFor(key)}</td>}
     {at.rate > 0 && <td rowSpan={at.rate} data-label="Rate limits" className="align-middle">{input.limitsFor(key, at.showTier)}</td>}
   </>
 }
