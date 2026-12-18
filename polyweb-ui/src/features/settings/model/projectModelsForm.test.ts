@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { PROJECT_ALPHA_ID } from "@/test/accessFixtures"
 import { PRESETS_FIXTURE, bindingFixture, projectModelsFixture } from "@/test/modelsFixtures"
-import { buildProjectModelsUpdate, currentOverride, switchMode } from "./projectModelsForm"
+import { buildProjectModelsUpdate, currentOverride, overrideChanges, switchMode } from "./projectModelsForm"
 
 const CLEAN_OFF = {
   enabled: false, deployment_mode: "custom", provider_preset: "custom", backend: "none", base_url: null, model: null, dimensions: null, timeout_ms: 5000,
@@ -23,5 +23,13 @@ describe("switchMode", () => {
     expect(custom.binding).toMatchObject({ enabled: true, deployment_mode: "custom", provider_preset: "custom", backend: "openai_compat" })
     const off = switchMode({ current: custom, mode: "off", loaded, cap: "rerank", presets: PRESETS_FIXTURE })
     expect(off.binding).toMatchObject({ enabled: false, provider_preset: "custom" })
+  })
+
+  it("leaves no pending change when a typed override is reverted to Inherit", () => {
+    const loaded = projectModelsFixture(PROJECT_ALPHA_ID)
+    const custom = switchMode({ current: currentOverride(loaded, {}, "rerank"), mode: "custom", loaded, cap: "rerank", presets: PRESETS_FIXTURE })
+    const typed = { ...custom, binding: custom.binding && { ...custom.binding, api_key: "sk-tei-draft" } }
+    expect(overrideChanges(loaded, typed, "rerank")).toBe(1)
+    expect(overrideChanges(loaded, switchMode({ current: typed, mode: "inherit", loaded, cap: "rerank", presets: PRESETS_FIXTURE }), "rerank")).toBe(0)
   })
 })

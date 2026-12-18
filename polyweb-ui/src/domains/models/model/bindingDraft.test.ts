@@ -27,6 +27,15 @@ describe("presetBaseUrl", () => {
   })
 })
 
+describe("applyPreset", () => {
+  it("drops a typed draft key and model when switching provider, so a key never follows a new origin", () => {
+    const typed = { ...draftFromBinding(bindingFixture()), api_key: "sk-openrouter-draft-only", model: "baai/bge-m3" }
+    const switched = applyPreset(typed, preset("tei"), "rerank")
+    expect(switched).toMatchObject({ provider_preset: "tei", backend: "tei", base_url: "http://localhost:8080", api_key: "", model: "" })
+    expect(applyPreset(typed, preset("openrouter"), "rerank")).toBe(typed)
+  })
+})
+
 describe("storedKeyWillDrop", () => {
   const decisions = bindingFixture({
     provider_preset: "openrouter", backend: "systemone_http", base_url: null, api_key_configured: true, vault_origin: "https://openrouter.ai",
