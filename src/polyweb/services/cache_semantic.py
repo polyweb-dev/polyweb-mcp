@@ -202,22 +202,13 @@ class SemanticCacheEngine:
     async def _build_emb(self, pol: _Pol) -> ce.EmbeddingAdapter | None:
         if self._emb_ov is not None or pol.embedding_backend is _Emb.NONE:
             return self._emb_ov
-        dims = pol.embedding_dimensions
         if pol.embedding_backend is _Emb.FASTEMBED:
-            model = pol.embedding_model or ce.DEFAULT_FASTEMBED_MODEL
-            return _safe_build("embedding", ce.FastEmbedAdapter, model=model, dimensions=dims)
-        if not (url := pol.embedding_base_url) or core.effective_cache_fingerprint(pol) is None:
+            return _safe_build("embedding", rt.build_cache_embedder, pol, None, self._allow_private)
+        if not pol.embedding_base_url or core.effective_cache_fingerprint(pol) is None:
             return None
+        key = await self._secret("embedding", pol.vault_revision)
         return _safe_build(
-            "embedding",
-            ce.OpenAICompatibleEmbeddingAdapter,
-            url,
-            model=pol.embedding_model,
-            api_key=await self._secret("embedding", pol.vault_revision),
-            dimensions=dims,
-            backend=pol.embedding_backend,
-            allow_private=self._allow_private,
-            client=self._http,
+            "embedding", rt.build_cache_embedder, pol, key, self._allow_private, self._http
         )
 
     async def _build_aux(
@@ -230,14 +221,7 @@ class SemanticCacheEngine:
                 rs if rs is not None else core.vault_slot_name("rerank", pol.vault_revision)
             )
             rr = _safe_build(
-                "rerank",
-                cr.build_reranker_adapter,
-                backend=pol.rerank_backend,
-                base_url=pol.rerank_base_url,
-                model=pol.rerank_model,
-                api_key=r_k,
-                allow_private_endpoints=self._allow_private,
-                client=self._http,
+                "rerank", rt.build_cache_reranker, pol, r_k, self._allow_private, self._http
             )
             if rr is not None:
                 owned.append(rr)
@@ -247,14 +231,7 @@ class SemanticCacheEngine:
                 cs if cs is not None else core.vault_slot_name("classifier", pol.vault_revision)
             )
             clf = _safe_build(
-                "classifier",
-                cc.build_query_classifier,
-                backend=pol.classifier_backend,
-                base_url=pol.classifier_base_url,
-                model=pol.classifier_model,
-                api_key=c_k,
-                allow_private_endpoints=self._allow_private,
-                client=self._http,
+                "classifier", rt.build_cache_classifier, pol, c_k, self._allow_private, self._http
             )
             if clf is not None:
                 owned.append(clf)
