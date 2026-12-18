@@ -256,6 +256,8 @@ class ModelRegistryService:
             holder.append(await self._prj_resp(project_id, nr, np, row, sd, smr, session=s))
             fset = update.model_fields_set
             changed = [f"models.{sl}" for sl in mr.CAPABILITY_SLOTS if sl in fset]
+            if lb:
+                changed.append("cache_models.vault_revision")
             return np, changed
 
         try:
@@ -270,6 +272,12 @@ class ModelRegistryService:
             raise ss.SettingsConflict("SETTINGS_CONFLICT", _CONFLICT) from exc
         return holder[-1]
 
+    async def _project_slot_in_session(self, s: AsyncSession, slot: _S, project_id: UUID) -> _B:
+        p_row = await br._get_ns(s, sm.SETTINGS_NAMESPACE, project_id)
+        pm_row = await br._get_ns(s, MODELS_NAMESPACE, project_id)
+        pb, _, _ = br._merge(ss.project_document(p_row), pm_row, project_id)
+        return pb[slot]
+
     async def _effective_in_session(
         self, s: AsyncSession, slot: _S, *, project_id: UUID | None = None
     ) -> tuple[_B, bool]:
@@ -277,22 +285,23 @@ class ModelRegistryService:
         sb, spriv, _ = br._merge(sdoc, await br._get_ns(s, MODELS_NAMESPACE))
         win = sb[slot]
         if project_id is not None:
-            p_row = await br._get_ns(s, sm.SETTINGS_NAMESPACE, project_id)
-            pm_row = await br._get_ns(s, MODELS_NAMESPACE, project_id)
-            pb, _, _ = br._merge(ss.project_document(p_row), pm_row, project_id)
-            if pb[slot] is not None:
-                win = pb[slot]
+            proj_slot = await self._project_slot_in_session(s, slot, project_id)
+            if proj_slot is not None:
+                win = proj_slot
         return win, self._priv and spriv
 
     async def resolve_effective_binding(
         self, slot: _S, *, project_id: UUID | None = None
     ) -> tuple[_B, str | None, bool]:
         """Resolve effective (binding, api_key, allow_private) for a slot and optional project."""
-        async with self._repo.session() as s:
-            await begin_read_snapshot(s)
-            win, priv = await self._effective_in_session(s, slot, project_id=project_id)
-            sec = await br._resolve_secret(slot, win, self._store, session=s)
-        return win, sec, priv
+        try:
+            async with self._repo.session() as s:
+                await begin_read_snapshot(s)
+                win, priv = await self._effective_in_session(s, slot, project_id=project_id)
+                sec = await br._resolve_secret(slot, win, self._store, session=s)
+            return win, sec, priv
+        except OperationalError as error:
+            raise ss.SettingsStorageUnavailable("the settings store is unavailable") from error
 
     async def resolve_probe_secret(
         self,
@@ -302,15 +311,27 @@ class ModelRegistryService:
         target_url: str | None = None,
         project_id: UUID | None = None,
     ) -> str | None:
-        """Resolve an inline or origin-matched vault secret for model discovery/health probes."""
+        """Resolve an inline or origin-matched vault secret for model discovery/health probes.
+
+        Fails closed when ``target_url`` is omitted, and never falls back to system vault
+        secrets when ``project_id`` is provided.
+        """
         if (inline := ca.clean_secret(inline_key)) is not None:
             return inline
-        async with self._repo.session() as s:
-            await begin_read_snapshot(s)
-            win, _ = await self._effective_in_session(s, slot, project_id=project_id)
-            return await br._resolve_secret(
-                slot, win, self._store, target_url=target_url, session=s
-            )
+        if target_url is None:
+            return None
+        try:
+            async with self._repo.session() as s:
+                await begin_read_snapshot(s)
+                if project_id is not None:
+                    win = await self._project_slot_in_session(s, slot, project_id)
+                else:
+                    win, _ = await self._effective_in_session(s, slot, project_id=None)
+                return await br._resolve_secret(
+                    slot, win, self._store, target_url=target_url, session=s
+                )
+        except OperationalError as error:
+            raise ss.SettingsStorageUnavailable("the settings store is unavailable") from error
 
     async def resolve_embedder(
         self,
