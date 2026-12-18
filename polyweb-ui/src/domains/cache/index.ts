@@ -17,7 +17,7 @@ export {
 export { PROJECT_CACHE_MODEL_SLOTS } from "./model/projectCacheModelsTypes"
 export {
   CLASSIFIER_PRESETS, EMBEDDING_PRESETS, RERANK_BACKEND_OPTIONS, RERANK_PRESETS,
-  classifierBackendLabel, classifierOptions, matchClassifierPreset, matchEmbeddingPreset, matchRerankPreset, rerankBackendLabel,
+  classifierOptions, matchClassifierPreset, matchEmbeddingPreset, matchRerankPreset,
 } from "./model/cacheModelCatalog"
 export { humanizeCacheText } from "./model/cacheText"
 export { CachePresetSelect } from "./ui/CachePresetSelect"
