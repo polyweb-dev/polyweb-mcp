@@ -87,15 +87,21 @@ def infer_preset_and_mode(
         return pr.id, pr.deployment_mode
     if be in ("heuristic", "none") or not (eff := _eff_url(slot, be, url)):
         return "custom", ("local" if be == "heuristic" else "custom")
-    p = urlsplit(eff)
+    try:
+        p = urlsplit(eff)
+        port = p.port
+    except ValueError:
+        return "custom", "custom"
     host = (p.hostname or "").rstrip(".").lower()
     priv = scrub.is_private_or_internal_host(host)
     for pr in mr.MODEL_PROVIDER_PRESETS:
+        if slot not in pr.supported_capabilities:
+            continue
         dp = urlsplit(pr.default_base_url or "")
         dh = (dp.hostname or "").lower()
         if dh and pr.deployment_mode == "cloud" and (host == dh or host.endswith(f".{dh}")):
             return pr.id, "cloud"
-        if priv and dp.port and p.port == dp.port and pr.id in ("ollama", "lm_studio"):
+        if priv and dp.port and port == dp.port and pr.id in ("ollama", "lm_studio"):
             return pr.id, pr.deployment_mode
     if be == "systemone_http" and priv:
         return "local_systemone", "self_hosted"
@@ -126,9 +132,11 @@ async def _read_vault_slot(
 async def _slot_has_secret(
     s: AsyncSession, store: AsyncSecretStore | None, slot_name: str | None
 ) -> bool:
-    if not slot_name or not isinstance(store, ca.SessionSecretStore):
+    if not slot_name or store is None:
         return False
-    return _clean(await store.get_in_session(s, slot_name)) is not None
+    if isinstance(store, ca.SessionSecretStore):
+        return _clean(await store.get_in_session(s, slot_name)) is not None
+    return _clean(await store.get(slot_name)) is not None
 
 
 def _from_leg(src: object, slot: mr.ActiveCapabilitySlot, vs: str | None, orig: str | None) -> _B:
@@ -174,7 +182,13 @@ async def _resolve_secret(
     if b is None or store is None or not b.vault_slot:
         return None
     eff = target_url if target_url is not None else _eff_url(slot, b.backend, b.base_url, b.enabled)
-    exp = b.vault_origin or _orig(slot, b.backend, b.base_url, b.enabled)
+    is_legacy_sys = b.vault_slot.startswith("cache.") and not b.vault_slot.startswith(
+        "cache.project."
+    )
+    if is_legacy_sys:
+        exp = b.vault_origin or _orig(slot, b.backend, b.base_url, b.enabled)
+    else:
+        exp = b.vault_origin
     if (to := cm.cache_endpoint_origin(eff)) is None or exp is None or to != exp:
         return None
     return await _read_vault_slot(store, b.vault_slot, session)
@@ -310,7 +324,8 @@ async def _plan_slot(
         has = await _slot_has_secret(s, store, prev.vault_slot)
     tomb = u.clear_api_key or (chg and nk is None and has)
     orig = None if tomb else (no if (nk is not None or has) else None)
-    dims = (u.dimensions if u.dimensions is not None else 512) if sl == "embedding" else None
+    prev_dims = prev.dimensions if prev is not None and prev.dimensions is not None else 512
+    dims = (u.dimensions if u.dimensions is not None else prev_dims) if sl == "embedding" else None
     ex = {"api_key", "clear_api_key"}
     d = u.model_dump(exclude=ex) | {"dimensions": dims, "vault_origin": orig}
     return (None if tomb else nk, tomb), mr.CapabilityBinding.model_validate(d), orig
@@ -382,18 +397,26 @@ async def _commit_ns(
     npriv: bool | None = None,
 ) -> ps.StoredSettings:
     lp, ep, lr = plans
+    lb, eb = _bump(lp), _bump(ep)
+    if lr[1] != lr[0] + int(lb):
+        raise ValueError(f"legacy vault revision mismatch: {lr} for bump={lb}")
+    tx_store = ca.require_session_secret_store(tx) if (lb or eb) else None
     lmap, ek = (_LSYS, "llm_vault_revision") if pid is None else (_LPRJ, "models_vault_revision")
     mrw = await _get_ns(s, MODELS_NAMESPACE, pid)
     mrev, per = (0, 0) if mrw is None else (mrw.revision, int(mrw.document.get(ek, 0)))
-    ner = per + int(_bump(ep))
-    if tx is not None and _bump(lp):
+    ner = per + int(eb)
+    if tx_store is not None and lb:
         sl = ca.VAULT_SLOTS if pid is None else ca.PROJECT_VAULT_SLOTS
         fn = ca.vault_slot_name if pid is None else partial(ca.project_vault_slot_name, pid)
-        await ca.apply_vault_plan(s, tx, lp, prev_rev=lr[0], next_rev=lr[1], slots=sl, slot_fn=fn)
-    if tx is not None and _bump(ep):
+        await ca.apply_vault_plan(
+            s, tx_store, lp, prev_rev=lr[0], next_rev=lr[1], slots=sl, slot_fn=fn
+        )
+    if tx_store is not None and eb:
         esl = ("llm",) if pid is None else ("embedding", "llm")
         efn = partial(model_vault_slot_name, project_id=pid)
-        await ca.apply_vault_plan(s, tx, ep, prev_rev=per, next_rev=ner, slots=esl, slot_fn=efn)
+        await ca.apply_vault_plan(
+            s, tx_store, ep, prev_rev=per, next_rev=ner, slots=esl, slot_fn=efn
+        )
     ex = {"api_key_configured", "api_key_hint"}
     slots: dict[str, Any] = {}
     for k, b in nb.items():
