@@ -13,30 +13,6 @@
   color: #ffc9a8;
 }
 
-.hero-ifaces {
-  list-style: none;
-  margin: 26px 0 0;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px 20px;
-  font-family: var(--mono);
-  font-size: 12.5px;
-  letter-spacing: 0.04em;
-  color: #c5cad6;
-}
-
-.hero-ifaces li {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.hero-ifaces svg {
-  color: var(--ok);
-}
-
 /* ---------------------------------------------------------- interfaces */
 
 .interfaces .lede,

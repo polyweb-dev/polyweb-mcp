@@ -140,9 +140,8 @@ function Hero() {
         </Reveal>
         <Reveal delay={160}>
           <p className="hero-sub">
-            Search and fetch across nine providers through one REST API, CLI
-            and MCP server. Your routing rules pick the provider, and fall
-            through when a key hits a rate limit, budget or timeout.
+            One REST API, CLI and MCP server across nine search providers, with
+            rule-based routing and automatic failover.
           </p>
         </Reveal>
         <Reveal delay={240} className="hero-ctas">
@@ -152,15 +151,6 @@ function Hero() {
           <a className="btn btn-ghost" href="#interfaces">
             See how it works
           </a>
-        </Reveal>
-        <Reveal delay={320}>
-          <ul className="hero-ifaces" aria-label="Interfaces">
-            {["REST API", "CLI", "MCP"].map((x) => (
-              <li key={x}>
-                <Check /> {x}
-              </li>
-            ))}
-          </ul>
         </Reveal>
       </div>
       <div className="hero-providers">
