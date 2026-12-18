@@ -33,7 +33,7 @@ describe("SQL pillar basics", () => {
     })
   })
 
-  it("switches cleanly between SQLite and server engines", () => {
+  it("switches cleanly between SQLite and server engines without mutating hidden TLS or deployment fields", () => {
     const switched = withDraft((d) => ({ ...d, sql: { ...d.sql, ...switchSqlEngine(d.sql, "sqlite") } }))
     expect(validateSql(switched.sql)).toEqual({})
     expect(buildSqlPayload(switched.sql)).toEqual({ engine: "sqlite", deployment_mode: "local", database: "polyweb.db", pool_size: 10, connect_timeout_seconds: 10 })
@@ -41,16 +41,18 @@ describe("SQL pillar basics", () => {
 
     const backToPg = { ...switched.sql, ...switchSqlEngine(switched.sql, "postgresql") }
     expect(backToPg.database).toBe("")
-    expect(backToPg.ssl_mode).toBe("prefer")
+    expect(backToPg.ssl_mode).toBe("require")
     expect(validateSql(backToPg).database).toBe("Enter the database name")
+    const restored = { ...saved(), sql: { ...backToPg, database: "polyweb" } }
+    expect(pillarChanges(saved(), restored).sql).toBe(0)
   })
 
-  it("omits SQL from the update when unchanged and sends it when edited", () => {
+  it("omits SQL from the update when unchanged and sends only rendered server fields when edited", () => {
     expect(buildStorageUpdate(4, saved(), pillarChanges(saved(), saved()))).toEqual({ expected_revision: 4 })
     const edited = withDraft((d) => ({ ...d, sql: { ...d.sql, pool_size: "25" } }))
     expect(buildStorageUpdate(4, edited, pillarChanges(saved(), edited))).toEqual({
       expected_revision: 4,
-      sql: { engine: "postgresql", deployment_mode: "cloud", database: "polyweb", ssl_mode: "require", pool_size: 25, connect_timeout_seconds: 10 },
+      sql: { engine: "postgresql", database: "polyweb", pool_size: 25, connect_timeout_seconds: 10 },
     })
   })
 })

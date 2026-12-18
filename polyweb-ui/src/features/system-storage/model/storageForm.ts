@@ -35,7 +35,7 @@ const rangeRule = (errors: PillarErrors, key: string, raw: string, [min, max, in
 const SQL_POOL_KEYS = ["pool_size", "connect_timeout_seconds"] as const
 function activeSqlKeys(d: SqlDraft): ReadonlyArray<keyof SqlDraft> {
   if (d.engine === "sqlite") return ["engine", "deployment_mode", "database", ...SQL_POOL_KEYS]
-  return ["engine", "deployment_mode", "database", "ssl_mode", ...SQL_POOL_KEYS]
+  return ["engine", "database", ...SQL_POOL_KEYS]
 }
 
 /** SQLite always runs locally. */
@@ -61,17 +61,17 @@ function countPillarChanges<T extends object>(saved: T, draft: T, keys: Readonly
 export const pillarChanges = (saved: StorageDraft, draft: StorageDraft): Record<StoragePillar, number> => ({
   sql: countPillarChanges(saved.sql, { ...draft.sql, deployment_mode: sqlDeployment(draft.sql) }, activeSqlKeys(draft.sql)),
 })
-/** Engine switch: SQLite keeps a file path without TLS; a server engine starts from an empty database name and `prefer` TLS. */
+/** Engine switch: SQLite keeps a file path and local deployment; server engines preserve stored TLS/deployment. */
 export function switchSqlEngine(d: SqlDraft, engine: SqlEngine): Partial<SqlDraft> {
-  if (engine === "sqlite") return { engine, deployment_mode: "local", database: d.engine === "sqlite" ? d.database : "polyweb.db", ssl_mode: "disable" }
-  return d.engine === "sqlite" ? { engine, database: "", ssl_mode: "prefer" } : { engine }
+  if (engine === "sqlite") return { engine, deployment_mode: "local", database: d.engine === "sqlite" ? d.database : "polyweb.db" }
+  return d.engine === "sqlite" ? { engine, database: "" } : { engine }
 }
 
-/** SQLite sends only its file and pool; server engines include SSL mode. */
+/** Send only rendered fields so backend partial merge preserves unrendered server settings. */
 export function buildSqlPayload(d: SqlDraft): SqlStorageUpdate {
-  const base = { engine: d.engine, deployment_mode: sqlDeployment(d), pool_size: Number(d.pool_size), connect_timeout_seconds: Number(d.connect_timeout_seconds) }
-  if (d.engine === "sqlite") return { ...base, database: d.database.trim() }
-  return { ...base, database: d.database.trim(), ssl_mode: d.ssl_mode }
+  const base = { engine: d.engine, database: d.database.trim(), pool_size: Number(d.pool_size), connect_timeout_seconds: Number(d.connect_timeout_seconds) }
+  if (d.engine === "sqlite") return { ...base, deployment_mode: "local" }
+  return base
 }
 
 /** Send only the pillars that changed, so an untouched pillar never rewrites its stored settings. */

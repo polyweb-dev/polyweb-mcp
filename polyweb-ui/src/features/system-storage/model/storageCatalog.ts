@@ -9,6 +9,6 @@ export const PILLAR_TABS = [
 
 export const SQL_ENGINE_CHOICES: readonly ChoiceOption<SqlEngine>[] = [
   { value: "sqlite", label: "Embedded SQLite", description: "One database file on this host. No server to run", badge: "Default" },
-  { value: "postgresql", label: "PostgreSQL", description: "Your own server, Amazon RDS, Neon, or Supabase" },
-  { value: "mysql", label: "MySQL / MariaDB", description: "Your own server or a managed cloud instance" },
+  { value: "postgresql", label: "PostgreSQL", description: "Your own server, Amazon RDS, Neon, or Supabase", badge: "Coming soon", disabled: true },
+  { value: "mysql", label: "MySQL / MariaDB", description: "Your own server or a managed cloud instance", badge: "Coming soon", disabled: true },
 ]

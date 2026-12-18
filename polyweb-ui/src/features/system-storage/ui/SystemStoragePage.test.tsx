@@ -51,6 +51,8 @@ describe("SystemStoragePage", () => {
     await screen.findByRole("heading", { name: "Storage" })
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["SQL database"])
     expect(screen.getByRole("radio", { name: /^Embedded SQLite/ })).toBeChecked()
+    expect(screen.getByRole("radio", { name: /^PostgreSQL/ })).toBeDisabled()
+    expect(screen.getByRole("radio", { name: /^MySQL/ })).toBeDisabled()
     expect(screen.getByLabelText("Database file")).toHaveValue("polyweb.db")
 
     const db = screen.getByLabelText("Database file")

@@ -26,7 +26,7 @@ export function SystemStoragePage() {
         description="Where Polyweb keeps relational data, cache vectors, and request traces for all projects"
         actions={<Button type="button" variant="outline" pending={ctrl.refreshing} pendingLabel="Refreshing…" disabled={ctrl.saving} onClick={ctrl.reload} className="gap-1.5"><RefreshCw aria-hidden="true" className="size-3.5" />Refresh</Button>}
       />
-      {ctrl.conflict && <InlineAlert text={STORAGE_CONFLICT_MESSAGE} actionLabel="Reload settings" onAction={ctrl.reload} />}
+      {ctrl.conflict && <InlineAlert text={STORAGE_CONFLICT_MESSAGE} actionLabel="Reload settings" onAction={ctrl.reload} disabled={ctrl.refreshing} />}
       {ctrl.error !== null && <InlineAlert text={ctrl.error} />}
       {ctrl.notice !== null && <p role="status" className="mb-4 text-[13px] text-[var(--status-healthy)]">{ctrl.notice}</p>}
       {phase === "loading" && <p role="status" className="text-[13px] text-[var(--muted)]">Loading storage settings…</p>}

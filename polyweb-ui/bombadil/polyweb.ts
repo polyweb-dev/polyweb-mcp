@@ -64,6 +64,7 @@ const GLOBAL_NAV_PATHS = new Set([
   "/account/keys",
   "/system/providers",
   "/system/quotas",
+  "/system/storage",
   "/system/cache",
   "/system/updates",
 ]);
