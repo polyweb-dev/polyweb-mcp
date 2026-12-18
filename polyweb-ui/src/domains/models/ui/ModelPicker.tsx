@@ -43,7 +43,7 @@ const IDLE_TEXT: Record<IdleReason, string> = {
 /** An empty catalog, with the server's explanation when it gave one (a static or optional catalog). */
 function emptyText(response: ModelDiscoveryResponse | null): string {
   const why = response?.error?.trim() ? discoveryErrorText(response.error, null) : "No models available"
-  return `${why}. Enter a model ID below`
+  return /manually|by hand|below/i.test(why) ? why : `${why}. Enter a model ID below`
 }
 
 function renderBody(props: ModelPickerProps, response: ModelDiscoveryResponse | null, onPick: (model: DiscoveredModel) => void) {
@@ -84,7 +84,11 @@ export function ModelPicker(props: ModelPickerProps) {
         <h4 className="text-[13px] font-medium text-[var(--text-strong)]">Select model</h4>
         <div className="flex items-center gap-2">
           <Button type="button" size="form" variant="outline" disabled={disabled} onClick={() => { setTyped(null); onReset() }}>Reset</Button>
-          <Button type="button" size="form" variant="outline" disabled={disabled || discovery.state.status === "idle"} onClick={discovery.refresh}>Refresh</Button>
+          <Button
+            type="button" size="form" variant="outline"
+            disabled={disabled || discovery.state.status === "idle" || discovery.state.status === "loading"}
+            onClick={discovery.refresh}
+          >Refresh</Button>
         </div>
       </div>
       {renderEndpointLine(response)}

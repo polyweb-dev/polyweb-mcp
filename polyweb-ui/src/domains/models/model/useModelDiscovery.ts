@@ -1,5 +1,5 @@
 /** Live provider catalog discovery for one binding draft: debounced, abortable, stale-safe, with explicit refresh. */
-import { useRef } from "react"
+import { useRef, useState } from "react"
 import { errorMessage } from "@/shared/api/http"
 import { isValidEndpointUrl } from "@/shared/lib/endpointUrl"
 import { redactSecrets } from "@/shared/lib/redactSecrets"
@@ -50,26 +50,32 @@ interface DiscoveryOptions { capability: ActiveCapability; draft: BindingDraft; 
 export function useModelDiscovery({ capability, draft, preset, projectId = null }: DiscoveryOptions): ModelDiscovery {
   const baseUrl = draft.base_url.trim(), liveKey = draft.clear_api_key ? "" : draft.api_key.trim()
   const current = JSON.stringify([draft.provider_preset, draft.deployment_mode, baseUrl])
-  // The scope key follows the settled target; the load reads the live draft, which equals it once settled.
   const target = useDebouncedValue(current, DEBOUNCE_MS)
   const keyRevision = useSettledRevision(liveKey, DEBOUNCE_MS)
+  const [refreshCount, setRefreshCount] = useState(0)
   const refreshRef = useRef(false)
   const reason = idleReason(draft, baseUrl, preset, capability)
   const pending = target !== current || keyRevision.pending
+  const enabled = reason === null && !pending
   const resource = useScopedResource({
-    scopeKey: `models:discover:${projectId ?? "system"}:${capability}:${target}:k${keyRevision.revision}`,
-    // Never load an unsettled draft: a gate flip while typing would otherwise fire an un-debounced request.
-    enabled: reason === null && !pending,
-    load: async (signal) => {
+    scopeKey: `models:discover:${projectId ?? "system"}:${capability}:${target}:k${keyRevision.revision}:r${refreshCount}`,
+    enabled,
+    load: (signal) => {
       const refresh = refreshRef.current
       refreshRef.current = false
-      const response = await discoverModels({
+      return discoverModels({
         capability, provider_preset: draft.provider_preset, deployment_mode: draft.deployment_mode, base_url: usesEndpoint(draft.backend) ? baseUrl || null : null,
         ...(liveKey ? { api_key: liveKey } : {}), ...(refresh ? { refresh: true } : {}), ...(projectId ? { project_id: projectId } : {}),
-      }, signal)
-      return scrubResponse(response, liveKey)
+      }, signal).then(
+        (response) => scrubResponse(response, liveKey),
+        (err: unknown) => Promise.reject(new Error(redactSecrets(errorMessage(err, "Could not load models from this endpoint"), [liveKey]))),
+      )
     },
   })
-  const refresh = () => { refreshRef.current = true; void resource.reload() }
+  const refresh = () => {
+    if (!enabled || resource.status === "loading") return
+    refreshRef.current = true
+    setRefreshCount((c) => c + 1)
+  }
   return { state: reason === null ? toState(resource, pending, liveKey) : { status: "idle", reason }, refresh }
 }

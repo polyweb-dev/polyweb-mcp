@@ -15,13 +15,23 @@ export interface ModelPickerListProps {
   onSelect: (model: DiscoveredModel) => void
 }
 
+function sliceWithSelection(matches: readonly DiscoveredModel[], value: string): DiscoveredModel[] {
+  const base = matches.slice(0, MAX_VISIBLE)
+  if (!value || base.some((m) => m.id === value)) return base
+  const selected = matches.find((m) => m.id === value)
+  return selected ? [selected, ...base.slice(0, MAX_VISIBLE - 1)] : base
+}
+
 /** The discovered catalog as radio cards, with a search box once the catalog is large. */
 export function ModelPickerList({ idPrefix, models, value, disabled = false, onSelect }: ModelPickerListProps) {
   const [query, setQuery] = useState("")
-  const matches = filterModels(models, query), visible = matches.slice(0, MAX_VISIBLE)
+  const showSearch = models.length > SEARCH_THRESHOLD
+  const activeQuery = showSearch ? query : ""
+  const matches = filterModels(models, activeQuery)
+  const visible = sliceWithSelection(matches, value)
   return (
     <div className="space-y-2">
-      {models.length > SEARCH_THRESHOLD && (
+      {showSearch && (
         <div className="relative">
           <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-[var(--muted)]" />
           <input
@@ -35,7 +45,7 @@ export function ModelPickerList({ idPrefix, models, value, disabled = false, onS
           <DiscoveredModelCard key={model.id} name={`${idPrefix}-model`} model={model} selected={model.id === value} disabled={disabled} onSelect={onSelect} />
         ))}
       </div>
-      {matches.length === 0 && <p className="text-[12px] text-[var(--muted)]">No models match “{query}”</p>}
+      {matches.length === 0 && <p className="text-[12px] text-[var(--muted)]">No models match “{activeQuery}”</p>}
       {matches.length > visible.length && (
         <p className="tnum text-[12px] text-[var(--muted)]">Showing {visible.length} of {matches.length}. Refine the search to see more</p>
       )}

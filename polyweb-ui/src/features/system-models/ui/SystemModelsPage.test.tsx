@@ -1,17 +1,19 @@
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import type { SystemModelsConfigResponse } from "@/domains/models"
 import { err, installFetchStub, ok } from "@/test/fetchMock"
-import { discoveryFixture } from "@/test/modelsFixtures"
+import { discoveryFixture, systemModelsFixture } from "@/test/modelsFixtures"
 import { SystemModelsPage } from "./SystemModelsPage"
 
-const BINDING = {
+const BINDING: SystemModelsConfigResponse["embedding"] = {
+  ...systemModelsFixture().embedding,
   enabled: true, deployment_mode: "cloud", provider_preset: "openrouter", backend: "openai_compat",
   base_url: "https://openrouter.ai/api/v1", model: "baai/bge-m3", dimensions: 1024, timeout_ms: 5000,
   api_key_configured: true, api_key_hint: "****1234", vault_slot: "cache.embedding.r1", vault_origin: "https://openrouter.ai:443",
 }
 
-const SYSTEM_PAYLOAD = {
+const SYSTEM_PAYLOAD = systemModelsFixture({
   revision: 1, vault_revision: 1, allow_private_endpoints: true, embedding_fingerprint: "fp-abc",
   embedding: BINDING, rerank: { ...BINDING, enabled: false, backend: "none", base_url: null, dimensions: null, api_key_configured: false, api_key_hint: null, vault_origin: null },
   decisions: { ...BINDING, enabled: true, deployment_mode: "local", provider_preset: "custom", backend: "heuristic", base_url: null, model: null, dimensions: null, api_key_configured: false, api_key_hint: null, vault_origin: null },
@@ -37,7 +39,7 @@ const SYSTEM_PAYLOAD = {
       docs_url: null, api_key_url: null, supported_capabilities: ["embedding"],
     },
   ],
-}
+})
 
 const DISCOVERED = discoveryFixture([{ id: "baai/bge-m3", dimensions: 1024 }])
 

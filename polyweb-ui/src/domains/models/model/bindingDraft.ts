@@ -177,6 +177,6 @@ export function withModel(draft: BindingDraft, capability: ActiveCapability, mod
   const dims = capability === "embedding" && dimensions !== null ? String(dimensions) : draft.dimensions
   return { ...draft, model: modelId, dimensions: dims }
 }
-/** Restore the provider's default endpoint for the capability and clear the model choice. */
+/** Restore the provider's default endpoint (when one exists) and clear the model choice. */
 export const resetToPreset = (draft: BindingDraft, preset: ModelProviderPreset | null, capability: ActiveCapability): BindingDraft =>
-  ({ ...draft, base_url: preset ? (presetBaseUrl(preset, capability) ?? "") : draft.base_url, model: "" })
+  ({ ...draft, base_url: presetBaseUrl(preset, capability) ?? draft.base_url, model: "" })

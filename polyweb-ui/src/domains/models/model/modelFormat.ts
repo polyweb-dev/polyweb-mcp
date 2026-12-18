@@ -39,11 +39,17 @@ function compactCount(n: number): string {
 }
 
 function formatPricing(pricing: Record<string, string> | null): string | null {
-  const entry = pricing ? Object.entries(pricing).find(([, value]) => value.trim() && Number(value) !== 0) : undefined
-  if (!entry) return pricing && Object.keys(pricing).length > 0 ? "Free" : null
-  const [kind, value] = entry, num = Number(value)
-  const price = Number.isFinite(num) ? `$${Number((num * 1_000_000).toPrecision(3))} / 1M` : value
-  return `${price} ${kind.replace(/_/g, " ")}`
+  if (!pricing) return null
+  let sawZero = false
+  for (const [kind, value] of Object.entries(pricing)) {
+    const trimmed = value.trim()
+    if (!trimmed) continue
+    const num = Number(trimmed)
+    if (!Number.isFinite(num)) continue
+    if (num > 0) return `$${Number((num * 1_000_000).toPrecision(3))} / 1M ${kind.replace(/_/g, " ")}`
+    if (num === 0) sawZero = true
+  }
+  return sawZero ? "Free" : null
 }
 
 export function modelFacts(model: DiscoveredModel): string[] {

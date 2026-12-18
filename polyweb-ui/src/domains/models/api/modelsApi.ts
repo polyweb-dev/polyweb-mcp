@@ -82,7 +82,7 @@ function decodeSystemResponse(raw: unknown): SystemModelsConfigResponse | null {
 
 const decodeModel = (raw: unknown): DiscoveredModel | null => decodeShape<DiscoveredModel>(raw, (r) => ({
   id: req(readString(r, "id")), name: req(readString(r, "name")), provider: req(readString(r, "provider")), description: optStr(r, "description"),
-  context_length: optInt(r, "context_length"), dimensions: optInt(r, "dimensions"), pricing: r.pricing == null ? null : req(decodeStringMap(r.pricing)),
+  context_length: optPosInt(r, "context_length"), dimensions: optPosInt(r, "dimensions"), pricing: r.pricing == null ? null : req(decodeStringMap(r.pricing)),
   capabilities: readMembers(r, "capabilities", CAPABILITY_SLOTS), raw_id: req(readString(r, "raw_id")),
 }))
 
@@ -93,7 +93,7 @@ function decodeDiscovery(raw: unknown): ModelDiscoveryResponse | null {
   return decodeShape<ModelDiscoveryResponse>(raw, (r) => ({
     ok: readBool(r, "ok"), models, provider_preset: req(readString(r, "provider_preset")), capability: req(readEnum(r, "capability", CAPABILITY_SLOTS)),
     endpoint_url: optStr(r, "endpoint_url"), cached: readBool(r, "cached"), fetched_at: req(readString(r, "fetched_at")),
-    manual_entry_allowed: readBool(r, "manual_entry_allowed"), error: optStr(r, "error"), status_code: optInt(r, "status_code"),
+    manual_entry_allowed: readBool(r, "manual_entry_allowed"), error: optStr(r, "error"), status_code: optPosInt(r, "status_code"),
   }))
 }
 
