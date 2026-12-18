@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react"
 import { cn } from "cn"
-import { formatPercent, type CacheTimeBucket, type CacheWindowHours } from "@/domains/cache"
+import { formatPercent, type CacheTimeBucket } from "@/domains/cache"
 import { formatCacheSavingsUsd } from "@/shared/lib/cacheProvenance"
 import { EmptyState } from "@/shared/ui/EmptyState"
 
@@ -9,13 +9,13 @@ function niceAxisMax(raw: number): number {
   return raw <= 4 ? 4 : Math.ceil(raw / step) * step
 }
 
-function axisLabel(iso: string, windowHours: CacheWindowHours): string {
+function axisLabel(iso: string, windowHours: number): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return ""
   return windowHours <= 24 ? date.toLocaleTimeString("en-US", { hour: "numeric", hour12: true }) : date.toLocaleDateString("en-US", { month: "short", day: "numeric" })
 }
 
-function bucketReadout(b: CacheTimeBucket, windowHours: CacheWindowHours): string {
+function bucketReadout(b: CacheTimeBucket, windowHours: number): string {
   const total = b.hits + b.misses
   const rate = total > 0 ? formatPercent(b.hits / total) : "0.0%"
   const label = axisLabel(b.bucketStart, windowHours) || b.bucketStart
@@ -33,7 +33,7 @@ const pctHeight = (value: number, axisMax: number): string => `${Math.max(2, (va
 
 function renderColumn(
   bucket: CacheTimeBucket, index: number,
-  chart: { axisMax: number; single: boolean; active: number | null; pinned: number | null; windowHours: CacheWindowHours; onPin: (index: number) => void },
+  chart: { axisMax: number; single: boolean; active: number | null; pinned: number | null; windowHours: number; onPin: (index: number) => void },
   onSelect: (index: number | null) => void
 ): ReactNode {
   const selected = chart.active === index
@@ -60,7 +60,7 @@ function renderColumn(
 /** Hero interactive timeline comparing cached hits (seafoam) against live calls. */
 export function CacheTimelineChart({
   timeline, windowHours, totalHits, totalMisses,
-}: { timeline: readonly CacheTimeBucket[]; windowHours: CacheWindowHours; totalHits: number; totalMisses: number }) {
+}: { timeline: readonly CacheTimeBucket[]; windowHours: number; totalHits: number; totalMisses: number }) {
   const [hovered, setHovered] = useState<number | null>(null)
   const [pinned, setPinned] = useState<number | null>(null)
   const active = hovered ?? pinned

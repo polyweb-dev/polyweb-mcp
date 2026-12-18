@@ -96,9 +96,9 @@ describe("ProjectCacheTab", () => {
     await user.click(screen.getByRole("button", { name: "Refresh" }))
     expect(await screen.findByText("82.0%")).toBeInTheDocument()
     expect(stub.requests.filter((req) => req.url.includes("/cache/metrics")).map((req) => req.url)).toEqual([
-      `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window_hours=24`,
-      `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window_hours=168`,
-      `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window_hours=168`,
+      `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window=24h`,
+      `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window=7d`,
+      `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window=7d`,
     ])
     expect(consoleError).not.toHaveBeenCalled()
   })
@@ -106,8 +106,8 @@ describe("ProjectCacheTab", () => {
   it("starts on the 30-day window when the overview links with window=30d", async () => {
     const stub = installFetchStub((req) => (req.url.includes("/cache/entries") ? ok({ items: [], total: 0 }) : ok(metricsFixture())))
     render(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache initialWindow="30d" />)
-    await waitFor(() => expect(stub.requests.map((req) => req.url)).toContain(`/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window_hours=720`))
-    expect(stub.requests.some((req) => req.url.endsWith("window_hours=24"))).toBe(false)
+    await waitFor(() => expect(stub.requests.map((req) => req.url)).toContain(`/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window=30d`))
+    expect(stub.requests.some((req) => req.url.endsWith("window=24h"))).toBe(false)
   })
 
   it("handles account-shared scope, empty-window dash hit rate, sub-1x speedup, single-bucket timeline, and retryable errors", async () => {
