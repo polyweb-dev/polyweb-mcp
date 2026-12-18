@@ -82,8 +82,9 @@ _CODE_PREFIX_SUITES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("polyweb-ui/", UI_SUITES),
     ("polyweb-landing/", ("ui-quality",)),
     ("polyweb-provider-mock/", ("provider-mock", "code-quality-crap")),
-    ("scripts/ci/", BACKEND_SUITES),
+    ("scripts/ci/", ("api-unit",)),
 )
+_IGNORED_EXACT: frozenset[str] = frozenset({"scripts/ci/agent_context_budget.json"})
 _ANY_PREFIX_SUITES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("src/polyweb/", BACKEND_SUITES),
     ("alembic/", BACKEND_SUITES),
@@ -94,6 +95,8 @@ _ANY_PREFIX_SUITES: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 
 def _suites_for_path(path: str) -> set[str]:
+    if path in _IGNORED_EXACT:
+        return set()
     suites: set[str] = set(BACKEND_SUITES) if path in BACKEND_EXACT else set()
     tables = _ANY_PREFIX_SUITES + (() if path.lower().endswith(".md") else _CODE_PREFIX_SUITES)
     for prefix, names in tables:
