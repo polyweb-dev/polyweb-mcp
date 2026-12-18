@@ -19,7 +19,12 @@ Router for Polyweb PR shipping, review routing, scoring, and merge safety. Adapt
 ## 1. Autonomy Modes (`full-send` vs. `full-stop`)
 
 - **`full-send` (auto-merge eligible *only* when explicitly granted):** narrow bug fixes with repro, pure refactors with pinned behavior, CI/test fixes, spec-locked backend slices. Requires green required CI, passing rubric, zero blockers. **Never** use `--admin`.
-- **`full-stop` (mandatory human approval before merge):** new UI/UX patterns or redesigns, experimental PR splits (require human visual **keep / cut / change** sign-off *before* splitting), auth/vault/billing/migrations/security-PII boundaries, or any PR whose diff grew meaningfully during review.
+- **`full-stop` (mandatory human approval + explicit human attention flag before merge):**
+  - Any PR that changes **API/MCP/CLI response shapes, schemas, wire contracts, or error formats**.
+  - Any PR that introduces **architectural shifts, layer/boundary changes, new abstractions/engines, or DB migrations**.
+  - New UI/UX patterns or redesigns, experimental PR splits (require human visual **keep / cut / change** sign-off *before* splitting).
+  - Auth, vault/CAS, billing/quotas, security/PII redaction boundaries, or any PR whose diff grew meaningfully during review.
+  - **Escalation banner:** When reviewing any PR matching the above, lead the summary to the user with a `Human Attention Required` callout naming the exact contract/architecture surface changed, even if CI and engineering scores are green.
 - **WIP on pushback (mandatory):** on *any* human pushback or question on an open PR, immediately run `gh pr ready --undo <pr>`, prefix title `WIP:`, and disable auto-merge (`gh pr merge --disable-auto <pr>`) before investigating.
 
 ## 2. Relative Usage Budget Routing & Fixed Round Caps
