@@ -5,21 +5,26 @@ from __future__ import annotations
 import json
 import re
 from typing import Annotated, Any, Final, Literal, cast
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import SplitResult, parse_qs, quote, unquote, urlsplit
 
 import pydantic as pd
 
 from polyweb.models.cache import validate_cache_endpoint_url
+from polyweb.models.cache_admin import MAX_API_KEY_CHARS, _coerce_finite_float
 from polyweb.models.projects import TraceDetailPolicy
 
 STORAGE_SETTINGS_NAMESPACE: Final = "storage"
 STORAGE_SCHEMA_VERSION: Final = 1
+MAX_SECRET_CHARS: Final = MAX_API_KEY_CHARS
+MAX_AUTH_HEADERS_CHARS: Final = 16_384
 
 _HDR_RE = re.compile(r"^[A-Za-z0-9-]{1,128}\Z")
 _COLLECTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+_HOST_DELIMITERS: Final = "/@?#\\"
 _BLOCKED_AUTH_HEADERS: Final[frozenset[str]] = frozenset(
     {"host", "content-length", "transfer-encoding", "connection", "content-type"}
+    | {"te", "upgrade", "keep-alive", "trailer", "content-encoding", "proxy-connection"}
 )
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _SSL_MODES = frozenset({"disable", "prefer", "require", "verify-ca", "verify-full"})
@@ -64,7 +69,62 @@ def _reject_set_and_clear(secret: pd.SecretStr | None, cleared: bool, field_name
         raise ValueError(f"cannot both set and clear {field_name}")
 
 
+def _is_printable_ascii(value: str) -> bool:
+    return all(0x20 <= ord(ch) < 0x7F for ch in value)
+
+
+def _bound_secret(value: pd.SecretStr | None, limit: int, name: str) -> str | None:
+    if value is None:
+        return None
+    raw = value.get_secret_value()
+    if len(raw) > limit:
+        raise ValueError(f"{name} must be at most {limit} characters")
+    return raw
+
+
+def _validate_api_key(value: pd.SecretStr | None) -> pd.SecretStr | None:
+    raw = _bound_secret(value, MAX_SECRET_CHARS, "API key")
+    if raw is None:
+        return None
+    if not _is_printable_ascii(raw):
+        raise ValueError("API key must contain only printable ASCII characters")
+    cleaned = raw.strip()
+    if any(ch.isspace() for ch in cleaned):
+        raise ValueError("API key must not contain internal whitespace")
+    return pd.SecretStr(cleaned) if cleaned else None
+
+
+def _validate_password(value: pd.SecretStr | None) -> pd.SecretStr | None:
+    raw = _bound_secret(value, MAX_SECRET_CHARS, "password")
+    if raw is None:
+        return None
+    if _CTRL_RE.search(raw):
+        raise ValueError("password must not contain control characters")
+    return pd.SecretStr(cleaned) if (cleaned := raw.strip()) else None
+
+
+def _validate_dsn(value: pd.SecretStr | None) -> pd.SecretStr | None:
+    raw = _bound_secret(value, MAX_SECRET_CHARS, "DSN")
+    if raw is None or not (cleaned := raw.strip()):
+        return None
+    parse_sql_dsn(cleaned)
+    return pd.SecretStr(cleaned)
+
+
+def _validate_auth_headers(value: pd.SecretStr | None) -> pd.SecretStr | None:
+    raw = _bound_secret(value, MAX_AUTH_HEADERS_CHARS, "auth_headers")
+    if raw is None or not raw.strip(" \t\r\n"):
+        return None
+    parse_auth_headers(raw)
+    return value
+
+
 type _OptUrl = Annotated[str | None, pd.AfterValidator(validate_cache_endpoint_url)]
+type _FiniteFloat = Annotated[float, pd.BeforeValidator(_coerce_finite_float)]
+type _ApiKeySecret = Annotated[pd.SecretStr | None, pd.AfterValidator(_validate_api_key)]
+type _PasswordSecret = Annotated[pd.SecretStr | None, pd.AfterValidator(_validate_password)]
+type _DsnSecret = Annotated[pd.SecretStr | None, pd.AfterValidator(_validate_dsn)]
+type _AuthHeadersSecret = Annotated[pd.SecretStr | None, pd.AfterValidator(_validate_auth_headers)]
 type _CollectionName = Annotated[
     str,
     pd.Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"),
@@ -90,61 +150,32 @@ class VectorEngineCatalogEntry(_StorageModel):
     description: str
 
 
+def _vec(
+    engine: VectorEngine,
+    label: str,
+    status: VectorEngineStatus,
+    flags: tuple[bool, bool, bool],
+    description: str,
+) -> VectorEngineCatalogEntry:
+    local, cloud, endpoint = flags
+    return VectorEngineCatalogEntry(
+        engine=engine,
+        label=label,
+        status=status,
+        supports_local=local,
+        supports_cloud=cloud,
+        requires_endpoint=endpoint,
+        description=description,
+    )
+
+
 VECTOR_ENGINE_CATALOG: Final[tuple[VectorEngineCatalogEntry, ...]] = (
-    VectorEngineCatalogEntry(
-        engine="sqlite",
-        label="Embedded SQLite",
-        status="supported",
-        supports_local=True,
-        supports_cloud=False,
-        requires_endpoint=False,
-        description="Local SQLite vectors.",
-    ),
-    VectorEngineCatalogEntry(
-        engine="qdrant",
-        label="Qdrant",
-        status="supported",
-        supports_local=True,
-        supports_cloud=True,
-        requires_endpoint=True,
-        description="Local HTTP or Qdrant Cloud HTTPS.",
-    ),
-    VectorEngineCatalogEntry(
-        engine="pgvector",
-        label="pgvector",
-        status="adapter_ready",
-        supports_local=True,
-        supports_cloud=True,
-        requires_endpoint=True,
-        description="PostgreSQL pgvector slot.",
-    ),
-    VectorEngineCatalogEntry(
-        engine="pinecone",
-        label="Pinecone",
-        status="adapter_ready",
-        supports_local=False,
-        supports_cloud=True,
-        requires_endpoint=True,
-        description="Managed Pinecone slot.",
-    ),
-    VectorEngineCatalogEntry(
-        engine="weaviate",
-        label="Weaviate",
-        status="adapter_ready",
-        supports_local=True,
-        supports_cloud=True,
-        requires_endpoint=True,
-        description="Local/Cloud Weaviate slot.",
-    ),
-    VectorEngineCatalogEntry(
-        engine="milvus",
-        label="Milvus",
-        status="adapter_ready",
-        supports_local=True,
-        supports_cloud=True,
-        requires_endpoint=True,
-        description="Local/Cloud Milvus slot.",
-    ),
+    _vec("sqlite", "Embedded SQLite", "supported", (True, False, False), "Local SQLite vectors."),
+    _vec("qdrant", "Qdrant", "supported", (True, True, True), "Local HTTP or Qdrant Cloud HTTPS."),
+    _vec("pgvector", "pgvector", "adapter_ready", (True, True, True), "PostgreSQL pgvector slot."),
+    _vec("pinecone", "Pinecone", "adapter_ready", (False, True, True), "Managed Pinecone slot."),
+    _vec("weaviate", "Weaviate", "adapter_ready", (True, True, True), "Local/Cloud Weaviate slot."),
+    _vec("milvus", "Milvus", "adapter_ready", (True, True, True), "Local/Cloud Milvus slot."),
 )
 
 
@@ -158,11 +189,25 @@ def format_redacted_dsn(cfg: SqlStorageConfig, *, has_password: bool) -> str:
         return f"sqlite:///{cfg.database}"
     user_part = ""
     if cfg.username:
-        user_part = f"{cfg.username}:***@" if has_password else f"{cfg.username}@"
+        enc_user = quote(cfg.username, safe="")
+        user_part = f"{enc_user}:***@" if has_password else f"{enc_user}@"
+    elif has_password:
+        user_part = ":***@"
     host = f"[{cfg.host}]" if cfg.host and ":" in cfg.host else (cfg.host or "")
     port = cfg.port or DEFAULT_SQL_PORTS.get(cfg.engine)
     port_part = f":{port}" if port else ""
-    return f"{cfg.engine}://{user_part}{host}{port_part}/{cfg.database}?sslmode={cfg.ssl_mode}"
+    enc_db = quote(cfg.database, safe="")
+    return f"{cfg.engine}://{user_part}{host}{port_part}/{enc_db}?sslmode={cfg.ssl_mode}"
+
+
+def _parse_sqlite_dsn(parsed: SplitResult) -> tuple[SqlStorageConfig, None, str, bool]:
+    if parsed.netloc:
+        raise ValueError("SQLite DSN must not specify a host")
+    db = parsed.path[1:] if parsed.path.startswith("//") else parsed.path.lstrip("/")
+    if not db:
+        raise ValueError("SQLite DSN must specify a database path")
+    cfg = SqlStorageConfig(engine="sqlite", database=db, ssl_mode="disable")
+    return cfg, None, f"sqlite:///{db}", False
 
 
 def parse_sql_dsn(raw: str) -> tuple[SqlStorageConfig, pd.SecretStr | None, str, bool]:
@@ -173,11 +218,7 @@ def parse_sql_dsn(raw: str) -> tuple[SqlStorageConfig, pd.SecretStr | None, str,
     parsed = urlsplit(text)
     scheme = parsed.scheme.lower()
     if scheme in ("sqlite", "sqlite+aiosqlite"):
-        db = parsed.path[1:] if parsed.path.startswith("//") else parsed.path.lstrip("/")
-        if not db:
-            raise ValueError("SQLite DSN must specify a database path")
-        cfg = SqlStorageConfig(engine="sqlite", database=db, ssl_mode="disable")
-        return cfg, None, f"sqlite:///{db}", False
+        return _parse_sqlite_dsn(parsed)
     engine: SqlEngine | None = (
         "postgresql" if scheme in _PG_SCHEMES else ("mysql" if scheme in _MYSQL_SCHEMES else None)
     )
@@ -197,7 +238,8 @@ def parse_sql_dsn(raw: str) -> tuple[SqlStorageConfig, pd.SecretStr | None, str,
         raise ValueError("unsupported ssl_mode in DSN")
     ssl_mode = cast(SqlSslMode, ssl_raw.strip().lower() if ssl_raw is not None else "prefer")
     username = (unquote(parsed.username) if parsed.username is not None else None) or None
-    password = pd.SecretStr(unquote(parsed.password)) if parsed.password is not None else None
+    raw_pw = unquote(parsed.password) if parsed.password is not None else ""
+    password = pd.SecretStr(raw_pw) if raw_pw else None
     deployment: DeploymentMode = "local" if host in _LOCAL_HOSTS else "cloud"
     cfg = SqlStorageConfig(
         engine=engine,
@@ -222,8 +264,8 @@ def _extract_header_pairs(cleaned: str) -> list[tuple[object, object]]:
             raise ValueError("auth_headers JSON must be an object")
         return list(obj.items())
     pairs: list[tuple[object, object]] = []
-    for line in cleaned.splitlines():
-        if item := line.strip():
+    for raw_line in cleaned.split("\n"):
+        if item := raw_line.rstrip("\r").strip(" \t"):
             if ":" not in item:
                 raise ValueError("each auth_headers line must use 'Header-Name: value'")
             k, v = item.split(":", 1)
@@ -233,17 +275,22 @@ def _extract_header_pairs(cleaned: str) -> list[tuple[object, object]]:
 
 def parse_auth_headers(raw: str) -> dict[str, str]:
     """Parse OTLP auth headers from a JSON object or newline-separated 'Key: Value' lines."""
-    if not (cleaned := raw.strip()):
+    if not (cleaned := raw.strip(" \t\r\n")):
         return {}
     headers: dict[str, str] = {}
+    seen_lower: set[str] = set()
     for key, val in _extract_header_pairs(cleaned):
         if not isinstance(key, str) or not isinstance(val, str):
             raise ValueError("auth_headers keys and values must be strings")
-        k, v = key.strip(), val.strip()
-        if not _HDR_RE.fullmatch(k) or not v or _CTRL_RE.search(v):
+        k, v = key.strip(" \t"), val.strip(" \t")
+        if not _HDR_RE.fullmatch(k) or not v or not _is_printable_ascii(v):
             raise ValueError("auth_headers contains an invalid header name or value")
-        if k.lower() in _BLOCKED_AUTH_HEADERS:
+        low = k.lower()
+        if low in _BLOCKED_AUTH_HEADERS:
             raise ValueError(f"auth_headers must not override reserved header '{k}'")
+        if low in seen_lower:
+            raise ValueError(f"auth_headers contains duplicate header '{k}'")
+        seen_lower.add(low)
         headers[k] = v
     return headers
 
@@ -264,6 +311,13 @@ class SqlStorageConfig(_StorageModel):
     def _clean_sql_strings(cls, value: object) -> object:
         return _clean_opt(value)
 
+    @pd.field_validator("host", mode="after")
+    @classmethod
+    def _validate_host(cls, value: str | None) -> str | None:
+        if value is not None and any(ch.isspace() or ch in _HOST_DELIMITERS for ch in value):
+            raise ValueError("host must not contain whitespace or URL delimiters")
+        return value
+
 
 class SqlStorageView(SqlStorageConfig):
     password_configured: pd.StrictBool = False
@@ -274,29 +328,30 @@ class SqlStorageView(SqlStorageConfig):
 
 
 class SqlStorageUpdate(SqlStorageConfig):
-    dsn: pd.SecretStr | None = None
-    password: pd.SecretStr | None = None
+    dsn: _DsnSecret = None
+    password: _PasswordSecret = None
     clear_password: pd.StrictBool = False
 
     @pd.model_validator(mode="after")
     def _check_secret_clear(self) -> SqlStorageUpdate:
         _reject_set_and_clear(self.password, self.clear_password, "password")
+        if self.dsn is not None:
+            _, dsn_pw, _, _ = parse_sql_dsn(self.dsn.get_secret_value())
+            _reject_set_and_clear(dsn_pw, self.clear_password, "password")
+            if dsn_pw is not None and self.password is not None:
+                raise ValueError("cannot specify both password and a DSN with an embedded password")
         return self
 
 
 class VectorStorageConfig(_StorageModel):
-    """Vector backend settings; ``engine``/``endpoint_url``/``collection_name`` sync live to cache.
-
-    ``tls_verify`` and ``timeout_seconds`` are persisted and surfaced in connection probes today;
-    runtime Qdrant client transport wiring for those two knobs is tracked in a follow-up task.
-    """
+    """Vector backend settings synced live to cache (tls_verify/timeout runtime deferred)."""
 
     engine: VectorEngine = "sqlite"
     deployment_mode: DeploymentMode = "local"
     endpoint_url: _OptUrl = None
     collection_name: _CollectionName = "polyweb_semantic_cache"
     tls_verify: pd.StrictBool = True
-    timeout_seconds: float = pd.Field(default=5.0, ge=0.5, le=120.0)
+    timeout_seconds: _FiniteFloat = pd.Field(default=5.0, ge=0.5, le=120.0)
 
 
 class VectorStorageView(VectorStorageConfig):
@@ -307,7 +362,7 @@ class VectorStorageView(VectorStorageConfig):
 
 
 class VectorStorageUpdate(VectorStorageConfig):
-    api_key: pd.SecretStr | None = None
+    api_key: _ApiKeySecret = None
     clear_api_key: pd.StrictBool = False
 
     @pd.model_validator(mode="after")
@@ -317,18 +372,13 @@ class VectorStorageUpdate(VectorStorageConfig):
 
 
 class OtelStorageConfig(_StorageModel):
-    """Persisted OpenTelemetry export settings and probe configuration.
-
-    All fields are persisted via CAS and readable through ``StorageAdminService.load_otel_runtime``
-    and probed via ``/api/v1/system/storage/test-connection``. Live OTLP span-exporter runtime
-    wiring into ``observability.py`` is tracked separately in a follow-up task.
-    """
+    """Persisted OpenTelemetry export settings and probe config (exporter wiring deferred)."""
 
     mode: OtelExportMode = "local"
     deployment_mode: DeploymentMode = "local"
     endpoint_url: _OptUrl = None
     protocol: OtelProtocol = "otlp_http"
-    sampling_ratio: float = pd.Field(default=1.0, ge=0.0, le=1.0)
+    sampling_ratio: _FiniteFloat = pd.Field(default=1.0, ge=0.0, le=1.0)
     default_trace_capture: TraceDetailPolicy = TraceDetailPolicy.FULL
     retention_days: pd.StrictInt = pd.Field(default=30, ge=1, le=365)
     batch_export_interval_ms: pd.StrictInt = pd.Field(default=5000, ge=100, le=60000)
@@ -340,9 +390,9 @@ class OtelStorageView(OtelStorageConfig):
 
 
 class OtelStorageUpdate(OtelStorageConfig):
-    api_key: pd.SecretStr | None = None
+    api_key: _ApiKeySecret = None
     clear_api_key: pd.StrictBool = False
-    auth_headers: pd.SecretStr | None = None
+    auth_headers: _AuthHeadersSecret = None
     clear_auth_headers: pd.StrictBool = False
 
     @pd.model_validator(mode="after")
@@ -389,7 +439,7 @@ class StorageTestConnectionRequest(_StorageModel):
 class StorageTestConnectionResponse(_StorageModel):
     ok: pd.StrictBool
     pillar: StoragePillar
-    latency_ms: float = pd.Field(ge=0.0)
+    latency_ms: _FiniteFloat = pd.Field(ge=0.0)
     details: dict[str, Any] = pd.Field(default_factory=dict)
     error: str | None = None
     tested_at: pd.AwareDatetime

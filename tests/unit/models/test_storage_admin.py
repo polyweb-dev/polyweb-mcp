@@ -77,6 +77,28 @@ from polyweb.models import storage_admin as sa
             "prefer",
             "local",
         ),
+        (
+            "postgresql://user:@db.example.com/app",
+            "postgresql",
+            "db.example.com",
+            5432,
+            "app",
+            "user",
+            None,
+            "prefer",
+            "cloud",
+        ),
+        (
+            "postgresql://:secretpw9@db.example.com/app",
+            "postgresql",
+            "db.example.com",
+            5432,
+            "app",
+            None,
+            "secretpw9",
+            "prefer",
+            "cloud",
+        ),
     ],
 )
 def test_parse_sql_dsn_variants_and_redaction(
@@ -104,6 +126,8 @@ def test_parse_sql_dsn_variants_and_redaction(
     if pw:
         assert pw not in redacted
         assert "***@" in redacted
+    else:
+        assert "***@" not in redacted
 
 
 @pytest.mark.parametrize(
@@ -114,6 +138,7 @@ def test_parse_sql_dsn_variants_and_redaction(
         "postgresql://user:pw@host/db with spaces",
         "oracle://u:p@host/db",
         "sqlite:///",
+        "sqlite://somehost/foo.db",
         "postgresql://u:p@host:0/db",
         "postgresql://u:p@host:99999/db",
         "postgresql://u:p@host/",
@@ -130,7 +155,7 @@ def test_parse_auth_headers_and_model_validators() -> None:
         "X-API-Key": "tok1",
         "X-Org": "acme",
     }
-    assert sa.parse_auth_headers("Authorization: Bearer abc\nX-Tenant: t1\n") == {
+    assert sa.parse_auth_headers("Authorization: Bearer abc\r\nX-Tenant: t1\r\n") == {
         "Authorization": "Bearer abc",
         "X-Tenant": "t1",
     }
@@ -140,13 +165,27 @@ def test_parse_auth_headers_and_model_validators() -> None:
         '["list"]',
         '{"X-Num": 123}',
         '{"Bad Key": "v"}',
+        '{"Authorization": "a", "authorization": "b"}',
+        "Authorization: Bearer a\nauthorization: Bearer b",
         "no-colon",
         "X-A: val\x00",
+        "X-A: 1\x0bX-B: 2",
+        "X-A: 1\x0cX-B: 2",
+        "X-A: 1\u2028X-B: 2",
+        "X-A: 1\rX-B: 2",
+        " \x0b ",
+        "X-A: caf\u00e9",
         "Host: evil.com",
         "Content-Length: 99",
         "Transfer-Encoding: chunked",
         "Connection: close",
         "Content-Type: text/plain",
+        "Te: trailers",
+        "Upgrade: h2c",
+        "Keep-Alive: timeout=5",
+        "Trailer: X-Foo",
+        "Content-Encoding: gzip",
+        "Proxy-Connection: keep-alive",
     ):
         with pytest.raises(ValueError):
             sa.parse_auth_headers(bad)
@@ -155,10 +194,30 @@ def test_parse_auth_headers_and_model_validators() -> None:
         with pytest.raises(ValidationError):
             sa.VectorStorageConfig(collection_name=bad_col)
 
-    with pytest.raises(ValidationError):
-        sa.SqlStorageConfig(host="bad\nhost")
-    with pytest.raises(ValidationError):
-        sa.SqlStorageUpdate(password=SecretStr("pw"), clear_password=True)
+    for bad_host in ("bad\nhost", "bad host", "a/b", "u@host", "host?q=1", "host#frag", "a\\b"):
+        with pytest.raises(ValidationError):
+            sa.SqlStorageConfig(host=bad_host)
+    for bad_sql_upd in (
+        {"password": SecretStr("pw"), "clear_password": True},
+        {"dsn": SecretStr("postgresql://u:pw@host/db"), "clear_password": True},
+        {"dsn": SecretStr("postgresql://u:pw@host/db"), "password": SecretStr("pw2")},
+        {"dsn": SecretStr("not-a-dsn")},
+        {"dsn": SecretStr("postgresql://u:p@h/" + "a" * (sa.MAX_SECRET_CHARS + 1))},
+        {"password": SecretStr("p" * (sa.MAX_SECRET_CHARS + 1))},
+        {"password": SecretStr("bad\npw")},
+    ):
+        with pytest.raises(ValidationError):
+            sa.SqlStorageUpdate.model_validate(bad_sql_upd)
+    for bad_key in (
+        "k" * (sa.MAX_SECRET_CHARS + 1),
+        "bad key",
+        "bad\nkey",
+        "bad-caf\u00e9",
+    ):
+        with pytest.raises(ValidationError):
+            sa.VectorStorageUpdate(api_key=SecretStr(bad_key))
+        with pytest.raises(ValidationError):
+            sa.OtelStorageUpdate(api_key=SecretStr(bad_key))
     with pytest.raises(ValidationError):
         sa.VectorStorageUpdate(api_key=SecretStr("k"), clear_api_key=True)
     with pytest.raises(ValidationError):
@@ -166,10 +225,20 @@ def test_parse_auth_headers_and_model_validators() -> None:
     with pytest.raises(ValidationError):
         sa.OtelStorageUpdate(auth_headers=SecretStr("X-A: b"), clear_auth_headers=True)
     with pytest.raises(ValidationError):
+        sa.OtelStorageUpdate(auth_headers=SecretStr("no-colon"))
+    with pytest.raises(ValidationError):
+        sa.OtelStorageUpdate(auth_headers=SecretStr("X-A: " + "v" * sa.MAX_AUTH_HEADERS_CHARS))
+    with pytest.raises(ValidationError):
+        sa.VectorStorageConfig.model_validate({"timeout_seconds": True})
+    with pytest.raises(ValidationError):
+        sa.OtelStorageConfig.model_validate({"sampling_ratio": True})
+    with pytest.raises(ValidationError):
         sa.StorageConfigUpdate(expected_revision=0)
 
     assert sa.VectorStorageConfig(collection_name="valid_col").collection_name == "valid_col"
     assert sa.SqlStorageConfig(host="  db.example.com  ").host == "db.example.com"
+    assert sa.VectorStorageUpdate(api_key=SecretStr("   ")).api_key is None
+    assert sa.OtelStorageUpdate(auth_headers=SecretStr("   ")).auth_headers is None
     upd = sa.StorageConfigUpdate(
         expected_revision=1,
         sql=sa.SqlStorageUpdate(password=SecretStr("pw")),
@@ -189,4 +258,18 @@ def test_parse_auth_headers_and_model_validators() -> None:
     assert (
         sa.format_redacted_dsn(pg_no_pw, has_password=False)
         == "postgresql://app@db.example.com:5432/prod?sslmode=prefer"
+    )
+    pg_enc = sa.SqlStorageConfig(
+        engine="postgresql", host="db.example.com", database="my/db?x", username="user@corp"
+    )
+    assert (
+        sa.format_redacted_dsn(pg_enc, has_password=True)
+        == "postgresql://user%40corp:***@db.example.com:5432/my%2Fdb%3Fx?sslmode=prefer"
+    )
+    pg_pw_only = sa.SqlStorageConfig(
+        engine="postgresql", host="db.example.com", database="prod", username=None
+    )
+    assert (
+        sa.format_redacted_dsn(pg_pw_only, has_password=True)
+        == "postgresql://:***@db.example.com:5432/prod?sslmode=prefer"
     )

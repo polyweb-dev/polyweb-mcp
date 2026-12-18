@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from typing import cast
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.configuration.config import Settings
 from polyweb.models.cache import (
@@ -35,12 +37,14 @@ from polyweb.models.settings import (
     resolve_trace_policy,
 )
 from polyweb.persistence.settings import StoredSettings
+from polyweb.services import settings as settings_service
 from polyweb.services.settings import (
     SettingsCorrupt,
     SettingsService,
     _next_system_cache,
     _project_document,
     _system_document,
+    clear_resolution_cache,
     project_cache_policy_from_stored,
     resolve_effective_cache_policy,
     resolve_settings,
@@ -812,3 +816,28 @@ def test_apply_project_update_preserves_cache_models_and_vault_metadata() -> Non
     assert updated.cache_models_vault_revision == 3
     assert updated.cache_models_rerank_vault_origin == "https://proj.example:443"
     assert updated.cache_models_classifier_vault_origin == "https://clf.example:443"
+
+
+@pytest.mark.asyncio
+async def test_read_system_settings_in_session_and_clear_resolution_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In-session system settings reader and exported cache clear helper work as expected."""
+
+    assert "clear_resolution_cache" in settings_service.__all__
+    expected = SystemSettingsDocument(revision=3)
+
+    async def _fake_load_system(
+        _self: SettingsService, _session: object
+    ) -> tuple[SystemSettingsDocument, int]:
+        return expected, 3
+
+    monkeypatch.setattr(SettingsService, "_load_system", _fake_load_system)
+    svc = SettingsService.__new__(SettingsService)
+    doc = await svc.read_system_settings_in_session(cast(AsyncSession, object()))
+    assert doc == expected
+
+    cleared: list[bool] = []
+    monkeypatch.setattr(settings_service._RESOLUTION_CACHE, "clear", lambda: cleared.append(True))
+    clear_resolution_cache()
+    assert cleared == [True]

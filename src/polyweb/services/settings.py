@@ -604,7 +604,10 @@ class SettingsService:
     async def read_system_settings_in_session(
         self, session: AsyncSession
     ) -> SystemSettingsDocument:
-        """Read the current system settings document inside a caller-owned session."""
+        """Read system settings in a caller-owned session without rollout or RBAC checks.
+
+        Callers must enforce their own authorization before exposing returned data.
+        """
 
         system, _revision = await self._load_system(session)
         return system
@@ -622,7 +625,10 @@ class SettingsService:
         ]
         | None = None,
     ) -> SystemSettingsDocument:
-        """Apply one system settings CAS update inside a caller-owned serialized session."""
+        """Apply one system settings CAS update inside a caller-owned serialized session.
+
+        Callers must call ``clear_resolution_cache()`` after committing the outer transaction.
+        """
 
         self._rollout.require_management()
         await self._authorization.require_in_session(
@@ -1446,6 +1452,7 @@ __all__ = [
     "SettingsServiceError",
     "SettingsStorageUnavailable",
     "SettingsValidationError",
+    "clear_resolution_cache",
     "project_cache_policy_from_stored",
     "project_cache_policy_in_session",
     "project_trace_policy",
