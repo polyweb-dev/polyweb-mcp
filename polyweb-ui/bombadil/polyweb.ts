@@ -416,9 +416,11 @@ const openProjectCachingTab = registerCustomAction(
       }
       if (link) link.click();
     }
-    const tab = await waitFor(() => findVisibleTab(document, window, tabLabel));
-    if (tab && tab.getAttribute("aria-selected") !== "true") {
-      tab.click();
+    if (tabLabel) {
+      const tab = await waitFor(() => findVisibleTab(document, window, tabLabel));
+      if (tab && tab.getAttribute("aria-selected") !== "true") {
+        tab.click();
+      }
     }
   },
 );
@@ -430,8 +432,8 @@ const visitCachingSurfaces: ActionGenerator<ActionTemplate> = actions(() => {
   if (nav.hasSystemCacheLink && nav.pathname !== "/system/cache") {
     targets.push(openSystemCachePage());
   }
-  if (nav.usageHref !== null && !(nav.pathname === nav.usageHref && nav.tab === "cache")) {
-    targets.push(openProjectCachingTab(nav.usageHref, "Cache"));
+  if (nav.usageHref !== null && nav.pathname !== nav.usageHref) {
+    targets.push(openProjectCachingTab(nav.usageHref, ""));
   }
   if (nav.settingsHref !== null && !(nav.pathname === nav.settingsHref && nav.tab === "caching")) {
     targets.push(openProjectCachingTab(nav.settingsHref, "Caching"));
