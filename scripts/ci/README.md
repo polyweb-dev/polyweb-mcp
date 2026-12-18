@@ -398,8 +398,7 @@ The upload image uses a digest pin.
 
 Start a new pipeline rather than restart an old pipeline tied to an earlier commit.
 The configuration does not start a pipeline automatically.
-Retention rules and a physical storage cap remain separate work.
-The current Gitea package quota applies per owner. It does not bound total VPS disk use.
+`upload_gitea.py` prunes each workflow's oldest `pipeline-*` versions above `MAX_VERSIONS_PER_PACKAGE` (80) before uploading, and sweeps all workflow packages once on HTTP `403` so the owner stays well under Gitea's 2,000-version package quota. A physical storage cap on VPS disk use remains separate work.
 
 ## Local checks
 

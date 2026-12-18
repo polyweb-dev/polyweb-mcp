@@ -25,6 +25,53 @@ BASELINE_FETCHERS = {
     "api-mutation": "fetch_mutmut_baseline.py",
     "code-quality-crap": "fetch_crap_coverage.py",
 }
+# Heavy or paid workflows must remain strictly manual-only (never triggered on main push).
+MANUAL_ONLY_WORKFLOWS = {"api-live", "api-mutation", "ui-mutation"}
+
+
+class _FakeGiteaResponse:
+    def __init__(self, status: int, total: str | None = None, body: bytes = b"") -> None:
+        self.status = status
+        self._total = total
+        self._body = body
+        self.will_close = False
+
+    def getheader(self, name: str) -> str | None:
+        return self._total if name == "X-Total-Count" else None
+
+    def read(self, _limit: int = -1) -> bytes:
+        return self._body
+
+    def close(self) -> None:
+        pass
+
+
+class _FakeGiteaConnection:
+    def __init__(
+        self,
+        pages: list[tuple[int, str | None, bytes]],
+        delete_statuses: list[int],
+        get_paths: list[str],
+        delete_paths: list[str],
+    ) -> None:
+        self._pages = pages
+        self._delete_statuses = delete_statuses
+        self._get_paths = get_paths
+        self._delete_paths = delete_paths
+        self._next: _FakeGiteaResponse | None = None
+
+    def request(self, method: str, path: str, **_kwargs: object) -> None:
+        if method == "GET":
+            self._get_paths.append(path)
+            status, total, body = self._pages.pop(0)
+            self._next = _FakeGiteaResponse(status, total, body)
+        elif method == "DELETE":
+            self._delete_paths.append(path)
+            self._next = _FakeGiteaResponse(self._delete_statuses.pop(0))
+
+    def getresponse(self) -> _FakeGiteaResponse:
+        assert self._next is not None
+        return self._next
 
 
 class ArtifactTests(unittest.TestCase):
@@ -202,11 +249,119 @@ class ArtifactTests(unittest.TestCase):
                 uploader.main()
             publish.assert_not_called()
 
+    def test_prune_package_deletes_oldest_ci_versions_and_skips_non_ci(self) -> None:
+        pages = [
+            (
+                200,
+                "5",
+                json.dumps(
+                    [
+                        {"version": "pipeline-104-r0-400"},
+                        {"version": "manual-release-v1"},
+                        {"version": "pipeline-103-r0-300"},
+                        {"version": "pipeline-102-r0-200"},
+                    ]
+                ).encode(),
+            ),
+            (
+                200,
+                "5",
+                json.dumps(
+                    [
+                        {"version": "pipeline-102-r0-200"},
+                        {"version": "pipeline-101-r0-100"},
+                    ]
+                ).encode(),
+            ),
+        ]
+        get_paths: list[str] = []
+        deleted_paths: list[str] = []
+        delete_statuses = [204, 404]
+
+        @uploader.contextlib.contextmanager
+        def fake_conn(_timeout: float = 120):
+            yield _FakeGiteaConnection(pages, delete_statuses, get_paths, deleted_paths)
+
+        with (
+            patch.object(uploader, "LIST_PAGE_SIZE", 4),
+            patch.object(uploader, "gitea_connection", fake_conn),
+            patch("builtins.print"),
+        ):
+            count = uploader.prune_package("polyweb-api-unit", keep=2, token="tok")
+        self.assertEqual(count, 1)
+        self.assertEqual(
+            deleted_paths,
+            [
+                "/api/v1/packages/polyweb/generic/polyweb-api-unit/pipeline-101-r0-100",
+                "/api/v1/packages/polyweb/generic/polyweb-api-unit/pipeline-102-r0-200",
+            ],
+        )
+
+    def test_list_package_versions_short_circuits_when_within_keep(self) -> None:
+        get_paths: list[str] = []
+        pages = [(200, "12", b"[]")]
+
+        @uploader.contextlib.contextmanager
+        def fake_conn(_timeout: float = 120):
+            yield _FakeGiteaConnection(pages, [], get_paths, [])
+
+        with patch.object(uploader, "gitea_connection", fake_conn):
+            self.assertEqual(
+                uploader.list_package_versions("polyweb", "polyweb-api-unit", "tok", keep=79),
+                [],
+            )
+        self.assertEqual(len(get_paths), 1)
+
+    def test_publish_with_retention_sweeps_all_workflows_on_403(self) -> None:
+        archive = Path("bundle.zip")
+        prune_calls: list[tuple[str, int]] = []
+        publish_attempts = 0
+
+        def fake_prune(package: str, keep: int, _token: str) -> int:
+            prune_calls.append((package, keep))
+            return 10 if package == "polyweb-api-unit" else 0
+
+        def fake_publish(_archive: Path, _package: str, _version: str, _token: str) -> None:
+            nonlocal publish_attempts
+            publish_attempts += 1
+            if publish_attempts == 1:
+                raise uploader.GiteaHttpError("upload", 403)
+
+        with (
+            patch.object(uploader, "prune_package", side_effect=fake_prune),
+            patch.object(uploader, "publish", side_effect=fake_publish),
+        ):
+            uploader.publish_with_retention(archive, "api-live", "pipeline-1-r0-1", "tok", keep=80)
+
+        self.assertEqual(publish_attempts, 2)
+        self.assertEqual(prune_calls[0], ("polyweb-api-live", 79))
+        self.assertIn(("polyweb-api-unit", 80), prune_calls[1:])
+
+        with (
+            patch.object(uploader, "prune_package", return_value=0),
+            patch.object(
+                uploader, "publish", side_effect=uploader.GiteaHttpError("upload", 403)
+            ) as failing_publish,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "HTTP 403"):
+                uploader.publish_with_retention(archive, "api-live", "pipeline-1-r0-1", "tok")
+            self.assertEqual(failing_publish.call_count, 1)
+
     def test_all_manual_workflows_upload_after_failure_without_test_secrets(self) -> None:
         for workflow, log in uploader.WORKFLOWS.items():
             with self.subTest(workflow=workflow):
                 config = yaml.safe_load((REPO / ".woodpecker" / f"{workflow}.yaml").read_text())
-                self.assertEqual(config["when"], [{"event": "manual"}])
+                when = config["when"]
+                self.assertEqual(when[0], {"event": "manual"})
+                if workflow in MANUAL_ONLY_WORKFLOWS:
+                    self.assertEqual(when, [{"event": "manual"}])
+                else:
+                    self.assertEqual(len(when), 2)
+                    push_trigger = when[1]
+                    self.assertEqual(push_trigger.get("event"), "push")
+                    self.assertEqual(push_trigger.get("branch"), "main")
+                    self.assertLessEqual(set(push_trigger), {"event", "branch", "path"})
+                    self.assertTrue(push_trigger.get("path", {}).get("include"))
                 steps = config["steps"]
                 *run_steps, upload = list(steps.items())
                 upload = upload[1]
@@ -238,10 +393,13 @@ class ArtifactTests(unittest.TestCase):
                         # closing quote may remain once '\'' escapes are removed.
                         body = command.split(" -c '", 1)[1].replace("'\\''", "")
                         self.assertEqual(body.count("'"), 1, f"stray ' in {workflow}")
+                expected_upload_events = (
+                    "manual" if workflow in MANUAL_ONLY_WORKFLOWS else ["manual", "push"]
+                )
                 self.assertEqual(
                     upload["when"],
                     [
-                        {"event": "manual", "status": ["success", "failure"]},
+                        {"event": expected_upload_events, "status": ["success", "failure"]},
                     ],
                 )
                 self.assertEqual(
