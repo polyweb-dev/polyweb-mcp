@@ -1,4 +1,5 @@
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { ProjectCacheModelOverrides, ProjectCacheModelsResponse } from "@/domains/cache"
 import { err, installFetchStub, ok } from "@/test/fetchMock"
@@ -32,18 +33,27 @@ describe("ProjectCacheModelsSection transitional coverage", () => {
     expect(reconcileDraftSecrets(BASE_CFG, { ...BASE_CFG, rerank_backend: "cohere_v2" }, secrets).values.rerank).toBe("")
   })
 
-  it("exercises legacy section render and controller patch, secret, probe, save, conflict, and reload", async () => {
+  it("renders load-error recovery and exercises controller probe, save, conflict, discard, and reload", async () => {
+    let gets = 0
     let putMode: "ok" | "conflict" = "ok"
-    installFetchStub((req) => {
-      if (req.url === PROBE_URL) return ok({ ok: true, slot: "rerank", latency_ms: 12, detail: "ok", error: null })
+    const stub = installFetchStub((req) => {
+      if (req.url === PROBE_URL) {
+        return ok({
+          ok: true, target: "rerank", latency_ms: 12, detail: "ok", error: null,
+          tested_at: "2026-01-01T00:00:00Z", dimension_mismatch: false,
+          detected_dimensions: null, configured_dimensions: null,
+        })
+      }
       if (req.url === MODELS_URL && req.method === "PUT") {
         return putMode === "conflict" ? err(409, { detail: "conflict" }) : ok({ ...FIXTURE, revision: 3 })
       }
-      return ok(FIXTURE)
+      return ++gets === 1 ? err(500, { detail: "down" }) : ok(FIXTURE)
     })
 
     render(<ProjectCacheModelsSection accountId="acc" projectId={PID} canManageKeys canWrite settingsRevision={2} onSaved={vi.fn()} />)
-    expect(await screen.findByText("Revision 2")).toBeInTheDocument()
+    expect(await screen.findByText(/Could not load model override settings/i)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByText("Settings loaded.")).toBeInTheDocument()
 
     const { result, rerender } = renderHook(
       ({ rev }: { rev: number }) => useProjectCacheModelsController({ accountId: "acc", projectId: PID, canManageKeys: true, settingsRevision: rev, onSaved: vi.fn() }),
@@ -56,6 +66,7 @@ describe("ProjectCacheModelsSection transitional coverage", () => {
     act(() => result.current.patchConfig({ rerank_base_url: "https://api.a.example/v1", rerank_model: "m2" }))
     act(() => result.current.updateSecret("rerank", { value: "sk-1" }))
     act(() => result.current.testConnection("rerank"))
+    await waitFor(() => expect(result.current.probes.rerank?.status).toBe("done"))
     act(() => result.current.save())
     await waitFor(() => expect(result.current.loaded?.revision).toBe(3))
 
@@ -64,7 +75,11 @@ describe("ProjectCacheModelsSection transitional coverage", () => {
     act(() => result.current.save())
     await waitFor(() => expect(result.current.conflict).toBe(true))
     act(() => result.current.discard())
+    expect(result.current.conflict).toBe(false)
+    const getsBeforeReload = stub.requests.filter((r) => r.method === "GET").length
     act(() => result.current.reload())
+    await waitFor(() => expect(stub.requests.filter((r) => r.method === "GET").length).toBeGreaterThan(getsBeforeReload))
     rerender({ rev: 5 })
+    await waitFor(() => expect(stub.requests.filter((r) => r.method === "GET").length).toBeGreaterThan(getsBeforeReload + 1))
   })
 })
