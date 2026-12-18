@@ -15,8 +15,8 @@ import { LOGIN_PATH } from "@/shared/lib/routes"
 export type TabId =
   | "quotas"
   | "settings"
+  | "models"
   | "storage"
-  | "cache"
   | "updates"
   | "projects"
   | "account"
@@ -25,8 +25,8 @@ export type TabId =
 export const TAB_PATHS: Record<TabId, string> = {
   quotas: "/system/quotas",
   settings: "/system/providers",
+  models: "/system/models",
   storage: "/system/storage",
-  cache: "/system/cache",
   updates: "/system/updates",
   projects: "/projects",
   account: "/account",
@@ -45,6 +45,8 @@ export const LEGACY_GLOBAL_REDIRECTS: Readonly<Record<string, string>> = {
   "/system/keys": TAB_PATHS.accountKeys,
   "/system/accounts": TAB_PATHS.projects,
   "/admin/users": TAB_PATHS.projects,
+  // Cache settings split into Storage (vector store, retrieval policy, capacity) and Models; Storage explains the move.
+  "/system/cache": `${TAB_PATHS.storage}?migrated=cache`,
 }
 
 /** Resolve former provider credentials tabs before their query strings are dropped. */
@@ -71,8 +73,8 @@ export interface WorkspaceRoute {
 export const workspaceRoutes: WorkspaceRoute[] = [
   { id: "quotas", path: TAB_PATHS.quotas },
   { id: "settings", path: TAB_PATHS.settings },
+  { id: "models", path: TAB_PATHS.models },
   { id: "storage", path: TAB_PATHS.storage },
-  { id: "cache", path: TAB_PATHS.cache },
   { id: "updates", path: TAB_PATHS.updates },
   { id: "projects", path: TAB_PATHS.projects },
   { id: "account", path: TAB_PATHS.account },
@@ -93,8 +95,8 @@ const ROUTE_PERMISSIONS: Record<TabId, readonly string[] | null> = {
   accountKeys: [SYSTEM_PERMISSIONS.vaultManage],
   quotas: [SYSTEM_PERMISSIONS.settingsRead],
   settings: [SYSTEM_PERMISSIONS.settingsRead, SYSTEM_PERMISSIONS.credentialsManage],
+  models: [SYSTEM_PERMISSIONS.settingsWrite],
   storage: [SYSTEM_PERMISSIONS.settingsWrite],
-  cache: [SYSTEM_PERMISSIONS.settingsWrite],
   updates: [SYSTEM_PERMISSIONS.settingsWrite],
 }
 
@@ -103,7 +105,7 @@ const ROUTE_PERMISSIONS: Record<TabId, readonly string[] | null> = {
  * settings navigation (with a way back to the project) on these paths, so the
  * project sidebar never mixes personal and installation pages.
  */
-export const SETTINGS_ROUTE_IDS: readonly TabId[] = ["account", "accountKeys", "settings", "quotas", "storage", "cache", "updates"]
+export const SETTINGS_ROUTE_IDS: readonly TabId[] = ["account", "accountKeys", "settings", "quotas", "models", "storage", "updates"]
 
 /** Return whether a path belongs to the Settings area. */
 export function isSettingsPath(pathname: string): boolean {

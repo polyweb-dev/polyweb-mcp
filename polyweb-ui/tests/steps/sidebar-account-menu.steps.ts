@@ -283,15 +283,15 @@ When("I choose Sign out for the outcome check", async ({ page }) => {
 /**
  * Every Settings-area link of a system administrator, in contract order: the
  * Personal group (Account, Provider keys), then the Administration group
- * (Provider catalog, Quotas, Storage, Cache, Updates).
+ * (Provider catalog, Quotas, Models, Storage, Updates).
  */
 const ALL_SETTINGS_LINKS: Array<[string, string]> = [
   ["Account", "/account"],
   ["Provider keys", "/account/keys"],
   ["Provider catalog", "/system/providers"],
   ["Quotas", "/system/quotas"],
+  ["Models", "/system/models"],
   ["Storage", "/system/storage"],
-  ["Cache", "/system/cache"],
   ["Updates", "/system/updates"],
 ]
 
@@ -434,7 +434,8 @@ Then("each permitted sidebar link keeps its route and view", async ({ page }) =>
   const expected: Array<{ link: string; heading: string; path: string }> = [
     { link: "Provider catalog", heading: "Provider catalog", path: "/system/providers" },
     { link: "Quotas", heading: "Quotas", path: "/system/quotas" },
-    { link: "Cache", heading: "Cache", path: "/system/cache" },
+    { link: "Models", heading: "Models", path: "/system/models" },
+    { link: "Storage", heading: "Storage", path: "/system/storage" },
     { link: "Updates", heading: "System updates", path: "/system/updates" },
     { link: "Provider keys", heading: "Provider keys", path: "/account/keys" },
     { link: "Account", heading: "Account", path: "/account" },

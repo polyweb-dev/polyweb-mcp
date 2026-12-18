@@ -1,4 +1,4 @@
-/** Controller hook for `/system/cache`: revisioned CAS saves, vault slots, live probes, and clean reload. */
+/** Controller hook for the system cache config behind `/system/models` and the Storage retrieval policy: revisioned CAS saves, vault slots, live probes, and clean reload. */
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import {
   CACHE_TEST_TARGETS, getSystemCacheConfig, humanizeCacheText, testSystemCacheConnection, updateSystemCacheConfig,

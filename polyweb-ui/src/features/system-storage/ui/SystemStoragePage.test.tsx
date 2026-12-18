@@ -6,7 +6,8 @@ import App from "@/App"
 import type { StorageConfigResponse } from "@/domains/storage"
 import { SystemStoragePage } from "@/features/system-storage"
 import { answerWorkspaceAccess, projectFixture } from "@/test/accessFixtures"
-import { agentAccountFixture } from "@/test/authFixtures"
+import { systemCacheConfigFixture } from "@/test/cacheFixtures"
+import { adminAccountFixture, agentAccountFixture } from "@/test/authFixtures"
 import { installFakeChannel, installImmediateLocks, removeLocks } from "@/test/browserStubs"
 import { err, installAuthStub, installFetchStub, ok, type RecordedRequest } from "@/test/fetchMock"
 
@@ -41,19 +42,23 @@ function fixture(over: { revision?: number; sql?: Partial<View["sql"]>; vector?:
 
 const CONFIG = "/api/v1/system/storage/config"
 const PROBE = "/api/v1/system/storage/test-connection"
+const CACHE_CONFIG = "/api/v1/system/cache/config"
 type Handler = (req: RecordedRequest) => Response | undefined
 
-function setup(initial: View, handler: Handler = () => undefined) {
+const POLICY_SLOT = <section aria-label="Cache policy slot" />
+
+function setup(initial: View, handler: Handler = () => undefined, entry = "/system/storage") {
   const user = userEvent.setup()
   const stub = installFetchStub((req) => handler(req) ?? (req.url === CONFIG && req.method === "GET" ? ok(initial) : err(404, { detail: "unexpected" })))
-  render(<MemoryRouter><SystemStoragePage cachePath="/system/cache" /></MemoryRouter>)
+  render(<MemoryRouter initialEntries={[entry]}><SystemStoragePage cachePolicy={POLICY_SLOT} modelsPath="/system/models" /><LocationProbe /></MemoryRouter>)
   return { user, stub, puts: () => stub.requestsTo(CONFIG).filter((r) => r.method === "PUT"), probes: () => stub.requestsTo(PROBE) }
 }
 const saveBar = () => screen.getByRole("region", { name: "Unsaved changes" })
 const openTab = async (user: ReturnType<typeof userEvent.setup>, name: string) => user.click(screen.getByRole("tab", { name }))
 
 function LocationProbe() {
-  return <div data-testid="location">{useLocation().pathname}</div>
+  const { pathname, search } = useLocation()
+  return <div data-testid="location">{pathname}{search}</div>
 }
 
 afterEach(() => {
@@ -63,7 +68,7 @@ afterEach(() => {
 })
 
 describe("SystemStoragePage", () => {
-  it("shows three pillar tabs, the scrubbed saved DSN, the cutover warning, and the cache maintenance link", async () => {
+  it("shows three pillar tabs, the scrubbed saved DSN, the cutover warning, and the composed cache policy", async () => {
     setup(fixture({ sql: {
       engine: "postgresql", deployment_mode: "cloud", host: "db.neon.tech", port: 5432, database: "polyweb", username: "app", ssl_mode: "require",
       password_configured: true, configured_engine: "postgresql", restart_required: true, redacted_dsn: "postgresql://app:***@db.neon.tech:5432/polyweb?sslmode=require",
@@ -77,7 +82,9 @@ describe("SystemStoragePage", () => {
     expect(screen.getByLabelText("Host")).toHaveValue("db.neon.tech")
     expect(screen.getByText("Stored in vault")).toBeInTheDocument()
     expect(screen.getByLabelText("Password")).toHaveValue("")
-    expect(screen.getByRole("link", { name: "Open cache maintenance" })).toHaveAttribute("href", "/system/cache")
+    expect(screen.getByRole("region", { name: "Cache policy slot" })).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "Open cache maintenance" })).toBeNull()
+    expect(screen.queryByRole("status", { name: "Cache settings moved" })).toBeNull()
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull()
   })
 
@@ -309,6 +316,34 @@ describe("SystemStoragePage", () => {
     const { user } = setup(fixture(), (req) => { if (req.url === CONFIG) { calls += 1; return calls === 1 ? err(503, { detail: "down" }) : ok(fixture()) } return undefined })
     await user.click(await screen.findByRole("button", { name: "Retry" }))
     expect(await screen.findByRole("radio", { name: /^Embedded SQLite/ })).toBeChecked()
+  })
+
+  it("explains where cache settings moved after the /system/cache redirect, links Models, and dismisses cleanly", async () => {
+    const { user } = setup(fixture(), undefined, "/system/storage?migrated=cache")
+    const notice = await screen.findByRole("status", { name: "Cache settings moved" })
+    expect(notice).toHaveTextContent("Vector store, retrieval policy, and capacity now live here in Storage")
+    expect(within(notice).getByRole("link", { name: "Models" })).toHaveAttribute("href", "/system/models")
+    await user.click(within(notice).getByRole("button", { name: "Dismiss notice" }))
+    expect(screen.queryByRole("status", { name: "Cache settings moved" })).toBeNull()
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/system\/storage$/)
+  })
+
+  it("redirects an administrator from /system/cache to Storage with the retrieval policy and its prerequisites", async () => {
+    installImmediateLocks()
+    installFakeChannel()
+    installAuthStub(
+      { account: adminAccountFixture() },
+      (req) => answerWorkspaceAccess(req) ?? (req.url === CONFIG ? ok(fixture()) : undefined) ?? (req.url === CACHE_CONFIG ? ok(systemCacheConfigFixture()) : err(404, { detail: "unexpected" }))
+    )
+    render(<MemoryRouter initialEntries={["/system/cache"]}><App /><LocationProbe /></MemoryRouter>)
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/system/storage?migrated=cache"))
+    expect(await screen.findByRole("status", { name: "Cache settings moved" })).toBeInTheDocument()
+    const policy = await screen.findByRole("region", { name: "Cache retrieval policy" })
+    expect(await within(policy).findByText("Qdrant ready")).toBeInTheDocument()
+    expect(within(policy).getByRole("link", { name: /^Embedding model: Configured/ })).toHaveAttribute("href", "/system/models")
+    const nav = screen.getByRole("navigation", { name: "Settings" })
+    expect(within(nav).queryByRole("link", { name: "Cache", exact: true })).toBeNull()
+    expect(within(nav).getByRole("link", { name: "Models", exact: true })).toHaveAttribute("href", "/system/models")
   })
 
   it("redirects a member away from /system/storage without calling the storage endpoint", async () => {

@@ -1,4 +1,4 @@
-/** Pure catalogs, validation, diff counting, and update builder for System > Cache. */
+/** Pure catalogs, validation, diff counting, and update builder for the system cache config (Models and Storage). */
 import {
   CACHE_TEST_TARGETS, CACHE_VAULT_SLOTS, ENDPOINT_URL_ERROR, isValidEndpointUrl,
   type CacheApiKeyFields, type CacheConnectionTestRequest, type CacheSystemConfigResponse,
@@ -23,10 +23,6 @@ export const NUMERIC_SPECS: Record<NumericFieldKey, NumericFieldSpec> = {
 const toOptions = (rows: ReadonlyArray<readonly [string, string, string?]>): SelectOption[] =>
   rows.map(([value, label, description]) => (description ? { value, label, description } : { value, label }))
 
-export const BACKEND_OPTIONS = toOptions([
-  ["sqlite", "SQLite", "Embedded local vector and keyword store"],
-  ["qdrant", "Qdrant", "External vector database over HTTP"],
-])
 export const RETRIEVAL_MODE_OPTIONS = toOptions([
   ["exact_only", "Exact only", "Hash and URL matching only"],
   ["bm25", "Keyword (BM25)", "Lexical FTS5 matching"],

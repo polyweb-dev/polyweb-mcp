@@ -3045,6 +3045,27 @@ export async function installBackendStub(page: Page): Promise<void> {
     return route.fallback()
   })
 
+  // System storage config (System > Storage page): read-only snapshot; the page edits nothing in BDD.
+  await page.route((url) => url.pathname === "/api/v1/system/storage/config", (route) => {
+    if (route.request().method() !== "GET") return route.fallback()
+    return json(route, {
+      revision: 1,
+      sql: {
+        engine: "sqlite", deployment_mode: "local", host: null, port: null, database: "polyweb.db", username: null, ssl_mode: "disable", pool_size: 10,
+        connect_timeout_seconds: 10, password_configured: false, active_engine: "sqlite", configured_engine: "sqlite", restart_required: false, redacted_dsn: "sqlite:///polyweb.db",
+      },
+      vector: {
+        engine: "sqlite", deployment_mode: "local", endpoint_url: null, collection_name: "polyweb_semantic_cache", tls_verify: true, timeout_seconds: 5,
+        embedding_fingerprint: null, effective_collection_name: null, api_key_configured: false,
+        available_engines: [{ engine: "sqlite", label: "Embedded SQLite", status: "supported", supports_local: true, supports_cloud: false, requires_endpoint: false, description: "Local SQLite vectors." }],
+      },
+      otel: {
+        mode: "local", deployment_mode: "local", endpoint_url: null, protocol: "otlp_http", sampling_ratio: 1, default_trace_capture: "full", retention_days: 30,
+        batch_export_interval_ms: 5000, api_key_configured: false, auth_headers_configured: false,
+      },
+    })
+  })
+
   // System updates plan stub (System > Updates page).
   await page.route((url) => url.pathname === "/api/v1/system/updates/plan", (route) => {
     if (route.request().method() !== "GET") return route.fallback()

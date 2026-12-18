@@ -13,8 +13,8 @@ const ADMIN_LABELS = [
   "Provider keys",
   "Provider catalog",
   "Quotas",
+  "Models",
   "Storage",
-  "Cache",
   "Updates",
 ]
 
@@ -23,8 +23,8 @@ const ADMIN_HREFS = [
   "/account/keys",
   "/system/providers",
   "/system/quotas",
+  "/system/models",
   "/system/storage",
-  "/system/cache",
   "/system/updates",
 ]
 
@@ -106,16 +106,19 @@ describe("NavList permission filter", () => {
     expect(ariaLabels(navLinks())).toEqual(["Account"])
   })
 
-  it("shows Storage, Cache and Updates, but no Accounts link, with system.settings.write alone", () => {
+  it("shows Models, Storage and Updates, but no Cache or Accounts link, with system.settings.write alone", () => {
     renderNav(["system.settings.write"])
 
-    expect(ariaLabels(navLinks())).toEqual(["Account", "Storage", "Cache", "Updates"])
+    expect(ariaLabels(navLinks())).toEqual(["Account", "Models", "Storage", "Updates"])
+    expect(screen.getByRole("link", { name: "Models" })).toHaveAttribute("href", "/system/models")
     expect(screen.getByRole("link", { name: "Storage" })).toHaveAttribute("href", "/system/storage")
+    expect(screen.queryByRole("link", { name: "Cache" })).not.toBeInTheDocument()
   })
 
-  it("hides Storage from a settings reader without system.settings.write", () => {
+  it("hides Models and Storage from a settings reader without system.settings.write", () => {
     renderNav(SETTINGS_READER_PERMISSIONS)
 
+    expect(screen.queryByRole("link", { name: "Models" })).not.toBeInTheDocument()
     expect(screen.queryByRole("link", { name: "Storage" })).not.toBeInTheDocument()
   })
 

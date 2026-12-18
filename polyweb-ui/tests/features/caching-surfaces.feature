@@ -1,8 +1,10 @@
 @caching @stub @smoke
 Feature: Caching management surfaces
   Project admins inspect cache analytics and entries in Project Usage, edit
-  project cache scope and TTL in Project Settings, and configure system cache
-  infrastructure in System > Cache while non-admin members are redirected cleanly.
+  project cache scope and TTL in Project Settings, set the system retrieval
+  policy in System > Storage and shared models in System > Models, while the
+  retired System > Cache path redirects to Storage and non-admin members are
+  redirected cleanly.
 
   Scenario: Admin inspects Project Usage Cache tab and confirms single-entry delete
     Given the projects backend is stubbed for a system administrator
@@ -31,13 +33,23 @@ Feature: Caching management surfaces
     Then I see "Settings saved"
     And project Alpha cache settings show "Project only" and "900"
 
-  Scenario: Admin saves System Cache config and non-admin member is redirected away
+  Scenario: Admin follows the retired System Cache path to Storage and saves the retrieval policy
     Given the projects backend is stubbed for a system administrator
     When I open the workspace page "/system/cache"
-    Then I see the heading "Cache"
+    Then I see the heading "Storage"
+    And the page explains that cache settings moved to Storage and Models
+    And the retrieval prerequisites show "SQLite ready" and a disabled embedding model linked to Models
     When I choose cache setting "Retrieval strategy" option "Keyword (BM25)"
+    And I save the cache policy
+    Then I see "Cache infrastructure saved"
+
+  Scenario: Admin opens shared Models and non-admin member is redirected away
+    Given the projects backend is stubbed for a system administrator
+    When I open the workspace page "/system/models"
+    Then I see the heading "Models"
+    When I choose cache setting "Embedding provider" option "FastEmbed"
     Then a single SettingsSaveBar shows "1 unsaved change"
     When I save via the SettingsSaveBar
     Then I see "Cache infrastructure saved"
-    When a non-admin member visits "/system/cache"
-    Then the member is redirected away from "/system/cache" without system cache controls
+    When a non-admin member visits "/system/models"
+    Then the member is redirected away from "/system/models" without system cache controls

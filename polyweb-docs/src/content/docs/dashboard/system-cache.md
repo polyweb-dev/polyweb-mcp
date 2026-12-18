@@ -3,7 +3,7 @@ title: System cache
 description: Configure system-wide vector storage, embedding, reranker, and volatility classifier models, test live connections, and manage cache capacity.
 ---
 
-System admins configure shared caching infrastructure under **Settings → Administration → Cache** (`/system/cache`, requires `system.settings.write`). Projects inherit these defaults and can override caching policies—plus reranker and volatility classifier models—in [Project settings and caching](/dashboard/project/#caching).
+System admins configure shared caching infrastructure under **Settings → Administration**: the vector store, cache retrieval policy, and capacity live in **Storage** (`/system/storage`), and the embedding, reranker, and classifier models live in **Models** (`/system/models`). Both require `system.settings.write`; the former `/system/cache` path redirects to Storage. Projects inherit these defaults and can override caching policies—plus reranker and volatility classifier models—in [Project settings and caching](/dashboard/project/#caching).
 
 For the full architecture behind exact, semantic, and URL caching, see [Caching and result replay](/concepts/caching/).
 

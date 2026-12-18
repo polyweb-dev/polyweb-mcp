@@ -39,10 +39,13 @@ describe("buildCommandItems", () => {
     expect(labels(items)).toEqual(["All projects", "Account"])
   })
 
-  it("offers Storage beside Cache to a caller with system.settings.write", () => {
+  it("offers Models and Storage, and no Cache page, to a caller with system.settings.write", () => {
     const items = buildCommandItems({ projects: [], project: null, systemAccess: systemAccessFixture(["system.settings.write"]) })
-    expect(labels(items.filter((item) => item.group === "Settings"))).toEqual(["Account", "Storage", "Cache", "Updates"])
+    expect(labels(items.filter((item) => item.group === "Settings"))).toEqual(["Account", "Models", "Storage", "Updates"])
+    expect(items.find((item) => item.label === "Models")?.path).toBe("/system/models")
     expect(items.find((item) => item.label === "Storage")?.path).toBe("/system/storage")
+    expect(labels(filterCommands(items, "reranker"))).toEqual(["Models"])
+    expect(labels(filterCommands(items, "retrieval"))).toEqual(["Storage"])
     expect(labels(filterCommands(items, "postgres"))).toEqual(["Storage"])
     expect(labels(filterCommands(items, "otel traces"))).toEqual(["Storage"])
   })

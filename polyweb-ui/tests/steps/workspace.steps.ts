@@ -35,8 +35,8 @@ const SETTINGS_AREA_LINKS = new Set([
   "Provider keys",
   "Provider catalog",
   "Quotas",
+  "Models",
   "Storage",
-  "Cache",
   "Updates",
 ])
 
