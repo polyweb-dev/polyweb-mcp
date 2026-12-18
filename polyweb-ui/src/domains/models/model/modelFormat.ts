@@ -1,5 +1,6 @@
 /** Display copy and formatters for capability bindings. */
 import type { ActiveCapability, CapabilityBinding, ModelProtocol } from "./modelsTypes"
+import { isBindingActive } from "./bindingDraft"
 
 interface CapabilityCopy { label: string; title: string; description: string; offNote: string }
 export const CAPABILITY_COPY: Record<ActiveCapability, CapabilityCopy> = {
@@ -25,7 +26,7 @@ const PROTOCOL_LABELS: Record<ModelProtocol, string> = {
 /** "OpenRouter · baai/bge-m3", "Heuristic", or "Off". */
 export function bindingSummary(binding: CapabilityBinding | null, presetLabel: string | null): string {
   if (binding === null || !binding.enabled || binding.backend === "none") return "Off"
-  if (binding.backend === "heuristic") return PROTOCOL_LABELS[binding.backend]
+  if (!isBindingActive(binding)) return PROTOCOL_LABELS[binding.backend]
   const provider = presetLabel ?? PROTOCOL_LABELS[binding.backend]
   return binding.model ? `${provider} · ${binding.model}` : provider
 }

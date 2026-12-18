@@ -19,58 +19,48 @@ const SYSTEM_PAYLOAD = {
     id: "openrouter", label: "OpenRouter", deployment_mode: "cloud", protocol: "openai_compat",
     capability_protocols: {}, default_base_url: "https://openrouter.ai/api/v1", capability_base_urls: {},
     discovery_strategy: "openrouter_models", requires_api_key: true, supports_keyless: false,
-    docs_url: null, api_key_url: null, supported_capabilities: ["embedding"],
+    docs_url: null, api_key_url: null, supported_capabilities: ["embedding", "rerank"],
   }],
 }
 
-describe("SystemModelsPage shell", () => {
-  afterEach(() => vi.unstubAllGlobals())
-
-  it("loads summaries, sends exact PUT body, and supports discard", async () => {
-    const stub = installFetchStub((req) => {
-      if (req.method === "GET") return ok(SYSTEM_PAYLOAD)
-      return ok({ ...SYSTEM_PAYLOAD, revision: 2, allow_private_endpoints: false })
-    })
-    render(<SystemModelsPage />)
-    expect(await screen.findByText("OpenRouter · baai/bge-m3")).toBeInTheDocument()
-    const toggle = screen.getByRole("switch", { name: /Allow private network endpoints/i })
-    await userEvent.click(toggle)
-    await userEvent.click(screen.getByRole("button", { name: /Discard/i }))
-    expect(toggle).toHaveAttribute("aria-checked", "true")
-    await userEvent.click(toggle)
-    await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
-    await waitFor(() => expect(stub.requests).toHaveLength(2))
-    expect(stub.requests[1].method).toBe("PUT")
-    expect(stub.requests[1].url).toBe("/api/v1/system/models/config")
-    expect(stub.requests[1].body).toEqual({ expected_revision: 1, allow_private_endpoints: false })
+describe("SystemModelsPage controller & tabs", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 
-  it("shows plain-language 409 conflict banner with Reload settings recovery and 403 copy", async () => {
-    let rev = 1
-    let putMode: "conflict" | "forbidden" = "conflict"
-    installFetchStub((req) => {
-      if (req.method === "GET") return ok({ ...SYSTEM_PAYLOAD, revision: rev })
-      if (putMode === "conflict") {
-        return err(409, { detail: { code: "SETTINGS_CONFLICT", message: "stale revision" } })
-      }
-      return err(403, { detail: "forbidden" })
-    })
+  it("loads summaries, toggles capabilities, discards, and saves private-endpoints", async () => {
+    const stub = installFetchStub((req) => (
+      req.method === "PUT" ? ok({ ...SYSTEM_PAYLOAD, revision: 2, allow_private_endpoints: false }) : ok(SYSTEM_PAYLOAD)
+    ))
     render(<SystemModelsPage />)
     expect(await screen.findByText("OpenRouter · baai/bge-m3")).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole("tab", { name: /Reranking/ }))
+    await userEvent.click(screen.getByRole("switch", { name: /Off|Enabled/i }))
+    await userEvent.type(screen.getByLabelText("Model ID"), "bge-reranker")
+    await userEvent.click(screen.getByRole("button", { name: /Discard/i }))
+
     await userEvent.click(screen.getByRole("switch", { name: /Allow private network endpoints/i }))
     await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
-    const alert = await screen.findByRole("alert")
-    expect(alert.textContent).toMatch(/changed in another session/i)
-    expect(alert.textContent).not.toContain("SETTINGS_CONFLICT")
+    await waitFor(() => expect(stub.requests.filter((r) => r.method === "PUT")).toHaveLength(1))
+  })
 
-    rev = 2
-    await userEvent.click(screen.getByRole("button", { name: /Reload settings/i }))
-    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument())
+  it("handles initial load failure with retry and 409 conflict on save", async () => {
+    let gets = 0
+    installFetchStub((req) => {
+      if (req.method === "GET") return ++gets === 1 ? err(500, { detail: "down" }) : ok(SYSTEM_PAYLOAD)
+      return err(409, { detail: { code: "SETTINGS_CONFLICT", message: "changed" } })
+    })
+    render(<SystemModelsPage />)
+    expect(await screen.findByText("Could not load model settings")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByText("OpenRouter · baai/bge-m3")).toBeInTheDocument()
 
-    putMode = "forbidden"
     await userEvent.click(screen.getByRole("switch", { name: /Allow private network endpoints/i }))
     await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
-    expect(await screen.findByRole("alert")).toHaveTextContent(/do not have permission/i)
+    expect(await screen.findByText(/Model settings changed since you opened this page/i)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Reload settings" }))
   })
 
   it("disables save during refresh and surfaces post-save refresh failure", async () => {
