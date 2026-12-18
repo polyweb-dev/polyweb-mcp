@@ -20,7 +20,7 @@ export function CapabilityTabs({ value, drafts, onChange, children }: Capability
         {ACTIVE_CAPABILITIES.map((cap) => {
           const on = isBindingActive(drafts[cap])
           return (
-            <TabsTrigger key={cap} value={cap} id={`models-tab-${cap}`} aria-controls={`models-panel-${cap}`} className="gap-2">
+            <TabsTrigger key={cap} value={cap} id={`models-tab-${cap}`} className="gap-2">
               <span aria-hidden="true" className={cn("size-1.5 rounded-full", on ? "bg-[var(--status-healthy)]" : "bg-[var(--muted)]/60")} />
               {CAPABILITY_COPY[cap].label}
               <span className="sr-only">{on ? ", on" : ", off"}</span>
@@ -28,7 +28,7 @@ export function CapabilityTabs({ value, drafts, onChange, children }: Capability
           )
         })}
       </TabsList>
-      <TabsContent value={value} id={`models-panel-${value}`} aria-labelledby={`models-tab-${value}`} className="pt-2 text-[13px]">
+      <TabsContent value={value} id={`models-panel-${value}`} className="pt-2 text-[13px]">
         {children}
       </TabsContent>
     </Tabs>

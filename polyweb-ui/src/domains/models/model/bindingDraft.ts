@@ -55,46 +55,56 @@ function applyPreset(draft: BindingDraft, preset: ModelProviderPreset, capabilit
   if (draft.provider_preset === preset.id && draft.deployment_mode === preset.deployment_mode) return draft
   return {
     ...draft, enabled: true, deployment_mode: preset.deployment_mode, provider_preset: preset.id, backend: protocolFor(preset, capability),
-    base_url: presetBaseUrl(preset, capability) ?? "", model: "", api_key: "",
+    base_url: presetBaseUrl(preset, capability) ?? "", model: "", api_key: "", clear_api_key: false,
   }
 }
 
 function applyMode(draft: BindingDraft, mode: DeploymentMode, presets: readonly ModelProviderPreset[], capability: ActiveCapability): BindingDraft {
   const first = presetsFor(presets, capability, mode)[0]
-  return first ? applyPreset(draft, first, capability) : { ...draft, deployment_mode: mode }
+  return first ? applyPreset(draft, first, capability) : { ...draft, deployment_mode: mode, clear_api_key: false }
 }
 
+const defaultDimensions = (d: BindingDraft, c: ActiveCapability): string => (c === "embedding" ? d.dimensions.trim() || "512" : d.dimensions)
+const matchesDraftPreset = (p: ModelProviderPreset | null, d: BindingDraft, c: ActiveCapability): p is ModelProviderPreset =>
+  p !== null && p.deployment_mode === d.deployment_mode && p.supported_capabilities.includes(c)
 /** Turn a capability on or off; turning on a slot without a provider protocol applies the first preset of its mode. */
 export function applyEnabled(draft: BindingDraft, enabled: boolean, presets: readonly ModelProviderPreset[], capability: ActiveCapability): BindingDraft {
-  if (!enabled || isBindingActive({ enabled: true, backend: draft.backend })) return { ...draft, enabled }
+  if (!enabled) return { ...draft, enabled: false }
+  const dimensions = defaultDimensions(draft, capability)
+  if (isBindingActive({ enabled: true, backend: draft.backend })) return { ...draft, enabled: true, dimensions }
   const preset = findPreset(presets, draft.provider_preset)
-  if (preset && preset.deployment_mode === draft.deployment_mode && preset.supported_capabilities.includes(capability)) {
-    return { ...draft, enabled: true, backend: protocolFor(preset, capability) }
+  if (matchesDraftPreset(preset, draft, capability)) {
+    const base_url = draft.base_url.trim() || presetBaseUrl(preset, capability) || ""
+    return { ...draft, enabled: true, backend: protocolFor(preset, capability), base_url, dimensions, clear_api_key: false }
   }
   const hasProviders = (mode: DeploymentMode) => presetsFor(presets, capability, mode).length > 0
   const mode = hasProviders(draft.deployment_mode) ? draft.deployment_mode : (DEPLOYMENT_MODES.find(hasProviders) ?? draft.deployment_mode)
-  return { ...applyMode({ ...draft, provider_preset: "" }, mode, presets, capability), enabled: true }
+  return { ...applyMode({ ...draft, provider_preset: "", dimensions }, mode, presets, capability), enabled: true }
 }
 
 function parseDimensions(raw: string): number | null {
-  const num = raw.trim() ? Number(raw) : Number.NaN
-  return Number.isInteger(num) && num >= 64 && num <= 4096 ? num : null
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const num = Number(trimmed)
+  return Number.isSafeInteger(num) && num >= 64 && num <= 4096 ? num : null
 }
 
 export function validateDraft(draft: BindingDraft, capability: ActiveCapability): BindingErrors {
   const errors: BindingErrors = {}
-  if (!draft.enabled) return errors
+  if (!isBindingActive(draft)) return errors
   if (usesEndpoint(draft.backend) && !isValidEndpointUrl(draft.base_url)) errors.base_url = ENDPOINT_URL_ERROR
-  if (capability === "embedding" && draft.backend !== "none" && parseDimensions(draft.dimensions) === null) errors.dimensions = DIMENSIONS_ERROR
+  if (capability === "embedding" && parseDimensions(draft.dimensions) === null) errors.dimensions = DIMENSIONS_ERROR
   return errors
 }
 
 const clean = (value: string): string | null => value.trim() || null
 function normalized(draft: BindingDraft, capability: ActiveCapability) {
   const endpoint = usesEndpoint(draft.backend)
+  const rawUrl = clean(draft.base_url)
+  const safeUrl = draft.enabled || rawUrl === null || isValidEndpointUrl(rawUrl) ? rawUrl : null
   return {
     enabled: draft.enabled, deployment_mode: draft.deployment_mode, provider_preset: draft.provider_preset || "custom", backend: draft.backend,
-    base_url: endpoint ? clean(draft.base_url) : null, model: clean(draft.model),
+    base_url: endpoint ? safeUrl : null, model: clean(draft.model),
     dimensions: capability === "embedding" ? parseDimensions(draft.dimensions) : null, timeout_ms: draft.timeout_ms,
   }
 }
@@ -108,7 +118,7 @@ export function toBindingUpdate(draft: BindingDraft, capability: ActiveCapabilit
 
 export function countDraftChanges(saved: CapabilityBinding | null, draft: BindingDraft, capability: ActiveCapability): number {
   const next = normalized(draft, capability)
-  const secret = draft.clear_api_key || draft.api_key.trim().length > 0 ? 1 : 0
+  const secret = draft.clear_api_key || (usesEndpoint(draft.backend) && draft.api_key.trim().length > 0) ? 1 : 0
   if (saved === null) return 1 + secret
   const base = normalized(draftFromBinding(saved), capability)
   return (Object.keys(next) as Array<keyof typeof next>).filter((k) => next[k] !== base[k]).length + secret

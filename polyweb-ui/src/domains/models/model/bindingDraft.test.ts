@@ -35,8 +35,10 @@ describe("bindingDraft core helpers", () => {
     expect(applyEnabled(active, false, PRESETS, "embedding").enabled).toBe(false)
     expect(applyEnabled(active, true, PRESETS, "embedding").enabled).toBe(true)
 
-    const matchingOff = { ...active, enabled: false, backend: "none" as const }
-    expect(applyEnabled(matchingOff, true, PRESETS, "decisions")).toMatchObject({ enabled: true, backend: "systemone_http" })
+    const matchingOff = { ...active, enabled: false, backend: "none" as const, base_url: "" }
+    expect(applyEnabled(matchingOff, true, PRESETS, "decisions")).toMatchObject({
+      enabled: true, backend: "systemone_http", base_url: "https://openrouter.ai", clear_api_key: false,
+    })
 
     const unknownSameMode = { ...matchingOff, provider_preset: "unknown" }
     expect(applyEnabled(unknownSameMode, true, PRESETS, "rerank")).toMatchObject({ enabled: true, provider_preset: "openrouter" })
@@ -50,11 +52,12 @@ describe("bindingDraft core helpers", () => {
   it("validates URLs and dimensions, counts changes, detects fingerprint shifts, and builds updates", () => {
     const draft = draftFromBinding(BINDING)
     expect(validateDraft(draft, "embedding")).toEqual({})
-    expect(validateDraft({ ...draft, base_url: "not-a-url", dimensions: "12" }, "embedding")).toMatchObject({
+    expect(validateDraft({ ...draft, base_url: "not-a-url", dimensions: "1e3" }, "embedding")).toMatchObject({
       base_url: expect.any(String), dimensions: expect.any(String),
     })
     expect(countDraftChanges(BINDING, draft, "embedding")).toBe(0)
     expect(countDraftChanges(null, draft, "embedding")).toBe(1)
+    expect(countDraftChanges({ ...BINDING, backend: "fastembed", base_url: null }, { ...draft, backend: "fastembed", base_url: "", api_key: "sk-ignored" }, "embedding")).toBe(0)
     expect(embeddingFingerprintChanges(BINDING, { ...draft, model: "other" })).toBe(true)
     expect(embeddingFingerprintChanges({ ...BINDING, enabled: false, backend: "none" }, { ...draft, enabled: false, backend: "none" })).toBe(false)
     expect(toBindingUpdate({ ...draft, api_key: "sk-1" }, "embedding")).toMatchObject({ api_key: "sk-1" })
