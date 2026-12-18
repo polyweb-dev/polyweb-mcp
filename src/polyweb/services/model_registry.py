@@ -272,11 +272,13 @@ def _merge(doc: _SD | _PD, st: _ST, pid: UUID | None = None) -> tuple[_SMap, boo
     for s in mr.CAPABILITY_SLOTS:
         vs = model_vault_slot_name(s, lrev if s in lmap else erev, project_id=pid)
         v = slots.get(s)
-        sb = (
-            mr.CapabilityBinding.model_validate(v).model_copy(update={"vault_slot": vs})
-            if isinstance(v, Mapping)
-            else None
-        )
+        if isinstance(v, Mapping):
+            upd: dict[str, object] = {"vault_slot": vs}
+            if v.get("vault_slot") != vs:
+                upd["vault_origin"] = None
+            sb = mr.CapabilityBinding.model_validate(v).model_copy(update=upd)
+        else:
+            sb = None
         if s in lmap:
             leg = _leg_slot(doc, s, lrev, pid)
             stale = st is None or snap.get(s) != _lkey(leg) or (is_sys and sb is None)
@@ -452,7 +454,9 @@ class ModelRegistryService:
                 continue
             sec = await _resolve_secret(s, b, self._store, session=session)
             vo = b.vault_origin
-            if vo is None and sec is not None:
+            if sec is None and self._store is not None:
+                vo = None
+            elif vo is None and sec is not None:
                 vo = _orig(s, b.backend, b.base_url, b.enabled)
             u = {
                 "api_key_configured": sec is not None,
