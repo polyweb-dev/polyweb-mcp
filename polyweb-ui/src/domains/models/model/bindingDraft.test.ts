@@ -64,3 +64,34 @@ describe("bindingDraft core helpers", () => {
     expect(toBindingUpdate({ ...draft, clear_api_key: true }, "embedding")).toMatchObject({ clear_api_key: true })
   })
 })
+
+import { applyPreset, endpointProtocols, presetBaseUrl, storedKeyWillDrop } from "./bindingDraft"
+
+describe("bindingDraft endpoint & key-drop helpers", () => {
+  it("lists endpoint protocols, resolves capability base URLs, and switches presets safely", () => {
+    expect(endpointProtocols("embedding")).toEqual(["openai_compat", "tei"])
+    expect(endpointProtocols("rerank")).toEqual(["tei", "cohere_v2", "openai_compat"])
+    expect(endpointProtocols("decisions")).toEqual(["systemone_http"])
+    expect(presetBaseUrl(OPENROUTER, "decisions")).toBe("https://openrouter.ai")
+    expect(presetBaseUrl(OPENROUTER, "embedding")).toBe("https://openrouter.ai/api/v1")
+    expect(presetBaseUrl(null, "rerank")).toBeNull()
+
+    const typed = { ...draftFromBinding(BINDING), api_key: "sk-draft", model: "baai/bge-m3" }
+    expect(applyPreset(typed, TEI, "rerank")).toMatchObject({ provider_preset: "tei", api_key: "", model: "" })
+    expect(applyPreset(typed, OPENROUTER, "rerank")).toBe(typed)
+  })
+
+  it("detects stored vault key drop across default URLs, origin shifts, and malformed URLs", () => {
+    const saved = { ...BINDING, base_url: null, vault_origin: "https://openrouter.ai" }
+    const draft = draftFromBinding(saved)
+    expect(storedKeyWillDrop(null, draft, null)).toBe(false)
+    expect(storedKeyWillDrop({ ...saved, api_key_configured: false }, draft, null)).toBe(false)
+    expect(storedKeyWillDrop(saved, { ...draft, api_key: "sk-new" }, null)).toBe(false)
+    expect(storedKeyWillDrop(saved, { ...draft, clear_api_key: true }, null)).toBe(false)
+    expect(storedKeyWillDrop(saved, draft, "https://openrouter.ai")).toBe(false)
+    expect(storedKeyWillDrop(saved, { ...draft, base_url: "https://other.example/v1" }, "https://openrouter.ai")).toBe(true)
+    expect(storedKeyWillDrop(saved, { ...draft, base_url: "ftp://bad.example" }, null)).toBe(true)
+    expect(storedKeyWillDrop(saved, { ...draft, base_url: "not-a-url" }, null)).toBe(true)
+    expect(storedKeyWillDrop({ ...saved, vault_origin: null, base_url: "https://openrouter.ai/v1" }, { ...draft, base_url: "https://changed.example/v1" }, null)).toBe(true)
+  })
+})
