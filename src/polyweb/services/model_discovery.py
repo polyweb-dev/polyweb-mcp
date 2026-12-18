@@ -127,11 +127,13 @@ def _pos_int(value: object) -> int | None:
     return value
 
 
-def _opt_str(mapping: Mapping[str, Any], *keys: str) -> str | None:
+def _opt_str(mapping: Mapping[str, object], *keys: str) -> str | None:
     for key in keys:
         val = mapping.get(key)
-        if isinstance(val, str) and (clean := val.strip()):
-            return clean
+        if isinstance(val, str):
+            clean = val.strip()
+            if clean:
+                return clean
     return None
 
 

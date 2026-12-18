@@ -185,9 +185,7 @@ async def _probe_rerank(
 ) -> _ProbeOutcome:
     if draft.backend == "none":
         return _ProbeOutcome(ok=False, error="Reranker backend is set to 'none'.")
-    adapter = reg.build_reranker_from_binding(
-        draft, key=api_key, priv=allow_priv, http=http_client
-    )
+    adapter = reg.build_reranker_from_binding(draft, key=api_key, priv=allow_priv, http=http_client)
     if adapter is None:
         return _ProbeOutcome(ok=False, error="Reranker base URL is required.")
     docs = list(documents) if documents else list(_DEFAULT_RERANK_DOCS)
@@ -241,9 +239,7 @@ async def _probe_custom_decisions(
             "score": {"type": "noul"},
         },
     }
-    client, owns_client, timeout = resolve_cache_http_client(
-        draft.timeout_ms / 1000.0, http_client
-    )
+    client, owns_client, timeout = resolve_cache_http_client(draft.timeout_ms / 1000.0, http_client)
     try:
         req = httpx.Request(
             "POST",
@@ -390,9 +386,7 @@ async def _probe_llm(
     if valid_base is None:
         return _ProbeOutcome(ok=False, error="LLM base URL is required.")
     headers = build_cache_json_headers(api_key)
-    client, owns_client, timeout = resolve_cache_http_client(
-        draft.timeout_ms / 1000.0, http_client
-    )
+    client, owns_client, timeout = resolve_cache_http_client(draft.timeout_ms / 1000.0, http_client)
     try:
         req = _build_llm_probe_request(valid_base, draft, headers, timeout, query)
         resp = await client.send(req, auth=None, follow_redirects=False)

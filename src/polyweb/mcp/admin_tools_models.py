@@ -116,7 +116,7 @@ async def _write_model_secret(
         existing = cur.binding_for(slot)
         if existing is None:
             raise ValueError(f"{slot} binding is not configured; provide binding fields")
-        slot_data = existing.model_dump(exclude=_READ_ONLY_BINDING_FIELDS)
+        slot_data = existing.model_dump(exclude=set(_READ_ONLY_BINDING_FIELDS))
     else:
         slot_data = binding.model_dump(exclude={"clear_api_key"})
     slot_data["api_key"] = key
