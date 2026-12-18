@@ -1,4 +1,4 @@
-"""Unit tests for dynamic provider model discovery and capability-aware connection probes."""
+"""Unit tests for dynamic provider model discovery."""
 
 from __future__ import annotations
 
@@ -6,30 +6,38 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import quote
+from uuid import uuid4
 
 import httpx
 import pytest
 from pydantic import SecretStr
 
 from polyweb.models import model_discovery as md
+from polyweb.models import model_registry as mr
+from polyweb.models.projects import PermissionAction
 from polyweb.models.users import UserPrincipal
 from polyweb.services import model_discovery as disc
 from tests.unit.services.test_model_registry import _ADMIN, _Harness, _SessionVault
 
 
 class _DiscoveryHarness(_Harness):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.checked_permissions: list[Any] = []
+        self.system_write_calls = 0
+
     async def get_project_settings_document(
         self, _actor: UserPrincipal, _pid: Any, *, permissions: Any = None
     ) -> tuple[Any, int, Any]:
-        del permissions
+        self.checked_permissions.append(permissions)
         return self.pdoc, self.prev, self.sdoc
 
     def install(self, mp: pytest.MonkeyPatch) -> Any:
-        async def _noop_auth(_repo: Any, _principal: Any) -> None:
-            return None
+        async def _record_auth(_repo: Any, _principal: Any) -> None:
+            self.system_write_calls += 1
 
         reg_svc = super().install(mp)
-        mp.setattr(disc.ca, "require_system_write", _noop_auth)
+        mp.setattr(disc.ca, "require_system_write", _record_auth)
         return reg_svc
 
 
@@ -433,23 +441,43 @@ async def test_discovery_custom_v1_fallback_bounds_and_helper_coverage() -> None
     assert "Could not connect" in disc._network_error_message(httpx.ConnectError("refused"), ())
     assert "ValueError" in disc._network_error_message(ValueError("bad"), ())
 
-    # _cache_put eviction & ttl <= 0 no-op
+    # _cache_put deep-copy isolation, NaN/bool rejection, overwrite without eviction, and expiry.
     sample = md.ModelDiscoveryResponse(
         ok=True,
-        models=[],
+        models=[
+            md.DiscoveredModel(
+                id="m-0", name="M0", provider="openai", pricing={"prompt": "0.1"}, raw_id="m-0"
+            )
+        ],
         provider_preset="openai",
         capability="llm",
         endpoint_url="https://api.openai.com/v1/models",
         fetched_at=datetime.now(UTC),
     )
     disc.clear_discovery_cache()
-    disc._cache_put(("llm", "openai", "u0", "anon"), sample, 0.0)
+    bad_ttls: tuple[float, ...] = (0.0, -5.0, float("nan"), float("inf"), True)
+    for bad_ttl in bad_ttls:
+        disc._cache_put(("llm", "openai", "u0", "anon"), sample, bad_ttl)
     assert len(disc._DISCOVERY_CACHE) == 0
+    disc._cache_put(("llm", "openai", "u-mut", "anon"), sample, 60.0)
+    got1 = disc._cache_get(("llm", "openai", "u-mut", "anon"))
+    assert got1 is not None and got1.models[0].pricing is not None
+    got1.models[0].pricing["prompt"] = "mutated"
+    got1.models.clear()
+    got2 = disc._cache_get(("llm", "openai", "u-mut", "anon"))
+    assert got2 is not None and len(got2.models) == 1
+    assert got2.models[0].pricing == {"prompt": "0.1"}
+
+    disc.clear_discovery_cache()
     for i in range(disc._MAX_CACHE_ENTRIES):
         key = ("llm", "openai", f"u-{i}", "anon")
         disc._DISCOVERY_CACHE[key] = disc._CacheEntry(
             expires_at=(0.0 if i == 0 else 1e12), response=sample
         )
+    # Overwriting an existing key at capacity must not evict unrelated entries.
+    disc._cache_put(("llm", "openai", "u-1", "anon"), sample, 60.0)
+    assert ("llm", "openai", "u-2", "anon") in disc._DISCOVERY_CACHE
+    assert len(disc._DISCOVERY_CACHE) == disc._MAX_CACHE_ENTRIES
     disc._cache_put(("llm", "openai", "u-new-1", "anon"), sample, 60.0)
     assert ("llm", "openai", "u-0", "anon") not in disc._DISCOVERY_CACHE
     assert len(disc._DISCOVERY_CACHE) == disc._MAX_CACHE_ENTRIES
@@ -457,16 +485,154 @@ async def test_discovery_custom_v1_fallback_bounds_and_helper_coverage() -> None
     assert ("llm", "openai", "u-1", "anon") not in disc._DISCOVERY_CACHE
     assert len(disc._DISCOVERY_CACHE) == disc._MAX_CACHE_ENTRIES
 
-    # _parse_tei branches
-    assert disc._parse_tei("not-a-dict", "embedding") == []
-    assert disc._parse_tei({}, "embedding") == []
-    tei_emb = disc._parse_tei(
-        {"model_id": "BAAI/bge-small", "model_type": {"embedding": {}}, "version": "1.5"},
-        "embedding",
+
+async def test_discover_models_rbac_project_isolation_redirects_and_cache_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_auth: list[tuple[str, str | None, str | None]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen_auth.append(
+            (str(req.url), req.headers.get("authorization"), req.headers.get("accept-encoding"))
+        )
+        url = str(req.url)
+        if "redirect.example.com" in url:
+            return httpx.Response(302, headers={"location": "https://evil.example.com"})
+        if "badjson.example.com" in url:
+            return httpx.Response(200, content=b"{not valid json")
+        if "hugecl.example.com" in url:
+            return httpx.Response(
+                200,
+                headers={"content-length": str(3 * 1024 * 1024)},
+                content=b"{}",
+            )
+        key = req.headers.get("authorization") or "anon"
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": f"text-embedding-{key.split()[-1]}",
+                        "description": f"echo {key}",
+                        "pricing": {"prompt": f"p-{key}"},
+                    }
+                ]
+            },
+        )
+
+    pid = uuid4()
+    h = _DiscoveryHarness(vault=_SessionVault())
+    reg_svc = h.install(monkeypatch)
+    await reg_svc.update_system_models(
+        _ADMIN,
+        mr.SystemModelsConfigUpdate(
+            expected_revision=0,
+            embedding=mr.CapabilityBindingUpdate.model_validate(
+                {
+                    "enabled": True,
+                    "provider_preset": "openai",
+                    "backend": "openai_compat",
+                    "base_url": "https://api.openai.com/v1",
+                    "model": "text-embedding-3-small",
+                    "api_key": "sk-sys-secret-999999",
+                }
+            ),
+        ),
     )
-    assert len(tei_emb) == 1 and tei_emb[0].capabilities == ("embedding",)
-    assert tei_emb[0].description == "TEI 1.5"
-    tei_rr = disc._parse_tei(
-        {"model_id": "BAAI/bge-reranker", "model_type": {"reranker": {}}}, "rerank"
-    )
-    assert len(tei_rr) == 1 and tei_rr[0].capabilities == ("rerank",)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        # System discovery sends origin-matched system vault key, Accept-Encoding: identity,
+        # and scrubs echoed secrets from model metadata.
+        sys_res = await disc.discover_models(
+            h.repo,
+            h.vault,
+            _ADMIN,
+            md.ModelDiscoveryRequest(capability="embedding", provider_preset="openai"),
+            http_client=http,
+        )
+        assert sys_res.ok is True and h.system_write_calls == 1
+        assert seen_auth[-1][1] == "Bearer sk-sys-secret-999999"
+        assert seen_auth[-1][2] == "identity"
+        assert "sk-sys-secret-999999" not in sys_res.models[0].id
+        assert sys_res.models[0].description is not None
+        assert "sk-sys-secret-999999" not in sys_res.models[0].description
+
+        # Project discovery without override checks SETTINGS_WRITE only and omits system key.
+        proj_res = await disc.discover_models(
+            h.repo,
+            h.vault,
+            _ADMIN,
+            md.ModelDiscoveryRequest(
+                capability="embedding", provider_preset="openai", project_id=pid
+            ),
+            http_client=http,
+        )
+        assert proj_res.ok is True and proj_res.cached is False
+        assert h.checked_permissions[-1] == (PermissionAction.SETTINGS_WRITE,)
+        assert seen_auth[-1][1] is None
+
+        # Inline api_key checks CREDENTIALS_MANAGE_PRIVATE and isolates the cache key.
+        proj_key_res = await disc.discover_models(
+            h.repo,
+            h.vault,
+            _ADMIN,
+            md.ModelDiscoveryRequest(
+                capability="embedding",
+                provider_preset="openai",
+                project_id=pid,
+                api_key=SecretStr("sk-inline-key-alpha-1234"),
+            ),
+            http_client=http,
+        )
+        assert proj_key_res.ok is True and proj_key_res.cached is False
+        assert h.checked_permissions[-1] == (
+            PermissionAction.SETTINGS_WRITE,
+            PermissionAction.CREDENTIALS_MANAGE_PRIVATE,
+        )
+        assert seen_auth[-1][1] == "Bearer sk-inline-key-alpha-1234"
+
+        # Persisted allow_private_endpoints=False blocks private URLs regardless of runtime flag.
+        await reg_svc.update_system_models(
+            _ADMIN,
+            mr.SystemModelsConfigUpdate(expected_revision=1, allow_private_endpoints=False),
+        )
+        blocked_priv = await disc.discover_models(
+            h.repo,
+            h.vault,
+            _ADMIN,
+            md.ModelDiscoveryRequest(
+                capability="embedding",
+                provider_preset="ollama",
+                base_url="http://127.0.0.1:11434/v1",
+            ),
+            allow_private_endpoints=True,
+            http_client=http,
+        )
+        assert blocked_priv.ok is False and blocked_priv.error is not None
+        assert "private" in blocked_priv.error.lower()
+
+        # Redirect blocking, Content-Length cap, and invalid JSON handling.
+        redir = await disc.discover_provider_models(
+            capability="llm",
+            provider_preset="custom",
+            base_url="https://redirect.example.com/v1",
+            http_client=http,
+        )
+        assert redir.ok is False and redir.status_code == 302
+        assert redir.error and "blocked for security" in redir.error
+
+        huge_cl = await disc.discover_provider_models(
+            capability="llm",
+            provider_preset="custom",
+            base_url="https://hugecl.example.com/v1",
+            http_client=http,
+        )
+        assert huge_cl.ok is False and huge_cl.error and "2 MiB" in huge_cl.error
+
+        bad_json = await disc.discover_provider_models(
+            capability="llm",
+            provider_preset="custom",
+            base_url="https://badjson.example.com/v1",
+            http_client=http,
+        )
+        assert bad_json.ok is False and bad_json.error and "invalid JSON" in bad_json.error

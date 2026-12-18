@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import importlib
 import json
+import math
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -32,7 +33,6 @@ DEFAULT_DISCOVERY_TTL_S: Final[float] = 60.0
 DEFAULT_DISCOVERY_TIMEOUT_S: Final[float] = 8.0
 _MAX_CACHE_ENTRIES: Final[int] = 128
 _MAX_DISCOVERY_BODY_BYTES: Final[int] = 2 * 1024 * 1024
-_parse_tei = parsers._parse_tei
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,22 +62,23 @@ def _cache_get(key: tuple[str, str, str, str]) -> md.ModelDiscoveryResponse | No
     if entry.expires_at <= time.monotonic():
         _DISCOVERY_CACHE.pop(key, None)
         return None
-    return entry.response.model_copy(update={"cached": True})
+    return entry.response.model_copy(update={"cached": True}, deep=True)
 
 
 def _cache_put(
     key: tuple[str, str, str, str], response: md.ModelDiscoveryResponse, ttl_seconds: float
 ) -> None:
-    if ttl_seconds <= 0.0:
+    if isinstance(ttl_seconds, bool) or not math.isfinite(ttl_seconds) or ttl_seconds <= 0.0:
         return
     now = time.monotonic()
-    if len(_DISCOVERY_CACHE) >= _MAX_CACHE_ENTRIES:
+    if key not in _DISCOVERY_CACHE and len(_DISCOVERY_CACHE) >= _MAX_CACHE_ENTRIES:
         for k in [ck for ck, cv in _DISCOVERY_CACHE.items() if cv.expires_at <= now]:
             _DISCOVERY_CACHE.pop(k, None)
         if len(_DISCOVERY_CACHE) >= _MAX_CACHE_ENTRIES:
             _DISCOVERY_CACHE.pop(next(iter(_DISCOVERY_CACHE)), None)
     _DISCOVERY_CACHE[key] = _CacheEntry(
-        expires_at=now + ttl_seconds, response=response.model_copy(update={"cached": False})
+        expires_at=now + ttl_seconds,
+        response=response.model_copy(update={"cached": False}, deep=True),
     )
 
 
@@ -151,31 +152,32 @@ async def _discover_fastembed(
     return res
 
 
-class _CatalogTooLargeError(ValueError):
-    """Raised when a provider catalog HTTP body exceeds _MAX_DISCOVERY_BODY_BYTES."""
+class CatalogTooLargeError(ValueError):
+    """Raised when an upstream HTTP body exceeds the configured byte cap."""
 
 
 async def _send_get(
-    client: httpx.AsyncClient,
-    url: str,
-    headers: dict[str, str],
-    timeout: httpx.Timeout,
+    client: httpx.AsyncClient, url: str, headers: Mapping[str, str], timeout: httpx.Timeout
 ) -> httpx.Response:
-    req = httpx.Request("GET", url, headers=headers, extensions={"timeout": timeout.as_dict()})
+    req_headers = {**headers, "Accept-Encoding": "identity"}
+    req = httpx.Request("GET", url, headers=req_headers, extensions={"timeout": timeout.as_dict()})
     return await client.send(req, auth=None, follow_redirects=False, stream=True)
 
 
-async def _read_bounded_body(resp: httpx.Response) -> bytes:
+async def read_bounded_body(
+    resp: httpx.Response, *, max_bytes: int = _MAX_DISCOVERY_BODY_BYTES
+) -> bytes:
+    """Stream an HTTP response body while enforcing a strict upper byte bound."""
     raw_cl = resp.headers.get("content-length")
     if raw_cl is not None:
         stripped = raw_cl.strip()
-        if stripped.isdigit() and int(stripped) > _MAX_DISCOVERY_BODY_BYTES:
-            raise _CatalogTooLargeError()
+        if stripped.isdigit() and int(stripped) > max_bytes:
+            raise CatalogTooLargeError()
     buf = bytearray()
     async for chunk in resp.aiter_bytes():
+        if len(buf) + len(chunk) > max_bytes:
+            raise CatalogTooLargeError()
         buf.extend(chunk)
-        if len(buf) > _MAX_DISCOVERY_BODY_BYTES:
-            raise _CatalogTooLargeError()
     return bytes(buf)
 
 
@@ -183,18 +185,19 @@ async def _fetch_catalog_response(
     client: httpx.AsyncClient,
     target: tgt._CatalogTarget,
     timeout: httpx.Timeout,
+    url_box: list[str],
 ) -> tuple[int, bytes | None, str]:
     headers = target.headers or {"Accept": "application/json"}
-    used_url = target.endpoint_url
-    resp = await _send_get(client, used_url, headers, timeout)
+    url_box[0] = target.endpoint_url
+    resp = await _send_get(client, url_box[0], headers, timeout)
     try:
         if resp.status_code in (404, 405) and target.fallback_url is not None:
             await resp.aclose()
-            used_url = target.fallback_url
-            resp = await _send_get(client, used_url, headers, timeout)
+            url_box[0] = target.fallback_url
+            resp = await _send_get(client, url_box[0], headers, timeout)
         if not (200 <= resp.status_code < 300):
-            return resp.status_code, None, used_url
-        return resp.status_code, await _read_bounded_body(resp), used_url
+            return resp.status_code, None, url_box[0]
+        return resp.status_code, await read_bounded_body(resp), url_box[0]
     finally:
         await resp.aclose()
 
@@ -243,24 +246,17 @@ async def _fetch_and_parse_catalog(
     secrets: Sequence[str | None],
 ) -> md.ModelDiscoveryResponse:
     client, owns_client, timeout = resolve_cache_http_client(timeout_seconds, http_client)
+    url_box = [target.endpoint_url]
     try:
-        status_code, raw_body, used_url = await _fetch_catalog_response(client, target, timeout)
-    except _CatalogTooLargeError:
-        return _error_response(
-            preset,
-            capability,
-            target.endpoint_url,
-            "Model catalog response exceeded the 2 MiB size limit. Enter a model ID manually.",
-            secrets=secrets,
+        status_code, raw_body, used_url = await _fetch_catalog_response(
+            client, target, timeout, url_box
         )
+    except CatalogTooLargeError:
+        msg = "Model catalog response exceeded the 2 MiB size limit. Enter a model ID manually."
+        return _error_response(preset, capability, url_box[0], msg, secrets=secrets)
     except (httpx.HTTPError, OSError, ValueError) as exc:
-        return _error_response(
-            preset,
-            capability,
-            target.endpoint_url,
-            _network_error_message(exc, secrets),
-            secrets=secrets,
-        )
+        msg = _network_error_message(exc, secrets)
+        return _error_response(preset, capability, url_box[0], msg, secrets=secrets)
     finally:
         if owns_client:
             await client.aclose()
@@ -268,28 +264,18 @@ async def _fetch_and_parse_catalog(
     if raw_body is None:
         ok_flag, msg = tgt._http_error_feedback(preset, status_code)
         return _error_response(
-            preset,
-            capability,
-            used_url,
-            msg,
-            ok=ok_flag,
-            status_code=status_code,
-            secrets=secrets,
+            preset, capability, used_url, msg, ok=ok_flag, status_code=status_code, secrets=secrets
         )
 
     try:
         body: object = json.loads(raw_body.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
+        msg = "Endpoint returned invalid JSON for model catalog. Enter a model ID manually."
         return _error_response(
-            preset,
-            capability,
-            used_url,
-            "Endpoint returned invalid JSON for model catalog. Enter a model ID manually.",
-            status_code=status_code,
-            secrets=secrets,
+            preset, capability, used_url, msg, status_code=status_code, secrets=secrets
         )
 
-    parsed = parsers._parse_catalog_body(preset, capability, body)
+    parsed = parsers._parse_catalog_body(preset, capability, body, secrets=secrets)
     models = tgt._finalize_models(parsed, preset=preset, capability=capability, secrets=secrets)
     return md.ModelDiscoveryResponse(
         ok=True,
@@ -320,13 +306,8 @@ def _validate_target_inputs(
     except ValueError as exc:
         return _error_response(preset, capability, None, str(exc), secrets=secrets)
     if valid_base is None:
-        return _error_response(
-            preset,
-            capability,
-            None,
-            "Endpoint base URL is required for model discovery.",
-            secrets=secrets,
-        )
+        msg = "Endpoint base URL is required for model discovery."
+        return _error_response(preset, capability, None, msg, secrets=secrets)
     try:
         return valid_base, validate_cache_api_key(api_key)
     except ValueError as exc:
@@ -446,6 +427,18 @@ async def discover_models(
     if isinstance(checked, md.ModelDiscoveryResponse):
         return checked
     valid_base, _ = checked
+    preview = tgt._build_catalog_target(
+        request.provider_preset, request.capability, valid_base, None
+    )
+    if preview.unsupported_reason is not None:
+        return _error_response(
+            request.provider_preset,
+            request.capability,
+            preview.endpoint_url,
+            preview.unsupported_reason,
+            ok=True,
+            secrets=(inline_secret,),
+        )
 
     resolved_key = await registry.resolve_probe_secret(
         request.capability,
@@ -470,7 +463,9 @@ async def discover_models(
 __all__ = [
     "DEFAULT_DISCOVERY_TIMEOUT_S",
     "DEFAULT_DISCOVERY_TTL_S",
+    "CatalogTooLargeError",
     "clear_discovery_cache",
     "discover_models",
     "discover_provider_models",
+    "read_bounded_body",
 ]
