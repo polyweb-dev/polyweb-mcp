@@ -22,7 +22,6 @@ from polyweb.models import cache as cm
 from polyweb.models import cache_admin as ca
 from polyweb.models import storage_admin as sa
 from polyweb.models.users import UserPrincipal
-from polyweb.persistence import database_migrations as dm
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services import cache_admin as cs
 from polyweb.services import cache_admin_probes as cap
@@ -94,13 +93,21 @@ def probe_sqlite_file(path: Path | str) -> SqlProbeOutcome:
             conn.execute("PRAGMA query_only = ON")
             ver = str(conn.execute("SELECT sqlite_version()").fetchone()[0])
             conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+            rev: str | None = None
+            with suppress(sqlite3.Error):
+                rows = [
+                    str(r[0])
+                    for r in conn.execute("SELECT version_num FROM alembic_version").fetchall()
+                    if r and r[0]
+                ]
+                rev = ",".join(sorted(rows)) if rows else None
         return SqlProbeOutcome(
             reachable=True,
             permissions_ok=True,
-            alembic_revision=dm.read_database_revision(resolved),
+            alembic_revision=rev,
             server_version=ver,
         )
-    except (dm.DatabaseMigrationError, sqlite3.Error, OSError):
+    except (sqlite3.Error, OSError):
         return SqlProbeOutcome(reachable=False, error=_SQLITE_UNAVAILABLE_ERR)
 
 
@@ -109,28 +116,54 @@ def _external_connect_args(cfg: sa.SqlStorageConfig) -> dict[str, Any]:
     connect_args: dict[str, Any] = {"connect_timeout": timeout_s}
     if cfg.engine == "postgresql":
         connect_args["sslmode"] = cfg.ssl_mode
-    elif (ssl_ctx := _build_mysql_ssl_context(cfg.ssl_mode)) is not None:
-        connect_args["ssl"] = ssl_ctx
+        connect_args["options"] = f"-c statement_timeout={timeout_s * 1000}"
+    else:
+        connect_args["read_timeout"] = timeout_s
+        connect_args["write_timeout"] = timeout_s
+        if (ssl_ctx := _build_mysql_ssl_context(cfg.ssl_mode)) is not None:
+            connect_args["ssl"] = ssl_ctx
     return connect_args
+
+
+def _validate_sql_probe_target(cfg: sa.SqlStorageConfig, *, allow_private: bool) -> tuple[str, int]:
+    raw_host = (cfg.host or "").strip()
+    if not raw_host or any(ch.isspace() or ch in "/@?#\\%" for ch in raw_host):
+        raise ValueError("SQL host is required and must not contain invalid characters")
+    host = raw_host[1:-1] if raw_host.startswith("[") and raw_host.endswith("]") else raw_host
+    port = cfg.port or sa.DEFAULT_SQL_PORTS.get(cfg.engine)
+    if port is None or not (1 <= port <= 65535):
+        raise ValueError("SQL port must be between 1 and 65535")
+    host_fmt = f"[{host}]" if ":" in host else host
+    cm.validate_cache_endpoint_url(f"http://{host_fmt}:{port}", allow_private=allow_private)
+    return host, port
 
 
 class DefaultSqlProbeDriver:
     """Default SQL reachability, permission, and Alembic revision probe driver."""
 
-    def __init__(self, active_sqlite_path: Path | None = None) -> None:
+    def __init__(
+        self, active_sqlite_path: Path | None = None, *, allow_private: bool = False
+    ) -> None:
         self._active = active_sqlite_path
+        self._allow_private = cs.require_bool(allow_private, "allow_private")
 
-    @staticmethod
-    def _probe_external(cfg: sa.SqlStorageConfig, password: str | None) -> SqlProbeOutcome:
+    def _probe_external(self, cfg: sa.SqlStorageConfig, password: str | None) -> SqlProbeOutcome:
         driver = "postgresql+psycopg" if cfg.engine == "postgresql" else "mysql+pymysql"
-        port = cfg.port or sa.DEFAULT_SQL_PORTS.get(cfg.engine)
-        url = URL.create(driver, cfg.username, password, cfg.host, port, cfg.database)
+        try:
+            host, port = _validate_sql_probe_target(cfg, allow_private=self._allow_private)
+        except ValueError as exc:
+            err = scrub_storage_error(str(exc), secrets=(password,), fallback="Invalid SQL target")
+            return SqlProbeOutcome(reachable=False, error=err)
+        url = URL.create(driver, cfg.username, password, host, port, cfg.database)
         connect_args = _external_connect_args(cfg)
         try:
             engine = create_engine(url, connect_args=connect_args, pool_pre_ping=True)
-        except ModuleNotFoundError:
+        except ImportError:
             msg = f"Database driver '{driver}' not installed"
             return SqlProbeOutcome(reachable=False, error=msg)
+        except Exception as exc:
+            err = scrub_storage_error(f"SQL probe failed: {exc}", secrets=(password,))
+            return SqlProbeOutcome(reachable=False, error=err)
         try:
             with engine.connect() as conn:
                 ver = str(conn.execute(text("SELECT version()")).scalar_one_or_none() or "")
@@ -145,7 +178,8 @@ class DefaultSqlProbeDriver:
                 server_version=ver or None,
             )
         except Exception as exc:
-            return SqlProbeOutcome(reachable=False, error=f"SQL probe failed: {exc}")
+            err = scrub_storage_error(f"SQL probe failed: {exc}", secrets=(password,))
+            return SqlProbeOutcome(reachable=False, error=err)
         finally:
             engine.dispose()
 
@@ -160,14 +194,30 @@ class DefaultSqlProbeDriver:
         return await asyncio.to_thread(self._probe_external, config, password)
 
 
-async def probe_otlp_grpc(url: str) -> tuple[bool, int | None, str | None, str]:
+def _validate_otlp_url(url: str, *, allow_private: bool) -> str:
+    allow_priv = cs.require_bool(allow_private, "allow_private")
+    cleaned = cm.validate_cache_endpoint_url(url, allow_private=allow_priv)
+    if not cleaned:
+        raise ValueError("OTLP endpoint_url is required")
+    return cleaned
+
+
+async def probe_otlp_grpc(
+    url: str, *, allow_private: bool = False
+) -> tuple[bool, int | None, str | None, str]:
     """Probe an OTLP gRPC endpoint using TCP or TLS handshake for ``https://`` targets."""
-    parsed = urlsplit(url)
+    try:
+        cleaned = _validate_otlp_url(url, allow_private=allow_private)
+    except ValueError as exc:
+        err = scrub_storage_error(str(exc), fallback="Invalid OTLP gRPC endpoint")
+        return False, None, err, "tcp_connect"
+    parsed = urlsplit(cleaned)
     use_tls = parsed.scheme.lower() == "https"
     probe_mode = "tls_connect" if use_tls else "tcp_connect"
-    port = parsed.port or (443 if use_tls else 4317)
+    port = parsed.port if parsed.port is not None else (443 if use_tls else 4317)
     host = parsed.hostname or ""
     ssl_ctx = ssl.create_default_context() if use_tls else None
+    writer: asyncio.StreamWriter | None = None
     try:
         _, writer = await asyncio.wait_for(
             asyncio.open_connection(
@@ -178,46 +228,56 @@ async def probe_otlp_grpc(url: str) -> tuple[bool, int | None, str | None, str]:
             ),
             timeout=_OTLP_PROBE_TIMEOUT_SECONDS,
         )
-        writer.close()
-        await writer.wait_closed()
         return True, None, None, probe_mode
     except (OSError, TimeoutError) as exc:
         return False, None, f"OTLP gRPC endpoint unreachable ({type(exc).__name__})", probe_mode
+    finally:
+        if writer is not None:
+            writer.close()
+            with suppress(OSError, TimeoutError):
+                await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
+
+
+async def _post_otlp_status(
+    client: httpx.AsyncClient, target: str, req_headers: dict[str, str]
+) -> int:
+    async with client.stream(
+        "POST",
+        target,
+        json={"resourceSpans": []},
+        headers=req_headers,
+        follow_redirects=False,
+        timeout=_OTLP_PROBE_TIMEOUT_SECONDS,
+    ) as resp:
+        return resp.status_code
 
 
 async def probe_otlp_http(
     url: str,
     headers: dict[str, str],
     http_client: httpx.AsyncClient | None,
+    *,
+    allow_private: bool = False,
 ) -> tuple[bool, int | None, str | None]:
-    """Send a minimal empty OTLP/HTTP trace probe without following redirects."""
-    suffix = "" if url.endswith(("/v1/traces", "/v1/logs")) else "/v1/traces"
-    target = f"{url.rstrip('/')}{suffix}"
+    """Send a minimal empty OTLP/HTTP trace probe without following redirects or buffering body."""
+    try:
+        cleaned = _validate_otlp_url(url, allow_private=allow_private)
+    except ValueError as exc:
+        return False, None, scrub_storage_error(str(exc), fallback="Invalid OTLP HTTP endpoint")
+    target = cleaned if cleaned.endswith(("/v1/traces", "/v1/logs")) else f"{cleaned}/v1/traces"
     req_headers = {"Content-Type": "application/json", **headers}
     try:
         if http_client is not None:
-            resp = await http_client.post(
-                target,
-                json={"resourceSpans": []},
-                headers=req_headers,
-                follow_redirects=False,
-                timeout=_OTLP_PROBE_TIMEOUT_SECONDS,
-            )
+            status_code = await _post_otlp_status(http_client, target, req_headers)
         else:
             async with httpx.AsyncClient(
                 timeout=_OTLP_PROBE_TIMEOUT_SECONDS, follow_redirects=False
             ) as client:
-                resp = await client.post(
-                    target,
-                    json={"resourceSpans": []},
-                    headers=req_headers,
-                    follow_redirects=False,
-                    timeout=_OTLP_PROBE_TIMEOUT_SECONDS,
-                )
+                status_code = await _post_otlp_status(client, target, req_headers)
     except httpx.HTTPError as exc:
         return False, None, f"OTLP HTTP request failed ({type(exc).__name__})"
-    ok = 200 <= resp.status_code < 300
-    return ok, resp.status_code, None if ok else f"OTLP HTTP returned status {resp.status_code}"
+    ok = 200 <= status_code < 300
+    return ok, status_code, None if ok else f"OTLP HTTP returned status {status_code}"
 
 
 async def probe_otlp(
@@ -225,11 +285,15 @@ async def probe_otlp(
     protocol: sa.OtelProtocol,
     headers: dict[str, str],
     http_client: httpx.AsyncClient | None,
+    *,
+    allow_private: bool = False,
 ) -> tuple[bool, int | None, str | None, str | None]:
     """Dispatch an OTLP probe over HTTP/JSON or gRPC TCP/TLS."""
     if protocol == "otlp_grpc":
-        return await probe_otlp_grpc(url)
-    ok, status_code, err = await probe_otlp_http(url, headers, http_client)
+        return await probe_otlp_grpc(url, allow_private=allow_private)
+    ok, status_code, err = await probe_otlp_http(
+        url, headers, http_client, allow_private=allow_private
+    )
     return ok, status_code, err, None
 
 

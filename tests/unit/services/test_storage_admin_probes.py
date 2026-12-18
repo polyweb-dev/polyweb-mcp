@@ -94,6 +94,8 @@ async def test_default_sql_probe_driver_mysql_ssl_timeout_cap_and_sqlite_hardeni
     res_full = await driver.probe(mysql_full, password="secret", expected_head="0021_head")
     assert res_full.reachable is True and disposed == 1
     assert seen[-1]["connect_args"]["connect_timeout"] == 10
+    assert seen[-1]["connect_args"]["read_timeout"] == 10
+    assert seen[-1]["connect_args"]["write_timeout"] == 10
     ctx_full = seen[-1]["connect_args"]["ssl"]
     assert isinstance(ctx_full, ssl.SSLContext)
     assert ctx_full.check_hostname is True
@@ -106,11 +108,12 @@ async def test_default_sql_probe_driver_mysql_ssl_timeout_cap_and_sqlite_hardeni
     assert isinstance(ctx_ca, ssl.SSLContext) and ctx_ca.check_hostname is False
     assert ctx_ca.verify_mode == ssl.CERT_REQUIRED
 
-    await driver.probe(
-        mysql_full.model_copy(update={"ssl_mode": "require"}), password=None, expected_head="h"
-    )
-    ctx_req = seen[-1]["connect_args"]["ssl"]
-    assert isinstance(ctx_req, ssl.SSLContext) and ctx_req.verify_mode == ssl.CERT_NONE
+    for mode in ("prefer", "require"):
+        await driver.probe(
+            mysql_full.model_copy(update={"ssl_mode": mode}), password=None, expected_head="h"
+        )
+        ctx_req = seen[-1]["connect_args"]["ssl"]
+        assert isinstance(ctx_req, ssl.SSLContext) and ctx_req.verify_mode == ssl.CERT_NONE
 
     await driver.probe(
         mysql_full.model_copy(update={"ssl_mode": "disable"}), password=None, expected_head="h"
@@ -128,22 +131,47 @@ async def test_default_sql_probe_driver_mysql_ssl_timeout_cap_and_sqlite_hardeni
     )
     pg_res = await driver.probe(pg_cfg, password="secret", expected_head="0021_head")
     assert pg_res.reachable is True
-    assert seen[-1]["connect_args"] == {"connect_timeout": 10, "sslmode": "verify-full"}
+    assert seen[-1]["connect_args"] == {
+        "connect_timeout": 10,
+        "sslmode": "verify-full",
+        "options": "-c statement_timeout=10000",
+    }
+
+    # SSRF / missing-host rejection before create_engine is called.
+    for bad_host in (None, "127.0.0.1", "169.254.169.254", "metadata.google.internal"):
+        blocked = await driver.probe(
+            pg_cfg.model_copy(update={"host": bad_host}), password="pw-secret", expected_head="h"
+        )
+        assert blocked.reachable is False and "pw-secret" not in (blocked.error or "")
+
+    priv_driver = sap.DefaultSqlProbeDriver(allow_private=True)
+    priv_ok = await priv_driver.probe(
+        pg_cfg.model_copy(update={"host": "127.0.0.1"}), password=None, expected_head="h"
+    )
+    assert priv_ok.reachable is True
 
     class _FailEngine(_FakeEngine):
         def connect(self) -> _FakeConn:
-            raise RuntimeError("connection refused")
+            raise RuntimeError("connect postgresql://pw:pw-secret@pg.example.com/db pw-secret")
 
     monkeypatch.setattr(sap, "create_engine", lambda *_a, **_kw: _FailEngine())
-    fail_res = await driver.probe(pg_cfg, password=None, expected_head="0021_head")
-    assert fail_res.reachable is False and "connection refused" in (fail_res.error or "")
+    fail_res = await driver.probe(pg_cfg, password="pw-secret", expected_head="0021_head")
+    assert fail_res.reachable is False and fail_res.error is not None
+    assert "[DSN]" in fail_res.error and "pw-secret" not in fail_res.error
 
     def _missing(*_a: object, **_kw: object) -> None:
-        raise ModuleNotFoundError("pymysql")
+        raise ImportError("libpq missing")
 
     monkeypatch.setattr(sap, "create_engine", _missing)
     miss = await driver.probe(mysql_full, password=None, expected_head="0021_head")
     assert miss.reachable is False and "mysql+pymysql" in (miss.error or "")
+
+    def _bad_engine(*_a: object, **_kw: object) -> None:
+        raise ValueError("bad engine arg pw-secret")
+
+    monkeypatch.setattr(sap, "create_engine", _bad_engine)
+    bad_eng = await driver.probe(mysql_full, password="pw-secret", expected_head="0021_head")
+    assert bad_eng.reachable is False and "pw-secret" not in (bad_eng.error or "")
 
     for bad_path in (
         ":memory:",
@@ -200,7 +228,13 @@ async def test_probe_otlp_http_no_redirect_and_grpc_tls(
             "https://otlp.example.com", "otlp_http", {"X-API-Key": "k"}, cli
         )
         assert (ok, status_ok, err_ok, mode_ok) == (True, 200, None, None)
-        assert seen_urls[-1].endswith("/v1/traces")
+        assert seen_urls[-1] == "https://otlp.example.com/v1/traces"
+
+        ok_sl, status_sl, err_sl, _ = await sap.probe_otlp(
+            "https://otlp.example.com/v1/traces/", "otlp_http", {}, cli
+        )
+        assert (ok_sl, status_sl, err_sl) == (True, 200, None)
+        assert seen_urls[-1] == "https://otlp.example.com/v1/traces"
 
         ok_r, status_r, err_r, _ = await sap.probe_otlp(
             "https://redir.example.com/v1/traces", "otlp_http", {}, cli
@@ -212,14 +246,43 @@ async def test_probe_otlp_http_no_redirect_and_grpc_tls(
         )
         assert ok_e is False and status_e is None and "ConnectError" in (err_e or "")
 
+        for bad_http in (
+            "http://169.254.169.254/latest/meta-data",
+            "http://127.0.0.1:4318",
+            "ftp://otlp.example.com",
+            "https://otlp.example.com:99999",
+        ):
+            ok_b, st_b, err_b, _ = await sap.probe_otlp(
+                bad_http, "otlp_http", {}, cli, allow_private=False
+            )
+            assert ok_b is False and st_b is None and err_b is not None
+
+    # Exercise http_client=None branch cleanly with a patched AsyncClient.
+    orig_async_client = sap.httpx.AsyncClient
+    monkeypatch.setattr(
+        sap.httpx,
+        "AsyncClient",
+        lambda **kw: orig_async_client(transport=httpx.MockTransport(_handler), **kw),
+    )
+    ok_none, st_none, err_none = await sap.probe_otlp_http(
+        "https://otlp.example.com/v1/logs/", {}, None
+    )
+    assert (ok_none, st_none, err_none) == (True, 200, None)
+    assert seen_urls[-1] == "https://otlp.example.com/v1/logs"
+
     grpc_calls: list[dict[str, Any]] = []
 
     class _FakeWriter:
+        def __init__(self, *, hang_close: bool = False) -> None:
+            self.closed = False
+            self._hang = hang_close
+
         def close(self) -> None:
-            return None
+            self.closed = True
 
         async def wait_closed(self) -> None:
-            return None
+            if self._hang:
+                raise TimeoutError("close stalled")
 
     async def _fake_open_conn(
         host: str, port: int, *, ssl: Any = None, server_hostname: str | None = None
@@ -227,9 +290,22 @@ async def test_probe_otlp_http_no_redirect_and_grpc_tls(
         grpc_calls.append({"host": host, "port": port, "ssl": ssl, "sni": server_hostname})
         if host == "down.example.com":
             raise OSError("unreachable")
-        return object(), _FakeWriter()
+        return object(), _FakeWriter(hang_close=host == "hang.example.com")
 
     monkeypatch.setattr(sap.asyncio, "open_connection", _fake_open_conn)
+    for bad_grpc in (
+        "http://169.254.169.254:4317",
+        "http://127.0.0.1:4317",
+        "file:///etc/passwd",
+        "ftp://grpc.example.com:4317",
+        "http://:4317",
+        "http://grpc.example.com:0",
+        "http://grpc.example.com:99999",
+    ):
+        ok_bg, _, err_bg, _ = await sap.probe_otlp_grpc(bad_grpc, allow_private=False)
+        assert ok_bg is False and err_bg is not None
+    assert grpc_calls == []
+
     ok_tls, _, err_tls, mode_tls = await sap.probe_otlp(
         "https://grpc.example.com:4317", "otlp_grpc", {}, None
     )
@@ -237,8 +313,11 @@ async def test_probe_otlp_http_no_redirect_and_grpc_tls(
     assert isinstance(grpc_calls[-1]["ssl"], ssl.SSLContext)
     assert grpc_calls[-1]["sni"] == "grpc.example.com"
 
+    ok_hang, _, err_hang, _ = await sap.probe_otlp_grpc("https://hang.example.com:4317")
+    assert ok_hang is True and err_hang is None
+
     ok_tcp, _, err_tcp, mode_tcp = await sap.probe_otlp(
-        "http://grpc.local:4317", "otlp_grpc", {}, None
+        "http://127.0.0.1:4317", "otlp_grpc", {}, None, allow_private=True
     )
     assert ok_tcp is True and err_tcp is None and mode_tcp == "tcp_connect"
     assert grpc_calls[-1]["ssl"] is None and grpc_calls[-1]["sni"] is None
