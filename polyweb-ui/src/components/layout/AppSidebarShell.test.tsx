@@ -255,8 +255,9 @@ describe("AC-SB-8d (C4): shell keeps the link+router contract", () => {
     await renderApp()
     const aside = document.querySelector("aside") as HTMLElement
     const nav = within(aside).getByRole("navigation", { name: "Settings" })
-    // EXPECTED_VIEWS plus the System Cache and Updates links; their pages are covered by dedicated tests.
-    expect(within(nav).getAllByRole("link")).toHaveLength(EXPECTED_VIEWS.length + 2)
+    // EXPECTED_VIEWS plus the System Models, Cache and Updates links; their pages are covered by dedicated tests.
+    expect(within(nav).getAllByRole("link")).toHaveLength(EXPECTED_VIEWS.length + 3)
+    expect(within(nav).getByRole("link", { name: "Models", exact: true })).toHaveAttribute("href", "/system/models")
     expect(within(nav).getByRole("link", { name: "Cache", exact: true })).toHaveAttribute("href", "/system/cache")
     expect(within(nav).getByRole("link", { name: "Updates", exact: true })).toHaveAttribute("href", "/system/updates")
     expect(within(nav).queryByRole("button")).not.toBeInTheDocument()
