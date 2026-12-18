@@ -1118,10 +1118,11 @@ async def test_default_sql_probe_driver_mysql_ssl_timeout_cap_and_sqlite_hardeni
     assert pg_res.reachable is True
     assert seen[-1]["connect_args"] == {"connect_timeout": 10, "sslmode": "verify-full"}
 
-    def _boom(*_a: object, **_kw: object) -> None:
-        raise RuntimeError("connection refused")
+    class _FailEngine(_FakeEngine):
+        def connect(self) -> _FakeConn:
+            raise RuntimeError("connection refused")
 
-    monkeypatch.setattr(sap, "create_engine", _boom)
+    monkeypatch.setattr(sap, "create_engine", lambda *_a, **_kw: _FailEngine())
     fail_res = await driver.probe(pg_cfg, password=None, expected_head="0021_head")
     assert fail_res.reachable is False and "connection refused" in (fail_res.error or "")
 
