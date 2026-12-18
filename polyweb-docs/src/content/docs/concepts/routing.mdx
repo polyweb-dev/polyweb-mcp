@@ -3,7 +3,11 @@ title: Routing
 description: How Polyweb picks a provider for each call, and how fallback and fanout work.
 ---
 
-Routing decides which provider serves a `search` or `fetch` call. A request tries providers one at a time, called legs, until one succeeds or the legs run out.
+Routing decides which provider serves a `search` or `fetch` call. Today Polyweb provides **rule-based routing**—per-project strategies (`Free first`, `Lowest cost`, or `Custom` drag-and-drop order, configured separately for search and fetch), per-request overrides, automatic fallback, and multi-provider fanout. **Smart routing** (automatic query- and intent-aware provider selection) is **coming soon**.
+
+This decoupled search grounding pattern lets you choose the right provider for each workload's total cost and extraction quality—see DoorDash Engineering's [*Decoupling Search from Reasoning*](https://arxiv.org/abs/2606.18947) and the [**Artificial Analysis Search API Index**](https://artificialanalysis.ai/agents/search-api) for production evidence on search cost and Cost per Task trade-offs.
+
+A request tries providers one at a time, called legs, until one succeeds or the legs run out.
 
 ## The routing object
 
@@ -31,13 +35,15 @@ Send `routing` in a request body to steer the call:
 | `require` | Uses only the listed providers |
 | `fanout` | Asks the listed providers at the same time and fuses the answers |
 
-`binding_id` only selects. Polyweb still checks that the binding belongs to your project, is enabled for the operation, and has a usable key.
+`binding_id` only selects. Polyweb still checks that the binding belongs to your project, is enabled for the operation, and has a usable key. Single-provider pinned or `require` requests without fallback use a lean fast path that skips multi-provider selection overhead.
 
-## Fallback
+## Fallback and health
 
 With `allow_fallback: true`, a failed leg moves on to the next candidate. The installation-wide routing policy limits this: `first_only` tries a single leg, and `chained` (the default) tries up to `max_attempts` legs (default 3).
 
 Retries, fallback legs, and fanout siblings share one retry budget. A request that already retried does not get a free retry downstream. If a provider asks for a `Retry-After` longer than the request deadline, Polyweb does not retry and returns that leg's error.
+
+Caller validation errors (`4xx` / `bad_request` responses caused by unsupported options or invalid input) never degrade provider health or trip circuit breakers. Callers can inspect live per-provider health, routability, and circuit state at any time via `GET /providers/health` ([REST API overview](/api/overview/#caller-status-and-replay-endpoints)).
 
 ## Fanout
 
@@ -57,15 +63,15 @@ If one leg fails and another succeeds, you still get an answer and the outcome i
 
 ## Reading the answer
 
-Each answer reports `provider`, `participating_providers`, and one `waterfall` row per attempted provider with its latency, result count, and any error.
+Both `search` and `fetch` responses report `provider` and a `waterfall` array with one row per attempted provider—including failed fallback legs—carrying `latency_ms`, `provider_latency_ms` (upstream HTTP latency), `status`, `results_count`, `cost_credits`, `usage`, `cost_usd`, `cost_source` (`reported` or `estimated`), and any `error`. Search responses also report `participating_providers`.
 
 ```json
 {
   "provider": "exa",
   "participating_providers": ["exa", "tavily"],
   "waterfall": [
-    {"provider": "exa", "latency_ms": 380, "status": "success", "results_count": 5},
-    {"provider": "tavily", "latency_ms": 410, "status": "error", "results_count": 0, "error": "timeout"}
+    {"provider": "exa", "latency_ms": 380, "provider_latency_ms": 350, "status": "success", "results_count": 5, "cost_usd": "0.005", "cost_source": "reported"},
+    {"provider": "tavily", "latency_ms": 410, "provider_latency_ms": 395, "status": "error", "results_count": 0, "error": "timeout"}
   ]
 }
 ```

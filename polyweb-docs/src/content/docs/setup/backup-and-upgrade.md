@@ -12,6 +12,7 @@ Polyweb runs as a single node. The API server and the MCP server share one datab
 | What | Docker | Manual setup |
 | --- | --- | --- |
 | Database (accounts, projects, vault, quotas, traces) | `/data/polyweb.db` on the `polyweb-data` volume | The `POLYWEB_DB` path |
+| Companion cache database (rebuildable cache entries) | `/data/polyweb-cache.db` (or `POLYWEB_CACHE_DB`) | `<db-stem>-cache.db` beside `POLYWEB_DB` |
 | Master key that encrypts provider keys | `/data/.secret_key` on the same volume | `POLYWEB_ENCRYPTION_KEY_FILE`, by default `~/.local/share/polyweb/.secret_key` |
 
 Whoever holds the master key and the database can read your provider keys. Keep backups somewhere private.
@@ -43,7 +44,7 @@ Known earlier Alembic schema revisions upgrade cleanly through the migration cha
 
 1. Pin production images by digest in a dedicated override file (for example `.env.release` — **never** point `--env-override-file` at `.env`, which holds secrets), set `POLYWEB_DB_AUTO_UPGRADE=false`, and pass `COMPOSE_ENV_FILES=.env,.env.release` if you run `docker compose` manually later.
 2. Point `--database` at the host path of `polyweb.db` (either a bind mount such as `/srv/polyweb/data/polyweb.db` — recommended — or the Docker volume mountpoint returned by `docker volume inspect polyweb_polyweb-data`, which requires root). When `.secret_key` lives next to `polyweb.db`, `polyweb-updater` backs it up automatically; pass `--key-file` explicitly if stored elsewhere.
-3. Pass a local path or HTTPS URL to `--catalog` (for example the rolling signed `channels.signed.json` GitHub Release asset) and run `polyweb-updater plan` / `polyweb-updater apply` (or click **Update to vX.Y.Z** in **System → Updates** as a `system_admin`).
+3. Pass a local path or HTTPS URL to `--catalog` (for example the rolling signed `channels.signed.json` GitHub Release asset) and run `polyweb-updater plan` / `polyweb-updater apply` (or click **Update to vX.Y.Z** in **Settings → Administration → Updates** as a `system_admin`).
 4. The updater verifies the hybrid `Ed25519` + `ML-DSA-65` manifest signature, resolves every required upgrade stop in order, pulls images by digest, rehearses migrations on an isolated DB copy, quiesces writers, backs up SQLite + `.secret_key`, runs `polyweb-db upgrade`, starts the new stack, and checks API `/health/ready`, MCP `/health`, UI `/build-info.json`, and the Alembic revision before moving to the next stop.
 
 > **Upgrading from a pre-versioned install:** Builds prior to `v0.1.0-beta.1` do not expose `/health/ready` or MCP `/health`. Perform your first upgrade to `v0.1.0-beta.1` using Option 2 below, then use `polyweb-updater` for all subsequent releases.

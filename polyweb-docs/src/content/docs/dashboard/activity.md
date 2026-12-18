@@ -3,7 +3,7 @@ title: Activity and traces
 description: Read every recorded search and fetch call for a project and open one trace for the details.
 ---
 
-Every `search` and `fetch` call, from the dashboard, the REST API or an MCP client, is recorded as a trace. The **Activity** page lists them, newest first. You need the **View activity** permission (`traces.read`).
+Every `search` and `fetch` call—from the dashboard, the REST API, the `polyweb` CLI, or an MCP client—is recorded as a trace. The **Activity** page lists them, newest first. You need the **View activity** permission (`traces.read`).
 
 Reading Activity doesn't create traces. Health checks, the dashboard's own reads and static requests aren't traced either.
 
@@ -23,24 +23,24 @@ Every REST and MCP answer carries an `X-Trace-Id` header (32 lowercase hex chara
 
 ## Open a trace
 
-Select a row (or **View details**) to open **Trace detail**. It starts with a summary: **Status**, **Provider**, **Total latency** and **Results**.
+Select a row (or **View details**) to open **Trace detail**. It starts with a summary: **Status**, **Provider**, **Total latency**, **Results**, and cache provenance (hit tier, age, volatility category, or mixed cached/live counts) when caching evaluated the call.
 
 ![Trace detail with ranked results and result inspector](../../../assets/dashboard-trace-detail.png)
 
 Two views sit below it.
 
-- **Results** shows the **Query** (or **URL**) and the **Ranked results**. Select a result to inspect it.
-- **Timeline** shows each stage of the call with its timing: the request, the route choice, each provider call, parsing and the response. Select a stage to see its recorded data.
+- **Results** shows the **Query** (or **URL**) and the **Ranked results** (including per-item cache badges when applicable). Select a result to inspect it.
+- **Timeline** shows each stage of the call with its timing: the request, the route choice, cache lookup, each provider call, parsing and the response. Select a stage to inspect its recorded data, expand **Show raw data** for masked **Request**, **Response**, and **Events** payloads, and view **Technical identifiers**.
 
 A trace with a **Metadata only** tag stored timing only, so there's no query or results to show and the first view is called **Summary**.
 
-The copy icon (**Copy JSON**), at the right of the view switch, copies the whole trace detail to the clipboard as formatted JSON. When the copy succeeds, the icon changes to a check mark and its tooltip shows **Copied**. The JSON contains only what was stored: for a metadata-only trace, the query and results are `null`.
+Beside the view switch, **Copy link** copies a project-scoped deep link that opens this trace directly on **Activity**, and **Copy JSON** copies the whole trace detail to the clipboard as formatted JSON (showing **Copied** with a check mark on success). For a metadata-only trace, the query and results in the JSON are `null`.
 
 ## What gets stored
 
 Each project's trace policy decides how much is kept. **Metadata only** stores timing, provider, outcome, counts and span metadata. **Full requests** also stores the query or URL and the normalized results. The policy is fixed when a request starts, so changing it later doesn't affect a call already running. Secrets, API keys and cookies are never stored.
 
-Trace content is kept in the Polyweb database and is sensitive. It stays until the project's retention setting deletes it. Change both settings under [Project settings and members](/dashboard/project/).
+Trace content is kept in the Polyweb database and is sensitive. It stays until the project's retention setting deletes it. Change both settings under [Project settings and caching](/dashboard/project/).
 
 To turn tracing off for the whole installation, set `POLYWEB_OTEL_PROCESSOR=none` and restart. Then calls get no `X-Trace-Id` header and Activity stays empty. The default is `database`. See [Configuration](/setup/configuration/).
 

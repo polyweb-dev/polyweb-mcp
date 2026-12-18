@@ -14,8 +14,8 @@ Without Docker, nothing sets ports for you. The API server and the MCP server re
 1. Clone the repository and create your `.env` file.
 
    ```bash
-   git clone https://github.com/sharathnirmala16/freesearch.git
-   cd freesearch
+   git clone https://github.com/polyweb-dev/polyweb-mcp.git
+   cd polyweb-mcp
    cp .env.example .env
    ```
 
@@ -81,4 +81,4 @@ Open `http://localhost:5174`, sign in, and continue with [Your first search](/gu
 | `POLYWEB_API_PORT is required to start the api transport` | Set `POLYWEB_API_PORT` in `.env`, or pass `--port`. The MCP server needs `POLYWEB_MCP_PORT` the same way. |
 | `POLYWEB_AUTH_JWT_SECRET is required for account authentication` | Set a secret of at least 32 bytes in `.env`. |
 | Sign-in fails in the dashboard | `POLYWEB_AUTH_BROWSER_ORIGINS` must contain the exact address in your browser, for example `http://localhost:5174`. |
-| A database reset message at startup | The file was created by an older build. See [Back up and upgrade](/setup/backup-and-upgrade/#reset-an-old-database). |
+| A database reset message at startup | The file was created by an older build. See [Back up and upgrade](/setup/backup-and-upgrade/#reset-an-unreadable-or-foreign-database). |

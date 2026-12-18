@@ -38,6 +38,9 @@ To serve Polyweb on a network, put an HTTPS reverse proxy in front of it. Then s
 | `UI_PORT` | `3000` | Docker host port for the dashboard. |
 | `API_PORT` | `8001` | Docker host port for the API server. |
 | `MCP_PORT` | `8000` | Docker host port for the MCP server. |
+| `ADMIN_MCP_PORT` | `8010` | Docker host port for the opt-in Admin MCP server (`--profile admin-mcp`). |
+| `QDRANT_PORT` | `6333` | Docker host port for the opt-in Qdrant vector store (`--profile qdrant`). |
+| `EMBEDDINGS_PORT` | `7997` | Docker host port for the opt-in local embeddings server (`--profile embeddings`, model set by `POLYWEB_EMBEDDING_MODEL`, default `jinaai/jina-embeddings-v2-small-en`). |
 | `POLYWEB_API_HOST` | `127.0.0.1` | Address the API server binds to (manual setup). |
 | `POLYWEB_API_PORT` | none | API server port (manual setup). |
 | `POLYWEB_MCP_HOST` | `127.0.0.1` | Address the MCP server binds to (manual setup). |
@@ -61,9 +64,47 @@ For a manual setup, set the authority URL to the API address. The API and MCP th
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `POLYWEB_DB` | `polyweb.db` | Path of the SQLite database. Docker sets it to `/data/polyweb.db`, and `.env.example` sets `POLYWEB.db`. |
+| `POLYWEB_DB_AUTO_UPGRADE` | `true` | Automatically run pending Alembic migrations at startup. |
 | `POLYWEB_ENCRYPTION_KEY_FILE` | `~/.local/share/polyweb/.secret_key` | File holding the master key for the vault. Docker sets it to `/data/.secret_key`. |
+| `POLYWEB_ENCRYPTION_KEY` | none | Inline vault master key alternative to `POLYWEB_ENCRYPTION_KEY_FILE`. |
+| `POLYWEB_ENCRYPTION_RETIRED_KEY_FILES` | none | Comma-separated paths to retired vault key files used to decrypt old secrets during key rotation. |
+| `POLYWEB_ENCRYPTION_RETIRED_KEYS` | none | Comma-separated retired inline vault keys used during key rotation. |
 
-Docker forces both values, so changing them in `.env` has no effect there. The master key file is created on first start.
+Docker forces `POLYWEB_DB` and `POLYWEB_ENCRYPTION_KEY_FILE`, so changing them in `.env` has no effect there. The master key file is created on first start.
+
+## Caching and result replay
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `POLYWEB_CACHE_ENABLED` | `true` | Master switch for the tiered search/fetch cache. |
+| `POLYWEB_CACHE_DB` | `<db-stem>-cache.db` beside `POLYWEB_DB` | Path to the companion SQLite cache database. |
+| `POLYWEB_CACHE_ALLOW_PRIVATE_ENDPOINTS` | `false` | Allow `localhost`, LAN, and Docker-internal hostnames (such as `http://qdrant:6333` or `http://embeddings:7997`) for cache model and vector-store endpoints. |
+| `POLYWEB_RESULT_REPLAY_TTL_SECONDS` | `900` | Lifetime of entries in the in-memory result replay buffer (`GET /results/{request_id}` and MCP `get_result`). |
+| `POLYWEB_RESULT_REPLAY_MAX_ENTRIES` | `500` | Maximum responses retained in the replay buffer before LRU eviction. |
+| `POLYWEB_RESULT_REPLAY_MAX_TOTAL_BYTES` | `33554432` (32 MiB) | Total memory cap for the replay buffer. |
+| `POLYWEB_RESULT_REPLAY_MAX_ENTRY_BYTES` | `4194304` (4 MiB) | Maximum single-response size eligible for replay storage. |
+
+## Execution queue and timeouts
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `POLYWEB_EXECUTION_FORWARD_TIMEOUT_SECONDS` | `30` | Timeout when MCP forwards an execution request to the API authority. |
+| `POLYWEB_EXECUTION_REQUEST_TIMEOUT_SECONDS` | `300` | Maximum wall-clock duration for one search or fetch request. |
+| `POLYWEB_EXECUTION_QUEUE_MAX_WAIT_MS` | `5000` | Maximum time a request waits in the execution queue before returning `429`. |
+| `POLYWEB_EXECUTION_QUEUE_MAX_REQUESTS` | `100` | Maximum queued requests before returning `429`. |
+| `POLYWEB_EXECUTION_QUEUE_MAX_BYTES` | `1000000` | Maximum total queued payload size in bytes. |
+| `POLYWEB_EXECUTION_QUEUE_MAX_CONCURRENCY` | `100` | Maximum concurrent in-flight executions across the instance. |
+| `POLYWEB_EXECUTION_PROJECT_MAX_CONCURRENCY` | `100` | Maximum concurrent in-flight executions per project. |
+
+## Releases and updater
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `POLYWEB_RELEASE_CHANNEL` | `beta` | Release channel checked on **Settings → Administration → Updates** (`stable`, `beta`, `nightly`). |
+| `POLYWEB_RELEASE_MANIFEST_URL` | none | Override URL for the signed release manifest. |
+| `POLYWEB_UPDATER_URL` | none | URL of the host updater sidecar that applies digest-pinned upgrades. |
+| `POLYWEB_UPDATER_HMAC_SECRET` | none | Shared HMAC secret authenticating requests to the host updater. |
+| `POLYWEB_UPDATER_PROGRESS_BASE_URL` | none | Base URL for streaming updater progress logs. |
 
 ## Sign-in tokens
 
@@ -79,12 +120,13 @@ Docker forces both values, so changing them in `.env` has no effect there. The m
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `POLYWEB_OTEL_PROCESSOR` | `database` | `database` stores traces in SQLite. `none` turns tracing off. |
+| `POLYWEB_OTEL_SERVICE_NAME` | `polyweb` | Service name attached to OpenTelemetry spans. |
 | `POLYWEB_LOG_LEVEL` | `INFO` | Log level. |
 | `POLYWEB_ENVIRONMENT` | `development` | `development`, `test`, or `production`. |
 | `POLYWEB_HTTP_TIMEOUT_SECONDS` | `20` | Timeout for provider requests. |
 | `POLYWEB_HTTP_CONNECT_TIMEOUT_SECONDS` | `5` | Connect timeout for provider requests. |
-| `POLYWEB_HTTP_MAX_CONNECTIONS` | `20` | Size of the provider connection pool. |
-| `POLYWEB_HTTP_MAX_KEEPALIVE_CONNECTIONS` | `10` | Idle connections kept open. |
+| `POLYWEB_HTTP_MAX_CONNECTIONS` | `200` | Size of the provider connection pool (`.env.example` sets `20`). |
+| `POLYWEB_HTTP_MAX_KEEPALIVE_CONNECTIONS` | `100` | Idle connections kept open (`.env.example` sets `10`). |
 | `POLYWEB_USER_AGENT` | `Polyweb/0.1` | User agent sent to providers. |
 | `POLYWEB_PROVIDER_CONFIG_OVERRIDES` | none | One-line JSON that overrides a provider's `enabled`, `priority`, `free_tier_estimates`, or `reset_schedule`. |
 

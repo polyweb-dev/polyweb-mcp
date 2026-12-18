@@ -11,7 +11,7 @@ import youcom from "../assets/providers/youcom.webp";
 import keenable from "../assets/providers/keenable.webp";
 import tinyfish from "../assets/providers/tinyfish.webp";
 
-const callers = ["Coding agent", "Research agent", "Custom agent", "Your code"];
+const callers = ["Coding agent", "Research agent", "REST API", "CLI & scripts"];
 const providers = [
   { name: "Brave Search", logo: brave },
   { name: "Exa", logo: exa },
@@ -53,10 +53,10 @@ const curve = (y: number, side: "left" | "right") =>
 <figure
   class="arch"
   style={`--h:${height}px;--row:${ROW}px;--gap:${GAP}px`}
-  aria-label="Agents and your code call Polyweb, which routes each call to the search providers you configured."
+  aria-label="MCP agents, REST API clients, and CLI scripts call Polyweb, which routes each call to the search providers you configured."
 >
   <div class="col">
-    <p class="label">Your agents</p>
+    <p class="label">Your callers</p>
     <div class="stack" style={`margin-top:${leftOffset}px`}>
       {callers.map((c) => <div class="chip">{c}</div>)}
       <div class="chip chip-more">+ any MCP client</div>

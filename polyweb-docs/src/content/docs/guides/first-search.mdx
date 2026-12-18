@@ -11,16 +11,15 @@ A project holds its own providers, members, and API keys. Only a system admin ca
 
 1. Sign in at `http://localhost:3000`.
 2. Open **Projects** and create a project.
-3. Open the project. Its pages are **Overview**, **Playground**, **Activity**, **Usage**, **Providers**, **Settings**, **Members**, and **API keys**.
+3. Open the project. Its pages are **Overview**, **Playground**, **Activity**, **Usage**, **Providers**, **General**, **Members**, and **API keys**.
 
 ## Add a provider key
 
 Provider keys live in an encrypted vault, never in `.env`. Keenable works without a key. For every other provider, you need an account and a key from that provider. [Provider overview](/providers/overview/) shows what each one supports.
 
-1. Open **Keys and pools** from the account menu and select **Add key**.
-2. Create a pool that offers `search` and `fetch`, and add your key to it.
-3. Bind the pool to your project.
-4. Open the project's **Providers** page and check that the operations you need appear as available.
+1. Open **Settings → Personal → Provider keys** from the sidebar and select **Add key** (or use **Start with free providers** when creating the project to enable keyless providers right away).
+2. Share the key with your project through a pool that allows `search` and `fetch`.
+3. Open the project's **Providers** page and check that the operations you need appear as available.
 
 Brave supports search only, so pick a provider with fetch support if you want to try fetch too.
 
@@ -72,6 +71,8 @@ Open **Activity** in the dashboard to see the call you just made as a trace.
 
 ## Next steps
 
-- [Connect an agent](/mcp/connect/) (Codex, Claude Code, or OpenCode) to use `search` and `fetch` as tools.
+- [Connect an agent](/mcp/connect/) (Codex, Claude Code, Cursor, or OpenCode) to use `search`, `fetch`, and `get_result` as MCP tools.
 - [Call the REST API](/api/overview/) from your own code.
+- [Use the CLI (`polyweb`)](/cli/search-and-fetch/) to run searches and fetches from the terminal.
 - [Provider keys and pools](/dashboard/provider-keys/) explains how a call picks a key.
+- [Caching and result replay](/concepts/caching/) explains how repeat calls are served from cache.

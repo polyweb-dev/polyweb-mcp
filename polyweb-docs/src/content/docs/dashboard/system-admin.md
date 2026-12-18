@@ -1,13 +1,15 @@
 ---
-title: System providers and quotas
-description: Turn providers on or off for every project and watch provider balances and budgets.
+title: System administration
+description: Manage the installation-wide provider catalog, provider balances and quotas, shared cache infrastructure, and version updates.
 ---
 
-Two pages in the sidebar's system section cover the whole installation: **Providers** and **Quotas**. Only users with system access see them. Project members use [Project providers](/dashboard/project-providers/) and [Usage](/dashboard/usage/) instead.
+Four pages under **Settings → Administration** cover the whole installation: **Provider catalog**, **Quotas**, **Cache**, and **Updates**. Only users with system access see them. Project members use [Project providers](/dashboard/project-providers/) and [Usage](/dashboard/usage/) instead.
+
+For shared vector storage, embedding/reranker/classifier models, and capacity limits, see [System cache](/dashboard/system-cache/).
 
 ## Manage the provider catalog
 
-**Providers** opens with the heading "The provider catalog and failure policy for every project". The table has one row per provider.
+**Provider catalog** (`/system/providers`) opens with the description "Which providers this installation offers, and what happens when one fails. Applies to every project". The table has one row per provider.
 
 | Column | Meaning |
 | --- | --- |
@@ -31,7 +33,7 @@ Under the table, **When a provider fails** has two settings.
 | **Fallback** | When on, a failed request tries the next provider in the project's order. When off, each request tries one provider. |
 | **Max attempts** | How many providers one request may try, first one included (1 to 10). Shown while Fallback is on. |
 
-Provider keys aren't set here. They live in the vault, under **Keys and pools**. See [Provider keys and pools](/dashboard/provider-keys/).
+Provider keys aren't set here. They live in the vault, under **Settings → Personal → Provider keys**. See [Provider keys and pools](/dashboard/provider-keys/).
 
 ## Watch quotas
 
@@ -54,7 +56,7 @@ Each row provides only the controls that apply to that provider and key:
 
 - **Refresh**: polls the vendor balance API for providers that expose one (Tavily, Firecrawl, Parallel with connected OAuth, You.com).
 - **Set balance**: opens the per-key balance dialog for providers without a balance API (Brave Search, Exa, Serper, Keenable keyed). It also appears on any paid API key that is blocked with **Out of credits** or has a manual balance entry.
-- **Connect in Keys and pools**: opens **Keys and pools** to pair Parallel OAuth balance access.
+- **Connect in Provider keys**: opens **Provider keys** to pair Parallel OAuth balance access.
 - Row **`…`** menu:
   - **Set budget**: sets a local USD ceiling with **Search budget (USD)** and, where the provider supports fetch, **Fetch budget (USD)**. Polyweb stops that provider once the local budget is used.
   - **View balance history**: displays earlier balance records.
@@ -79,11 +81,19 @@ When a vendor rejects calls with HTTP `402` for lack of funds, Polyweb marks tha
 
 **Usage totals** lists **Provider**, **Searches**, **URLs fetched**, **Cost**, and **p95** (95th-percentile latency) across the whole installation. It reads "No usage recorded yet" until calls happen.
 
+## System updates
+
+**Updates** (`/system/updates`) shows the installed version, git commit SHA, release channel (`stable`, `beta`, `nightly`), and current Alembic database head.
+
+- Inspect available releases and signed release-manifest verification status.
+- Review the migration plan card (database migrations and compatibility notes) before upgrading.
+- When the host updater sidecar is configured (`POLYWEB_UPDATER_URL` and `POLYWEB_UPDATER_HMAC_SECRET`), trigger digest-pinned upgrades and follow the live progress log directly from the page (or from [`polyweb-admin system update-plan` / `update-start`](/cli/admin/)).
+
 ## Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| **Providers** or **Quotas** is missing from the sidebar | Your account has no system access. Ask a system admin. |
+| **Administration** pages are missing from Settings | Your account has no system access. Ask a system admin. |
 | Switches show **On** or **Off** text, not switches | You have read access only. |
-| A connection test fails | Check the provider's key in **Keys and pools**, then test again. |
+| A connection test fails | Check the provider's key in **Provider keys**, then test again. |
 | A key stays **Out of credits** after you add vendor credits | Select **Refresh** on that row for providers with a balance API, or select **Set balance** on that key's row and save the updated balance. |

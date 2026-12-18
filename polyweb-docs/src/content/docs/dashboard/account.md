@@ -31,11 +31,16 @@ Every new account is an ordinary user with no projects. A system admin has to ad
 
 ## Check your account
 
-Press **Account** in the sidebar. The page lists your **Email**, your **Name** if the account has one, and your **Sign-in method**, which is either "Email and password" or "Single sign-on".
+Open **Settings → Personal → Account** from the sidebar (or choose **Settings** in the user menu). The page lists your **Email**, your **Name** if the account has one, and your **Sign-in method**, which is either "Email and password" or "Single sign-on".
 
-## Sign out
+## Appearance, help, and sign out
 
-Open the account row at the bottom of the sidebar (the button named "Open user menu") and press **Sign out**. The same menu has an **Account** link.
+Open the account row at the bottom of the sidebar (the button named "Open user menu") to:
+
+- Switch **Appearance** between **Dark** (default), **System**, and **Light**.
+- Jump to **Settings** (`/account`).
+- Open **Help**, which links to the matching version of these docs alongside the installed version tag.
+- Press **Sign out**.
 
 ## Troubleshooting
 

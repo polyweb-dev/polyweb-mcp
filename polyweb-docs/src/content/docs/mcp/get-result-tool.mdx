@@ -1,0 +1,93 @@
+---
+title: get_result tool
+description: Parameters, response shape, and retention rules for the MCP get_result replay tool.
+---
+
+The `get_result` tool retrieves a recent `search` or `fetch` response by its `request_id` from Polyweb's project-scoped replay store. It never calls an upstream provider and never incurs provider billing.
+
+It mirrors `GET /results/{request_id}` in the [REST API](/api/overview/#caller-status-and-replay-endpoints), except that `view` defaults to `"summary"` over MCP so agents can inspect a compact preview before loading a large payload into context.
+
+## Call shape
+
+Unlike `search` and `fetch` (which wrap fields inside `request`), `get_result` takes top-level arguments directly:
+
+```json
+{
+  "request_id": "8f2a9c4b1e7d4a209b3e6f1a0c5d8e21",
+  "view": "summary"
+}
+```
+
+## Parameters
+
+| Field | Type | Required | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `request_id` | string | yes | none | The `usage.request_id` (or `X-Request-Id` / `X-Trace-Id` header) returned by an earlier `search` or `fetch` call in the same project. 1–128 characters (`A-Z`, `a-z`, `0-9`, `_`, `-`). |
+| `view` | `"summary"` or `"full"` | no | `"summary"` | `"summary"` returns compact metadata and previews (`result` is `null`). `"full"` also includes the full original `SearchResponse` or `FetchResponse` in `result`. |
+
+## Response
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `request_id` | string | The replayed request ID. |
+| `operation` | `"search"` or `"fetch"` | Operation that produced the stored payload. |
+| `stored_at` | ISO 8601 string | When the payload entered the replay buffer. |
+| `expires_at` | ISO 8601 string | When the entry expires from the replay buffer. |
+| `summary` | object | Compact summary (`SearchResultSummary` or `FetchResultSummary`, discriminated by `kind`). |
+| `result` | object or null | Full original `SearchResponse` or `FetchResponse` when `view` is `"full"`, otherwise `null`. |
+
+Common fields on `summary`: `kind` (`"search"` or `"fetch"`), `provider`, `cost_usd`, `latency_ms`, `cached`, and `total_bytes`.
+
+- **Search summary (`kind: "search"`)**: adds `query`, `result_count`, and `items[]` (`title`, `url`, `snippet_preview`).
+- **Fetch summary (`kind: "fetch"`)**: adds `url`, `title`, `status_code`, `content_chars`, and `content_preview`.
+
+```json
+{
+  "request_id": "8f2a9c4b1e7d4a209b3e6f1a0c5d8e21",
+  "operation": "search",
+  "stored_at": "2026-12-17T10:15:02Z",
+  "expires_at": "2026-12-17T10:30:02Z",
+  "summary": {
+    "kind": "search",
+    "provider": "exa",
+    "cost_usd": "0.005",
+    "latency_ms": 420,
+    "cached": false,
+    "total_bytes": 14820,
+    "query": "solar panel prices",
+    "result_count": 5,
+    "items": [
+      {
+        "title": "Solar Panel Costs",
+        "url": "https://example.com/solar",
+        "snippet_preview": "Average residential prices..."
+      }
+    ]
+  },
+  "result": null
+}
+```
+
+## Retention and exclusions
+
+Replay entries are held in memory with a bounded TTL and size limit (defaults: 15 minutes, 500 entries, 32 MiB total, 4 MiB per entry; see `POLYWEB_RESULT_REPLAY_*` in [Configuration](/setup/configuration/#caching-and-result-replay)).
+
+- Entries are strictly isolated to the calling project; a project API key cannot replay another project's request IDs.
+- Calls with `zero_data_retention: true` and projects using `metadata_only` trace policy are never stored in the replay buffer.
+- Restarting the API server clears the in-memory replay buffer.
+
+## Errors
+
+Access and replay errors return a structured MCP tool error:
+
+| Code / message | Cause |
+| --- | --- |
+| `authentication is required` | Invalid, expired, or revoked project API key. |
+| `not_found` | The `request_id` does not exist in this project, expired, was evicted, or belonged to a ZDR / metadata-only call. |
+| `request_rejected` | Malformed `request_id` or invalid `view` value. |
+
+## Next steps
+
+- [Caching and result replay](/concepts/caching/#scoped-result-replay): how replay differs from the persistent tiered cache.
+- [`search` tool](/mcp/search-tool/) and [`fetch` tool](/mcp/fetch-tool/): data-plane tools that produce replayable `request_id` values.
+- [REST API overview](/api/overview/#caller-status-and-replay-endpoints): `GET /results/{request_id}` over HTTP.

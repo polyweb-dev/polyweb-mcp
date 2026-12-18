@@ -22,6 +22,7 @@ Replace `fs_live_REPLACE_ME` with your key. The body is JSON, and unknown fields
 | `limit` | integer | no | `10` | Number of results, 1 to 100. |
 | `project_id` | UUID | with a sign-in token | the key's project | Optional with a project API key; if set, it must be the key's project. |
 | `routing` | object | no | `{"mode": "auto"}` | Provider selection, see below. |
+| `cache_mode` | `auto`, `live`, or `cached` | no | `auto` | Cache lookup policy (`live` skips read/write; `cached` returns `504 cache_only_miss` on miss). See [Caching and result replay](/concepts/caching/). |
 | `fanout` | boolean | no | `false` | Ask several providers at the same time. |
 | `providerOptions` | object | no | none | Per-provider settings. They never change routing. See [Request options](/providers/request-options/). |
 | `mode` | `turbo`, `fast`, `basic`, or `advanced` | no | none | Depth hint, passed to providers that support it. |
@@ -46,12 +47,13 @@ See [Routing](/concepts/routing/) for how Polyweb chooses among providers.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `query` | string | The query that ran. |
-| `results` | array | The hits. Each has `title`, `url`, `snippet`, `published_at`, `source`, `score` (0 to 1, or null), `metadata`, and `sources`. |
+| `results` | array | The hits. Each has `title`, `url`, `snippet`, `published_at`, `source`, `score` (0 to 1, or null), `metadata`, `sources`, and optional `cache` (per-item cache provenance, omitted when null). |
 | `provider` | string | The provider that produced the answer. |
 | `total_results` | integer or null | Total hit count when the provider reports one. |
 | `participating_providers` | array of strings | Every provider that took part. |
-| `waterfall` | array | One row per attempted provider: `provider`, `latency_ms`, `status`, `results_count`, `cost_credits`, `error`. |
-| `usage` | object or null | Measured usage when the provider meters the call. |
+| `waterfall` | array | One row per attempted provider: `provider`, `latency_ms`, `provider_latency_ms`, `status`, `results_count`, `cost_credits`, `usage`, `cost_usd`, `cost_source`, `error`. |
+| `usage` | object or null | Measured usage (`provider`, `operation`, `units`, `unit_kind`, `display_unit`, `cost_usd`, `cost_source`, `observed_at`, `request_id`, `metadata`, `latency_ms`, `status`) when metered. |
+| `cache` | object or null | Cache provenance when caching evaluated the call (`cached`, `tier`, `cached_at`, `age_seconds`, `category`, `similarity`, `matched_query`, `ttl_seconds`, `cached_item_count`, `live_item_count`, `estimated_savings_usd`, `bypass_reason`, `etag`, `model_inference_ms`). Omitted when null. |
 | `provider_metadata` | object | Provider extras. Present only when the provider returned some. |
 
 ```json
@@ -86,7 +88,7 @@ See [Routing](/concepts/routing/) for how Polyweb chooses among providers.
 }
 ```
 
-The response carries an `X-Trace-Id` header for the trace of this call.
+The response carries `X-Trace-Id` and `X-Request-Id` headers (matching 32-character hex IDs). Use `X-Request-Id` (or `usage.request_id`) with `GET /results/{request_id}` to replay the response without calling a provider again.
 
 ## Errors
 

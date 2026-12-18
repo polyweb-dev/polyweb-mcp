@@ -9,10 +9,10 @@ Polyweb has two kinds of credentials, and mixing them up is the most common auth
 
 | Credential | Looks like | Works for |
 | --- | --- | --- |
-| Human session | Access token (15 minutes) and a refresh credential (7 days) | The dashboard, account and control routes, and REST `search` and `fetch` when the body includes `project_id` |
-| Project API key | `fs_live_<prefix>_<secret>` | REST `search` and `fetch`, and the MCP `search` and `fetch` tools |
+| Human session | Access token (15 minutes) and a refresh credential (7 days) | The dashboard, `polyweb-admin` CLI, `polyweb-admin-mcp`, account and control routes, and REST `search`, `fetch`, `/budget`, `/providers/health`, and `/results/{request_id}` when `project_id` is supplied |
+| Project API key | `fs_live_<prefix>_<secret>` | REST `POST /search`, `POST /fetch`, `GET /budget`, `GET /providers/health`, `GET /results/{request_id}`, the `polyweb` CLI, and the data-plane MCP `search`, `fetch`, and `get_result` tools |
 
-A project API key never reads accounts, traces, or control routes. A human session never works on MCP.
+A project API key never reads accounts, traces, or control routes (including `polyweb-admin` and `polyweb-admin-mcp`). A human session never works on the data-plane MCP server (`polyweb-mcp`).
 
 Neither route allows anonymous calls. Every `search` and `fetch` call needs one of the two.
 

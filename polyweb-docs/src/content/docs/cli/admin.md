@@ -1,6 +1,6 @@
 ---
 title: Admin CLI (polyweb-admin)
-description: Manage projects, members, API keys, vault credentials, pools, providers, limits, settings, traces, usage, retention, and updates over the Polyweb API.
+description: Manage projects, members, API keys, vault credentials, pools, providers, limits, settings, caching, traces, usage, retention, and updates over the Polyweb API.
 ---
 
 The `polyweb-admin` CLI is Polyweb's control-plane command-line client. Every command calls the Polyweb REST API over HTTP/HTTPS—it never opens the SQLite database directly.
@@ -48,7 +48,7 @@ Target URL precedence (`--api-url` > `POLYWEB_API_URL` > profile), HTTPS enforce
 
 Supply passwords and provider keys through one of three safe channels:
 
-- **Stdin**: `--password-stdin` (`auth login`) or `--secret-stdin` (`vault keys create`, `vault keys rotate`)
+- **Stdin**: `--password-stdin` (`auth login`) or `--secret-stdin` (`vault keys create`, `vault keys rotate`, `cache config-set`, `cache test-connection`, `cache project-models-set`, `cache project-models-test`)
 - **Named environment variable**: `--password-env VAR_NAME` or `--secret-env VAR_NAME` (mutually exclusive with stdin flags)
 - **Interactive terminal**: omit both flags in a TTY for a masked prompt
 
@@ -136,6 +136,18 @@ Accepted at the top level or on any subcommand:
 | `manual-quota` | `get <provider_id>` · `set <provider_id> [--billing-start DATE] [--billing-end DATE] [--allowance DEC] [--current-usage DEC] [--note STR] [--body JSON]` · `delete <provider_id>` (`--yes`) — all three accept optional `--credential-id UUID` \| `--pool-id UUID`. |
 | `limits` | `get <provider_id>` · `update <provider_id> <keyless\|keyed> <search\|fetch> --body JSON` · `set-budget <provider_id> <keyless\|keyed> --body JSON` · `history <provider_id> [--auth-mode keyless\|keyed] [--limit INT (default 50)] [--cursor STR]` · `sync <provider_id>` · `keys <provider_id>` · `sync-key <provider_id> <key_id>` |
 
+### `cache` — System and project cache configuration
+
+| Command | Options / notes |
+| --- | --- |
+| `cache config-get` | Show system cache infrastructure config, active `embedding_fingerprint`, `effective_qdrant_collection`, and configured secret slots. |
+| `cache config-set` | `--body JSON` (`expected_revision` + `config`), optional `--secret-slot qdrant\|embedding\|rerank\|classifier`, `--clear-secret SLOT` (repeatable), `--secret-stdin \| --secret-env VAR`. |
+| `cache test-connection` | `--target embedding\|rerank\|vector_store\|classifier` `[--body JSON]` `[--secret-stdin \| --secret-env VAR]` — SSRF-safe live probe (including embedding dimension detection). |
+| `cache project-models-get <project_id>` | Show per-project reranker and volatility classifier overrides alongside system defaults and configured secret slots. |
+| `cache project-models-set <project_id>` | `--body JSON` (`expected_revision` + `config`), optional `--secret-slot rerank\|classifier`, `--clear-secret SLOT` (repeatable), `--secret-stdin \| --secret-env VAR`. |
+| `cache project-models-test <project_id>` | `--target rerank\|classifier` `[--body JSON]` `[--secret-stdin \| --secret-env VAR]` — probe a project override before saving. |
+| `cache classify <query>` | `[--backend heuristic\|systemone_http]` `[--operation search\|fetch]` — test volatility classification and recommended TTL. |
+
 ### `settings`, `traces`, `usage`, `retention`, and `system`
 
 | Group | Subcommands and key options |
@@ -167,6 +179,11 @@ uv run polyweb-admin traces list PROJECT_UUID --outcome error --limit 10 --json
 # Preview and apply settings copy from a JSON file
 uv run polyweb-admin settings copy-preview TARGET_UUID --body @copy.json
 uv run polyweb-admin settings copy-apply TARGET_UUID --body @copy.json --yes
+
+# Inspect system cache config and test a volatility query
+uv run polyweb-admin cache config-get
+uv run polyweb-admin cache classify "latest NVDA stock price" --operation search
+uv run polyweb-admin cache project-models-get PROJECT_UUID
 ```
 
 ## Output formats and exit codes

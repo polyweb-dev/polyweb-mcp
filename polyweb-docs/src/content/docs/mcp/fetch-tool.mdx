@@ -28,6 +28,7 @@ Unknown fields are rejected.
 | `max_chars` | integer | no | none | Cut the content after this many characters, 1 to 2000000. |
 | `project_id` | UUID | no | the key's project | Must be the key's own project if you set it. |
 | `routing` | object | no | `{"mode": "auto"}` | Same object as in the [`search` tool](/mcp/search-tool/): `mode`, `providers`, `allow_fallback`, `binding_id`. |
+| `cache_mode` | `auto`, `live`, or `cached` | no | `auto` | Cache lookup policy (`live` skips read/write; `cached` returns `cache_only_miss` on miss). See [Caching and result replay](/concepts/caching/). |
 | `providerOptions` | object | no | none | Per-provider settings. They never change routing. See [Request options](/providers/request-options/). |
 | `url_count` | integer | no | `1` | URLs to try, 1 to 10000. |
 | `pdf_pages` | integer | no | `0` | PDF pages to read, 0 to 10000. |
@@ -53,7 +54,9 @@ Prefer one provider, with fallback:
 | --- | --- | --- |
 | `provider` | string | The provider that fetched the page. |
 | `document` | object | The page, see below. |
-| `usage` | object or null | Measured usage when the provider meters the call. |
+| `waterfall` | array | One row per attempted provider (`provider`, `latency_ms`, `provider_latency_ms`, `status`, `results_count`, `cost_credits`, `usage`, `cost_usd`, `cost_source`, `error`), including failed fallback attempts. |
+| `usage` | object or null | Measured usage (`cost_usd`, `cost_source`, `request_id`, etc.) when metered. Pass `request_id` to [`get_result`](/mcp/get-result-tool/) to replay the response. |
+| `cache` | object or null | Cache provenance (`cached`, `tier`, `cached_at`, `age_seconds`, `ttl_seconds`, `estimated_savings_usd`, `bypass_reason`, etc.). Omitted when null. |
 | `provider_metadata` | object | Provider extras. Present only when the provider returned some. |
 
 The `document` object holds `url`, `content` (the page text), `title` (or null), `content_type` (or null), `fetched_at` (ISO 8601 time), and `metadata`.
@@ -69,6 +72,17 @@ The `document` object holds `url`, `content` (the page text), `title` (or null),
     "fetched_at": "2026-11-09T00:00:00Z",
     "metadata": {}
   },
+  "waterfall": [
+    {
+      "provider": "firecrawl",
+      "latency_ms": 610,
+      "provider_latency_ms": 580,
+      "status": "success",
+      "results_count": 1,
+      "cost_credits": 1.0,
+      "error": null
+    }
+  ],
   "usage": null
 }
 ```
@@ -94,11 +108,13 @@ Execution failures carry one JSON object in the error text, with the same keys w
 
 | Field | Meaning |
 | --- | --- |
-| `code` | Stable category: `spend_exhausted`, `rate_limited`, `queue_saturated`, `queue_expired`, `authority_unavailable`, `execution_unavailable`, `not_permitted`, `authentication_required`, `request_rejected`, `invalid_response`, `provider_error` or `execution_failed`. |
+| `code` | Stable category: `spend_exhausted`, `rate_limited`, `cache_only_miss`, `not_found`, `provider_not_configured`, `all_providers_failed`, `queue_saturated`, `queue_expired`, `authority_unavailable`, `execution_unavailable`, `not_permitted`, `authentication_required`, `request_rejected`, `invalid_response`, `provider_error`, or `execution_failed`. |
 | `detail` | Human-readable reason. Never contains credentials or raw provider payloads. |
-| `provider` | Provider name when the server knows it, else `null`. A forwarded call does not know it yet. |
+| `provider` | Provider name when known, else `null`. |
 | `retryable` | `true` when the same call may succeed later without changes. |
 | `retry_after_s` | Seconds to wait before retrying, when known, else `null`. |
+| `billed` | Whether a provider call may have been billed before failing (when known). |
+| `request_id` | Request/trace ID for this failed call (when assigned). |
 
 For example, `execution is temporarily unavailable` comes back with `code` `execution_unavailable` or `authority_unavailable` and `retryable` `true`, and `the execution request deadline expired before dispatch` comes back with `code` `queue_expired`.
 
@@ -107,4 +123,5 @@ Provider failures such as a blocked target page use `code` `provider_error`. Ove
 ## Next steps
 
 - [`search` tool](/mcp/search-tool/): find pages to read.
+- [`get_result` tool](/mcp/get-result-tool/): replay a recent fetch response without re-billing.
 - [`POST /fetch`](/api/fetch/): the same call over REST.
