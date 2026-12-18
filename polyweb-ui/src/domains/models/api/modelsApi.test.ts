@@ -1,42 +1,93 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { installFetchStub, ok } from "@/test/fetchMock"
-import { getSystemModelsConfig, updateSystemModelsConfig } from "./modelsApi"
+import {
+  discoverModels, getProjectModelsConfig, getSystemModelsConfig, testModelConnection, updateProjectModelsConfig, updateSystemModelsConfig,
+} from "@/domains/models/api/modelsApi"
+import { err, installFetchStub, ok } from "@/test/fetchMock"
+import { bindingFixture, discoveryFixture, probeFixture, projectModelsFixture, systemModelsFixture } from "@/test/modelsFixtures"
 
-const BINDING = {
-  enabled: true, deployment_mode: "cloud", provider_preset: "openrouter", backend: "openai_compat",
-  base_url: "https://openrouter.ai/api/v1", model: "baai/bge-m3", dimensions: 1024, timeout_ms: 5000,
-  api_key_configured: true, api_key_hint: "****1234", vault_slot: "cache.embedding.r1", vault_origin: "https://openrouter.ai:443",
-}
+const PROJECT_ID = "00000000-0000-4000-8000-0000000000aa"
 
-const PRESET = {
-  id: "openrouter", label: "OpenRouter", deployment_mode: "cloud", protocol: "openai_compat",
-  capability_protocols: { decisions: "systemone_http" }, default_base_url: "https://openrouter.ai/api/v1",
-  capability_base_urls: { decisions: "https://openrouter.ai" }, discovery_strategy: "openrouter_models",
-  requires_api_key: true, supports_keyless: false, docs_url: "https://openrouter.ai/docs",
-  api_key_url: "https://openrouter.ai/keys", supported_capabilities: ["embedding", "rerank", "decisions", "llm"],
-}
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
 
-const SYSTEM_PAYLOAD = {
-  revision: 2, vault_revision: 1, allow_private_endpoints: true, embedding_fingerprint: "fp-1",
-  embedding: BINDING, rerank: { ...BINDING, enabled: false, backend: "none", dimensions: null },
-  decisions: { ...BINDING, enabled: false, backend: "heuristic", base_url: null, model: null, dimensions: null },
-  llm: null, presets: [PRESET],
-}
-
-describe("modelsApi (system config)", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals()
-    vi.restoreAllMocks()
+describe("system models config", () => {
+  it("decodes bindings, policy, and the backend preset catalog, dropping malformed presets", async () => {
+    const wire = { ...systemModelsFixture(), presets: [...systemModelsFixture().presets, { id: "broken" }], extra_field: "ignored" }
+    const stub = installFetchStub(() => ok(wire))
+    const config = await getSystemModelsConfig()
+    expect(stub.requests[0]).toMatchObject({ url: "/api/v1/system/models/config", method: "GET" })
+    expect(config.embedding).toEqual(systemModelsFixture().embedding)
+    expect(config.decisions.backend).toBe("heuristic")
+    expect(config.embedding_fingerprint).toBe("baai/bge-m3:1024")
+    expect(config.presets.map((p) => p.id)).toEqual(systemModelsFixture().presets.map((p) => p.id))
+    expect(config.presets[0]?.capability_protocols).toEqual({ decisions: "systemone_http" })
+    expect(config.presets.find((p) => p.id === "cohere")?.capability_base_urls).toEqual({ embedding: "https://api.cohere.com/compatibility/v1" })
+    expect("extra_field" in config).toBe(false)
   })
 
-  it("decodes GET and PUT /api/v1/system/models/config", async () => {
-    const stub = installFetchStub(() => ok(SYSTEM_PAYLOAD))
-    const cfg = await getSystemModelsConfig()
-    expect(cfg.revision).toBe(2)
-    expect(cfg.presets[0]?.id).toBe("openrouter")
+  it("rejects a payload whose binding has an unknown protocol", async () => {
+    installFetchStub(() => ok({ ...systemModelsFixture(), rerank: { ...bindingFixture(), backend: "mystery" } }))
+    await expect(getSystemModelsConfig()).rejects.toThrow("system models config could not be read")
+  })
 
-    const updated = await updateSystemModelsConfig({ expected_revision: 2, allow_private_endpoints: false })
-    expect(updated.revision).toBe(2)
-    expect(stub.requests).toHaveLength(2)
+  it("PUTs the CAS update verbatim and decodes the saved config", async () => {
+    const stub = installFetchStub(() => ok(systemModelsFixture({ revision: 4 })))
+    const update = {
+      expected_revision: 3, allow_private_endpoints: false,
+      rerank: { enabled: true, deployment_mode: "cloud" as const, provider_preset: "cohere", backend: "cohere_v2" as const, base_url: "https://api.cohere.com", model: "rerank-v3.5", dimensions: null, timeout_ms: 5000, api_key: "sk-live" },
+    }
+    const saved = await updateSystemModelsConfig(update)
+    expect(stub.requests[0]).toMatchObject({ url: "/api/v1/system/models/config", method: "PUT", body: update })
+    expect(saved.revision).toBe(4)
+  })
+
+  it("surfaces a 409 conflict as an error", async () => {
+    installFetchStub(() => err(409, { detail: { code: "SETTINGS_CONFLICT", message: "changed" } }))
+    await expect(updateSystemModelsConfig({ expected_revision: 1 })).rejects.toMatchObject({ status: 409 })
+  })
+})
+
+describe("model discovery", () => {
+  it("POSTs the request and decodes models with metadata, dropping rows that do not decode", async () => {
+    const wire = discoveryFixture([{ id: "baai/bge-m3", name: "BGE-M3", dimensions: 1024, context_length: 8192, pricing: { prompt: "0.00000001" } }])
+    const stub = installFetchStub(() => ok({ ...wire, models: [...wire.models, { id: 7 }] }))
+    const request = { capability: "embedding" as const, provider_preset: "openrouter", deployment_mode: "cloud" as const, base_url: "https://openrouter.ai", refresh: true }
+    const result = await discoverModels(request)
+    expect(stub.requests[0]).toMatchObject({ url: "/api/v1/system/models/discover", method: "POST", body: request })
+    expect(result.models).toHaveLength(1)
+    expect(result.models[0]).toMatchObject({ id: "baai/bge-m3", name: "BGE-M3", dimensions: 1024, context_length: 8192, pricing: { prompt: "0.00000001" } })
+    expect(result.manual_entry_allowed).toBe(true)
+  })
+
+  it("keeps a failed discovery's status code and error for the banner", async () => {
+    installFetchStub(() => ok(discoveryFixture([], { ok: false, status_code: 401, error: "unauthorized", provider_preset: "custom" })))
+    const result = await discoverModels({ capability: "rerank", provider_preset: "custom", deployment_mode: "custom" })
+    expect(result).toMatchObject({ ok: false, status_code: 401, error: "unauthorized", models: [] })
+  })
+})
+
+describe("model connection test", () => {
+  it("decodes score and decision readouts", async () => {
+    const stub = installFetchStub(() => ok(probeFixture({ capability: "decisions", dimensions: null, configured_dimensions: null, score: 0.91, decision: { category: "realtime", confidence: 0.91 } })))
+    const result = await testModelConnection({ capability: "decisions", backend: "systemone_http", query: "btc price" })
+    expect(stub.requests[0]?.body).toEqual({ capability: "decisions", backend: "systemone_http", query: "btc price" })
+    expect(result).toMatchObject({ ok: true, score: 0.91, decision: { category: "realtime", confidence: 0.91 }, latency_ms: 42.5 })
+  })
+})
+
+describe("project models config", () => {
+  it("GETs and PUTs the project overrides with null slots and system defaults", async () => {
+    const stub = installFetchStub((req) => (req.method === "GET" ? ok(projectModelsFixture(PROJECT_ID)) : ok(projectModelsFixture(PROJECT_ID, { revision: 5, rerank: bindingFixture() }))))
+    const loaded = await getProjectModelsConfig(PROJECT_ID)
+    expect(loaded.rerank).toBeNull()
+    expect(loaded.system_defaults?.embedding.model).toBe("baai/bge-m3")
+    const saved = await updateProjectModelsConfig(PROJECT_ID, { expected_revision: 4, decisions: null })
+    expect(stub.requests.map((r) => [r.method, r.url])).toEqual([
+      ["GET", `/api/v1/projects/${PROJECT_ID}/models/config`], ["PUT", `/api/v1/projects/${PROJECT_ID}/models/config`],
+    ])
+    expect(stub.requests[1]?.body).toEqual({ expected_revision: 4, decisions: null })
+    expect(saved.rerank?.provider_preset).toBe("openrouter")
   })
 })

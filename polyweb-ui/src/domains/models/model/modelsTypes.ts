@@ -1,4 +1,4 @@
-/** Wire contracts for the shared Model & Intelligence Registry system endpoints. */
+/** Wire contracts for the shared Model & Intelligence Registry system and project endpoints. */
 
 export const CAPABILITY_SLOTS = ["embedding", "rerank", "decisions", "llm"] as const
 /** One model capability slot; `llm` is reserved and not edited in the UI yet. */
@@ -29,6 +29,7 @@ export interface ModelProviderPreset {
   protocol: ModelProtocol
   capability_protocols: Partial<Record<CapabilitySlot, ModelProtocol>>
   default_base_url: string | null
+  /** Per-capability endpoints that differ from `default_base_url` (e.g. a compatibility path for one slot). */
   capability_base_urls: Partial<Record<CapabilitySlot, string>>
   discovery_strategy: string
   requires_api_key: boolean
@@ -69,6 +70,18 @@ export interface SystemModelsConfigResponse extends SystemModelsConfig {
   presets: ModelProviderPreset[]
 }
 
+export interface ProjectModelsConfig {
+  project_id: string
+  /** The project settings revision, shared with `PUT /projects/{id}/settings`. */
+  revision: number
+  vault_revision: number
+  embedding: CapabilityBinding | null
+  rerank: CapabilityBinding | null
+  decisions: CapabilityBinding | null
+  llm: CapabilityBinding | null
+  system_defaults: SystemModelsConfig | null
+}
+
 /** A full binding write; `api_key` and `clear_api_key` are write-only. */
 export interface CapabilityBindingUpdate {
   enabled: boolean
@@ -83,10 +96,9 @@ export interface CapabilityBindingUpdate {
   clear_api_key?: boolean
 }
 
-export type SystemModelsConfigUpdate = {
-  expected_revision: number
-  allow_private_endpoints?: boolean
-} & Partial<Record<ActiveCapability, CapabilityBindingUpdate>>
+/** A CAS write; an omitted slot stays unchanged, and a project slot set to null inherits the system again. */
+export type ProjectModelsConfigUpdate = { expected_revision: number } & Partial<Record<CapabilitySlot, CapabilityBindingUpdate | null>>
+export type SystemModelsConfigUpdate = { expected_revision: number; allow_private_endpoints?: boolean } & Partial<Record<ActiveCapability, CapabilityBindingUpdate>>
 
 export interface ModelDiscoveryRequest {
   capability: CapabilitySlot
