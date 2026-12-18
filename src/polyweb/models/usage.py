@@ -44,6 +44,8 @@ def usage_window_for_hours(hours: int) -> UsageWindow | None:
 
 
 def resolve_usage_window(window: UsageWindow, now: datetime) -> tuple[datetime | None, datetime]:
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
     end = now.astimezone(UTC)
     hours = _WINDOW_HOURS[window]
     return (None if hours is None else end - timedelta(hours=hours)), end

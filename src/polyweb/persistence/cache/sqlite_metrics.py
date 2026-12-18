@@ -357,11 +357,13 @@ class SQLiteCacheMetrics:
             buckets = _timeline_buckets(conn, win, now_epoch, bucket_s)
             snap, cat_events = _event_summary(conn, win, buckets)
             _populate_storage(conn, store_pred, now_epoch, cat_events, snap)
-            if window_s is None:
+            if window_s is not None:
+                resolved_hours = max(1, (window_s + 3599) // 3600)
+            elif snap["total_lookups"] == 0:
+                resolved_hours = 24
+            else:
                 earliest_epoch = int(buckets[0].bucket_start.timestamp())
                 resolved_hours = max(1, (now_epoch - earliest_epoch + 3599) // 3600)
-            else:
-                resolved_hours = max(1, (window_s + 3599) // 3600)
             snap.update(
                 window_hours=resolved_hours,
                 timeline=buckets,

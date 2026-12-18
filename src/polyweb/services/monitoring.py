@@ -2330,13 +2330,12 @@ async def collect_project_usage(
     await _require_usage_read(repository, actor, project_id)
     window_start, window_end = um.resolve_usage_window(window, now or datetime.now(UTC))
     clean_provider = provider.strip() or None if provider is not None else None
-    until = None if window_start is None else window_end
     totals, analytics_rows, recent = await _project_usage_rows(
         repository,
         project_id=project_id,
         recent_limit=recent_limit,
         since=window_start,
-        until=until,
+        until=window_end,
         provider=clean_provider,
     )
     rollups = build_usage_analytics(

@@ -896,29 +896,32 @@ def _trace_events(events_json: str) -> list[TraceEventDetail]:
     return events
 
 
-def _parse_analytics_rows(rows: Sequence[Row[Any]]) -> list[UsageAnalyticsRow]:
-    items: list[UsageAnalyticsRow] = []
-    for r in rows:
-        units = Decimal(str(r.units))
-        if (
-            r.status == UsageStatus.FAILURE.value and units == 0
-        ) or r.provider == AGGREGATED_PROVIDER:
-            continue
-        if (ts := _parse_iso_optional(r.observed_at)) is None:
-            continue
-        cost, est = _row_cost(r.cost_usd, r.cost_source)
-        kind = _optional_enum_str(r.unit_kind, UnitKind)
-        unit_kind = UnitKind(kind) if kind is not None else None
-        op = UsageOperation(str(r.operation))
-        items.append(UsageAnalyticsRow(str(r.provider), op, units, unit_kind, cost, est, ts))
-    return items
+def _decode_usage_row(
+    row: Row[Any],
+) -> tuple[str, UsageOperation, Decimal, UnitKind | None, Decimal | None, bool] | None:
+    units = Decimal(str(row.units))
+    if (
+        row.status == UsageStatus.FAILURE.value and units == 0
+    ) or row.provider == AGGREGATED_PROVIDER:
+        return None
+    kind_str = _optional_enum_str(row.unit_kind, UnitKind)
+    kind = UnitKind(kind_str) if kind_str is not None else None
+    cost, estimated = _row_cost(row.cost_usd, row.cost_source)
+    if row.cost_usd is None:
+        if kind is UnitKind.USD and units.is_finite() and units >= 0:
+            cost = units
+        elif kind is UnitKind.FREE:
+            cost = Decimal("0")
+    return str(row.provider), UsageOperation(str(row.operation)), units, kind, cost, estimated
 
 
 def _known_total_sort_key(total: UsageTotal) -> tuple[str, str, str]:
     return (total.provider, total.operation.value, total.unit_kind.value)
 
 
-def _sum_usage_rows(rows: Sequence[Row[Any]]) -> list[UsageTotal | LegacyUsageTotal]:
+def _sum_usage_rows(
+    rows: Sequence[Row[Any]], *, analytics: list[UsageAnalyticsRow] | None = None
+) -> list[UsageTotal | LegacyUsageTotal]:
     """Group known dimensions and retain all-legacy totals for compatibility.
 
     The fan-out bookkeeping row is not provider usage, so totals skip it.
@@ -927,18 +930,14 @@ def _sum_usage_rows(rows: Sequence[Row[Any]]) -> list[UsageTotal | LegacyUsageTo
     groups: dict[tuple[str, UsageOperation, UnitKind], _TotalAccumulator] = {}
     legacy_groups: dict[tuple[str, UsageOperation], _TotalAccumulator] = {}
     for row in rows:
-        if row.status == UsageStatus.FAILURE.value and Decimal(str(row.units)) == 0:
+        if (decoded := _decode_usage_row(row)) is None:
             continue
-        if row.provider == AGGREGATED_PROVIDER:
-            continue
-        key_base = (str(row.provider), UsageOperation(str(row.operation)))
-        units = Decimal(str(row.units))
-        cost, estimated = _row_cost(row.cost_usd, row.cost_source)
-        raw_kind = row.unit_kind
-        try:
-            kind = UnitKind(str(raw_kind)) if raw_kind is not None else None
-        except ValueError:
-            kind = None
+        provider, op, units, kind, cost, estimated = decoded
+        if analytics is not None:
+            if (ts := _parse_iso_optional(row.observed_at)) is None:
+                continue
+            analytics.append(UsageAnalyticsRow(provider, op, units, kind, cost, estimated, ts))
+        key_base = (provider, op)
         if kind is None:
             legacy_groups.setdefault(key_base, _TotalAccumulator()).add(units, cost, estimated)
         else:
@@ -1700,7 +1699,8 @@ class SQLiteRepository:
         stmt = select(*cols, u.observed_at).where(*preds).order_by(u.observed_at.asc(), u.id.asc())
         async with self._session_factory() as session:
             rows = (await session.execute(stmt)).all()
-        return _sum_usage_rows(rows), _parse_analytics_rows(rows)
+        analytics: list[UsageAnalyticsRow] = []
+        return _sum_usage_rows(rows, analytics=analytics), analytics
 
     async def recent_installation_usage(self, *, limit: int = 20) -> list[UsageEvent]:
         """Return the installation's newest usage events first (a system aggregate)."""
