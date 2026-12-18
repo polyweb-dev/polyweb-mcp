@@ -4,6 +4,13 @@ labels:
 
 when:
   - event: manual
+  - event: push
+    branch: main
+    path:
+      include:
+        - "formal/**"
+        - "src/polyweb/**/{execution,execution_cache,execution_capacity,execution_authority,pool_budget,limit_repository,limit_strict,cache_service,cache_telemetry,cache_semantic,cache_admin,singleflight,parallel_oauth,oauth_flow_guard,credential_oauth,oauth_grants,resilience,rate_limits,system_updates}.py"
+        - ".woodpecker/formal-tla.yaml"
 
 steps:
   formal-tla:
@@ -31,5 +38,5 @@ steps:
     commands:
       - python scripts/ci/upload_gitea.py formal-tla
     when:
-      - event: manual
+      - event: [manual, push]
         status: [success, failure]

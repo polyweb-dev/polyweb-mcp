@@ -14,6 +14,11 @@ labels:
 
 when:
   - event: manual
+  - event: push
+    branch: main
+    path:
+      include: ["polyweb-ui/**", "src/polyweb/**", "alembic/**", "pyproject.toml", "uv.lock", "scripts/ci/**", "scripts/crap_report.py", "polyweb-provider-mock/**", ".woodpecker/code-quality-crap.yaml"]
+      exclude: ["**/*.md"]
 
 steps:
   fetch-baseline:
@@ -172,7 +177,7 @@ steps:
           echo "All stages passed; no function scores above 30" | tee test_reports/crap/summary.txt
         '
     when:
-      - event: manual
+      - event: [manual, push]
         status: [success, failure]
 
   upload-artifacts:
@@ -183,5 +188,5 @@ steps:
     commands:
       - python scripts/ci/upload_gitea.py code-quality-crap
     when:
-      - event: manual
+      - event: [manual, push]
         status: [success, failure]
