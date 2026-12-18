@@ -45,15 +45,23 @@ Route review spend using **relative usage capacity ratios** (~10x usage capacity
 
 ## 5-Point PR Scoring Rubric
 
-Score every review round explicitly and track round-over-round deltas (`R1 -> R2`) so improvements and regressions are visible:
+Score every review round explicitly (`1`–`5` per dimension) and track round-over-round deltas (`R1 -> R2`) so improvements and regressions are visible:
 
 1. **`Correctness & Edge Cases` (`/5`)** — logic soundness, error paths, concurrency/idempotency, boundary validation, regressions.
 2. **`Architecture & Layering` (`/5`)** — respects `.agents/skills/backend-code-structure` / `.agents/skills/frontend-code-structure`, `check_layer_boundaries.py`, `depcruise`, pure core, minimal diff without bolted-on complexity.
-3. **`Reuse & Duplication` (`/5`)** — explicitly check Uncle Bob's **Dryer** report (`dry-*.txt` from `code-quality-crap` or `uv run --group dryer dryer --min-lines 10 --min-nodes 40 --threshold 0.85`), `knip` dead-code hygiene, and reuse of existing `domains/`, `shared/`, and `services/` helpers instead of copy-pasting.
+3. **`Reuse & Duplication` (`/5`)** — explicitly check Uncle Bob's **Dryer** report (`dry-*.txt` / `scripts/ci/check_dryer_diff.py`), `knip` dead-code hygiene, and reuse of existing `domains/`, `shared/`, and `services/` helpers instead of copy-pasting.
 4. **`UI & Feature-Map Fidelity` (`/5`, `N/A` for pure backend)** — cross-check directly against `.agents/skills/verify-polyweb/features/*.md` (layout, theme tokens, plain-language copy, keyboard/focus handling, zero leaked backend enum names).
 5. **`Verification & Proof` (`/5`)** — failing-before / passing-after proof, no bloated or tautological tests, required Woodpecker suites green on HEAD (or verified via `git patch-id --stable`).
 
-- **Merge bar:** Overall average **`>= 4.0/5`**, **no dimension `< 3/5`**, and **zero open blockers**.
+| Score | Meaning | Concrete Anchor |
+| :--- | :--- | :--- |
+| **`5/5`** | Exemplary | Clean edge/error handling, `CRAP <= 15`, simplifies or deletes legacy code, Dryer/`knip`/feature-map spotless, direct before/after proof + all required CI green. |
+| **`4/5`** | Merge-ready | Sound logic, fits layering (`CRAP <= 30`, `complexity <= 10`), 0 new Dryer clones `>= 0.85`, matches Polyweb UI/feature map, direct proof + required CI green. |
+| **`3/5`** | Passable w/ nits | Works cleanly with only non-blocking polish/minor edge notes; zero layer, Dryer, or feature-map contract violations. |
+| **`2/5`** | Request changes | User-reachable bug/race, bolted-on guard/scope creep, new Dryer clone `>= 0.85`, leaked raw backend enums/jargon, missing before/after proof, or skipped required CI. |
+| **`1/5`** | Hard block | Broken intent, crash, data/secret/PII leak, unapproved UX paradigm shift, layer/CRAP violation, `ui-bombadil` break, or weakened test assertions. |
+
+- **Merge bar:** Overall average **`>= 4.0/5`**, **no dimension `< 3/5`** (a `1/5` or `2/5` in *any* single dimension blocks merge), and **zero open blockers**. Fixing issues raises the affected score; introducing bloat, regressions, or scope creep lowers it.
 
 ## CI-Only Verification on the Reviewing VPS
 
