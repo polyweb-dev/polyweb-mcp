@@ -1,5 +1,5 @@
 import { AlertTriangle } from "lucide-react"
-import { CAPABILITY_COPY, CapabilityBindingEditor, isBindingActive, type ActiveCapability } from "@/domains/models"
+import { CAPABILITY_COPY, CapabilityBindingEditor, CapabilityTester, isBindingActive, type ActiveCapability } from "@/domains/models"
 import { Switch } from "@/shared/ui/Switch"
 import type { SystemModelsController } from "../model/useSystemModelsController"
 
@@ -15,7 +15,21 @@ function renderFingerprintWarning(fingerprint: string | null) {
   )
 }
 
-/** One capability: on/off switch, fingerprint warning, and binding editor. */
+function renderStudio(ctrl: SystemModelsController, capability: ActiveCapability) {
+  const draft = ctrl.view?.drafts[capability]
+  if (!draft) return null
+  return (
+    <section aria-label={`${CAPABILITY_COPY[capability].label} studio`} className="fs-panel space-y-3 p-5">
+      <div>
+        <h3 className="fs-section-title">Test {CAPABILITY_COPY[capability].label.toLowerCase()}</h3>
+        <p className="mt-0.5 text-[12px] text-[var(--muted)]">Runs the unsaved draft against sample input; nothing is saved</p>
+      </div>
+      <CapabilityTester key={`${capability}-${ctrl.generation}`} idPrefix={`models-${capability}`} capability={capability} draft={draft} disabled={ctrl.busy} />
+    </section>
+  )
+}
+
+/** One capability: on/off switch, fingerprint warning, binding editor, and its test studio. */
 export function CapabilityPanel({ ctrl, capability }: { ctrl: SystemModelsController; capability: ActiveCapability }) {
   const { loaded, view } = ctrl
   if (!loaded || !view) return null
@@ -38,6 +52,7 @@ export function CapabilityPanel({ ctrl, capability }: { ctrl: SystemModelsContro
           />
         ) : <p className="text-[12px] leading-5 text-[var(--muted)]">{copy.offNote}</p>}
       </section>
+      {on && renderStudio(ctrl, capability)}
     </div>
   )
 }

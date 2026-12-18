@@ -1,7 +1,7 @@
 /** Wire fixtures for the Model & Intelligence Registry endpoints. */
 import type { CapabilityBinding, ModelProviderPreset, SystemModelsConfigResponse } from "@/domains/models"
 
-function bindingFixture(overrides: Partial<CapabilityBinding> = {}): CapabilityBinding {
+export function bindingFixture(overrides: Partial<CapabilityBinding> = {}): CapabilityBinding {
   return {
     enabled: true, deployment_mode: "cloud", provider_preset: "openrouter", backend: "openai_compat", base_url: "https://openrouter.ai/api/v1",
     model: "baai/bge-m3", dimensions: null, timeout_ms: 5000, api_key_configured: false, api_key_hint: null, vault_slot: null, vault_origin: null,
@@ -55,5 +55,12 @@ export function discoveryFixture(models: Array<{ id: string; name?: string; dime
       pricing: m.pricing ?? null, capabilities: ["embedding"], raw_id: m.id,
     })),
     ...overrides,
+  }
+}
+
+export function probeFixture(overrides: Record<string, unknown> = {}) {
+  return {
+    ok: true, capability: "embedding", latency_ms: 42.5, dimensions: 1024, configured_dimensions: 1024, dimension_mismatch: false, score: null,
+    decision: null, details: "Embedding probe succeeded", error: null, tested_at: "2026-12-18T10:00:00Z", ...overrides,
   }
 }
