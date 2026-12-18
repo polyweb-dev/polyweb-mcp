@@ -4,23 +4,12 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from enum import StrEnum
 from typing import Final
 
 from pydantic import AwareDatetime, Field
 
+from polyweb.models.cache import UsageWindow as UsageWindow
 from polyweb.models.contracts import ContractModel, UsageOperation
-
-
-class UsageWindow(StrEnum):
-    """Time window shared by project usage and cache metrics analytics."""
-
-    H24 = "24h"
-    D7 = "7d"
-    D30 = "30d"
-    D90 = "90d"
-    ALL = "all"
-
 
 _WINDOW_HOURS: Final[dict[UsageWindow, int | None]] = {
     UsageWindow.H24: 24,

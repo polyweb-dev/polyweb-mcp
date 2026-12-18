@@ -907,7 +907,7 @@ def _decode_usage_row(
     kind_str = _optional_enum_str(row.unit_kind, UnitKind)
     kind = UnitKind(kind_str) if kind_str is not None else None
     cost, estimated = _row_cost(row.cost_usd, row.cost_source)
-    if row.cost_usd is None:
+    if cost is None:
         if kind is UnitKind.USD and units.is_finite() and units >= 0:
             cost = units
         elif kind is UnitKind.FREE:

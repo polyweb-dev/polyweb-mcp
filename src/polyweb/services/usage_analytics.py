@@ -57,12 +57,12 @@ def _bucket_starts(
     if start is not None:
         first, last = _floor_bucket(start, hourly=hourly), _floor_bucket(end, hourly=hourly)
     elif populated:
-        first, last = min(populated), max(max(populated), _floor_bucket(end, hourly=False))
+        first, last = min(populated), max(max(populated), _floor_bucket(end, hourly=hourly))
     else:
         return []
     span = (last - first) // step
-    if span > _MAX_DENSE_BUCKETS:
-        return sorted(populated)
+    if span >= _MAX_DENSE_BUCKETS:
+        return sorted(b for b in populated if first <= b <= last)
     return [first + step * i for i in range(max(0, span + 1))]
 
 
