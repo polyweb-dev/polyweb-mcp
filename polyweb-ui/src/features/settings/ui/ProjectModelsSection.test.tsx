@@ -80,7 +80,7 @@ describe("ProjectModelsSection", () => {
     expect(card("Reranking").getByText("Project override")).toBeInTheDocument()
     await user.click(card("Reranking").getByRole("radio", { name: /Bring your own key/ }))
     await user.click(card("Reranking").getByRole("button", { name: /Cohere/ }))
-    const key = card("Reranking").getByLabelText("API key")
+    const key = card("Reranking").getByLabelText(/^API key/)
     expect(key).toHaveAttribute("autocomplete", "off")
     expect(key).toHaveAttribute("data-1p-ignore")
     await user.type(key, "co-project-secret")
@@ -141,7 +141,7 @@ describe("ProjectModelsSection", () => {
     const user = await renderCaching()
 
     await user.click(card("Reranking").getByRole("button", { name: "Custom model" }))
-    const key = card("Reranking").getByLabelText("API key")
+    const key = card("Reranking").getByLabelText(/^API key/)
     expect(key).toBeDisabled()
     expect(card("Reranking").getByText("Changing this key needs permission to manage private credentials")).toBeInTheDocument()
   })
