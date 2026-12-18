@@ -107,8 +107,15 @@ async def _resolve_sweep_policy(
 ) -> EffectiveCachePolicy:
     async with repository.session() as session:
         await begin_read_snapshot(session)
-        system_stored = await SystemSettingsRepository(session).get(SETTINGS_NAMESPACE)
-    return project_cache_policy_from_stored(None, system_stored, runtime_settings=runtime_settings)
+        sys_repo = SystemSettingsRepository(session)
+        system_stored = await sys_repo.get(SETTINGS_NAMESPACE)
+        system_models = await sys_repo.get("models")
+    return project_cache_policy_from_stored(
+        None,
+        system_stored,
+        runtime_settings=runtime_settings,
+        system_models_stored=system_models,
+    )
 
 
 def build_execution_cache(

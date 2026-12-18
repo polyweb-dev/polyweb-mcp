@@ -152,6 +152,10 @@ class EffectiveCachePolicy(_CacheBaseModel):
     rerank_vault_slot: str | None = None
     classifier_vault_slot: str | None = None
     vault_revision: int = Field(default=0, ge=0)
+    allow_private_endpoints: bool = True
+    embedding_timeout_ms: int = Field(default=5000, ge=100, le=60000)
+    rerank_timeout_ms: int = Field(default=5000, ge=100, le=60000)
+    classifier_timeout_ms: int = Field(default=3000, ge=100, le=60000)
     lookup_timeout_ms: int = Field(default=500, ge=20, le=5000)
     max_cache_bytes: int = Field(default=536_870_912, ge=1_048_576)
     max_entries: int = Field(default=50_000, ge=100)

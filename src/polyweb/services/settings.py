@@ -257,22 +257,67 @@ def resolve_effective_cache_policy(
     )
 
 
+_MODELS_NAMESPACE: Final[str] = "models"
+
+
+def _slot_timeout_ms(stored: StoredSettings | None, slot: str) -> int | None:
+    if stored is None or not isinstance(slots := stored.document.get("slots"), dict):
+        return None
+    entry = slots.get(slot)
+    if not isinstance(entry, dict):
+        return None
+    raw = entry.get("timeout_ms")
+    if isinstance(raw, int) and not isinstance(raw, bool) and 100 <= raw <= 60000:
+        return raw
+    return None
+
+
+def _overlay_models_policy(
+    policy: EffectiveCachePolicy,
+    system_models_stored: StoredSettings | None,
+    project_models_stored: StoredSettings | None = None,
+) -> EffectiveCachePolicy:
+    """Propagate ``models``-namespace SSRF policy and per-slot timeouts into cache policy."""
+
+    updates: dict[str, object] = {}
+    if system_models_stored is not None:
+        raw_priv = system_models_stored.document.get("allow_private_endpoints")
+        if isinstance(raw_priv, bool):
+            updates["allow_private_endpoints"] = raw_priv
+    if (emb_t := _slot_timeout_ms(system_models_stored, "embedding")) is not None:
+        updates["embedding_timeout_ms"] = emb_t
+    rr_t = _slot_timeout_ms(project_models_stored, "rerank") or _slot_timeout_ms(
+        system_models_stored, "rerank"
+    )
+    if rr_t is not None:
+        updates["rerank_timeout_ms"] = rr_t
+    clf_t = _slot_timeout_ms(project_models_stored, "decisions") or _slot_timeout_ms(
+        system_models_stored, "decisions"
+    )
+    if clf_t is not None:
+        updates["classifier_timeout_ms"] = clf_t
+    return policy.model_copy(update=updates) if updates else policy
+
+
 def project_cache_policy_from_stored(
     project_stored: StoredSettings | None,
     system_stored: StoredSettings | None,
     *,
     runtime_settings: Settings | None = None,
     project_id: UUID | None = None,
+    system_models_stored: StoredSettings | None = None,
+    project_models_stored: StoredSettings | None = None,
 ) -> EffectiveCachePolicy:
     """Resolve one project's effective cache policy from already-read settings documents."""
 
     system, _revision = _system_document(system_stored)
-    return resolve_effective_cache_policy(
+    base = resolve_effective_cache_policy(
         system=system,
         project=_project_document(project_stored),
         runtime_settings=runtime_settings,
         project_id=project_id,
     )
+    return _overlay_models_policy(base, system_models_stored, project_models_stored)
 
 
 async def project_cache_policy_in_session(
@@ -284,14 +329,19 @@ async def project_cache_policy_in_session(
 ) -> EffectiveCachePolicy:
     """Resolve one authorized project's cache policy inside a caller-owned session."""
 
-    stored = (
-        await ProjectScopedRepository(session, context=context, account_id=account_id)
-        .settings(SETTINGS_NAMESPACE)
-        .read()
-    )
-    system_stored = await SystemSettingsRepository(session).get(SETTINGS_NAMESPACE)
+    scoped = ProjectScopedRepository(session, context=context, account_id=account_id)
+    stored = await scoped.settings(SETTINGS_NAMESPACE).read()
+    proj_models = await scoped.settings(_MODELS_NAMESPACE).read()
+    sys_repo = SystemSettingsRepository(session)
+    system_stored = await sys_repo.get(SETTINGS_NAMESPACE)
+    sys_models = await sys_repo.get(_MODELS_NAMESPACE)
     return project_cache_policy_from_stored(
-        stored, system_stored, runtime_settings=runtime_settings, project_id=context.project_id
+        stored,
+        system_stored,
+        runtime_settings=runtime_settings,
+        project_id=context.project_id,
+        system_models_stored=sys_models,
+        project_models_stored=proj_models,
     )
 
 
