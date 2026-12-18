@@ -24,19 +24,28 @@ Score every review round explicitly (`1`–`5` per dimension) and track round-ov
 
 ## Merge Bar & Escalation Rules
 
-- **Merge bar:** Overall average **`>= 4.0/5`**, **no dimension `< 3/5`** (a `1/5` or `2/5` in *any* single dimension blocks merge), and **zero open blockers**.
-- **Scorecard clarity:** Report **Engineering Score** (mean of non-CI dimensions) separately from **CI Gate Status** so clean code waiting only on Woodpecker CI (`Engineering: 4.25/5 | CI Gate: MISSING ... | Overall: 3.8/5 — Blocked on CI only`) is clearly distinguished from code defects.
+- **Integer scores only (never round up):** Every dimension, **Engineering**, and **Overall** score must be an integer `1/5`, `2/5`, `3/5`, `4/5`, or `5/5` — always **truncate (`floor`)**, never round up.
+  - **`Engineering`:** `floor(mean of non-CI dimensions)`.
+  - **`Overall`:** `floor(mean of applicable dimensions)`, further capped via `min`:
+    - If **any** dimension is `1/5` (hard block) → cap `Overall` at **`1/5`**.
+    - If any **code blocker** or non-CI dimension is `2/5` → cap `Overall` at **`2/5`**.
+    - If **CI-blocked only** (`0` code blockers, missing required CI) → cap `Overall` at **`3/5`**.
+- **Prominent H1 heading:** Put `# Overall: <N>/5` as a Markdown `#` heading right at the top of the scorecard so the score stands out immediately in GitHub PR reviews.
+- **Merge bar:** **`Overall >= 4/5`**, **no dimension `< 3/5`** (a `1/5` or `2/5` in *any* single dimension blocks merge), and **zero open blockers**.
+- **Scorecard clarity:** Report integer **Engineering** score separately from **CI Gate Status** so clean code waiting only on Woodpecker CI (`# Overall: 3/5` with `Engineering: 4/5 | CI Gate: MISSING ...`) is clearly distinguished from code defects.
 - **Attack-the-Premise escalation:** If a PR stays at **`Reuse & Duplication <= 2/5`** after Round 2 (e.g., repeatedly patching edge cases in a parallel re-implementation of an existing module), stop incremental patching and require consolidating onto the shared domain/infrastructure primitive.
 - **Regression tracking:** Fixing findings raises the affected dimension; introducing bloat, regressions, or scope creep explicitly lowers it and triggers the anti-scope-creep stop rule.
 
 ## Scorecard Template
 
 ```markdown
+# Overall: 4/5
+
 ### Review Scorecard (R1 -> R2)
-- Correctness & Edge Cases: 3/5 -> 4/5
-- Architecture & Layering: 4/5 -> 4/5
-- Reuse & Duplication: 3/5 -> 5/5 (Dryer clean, reused `shared/` helper)
-- UI & Feature-Map Fidelity: 4/5 -> 4/5 (checked `features/playground.md`)
-- Verification & Proof: 2/5 -> 5/5 (required suites green @ `<sha>`)
-- **Engineering:** 3.5/5 -> **4.25/5** | **CI Gate:** PASS @ `<sha>` | **Overall:** 3.2/5 -> **4.4/5** | **Blockers:** 0 | **Verdict:** Ready
+- Correctness & Edge Cases: `3/5` -> `4/5`
+- Architecture & Layering: `4/5` -> `4/5`
+- Reuse & Duplication: `3/5` -> `5/5` (Dryer clean, reused `shared/` helper)
+- UI & Feature-Map Fidelity: `4/5` -> `4/5` (checked `features/playground.md`)
+- Verification & Proof: `2/5` -> `5/5` (required suites green @ `<sha>`)
+- **Engineering:** `3/5` -> **`4/5`** | **CI Gate:** PASS @ `<sha>` | **Blockers:** `0` | **Verdict:** Ready
 ```
