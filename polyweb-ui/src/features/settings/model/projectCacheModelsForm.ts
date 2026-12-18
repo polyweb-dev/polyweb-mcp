@@ -1,10 +1,11 @@
 /** Pure option lists, validation, diffing, and request builders for project cache model overrides. */
 import {
-  CLASSIFIER_BACKENDS, ENDPOINT_URL_ERROR, PROJECT_CACHE_MODEL_SLOTS, RERANK_BACKEND_OPTIONS, RERANK_BACKENDS,
-  classifierBackendLabel, classifierOptions, isValidEndpointUrl, rerankBackendLabel,
+  CLASSIFIER_BACKENDS, PROJECT_CACHE_MODEL_SLOTS, RERANK_BACKEND_OPTIONS, RERANK_BACKENDS,
+  classifierBackendLabel, classifierOptions, rerankBackendLabel,
   type ClassifierBackendKind, type ProjectCacheModelOverrides, type ProjectCacheModelProbeRequest, type ProjectCacheModelSlot,
   type ProjectCacheModelsResponse, type ProjectCacheModelsSystemDefaults, type ProjectCacheModelsUpdate, type RerankBackendKind,
 } from "@/domains/cache"
+import { ENDPOINT_URL_ERROR, isValidEndpointUrl } from "@/shared/lib/endpointUrl"
 import type { SelectOption } from "@/shared/ui/select"
 
 /** Select value that maps to a null backend: the project inherits the system model. */

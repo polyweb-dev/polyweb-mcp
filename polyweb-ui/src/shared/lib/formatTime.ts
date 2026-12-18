@@ -26,6 +26,11 @@ export function formatLatency(milliseconds: number): string {
   return `${Math.round(milliseconds).toLocaleString("en-US")} ms`
 }
 
+/** A probe or inference latency, where sub-millisecond answers are common: `< 1 ms`, `42 ms`, `1,531 ms`. */
+export function formatMs(milliseconds: number): string {
+  return milliseconds > 0 && milliseconds < 1 ? "< 1 ms" : formatLatency(milliseconds)
+}
+
 /** One past moment (epoch ms) relative to `now`: `just now`, `2 min ago`, `3 h ago`, `4 d ago`. */
 export function formatRelativeTime(at: number, now: number): string {
   const seconds = Math.max(0, Math.round((now - at) / 1000))
