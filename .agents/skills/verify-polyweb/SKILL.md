@@ -120,7 +120,7 @@ Caching verification surfaces (S1–S7):
 | --- | --- | --- |
 | S1–S2 Playground | `/p/{alpha}/playground` | Search & Fetch cache provenance badges (`Cached`, tier, age, savings) and `Cache mode` control (`Auto` / `Live` / `Cached`) |
 | S3–S4 Activity & Trace detail | `/p/{alpha}/activity` → `dialog "Trace detail"` | Cache status/savings tags on rows and cache provenance metadata in Summary & Timeline views |
-| S5 Project Cache analytics | `/p/{alpha}/usage?tab=cache` | `Cache` tab KPIs, hit/miss timeline, tier breakdown, `Cache volatility categories`, and `Cached entries` table (admin Pin, confirmed Delete, Sweep expired, Clear cache; member read-only) |
+| S5 Project Cache analytics | `/p/{alpha}/usage?window=30d#usage-cache` | Unified Usage dashboard (no tabs): cache KPIs in `Totals`, cached share in the timeline, `Spend and traffic` tier breakdown, `Cache volatility categories`, and `Cached entries` table (admin Pin, confirmed Delete, Sweep expired, Clear cache; member read-only); legacy `?tab=cache` scrolls to `#usage-cache` |
 | S6 Project Cache policy | `/p/{alpha}/settings?tab=caching` | `Caching` tab core scope/TTLs, conditional Semantic matching thresholds, Category lifetimes, saved via single `SettingsSaveBar` |
 | S7 System Cache infrastructure | `/system/cache` | Admin-only vector store, embedding/reranker/classifier endpoints, vault key slots, `Test connection` probes, `Test query volatility` tester, capacity/maintenance; `--auth member` redirects away cleanly |
 

@@ -1,0 +1,53 @@
+import { formatPercent } from "@/domains/cache"
+import type { UsageFigures } from "@/domains/usage"
+import { formatCacheSavingsUsd } from "@/shared/lib/cacheProvenance"
+import { formatMetric, metricValue, shareOf, USAGE_METRIC_TONES, type UsageMetric } from "../model/usageDashboard"
+import { renderShareCell, renderUsageTable, type UsageColumn } from "./usageTableParts"
+
+/** One breakdown row; cache figures are set only where the cache reports them (per day). */
+export interface UsageRollupRow extends UsageFigures {
+  key: string
+  label: string
+  cache?: { hits: number; misses: number; savedUsd: number }
+}
+
+const NUM = "tnum text-right"
+const NO_CACHE = { hits: 0, misses: 0, savedUsd: 0 }
+const dash = (text: string, zero: boolean) => (zero ? <span className="text-[var(--muted)]">—</span> : text)
+
+/** Operation or day rollups with an inline share bar of the active metric; per-day rows add cache columns. */
+export function UsageRollupTable({ heading, rows, metric }: { heading: string; rows: readonly UsageRollupRow[]; metric: UsageMetric }) {
+  const withCache = rows.some((row) => row.cache !== undefined)
+  const total = rows.reduce((sum, row) => sum + metricValue(row, metric), 0)
+  const columns: UsageColumn[] = [
+    { label: heading }, { label: "Share" }, { label: "Calls", numeric: true },
+    ...(withCache ? [{ label: "Cache hits", numeric: true }] : []),
+    { label: "Cost", numeric: true },
+    ...(withCache ? [{ label: "Avoided", numeric: true, hint: "Spend the cache avoided, estimated from catalog prices" }] : []),
+    { label: "Provider credits", numeric: true },
+  ]
+  return renderUsageTable({
+    label: "Usage breakdown",
+    columns,
+    rows: rows.map((row) => {
+      const cache = row.cache ?? NO_CACHE
+      const lookups = cache.hits + cache.misses
+      return (
+        <tr key={row.key}>
+          <td className="whitespace-nowrap font-medium text-[var(--text-strong)]">{row.label}</td>
+          {renderShareCell(shareOf(metricValue(row, metric), total), USAGE_METRIC_TONES[metric])}
+          <td className={NUM}>{row.calls.toLocaleString("en-US")}</td>
+          {withCache && (
+            <td className={NUM}>
+              {cache.hits.toLocaleString("en-US")}
+              {lookups > 0 && <span className="ml-1.5 text-[12px] text-[var(--muted)]">{formatPercent(cache.hits / lookups, 0)}</span>}
+            </td>
+          )}
+          <td className={NUM}>{dash(formatMetric(row.costUsd, "cost"), row.costUsd === 0)}</td>
+          {withCache && <td className={`${NUM} text-[var(--accent-seafoam)]`}>{dash(formatCacheSavingsUsd(cache.savedUsd), cache.savedUsd === 0)}</td>}
+          <td className={NUM}>{dash(formatMetric(row.credits, "credits"), row.credits === 0)}</td>
+        </tr>
+      )
+    }),
+  })
+}

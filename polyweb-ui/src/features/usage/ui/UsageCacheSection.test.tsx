@@ -1,9 +1,21 @@
+import { useCallback } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { getProjectCacheMetrics } from "@/domains/cache"
+import { useScopedResource } from "@/shared/lib/useScopedResource"
 import { deferred, err, installFetchStub, ok } from "@/test/fetchMock"
 import { PROJECT_ALPHA_ID } from "@/test/accessFixtures"
-import { ProjectCacheTab } from "./ProjectCacheTab"
+import { useCacheEntries } from "../model/useCacheEntries"
+import { UsageCacheSection } from "./UsageCacheSection"
+
+/** The page's wiring: one metrics read and the entries controller feed the section. */
+function WiredSection({ canReadCache, canWriteCache }: { canReadCache: boolean; canWriteCache?: boolean }) {
+  const load = useCallback((signal: AbortSignal) => getProjectCacheMetrics(PROJECT_ALPHA_ID, "24h", signal), [])
+  const metrics = useScopedResource({ scopeKey: "cache-metrics", load, enabled: canReadCache })
+  const entries = useCacheEntries("acc-1", PROJECT_ALPHA_ID, canReadCache, () => void metrics.reload())
+  return <UsageCacheSection projectId={PROJECT_ALPHA_ID} metrics={metrics} entriesCtrl={entries} canReadCache={canReadCache} canWriteCache={canWriteCache} />
+}
 
 function metricsFixture(overrides: Record<string, unknown> = {}) {
   return {
@@ -44,117 +56,51 @@ async function pickOption(user: ReturnType<typeof userEvent.setup>, name: string
   await user.click(screen.getByRole("option", { name: option }))
 }
 
-describe("ProjectCacheTab", () => {
+describe("UsageCacheSection", () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-  it("renders KPIs, even y-axis midline, timeline pin reset across windows, volatility table, and window reload", async () => {
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
-    const user = userEvent.setup()
-    let metricCalls = 0
-    const stub = installFetchStub((req) => {
-      if (req.url.includes("/cache/entries")) return ok({ items: [], total: 0 })
-      metricCalls += 1
-      return ok(metricsFixture({ hit_rate: metricCalls === 1 ? 0.76 : metricCalls === 2 ? 0.78 : 0.82 }))
-    })
-    render(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache />)
-    expect(await screen.findByText("76.0%")).toBeInTheDocument()
-    for (const text of ["15 hits, 5 live", "$0.05", "17.5x faster", "12 ms hit vs 210 ms live", "2.0 KB of 512.0 MB", "SQLite, exact only retrieval", "16", "8"]) {
-      expect(screen.getByText(text)).toBeInTheDocument()
-    }
-    expect(screen.queryByText(/semi_static|exact_only/)).toBeNull()
-    expect(document.querySelector('[role="progressbar"]')).toBeNull()
-    const tierList = screen.getByRole("list", { name: "Retrieval tier breakdown" })
-    expect(within(tierList).getByText("Exact")).toBeInTheDocument()
-    expect(within(tierList).getByText("Hybrid")).toBeInTheDocument()
-    expect(within(tierList).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-      "Exact, 10 requests, 50%",
-      "Hybrid, 5 requests, 25%",
-      "Live, 5 requests, 25%",
-    ])
-
-    const bar = screen.getByRole("button", { name: /12 cached, 3 live \(80\.0%, \$0\.04 saved\)/ })
-    fireEvent.focus(bar)
-    expect(screen.getByText(/12 cached, 3 live \(80\.0%, \$0\.04 saved\)/)).toBeInTheDocument()
-    await user.click(bar)
-    expect(bar).toHaveAttribute("aria-pressed", "true")
-    fireEvent.blur(bar)
-    expect(screen.getByText(/12 cached, 3 live \(80\.0%, \$0\.04 saved\)/)).toBeInTheDocument()
-    await user.click(bar)
-    fireEvent.blur(bar)
-    expect(screen.getByText("15 cached, 5 live")).toBeInTheDocument()
-    await user.click(bar)
-    expect(bar).toHaveAttribute("aria-pressed", "true")
-
-    const table = screen.getByRole("table", { name: "Cache volatility categories" })
-    expect(within(table).getByText("Semi-static")).toBeInTheDocument()
-    expect(within(table).getByText("1h")).toBeInTheDocument()
-    expect(within(table).getByText("Bypassed")).toBeInTheDocument()
-
-    await user.click(screen.getByRole("button", { name: "7d" }))
-    expect(await screen.findByText("78.0%")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: /12 cached, 3 live/ })).toHaveAttribute("aria-pressed", "false")
-    await user.click(screen.getByRole("button", { name: "Refresh" }))
-    expect(await screen.findByText("82.0%")).toBeInTheDocument()
-    expect(stub.requests.filter((req) => req.url.includes("/cache/metrics")).map((req) => req.url)).toEqual([
-      `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window_hours=24`,
-      `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window_hours=168`,
-      `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window_hours=168`,
-    ])
-    expect(consoleError).not.toHaveBeenCalled()
-  })
-
-  it("starts on the 30-day window when the overview links with window=30d", async () => {
-    const stub = installFetchStub((req) => (req.url.includes("/cache/entries") ? ok({ items: [], total: 0 }) : ok(metricsFixture())))
-    render(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache initialWindow="30d" />)
-    await waitFor(() => expect(stub.requests.map((req) => req.url)).toContain(`/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window_hours=720`))
-    expect(stub.requests.some((req) => req.url.endsWith("window_hours=24"))).toBe(false)
-  })
-
-  it("handles account-shared scope, empty-window dash hit rate, sub-1x speedup, single-bucket timeline, and retryable errors", async () => {
+  it("retries a failed metrics read, explains the account-shared scope, and disables writes on an empty cache", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
     const user = userEvent.setup()
     let metricCalls = 0
     const zeroRow = (category: string) => ({ category, entries: 0, pinned_entries: 0, payload_bytes: 0, hits: 0, misses: 0, hit_rate: 0, avg_ttl_seconds: 0 })
-    installFetchStub((req) => {
+    const stub = installFetchStub((req) => {
       if (req.url.includes("/cache/entries")) return ok({ items: [], total: 0 })
       metricCalls += 1
-      if (metricCalls === 1) return err(503, { detail: "cache offline" })
-      if (metricCalls === 2) return ok(metricsFixture({ total_lookups: 0, total_hits: 0, total_misses: 0, hit_rate: 0, speedup_factor: null, storage_entries: 0, storage_bytes: 0, active_scope: "account", categories: ["realtime", "dynamic", "semi_static", "evergreen"].map(zeroRow), timeline: [] }))
-      return ok(metricsFixture({ total_lookups: 5, total_hits: 4, total_misses: 1, hit_rate: 0.8, speedup_factor: 0.5, avg_hit_latency_ms: 12, active_scope: "project", timeline: [{ bucket_start: "2026-12-13T10:00:00Z", exact_hits: 4, misses: 1, savings_usd: "0.02" }] }))
+      return metricCalls === 1 ? err(503, { detail: "cache offline" }) : ok(metricsFixture({ total_lookups: 0, total_hits: 0, storage_entries: 0, active_scope: "account", categories: ["realtime", "dynamic", "semi_static", "evergreen"].map(zeroRow), timeline: [] }))
     })
-    const view = render(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache canWriteCache />)
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Cache analytics are unavailable/)
+    const view = render(<WiredSection canReadCache canWriteCache />)
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Cache analytics are unavailable: cache offline/)
     await user.click(screen.getByRole("button", { name: "Retry" }))
-    expect(await screen.findByText("No cache lookups in this window")).toBeInTheDocument()
-    expect(screen.queryByText("0.0%")).toBeNull()
-    for (const text of ["No lookups in this window", "Account-shared scope", "No stored cache entries yet", "Entries live in the account-shared cache"]) {
-      expect(screen.getByText(text)).toBeInTheDocument()
+    for (const text of ["No stored cache entries yet", "Entries live in the account-shared cache"]) {
+      expect(await screen.findByText(text)).toBeInTheDocument()
     }
     expect(screen.getByText(/Change Cache scope to Project only or Shared read, private write/)).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Sweep expired" })).toBeDisabled()
     expect(screen.getByRole("button", { name: "Clear cache" })).toBeDisabled()
-    view.rerender(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache />)
+    view.rerender(<WiredSection canReadCache />)
     expect(screen.getByText("Ask a project admin to change Cache scope in Project settings to inspect entries per project")).toBeInTheDocument()
-    view.rerender(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache canWriteCache />)
-
-    await user.click(screen.getByRole("button", { name: "Refresh" }))
-    expect(await screen.findByRole("button", { name: /4 cached, 1 live \(80\.0%, \$0\.02 saved\)/ })).toBeInTheDocument()
-    expect(screen.getByText("No cached entries yet")).toBeInTheDocument()
-    expect(screen.queryByText(/0\.5x faster/)).toBeNull()
-    expect(screen.getByText("12 ms")).toBeInTheDocument()
+    expect(stub.requests.filter((req) => req.url.includes("/cache/metrics")).map((req) => req.url)).toEqual([
+      `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window=24h`,
+      `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window=24h`,
+    ])
     expect(consoleError).not.toHaveBeenCalled()
   })
 
   it("isolates members to read-only analytics and entries without write controls and skips reads without settings.read", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
     const stub = installFetchStub((req) => (req.url.includes("/cache/entries") ? ok({ items: [entryFixture()], total: 1 }) : ok(metricsFixture())))
-    const view = render(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache />)
-    expect(await screen.findByText("76.0%")).toBeInTheDocument()
+    const view = render(<WiredSection canReadCache />)
+    const volatility = await screen.findByRole("table", { name: "Cache volatility categories" })
+    expect(within(volatility).getByText("Semi-static")).toBeInTheDocument()
+    expect(within(volatility).getByText("1h")).toBeInTheDocument()
+    expect(within(volatility).getByText("Bypassed")).toBeInTheDocument()
+    expect(screen.getByText("Stored entries and hit rate by freshness sensitivity, 2.0 KB of 512.0 MB used")).toBeInTheDocument()
     expect(await screen.findByRole("table", { name: "Cached entries" })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /clear|purge|delete|pin|unpin|sweep/i })).toBeNull()
     expect(screen.getByRole("combobox", { name: "Pinned" })).toBeInTheDocument()
     const requestCount = stub.requests.length
-    view.rerender(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache={false} />)
+    view.rerender(<WiredSection canReadCache={false} />)
     expect(screen.getByText("Cache analytics unavailable")).toBeInTheDocument()
     expect(stub.requests).toHaveLength(requestCount)
     expect(consoleError).not.toHaveBeenCalled()
@@ -175,7 +121,7 @@ describe("ProjectCacheTab", () => {
       entryFixture({ entry_id: "gggg7777hhhh8888", kind: "fetch", provider: "exa", category: "evergreen", label: `${prefix}beta`, max_chars: 8000, expires_at: "2026-12-13T13:00:00Z" }),
     ]
     const stub = installFetchStub((req) => (req.url.includes("/cache/metrics") ? ok(metricsFixture()) : req.url.includes("query_filter=nomatch") ? ok({ items: [], total: 0 }) : ok({ items: dupes, total: 30 })))
-    render(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache canWriteCache />)
+    render(<WiredSection canReadCache canWriteCache />)
 
     const table = await screen.findByRole("table", { name: "Cached entries" })
     expect(within(table).getByText("Limit 5")).toHaveAttribute("title", "Entry key: aaaa1111bbbb")
@@ -230,7 +176,7 @@ describe("ProjectCacheTab", () => {
       if (req.method === "POST" && req.url.includes("/cleanup")) return ok(cleanupPayload(0, 2, 1))
       return ok(cleanupPayload(5, 0))
     })
-    render(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache canWriteCache />)
+    render(<WiredSection canReadCache canWriteCache />)
     await screen.findByRole("table", { name: "Cached entries" })
     expect(screen.queryByRole("button", { name: "Clear Realtime entries" })).toBeNull()
 
@@ -287,7 +233,7 @@ describe("ProjectCacheTab", () => {
       if (req.method === "PATCH") return failPin ? (failPin = false, err(500, { detail: "pin failed" })) : (pinGate ? pinGate.promise : ok({ entry_id: "e1", pinned: true }))
       return failPurge ? (failPurge = false, err(500, { detail: "purge failed" })) : (purgeGate ? purgeGate.promise : ok(cleanupPayload(1, 0)))
     })
-    render(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache canWriteCache />)
+    render(<WiredSection canReadCache canWriteCache />)
     expect(await screen.findByRole("alert")).toHaveTextContent(/Cached entries are unavailable/)
     await user.click(screen.getByRole("button", { name: "Retry" }))
     await screen.findByRole("table", { name: "Cached entries" })
@@ -336,7 +282,7 @@ describe("ProjectCacheTab", () => {
       if (offset === 25) return ok(stalePage2 ? { items: [], total: 10 } : { items: [entryFixture({ entry_id: "p2", label: "page two entry", pinned: true })], total: 26 })
       return ok({ items: [entryFixture({ entry_id: "p1", label: "page one entry", pinned: true })], total: 26 })
     })
-    render(<ProjectCacheTab accountId="acc-1" projectId={PROJECT_ALPHA_ID} canReadCache canWriteCache />)
+    render(<WiredSection canReadCache canWriteCache />)
     expect(await screen.findByText("page one entry")).toBeInTheDocument()
     await pickOption(user, "Pinned", "Pinned only")
     await waitFor(() => expect(stub.requests.some((r) => r.url.includes("pinned_only=true"))).toBe(true))
