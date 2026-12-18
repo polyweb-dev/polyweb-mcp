@@ -32,12 +32,42 @@ export interface ProjectUsageEntry {
   displayUnit: string | null
 }
 
+/** Calls, USD cost and provider credits of one rollup; a server without rollups reports zeros. */
+export interface UsageFigures {
+  calls: number
+  costUsd: number
+  credits: number
+}
+
+/** Window totals; `costEstimated` marks a cost partly taken from catalog prices. */
+export interface UsageSummary extends UsageFigures {
+  costEstimated: boolean
+  unpricedCalls: number
+}
+
+export interface UsageProviderRollup extends UsageFigures {
+  provider: string
+}
+
+export interface UsageOperationRollup extends UsageFigures {
+  operation: string
+}
+
+/** One hourly (24h) or daily bucket; `bucketStart` matches the cache timeline buckets. */
+export interface UsageTimeBucket extends UsageFigures {
+  bucketStart: string
+}
+
 /** Usage snapshot of one project (`/usage` and `/dashboard` share the shape). */
 export interface ProjectUsage {
   projectId: string
   totals: ProjectUsageTotal[]
   recent: ProjectUsageEntry[]
   generatedAt: string
+  summary: UsageSummary
+  byProvider: UsageProviderRollup[]
+  byOperation: UsageOperationRollup[]
+  buckets: UsageTimeBucket[]
 }
 
 /** Units of one unit kind; kinds are never summed together. */

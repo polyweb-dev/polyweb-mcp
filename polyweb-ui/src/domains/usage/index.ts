@@ -12,5 +12,8 @@ export type {
   ProjectUsage,
   ProjectUsageEntry,
   ProjectUsageTotal,
+  UsageFigures,
+  UsageSummary,
+  UsageTimeBucket,
   UsageUnitAmount,
 } from "./model/types"

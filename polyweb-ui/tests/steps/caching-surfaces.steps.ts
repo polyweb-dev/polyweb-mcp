@@ -12,6 +12,12 @@ When("I select the {string} view tab", async ({ page }, label: string) => {
   await expect(tab).toHaveAttribute("aria-selected", "true")
 })
 
+When("I choose the {string} usage window", async ({ page }, label: string) => {
+  const option = page.getByRole("group", { name: "Usage time window", exact: true }).getByRole("button", { name: label, exact: true })
+  await option.click()
+  await expect(option).toHaveAttribute("aria-pressed", "true")
+})
+
 Then("the page URL query should include {string}", async ({ page }, fragment: string) => {
   const expected = new URLSearchParams(fragment)
   await expect(async () => {

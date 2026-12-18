@@ -115,19 +115,49 @@ describe("usageApi", () => {
     }).totals[0]).toMatchObject({ costUsd: null, unpricedCount: 2 })
   })
 
-  it("rejects a body that is not an object", () => {
-    expect(() => decodeProjectUsage(null)).toThrow()
-    expect(decodeProjectUsage({}).totals).toEqual([])
+  it("decodes windowed summary, rollups and timeline buckets from decimal strings", () => {
+    const usage = decodeProjectUsage({
+      summary: {
+        total_calls: 9, total_cost_usd: "0.0125", total_provider_credits: "38", providers_count: 2,
+        cost_estimated: true, unpriced_calls: 3,
+      },
+      by_provider: [
+        { provider: "exa", calls: 6, cost_usd: "0.0125", provider_credits: "0", share_pct: 100, operations: [] },
+        { provider: "", calls: 1 },
+      ],
+      by_operation: [{ operation: "search", calls: 9, cost_usd: "0.0125", provider_credits: "38" }],
+      daily_buckets: [
+        { date: "2026-12-13", bucket_start: "2026-12-13T00:00:00Z", calls: 4, cost_usd: "abc", provider_credits: 12 },
+        { date: "2026-12-14" },
+      ],
+    })
+
+    expect(usage.summary).toEqual({ calls: 9, costUsd: 0.0125, credits: 38, costEstimated: true, unpricedCalls: 3 })
+    expect(usage.byProvider).toEqual([{ provider: "exa", calls: 6, costUsd: 0.0125, credits: 0 }])
+    expect(usage.byOperation).toEqual([{ operation: "search", calls: 9, costUsd: 0.0125, credits: 38 }])
+    expect(usage.buckets).toEqual([{ bucketStart: "2026-12-13T00:00:00Z", calls: 4, costUsd: 0, credits: 12 }])
   })
 
-  it("reads the project usage and dashboard routes with the signal", async () => {
+  it("rejects a body that is not an object and defaults a pre-rollup server to empty rollups", () => {
+    expect(() => decodeProjectUsage(null)).toThrow()
+    const legacy = decodeProjectUsage({})
+    expect(legacy.totals).toEqual([])
+    expect(legacy.summary).toEqual({ calls: 0, costUsd: 0, credits: 0, costEstimated: false, unpricedCalls: 0 })
+    expect([legacy.byProvider, legacy.byOperation, legacy.buckets]).toEqual([[], [], []])
+  })
+
+  it("reads the project usage and dashboard routes with the window, provider and signal", async () => {
     const stub = installFetchStub(() => ok(PAYLOAD))
     const controller = new AbortController()
 
-    await getProjectUsage(PROJECT_ALPHA_ID, controller.signal)
+    await getProjectUsage(PROJECT_ALPHA_ID, { window: "7d", provider: "exa" }, controller.signal)
+    await getProjectUsage(PROJECT_ALPHA_ID, { window: "all", provider: null })
+    await getProjectUsage(PROJECT_ALPHA_ID)
     await getProjectDashboard(PROJECT_ALPHA_ID)
 
     expect(stub.requests.map((req) => req.url)).toEqual([
+      `/api/v1/projects/${PROJECT_ALPHA_ID}/usage?window=7d&provider=exa`,
+      `/api/v1/projects/${PROJECT_ALPHA_ID}/usage?window=all`,
       `/api/v1/projects/${PROJECT_ALPHA_ID}/usage`,
       `/api/v1/projects/${PROJECT_ALPHA_ID}/dashboard`,
     ])

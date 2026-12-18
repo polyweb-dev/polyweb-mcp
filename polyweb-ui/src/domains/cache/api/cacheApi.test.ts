@@ -60,13 +60,17 @@ describe("cacheApi", () => {
     expect(() => decodeCacheMetrics({ total_lookups: 0 })).toThrow()
   })
 
-  it("fetches project cache metrics with window_hours and formats operator labels", async () => {
+  it("fetches project cache metrics for the shared usage window and formats operator labels", async () => {
     const stub = installFetchStub(() => ok(METRICS_PAYLOAD))
     const controller = new AbortController()
 
-    await getProjectCacheMetrics(PROJECT_ALPHA_ID, 168, controller.signal)
+    await getProjectCacheMetrics(PROJECT_ALPHA_ID, "90d", controller.signal)
+    await getProjectCacheMetrics(PROJECT_ALPHA_ID)
 
-    expect(stub.requests[0]?.url).toBe(`/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window_hours=168`)
+    expect(stub.requests.map((req) => req.url)).toEqual([
+      `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window=90d`,
+      `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window=24h`,
+    ])
     expect(stub.requests[0]?.signal).toBe(controller.signal)
     expect([formatBytes(0), formatBytes(512), formatBytes(2048), formatBytes(2 * 1_048_576), formatBytes(2 * 1_073_741_824)])
       .toEqual(["0 B", "512 B", "2.0 KB", "2.0 MB", "2.00 GB"])

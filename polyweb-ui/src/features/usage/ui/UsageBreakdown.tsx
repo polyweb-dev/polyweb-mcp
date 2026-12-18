@@ -1,0 +1,42 @@
+import { useState } from "react"
+import type { ProjectOrder } from "@/domains/routing"
+import { usageOperationLabel, type ProjectUsage } from "@/domains/usage"
+import { Section } from "@/shared/ui/Section"
+import { SegmentedControl } from "@/shared/ui/SegmentedControl"
+import { bucketLabel, type JoinedBucket, type UsageMetric } from "../model/usageDashboard"
+import { UsageRollupTable, type UsageRollupRow } from "./UsageRollupTable"
+import { UsageTotalsTable } from "./UsageTotalsTable"
+
+const VIEWS = ["Provider", "Operation", "Day"] as const
+type BreakdownView = (typeof VIEWS)[number]
+
+/** Busy buckets newest first; a day only the cache served still lists its hits. */
+function dayRows(buckets: readonly JoinedBucket[], withCache: boolean, hourly: boolean): UsageRollupRow[] {
+  return buckets.filter((b) => b.calls + b.hits > 0).reverse().map((b) => ({
+    key: b.bucketStart, label: bucketLabel(b.bucketStart, hourly), calls: b.calls, costUsd: b.costUsd, credits: b.credits,
+    ...(withCache ? { cache: { hits: b.hits, misses: b.misses, savedUsd: b.savedUsd } } : {}),
+  }))
+}
+
+/** The window broken down by provider and operation, by operation, or by day, ranked by the active metric. */
+export function UsageBreakdown({ usage, buckets, withCache, order, metric, hourly }: {
+  usage: ProjectUsage
+  buckets: readonly JoinedBucket[]
+  withCache: boolean
+  order?: ProjectOrder
+  metric: UsageMetric
+  hourly: boolean
+}) {
+  const [view, setView] = useState<BreakdownView>("Provider")
+  const operations = usage.byOperation.map((row) => ({ ...row, key: row.operation, label: usageOperationLabel(row.operation) }))
+  return (
+    <Section
+      title="Breakdown"
+      actions={<SegmentedControl ariaLabel="Breakdown view" options={VIEWS} value={view} onChange={(next) => setView(VIEWS.find((v) => v === next) ?? "Provider")} />}
+    >
+      {view === "Provider" && <UsageTotalsTable totals={usage.totals} order={order} metric={metric} />}
+      {view === "Operation" && <UsageRollupTable heading="Operation" rows={operations} metric={metric} />}
+      {view === "Day" && <UsageRollupTable heading={hourly ? "Hour" : "Day"} rows={dayRows(buckets, withCache, hourly)} metric={metric} />}
+    </Section>
+  )
+}

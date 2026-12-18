@@ -9,7 +9,6 @@ export const CACHE_SCOPES = ["account", "project", "project_private_write"] as c
 export type CacheBackendKind = (typeof CACHE_BACKENDS)[number]
 export type CacheRetrievalMode = (typeof CACHE_RETRIEVAL_MODES)[number]
 export type CacheScope = (typeof CACHE_SCOPES)[number]
-export type CacheWindowHours = 24 | 168 | 720
 
 export interface CacheCategoryStats {
   category: CacheVolatilityTier

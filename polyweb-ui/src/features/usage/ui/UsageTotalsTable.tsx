@@ -9,14 +9,20 @@ import {
 import type { ProjectUsageTotal, UsageAmountColumn, UsageAmounts } from "@/domains/usage"
 import type { ProjectOrder } from "@/domains/routing"
 import { EstimatedMark } from "@/shared/ui/EstimatedMark"
+import { shareOf, USAGE_METRIC_TONES, type UsageMetric } from "../model/usageDashboard"
 import { UsageProviderCell } from "./UsageProviderCell"
-import { renderUsageTable, type UsageColumn } from "./usageTableParts"
+import { renderShareCell, renderUsageTable, type UsageColumn } from "./usageTableParts"
 
 const FIXED_COLUMNS: UsageColumn[] = [
   { label: "Provider" },
   { label: "Operation" },
+  { label: "Share" },
   { label: "Calls", numeric: true },
 ]
+
+/** The amount a share bar compares; a row without that unit counts as none. */
+const metricAmount = (amounts: UsageAmounts, metric: UsageMetric): number =>
+  (metric === "cost" ? amounts.usd : metric === "calls" ? amounts.calls : amounts.credits) ?? 0
 
 const FOOTER_CELL = "border-t border-[var(--border-subtle)] tnum text-right fs-cell-strong"
 
@@ -38,10 +44,12 @@ function amountCells(amounts: UsageAmounts, columns: readonly UsageAmountColumn[
 
 /**
  * Calls and metered units per provider and operation, every unit kind in its
- * own column, with a total row when more than one provider row is listed.
+ * own column, with each row's share of the active metric and a total row when
+ * more than one provider row is listed.
  */
-export function UsageTotalsTable({ totals, order }: { totals: readonly ProjectUsageTotal[]; order?: ProjectOrder }) {
+export function UsageTotalsTable({ totals, order, metric }: { totals: readonly ProjectUsageTotal[]; order?: ProjectOrder; metric: UsageMetric }) {
   const view = usageTotalsView(totals, order)
+  const total = metricAmount(view.total, metric)
   const columns: UsageColumn[] = [
     ...FIXED_COLUMNS,
     ...view.columns.map((column) => ({
@@ -53,7 +61,7 @@ export function UsageTotalsTable({ totals, order }: { totals: readonly ProjectUs
   const footer =
     view.rows.length > 1 ? (
       <tr>
-        <td colSpan={2} className="border-t border-[var(--border-subtle)] fs-cell-strong">
+        <td colSpan={3} className="border-t border-[var(--border-subtle)] fs-cell-strong">
           Total
         </td>
         <td className={FOOTER_CELL}>{view.total.calls.toLocaleString("en-US")}</td>
@@ -70,6 +78,7 @@ export function UsageTotalsTable({ totals, order }: { totals: readonly ProjectUs
           <UsageProviderCell provider={row.provider} />
         </td>
         <td>{usageOperationLabel(row.operation)}</td>
+        {renderShareCell(shareOf(metricAmount(row, metric), total), USAGE_METRIC_TONES[metric])}
         <td className="tnum text-right">{row.calls.toLocaleString("en-US")}</td>
         {amountCells(row, view.columns, "tnum text-right")}
       </tr>

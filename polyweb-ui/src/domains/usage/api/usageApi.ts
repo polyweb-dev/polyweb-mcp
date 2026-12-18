@@ -6,7 +6,11 @@
  */
 import { requestJson } from "@/shared/api/client"
 import { normalizeUnitKind } from "@/shared/api/units"
-import type { ProjectUsage, ProjectUsageEntry, ProjectUsageTotal } from "../model/types"
+import type { UsageWindow } from "@/shared/lib/usageWindow"
+import type {
+  ProjectUsage, ProjectUsageEntry, ProjectUsageTotal, UsageFigures, UsageOperationRollup,
+  UsageProviderRollup, UsageSummary, UsageTimeBucket,
+} from "../model/types"
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -92,6 +96,38 @@ function decodeList<T>(value: unknown, decode: (item: unknown) => T | null): T[]
   return value.map(decode).filter((item): item is T => item !== null)
 }
 
+/** Figures of one rollup; `prefix` reads the summary's `total_*` fields. */
+function decodeFigures(record: Record<string, unknown>, prefix = ""): UsageFigures {
+  return {
+    calls: asCount(record[`${prefix}calls`]) ?? 0,
+    costUsd: asCost(record[`${prefix}cost_usd`]) ?? 0,
+    credits: asCost(record[`${prefix}provider_credits`]) ?? 0,
+  }
+}
+
+function decodeSummary(value: unknown): UsageSummary {
+  const record = asRecord(value) ?? {}
+  return { ...decodeFigures(record, "total_"), costEstimated: record.cost_estimated === true, unpricedCalls: asCount(record.unpriced_calls) ?? 0 }
+}
+
+function decodeProviderRollup(value: unknown): UsageProviderRollup | null {
+  const record = asRecord(value)
+  const provider = asString(record?.provider)
+  return record === null || provider === null ? null : { provider, ...decodeFigures(record) }
+}
+
+function decodeOperationRollup(value: unknown): UsageOperationRollup | null {
+  const record = asRecord(value)
+  const operation = asString(record?.operation)
+  return record === null || operation === null ? null : { operation, ...decodeFigures(record) }
+}
+
+function decodeBucket(value: unknown): UsageTimeBucket | null {
+  const record = asRecord(value)
+  const bucketStart = asString(record?.bucket_start)
+  return record === null || bucketStart === null ? null : { bucketStart, ...decodeFigures(record) }
+}
+
 /** Decode one project usage payload; a body that is not an object is rejected. */
 export function decodeProjectUsage(payload: unknown): ProjectUsage {
   const record = asRecord(payload)
@@ -101,6 +137,10 @@ export function decodeProjectUsage(payload: unknown): ProjectUsage {
     totals: decodeList(record.totals, decodeTotal),
     recent: decodeList(record.recent_usage, decodeEntry),
     generatedAt: asString(record.generated_at) ?? "",
+    summary: decodeSummary(record.summary),
+    byProvider: decodeList(record.by_provider, decodeProviderRollup),
+    byOperation: decodeList(record.by_operation, decodeOperationRollup),
+    buckets: decodeList(record.daily_buckets, decodeBucket),
   }
 }
 
@@ -109,9 +149,19 @@ async function readUsage(path: string, signal: AbortSignal | undefined): Promise
   return decodeProjectUsage(payload)
 }
 
-/** Read the project's usage totals and recent ledger. */
-export function getProjectUsage(projectId: string, signal?: AbortSignal): Promise<ProjectUsage> {
-  return readUsage(`/api/v1/projects/${encodeURIComponent(projectId)}/usage`, signal)
+/** The time window and the optional provider a usage read covers. */
+export interface UsageFilter {
+  window?: UsageWindow
+  provider?: string | null
+}
+
+/** Read the project's usage totals, rollups and recent ledger for one window and provider. */
+export function getProjectUsage(projectId: string, filter: UsageFilter = {}, signal?: AbortSignal): Promise<ProjectUsage> {
+  const params = new URLSearchParams()
+  if (filter.window !== undefined) params.set("window", filter.window)
+  if (filter.provider) params.set("provider", filter.provider)
+  const query = params.size > 0 ? `?${params.toString()}` : ""
+  return readUsage(`/api/v1/projects/${encodeURIComponent(projectId)}/usage${query}`, signal)
 }
 
 /** Read the project's dashboard snapshot (its own usage only). */

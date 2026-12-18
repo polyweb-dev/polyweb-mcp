@@ -1,16 +1,16 @@
 @caching @stub @smoke
 Feature: Caching management surfaces
-  Project admins inspect cache analytics and entries in Project Usage, edit
+  Project admins inspect cache analytics and entries on the Project Usage dashboard, edit
   project cache scope and TTL in Project Settings, and configure system cache
   infrastructure in System > Cache while non-admin members are redirected cleanly.
 
-  Scenario: Admin inspects Project Usage Cache tab and confirms single-entry delete
+  Scenario: Admin inspects cache analytics on the unified Usage dashboard and confirms single-entry delete
     Given the projects backend is stubbed for a system administrator
     And I am a member of project Alpha with role project_admin
     When I open the "usage" section of project Alpha
-    And I select the "Cache" view tab
-    Then the page URL query should include "tab=cache"
-    And the cache analytics summary shows "75.0%", "$0.06", and "15.0x faster"
+    And I choose the "7d" usage window
+    Then the page URL query should include "window=7d"
+    And the cache analytics summary shows "75.0% hit rate", "$0.06", and "15.0x faster"
     And the cached entries table lists "python asyncio guide"
     When I confirm deleting the cached entry "python asyncio guide (Tavily, Search)"
     Then I see "Entry deleted"
