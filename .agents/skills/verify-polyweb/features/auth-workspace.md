@@ -13,7 +13,7 @@ A visitor signs in or creates an account, then lands in a protected workspace. T
 - `workspace-project-create` creates a project from the `Create project` form (system admins only).
 - `workspace-project-switch` switches projects from the sidebar project selector and keeps the current section.
 - `workspace-account` shows the account on `/account` and in the `Open user menu` popover with `Sign out`.
-- `workspace-legacy-redirects` redirects `/settings`, `/providers`, `/usage`, `/system/credentials`, `/system/capacity`, `/system/keys`, `/system/accounts`, `/admin/users`, `/playground`, `/activity`, `/routing`, `/system/routing`, and the `?tab=keys|credentials` variants.
+- `workspace-legacy-redirects` redirects `/settings`, `/providers`, `/usage`, `/system/cache`, `/system/credentials`, `/system/capacity`, `/system/keys`, `/system/accounts`, `/admin/users`, `/playground`, `/activity`, `/routing`, `/system/routing`, and the `?tab=keys|credentials` variants.
 - `workspace-permission-gates` hides the navigation links that the user cannot open and redirects direct URLs to them.
 
 ## How to get to it (user POV)
