@@ -9,6 +9,7 @@ import { ProjectsPage } from "@/features/projects"
 import { QuotaAnalytics } from "@/features/quota"
 import { SettingsView } from "@/features/system-providers"
 import { SystemCachePage } from "@/features/system-cache"
+import { SystemStoragePage } from "@/features/system-storage"
 import { SystemUpdatesPage } from "@/features/system-updates"
 import { AccountPage } from "@/features/auth"
 import { KeysPoolsPage } from "@/features/vault"
@@ -18,6 +19,7 @@ import { ProjectScopeProvider } from "@/domains/projects"
 import {
   LEGACY_GLOBAL_REDIRECTS,
   LEGACY_SECTION_PATHS,
+  TAB_PATHS,
   legacyKeysDestination,
   projectIdFromPath,
   workspaceRoutes,
@@ -31,6 +33,7 @@ function routeElements(accountId: string): Record<TabId, ReactNode> {
   return {
     quotas: <QuotaAnalytics />,
     settings: <SettingsView />,
+    storage: <SystemStoragePage cachePath={TAB_PATHS.cache} />,
     cache: <SystemCachePage />,
     updates: <SystemUpdatesPage />,
     projects: (
