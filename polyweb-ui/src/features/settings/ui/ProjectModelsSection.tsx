@@ -1,9 +1,10 @@
 import { Button } from "@/shared/ui/button"
 import { Section } from "@/shared/ui/Section"
-import { MODELS_CONFLICT, useProjectCacheModelsController, type ProjectCacheModelsController, type ProjectCacheModelsOptions } from "../model/useProjectCacheModelsController"
-import { ProjectCacheModelCard } from "./ProjectCacheModelCard"
+import { PROJECT_MODEL_CAPABILITIES } from "../model/projectModelsForm"
+import { MODELS_CONFLICT, useProjectModelsController, type ProjectModelsController, type ProjectModelsOptions } from "../model/useProjectModelsController"
+import { ProjectModelOverrideCard } from "./ProjectModelOverrideCard"
 
-const DESCRIPTION = "Override the reranker or query volatility classifier for this project. Embeddings stay system-managed to preserve vector-space consistency."
+const DESCRIPTION = "Override the reranker or Decisions model for this project. Embeddings stay system-managed to preserve vector-space consistency."
 const NOTE_CLASS = "text-[13px] text-[var(--muted)]"
 
 function pendingText(changeCount: number, invalidCount: number): string {
@@ -11,19 +12,19 @@ function pendingText(changeCount: number, invalidCount: number): string {
   return `${changeCount} unsaved ${changeCount === 1 ? "change" : "changes"}`
 }
 
-function renderLoadState(ctrl: ProjectCacheModelsController) {
+function renderLoadState(ctrl: ProjectModelsController) {
   if (ctrl.resource.status === "error") {
     return (
       <div role="alert" className="flex flex-wrap items-center gap-3">
-        <span className={NOTE_CLASS}>Cache model overrides could not be loaded.</span>
+        <span className={NOTE_CLASS}>Model overrides could not be loaded.</span>
         <Button size="form" variant="outline" onClick={ctrl.reload}>Retry</Button>
       </div>
     )
   }
-  return <p role="status" className={NOTE_CLASS}>Loading cache models…</p>
+  return <p role="status" className={NOTE_CLASS}>Loading model overrides…</p>
 }
 
-function renderConflict(ctrl: ProjectCacheModelsController) {
+function renderConflict(ctrl: ProjectModelsController) {
   if (!ctrl.conflict) return null
   return (
     <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--status-danger)]/30 bg-[var(--elevated)] px-4 py-3 text-[13px] text-[var(--status-danger)]">
@@ -33,13 +34,13 @@ function renderConflict(ctrl: ProjectCacheModelsController) {
   )
 }
 
-function renderMessage(ctrl: ProjectCacheModelsController) {
+function renderMessage(ctrl: ProjectModelsController) {
   if (ctrl.error !== null) return <p role="alert" className="break-words text-[var(--status-danger)]">{ctrl.error}</p>
   return ctrl.notice !== null ? <p role="status" className="text-[var(--text)]">{ctrl.notice}</p> : null
 }
 
-function renderFooter(ctrl: ProjectCacheModelsController, canWrite: boolean) {
-  const dirty = canWrite && (ctrl.changeCount > 0 || ctrl.invalidCount > 0)
+function renderFooter(ctrl: ProjectModelsController) {
+  const dirty = ctrl.canWrite && (ctrl.changeCount > 0 || ctrl.invalidCount > 0)
   if (!dirty && ctrl.error === null && ctrl.notice === null) return null
   return (
     <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -58,23 +59,21 @@ function renderFooter(ctrl: ProjectCacheModelsController, canWrite: boolean) {
 }
 
 /**
- * Project-level reranker and volatility classifier overrides with their own
- * save point. Writes share the project settings revision, so the page passes
- * its revision in and adopts the one each save returns.
+ * Project-level reranker and Decisions model overrides with their own save point,
+ * built on the shared model picker. Writes share the project settings revision,
+ * so the page passes its revision in and adopts the one each save returns.
  */
-export function ProjectCacheModelsSection(props: ProjectCacheModelsOptions & { canWrite: boolean }) {
-  const { canWrite, ...options } = props
-  const ctrl = useProjectCacheModelsController(options)
+export function ProjectModelsSection(props: ProjectModelsOptions) {
+  const ctrl = useProjectModelsController(props)
   return (
-    <Section title="Cache model overrides" description={DESCRIPTION}>
+    <Section title="Model overrides" description={DESCRIPTION}>
       {ctrl.loaded === null ? renderLoadState(ctrl) : (
         <div className="space-y-4">
           {renderConflict(ctrl)}
-          <div className="grid grid-cols-1 items-stretch gap-6 xl:grid-cols-2">
-            <ProjectCacheModelCard ctrl={ctrl} slot="rerank" canWrite={canWrite} />
-            <ProjectCacheModelCard ctrl={ctrl} slot="classifier" canWrite={canWrite} />
+          <div className="grid grid-cols-1 items-start gap-6 2xl:grid-cols-2">
+            {PROJECT_MODEL_CAPABILITIES.map((cap) => <ProjectModelOverrideCard key={cap} ctrl={ctrl} capability={cap} />)}
           </div>
-          {renderFooter(ctrl, canWrite)}
+          {renderFooter(ctrl)}
         </div>
       )}
     </Section>
