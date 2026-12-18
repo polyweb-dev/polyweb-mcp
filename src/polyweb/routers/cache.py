@@ -93,6 +93,9 @@ class _AuxInvalidatable(Protocol):
     def invalidate_aux_runtimes(self) -> Awaitable[None] | None: ...
 
 
+_SEC_KEYS: Final = frozenset({"password", "dsn", "api_key", "auth_headers"})
+
+
 def _extract_secret_values(body: object) -> tuple[str, ...]:
     secrets: list[str] = []
     stack: list[object] = [body]
@@ -100,7 +103,8 @@ def _extract_secret_values(body: object) -> tuple[str, ...]:
         node = stack.pop()
         if isinstance(node, Mapping):
             for k, v in node.items():
-                if isinstance(k, str) and k.endswith("_api_key") and isinstance(v, str):
+                is_s = isinstance(k, str) and (k in _SEC_KEYS or k.endswith("_api_key"))
+                if is_s and isinstance(v, str):
                     secrets.append(v)
                 else:
                     stack.append(v)
