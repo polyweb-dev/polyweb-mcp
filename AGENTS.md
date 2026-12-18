@@ -29,6 +29,8 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 
 ## Multi-agent Workflow
 - **Iterate narrowly**: subagents run only the unit test files covering their change; run Behave only when BDD changes or at final gates; batch review feedback into one handoff with exact failing test IDs.
+- **CI-first builds & containers (shared VPS)**: prefer running builds (`pnpm build`, Docker image builds) and full test suites on Woodpecker CI (copying/downloading built artifacts as needed) instead of running parallel local builds or extra rootless Docker containers.
+- **Memory admission & OOM reporting**: on the shared Linux host, `uv`/`pnpm` shims (`memgate`) serialize installs across users (`MemAvailable >= 2.5 GiB`), RAM-gate heavy compute (`MemAvailable >= 3.5 GiB`), and cap each heavy command (`MemoryHigh=3G`, `MemoryMax=4.5G`; agent slice `7G`/`9G`). `earlyoom` kills container workloads and build/test workers before agents. On exit `137` (`[memgate] OOM_KILLED`) or unexpected subagent termination, inspect `/run/memgate/oom-events.log`, report the OOM kill to the orchestrator/parent agent, and offload to Woodpecker CI rather than retrying the same heavy command locally.
 
 ## Worktrees, Ports & Local Stacks
 
