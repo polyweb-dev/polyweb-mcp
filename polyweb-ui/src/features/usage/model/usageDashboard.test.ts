@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { CacheMetricsSnapshot } from "@/domains/cache"
 import type { ProjectUsage } from "@/domains/usage"
-import { bucketLabel, dashboardView, formatMetric, headlineDetail, joinBuckets, timelinePoints } from "./usageDashboard"
+import { bucketLabel, dashboardView, formatMetric, headlineDetail, joinBuckets, rankByMetric, shareBarWidth, timelinePoints } from "./usageDashboard"
 
 const SUMMARY = { calls: 19, costUsd: 0.08, credits: 12, costEstimated: true, unpricedCalls: 1 }
 const cacheBucket = (bucketStart: string, hits: number, savingsUsd: number) => ({ bucketStart, hits, misses: 1, savingsUsd })
@@ -25,6 +25,19 @@ describe("usageDashboard", () => {
     expect(timelinePoints(joined, "calls").map((p) => [p.paid, p.cached])).toEqual([[0, 3], [2, 0], [4, 12]])
     expect(timelinePoints(joined, "cost").map((p) => [p.paid, p.cached])).toEqual([[0, 0.01], [0.01, 0], [0.02, 0.04]])
     expect(timelinePoints(joined, "credits").map((p) => [p.paid, p.cached])).toEqual([[0, 0], [0, 0], [6, 0]])
+  })
+
+  it("ranks rows by the active metric, then calls, then name, and sizes share bars", () => {
+    const rows = [
+      { name: "b", calls: 3, costUsd: 0.5, credits: 0 }, { name: "a", calls: 3, costUsd: 0.5, credits: 0 },
+      { name: "c", calls: 9, costUsd: 0.1, credits: 4 }, { name: "d", calls: 5, costUsd: 0.5, credits: 0 },
+    ]
+    const ranked = (pick: (row: (typeof rows)[number]) => number) => rankByMetric(rows, pick, (row) => row.name).map((row) => row.name)
+    expect(ranked((row) => row.costUsd)).toEqual(["d", "a", "b", "c"])
+    expect(ranked((row) => row.calls)).toEqual(["c", "d", "a", "b"])
+    expect(ranked((row) => row.credits)).toEqual(["c", "d", "a", "b"])
+    expect(rows.map((row) => row.name)).toEqual(["b", "a", "c", "d"])
+    expect([shareBarWidth(0), shareBarWidth(-1), shareBarWidth(0.001), shareBarWidth(0.5625), shareBarWidth(1.2)]).toEqual(["0%", "0%", "1%", "56.25%", "100%"])
   })
 
   it("labels UTC days and hours", () => {

@@ -9,7 +9,8 @@ import {
 import type { ProjectUsageTotal, UsageAmountColumn, UsageAmounts } from "@/domains/usage"
 import type { ProjectOrder } from "@/domains/routing"
 import { EstimatedMark } from "@/shared/ui/EstimatedMark"
-import { shareOf, USAGE_METRIC_TONES, type UsageMetric } from "../model/usageDashboard"
+import { rankByMetric, shareOf, USAGE_METRIC_TONES, type UsageMetric } from "../model/usageDashboard"
+import { usageProviderLabel } from "../model/usageView"
 import { UsageProviderCell } from "./UsageProviderCell"
 import { renderShareCell, renderUsageTable, type UsageColumn } from "./usageTableParts"
 
@@ -44,11 +45,12 @@ function amountCells(amounts: UsageAmounts, columns: readonly UsageAmountColumn[
 
 /**
  * Calls and metered units per provider and operation, every unit kind in its
- * own column, with each row's share of the active metric and a total row when
- * more than one provider row is listed.
+ * own column, ranked by and showing each row's share of the active metric,
+ * with a total row when more than one provider row is listed.
  */
 export function UsageTotalsTable({ totals, order, metric }: { totals: readonly ProjectUsageTotal[]; order?: ProjectOrder; metric: UsageMetric }) {
   const view = usageTotalsView(totals, order)
+  const rows = rankByMetric(view.rows, (row) => metricAmount(row, metric), (row) => `${usageProviderLabel(row.provider)} ${usageOperationLabel(row.operation)}`)
   const total = metricAmount(view.total, metric)
   const columns: UsageColumn[] = [
     ...FIXED_COLUMNS,
@@ -72,7 +74,7 @@ export function UsageTotalsTable({ totals, order, metric }: { totals: readonly P
     label: "Usage totals",
     columns,
     footer,
-    rows: view.rows.map((row) => (
+    rows: rows.map((row) => (
       <tr key={row.key}>
         <td>
           <UsageProviderCell provider={row.provider} />

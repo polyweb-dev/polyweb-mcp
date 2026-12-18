@@ -32,12 +32,15 @@ export function ProjectUsagePage() {
   const usage = dash.usage.status === "ready" ? dash.usage.data : null
   const { cache, buckets } = dash.view
 
+  // Scroll once the usage read settles, so the dashboard above no longer shifts the
+  // anchor; a failed usage read still scrolls, as the cache block renders regardless.
+  const usageSettled = dash.usage.status !== "loading"
   const scrolled = useRef(false)
   useEffect(() => {
-    if (!dash.focusCache || scrolled.current || usage === null) return
+    if (!dash.focusCache || scrolled.current || !usageSettled) return
     scrolled.current = true
     document.getElementById(USAGE_CACHE_ANCHOR)?.scrollIntoView?.({ block: "start" })
-  }, [dash.focusCache, usage])
+  }, [dash.focusCache, usageSettled])
 
   return (
     <section className="flex flex-1 flex-col space-y-6">
@@ -61,9 +64,9 @@ export function ProjectUsagePage() {
       )}
       {usage !== null && (
         <>
-          <UsageHero usage={usage} buckets={buckets} metric={metric} window={dash.window} />
+          <UsageHero usage={usage} buckets={buckets} metric={metric} window={dash.window} provider={dash.provider} withCache={cache !== null} />
           <UsageKpiStrip summary={usage.summary} cache={cache} />
-          <UsageMixBars summary={usage.summary} cache={cache} />
+          {cache !== null && <UsageMixBars summary={usage.summary} cache={cache} />}
           <UsageBreakdown usage={usage} buckets={buckets} withCache={cache !== null} order={dash.order} metric={metric} hourly={dash.window === "24h"} />
         </>
       )}

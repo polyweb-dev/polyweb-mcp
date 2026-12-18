@@ -25,6 +25,13 @@ export function formatMetric(value: number, metric: UsageMetric): string {
 }
 
 export const shareOf = (value: number, total: number): number => (total > 0 ? value / total : 0)
+/** Rows ranked by the active metric's amount, largest first; ties by calls, then by name. */
+export function rankByMetric<T extends { calls: number }>(rows: readonly T[], amount: (row: T) => number, name: (row: T) => string): T[] {
+  return [...rows].sort((a, b) => amount(b) - amount(a) || b.calls - a.calls || name(a).localeCompare(name(b)))
+}
+
+/** Width of a share bar: none for a zero share, else at least a visible 1% sliver and at most full. */
+export const shareBarWidth = (share: number): string => (share > 0 ? `${Math.min(100, Math.max(1, share * 100))}%` : "0%")
 const count = (n: number, noun: string): string => `${n.toLocaleString("en-US")} ${noun}${n === 1 ? "" : "s"}`
 
 /** The quiet line under the headline figure: what else the window holds. */

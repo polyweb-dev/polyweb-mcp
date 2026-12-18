@@ -3,7 +3,7 @@ import type { ProjectOrder } from "@/domains/routing"
 import { usageOperationLabel, type ProjectUsage } from "@/domains/usage"
 import { Section } from "@/shared/ui/Section"
 import { SegmentedControl } from "@/shared/ui/SegmentedControl"
-import { bucketLabel, type JoinedBucket, type UsageMetric } from "../model/usageDashboard"
+import { bucketLabel, metricValue, rankByMetric, type JoinedBucket, type UsageMetric } from "../model/usageDashboard"
 import { UsageRollupTable, type UsageRollupRow } from "./UsageRollupTable"
 import { UsageTotalsTable } from "./UsageTotalsTable"
 
@@ -28,7 +28,10 @@ export function UsageBreakdown({ usage, buckets, withCache, order, metric, hourl
   hourly: boolean
 }) {
   const [view, setView] = useState<BreakdownView>("Provider")
-  const operations = usage.byOperation.map((row) => ({ ...row, key: row.operation, label: usageOperationLabel(row.operation) }))
+  const operations = rankByMetric(
+    usage.byOperation.map((row) => ({ ...row, key: row.operation, label: usageOperationLabel(row.operation) })),
+    (row) => metricValue(row, metric), (row) => row.label,
+  )
   return (
     <Section
       title="Breakdown"

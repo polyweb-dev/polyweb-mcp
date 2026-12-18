@@ -77,11 +77,14 @@ function metricsPayload(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function stubDashboard(metrics: (req: RecordedRequest) => Response = () => ok(metricsPayload())) {
+function stubDashboard(
+  metrics: (req: RecordedRequest) => Response = () => ok(metricsPayload()),
+  usage: () => Response = () => ok(dashboardPayload()),
+) {
   return installFetchStub((req) => {
     if (req.url.includes("/cache/metrics")) return metrics(req)
     if (req.url.includes("/cache/entries")) return ok({ items: [], total: 0 })
-    if (req.url.startsWith(USAGE_PATH)) return ok(dashboardPayload())
+    if (req.url.startsWith(USAGE_PATH)) return usage()
     return err(404, null)
   })
 }
@@ -102,6 +105,10 @@ function page(projectId: string, { entry = `/p/${projectId}/usage`, permissions 
 const stat = (label: string): HTMLElement => screen.getByText(label, { selector: "dt" }).parentElement as HTMLElement
 const headline = (): HTMLElement => screen.getByRole("list", { name: "Usage by provider" }).previousElementSibling as HTMLElement
 const urls = (stub: { requests: RecordedRequest[] }, path: string): string[] => stub.requests.map((req) => req.url).filter((url) => url.startsWith(path))
+/** First-cell text of each body row of one table, in rendered order. */
+const firstCells = (table: HTMLElement): string[] => [...table.querySelectorAll("tbody tr")].map((row) => row.querySelector("td")?.textContent ?? "")
+/** Share bar of one ranked provider of the hero. */
+const shareBar = (item: HTMLElement): HTMLElement | null => item.querySelector("div[aria-hidden='true'] > span")
 
 describe("ProjectUsagePage", () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
@@ -119,6 +126,10 @@ describe("ProjectUsagePage", () => {
     expect(ranked[0]).toHaveTextContent(/Brave Search\s*9 calls\s*\$0\.045/)
     expect(ranked[1]).toHaveTextContent(/Exa\s*6 calls\s*\$0\.035/)
     expect(ranked[2]).toHaveTextContent(/Tavily\s*4 calls\s*\$0\.00\s*0\.0% of cost/)
+    expect(shareBar(ranked[0]!)).toHaveStyle({ width: "56.25%" })
+    // A 0.0% share draws no bar, not a 1% stub.
+    expect(shareBar(ranked[2]!)).toHaveStyle({ width: "0%" })
+    expect(screen.getByText("Dec 12", { selector: "span" }).parentElement).toHaveClass("justify-between")
     expect(urls(stub, USAGE_PATH)).toEqual([`${USAGE_PATH}?window=30d`])
     expect(urls(stub, METRICS_PATH)).toEqual([`${METRICS_PATH}?window=30d`])
     expect(screen.getByRole("button", { name: "30d" })).toHaveAttribute("aria-pressed", "true")
@@ -361,6 +372,9 @@ describe("ProjectUsagePage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Cache analytics are unavailable: cache offline")
     expect(await screen.findByRole("list", { name: "Usage by provider" })).toBeInTheDocument()
     expect(stat("Cache speed")).toHaveTextContent("—No cache figures for this view")
+    expect(stat("Estimated cache savings")).toHaveTextContent(/^Estimated cache savings—No cache figures for this view$/)
+    expect(screen.queryByRole("list", { name: "Spend" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Dec 13: $0.02 spent" })).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Retry" }))
     expect(await screen.findByText("80.0% hit rate")).toBeInTheDocument()
     expect(stat("Cache speed")).toHaveTextContent("12 ms12 ms hit vs 210 ms live")
@@ -372,5 +386,83 @@ describe("ProjectUsagePage", () => {
     await screen.findByRole("list", { name: "Usage by provider" })
     expect(reads.requests.some((req) => req.url.includes("/cache/"))).toBe(false)
     expect(stat("Cache hits")).toHaveTextContent("—No cache figures for this view")
+    expect(stat("Estimated cache savings")).not.toHaveTextContent("$0.00")
+    expect(screen.queryByRole("heading", { name: "Spend and traffic" })).toBeNull()
+  })
+
+  it("shows no fabricated cache figures while one provider is selected", async () => {
+    const user = userEvent.setup()
+    stubDashboard()
+    render(page(PROJECT_ALPHA_ID, { entry: `/p/${PROJECT_ALPHA_ID}/usage?provider=exa` }))
+    await screen.findByRole("list", { name: "Usage by provider" })
+    await screen.findByRole("table", { name: "Cache volatility categories" })
+
+    expect(stat("Estimated cache savings")).toHaveTextContent(/^Estimated cache savings—No cache figures for this view$/)
+    expect(stat("Processed calls")).toHaveTextContent("19Live calls only")
+    expect(screen.queryByRole("heading", { name: "Spend and traffic" })).toBeNull()
+    expect(screen.queryByRole("list", { name: "Traffic" })).toBeNull()
+    expect(screen.queryByText("Saved by cache")).toBeNull()
+    expect(screen.getByRole("button", { name: "Dec 13: $0.02 spent" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /saved by cache/ })).toBeNull()
+
+    await user.click(screen.getByRole("button", { name: "Calls" }))
+    // The chart header holds the title, the readout and the legend.
+    const chartHeader = screen.getByRole("heading", { name: "Daily calls" }).parentElement?.parentElement
+    expect(chartHeader).toHaveTextContent(/^Daily callsPoint at a column for its figuresLive$/)
+    const column = screen.getByRole("button", { name: "Dec 13: 4 live" })
+    fireEvent.focus(column)
+    expect(screen.getAllByText("Dec 13: 4 live").length).toBeGreaterThan(0)
+    expect(screen.queryByText(/cached\)/)).toBeNull()
+  })
+
+  it("ranks the provider and operation breakdowns by the active metric", async () => {
+    const user = userEvent.setup()
+    const figures = (calls: number, cost: string, credits: string) => ({ calls, cost_usd: cost, provider_credits: credits })
+    const payload = {
+      ...dashboardPayload(),
+      totals: [
+        { provider: "tavily", operation: "search", total_units: "12", event_count: 4, unit_kind: "CREDIT" },
+        { provider: "brave", operation: "search", total_units: "9", event_count: 9, unit_kind: "REQUEST", cost_usd: "0.045", cost_estimated: true, unpriced_event_count: 0 },
+        { provider: "exa", operation: "search", total_units: "0.035", event_count: 12, unit_kind: "USD" },
+      ],
+      by_operation: [{ operation: "search", ...figures(12, "0.01", "2") }, { operation: "fetch", ...figures(7, "0.07", "9") }],
+    }
+    stubDashboard(undefined, () => ok(payload))
+    render(page(PROJECT_ALPHA_ID))
+    const totals = await screen.findByRole("table", { name: "Usage totals" })
+
+    expect(firstCells(totals)).toEqual(["Brave Search", "Exa", "Tavily"])
+    await user.click(screen.getByRole("button", { name: "Calls" }))
+    expect(firstCells(screen.getByRole("table", { name: "Usage totals" }))).toEqual(["Exa", "Brave Search", "Tavily"])
+    await user.click(screen.getByRole("button", { name: "Credits" }))
+    // Tied at no credits, Exa's 12 calls rank before Brave's 9.
+    expect(firstCells(screen.getByRole("table", { name: "Usage totals" }))).toEqual(["Tavily", "Exa", "Brave Search"])
+
+    await user.click(screen.getByRole("button", { name: "Operation" }))
+    expect(firstCells(screen.getByRole("table", { name: "Usage breakdown" }))).toEqual(["Fetch", "Search"])
+    await user.click(screen.getByRole("button", { name: "Calls" }))
+    expect(firstCells(screen.getByRole("table", { name: "Usage breakdown" }))).toEqual(["Search", "Fetch"])
+    await user.click(screen.getByRole("button", { name: "Cost" }))
+    expect(firstCells(screen.getByRole("table", { name: "Usage breakdown" }))).toEqual(["Fetch", "Search"])
+  })
+
+  it("centers the only tick of a single-bucket timeline under its column", async () => {
+    stubDashboard(undefined, () => ok({ ...dashboardPayload(), daily_buckets: dashboardPayload().daily_buckets.slice(1) }))
+    render(page(PROJECT_ALPHA_ID))
+    await screen.findByRole("list", { name: "Usage by provider" })
+    expect(screen.getByText("Dec 13", { selector: "span" }).parentElement).toHaveClass("justify-center")
+  })
+
+  it("scrolls a legacy ?tab=cache link to the cache block even when the usage read fails", async () => {
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+    stubDashboard(undefined, () => err(500, { detail: "usage offline" }))
+    render(page(PROJECT_ALPHA_ID, { entry: `/p/${PROJECT_ALPHA_ID}/usage?tab=cache` }))
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Usage is unavailable: usage offline")
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1))
+    expect(scrollIntoView.mock.contexts[0]).toHaveProperty("id", "usage-cache")
+    expect(screen.queryByRole("list", { name: "Usage by provider" })).toBeNull()
+    delete (Element.prototype as Partial<Element>).scrollIntoView
   })
 })

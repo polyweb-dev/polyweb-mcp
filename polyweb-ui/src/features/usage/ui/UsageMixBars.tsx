@@ -36,15 +36,16 @@ function renderMix(title: string, segments: readonly Segment[]): ReactNode {
 /**
  * What the window cost against what the cache avoided, and where its calls
  * were answered: the exact (L1) cache, the semantic (L2) cache, or live upstream.
+ * Shown only with cache figures, so it never draws a fabricated zero cache side.
  */
-export function UsageMixBars({ summary, cache }: { summary: UsageSummary; cache: CacheMetricsSnapshot | null }) {
-  const saved = cache?.estimatedSavingsUsd ?? 0
+export function UsageMixBars({ summary, cache }: { summary: UsageSummary; cache: CacheMetricsSnapshot }) {
+  const saved = cache.estimatedSavingsUsd
   const spend: Segment[] = [
     { label: "Paid upstream", value: summary.costUsd, display: formatMetric(summary.costUsd, "cost"), tone: "var(--signal-ink)" },
     { label: "Avoided by cache", value: saved, display: formatCacheSavingsUsd(saved), tone: "var(--accent-seafoam)" },
   ]
-  const exact = cache === null ? 0 : tierSum(cache, ["exact", "url"])
-  const semantic = cache === null ? 0 : tierSum(cache, ["semantic", "hybrid", "bm25"])
+  const exact = tierSum(cache, ["exact", "url"])
+  const semantic = tierSum(cache, ["semantic", "hybrid", "bm25"])
   const traffic: Segment[] = [
     { label: "Exact cache (L1)", value: exact, display: exact.toLocaleString("en-US"), tone: "var(--accent-seafoam)" },
     { label: "Semantic cache (L2)", value: semantic, display: semantic.toLocaleString("en-US"), tone: "var(--accent-cyan)" },
@@ -53,11 +54,11 @@ export function UsageMixBars({ summary, cache }: { summary: UsageSummary; cache:
   return (
     <Section title="Spend and traffic" description="Paid calls against what the cache answered instead">
       <div className="grid grid-cols-1 items-stretch gap-4 xl:grid-cols-12">
-        <div className={cache === null ? "fs-panel space-y-6 p-4 xl:col-span-12" : "fs-panel space-y-6 p-4 xl:col-span-8"}>
+        <div className="fs-panel space-y-6 p-4 xl:col-span-8">
           {renderMix("Spend", spend)}
           {renderMix("Traffic", traffic)}
         </div>
-        {cache !== null && <div className="xl:col-span-4"><CacheTierBreakdown metrics={cache} /></div>}
+        <div className="xl:col-span-4"><CacheTierBreakdown metrics={cache} /></div>
       </div>
     </Section>
   )

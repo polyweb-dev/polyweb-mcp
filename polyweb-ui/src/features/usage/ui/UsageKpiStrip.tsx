@@ -22,12 +22,13 @@ function hitStat(d: CacheMetricsSnapshot | null): StatProps {
 }
 
 function savingsStat(d: CacheMetricsSnapshot | null): StatProps {
-  const saved = d?.estimatedSavingsUsd ?? 0
-  const avoided = d?.quotaCallsAvoided ?? 0
+  if (d === null) return { label: "Estimated cache savings", value: "—", detail: NO_CACHE }
+  const saved = d.estimatedSavingsUsd
+  const avoided = d.quotaCallsAvoided
   return {
     label: "Estimated cache savings",
     value: <span className={saved > 0 ? "text-[var(--accent-seafoam)]" : undefined}>{formatCacheSavingsUsd(saved)}</span>,
-    detail: d === null ? NO_CACHE : `${num(avoided)} upstream ${avoided === 1 ? "call" : "calls"} avoided`,
+    detail: `${num(avoided)} upstream ${avoided === 1 ? "call" : "calls"} avoided`,
   }
 }
 
