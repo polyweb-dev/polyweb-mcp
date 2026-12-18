@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Final, Self
+from urllib.parse import quote
 from uuid import UUID
 
 from pydantic import BaseModel, SecretStr, ValidationError
@@ -13,6 +14,7 @@ from polyweb.models.client import ClientErrorCode, ClientErrorPayload
 from polyweb.services.api_client import PolywebApiClient, PolywebClientError
 
 if TYPE_CHECKING:
+    from polyweb.services.admin_models import AdminModelsClient
     from polyweb.services.admin_projects import AdminProjectsClient
     from polyweb.services.admin_system import AdminSystemClient
     from polyweb.services.admin_vault import AdminVaultClient
@@ -23,6 +25,38 @@ _UUID_RE: Final[re.Pattern[str]] = re.compile(
 )
 _SLUG_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
 _TRACE_ID_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{32}\Z")
+_PCT_HEX_RE: Final[re.Pattern[str]] = re.compile(r"%[0-9A-F]{2}")
+_ERROR_TEXT_FIELDS: Final[tuple[str, ...]] = ("detail", "provider", "server_code", "trace_id")
+
+
+def _secret_pattern(secrets: Iterable[str | None]) -> re.Pattern[str] | None:
+    patterns: dict[str, int] = {}
+    for item in secrets:
+        if item is None or not (raw := item.strip()):
+            continue
+        patterns[re.escape(raw)] = len(raw)
+        for safe in ("", "/"):
+            if (quoted := quote(raw, safe=safe)) != raw:
+                encoded = _PCT_HEX_RE.sub(lambda m: f"(?i:{m.group(0)})", re.escape(quoted))
+                patterns[encoded] = len(quoted)
+    if not patterns:
+        return None
+    return re.compile("|".join(sorted(patterns, key=lambda p: (patterns[p], p), reverse=True)))
+
+
+def scrub_client_error(
+    exc: PolywebClientError, secrets: Iterable[str | None]
+) -> PolywebClientError:
+    """Return ``exc`` with literal and URL-encoded secrets redacted from error payload fields."""
+    if (pattern := _secret_pattern(secrets)) is None:
+        return exc
+    updates = {
+        field: red
+        for field in _ERROR_TEXT_FIELDS
+        if isinstance(val := getattr(exc.payload, field), str)
+        and (red := pattern.sub("[REDACTED]", val)) != val
+    }
+    return PolywebClientError(exc.payload.model_copy(update=updates)) if updates else exc
 
 
 def uuid_segment(value: UUID | str, *, label: str = "id") -> str:
@@ -158,6 +192,7 @@ class AdminApiClient:
         self.projects: AdminProjectsClient = AdminProjectsClient(api)
         self.vault: AdminVaultClient = AdminVaultClient(api)
         self._system: AdminSystemClient | None = None
+        self._models: AdminModelsClient | None = None
 
     @property
     def system(self) -> AdminSystemClient:
@@ -166,6 +201,14 @@ class AdminApiClient:
 
             self._system = AdminSystemClient(self.api)
         return self._system
+
+    @property
+    def models(self) -> AdminModelsClient:
+        if self._models is None:
+            from polyweb.services.admin_models import AdminModelsClient
+
+            self._models = AdminModelsClient(self.api)
+        return self._models
 
     async def __aenter__(self) -> Self:
         await self.api.__aenter__()
