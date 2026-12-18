@@ -147,7 +147,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         port, cfg = _cli_cfg(argv, os.environ)
         server = create_admin_server(cfg, runtime=(rt := create_admin_runtime(cfg)))
     except (ValueError, creds.CredentialStoreError) as exc:
-        print(f"polyweb-admin-mcp: {redact_secrets(str(exc))}", file=sys.stderr)
+        sys.stderr.write(f"polyweb-admin-mcp: {redact_secrets(str(exc))}\n")
         raise SystemExit(2) from None
     if not cfg.http_only or port is None:
         return asyncio.run(server.run_stdio_async())

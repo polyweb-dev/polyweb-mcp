@@ -1197,10 +1197,10 @@ def exit_if_database_reset_required(database: str | Path) -> None:
     try:
         message = database_reset_message(database)
     except DatabaseMigrationError as error:
-        print(str(error), file=sys.stderr)
+        sys.stderr.write(f"{error}\n")
         raise SystemExit(1) from error
     if message is not None:
-        print(message, file=sys.stderr)
+        sys.stderr.write(f"{message}\n")
         raise SystemExit(1)
 
 

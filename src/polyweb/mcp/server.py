@@ -1232,11 +1232,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     if not effective.execution_authority_url and not effective.execution_mcp_standalone:
         # Without a forwarder or a local authority every tool call would fail, so
         # refuse to start instead of serving a healthy-looking, unusable server.
-        print(
+        sys.stderr.write(
             "MCP execution is not configured: set POLYWEB_EXECUTION_AUTHORITY_URL "
             "to the API (for example http://api:8001) or enable "
-            "POLYWEB_EXECUTION_MCP_STANDALONE.",
-            file=sys.stderr,
+            "POLYWEB_EXECUTION_MCP_STANDALONE.\n"
         )
         raise SystemExit(1)
 

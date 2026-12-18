@@ -264,6 +264,16 @@ that report is skipped (every function would otherwise score 0% coverage) and th
 | `dry-backend.txt`, `dry-ui.txt`, `dry-provider-mock.txt` | Advisory structural-duplication candidates from `dryer` (`--min-lines 10 --min-nodes 40 --threshold 0.85`) |
 | `summary.txt` | Failed stages, if any |
 
+### Diff-aware Dryer gate & regression rate tracker
+
+`scripts/ci/check_dryer_diff.py` turns Dryer's full-tree report into a diff-aware PR gate: it fails (exit 1) only when a clone cluster at or above `--threshold` (default `0.85`) touches at least one changed file and is absent from an optional `--baseline-report`. Follow-up wiring into `.woodpecker/code-quality-crap.yaml` (left untouched here to avoid conflicting with concurrent workflow edits) is two lines per scope:
+
+```bash
+uv run --no-sync python scripts/ci/check_dryer_diff.py \
+  --report test_reports/crap/dry-backend.txt --base origin/main --head HEAD
+```
+
+
 `scripts/crap_report.py` reads `.metrics/crap.edn` by default. It is a PEP 723 script
 (`uv run scripts/crap_report.py`), so uv installs `edn-format` for it. `--check` makes it exit 1
 when any function is above the threshold.
