@@ -141,7 +141,7 @@ describe("ProjectModelsSection", () => {
     const user = await renderCaching()
 
     await user.click(card("Reranking").getByRole("button", { name: "Custom model" }))
-    const key = card("Reranking").getByLabelText(/API key/)
+    const key = card("Reranking").getByLabelText("API key")
     expect(key).toBeDisabled()
     expect(card("Reranking").getByText("Changing this key needs permission to manage private credentials")).toBeInTheDocument()
   })

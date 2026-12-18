@@ -46,7 +46,11 @@ export function systemModelsFixture(overrides: Partial<SystemModelsConfigRespons
 }
 
 export function projectModelsFixture(projectId: string, overrides: Partial<ProjectModelsConfig> = {}): ProjectModelsConfig {
-  const { presets: _presets, ...system } = systemModelsFixture()
+  const sys = systemModelsFixture()
+  const system = {
+    revision: sys.revision, vault_revision: sys.vault_revision, embedding: sys.embedding, rerank: sys.rerank,
+    decisions: sys.decisions, llm: sys.llm, allow_private_endpoints: sys.allow_private_endpoints, embedding_fingerprint: sys.embedding_fingerprint,
+  }
   return { project_id: projectId, revision: 4, vault_revision: 0, embedding: null, rerank: null, decisions: null, llm: null, system_defaults: system, ...overrides }
 }
 
