@@ -10,7 +10,8 @@ from typing import cast
 from uuid import uuid4
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
+from pydantic import BaseModel, field_validator
 from pytest import MonkeyPatch, mark, raises
 
 from polyweb.configuration import config
@@ -315,3 +316,42 @@ async def test_metrics_cleanup_redaction_and_domain_errors(monkeypatch: MonkeyPa
             monkeypatch.setattr(sa, fn, lambda *_a, _e=exc, **_k: _raise(_e))
             with raises(type(exc)):
                 await cli.request(m, _CFG, json=_PUT if m == "PUT" else None)
+
+
+class _EchoSecretPayload(BaseModel):
+    password: str | None = None
+    dsn: str | None = None
+    api_key: str | None = None
+    auth_headers: object = None
+
+    @field_validator("password", "dsn", "api_key", "auth_headers")
+    @classmethod
+    def _echo(cls, v: object) -> object:
+        if v is not None:
+            raise ValueError(f"rejected value {v}")
+        return v
+
+
+@mark.asyncio
+async def test_secret_safe_route_scrubs_echoed_storage_secret_keys() -> None:
+    """SecretSafeRoute scrubs echoed password/dsn/api_key/auth_headers (including nested leaves)."""
+    app = FastAPI()
+    router = APIRouter(route_class=cr.SecretSafeRoute)
+
+    @router.post("/echo")
+    async def _endpoint(body: _EchoSecretPayload) -> dict[str, object]:
+        return body.model_dump()
+
+    app.include_router(router)
+    payload = {
+        "password": "pw-echo-secret",
+        "dsn": "postgresql://u:dsn-echo-secret@db.io/app",
+        "api_key": "ak-echo-secret",
+        "auth_headers": {"X-Custom-Auth": "hdr-nested-secret"},
+    }
+    async with _cli(app) as cli:
+        resp = await cli.post("/echo", json=payload)
+    assert resp.status_code == 422
+    for leaked in ("pw-echo-secret", "dsn-echo-secret", "ak-echo-secret", "hdr-nested-secret"):
+        assert leaked not in resp.text
+    assert "[REDACTED]" in resp.text

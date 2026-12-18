@@ -4,12 +4,13 @@ Thin transport layer over :mod:`polyweb.services.cache_admin`,
 :mod:`polyweb.services.cache_admin_probes`, :mod:`polyweb.services.cache_service`,
 and :mod:`polyweb.services.settings`.
 
-Every route uses :class:`_SecretSafeRoute` so FastAPI ``RequestValidationError``
-responses never echo ``input``, ``ctx``, or secret ``*_api_key`` values (including
-malformed JSON, raw non-dict payloads, and invalid secret fields), and domain
-exceptions map cleanly to stable HTTP statuses. Shared resolution, telemetry
-flush, metrics query, and cleanup helpers are exported in ``__all__`` for
-zero-duplication reuse by project-scoped cache routes.
+Every route uses :class:`SecretSafeRoute` so FastAPI ``RequestValidationError``
+responses never echo ``input``, ``ctx``, or secret field values (``*_api_key``,
+``password``, ``dsn``, ``api_key``, ``auth_headers`` — including malformed JSON,
+raw non-dict payloads, and invalid secret fields), and domain exceptions map
+cleanly to stable HTTP statuses. Shared resolution, telemetry flush, metrics
+query, and cleanup helpers are exported in ``__all__`` for zero-duplication
+reuse by project-scoped cache and storage routes.
 """
 
 from __future__ import annotations
@@ -99,18 +100,20 @@ _SEC_KEYS: Final = frozenset({"password", "dsn", "api_key", "auth_headers"})
 
 def _extract_secret_values(body: object) -> tuple[str, ...]:
     secrets: list[str] = []
-    stack: list[object] = [body]
+    stack: list[tuple[object, bool]] = [(body, False)]
     while stack:
-        node = stack.pop()
-        if isinstance(node, Mapping):
+        node, in_secret = stack.pop()
+        if isinstance(node, str):
+            if in_secret:
+                secrets.append(node)
+        elif isinstance(node, Mapping):
             for k, v in node.items():
-                is_s = isinstance(k, str) and (k in _SEC_KEYS or k.endswith("_api_key"))
-                if is_s and isinstance(v, str):
-                    secrets.append(v)
-                else:
-                    stack.append(v)
+                is_s = in_secret or (
+                    isinstance(k, str) and (k in _SEC_KEYS or k.endswith("_api_key"))
+                )
+                stack.append((v, is_s))
         elif isinstance(node, (list, tuple)):
-            stack.extend(node)
+            stack.extend((item, in_secret) for item in node)
     return tuple(secrets)
 
 

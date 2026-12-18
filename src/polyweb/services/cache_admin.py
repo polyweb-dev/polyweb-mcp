@@ -13,6 +13,7 @@ private internals or duplicating redaction/authorization logic.
 from __future__ import annotations
 
 import inspect
+import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
@@ -78,7 +79,10 @@ _SLOT_URL_ATTRS: Final[dict[str, str]] = {
     "rerank": "rerank_base_url",
     "classifier": "classifier_base_url",
 }
-_URL_RE: Final[re.Pattern[str]] = re.compile(r"(?i)\b(?:https?|ftp|wss?|rediss?)://\S+")
+_URL_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?i)\b(?:https?|ftp|wss?|rediss?|"
+    r"postgres(?:ql)?(?:\+\w+)?|mysql(?:\+\w+)?|mariadb(?:\+\w+)?|sqlite(?:\+\w+)?)://\S+"
+)
 _QVAL: Final[str] = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
 _AUTH_RE: Final[re.Pattern[str]] = re.compile(
     r"(?i)(?:"
@@ -425,14 +429,21 @@ async def build_cache_config_response(
     )
 
 
-async def _has_active_encrypted_slot_row(session: AsyncSession, slot_name: str) -> bool:
-    if not hasattr(session, "get"):
+def _json_row_present(row: RuntimeSettingRow | None, *, default_on_error: bool) -> bool:
+    if row is None:
         return False
+    try:
+        return json.loads(row.value_json) is not None
+    except (TypeError, ValueError):
+        return default_on_error
+
+
+async def _has_active_encrypted_slot_row(session: AsyncSession, slot_name: str) -> bool:
     tomb_row = await session.get(RuntimeSettingRow, TOMBSTONE_PREFIX + slot_name)
-    if tomb_row is not None and tomb_row.value_json != "null":
+    if _json_row_present(tomb_row, default_on_error=False):
         return False
     enc_row = await session.get(RuntimeSettingRow, ENCRYPTED_SECRET_PREFIX + slot_name)
-    return enc_row is not None and enc_row.value_json != "null"
+    return _json_row_present(enc_row, default_on_error=True)
 
 
 async def resolve_vault_plan_in_session(
@@ -447,7 +458,8 @@ async def resolve_vault_plan_in_session(
 
     plan: _SlotPlan = {}
     needs_bump = False
-    for slot, val, wants_tomb in raw_plan:
+    for slot, raw_val, wants_tomb in raw_plan:
+        val = _strip_or_none(raw_val)
         if val is not None:
             plan[slot] = (val, False)
             needs_bump = True
@@ -456,11 +468,12 @@ async def resolve_vault_plan_in_session(
             if secret_store is not None:
                 tx_store = require_session_secret_store(secret_store)
                 tomb = _strip_or_none(await tx_store.get_in_session(session, old_slot))
-                has_secret = tomb is not None
-            elif await _has_active_encrypted_slot_row(session, old_slot):
-                require_session_secret_store(secret_store)
-                has_secret = False
+                has_secret = tomb is not None or await _has_active_encrypted_slot_row(
+                    session, old_slot
+                )
             else:
+                if await _has_active_encrypted_slot_row(session, old_slot):
+                    require_session_secret_store(secret_store)
                 has_secret = False
             plan[slot] = (None, has_secret)
             needs_bump = needs_bump or has_secret
@@ -507,17 +520,24 @@ async def sync_system_cache_vector_in_session(
     """Atomically sync vector settings and Qdrant vault slot inside a caller's transaction."""
 
     allow_priv = require_bool(allow_private_endpoints, "allow_private_endpoints")
+    await require_system_permission(
+        session,
+        ScopedAuthorizationService(repository),
+        principal,
+        PermissionAction.SYSTEM_SETTINGS_WRITE,
+        account_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+    )
     settings_svc = SettingsService(repository)
     current = await settings_svc.read_system_settings_in_session(session)
-    cache_cfg = current.cache.model_copy(
-        update={
-            "backend": backend,
-            "qdrant_url": qdrant_url,
-            "qdrant_collection": qdrant_collection,
-        }
+    raw_cache = current.cache.model_dump()
+    raw_cache.update(
+        backend=backend,
+        qdrant_url=qdrant_url,
+        qdrant_collection=qdrant_collection,
     )
-    _validate_config_endpoints(cache_cfg, allow_private=allow_priv)
     try:
+        cache_cfg = sm.SystemCacheDefaults.model_validate(raw_cache)
+        _validate_config_endpoints(cache_cfg, allow_private=allow_priv)
         cache_upd = ca.CacheSystemConfigUpdate.model_validate(
             {
                 "expected_revision": current.revision,
@@ -528,7 +548,13 @@ async def sync_system_cache_vector_in_session(
         )
     except ValidationError as exc:
         msg = exc.errors()[0]["msg"] if exc.errors() else "invalid vector configuration"
-        raise SettingsValidationError(msg) from None
+        raise SettingsValidationError(
+            sanitize_detail(msg, fallback="invalid vector configuration")
+        ) from None
+    except ValueError as exc:
+        raise SettingsValidationError(
+            sanitize_detail(str(exc), fallback="invalid vector configuration")
+        ) from None
     plan, needs_bump = await _resolve_in_session_plan(
         session, secret_store, current.cache, cache_cfg, cache_upd
     )
@@ -551,20 +577,26 @@ async def sync_system_cache_vector_in_session(
             )
 
         hook = _hook
-    return await settings_svc.apply_system_settings_in_session(
-        session,
-        principal,
-        sm.SystemSettingsUpdate(
-            expected_revision=current.revision,
-            routing=current.routing,
-            execution=current.execution,
-            trace=current.trace,
-            safety_limits=current.safety_limits,
-            cache=cache_cfg,
-        ),
-        bump_cache_vault_revision=needs_bump,
-        before_commit=hook,
-    )
+    try:
+        return await settings_svc.apply_system_settings_in_session(
+            session,
+            principal,
+            sm.SystemSettingsUpdate(
+                expected_revision=current.revision,
+                routing=current.routing,
+                execution=current.execution,
+                trace=current.trace,
+                safety_limits=current.safety_limits,
+                cache=cache_cfg,
+            ),
+            bump_cache_vault_revision=needs_bump,
+            before_commit=hook,
+        )
+    except SecretSlotConflict as error:
+        raise SettingsConflict(
+            "SETTINGS_CONFLICT",
+            "the settings operation conflicts with existing data",
+        ) from error
 
 
 async def get_system_cache_config(
