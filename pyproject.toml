@@ -168,6 +168,7 @@ include = [
     "scripts/ci/check_agent_context_budget.py",
     "scripts/ci/check_required_ci.py",
     "scripts/ci/check_dryer_diff.py",
+    "scripts/ci/regression_rate.py",
 ]
 
 [tool.ty.analysis]
