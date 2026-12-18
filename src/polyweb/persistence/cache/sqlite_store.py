@@ -415,7 +415,7 @@ class SQLiteCacheStore:
         self,
         *,
         scope: str | None = None,
-        window_seconds: int = 86_400,
+        window_seconds: int | None = 86_400,
         bucket_seconds: int = 3_600,
         top_queries: int = 10,
         now: datetime | None = None,
