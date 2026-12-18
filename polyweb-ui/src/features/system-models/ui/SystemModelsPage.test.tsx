@@ -28,6 +28,8 @@ function installModelsStub(handlers: { config?: Handler; put?: Handler; discover
 
 const discoverCalls = (stub: { requests: RecordedRequest[] }) => stub.requests.filter((r) => r.url === DISCOVER_URL)
 const models = () => within(screen.getByRole("radiogroup", { name: "Models" }))
+const findModel = async (name: RegExp) =>
+  within(await screen.findByRole("radiogroup", { name: "Models" }, WAIT)).findByRole("radio", { name }, WAIT)
 const providers = () => within(screen.getByRole("group", { name: "Provider" }))
 
 async function renderPage() {
@@ -59,7 +61,7 @@ describe("SystemModelsPage embeddings", () => {
     expect(screen.getByText("****wxyz")).toBeInTheDocument()
     expect(screen.getByRole("link", { name: /Get your API key/ })).toHaveAttribute("href", "https://openrouter.ai/keys")
 
-    const active = await models().findByRole("radio", { name: /BGE-M3/ }, WAIT)
+    const active = await findModel(/BGE-M3/)
     expect(active).toBeChecked()
     expect(active.closest("label")).toHaveTextContent("Active")
     expect(active.closest("label")).toHaveTextContent("8K context, 1024d")
@@ -72,7 +74,7 @@ describe("SystemModelsPage embeddings", () => {
     const stub = installModelsStub({ put: () => ok(systemModelsFixture({ revision: 4, embedding_fingerprint: "openai/text-embedding-3-small:1536" })) })
     const user = await renderPage()
 
-    await user.click(await models().findByRole("radio", { name: /Text Embedding 3 Small/ }, WAIT))
+    await user.click(await findModel(/Text Embedding 3 Small/))
     expect(screen.getByText(/Saving this embedding change starts a fresh vector namespace/)).toHaveTextContent("baai/bge-m3:1024")
     expect(screen.getByLabelText("Dimensions")).toHaveValue(1536)
     const saveBar = screen.getByRole("region", { name: "Unsaved changes" })
@@ -148,7 +150,7 @@ describe("SystemModelsPage reranking and decisions", () => {
     expect(screen.getByLabelText("Endpoint URL")).toHaveValue("https://api.cohere.com")
     expect(screen.getByRole("link", { name: /Get your API key/ })).toHaveAttribute("href", "https://dashboard.cohere.com/api-keys")
     await user.type(screen.getByLabelText("API key"), "co-secret")
-    await user.click(await models().findByRole("radio", { name: /Rerank v3.5/ }, WAIT))
+    await user.click(await findModel(/Rerank v3.5/))
 
     await user.type(screen.getByLabelText("Query"), "cancel asyncio task")
     await user.type(screen.getByLabelText("Documents, one per line"), "Task.cancel() stops a task{enter}Paris weather")
