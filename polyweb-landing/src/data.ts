@@ -83,14 +83,15 @@ export const CONTACT_FORM: {
   fields: Record<ContactField, string>
   fallbackEmail: string
 } = {
-  actionUrl: "",
+  actionUrl:
+    "https://docs.google.com/forms/d/e/1FAIpQLSfNE0ZvC20FhfHXZftygWLNU0gj10a5yvarVCmlokXdRzz3oQ/formResponse",
   fields: {
-    name: "",
-    email: "",
-    company: "",
-    linkedin: "",
-    topic: "",
-    message: "",
+    name: "entry.1678375996",
+    email: "entry.1433538806",
+    company: "entry.893021081",
+    linkedin: "entry.199234435",
+    topic: "entry.1670141804",
+    message: "entry.1633981860",
   },
   /** Optional address for the unconfigured fallback, e.g. "hello@example.com". */
   fallbackEmail: "",
