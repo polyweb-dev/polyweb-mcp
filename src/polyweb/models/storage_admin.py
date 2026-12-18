@@ -74,7 +74,7 @@ def _catalog_copy() -> list[dict[str, Any]]:
 type _OptStr = Annotated[str | None, pd.BeforeValidator(_clean_opt)]
 type _CleanStr = Annotated[str, pd.BeforeValidator(_clean_opt)]
 type _OptUrl = Annotated[str | None, pd.AfterValidator(validate_cache_endpoint_url)]
-type _CollectionName = Annotated[str, pd.Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")]
+type _CollectionName = Annotated[str, pd.Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")]
 
 
 class _StorageModel(pd.BaseModel):

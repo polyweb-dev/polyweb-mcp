@@ -161,7 +161,7 @@ def merge_sql_update(
 
     base = current.model_dump() if current.engine == engine else sa.SqlStorageConfig().model_dump()
     if parsed_cfg is not None:
-        base.update(parsed_cfg.model_dump(include=_DSN_KEYS, exclude_none=True))
+        base.update(parsed_cfg.model_dump(include=set(_DSN_KEYS), exclude_none=True))
         if explicit_ssl:
             base["ssl_mode"] = parsed_cfg.ssl_mode
     base.update(update.model_dump(include=explicit & set(sa.SqlStorageConfig.model_fields)))
@@ -408,11 +408,11 @@ class StorageAdminService:
             next_sql, sql_pw = merge_sql_update(cur.sql, update.sql, allow_private=allow_private)
         next_vec = cur.vector
         if update.vector is not None:
-            vec_data = update.vector.model_dump(exclude=_VECTOR_SECRET_FIELDS)
+            vec_data = update.vector.model_dump(exclude=set(_VECTOR_SECRET_FIELDS))
             next_vec = sa.VectorStorageConfig(**vec_data)
         next_otel = cur.otel
         if update.otel is not None:
-            otel_data = update.otel.model_dump(exclude=_OTEL_SECRET_FIELDS)
+            otel_data = update.otel.model_dump(exclude=set(_OTEL_SECRET_FIELDS))
             next_otel = sa.OtelStorageConfig(**otel_data)
         draft_doc = sa.StorageDocument(
             sql=next_sql, vector=next_vec, otel=next_otel, vault_revision=cur.vault_revision
@@ -633,7 +633,7 @@ class StorageAdminService:
     ) -> _ProbeResult:
         target = saved.otel
         if draft is not None:
-            target = sa.OtelStorageConfig(**draft.model_dump(exclude=_OTEL_SECRET_FIELDS))
+            target = sa.OtelStorageConfig(**draft.model_dump(exclude=set(_OTEL_SECRET_FIELDS)))
         if target.mode == "none":
             return True, {"mode": "none", "detail": "OTel trace export is disabled"}, None, ()
         db_path = getattr(self._repo, "database_path", None)
