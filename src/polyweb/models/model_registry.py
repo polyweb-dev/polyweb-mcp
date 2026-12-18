@@ -9,6 +9,11 @@ from uuid import UUID
 import pydantic as py
 
 from polyweb.models import cache_admin as ca
+from polyweb.models.cache import (
+    ClassifierBackendKind,
+    EmbeddingBackendKind,
+    RerankBackendKind,
+)
 
 type CapabilitySlot = Literal["embedding", "rerank", "decisions", "llm"]
 type ActiveCapabilitySlot = Literal["embedding", "rerank", "decisions"]
@@ -26,9 +31,9 @@ type ProviderPresetId = _CloudP | _LocalP | Literal["custom"]
 CAPABILITY_SLOTS: Final[tuple[CapabilitySlot, ...]] = ("embedding", "rerank", "decisions", "llm")
 ACTIVE_CAPABILITY_SLOTS: Final = ("embedding", "rerank", "decisions")
 SLOT_ALLOWED_PROTOCOLS: Final[dict[CapabilitySlot, frozenset[str]]] = {
-    "embedding": frozenset({"none", "openai_compat", "tei", "fastembed"}),
-    "rerank": frozenset({"none", "tei", "cohere_v2", "openai_compat"}),
-    "decisions": frozenset({"none", "heuristic", "systemone_http", "systemone_mock"}),
+    "embedding": frozenset(k.value for k in EmbeddingBackendKind),
+    "rerank": frozenset(k.value for k in RerankBackendKind),
+    "decisions": frozenset({"none", *(k.value for k in ClassifierBackendKind)}),
     "llm": frozenset({"none", "openai_compat"}),
 }
 
@@ -56,9 +61,25 @@ class ModelProviderPreset(ca.AdminBaseModel):
     def base_url_for(self, slot: CapabilitySlot) -> str | None:
         return self.capability_base_urls.get(slot, self.default_base_url)
 
+    @py.model_validator(mode="after")
+    def _validate_invariants(self) -> Self:
+        if self.requires_api_key and self.supports_keyless:
+            raise ValueError("preset cannot both require an API key and support keyless use")
+        supported = set(self.supported_capabilities)
+        if not (set(self.capability_protocols) <= supported):
+            raise ValueError("capability_protocols keys must be in supported_capabilities")
+        for slot in self.supported_capabilities:
+            proto = self.protocol_for(slot)
+            if proto not in SLOT_ALLOWED_PROTOCOLS[slot]:
+                raise ValueError(f"preset {self.id!r} protocol {proto!r} is invalid for {slot!r}")
+        return self
+
 
 _CAP_BASE_URLS: Final[dict[str, dict[str, str]]] = {
     "openrouter": {"decisions": "https://openrouter.ai"},
+    "google_gemini": {
+        "embedding": "https://generativelanguage.googleapis.com/v1beta/openai/embeddings",
+    },
     "cohere": {
         "embedding": "https://api.cohere.com/compatibility/v1",
         "llm": "https://api.cohere.com/compatibility/v1",
@@ -88,7 +109,7 @@ _PRESET_ROWS: Final[tuple[str, ...]] = (
     "qdrant.github.io/fastembed/||",
     "local_systemone|Local SystemOne / Decisions|self_hosted|systemone_http|"
     "http://localhost:8080|static_none|0|d|openrouter.ai/docs||",
-    "custom|Custom Endpoint|custom|||custom_openai_models|0|erdl|||",
+    "custom|Custom Endpoint|custom|||custom_openai_models|0|erdl|||d=systemone_http",
 )
 
 
@@ -113,7 +134,6 @@ def _parse_preset(row: str) -> ModelProviderPreset:
 
 MODEL_PROVIDER_PRESETS: Final = tuple(_parse_preset(r) for r in _PRESET_ROWS)
 MODEL_PROVIDER_PRESETS_BY_ID: Final = {p.id: p for p in MODEL_PROVIDER_PRESETS}
-_PBY: Final[dict[str, ModelProviderPreset]] = {p.id: p for p in MODEL_PROVIDER_PRESETS}
 
 
 def get_provider_preset(preset_id: ProviderPresetId) -> ModelProviderPreset:
@@ -123,6 +143,21 @@ def get_provider_preset(preset_id: ProviderPresetId) -> ModelProviderPreset:
 def make_api_key_hint(secret: str | None) -> str | None:
     s = secret.strip() if secret is not None else ""
     return (f"****{s[-4:]}" if len(s) >= 12 else "****") if s else None
+
+
+def mask_api_key_payload(data: object, *, title: str = "model_registry") -> dict[str, object]:
+    """Mask raw api_key fields in mapping inputs before Pydantic validation runs."""
+
+    if not isinstance(data, Mapping):
+        raise ca.redacted_error("input must be a valid dictionary", title=title)
+    return {k: ca.mask_secret_value(v) if k == "api_key" else v for k, v in data.items()}
+
+
+def validate_slot_protocol(slot: CapabilitySlot, backend: str | None) -> None:
+    """Validate that a protocol backend is permitted for the target capability slot."""
+
+    if backend is not None and backend not in SLOT_ALLOWED_PROTOCOLS[slot]:
+        raise ValueError(f"backend {backend!r} is not valid for {slot!r} capability")
 
 
 class _BindingBase(ca.AdminBaseModel):
@@ -154,11 +189,14 @@ class CapabilityBindingUpdate(_BindingBase):
     @py.model_validator(mode="before")
     @classmethod
     def _mask_secret_input(cls, data: object) -> object:
-        if not isinstance(data, Mapping):
-            raise ca.redacted_error("input must be a valid dictionary")
-        out = {k: ca.mask_secret_value(v) if k == "api_key" else v for k, v in data.items()}
+        out = mask_api_key_payload(data)
         pid = out.get("provider_preset")
-        if "deployment_mode" not in out and isinstance(pid, str) and (pr := _PBY.get(pid)):
+        presets_by_str = cast(Mapping[str, ModelProviderPreset], MODEL_PROVIDER_PRESETS_BY_ID)
+        if (
+            "deployment_mode" not in out
+            and isinstance(pid, str)
+            and (pr := presets_by_str.get(pid))
+        ):
             out["deployment_mode"] = pr.deployment_mode
         return out
 
@@ -166,7 +204,9 @@ class CapabilityBindingUpdate(_BindingBase):
     def _validate_secret_flags(self) -> Self:
         if self.clear_api_key and self.api_key is not None:
             msg = "cannot both set and clear api_key"
-            raise ca.redacted_error(msg, loc=("clear_api_key",), input_value=True)
+            raise ca.redacted_error(
+                msg, loc=("clear_api_key",), input_value=True, title="model_registry"
+            )
         return self
 
 
@@ -176,8 +216,7 @@ class _HasSlots(ca.AdminBaseModel):
         for s in CAPABILITY_SLOTS:
             if (b := getattr(self, s)) is None:
                 continue
-            if b.backend not in SLOT_ALLOWED_PROTOCOLS[s]:
-                raise ValueError(f"backend {b.backend!r} is not valid for {s!r} capability")
+            validate_slot_protocol(s, b.backend)
             if s != "embedding" and b.dimensions is not None:
                 raise ValueError(f"dimensions is only valid for 'embedding', not {s!r}")
         return self
@@ -201,7 +240,7 @@ class SystemModelsConfig(_SlotRead):
         enabled=True, deployment_mode="local", backend="heuristic", timeout_ms=3000
     )
     allow_private_endpoints: py.StrictBool = True
-    embedding_fingerprint: str | None = None
+    embedding_fingerprint: ca.ShortText | None = None
 
 
 class ProjectModelsOverrideConfig(_SlotRead):
@@ -237,7 +276,38 @@ class SystemModelsConfigUpdate(ProjectModelsOverrideUpdate):
 
     @py.model_validator(mode="after")
     def _reject_null_active_slots(self) -> Self:
+        if (
+            "allow_private_endpoints" in self.model_fields_set
+            and self.allow_private_endpoints is None
+        ):
+            raise ValueError("allow_private_endpoints cannot be null")
         for slot in ACTIVE_CAPABILITY_SLOTS:
             if slot in self.model_fields_set and getattr(self, slot) is None:
                 raise ValueError(f"system {slot} binding cannot be null; disable it instead")
         return self
+
+
+__all__ = [
+    "ACTIVE_CAPABILITY_SLOTS",
+    "CAPABILITY_SLOTS",
+    "MODEL_PROVIDER_PRESETS",
+    "MODEL_PROVIDER_PRESETS_BY_ID",
+    "SLOT_ALLOWED_PROTOCOLS",
+    "ActiveCapabilitySlot",
+    "CapabilityBinding",
+    "CapabilityBindingUpdate",
+    "CapabilitySlot",
+    "DeploymentMode",
+    "DiscoveryStrategy",
+    "ModelProtocol",
+    "ModelProviderPreset",
+    "ProjectModelsOverrideConfig",
+    "ProjectModelsOverrideUpdate",
+    "ProviderPresetId",
+    "SystemModelsConfig",
+    "SystemModelsConfigUpdate",
+    "get_provider_preset",
+    "make_api_key_hint",
+    "mask_api_key_payload",
+    "validate_slot_protocol",
+]
