@@ -13,7 +13,7 @@ from polyweb.models.contracts import UnitKind, UsageOperation
 from polyweb.persistence.storage import UsageAnalyticsRow
 
 _ZERO = Decimal("0")
-_MAX_DENSE_ALL_DAYS = 366
+_MAX_DENSE_BUCKETS = 366
 
 
 @dataclass
@@ -56,42 +56,36 @@ def _bucket_starts(
     step = timedelta(hours=1) if hourly else timedelta(days=1)
     if start is not None:
         first, last = _floor_bucket(start, hourly=hourly), _floor_bucket(end, hourly=hourly)
-        if populated:
-            first, last = min(first, min(populated)), max(last, max(populated))
-    else:
-        if not populated:
-            return []
+    elif populated:
         first, last = min(populated), max(max(populated), _floor_bucket(end, hourly=False))
-        if (last - first).days > _MAX_DENSE_ALL_DAYS:
-            return sorted(populated)
-    out: list[datetime] = []
-    cur = first
-    while cur <= last:
-        out.append(cur)
-        cur += step
-    return out
+    else:
+        return []
+    span = (last - first) // step
+    if span > _MAX_DENSE_BUCKETS:
+        return sorted(populated)
+    return [first + step * i for i in range(max(0, span + 1))]
 
 
 def _op_rollups(ops: dict[UsageOperation, _Acc], tot: _Acc) -> list[um.UsageOperationRollup]:
-    rows = [
-        um.UsageOperationRollup(
-            operation=op,
-            calls=a.calls,
-            cost_usd=a.cost_usd,
-            provider_credits=a.provider_credits,
-            share_pct=_share_pct(a.cost_usd, a.calls, tot),
-        )
-        for op, a in ops.items()
-    ]
-    return sorted(rows, key=lambda r: (-r.cost_usd, -r.calls, r.operation.value))
+    return sorted(
+        (
+            um.UsageOperationRollup(
+                operation=op,
+                calls=a.calls,
+                cost_usd=a.cost_usd,
+                provider_credits=a.provider_credits,
+                share_pct=_share_pct(a.cost_usd, a.calls, tot),
+            )
+            for op, a in ops.items()
+        ),
+        key=lambda r: (-r.cost_usd, -r.calls, r.operation.value),
+    )
 
 
 def _bucket_model(
     start: datetime, fmt: str, entry: tuple[_Acc, dict[str, _Acc]] | None
 ) -> um.UsageTimelineBucket:
-    if entry is None:
-        return um.UsageTimelineBucket(date=start.strftime(fmt), bucket_start=start)
-    tot, provs = entry
+    tot, provs = entry or (_Acc(), {})
     breakdown = {
         p: um.UsageBucketProviderBreakdown(
             calls=a.calls, cost_usd=a.cost_usd, provider_credits=a.provider_credits
@@ -123,11 +117,9 @@ def build_usage_analytics(
     ops: dict[UsageOperation, _Acc] = {}
     buckets: dict[datetime, tuple[_Acc, dict[str, _Acc]]] = {}
     for r in rows:
-        priced = (
-            r.cost_usd
-            if r.cost_usd is not None
-            else (r.units if r.unit_kind is UnitKind.USD else None)
-        )
+        priced = r.cost_usd
+        if priced is None and r.unit_kind is UnitKind.USD:
+            priced = r.units
         cost = priced if priced is not None else _ZERO
         unpriced += int(priced is None and r.unit_kind is not UnitKind.FREE)
         est = est or (r.cost_usd is not None and r.cost_estimated)
@@ -136,9 +128,8 @@ def build_usage_analytics(
         provs.setdefault(r.provider, _Acc()).add(cost, cred)
         prov_ops.setdefault(r.provider, {}).setdefault(r.operation, _Acc()).add(cost, cred)
         ops.setdefault(r.operation, _Acc()).add(cost, cred)
-        b_tot, b_provs = buckets.setdefault(
-            _floor_bucket(r.observed_at, hourly=hourly), (_Acc(), {})
-        )
+        b_key = _floor_bucket(r.observed_at, hourly=hourly)
+        b_tot, b_provs = buckets.setdefault(b_key, (_Acc(), {}))
         b_tot.add(cost, cred)
         b_provs.setdefault(r.provider, _Acc()).add(cost, cred)
     summary = um.UsageWindowSummary(

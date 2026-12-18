@@ -33,13 +33,8 @@ from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models import cache as cm
 from polyweb.models import cache_admin as ca
 from polyweb.models import settings as sm
+from polyweb.models import usage as um
 from polyweb.models.projects import ProjectSettingsDocument
-from polyweb.models.usage import (
-    MAX_METRICS_WINDOW_HOURS,
-    UsageWindow,
-    usage_window_for_hours,
-    usage_window_hours,
-)
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.cache.protocols import CacheMetricsStore
 from polyweb.persistence.storage import SQLiteRepository
@@ -52,7 +47,7 @@ from polyweb.services.cache_semantic_core import effective_cache_fingerprint
 from polyweb.services.cache_service import CacheService
 
 CachePrincipal = Annotated[UserPrincipal, Depends(current_principal)]
-MetricsWindowHours = Annotated[int, Query(ge=1, le=MAX_METRICS_WINDOW_HOURS)]
+MetricsWindowHours = Annotated[int, Query(ge=1, le=um.MAX_METRICS_WINDOW_HOURS)]
 
 _LOGGER = logging.getLogger(__name__)
 _HOUR_S: Final[int] = 3_600
@@ -242,21 +237,21 @@ async def query_cache_metrics(
     *,
     policy: cm.EffectiveCachePolicy,
     window_hours: int = 24,
-    window: UsageWindow | None = None,
+    window: um.UsageWindow | None = None,
     scope: str | None = None,
 ) -> cm.CacheMetricsSnapshot:
     """Flush pending telemetry and return a policy-enriched cache metrics snapshot."""
     store = resolve_metrics_store(cache)
     await flush_cache_telemetry(cache)
     if window is not None:
-        resolved_hours = usage_window_hours(window)
+        resolved_hours = um.usage_window_hours(window)
         window_s = None if resolved_hours is None else resolved_hours * _HOUR_S
-        bucket_s = _HOUR_S if window is UsageWindow.H24 else _DAY_S
-        resolved_window: UsageWindow | None = window
+        bucket_s = _HOUR_S if window is um.UsageWindow.H24 else _DAY_S
+        resolved_window: um.UsageWindow | None = window
     else:
         window_s = window_hours * _HOUR_S
         bucket_s = _HOUR_S if window_hours <= _HOURLY_BUCKET_MAX_HOURS else _DAY_S
-        resolved_window = usage_window_for_hours(window_hours)
+        resolved_window = um.usage_window_for_hours(window_hours)
     snapshot = await store.get_metrics_snapshot(
         scope=scope,
         window_seconds=window_s,
@@ -265,7 +260,7 @@ async def query_cache_metrics(
     )
     return snapshot.model_copy(
         update={
-            "window": None if resolved_window is None else resolved_window.value,
+            "window": resolved_window,
             "max_cache_bytes": policy.max_cache_bytes,
             "max_entries": policy.max_entries,
             "active_backend": policy.backend,
@@ -403,7 +398,7 @@ async def get_system_cache_metrics_route(
     request: Request,
     principal: CachePrincipal,
     window_hours: MetricsWindowHours = 24,
-    window: UsageWindow | None = None,
+    window: um.UsageWindow | None = None,
 ) -> cm.CacheMetricsSnapshot:
     """Return installation-wide cache metrics after flushing buffered telemetry."""
     repo = resolve_cache_repository(request)
