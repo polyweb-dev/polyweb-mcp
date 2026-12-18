@@ -2,10 +2,12 @@ import type { ProviderAuthLimits } from "@/domains/dashboard"
 import { formatCostTotal } from "@/domains/providers"
 import { nativeFigure } from "./balanceFigure"
 import type { KeyBalance } from "./keyBalances"
+import { isPositiveDecimal } from "./manualQuotaMath"
 import type { ProviderCardView } from "./providerCardView"
 
 /** "1,000 credits" or "$50.00": one allowance formatted in its own unit, never compared with a remaining amount. */
 function allowanceText(allowance: string, unit: string): string | null {
+  if (!isPositiveDecimal(allowance)) return null
   const { total, unit: label } = nativeFigure(allowance, allowance, unit, null)
   return total === null ? null : label === null ? total : `${total} ${label}`
 }
@@ -24,15 +26,15 @@ function allowanceCap(view: ProviderCardView, auth: ProviderAuthLimits, key: Key
   if (own?.allowance != null) return allowanceText(own.allowance, own.unit)
   const rail = railAllowance(view, auth)
   if (rail !== null || auth !== view.auth) return rail
-  return view.model.allowanceUsd === null ? null : formatCostTotal(view.model.allowanceUsd)
+  return view.model.allowanceUsd === null ? null : allowanceText(view.model.allowanceUsd, "USD")
 }
 
 /** Operator-granted spend caps per operation: "Search grant $5.00/month". */
 export function grantCaps(auth: ProviderAuthLimits): string[] {
   const grants = auth.grants
-  if (grants === null) return []
+  if (auth.auth_mode === "keyless" || grants === null) return []
   return ([["Search", grants.search_granted_usd], ["Fetch", grants.fetch_granted_usd]] as const)
-    .filter(([, granted]) => Number(granted) > 0)
+    .filter(([, granted]) => isPositiveDecimal(granted))
     .map(([label, granted]) => `${label} grant ${formatCostTotal(granted)}/${grants.period}`)
 }
 
@@ -42,7 +44,7 @@ export function grantCaps(auth: ProviderAuthLimits): string[] {
  * grants are the only operator cap: a remaining grant is not a second limit.
  */
 export function creditLimitLines(view: ProviderCardView, auth: ProviderAuthLimits, key: KeyBalance | null): string[] {
-  if (auth.auth_mode === "keyless") return []
+  if (auth.auth_mode === "keyless" || key?.authMode === "keyless") return []
   const allowance = allowanceCap(view, auth, key)
   return allowance === null ? grantCaps(auth) : [allowance, ...grantCaps(auth)]
 }

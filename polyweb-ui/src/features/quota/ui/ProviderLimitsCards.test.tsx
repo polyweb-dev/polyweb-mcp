@@ -718,6 +718,37 @@ describe("ProviderLimitsCards rate-tier slot (FIX)", () => {
     vi.unstubAllGlobals()
   })
 
+  it("keeps keyed rail caps on spanned multi-key rows when keyless is active and hides caps on keyless fallback rows", async () => {
+    installFetchStub((request) => request.url.includes("/limits/keys")
+      ? ok([
+        { key_id: "k1", label: "dev-key-1", auth_mode: "api_key", oauth_connected: null, balance: null },
+        { key_id: "k2", label: "dev-key-2", auth_mode: "api_key", oauth_connected: null, balance: null },
+      ])
+      : ok([]))
+    const limits = tavilyEntry()
+    const keyless = { ...limits.auths[0]!, auth_mode: "keyless", aggregate_pool: null, usd_views: [] }
+    renderTavily({ ...limits, active_auth_mode: "keyless", auths: [limits.auths[0]!, keyless] })
+    const k1Row = (await screen.findByText("dev-key-1")).closest("tr") as HTMLElement
+    expect(cellOf(k1Row, "Credit / Balance limit")).toHaveAttribute("rowspan", "2")
+    expect(cellOf(k1Row, "Credit / Balance limit")).toHaveTextContent("1,000 credits")
+    vi.unstubAllGlobals()
+  })
+
+  it("never leaks a keyed rail cap onto a keyless key row or renders non-positive allowances", async () => {
+    installFetchStub((request) => request.url.includes("/limits/keys")
+      ? ok([
+        { key_id: "k-free", label: "dev-keyless", auth_mode: "keyless", oauth_connected: null, balance: null },
+        { key_id: "k-zero", label: "dev-zero", auth_mode: "api_key", oauth_connected: null, balance: { remaining: "0", allowance: "0", native_unit: "CREDIT", source: "vendor_api", observed_at: "2026-09-06T10:05:00Z" } },
+      ])
+      : ok([]))
+    renderTavily(tavilyEntry())
+    const freeRow = (await screen.findByText("dev-keyless")).closest("tr") as HTMLElement
+    const zeroRow = (await screen.findByText("dev-zero")).closest("tr") as HTMLElement
+    expect(cellOf(freeRow, "Credit / Balance limit")).toHaveTextContent("Not published")
+    expect(cellOf(zeroRow, "Credit / Balance limit")).toHaveTextContent("Not published")
+    vi.unstubAllGlobals()
+  })
+
   it("renders the tier slot inside the Tavily row only with OAuth intact", () => {
     const calls: string[] = []
     let confirmedKind = "missing"
