@@ -13,7 +13,11 @@ const req = <T>(v: T | null): Read<T> => (v === null ? undefined : v)
 const readBool = (r: JsonRecord, k: string): Read<boolean> => (typeof r[k] === "boolean" ? r[k] : undefined)
 const opt = <T>(r: JsonRecord, k: string, fn: (r: JsonRecord, k: string) => Read<T>): Read<T | null> => (r[k] == null ? null : fn(r, k))
 const optStr = (r: JsonRecord, k: string): Read<string | null> => opt(r, k, (x, y) => req(readString(x, y)))
-const optInt = (r: JsonRecord, k: string): Read<number | null> => opt(r, k, (x, y) => req(readInt(x, y)))
+const readMinInt = (r: JsonRecord, k: string, min: number): Read<number> => {
+  const n = readInt(r, k)
+  return n !== null && n >= min ? n : undefined
+}
+const optPosInt = (r: JsonRecord, k: string): Read<number | null> => opt(r, k, (x, y) => readMinInt(x, y, 1))
 
 function decodeShape<T extends object>(raw: unknown, build: (r: JsonRecord) => { [K in keyof T]: Read<T[K]> }): T | null {
   const row = asRecord(raw), out = row ? build(row) : null
@@ -51,14 +55,14 @@ const decodePreset = (raw: unknown): ModelProviderPreset | null => decodeShape<M
 
 const decodeBinding = (raw: unknown): CapabilityBinding | null => decodeShape<CapabilityBinding>(raw, (r) => ({
   enabled: readBool(r, "enabled"), deployment_mode: req(readEnum(r, "deployment_mode", DEPLOYMENT_MODES)), provider_preset: req(readString(r, "provider_preset")),
-  backend: req(readEnum(r, "backend", MODEL_PROTOCOLS)), base_url: optStr(r, "base_url"), model: optStr(r, "model"), dimensions: optInt(r, "dimensions"),
-  timeout_ms: req(readInt(r, "timeout_ms")), api_key_configured: readBool(r, "api_key_configured"), api_key_hint: optStr(r, "api_key_hint"),
+  backend: req(readEnum(r, "backend", MODEL_PROTOCOLS)), base_url: optStr(r, "base_url"), model: optStr(r, "model"), dimensions: optPosInt(r, "dimensions"),
+  timeout_ms: readMinInt(r, "timeout_ms", 1), api_key_configured: readBool(r, "api_key_configured"), api_key_hint: optStr(r, "api_key_hint"),
   vault_slot: optStr(r, "vault_slot"), vault_origin: optStr(r, "vault_origin"),
 }))
 const optBinding = (r: JsonRecord, k: string): Read<CapabilityBinding | null> => (r[k] == null ? null : req(decodeBinding(r[k])))
 
 const decodeSystemConfig = (raw: unknown): SystemModelsConfig | null => decodeShape<SystemModelsConfig>(raw, (r) => ({
-  revision: req(readInt(r, "revision")), vault_revision: req(readInt(r, "vault_revision")),
+  revision: readMinInt(r, "revision", 0), vault_revision: readMinInt(r, "vault_revision", 0),
   embedding: req(decodeBinding(r.embedding)), rerank: req(decodeBinding(r.rerank)), decisions: req(decodeBinding(r.decisions)), llm: optBinding(r, "llm"),
   allow_private_endpoints: readBool(r, "allow_private_endpoints"), embedding_fingerprint: optStr(r, "embedding_fingerprint"),
 }))

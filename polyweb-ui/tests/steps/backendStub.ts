@@ -3051,7 +3051,7 @@ export async function installBackendStub(page: Page): Promise<void> {
     timeout_ms: 5000, api_key_configured: false, api_key_hint: null, vault_slot: null, vault_origin: null, ...over,
   })
   const modelPreset = (over: Record<string, unknown>) => ({
-    deployment_mode: "custom", protocol: "openai_compat", capability_protocols: {}, default_base_url: null, discovery_strategy: "custom_openai_models",
+    deployment_mode: "custom", protocol: "openai_compat", capability_protocols: {}, default_base_url: null, capability_base_urls: {}, discovery_strategy: "custom_openai_models",
     requires_api_key: false, supports_keyless: true, docs_url: null, api_key_url: null, supported_capabilities: ["embedding", "rerank", "decisions", "llm"], ...over,
   })
   let sysModelsRev = 1
@@ -3062,7 +3062,7 @@ export async function installBackendStub(page: Page): Promise<void> {
   const sysModelsBody = () => ({
     revision: sysModelsRev, vault_revision: 0, embedding_fingerprint: null, ...sysModels,
     presets: [
-      modelPreset({ id: "openrouter", label: "OpenRouter", deployment_mode: "cloud", default_base_url: "https://openrouter.ai", discovery_strategy: "openrouter_models", requires_api_key: true, supports_keyless: false, capability_protocols: { decisions: "systemone_http" }, api_key_url: "https://openrouter.ai/keys" }),
+      modelPreset({ id: "openrouter", label: "OpenRouter", deployment_mode: "cloud", default_base_url: "https://openrouter.ai/api/v1", capability_base_urls: { decisions: "https://openrouter.ai" }, discovery_strategy: "openrouter_models", requires_api_key: true, supports_keyless: false, capability_protocols: { decisions: "systemone_http" }, api_key_url: "https://openrouter.ai/keys" }),
       modelPreset({ id: "custom", label: "Custom Endpoint" }),
     ],
   })
@@ -3075,8 +3075,11 @@ export async function installBackendStub(page: Page): Promise<void> {
       for (const slot of ["embedding", "rerank", "decisions"]) {
         const next = body[slot]
         if (next && typeof next === "object" && !Array.isArray(next)) {
+          const prev = (sysModels[slot] as Record<string, unknown> | undefined) ?? {}
           const { api_key: key, clear_api_key: clear, ...fields } = next as Record<string, unknown>
-          sysModels = { ...sysModels, [slot]: modelBinding({ ...fields, api_key_configured: clear !== true && typeof key === "string" }) }
+          const hadKey = prev.api_key_configured === true
+          const apiKeyConfigured = clear === true ? false : typeof key === "string" ? true : hadKey
+          sysModels = { ...sysModels, [slot]: modelBinding({ ...fields, api_key_configured: apiKeyConfigured }) }
         }
       }
       if (typeof body.allow_private_endpoints === "boolean") sysModels = { ...sysModels, allow_private_endpoints: body.allow_private_endpoints }

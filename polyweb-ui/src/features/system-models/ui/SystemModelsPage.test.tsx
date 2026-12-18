@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { err, installFetchStub, ok } from "@/test/fetchMock"
 import { SystemModelsPage } from "./SystemModelsPage"
 
 const BINDING = {
@@ -23,16 +24,52 @@ const SYSTEM_PAYLOAD = {
 }
 
 describe("SystemModelsPage shell", () => {
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => vi.unstubAllGlobals())
 
-  it("loads model summaries and saves the private-endpoints toggle", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(new Response(JSON.stringify(SYSTEM_PAYLOAD), { status: 200, headers: { "Content-Type": "application/json" } }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ ...SYSTEM_PAYLOAD, revision: 2, allow_private_endpoints: false }), { status: 200, headers: { "Content-Type": "application/json" } }))
+  it("loads summaries, sends exact PUT body, and supports discard", async () => {
+    const stub = installFetchStub((req) => {
+      if (req.method === "GET") return ok(SYSTEM_PAYLOAD)
+      return ok({ ...SYSTEM_PAYLOAD, revision: 2, allow_private_endpoints: false })
+    })
+    render(<SystemModelsPage />)
+    expect(await screen.findByText("OpenRouter · baai/bge-m3")).toBeInTheDocument()
+    const toggle = screen.getByRole("switch", { name: /Allow private network endpoints/i })
+    await userEvent.click(toggle)
+    await userEvent.click(screen.getByRole("button", { name: /Discard/i }))
+    expect(toggle).toHaveAttribute("aria-checked", "true")
+    await userEvent.click(toggle)
+    await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
+    await waitFor(() => expect(stub.requests).toHaveLength(2))
+    expect(stub.requests[1].method).toBe("PUT")
+    expect(stub.requests[1].url).toBe("/api/v1/system/models/config")
+    expect(stub.requests[1].body).toEqual({ expected_revision: 1, allow_private_endpoints: false })
+  })
+
+  it("shows plain-language 409 conflict banner with Reload settings recovery and 403 copy", async () => {
+    let rev = 1
+    let putMode: "conflict" | "forbidden" = "conflict"
+    installFetchStub((req) => {
+      if (req.method === "GET") return ok({ ...SYSTEM_PAYLOAD, revision: rev })
+      if (putMode === "conflict") {
+        return err(409, { detail: { code: "SETTINGS_CONFLICT", message: "stale revision" } })
+      }
+      return err(403, { detail: "forbidden" })
+    })
     render(<SystemModelsPage />)
     expect(await screen.findByText("OpenRouter · baai/bge-m3")).toBeInTheDocument()
     await userEvent.click(screen.getByRole("switch", { name: /Allow private network endpoints/i }))
     await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    const alert = await screen.findByRole("alert")
+    expect(alert.textContent).toMatch(/changed in another session/i)
+    expect(alert.textContent).not.toContain("SETTINGS_CONFLICT")
+
+    rev = 2
+    await userEvent.click(screen.getByRole("button", { name: /Reload settings/i }))
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument())
+
+    putMode = "forbidden"
+    await userEvent.click(screen.getByRole("switch", { name: /Allow private network endpoints/i }))
+    await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(/do not have permission/i)
   })
 })
