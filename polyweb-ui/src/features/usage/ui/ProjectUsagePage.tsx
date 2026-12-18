@@ -1,3 +1,4 @@
+import { useState } from "react"
 import { hasPermission, PROJECT_PERMISSIONS, useProjectScope, useProjects } from "@/domains/projects"
 import { errorMessage } from "@/shared/api/http"
 import { USAGE_WINDOW_LABELS } from "@/shared/lib/usageWindow"
@@ -9,17 +10,20 @@ import { PillTabs } from "@/shared/ui/PillTabs"
 import { PillTabsList } from "@/shared/ui/PillTabsList"
 import { PillTabsPanel } from "@/shared/ui/PillTabsPanel"
 import { Section } from "@/shared/ui/Section"
+import type { UsageMetric } from "../model/usageDashboard"
 import { useUsageDashboard } from "../model/useUsageDashboard"
 import { ProjectCacheTab } from "./ProjectCacheTab"
 import { UsageControls } from "./UsageControls"
+import { UsageHero } from "./UsageHero"
 import { UsageKpiStrip } from "./UsageKpiStrip"
+import { UsageMixBars } from "./UsageMixBars"
 import { UsageTotalsTable } from "./UsageTotalsTable"
 
 const USAGE_TABS = [{ value: "totals", label: "Provider totals" }, { value: "cache", label: "Cache" }] as const
 
 /**
- * Usage page of the URL project: windowed calls, costs, and cache KPIs per
- * provider and operation. Individual calls live in Activity, so the page links
+ * Usage page of the URL project: windowed headline, timeline, KPIs, and spend/traffic
+ * mix per provider and operation. Individual calls live in Activity, so the page links
  * there instead of repeating a second call ledger.
  */
 export function ProjectUsagePage() {
@@ -30,6 +34,8 @@ export function ProjectUsagePage() {
   const canReadCache = hasPermission(access, PROJECT_PERMISSIONS.settingsRead)
   const canWriteCache = hasPermission(access, PROJECT_PERMISSIONS.settingsWrite)
   const dash = useUsageDashboard(accountId, projectId, { canReadProviders, canReadCache })
+  const [metric, setMetric] = useState<UsageMetric>("cost")
+  const { cache, cacheState, buckets } = dash.view
 
   return (
     <section className="flex flex-1 flex-col space-y-6">
@@ -47,8 +53,8 @@ export function ProjectUsagePage() {
         <PillTabsList />
         <PillTabsPanel value="totals" className="space-y-6">
           <UsageControls
-            window={dash.window} provider={dash.provider} providerOptions={dash.view.providerOptions}
-            onWindowChange={dash.setWindow} onProviderChange={dash.setProvider} onRefresh={dash.refresh}
+            window={dash.window} metric={metric} provider={dash.provider} providerOptions={dash.view.providerOptions}
+            onWindowChange={dash.setWindow} onMetricChange={setMetric} onProviderChange={dash.setProvider} onRefresh={dash.refresh}
           />
           {dash.provider !== null && canReadCache && (
             <p className="-mt-3 text-[12px] text-[var(--muted)]">Cache figures cover every provider, so they are left out while one provider is selected</p>
@@ -69,7 +75,9 @@ export function ProjectUsagePage() {
 
           {dash.usage.status === "ready" && (
             <>
-              <UsageKpiStrip summary={dash.usage.data.summary} cacheState={dash.view.cacheState} />
+              <UsageHero usage={dash.usage.data} buckets={buckets} metric={metric} window={dash.window} provider={dash.provider} withCache={cache !== null} />
+              <UsageKpiStrip summary={dash.usage.data.summary} cacheState={cacheState} />
+              {cache !== null && <UsageMixBars summary={dash.usage.data.summary} cache={cache} />}
               <Section title="Totals by provider" description={USAGE_WINDOW_LABELS[dash.window]}>
                 <UsageTotalsTable totals={dash.usage.data.totals} order={dash.order} />
               </Section>
