@@ -40,6 +40,7 @@ export const NAV = [
   { href: "#grounding", label: "Grounding" },
   { href: "#developers", label: "Developers" },
   { href: "#faq", label: "FAQ" },
+  { href: "#contact", label: "Contact" },
 ]
 
 /* ------------------------------------------------------------- research */
