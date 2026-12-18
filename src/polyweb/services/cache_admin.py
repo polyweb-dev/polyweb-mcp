@@ -15,7 +15,7 @@ from __future__ import annotations
 import inspect
 import logging
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
 from ipaddress import ip_address
 from typing import Final, Protocol, runtime_checkable
@@ -54,6 +54,7 @@ type _PDoc = pm.ProjectSettingsDocument
 
 type ConfigUpdatedCallback = Callable[[sm.SystemSettingsDocument], Awaitable[None] | None]
 type _Origin = tuple[str, str, int]
+type SlotPlan = Mapping[str, tuple[str | None, bool]]
 type _SlotPlan = dict[str, tuple[str | None, bool]]
 type _BeforeCommitHook = Callable[
     [AsyncSession, sm.SystemSettingsDocument, sm.SystemSettingsDocument | None],
@@ -308,7 +309,9 @@ def _plan_vault_actions(
     return plan
 
 
-def require_session_secret_store(secret_store: AsyncSecretStore | None) -> SessionSecretStore:
+def require_session_secret_store(
+    secret_store: AsyncSecretStore | SessionSecretStore | None,
+) -> SessionSecretStore:
     if secret_store is None:
         raise SettingsStorageUnavailable("encrypted secret store is not configured")
     if not isinstance(secret_store, SessionSecretStore):
@@ -321,7 +324,7 @@ def require_session_secret_store(secret_store: AsyncSecretStore | None) -> Sessi
 async def apply_vault_plan(
     session: AsyncSession,
     store: SessionSecretStore,
-    plan: _SlotPlan,
+    plan: SlotPlan,
     *,
     prev_rev: int,
     next_rev: int,
@@ -614,6 +617,7 @@ __all__ = [
     "VAULT_SLOTS",
     "ConfigUpdatedCallback",
     "SessionSecretStore",
+    "SlotPlan",
     "apply_vault_plan",
     "clean_secret",
     "config_fingerprint",

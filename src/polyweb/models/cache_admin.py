@@ -45,6 +45,7 @@ MAX_DETAIL_CHARS: Final[int] = 2_048
 MAX_MODEL_ID_CHARS: Final[int] = 256
 MAX_URL_PREFIX_CHARS: Final[int] = 2_048
 
+_CTRL_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 _COLLECTION_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _SECRET_SLOTS: Final[tuple[str, ...]] = ("qdrant", "embedding", "rerank", "classifier")
 _SECRET_FIELDS: Final[frozenset[str]] = frozenset(f"{slot}_api_key" for slot in _SECRET_SLOTS)
@@ -55,9 +56,10 @@ def redacted_error(
     *,
     loc: tuple[str, ...] = (),
     input_value: object = "**********",
+    title: str = "cache_admin",
 ) -> ValidationError:
     return ValidationError.from_exception_data(
-        "cache_admin",
+        title,
         [
             {
                 "type": "value_error",
@@ -70,12 +72,21 @@ def redacted_error(
     )
 
 
-def _has_control_chars(value: str, *, allow_multiline: bool = False) -> bool:
+def has_control_chars(value: str, *, allow_multiline: bool = False) -> bool:
     allowed = "\t\n" if allow_multiline else ""
     return any(
         ch not in allowed and (ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch in "\u2028\u2029")
         for ch in value
     )
+
+
+def strip_control_chars(value: str) -> str:
+    """Replace control characters with spaces for safe downstream text normalization."""
+
+    return _CTRL_RE.sub(" ", value)
+
+
+_has_control_chars = has_control_chars
 
 
 def _validate_clean_text(value: str, *, allow_multiline: bool = False) -> str:
@@ -168,12 +179,14 @@ type _QdrantCollection = Annotated[str, AfterValidator(_validate_qdrant_collecti
 type _UrlPrefix = Annotated[
     str, Field(min_length=1, max_length=MAX_URL_PREFIX_CHARS), AfterValidator(_validate_url_prefix)
 ]
-type _ShortText = Annotated[
+type ShortText = Annotated[
     str, Field(min_length=1, max_length=128), AfterValidator(_validate_clean_text)
 ]
-type _ModelId = Annotated[
+type _ShortText = ShortText
+type ModelId = Annotated[
     str, Field(min_length=1, max_length=MAX_MODEL_ID_CHARS), AfterValidator(_validate_clean_text)
 ]
+type _ModelId = ModelId
 type OptionalModelId = Annotated[
     Annotated[str, Field(max_length=MAX_MODEL_ID_CHARS)] | None,
     AfterValidator(_validate_optional_model_id),
@@ -181,13 +194,16 @@ type OptionalModelId = Annotated[
 type _DetailText = Annotated[
     str, Field(min_length=1, max_length=MAX_DETAIL_CHARS), AfterValidator(_validate_clean_text)
 ]
-type _QueryText = Annotated[
+type QueryText = Annotated[
     str,
     Field(min_length=1, max_length=MAX_CLASSIFY_QUERY_CHARS),
     AfterValidator(_validate_query_text),
 ]
-type _NonNegFloat = Annotated[float, BeforeValidator(_coerce_finite_float), Field(ge=0.0)]
-type _UnitFloat = Annotated[float, BeforeValidator(_coerce_finite_float), Field(ge=0.0, le=1.0)]
+type _QueryText = QueryText
+type NonNegFloat = Annotated[float, BeforeValidator(_coerce_finite_float), Field(ge=0.0)]
+type _NonNegFloat = NonNegFloat
+type UnitFloat = Annotated[float, BeforeValidator(_coerce_finite_float), Field(ge=0.0, le=1.0)]
+type _UnitFloat = UnitFloat
 
 
 class AdminBaseModel(BaseModel):
@@ -472,12 +488,19 @@ __all__ = [
     "CacheSystemConfigUpdate",
     "CacheTestTarget",
     "EndpointUrl",
+    "ModelId",
+    "NonNegFloat",
     "OptionalModelId",
     "ProjectCacheModelProbeRequest",
     "ProjectCacheModelsResponse",
     "ProjectCacheModelsSecretsStatus",
     "ProjectCacheModelsSystemSummary",
     "ProjectCacheModelsUpdate",
+    "QueryText",
+    "ShortText",
+    "UnitFloat",
+    "has_control_chars",
     "mask_secret_value",
     "redacted_error",
+    "strip_control_chars",
 ]

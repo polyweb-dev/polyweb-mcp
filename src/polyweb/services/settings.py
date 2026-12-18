@@ -611,6 +611,50 @@ class SettingsService:
         except OperationalError as error:
             raise SettingsStorageUnavailable("the settings store is unavailable") from error
 
+    async def _commit_system_settings_in_session(
+        self,
+        session: AsyncSession,
+        actor: UserPrincipal,
+        *,
+        current_revision: int,
+        current: SystemSettingsDocument | None,
+        document: SystemSettingsDocument,
+        prev_vault_revision: int,
+        before_commit: Callable[
+            [AsyncSession, SystemSettingsDocument, SystemSettingsDocument | None],
+            Awaitable[None],
+        ]
+        | None = None,
+        extra_fields: Sequence[str] = (),
+    ) -> SystemSettingsDocument:
+        repository = SystemSettingsRepository(session)
+        applied = await repository.compare_and_set(
+            namespace=SETTINGS_NAMESPACE,
+            schema_version=SETTINGS_SCHEMA_VERSION,
+            document=document.model_dump(mode="json", exclude={"revision"}),
+            expected_revision=current_revision,
+        )
+        if not applied:
+            raise SettingsRevisionConflict()
+        if before_commit is not None:
+            await before_commit(session, document, current)
+        vfield = (
+            ["cache.vault_revision"] if document.cache.vault_revision != prev_vault_revision else []
+        )
+        fields = list(
+            dict.fromkeys([*_changed_field_ids(current, document), *vfield, *extra_fields])
+        )
+        await record_system_event(
+            session,
+            account_id=self._account_id,
+            actor=actor,
+            action="settings.edit",
+            target_type="system_settings",
+            target_id=SETTINGS_NAMESPACE,
+            detail={"revision": document.revision, "fields": fields},
+        )
+        return document
+
     async def update_system_settings(
         self,
         actor: UserPrincipal,
@@ -636,8 +680,7 @@ class SettingsService:
                     account_id=self._account_id,
                 ),
             )
-            repository = SystemSettingsRepository(session)
-            stored = await repository.get(SETTINGS_NAMESPACE)
+            stored = await SystemSettingsRepository(session).get(SETTINGS_NAMESPACE)
             current_revision = 0 if stored is None else stored.revision
             if update.expected_revision != current_revision:
                 raise SettingsRevisionConflict()
@@ -658,35 +701,15 @@ class SettingsService:
                 cache=cache_doc,
                 revision=current_revision + 1,
             )
-            applied = await repository.compare_and_set(
-                namespace=SETTINGS_NAMESPACE,
-                schema_version=SETTINGS_SCHEMA_VERSION,
-                document=document.model_dump(
-                    mode="json",
-                    exclude={"revision"},
-                ),
-                expected_revision=current_revision,
-            )
-            if not applied:
-                raise SettingsRevisionConflict()
-            if before_commit is not None:
-                await before_commit(session, document, current)
-            changed_fields = _changed_field_ids(current, document)
-            if document.cache.vault_revision != prev_vault_revision:
-                changed_fields.append("cache.vault_revision")
-            await record_system_event(
+            return await self._commit_system_settings_in_session(
                 session,
-                account_id=self._account_id,
-                actor=actor,
-                action="settings.edit",
-                target_type="system_settings",
-                target_id=SETTINGS_NAMESPACE,
-                detail={
-                    "revision": document.revision,
-                    "fields": changed_fields,
-                },
+                actor,
+                current_revision=current_revision,
+                current=current,
+                document=document,
+                prev_vault_revision=prev_vault_revision,
+                before_commit=before_commit,
             )
-            return document
 
         document = await self._write(operation)
         _RESOLUTION_CACHE.clear()
@@ -699,9 +722,16 @@ class SettingsService:
         expected_revision: int,
         transform: _SysTx,
     ) -> SystemSettingsDocument:
-        """Atomically read, transform, CAS-write, and audit system settings in one transaction."""
+        """Atomically read, transform, CAS-write, and audit system settings in one transaction.
+
+        Because writes run via ``run_serialized``, ``transform`` may be re-invoked on
+        ``SQLITE_BUSY`` retries with a fresh session; callers must keep ``transform``
+        limited to session-scoped DB/vault work with no external side effects.
+        """
 
         self._rollout.require_management()
+        if isinstance(expected_revision, bool) or expected_revision < 0:
+            raise SettingsValidationError("expected_revision must be a non-negative integer")
 
         async def operation(session: AsyncSession) -> SystemSettingsDocument:
             await self._authorization.require_in_session(
@@ -712,40 +742,32 @@ class SettingsService:
                     account_id=self._account_id,
                 ),
             )
-            repository = SystemSettingsRepository(session)
-            stored = await repository.get(SETTINGS_NAMESPACE)
+            stored = await SystemSettingsRepository(session).get(SETTINGS_NAMESPACE)
             current_revision = 0 if stored is None else stored.revision
             if expected_revision != current_revision:
                 raise SettingsRevisionConflict()
             current, _ = system_document(stored)
             next_doc, extra_fields = await transform(session, current)
-            document = next_doc.model_copy(update={"revision": current_revision + 1})
-            applied = await repository.compare_and_set(
-                namespace=SETTINGS_NAMESPACE,
-                schema_version=SETTINGS_SCHEMA_VERSION,
-                document=document.model_dump(mode="json", exclude={"revision"}),
-                expected_revision=current_revision,
-            )
-            if not applied:
-                raise SettingsRevisionConflict()
-            vfield = (
-                ["cache.vault_revision"]
-                if document.cache.vault_revision != current.cache.vault_revision
-                else []
-            )
-            fields = list(
-                dict.fromkeys([*_changed_field_ids(current, document), *vfield, *extra_fields])
-            )
-            await record_system_event(
+            prev_vault_rev = current.cache.vault_revision
+            if next_doc.cache.vault_revision not in (prev_vault_rev, prev_vault_rev + 1):
+                raise SettingsValidationError(
+                    "cache.vault_revision must stay unchanged or increment by one"
+                )
+            try:
+                document = SystemSettingsDocument.model_validate(
+                    {**next_doc.model_dump(mode="python"), "revision": current_revision + 1}
+                )
+            except ValidationError as error:
+                raise SettingsValidationError(str(error)) from error
+            return await self._commit_system_settings_in_session(
                 session,
-                account_id=self._account_id,
-                actor=actor,
-                action="settings.edit",
-                target_type="system_settings",
-                target_id=SETTINGS_NAMESPACE,
-                detail={"revision": document.revision, "fields": fields},
+                actor,
+                current_revision=current_revision,
+                current=current,
+                document=document,
+                prev_vault_revision=prev_vault_rev,
+                extra_fields=extra_fields,
             )
-            return document
 
         document = await self._write(operation)
         _RESOLUTION_CACHE.clear()
