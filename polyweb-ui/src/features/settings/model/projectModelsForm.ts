@@ -39,7 +39,9 @@ const EMPTY_BINDING: CapabilityBinding = {
 function seedDraft(loaded: ProjectModelsConfig, cap: ProjectModelCapability, presets: readonly ModelProviderPreset[]): BindingDraft {
   const base = loaded.system_defaults?.[cap]
   const draft = base ? draftFromBinding(base) : draftFromBinding(EMPTY_BINDING)
-  return applyEnabled(draft, true, presets, cap)
+  const enabled = applyEnabled(draft, true, presets, cap)
+  const hasMode = presets.some((p) => p.deployment_mode === enabled.deployment_mode && p.supported_capabilities.includes(cap))
+  return hasMode ? enabled : { ...enabled, deployment_mode: "custom", provider_preset: "custom" }
 }
 
 export function switchMode(ctx: { current: OverrideDraft; mode: OverrideMode; loaded: ProjectModelsConfig; cap: ProjectModelCapability; presets: readonly ModelProviderPreset[] }): OverrideDraft {
@@ -67,7 +69,15 @@ export function buildProjectModelsUpdate(loaded: ProjectModelsConfig, overrides:
   for (const cap of PROJECT_MODEL_CAPABILITIES) {
     const override = overrides[cap]
     if (overrideChanges(loaded, override, cap) === 0) continue
-    update[cap] = override.mode === "inherit" ? null : toBindingUpdate(override.binding ?? draftFromBinding(EMPTY_BINDING), cap)
+    if (override.mode === "inherit") {
+      update[cap] = null
+    } else if (override.mode === "off") {
+      const saved = loaded[cap]
+      const offDraft = saved ? { ...draftFromBinding(saved), enabled: false } : draftFromBinding(EMPTY_BINDING)
+      update[cap] = toBindingUpdate(offDraft, cap)
+    } else {
+      update[cap] = toBindingUpdate(override.binding ?? draftFromBinding(EMPTY_BINDING), cap)
+    }
   }
   return update
 }

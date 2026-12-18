@@ -59,10 +59,13 @@ function deriveView(loaded: ProjectModelsConfig | null, edits: OverrideEdits) {
 
 interface SaveArgs {
   projectId: string; scopeKey: string; loaded: ProjectModelsConfig; overrides: Record<ProjectModelCapability, OverrideDraft>; edits: OverrideEdits
-  mountedRef: RefObject<boolean>; onSaved: (from: number, to: number) => void; setSaved: (next: { scopeKey: string; data: ProjectModelsConfig }) => void
+  mountedRef: RefObject<boolean>; savingRef: RefObject<boolean>; reloadSeqRef: RefObject<number>
+  onSaved: (from: number, to: number) => void; setSaved: (next: { scopeKey: string; data: ProjectModelsConfig }) => void
   reset: () => void; patchStatus: (patch: Partial<Status>) => void
 }
 async function persist(args: SaveArgs): Promise<void> {
+  args.savingRef.current = true
+  args.reloadSeqRef.current += 1
   args.patchStatus({ saving: true, conflict: false, error: null, notice: null })
   try {
     const updated = await updateProjectModelsConfig(args.projectId, buildProjectModelsUpdate(args.loaded, args.overrides))
@@ -72,6 +75,7 @@ async function persist(args: SaveArgs): Promise<void> {
   } catch (err) {
     if (args.mountedRef.current) args.patchStatus(saveFailure(err, typedOverrideKeys(args.edits)))
   } finally {
+    args.savingRef.current = false
     if (args.mountedRef.current) args.patchStatus({ saving: false })
   }
 }
@@ -80,6 +84,25 @@ async function persist(args: SaveArgs): Promise<void> {
 function usePresets(accountId: string, enabled: boolean): readonly ModelProviderPreset[] {
   const catalog = useScopedResource({ scopeKey: `${accountId}:models:presets`, load: getSystemModelsConfig, enabled })
   return catalog.status === "ready" && catalog.data.presets.length > 0 ? catalog.data.presets : [CUSTOM_ENDPOINT_PRESET]
+}
+
+function runReload(args: {
+  mountedRef: RefObject<boolean>; savingRef: RefObject<boolean>; reloadSeqRef: RefObject<number>
+  reset: () => void; patchStatus: (patch: Partial<Status>) => void
+  reloadResource: () => Promise<ProjectModelsConfig | undefined>; clearSaved: () => void
+}): void {
+  if (args.savingRef.current) return
+  const seq = ++args.reloadSeqRef.current
+  args.reset(); args.patchStatus({ notice: null })
+  void args.reloadResource().then((fresh) => { if (args.mountedRef.current && args.reloadSeqRef.current === seq && fresh !== undefined) args.clearSaved() })
+}
+function tryPersist(args: Omit<SaveArgs, "loaded" | "overrides"> & {
+  invalidCount: number; changeCount: number; saving: boolean
+  loaded: ProjectModelsConfig | null; overrides: Record<ProjectModelCapability, OverrideDraft> | null
+}): void {
+  if (args.invalidCount > 0) return args.patchStatus({ error: MODELS_INVALID })
+  if (args.saving || args.savingRef.current || args.loaded === null || args.overrides === null || args.changeCount === 0) return
+  void persist({ ...args, loaded: args.loaded, overrides: args.overrides })
 }
 
 export function useProjectModelsController(options: ProjectModelsOptions) {
@@ -92,7 +115,7 @@ export function useProjectModelsController(options: ProjectModelsOptions) {
   const [edits, setEdits] = useState<OverrideEdits>({})
   const [status, setStatus] = useState<Status>(INIT_STATUS)
   const [generation, setGeneration] = useState(0)
-  const mountedRef = useRef(true)
+  const mountedRef = useRef(true), savingRef = useRef(false), reloadSeqRef = useRef(0)
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
 
   const loaded = newest(saved?.scopeKey === scopeKey ? saved.data : null, resource.status === "ready" ? resource.data : null)
@@ -113,15 +136,11 @@ export function useProjectModelsController(options: ProjectModelsOptions) {
   const setBinding = (cap: ProjectModelCapability, binding: BindingDraft) => {
     if (view.overrides) mutate(cap, { ...view.overrides[cap], binding })
   }
-  const save = () => {
-    if (view.invalidCount > 0) return patchStatus({ error: MODELS_INVALID })
-    if (status.saving || loaded === null || view.overrides === null || view.changeCount === 0) return
-    void persist({ projectId, scopeKey, loaded, overrides: view.overrides, edits, mountedRef, onSaved, setSaved, reset, patchStatus })
-  }
-  const reload = () => {
-    reset(); patchStatus({ notice: null })
-    void reloadResource().then(() => { if (mountedRef.current) setSaved(null) })
-  }
+  const save = () => tryPersist({
+    invalidCount: view.invalidCount, changeCount: view.changeCount, saving: status.saving, loaded, overrides: view.overrides,
+    projectId, scopeKey, edits, mountedRef, savingRef, reloadSeqRef, onSaved, setSaved, reset, patchStatus,
+  })
+  const reload = () => runReload({ mountedRef, savingRef, reloadSeqRef, reset, patchStatus, reloadResource, clearSaved: () => setSaved(null) })
   return {
     resource, loaded, ...view, presets, generation, ...status, canWrite, canManageKeys,
     setMode, setBinding, save, reload, discard: () => { reset(); patchStatus({ notice: null }) },

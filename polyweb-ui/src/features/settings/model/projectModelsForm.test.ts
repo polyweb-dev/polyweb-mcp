@@ -32,4 +32,22 @@ describe("switchMode", () => {
     expect(overrideChanges(loaded, typed, "rerank")).toBe(1)
     expect(overrideChanges(loaded, switchMode({ current: typed, mode: "inherit", loaded, cap: "rerank", presets: PRESETS_FIXTURE }), "rerank")).toBe(0)
   })
+
+  it("drops typed api_key and invalid base_url when switching Custom -> Off before saving", () => {
+    const loaded = projectModelsFixture(PROJECT_ALPHA_ID)
+    const custom = switchMode({ current: currentOverride(loaded, {}, "rerank"), mode: "custom", loaded, cap: "rerank", presets: PRESETS_FIXTURE })
+    const dirty = { ...custom, binding: custom.binding && { ...custom.binding, api_key: "sk-draft-secret", base_url: "not-a-valid-url" } }
+    const offFromInherit = switchMode({ current: dirty, mode: "off", loaded, cap: "rerank", presets: PRESETS_FIXTURE })
+    const upd1 = buildProjectModelsUpdate(loaded, { rerank: offFromInherit, decisions: currentOverride(loaded, {}, "decisions") })
+    expect(upd1).toEqual({ expected_revision: 4, rerank: CLEAN_OFF })
+
+    // Existing saved override switched Custom -> Off disables saved binding without forwarding draft key or URL.
+    const savedRerank = bindingFixture({ enabled: true, deployment_mode: "cloud", provider_preset: "openrouter", backend: "openai_compat", base_url: "https://openrouter.ai/api/v1", model: "rerank-1" })
+    const withSaved = { ...loaded, rerank: savedRerank }
+    const dirtySaved = { mode: "custom" as const, binding: { ...currentOverride(withSaved, {}, "rerank").binding!, api_key: "sk-secret", base_url: "bad-url" } }
+    const offSaved = switchMode({ current: dirtySaved, mode: "off", loaded: withSaved, cap: "rerank", presets: PRESETS_FIXTURE })
+    const upd2 = buildProjectModelsUpdate(withSaved, { rerank: offSaved, decisions: currentOverride(withSaved, {}, "decisions") })
+    expect(upd2.rerank).toMatchObject({ enabled: false, base_url: "https://openrouter.ai/api/v1" })
+    expect(upd2.rerank).not.toHaveProperty("api_key")
+  })
 })
