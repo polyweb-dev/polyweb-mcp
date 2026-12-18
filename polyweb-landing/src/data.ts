@@ -64,9 +64,9 @@ export const ARTIFICIAL_ANALYSIS = {
  * custom (Polyweb-styled) UI. Nothing here needs a backend.
  *
  * To connect your Google Form:
- * 1. Create a Form with the fields below (short answer for name, email and
- *    company; multiple choice for topic, with the exact option labels from
- *    CONTACT_TOPICS; paragraph for message).
+ * 1. Create a Form with the fields below (short answer for name, email,
+ *    company and linkedin; multiple choice for topic, with the exact option
+ *    labels from CONTACT_TOPICS; paragraph for message).
  * 2. Open the Form, choose "Get pre-filled link", fill every field, and copy
  *    the link. Each field shows up in it as `entry.<number>=...`.
  * 3. Paste those keys below (for example "entry.1234567890"), and set
@@ -88,6 +88,7 @@ export const CONTACT_FORM: {
     name: "",
     email: "",
     company: "",
+    linkedin: "",
     topic: "",
     message: "",
   },
@@ -95,7 +96,7 @@ export const CONTACT_FORM: {
   fallbackEmail: "",
 }
 
-export type ContactField = "name" | "email" | "company" | "topic" | "message"
+export type ContactField = "name" | "email" | "company" | "linkedin" | "topic" | "message"
 
 export const CONTACT_TOPICS = [
   "Cloud hosted early access",

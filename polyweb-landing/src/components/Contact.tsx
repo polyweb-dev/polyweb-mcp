@@ -51,6 +51,7 @@ function mailtoFor(form: HTMLFormElement): string {
     "",
     `Name: ${read("name")}`,
     `Company: ${read("company")}`,
+    `LinkedIn: ${read("linkedin")}`,
     `Reply to: ${read("email")}`,
   ].join("\n")
   return `mailto:${CONTACT_FORM.fallbackEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
@@ -174,7 +175,10 @@ function ContactForm({
         <Field label="Name" name={nameOf("name")} autoComplete="name" />
         <Field label="Work email" name={nameOf("email")} type="email" autoComplete="email" required />
       </div>
-      <Field label="Company" name={nameOf("company")} autoComplete="organization" optional />
+      <div className="field-row">
+        <Field label="Company" name={nameOf("company")} autoComplete="organization" optional />
+        <Field label="LinkedIn" name={nameOf("linkedin")} autoComplete="url" placeholder="linkedin.com/in/…" optional />
+      </div>
       <label className="field">
         <span>What are you building?</span>
         <textarea
@@ -199,6 +203,7 @@ function Field({
   name,
   type = "text",
   autoComplete,
+  placeholder,
   required = false,
   optional = false,
 }: {
@@ -206,6 +211,7 @@ function Field({
   name: string
   type?: string
   autoComplete?: string
+  placeholder?: string
   required?: boolean
   optional?: boolean
 }) {
@@ -214,7 +220,7 @@ function Field({
       <span>
         {label} {optional && <em>optional</em>}
       </span>
-      <input name={name} type={type} autoComplete={autoComplete} required={required} />
+      <input name={name} type={type} autoComplete={autoComplete} placeholder={placeholder} required={required} />
     </label>
   )
 }
