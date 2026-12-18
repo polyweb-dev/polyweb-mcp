@@ -32,7 +32,7 @@ Route review spend using **relative usage capacity ratios** (~10x usage capacity
 | Tier | Scope | Execution & Review Route |
 | :--- | :--- | :--- |
 | **Tier 1 (Routine)** | Bug fixes, refactors, CI/tests, spec-locked backend slices | **Gemini 4 Neon** author + fresh read-only **Gemini 4 Neon (`xhigh`)** review + required Woodpecker CI (`uv run python scripts/ci/check_required_ci.py --list`). **Zero** Claude/Codex spend. |
-| **Tier 2 (UI / UX & multi-PR batches)** | User-visible UI/UX features, multi-PR frontend batches | **Gemini 4 Neon** + `ui-bombadil` per slice + **1 late Claude Opus visual audit** on the combined integration head *before* merge (screenshots, plain-language copy, and feature-map fidelity only — never spend Opus on raw draft code). |
+| **Tier 2 (UI / UX & multi-PR batches)** | User-visible UI/UX features, multi-PR frontend batches | **Gemini 4 Neon** + `ui-bombadil` per slice + **1 late Claude Opus 5.5 (`medium`) live real-user test** on the combined integration head *before* merge — driving the running `dev` stack via `.agents/skills/verify-polyweb` (`control-polyweb.mjs`: real clicks, keyboard/focus/Escape, light+dark themes, live DOM/console/network telemetry, and `.agents/skills/verify-polyweb/features/*.md` fidelity), never raw draft code and not static screenshots alone. |
 | **Tier 3 (High-risk boundaries)** | Security, PII, OAuth, Vault CAS, billing, public CLI/MCP contracts | **Gemini 4 Neon** + `formal-tla` + **1 late Codex GPT Sol audit** *only after* required CI and Gemini review are green. |
 | **Tier 4 (Irreversible decisions)** | Irreversible architecture, DB migrations, breaking contracts | **1-round 3-provider `council`** (Gemini 4 Neon + Claude Opus + Codex GPT Sol) to surface disagreements before locking in. |
 
@@ -62,12 +62,14 @@ Score every review round explicitly (`1`–`5` per dimension) and track round-ov
 | **`1/5`** | Hard block | Broken intent, crash, data/secret/PII leak, unapproved UX paradigm shift, layer/CRAP violation, `ui-bombadil` break, or weakened test assertions. |
 
 - **Merge bar:** Overall average **`>= 4.0/5`**, **no dimension `< 3/5`** (a `1/5` or `2/5` in *any* single dimension blocks merge), and **zero open blockers**. Fixing issues raises the affected score; introducing bloat, regressions, or scope creep lowers it.
+- **Scorecard clarity:** Report **Engineering Score** (mean of non-CI dimensions) separately from **CI Gate Status** so a PR with clean code waiting on Woodpecker CI (`Engineering: 4.25/5 | CI Gate: MISSING ... | Overall: 3.8/5 — Blocked on CI only`) is clearly distinguished from code defects.
+- **Attack-the-Premise escalation:** If a PR stays at **`Reuse & Duplication <= 2/5`** after Round 2 (e.g., repeatedly patching edge cases in a parallel re-implementation of an existing module), stop incremental patching and require consolidating onto the shared domain/infrastructure primitive.
 
 ## CI-Only Verification on the Reviewing VPS
 
 - **Never run full test suites, `uv sync` in fresh worktrees, `pnpm install`, `pnpm build`, or parallel `tsc`/`eslint` runs locally on the VPS** (0-swap RAM exhaustion).
 - Run all backend/UI tests, linting, typechecking, CRAP/Dryer, BDD, and Bombadil suites on **Woodpecker CI** (see `.agents/skills/woodpecker-ci/SKILL.md`).
-- Locally, restrict checks to zero-install stdlib scripts (`python3 -m py_compile`, `bash -n`, `check_pr_size.py`, `check_agent_context_budget.py`, `check_release_compat.py`).
+- Locally, restrict checks to zero-install stdlib scripts (`python3 -m py_compile`, `bash -n`, `check_pr_size.py`, `check_agent_context_budget.py`, `check_release_compat.py`) — except a single bounded live `dev` stack run for `.agents/skills/verify-polyweb` real-user UI verification (always tear down cleanly afterward).
 
 ```markdown
 ### Review Scorecard (R1 -> R2)
@@ -76,7 +78,7 @@ Score every review round explicitly (`1`–`5` per dimension) and track round-ov
 - Reuse & Duplication: 3/5 -> 5/5 (Dryer clean, reused `shared/` helper)
 - UI & Feature-Map Fidelity: 4/5 -> 4/5 (checked `features/playground.md`)
 - Verification & Proof: 4/5 -> 5/5 (required suites green @ `<sha>`)
-- **Overall:** 3.6/5 -> **4.4/5** | **Blockers:** 0 | **Verdict:** Ready
+- **Engineering:** 3.5/5 -> **4.25/5** | **CI Gate:** PASS @ `<sha>` | **Overall:** 3.6/5 -> **4.4/5** | **Blockers:** 0 | **Verdict:** Ready
 ```
 
 ## Batch & Conflict Merge Safety (`shipping` Rule)
