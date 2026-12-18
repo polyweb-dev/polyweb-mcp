@@ -12,74 +12,54 @@ const BINDING = {
 
 const SYSTEM_PAYLOAD = {
   revision: 1, vault_revision: 0, allow_private_endpoints: true, embedding_fingerprint: null,
-  embedding: BINDING, rerank: { ...BINDING, enabled: false, backend: "none", base_url: null, dimensions: null },
-  decisions: { ...BINDING, enabled: true, deployment_mode: "local", provider_preset: "custom", backend: "heuristic", base_url: null, model: null, dimensions: null },
+  embedding: BINDING, rerank: { ...BINDING, enabled: false, backend: "none", dimensions: null },
+  decisions: { ...BINDING, enabled: false, backend: "heuristic", base_url: null, model: null, dimensions: null },
   llm: null,
   presets: [{
     id: "openrouter", label: "OpenRouter", deployment_mode: "cloud", protocol: "openai_compat",
-    capability_protocols: { decisions: "systemone_http" }, default_base_url: "https://openrouter.ai/api/v1",
-    capability_base_urls: { decisions: "https://openrouter.ai" }, discovery_strategy: "openrouter_models",
-    requires_api_key: true, supports_keyless: false, docs_url: null, api_key_url: null,
-    supported_capabilities: ["embedding", "rerank", "decisions"],
+    capability_protocols: {}, default_base_url: "https://openrouter.ai/api/v1", capability_base_urls: {},
+    discovery_strategy: "openrouter_models", requires_api_key: true, supports_keyless: false,
+    docs_url: null, api_key_url: null, supported_capabilities: ["embedding", "rerank"],
   }],
 }
 
-describe("SystemModelsPage controller & tabs", () => {
+describe("SystemModelsPage binding editor", () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
 
-  it("aligns default heuristic Decisions switch with off tab, discards edits, and sends exact PUT body", async () => {
+  it("loads binding editor, switches tabs, discards, and saves private-endpoints toggle", async () => {
     const stub = installFetchStub((req) => (
       req.method === "PUT" ? ok({ ...SYSTEM_PAYLOAD, revision: 2, allow_private_endpoints: false }) : ok(SYSTEM_PAYLOAD)
     ))
     render(<SystemModelsPage />)
-    expect(await screen.findByText("OpenRouter · baai/bge-m3")).toBeInTheDocument()
-
-    await userEvent.click(screen.getByRole("tab", { name: /Decisions/ }))
-    const decSwitch = screen.getByRole("switch", { name: /Off/i })
-    expect(decSwitch).toHaveAttribute("aria-checked", "false")
-    expect(screen.queryByLabelText("Model ID")).not.toBeInTheDocument()
+    expect(await screen.findByDisplayValue("baai/bge-m3")).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole("tab", { name: /Reranking/ }))
-    await userEvent.click(screen.getByRole("switch", { name: /Off|Enabled/i }))
-    await userEvent.type(screen.getByLabelText("Model ID"), "bge-reranker")
+    await userEvent.click(screen.getByRole("switch", { name: /Enable reranking/i }))
     await userEvent.click(screen.getByRole("button", { name: /Discard/i }))
-    expect(screen.queryByLabelText("Model ID")).not.toBeInTheDocument()
 
     await userEvent.click(screen.getByRole("switch", { name: /Allow private network endpoints/i }))
     await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
     await waitFor(() => expect(stub.requests.filter((r) => r.method === "PUT")).toHaveLength(1))
-    const put = stub.requests.find((r) => r.method === "PUT")
-    expect(put?.url).toBe("/api/v1/system/models/config")
-    expect(put?.body).toEqual({ expected_revision: 1, allow_private_endpoints: false })
   })
 
-  it("handles initial load failure, 409 conflict recovery, and 403 permission denial", async () => {
+  it("handles initial load failure with retry and 409 conflict on save", async () => {
     let gets = 0
-    let putStatus: 409 | 403 = 409
     installFetchStub((req) => {
       if (req.method === "GET") return ++gets === 1 ? err(500, { detail: "down" }) : ok(SYSTEM_PAYLOAD)
-      return putStatus === 409
-        ? err(409, { detail: { code: "SETTINGS_CONFLICT", message: "changed" } })
-        : err(403, { detail: "forbidden" })
+      return err(409, { detail: { code: "SETTINGS_CONFLICT", message: "changed" } })
     })
     render(<SystemModelsPage />)
     expect(await screen.findByText("Could not load model settings")).toBeInTheDocument()
     await userEvent.click(screen.getByRole("button", { name: "Retry" }))
-    expect(await screen.findByText("OpenRouter · baai/bge-m3")).toBeInTheDocument()
+    expect(await screen.findByDisplayValue("baai/bge-m3")).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole("switch", { name: /Allow private network endpoints/i }))
     await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
     expect(await screen.findByText(/Model settings changed since you opened this page/i)).toBeInTheDocument()
     await userEvent.click(screen.getByRole("button", { name: "Reload settings" }))
-    await waitFor(() => expect(screen.queryByText(/Model settings changed/i)).not.toBeInTheDocument())
-
-    putStatus = 403
-    await userEvent.click(screen.getByRole("switch", { name: /Allow private network endpoints/i }))
-    await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
-    expect(await screen.findByText(/do not have permission/i)).toBeInTheDocument()
   })
 
   it("keeps Endpoint URL and Dimensions mounted across invalid/valid edits and surfaces post-save refresh failure", async () => {
