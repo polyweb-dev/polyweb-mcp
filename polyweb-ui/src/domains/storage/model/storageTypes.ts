@@ -43,10 +43,10 @@ export interface OtelStorageConfig {
 export interface OtelStorageView extends OtelStorageConfig { api_key_configured: boolean; auth_headers_configured: boolean }
 export interface StorageConfigResponse { revision: number; sql: SqlStorageView; vector: VectorStorageView; otel: OtelStorageView }
 
-/** Write-only secrets ride next to the pillar config; a stored secret is never read back. */
+/** Partial pillar updates: an omitted field keeps its stored value. Write-only secrets ride alongside and are never read back. */
 export type SqlStorageUpdate = Partial<SqlStorageConfig> & { dsn?: string; password?: string; clear_password?: boolean }
-export type VectorStorageUpdate = VectorStorageConfig & { api_key?: string; clear_api_key?: boolean }
-export type OtelStorageUpdate = OtelStorageConfig & { api_key?: string; clear_api_key?: boolean; auth_headers?: string; clear_auth_headers?: boolean }
+export type VectorStorageUpdate = Partial<VectorStorageConfig> & { api_key?: string; clear_api_key?: boolean }
+export type OtelStorageUpdate = Partial<OtelStorageConfig> & { api_key?: string; clear_api_key?: boolean; auth_headers?: string; clear_auth_headers?: boolean }
 export interface StoragePillarUpdates { sql?: SqlStorageUpdate; vector?: VectorStorageUpdate; otel?: OtelStorageUpdate }
 export type StorageConfigUpdate = StoragePillarUpdates & { expected_revision: number }
 export type StorageTestRequest = StoragePillarUpdates & { pillar: StoragePillar }

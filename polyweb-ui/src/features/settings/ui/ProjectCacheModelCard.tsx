@@ -1,9 +1,10 @@
 import {
-  CLASSIFIER_PRESETS, CachePresetSelect, CacheSecretSlot, CacheTestBadge, RERANK_PRESETS, matchClassifierPreset, matchRerankPreset,
+  CLASSIFIER_PRESETS, CachePresetSelect, CacheTestBadge, RERANK_PRESETS, matchClassifierPreset, matchRerankPreset,
   type ProjectCacheModelOverrides, type ProjectCacheModelSlot, type ProjectCacheModelsResponse,
 } from "@/domains/cache"
 import { Button } from "@/shared/ui/button"
 import { Field } from "@/shared/ui/Field"
+import { SecretSlot } from "@/shared/ui/SecretSlot"
 import { Select, type SelectOption } from "@/shared/ui/select"
 import { Tag } from "@/shared/ui/Tag"
 import { TextField } from "@/shared/ui/TextField"
@@ -103,7 +104,7 @@ function renderKey(v: View) {
   const { ctrl, slot } = v
   if (!v.canWrite) return null
   return (
-    <CacheSecretSlot
+    <SecretSlot
       id={fieldId(slot, "key")} label={COPY[slot].keyLabel} configured={v.loaded.secrets[`${slot}_configured`]} hint={COPY[slot].keyHint}
       lockedNote={ctrl.canManageKeys ? undefined : LOCKED_KEY_NOTE} value={ctrl.secrets.values[slot]} clear={ctrl.secrets.clear[slot]} disabled={ctrl.saving}
       onChange={(value) => ctrl.updateSecret(slot, { value })} onClearChange={(clear) => ctrl.updateSecret(slot, { clear })}

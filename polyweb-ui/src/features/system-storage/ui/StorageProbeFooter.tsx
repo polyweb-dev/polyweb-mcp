@@ -25,7 +25,7 @@ export function StorageProbeFooter({ label, state, disabled, onTest }: StoragePr
       {facts.length > 0 && (
         <FactList
           label={`${label} results`}
-          facts={facts.map((fact) => ({ label: fact.label, mono: fact.mono === true && fact.tone === undefined, value: fact.tone === undefined ? fact.value : <Tag tone={fact.tone}>{fact.value}</Tag> }))}
+          facts={facts.map((fact) => ({ label: fact.label, mono: fact.mono === true, value: fact.tone === undefined ? fact.value : <Tag tone={fact.tone} className={fact.mono === true ? "font-mono" : undefined}>{fact.value}</Tag> }))}
         />
       )}
     </div>

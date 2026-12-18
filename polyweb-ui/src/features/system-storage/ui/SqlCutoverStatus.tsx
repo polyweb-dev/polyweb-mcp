@@ -1,6 +1,6 @@
 import type { SqlEngine } from "@/domains/storage"
+import { InlineNotice } from "@/shared/ui/InlineNotice"
 import { SQL_ENGINE_CHOICES } from "../model/storageCatalog"
-import { StorageNotice } from "./StorageNotice"
 
 interface SqlCutoverStatusProps {
   draftEngine: SqlEngine
@@ -22,10 +22,10 @@ export function SqlCutoverStatus({ draftEngine, activeEngine, configuredEngine, 
         <code className="min-w-0 break-all font-mono text-[var(--text)]">{redactedDsn}</code>
       </div>
       {restartRequired && (
-        <StorageNotice>Restart required. Polyweb still runs on {engineName(activeEngine)}; restart it to cut over to {engineName(configuredEngine)}</StorageNotice>
+        <InlineNotice>Restart required. Polyweb still runs on {engineName(activeEngine)}; restart it to cut over to {engineName(configuredEngine)}</InlineNotice>
       )}
       {pending && (
-        <StorageNotice>Saving makes {engineName(draftEngine)} the configured database. Polyweb keeps running on {engineName(activeEngine)} until it restarts</StorageNotice>
+        <InlineNotice>Saving makes {engineName(draftEngine)} the configured database. Polyweb keeps running on {engineName(activeEngine)} until it restarts</InlineNotice>
       )}
     </div>
   )

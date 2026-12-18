@@ -130,7 +130,7 @@ describe("SystemStoragePage", () => {
     await user.click(within(saveBar()).getByRole("button", { name: "Save changes" }))
     await screen.findByText("Storage settings saved")
     expect(puts()[0]?.body).toEqual({
-      expected_revision: 1, sql: { engine: "postgresql", dsn: "postgresql://app:pw@db.neon.tech/polyweb?sslmode=require", pool_size: 10, connect_timeout_seconds: 10 },
+      expected_revision: 1, sql: { engine: "postgresql", deployment_mode: "local", dsn: "postgresql://app:pw@db.neon.tech/polyweb?sslmode=require", pool_size: 10, connect_timeout_seconds: 10 },
     })
   })
 
@@ -215,6 +215,27 @@ describe("SystemStoragePage", () => {
     await user.click(within(saveBar()).getByRole("button", { name: "Save changes" }))
     await screen.findByText("Storage settings saved")
     expect(puts()[0]?.body).toEqual({ expected_revision: 1, otel })
+  })
+
+  it("types multi-line auth headers into a text area and sends every line to the probe and the save", async () => {
+    const exporting = { mode: "dual" as const, endpoint_url: "https://otlp.example.com" }
+    const { user, puts, probes } = setup(fixture({ otel: exporting }), (req) => {
+      if (req.url === PROBE) return ok({ ok: true, pillar: "otel", latency_ms: 4, error: null, tested_at: "2026-12-18T10:00:00Z", details: { mode: "dual", local_store_ok: true, otlp_reachable: true, http_status: 200 } })
+      return req.method === "PUT" ? ok(fixture({ revision: 2, otel: { ...exporting, auth_headers_configured: true } })) : undefined
+    })
+    await screen.findByRole("heading", { name: "Storage" })
+    await openTab(user, "Logs & traces")
+    const headers = screen.getByLabelText("Auth headers")
+    expect(headers.tagName).toBe("TEXTAREA")
+    await user.type(headers, "X-Org: acme{Enter}X-Env: prod")
+    expect(headers).toHaveValue("X-Org: acme\nX-Env: prod")
+
+    await user.click(screen.getByRole("button", { name: "Test export" }))
+    expect(await screen.findByText("Accepted export")).toBeInTheDocument()
+    expect(probes()[0]?.body).toMatchObject({ pillar: "otel", otel: { mode: "dual", auth_headers: "X-Org: acme\nX-Env: prod" } })
+    await user.click(within(saveBar()).getByRole("button", { name: "Save changes" }))
+    await screen.findByText("Storage settings saved")
+    expect(puts()[0]?.body).toMatchObject({ expected_revision: 1, otel: { mode: "dual", endpoint_url: "https://otlp.example.com", auth_headers: "X-Org: acme\nX-Env: prod" } })
   })
 
   it("brings a hidden tab with a broken field forward when saving", async () => {

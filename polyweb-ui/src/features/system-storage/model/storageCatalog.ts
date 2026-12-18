@@ -1,6 +1,7 @@
 /** Choice catalogs and probe readouts for System > Storage, kept out of the components. */
 import { formatMs } from "@/domains/cache"
 import type { DeploymentMode, OtelMode, SqlEngine, StorageProbeState, StorageTestResponse, VectorEngine, VectorEngineOption } from "@/domains/storage"
+import { readableMessage } from "@/shared/lib/readableMessage"
 import type { SelectOption } from "@/shared/ui/select"
 
 export interface ChoiceOption<T extends string = string> { value: T; label: string; description: string; badge?: string; disabled?: boolean }
@@ -68,8 +69,10 @@ function sqlFacts(d: StorageTestResponse["details"]): Array<ProbeFact | null> {
     d.server_version === null ? null : { label: "Server version", value: d.server_version, mono: true }, restart && { label: "Restart", ...restart },
   ]
 }
+/** External-only export keeps no local copy, so its probe never reports on the local trace store. */
 function otelFacts(d: StorageTestResponse["details"]): Array<ProbeFact | null> {
-  const local = flag(d.local_store_ok, "Writable", "Unreachable"), otlp = flag(d.otlp_reachable, "Accepted export", "Rejected export")
+  const local = d.mode === "otlp" ? null : flag(d.local_store_ok, "Writable", "Unreachable")
+  const otlp = flag(d.otlp_reachable, "Accepted export", "Rejected export")
   return [
     local && { label: "Local trace store", ...local }, otlp && { label: "OTLP collector", ...otlp },
     d.http_status === null ? null : { label: "HTTP status", value: String(d.http_status), mono: true },
@@ -84,12 +87,13 @@ export function probeFacts(result: StorageTestResponse): ProbeFact[] {
 }
 
 export interface ProbeSummary { tag: string | null; tone: FactTone; text: string; failed: boolean }
-/** One-line verdict of a probe: the tag, its tone, and the latency or scrubbed error beside it. */
+const PROBE_FAILED = "Connection test failed"
+/** One-line verdict of a probe: the tag, its tone, and the latency or a short readable error beside it (never a raw JSON dump). */
 export function probeSummary(state: StorageProbeState | undefined): ProbeSummary | null {
   if (state === undefined) return null
   if (state.status === "testing") return { tag: null, tone: "neutral", text: "Testing…", failed: false }
-  if (state.status === "error") return { tag: "Failed", tone: "danger", text: state.message, failed: true }
+  if (state.status === "error") return { tag: "Failed", tone: "danger", text: readableMessage(state.message, PROBE_FAILED), failed: true }
   const { result } = state
-  if (result.ok) return { tag: "Connected", tone: "success", text: [formatMs(result.latency_ms), result.details.detail].filter(Boolean).join(", "), failed: false }
-  return { tag: "Failed", tone: "danger", text: result.error ?? result.details.detail ?? "Connection test failed", failed: true }
+  if (result.ok) return { tag: "Connected", tone: "success", text: [formatMs(result.latency_ms), readableMessage(result.details.detail, "")].filter(Boolean).join(", "), failed: false }
+  return { tag: "Failed", tone: "danger", text: readableMessage(result.error ?? result.details.detail, PROBE_FAILED), failed: true }
 }

@@ -1,11 +1,11 @@
 import type { StorageConfigResponse } from "@/domains/storage"
 import { NumericField } from "@/shared/ui/NumericField"
+import { SecretSlot } from "@/shared/ui/SecretSlot"
 import { Switch } from "@/shared/ui/Switch"
 import { TextField } from "@/shared/ui/TextField"
 import { DEPLOYMENT_LABELS } from "../model/storageCatalog"
 import type { VectorDraft } from "../model/storageForm"
 import type { SystemStorageController } from "../model/useSystemStorageController"
-import { StorageSecretSlot } from "./StorageSecretSlot"
 import { StorageToggle } from "./StorageToggle"
 import { VectorCollectionField } from "./VectorCollectionField"
 
@@ -22,7 +22,7 @@ export function VectorEndpointFields({ ctrl, draft, view }: VectorEndpointFields
         <TextField id="storage-vector-url" label="Endpoint URL" type="url" mono disabled={ctrl.busy} value={draft.endpoint_url} error={errors.endpoint_url}
           placeholder={cloud ? "https://xyz.cloud.qdrant.io:6333" : "http://qdrant:6333"} onChange={(endpoint_url) => patch({ endpoint_url })} />
         <VectorCollectionField ctrl={ctrl} draft={draft} view={view} />
-        <StorageSecretSlot
+        <SecretSlot
           id="storage-vector-key" label="API key" noun="key" configured={view.api_key_configured} value={draft.api_key} clear={draft.clear_api_key} disabled={ctrl.busy}
           hint={cloud ? "Required for Qdrant Cloud" : "Leave empty for a local Qdrant without auth"}
           onChange={(api_key) => patch({ api_key })} onClearChange={(clear_api_key) => patch({ clear_api_key, api_key: "" })}

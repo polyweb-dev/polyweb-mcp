@@ -1,7 +1,7 @@
 import { TRACE_CAPTURE_MODES, type StorageConfigResponse } from "@/domains/storage"
 import { NumericField } from "@/shared/ui/NumericField"
 import { CAPTURE_OPTIONS, OTEL_MODE_CHOICES } from "../model/storageCatalog"
-import type { OtelDraft } from "../model/storageForm"
+import { exportsOtel, recordsOtel, type OtelDraft } from "../model/storageForm"
 import type { SystemStorageController } from "../model/useSystemStorageController"
 import { OtelExportFields } from "./OtelExportFields"
 import { StorageChoiceGroup } from "./StorageChoiceGroup"
@@ -13,7 +13,6 @@ interface OtelStoragePanelProps { ctrl: SystemStorageController; draft: OtelDraf
 /** Pillar 3: where request traces and logs go, how many are sampled, and how long they are kept. */
 export function OtelStoragePanel({ ctrl, draft, view }: OtelStoragePanelProps) {
   const errors = ctrl.errors.otel, patch = (change: Partial<OtelDraft>) => ctrl.patch("otel", change)
-  const exporting = draft.mode === "otlp" || draft.mode === "dual"
   return (
     <section aria-label="Logs and traces" className="fs-panel space-y-5 p-5">
       <div className="border-b border-[var(--hairline)] pb-3">
@@ -21,8 +20,8 @@ export function OtelStoragePanel({ ctrl, draft, view }: OtelStoragePanelProps) {
         <p className="mt-0.5 text-[12px] text-[var(--muted)]">OpenTelemetry traces and logs of every search and fetch request</p>
       </div>
       <StorageChoiceGroup label="Destination" name="storage-otel-mode" value={draft.mode} options={OTEL_MODE_CHOICES} disabled={ctrl.busy} onChange={(mode) => patch({ mode })} />
-      {exporting && <OtelExportFields ctrl={ctrl} draft={draft} view={view} />}
-      {draft.mode !== "none" && (
+      {exportsOtel(draft) && <OtelExportFields ctrl={ctrl} draft={draft} view={view} />}
+      {recordsOtel(draft) && (
         <div className="grid grid-cols-1 gap-4 border-t border-[var(--hairline)] pt-4 xl:grid-cols-3">
           <NumericField id="storage-otel-sampling" label="Sampling ratio" hint="0.0–1.0 share of requests traced" min={0} step={0.05} value={draft.sampling_ratio} disabled={ctrl.busy} error={errors.sampling_ratio} onChange={(sampling_ratio) => patch({ sampling_ratio })} />
           <StorageSelect id="storage-otel-capture" label="Default trace capture" value={draft.default_trace_capture} options={CAPTURE_OPTIONS} allowed={TRACE_CAPTURE_MODES} disabled={ctrl.busy} onChange={(default_trace_capture) => patch({ default_trace_capture })} />

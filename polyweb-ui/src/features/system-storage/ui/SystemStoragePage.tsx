@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { RefreshCw } from "lucide-react"
 import { Button } from "@/shared/ui/button"
+import { InlineAlert } from "@/shared/ui/InlineAlert"
 import { PageHeader } from "@/shared/ui/PageHeader"
 import { PillTabs } from "@/shared/ui/PillTabs"
 import { PillTabsList } from "@/shared/ui/PillTabsList"
@@ -10,7 +11,6 @@ import { PILLAR_TABS } from "../model/storageCatalog"
 import { STORAGE_CONFLICT_MESSAGE, useSystemStorageController } from "../model/useSystemStorageController"
 import { OtelStoragePanel } from "./OtelStoragePanel"
 import { SqlStoragePanel } from "./SqlStoragePanel"
-import { StorageAlert } from "./StorageAlert"
 import { StorageMaintenanceCard } from "./StorageMaintenanceCard"
 import { VectorStoragePanel } from "./VectorStoragePanel"
 
@@ -29,11 +29,11 @@ export function SystemStoragePage({ cachePath }: { cachePath: string }) {
         description="Where Polyweb keeps relational data, cache vectors, and request traces for all projects"
         actions={<Button type="button" variant="outline" pending={ctrl.refreshing} pendingLabel="Refreshing…" disabled={ctrl.saving} onClick={ctrl.reload} className="gap-1.5"><RefreshCw aria-hidden="true" className="size-3.5" />Refresh</Button>}
       />
-      {ctrl.conflict && <StorageAlert text={STORAGE_CONFLICT_MESSAGE} actionLabel="Reload settings" onAction={ctrl.reload} />}
-      {ctrl.error !== null && <StorageAlert text={ctrl.error} />}
+      {ctrl.conflict && <InlineAlert text={STORAGE_CONFLICT_MESSAGE} actionLabel="Reload settings" onAction={ctrl.reload} />}
+      {ctrl.error !== null && <InlineAlert text={ctrl.error} />}
       {ctrl.notice !== null && <p role="status" className="mb-4 text-[13px] text-[var(--status-healthy)]">{ctrl.notice}</p>}
       {phase === "loading" && <p role="status" className="text-[13px] text-[var(--muted)]">Loading storage settings…</p>}
-      {phase === "error" && <StorageAlert text="Could not load storage settings" actionLabel="Retry" onAction={ctrl.reload} disabled={ctrl.refreshing} />}
+      {phase === "error" && <InlineAlert text="Could not load storage settings" actionLabel="Retry" onAction={ctrl.reload} disabled={ctrl.refreshing} />}
       {loaded !== null && current !== null && (
         <div className="space-y-6 pb-24">
           <PillTabs options={PILLAR_TABS} ariaLabel="Storage pillars" idPrefix="system-storage" value={tab} onValueChange={setTab} className="gap-6">

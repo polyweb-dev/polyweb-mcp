@@ -1,6 +1,6 @@
 import type { StorageConfigResponse } from "@/domains/storage"
 import { vectorChoices } from "../model/storageCatalog"
-import type { VectorDraft } from "../model/storageForm"
+import { usesVectorEndpoint, type VectorDraft } from "../model/storageForm"
 import type { SystemStorageController } from "../model/useSystemStorageController"
 import { StorageChoiceGroup } from "./StorageChoiceGroup"
 import { StorageProbeFooter } from "./StorageProbeFooter"
@@ -20,7 +20,7 @@ export function VectorStoragePanel({ ctrl, draft, view }: VectorStoragePanelProp
         label="Engine" name="storage-vector-engine" value={draft.engine} options={vectorChoices(view.available_engines)} disabled={ctrl.busy}
         className="xl:grid-cols-3" onChange={(engine) => ctrl.patch("vector", { engine })}
       />
-      {draft.engine === "qdrant" && <VectorEndpointFields ctrl={ctrl} draft={draft} view={view} />}
+      {usesVectorEndpoint(draft) && <VectorEndpointFields ctrl={ctrl} draft={draft} view={view} />}
       <StorageProbeFooter label="Test connection" state={ctrl.probes.vector} disabled={ctrl.busy} onTest={() => ctrl.testConnection("vector")} />
     </section>
   )

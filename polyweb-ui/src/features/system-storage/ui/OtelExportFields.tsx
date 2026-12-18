@@ -1,10 +1,10 @@
 import { OTEL_PROTOCOLS, type StorageConfigResponse } from "@/domains/storage"
 import { NumericField } from "@/shared/ui/NumericField"
+import { SecretSlot } from "@/shared/ui/SecretSlot"
 import { TextField } from "@/shared/ui/TextField"
 import { DEPLOYMENT_LABELS, PROTOCOL_OPTIONS } from "../model/storageCatalog"
 import type { OtelDraft } from "../model/storageForm"
 import type { SystemStorageController } from "../model/useSystemStorageController"
-import { StorageSecretSlot } from "./StorageSecretSlot"
 import { StorageSelect } from "./StorageSelect"
 import { StorageToggle } from "./StorageToggle"
 
@@ -23,14 +23,14 @@ export function OtelExportFields({ ctrl, draft, view }: OtelExportFieldsProps) {
         <StorageSelect id="storage-otel-protocol" label="Protocol" value={draft.protocol} options={PROTOCOL_OPTIONS} allowed={OTEL_PROTOCOLS} disabled={ctrl.busy} onChange={(protocol) => patch({ protocol })} />
         <TextField id="storage-otel-url" label="Collector endpoint" type="url" mono disabled={ctrl.busy} value={draft.endpoint_url} error={errors.endpoint_url}
           placeholder={grpc ? "http://otel-collector:4317" : "http://otel-collector:4318"} onChange={(endpoint_url) => patch({ endpoint_url })} />
-        <StorageSecretSlot
+        <SecretSlot
           id="storage-otel-key" label="API key" noun="key" configured={view.api_key_configured} value={draft.api_key} clear={draft.clear_api_key} disabled={ctrl.busy}
           hint="Sent as a Bearer token unless the headers set Authorization"
           onChange={(api_key) => patch({ api_key })} onClearChange={(clear_api_key) => patch({ clear_api_key, api_key: "" })}
         />
-        <StorageSecretSlot
-          id="storage-otel-headers" label="Auth headers" noun="headers" configured={view.auth_headers_configured} value={draft.auth_headers} clear={draft.clear_auth_headers}
-          disabled={ctrl.busy} hint={HEADERS_HINT} placeholder={view.auth_headers_configured ? "Enter new headers to rotate" : "x-honeycomb-team: your-key"}
+        <SecretSlot
+          id="storage-otel-headers" label="Auth headers" noun="headers" multiline configured={view.auth_headers_configured} value={draft.auth_headers} clear={draft.clear_auth_headers}
+          disabled={ctrl.busy} hint={HEADERS_HINT} placeholder={view.auth_headers_configured ? "Enter new headers to rotate" : "x-honeycomb-team: your-key\nx-honeycomb-dataset: polyweb"}
           onChange={(auth_headers) => patch({ auth_headers })} onClearChange={(clear_auth_headers) => patch({ clear_auth_headers, auth_headers: "" })}
         />
         <NumericField id="storage-otel-batch" label="Batch export interval (ms)" hint="100–60,000 ms between exports" min={100} step={100} value={draft.batch_export_interval_ms} disabled={ctrl.busy} error={errors.batch_export_interval_ms} onChange={(batch_export_interval_ms) => patch({ batch_export_interval_ms })} />

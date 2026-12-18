@@ -77,3 +77,32 @@ export function decodeOne<T>(
   if (row === null) throw new Error(`${what} could not be read`)
   return row
 }
+
+/** A decoder's draft: every field present, `undefined` where the wire value was rejected. */
+export type Built<T> = { [K in keyof T]: T[K] | undefined }
+
+/** Build a closed shape field by field; any rejected field (`undefined`) rejects the whole row. */
+export function decodeShape<T extends object>(raw: unknown, build: (record: JsonRecord) => Built<T>): T | null {
+  const row = asRecord(raw), out = row ? build(row) : null
+  return out && !Object.values(out).includes(undefined) ? (out as T) : null
+}
+
+/** Turn a reader's `null` (absent or mistyped) into `undefined`, so `decodeShape` rejects the row. */
+export const req = <T>(value: T | null): T | undefined => (value === null ? undefined : value)
+
+/** Return a boolean field, or `undefined`. */
+export const readBool = (record: JsonRecord, key: string): boolean | undefined =>
+  typeof record[key] === "boolean" ? record[key] : undefined
+
+/** Return a finite number in `[0, max]`, or `undefined`. */
+export const readNonNegNum = (record: JsonRecord, key: string, max = Number.POSITIVE_INFINITY): number | undefined => {
+  const value = record[key]
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= max ? value : undefined
+}
+
+/** Read a nullable field: `null` when absent or null, else the inner reader's result. */
+export const readOpt = <T>(record: JsonRecord, key: string, read: (r: JsonRecord, k: string) => T | undefined): T | null | undefined =>
+  record[key] == null ? null : read(record, key)
+
+/** Return a nullable string field: `null` when absent, `undefined` when mistyped. */
+export const optStr = (record: JsonRecord, key: string): string | null | undefined => readOpt(record, key, (r, k) => req(readString(r, k)))
