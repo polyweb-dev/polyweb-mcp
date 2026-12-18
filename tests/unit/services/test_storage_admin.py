@@ -710,3 +710,104 @@ async def test_vector_and_otel_probes(monkeypatch: pytest.MonkeyPatch) -> None:
         )
     assert otlp_fail.ok is False
     assert otlp_fail.error == "OTLP HTTP returned status 401"
+
+
+@pytest.mark.asyncio
+async def test_default_sql_probe_driver_external_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DefaultSqlProbeDriver._probe_external covers PG success, missing driver, and errors."""
+    seen: list[dict[str, Any]] = []
+    disposed = 0
+
+    class _FakeResult:
+        def __init__(self, scalar: str | None = None, row: tuple[str] | None = None) -> None:
+            self._scalar = scalar
+            self._row = row
+
+        def scalar_one_or_none(self) -> str | None:
+            return self._scalar
+
+        def first(self) -> tuple[str] | None:
+            return self._row
+
+    class _FakeConn:
+        def __init__(self, *, fail_alembic: bool = False) -> None:
+            self._fail_alembic = fail_alembic
+
+        def __enter__(self) -> _FakeConn:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def execute(self, stmt: Any) -> _FakeResult:
+            sql_text = str(stmt)
+            if "alembic_version" in sql_text:
+                if self._fail_alembic:
+                    raise RuntimeError("no alembic_version table")
+                return _FakeResult(row=("0021_head",))
+            return _FakeResult(scalar="PostgreSQL 16.4")
+
+    class _FakeEngine:
+        def __init__(self, *, fail_connect: bool = False, fail_alembic: bool = False) -> None:
+            self._fail_connect = fail_connect
+            self._fail_alembic = fail_alembic
+
+        def connect(self) -> _FakeConn:
+            if self._fail_connect:
+                raise RuntimeError("connection refused")
+            return _FakeConn(fail_alembic=self._fail_alembic)
+
+        def dispose(self) -> None:
+            nonlocal disposed
+            disposed += 1
+
+    driver = svc.DefaultSqlProbeDriver()
+    pg_cfg = sa.SqlStorageConfig(
+        engine="postgresql",
+        deployment_mode="cloud",
+        host="db.example.com",
+        port=5432,
+        database="polyweb",
+        username="pw",
+        ssl_mode="require",
+    )
+
+    def _create_ok(url: Any, *, connect_args: dict[str, Any], pool_pre_ping: bool) -> _FakeEngine:
+        seen.append({"url": str(url), "connect_args": connect_args, "ping": pool_pre_ping})
+        return _FakeEngine()
+
+    monkeypatch.setattr(svc, "create_engine", _create_ok)
+    ok_res = await driver.probe(pg_cfg, password="secret", expected_head="0021_head")
+    assert ok_res.reachable is True
+    assert ok_res.permissions_ok is True
+    assert ok_res.alembic_revision == "0021_head"
+    assert ok_res.server_version == "PostgreSQL 16.4"
+    assert seen[0]["connect_args"]["sslmode"] == "require"
+    assert disposed == 1
+
+    monkeypatch.setattr(svc, "create_engine", lambda *_a, **_kw: _FakeEngine(fail_alembic=True))
+    no_alembic = await driver.probe(pg_cfg, password=None, expected_head="0021_head")
+    assert no_alembic.reachable is True
+    assert no_alembic.alembic_revision is None
+    assert disposed == 2
+
+    monkeypatch.setattr(svc, "create_engine", lambda *_a, **_kw: _FakeEngine(fail_connect=True))
+    err_res = await driver.probe(pg_cfg, password=None, expected_head="0021_head")
+    assert err_res.reachable is False
+    assert "connection refused" in (err_res.error or "")
+    assert disposed == 3
+
+    def _missing_driver(*_a: object, **_kw: object) -> None:
+        raise ModuleNotFoundError("pymysql")
+
+    mysql_cfg = sa.SqlStorageConfig(
+        engine="mysql",
+        deployment_mode="cloud",
+        host="mysql.example.com",
+        database="polyweb",
+        username="pw",
+    )
+    monkeypatch.setattr(svc, "create_engine", _missing_driver)
+    miss_res = await driver.probe(mysql_cfg, password=None, expected_head="0021_head")
+    assert miss_res.reachable is False
+    assert "mysql+pymysql" in (miss_res.error or "")
