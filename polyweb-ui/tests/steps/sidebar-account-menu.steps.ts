@@ -283,13 +283,14 @@ When("I choose Sign out for the outcome check", async ({ page }) => {
 /**
  * Every Settings-area link of a system administrator, in contract order: the
  * Personal group (Account, Provider keys), then the Administration group
- * (Provider catalog, Quotas, Cache, Updates).
+ * (Provider catalog, Quotas, Models, Cache, Updates).
  */
 const ALL_SETTINGS_LINKS: Array<[string, string]> = [
   ["Account", "/account"],
   ["Provider keys", "/account/keys"],
   ["Provider catalog", "/system/providers"],
   ["Quotas", "/system/quotas"],
+  ["Models", "/system/models"],
   ["Cache", "/system/cache"],
   ["Updates", "/system/updates"],
 ]
