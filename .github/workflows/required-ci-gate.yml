@@ -1,0 +1,40 @@
+name: Required Woodpecker CI gate
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+  status:
+
+permissions:
+  contents: read
+  statuses: write
+  pull-requests: read
+
+jobs:
+  required-woodpecker-suites:
+    name: Required Woodpecker suites gate
+    if: github.event_name != 'status' || github.event.context != 'ci/required-woodpecker-suites'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: required-ci-gate-${{ github.event.pull_request.head.sha || github.event.sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - if: github.event_name == 'pull_request_target'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+        run: python3 scripts/ci/check_required_ci.py --github-pr "$PR_NUMBER" --repo "$REPO" --head-sha "$PR_HEAD_SHA"
+      - if: github.event_name == 'status'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STATUS_SHA: ${{ github.event.sha }}
+          STATUS_CONTEXT: ${{ github.event.context }}
+          REPO: ${{ github.repository }}
+        run: python3 scripts/ci/check_required_ci.py --from-status-sha "$STATUS_SHA" --repo "$REPO" --status-context "$STATUS_CONTEXT"

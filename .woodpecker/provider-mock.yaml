@@ -4,6 +4,11 @@ labels:
 
 when:
   - event: manual
+  - event: push
+    branch: main
+    path:
+      include: ["polyweb-provider-mock/**", ".woodpecker/provider-mock.yaml"]
+      exclude: ["**/*.md"]
 
 # Provider mock checks, then the root Behave live suite against the mock.
 # CI has no provider secrets; the mock keys are fake and every provider call
@@ -80,5 +85,5 @@ steps:
     commands:
       - python scripts/ci/upload_gitea.py provider-mock
     when:
-      - event: manual
+      - event: [manual, push]
         status: [success, failure]

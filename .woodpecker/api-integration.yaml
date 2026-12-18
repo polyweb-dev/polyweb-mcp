@@ -4,6 +4,11 @@ labels:
 
 when:
   - event: manual
+  - event: push
+    branch: main
+    path:
+      include: ["src/polyweb/**", "alembic/**", "pyproject.toml", "uv.lock", "scripts/ci/**", "scripts/crap_report.py", "tests/integration/**", ".woodpecker/api-integration.yaml"]
+      exclude: ["tests/integration/latency/**", "**/*.md"]
 
 steps:
   integration-tests:
@@ -49,5 +54,5 @@ steps:
     commands:
       - python scripts/ci/upload_gitea.py api-integration
     when:
-      - event: manual
+      - event: [manual, push]
         status: [success, failure]

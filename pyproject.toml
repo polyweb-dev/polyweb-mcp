@@ -148,6 +148,7 @@ include = [
     "scripts/ci/check_layer_boundaries.py",
     "scripts/ci/check_pr_size.py",
     "scripts/ci/check_agent_context_budget.py",
+    "scripts/ci/check_required_ci.py",
 ]
 
 [tool.ty.analysis]

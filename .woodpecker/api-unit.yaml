@@ -4,6 +4,11 @@ labels:
 
 when:
   - event: manual
+  - event: push
+    branch: main
+    path:
+      include: ["src/polyweb/**", "alembic/**", "pyproject.toml", "uv.lock", "scripts/ci/**", "scripts/crap_report.py", "tests/unit/**", ".woodpecker/api-unit.yaml"]
+      exclude: ["**/*.md"]
 
 steps:
   unit-tests:
@@ -59,7 +64,8 @@ steps:
             uv run --no-sync ty check \
             scripts/ci/upload_gitea.py scripts/ci/fetch_crap_coverage.py scripts/ci/backend_coverage.py \
             scripts/ci/check_file_length.py scripts/ci/check_layer_boundaries.py \
-            scripts/ci/check_pr_size.py scripts/ci/check_agent_context_budget.py
+            scripts/ci/check_pr_size.py scripts/ci/check_agent_context_budget.py \
+            scripts/ci/check_required_ci.py
           # 3000-line cap on production modules; Alembic revisions and tests are excluded.
           check file-length test_reports/lint/python-file-lengths.txt \
             uv run --no-sync python scripts/ci/check_file_length.py \
@@ -105,5 +111,5 @@ steps:
     commands:
       - python scripts/ci/upload_gitea.py api-unit
     when:
-      - event: manual
+      - event: [manual, push]
         status: [success, failure]
