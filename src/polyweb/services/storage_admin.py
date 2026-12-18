@@ -29,7 +29,7 @@ from polyweb.services import settings as ss
 from polyweb.services import storage_admin_merge as sam
 from polyweb.services import storage_admin_probes as sap
 from polyweb.services.audit_events import record_system_event
-from polyweb.services.authorization import ScopedAuthorizationService
+from polyweb.services.authorization import AuthorizationDenied, ScopedAuthorizationService
 from polyweb.services.control_access import require_system_permission
 from polyweb.services.storage_admin_merge import (
     STORAGE_VAULT_SLOTS,
@@ -59,13 +59,7 @@ class StorageAdminService:
         self._store = store
 
     def _default_doc(self) -> sa.StorageDocument:
-        if active_sql_engine(self._repo) == "sqlite":
-            active_path = sam.active_sqlite_path(self._repo)
-            if active_path is not None and len(str(active_path)) <= 512:
-                return sa.StorageDocument(
-                    sql=sa.SqlStorageConfig(database=str(active_path), ssl_mode="disable")
-                )
-        return sa.StorageDocument()
+        return sa.StorageDocument(sql=sam.default_sql_config_from_repo(self._repo))
 
     async def _load_doc(
         self, session: AsyncSession | None = None
@@ -99,16 +93,14 @@ class StorageAdminService:
         cache_resp: ca.CacheSystemConfigResponse,
     ) -> sa.StorageConfigResponse:
         vrev = doc.vault_revision
-        live_engine = active_sql_engine(self._repo)
         pw_ok = await self._read_slot("sql_password", vrev) is not None
         otel_key_ok = await self._read_slot("otel_api_key", vrev) is not None
         otel_hdr_ok = await self._read_slot("otel_auth_headers", vrev) is not None
-
         sql_view = sa.SqlStorageView.model_validate(
             {
                 **doc.sql.model_dump(),
                 "password_configured": pw_ok,
-                "active_engine": live_engine,
+                "active_engine": active_sql_engine(self._repo),
                 "configured_engine": doc.sql.engine,
                 "restart_required": sql_restart_required(self._repo, doc.sql),
                 "redacted_dsn": sa.format_redacted_dsn(doc.sql, has_password=pw_ok),
@@ -191,14 +183,9 @@ class StorageAdminService:
         next_sql, sql_pw = cur.sql, None
         if update.sql is not None:
             next_sql, sql_pw = merge_sql_update(cur.sql, update.sql, allow_private=allow_private)
-        next_vec = (
-            sam.merge_vector_update(cur.vector, update.vector, live_cache)
-            if update.vector is not None
-            else cur.vector
-        )
-        next_otel = (
-            sam.merge_otel_update(cur.otel, update.otel) if update.otel is not None else cur.otel
-        )
+        v, o = update.vector, update.otel
+        next_vec = sam.merge_vector_update(cur.vector, v, live_cache) if v else cur.vector
+        next_otel = sam.merge_otel_update(cur.otel, o) if o else cur.otel
         draft_doc = sa.StorageDocument(
             sql=next_sql, vector=next_vec, otel=next_otel, vault_revision=cur.vault_revision
         )
@@ -297,6 +284,20 @@ class StorageAdminService:
             auth_headers=sam.parse_stored_otel_headers(raw_headers),
         )
 
+    @staticmethod
+    def _resolve_sql_target(
+        saved: sa.SqlStorageConfig, draft: sa.SqlStorageUpdate | None, *, allow_private: bool
+    ) -> tuple[sa.SqlStorageConfig, str | None]:
+        if draft is not None:
+            return merge_sql_update(saved, draft, allow_private=allow_private)
+        if saved.engine != "sqlite":
+            if not saved.host:
+                raise ss.SettingsValidationError(f"{saved.engine} configuration requires host")
+            port = saved.port or sa.DEFAULT_SQL_PORTS.get(saved.engine) or 5432
+            host = sam.normalize_sql_host(saved.host)
+            sam.validate_sql_endpoint(host, port, allow_private=allow_private)
+        return saved, None
+
     async def _probe_sql(
         self,
         saved: sa.StorageDocument,
@@ -306,25 +307,18 @@ class StorageAdminService:
         sql_driver: SqlProbeDriver | None,
         collected_secrets: list[str | None],
     ) -> _ProbeResult:
-        live_engine = active_sql_engine(self._repo)
-        target, inline_pw = saved.sql, None
-        if draft is not None:
-            target, inline_pw = merge_sql_update(saved.sql, draft, allow_private=allow_private)
-        elif target.engine != "sqlite" and target.host:
-            port = target.port or sa.DEFAULT_SQL_PORTS.get(target.engine) or 5432
-            host = sam.normalize_sql_host(target.host)
-            sam.validate_sql_endpoint(host, port, allow_private=allow_private)
+        target, inline_pw = self._resolve_sql_target(saved.sql, draft, allow_private=allow_private)
         same_origin = sql_origin(target) == sql_origin(saved.sql)
         skip_stored = inline_pw is not None or bool(draft and draft.clear_password)
         stored_pw: str | None = None
-        if same_origin and not skip_stored:
+        if target.engine != "sqlite" and same_origin and not skip_stored:
             stored_pw = await self._read_slot("sql_password", saved.vault_revision)
         password = inline_pw if skip_stored else stored_pw
         collected_secrets.extend((inline_pw, stored_pw))
         head = await asyncio.to_thread(dm.migration_head)
         use_active = draft is None or "database" not in draft.model_fields_set
         active_db = sam.active_sqlite_path(self._repo) if use_active else None
-        driver = sql_driver or DefaultSqlProbeDriver(active_db)
+        driver = sql_driver or DefaultSqlProbeDriver(active_db, allow_private=allow_private)
         outcome = await driver.probe(target, password=password, expected_head=head)
         schema_ok = outcome.alembic_revision == head
         err = outcome.error
@@ -334,7 +328,7 @@ class StorageAdminService:
             err = f"Alembic schema mismatch: {outcome.alembic_revision or 'unversioned'} != {head}"
         details: dict[str, Any] = {
             "engine": target.engine,
-            "active_engine": live_engine,
+            "active_engine": active_sql_engine(self._repo),
             "reachable": outcome.reachable,
             "permissions_ok": outcome.permissions_ok,
             "alembic_revision": outcome.alembic_revision,
@@ -406,7 +400,7 @@ class StorageAdminService:
             return False, {"mode": target.mode}, "OTLP endpoint_url is required"
         headers = await self._resolve_otel_headers(saved, draft, url, collected_secrets)
         otlp_ok, status_code, err, probe_mode = await sap.probe_otlp(
-            url, target.protocol, headers, http_client
+            url, target.protocol, headers, http_client, allow_private=allow_private
         )
         if otlp_ok and not local_ok:
             err = "Local SQLite trace store is unreachable in dual mode"
@@ -465,8 +459,12 @@ class StorageAdminService:
                     http_client=http_client,
                     collected_secrets=collected_secrets,
                 )
-        except Exception as exc:
+        except (AuthorizationDenied, ss.SettingsCorrupt, ss.SettingsStorageUnavailable):
+            raise
+        except (ss.SettingsValidationError, ValueError) as exc:
             ok, err = False, str(exc)
+        except Exception as exc:
+            ok, err = False, f"Storage probe failed ({type(exc).__name__})"
         latency_ms = round(max(0.0, (time.perf_counter() - started) * 1000.0), 2)
         safe_err = scrub_storage_error(err, secrets=collected_secrets) if err else None
         return sa.StorageTestConnectionResponse(

@@ -88,6 +88,22 @@ class _SessionVault:
         self.slots = {k: v for k, v in self.slots.items() if k not in tombs} | writes
 
 
+class _TxSession:
+    def __init__(
+        self, writes: dict[str, str], tombs: set[str], staged: dict[str, StoredSettings]
+    ) -> None:
+        self.writes, self.tombs, self.staged = writes, tombs, staged
+
+    def __iter__(self) -> Any:
+        return iter((self.writes, self.tombs, self.staged))
+
+    def __getitem__(self, idx: int) -> Any:
+        return (self.writes, self.tombs, self.staged)[idx]
+
+    async def get(self, _model: object, _key: str) -> None:
+        return None
+
+
 class _Harness:
     def __init__(
         self,
@@ -119,22 +135,18 @@ class _Harness:
 
     @asynccontextmanager
     async def session(self) -> AsyncIterator[AsyncSession]:
-        yield cast(AsyncSession, ({}, set(), dict(self.stored)))
+        yield cast(AsyncSession, _TxSession({}, set(), dict(self.stored)))
 
     async def _run_serialized(
         self,
         _repo: SQLiteRepository,
         op: Callable[[AsyncSession], Awaitable[Any]],
     ) -> Any:
-        tx: tuple[dict[str, str], set[str], dict[str, StoredSettings]] = (
-            {},
-            set(),
-            dict(self.stored),
-        )
+        tx = _TxSession({}, set(), dict(self.stored))
         result = await op(cast(AsyncSession, tx))
         if self.vault is not None:
-            self.vault.commit(tx)
-        self.stored = tx[2]
+            self.vault.commit((tx.writes, tx.tombs, tx.staged))
+        self.stored = tx.staged
         return result
 
     async def _require_perm(self, *args: object, **_kw: object) -> None:
@@ -633,9 +645,12 @@ async def test_otel_toctou_redirect_grpc_tls_and_vector_clear_key(
     seen_calls: list[dict[str, Any]] = []
 
     class _SpyHttpClient(httpx.AsyncClient):
-        async def post(self, url: Any, **kwargs: Any) -> httpx.Response:
-            seen_calls.append({"url": str(url), **kwargs})
-            return httpx.Response(200, json={})
+        @asynccontextmanager
+        async def stream(
+            self, method: str, url: Any, **kwargs: Any
+        ) -> AsyncIterator[httpx.Response]:
+            seen_calls.append({"method": method, "url": str(url), **kwargs})
+            yield httpx.Response(200, json={})
 
     async with _SpyHttpClient() as client:
         res = await service.test_connection(
@@ -651,15 +666,19 @@ async def test_otel_toctou_redirect_grpc_tls_and_vector_clear_key(
 
     # Blocker 6: vault OTel secret scrubbed when injected client raises unexpectedly.
     class _RaisingClient(httpx.AsyncClient):
-        async def post(self, url: Any, **kwargs: Any) -> httpx.Response:
+        @asynccontextmanager
+        async def stream(
+            self, method: str, url: Any, **kwargs: Any
+        ) -> AsyncIterator[httpx.Response]:
             raise RuntimeError("transport failed with tok-origin-b-LEAK and hdr-origin-b-LEAK")
+            yield httpx.Response(500)
 
     async with _RaisingClient() as client:
         fail_res = await service.test_connection(
             _ADMIN, sa.StorageTestConnectionRequest(pillar="otel"), http_client=client
         )
     assert fail_res.ok is False
-    assert fail_res.error is not None
+    assert fail_res.error == "Storage probe failed (RuntimeError)"
     assert "tok-origin-b-LEAK" not in fail_res.error
     assert "hdr-origin-b-LEAK" not in fail_res.error
 
@@ -760,3 +779,64 @@ async def test_otel_toctou_redirect_grpc_tls_and_vector_clear_key(
         ),
     )
     assert v_unsup.ok is False and v_unsup.details["status"] == "adapter_ready"
+
+
+@pytest.mark.asyncio
+async def test_postgres_default_doc_and_vector_probe_domain_error_propagation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pg_url = SimpleNamespace(
+        host="pg.prod.example.com",
+        port=5432,
+        database="polyweb_prod",
+        username="app",
+        query={"sslmode": ("require",)},
+    )
+    h = _Harness(dialect="postgresql", engine_url=pg_url)
+    service = h.install(monkeypatch)
+
+    initial = await service.get_config(_ADMIN)
+    assert initial.sql.active_engine == "postgresql"
+    assert initial.sql.configured_engine == "postgresql"
+    assert initial.sql.host == "pg.prod.example.com"
+    assert initial.sql.database == "polyweb_prod"
+    assert initial.sql.ssl_mode == "require"
+    assert initial.sql.restart_required is False
+
+    updated = await service.update_config(
+        _ADMIN,
+        sa.StorageConfigUpdate(expected_revision=0, otel=sa.OtelStorageUpdate(retention_days=14)),
+    )
+    assert updated.sql.engine == "postgresql"
+    assert updated.sql.host == "pg.prod.example.com"
+    assert updated.sql.restart_required is False
+
+    # Missing host on saved external SQL config returns a clean probe error.
+    no_host_h = _Harness(dialect="postgresql", engine_url=None)
+    no_host_svc = no_host_h.install(monkeypatch)
+    no_host_res = await no_host_svc.test_connection(
+        _ADMIN, sa.StorageTestConnectionRequest(pillar="sql")
+    )
+    assert no_host_res.ok is False and "requires host" in (no_host_res.error or "")
+
+    # Permissions denied on reachable SQL probe sets a clear permission error.
+    no_perm = _FakeSqlDriver(
+        svc.SqlProbeOutcome(reachable=True, permissions_ok=False, alembic_revision="rev_head_001")
+    )
+    perm_res = await service.test_connection(
+        _ADMIN, sa.StorageTestConnectionRequest(pillar="sql"), sql_driver=no_perm
+    )
+    assert perm_res.ok is False and "permissions" in (perm_res.error or "")
+
+    for exc in (
+        ss.SettingsCorrupt("corrupt system cache"),
+        _DENIED,
+        ss.SettingsStorageUnavailable("db down"),
+    ):
+
+        async def _boom(*_a: object, _e: Exception = exc, **_k: object) -> Any:
+            raise _e
+
+        monkeypatch.setattr(cs, "get_system_cache_config", _boom)
+        with pytest.raises(type(exc)):
+            await service.test_connection(_ADMIN, sa.StorageTestConnectionRequest(pillar="vector"))
