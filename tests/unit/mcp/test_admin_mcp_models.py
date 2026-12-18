@@ -86,7 +86,7 @@ _MODELS_ANN = {
     "get_system_models_config": (True, False, True, False),
     "update_system_models_config": (False, False, True, False),
     "set_system_model_secret": (False, False, False, False),
-    "discover_models": (True, False, True, True),
+    "discover_models": (False, False, False, True),
     "test_model_connection": (False, False, False, True),
     "get_project_models_config": (True, False, True, False),
     "update_project_models_config": (False, False, True, False),
@@ -105,7 +105,7 @@ async def test_admin_mcp_models_policy_and_schema_normalization() -> None:
     tools = {t.name: t for t in await s_all.list_tools()}
     assert "set_system_model_secret" not in t_def and "set_project_model_secret" not in t_def
     assert len(t_def) == 6
-    assert t_ro == {"get_system_models_config", "discover_models", "get_project_models_config"}
+    assert t_ro == {"get_system_models_config", "get_project_models_config"}
     assert set(tools) == set(_MODELS_ANN)
 
     hs = ("readOnly", "destructive", "idempotent", "openWorld")
@@ -265,6 +265,42 @@ async def test_admin_mcp_models_execution_and_secret_redaction(tmp_path: Path) -
     )
     assert "sk-prj-mcp-secret-1" not in json.dumps(p_sec)
     assert seen[-1][:2] == ("PUT", f"/api/v1/projects/{_PID}/models/config")
+
+    # Binding omitting deployment_mode infers preset mode ("cloud" for openrouter),
+    # and contradictory clear_api_key=True is rejected before any HTTP call.
+    await _call(
+        srv,
+        "set_system_model_secret",
+        expected_revision=3,
+        slot="embedding",
+        api_key="sk-infer-mode-1",
+        binding={
+            "enabled": True,
+            "provider_preset": "openrouter",
+            "backend": "openai_compat",
+            "base_url": "https://openrouter.ai/api/v1",
+        },
+    )
+    assert isinstance(seen[-1][2], dict)
+    assert seen[-1][2]["embedding"]["deployment_mode"] == "cloud"
+
+    n_pre_clr = len(seen)
+    ep_clr = await _err(
+        srv,
+        "set_system_model_secret",
+        secret="sk-conflict-clear-9",
+        expected_revision=3,
+        slot="embedding",
+        api_key="sk-conflict-clear-9",
+        binding={
+            "enabled": True,
+            "provider_preset": "openrouter",
+            "backend": "openai_compat",
+            "base_url": "https://openrouter.ai/api/v1",
+            "clear_api_key": True,
+        },
+    )
+    assert ep_clr["code"] == "validation_error" and len(seen) == n_pre_clr
 
     # Echoed secret redacted
     echo_err.append("sk-echo-secret-9")

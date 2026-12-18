@@ -118,7 +118,9 @@ async def _write_model_secret(
             raise ValueError(f"{slot} binding is not configured; provide binding fields")
         slot_data = existing.model_dump(exclude=set(_READ_ONLY_BINDING_FIELDS))
     else:
-        slot_data = binding.model_dump(exclude={"clear_api_key"})
+        if binding.clear_api_key:
+            raise ValueError("cannot set api_key when clear_api_key=True")
+        slot_data = binding.model_dump(exclude_unset=True, exclude={"clear_api_key"})
     slot_data["api_key"] = key
     payload = {"expected_revision": rev, slot: slot_data}
     if project_id is not None:
@@ -164,7 +166,7 @@ def register_models_tools(
             ctx, lambda a: _write_model_secret(a, expected_revision, slot, api_key, binding)
         )
 
-    @g.tool(_R, open_world=True)
+    @g.tool(_W, open_world=True)
     async def discover_models(ctx: McpContext, body: ModelDiscoveryInput) -> _Out:
         """Dynamically discover models from a provider catalog without inline secrets."""
         return await g.call(

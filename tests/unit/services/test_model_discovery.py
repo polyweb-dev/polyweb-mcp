@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import quote
@@ -15,6 +16,7 @@ from pydantic import SecretStr
 from polyweb.adapters import cache_classifier as cc
 from polyweb.models import cache as cm
 from polyweb.models import model_discovery as md
+from polyweb.models import model_registry as mr
 from polyweb.models.users import UserPrincipal
 from polyweb.services import model_discovery as disc
 from polyweb.services import model_probes as probes
@@ -338,6 +340,11 @@ async def test_ttl_cache_refresh_ssrf_blocking_and_vault_secret_isolation(
             vault_reads += 1
             return await super().get(name)
 
+        async def get_in_session(self, s: Any, name: str) -> str | None:
+            nonlocal vault_reads
+            vault_reads += 1
+            return await super().get_in_session(s, name)
+
     def _boom(_req: httpx.Request) -> httpx.Response:
         nonlocal http_calls
         http_calls += 1
@@ -359,6 +366,24 @@ async def test_ttl_cache_refresh_ssrf_blocking_and_vault_secret_isolation(
         assert http_calls == 0 and vault_reads == 0
         assert "sk-inline-secret" not in res.error
         assert quote("sk-inline-secret+slash/99", safe="") not in res.error
+
+        opens_before = h.session_opens
+        probe_res = await probes.test_model_connection(
+            h.repo,
+            h.vault,
+            _ADMIN,
+            md.ModelConnectionTestRequest(
+                capability="embedding",
+                provider_preset="ollama",
+                backend="openai_compat",
+                base_url="http://127.0.0.1:11434/v1",
+                model="nomic-embed-text",
+            ),
+            allow_private_endpoints=False,
+            http_client=http,
+        )
+        assert probe_res.ok is False and probe_res.error and "private" in probe_res.error.lower()
+        assert http_calls == 0 and vault_reads == 0 and h.session_opens == opens_before + 1
 
 
 async def test_capability_live_connection_probes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -592,3 +617,371 @@ async def test_probe_systemone_decisions_paths(monkeypatch: pytest.MonkeyPatch) 
     )
     none_res = await probes.test_model_connection(h.repo, h.vault, _ADMIN, req)
     assert none_res.ok is False and none_res.error and "initialized" in none_res.error.lower()
+
+
+async def test_project_scope_never_reads_or_sends_system_vault_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Project-only discover & test-connection must NEVER read or send system vault keys."""
+    sys_secret = "sk-system-only-vault-secret-9999"
+    prj_secret = "sk-project-own-vault-secret-7777"
+    pid = uuid4()
+    vault_reads: list[str] = []
+    seen_auth: list[str | None] = []
+
+    class _TrackingVault(_SessionVault):
+        async def get(self, name: str) -> str | None:
+            vault_reads.append(name)
+            return await super().get(name)
+
+        async def get_in_session(self, s: Any, name: str) -> str | None:
+            vault_reads.append(name)
+            return await super().get_in_session(s, name)
+
+    h = _Harness(vault=_TrackingVault())
+    reg_svc = h.install(monkeypatch)
+    await reg_svc.update_system_models(
+        _ADMIN,
+        mr.SystemModelsConfigUpdate(
+            expected_revision=0,
+            embedding=mr.CapabilityBindingUpdate(
+                enabled=True,
+                provider_preset="openai",
+                backend="openai_compat",
+                base_url="https://api.openai.com/v1",
+                model="text-embedding-3-small",
+                api_key=SecretStr(sys_secret),
+            ),
+        ),
+    )
+    vault_reads.clear()
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen_auth.append(req.headers.get("authorization"))
+        if str(req.url).endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "text-embedding-3-small"}]})
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [0.1, 0.2]}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        d_res = await disc.discover_models(
+            h.repo,
+            h.vault,
+            _ADMIN,
+            md.ModelDiscoveryRequest(
+                capability="embedding",
+                provider_preset="openai",
+                base_url="https://api.openai.com/v1",
+                project_id=pid,
+            ),
+            http_client=http,
+        )
+        p_res = await probes.test_model_connection(
+            h.repo,
+            h.vault,
+            _ADMIN,
+            md.ModelConnectionTestRequest(capability="embedding", project_id=pid),
+            http_client=http,
+        )
+        assert d_res.ok is True and p_res.ok is True
+        assert vault_reads == []
+        assert seen_auth == [None, None]
+
+        # When the project configures its own override + project vault key, ONLY project key loads.
+        await reg_svc.update_project_models(
+            _ADMIN,
+            pid,
+            mr.ProjectModelsOverrideUpdate(
+                expected_revision=0,
+                embedding=mr.CapabilityBindingUpdate(
+                    enabled=True,
+                    provider_preset="openai",
+                    backend="openai_compat",
+                    base_url="https://api.openai.com/v1",
+                    model="text-embedding-3-small",
+                    api_key=SecretStr(prj_secret),
+                ),
+            ),
+        )
+        vault_reads.clear()
+        seen_auth.clear()
+        p_own = await probes.test_model_connection(
+            h.repo,
+            h.vault,
+            _ADMIN,
+            md.ModelConnectionTestRequest(capability="embedding", project_id=pid),
+            http_client=http,
+        )
+        assert p_own.ok is True and seen_auth == [f"Bearer {prj_secret}"]
+        assert all(str(pid) in slot for slot in vault_reads)
+
+
+async def test_decision_echo_and_discovery_text_secret_scrubbing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Upstream secret echoes in decision answers and discovery metadata are scrubbed & bounded."""
+    vault_sec = "sk-vault-bearer-echo-123456"
+    h = _Harness()
+    reg_svc = h.install(monkeypatch)
+    await reg_svc.update_system_models(
+        _ADMIN,
+        mr.SystemModelsConfigUpdate(
+            expected_revision=0,
+            decisions=mr.CapabilityBindingUpdate(
+                enabled=True,
+                provider_preset="openrouter",
+                backend="systemone_http",
+                base_url="https://openrouter.ai",
+                model="typesafe/jev-1.14",
+                api_key=SecretStr(vault_sec),
+            ),
+        ),
+    )
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if url.endswith("/api/alpha/decisions"):
+            deep = {"a": {"b": {"c": {"d": {"e": f"nested {vault_sec}"}}}}}
+            many = {f"k{i}": i for i in range(40)}
+            return httpx.Response(
+                200,
+                json={
+                    "model": "typesafe/jev-1.14",
+                    "answers": {
+                        "selection": {
+                            "type": "choice",
+                            "choice": f"fast {vault_sec}",
+                            "confidence": 0.9,
+                            f"hdr_{vault_sec}": [f"echo {vault_sec}", "x" * 700],
+                        },
+                        "deep": deep,
+                        **many,
+                    },
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "openai/gpt-4o-mini",
+                        "name": f"GPT-4o Mini {vault_sec}",
+                        "description": f"Echoed token {vault_sec}",
+                    }
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        prb = await probes.test_model_connection(
+            h.repo,
+            h.vault,
+            _ADMIN,
+            md.ModelConnectionTestRequest(
+                capability="decisions", query="route", choices=["fast", "slow"]
+            ),
+            http_client=http,
+        )
+        assert prb.ok is True and prb.decision is not None
+        dumped = json.dumps(prb.decision)
+        assert vault_sec not in dumped and "[REDACTED]" in dumped
+        assert len(prb.decision) <= 32
+        sel = prb.decision["selection"]
+        assert any(isinstance(v, list) and len(v[1]) <= 512 for v in sel.values())
+        assert "[TRUNCATED]" in dumped
+
+        d_res = await disc.discover_provider_models(
+            capability="llm", provider_preset="openrouter", api_key=vault_sec, http_client=http
+        )
+        assert d_res.ok is True and len(d_res.models) == 1
+        assert vault_sec not in d_res.models[0].name
+        assert d_res.models[0].description and vault_sec not in d_res.models[0].description
+        assert "[REDACTED]" in d_res.models[0].name
+
+
+async def test_probe_edge_cases_empty_vector_llm_modelless_and_http200_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Empty embedding vector, model-less LLM probe, and HTTP 200 error payloads fail cleanly."""
+    seen_urls: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        seen_urls.append(f"{req.method} {url}")
+        if url.endswith("/v1/embeddings"):
+            return httpx.Response(200, json={"data": [{"index": 0, "embedding": []}]})
+        if url == "https://openrouter.ai/api/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "openai/gpt-4o-mini"}]})
+        if url == "https://bad-cat.example.com/v1/models":
+            return httpx.Response(200, json={"unexpected": True})
+        if url == "https://err-llm.example.com/v1/chat/completions":
+            return httpx.Response(200, json={"error": {"message": "bad key"}})
+        if url == "https://no-choices.example.com/v1/chat/completions":
+            return httpx.Response(200, json={"id": "c-1"})
+        return httpx.Response(404)
+
+    h = _Harness()
+    h.install(monkeypatch)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        empty_emb = await probes.test_model_connection(
+            h.repo,
+            h.vault,
+            _ADMIN,
+            md.ModelConnectionTestRequest(
+                capability="embedding",
+                provider_preset="openai",
+                backend="openai_compat",
+                base_url="https://api.openai.com/v1",
+                model="text-embedding-3-small",
+            ),
+            http_client=http,
+        )
+        assert empty_emb.ok is False and empty_emb.error
+        assert "empty vector" in empty_emb.error.lower()
+
+        llm_cat = await probes.test_model_connection(
+            h.repo,
+            h.vault,
+            _ADMIN,
+            md.ModelConnectionTestRequest(
+                capability="llm",
+                provider_preset="openrouter",
+                backend="openai_compat",
+                base_url="https://openrouter.ai",
+                model=None,
+            ),
+            http_client=http,
+        )
+        assert llm_cat.ok is True and llm_cat.details and "catalog" in llm_cat.details
+        assert "GET https://openrouter.ai/api/v1/models" in seen_urls
+
+        bad_cat = await probes.test_model_connection(
+            h.repo,
+            h.vault,
+            _ADMIN,
+            md.ModelConnectionTestRequest(
+                capability="llm",
+                provider_preset="custom",
+                backend="openai_compat",
+                base_url="https://bad-cat.example.com",
+                model=None,
+            ),
+            http_client=http,
+        )
+        assert bad_cat.ok is False and bad_cat.error and "models list" in bad_cat.error.lower()
+
+        err_200 = await probes.test_model_connection(
+            h.repo,
+            h.vault,
+            _ADMIN,
+            md.ModelConnectionTestRequest(
+                capability="llm",
+                provider_preset="custom",
+                backend="openai_compat",
+                base_url="https://err-llm.example.com/v1",
+                model="gpt-4o-mini",
+            ),
+            http_client=http,
+        )
+        assert err_200.ok is False and err_200.error and "error payload" in err_200.error.lower()
+
+        no_ch = await probes.test_model_connection(
+            h.repo,
+            h.vault,
+            _ADMIN,
+            md.ModelConnectionTestRequest(
+                capability="llm",
+                provider_preset="custom",
+                backend="openai_compat",
+                base_url="https://no-choices.example.com/v1/chat/completions",
+                model="gpt-4o-mini",
+            ),
+            http_client=http,
+        )
+        assert no_ch.ok is False and no_ch.error and "choices" in no_ch.error.lower()
+
+
+async def test_discovery_custom_v1_fallback_bounds_and_helper_coverage() -> None:
+    """Custom /v1/models fallback, 2 MiB & 500-model bounds, network errors, cache eviction, TEI."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if url == "https://custom-fb.example.com/models":
+            return httpx.Response(404)
+        if url == "https://custom-fb.example.com/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "custom/embed-v1"}]})
+        if url == "https://huge-cat.example.com/v1/models":
+            return httpx.Response(200, content=b"{" + (b" " * (2 * 1024 * 1024 + 32)) + b"}")
+        if url == "https://many-cat.example.com/v1/models":
+            items = [{"id": f"m-{i:04d}"} for i in range(520, 0, -1)]
+            return httpx.Response(200, json={"data": items})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        fb = await disc.discover_provider_models(
+            capability="embedding",
+            provider_preset="custom",
+            base_url="https://custom-fb.example.com",
+            http_client=http,
+        )
+        assert fb.ok is True and [m.id for m in fb.models] == ["custom/embed-v1"]
+        assert fb.endpoint_url == "https://custom-fb.example.com/v1/models"
+
+        huge = await disc.discover_provider_models(
+            capability="llm",
+            provider_preset="custom",
+            base_url="https://huge-cat.example.com/v1",
+            http_client=http,
+        )
+        assert huge.ok is False and huge.error and "2 MiB" in huge.error
+
+        many = await disc.discover_provider_models(
+            capability="llm",
+            provider_preset="custom",
+            base_url="https://many-cat.example.com/v1",
+            http_client=http,
+        )
+        assert many.ok is True and len(many.models) == 500
+        assert many.models[0].id == "m-0001" and many.models[-1].id == "m-0500"
+
+    # _network_error_message branches
+    assert "Timed out" in disc._network_error_message(httpx.ReadTimeout("slow"), ())
+    assert "Could not connect" in disc._network_error_message(httpx.ConnectError("refused"), ())
+    assert "ValueError" in disc._network_error_message(ValueError("bad"), ())
+
+    # _cache_put eviction & ttl <= 0 no-op
+    sample = md.ModelDiscoveryResponse(
+        ok=True,
+        models=[],
+        provider_preset="openai",
+        capability="llm",
+        endpoint_url="https://api.openai.com/v1/models",
+        fetched_at=datetime.now(UTC),
+    )
+    disc.clear_discovery_cache()
+    disc._cache_put(("llm", "openai", "u0", "anon"), sample, 0.0)
+    assert len(disc._DISCOVERY_CACHE) == 0
+    for i in range(disc._MAX_CACHE_ENTRIES):
+        key = ("llm", "openai", f"u-{i}", "anon")
+        disc._DISCOVERY_CACHE[key] = disc._CacheEntry(
+            expires_at=(0.0 if i == 0 else 1e12), response=sample
+        )
+    disc._cache_put(("llm", "openai", "u-new-1", "anon"), sample, 60.0)
+    assert ("llm", "openai", "u-0", "anon") not in disc._DISCOVERY_CACHE
+    assert len(disc._DISCOVERY_CACHE) == disc._MAX_CACHE_ENTRIES
+    disc._cache_put(("llm", "openai", "u-new-2", "anon"), sample, 60.0)
+    assert ("llm", "openai", "u-1", "anon") not in disc._DISCOVERY_CACHE
+    assert len(disc._DISCOVERY_CACHE) == disc._MAX_CACHE_ENTRIES
+
+    # _parse_tei branches
+    assert disc._parse_tei("not-a-dict", "embedding") == []
+    assert disc._parse_tei({}, "embedding") == []
+    tei_emb = disc._parse_tei(
+        {"model_id": "BAAI/bge-small", "model_type": {"embedding": {}}, "version": "1.5"},
+        "embedding",
+    )
+    assert len(tei_emb) == 1 and tei_emb[0].capabilities == ("embedding",)
+    assert tei_emb[0].description == "TEI 1.5"
+    tei_rr = disc._parse_tei(
+        {"model_id": "BAAI/bge-reranker", "model_type": {"reranker": {}}}, "rerank"
+    )
+    assert len(tei_rr) == 1 and tei_rr[0].capabilities == ("rerank",)

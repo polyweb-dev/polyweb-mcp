@@ -38,6 +38,10 @@ _DEFAULT_LLM_PROMPT: Final[str] = "Reply with ok."
 _NON_HTTP_BACKENDS: Final[frozenset[str]] = frozenset(
     {"none", "fastembed", "heuristic", "systemone_mock"}
 )
+_DECISION_MAX_DEPTH: Final[int] = 4
+_DECISION_MAX_KEYS: Final[int] = 32
+_DECISION_MAX_ITEMS: Final[int] = 32
+_DECISION_MAX_STR_CHARS: Final[int] = 512
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,40 +56,30 @@ class _ProbeOutcome:
     error: str | None = None
 
 
-def _llm_chat_url(base_url: str, preset: mr.ProviderPresetId) -> str:
+def _llm_endpoint_url(base_url: str, preset: mr.ProviderPresetId, suffix: str) -> str:
     clean = base_url.rstrip("/")
-    if clean.endswith("/chat/completions"):
+    if clean.endswith(suffix):
         return clean
     if preset == "openrouter" and not clean.endswith(("/api/v1", "/v1")):
-        return f"{clean}/api/v1/chat/completions"
+        return f"{clean}/api/v1{suffix}"
     path = urlsplit(clean).path
     if path.endswith(("/v1", "/openai", "/api/v1")):
-        return f"{clean}/chat/completions"
-    return f"{clean}/v1/chat/completions"
-
-
-def _llm_models_url(base_url: str, preset: mr.ProviderPresetId) -> str:
-    clean = base_url.rstrip("/")
-    if clean.endswith("/models"):
-        return clean
-    if preset == "openrouter" and not clean.endswith(("/api/v1", "/v1")):
-        return f"{clean}/api/v1/models"
-    path = urlsplit(clean).path
-    if path.endswith(("/v1", "/openai", "/api/v1")):
-        return f"{clean}/models"
-    return f"{clean}/v1/models"
+        return f"{clean}{suffix}"
+    return f"{clean}/v1{suffix}"
 
 
 def _resolve_draft_url(
+    slot: mr.CapabilitySlot,
     base: mr.CapabilityBinding,
     req: md.ModelConnectionTestRequest,
     preset_meta: mr.ModelProviderPreset,
 ) -> str | None:
+    default_url = preset_meta.base_url_for(slot)
     if req.base_url is not None:
         return req.base_url
     if req.provider_preset is not None and req.provider_preset != base.provider_preset:
-        return preset_meta.default_base_url
-    return base.base_url or preset_meta.default_base_url
+        return default_url
+    return base.base_url or default_url
 
 
 def _merge_draft_binding(
@@ -114,12 +108,10 @@ def _merge_draft_binding(
         deployment_mode=mode,
         provider_preset=preset,
         backend=backend,
-        base_url=_resolve_draft_url(base, req, preset_meta),
+        base_url=_resolve_draft_url(slot, base, req, preset_meta),
         model=req.model if req.model is not None else base.model,
         dimensions=dims,
         timeout_ms=req.timeout_ms if req.timeout_ms is not None else base.timeout_ms,
-        vault_slot=base.vault_slot,
-        vault_origin=base.vault_origin,
     )
 
 
@@ -154,6 +146,8 @@ async def _probe_embedding(
         return _ProbeOutcome(ok=False, error=_format_probe_exception(exc, "Embedding"))
     finally:
         await adapter.aclose()
+    if not vectors or not vectors[0]:
+        return _ProbeOutcome(ok=False, error="Embedding endpoint returned an empty vector.")
     detected = len(vectors[0])
     configured = draft.dimensions
     mismatch = configured is not None and detected != configured
@@ -195,6 +189,8 @@ async def _probe_rerank(
         return _ProbeOutcome(ok=False, error=_format_probe_exception(exc, "Reranker"))
     finally:
         await adapter.aclose()
+    if not scores:
+        return _ProbeOutcome(ok=False, error="Reranker endpoint returned no scores.")
     top = round(max(scores), 4)
     return _ProbeOutcome(
         ok=True,
@@ -355,7 +351,7 @@ def _build_llm_probe_request(
     query: str | None,
 ) -> httpx.Request:
     if draft.model:
-        url = _llm_chat_url(valid_base, draft.provider_preset)
+        url = _llm_endpoint_url(valid_base, draft.provider_preset, "/chat/completions")
         body: dict[str, object] = {
             "model": draft.model,
             "messages": [{"role": "user", "content": query or _DEFAULT_LLM_PROMPT}],
@@ -364,8 +360,23 @@ def _build_llm_probe_request(
         return httpx.Request(
             "POST", url, json=body, headers=headers, extensions={"timeout": timeout.as_dict()}
         )
-    url = _llm_models_url(valid_base, draft.provider_preset)
+    url = _llm_endpoint_url(valid_base, draft.provider_preset, "/models")
     return httpx.Request("GET", url, headers=headers, extensions={"timeout": timeout.as_dict()})
+
+
+def _validate_llm_probe_payload(parsed: object, *, has_model: bool) -> str | None:
+    if not isinstance(parsed, Mapping):
+        return "LLM endpoint returned an unexpected response."
+    if parsed.get("error"):
+        return "LLM endpoint returned an error payload."
+    if has_model:
+        choices = parsed.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return "LLM chat probe response is missing choices."
+        return None
+    if not isinstance(parsed.get("data"), list) and not isinstance(parsed.get("models"), list):
+        return "LLM catalog probe response is missing models list."
+    return None
 
 
 async def _probe_llm(
@@ -398,8 +409,8 @@ async def _probe_llm(
     finally:
         if owns_client:
             await client.aclose()
-    if not isinstance(parsed, Mapping):
-        return _ProbeOutcome(ok=False, error="LLM endpoint returned an unexpected response.")
+    if (err := _validate_llm_probe_payload(parsed, has_model=bool(draft.model))) is not None:
+        return _ProbeOutcome(ok=False, error=err)
     return _ProbeOutcome(ok=True, details=f"LLM probe succeeded ({draft.model or 'catalog'}).")
 
 
@@ -429,6 +440,41 @@ async def _dispatch_slot_probe(
     return await _probe_llm(draft, api_key, allow_priv, query=query, http_client=http_client)
 
 
+def _scrub_text(raw: str, secrets: Sequence[str | None]) -> str:
+    if not raw:
+        return ""
+    cleaned = reg.sanitize_model_error(raw, secrets=secrets, fallback="[REDACTED]")
+    return cleaned[:_DECISION_MAX_STR_CHARS]
+
+
+def _scrub_decision_mapping(
+    mapping: Mapping[object, object], secrets: Sequence[str | None], *, depth: int
+) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for idx, (k, v) in enumerate(mapping.items()):
+        if idx >= _DECISION_MAX_KEYS:
+            break
+        out[_scrub_text(str(k), secrets)] = _scrub_decision_value(v, secrets, depth=depth + 1)
+    return out
+
+
+def _scrub_decision_value(val: object, secrets: Sequence[str | None], *, depth: int = 0) -> Any:
+    if val is None or isinstance(val, (bool, int, float)):
+        return val
+    if isinstance(val, str):
+        return _scrub_text(val, secrets)
+    if depth >= _DECISION_MAX_DEPTH:
+        return "[TRUNCATED]"
+    if isinstance(val, Mapping):
+        return _scrub_decision_mapping(val, secrets, depth=depth)
+    if isinstance(val, (list, tuple)):
+        return [
+            _scrub_decision_value(item, secrets, depth=depth + 1)
+            for item in val[:_DECISION_MAX_ITEMS]
+        ]
+    return _scrub_text(str(val), secrets)
+
+
 def _finalize_probe_response(
     slot: mr.CapabilitySlot,
     outcome: _ProbeOutcome,
@@ -449,6 +495,11 @@ def _finalize_probe_response(
         if outcome.error is not None
         else None
     )
+    decision = (
+        _scrub_decision_mapping(outcome.decision, secrets, depth=0)
+        if outcome.decision is not None
+        else None
+    )
     return md.ModelConnectionTestResponse(
         ok=outcome.ok,
         capability=slot,
@@ -457,7 +508,7 @@ def _finalize_probe_response(
         configured_dimensions=outcome.configured_dimensions,
         dimension_mismatch=outcome.dimension_mismatch,
         score=outcome.score,
-        decision=outcome.decision,
+        decision=decision,
         details=details,
         error=error,
         tested_at=datetime.now(UTC),
@@ -471,6 +522,7 @@ async def test_connection(
     *,
     inline_api_key: SecretStr | None = None,
     project_id: UUID | None = None,
+    allow_private_endpoints: bool | None = None,
     query: str | None = None,
     documents: Sequence[str] | None = None,
     choices: Sequence[str] | None = None,
@@ -478,7 +530,10 @@ async def test_connection(
 ) -> md.ModelConnectionTestResponse:
     """Enforce SSRF first, resolve same-origin vault secret, and probe one capability binding."""
     t0 = time.perf_counter()
-    _, _, eff_priv = await registry.resolve_effective_binding(slot, project_id=project_id)
+    if allow_private_endpoints is None:
+        _, eff_priv = await registry.resolve_probe_context(slot, project_id=project_id)
+    else:
+        eff_priv = ca.require_bool(allow_private_endpoints, "allow_private_endpoints")
     inline_raw = ca.clean_secret(inline_api_key)
     resolved_key: str | None = None
     eff_url: str | None = draft_binding.base_url
@@ -541,7 +596,7 @@ async def test_model_connection(
     registry = reg.ModelRegistryService(
         repository, secret_store, allow_private_endpoints=allow_priv
     )
-    saved, _, _ = await registry.resolve_effective_binding(
+    saved, eff_priv = await registry.resolve_probe_context(
         request.capability, project_id=request.project_id
     )
     draft = _merge_draft_binding(request.capability, saved, request)
@@ -551,6 +606,7 @@ async def test_model_connection(
         draft,
         inline_api_key=request.api_key,
         project_id=request.project_id,
+        allow_private_endpoints=eff_priv,
         query=request.query,
         documents=request.documents,
         choices=request.choices,

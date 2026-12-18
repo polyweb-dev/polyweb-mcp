@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import argparse
-import os
 from collections.abc import Mapping
 from typing import Any, Final
 
-from pydantic import SecretStr
-
+from polyweb.cli import _admin_secrets as sec
 from polyweb.cli import _io
 from polyweb.cli import admin as cli
 from polyweb.models import model_discovery as md
@@ -18,6 +15,7 @@ from polyweb.services.admin_client import uuid_segment
 _SLOTS: Final = mr.CAPABILITY_SLOTS
 _PRESETS: Final = tuple(p.id for p in mr.MODEL_PROVIDER_PRESETS)
 _MODES: Final = ("cloud", "local", "self_hosted", "custom")
+_BODY_SEC_ERR: Final = "do not pass api_key in --body; use --secret-stdin/--secret-env"
 
 
 def _contains_api_key(node: object) -> bool:
@@ -30,34 +28,10 @@ def _contains_api_key(node: object) -> bool:
     return False
 
 
-def _secret_env(ns: argparse.Namespace) -> str | None:
-    if ns.secret_stdin and ns.secret_env is not None:
-        raise _io.CliUsageError("cannot combine --secret-stdin and --secret-env")
-    if ns.secret_env is None:
-        return None
-    if not (ev := str(ns.secret_env).strip()) or ev not in os.environ:
-        raise _io.CliUsageError("secret environment variable is missing or unset")
-    return ev
-
-
-def _parse_body(raw: str, *, secret_stdin: bool) -> dict[str, Any]:
-    if secret_stdin and raw.strip() == "@-":
-        raise _io.CliUsageError("cannot combine --body @- with --secret-stdin")
-    data = _io.parse_json_arg(raw, flag="--body")
-    if _contains_api_key(data):
-        raise _io.CliUsageError("do not pass api_key in --body; use --secret-stdin/--secret-env")
-    return data
-
-
-def _read_secret(ns: argparse.Namespace, label: str, *, allow_prompt: bool) -> SecretStr:
-    ev, st = _secret_env(ns), bool(ns.secret_stdin)
-    raw = _io.read_secret_input(
-        label=f"{label} API key",
-        from_stdin=st,
-        env_var=ev,
-        allow_prompt=allow_prompt and ev is None,
+def _parse_models_body(raw: str, *, secret_stdin: bool) -> dict[str, Any]:
+    return sec.parse_secret_free_body(
+        raw, secret_stdin=secret_stdin, has_secret=_contains_api_key, error_msg=_BODY_SEC_ERR
     )
-    return SecretStr(raw)
 
 
 def _binding_line(slot: str, b: mr.CapabilityBinding | None, *, inherit: str | None = None) -> str:
@@ -130,13 +104,10 @@ def _ensure_slot_dict(payload: dict[str, Any], slot: str, flag: str) -> dict[str
 
 
 async def _cmd_set(ctx: cli.AdminCliContext, *, project: bool) -> int:
-    ns, slot, clears = ctx.ns, ctx.ns.secret_slot, list(ctx.ns.clear_secret or ())
+    ns = ctx.ns
     pid = uuid_segment(ns.project_id, label="project_id") if project else ""
-    if (ns.secret_stdin or ns.secret_env is not None) and slot is None:
-        raise _io.CliUsageError("--secret-stdin and --secret-env require --secret-slot")
-    if slot is not None and slot in clears:
-        raise _io.CliUsageError(f"cannot both set and clear api_key for {slot}")
-    payload = _parse_body(str(ns.body), secret_stdin=bool(ns.secret_stdin))
+    slot, clears = sec.validate_secret_slot_flags(ns, clear_label=lambda s: f"api_key for {s}")
+    payload = _parse_models_body(str(ns.body), secret_stdin=bool(ns.secret_stdin))
     for c_slot in clears:
         _ensure_slot_dict(payload, c_slot, "--clear-secret")["clear_api_key"] = True
     if slot is not None:
@@ -144,9 +115,9 @@ async def _cmd_set(ctx: cli.AdminCliContext, *, project: bool) -> int:
     cls_t = mr.ProjectModelsOverrideUpdate if project else mr.SystemModelsConfigUpdate
     cls_t.model_validate(payload)
     if slot is not None:
-        _secret_env(ns)
-        ctx.require_target()
-        payload[slot]["api_key"] = _read_secret(ns, slot, allow_prompt=True)
+        payload[slot]["api_key"] = sec.resolve_secret_after_precheck(
+            ctx, ns, slot, allow_prompt=True
+        )
     if project:
         pb = mr.ProjectModelsOverrideUpdate.model_validate(payload)
         pr = await ctx.call(lambda a: a.models.put_project_models_config(pid, pb))
@@ -171,9 +142,9 @@ async def _cmd_discover(ctx: cli.AdminCliContext) -> int:
         payload["project_id"] = uuid_segment(ns.project_id, label="project_id")
     md.ModelDiscoveryRequest.model_validate(payload)
     if ns.secret_stdin or ns.secret_env is not None:
-        _secret_env(ns)
-        ctx.require_target()
-        payload["api_key"] = _read_secret(ns, str(ns.preset), allow_prompt=False)
+        payload["api_key"] = sec.resolve_secret_after_precheck(
+            ctx, ns, str(ns.preset), allow_prompt=False
+        )
     req = md.ModelDiscoveryRequest.model_validate(payload)
     res = await ctx.call(lambda a: a.models.discover_models(req))
     return ctx.emit(res, _discover_text(res))
@@ -182,7 +153,9 @@ async def _cmd_discover(ctx: cli.AdminCliContext) -> int:
 async def _cmd_test(ctx: cli.AdminCliContext) -> int:
     ns = ctx.ns
     payload: dict[str, Any] = (
-        {} if ns.body is None else _parse_body(str(ns.body), secret_stdin=bool(ns.secret_stdin))
+        {}
+        if ns.body is None
+        else _parse_models_body(str(ns.body), secret_stdin=bool(ns.secret_stdin))
     )
     if "capability" in payload and payload["capability"] != ns.capability:
         raise _io.CliUsageError("capability in --body must match --capability")
@@ -193,9 +166,9 @@ async def _cmd_test(ctx: cli.AdminCliContext) -> int:
         payload["query"] = ns.query
     md.ModelConnectionTestRequest.model_validate(payload)
     if ns.secret_stdin or ns.secret_env is not None:
-        _secret_env(ns)
-        ctx.require_target()
-        payload["api_key"] = _read_secret(ns, str(ns.capability), allow_prompt=False)
+        payload["api_key"] = sec.resolve_secret_after_precheck(
+            ctx, ns, str(ns.capability), allow_prompt=False
+        )
     req = md.ModelConnectionTestRequest.model_validate(payload)
     res = await ctx.call(lambda a: a.models.test_model_connection(req))
     return ctx.emit(res, _probe_text(res))
@@ -248,6 +221,4 @@ def register(sub: Any) -> None:
     pm_set.add_argument("--secret-slot", choices=_SLOTS, default=None)
     pm_set.add_argument("--clear-secret", action="append", choices=_SLOTS, default=None)
 
-    for p in (p_set, p_disc, p_test, pm_set):
-        p.add_argument("--secret-stdin", action="store_true")
-        p.add_argument("--secret-env", default=None)
+    sec.add_secret_input_flags((p_set, p_disc, p_test, pm_set))

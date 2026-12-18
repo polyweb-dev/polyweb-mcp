@@ -93,7 +93,7 @@ async def test_all_86_registration_policy_schemas_and_annotations():
     p_list = (*p_list, {"toolsets": ps_t}, {"toolsets": er_t | {ts.RETENTION}})
     ro, nd, ps, er = [{t.name for t in await _mk(**kw).list_tools()} for kw in p_list]
     ro_o, d_o = {n for n, _, c in _SPEC if c[0] == "R"}, {n for n, _, c in _SPEC if c[0] == "D"}
-    assert len(ro) == 44 and "preview_project_settings_copy" in ro and ro_o <= ro
+    assert len(ro) == 43 and "preview_project_settings_copy" in ro and ro_o <= ro
     assert not (({n for n, _, _ in _SPEC} - ro_o) & ro) and len(nd) == 79 and not (d_o & nd)
     assert ps == {"get_system_health"} | {n for n, g, _ in _SPEC if g in "ps"}
     assert er == {n for n, g, _ in _SPEC if g in "eor"}

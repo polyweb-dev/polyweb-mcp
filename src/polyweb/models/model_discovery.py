@@ -14,8 +14,8 @@ from polyweb.models import model_registry as mr
 
 def _mask_api_key_payload(data: object) -> object:
     if not isinstance(data, Mapping):
-        raise ca._redacted_error("input must be a valid dictionary")
-    return {k: ca._mask_secret_value(v) if k == "api_key" else v for k, v in data.items()}
+        raise ca.redacted_error("input must be a valid dictionary")
+    return {k: ca.mask_secret_value(v) if k == "api_key" else v for k, v in data.items()}
 
 
 def _clean_sample_texts(values: list[str] | None, *, label: str) -> list[str] | None:
@@ -42,7 +42,7 @@ class SystemModelsConfigResponse(mr.SystemModelsConfig):
     )
 
 
-class DiscoveredModel(ca._AdminBaseModel):
+class DiscoveredModel(ca.AdminBaseModel):
     """Normalized model metadata returned by dynamic provider catalog discovery."""
 
     id: ca._ModelId
@@ -56,14 +56,14 @@ class DiscoveredModel(ca._AdminBaseModel):
     raw_id: str = py.Field(min_length=1, max_length=256)
 
 
-class ModelDiscoveryRequest(ca._AdminBaseModel):
+class ModelDiscoveryRequest(ca.AdminBaseModel):
     """Request to dynamically discover models from a cloud, local, or custom provider."""
 
     capability: mr.CapabilitySlot
     provider_preset: mr.ProviderPresetId = "custom"
     deployment_mode: mr.DeploymentMode | None = None
-    base_url: ca._EndpointUrl = None
-    api_key: ca._ApiKeySecret = None
+    base_url: ca.EndpointUrl = None
+    api_key: ca.ApiKeySecret = None
     refresh: py.StrictBool = False
     project_id: UUID | None = None
 
@@ -73,7 +73,7 @@ class ModelDiscoveryRequest(ca._AdminBaseModel):
         return _mask_api_key_payload(data)
 
 
-class ModelDiscoveryResponse(ca._AdminBaseModel):
+class ModelDiscoveryResponse(ca.AdminBaseModel):
     """Structured outcome of a live provider model catalog discovery request."""
 
     ok: py.StrictBool
@@ -88,18 +88,18 @@ class ModelDiscoveryResponse(ca._AdminBaseModel):
     status_code: py.StrictInt | None = py.Field(default=None, ge=100, le=599)
 
 
-class ModelConnectionTestRequest(ca._AdminBaseModel):
+class ModelConnectionTestRequest(ca.AdminBaseModel):
     """Draft-capable connection probe request for one capability slot."""
 
     capability: mr.CapabilitySlot
     provider_preset: mr.ProviderPresetId | None = None
     deployment_mode: mr.DeploymentMode | None = None
     backend: mr.ModelProtocol | None = None
-    base_url: ca._EndpointUrl = None
-    model: ca._OptionalModelId = None
+    base_url: ca.EndpointUrl = None
+    model: ca.OptionalModelId = None
     dimensions: py.StrictInt | None = py.Field(default=None, ge=64, le=4096)
     timeout_ms: py.StrictInt | None = py.Field(default=None, ge=100, le=60000)
-    api_key: ca._ApiKeySecret = None
+    api_key: ca.ApiKeySecret = None
     project_id: UUID | None = None
     query: ca._QueryText | None = None
     documents: list[str] | None = py.Field(default=None, max_length=16)
@@ -134,7 +134,7 @@ class ModelConnectionTestRequest(ca._AdminBaseModel):
         return self
 
 
-class ModelConnectionTestResponse(ca._AdminBaseModel):
+class ModelConnectionTestResponse(ca.AdminBaseModel):
     """Structured result of a capability-aware live model connection probe."""
 
     ok: py.StrictBool

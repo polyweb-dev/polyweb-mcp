@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib
+import json
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -29,6 +30,8 @@ from polyweb.services import settings as ss
 DEFAULT_DISCOVERY_TTL_S: Final[float] = 60.0
 DEFAULT_DISCOVERY_TIMEOUT_S: Final[float] = 8.0
 _MAX_CACHE_ENTRIES: Final[int] = 128
+_MAX_DISCOVERY_BODY_BYTES: Final[int] = 2 * 1024 * 1024
+_MAX_DISCOVERED_MODELS: Final[int] = 500
 _OPTIONAL_CATALOG_PRESETS: Final[frozenset[str]] = frozenset(
     {"custom", "jina", "voyage", "local_systemone"}
 )
@@ -230,6 +233,17 @@ def _cohere_target(
     )
 
 
+def _custom_target(
+    preset: mr.ProviderPresetId, base_url: str, api_key: str | None
+) -> _CatalogTarget:
+    root = _strip_suffixes(base_url, ("/api/alpha/decisions", "/decisions"))
+    url = root if root.endswith("/models") else f"{root}/models"
+    path = urlsplit(root).path
+    needs_v1 = preset == "custom" and not root.endswith("/models") and not path.endswith("/v1")
+    fallback = f"{root}/v1/models" if needs_v1 else None
+    return _CatalogTarget(endpoint_url=url, fallback_url=fallback, headers=_bearer_headers(api_key))
+
+
 def _build_catalog_target(
     preset: mr.ProviderPresetId,
     capability: mr.CapabilitySlot,
@@ -256,9 +270,7 @@ def _build_catalog_target(
         root = _strip_suffixes(base_url, ("/embed", "/rerank", "/v1", "/info"))
         return _CatalogTarget(endpoint_url=f"{root}/info", headers=_bearer_headers(api_key))
     if preset in ("local_systemone", "custom"):
-        root = _strip_suffixes(base_url, ("/api/alpha/decisions", "/decisions"))
-        url = root if root.endswith("/models") else f"{root}/models"
-        return _CatalogTarget(endpoint_url=url, headers=_bearer_headers(api_key))
+        return _custom_target(preset, base_url, api_key)
     return _CatalogTarget(
         endpoint_url=_openai_models_url(base_url), headers=_bearer_headers(api_key)
     )
@@ -569,7 +581,7 @@ async def _discover_fastembed(
     ]
     res = md.ModelDiscoveryResponse(
         ok=True,
-        models=models,
+        models=_finalize_models(models, preset="fastembed", capability=capability, secrets=()),
         provider_preset="fastembed",
         capability=capability,
         endpoint_url="local://fastembed",
@@ -617,6 +629,45 @@ def _http_error_feedback(preset: mr.ProviderPresetId, status_code: int) -> tuple
     )
 
 
+class _CatalogTooLargeError(ValueError):
+    """Raised when a provider catalog HTTP body exceeds _MAX_DISCOVERY_BODY_BYTES."""
+
+
+def _scrub_discovered_model(
+    model: md.DiscoveredModel, secrets: Sequence[str | None]
+) -> md.DiscoveredModel:
+    name = reg.sanitize_model_error(model.name, secrets=secrets, fallback="[REDACTED]")[:256]
+    desc = (
+        reg.sanitize_model_error(model.description, secrets=secrets, fallback="[REDACTED]")[:2048]
+        if model.description is not None
+        else None
+    )
+    return model.model_copy(update={"name": name, "description": desc})
+
+
+def _model_sort_key(
+    model: md.DiscoveredModel, *, preset: mr.ProviderPresetId, capability: mr.CapabilitySlot
+) -> tuple[bool, str, str]:
+    if preset == "ollama" and capability == "embedding":
+        return (
+            not any(t in model.id.lower() for t in _EMBED_HINT_TOKENS),
+            model.id.lower(),
+            model.id,
+        )
+    return (False, model.id.lower(), model.id)
+
+
+def _finalize_models(
+    models: list[md.DiscoveredModel],
+    *,
+    preset: mr.ProviderPresetId,
+    capability: mr.CapabilitySlot,
+    secrets: Sequence[str | None],
+) -> list[md.DiscoveredModel]:
+    ordered = sorted(models, key=lambda m: _model_sort_key(m, preset=preset, capability=capability))
+    return [_scrub_discovered_model(m, secrets) for m in ordered[:_MAX_DISCOVERED_MODELS]]
+
+
 async def _send_get(
     client: httpx.AsyncClient,
     url: str,
@@ -624,20 +675,41 @@ async def _send_get(
     timeout: httpx.Timeout,
 ) -> httpx.Response:
     req = httpx.Request("GET", url, headers=headers, extensions={"timeout": timeout.as_dict()})
-    return await client.send(req, auth=None, follow_redirects=False)
+    return await client.send(req, auth=None, follow_redirects=False, stream=True)
+
+
+async def _read_bounded_body(resp: httpx.Response) -> bytes:
+    raw_cl = resp.headers.get("content-length")
+    if raw_cl is not None:
+        stripped = raw_cl.strip()
+        if stripped.isdigit() and int(stripped) > _MAX_DISCOVERY_BODY_BYTES:
+            raise _CatalogTooLargeError()
+    buf = bytearray()
+    async for chunk in resp.aiter_bytes():
+        buf.extend(chunk)
+        if len(buf) > _MAX_DISCOVERY_BODY_BYTES:
+            raise _CatalogTooLargeError()
+    return bytes(buf)
 
 
 async def _fetch_catalog_response(
     client: httpx.AsyncClient,
     target: _CatalogTarget,
     timeout: httpx.Timeout,
-) -> tuple[httpx.Response, str]:
+) -> tuple[int, bytes | None, str]:
     headers = target.headers or {"Accept": "application/json"}
-    resp = await _send_get(client, target.endpoint_url, headers, timeout)
-    if resp.status_code in (404, 405) and target.fallback_url is not None:
-        resp = await _send_get(client, target.fallback_url, headers, timeout)
-        return resp, target.fallback_url
-    return resp, target.endpoint_url
+    used_url = target.endpoint_url
+    resp = await _send_get(client, used_url, headers, timeout)
+    try:
+        if resp.status_code in (404, 405) and target.fallback_url is not None:
+            await resp.aclose()
+            used_url = target.fallback_url
+            resp = await _send_get(client, used_url, headers, timeout)
+        if not (200 <= resp.status_code < 300):
+            return resp.status_code, None, used_url
+        return resp.status_code, await _read_bounded_body(resp), used_url
+    finally:
+        await resp.aclose()
 
 
 def _network_error_message(exc: Exception, secrets: Sequence[str | None]) -> str:
@@ -685,7 +757,15 @@ async def _fetch_and_parse_catalog(
 ) -> md.ModelDiscoveryResponse:
     client, owns_client, timeout = resolve_cache_http_client(timeout_seconds, http_client)
     try:
-        resp, used_url = await _fetch_catalog_response(client, target, timeout)
+        status_code, raw_body, used_url = await _fetch_catalog_response(client, target, timeout)
+    except _CatalogTooLargeError:
+        return _error_response(
+            preset,
+            capability,
+            target.endpoint_url,
+            "Model catalog response exceeded the 2 MiB size limit. Enter a model ID manually.",
+            secrets=secrets,
+        )
     except (httpx.HTTPError, OSError, ValueError) as exc:
         return _error_response(
             preset,
@@ -698,40 +778,42 @@ async def _fetch_and_parse_catalog(
         if owns_client:
             await client.aclose()
 
-    if not (200 <= resp.status_code < 300):
-        ok_flag, msg = _http_error_feedback(preset, resp.status_code)
+    if raw_body is None:
+        ok_flag, msg = _http_error_feedback(preset, status_code)
         return _error_response(
             preset,
             capability,
             used_url,
             msg,
             ok=ok_flag,
-            status_code=resp.status_code,
+            status_code=status_code,
             secrets=secrets,
         )
 
     try:
-        body: object = resp.json()
-    except ValueError:
+        body: object = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
         return _error_response(
             preset,
             capability,
             used_url,
             "Endpoint returned invalid JSON for model catalog. Enter a model ID manually.",
-            status_code=resp.status_code,
+            status_code=status_code,
             secrets=secrets,
         )
 
+    parsed = _parse_catalog_body(preset, capability, body)
+    models = _finalize_models(parsed, preset=preset, capability=capability, secrets=secrets)
     return md.ModelDiscoveryResponse(
         ok=True,
-        models=_parse_catalog_body(preset, capability, body),
+        models=models,
         provider_preset=preset,
         capability=capability,
         endpoint_url=used_url,
         cached=False,
         fetched_at=datetime.now(UTC),
         manual_entry_allowed=True,
-        status_code=resp.status_code,
+        status_code=status_code,
     )
 
 
@@ -745,7 +827,7 @@ def _validate_target_inputs(
     secrets: Sequence[str | None],
 ) -> tuple[str, str | None] | md.ModelDiscoveryResponse:
     preset_meta = mr.get_provider_preset(preset)
-    raw_base = base_url if base_url is not None else preset_meta.default_base_url
+    raw_base = base_url if base_url is not None else preset_meta.base_url_for(capability)
     try:
         valid_base = cm.validate_cache_endpoint_url(raw_base, allow_private=allow_priv)
     except ValueError as exc:
@@ -846,7 +928,7 @@ async def discover_models(
     registry = reg.ModelRegistryService(
         repository, secret_store, allow_private_endpoints=allow_priv
     )
-    _, _, eff_priv = await registry.resolve_effective_binding(
+    _, eff_priv = await registry.resolve_probe_context(
         request.capability, project_id=request.project_id
     )
     inline_secret = ca.clean_secret(request.api_key)
@@ -861,7 +943,11 @@ async def discover_models(
         )
 
     preset_meta = mr.get_provider_preset(request.provider_preset)
-    raw_base = request.base_url if request.base_url is not None else preset_meta.default_base_url
+    raw_base = (
+        request.base_url
+        if request.base_url is not None
+        else preset_meta.base_url_for(request.capability)
+    )
     checked = _validate_target_inputs(
         request.provider_preset,
         request.capability,

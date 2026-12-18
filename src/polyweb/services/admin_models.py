@@ -2,20 +2,15 @@
 
 from __future__ import annotations
 
-import re
-from typing import Any, Final
-from urllib.parse import quote
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, SecretStr
 
 from polyweb.models import model_discovery as md
 from polyweb.models import model_registry as mr
-from polyweb.services.admin_client import AdminResource, uuid_segment
+from polyweb.services.admin_client import AdminResource, scrub_client_error, uuid_segment
 from polyweb.services.api_client import PolywebClientError
-
-_PCT_HEX_RE: Final[re.Pattern[str]] = re.compile(r"%[0-9A-F]{2}")
-_ERROR_TEXT_FIELDS: Final[tuple[str, ...]] = ("detail", "provider", "server_code", "trace_id")
 
 type _SecretBody = (
     mr.SystemModelsConfigUpdate
@@ -38,31 +33,6 @@ def _iter_inline_secrets(body: _SecretBody) -> list[str]:
     return found
 
 
-def _secret_pattern(body: _SecretBody) -> re.Pattern[str] | None:
-    patterns: dict[str, int] = {}
-    for raw in _iter_inline_secrets(body):
-        patterns[re.escape(raw)] = len(raw)
-        for safe in ("", "/"):
-            if (quoted := quote(raw, safe=safe)) != raw:
-                encoded = _PCT_HEX_RE.sub(lambda m: f"(?i:{m.group(0)})", re.escape(quoted))
-                patterns[encoded] = len(quoted)
-    if not patterns:
-        return None
-    return re.compile("|".join(sorted(patterns, key=lambda p: (patterns[p], p), reverse=True)))
-
-
-def _scrub_error(exc: PolywebClientError, body: _SecretBody) -> PolywebClientError:
-    if (pattern := _secret_pattern(body)) is None:
-        return exc
-    updates = {
-        field: red
-        for field in _ERROR_TEXT_FIELDS
-        if isinstance(val := getattr(exc.payload, field), str)
-        and (red := pattern.sub("[REDACTED]", val)) != val
-    }
-    return PolywebClientError(exc.payload.model_copy(update=updates)) if updates else exc
-
-
 class AdminModelsClient(AdminResource):
     """Control-plane client for system/project model registry, discovery, and probes."""
 
@@ -80,7 +50,7 @@ class AdminModelsClient(AdminResource):
                 method, path, model, body=body, exclude_unset=True, reveal_secrets=True, **kw
             )
         except PolywebClientError as exc:
-            scrubbed = _scrub_error(exc, body)
+            scrubbed = scrub_client_error(exc, _iter_inline_secrets(body))
         raise scrubbed
 
     async def get_system_models_config(self) -> md.SystemModelsConfigResponse:
