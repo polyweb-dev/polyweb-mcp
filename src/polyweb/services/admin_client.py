@@ -13,6 +13,7 @@ from polyweb.models.client import ClientErrorCode, ClientErrorPayload
 from polyweb.services.api_client import PolywebApiClient, PolywebClientError
 
 if TYPE_CHECKING:
+    from polyweb.services.admin_models import AdminModelsClient
     from polyweb.services.admin_projects import AdminProjectsClient
     from polyweb.services.admin_system import AdminSystemClient
     from polyweb.services.admin_vault import AdminVaultClient
@@ -158,6 +159,7 @@ class AdminApiClient:
         self.projects: AdminProjectsClient = AdminProjectsClient(api)
         self.vault: AdminVaultClient = AdminVaultClient(api)
         self._system: AdminSystemClient | None = None
+        self._models: AdminModelsClient | None = None
 
     @property
     def system(self) -> AdminSystemClient:
@@ -166,6 +168,14 @@ class AdminApiClient:
 
             self._system = AdminSystemClient(self.api)
         return self._system
+
+    @property
+    def models(self) -> AdminModelsClient:
+        if self._models is None:
+            from polyweb.services.admin_models import AdminModelsClient
+
+            self._models = AdminModelsClient(self.api)
+        return self._models
 
     async def __aenter__(self) -> Self:
         await self.api.__aenter__()

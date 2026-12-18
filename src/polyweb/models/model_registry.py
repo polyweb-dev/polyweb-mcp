@@ -65,7 +65,7 @@ _CAP_BASE_URLS: Final[dict[str, dict[str, str]]] = {
     },
 }
 _PRESET_ROWS: Final[tuple[str, ...]] = (
-    "openrouter|OpenRouter|cloud||openrouter.ai/api/v1|openrouter_models|1|edl|"
+    "openrouter|OpenRouter|cloud||openrouter.ai/api/v1|openrouter_models|1|erdl|"
     "openrouter.ai/docs|openrouter.ai/keys|d=systemone_http",
     "google_gemini|Google Gemini|cloud||generativelanguage.googleapis.com/v1beta/openai||"
     "1|el|ai.google.dev/gemini-api/docs/openai|aistudio.google.com/apikey|",

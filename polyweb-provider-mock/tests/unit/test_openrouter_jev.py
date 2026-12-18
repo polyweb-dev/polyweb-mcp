@@ -1336,3 +1336,60 @@ async def test_openrouter_v1_rerank_deterministic_validation_and_replay(
     rb = rep.json()
     assert rep.status_code == 200 and rb["provider"] == "VoyageAI by MongoDB"
     assert [(x["index"], x["relevance_score"]) for x in rb["results"]] == [(0, 0.772), (1, 0.298)]
+
+
+async def test_openrouter_discovery_catalog_and_chat_probe_routes(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Public catalog GET routes work without auth and return deterministic normalized catalogs.
+    emb = await client.get("/openrouter/api/v1/embeddings/models")
+    assert emb.status_code == 200
+    emb_ids = [m["id"] for m in emb.json()["data"]]
+    assert "openai/text-embedding-3-small" in emb_ids and "baai/bge-m3" in emb_ids
+
+    rr = await client.get("/openrouter/api/v1/rerank/models")
+    assert rr.status_code == 200
+    rr_ids = [m["id"] for m in rr.json()["data"]]
+    assert "mongodb/rerank-3-lite" in rr_ids and "cohere/rerank-v3.5" in rr_ids
+
+    all_models = await client.get("/openrouter/api/v1/models")
+    assert all_models.status_code == 200
+    all_ids = [m["id"] for m in all_models.json()["data"]]
+    assert "typesafe/jev-1.14" in all_ids and "openai/gpt-4o-mini" in all_ids
+
+    decisions_only = await client.get(
+        "/openrouter/api/v1/models", params={"output_modalities": "decisions"}
+    )
+    assert decisions_only.status_code == 200
+    assert [m["id"] for m in decisions_only.json()["data"]] == ["typesafe/jev-1.14"]
+
+    # Configured key rejects invalid Authorization header even on catalog GET routes.
+    monkeypatch.setenv("POLYWEB_MOCK_OPENROUTER_API_KEY", "or-secret-cat")
+    bad_auth = await client.get("/openrouter/api/v1/models", headers=AUTH_HEADERS)
+    assert bad_auth.status_code == 401
+    good_auth = await client.get(
+        "/openrouter/api/v1/models", headers={"Authorization": "Bearer or-secret-cat"}
+    )
+    assert good_auth.status_code == 200
+
+    # Lightweight chat completions route supports LLM live probes.
+    chat = await client.post(
+        "/openrouter/api/v1/chat/completions",
+        json={"model": "openai/gpt-4o-mini", "messages": [{"role": "user", "content": "ok"}]},
+        headers={"Authorization": "Bearer or-secret-cat"},
+    )
+    assert chat.status_code == 200
+    assert chat.json()["choices"][0]["message"]["content"] == "ok"
+
+
+async def test_openrouter_host_dispatch_for_discovery_routes(store: MockStore) -> None:
+    app = MockApplication(store, discover(), admin_token="s3cret", rng=random.Random(2))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+        resp = await http.get(
+            "/api/v1/models",
+            params={"output_modalities": "decisions"},
+            headers={"Host": "openrouter.ai"},
+        )
+        assert resp.status_code == 200
+        assert [m["id"] for m in resp.json()["data"]] == ["typesafe/jev-1.14"]

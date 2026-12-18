@@ -78,6 +78,7 @@ only-include = [
 addopts = "--strict-config --strict-markers"
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = ["live: opt-in tests hitting live external provider endpoints"]
 
 # Mutation testing (.woodpecker/api-mutation.yaml). mutmut runs each mutant's covering
 # tests with real pytest in a forked process, so fixtures, parametrize and async work.
