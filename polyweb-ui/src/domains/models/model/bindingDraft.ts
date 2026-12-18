@@ -1,4 +1,5 @@
 /** Pure editing model for one capability binding: drafts, preset application, validation, diffs, and write payloads. */
+import { ENDPOINT_URL_ERROR, isValidEndpointUrl } from "@/shared/lib/endpointUrl"
 import {
   DEPLOYMENT_MODES, SLOT_PROTOCOLS,
   type ActiveCapability, type CapabilityBinding, type CapabilityBindingUpdate, type DeploymentMode, type ModelConnectionTestRequest,
@@ -22,8 +23,6 @@ export interface BindingDraft {
 export type BindingField = "base_url" | "dimensions"
 export type BindingErrors = Partial<Record<BindingField, string>>
 
-const HTTP_URL_RE = /^https?:\/\/[^/\s?#\\@]+(?::\d+)?(?:\/[^\s?#\\]*)?$/i
-export const ENDPOINT_URL_ERROR = "Enter a valid http or https URL without query or spaces"
 export const DIMENSIONS_ERROR = "Enter a whole number from 64 to 4,096"
 const KEYLESS_PROTOCOLS: readonly ModelProtocol[] = ["none", "fastembed", "heuristic", "systemone_mock"]
 
@@ -39,6 +38,13 @@ export function protocolFor(preset: ModelProviderPreset, capability: ActiveCapab
   if (SLOT_PROTOCOLS[capability].includes(preferred)) return preferred
   return capability === "decisions" ? "systemone_http" : "openai_compat"
 }
+
+/** HTTP protocols a slot accepts, offered by the editable Protocol field. */
+export const endpointProtocols = (capability: ActiveCapability): ModelProtocol[] => SLOT_PROTOCOLS[capability].filter(usesEndpoint)
+
+/** The endpoint a preset uses for one capability: its per-capability URL, else its default, else none. */
+export const presetBaseUrl = (preset: ModelProviderPreset | null, capability: ActiveCapability): string | null =>
+  preset ? (preset.capability_base_urls[capability] ?? preset.default_base_url) : null
 
 /** Presets that serve a capability in one deployment mode, in backend order. */
 export const presetsFor = (presets: readonly ModelProviderPreset[], capability: ActiveCapability, mode: DeploymentMode): ModelProviderPreset[] =>
@@ -58,7 +64,7 @@ export function applyPreset(draft: BindingDraft, preset: ModelProviderPreset, ca
   if (draft.provider_preset === preset.id && draft.deployment_mode === preset.deployment_mode) return draft
   return {
     ...draft, enabled: true, deployment_mode: preset.deployment_mode, provider_preset: preset.id, backend: protocolFor(preset, capability),
-    base_url: preset.default_base_url ?? "", model: "", api_key: "",
+    base_url: presetBaseUrl(preset, capability) ?? "", model: "", api_key: "",
   }
 }
 
@@ -81,7 +87,6 @@ export function applyEnabled(draft: BindingDraft, enabled: boolean, presets: rea
   return { ...applyMode({ ...draft, provider_preset: "" }, mode, presets, capability), enabled: true }
 }
 
-export const isValidEndpointUrl = (raw: string): boolean => !raw.trim() || HTTP_URL_RE.test(raw.trim())
 export function parseDimensions(raw: string): number | null {
   const num = raw.trim() ? Number(raw) : Number.NaN
   return Number.isInteger(num) && num >= 64 && num <= 4096 ? num : null
@@ -107,11 +112,14 @@ export function endpointOrigin(raw: string | null): string | null {
   }
 }
 
-/** A stored key is bound to its origin: saving a new origin without a new key drops it. */
-export function storedKeyWillDrop(saved: CapabilityBinding | null, draft: BindingDraft): boolean {
+/**
+ * A stored key is bound to its origin: saving a new origin without a new key drops it. An empty endpoint
+ * resolves to the provider's default for the capability first, as the server does.
+ */
+export function storedKeyWillDrop(saved: CapabilityBinding | null, draft: BindingDraft, defaultUrl: string | null): boolean {
   if (!saved?.api_key_configured || draft.api_key.trim() || draft.clear_api_key) return false
-  const savedOrigin = saved.vault_origin ?? endpointOrigin(saved.base_url)
-  return savedOrigin !== null && endpointOrigin(draft.base_url) !== savedOrigin
+  const savedOrigin = saved.vault_origin ?? endpointOrigin(saved.base_url ?? defaultUrl)
+  return savedOrigin !== null && endpointOrigin(draft.base_url.trim() || defaultUrl) !== savedOrigin
 }
 
 const clean = (value: string): string | null => value.trim() || null
@@ -166,6 +174,6 @@ export function withModel(draft: BindingDraft, capability: ActiveCapability, mod
   const dims = capability === "embedding" && dimensions !== null ? String(dimensions) : draft.dimensions
   return { ...draft, model: modelId, dimensions: dims }
 }
-/** Restore the provider's default endpoint and clear the model choice. */
-export const resetToPreset = (draft: BindingDraft, preset: ModelProviderPreset | null): BindingDraft =>
-  ({ ...draft, base_url: preset ? (preset.default_base_url ?? "") : draft.base_url, model: "" })
+/** Restore the provider's default endpoint for the capability and clear the model choice. */
+export const resetToPreset = (draft: BindingDraft, preset: ModelProviderPreset | null, capability: ActiveCapability): BindingDraft =>
+  ({ ...draft, base_url: preset ? (presetBaseUrl(preset, capability) ?? "") : draft.base_url, model: "" })

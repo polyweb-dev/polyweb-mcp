@@ -3,9 +3,9 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import {
   applyEnabled, getSystemModelsConfig, updateSystemModelsConfig, type ActiveCapability, type BindingDraft, type SystemModelsConfigResponse,
 } from "@/domains/models"
-import { redactSecrets } from "@/domains/cache"
 import { isConflict, isForbidden } from "@/shared/api/conflict"
 import { errorMessage } from "@/shared/api/http"
+import { redactSecrets } from "@/shared/lib/redactSecrets"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import { CLEAN_MODELS_EDIT, buildModelsUpdate, deriveModelsView, typedKeys, type ModelsEditState, type ModelsView } from "./systemModelsForm"
 

@@ -9,12 +9,13 @@ export const PROJECT_MODEL_CAPABILITIES = ["rerank", "decisions"] as const
 export type ProjectModelCapability = (typeof PROJECT_MODEL_CAPABILITIES)[number]
 /** Follow the system, use the project's own model, or switch the capability off for this project. */
 export type OverrideMode = "inherit" | "custom" | "off"
+/** `binding` is null while nothing was configured: inheriting, or switched straight from inherit to off. */
 export interface OverrideDraft { mode: OverrideMode; binding: BindingDraft | null }
 export type OverrideEdits = Partial<Record<ProjectModelCapability, OverrideDraft>>
 
 /** Shown when the caller cannot read the system preset catalog: any OpenAI- or Decisions-compatible endpoint still works. */
 export const CUSTOM_ENDPOINT_PRESET: ModelProviderPreset = {
-  id: "custom", label: "Custom endpoint", deployment_mode: "custom", protocol: "openai_compat", capability_protocols: {}, default_base_url: null,
+  id: "custom", label: "Custom endpoint", deployment_mode: "custom", protocol: "openai_compat", capability_protocols: {}, default_base_url: null, capability_base_urls: {},
   discovery_strategy: "custom_openai_models", requires_api_key: false, supports_keyless: true, docs_url: null, api_key_url: null,
   supported_capabilities: ["embedding", "rerank", "decisions", "llm"],
 }
@@ -43,7 +44,8 @@ function seedDraft(loaded: ProjectModelsConfig, cap: ProjectModelCapability, pre
 
 export function switchMode(ctx: { current: OverrideDraft; mode: OverrideMode; loaded: ProjectModelsConfig; cap: ProjectModelCapability; presets: readonly ModelProviderPreset[] }): OverrideDraft {
   const { current, mode, loaded, cap, presets } = ctx
-  if (mode === "inherit") return { mode, binding: current.binding }
+  // Inherit -> Off without an override writes a clean disabled binding, never a seeded provider or URL.
+  if (mode === "inherit" || (mode === "off" && current.binding === null)) return { mode, binding: current.binding }
   const binding = current.binding ?? seedDraft(loaded, cap, presets)
   return { mode, binding: applyEnabled(binding, mode === "custom", presets, cap) }
 }
@@ -65,7 +67,7 @@ export function buildProjectModelsUpdate(loaded: ProjectModelsConfig, overrides:
   for (const cap of PROJECT_MODEL_CAPABILITIES) {
     const override = overrides[cap]
     if (overrideChanges(loaded, override, cap) === 0) continue
-    update[cap] = override.mode === "inherit" || !override.binding ? null : toBindingUpdate(override.binding, cap)
+    update[cap] = override.mode === "inherit" ? null : toBindingUpdate(override.binding ?? draftFromBinding(EMPTY_BINDING), cap)
   }
   return update
 }

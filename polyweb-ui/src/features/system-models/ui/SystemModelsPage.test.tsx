@@ -59,6 +59,8 @@ describe("SystemModelsPage embeddings", () => {
     expect(providers().queryByRole("button", { name: /FastEmbed/ })).toBeNull()
     expect(screen.getByText("Stored in vault")).toBeInTheDocument()
     expect(screen.getByText("****wxyz")).toBeInTheDocument()
+    // A stored key is not a verified key: the check mark stays decorative.
+    expect(screen.queryByLabelText("Key verified")).toBeNull()
     expect(screen.getByRole("link", { name: /Get your API key/ })).toHaveAttribute("href", "https://openrouter.ai/keys")
 
     const active = await findModel(/BGE-M3/)
@@ -104,6 +106,24 @@ describe("SystemModelsPage embeddings", () => {
     await user.type(screen.getByLabelText("Custom model ID"), "vendor/private-model")
     expect(screen.getByRole("region", { name: "Unsaved changes" })).toHaveTextContent("1 unsaved change")
     expect(models().queryByRole("radio", { checked: true })).toBeNull()
+  })
+
+  it("keeps a hand-typed model id editable when it matches a listed model", async () => {
+    installModelsStub()
+    const user = await renderPage()
+
+    const manual = await screen.findByLabelText("Custom model ID", {}, WAIT)
+    await user.type(manual, "openai/text-embedding-3-small")
+    expect(manual).toHaveValue("openai/text-embedding-3-small")
+    expect(models().getByRole("radio", { name: /Text Embedding 3 Small/ })).toBeChecked()
+  })
+
+  it("explains an empty catalog with the server's note instead of discarding it", async () => {
+    installModelsStub({ discover: () => ok(discoveryFixture([], { error: "This provider serves one fixed model." })) })
+    await renderPage()
+
+    expect(await screen.findByText("This provider serves one fixed model. Enter a model ID below", {}, WAIT)).toBeInTheDocument()
+    expect(screen.queryByRole("alert")).toBeNull()
   })
 
   it("shows the endpoint rejection banner and retries discovery with a forced refresh", async () => {
@@ -152,6 +172,7 @@ describe("SystemModelsPage reranking and decisions", () => {
     await user.type(screen.getByLabelText("API key"), "co-secret")
     await user.click(await findModel(/Rerank v3.5/))
 
+    expect(screen.getByRole("form", { name: "Test reranking" })).toBeInTheDocument()
     await user.type(screen.getByLabelText("Query"), "cancel asyncio task")
     await user.type(screen.getByLabelText("Documents, one per line"), "Task.cancel() stops a task{enter}Paris weather")
     await user.click(screen.getByRole("button", { name: "Rerank documents" }))
@@ -180,6 +201,58 @@ describe("SystemModelsPage reranking and decisions", () => {
     await user.click(screen.getByRole("button", { name: "Run decision" }))
     expect(await screen.findByText("realtime")).toBeInTheDocument()
     expect(screen.getByText("Cacheable").nextSibling).toHaveTextContent("No")
+  })
+})
+
+describe("SystemModelsPage custom endpoints", () => {
+  it("configures a custom TEI reranker with the editable protocol and discovers once, only after a URL settles", async () => {
+    const stub = installModelsStub({ discover: () => ok(discoveryFixture([], { capability: "rerank", provider_preset: "custom" })) })
+    const user = await renderPage()
+
+    await user.click(screen.getByRole("tab", { name: /Reranking/ }))
+    await user.click(screen.getByRole("switch", { name: "Enable reranking" }))
+    expect(screen.getByRole("radio", { name: /Custom endpoint/ })).toBeChecked()
+    expect(screen.getByText("Enter an endpoint URL to list its models")).toBeInTheDocument()
+    expect(screen.queryByRole("alert")).toBeNull()
+
+    const protocol = screen.getByRole("combobox", { name: "Protocol" })
+    expect(protocol).toHaveTextContent("OpenAI-compatible")
+    await user.click(protocol)
+    await user.click(screen.getByRole("option", { name: "TEI" }))
+    expect(protocol).toHaveTextContent("TEI")
+    await user.type(screen.getByLabelText("Custom model ID"), "BAAI/bge-reranker-v2-m3")
+    expect(discoverCalls(stub)).toHaveLength(0)
+
+    await user.type(screen.getByLabelText("Endpoint URL"), "http://tei.internal:8080")
+    expect(await screen.findByText("No models available. Enter a model ID below", {}, WAIT)).toBeInTheDocument()
+    expect(discoverCalls(stub)).toHaveLength(1)
+    expect(discoverCalls(stub)[0]?.body).toEqual({ capability: "rerank", provider_preset: "custom", deployment_mode: "custom", base_url: "http://tei.internal:8080" })
+
+    await user.click(within(screen.getByRole("region", { name: "Unsaved changes" })).getByRole("button", { name: "Save changes" }))
+    await screen.findByText("Model settings saved")
+    expect(stub.requests.find((r) => r.method === "PUT")?.body).toEqual({
+      expected_revision: 3,
+      rerank: {
+        enabled: true, deployment_mode: "custom", provider_preset: "custom", backend: "tei", base_url: "http://tei.internal:8080", model: "BAAI/bge-reranker-v2-m3",
+        dimensions: null, timeout_ms: 5000,
+      },
+    })
+  })
+})
+
+describe("SystemModelsPage secret hygiene", () => {
+  const SECRET = "sk-or/v1+secret=key"
+  const ENCODED = encodeURIComponent(SECRET)
+
+  it("scrubs the typed key, literal and URL-encoded, from save errors", async () => {
+    installModelsStub({ put: () => err(422, { detail: `upstream rejected ${SECRET} (sent as ${ENCODED})` }) })
+    const user = await renderPage()
+
+    await user.type(screen.getByLabelText("API key"), SECRET)
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(await screen.findByText(/rejected \[redacted\] \(sent as \[redacted\]\)/)).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain(SECRET)
+    expect(document.body.textContent).not.toContain(ENCODED)
   })
 })
 

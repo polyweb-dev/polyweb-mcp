@@ -1,5 +1,6 @@
+import { formatMs } from "@/shared/lib/formatTime"
 import { Tag } from "@/shared/ui/Tag"
-import { decisionRows, dimensionText, formatLatency } from "../model/testerFormat"
+import { decisionRows, dimensionText } from "../model/testerFormat"
 import type { ModelConnectionTestResponse } from "../model/modelsTypes"
 
 function renderFacts(result: ModelConnectionTestResponse) {
@@ -33,7 +34,7 @@ export function CapabilityTestResult({ result }: { result: ModelConnectionTestRe
   return (
     <div role="status" className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 text-[12px]">
       <Tag tone={mismatch ? "warning" : "success"}>{mismatch ? "Dimension mismatch" : "Reachable"}</Tag>
-      <span className="tnum text-[var(--muted)]">{formatLatency(result.latency_ms)}</span>
+      <span className="tnum text-[var(--muted)]">{formatMs(result.latency_ms)}</span>
       {renderFacts(result)}
     </div>
   )

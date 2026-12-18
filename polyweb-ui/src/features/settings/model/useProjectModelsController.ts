@@ -1,11 +1,11 @@
 /** Controller for project model overrides: shared-revision CAS saves, write-only keys, preset catalog, and page sync. */
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
-import { redactSecrets } from "@/domains/cache"
 import {
   getProjectModelsConfig, getSystemModelsConfig, updateProjectModelsConfig, type BindingDraft, type BindingErrors, type ModelProviderPreset, type ProjectModelsConfig,
 } from "@/domains/models"
 import { isConflict, isForbidden } from "@/shared/api/conflict"
 import { errorMessage } from "@/shared/api/http"
+import { redactSecrets } from "@/shared/lib/redactSecrets"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import {
   CUSTOM_ENDPOINT_PRESET, PROJECT_MODEL_CAPABILITIES, buildProjectModelsUpdate, currentOverride, overrideChanges, overrideErrors, switchMode, typedOverrideKeys,
@@ -27,6 +27,8 @@ export interface ProjectModelsOptions {
   settingsRevision: number | null
   canWrite: boolean
   canManageKeys: boolean
+  /** The caller may read the system preset catalog (`system.settings.read`); otherwise only a custom endpoint is offered. */
+  canReadPresets: boolean
   /** A save moved the shared project revision from `from` to `to`. */
   onSaved: (from: number, to: number) => void
 }
@@ -81,11 +83,11 @@ function usePresets(accountId: string, enabled: boolean): readonly ModelProvider
 }
 
 export function useProjectModelsController(options: ProjectModelsOptions) {
-  const { accountId, projectId, settingsRevision, canWrite, canManageKeys, onSaved } = options
+  const { accountId, projectId, settingsRevision, canWrite, canManageKeys, canReadPresets, onSaved } = options
   const scopeKey = `${accountId}:${projectId}:models`
   const resource = useScopedResource({ scopeKey, load: (signal) => getProjectModelsConfig(projectId, signal) })
   const { reload: reloadResource } = resource
-  const presets = usePresets(accountId, canWrite)
+  const presets = usePresets(accountId, canWrite && canReadPresets)
   const [saved, setSaved] = useState<{ scopeKey: string; data: ProjectModelsConfig } | null>(null)
   const [edits, setEdits] = useState<OverrideEdits>({})
   const [status, setStatus] = useState<Status>(INIT_STATUS)

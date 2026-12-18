@@ -29,6 +29,8 @@ export interface ModelProviderPreset {
   protocol: ModelProtocol
   capability_protocols: Partial<Record<CapabilitySlot, ModelProtocol>>
   default_base_url: string | null
+  /** Per-capability endpoints that differ from `default_base_url` (e.g. a compatibility path for one slot). */
+  capability_base_urls: Partial<Record<CapabilitySlot, string>>
   discovery_strategy: string
   requires_api_key: boolean
   supports_keyless: boolean

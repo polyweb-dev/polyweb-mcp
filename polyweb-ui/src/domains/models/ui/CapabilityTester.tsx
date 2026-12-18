@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { errorMessage } from "@/shared/api/http"
+import { redactSecrets } from "@/shared/lib/redactSecrets"
 import { Button } from "@/shared/ui/button"
 import { Field } from "@/shared/ui/Field"
 import { TextField } from "@/shared/ui/TextField"
 import { testModelConnection } from "../api/modelsApi"
 import { toProbeRequest, type BindingDraft } from "../model/bindingDraft"
+import { CAPABILITY_COPY } from "../model/modelFormat"
 import type { ActiveCapability, ModelConnectionTestRequest, ModelConnectionTestResponse } from "../model/modelsTypes"
-import { sampleLines } from "../model/testerFormat"
+import { sampleLines, scrubTestResult } from "../model/testerFormat"
 import { CapabilityTestResult } from "./CapabilityTestResult"
 
 type TestState = { kind: "idle" } | { kind: "running" } | { kind: "done"; result: ModelConnectionTestResponse } | { kind: "error"; message: string }
@@ -44,13 +46,15 @@ export function CapabilityTester({ idPrefix, capability, draft, projectId = null
     const seq = ++seqRef.current
     setState({ kind: "running" })
     const extra = { ...buildSample(capability, query, lines), ...(projectId ? { project_id: projectId } : {}) }
+    // The typed key goes out inline, so nothing the probe sends back may echo it.
+    const keys = [draft.api_key]
     void testModelConnection(toProbeRequest(draft, capability, extra)).then(
-      (result) => { if (seqRef.current === seq) setState({ kind: "done", result }) },
-      (err: unknown) => { if (seqRef.current === seq) setState({ kind: "error", message: errorMessage(err, "Connection test failed") }) },
+      (result) => { if (seqRef.current === seq) setState({ kind: "done", result: scrubTestResult(result, keys) }) },
+      (err: unknown) => { if (seqRef.current === seq) setState({ kind: "error", message: redactSecrets(errorMessage(err, "Connection test failed"), keys) }) },
     )
   }
   return (
-    <form aria-label={`Test ${capability}`} onSubmit={onSubmit} className="space-y-3">
+    <form aria-label={`Test ${CAPABILITY_COPY[capability].label.toLowerCase()}`} onSubmit={onSubmit} className="space-y-3">
       <TextField id={`${idPrefix}-test-query`} label={copy.query} type="text" placeholder={copy.placeholder} value={query} disabled={disabled || running} onChange={setQuery} />
       {copy.lines !== null && (
         <Field id={`${idPrefix}-test-lines`} label={copy.lines}>

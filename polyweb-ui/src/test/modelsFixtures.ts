@@ -11,7 +11,7 @@ export function bindingFixture(overrides: Partial<CapabilityBinding> = {}): Capa
 
 function presetFixture(overrides: Partial<ModelProviderPreset> & Pick<ModelProviderPreset, "id" | "label">): ModelProviderPreset {
   return {
-    deployment_mode: "cloud", protocol: "openai_compat", capability_protocols: {}, default_base_url: null, discovery_strategy: "openai_models",
+    deployment_mode: "cloud", protocol: "openai_compat", capability_protocols: {}, default_base_url: null, capability_base_urls: {}, discovery_strategy: "openai_models",
     requires_api_key: true, supports_keyless: false, docs_url: null, api_key_url: null, supported_capabilities: ["embedding", "rerank", "llm"],
     ...overrides,
   }
@@ -20,10 +20,12 @@ function presetFixture(overrides: Partial<ModelProviderPreset> & Pick<ModelProvi
 /** A slice of the backend catalog: cloud, local, self-hosted, and custom providers. */
 export const PRESETS_FIXTURE: ModelProviderPreset[] = [
   presetFixture({
-    id: "openrouter", label: "OpenRouter", default_base_url: "https://openrouter.ai", discovery_strategy: "openrouter_models",
+    id: "openrouter", label: "OpenRouter", default_base_url: "https://openrouter.ai", capability_base_urls: { decisions: "https://openrouter.ai" }, discovery_strategy: "openrouter_models",
     capability_protocols: { decisions: "systemone_http" }, api_key_url: "https://openrouter.ai/keys", supported_capabilities: ["embedding", "rerank", "decisions", "llm"],
   }),
-  presetFixture({ id: "cohere", label: "Cohere", default_base_url: "https://api.cohere.com", capability_protocols: { rerank: "cohere_v2" }, api_key_url: "https://dashboard.cohere.com/api-keys" }),
+  presetFixture({
+    id: "cohere", label: "Cohere", default_base_url: "https://api.cohere.com", capability_base_urls: { embedding: "https://api.cohere.com/compatibility/v1" }, capability_protocols: { rerank: "cohere_v2" }, api_key_url: "https://dashboard.cohere.com/api-keys",
+  }),
   presetFixture({ id: "fastembed", label: "FastEmbed (Local ONNX)", deployment_mode: "local", protocol: "fastembed", requires_api_key: false, supports_keyless: true, supported_capabilities: ["embedding"] }),
   presetFixture({ id: "ollama", label: "Ollama", deployment_mode: "local", default_base_url: "http://localhost:11434/v1", requires_api_key: false, supports_keyless: true, supported_capabilities: ["embedding", "llm"] }),
   presetFixture({ id: "tei", label: "Text Embeddings Inference (TEI)", deployment_mode: "self_hosted", protocol: "tei", default_base_url: "http://localhost:8080", requires_api_key: false, supports_keyless: true, supported_capabilities: ["embedding", "rerank"] }),

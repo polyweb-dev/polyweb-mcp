@@ -3,7 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ProjectModelsConfig } from "@/domains/models"
 import { err, ok, type RecordedRequest } from "@/test/fetchMock"
-import { PROJECT_ADMIN_PERMISSIONS, PROJECT_ALPHA_ID, PROJECT_MEMBER_PERMISSIONS } from "@/test/accessFixtures"
+import { PROJECT_ADMIN_PERMISSIONS, PROJECT_ALPHA_ID, PROJECT_MEMBER_PERMISSIONS, SYSTEM_ADMIN_PERMISSIONS } from "@/test/accessFixtures"
 import { bindingFixture, discoveryFixture, probeFixture, projectModelsFixture, systemModelsFixture } from "@/test/modelsFixtures"
 import { settingsResolutionFixture } from "@/test/settingsFixtures"
 import { installWorkspaceStub, leakedAnywhere, renderInProject } from "@/test/workspaceHarness"
@@ -18,18 +18,21 @@ const CACHING_ROUTE = `/p/${PROJECT_ALPHA_ID}/settings?tab=caching`
 const WAIT = { timeout: 3000 }
 
 type Handler = (req: RecordedRequest) => Response | undefined
-interface StubOptions { models?: ProjectModelsConfig; onModels?: Handler; onSystem?: Handler; onSettings?: Handler; permissions?: readonly string[] }
+interface StubOptions {
+  models?: ProjectModelsConfig; onModels?: Handler; onSystem?: Handler; onSettings?: Handler; onDiscover?: Handler; onTest?: Handler
+  permissions?: readonly string[]; systemPermissions?: readonly string[]
+}
 function installModelsStub(options: StubOptions = {}) {
   return installWorkspaceStub(
     (req) => {
       if (req.url === SETTINGS_URL) return options.onSettings?.(req) ?? ok(settingsResolutionFixture({ projectId: PROJECT_ALPHA_ID }))
       if (req.url === MODELS_URL) return options.onModels?.(req) ?? ok(options.models ?? projectModelsFixture(PROJECT_ALPHA_ID))
       if (req.url === SYSTEM_URL) return options.onSystem?.(req) ?? ok(systemModelsFixture())
-      if (req.url === DISCOVER_URL) return ok(discoveryFixture([{ id: "rerank-v3.5", name: "Rerank v3.5" }], { capability: "rerank", provider_preset: "cohere" }))
-      if (req.url === TEST_URL) return ok(probeFixture({ capability: "rerank", dimensions: null, configured_dimensions: null, score: 0.77 }))
+      if (req.url === DISCOVER_URL) return options.onDiscover?.(req) ?? ok(discoveryFixture([{ id: "rerank-v3.5", name: "Rerank v3.5" }], { capability: "rerank", provider_preset: "cohere" }))
+      if (req.url === TEST_URL) return options.onTest?.(req) ?? ok(probeFixture({ capability: "rerank", dimensions: null, configured_dimensions: null, score: 0.77 }))
       return err(404, null)
     },
-    options.permissions === undefined ? {} : { projectPermissions: options.permissions }
+    { ...(options.permissions === undefined ? {} : { projectPermissions: options.permissions }), ...(options.systemPermissions === undefined ? {} : { systemPermissions: options.systemPermissions }) }
   )
 }
 
@@ -127,8 +130,11 @@ describe("ProjectModelsSection", () => {
     expect(card("Decisions").getByText("Off for this project")).toBeInTheDocument()
     await user.click(pendingRegion().getByRole("button", { name: "Save overrides" }))
     await screen.findByText("Model overrides saved")
-    expect(puts(stub)[0]?.body).toMatchObject({ expected_revision: 4, decisions: { enabled: false } })
-    expect(puts(stub)[0]?.body).not.toHaveProperty("rerank")
+    // Straight from Inherit to Off writes a clean disabled binding, not a seeded provider or URL.
+    expect(puts(stub)[0]?.body).toEqual({
+      expected_revision: 4,
+      decisions: { enabled: false, deployment_mode: "custom", provider_preset: "custom", backend: "none", base_url: null, model: null, dimensions: null, timeout_ms: 5000 },
+    })
 
     await user.click(card("Decisions").getByRole("button", { name: "Inherit system" }))
     await user.click(pendingRegion().getByRole("button", { name: "Save overrides" }))
@@ -156,6 +162,41 @@ describe("ProjectModelsSection", () => {
     expect(card("Reranking").getByRole("group", { name: "Provider" })).toHaveTextContent("Custom endpoint")
   })
 
+  it("lets a project admin without system.settings.read configure a custom Cohere v2 reranker without loading the system catalog", async () => {
+    const stub = installModelsStub({
+      systemPermissions: SYSTEM_ADMIN_PERMISSIONS.filter((p) => p !== "system.settings.read"),
+      onModels: (req) => (req.method === "PUT" ? ok(projectModelsFixture(PROJECT_ALPHA_ID, { revision: 5 })) : undefined),
+    })
+    const user = await renderCaching()
+
+    await user.click(card("Reranking").getByRole("button", { name: "Custom model" }))
+    expect(card("Reranking").getByRole("radio", { name: /Custom endpoint/ })).toBeChecked()
+    expect(card("Reranking").getByText("Enter an endpoint URL to list its models")).toBeInTheDocument()
+    expect(card("Reranking").queryByRole("alert")).toBeNull()
+
+    const protocol = card("Reranking").getByRole("combobox", { name: "Protocol" })
+    await user.click(protocol)
+    await user.click(screen.getByRole("option", { name: "Cohere v2" }))
+    expect(protocol).toHaveTextContent("Cohere v2")
+    await user.type(card("Reranking").getByLabelText("Custom model ID"), "rerank-v3.5")
+    await user.type(card("Reranking").getByLabelText("Endpoint URL"), "https://rerank.internal.example")
+    expect(await card("Reranking").findByRole("radio", { name: /Rerank v3.5/ }, WAIT)).toBeChecked()
+    // The typed id stays in the manual field even though the catalog lists it.
+    expect(card("Reranking").getByLabelText("Custom model ID")).toHaveValue("rerank-v3.5")
+    expect(stub.requests.filter((r) => r.url === DISCOVER_URL)).toHaveLength(1)
+
+    await user.click(pendingRegion().getByRole("button", { name: "Save overrides" }))
+    await screen.findByText("Model overrides saved")
+    expect(puts(stub)[0]?.body).toEqual({
+      expected_revision: 4,
+      rerank: {
+        enabled: true, deployment_mode: "custom", provider_preset: "custom", backend: "cohere_v2", base_url: "https://rerank.internal.example", model: "rerank-v3.5",
+        dimensions: null, timeout_ms: 5000,
+      },
+    })
+    expect(stub.requests.some((r) => r.url === SYSTEM_URL)).toBe(false)
+  })
+
   it("asks for a reload on a stale revision", async () => {
     installModelsStub({ onModels: (req) => (req.method === "PUT" ? err(409, { detail: { code: "SETTINGS_CONFLICT", message: "stale" } }) : undefined) })
     const user = await renderCaching()
@@ -164,5 +205,63 @@ describe("ProjectModelsSection", () => {
     await user.click(pendingRegion().getByRole("button", { name: "Save overrides" }))
     expect(await screen.findByText("Project settings changed since you opened them")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Reload overrides" })).toBeInTheDocument()
+  })
+})
+
+describe("ProjectModelsSection secret hygiene", () => {
+  const SECRET = "sk-or/v1+secret=key"
+  const ENCODED = encodeURIComponent(SECRET)
+  const overridden = projectModelsFixture(PROJECT_ALPHA_ID, {
+    rerank: bindingFixture({ provider_preset: "cohere", backend: "cohere_v2", base_url: "https://api.cohere.com", model: "rerank-v3.5" }),
+  })
+  const typeKey = async (user: Awaited<ReturnType<typeof renderCaching>>) => user.type(card("Reranking").getByLabelText(/^API key/), SECRET)
+  const expectNoLeak = (...values: string[]) => { for (const value of values) expect(document.body.textContent).not.toContain(value) }
+
+  it("scrubs the typed key, literal and URL-encoded, from save errors", async () => {
+    installModelsStub({ models: overridden, onModels: (req) => (req.method === "PUT" ? err(422, { detail: `upstream rejected ${SECRET} (sent as ${ENCODED})` }) : undefined) })
+    const user = await renderCaching()
+    await typeKey(user)
+    await user.click(pendingRegion().getByRole("button", { name: "Save overrides" }))
+
+    expect(await screen.findByText(/rejected \[redacted\] \(sent as \[redacted\]\)/)).toBeInTheDocument()
+    expectNoLeak(SECRET, ENCODED)
+  })
+
+  it("scrubs the typed key from probe details, probe failures, and discovery errors", async () => {
+    let probes = 0
+    const stub = installModelsStub({
+      models: overridden,
+      onDiscover: (req) => ((req.body as { api_key?: string }).api_key ? ok(discoveryFixture([], { ok: false, status_code: 400, error: `rejected key ${SECRET}` })) : undefined),
+      onTest: () => {
+        probes += 1
+        return probes === 1
+          ? ok(probeFixture({ ok: false, capability: "rerank", dimensions: null, configured_dimensions: null, error: null, details: `401 for key ${SECRET}` }))
+          : err(400, { detail: `bad header Bearer%20${ENCODED}` })
+      },
+    })
+    const user = await renderCaching()
+    await typeKey(user)
+    expect(await card("Reranking").findByText("Rejected key [redacted]", {}, WAIT)).toBeInTheDocument()
+
+    await user.click(card("Reranking").getByRole("button", { name: "Test reranking override" }))
+    await user.click(card("Reranking").getByRole("button", { name: "Rerank documents" }))
+    expect(await card("Reranking").findByText("401 for key [redacted]")).toBeInTheDocument()
+    expect(stub.requests.find((r) => r.url === TEST_URL)?.body).toMatchObject({ capability: "rerank", backend: "cohere_v2", api_key: SECRET, project_id: PROJECT_ALPHA_ID })
+
+    await user.click(card("Reranking").getByRole("button", { name: "Rerank documents" }))
+    expect(await card("Reranking").findByText(/^bad header Bearer%20\[redacted\]$/i)).toBeInTheDocument()
+    expectNoLeak(SECRET, ENCODED)
+  })
+
+  it("scrubs lowercase percent-encoded and slash-preserving secret variants", async () => {
+    const lowerEncoded = ENCODED.toLowerCase()
+    const slashPreserved = ENCODED.replace(/%2F/gi, "/")
+    installModelsStub({ models: overridden, onModels: (req) => (req.method === "PUT" ? err(422, { detail: `err ${lowerEncoded} and ${slashPreserved}` }) : undefined) })
+    const user = await renderCaching()
+    await typeKey(user)
+    await user.click(pendingRegion().getByRole("button", { name: "Save overrides" }))
+
+    expect(await screen.findByText(/err \[redacted\] and \[redacted\]/i)).toBeInTheDocument()
+    expectNoLeak(lowerEncoded, slashPreserved)
   })
 })

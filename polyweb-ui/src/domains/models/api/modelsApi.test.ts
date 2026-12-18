@@ -23,6 +23,7 @@ describe("system models config", () => {
     expect(config.embedding_fingerprint).toBe("baai/bge-m3:1024")
     expect(config.presets.map((p) => p.id)).toEqual(systemModelsFixture().presets.map((p) => p.id))
     expect(config.presets[0]?.capability_protocols).toEqual({ decisions: "systemone_http" })
+    expect(config.presets.find((p) => p.id === "cohere")?.capability_base_urls).toEqual({ embedding: "https://api.cohere.com/compatibility/v1" })
     expect("extra_field" in config).toBe(false)
   })
 

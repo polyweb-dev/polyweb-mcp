@@ -37,7 +37,7 @@ function renderStoredBadge(saved: CapabilityBinding, clearing: boolean) {
     <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--muted)]">
       <Tag tone="success">Stored in vault</Tag>
       {saved.api_key_hint && <span className="font-mono">{saved.api_key_hint}</span>}
-      <CheckCircle2 aria-label="Key verified" className="size-3.5 text-[var(--status-healthy)]" />
+      <CheckCircle2 aria-hidden="true" className="size-3.5 text-[var(--status-healthy)]" />
     </span>
   )
 }

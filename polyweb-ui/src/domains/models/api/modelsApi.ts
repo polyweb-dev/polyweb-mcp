@@ -41,10 +41,21 @@ function decodeProtocolMap(raw: unknown): Partial<Record<CapabilitySlot, ModelPr
   return out
 }
 
+function decodeUrlMap(raw: unknown): Partial<Record<CapabilitySlot, string>> {
+  const r = asRecord(raw) ?? {}
+  const out: Partial<Record<CapabilitySlot, string>> = {}
+  for (const slot of CAPABILITY_SLOTS) {
+    const url = readString(r, slot)
+    if (url) out[slot] = url
+  }
+  return out
+}
+
 const decodePreset = (raw: unknown): ModelProviderPreset | null => decodeShape<ModelProviderPreset>(raw, (r) => ({
   id: req(readString(r, "id")), label: req(readString(r, "label")), deployment_mode: req(readEnum(r, "deployment_mode", DEPLOYMENT_MODES)),
   protocol: req(readEnum(r, "protocol", MODEL_PROTOCOLS)), capability_protocols: decodeProtocolMap(r.capability_protocols),
-  default_base_url: optStr(r, "default_base_url"), discovery_strategy: req(readString(r, "discovery_strategy")),
+  default_base_url: optStr(r, "default_base_url"), capability_base_urls: decodeUrlMap(r.capability_base_urls),
+  discovery_strategy: req(readString(r, "discovery_strategy")),
   requires_api_key: readBool(r, "requires_api_key"), supports_keyless: readBool(r, "supports_keyless"),
   docs_url: optStr(r, "docs_url"), api_key_url: optStr(r, "api_key_url"), supported_capabilities: readMembers(r, "supported_capabilities", CAPABILITY_SLOTS),
 }))

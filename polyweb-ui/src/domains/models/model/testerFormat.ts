@@ -1,7 +1,12 @@
 /** Pure readout formatting for capability connection tests. */
+import { redactSecrets } from "@/shared/lib/redactSecrets"
 import type { ModelConnectionTestResponse } from "./modelsTypes"
 
-export const formatLatency = (ms: number): string => (ms > 0 && ms < 1 ? "< 1 ms" : `${Math.round(ms).toLocaleString("en-US")} ms`)
+/** The probe readout with the typed key scrubbed from the server's error and details. */
+export function scrubTestResult(result: ModelConnectionTestResponse, keys: readonly string[]): ModelConnectionTestResponse {
+  const scrub = (text: string | null) => (text === null ? null : redactSecrets(text, keys))
+  return { ...result, error: scrub(result.error), details: scrub(result.details) }
+}
 
 const humanizeKey = (key: string): string => {
   const text = key.replace(/_/g, " ")
