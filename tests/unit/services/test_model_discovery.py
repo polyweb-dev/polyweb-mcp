@@ -12,6 +12,8 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+from polyweb.adapters import cache_classifier as cc
+from polyweb.models import cache as cm
 from polyweb.models import model_discovery as md
 from polyweb.models.users import UserPrincipal
 from polyweb.services import model_discovery as disc
@@ -524,3 +526,69 @@ async def test_capability_live_connection_probes(monkeypatch: pytest.MonkeyPatch
             http_client=http,
         )
         assert blocked.ok is False and blocked.error and "private" in blocked.error.lower()
+
+
+async def test_probe_systemone_decisions_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default systemone_http decisions probe covers success, init-None, and classify errors."""
+    h = _Harness()
+    h.install(monkeypatch)
+    closed = 0
+
+    class _FakeClassifier:
+        def __init__(self, *, fail: bool = False) -> None:
+            self._fail = fail
+
+        async def classify(
+            self, _query: str, *, policy: cm.EffectiveCachePolicy
+        ) -> cc.JevClassificationResult:
+            del policy
+            if self._fail:
+                raise RuntimeError("classifier upstream down")
+            return cc.JevClassificationResult(
+                category=cm.CacheVolatilityTier.EVERGREEN,
+                sub_category="reference",
+                recommended_ttl_seconds=86400,
+                confidence=0.92,
+                source=cm.ClassifierBackendKind.SYSTEMONE_HTTP,
+                reason="evergreen reference query",
+                cacheable=True,
+                cacheable_score=0.88,
+                model="typesafe/jev-1.14",
+            )
+
+        async def aclose(self) -> None:
+            nonlocal closed
+            closed += 1
+
+    req = md.ModelConnectionTestRequest(
+        capability="decisions",
+        provider_preset="openrouter",
+        backend="systemone_http",
+        base_url="https://openrouter.ai",
+        model="typesafe/jev-1.14",
+        query="what is HTTP/2?",
+        api_key=SecretStr("sk-or-1234567890"),
+    )
+
+    monkeypatch.setattr(
+        probes.reg, "build_decisions_classifier_from_binding", lambda *_a, **_kw: _FakeClassifier()
+    )
+    ok_res = await probes.test_model_connection(h.repo, h.vault, _ADMIN, req)
+    assert ok_res.ok is True and ok_res.score == 0.88
+    assert ok_res.decision and ok_res.decision["model"] == "typesafe/jev-1.14"
+    assert closed == 1
+
+    monkeypatch.setattr(
+        probes.reg,
+        "build_decisions_classifier_from_binding",
+        lambda *_a, **_kw: _FakeClassifier(fail=True),
+    )
+    err_res = await probes.test_model_connection(h.repo, h.vault, _ADMIN, req)
+    assert err_res.ok is False and err_res.error and "classifier upstream down" in err_res.error
+    assert closed == 2
+
+    monkeypatch.setattr(
+        probes.reg, "build_decisions_classifier_from_binding", lambda *_a, **_kw: None
+    )
+    none_res = await probes.test_model_connection(h.repo, h.vault, _ADMIN, req)
+    assert none_res.ok is False and none_res.error and "initialized" in none_res.error.lower()
