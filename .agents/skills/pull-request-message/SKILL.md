@@ -11,7 +11,7 @@ The reviewer blocks on missing or wrong *evidence and description*, not only on 
 
 1. Push the final commit. Get the SHAs: `git rev-parse HEAD` and `git merge-base HEAD origin/main`.
 2. Scope numbers: `git diff --stat origin/main...HEAD`. Group the files by area.
-3. Pipeline numbers: lightweight PR hygiene checks (PR size `<= 500` code lines, `size:*` labels, test-delta advisories, agent-context budgets, suppression audit) run automatically on GitHub Actions (`.github/workflows/pr-checks.yml`). Trigger Woodpecker for each build/test/lint suite that applies (`api-unit`, `api-integration`, `api-bdd`, `api-latency`, `ui-quality`, `ui-bdd`, and where relevant `ui-bombadil`, `formal-tla`, `code-quality-crap`, `provider-mock`) per `.agents/skills/woodpecker-ci` (always pass `workflow`). Runs listed in the header must match the head SHA (or `git patch-id --stable` after a clean rebase).
+3. Pipeline numbers: lightweight PR hygiene checks (PR size `<= 500` code lines, `size:*` labels, test-delta advisories, agent-context budgets, suppression audit) run automatically on GitHub Actions (`.github/workflows/pr-checks.yml`). Use `uv run python scripts/ci/check_required_ci.py --list` as the single source of truth for required Woodpecker suites for the current diff, and trigger each required suite per `.agents/skills/woodpecker-ci` (always pass `workflow`). Runs listed in the header must match the head SHA (or `git patch-id --stable` after a clean rebase).
 4. Acceptance criteria: read the linked work item in Plane through the Executor MCP (`plane` integration, `tools.plane.*` in `execute`). Copy the ACs. Do not add or change criteria.
 5. Write the body to a file and verify the mandatory **Release compatibility declaration** lines locally before opening or editing any PR targeting `main` (enforced by `.github/workflows/release-compatibility.yml` and `scripts/ci/check_release_compat.py`):
    ```bash
@@ -98,6 +98,19 @@ Do not submit while any of these is true:
 - A pure backend bug fix with no concrete before/after reproduction example (transcript, failing-before trace, or PR comment demonstrating the unintended behavior).
 - A "cleanup" PR that contains features.
 - A tautological or text-count test presented as coverage.
+
+## PR comments & attribution
+
+Adapted under MIT from `t3dotgg/tstack` (`leaving-pr-comments`) — see `LICENSE`.
+
+- **Attribution banner (mandatory on all agent-authored GitHub comments):**
+  ```md
+  > [!NOTE]
+  > 🤖 **<model> responding on behalf of <user>**
+  ```
+- **Secrets check first:** scan the comment body for API keys, tokens, credentials, private hostnames, or local secret paths before posting.
+- **Lead with the conclusion:** state the verdict, fix, or answer in the first sentence; cite concrete code (`file:line`), commits, or Woodpecker/GitHub check runs rather than vague summaries.
+- **Verify before resolving:** confirm the returned comment URL from `gh` / GitHub API succeeded before resolving the corresponding review thread.
 
 ## Template
 
