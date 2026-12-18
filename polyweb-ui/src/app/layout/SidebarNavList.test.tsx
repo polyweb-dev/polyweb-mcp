@@ -13,6 +13,7 @@ const ADMIN_LABELS = [
   "Provider keys",
   "Provider catalog",
   "Quotas",
+  "Models",
   "Cache",
   "Updates",
 ]
@@ -22,6 +23,7 @@ const ADMIN_HREFS = [
   "/account/keys",
   "/system/providers",
   "/system/quotas",
+  "/system/models",
   "/system/cache",
   "/system/updates",
 ]
@@ -60,7 +62,7 @@ describe("NavList permission filter", () => {
     renderNav([...SYSTEM_ADMIN_PERMISSIONS, "vault.manage"])
 
     const links = navLinks()
-    expect(links).toHaveLength(6)
+    expect(links).toHaveLength(7)
     expect(ariaLabels(links)).toEqual(ADMIN_LABELS)
     expect(links.map((link) => link.getAttribute("href"))).toEqual(ADMIN_HREFS)
     expect(links[0]?.getAttribute("title")).toBeNull()
@@ -104,10 +106,10 @@ describe("NavList permission filter", () => {
     expect(ariaLabels(navLinks())).toEqual(["Account"])
   })
 
-  it("shows Cache and Updates, but no Accounts link, with system.settings.write alone", () => {
+  it("shows Models, Cache and Updates, but no Accounts link, with system.settings.write alone", () => {
     renderNav(["system.settings.write"])
 
-    expect(ariaLabels(navLinks())).toEqual(["Account", "Cache", "Updates"])
+    expect(ariaLabels(navLinks())).toEqual(["Account", "Models", "Cache", "Updates"])
   })
 
   it("shows Provider catalog (hosting the Credentials tab) with system.credentials.manage alone", () => {
@@ -135,7 +137,7 @@ describe("NavList collapsed mode", () => {
     renderNav([...SYSTEM_ADMIN_PERMISSIONS, "vault.manage"], true)
 
     const links = navLinks()
-    expect(links).toHaveLength(6)
+    expect(links).toHaveLength(7)
     for (const label of ADMIN_LABELS) {
       const link = screen.getByRole("link", { name: label })
       expect(link.getAttribute("aria-label")).toBe(label)

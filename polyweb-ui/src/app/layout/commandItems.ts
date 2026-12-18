@@ -29,6 +29,7 @@ const SETTINGS_ITEMS: { id: TabId; label: string; keywords: string }[] = [
   { id: "accountKeys", label: "Provider keys", keywords: "vault pools credentials api key" },
   { id: "settings", label: "Provider catalog", keywords: "system providers failover" },
   { id: "quotas", label: "Quotas", keywords: "limits balance credits" },
+  { id: "models", label: "Models", keywords: "embedding rerank reranker decisions systemone classifier llm provider" },
   { id: "cache", label: "Cache", keywords: "cached results storage" },
   { id: "updates", label: "Updates", keywords: "upgrade version release" },
 ]

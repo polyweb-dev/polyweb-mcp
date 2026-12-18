@@ -18,7 +18,7 @@ import {
 import type { ProjectSettingsController } from "../model/useProjectSettingsController"
 import { VISIBLE_SECTIONS } from "../model/visibleSections"
 import { CopySettingsDialog } from "./CopySettingsDialog"
-import { ProjectCacheModelsSection } from "./ProjectCacheModelsSection"
+import { ProjectModelsSection } from "./ProjectModelsSection"
 import { ProjectCachePolicySection } from "./ProjectCachePolicySection"
 import { SettingsSaveBar } from "@/shared/ui/SettingsSaveBar"
 import { SettingsSection } from "./SettingsSection"
@@ -60,7 +60,7 @@ function settingsBody(controller: ProjectSettingsController, access: PageAccess,
       {settings.status === "ready" && tab === "caching" && (
         <div className="space-y-8 pb-24">
           <ProjectCachePolicySection fields={settings.data.fields} editable={canWrite} controller={controller} />
-          <ProjectCacheModelsSection
+          <ProjectModelsSection
             {...access} settingsRevision={settings.data.projectRevision} onSaved={controller.adoptRevision}
           />
         </div>
