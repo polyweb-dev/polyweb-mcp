@@ -233,38 +233,24 @@ async def probe_otlp(
     return ok, status_code, err, None
 
 
+def _pick_draft[T](draft: sa.VectorStorageUpdate | None, field: str, default: T) -> T:
+    if draft is not None and field in draft.model_fields_set:
+        return cast(T, getattr(draft, field))
+    return default
+
+
 def _resolve_vector_draft(
     cur: ca.CacheSystemConfigResponse,
     saved_vector: sa.VectorStorageConfig,
     draft: sa.VectorStorageUpdate | None,
 ) -> tuple[sa.VectorEngine, str | None, str, bool, float]:
-    fields = draft.model_fields_set if draft is not None else set[str]()
-    engine = (
-        draft.engine
-        if draft is not None and "engine" in fields
-        else cast(sa.VectorEngine, cur.config.backend.value)
+    return (
+        _pick_draft(draft, "engine", cast(sa.VectorEngine, cur.config.backend.value)),
+        _pick_draft(draft, "endpoint_url", cur.config.qdrant_url),
+        _pick_draft(draft, "collection_name", cur.config.qdrant_collection),
+        _pick_draft(draft, "tls_verify", saved_vector.tls_verify),
+        _pick_draft(draft, "timeout_seconds", saved_vector.timeout_seconds),
     )
-    qdrant_url = (
-        draft.endpoint_url
-        if draft is not None and "endpoint_url" in fields
-        else cur.config.qdrant_url
-    )
-    qdrant_col = (
-        draft.collection_name
-        if draft is not None and "collection_name" in fields
-        else cur.config.qdrant_collection
-    )
-    tls_verify = (
-        draft.tls_verify
-        if draft is not None and "tls_verify" in fields
-        else saved_vector.tls_verify
-    )
-    timeout_s = (
-        draft.timeout_seconds
-        if draft is not None and "timeout_seconds" in fields
-        else saved_vector.timeout_seconds
-    )
-    return engine, qdrant_url, qdrant_col, tls_verify, timeout_s
 
 
 async def probe_vector_store(

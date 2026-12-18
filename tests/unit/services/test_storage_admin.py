@@ -1104,6 +1104,27 @@ async def test_default_sql_probe_driver_mysql_ssl_timeout_cap_and_sqlite_hardeni
     )
     assert "ssl" not in seen[-1]["connect_args"]
 
+    # PostgreSQL sslmode and timeout cap + generic driver failure handling.
+    pg_cfg = sa.SqlStorageConfig(
+        engine="postgresql",
+        deployment_mode="cloud",
+        host="pg.example.com",
+        database="polyweb",
+        username="pw",
+        ssl_mode="verify-full",
+        connect_timeout_seconds=90,
+    )
+    pg_res = await driver.probe(pg_cfg, password="secret", expected_head="0021_head")
+    assert pg_res.reachable is True
+    assert seen[-1]["connect_args"] == {"connect_timeout": 10, "sslmode": "verify-full"}
+
+    def _boom(*_a: object, **_kw: object) -> None:
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(sap, "create_engine", _boom)
+    fail_res = await driver.probe(pg_cfg, password=None, expected_head="0021_head")
+    assert fail_res.reachable is False and "connection refused" in (fail_res.error or "")
+
     # Missing driver handled cleanly.
     def _missing(*_a: object, **_kw: object) -> None:
         raise ModuleNotFoundError("pymysql")

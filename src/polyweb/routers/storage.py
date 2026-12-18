@@ -7,7 +7,6 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request
 
 from polyweb.models import storage_admin as sa
 from polyweb.routers import cache as cr
-from polyweb.services import cache_admin as cs
 from polyweb.services import storage_admin as svc
 
 system_storage_router = APIRouter(
@@ -15,19 +14,6 @@ system_storage_router = APIRouter(
     tags=["storage"],
     route_class=cr.SecretSafeRoute,
 )
-
-
-def _inline_storage_secrets(body: sa.StorageConfigUpdate) -> tuple[str | None, ...]:
-    secrets: list[str | None] = []
-    if body.sql is not None:
-        secrets.extend((cs.clean_secret(body.sql.dsn), cs.clean_secret(body.sql.password)))
-    if body.vector is not None:
-        secrets.append(cs.clean_secret(body.vector.api_key))
-    if body.otel is not None:
-        secrets.extend(
-            (cs.clean_secret(body.otel.api_key), cs.clean_secret(body.otel.auth_headers))
-        )
-    return tuple(secrets)
 
 
 @system_storage_router.get("/config", response_model=sa.StorageConfigResponse)
@@ -56,7 +42,7 @@ async def put_storage_config(
             raise
         detail = svc.scrub_storage_error(
             str(exc),
-            secrets=_inline_storage_secrets(body),
+            secrets=svc.extract_inline_secrets(body),
             fallback="invalid storage configuration",
         )
         raise HTTPException(status_code=422, detail=detail) from None

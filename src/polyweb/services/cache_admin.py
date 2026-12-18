@@ -22,7 +22,7 @@ from typing import Final, Protocol, runtime_checkable
 from urllib.parse import SplitResult, quote, urlsplit
 from uuid import UUID
 
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.adapters.cache_classifier import DEFAULT_OPENROUTER_BASE_URL
@@ -421,6 +421,33 @@ async def build_cache_config_response(
     )
 
 
+async def resolve_vault_plan_in_session(
+    session: AsyncSession,
+    secret_store: AsyncSecretStore | None,
+    raw_plan: Sequence[tuple[str, str | None, bool]],
+    *,
+    prev_rev: int,
+    slot_fn: Callable[[str, int], str] = vault_slot_name,
+) -> tuple[_SlotPlan, bool]:
+    """Resolve raw vault updates/tombstones inside a session without bumping empty slots."""
+
+    plan: _SlotPlan = {}
+    needs_bump = False
+    for slot, val, wants_tomb in raw_plan:
+        if val is not None:
+            plan[slot] = (val, False)
+            needs_bump = True
+        elif wants_tomb and secret_store is not None:
+            tx_store = require_session_secret_store(secret_store)
+            tomb = _strip_or_none(await tx_store.get_in_session(session, slot_fn(slot, prev_rev)))
+            has_secret = tomb is not None
+            plan[slot] = (None, has_secret)
+            needs_bump = needs_bump or has_secret
+        else:
+            plan[slot] = (None, False)
+    return plan, needs_bump
+
+
 async def _resolve_in_session_plan(
     session: AsyncSession,
     secret_store: AsyncSecretStore | None,
@@ -428,22 +455,11 @@ async def _resolve_in_session_plan(
     next_cache: sm.SystemCacheDefaults,
     update: ca.CacheSystemConfigUpdate,
 ) -> tuple[_SlotPlan, bool]:
-    raw_plan = _plan_vault_actions(current_cache, next_cache, update)
-    plan: _SlotPlan = {}
-    needs_bump = False
-    for slot, (val, wants_tomb) in raw_plan.items():
-        if val is not None:
-            plan[slot] = (val, False)
-            needs_bump = True
-        elif wants_tomb and secret_store is not None:
-            tx_store = require_session_secret_store(secret_store)
-            old_slot = vault_slot_name(slot, current_cache.vault_revision)
-            tomb = _strip_or_none(await tx_store.get_in_session(session, old_slot)) is not None
-            plan[slot] = (None, tomb)
-            needs_bump = needs_bump or tomb
-        else:
-            plan[slot] = (None, False)
-    return plan, needs_bump
+    actions = _plan_vault_actions(current_cache, next_cache, update)
+    raw_plan = [(slot, val, wants_tomb) for slot, (val, wants_tomb) in actions.items()]
+    return await resolve_vault_plan_in_session(
+        session, secret_store, raw_plan, prev_rev=current_cache.vault_revision
+    )
 
 
 async def read_system_cache_in_session(
@@ -480,14 +496,18 @@ async def sync_system_cache_vector_in_session(
         }
     )
     _validate_config_endpoints(cache_cfg, allow_private=allow_priv)
-    cache_upd = ca.CacheSystemConfigUpdate.model_validate(
-        {
-            "expected_revision": current.revision,
-            "config": cache_cfg,
-            "qdrant_api_key": qdrant_api_key,
-            "clear_qdrant_api_key": clear_qdrant_api_key,
-        }
-    )
+    try:
+        cache_upd = ca.CacheSystemConfigUpdate.model_validate(
+            {
+                "expected_revision": current.revision,
+                "config": cache_cfg,
+                "qdrant_api_key": qdrant_api_key,
+                "clear_qdrant_api_key": clear_qdrant_api_key,
+            }
+        )
+    except ValidationError as exc:
+        msg = exc.errors()[0]["msg"] if exc.errors() else "invalid vector configuration"
+        raise SettingsValidationError(msg) from None
     plan, needs_bump = await _resolve_in_session_plan(
         session, secret_store, current.cache, cache_cfg, cache_upd
     )
@@ -756,6 +776,7 @@ __all__ = [
     "require_session_secret_store",
     "require_system_write",
     "resolve_probe_secret",
+    "resolve_vault_plan_in_session",
     "sanitize_detail",
     "slot_url",
     "sync_system_cache_vector_in_session",

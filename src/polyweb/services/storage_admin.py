@@ -6,9 +6,10 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from ipaddress import IPv6Address, ip_address
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any, Final
 
@@ -96,11 +97,17 @@ def _active_sqlite_path(repo: SQLiteRepository) -> Path | None:
 
 
 def _url_ssl_mode(url: object) -> str:
-    query = getattr(url, "query", None) or {}
-    raw_ssl = query.get("sslmode") or query.get("ssl_mode")
+    query: object = getattr(url, "query", None)
+    if not isinstance(query, Mapping):
+        return "prefer"
+    raw_ssl: object = query.get("sslmode") or query.get("ssl_mode")
     if isinstance(raw_ssl, tuple):
         raw_ssl = raw_ssl[0] if raw_ssl else None
-    return raw_ssl.strip().lower() if isinstance(raw_ssl, str) and raw_ssl.strip() else "prefer"
+    if isinstance(raw_ssl, str):
+        cleaned = raw_ssl.strip().lower()
+        if cleaned:
+            return cleaned
+    return "prefer"
 
 
 def sql_restart_required(repo: SQLiteRepository, configured: sa.SqlStorageConfig) -> bool:
@@ -155,10 +162,13 @@ def _normalize_sql_host(raw_host: str) -> str:
             addr = ip_address(host)
         except ValueError as exc:
             raise ss.SettingsValidationError("SQL host contains invalid characters") from exc
-        if not isinstance(addr, IPv6Address):
-            raise ss.SettingsValidationError("SQL host contains invalid characters")
         return str(addr)
     return host.lower()
+
+
+def _validate_sql_endpoint(host: str, port: int, *, allow_private: bool) -> None:
+    host_part = f"[{host}]" if ":" in host else host
+    _validate_endpoint(f"http://{host_part}:{port}", allow_private=allow_private)
 
 
 def _parse_update_dsn(
@@ -226,20 +236,22 @@ def merge_sql_update(
         raise ss.SettingsValidationError(f"{engine} configuration requires host and database")
     host = _normalize_sql_host(str(base["host"]))
     base["host"] = host
-    host_part = f"[{host}]" if ":" in host else host
-    _validate_endpoint(f"http://{host_part}:{base['port']}", allow_private=allow_private)
+    _validate_sql_endpoint(host, int(base["port"]), allow_private=allow_private)
     return sa.SqlStorageConfig.model_validate(base), password
 
 
-def _draft_secrets(request: sa.StorageTestConnectionRequest) -> list[str | None]:
+def extract_inline_secrets(
+    payload: sa.StorageConfigUpdate | sa.StorageTestConnectionRequest,
+) -> list[str | None]:
+    """Extract inline write-only secret values from a storage update or probe payload."""
     found: list[str | None] = []
-    if request.sql is not None:
-        found.extend((cs.clean_secret(request.sql.dsn), cs.clean_secret(request.sql.password)))
-    if request.vector is not None:
-        found.append(cs.clean_secret(request.vector.api_key))
-    if request.otel is not None:
+    if payload.sql is not None:
+        found.extend((cs.clean_secret(payload.sql.dsn), cs.clean_secret(payload.sql.password)))
+    if payload.vector is not None:
+        found.append(cs.clean_secret(payload.vector.api_key))
+    if payload.otel is not None:
         found.extend(
-            (cs.clean_secret(request.otel.api_key), cs.clean_secret(request.otel.auth_headers))
+            (cs.clean_secret(payload.otel.api_key), cs.clean_secret(payload.otel.auth_headers))
         )
     return found
 
@@ -430,22 +442,9 @@ class StorageAdminService:
             ("otel_auth_headers", otel_hdr, clear_hdr or (otel_changed and otel_hdr is None)),
         )
         prev_rev = current.vault_revision
-        effective: dict[str, tuple[str | None, bool]] = {}
-        needs_bump = False
-        for slot, val, wants_tomb in raw_plan:
-            if val is not None:
-                effective[slot] = (val, False)
-                needs_bump = True
-            elif wants_tomb and self._store is not None:
-                tx_store = cs.require_session_secret_store(self._store)
-                existing = await tx_store.get_in_session(
-                    session, storage_vault_slot_name(slot, prev_rev)
-                )
-                tomb = bool(existing and existing.strip())
-                effective[slot] = (None, tomb)
-                needs_bump = needs_bump or tomb
-            else:
-                effective[slot] = (None, False)
+        effective, needs_bump = await cs.resolve_vault_plan_in_session(
+            session, self._store, raw_plan, prev_rev=prev_rev, slot_fn=storage_vault_slot_name
+        )
         if not needs_bump:
             return prev_rev
         next_rev = prev_rev + 1
@@ -596,6 +595,10 @@ class StorageAdminService:
         target, inline_pw = saved.sql, None
         if draft is not None:
             target, inline_pw = merge_sql_update(saved.sql, draft, allow_private=allow_private)
+        elif target.engine != "sqlite" and target.host:
+            port = target.port or sa.DEFAULT_SQL_PORTS.get(target.engine) or 5432
+            host = _normalize_sql_host(target.host)
+            _validate_sql_endpoint(host, port, allow_private=allow_private)
         same_origin = sql_origin(target) == sql_origin(saved.sql)
         skip_stored = inline_pw is not None or bool(draft and draft.clear_password)
         stored_pw: str | None = None
@@ -715,7 +718,7 @@ class StorageAdminService:
         await cs.require_system_write(self._repo, principal)
         saved, _ = await self._load_doc()
         started = time.perf_counter()
-        collected_secrets = _draft_secrets(request)
+        collected_secrets = extract_inline_secrets(request)
         details: dict[str, Any] = {}
         try:
             if request.pillar == "sql":
@@ -767,6 +770,7 @@ __all__ = [
     "SqlProbeOutcome",
     "StorageAdminService",
     "active_sql_engine",
+    "extract_inline_secrets",
     "merge_sql_update",
     "scrub_storage_error",
     "sql_origin",

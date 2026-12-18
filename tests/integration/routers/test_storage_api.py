@@ -132,6 +132,39 @@ async def test_storage_api_real_db_vault_cas_and_atomic_cache_sync(tmp_path: Pat
         assert d2["otel"]["retention_days"] == 14
         assert d2["otel"]["api_key_configured"] is True
 
+        # Changing Qdrant endpoint origin without a new key tombstones the old vault slot.
+        r3 = await cli.put(
+            f"{_STORAGE_BASE}/config",
+            json={
+                "expected_revision": 2,
+                "vector": {
+                    "engine": "qdrant",
+                    "endpoint_url": "https://qdrant-next.example.com",
+                },
+            },
+        )
+        assert r3.status_code == 200
+        assert r3.json()["vector"]["api_key_configured"] is False
+        c3 = await cli.get(f"{_CACHE_BASE}/config")
+        assert c3.status_code == 200
+        assert c3.json()["secrets"]["qdrant_configured"] is False
+        assert await vault.get(cs.vault_slot_name("qdrant", 2)) is None
+
+        # Invalid Qdrant API key maps to 422 (never 500) and scrubs the secret.
+        bad_vec = await cli.put(
+            f"{_STORAGE_BASE}/config",
+            json={
+                "expected_revision": 3,
+                "vector": {
+                    "engine": "qdrant",
+                    "endpoint_url": "https://qdrant-next.example.com",
+                    "api_key": "bad key\nwith newline",
+                },
+            },
+        )
+        assert bad_vec.status_code == 422
+        assert "bad key" not in bad_vec.text
+
         # Real SQLite probe succeeds against the live migrated SQLite file.
         p_sql = await cli.post(
             f"{_STORAGE_BASE}/test-connection",
