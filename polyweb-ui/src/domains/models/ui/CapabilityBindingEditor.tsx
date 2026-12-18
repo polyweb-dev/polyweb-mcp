@@ -1,13 +1,15 @@
 import { NumericField } from "@/shared/ui/NumericField"
 import {
-  applyMode, applyPreset, findPreset, presetsFor, usesEndpoint, type BindingDraft, type BindingErrors,
+  applyMode, applyPreset, findPreset, presetsFor, resetToPreset, usesEndpoint, withModel, type BindingDraft, type BindingErrors,
 } from "../model/bindingDraft"
 import { DEPLOYMENT_MODES, type ActiveCapability, type CapabilityBinding, type ModelProviderPreset } from "../model/modelsTypes"
+import { useModelDiscovery } from "../model/useModelDiscovery"
 import { DeploymentModeCards } from "./DeploymentModeCards"
 import { EndpointFields } from "./EndpointFields"
+import { ModelPicker } from "./ModelPicker"
 import { ProviderChips } from "./ProviderChips"
 
-interface CapabilityBindingEditorProps {
+export interface CapabilityBindingEditorProps {
   idPrefix: string
   capability: ActiveCapability
   draft: BindingDraft
@@ -17,14 +19,17 @@ interface CapabilityBindingEditorProps {
   presets: readonly ModelProviderPreset[]
   errors: BindingErrors
   disabled?: boolean
+  /** Discovery and probes run in this project's scope when set. */
+  projectId?: string | null
   lockedKeyNote?: string
   onChange: (next: BindingDraft) => void
 }
 
-/** One capability binding: deployment mode, provider, protocol, endpoint and key, and model ID. */
+/** One capability binding: deployment mode, provider, protocol, endpoint and key, and a live model picker. Shared by system and project screens. */
 export function CapabilityBindingEditor(props: CapabilityBindingEditorProps) {
-  const { idPrefix, capability, draft, saved, presets, errors, disabled = false, lockedKeyNote, onChange } = props
+  const { idPrefix, capability, draft, saved, presets, errors, disabled = false, projectId = null, lockedKeyNote, onChange } = props
   const preset = findPreset(presets, draft.provider_preset)
+  const discovery = useModelDiscovery({ capability, draft, preset, projectId })
   const available = new Set(DEPLOYMENT_MODES.filter((mode) => presetsFor(presets, capability, mode).length > 0))
   return (
     <div className="space-y-5">
@@ -33,14 +38,10 @@ export function CapabilityBindingEditor(props: CapabilityBindingEditorProps) {
       {usesEndpoint(draft.backend) && (
         <EndpointFields idPrefix={idPrefix} capability={capability} draft={draft} saved={saved} preset={preset} errors={errors} disabled={disabled} lockedKeyNote={lockedKeyNote} onChange={onChange} />
       )}
-      <div className="space-y-1">
-        <label htmlFor={`${idPrefix}-model`} className="fs-label">Model ID</label>
-        <input
-          id={`${idPrefix}-model`} type="text" value={draft.model} disabled={disabled}
-          onChange={(e) => onChange({ ...draft, model: e.target.value })}
-          className="fs-input font-mono text-[12px]"
-        />
-      </div>
+      <ModelPicker
+        idPrefix={idPrefix} discovery={discovery} value={draft.model} disabled={disabled}
+        onSelect={(modelId, model) => onChange(withModel(draft, capability, modelId, model?.dimensions ?? null))} onReset={() => onChange(resetToPreset(draft, preset, capability))}
+      />
       {capability === "embedding" && (
         <NumericField
           id={`${idPrefix}-dimensions`} label="Dimensions" min={64} step={1} value={draft.dimensions} disabled={disabled} error={errors.dimensions}

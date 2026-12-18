@@ -172,3 +172,11 @@ export function embeddingFingerprintChanges(saved: CapabilityBinding, draft: Bin
 export const withKey = (draft: BindingDraft, value: string): BindingDraft => ({ ...draft, api_key: value, clear_api_key: value ? false : draft.clear_api_key })
 /** Tick or un-tick clearing the stored key; clearing drops any typed key. */
 export const withClear = (draft: BindingDraft, clear: boolean): BindingDraft => ({ ...draft, clear_api_key: clear, api_key: clear ? "" : draft.api_key })
+/** Pick a model; an embedding model that reports its vector size also sets the dimensions. */
+export function withModel(draft: BindingDraft, capability: ActiveCapability, modelId: string, dimensions: number | null): BindingDraft {
+  const dims = capability === "embedding" && dimensions !== null ? String(dimensions) : draft.dimensions
+  return { ...draft, model: modelId, dimensions: dims }
+}
+/** Restore the provider's default endpoint for the capability and clear the model choice. */
+export const resetToPreset = (draft: BindingDraft, preset: ModelProviderPreset | null, capability: ActiveCapability): BindingDraft =>
+  ({ ...draft, base_url: preset ? (presetBaseUrl(preset, capability) ?? "") : draft.base_url, model: "" })

@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { err, installFetchStub, ok } from "@/test/fetchMock"
+import { discoveryFixture } from "@/test/modelsFixtures"
 import { SystemModelsPage } from "./SystemModelsPage"
 
 const BINDING = {
@@ -38,20 +39,25 @@ const SYSTEM_PAYLOAD = {
   ],
 }
 
-describe("SystemModelsPage binding editor", () => {
+const DISCOVERED = discoveryFixture([{ id: "baai/bge-m3", dimensions: 1024 }])
+
+describe("SystemModelsPage with dynamic model picker", () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
 
-  it("renders stored key badge cleanly with :443 vault_origin, switches mode/provider/protocol, aligns Decisions/Reranking tabs, and supports discard", async () => {
-    installFetchStub((req) => (req.method === "PUT" ? ok({ ...SYSTEM_PAYLOAD, revision: 2 }) : ok(SYSTEM_PAYLOAD)))
+  it("discovers models, preserves :443 vault_origin/key-reset/mode/protocol/tabs/discard invariants", async () => {
+    installFetchStub((req) => {
+      if (req.url.endsWith("/api/v1/system/models/discover")) return ok(DISCOVERED)
+      return req.method === "PUT" ? ok({ ...SYSTEM_PAYLOAD, revision: 2 }) : ok(SYSTEM_PAYLOAD)
+    })
     render(<SystemModelsPage />)
-    expect(await screen.findByText("Stored in vault")).toBeInTheDocument()
+    expect(await screen.findByText("baai/bge-m3")).toBeInTheDocument()
+    expect(screen.getByText("Stored in vault")).toBeInTheDocument()
     expect(screen.getByText("****1234")).toBeInTheDocument()
     expect(screen.queryByText(/belongs to the previous endpoint/i)).not.toBeInTheDocument()
 
-    // Ticking clear locks key input; switching provider chip resets clear_api_key & warns about origin drop.
     await userEvent.click(screen.getByLabelText("Clear stored key on save"))
     expect(screen.getByLabelText("API key")).toBeDisabled()
     await userEvent.click(screen.getByRole("button", { name: /OpenAI/ }))
@@ -59,30 +65,29 @@ describe("SystemModelsPage binding editor", () => {
     expect(screen.getByText(/belongs to the previous endpoint/i)).toBeInTheDocument()
     expect(screen.getByText(/starts a fresh vector namespace/i)).toBeInTheDocument()
 
-    // DeploymentModeCards radio switching and EndpointFields Protocol select are wired.
     expect(screen.getByRole("combobox", { name: "Protocol" })).toBeInTheDocument()
     await userEvent.click(screen.getByRole("radio", { name: /Local/i }))
     expect(screen.getByLabelText("Endpoint URL")).toHaveValue("http://localhost:11434/v1")
     await userEvent.click(screen.getByRole("button", { name: /Discard/i }))
     expect(screen.getByLabelText("Endpoint URL")).toHaveValue("https://openrouter.ai/api/v1")
 
-    // Default heuristic Decisions switch starts off with editor hidden.
     await userEvent.click(screen.getByRole("tab", { name: /Decisions/ }))
     expect(screen.getByRole("switch", { name: /Enable decisions/i })).toHaveAttribute("aria-checked", "false")
-    expect(screen.queryByLabelText("Model ID")).not.toBeInTheDocument()
+    expect(screen.queryByLabelText("Custom model ID")).not.toBeInTheDocument()
 
-    // Reranking enable -> edit -> Discard resets back to off.
     await userEvent.click(screen.getByRole("tab", { name: /Reranking/ }))
     await userEvent.click(screen.getByRole("switch", { name: /Enable reranking/i }))
-    await userEvent.type(screen.getByLabelText("Model ID"), "bge-reranker")
+    expect(await screen.findByLabelText("Custom model ID")).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText("Custom model ID"), "bge-reranker")
     await userEvent.click(screen.getByRole("button", { name: /Discard/i }))
-    expect(screen.queryByLabelText("Model ID")).not.toBeInTheDocument()
+    expect(screen.queryByLabelText("Custom model ID")).not.toBeInTheDocument()
   })
 
   it("handles initial load failure, 409 conflict recovery, exact PUT payload, and 403 permission denial", async () => {
     let gets = 0
     let putMode: "conflict" | "ok" | "forbidden" = "conflict"
     const stub = installFetchStub((req) => {
+      if (req.url.endsWith("/api/v1/system/models/discover")) return ok(DISCOVERED)
       if (req.method === "GET") return ++gets === 1 ? err(500, { detail: "down" }) : ok(SYSTEM_PAYLOAD)
       if (putMode === "conflict") return err(409, { detail: { code: "SETTINGS_CONFLICT", message: "changed" } })
       if (putMode === "forbidden") return err(403, { detail: "forbidden" })
@@ -91,7 +96,7 @@ describe("SystemModelsPage binding editor", () => {
     render(<SystemModelsPage />)
     expect(await screen.findByText("Could not load model settings")).toBeInTheDocument()
     await userEvent.click(screen.getByRole("button", { name: "Retry" }))
-    expect(await screen.findByText("Stored in vault")).toBeInTheDocument()
+    expect(await screen.findByText("baai/bge-m3")).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole("switch", { name: /Allow private network endpoints/i }))
     await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
@@ -117,13 +122,14 @@ describe("SystemModelsPage binding editor", () => {
     let getCount = 0
     const deferred: { resolve?: (res: Response) => void } = {}
     installFetchStub((req) => {
+      if (req.url.endsWith("/api/v1/system/models/discover")) return ok(DISCOVERED)
       if (req.method === "PUT") return ok({ ...SYSTEM_PAYLOAD, revision: 2, allow_private_endpoints: false })
       getCount += 1
       if (getCount === 1) return ok(SYSTEM_PAYLOAD)
       return new Promise<Response>((resolve) => { deferred.resolve = resolve })
     })
     render(<SystemModelsPage />)
-    expect(await screen.findByText("Stored in vault")).toBeInTheDocument()
+    expect(await screen.findByText("baai/bge-m3")).toBeInTheDocument()
 
     const urlInput = screen.getByLabelText("Endpoint URL")
     await userEvent.clear(urlInput)
@@ -149,7 +155,7 @@ describe("SystemModelsPage binding editor", () => {
     await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
     await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"))
 
-    await userEvent.click(screen.getByRole("button", { name: /Refresh/i }))
+    await userEvent.click(screen.getAllByRole("button", { name: /^Refresh$/i })[0])
     expect(screen.getByRole("button", { name: /Refreshing/i })).toBeDisabled()
     deferred.resolve?.(err(503, { detail: "unavailable" }))
     expect(await screen.findByRole("alert")).toHaveTextContent(/could not be refreshed/i)
