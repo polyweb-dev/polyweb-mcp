@@ -199,7 +199,7 @@ describe("SystemModelsPage reranking and decisions", () => {
 
     await user.type(screen.getByLabelText("Query"), "bitcoin price now")
     await user.click(screen.getByRole("button", { name: "Run decision" }))
-    expect(await screen.findByText("realtime")).toBeInTheDocument()
+    expect(await screen.findByText("Real-time")).toBeInTheDocument()
     expect(screen.getByText("Cacheable").nextSibling).toHaveTextContent("No")
   })
 })
@@ -213,7 +213,8 @@ describe("SystemModelsPage custom endpoints", () => {
     await user.click(screen.getByRole("switch", { name: "Enable reranking" }))
     expect(screen.getByRole("radio", { name: /Custom endpoint/ })).toBeChecked()
     expect(screen.getByText("Enter an endpoint URL to list its models")).toBeInTheDocument()
-    expect(screen.queryByRole("alert")).toBeNull()
+    expect(document.getElementById("models-rerank-url-error")).toBeInTheDocument()
+    expect(screen.queryByText(/Could not load models/)).toBeNull()
 
     const protocol = screen.getByRole("combobox", { name: "Protocol" })
     expect(protocol).toHaveTextContent("OpenAI-compatible")
@@ -225,6 +226,7 @@ describe("SystemModelsPage custom endpoints", () => {
     expect(rerankDiscoverCalls()).toHaveLength(0)
 
     await user.type(screen.getByLabelText("Endpoint URL"), "http://tei.internal:8080")
+    expect(document.getElementById("models-rerank-url-error")).toBeNull()
     expect(await screen.findByText("No models available. Enter a model ID below", {}, WAIT)).toBeInTheDocument()
     expect(rerankDiscoverCalls()).toHaveLength(1)
     expect(rerankDiscoverCalls()[0]?.body).toEqual({ capability: "rerank", provider_preset: "custom", deployment_mode: "custom", base_url: "http://tei.internal:8080" })
@@ -265,8 +267,11 @@ describe("SystemModelsPage save safety", () => {
     await user.click(screen.getByRole("switch", { name: "Allow private network endpoints" }))
     await user.click(screen.getByRole("button", { name: "Save changes" }))
     const alert = await screen.findByText("Model settings changed since you opened this page")
-    expect(within(alert.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Reload settings" })).toBeInTheDocument()
+    const reloadBtn = within(alert.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Reload settings" })
+    expect(reloadBtn).toBeInTheDocument()
     expect(screen.getByRole("region", { name: "Unsaved changes" })).toHaveTextContent("1 unsaved change")
+    await user.click(reloadBtn)
+    await waitFor(() => expect(screen.queryByText("Model settings changed since you opened this page")).toBeNull())
   })
 
   it("blocks saving an invalid endpoint URL", async () => {

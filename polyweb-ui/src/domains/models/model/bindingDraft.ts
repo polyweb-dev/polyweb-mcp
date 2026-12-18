@@ -3,7 +3,7 @@ import { ENDPOINT_URL_ERROR, isValidEndpointUrl } from "@/shared/lib/endpointUrl
 import {
   DEPLOYMENT_MODES, SLOT_PROTOCOLS,
   type ActiveCapability, type CapabilityBinding, type CapabilityBindingUpdate, type DeploymentMode,
-  type ModelProtocol, type ModelProviderPreset,
+  type ModelConnectionTestRequest, type ModelProtocol, type ModelProviderPreset,
 } from "./modelsTypes"
 
 /** The editable side of a binding plus its write-only key draft. */
@@ -166,6 +166,15 @@ export function embeddingFingerprintChanges(saved: CapabilityBinding, draft: Bin
   const next = normalized(draft, "embedding"), base = normalized(draftFromBinding(saved), "embedding")
   if (!isBindingActive(saved) && !isBindingActive(next)) return false
   return next.enabled !== base.enabled || next.backend !== base.backend || next.model !== base.model || next.dimensions !== base.dimensions
+}
+
+/** A draft-capable probe: typed keys go out inline, otherwise the server uses the origin-matched stored key. */
+export function toProbeRequest(draft: BindingDraft, capability: ActiveCapability, extra: Partial<ModelConnectionTestRequest> = {}): ModelConnectionTestRequest {
+  const n = normalized(draft, capability), key = draft.clear_api_key ? "" : draft.api_key.trim()
+  return {
+    capability, provider_preset: n.provider_preset, deployment_mode: n.deployment_mode, backend: n.backend, base_url: n.base_url, model: n.model,
+    dimensions: n.dimensions, timeout_ms: n.timeout_ms, ...(key && usesEndpoint(draft.backend) ? { api_key: key } : {}), ...extra,
+  }
 }
 
 /** Type a new key; typing un-ticks a pending clear. */

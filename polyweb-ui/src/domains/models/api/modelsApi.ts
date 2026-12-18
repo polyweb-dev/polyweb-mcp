@@ -102,7 +102,7 @@ function decodeDiscovery(raw: unknown): ModelDiscoveryResponse | null {
 
 const decodeConnectionTest = (raw: unknown): ModelConnectionTestResponse | null => decodeShape<ModelConnectionTestResponse>(raw, (r) => ({
   ok: readBool(r, "ok"), capability: req(readEnum(r, "capability", CAPABILITY_SLOTS)), latency_ms: readNum(r, "latency_ms"),
-  dimensions: optInt(r, "dimensions"), configured_dimensions: optInt(r, "configured_dimensions"), dimension_mismatch: readBool(r, "dimension_mismatch"),
+  dimensions: optPosInt(r, "dimensions"), configured_dimensions: optPosInt(r, "configured_dimensions"), dimension_mismatch: readBool(r, "dimension_mismatch"),
   score: opt(r, "score", readNum), decision: r.decision == null ? null : req(asRecord(r.decision)), details: optStr(r, "details"), error: optStr(r, "error"),
   tested_at: req(readString(r, "tested_at")),
 }))
@@ -117,5 +117,5 @@ export const updateSystemModelsConfig = (update: SystemModelsConfigUpdate): Prom
   send(SYSTEM_CONFIG_PATH, decodeSystemResponse, "system models config", json("PUT", update))
 export const discoverModels = (request: ModelDiscoveryRequest, signal?: AbortSignal): Promise<ModelDiscoveryResponse> =>
   send(SYSTEM_DISCOVER_PATH, decodeDiscovery, "model discovery", json("POST", request, signal))
-export const testModelConnection = (request: ModelConnectionTestRequest): Promise<ModelConnectionTestResponse> =>
-  send(SYSTEM_TEST_PATH, decodeConnectionTest, "model connection test", json("POST", request))
+export const testModelConnection = (request: ModelConnectionTestRequest, signal?: AbortSignal): Promise<ModelConnectionTestResponse> =>
+  send(SYSTEM_TEST_PATH, decodeConnectionTest, "model connection test", json("POST", request, signal))

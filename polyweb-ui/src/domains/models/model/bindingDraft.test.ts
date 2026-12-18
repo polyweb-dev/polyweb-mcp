@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import {
   applyEnabled, applyMode, applyPreset, countDraftChanges, draftFromBinding,
   embeddingFingerprintChanges, endpointProtocols, isBindingActive, presetBaseUrl,
-  storedKeyWillDrop, toBindingUpdate, validateDraft,
+  storedKeyWillDrop, toBindingUpdate, toProbeRequest, validateDraft,
 } from "./bindingDraft"
 import type { CapabilityBinding, ModelProviderPreset } from "./modelsTypes"
 
@@ -64,6 +64,10 @@ describe("bindingDraft core helpers", () => {
     expect(embeddingFingerprintChanges({ ...BINDING, enabled: false, backend: "none" }, { ...draft, enabled: false, backend: "none" })).toBe(false)
     expect(toBindingUpdate({ ...draft, api_key: "sk-1" }, "embedding")).toMatchObject({ api_key: "sk-1" })
     expect(toBindingUpdate({ ...draft, clear_api_key: true }, "embedding")).toMatchObject({ clear_api_key: true })
+    expect(toProbeRequest({ ...draft, api_key: "sk-probe" }, "embedding", { query: "hi" })).toMatchObject({
+      capability: "embedding", api_key: "sk-probe", query: "hi",
+    })
+    expect(toProbeRequest({ ...draft, api_key: "sk-probe", clear_api_key: true }, "embedding")).not.toHaveProperty("api_key")
   })
 })
 

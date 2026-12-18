@@ -11,7 +11,11 @@ import type { ActiveCapability, ModelConnectionTestRequest, ModelConnectionTestR
 import { sampleLines, scrubTestResult } from "../model/testerFormat"
 import { CapabilityTestResult } from "./CapabilityTestResult"
 
-type TestState = { kind: "idle" } | { kind: "running" } | { kind: "done"; result: ModelConnectionTestResponse } | { kind: "error"; message: string }
+type TestState =
+  | { kind: "idle"; sig: string }
+  | { kind: "running"; sig: string }
+  | { kind: "done"; sig: string; result: ModelConnectionTestResponse }
+  | { kind: "error"; sig: string; message: string }
 
 interface SampleCopy { query: string; placeholder: string; lines: string | null; linesPlaceholder: string; run: string }
 const COPY: Record<ActiveCapability, SampleCopy> = {
@@ -35,36 +39,61 @@ function buildSample(capability: ActiveCapability, query: string, lines: string)
   return capability === "rerank" ? { ...sample, documents: items } : { ...sample, choices: items }
 }
 
+function draftSignature(capability: ActiveCapability, draft: BindingDraft, projectId: string | null): string {
+  return JSON.stringify([
+    capability, draft.provider_preset, draft.deployment_mode, draft.backend,
+    draft.base_url.trim(), draft.model.trim(), draft.dimensions.trim(), draft.timeout_ms,
+    draft.api_key, draft.clear_api_key, projectId,
+  ])
+}
+
 /** Interactive studio for one capability: run the draft binding against sample input and read the result. */
 export function CapabilityTester({ idPrefix, capability, draft, projectId = null, disabled = false }: CapabilityTesterProps) {
-  const [query, setQuery] = useState(""), [lines, setLines] = useState(""), [state, setState] = useState<TestState>({ kind: "idle" })
-  const seqRef = useRef(0), copy = COPY[capability], running = state.kind === "running"
-  useEffect(() => () => { seqRef.current += 1 }, [])
+  const sig = draftSignature(capability, draft, projectId)
+  const [query, setQuery] = useState(""), [lines, setLines] = useState("")
+  const [state, setState] = useState<TestState>({ kind: "idle", sig })
+  const seqRef = useRef(0), abortRef = useRef<AbortController | null>(null)
+  const active = state.sig === sig ? state : { kind: "idle" as const, sig }
+  const copy = COPY[capability], running = active.kind === "running", locked = disabled || running
+
+  useEffect(() => () => {
+    seqRef.current += 1
+    abortRef.current?.abort()
+    abortRef.current = null
+  }, [sig])
+
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (disabled || running) return
+    if (locked) return
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
     const seq = ++seqRef.current
-    setState({ kind: "running" })
+    setState({ kind: "running", sig })
     const extra = { ...buildSample(capability, query, lines), ...(projectId ? { project_id: projectId } : {}) }
-    // The typed key goes out inline, so nothing the probe sends back may echo it.
     const keys = [draft.api_key]
-    void testModelConnection(toProbeRequest(draft, capability, extra)).then(
-      (result) => { if (seqRef.current === seq) setState({ kind: "done", result: scrubTestResult(result, keys) }) },
-      (err: unknown) => { if (seqRef.current === seq) setState({ kind: "error", message: redactSecrets(errorMessage(err, "Connection test failed"), keys) }) },
+    void testModelConnection(toProbeRequest(draft, capability, extra), controller.signal).then(
+      (result) => { if (seqRef.current === seq) setState({ kind: "done", sig, result: scrubTestResult(result, keys) }) },
+      (err: unknown) => {
+        if (seqRef.current === seq && !controller.signal.aborted) {
+          setState({ kind: "error", sig, message: redactSecrets(errorMessage(err, "Connection test failed"), keys) })
+        }
+      },
     )
   }
+
   return (
     <form aria-label={`Test ${CAPABILITY_COPY[capability].label.toLowerCase()}`} onSubmit={onSubmit} className="space-y-3">
-      <TextField id={`${idPrefix}-test-query`} label={copy.query} type="text" placeholder={copy.placeholder} value={query} disabled={disabled || running} onChange={setQuery} />
+      <TextField id={`${idPrefix}-test-query`} label={copy.query} type="text" placeholder={copy.placeholder} value={query} disabled={locked} onChange={setQuery} />
       {copy.lines !== null && (
         <Field id={`${idPrefix}-test-lines`} label={copy.lines}>
-          <textarea id={`${idPrefix}-test-lines`} rows={3} placeholder={copy.linesPlaceholder} value={lines} disabled={disabled || running} onChange={(event) => setLines(event.target.value)} className="fs-input min-h-[72px] py-2 text-[13px]" />
+          <textarea id={`${idPrefix}-test-lines`} rows={3} placeholder={copy.linesPlaceholder} value={lines} disabled={locked} onChange={(event) => setLines(event.target.value)} className="fs-input min-h-[72px] py-2 text-[13px]" />
         </Field>
       )}
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" size="form" variant="outline" pending={running} pendingLabel="Testing…" disabled={disabled}>{copy.run}</Button>
-        {state.kind === "done" && <CapabilityTestResult result={state.result} />}
-        {state.kind === "error" && <p role="alert" className="text-[12px] text-[var(--status-danger)]">{state.message}</p>}
+        {active.kind === "done" && <CapabilityTestResult result={active.result} />}
+        {active.kind === "error" && <p role="alert" className="text-[12px] text-[var(--status-danger)]">{active.message}</p>}
       </div>
     </form>
   )
