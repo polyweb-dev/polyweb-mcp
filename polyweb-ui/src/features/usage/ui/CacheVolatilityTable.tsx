@@ -10,10 +10,10 @@ const ADMIN_COLUMNS: readonly UsageColumn[] = [...COLUMNS, { label: "Actions", a
 const ttlLabel = (r: CacheCategoryStats): string => r.avgTtlSeconds > 0 ? formatCacheDuration(r.avgTtlSeconds) : r.category === "realtime" ? "Bypassed" : "—"
 
 /** Volatility category breakdown sharing the overflow-wrapped usage table shell. */
-export function CacheVolatilityTable({ categories, canWrite, onClearCategory }: { categories: readonly CacheCategoryStats[]; canWrite: boolean; onClearCategory: (row: CacheCategoryStats) => void }) {
+export function CacheVolatilityTable({ categories, storage, canWrite, onClearCategory }: { categories: readonly CacheCategoryStats[]; storage: string; canWrite: boolean; onClearCategory: (row: CacheCategoryStats) => void }) {
   const isEmpty = categories.every((row) => row.entries === 0 && row.hits === 0)
   return (
-    <Section title="Volatility categories" description="Stored entries and hit rate by freshness sensitivity">
+    <Section title="Volatility categories" description={`Stored entries and hit rate by freshness sensitivity, ${storage}`}>
       {isEmpty ? (
         <EmptyState title="No stored cache entries yet" description="Entries appear here by volatility category once cached" />
       ) : renderUsageTable({

@@ -5,8 +5,8 @@ Feature: Project activity and usage
   held in the URL query and cursor pages behind "Load more"; closing a trace
   detail keeps the filters and every loaded row. The detail explains a
   payload the project's trace policy did not store, and a trace the project
-  can no longer read. Usage shows this project's totals only and links to
-  Activity for single calls. The default stubbed session is a project member
+  can no longer read. Usage shows this project's totals only, over one shared
+  time window, and links to Activity for single calls. The default stubbed session is a project member
   of Alpha.
 
   Background:
@@ -54,7 +54,7 @@ Feature: Project activity and usage
     Given the stubbed session works in project Beta
     When I open the "usage" section of project Alpha
     Then I see the heading "Usage"
-    And I see "What this project's calls used, per provider"
+    And I see "What this project's calls cost, and what the cache answered instead"
     And the "Usage totals" table should have the columns "Provider, Operation, Share, Calls, Cost, Other units"
     And the "Usage totals" table should show a "brave" "search" row
     And the "Usage totals" table should show "14" in the "brave" row

@@ -39,7 +39,7 @@ export function CacheSavingsHeadline({ accountId, projectId, enabled, canViewUsa
           {facts.length > 0 && <span className="text-[var(--muted)]"> · {facts.join(" · ")}</span>}
         </span>
       </p>
-      {canViewUsage && <Link to={`/p/${projectId}/usage?tab=cache&window=30d`} className="fs-link text-[13px]">See cache details</Link>}
+      {canViewUsage && <Link to={`/p/${projectId}/usage?window=30d#usage-cache`} className="fs-link text-[13px]">See cache details</Link>}
     </section>
   )
 }
