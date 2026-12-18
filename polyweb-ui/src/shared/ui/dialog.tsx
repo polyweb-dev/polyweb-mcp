@@ -50,20 +50,26 @@ const SIDE_POPUP_CLASS =
 
 /**
  * Low-level dialog surface for custom-positioned dialogs (such as the command
- * palette) that compose their own `DialogPortal` and `DialogOverlay`. Stamps
- * `data-slot="dialog-content"` and matches `DialogOverlay`'s enter/exit
+ * palette). Always pairs `DialogPortal` and `DialogOverlay` with a popup that
+ * stamps `data-slot="dialog-content"` and matches `DialogOverlay`'s enter/exit
  * transition so modal health and list-placement probes see a paired dialog.
  */
 function DialogPopup({
   className,
+  overlayClassName,
   ...props
-}: DialogPrimitive.Popup.Props) {
+}: DialogPrimitive.Popup.Props & {
+  overlayClassName?: string
+}) {
   return (
-    <DialogPrimitive.Popup
-      data-slot="dialog-content"
-      className={cn(POPUP_TRANSITION_CLASS, className)}
-      {...props}
-    />
+    <DialogPortal>
+      <DialogOverlay className={overlayClassName} />
+      <DialogPrimitive.Popup
+        data-slot="dialog-content"
+        className={cn(POPUP_TRANSITION_CLASS, className)}
+        {...props}
+      />
+    </DialogPortal>
   )
 }
 

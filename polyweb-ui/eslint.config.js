@@ -120,6 +120,35 @@ export default tseslint.config(
         },
       ],
       '@typescript-eslint/no-explicit-any': 'error',
+
+      // Ban raw dialog primitives & unpaired overlays outside src/shared/ui/dialog.tsx
+      // so dialog-overlay and data-slot="dialog-content" always stay paired (#256 -> #297).
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@base-ui/react/dialog',
+              message:
+                'Do not import @base-ui/react/dialog directly. Use <DialogContent> (or <DialogPopup>) from "@/shared/ui/dialog" so dialog-overlay and dialog-content stay paired.',
+            },
+            {
+              name: '@/shared/ui/dialog',
+              importNames: ['DialogOverlay'],
+              message:
+                'Do not import DialogOverlay directly. Use <DialogContent> (or <DialogPopup>) from "@/shared/ui/dialog" so dialog-overlay and dialog-content stay paired.',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "JSXOpeningElement[name.name='DialogOverlay']",
+          message:
+            'Do not render <DialogOverlay> directly outside src/shared/ui/dialog.tsx. Use <DialogContent> (or <DialogPopup>) from "@/shared/ui/dialog" so dialog-overlay and dialog-content stay paired.',
+        },
+      ],
     },
   },
   {
@@ -143,6 +172,13 @@ export default tseslint.config(
     rules: {
       'react-refresh/only-export-components': 'off',
       'react/no-multi-comp': 'off',
+    },
+  },
+  {
+    files: ['src/shared/ui/dialog.tsx'],
+    rules: {
+      'no-restricted-imports': 'off',
+      'no-restricted-syntax': 'off',
     },
   },
   {

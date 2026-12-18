@@ -113,20 +113,38 @@ select = [
     "UP",   # pyupgrade (modern Python 3.12+ idioms)
     "B",    # flake8-bugbear (bug patterns & reliability)
     "SIM",  # flake8-simplify (simplifying code structures)
-    "TID",  # flake8-tidy-imports (import boundaries and clean imports)
+    "TID",  # flake8-tidy-imports (import boundaries, clean imports, banned APIs)
+    "G",    # flake8-logging-format (no eager string formatting in logger calls)
+    "T20",  # flake8-print (no stray print() outside CLI/scripts/tests)
+    "LOG001", "LOG002", "LOG004", "LOG007", "LOG009", "LOG015",  # flake8-logging misuse
+    "ASYNC100", "ASYNC105", "ASYNC115", "ASYNC116",  # flake8-async cancel/sleep pitfalls
+    "ASYNC210", "ASYNC220", "ASYNC221", "ASYNC222", "ASYNC230", "ASYNC251",  # blocking I/O in async
     "RUF",  # Ruff-specific static analysis rules
     "C90",  # mccabe cyclomatic complexity
     "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204",  # Typed signatures
     "PGH003",  # Require rule-specific type suppressions
 ]
 
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"time.sleep".msg = "Blocking time.sleep stalls the asyncio event loop; use await asyncio.sleep() in async code."
+"requests".msg = "Use httpx.AsyncClient instead of synchronous requests."
+"datetime.datetime.utcnow".msg = "Use datetime.now(UTC) instead of naive datetime.utcnow()."
+"datetime.datetime.utcfromtimestamp".msg = "Use datetime.fromtimestamp(ts, tz=UTC) instead of naive utcfromtimestamp()."
+
 [tool.ruff.lint.mccabe]
 max-complexity = 10
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["C901", "ANN"]  # Tests are linted, but outside the strict type-check scope.
+"tests/**" = ["C901", "ANN", "T20", "TID251", "ASYNC221"]  # Tests are linted, but outside strict runtime/type scope.
+"scripts/**" = ["T20"]
 "scripts/ci/test_*.py" = ["ANN"]
 "scripts/crap_report.py" = ["ANN"]
+"src/polyweb/cli/**" = ["T20"]
+"src/polyweb/persistence/database_cli.py" = ["T20"]
+"src/polyweb/cli/updater.py" = ["T20", "TID251"]
+"src/polyweb/persistence/sqlite_fast.py" = ["TID251"]
+"src/polyweb/persistence/database_migrations.py" = ["TID251"]
+"src/polyweb/infrastructure/docker_updater.py" = ["TID251"]
 "src/polyweb/persistence/migrations/**" = ["C901"]  # Alembic revisions are generated, append-only history
 
 [tool.behave]
@@ -149,6 +167,7 @@ include = [
     "scripts/ci/check_pr_size.py",
     "scripts/ci/check_agent_context_budget.py",
     "scripts/ci/check_required_ci.py",
+    "scripts/ci/check_dryer_diff.py",
 ]
 
 [tool.ty.analysis]
