@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any, Self
 from uuid import UUID
 
@@ -10,28 +9,6 @@ import pydantic as py
 
 from polyweb.models import cache_admin as ca
 from polyweb.models import model_registry as mr
-
-
-def _mask_api_key_payload(data: object) -> object:
-    if not isinstance(data, Mapping):
-        raise ca.redacted_error("input must be a valid dictionary")
-    return {k: ca.mask_secret_value(v) if k == "api_key" else v for k, v in data.items()}
-
-
-def _clean_sample_texts(values: list[str] | None, *, label: str) -> list[str] | None:
-    if values is None:
-        return None
-    cleaned: list[str] = []
-    for item in values:
-        if not isinstance(item, str) or ca._has_control_chars(item, allow_multiline=True):
-            raise ValueError(f"{label} items must be valid text without control characters")
-        text = item.strip()
-        if not text:
-            raise ValueError(f"{label} items must not be blank")
-        cleaned.append(text)
-    if not cleaned:
-        raise ValueError(f"{label} must contain at least one item")
-    return cleaned
 
 
 class SystemModelsConfigResponse(mr.SystemModelsConfig):
@@ -45,7 +22,7 @@ class SystemModelsConfigResponse(mr.SystemModelsConfig):
 class DiscoveredModel(ca.AdminBaseModel):
     """Normalized model metadata returned by dynamic provider catalog discovery."""
 
-    id: ca._ModelId
+    id: ca.ModelId
     name: str = py.Field(min_length=1, max_length=256)
     provider: str = py.Field(min_length=1, max_length=64)
     description: str | None = py.Field(default=None, max_length=2048)
@@ -70,7 +47,7 @@ class ModelDiscoveryRequest(ca.AdminBaseModel):
     @py.model_validator(mode="before")
     @classmethod
     def _mask_secret_input(cls, data: object) -> object:
-        return _mask_api_key_payload(data)
+        return mr.mask_api_key_payload(data, title="model_discovery")
 
 
 class ModelDiscoveryResponse(ca.AdminBaseModel):
@@ -80,7 +57,7 @@ class ModelDiscoveryResponse(ca.AdminBaseModel):
     models: list[DiscoveredModel] = py.Field(default_factory=list)
     provider_preset: mr.ProviderPresetId
     capability: mr.CapabilitySlot
-    endpoint_url: str | None = None
+    endpoint_url: str | None = py.Field(default=None, max_length=ca.MAX_URL_PREFIX_CHARS)
     cached: py.StrictBool = False
     fetched_at: py.AwareDatetime
     manual_entry_allowed: py.StrictBool = True
@@ -101,34 +78,18 @@ class ModelConnectionTestRequest(ca.AdminBaseModel):
     timeout_ms: py.StrictInt | None = py.Field(default=None, ge=100, le=60000)
     api_key: ca.ApiKeySecret = None
     project_id: UUID | None = None
-    query: ca._QueryText | None = None
-    documents: list[str] | None = py.Field(default=None, max_length=16)
-    choices: list[str] | None = py.Field(default=None, max_length=16)
+    query: ca.QueryText | None = None
+    documents: list[ca.QueryText] | None = py.Field(default=None, min_length=1, max_length=16)
+    choices: list[ca.ModelId] | None = py.Field(default=None, min_length=1, max_length=16)
 
     @py.model_validator(mode="before")
     @classmethod
     def _mask_secret_input(cls, data: object) -> object:
-        return _mask_api_key_payload(data)
-
-    @py.field_validator("documents")
-    @classmethod
-    def _validate_documents(cls, value: list[str] | None) -> list[str] | None:
-        return _clean_sample_texts(value, label="documents")
-
-    @py.field_validator("choices")
-    @classmethod
-    def _validate_choices(cls, value: list[str] | None) -> list[str] | None:
-        return _clean_sample_texts(value, label="choices")
+        return mr.mask_api_key_payload(data, title="model_discovery")
 
     @py.model_validator(mode="after")
     def _validate_slot_constraints(self) -> Self:
-        if (
-            self.backend is not None
-            and self.backend not in mr.SLOT_ALLOWED_PROTOCOLS[self.capability]
-        ):
-            raise ValueError(
-                f"backend {self.backend!r} is not valid for {self.capability!r} capability"
-            )
+        mr.validate_slot_protocol(self.capability, self.backend)
         if self.capability != "embedding" and self.dimensions is not None:
             raise ValueError(f"dimensions is only valid for 'embedding', not {self.capability!r}")
         return self
@@ -139,11 +100,11 @@ class ModelConnectionTestResponse(ca.AdminBaseModel):
 
     ok: py.StrictBool
     capability: mr.CapabilitySlot
-    latency_ms: ca._NonNegFloat
+    latency_ms: ca.NonNegFloat
     dimensions: py.StrictInt | None = py.Field(default=None, ge=1)
     configured_dimensions: py.StrictInt | None = py.Field(default=None, ge=1)
     dimension_mismatch: py.StrictBool = False
-    score: ca._UnitFloat | None = None
+    score: ca.UnitFloat | None = None
     decision: dict[str, Any] | None = None
     details: str | None = py.Field(default=None, max_length=ca.MAX_DETAIL_CHARS)
     error: str | None = py.Field(default=None, max_length=ca.MAX_DETAIL_CHARS)
