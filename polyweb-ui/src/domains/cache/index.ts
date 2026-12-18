@@ -25,7 +25,7 @@ export { CacheSecretSlot } from "./ui/CacheSecretSlot"
 export { CacheTestBadge } from "./ui/CacheTestBadge"
 export type {
   CacheBackendKind, CacheCategoryStats, CacheMetricsSnapshot, CacheRetrievalMode, CacheScope,
-  CacheTimeBucket, CacheVolatilityTier, CacheWindowHours,
+  CacheTimeBucket, CacheVolatilityTier,
 } from "./model/metrics"
 export type { CacheCleanupResult, CacheEntriesPage, CacheEntriesQuery, CacheEntryKind, CacheEntryRecord, CachePurgeFilter } from "./model/entries"
 export type {

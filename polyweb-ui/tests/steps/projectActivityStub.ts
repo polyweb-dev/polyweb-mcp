@@ -383,16 +383,61 @@ const USAGE_BY_PROJECT: Record<string, { totals: Json[]; recent: Json[] }> = {
   },
 }
 
-/** GET /api/v1/projects/{id}/usage and /dashboard (`ProjectUsageResponse`). */
+const USAGE_WINDOW_HOURS: Readonly<Record<string, number | null>> = { "24h": 24, "7d": 168, "30d": 720, "90d": 2160, all: null }
+/** Every stubbed call falls on this UTC day, inside each window. */
+const USAGE_DAY = "2026-10-01"
+
+const sumOf = (rows: readonly Json[], pick: (row: Json) => number): number => rows.reduce((total, row) => total + pick(row), 0)
+const decimal = (value: number): string => String(Number(value.toPrecision(15)))
+
+/** Calls, USD cost and provider credits of stubbed ledger totals, as the windowed rollups report them. */
+function usageFigures(rows: readonly Json[]) {
+  const cost = sumOf(rows, (row) => Number(row.cost_usd ?? (row.unit_kind === "USD" ? row.total_units : 0)))
+  const credits = sumOf(rows, (row) => (row.unit_kind === "CREDIT" ? Number(row.total_units) : 0))
+  return { calls: sumOf(rows, (row) => Number(row.event_count)), cost_usd: decimal(cost), provider_credits: decimal(credits) }
+}
+
+/** One rollup row per distinct `field` value with its share of the window's calls. */
+function rollupBy(totals: readonly Json[], field: "provider" | "operation", calls: number): Json[] {
+  return [...new Set(totals.map((row) => String(row[field])))].map((key) => {
+    const figures = usageFigures(totals.filter((row) => row[field] === key))
+    return { [field]: key, ...figures, share_pct: calls > 0 ? (figures.calls / calls) * 100 : 0 }
+  })
+}
+
+/** The windowed rollups (`window`, `summary`, `by_provider`, `by_operation`, `daily_buckets`) of one project's totals. */
+function usageRollups(totals: readonly Json[], window: string): Json {
+  const all = usageFigures(totals)
+  const hours = USAGE_WINDOW_HOURS[window] ?? null
+  return {
+    window,
+    window_start: hours === null ? null : new Date(Date.parse(GENERATED_AT) - hours * 3_600_000).toISOString(),
+    window_end: GENERATED_AT,
+    summary: {
+      total_calls: all.calls, total_cost_usd: all.cost_usd, total_provider_credits: all.provider_credits,
+      providers_count: new Set(totals.map((row) => row.provider)).size,
+      cost_estimated: totals.some((row) => row.cost_estimated === true),
+      unpriced_calls: sumOf(totals, (row) => Number(row.unpriced_event_count ?? 0)),
+    },
+    by_provider: rollupBy(totals, "provider", all.calls),
+    by_operation: rollupBy(totals, "operation", all.calls),
+    daily_buckets: totals.length === 0 ? [] : [{ date: USAGE_DAY, bucket_start: `${USAGE_DAY}T00:00:00Z`, ...all }],
+  }
+}
+
+/** GET /api/v1/projects/{id}/usage and /dashboard (`ProjectUsageResponse`), windowed by `?window=` (default `all`). */
 export function projectUsage(projectId: string, params: URLSearchParams): Json {
   const usage = USAGE_BY_PROJECT[projectId] ?? { totals: [], recent: [] }
   const rawLimit = Number(params.get("limit") ?? "50")
   const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? rawLimit : 50
+  const rawWindow = params.get("window") ?? "all"
+  const window = rawWindow in USAGE_WINDOW_HOURS ? rawWindow : "all"
   return {
     project_id: projectId,
     totals: usage.totals.map((row) => ({ ...row })),
     recent_usage: usage.recent.slice(0, limit).map((row) => ({ ...row })),
     generated_at: GENERATED_AT,
+    ...usageRollups(usage.totals, window),
   }
 }
 
