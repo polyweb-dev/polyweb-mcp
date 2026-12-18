@@ -14,6 +14,11 @@ from decimal import Decimal
 from typing import Final, Literal, NoReturn, Protocol, runtime_checkable
 from uuid import UUID
 
+import httpx
+
+from polyweb.adapters import cache_classifier as cc
+from polyweb.adapters import cache_embedding as ce
+from polyweb.adapters import cache_reranker as cr
 from polyweb.infrastructure.observability import ObservabilityRuntime, current_observability
 from polyweb.infrastructure.singleflight import SingleFlightCoalescer
 from polyweb.models import cache as cm
@@ -23,6 +28,7 @@ from polyweb.models.cache import CacheHitTier, CacheMode, DocumentCacheEntry, Ex
 from polyweb.models.contracts import FetchRequest, SearchRequest
 from polyweb.models.provider_limits import AuthMode
 from polyweb.persistence.storage import UsageBatchEntry
+from polyweb.services import model_registry as mr_svc
 from polyweb.services.cache_telemetry import CacheTelemetryBatcher
 from polyweb.services.cache_volatility import is_entry_fresh
 from polyweb.services.usage_cost import usage_cost
@@ -521,3 +527,24 @@ async def orchestrate_cached_call[RespT](
         mc = hooks.miss_context(None)
         raise_cache_only_miss(ctx, "cache_miss", CacheHitTier.MISS, tel, lookup_ms=ms, miss=mc)
     return await _run_miss(ctx, hooks, (coalescer, tel, obs), ms)
+
+
+def build_cache_embedder(
+    pol: _Pol, key: str | None = None, priv: bool = True, http: httpx.AsyncClient | None = None
+) -> ce.EmbeddingAdapter | None:
+    b = mr_svc.binding_from_cache_policy(pol, "embedding")
+    return mr_svc.build_embedder_from_binding(b, key, priv, True, http)
+
+
+def build_cache_reranker(
+    pol: _Pol, key: str | None = None, priv: bool = True, http: httpx.AsyncClient | None = None
+) -> cr.RerankerAdapter | None:
+    b = mr_svc.binding_from_cache_policy(pol, "rerank")
+    return mr_svc.build_reranker_from_binding(b, key, priv, http)
+
+
+def build_cache_classifier(
+    pol: _Pol, key: str | None = None, priv: bool = True, http: httpx.AsyncClient | None = None
+) -> cc.QueryClassifierAdapter | None:
+    b = mr_svc.binding_from_cache_policy(pol, "decisions")
+    return mr_svc.build_decisions_classifier_from_binding(b, key, priv, http)
