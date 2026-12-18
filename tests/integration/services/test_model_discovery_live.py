@@ -14,7 +14,6 @@ import pytest
 from polyweb.services.model_discovery import clear_discovery_cache, discover_provider_models
 
 pytestmark = [
-    pytest.mark.live,
     pytest.mark.skipif(
         os.environ.get("POLYWEB_RUN_LIVE") != "1",
         reason="Set POLYWEB_RUN_LIVE=1 to execute live model discovery tests",
