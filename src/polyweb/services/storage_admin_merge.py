@@ -5,17 +5,22 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from ipaddress import ip_address
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final, cast
+from urllib.parse import unquote, urlsplit
 
+from polyweb.configuration.database import normalize_real_database_path
 from polyweb.models import cache as cm
 from polyweb.models import settings as sm
 from polyweb.models import storage_admin as sa
-from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services import cache_admin as cs
 from polyweb.services import settings as ss
+
+if TYPE_CHECKING:
+    from polyweb.persistence.storage import SQLiteRepository
 
 _LOGGER = logging.getLogger(__name__)
 STORAGE_VAULT_SLOTS: Final = ("sql_password", "otel_api_key", "otel_auth_headers")
@@ -33,16 +38,35 @@ class OtelRuntimeConfig:
 
 def storage_vault_slot_name(slot: str, vault_revision: int = 0) -> str:
     """Return the canonical immutable vault slot name ``storage.<slot>.r<vault_revision>``."""
-    if slot not in STORAGE_VAULT_SLOTS or vault_revision < 0:
+    if (
+        slot not in STORAGE_VAULT_SLOTS
+        or isinstance(vault_revision, bool)
+        or not isinstance(vault_revision, int)
+        or vault_revision < 0
+    ):
         raise ValueError(f"invalid storage vault slot: {slot!r}")
     return f"storage.{slot}.r{vault_revision}"
+
+
+def _canonical_host_for_id(raw_host: str | None) -> str | None:
+    if not raw_host:
+        return None
+    cleaned = raw_host.strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1].strip()
+    if not cleaned:
+        return None
+    if ":" in cleaned:
+        with suppress(ValueError):
+            return str(ip_address(cleaned))
+    return cleaned.rstrip(".").lower() or None
 
 
 def sql_origin(cfg: sa.SqlStorageConfig) -> tuple[str, str | None, int | None]:
     """Return the credential-binding origin tuple for SQL vault slot protection."""
     if cfg.engine == "sqlite":
         return ("sqlite", None, None)
-    host = (cfg.host or "").lower() or None
+    host = _canonical_host_for_id(cfg.host)
     port = cfg.port or sa.DEFAULT_SQL_PORTS.get(cfg.engine)
     return (cfg.engine, host, port)
 
@@ -61,14 +85,16 @@ def active_sql_engine(repo: SQLiteRepository) -> sa.SqlEngine:
 
 def active_sqlite_path(repo: SQLiteRepository) -> Path | None:
     """Return the active filesystem SQLite path for ``repo``, or ``None`` for memory/non-SQLite."""
+    if active_sql_engine(repo) != "sqlite":
+        return None
     try:
         db_path = getattr(repo, "database_path", None)
     except ValueError:
         db_path = None
-    if isinstance(db_path, Path):
-        return db_path
+    if isinstance(db_path, (Path, str)):
+        return normalize_real_database_path(db_path)
     raw_db = getattr(getattr(_repo_engine(repo), "url", None), "database", None)
-    return Path(raw_db) if isinstance(raw_db, str) and raw_db and raw_db != ":memory:" else None
+    return normalize_real_database_path(raw_db) if isinstance(raw_db, str) else None
 
 
 def _url_ssl_mode(url: object) -> str:
@@ -85,6 +111,35 @@ def _url_ssl_mode(url: object) -> str:
     return "prefer"
 
 
+def default_sql_config_from_repo(repo: SQLiteRepository) -> sa.SqlStorageConfig:
+    """Synthesize the initial SqlStorageConfig reflecting the live database engine."""
+    live_engine = active_sql_engine(repo)
+    if live_engine == "sqlite":
+        active = active_sqlite_path(repo)
+        db = str(active) if active is not None and len(str(active)) <= 512 else "polyweb.db"
+        return sa.SqlStorageConfig(engine="sqlite", database=db, ssl_mode="disable")
+    url = getattr(_repo_engine(repo), "url", None)
+    if url is None:
+        return sa.SqlStorageConfig(engine=live_engine)
+    host = _canonical_host_for_id(getattr(url, "host", None))
+    port = getattr(url, "port", None) or sa.DEFAULT_SQL_PORTS.get(live_engine)
+    db = (getattr(url, "database", None) or "").strip() or "polyweb.db"
+    user = getattr(url, "username", None) or None
+    raw_ssl = _url_ssl_mode(url)
+    valid_ssl = ("disable", "prefer", "require", "verify-ca", "verify-full")
+    ssl_mode: sa.SqlSslMode = cast(sa.SqlSslMode, raw_ssl) if raw_ssl in valid_ssl else "prefer"
+    dep: sa.DeploymentMode = "local" if host in ("localhost", "127.0.0.1", "::1") else "cloud"
+    return sa.SqlStorageConfig(
+        engine=live_engine,
+        deployment_mode=dep,
+        host=host,
+        port=port,
+        database=db,
+        username=user,
+        ssl_mode=ssl_mode,
+    )
+
+
 def sql_restart_required(repo: SQLiteRepository, configured: sa.SqlStorageConfig) -> bool:
     """Return whether ``configured`` differs from the live SQL engine or connection identity."""
     live_engine = active_sql_engine(repo)
@@ -99,12 +154,12 @@ def sql_restart_required(repo: SQLiteRepository, configured: sa.SqlStorageConfig
     url = getattr(_repo_engine(repo), "url", None)
     if url is None:
         return False
-    live_host = (getattr(url, "host", None) or "").strip().lower() or None
+    live_host = _canonical_host_for_id(getattr(url, "host", None))
     live_port = getattr(url, "port", None) or sa.DEFAULT_SQL_PORTS.get(live_engine)
     live_db = (getattr(url, "database", None) or "").strip() or None
     live_user = getattr(url, "username", None) or None
     live_id = (live_host, live_port, live_db, live_user, _url_ssl_mode(url))
-    cfg_host = (configured.host or "").lower() or None
+    cfg_host = _canonical_host_for_id(configured.host)
     cfg_port = configured.port or sa.DEFAULT_SQL_PORTS.get(configured.engine)
     cfg_id = (cfg_host, cfg_port, configured.database, configured.username, configured.ssl_mode)
     return live_id != cfg_id
@@ -140,7 +195,15 @@ def normalize_sql_host(raw_host: str) -> str:
         except ValueError as exc:
             raise ss.SettingsValidationError("SQL host contains invalid characters") from exc
         return str(addr)
-    return host.lower()
+    if not host.isascii():
+        try:
+            host = host.encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise ss.SettingsValidationError("SQL host contains invalid characters") from exc
+    cleaned = host.rstrip(".").lower()
+    if not cleaned:
+        raise ss.SettingsValidationError("SQL host contains invalid characters")
+    return cleaned
 
 
 def validate_sql_endpoint(host: str, port: int, *, allow_private: bool) -> None:
@@ -193,6 +256,8 @@ def merge_sql_update(
         raise ss.SettingsValidationError("cannot both set and clear SQL password")
 
     base = current.model_dump() if current.engine == engine else sa.SqlStorageConfig().model_dump()
+    if current.engine != engine:
+        base["database"] = None
     if parsed_cfg is not None:
         base.update(
             deployment_mode=parsed_cfg.deployment_mode,
@@ -207,7 +272,12 @@ def merge_sql_update(
 
     if engine == "sqlite":
         base.update(
-            deployment_mode="local", host=None, port=None, username=None, ssl_mode="disable"
+            deployment_mode="local",
+            host=None,
+            port=None,
+            database=base.get("database") or "polyweb.db",
+            username=None,
+            ssl_mode="disable",
         )
         return sa.SqlStorageConfig.model_validate(base), None
 
@@ -220,19 +290,37 @@ def merge_sql_update(
     return sa.SqlStorageConfig.model_validate(base), password
 
 
+def _extract_dsn_password(raw_dsn: str | None) -> str | None:
+    if not raw_dsn:
+        return None
+    with suppress(ValueError):
+        _, parsed_pw, _, _ = sa.parse_sql_dsn(raw_dsn)
+        if parsed_pw is not None:
+            return parsed_pw.get_secret_value()
+    with suppress(ValueError):
+        raw_pw = urlsplit(raw_dsn).password
+        if raw_pw:
+            return unquote(raw_pw)
+    return None
+
+
 def extract_inline_secrets(
     payload: sa.StorageConfigUpdate | sa.StorageTestConnectionRequest,
 ) -> list[str | None]:
     """Extract inline write-only secret values from a storage update or probe payload."""
     found: list[str | None] = []
     if payload.sql is not None:
-        found.extend((cs.clean_secret(payload.sql.dsn), cs.clean_secret(payload.sql.password)))
+        raw_dsn = cs.clean_secret(payload.sql.dsn)
+        raw_pw = cs.clean_secret(payload.sql.password)
+        found.extend((raw_dsn, _extract_dsn_password(raw_dsn), raw_pw))
     if payload.vector is not None:
         found.append(cs.clean_secret(payload.vector.api_key))
     if payload.otel is not None:
-        found.extend(
-            (cs.clean_secret(payload.otel.api_key), cs.clean_secret(payload.otel.auth_headers))
-        )
+        raw_hdrs = cs.clean_secret(payload.otel.auth_headers)
+        found.extend((cs.clean_secret(payload.otel.api_key), raw_hdrs))
+        if raw_hdrs is not None:
+            with suppress(ValueError):
+                found.extend(sa.parse_auth_headers(raw_hdrs).values())
     return found
 
 
@@ -306,6 +394,9 @@ def validate_merged_update(
     """Validate merged vector/OTel sections and return normalized inline OTel secrets."""
     if update.vector is not None:
         validate_merged_vector(draft_doc.vector, allow_private=allow_private)
+        has_vec_key = cs.clean_secret(update.vector.api_key) is not None
+        if has_vec_key and draft_doc.vector.endpoint_url is None:
+            raise ss.SettingsValidationError("vector api_key requires an endpoint_url")
     if update.otel is None:
         return None, None
     return validate_merged_otel(draft_doc.otel, update.otel, allow_private=allow_private)
@@ -327,6 +418,7 @@ __all__ = [
     "OtelRuntimeConfig",
     "active_sql_engine",
     "active_sqlite_path",
+    "default_sql_config_from_repo",
     "extract_inline_secrets",
     "merge_otel_update",
     "merge_sql_update",

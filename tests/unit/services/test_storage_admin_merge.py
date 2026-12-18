@@ -43,10 +43,14 @@ def test_vault_slot_origin_engine_and_otel_repr() -> None:
         sam.storage_vault_slot_name("unknown", 0)
     with pytest.raises(ValueError, match="invalid storage vault slot"):
         sam.storage_vault_slot_name("sql_password", -1)
+    with pytest.raises(ValueError, match="invalid storage vault slot"):
+        sam.storage_vault_slot_name("sql_password", True)
 
     assert sam.sql_origin(sa.SqlStorageConfig()) == ("sqlite", None, None)
-    pg_cfg = sa.SqlStorageConfig(engine="postgresql", host="DB.Example.COM", database="prod")
+    pg_cfg = sa.SqlStorageConfig(engine="postgresql", host="DB.Example.COM.", database="prod")
     assert sam.sql_origin(pg_cfg) == ("postgresql", "db.example.com", 5432)
+    v6_cfg = sa.SqlStorageConfig(engine="postgresql", host="[0:0:0:0:0:0:0:1]", database="prod")
+    assert sam.sql_origin(v6_cfg) == ("postgresql", "::1", 5432)
 
     assert sam.active_sql_engine(_fake_repo(dialect="postgresql")) == "postgresql"
     assert sam.active_sql_engine(_fake_repo(dialect="mariadb")) == "mysql"
@@ -55,9 +59,28 @@ def test_vault_slot_origin_engine_and_otel_repr() -> None:
     url_mem = SimpleNamespace(database=":memory:")
     url_file = SimpleNamespace(database="/var/lib/pw.db")
     assert sam.active_sqlite_path(_fake_repo(raise_db_path=True, engine_url=url_mem)) is None
+    assert sam.active_sqlite_path(_fake_repo(db_path=Path(":memory:"))) is None
+    assert sam.active_sqlite_path(_fake_repo(db_path=Path("file::memory:"))) is None
+    pg_path_repo = _fake_repo(dialect="postgresql", db_path=Path("poly"), engine_url=url_file)
+    assert sam.active_sqlite_path(pg_path_repo) is None
     assert sam.active_sqlite_path(_fake_repo(raise_db_path=True, engine_url=url_file)) == Path(
         "/var/lib/pw.db"
     )
+
+    pg_url = SimpleNamespace(
+        host="PG.Example.COM",
+        port=5432,
+        database="poly",
+        username="admin",
+        query={"sslmode": ("require",)},
+    )
+    pg_live = _fake_repo(dialect="postgresql", engine_url=pg_url)
+    pg_default = sam.default_sql_config_from_repo(pg_live)
+    assert pg_default.engine == "postgresql" and pg_default.host == "pg.example.com"
+    assert pg_default.database == "poly" and pg_default.ssl_mode == "require"
+    assert sam.sql_restart_required(pg_live, pg_default) is False
+    mem_default = sam.default_sql_config_from_repo(_fake_repo(db_path=Path(":memory:")))
+    assert mem_default.engine == "sqlite" and mem_default.ssl_mode == "disable"
 
     rt = sam.OtelRuntimeConfig(
         config=sa.OtelStorageConfig(),
@@ -125,11 +148,7 @@ def test_merge_sql_update_ipv6_smuggling_and_dsn_reset() -> None:
         "db.example.com:5432",
     ):
         with pytest.raises(ss.SettingsValidationError, match="invalid characters"):
-            sam.merge_sql_update(
-                base,
-                sa.SqlStorageUpdate(engine="postgresql", host=bad_host, database="app"),
-                allow_private=True,
-            )
+            sam.normalize_sql_host(bad_host)
 
     with pytest.raises(ss.SettingsValidationError, match="does not match"):
         sam.merge_sql_update(
@@ -137,20 +156,20 @@ def test_merge_sql_update_ipv6_smuggling_and_dsn_reset() -> None:
             sa.SqlStorageUpdate(engine="mysql", dsn=SecretStr("postgresql://u:p@db.io/app")),
             allow_private=True,
         )
-    with pytest.raises(ss.SettingsValidationError, match="cannot both set and clear"):
-        sam.merge_sql_update(
-            base,
-            sa.SqlStorageUpdate(
-                dsn=SecretStr("postgresql://u:p@db.example.com/app"), clear_password=True
-            ),
-            allow_private=True,
+    with pytest.raises(ValidationError):
+        sa.SqlStorageUpdate(
+            dsn=SecretStr("postgresql://u:p@db.example.com/app"), clear_password=True
         )
     with pytest.raises(ss.SettingsValidationError, match="requires host and database"):
         sam.merge_sql_update(base, sa.SqlStorageUpdate(engine="postgresql"), allow_private=True)
-    with pytest.raises(ss.SettingsValidationError):
+    with pytest.raises(ss.SettingsValidationError, match="requires host and database"):
         sam.merge_sql_update(
-            base, sa.SqlStorageUpdate(dsn=SecretStr("bad-dsn")), allow_private=True
+            base,
+            sa.SqlStorageUpdate(engine="postgresql", host="db.example.com"),
+            allow_private=False,
         )
+    with pytest.raises(ValidationError):
+        sa.SqlStorageUpdate(dsn=SecretStr("bad-dsn"))
 
     back_sqlite, sq_pw = sam.merge_sql_update(
         merged, sa.SqlStorageUpdate(engine="sqlite", database="local.db"), allow_private=False
@@ -171,7 +190,7 @@ def test_sql_restart_required_full_connection_identity() -> None:
     assert sam.sql_restart_required(sqlite_repo, same_sqlite) is False
     assert sam.sql_restart_required(sqlite_repo, other_sqlite) is True
 
-    mem_repo = _fake_repo(db_path=None, engine_url=SimpleNamespace(database=":memory:"))
+    mem_repo = _fake_repo(db_path=Path(":memory:"), engine_url=SimpleNamespace(database=":memory:"))
     assert sam.sql_restart_required(mem_repo, sa.SqlStorageConfig(database="polyweb.db")) is False
     assert sam.sql_restart_required(mem_repo, sa.SqlStorageConfig(database="other.db")) is True
 
@@ -228,26 +247,41 @@ def test_merge_validate_vector_otel_headers_and_inline_secrets() -> None:
     )
     upd = sa.StorageConfigUpdate(
         expected_revision=0,
-        sql=sa.SqlStorageUpdate(dsn=SecretStr("sqlite:///a.db"), password=SecretStr("sql-pw")),
+        sql=sa.SqlStorageUpdate(
+            dsn=SecretStr("postgresql://user:S3cr3t%40Pw@db.example.com:5432/poly"),
+        ),
         vector=sa.VectorStorageUpdate(engine="qdrant", api_key=SecretStr("vec-key")),
         otel=sa.OtelStorageUpdate(
             mode="dual",
             endpoint_url="https://otlp.example.com",
             api_key=SecretStr("otel-key"),
-            auth_headers=SecretStr("X-Org: acme"),
+            auth_headers=SecretStr("X-Honeycomb-Team: hc-secret-1\nX-Org: acme"),
         ),
     )
     secrets = sam.extract_inline_secrets(upd)
-    assert "sql-pw" in secrets and "vec-key" in secrets and "otel-key" in secrets
+    assert "S3cr3t@Pw" in secrets and "vec-key" in secrets and "otel-key" in secrets
+    assert "hc-secret-1" in secrets and "acme" in secrets
 
     doc = sa.StorageDocument(vector=vec, otel=otel)
     otel_key, otel_hdr = sam.validate_merged_update(doc, upd, allow_private=False)
-    assert otel_key == "otel-key" and otel_hdr == '{"X-Org":"acme"}'
+    assert otel_key == "otel-key"
+    assert otel_hdr == '{"X-Honeycomb-Team":"hc-secret-1","X-Org":"acme"}'
     assert sam.validate_merged_update(
         doc,
         sa.StorageConfigUpdate(expected_revision=0, vector=sa.VectorStorageUpdate()),
         allow_private=False,
     ) == (None, None)
+
+    sqlite_vec_doc = sa.StorageDocument(vector=sa.VectorStorageConfig(engine="sqlite"))
+    with pytest.raises(ss.SettingsValidationError, match="endpoint_url"):
+        sam.validate_merged_update(
+            sqlite_vec_doc,
+            sa.StorageConfigUpdate(
+                expected_revision=0,
+                vector=sa.VectorStorageUpdate(engine="sqlite", api_key=SecretStr("orphan")),
+            ),
+            allow_private=True,
+        )
 
     bad_vec_doc = sa.StorageDocument(vector=sa.VectorStorageConfig(engine="pgvector"))
     with pytest.raises(ss.SettingsValidationError, match="adapter-ready"):
@@ -266,12 +300,8 @@ def test_merge_validate_vector_otel_headers_and_inline_secrets() -> None:
             ),
             allow_private=True,
         )
-    with pytest.raises(ss.SettingsValidationError):
-        sam.validate_merged_otel(
-            otel,
-            sa.OtelStorageUpdate(auth_headers=SecretStr("Host: evil.com")),
-            allow_private=True,
-        )
+    with pytest.raises(ValidationError):
+        sa.OtelStorageUpdate(auth_headers=SecretStr("Host: evil.com"))
     with pytest.raises(ss.SettingsValidationError, match="required"):
         sam.validate_endpoint(None, allow_private=True, required_msg="endpoint is required")
     with pytest.raises(ss.SettingsValidationError, match="required"):
