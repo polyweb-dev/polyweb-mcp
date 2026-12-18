@@ -15,7 +15,15 @@ from uuid import UUID
 import pydantic
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from polyweb.models.usage import UsageWindow
+
+class UsageWindow(StrEnum):
+    """Time window shared by project usage and cache metrics analytics."""
+
+    H24 = "24h"
+    D7 = "7d"
+    D30 = "30d"
+    D90 = "90d"
+    ALL = "all"
 
 
 class _CacheBaseModel(BaseModel):
