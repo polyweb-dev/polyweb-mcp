@@ -18,13 +18,14 @@ const dash = (text: string, zero: boolean) => (zero ? <span className="text-[var
 /** Operation or day rollups with an inline share bar of the active metric; per-day rows add cache columns. */
 export function UsageRollupTable({ heading, rows, metric }: { heading: string; rows: readonly UsageRollupRow[]; metric: UsageMetric }) {
   const withCache = rows.some((row) => row.cache !== undefined)
+  const withCredits = rows.some((row) => row.credits > 0)
   const total = rows.reduce((sum, row) => sum + metricValue(row, metric), 0)
   const columns: UsageColumn[] = [
     { label: heading }, { label: "Share" }, { label: "Calls", numeric: true },
     ...(withCache ? [{ label: "Cache hits", numeric: true }] : []),
     { label: "Cost", numeric: true },
     ...(withCache ? [{ label: "Avoided", numeric: true, hint: "Spend the cache avoided, estimated from catalog prices" }] : []),
-    { label: "Provider credits", numeric: true },
+    ...(withCredits ? [{ label: "Provider credits", numeric: true }] : []),
   ]
   return renderUsageTable({
     label: "Usage breakdown",
@@ -45,7 +46,7 @@ export function UsageRollupTable({ heading, rows, metric }: { heading: string; r
           )}
           <td className={NUM}>{dash(formatMetric(row.costUsd, "cost"), row.costUsd === 0)}</td>
           {withCache && <td className={`${NUM} text-[var(--accent-seafoam)]`}>{dash(formatCacheSavingsUsd(cache.savedUsd), cache.savedUsd === 0)}</td>}
-          <td className={NUM}>{dash(formatMetric(row.credits, "credits"), row.credits === 0)}</td>
+          {withCredits && <td className={NUM}>{dash(formatMetric(row.credits, "credits"), row.credits === 0)}</td>}
         </tr>
       )
     }),

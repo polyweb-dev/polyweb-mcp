@@ -282,6 +282,18 @@ describe("ProjectUsagePage", () => {
       "Dec 1325.0%41280%$0.02$0.044", "Dec 1275.0%150$0.06—8",
     ])
     expect(screen.queryByRole("table", { name: "Usage totals" })).toBeNull()
+
+    await user.click(within(screen.getByRole("group", { name: "Usage time window" })).getByRole("button", { name: "24h" }))
+    await screen.findByRole("table", { name: "Usage totals" })
+    const hourBtn = within(screen.getByRole("group", { name: "Breakdown view" })).getByRole("button", { name: "Hour" })
+    await user.click(hourBtn)
+    expect(hourBtn).toHaveAttribute("aria-pressed", "true")
+    expect(within(screen.getByRole("table", { name: "Usage breakdown" })).getAllByRole("columnheader")[0]).toHaveTextContent("Hour")
+
+    await user.click(within(screen.getByRole("group", { name: "Breakdown view" })).getByRole("button", { name: "Provider" }))
+    await user.click(within(screen.getByRole("group", { name: "Usage metric" })).getByRole("button", { name: "Credits" }))
+    const totals = screen.getByRole("table", { name: "Usage totals" })
+    expect(within(totals).getAllByRole("row")[1]).toHaveTextContent(/Tavily.*100\.0%/)
   })
 
   it("shows free for zero-priced calls and not reported for unknown prices", async () => {
