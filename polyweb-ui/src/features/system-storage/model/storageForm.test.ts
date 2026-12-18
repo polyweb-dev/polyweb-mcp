@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { StorageConfigResponse } from "@/domains/storage"
 import {
-  buildProbeRequest, buildSqlPayload, buildStorageUpdate, draftFromConfig, pillarChanges,
+  buildProbeRequest, buildSqlPayload, buildStorageUpdate, draftFromConfig, parseBounded, pillarChanges,
   switchSqlEngine, validateSql, type StorageDraft,
 } from "./storageForm"
 
@@ -67,5 +67,33 @@ describe("SQL pillar: connection URL mode", () => {
     expect(buildStorageUpdate(4, pasted, pillarChanges(saved(), pasted))).toEqual({
       expected_revision: 4, sql: { engine: "postgresql", deployment_mode: "local", dsn: "postgresql://app:pw@db/polyweb", pool_size: 10, connect_timeout_seconds: 10 },
     })
+  })
+})
+
+describe("SQL pillar: basics and clear_password in fields mode", () => {
+  it("parses bounded whole and decimal numbers", () => {
+    expect(parseBounded("10", 1, 200)).toBe(10)
+    expect(parseBounded("10.5", 1, 200)).toBeNull()
+    expect(parseBounded("0.5", 0, 1, false)).toBe(0.5)
+    expect(parseBounded(" ", 1, 200)).toBeNull()
+  })
+
+  it("validates database name, pool size, and connect timeout and resets SQLite -> PostgreSQL", () => {
+    expect(validateSql({ ...saved().sql, database: "  ", pool_size: "0", connect_timeout_seconds: "999" })).toEqual({
+      database: "Enter the database name",
+      pool_size: "Enter a whole number from 1 to 200",
+      connect_timeout_seconds: "Enter a whole number from 1 to 120",
+    })
+    const sqliteDraft = { ...saved().sql, engine: "sqlite" as const, database: "polyweb.db", ssl_mode: "disable" as const }
+    expect(switchSqlEngine(sqliteDraft, "postgresql")).toEqual({ engine: "postgresql", database: "", ssl_mode: "prefer" })
+    expect(buildStorageUpdate(4, saved(), pillarChanges(saved(), saved()))).toEqual({ expected_revision: 4 })
+  })
+
+  it("sends clear_password in fields mode and counts it as an unsaved change", () => {
+    const clearing = withDraft((d) => ({ ...d, sql: { ...d.sql, clear_password: true, password: "ignored" } }))
+    expect(pillarChanges(saved(), clearing).sql).toBe(2)
+    const payload = buildSqlPayload(clearing.sql)
+    expect(payload.clear_password).toBe(true)
+    expect(payload).not.toHaveProperty("password")
   })
 })

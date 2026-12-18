@@ -63,6 +63,35 @@ describe("SystemStoragePage", () => {
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull()
   })
 
+  it("shows same-engine restart copy, omits permissions/schema on unreachable SQL probes, and discards unsaved edits", async () => {
+    const { user } = setup(
+      fixture({ sql: {
+        engine: "postgresql", active_engine: "postgresql", configured_engine: "postgresql", host: "db.neon.tech", database: "polyweb", restart_required: true,
+        redacted_dsn: "postgresql://db.neon.tech:5432/polyweb?sslmode=prefer",
+      } }),
+      (req) => req.url !== PROBE ? undefined : ok({
+        ok: false, pillar: "sql", latency_ms: 4, error: "[Errno 111] Connection refused", tested_at: "2026-12-18T10:00:00Z",
+        details: { reachable: false, permissions_ok: false, alembic_revision: null, alembic_head: "0042", schema_compatible: false, server_version: null, restart_required: true },
+      }),
+    )
+    await screen.findByRole("heading", { name: "Storage" })
+    expect(screen.getByText("Restart required. Restart Polyweb to apply the updated PostgreSQL connection")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Test connection" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("[Errno 111] Connection refused")
+    const facts = screen.getByLabelText("Test connection results")
+    expect(facts).toHaveTextContent("Unreachable")
+    expect(facts).not.toHaveTextContent("Schema permissions")
+    expect(facts).not.toHaveTextContent("unversioned")
+
+    const pool = screen.getByLabelText("Pool size")
+    await user.clear(pool)
+    await user.type(pool, "42")
+    expect(saveBar()).toHaveTextContent("1 unsaved change")
+    await user.click(within(saveBar()).getByRole("button", { name: "Discard" }))
+    expect(screen.getByLabelText("Pool size")).toHaveValue(10)
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull()
+  })
+
   it("saves structured PostgreSQL fields with a write-only password, sending only the SQL pillar", async () => {
     const saved = fixture({ revision: 2, sql: { engine: "postgresql", host: "db.internal", database: "polyweb", username: "app", ssl_mode: "require", password_configured: true, configured_engine: "postgresql", restart_required: true, redacted_dsn: "postgresql://app:***@db.internal:5432/polyweb?sslmode=require" } })
     const { user, puts } = setup(fixture(), (req) => (req.method === "PUT" ? ok(saved) : undefined))

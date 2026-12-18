@@ -33,12 +33,15 @@ export const DEFAULT_PORTS: Record<SqlEngine, string> = { sqlite: "", postgresql
 const flag = (value: boolean | null, yes: string, no: string, warnOnly = false): Pick<ProbeFact, "value" | "tone"> | null =>
   value === null ? null : { value: value ? yes : no, tone: value ? "success" : warnOnly ? "warning" : "danger" }
 
+const schemaFact = (d: StorageTestResponse["details"]): ProbeFact | null =>
+  d.alembic_head === null ? null : { label: "Schema", value: `${d.alembic_revision ?? "unversioned"} (head ${d.alembic_head})`, tone: d.schema_compatible ? "success" : "warning", mono: true }
+
 function sqlFacts(d: StorageTestResponse["details"]): Array<ProbeFact | null> {
-  const schema = d.alembic_head === null ? null : { label: "Schema", value: `${d.alembic_revision ?? "unversioned"} (head ${d.alembic_head})`, tone: d.schema_compatible ? "success" as const : "warning" as const, mono: true }
-  const reach = flag(d.reachable, "Reachable", "Unreachable"), perms = flag(d.permissions_ok, "Granted", "Missing")
+  const reached = d.reachable !== false
+  const reach = flag(d.reachable, "Reachable", "Unreachable"), perms = reached ? flag(d.permissions_ok, "Granted", "Missing") : null
   const restart = flag(d.restart_required === null ? null : !d.restart_required, "Not needed", "Restart to cut over", true)
   return [
-    reach && { label: "Connection", ...reach }, perms && { label: "Schema permissions", ...perms }, schema,
+    reach && { label: "Connection", ...reach }, perms && { label: "Schema permissions", ...perms }, reached ? schemaFact(d) : null,
     d.server_version === null ? null : { label: "Server version", value: d.server_version, mono: true }, restart && { label: "Restart", ...restart },
   ]
 }
