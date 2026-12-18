@@ -172,7 +172,8 @@ describe("ProjectModelsSection", () => {
     await user.click(card("Reranking").getByRole("button", { name: "Custom model" }))
     expect(card("Reranking").getByRole("radio", { name: /Custom endpoint/ })).toBeChecked()
     expect(card("Reranking").getByText("Enter an endpoint URL to list its models")).toBeInTheDocument()
-    expect(card("Reranking").queryByRole("alert")).toBeNull()
+    expect(card("Reranking").getByText("Enter a valid http or https URL without query or spaces")).toBeInTheDocument()
+    expect(card("Reranking").queryByText(/Could not load models/)).toBeNull()
 
     const protocol = card("Reranking").getByRole("combobox", { name: "Protocol" })
     await user.click(protocol)
@@ -180,6 +181,7 @@ describe("ProjectModelsSection", () => {
     expect(protocol).toHaveTextContent("Cohere v2")
     await user.type(card("Reranking").getByLabelText("Custom model ID"), "rerank-v3.5")
     await user.type(card("Reranking").getByLabelText("Endpoint URL"), "https://rerank.internal.example")
+    expect(card("Reranking").queryByText("Enter a valid http or https URL without query or spaces")).toBeNull()
     expect(await card("Reranking").findByRole("radio", { name: /Rerank v3.5/ }, WAIT)).toBeChecked()
     // The typed id stays in the manual field even though the catalog lists it.
     expect(card("Reranking").getByLabelText("Custom model ID")).toHaveValue("rerank-v3.5")
